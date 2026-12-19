@@ -14,7 +14,9 @@
  * the declared header at write time and rejects mismatches with HTTP 400.
  * No server-side rehash. MD5 is used purely as an upload-integrity
  * primitive — content-addressing and security-relevant identity stay on
- * BLAKE3 (the storage key) and project-scoped namespacing.
+ * BLAKE3 (the storage key) and project-scoped namespacing. Asset segments
+ * also sign `x-amz-checksum-sha256`, the digest their key is named by, so
+ * R2 stores only bytes that hash to the key.
  *
  * Pure module: takes credentials as parameters, reads no env. Endpoints
  * that call this load `R2_ACCESS_KEY_ID` / `R2_SECRET_ACCESS_KEY` from env
@@ -36,6 +38,13 @@ export type PresignAssetPutOptions = Readonly<{
    * their SHA-256 when it streams them to Cloudflare.
    */
   md5?: string;
+  /**
+   * 64 lowercase hex characters — SHA-256 of the object bytes. Signed as
+   * `x-amz-checksum-sha256`, so R2 rejects a body that does not hash to it
+   * (400 BadDigest). Asset segments name their key by this digest, which makes
+   * the key a content address rather than a claim.
+   */
+  sha256?: string;
   contentType: string;
   /** Defaults to 600 (10 minutes). */
   ttlSeconds?: number;
@@ -70,23 +79,22 @@ function r2Endpoint(accountId: string, bucket: string, key: string): string {
 }
 
 /**
- * Convert 32 hex chars (raw MD5 digest) to standard base64 with padding
- * (24 chars including trailing `=`). The `Content-MD5` header per
- * RFC 1864 is base64 of the raw 16-byte digest, not hex, and uses the
- * standard alphabet with padding (not the URL-safe variant).
+ * Convert a hex digest to standard base64 with padding. `Content-MD5`
+ * (RFC 1864) and `x-amz-checksum-sha256` both carry base64 of the raw
+ * digest, not hex, in the standard alphabet with padding.
  */
-function hexToBase64(hex: string): string {
+function hexToBase64(name: string, hex: string, length: number): string {
   // Separate checks so the error says which constraint failed.
-  if (hex.length !== 32) {
-    throw new Error(`md5 must be 32 hex characters, got ${hex.length}`);
+  if (hex.length !== length) {
+    throw new Error(`${name} must be ${length} hex characters, got ${hex.length}`);
   }
-  if (!/^[0-9a-fA-F]{32}$/.test(hex)) {
+  if (!/^[0-9a-fA-F]+$/.test(hex)) {
     throw new Error(
-      `md5 must be 32 hex characters, got non-hex characters: ${JSON.stringify(hex)}`,
+      `${name} must be ${length} hex characters, got non-hex characters: ${JSON.stringify(hex)}`,
     );
   }
   let bin = '';
-  for (let i = 0; i < 32; i += 2) {
+  for (let i = 0; i < length; i += 2) {
     bin += String.fromCharCode(Number.parseInt(hex.slice(i, i + 2), 16));
   }
   return btoa(bin);
@@ -128,11 +136,19 @@ export async function presignAssetPut(
   // want — Content-Type, Content-Md5 and Content-Length must be covered by
   // the signature so R2 rejects tampered uploads.
   const headers: Record<'Content-Type', string> &
-    Partial<Record<'Content-Md5' | 'If-None-Match' | 'If-Match' | 'Content-Length', string>> = {
+    Partial<
+      Record<
+        'Content-Md5' | 'x-amz-checksum-sha256' | 'If-None-Match' | 'If-Match' | 'Content-Length',
+        string
+      >
+    > = {
     'Content-Type': opts.contentType,
   };
   if (opts.md5 !== undefined) {
-    headers['Content-Md5'] = hexToBase64(opts.md5);
+    headers['Content-Md5'] = hexToBase64('md5', opts.md5, 32);
+  }
+  if (opts.sha256 !== undefined) {
+    headers['x-amz-checksum-sha256'] = hexToBase64('sha256', opts.sha256, 64);
   }
   if (opts.ifNoneMatch) {
     headers['If-None-Match'] = opts.ifNoneMatch;

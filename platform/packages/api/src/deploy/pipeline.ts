@@ -1,14 +1,14 @@
 import { retry } from '@void/deploy-core/async';
 import { platformProjectHostnames, readPlatformApplication } from '@void/platform';
-import { and, eq, or, sql as drizzleSql } from 'drizzle-orm';
+import { and, eq, sql as drizzleSql } from 'drizzle-orm';
 import type { Context } from 'hono';
-import { findR2Assets, liveR2AssetSizes } from '../asset-inventory.ts';
 import {
-  computeAssetHash,
-  deleteWorkerBundle,
-  scanProjectAssetOrphanCandidates,
-  deleteUnreferencedAssets,
-} from '../assets.ts';
+  buildDeploymentAssetIndex,
+  encodeDeploymentAssetIndex,
+} from '../asset-segments/deployment-index.ts';
+import { admitDeploymentAssets } from '../asset-segments/lifecycle.ts';
+import type { AssetLocation } from '../asset-segments/reader.ts';
+import { computeAssetHash, deleteWorkerBundle } from '../assets.ts';
 import type { AssetEntry, AssetManifestEntry } from '../assets.ts';
 import { activeOAuthApproval } from '../auth/oauth.ts';
 import { DEFAULT_DISPATCH_NAMESPACE } from '../constants.ts';
@@ -24,7 +24,6 @@ import {
   getDomainsByProjectId,
   countUserDeploymentsToday,
   getActiveDeployment,
-  getInFlightDeploymentsExcluding,
 } from '../db.ts';
 import type { Db, createDeployment } from '../db.ts';
 import {
@@ -60,7 +59,7 @@ import {
   rewriteProjectRouteMetadata,
   withProjectZeroTrustRouting,
 } from '../zero-trust/routing.ts';
-import { verifyApprovedAssets } from './approved-assets.ts';
+import { approvedSegmentContentCheck, verifyApprovedAssets } from './approved-assets.ts';
 import { recoverFailedDeployment } from './compensate.ts';
 import { hostRoomAndLiveClasses } from './durable-bindings.ts';
 import {
@@ -75,12 +74,7 @@ import { readPreviousDeployManifest } from './persisted-manifest.ts';
 import { publishStaticDeployment } from './publish-static.ts';
 import { publishWorkerDeployment } from './publish-worker.ts';
 import { requireActiveDeployAccess, cutoverIntentKey, parseCutoverMarker } from './recovery.ts';
-import { equalAssetManifests, parseAssetManifest } from './serving-assets.ts';
-import {
-  ASSET_GC_MAX_HASHES_PER_DEPLOY,
-  ASSET_GC_LOCK_BATCH,
-  projectPublicUrls,
-} from './shared.ts';
+import { UPLOAD_URL_TTL_SECONDS, projectPublicUrls } from './shared.ts';
 import { uploadDeploymentWorker } from './upload-worker.ts';
 
 export async function runDeploymentPipeline(input: {
@@ -205,76 +199,6 @@ export async function runDeploymentPipeline(input: {
       .where(and(eq(deployments.id, deploymentId), eq(deployments.project_id, projectId)));
   };
 
-  const withProjectAssetGcFence = async <T>(
-    knownRetainedHashes: ReadonlySet<string>,
-    cleanup: (retainedHashes: Set<string>) => Promise<T>,
-  ): Promise<T | null> => {
-    return await context.get('db').transaction(async (tx) => {
-      await tx.execute(drizzleSql`SELECT id FROM projects WHERE id = ${projectId} FOR UPDATE`);
-      const lockedProject = await getProject(tx, projectId);
-      if (!lockedProject || lockedProject.status === 'deleting') {
-        return null;
-      }
-
-      // Retention selection happens after go-live, so another deployment or
-      // rollback can become authoritative before external GC begins. Rebuild
-      // the protected hash set under the same lock used by final cutover and
-      // keep that lock through R2 deletion. A following static deploy performs
-      // its last R2 existence check under this lock before committing live.
-      const protectedHashes = new Set(knownRetainedHashes);
-      // Migrated stored bundles still reference their asset copies even when
-      // their historical deployment failed or is no longer retained.
-      const retained = await tx
-        .select()
-        .from(deployments)
-        .where(
-          and(
-            eq(deployments.project_id, projectId),
-            or(eq(deployments.retained, true), eq(deployments.bundle_stored, true)),
-          ),
-        );
-      if (
-        lockedProject.active_deployment_id &&
-        !retained.some((deployment) => deployment.id === lockedProject.active_deployment_id)
-      ) {
-        const active = await getDeployment(tx, lockedProject.active_deployment_id);
-        if (active) {
-          retained.push(active);
-        }
-      }
-      // A direct upload lands in R2 before its deployment can become live.
-      // Once the row has placement-bearing asset_hashes, protect it through
-      // every nonterminal state (including canceling/compensating). The
-      // recent-upload timestamp guard covers the short pre-persistence gap.
-      for (const inFlight of await getInFlightDeploymentsExcluding(tx, projectId)) {
-        if (!retained.some((deployment) => deployment.id === inFlight.id)) {
-          retained.push(inFlight);
-        }
-      }
-      for (const protectedDeployment of retained) {
-        if (!protectedDeployment.asset_hashes) {
-          if (protectedDeployment.id === lockedProject.active_deployment_id) {
-            return null;
-          }
-          continue;
-        }
-        try {
-          const retainedManifest = JSON.parse(protectedDeployment.asset_hashes) as Record<
-            string,
-            { hash: string }
-          >;
-          for (const entry of Object.values(retainedManifest)) {
-            protectedHashes.add(entry.hash);
-          }
-        } catch {
-          // Corrupt retained metadata cannot prove an object is unreferenced.
-          return null;
-        }
-      }
-      return await cleanup(protectedHashes);
-    });
-  };
-
   // Compensation must serialize with every project cutover, not only
   // teardown. Once a newer deploy or rollback owns the project, restoring
   // this attempt's snapshots would overwrite its routing, cron, and queue
@@ -383,7 +307,6 @@ export async function runDeploymentPipeline(input: {
       routingValuesWritten.set(key, null);
       await context.env.ROUTING.delete(key);
     };
-    let remainingAssetGcHashBudget = ASSET_GC_MAX_HASHES_PER_DEPLOY;
     let orphanSweepAfterResponse: (() => Promise<void>) | null = null;
     const finishOrphanSweep = async (): Promise<void> => {
       const sweep = orphanSweepAfterResponse;
@@ -398,44 +321,6 @@ export async function runDeploymentPipeline(input: {
         // same work there so cleanup remains observable and deterministic.
         await work;
       }
-    };
-    const deleteAssetHashesWithProjectFence = async (
-      knownRetainedHashes: ReadonlySet<string>,
-      hashes: ReadonlyArray<string>,
-    ): Promise<number> => {
-      let deleted = 0;
-      const budgetedHashes = hashes.slice(0, remainingAssetGcHashBudget);
-      for (let index = 0; index < budgetedHashes.length; index += ASSET_GC_LOCK_BATCH) {
-        const batch = budgetedHashes.slice(index, index + ASSET_GC_LOCK_BATCH);
-        remainingAssetGcHashBudget -= batch.length;
-        const batchDeleted = await withProjectAssetGcFence(
-          knownRetainedHashes,
-          (currentRetainedHashes) =>
-            deleteUnreferencedAssets(
-              context.env.STATIC_ASSETS,
-              context.env.STATIC_ASSETS_R2,
-              batch,
-              currentRetainedHashes,
-              projectId,
-            ),
-        );
-        deleted += batchDeleted ?? 0;
-      }
-      return deleted;
-    };
-    const sweepAssetOrphansWithProjectFence = async (
-      knownRetainedHashes: ReadonlySet<string>,
-    ): Promise<number> => {
-      let deleted = 0;
-      await scanProjectAssetOrphanCandidates(
-        context.env.STATIC_ASSETS_R2,
-        projectId,
-        async (candidates) => {
-          deleted += await deleteAssetHashesWithProjectFence(knownRetainedHashes, candidates);
-        },
-        { maxCandidates: remainingAssetGcHashBudget },
-      );
-      return deleted;
     };
     const restoreTrackedRouting = async (): Promise<void> => {
       await withProjectCompensationFence(async (txDb) => {
@@ -572,6 +457,8 @@ export async function runDeploymentPipeline(input: {
     // from R2 fetches further down — the CF asset upload session needs
     // the actual bytes to fan into upload buckets.
     const assetsByHash = new Map<string, AssetEntry>();
+    // Where admission found every declared asset, for the asset upload and index.
+    let admittedAssetLocations: ReadonlyMap<string, AssetLocation>;
     const heartbeat = setInterval(() => {
       emit(
         currentDeploymentId
@@ -588,74 +475,66 @@ export async function runDeploymentPipeline(input: {
       // redeploy must upload any bytes not present in the current store.
       currentStep = 'asset_verify';
       markPhase('asset_verify');
-      const declaredHashes = Array.from(
-        new Set(Object.values(incomingAssetManifest).map((e) => e.hash)),
-      );
-      // The active deployment's placement-bearing manifest is protected from
-      // platform GC. Reusing those exact R2 hashes avoids inventorying the
-      // whole project prefix again on an unchanged Worker redeploy. New or
-      // legacy entries still require the existing object-store verification.
-      const activeR2Sizes =
-        currentLiveDeployment?.status === 'live' && currentLiveDeployment.project_id === projectId
-          ? await liveR2AssetSizes(
-              context.env.STATIC_ASSETS_R2,
-              projectId,
-              currentLiveDeployment.asset_hashes,
-            )
-          : new Map<string, number>();
-      const declaredSizeByHash = new Map<string, number | null>();
-      for (const entry of Object.values(incomingAssetManifest)) {
-        if (!declaredSizeByHash.has(entry.hash)) {
-          declaredSizeByHash.set(entry.hash, entry.size);
-        } else if (declaredSizeByHash.get(entry.hash) !== entry.size) {
-          declaredSizeByHash.set(entry.hash, null);
-        }
-      }
-      // Only scoped placement verified by this runtime (or the migration)
-      // can skip inventory. Legacy store:'r2' alone does not prove scoping.
-      const unverifiedHashes = declaredHashes.filter(
-        (hash) => activeR2Sizes.get(hash) !== declaredSizeByHash.get(hash),
-      );
-      const missingHashes: Array<string> = [];
-      // R2 binding operations count toward a Worker's per-request subrequest
-      // budget. A valid manifest may hold DEPLOY_ASSET_LIMIT assets, so one HEAD per hash
-      // can fail a healthy deployment before validation. Inventory the scoped
-      // project prefix in paginated calls instead; this runs outside every
-      // PostgreSQL transaction and stops as soon as all required hashes appear.
-      const foundAssets = await findR2Assets(
-        context.env.STATIC_ASSETS_R2,
+      // One query for where every declared asset is; segments presigned for
+      // this deploy get one HEAD each (design doc 0107).
+      // An app's declared digest is a commitment, not proof of the uploaded
+      // bytes, so admission checks BLAKE3 before it stores what the app sent.
+      const approvalId = context.get('oauthApproval');
+      const approvedCheck = approvalId
+        ? approvedSegmentContentCheck({
+            approvalId,
+            bucket: context.env.STATIC_ASSETS_R2,
+            manifest: incomingAssetManifest,
+            budget: execution?.budget.uploads,
+          })
+        : undefined;
+      const admission = await admitDeploymentAssets(
+        context.env,
+        context.get('db'),
         projectId,
-        new Set(unverifiedHashes),
+        preDeployment.id,
+        incomingAssetManifest,
+        approvedCheck,
       );
-      for (const hash of unverifiedHashes) {
-        const object = foundAssets.get(hash);
-        if (!object || object.size !== declaredSizeByHash.get(hash)) {
-          missingHashes.push(hash);
-        }
-      }
-      if (missingHashes.length > 0) {
-        const cap = 10;
-        const sample = missingHashes.slice(0, cap);
-        const more = missingHashes.length > cap ? ` (+${missingHashes.length - cap} more)` : '';
+      if (admission.differs) {
         emit({
           event: 'error',
-          message:
-            `${missingHashes.length} declared asset hash${missingHashes.length === 1 ? '' : 'es'} not found in R2: ${sample.join(', ')}${more}. ` +
-            `Upload may have been skipped, or presigned URLs may have expired (10 min TTL). Re-run preflight + upload-urls.`,
+          message: 'Uploaded asset differs from the artifact approved on Void.',
           step: currentStep,
         });
         return;
       }
+      if (admission.missing) {
+        const cap = 10;
+        const { missing } = admission;
+        const sample = missing.slice(0, cap);
+        const more = missing.length > cap ? ` (+${missing.length - cap} more)` : '';
+        emit({
+          event: 'error',
+          message:
+            `${missing.length} declared asset hash${missing.length === 1 ? '' : 'es'} not found in storage: ${sample.join(', ')}${more}. ` +
+            `The upload may have been skipped, or its presigned URLs expired (${UPLOAD_URL_TTL_SECONDS / 60} minute lifetime). Deploy again.`,
+          step: currentStep,
+        });
+        return;
+      }
+      admittedAssetLocations = admission.locations;
 
-      if (context.get('oauthApproval')) {
-        // An app's declared digest is a commitment, not proof of the uploaded
-        // bytes. Verify BLAKE3 rather than trusting MD5 or object metadata.
-        // Its signed PUTs are conditional, so it cannot change verified bytes.
+      if (approvedCheck) {
+        // Assets the project had already stored were not read at admission.
+        // Verify BLAKE3 rather than trusting MD5 or object metadata. A key
+        // names its bytes (signed SHA-256, conditional PUT) and its layout,
+        // so a segment read at admission needs no second read.
+        const unchecked = Object.fromEntries(
+          Object.entries(incomingAssetManifest).filter(
+            ([, entry]) =>
+              !approvedCheck.verified.has(admission.locations.get(entry.hash)?.key ?? ''),
+          ),
+        );
         const verified = await verifyApprovedAssets({
           bucket: context.env.STATIC_ASSETS_R2,
-          projectId,
-          manifest: incomingAssetManifest,
-          declaredSizeByHash,
+          locations: admission.locations,
+          manifest: unchecked,
           budget: execution?.budget.uploads,
         });
         if (!verified) {
@@ -727,14 +606,16 @@ export async function runDeploymentPipeline(input: {
 
       if (!hasWorkerFiles && currentLiveDeployment && currentLiveDeployment.status === 'live') {
         const sameManifest = currentLiveDeployment.manifest === finalManifestRaw;
-        const sameAssets = equalAssetManifests(
-          incomingAssetManifest,
-          parseAssetManifest(currentLiveDeployment.asset_hashes),
-        );
-        const sameScopedAssets = declaredHashes.every(
-          (hash) => activeR2Sizes.get(hash) === declaredSizeByHash.get(hash),
-        );
-        if (sameManifest && sameAssets && sameScopedAssets) {
+        // Admission found every asset stored, so equal indexes serve equal bytes.
+        // A deployment from before segments may serve assets from KV or an
+        // unscoped store, so redeploying it always writes a new index.
+        const sameAssets =
+          currentLiveDeployment.asset_index !== null &&
+          currentLiveDeployment.asset_index ===
+            (await encodeDeploymentAssetIndex(
+              buildDeploymentAssetIndex(incomingAssetManifest, admission.locations),
+            ).then(({ digest }) => digest));
+        if (sameManifest && sameAssets) {
           projectDomains ??= await getDomainsByProjectId(context.get('db'), projectId);
           const urls = projectPublicUrls(context.env, project, projectDomains);
           emit({ event: 'start', deploymentId: currentLiveDeployment.id });
@@ -899,6 +780,12 @@ export async function runDeploymentPipeline(input: {
             markPhase,
             project,
             putTrackedRouting,
+            get wfpMirroredManifestDeploymentId() {
+              return wfpMirroredManifestDeploymentId;
+            },
+            set wfpMirroredManifestDeploymentId(value: string | null) {
+              wfpMirroredManifestDeploymentId = value;
+            },
             get routingSwitched() {
               return routingSwitched;
             },
@@ -925,7 +812,7 @@ export async function runDeploymentPipeline(input: {
               cutoverCommitted = value;
             },
             dispatchNamespace,
-            deleteAssetHashesWithProjectFence,
+            assetLocations: admittedAssetLocations,
             evictStoredWorkerBundle,
             get orphanSweepAfterResponse() {
               return orphanSweepAfterResponse;
@@ -933,7 +820,6 @@ export async function runDeploymentPipeline(input: {
             set orphanSweepAfterResponse(value: (() => Promise<void>) | null) {
               orphanSweepAfterResponse = value;
             },
-            sweepAssetOrphansWithProjectFence,
             projectDomains,
             finishOrphanSweep,
           });
@@ -967,6 +853,7 @@ export async function runDeploymentPipeline(input: {
           assetManifest,
           logger,
           assetsByHash,
+          assetLocations: admittedAssetLocations,
           incomingAssetManifest,
           get wfpMirroredManifestDeploymentId() {
             return wfpMirroredManifestDeploymentId;
@@ -1098,15 +985,12 @@ export async function runDeploymentPipeline(input: {
             cutoverCommitted = value;
           },
           planLimits,
-          assetManifest,
-          deleteAssetHashesWithProjectFence,
           get orphanSweepAfterResponse() {
             return orphanSweepAfterResponse;
           },
           set orphanSweepAfterResponse(value: (() => Promise<void>) | null) {
             orphanSweepAfterResponse = value;
           },
-          sweepAssetOrphansWithProjectFence,
           projectDomains,
           workerFiles,
           originalSources,

@@ -254,9 +254,10 @@ export async function getR2Object(
   bucket: Pick<R2Bucket, 'get'>,
   key: string,
   signal: AbortSignal | undefined,
+  options?: R2GetOptions,
 ): Promise<R2ObjectBody | null> {
   signal?.throwIfAborted();
-  const pending = bucket.get(key);
+  const pending = options ? bucket.get(key, options) : bucket.get(key);
   if (!signal) {
     return pending;
   }

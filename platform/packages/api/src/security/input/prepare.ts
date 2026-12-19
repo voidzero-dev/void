@@ -17,8 +17,14 @@ import { mapPool, readBytes } from '@void/deploy-core/async';
  */
 import { and, desc, eq, isNotNull, ne } from 'drizzle-orm';
 import { SCAN_INPUT_LIMITS } from '../../../../security-scanner/src/runner/limits.ts';
+import {
+  assetIndexLocations,
+  readDeploymentAssetIndex,
+} from '../../asset-segments/deployment-index.ts';
+import { readAssetBytes } from '../../asset-segments/reader.ts';
 import { R2_CALLS_AWAITING_HEADERS } from '../../concurrency.ts';
 import type { Db } from '../../db.ts';
+import { StaticAssetDisappearedError } from '../../deploy/serving-assets.ts';
 import type { ApiEnv } from '../../env.ts';
 import { loadStoredWorkerModules } from '../../provisioning/durable-objects.ts';
 import { deploymentOperations, deployments } from '../../schema.ts';
@@ -259,6 +265,7 @@ async function loadContext(db: Db, scanId: string, attempt: number) {
       commit: deployments.commit,
       manifest: deployments.manifest,
       assetHashes: deployments.asset_hashes,
+      assetIndex: deployments.asset_index,
       bundleStored: deployments.bundle_stored,
     })
     .from(securityScans)
@@ -286,6 +293,7 @@ async function loadContext(db: Db, scanId: string, attempt: number) {
     commit: row.commit ?? null,
     manifest: row.manifest ?? null,
     assetHashes: row.assetHashes ?? null,
+    assetIndex: row.assetIndex ?? null,
     bundleStored: row.bundleStored ?? false,
   };
 }
@@ -740,7 +748,7 @@ function parseAssetHashes(text: string | null): Array<SecurityAssetEntry> {
   }
 }
 
-async function readAsset(
+async function readLegacyAsset(
   env: SecurityInputEnv,
   projectId: string,
   hash: string,
@@ -755,15 +763,106 @@ async function readAsset(
   return stored ? decoder.decode(stored) : null;
 }
 
+/**
+ * The scanned deployment's assets, and a reader for their text. A text gone
+ * from storage is left out, and the scan counts its asset as unread.
+ */
+type SecurityHeadAssets = Readonly<{
+  entries: ReadonlyArray<SecurityAssetEntry>;
+  read: (hashes: ReadonlyArray<string>, signal?: AbortSignal) => Promise<Map<string, string>>;
+}>;
+
+/**
+ * A deployment with an asset index (design doc 0107) reads through the segment
+ * reader; an older one lists its assets in `asset_hashes`, each in its own object.
+ */
+function decodeAssetTexts(bytes: Map<string, Uint8Array>): Map<string, string> {
+  return new Map([...bytes].map(([hash, value]) => [hash, decoder.decode(value)]));
+}
+
+async function loadSecurityHeadAssets(
+  env: SecurityInputEnv,
+  scan: Readonly<{
+    projectId: string;
+    deploymentId: string;
+    assetIndex: string | null;
+    assetHashes: string | null;
+  }>,
+): Promise<SecurityHeadAssets> {
+  const { projectId } = scan;
+  if (scan.assetIndex === null) {
+    return {
+      entries: parseAssetHashes(scan.assetHashes),
+      read: async (hashes, signal) => {
+        const texts = new Map<string, string>();
+        await mapPool(
+          hashes,
+          async (hash, _index, reads) => {
+            const text = await readLegacyAsset(env, projectId, hash, reads);
+            if (text !== null) {
+              texts.set(hash, text);
+            }
+          },
+          { concurrency: R2_CALLS_AWAITING_HEADERS, signal },
+        );
+        return texts;
+      },
+    };
+  }
+  const index = await readDeploymentAssetIndex(
+    env.STATIC_ASSETS_R2,
+    projectId,
+    scan.deploymentId,
+    scan.assetIndex,
+  );
+  const locations = assetIndexLocations(index);
+  const readOne = async (hash: string, signal?: AbortSignal) => {
+    try {
+      return decodeAssetTexts(
+        await readAssetBytes(env.STATIC_ASSETS_R2, locations, [hash], signal),
+      );
+    } catch (error) {
+      if (error instanceof StaticAssetDisappearedError) {
+        return new Map<string, string>();
+      }
+      throw error;
+    }
+  };
+  return {
+    // Deploy-local files are written per deployment, not into segments.
+    entries: index.files.flatMap(([path, hash, size, segment]) =>
+      segment < 0 ? [] : [{ path, hash, size }],
+    ),
+    read: async (hashes, signal) => {
+      try {
+        return decodeAssetTexts(
+          await readAssetBytes(env.STATIC_ASSETS_R2, locations, hashes, signal),
+        );
+      } catch (error) {
+        if (!(error instanceof StaticAssetDisappearedError)) {
+          throw error;
+        }
+        // One segment is gone: read the rest one at a time, so only its assets go unread.
+        const texts = new Map<string, string>();
+        for (const hash of hashes) {
+          for (const [found, text] of await readOne(hash, signal)) {
+            texts.set(found, text);
+          }
+        }
+        return texts;
+      }
+    },
+  };
+}
+
 /** The text assets this scan reads, backlog ones first; the rest are `unread` (backlog). */
 async function loadAssets(
-  env: SecurityInputEnv,
-  projectId: string,
-  head: ReadonlyArray<SecurityAssetEntry>,
+  headAssets: SecurityHeadAssets,
   base: ReadonlyMap<string, string> | null,
   backlog: ReadonlyArray<string>,
   signal: AbortSignal | undefined,
 ): Promise<{ assets: Array<SecurityInputAsset>; unread: Array<string> }> {
+  const head = headAssets.entries;
   const waiting = new Set(backlog);
   const wanted = new Map<string, SecurityAssetEntry>();
   for (const asset of changedTextAssets(head, null)) {
@@ -775,7 +874,7 @@ async function loadAssets(
   for (const asset of changedTextAssets(head, base)) {
     wanted.set(asset.path, asset);
   }
-  // Chosen by their recorded sizes, then read `R2_CALLS_AWAITING_HEADERS` at a time. One gone from
+  // Chosen by their recorded sizes, then read together. One gone from
   // storage, or larger than recorded past the limit, is `unread` and the next scan retries it.
   const list = [...wanted.values()];
   const chosen = new Set<SecurityAssetEntry>();
@@ -786,19 +885,15 @@ async function loadAssets(
       declared += asset.size;
     }
   }
-  const texts = new Map<SecurityAssetEntry, string | null>();
-  await mapPool(
-    [...chosen],
-    async (asset, _index, reads) => {
-      texts.set(asset, await readAsset(env, projectId, asset.hash, reads));
-    },
-    { concurrency: R2_CALLS_AWAITING_HEADERS, signal },
+  const texts = await headAssets.read(
+    [...chosen].map((asset) => asset.hash),
+    signal,
   );
   const assets: Array<SecurityInputAsset> = [];
   const unread: Array<string> = [];
   let bytes = 0;
   for (const asset of list) {
-    const text = texts.get(asset) ?? null;
+    const text = chosen.has(asset) ? (texts.get(asset.hash) ?? null) : null;
     if (text === null || bytes + utf8Length(text) > MAX_ASSET_BYTES_READ) {
       unread.push(asset.path);
       continue;
@@ -816,14 +911,13 @@ const bare = (path: string) => (path.startsWith('/') ? path.slice(1) : path);
  * once. Maps over the limits, or gone from storage, are counted in `unread`.
  */
 async function loadClientSources(
-  env: SecurityInputEnv,
-  projectId: string,
-  head: ReadonlyArray<SecurityAssetEntry>,
+  headAssets: SecurityHeadAssets,
   assets: ReadonlyArray<SecurityInputAsset>,
   /** Bytes the read set has left after modules and assets: sources past it are never sent. */
   budget: number,
   signal: AbortSignal | undefined,
 ): Promise<{ sources: Array<SecurityClientSource>; unread: number }> {
+  const head = headAssets.entries;
   const maps = new Map<string, SecurityAssetEntry>();
   for (const entry of head) {
     if (entry.path.endsWith('.map')) {
@@ -872,7 +966,7 @@ async function loadClientSources(
         continue;
       }
       signal?.throwIfAborted();
-      const text = await readAsset(env, projectId, entry.hash);
+      const text = (await headAssets.read([entry.hash], signal)).get(entry.hash) ?? null;
       if (text === null) {
         unread++;
         continue;
@@ -905,9 +999,7 @@ async function loadClientSources(
  * hits are kept. `unsearched` ones stay out of the asset index, so the next scan retries.
  */
 async function searchLargeAssets(
-  env: SecurityInputEnv,
-  projectId: string,
-  head: ReadonlyArray<SecurityAssetEntry>,
+  headAssets: SecurityHeadAssets,
   base: ReadonlyMap<string, string> | null,
   secrets: ReadonlyArray<SecuritySecret>,
   signal: AbortSignal | undefined,
@@ -923,7 +1015,7 @@ async function searchLargeAssets(
   const redactor = createSecurityRedactor(secrets);
   let files = 0;
   let bytes = 0;
-  for (const asset of changedTextAssets(head, base, true)) {
+  for (const asset of changedTextAssets(headAssets.entries, base, true)) {
     if (
       files >= MAX_SEARCHED_ASSETS ||
       asset.size > MAX_SEARCHED_ASSET_BYTES ||
@@ -934,7 +1026,7 @@ async function searchLargeAssets(
     }
     // One at a time: each may be 8 MB, and the isolate holds every read in memory.
     signal?.throwIfAborted();
-    const text = await readAsset(env, projectId, asset.hash);
+    const text = (await headAssets.read([asset.hash], signal)).get(asset.hash) ?? null;
     if (text === null) {
       unsearched.add(asset.path);
       continue;
@@ -1037,10 +1129,8 @@ export async function prepareSecurityScanInputFiles(
   });
   const diffBase = tier.tier === 'full' ? null : baseSnapshot;
   const batch = securityBatchCaps(await countSecurityBatchMisses(db, scan.projectId, scan.id));
-  const headAssets = parseAssetHashes(scan.assetHashes);
+  const headAssets = await loadSecurityHeadAssets(env, scan);
   const { assets, unread: unreadAssets } = await loadAssets(
-    env,
-    scan.projectId,
     headAssets,
     diffBase?.assets ?? null,
     backlog,
@@ -1101,14 +1191,7 @@ export async function prepareSecurityScanInputFiles(
   signal?.throwIfAborted();
   const secrets = await loadSecuritySecrets(env, db, scan.projectId);
   // M31: text assets too big to read are still searched for the stored secret values.
-  const large = await searchLargeAssets(
-    env,
-    scan.projectId,
-    headAssets,
-    diffBase?.assets ?? null,
-    secrets,
-    signal,
-  );
+  const large = await searchLargeAssets(headAssets, diffBase?.assets ?? null, secrets, signal);
   // M31: a rescan that asked for the client asset pass (a full scan: every text asset).
   const clientAssets =
     scan.coverageNotes.includes(SECURITY_CLIENT_ASSETS_NOTE) && tier.tier === 'full';
@@ -1118,8 +1201,6 @@ export async function prepareSecurityScanInputFiles(
     const sources = (bundle.value ??= bundleSources(head.files, main));
     const used = textBytes(sources.files) + textBytes(assets);
     client = await loadClientSources(
-      env,
-      scan.projectId,
       headAssets,
       assets,
       Math.max(0, SECURITY_INPUT_MAX_BYTES - used),
@@ -1197,7 +1278,7 @@ export async function prepareSecurityScanInputFiles(
     versionOneJson('files', Object.fromEntries(built.neverSent)),
   );
   // Assets not read (or, too big, not searched) stay out, so the next scan sees them as changed.
-  const indexed = headAssets.filter(
+  const indexed = headAssets.entries.filter(
     (asset) => !built.unscannedAssets.has(asset.path) && !large.unsearched.has(asset.path),
   );
   const assetIndex = Object.fromEntries(indexed.map((asset) => [asset.path, asset.hash]));

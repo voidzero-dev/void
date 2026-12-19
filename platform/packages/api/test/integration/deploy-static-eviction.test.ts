@@ -26,6 +26,7 @@ import {
   mockCfApi,
   cfSuccess,
   readAllEvents,
+  stageUploadedAsset,
 } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
 
@@ -78,6 +79,7 @@ describe('static deploy retention eviction', () => {
         })),
       );
       const bHash = hash('b0b');
+      // B's object predates asset segments; the deploy's backfill registers it.
       await env.STATIC_ASSETS_R2.put(`assets/${project.id}/${bHash}`, new Uint8Array([1]).buffer);
       await env.db.insert(deployments).values([
         {
@@ -119,21 +121,12 @@ describe('static deploy retention eviction', () => {
           return del(key);
         });
       }
-      // Age B's bytes past the pending-upload protection window.
       const bKey = `assets/${project.id}/${bHash}`;
-      const head = env.STATIC_ASSETS_R2.head.bind(env.STATIC_ASSETS_R2);
-      vi.spyOn(env.STATIC_ASSETS_R2, 'head').mockImplementation(async (key: string) => {
-        const object = await head(key);
-        if (object && key === bKey) {
-          Object.defineProperty(object, 'uploaded', { value: new Date(0) });
-        }
-        return object;
-      });
       vi.spyOn(console, 'warn').mockImplementation(() => {});
 
       const newHash = hash('c0c');
       const bytes = new TextEncoder().encode('x');
-      await env.STATIC_ASSETS_R2.put(`assets/${project.id}/${newHash}`, bytes.buffer);
+      await stageUploadedAsset(env, project.id, newHash, bytes);
       const res = await app.fetch(
         new Request(`http://localhost/projects/${project.id}/deploy`, {
           method: 'POST',
@@ -153,6 +146,7 @@ describe('static deploy retention eviction', () => {
       expect(events.find((e) => e.event === 'done')).toMatchObject({ assets: 1 });
       expect(dispatchDeletes).toContain('user-' + project.slug + '-dpl_evict_b');
       expect(await env.ROUTING.get('manifest:dpl_evict_b')).toBeNull();
+      // Once B is evicted no protected deployment reads its segment.
       expect(await env.STATIC_ASSETS_R2.head(bKey)).toBeNull();
       if (mode === 'bad-json') {
         expect(await env.ROUTING.get('manifest:dpl_evict_a')).toBeNull();

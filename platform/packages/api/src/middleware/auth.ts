@@ -31,6 +31,7 @@ import { deploymentOperations, oauthRequests, projects, users } from '../schema.
  *   - `GET  /projects/:id/security`            deploy notice (counts and F-ids only, spec §11.1)
  *   - `POST /projects/:id/deploy/preflight`    asset preflight
  *   - `POST /projects/:id/deploy/upload-urls`  presigned R2 PUT URLs
+ *   - `POST /projects/:id/deploy/asset-segment-urls` presigned asset segment PUTs
  *   - `POST /projects/:id/deploy/worker-upload-urls` presigned Worker module PUTs
  *   - `POST /projects/:id/deploy`              manifest finalize
  *
@@ -50,6 +51,7 @@ const DEPLOY_ROUTES: ReadonlyArray<CredentialRoute> = [
   { method: 'GET', segments: ['projects', null, 'security'] },
   { method: 'POST', segments: ['projects', null, 'deploy', 'preflight'] },
   { method: 'POST', segments: ['projects', null, 'deploy', 'upload-urls'] },
+  { method: 'POST', segments: ['projects', null, 'deploy', 'asset-segment-urls'] },
   { method: 'POST', segments: ['projects', null, 'deploy', 'worker-upload-urls'] },
   { method: 'POST', segments: ['projects', null, 'deploy'] },
 ];
@@ -58,6 +60,7 @@ const DEPLOY_ROUTES: ReadonlyArray<CredentialRoute> = [
 const PUBLISH_ROUTES: ReadonlyArray<CredentialRoute> = [
   { method: 'GET', segments: ['projects', null] },
   { method: 'POST', segments: ['projects', null, 'deploy', 'upload-urls'] },
+  { method: 'POST', segments: ['projects', null, 'deploy', 'asset-segment-urls'] },
   { method: 'POST', segments: ['projects', null, 'deploy'] },
   { method: 'GET', segments: ['projects', null, 'deployments', ':deploymentId', 'events'] },
 ];

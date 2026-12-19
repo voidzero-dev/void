@@ -1,4 +1,5 @@
 import { and, eq } from 'drizzle-orm';
+import { deleteDeploymentAssetIndex } from '../asset-segments/deployment-index.ts';
 import { deleteWorkerBundle } from '../assets.ts';
 import { deleteDispatchScript } from '../cf-api.ts';
 import { platformCloudflareApi } from '../cloudflare-client.ts';
@@ -20,13 +21,13 @@ import { clearIsrCache } from './cache.ts';
 
 type RetiredDeploymentStep =
   | 'dispatch_script'
-  | 'routing_manifest'
+  | 'asset_index'
   | 'sandbox_container'
   | 'worker_bundle';
 
 /**
- * Remove what a deployment that can no longer be rolled back to leaves behind, except its assets
- * and page cache. Each step runs even when another failed; `failed` hears about each failure.
+ * Remove what a deployment that can no longer be rolled back to leaves behind, except its page
+ * cache and what other deployments may share: asset segments and Worker modules. Each step runs even when another failed; `failed` hears about each failure.
  */
 export async function removeRetiredDeployment(
   env: ApiEnv['Bindings'],
@@ -50,7 +51,7 @@ export async function removeRetiredDeployment(
       getProjectDeploymentWorkerName(project.slug, retired.id),
     ),
   );
-  await attempt('routing_manifest', () => env.ROUTING.delete(`manifest:${retired.id}`));
+  await attempt('asset_index', () => deleteDeploymentAssetIndex(env, db, project.id, retired.id));
   await attempt('sandbox_container', async () => {
     const manifest = retired.manifest ? (JSON.parse(retired.manifest) as DeployManifest) : null;
     const sandbox = manifest?.sandbox;
@@ -86,8 +87,7 @@ export async function removeRetiredDeployment(
   // remove the bundle prefix even when no release snapshot was stored.
   await attempt('worker_bundle', async () => {
     await deleteWorkerBundle(env.STATIC_ASSETS_R2, project.id, retired.id);
-    // Stored history protects its migrated asset copy until the bundle is
-    // actually gone. The next asset orphan sweep can then collect those bytes.
+    // A stored bundle protects its asset segments and Worker modules, so say it is gone only once it is.
     await db
       .update(deployments)
       .set({ bundle_stored: false })
@@ -116,8 +116,9 @@ export function retiredDeploymentCleanupJob(
 }
 
 /**
- * Run a `retired-deployment` job. Its assets go with the next deploy's orphan sweep, or with the
- * project on a plan without a retention limit, where deploys sweep nothing.
+ * Run a `retired-deployment` job. The asset segments and Worker modules only it used go when the
+ * next deploy collects them, or with the project on a plan without a retention limit, where
+ * Worker deploys collect nothing.
  */
 export async function runRetiredDeploymentCleanup(
   env: ApiEnv['Bindings'],

@@ -34,7 +34,10 @@ function parseManifest(deployment: Pick<Deployment, 'manifest'> | null): DeployM
 }
 
 /** The deployments bound to a class's lasting storage. */
-function boundTo(className: string, candidates: ReadonlyArray<Deployment>): Array<Deployment> {
+function boundTo<T extends Pick<Deployment, 'manifest'>>(
+  className: string,
+  candidates: ReadonlyArray<T>,
+): Array<T> {
   return candidates.filter((candidate) =>
     parseManifest(candidate)?.durableObjects?.bindings.some(
       (binding) => binding.className === className,

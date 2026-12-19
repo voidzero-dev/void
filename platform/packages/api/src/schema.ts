@@ -441,6 +441,10 @@ export const projects = pgTable(
     // Visit analytics switch. Dispatch reads the ROUTING KV marker
     // `project-analytics-off:<id>`, which mirrors this column when it is false.
     analytics_enabled: boolean('analytics_enabled').notNull().default(true),
+    // When the assets its protected deployments list in `asset_hashes` were
+    // registered as segments (design doc 0107). Asset GC skips the project
+    // until then, since it would not know those objects are in use.
+    asset_locations_backfilled_at: timestamp('asset_locations_backfilled_at', { mode: 'string' }),
     created_at: timestamp('created_at', { mode: 'string' }).notNull().defaultNow(),
   },
   (table) => [
@@ -844,7 +848,14 @@ export const deployments = pgTable(
       .default(0)
       .$default(() => 4),
     error_message: text('error_message'),
+    // Path → asset entry JSON of deployments from before asset segments.
+    // Read-only: new deployments write `asset_index` instead (design doc 0107).
     asset_hashes: text('asset_hashes'),
+    // SHA-256 of the deployment's immutable asset index object, and its
+    // totals, so history never loads the index itself.
+    asset_index: text('asset_index'),
+    asset_count: integer('asset_count'),
+    asset_bytes: bigint('asset_bytes', { mode: 'number' }),
     created_at: timestamp('created_at', { mode: 'string' }).notNull().defaultNow(),
     updated_at: timestamp('updated_at', { mode: 'string' }).notNull().defaultNow(),
     deployed_at: timestamp('deployed_at', { mode: 'string' }),
@@ -864,6 +875,64 @@ export const deployments = pgTable(
     index('idx_deployments_project_id').on(table.project_id, table.created_at),
     index('idx_deployments_project_status').on(table.project_id, table.status),
     index('idx_deployments_created_id').on(table.created_at, table.id),
+  ],
+);
+
+/**
+ * One R2 object of asset bytes (design doc 0107): a segment the CLI uploaded
+ * under `asset-segments/{projectId}/{sha256}.{layout}`, or a per-asset object from an
+ * older CLI under `assets/{projectId}/{hash}`. Presigning creates the row as
+ * `pending` until `expires_at`; admission marks it `stored` once R2 has it.
+ */
+export const assetSegments = pgTable(
+  'asset_segments',
+  {
+    id: text('id').primaryKey(),
+    project_id: text('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'cascade' }),
+    key: text('key').notNull(),
+    size: bigint('size', { mode: 'number' }).notNull(),
+    state: text('state').notNull().$type<'pending' | 'stored'>(),
+    expires_at: timestamp('expires_at', { mode: 'string' }),
+    stored_at: timestamp('stored_at', { mode: 'string' }),
+    created_at: timestamp('created_at', { mode: 'string' }).notNull().defaultNow(),
+  },
+  (table) => [uniqueIndex('idx_asset_segments_project_key').on(table.project_id, table.key)],
+);
+
+/** Where an asset's bytes are inside a segment. A hash may live in several. */
+export const assetLocations = pgTable(
+  'asset_locations',
+  {
+    segment_id: text('segment_id')
+      .notNull()
+      .references(() => assetSegments.id, { onDelete: 'cascade' }),
+    project_id: text('project_id').notNull(),
+    hash: text('hash').notNull(),
+    offset: bigint('offset', { mode: 'number' }).notNull(),
+    size: bigint('size', { mode: 'number' }).notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.segment_id, table.hash] }),
+    index('idx_asset_locations_project_hash').on(table.project_id, table.hash),
+  ],
+);
+
+/** The segments a deployment reads. Asset GC keeps any a protected deployment reads. */
+export const deploymentSegments = pgTable(
+  'deployment_segments',
+  {
+    deployment_id: text('deployment_id')
+      .notNull()
+      .references(() => deployments.id, { onDelete: 'cascade' }),
+    segment_id: text('segment_id')
+      .notNull()
+      .references(() => assetSegments.id, { onDelete: 'cascade' }),
+  },
+  (table) => [
+    primaryKey({ columns: [table.deployment_id, table.segment_id] }),
+    index('idx_deployment_segments_segment').on(table.segment_id),
   ],
 );
 

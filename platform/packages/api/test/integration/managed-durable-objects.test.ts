@@ -104,6 +104,7 @@ import {
   readAllEvents,
   setupEnv,
   skipOrphanSweepDelay,
+  stageUploadedAsset,
   teardownEnv,
   retryAssetUploadsAtOnce,
   trackHeldAssetBytes,
@@ -3988,7 +3989,7 @@ describe('managed native Durable Objects', () => {
 
   it('refreshes script-scoped assets when publishing and rolling back class code', async () => {
     const hash = assetHash(new Uint8Array([1]), '/app.js');
-    await env.STATIC_ASSETS_R2.put(`assets/${project.id}/${hash}`, new Uint8Array([1]));
+    await stageUploadedAsset(env, project.id, hash, new Uint8Array([1]));
     const assetManifest = { '/app.js': { blake3: hash, md5: 'b'.repeat(32), size: 1 } };
     const first = await deploy('one', [binding], {}, assetManifest);
     expect(first.id).toBeDefined();
@@ -4015,7 +4016,7 @@ describe('managed native Durable Objects', () => {
     for (let index = 0; index < 4; index++) {
       const bytes = new Uint8Array([index]);
       const hash = assetHash(bytes, `/asset-${index}.js`);
-      await env.STATIC_ASSETS_R2.put(`assets/${project.id}/${hash}`, bytes);
+      await stageUploadedAsset(env, project.id, hash, bytes);
       assetManifest[`/asset-${index}.js`] = { blake3: hash, md5: 'b'.repeat(32), size: 1 };
     }
     const first = await deploy('one', classes, {}, assetManifest);
@@ -4077,7 +4078,7 @@ describe('managed native Durable Objects', () => {
     for (let index = 0; index < 4 * R2_CALLS_AWAITING_HEADERS; index++) {
       const hash = assetHash(new Uint8Array([index]), `/asset-${index}.js`);
       keys.push(`assets/${project.id}/${hash}`);
-      await env.STATIC_ASSETS_R2.put(`assets/${project.id}/${hash}`, new Uint8Array([index]));
+      await stageUploadedAsset(env, project.id, hash, new Uint8Array([index]));
       assetManifest[`/asset-${index}.js`] = { blake3: hash, md5: 'b'.repeat(32), size: 1 };
     }
     const first = await deploy('one', [binding], {}, assetManifest);
@@ -4129,7 +4130,7 @@ describe('managed native Durable Objects', () => {
       for (let index = 0; index < 10; index++) {
         const bytes = new Uint8Array(assetSize).fill(index);
         const hash = assetHash(bytes, `/asset-${index}.js`);
-        await env.STATIC_ASSETS_R2.put(`assets/${project.id}/${hash}`, bytes);
+        await stageUploadedAsset(env, project.id, hash, bytes);
         assetManifest[`/asset-${index}.js`] = {
           blake3: hash,
           md5: 'b'.repeat(32),
@@ -4160,7 +4161,7 @@ describe('managed native Durable Objects', () => {
   it('fails a host restore on an asset that differs from its hash and keeps the object', async () => {
     const hash = assetHash(new Uint8Array([1]), '/app.js');
     const key = `assets/${project.id}/${hash}`;
-    await env.STATIC_ASSETS_R2.put(key, new Uint8Array([1]));
+    await stageUploadedAsset(env, project.id, hash, new Uint8Array([1]));
     const assetManifest = { '/app.js': { blake3: hash, md5: 'b'.repeat(32), size: 1 } };
     const first = await deploy('one', [binding], {}, assetManifest);
     await deploy('two', [binding], {}, assetManifest);
@@ -4185,7 +4186,7 @@ describe('managed native Durable Objects', () => {
 
   it('ends a restored host’s asset reads at the release deadline', async () => {
     const hash = assetHash(new Uint8Array([1]), '/app.js');
-    await env.STATIC_ASSETS_R2.put(`assets/${project.id}/${hash}`, new Uint8Array([1]));
+    await stageUploadedAsset(env, project.id, hash, new Uint8Array([1]));
     const assetManifest = { '/app.js': { blake3: hash, md5: 'b'.repeat(32), size: 1 } };
     const first = await deploy('one', [binding], {}, assetManifest);
     await deploy('two', [binding], {}, assetManifest);
@@ -4228,7 +4229,7 @@ describe('managed native Durable Objects', () => {
     const hash = assetHash(new Uint8Array([1]), '/asset.js');
     const key = `assets/${project.id}/${hash}`;
     const manifest = { '/asset.js': { blake3: hash, md5: 'b'.repeat(32), size: 1 } };
-    await env.STATIC_ASSETS_R2.put(key, new Uint8Array([1]));
+    await stageUploadedAsset(env, project.id, hash, new Uint8Array([1]));
     const first = await deploy('first', [binding], {}, manifest);
     await deploy('two', [binding], {}, manifest);
     const r2 = env.STATIC_ASSETS_R2;
@@ -4272,7 +4273,7 @@ describe('managed native Durable Objects', () => {
     // Fill the pool, so every other read is in flight when one fails.
     for (let index = 0; index < R2_CALLS_AWAITING_HEADERS; index++) {
       const hash = assetHash(new Uint8Array([index]), `/asset-${index}.js`);
-      await env.STATIC_ASSETS_R2.put(`assets/${project.id}/${hash}`, new Uint8Array([index]));
+      await stageUploadedAsset(env, project.id, hash, new Uint8Array([index]));
       assetManifest[`/asset-${index}.js`] = { blake3: hash, md5: 'b'.repeat(32), size: 1 };
     }
     const first = await deploy('one', [binding], {}, assetManifest);
