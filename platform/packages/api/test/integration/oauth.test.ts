@@ -1,4 +1,7 @@
 import { createHash } from 'node:crypto';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createDeployArtifact } from '@void/deploy-core';
 import { eq, isNull, sql } from 'drizzle-orm';
 import {
@@ -12,6 +15,7 @@ import {
   expect,
   vi,
 } from 'vite-plus/test';
+import { prepareDeployArtifact } from 'void/deploy';
 import { aiLoggingKey, PLAN_AI_LOGGING_SETTING } from '../../src/ai-logging-policy.ts';
 import { computeAssetHash } from '../../src/assets.ts';
 import { importLegacyAuthentication } from '../../src/auth/configuration.ts';
@@ -54,6 +58,7 @@ import {
   presignedKey,
   putPresigned,
   readAllEvents,
+  skipOrphanSweepDelay,
   startTestSession,
 } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
@@ -232,7 +237,11 @@ async function publishApproval(profile: string, slug: string, prepared = artifac
     headers: { Cookie: '__Host-void_oauth_user=' + user.jwt },
   });
   expect(opened.status).toBe(200);
-  return { id, cookie: cookies(opened) + '; __Host-void_oauth_user=' + user.jwt };
+  return {
+    id,
+    cookie: cookies(opened) + '; __Host-void_oauth_user=' + user.jwt,
+    html: await opened.text(),
+  };
 }
 
 /** Approve publishing `prepared` and return the app's deploy credentials. */
@@ -244,6 +253,7 @@ async function approvedHeaders(profile: string, slug: string, prepared: typeof a
   ).json<{ access_token: string }>();
   return {
     flowId: flow.id,
+    html: flow.html,
     headers: { Authorization: 'Bearer ' + access, 'Content-Type': 'application/json' },
   };
 }
@@ -1229,6 +1239,115 @@ describe('registered OAuth applications', () => {
     expect(await rejected.json()).toMatchObject({
       error: 'invalid_request',
       error_description: expect.stringContaining('void platform upgrade'),
+    });
+  });
+  it('publishes prepared void/live and Sandbox apps, including a changed live class', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-prepared-live-'));
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
+    const image = `registry.cloudflare.com/account/code-sandbox@sha256:${'a'.repeat(64)}`;
+    await mkdir(join(root, 'routes'));
+    await mkdir(join(root, 'dist/server'), { recursive: true });
+    await mkdir(join(root, 'dist/client'), { recursive: true });
+    await writeFile(
+      join(root, 'routes/feed.ts'),
+      "import { defineLiveStream } from 'void/live'; export const feed = defineLiveStream({ id: 'feed' }); export const GET = () => feed;",
+    );
+    await writeFile(
+      join(root, 'routes/run.ts'),
+      "import { getSandbox } from 'void/sandbox'; export const GET = (c) => getSandbox(c.env);",
+    );
+    const configure = (cloudflare?: object) =>
+      writeFile(
+        join(root, 'void.config.ts'),
+        `export default ${JSON.stringify({ sandbox: { image: './Dockerfile', platformImage: image }, cloudflare })};`,
+      );
+    await configure();
+    await writeFile(
+      join(root, 'dist/server/index.js'),
+      "export class VoidLiveStreamDurableObject {} export class SandboxV1 {} export default { fetch() { return new Response('ok') } }",
+    );
+    await writeFile(
+      join(root, 'dist/server/wrangler.json'),
+      JSON.stringify({ main: 'index.js', compatibility_date: '2026-10-08' }),
+    );
+    await writeFile(join(root, 'dist/client/index.html'), '<h1>Live</h1>');
+    const { token } = await connect();
+    const project = await createTestProject(env.db, user.id, 'live-sandbox-app');
+    const cf = mockCfApi();
+    skipOrphanSweepDelay();
+    async function publish() {
+      const { artifact: prepared, assets } = await prepareDeployArtifact(root);
+      const { headers, flowId, html } = await approvedHeaders(
+        token.access_token,
+        project.slug,
+        prepared,
+      );
+      expect(html).toContain('Resources: sandbox, live.');
+      const { segment, bytes } = packSegment(
+        Object.entries(prepared.assetManifest).map(([path, entry]) => ({
+          path,
+          hash: entry.blake3,
+          bytes: Uint8Array.from(atob(assets[path]), (char) => char.charCodeAt(0)),
+        })),
+      );
+      const upload = await signSegment(project.id, headers, segment);
+      expect((await putPresigned(env.STATIC_ASSETS_R2, upload, bytes)).status).toBe(200);
+      const result = await request('/projects/' + project.id + '/deploy', {
+        method: 'POST',
+        headers: { ...headers, 'x-void-deploy-idempotency-key': flowId },
+        body: JSON.stringify(prepared),
+      });
+      return readAllEvents(result) as Promise<Array<{ event: string; message?: string }>>;
+    }
+    // Every deployment is its own script, so look up the active one.
+    async function activeScript() {
+      const [{ active_deployment_id: id }] = await env.db
+        .select()
+        .from(projects)
+        .where(eq(projects.id, project.id));
+      return cf.state.hostScripts.get(`user-${project.slug}-${id}`)!;
+    }
+
+    expect(await publish()).toContainEqual(expect.objectContaining({ event: 'done' }));
+    const first = await activeScript();
+    expect(first.bindings).toContainEqual(
+      expect.objectContaining({
+        type: 'durable_object_namespace',
+        name: 'VOID_LIVE',
+        class_name: 'VoidLiveStreamDurableObject',
+      }),
+    );
+    expect(first.bindings).toContainEqual(
+      expect.objectContaining({ type: 'service', name: '__VOID_SANDBOX' }),
+    );
+    expect(first.metadata.migrations).toMatchObject({
+      steps: [{ new_sqlite_classes: ['VoidLiveStreamDurableObject'] }],
+    });
+    // The Sandbox controller runs the pushed image the artifact references.
+    expect(
+      [...cf.state.hostScripts.values()].flatMap(
+        (script) => (script.metadata.containers as Array<unknown> | undefined) ?? [],
+      ),
+    ).toContainEqual(expect.objectContaining({ images: { default: image } }));
+
+    expect(await publish()).toContainEqual(expect.objectContaining({ event: 'done' }));
+    const second = await activeScript();
+    expect(second).not.toBe(first);
+    expect(second.metadata.migrations).toEqual(first.metadata.migrations);
+
+    // A build with other live names exports another class. The new script never had the old one,
+    // so its migrations must not name it.
+    const className = 'VoidLiveStreamDurableObject_a1b2c3d4';
+    await configure({
+      durable_objects: { bindings: [{ name: 'VOID_LIVE_a1b2c3d4', class_name: className }] },
+    });
+    expect(await publish()).toContainEqual(expect.objectContaining({ event: 'done' }));
+    const third = await activeScript();
+    expect(third.bindings).toContainEqual(
+      expect.objectContaining({ name: 'VOID_LIVE_a1b2c3d4', class_name: className }),
+    );
+    expect(third.metadata.migrations).toMatchObject({
+      steps: [{ new_sqlite_classes: [className] }],
     });
   });
   it('keeps connected-app Worker modules inside the approved artifact', async () => {

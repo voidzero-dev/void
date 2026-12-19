@@ -571,13 +571,7 @@ export async function runDeploymentPipeline(input: {
         previousManifest,
         project.websocket_version,
       );
-      const liveManifestResult = enrichLiveManifest(
-        websocketManifestResult.manifest,
-        previousManifest,
-        websocketManifestResult.nextVersion,
-      );
-      const manifestVersionChanged = websocketManifestResult.changed || liveManifestResult.changed;
-      manifest = liveManifestResult.manifest;
+      manifest = enrichLiveManifest(websocketManifestResult.manifest);
       if (manifest.sandbox) {
         manifest = { ...manifest, sandbox: { ...manifest.sandbox, runtime: { protocol: 2 } } };
       }
@@ -682,11 +676,11 @@ export async function runDeploymentPipeline(input: {
       });
       currentDeploymentId = deployment.id;
       logger = logger.with({ deploymentId: deployment.id });
-      if (manifestVersionChanged) {
+      if (websocketManifestResult.changed) {
         await updateProjectWebSocketVersion(
           context.get('db'),
           projectId,
-          liveManifestResult.nextVersion,
+          websocketManifestResult.nextVersion,
         );
       }
       dispatchNamespace = context.env.DISPATCH_NAMESPACE ?? DEFAULT_DISPATCH_NAMESPACE;
