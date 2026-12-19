@@ -193,6 +193,8 @@ export type VoidRouter = {
   /** Stable identity shared by this router's facades and prefetch context factories. */
   readonly prefetchScope?: object;
   readonly _schedulePrefetch?: SchedulePrefetch | undefined;
+  /** The browser URL relative Links will navigate from, including during a render. */
+  readonly _prefetchBase?: (() => string) | undefined;
 };
 
 export type PageUpdateOptions = {
@@ -365,6 +367,7 @@ export function createRouterFacade(
   return {
     prefetchScope: router.prefetchScope,
     _schedulePrefetch: router._schedulePrefetch,
+    _prefetchBase: router._prefetchBase,
     get prefetchSignal() {
       return getPrefetchSignal();
     },
@@ -703,7 +706,10 @@ export async function createVoidRouter<Component = unknown>(
   // the committed page back.
   let failedRender: { preserveState: boolean | undefined } | null = null;
   // The render a newer visit supersedes, until its applyUpdate settles.
-  let rendering: AbortController | null = null;
+  let rendering: {
+    controller: AbortController;
+    resource: PageNavigationResource<Component> | undefined;
+  } | null = null;
   const setRouteState = (
     url: string,
     params: Record<string, string> = routeParams,
@@ -723,14 +729,15 @@ export async function createVoidRouter<Component = unknown>(
     page: PageNavigationResult<Component>,
     url: string,
     preserveState: boolean | undefined,
-    discardPageData: () => void,
+    resource?: PageNavigationResource<Component>,
   ): Promise<boolean> {
     const key = keepsPageInstance(shownPage.pageData, page.pageData, preserveState)
       ? shownPage.key
       : String(++pageKeyGeneration);
     failedRender = null;
-    const superseded = new AbortController();
-    rendering = superseded;
+    const render = { controller: new AbortController(), resource };
+    rendering = render;
+    const discardPageData = resource ? discardVisit(resource) : () => {};
     let shown;
     try {
       if (terminal) {
@@ -741,13 +748,13 @@ export async function createVoidRouter<Component = unknown>(
         url,
         discardPageData,
         prefetchSignal: page.prefetchSignal,
-        superseded: superseded.signal,
+        superseded: render.controller.signal,
       });
     } catch (error) {
       discardPageData();
       throw error;
     } finally {
-      if (rendering === superseded) {
+      if (rendering === render) {
         rendering = null;
       }
     }
@@ -773,7 +780,7 @@ export async function createVoidRouter<Component = unknown>(
     resource: PageNavigationResource<Component>,
   ): Promise<PageData | undefined> {
     activeNavigation = resource;
-    rendering?.abort();
+    rendering?.controller.abort();
     setNavigation(navigationStateFor(resource.fetchUrl + resource.hash, resource.method));
     const { showPending } = adapter;
     if (showPending) {
@@ -815,7 +822,7 @@ export async function createVoidRouter<Component = unknown>(
       routeQuery = pageData.query ?? {};
 
       const renderAndCommit = async (): Promise<boolean> => {
-        if (!(await renderPage(page, url, preserveState, discardVisit(resource)))) {
+        if (!(await renderPage(page, url, preserveState, resource))) {
           return false;
         }
         const rendered = shownPage;
@@ -883,7 +890,6 @@ export async function createVoidRouter<Component = unknown>(
               page,
               committedRouteUrl(page.pageData.url, currentUrl()),
               preserveState,
-              () => {},
             );
           } catch (error) {
             // The visit already rejects with the history error; keep that one.
@@ -931,6 +937,12 @@ export async function createVoidRouter<Component = unknown>(
     },
     prefetchScope: engine.prefetchScope,
     _schedulePrefetch: prefetchScheduler.schedule,
+    _prefetchBase() {
+      // Only an incoming render precedes its history write. Hydration and rollback
+      // use the address bar, which can differ from the canonical page URL.
+      const destination = rendering?.resource?.destination;
+      return destination ? getUrlOrigin() + destination.fetchUrl : getUrlBase();
+    },
     _hoverDelay: engine._hoverDelay,
     _prefetchDefaultStrategy: engine._prefetchDefaultStrategy,
 

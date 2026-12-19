@@ -239,9 +239,15 @@ beforeAll(async () => {
   LATE_WORKER_DEPS_ROOT = join(REACT_PAGES_ROOT, 'node_modules/@void-repro');
   const statusFixture = join(REACT_PAGES_ROOT, 'pages/navigation-status');
   await mkdir(statusFixture);
+  // Both resolutions of "next" must match a route to detect a wrong prefetch.
+  await writeFile(
+    join(REACT_PAGES_ROOT, 'pages/next.tsx'),
+    'export default function Page() { return null; }',
+  );
   await writeFile(
     join(statusFixture, 'index.tsx'),
-    'export default function Page() { return null; }',
+    `import { Link } from '@void/react';
+export default function Page() { return <Link href="next" prefetch>Relative next</Link>; }`,
   );
   await writeFile(
     join(statusFixture, 'next.tsx'),
@@ -1015,6 +1021,41 @@ function registerClientTests(getBase: () => string, coverage: 'smoke' | 'full') 
       throw error;
     }
   }
+
+  it.each(['hydration', 'replaceState'])(
+    'prefetches the clicked relative URL at a trailing slash after %s',
+    async (when) => {
+      const page = await newPage();
+      try {
+        // A static host can serve the canonical page at either spelling.
+        const canonical = BASE + '/navigation-status';
+        await page.route(canonical + '/', async (route) => {
+          await route.fulfill({ response: await route.fetch({ url: canonical }) });
+        });
+        await page.goto(when === 'hydration' ? canonical + '/' : canonical);
+        await waitForHydration(page);
+        if (when === 'replaceState') {
+          await page.evaluate(() =>
+            history.replaceState(history.state, '', location.pathname + '/'),
+          );
+        }
+        const link = page.getByRole('link', { name: 'Relative next' });
+        const target = await link.evaluate((a: HTMLAnchorElement) => a.href);
+        const prefetched = page.waitForResponse(
+          (response) => response.request().headers().purpose === 'prefetch',
+        );
+        await link.hover();
+        const response = await prefetched;
+        expect(response.url()).toBe(target);
+        await response.finished();
+        await link.click();
+        await page.waitForURL(target);
+        await page.getByRole('heading', { name: 'Arrived' }).waitFor();
+      } finally {
+        await page.context().close();
+      }
+    },
+  );
 
   it.for(['default', 'commit'] as const)(
     'router.visit resolves after the React navigation commits with %s completion',

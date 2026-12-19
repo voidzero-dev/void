@@ -231,6 +231,7 @@ describe('automatic Pages prefetch', () => {
     const cancel = products.map((url) => prefetch(url));
     await setImmediate();
     expect(requests).toEqual([products[0]]);
+    prefetch(products[0], 'intent');
     prefetch('/hovered', 'intent');
     const stopQueuedIntent = prefetch('/queued-intent', 'intent');
     const started = [products[0], '/hovered'];
@@ -309,6 +310,8 @@ describe('automatic Pages prefetch', () => {
         return render.promise;
       })
       .mockImplementationOnce(async () => {
+        // A restored page resolves relative links against the unchanged address bar.
+        prefetch('?restored');
         await rollback.promise;
         removeLink?.();
       });
@@ -336,7 +339,9 @@ describe('automatic Pages prefetch', () => {
       await vi.waitFor(() => expect(requests).toContain('/persistent'));
       reply('/persistent');
     }
-    expect(requests).toEqual(['/dashboard', '/broken', '/persistent']);
+    await setImmediate();
+    expect(requests).toEqual(['/dashboard', '/broken', '/persistent', '/?restored']);
+    reply('/?restored');
   });
 
   it('aborts stalled automatic page data and lets queued links and retries run', async () => {
@@ -413,6 +418,46 @@ describe('automatic Pages prefetch', () => {
       router.flushAll();
     },
   );
+
+  it('retries a failed page import on hover without restarting its pending loader', async () => {
+    const hook = vi.fn();
+    const product = vi
+      .fn(async () => ({ default: {}, prefetch: hook }))
+      .mockRejectedValueOnce(new Error('offline'));
+    const { router, requests, prefetch, reply } = await setup({
+      components: { home: loadComponent, product },
+      matchRoute: (path) => (path === '/' ? 'home' : 'product'),
+    });
+    prefetch('/product');
+    await setImmediate();
+    prefetch('/product', 'intent');
+    await setImmediate();
+    reply('/product');
+    expect(hook).toHaveBeenCalledOnce();
+    expect(requests).toEqual(['/product']);
+    router.flushAll();
+  });
+
+  it('retries a flushed clientProps page while its original import is pending', async () => {
+    const page = { default: {}, prefetch: vi.fn(), clientProps: () => ({}) };
+    const held = controlledPromise<typeof page>();
+    const product = vi.fn(async () => page).mockReturnValueOnce(held.promise);
+    const { router, requests, prefetch } = await setup({
+      components: { home: loadComponent, product },
+      matchRoute: (path) => (path === '/' ? 'home' : 'product'),
+      routeMeta: { product: { clientProps: true } },
+    });
+    prefetch('/product');
+    router.flush('/product');
+    prefetch('/product', 'intent');
+    await setImmediate();
+    held.resolve(page);
+    expect(page.prefetch).toHaveBeenCalledOnce();
+    await setImmediate();
+    expect(page.prefetch).toHaveBeenCalledOnce();
+    expect(requests).toEqual([]);
+    router.flushAll();
+  });
 
   it.each(['rejection', 'flush'] as const)(
     'retries a client hook on hover after %s while its loader is pending',
@@ -702,25 +747,29 @@ describe('automatic Pages prefetch', () => {
     }
   });
 
-  it('resolves relative Links rendered before the address bar changes', async () => {
+  it.each([
+    ['/reports', '?page=2', '/reports?page=2'],
+    ['/reports/', 'details', '/reports/details'],
+    ['/reports/index.html', '?page=2', '/reports/index.html?page=2'],
+  ] as const)('resolves relative Links before history commits %s', async (path, href, target) => {
     let routeUrl = '/';
     const { router, requests, reply } = await setup({
       adapter: {
         applyUpdate(_page, _component, _layouts, { url }) {
           routeUrl = url;
-          prefetchLink(facade, '?page=2', undefined, 'background');
+          prefetchLink(facade, href, undefined, 'background');
         },
       },
     });
     const facade = createRouterFacade(router, () => routeUrl);
 
-    const visit = router.visit('/reports');
-    await vi.waitFor(() => expect(requests).toEqual(['/reports']));
-    reply('/reports');
+    const visit = router.visit(path);
+    await vi.waitFor(() => expect(requests).toEqual([path]));
+    reply(path, pageJson({ component: 'home', props: {}, url: '/reports' }));
     await visit;
     await setImmediate();
-    expect(requests).toEqual(['/reports', '/reports?page=2']);
-    reply('/reports?page=2');
+    expect(requests).toEqual([path, target]);
+    reply(target);
     router.flushAll();
   });
 

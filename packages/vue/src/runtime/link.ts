@@ -115,7 +115,7 @@ const LinkComponent = defineComponent({
       handleLinkClick(e, router, link.value, props);
     }
 
-    const requestPrefetch = () => prefetchLink(router, prefetchHref.value, props.cacheFor);
+    const requestPrefetch = () => prefetchLink(router, link.value.href, props.cacheFor);
     const intentPrefetch = createLinkIntentPrefetch(router?._hoverDelay ?? 75);
 
     function onMouseEnter(e: MouseEvent) {
