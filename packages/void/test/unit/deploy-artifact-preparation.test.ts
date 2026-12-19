@@ -426,6 +426,81 @@ it.each([
   await expect(prepareDeployArtifact(root)).rejects.toThrow(message);
 });
 
+it('declares apps, callers, and the routes in router order with the callers each grants', async () => {
+  const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+  await writeFile(
+    join(root, 'void.config.ts'),
+    `export default {
+      apps: { inbox: { project: 'inbox-prod' }, archive: { project: undefined } },
+      callers: { dashboard: 'dashboard-prod', feeds: 'feed-importer', staging: undefined },
+    };`,
+  );
+  const route = (allowApps: string) =>
+    `export const allowApps = ${allowApps};\nexport const GET = () => new Response('ok');\nexport const POST = GET;`;
+  await mkdir(join(root, 'routes/api/notifications'), { recursive: true });
+  await writeFile(join(root, 'routes/api/notifications/[id].ts'), route("['dashboard', 'feeds']"));
+  // 'retired' was removed from callers; this file still lists it.
+  await writeFile(join(root, 'routes/api/presence.ts'), route("['dashboard', 'retired']"));
+  await writeFile(join(root, 'routes/api/[...rest].ts'), route("['staging']"));
+  await writeFile(
+    join(root, 'routes/api/private.ts'),
+    "export const GET = () => new Response('private');",
+  );
+
+  const { manifest } = (await prepareDeployArtifact(root)).artifact;
+
+  expect(manifest.version).toBe(14);
+  expect(manifest.apps).toEqual({ inbox: { project: 'inbox-prod' } });
+  expect(manifest.callers).toEqual({
+    dashboard: { project: 'dashboard-prod' },
+    feeds: { project: 'feed-importer' },
+  });
+  // The catch-all grants only an unset caller, so it can only refuse and is left off.
+  expect(manifest.appCallRoutes).toEqual([
+    { pattern: '/api/presence', methods: ['GET', 'POST'], apps: ['dashboard'] },
+    { pattern: '/api/private', methods: ['GET'], apps: [] },
+    {
+      pattern: '/api/notifications/:id',
+      methods: ['GET', 'POST'],
+      apps: ['dashboard', 'feeds'],
+    },
+  ]);
+  expect(validateManifestShape(manifest)).toBeNull();
+  expect(log).toHaveBeenCalledWith(
+    expect.stringContaining(
+      "routes: allowApps in 'api/presence.ts' lists 'retired', which callers in void.config.ts gives no project",
+    ),
+  );
+  // An unset project grants nothing, as if the caller were removed.
+  expect(log).toHaveBeenCalledWith(expect.stringContaining("api/[...rest].ts' lists 'staging'"));
+});
+
+it('declares neither apps nor callers for an app without them', async () => {
+  await mkdir(join(root, 'routes'));
+  await writeFile(
+    join(root, 'routes/ping.ts'),
+    "export const allowApps = ['dashboard-unlisted'];\nexport const GET = () => new Response('ok');",
+  );
+  vi.spyOn(console, 'log').mockImplementation(() => {});
+  const { manifest } = (await prepareDeployArtifact(root)).artifact;
+  expect(manifest.version).toBe(3);
+  expect(manifest).not.toHaveProperty('apps');
+  expect(manifest).not.toHaveProperty('callers');
+});
+it.each([{ apps: { inbox: { project: 'inbox-prod' } } }, { callers: { inbox: 'inbox-prod' } }])(
+  'refuses a framework app with %j',
+  async (config) => {
+    await writeFile(
+      join(root, 'package.json'),
+      JSON.stringify({ name: 'site', dependencies: { astro: '1.0.0' } }),
+    );
+    await writeFile(join(root, 'void.json'), JSON.stringify(config));
+    await expect(prepareDeployArtifact(root)).rejects.toThrow(
+      'apps and callers are currently supported in Void apps only',
+    );
+  },
+);
+
 const LIVE_ROUTE =
   "import { defineLiveStream } from 'void/live'; export const feed = defineLiveStream({ id: 'feed' }); export const GET = () => feed;";
 const SANDBOX_ROUTE =
@@ -501,66 +576,4 @@ it('refuses a Sandbox whose image only exists as a local Dockerfile', async () =
   await expect(prepareDeployArtifact(root)).rejects.toThrow(
     '`sandbox.image` points at a local Dockerfile. Add `sandbox.platformImage`',
   );
-});
-
-it('declares apps, callers, and the routes in router order with the callers each grants', async () => {
-  const log = vi.spyOn(console, 'log').mockImplementation(() => {});
-  await writeFile(
-    join(root, 'void.config.ts'),
-    `export default {
-      apps: { inbox: { project: 'inbox-prod' }, archive: { project: undefined } },
-      callers: { dashboard: 'dashboard-prod', feeds: 'feed-importer', staging: undefined },
-    };`,
-  );
-  const route = (allowApps: string) =>
-    `export const allowApps = ${allowApps};\nexport const GET = () => new Response('ok');\nexport const POST = GET;`;
-  await mkdir(join(root, 'routes/api/notifications'), { recursive: true });
-  await writeFile(join(root, 'routes/api/notifications/[id].ts'), route("['dashboard', 'feeds']"));
-  // 'retired' was removed from callers; this file still lists it.
-  await writeFile(join(root, 'routes/api/presence.ts'), route("['dashboard', 'retired']"));
-  await writeFile(join(root, 'routes/api/[...rest].ts'), route("['staging']"));
-  await writeFile(
-    join(root, 'routes/api/private.ts'),
-    "export const GET = () => new Response('private');",
-  );
-
-  const { manifest } = (await prepareDeployArtifact(root)).artifact;
-
-  expect(manifest.version).toBe(12);
-  expect(manifest.apps).toEqual({ inbox: { project: 'inbox-prod' } });
-  expect(manifest.callers).toEqual({
-    dashboard: { project: 'dashboard-prod' },
-    feeds: { project: 'feed-importer' },
-  });
-  // The catch-all grants only an unset caller, so it can only refuse and is left off.
-  expect(manifest.appCallRoutes).toEqual([
-    { pattern: '/api/presence', methods: ['GET', 'POST'], apps: ['dashboard'] },
-    { pattern: '/api/private', methods: ['GET'], apps: [] },
-    {
-      pattern: '/api/notifications/:id',
-      methods: ['GET', 'POST'],
-      apps: ['dashboard', 'feeds'],
-    },
-  ]);
-  expect(validateManifestShape(manifest)).toBeNull();
-  expect(log).toHaveBeenCalledWith(
-    expect.stringContaining(
-      "routes: allowApps in 'api/presence.ts' lists 'retired', which callers in void.config.ts gives no project",
-    ),
-  );
-  // An unset project grants nothing, as if the caller were removed.
-  expect(log).toHaveBeenCalledWith(expect.stringContaining("api/[...rest].ts' lists 'staging'"));
-});
-
-it('declares neither apps nor callers for an app without them', async () => {
-  await mkdir(join(root, 'routes'));
-  await writeFile(
-    join(root, 'routes/ping.ts'),
-    "export const allowApps = ['dashboard-unlisted'];\nexport const GET = () => new Response('ok');",
-  );
-  vi.spyOn(console, 'log').mockImplementation(() => {});
-  const { manifest } = (await prepareDeployArtifact(root)).artifact;
-  expect(manifest.version).toBe(3);
-  expect(manifest).not.toHaveProperty('apps');
-  expect(manifest).not.toHaveProperty('callers');
 });
