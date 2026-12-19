@@ -10,7 +10,7 @@ const LIST_PAGE_SIZE = 50;
 /** A new instance answers `ai_search_not_found` from some locations for a moment. */
 const NEW_INSTANCE_ANSWERS = 3;
 const NEW_INSTANCE_POLL_MS = 300;
-const NEW_INSTANCE_DEADLINE_MS = 30_000;
+const NEW_INSTANCE_POLLS = 100;
 
 /** Instances this isolate has opened, per namespace binding, so later calls skip the check. */
 const openedInstances = new WeakMap<AiSearchNamespace, Set<string>>();
@@ -21,13 +21,13 @@ function isMissingInstance(error: unknown): boolean {
 
 /** Waits until a just-created instance answers several times in a row. */
 async function waitForNewInstance(instance: AiSearchInstance): Promise<void> {
-  const deadline = Date.now() + NEW_INSTANCE_DEADLINE_MS;
-  for (let answers = 0; answers < NEW_INSTANCE_ANSWERS;) {
+  let answers = 0;
+  for (let polls = 1; answers < NEW_INSTANCE_ANSWERS; polls++) {
     try {
       await instance.info();
       answers += 1;
     } catch (error) {
-      if (!isMissingInstance(error) || Date.now() > deadline) {
+      if (!isMissingInstance(error) || polls >= NEW_INSTANCE_POLLS) {
         throw error;
       }
       answers = 0;
