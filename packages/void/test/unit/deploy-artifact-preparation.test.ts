@@ -487,3 +487,16 @@ it('declares neither apps nor callers for an app without them', async () => {
   expect(manifest).not.toHaveProperty('apps');
   expect(manifest).not.toHaveProperty('callers');
 });
+it.each([{ apps: { inbox: { project: 'inbox-prod' } } }, { callers: { inbox: 'inbox-prod' } }])(
+  'refuses a framework app with %j',
+  async (config) => {
+    await writeFile(
+      join(root, 'package.json'),
+      JSON.stringify({ name: 'site', dependencies: { astro: '1.0.0' } }),
+    );
+    await writeFile(join(root, 'void.json'), JSON.stringify(config));
+    await expect(prepareDeployArtifact(root)).rejects.toThrow(
+      'apps and callers are currently supported in Void apps only',
+    );
+  },
+);
