@@ -448,6 +448,56 @@ For larger data, store a record in `ctx.storage` keyed by `ctx.connection.id` (`
 
 If a route does not define `onRequest()`, non-WebSocket requests return `426 Upgrade Required`.
 
+## Room storage
+
+`ctx.storage` is the room's own [Durable Object storage](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/), with key-value methods and SQLite through `ctx.storage.sql`. For example, a chat room can keep its history and send it to everyone who joins:
+
+```ts
+// routes/chat/[room].ws.ts, using the schemas from defineRoom() above
+export default defineRoom({
+  messages: { client: ClientMessage, server: ServerMessage },
+  async onConnect(ctx) {
+    const history = (await ctx.storage.get<v.InferOutput<typeof ServerMessage>[]>('history')) ?? [];
+    for (const message of history) {
+      await ctx.connection.send(message);
+    }
+  },
+  async onMessage(ctx, event) {
+    const message = {
+      type: 'chat.message' as const,
+      id: crypto.randomUUID(),
+      text: event.text,
+      userId: ctx.user?.id ?? 'anonymous',
+    };
+    const history = (await ctx.storage.get<v.InferOutput<typeof ServerMessage>[]>('history')) ?? [];
+    await ctx.storage.put('history', [...history, message].slice(-50));
+    await ctx.room.broadcast(message);
+  },
+});
+```
+
+A room keeps its storage through restarts, deploys and rollbacks, on your own Cloudflare account and on a Void platform. A rollback changes the code and leaves the data, so a room must be able to read what a newer or older version of it saved. When you use SQL, create tables with `CREATE TABLE IF NOT EXISTS`.
+
+On a Void platform:
+
+- Removing a route makes its rooms inactive. Adding it back with the same [name](#move-a-route-while-keeping-its-state) restores their data. Deleting the project deletes it.
+- A project can have 32 Durable Object classes. Each WebSocket route counts as one, as do [`void/live`](./live.md) and each class in [`durable-objects/`](./durable-state.md). Removed classes count too, because they keep their storage.
+
+::: warning Upgrading a Void platform
+Earlier platform releases started every room empty on each deploy. After you upgrade the platform, the first deploy of an app does that one last time. Until the platform removes the previous deployment, you can [roll back](./deployment.md#logs-and-rollback) to it to reach its rooms.
+
+People connected during that first deploy stay in the previous deployment's rooms. Their connections remain open but hear nothing from the new ones, so ask them to reload. The same happens if you roll back to a deployment from before the upgrade.
+
+Before that deploy, check that:
+
+- Your rooms don't rely on starting empty. A `CREATE TABLE` without `IF NOT EXISTS` succeeds on the first deploy and fails on the next.
+- The app has at most 32 Durable Object classes. Earlier releases didn't count WebSocket routes, so an app with more could deploy. Now the deploy is refused, and the live app keeps running.
+:::
+
+### Open connections during a deploy
+
+People stay in the same room when you deploy. A quiet room switches to the new code the next time it wakes, and its connections stay open. A busy room can keep running the old code for [up to five minutes](https://developers.cloudflare.com/durable-objects/deployments/durable-objects-code-updates/). Then it restarts, its connections drop, and `connect()` [reconnects](#reconnecting).
+
 ## Move a route while keeping its state
 
 Before moving a deployed route, run `void info`. For `routes/chat/[room].ws.ts`, the output includes:

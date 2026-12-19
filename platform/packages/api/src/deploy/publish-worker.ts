@@ -393,7 +393,7 @@ export async function publishWorkerDeployment(input: {
 
   await snapshotCronState();
   await assertDeploymentCanProceed(context.get('db'), deployment.id, projectId);
-  // Moving a custom Durable Object host replays every release module onto it,
+  // Moving a Durable Object host replays every release module onto it,
   // which takes minutes for a large app: longer than a transaction holding the
   // project lock keeps its connection. Move the hosts first. The reconcile under
   // the lock then finds them on this release, and moves only a host that another

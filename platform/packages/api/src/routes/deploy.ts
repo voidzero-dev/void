@@ -1012,7 +1012,7 @@ export async function executeQueuedDeployment(
   // operation references. Store bytes stream from R2 during the Cloudflare
   // upload and are checked against their digests there, so a store object
   // lost out of band fails the deployment before cutover. The exception is a
-  // module the upload takes from the live release pack (custom Durable
+  // module the upload takes from the live release pack (Durable
   // Objects, design doc 0098): that deploy can go live while its index names
   // a missing store key, and the next CLI deploy uploads the module again.
   const workerFiles: Array<WorkerModule> = [];
@@ -1197,13 +1197,6 @@ export default app;
 
 export { databaseTimestampMs, settleDeploymentForSandboxDrain } from '../deploy/recovery.ts';
 
-export {
-  buildDurableObjectUploadMigrations,
-  buildWebSocketUploadBindings,
-  buildSandboxUploadBindings,
-  buildLiveUploadBindings,
-  enrichWebSocketManifest,
-  enrichLiveManifest,
-} from '../deploy/durable-bindings.ts';
+export { buildSandboxUploadBindings, hostRoomAndLiveClasses } from '../deploy/durable-bindings.ts';
 
 export { clearIsrCache } from '../deploy/cache.ts';

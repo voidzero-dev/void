@@ -96,7 +96,7 @@ function deleteCloudflareResource(
       return deleteHyperdrive(accountId, apiToken, resource.cf_id);
     case 'workflow':
     case 'durable-object':
-      throw new Error('Custom Durable Object deletion requires project ownership verification.');
+      throw new Error('Durable Object deletion requires project ownership verification.');
     case 'container':
       return deleteContainerApplicationIdempotent(accountId, apiToken, resource.cf_id);
     default:

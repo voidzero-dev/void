@@ -1230,7 +1230,7 @@ export async function createTestDeployment(
     // (post-parse). Test fixtures seeding rows directly need a non-null
     // manifest so they're counted by `countUserDeploymentsToday` (which
     // filters `manifest IS NOT NULL` to exclude precheck placeholders).
-    manifest: '{}',
+    manifest: JSON.stringify({ version: 3, bindings: {} }),
     deployed_at: status === 'live' ? sql`now()` : null,
   });
   if (status === 'live') {
@@ -1837,7 +1837,7 @@ export function mockCfApi(overrides: Partial<CfApiMocks> = {}): MockCfApiHandle 
       metadata,
     });
 
-    return new Response('ok', { status: 200 });
+    return cfSuccess({});
   };
 
   // Default `listWorkerBindings` reads from state when the script has been
@@ -1847,6 +1847,9 @@ export function mockCfApi(overrides: Partial<CfApiMocks> = {}): MockCfApiHandle 
     const script = scriptName ? state.hostScripts.get(scriptName) : undefined;
     if (script) {
       return cfSuccess(script.bindings);
+    }
+    if (scriptName?.startsWith('void-do-')) {
+      return cfError('workers.api.error.script_not_found', 404, 10_007);
     }
     return cfSuccess([
       { type: 'plain_text', name: '__VOID_PROXY_TOKEN', text: 'mock-proxy-token' },

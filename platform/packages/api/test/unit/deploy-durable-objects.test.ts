@@ -2,157 +2,69 @@ import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { InvocationBudget } from '../../src/invocation-budget.ts';
 import { verifyManagedDurableObjectApplicationBindings } from '../../src/provisioning/durable-objects.ts';
 import {
-  buildDurableObjectUploadMigrations,
-  buildLiveUploadBindings,
   buildSandboxUploadBindings,
-  buildWebSocketUploadBindings,
-  enrichLiveManifest,
-  enrichWebSocketManifest,
+  hostRoomAndLiveClasses,
   validateManifestShape,
 } from '../../src/routes/deploy.ts';
 import type { DeployManifest } from '../../src/types.ts';
 
-describe('enrichWebSocketManifest', () => {
-  it('creates only the classes this deployment exports', () => {
-    const websocket = {
-      routes: [{ className: 'PresenceRoom' }, { className: 'ChatRoom' }],
-      classes: ['PresenceRoom', 'ChatRoom', 'PresenceRoom'],
-      migrations: [{ tag: 'ws-v3', newClasses: ['Stale'] }],
-    };
-    expect(enrichWebSocketManifest({ version: 3, bindings: {}, websocket }).websocket).toEqual({
-      ...websocket,
-      classes: ['ChatRoom', 'PresenceRoom'],
-      migrations: [{ tag: 'ws-v1', newSqliteClasses: ['ChatRoom', 'PresenceRoom'] }],
-    });
-  });
-
-  it('creates nothing for an empty class list', () => {
-    const websocket = { routes: [], classes: [] };
-    expect(enrichWebSocketManifest({ version: 3, bindings: {}, websocket }).websocket).toEqual({
-      ...websocket,
-      migrations: [],
-    });
-  });
-
-  it('leaves a manifest without WebSocket routes alone', () => {
-    const manifest: DeployManifest = { version: 3, bindings: {} };
-    expect(enrichWebSocketManifest(manifest)).toBe(manifest);
-  });
-});
-
-describe('buildDurableObjectUploadMigrations', () => {
-  const websocket = {
-    routes: [],
-    classes: ['ChatRoom'],
-    migrations: [{ tag: 'ws-v1', newSqliteClasses: ['ChatRoom'] }],
+describe('hostRoomAndLiveClasses', () => {
+  const custom = { bindingName: 'COUNTER', className: 'Counter', storage: 'sqlite' as const };
+  const live = {
+    bindingName: 'VOID_LIVE',
+    className: 'VoidLiveStreamDurableObject',
+    storage: 'sqlite' as const,
+    classes: ['VoidLiveStreamDurableObject'],
   };
 
-  it('returns undefined when there are no migrations', () => {
-    expect(buildDurableObjectUploadMigrations({})).toBeUndefined();
-    expect(
-      buildDurableObjectUploadMigrations({ websocket: { ...websocket, migrations: [] } }),
-    ).toBeUndefined();
-  });
-
-  it('creates the WebSocket and live classes in one upload', () => {
-    expect(
-      buildDurableObjectUploadMigrations({
-        websocket,
-        live: {
-          bindingName: 'VOID_LIVE',
-          className: 'VoidLiveStreamDurableObject',
-          storage: 'sqlite',
-          classes: ['VoidLiveStreamDurableObject'],
-          migrations: [{ tag: 'live-v1', newSqliteClasses: ['VoidLiveStreamDurableObject'] }],
-        },
-      }),
-    ).toEqual({
-      new_tag: 'live-v1',
-      steps: [
-        { new_sqlite_classes: ['ChatRoom'] },
-        { new_sqlite_classes: ['VoidLiveStreamDurableObject'] },
+  it('lists room and live classes after the classes in durable-objects/', () => {
+    const { durableObjects } = hostRoomAndLiveClasses({
+      version: 4,
+      bindings: {},
+      durableObjects: { bindings: [custom] },
+      websocket: {
+        // An older CLI can name a binding for a route, or list a class without its route.
+        routes: [{ className: 'ChatRoom', bindingName: 'CHAT' }, { className: 'Presence' }],
+        classes: ['Presence', 'ChatRoom', 'Unrouted'],
+      },
+      live,
+    });
+    expect(durableObjects).toEqual({
+      bindings: [
+        custom,
+        { bindingName: 'CHAT', className: 'ChatRoom', storage: 'sqlite' },
+        { bindingName: 'Presence', className: 'Presence', storage: 'sqlite' },
+        { bindingName: 'Unrouted', className: 'Unrouted', storage: 'sqlite' },
+        { bindingName: 'VOID_LIVE', className: 'VoidLiveStreamDurableObject', storage: 'sqlite' },
       ],
     });
   });
-});
 
-describe('buildWebSocketUploadBindings', () => {
-  it('serializes durable object namespaces from websocket routes', () => {
-    expect(
-      buildWebSocketUploadBindings({
-        routes: [
-          {
-            pattern: '/ws/chat/:room',
-            filePath: 'routes/ws/chat/[room].ws.ts',
-            className: 'WsChatRoomWs',
-            bindingName: 'CHAT_ROOM',
-            mode: 'room',
-            hasAuthGate: false,
-          },
-          {
-            pattern: '/ws/presence',
-            filePath: 'routes/ws/presence.ws.ts',
-            className: 'WsPresenceWs',
-            mode: 'socket',
-            hasAuthGate: false,
-          },
-        ],
-        classes: ['WsChatRoomWs', 'WsPresenceWs'],
-      }),
-    ).toEqual([
-      {
-        type: 'durable_object_namespace',
-        name: 'CHAT_ROOM',
-        class_name: 'WsChatRoomWs',
+  it('stores migrations an earlier platform release can plan from after a platform rollback', () => {
+    const manifest = hostRoomAndLiveClasses({
+      version: 3,
+      bindings: {},
+      websocket: {
+        routes: [{ className: 'ChatRoom' }],
+        classes: ['ChatRoom'],
+        migrations: [{ tag: 'ws-v3', newClasses: ['Stale'] }],
       },
-      {
-        type: 'durable_object_namespace',
-        name: 'WsPresenceWs',
-        class_name: 'WsPresenceWs',
-      },
-    ]);
-  });
-
-  it('falls back to class names when route metadata is unavailable', () => {
-    expect(
-      buildWebSocketUploadBindings({
-        routes: [],
-        classes: ['WsPresenceWs', 'WsChatRoomWs', 'WsPresenceWs'],
-      }),
-    ).toEqual([
-      {
-        type: 'durable_object_namespace',
-        name: 'WsChatRoomWs',
-        class_name: 'WsChatRoomWs',
-      },
-      {
-        type: 'durable_object_namespace',
-        name: 'WsPresenceWs',
-        class_name: 'WsPresenceWs',
-      },
-    ]);
-  });
-});
-
-describe('enrichLiveManifest', () => {
-  it('creates only the class this deployment exports', () => {
-    const live = {
-      bindingName: 'VOID_LIVE',
-      className: 'VoidLiveStreamDurableObject',
-      storage: 'sqlite' as const,
-      classes: ['VoidLiveStreamDurableObject', 'Stale'],
-      migrations: [{ tag: 'live-v3', newSqliteClasses: ['Stale'] }],
-    };
-    expect(enrichLiveManifest({ version: 3, bindings: {}, live }).live).toEqual({
-      ...live,
-      classes: ['VoidLiveStreamDurableObject'],
-      migrations: [{ tag: 'live-v1', newSqliteClasses: ['VoidLiveStreamDurableObject'] }],
+      live: { ...live, migrations: [{ tag: 'live-v3', newSqliteClasses: ['Stale'] }] },
     });
+    expect(manifest.websocket!.migrations).toEqual([
+      { tag: 'ws-v1', newSqliteClasses: ['ChatRoom'] },
+    ]);
+    expect(manifest.live!.migrations).toEqual([
+      { tag: 'live-v1', newSqliteClasses: ['VoidLiveStreamDurableObject'] },
+    ]);
   });
 
-  it('leaves a manifest without live alone', () => {
+  it('leaves an app without rooms or live alone', () => {
     const manifest: DeployManifest = { version: 3, bindings: {} };
-    expect(enrichLiveManifest(manifest)).toBe(manifest);
+    expect(hostRoomAndLiveClasses(manifest)).toBe(manifest);
+    expect(
+      hostRoomAndLiveClasses({ ...manifest, websocket: { routes: [], classes: [] } }),
+    ).not.toHaveProperty('durableObjects');
   });
 });
 
@@ -171,23 +83,6 @@ describe('buildSandboxUploadMetadata', () => {
         name: '__VOID_SANDBOX',
         service: 'void-sb-project-deployment',
         entrypoint: 'SandboxService',
-      },
-    ]);
-  });
-
-  it('serializes live Durable Object binding metadata', () => {
-    expect(
-      buildLiveUploadBindings({
-        bindingName: 'VOID_LIVE',
-        className: 'VoidLiveStreamDurableObject',
-        storage: 'sqlite',
-        classes: ['VoidLiveStreamDurableObject'],
-      }),
-    ).toEqual([
-      {
-        type: 'durable_object_namespace',
-        name: 'VOID_LIVE',
-        class_name: 'VoidLiveStreamDurableObject',
       },
     ]);
   });
@@ -330,7 +225,7 @@ describe('verifyManagedDurableObjectApplicationBindings', () => {
       verifyManagedDurableObjectApplicationBindings(env, 'worker-1', manifest, {
         delaysMs: [0, 0, 0],
       }),
-    ).rejects.toThrow('Application custom Durable Object binding could not be verified.');
+    ).rejects.toThrow('Application Durable Object binding could not be verified.');
     expect(fetchMock).toHaveBeenCalledTimes(4);
   });
 
