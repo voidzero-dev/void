@@ -17,47 +17,59 @@ type CloudflareLocalState = {
   workersDevSubdomains?: unknown;
 };
 
-/** Resolve the account subdomain without exposing Cloudflare credentials to project code. */
-export function resolveCloudflareWorkersDevSubdomain(
-  root: string,
-  accountId: string,
-  env: Readonly<Record<string, string | undefined>> = process.env,
-): string | undefined {
-  const configured = env.CLOUDFLARE_WORKERS_SUBDOMAIN;
-  if (configured !== undefined && configured.trim().length > 0) {
-    const normalized = normalizeWorkersDevSubdomain(configured);
-    if (!normalized) {
-      throw new Error(
-        'deploy: CLOUDFLARE_WORKERS_SUBDOMAIN must be the account subdomain, for example "my-team" or "my-team.workers.dev".',
-      );
-    }
-    return normalized;
-  }
+/** Operator input that decides which hostname may receive readiness Access credentials. */
+export type RecordedReadinessEnv = Readonly<{
+  CLOUDFLARE_WORKERS_SUBDOMAIN?: string;
+  CF_ACCESS_READINESS_ORIGIN?: string;
+}>;
 
+/**
+ * Record the operator's readiness input before project code runs. `void.config.ts` is evaluated in
+ * this process, so a later read of `process.env` could see a value that the project assigned, for
+ * example through a dotenv import. An already recorded input is kept.
+ */
+export function withRecordedReadinessEnv<T extends { readinessEnv?: RecordedReadinessEnv }>(
+  options: T,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): T {
+  const { CLOUDFLARE_WORKERS_SUBDOMAIN, CF_ACCESS_READINESS_ORIGIN } = env;
+  return options.readinessEnv
+    ? options
+    : { ...options, readinessEnv: { CLOUDFLARE_WORKERS_SUBDOMAIN, CF_ACCESS_READINESS_ORIGIN } };
+}
+
+/**
+ * Validate the account subdomain that the operator set. Readiness Access credentials may go to it.
+ */
+export function resolveOperatorWorkersDevSubdomain(env: RecordedReadinessEnv): string | undefined {
+  const configured = env.CLOUDFLARE_WORKERS_SUBDOMAIN?.trim();
+  if (!configured) {
+    return undefined;
+  }
+  const normalized = normalizeWorkersDevSubdomain(configured);
+  if (!normalized) {
+    throw new Error(
+      'deploy: CLOUDFLARE_WORKERS_SUBDOMAIN must be the account subdomain, for example "my-team" or "my-team.workers.dev".',
+    );
+  }
+  return normalized;
+}
+
+/**
+ * Read the account subdomain that an earlier deploy cached in the project. The file does not prove
+ * that the account owns it, so it never gets Access credentials.
+ */
+export function readCachedWorkersDevSubdomain(root: string, accountId: string): string | undefined {
   const cached = subdomainsByAccount(readCloudflareLocalState(root))[accountId];
   return typeof cached === 'string' ? normalizeWorkersDevSubdomain(cached) : undefined;
 }
 
 /**
- * Record `CF_ACCESS_READINESS_ORIGIN` before project code runs. `void.config.ts` is evaluated in
- * this process, so a later read of `process.env` could see a value that the project assigned,
- * for example through a dotenv import. `null` means unset. An already recorded value is kept.
- */
-export function withRecordedReadinessAccessOrigin<
-  T extends { readinessAccessOrigin?: string | null },
->(options: T, env: Readonly<Record<string, string | undefined>> = process.env): T {
-  return options.readinessAccessOrigin !== undefined
-    ? options
-    : { ...options, readinessAccessOrigin: env.CF_ACCESS_READINESS_ORIGIN ?? null };
-}
-
-/**
  * Validate the operator-selected origin that may receive readiness Access credentials when the
- * probe uses a route or Custom Domain. Pass the value that `withRecordedReadinessAccessOrigin`
- * recorded, not the current `process.env`.
+ * probe uses a route or Custom Domain.
  */
 export function resolveCloudflareReadinessAccessOrigin(
-  env: Readonly<Record<string, string | undefined>>,
+  env: RecordedReadinessEnv,
 ): string | undefined {
   const configured = env.CF_ACCESS_READINESS_ORIGIN?.trim();
   if (!configured) {

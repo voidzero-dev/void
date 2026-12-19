@@ -247,7 +247,7 @@ export CF_ACCESS_TOKEN="$(cloudflared access token --app=https://<worker>.<accou
 
 Void uses Access credentials for readiness checks without saving them. If checks are denied, the deployment fails. A first-deploy bootstrap can already be active behind Access when this happens.
 
-By default, Void sends Access credentials only to `workers.dev` URLs in your account. Some Workers, such as those with Durable Objects, have no preview URL for each version. Void then confirms your account subdomain with Cloudflare and checks the Worker's own `workers.dev` URL. If Void can't confirm the subdomain, it withholds the credentials and the deploy fails. Set `CLOUDFLARE_WORKERS_SUBDOMAIN` to your account subdomain and retry.
+By default, Void sends Access credentials only to `workers.dev` URLs in your account. Some Workers, such as those with Durable Objects, have no preview URL for each version. Void then confirms your account subdomain with Cloudflare and checks the Worker's own `workers.dev` URL. If Void can't confirm the subdomain, it withholds the credentials and the deploy fails. A first deploy or an `--atomic` deploy is already live when this happens. Set `CLOUDFLARE_WORKERS_SUBDOMAIN` to your account subdomain and retry.
 
 If `workers_dev` is `false`, Void can check readiness through your first route or Custom Domain. To send the credentials there, set `CF_ACCESS_READINESS_ORIGIN` to that hostname's origin:
 
@@ -255,7 +255,9 @@ If `workers_dev` is `false`, Void can check readiness through your first route o
 export CF_ACCESS_READINESS_ORIGIN="https://app.example.com"
 ```
 
-Set this variable in the shell or CI environment running `void deploy`. Use an exact HTTPS origin for a hostname you control that serves this Worker; Void sends your Access credentials there.
+Use an exact HTTPS origin for a hostname you control that serves this Worker; Void sends your Access credentials there.
+
+Set `CLOUDFLARE_WORKERS_SUBDOMAIN` and `CF_ACCESS_READINESS_ORIGIN` in the shell or CI environment running `void deploy`. Void ignores values that `void.config.ts` assigns to `process.env`, including through a dotenv import.
 
 ### Pull request previews
 

@@ -4,6 +4,7 @@ import type { runMySqlMigrations } from '../migrations/runner-mysql.ts';
 import type { runPgMigrations } from '../migrations/runner-pg.ts';
 import type { EmailHandlersScan } from '../router/email.ts';
 import type { CloudflareExecution } from './cloudflare-executor.ts';
+import type { RecordedReadinessEnv } from './cloudflare-readiness.ts';
 import type { DeployProgress } from './deploy-progress.ts';
 import type { renderAddressMap } from './email-cloudflare.ts';
 import type { EmailDns, EmailFetch } from './email-cloudflare.ts';
@@ -53,10 +54,10 @@ export type RunDeployOptions = {
    */
   writeResult?: (text: string) => void;
   /**
-   * `CF_ACCESS_READINESS_ORIGIN` as recorded before project code ran (`null` when unset).
+   * Internal: the operator's readiness input, recorded before project code ran.
    * `--platform cloudflare` only.
    */
-  readinessAccessOrigin?: string | null;
+  readinessEnv?: RecordedReadinessEnv;
 };
 
 type DeployDoneEvent = Extract<DeployEvent, { event: 'done' }>;

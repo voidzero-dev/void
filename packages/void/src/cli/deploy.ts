@@ -11,7 +11,7 @@ import { scanWorkflowModules } from '../workflows/scan.ts';
 import { getApiUrl, getToken, getTokenSource } from './auth.ts';
 import { isExpiredTokenError, PlatformClient } from './client.ts';
 import { maybeLinkCloudflareDeploy } from './cloudflare-link.ts';
-import { withRecordedReadinessAccessOrigin } from './cloudflare-readiness.ts';
+import { withRecordedReadinessEnv } from './cloudflare-readiness.ts';
 import { runCloudflareDeploy } from './deploy-cloudflare.ts';
 import {
   log,
@@ -69,7 +69,7 @@ export function resolveDeploymentPlatform(
 /** Run `void deploy`; a failure carries a summary of the deploy log in its message. */
 export async function runDeploy(root: string, options?: RunDeployOptions): Promise<void> {
   // The Cloudflare link check can evaluate void.config.ts, so record operator input first.
-  options = withRecordedReadinessAccessOrigin(options ?? {});
+  options = withRecordedReadinessEnv(options ?? {});
 
   const cliLog = openDeployLog({
     mirrorToStderr: options?.debug === true || process.env.VOID_DEPLOY_DEBUG === '1',
