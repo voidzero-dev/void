@@ -653,9 +653,6 @@ describe('a pending D1 migration that drops a table others reference', { timeout
       expect(error).toContain(
         `${file} drops users: deletes rows in comments, posts; clears userId in notes`,
       );
-      expect(error).toContain('DELETE FROM `posts`;');
-      expect(error).toContain('UPDATE `notes` SET `userId` = NULL;');
-      expect(error).not.toContain('DELETE FROM `notes`');
       expect(error).toContain('No migration was applied');
       expect(error).toContain('If a teammate or another environment has already applied');
     }
@@ -782,6 +779,48 @@ ${UNPROTECTED_REBUILD}`,
     expect(await migrate()).toEqual({
       local: undefined,
       d1: expect.stringContaining(`${file} drops users`),
+    });
+  });
+
+  it('suggests no statement that would delete rows without a reference', async () => {
+    await startWithRows();
+    // These reference no user, so dropping `users` leaves them alone.
+    await insertRows(
+      'INSERT INTO posts VALUES (30, NULL)',
+      'INSERT INTO comments VALUES (300, 30)',
+    );
+    await writeSchema(users("name: text('name').notNull().default('anon')"), ...related);
+    const { file } = await generate();
+    const path = join(migrationsDir(), file);
+    await writeFile(path, UNPROTECTED_REBUILD);
+
+    const refused = await migrate();
+    for (const error of [refused.local, refused.d1]) {
+      expect(error).toContain('deletes rows in comments, posts; clears userId in notes');
+      expect(error).not.toMatch(/DELETE FROM|UPDATE/);
+    }
+
+    // The statements the docs show, for the rows that do reference a user.
+    await writeFile(
+      path,
+      `DELETE FROM posts WHERE userId IS NOT NULL;
+--> statement-breakpoint
+UPDATE notes SET userId = NULL;
+--> statement-breakpoint
+${UNPROTECTED_REBUILD}`,
+    );
+    expect(await migrate()).toEqual(applied);
+    expect(await query(queries)).toEqual({
+      users: [
+        { id: 1, name: 'a' },
+        { id: 2, name: 'b' },
+      ],
+      posts: [{ id: 30, userId: null }],
+      comments: [{ id: 300, postId: 30 }],
+      notes: [
+        { id: 5, userId: null },
+        { id: 6, userId: null },
+      ],
     });
   });
 

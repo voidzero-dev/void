@@ -32,15 +32,6 @@ export function formatRowLossError(
     local?: boolean;
   } = {},
 ): string {
-  const changes = new Set(
-    refused.flatMap(({ loss }) => [
-      ...loss.deleted.map((table) => `DELETE FROM \`${table}\`;`),
-      ...loss.cleared.map(
-        ({ table, columns }) =>
-          `UPDATE \`${table}\` SET ${columns.map((column) => `\`${column}\` = NULL`).join(', ')};`,
-      ),
-    ]),
-  );
   return [
     'These pending migrations would change rows in other tables:',
     ...refused.map((entry) => `  - ${describeRowLoss(entry)}`),
@@ -62,8 +53,7 @@ export function formatRowLossError(
           'If you can lose your local data, `void db reset` applies every migration to a new database.',
         ]
       : []),
-    'If you mean to make these changes, write them before the DROP TABLE:',
-    ...[...changes].map((change) => `  ${change}`),
+    'If you mean to make these changes, write them yourself before the DROP TABLE, and only for rows that reference the dropped table.',
     'See https://void.cloud/reference/cli/database#void-db-migrate-related-rows',
   ].join('\n');
 }
