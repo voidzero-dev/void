@@ -1,3 +1,4 @@
+import { ASSET_SEGMENT_URLS_BATCH_LIMIT } from '@void/deploy-core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import {
   DEPLOY_POST_ATTEMPTS,
@@ -128,6 +129,52 @@ describe('PlatformClient.requestUploadUrls', () => {
     expect(urls).toEqual({
       aabbccdd: { url: 'https://r2/.../1', headers: { 'Content-Md5': 'abc==' } },
     });
+  });
+});
+
+describe('PlatformClient.requestAssetSegmentUrls', () => {
+  const segment = (index: number) => ({
+    sha256: index.toString(16).padStart(64, '0'),
+    md5: 'c'.repeat(32),
+    size: 3,
+    assets: [{ hash: 'd'.repeat(32), size: 3 }],
+  });
+
+  it('asks for at most ASSET_SEGMENT_URLS_BATCH_LIMIT segments per request', async () => {
+    const segments = Array.from({ length: ASSET_SEGMENT_URLS_BATCH_LIMIT + 1 }, (_, index) =>
+      segment(index),
+    );
+    // The first batch is stored already; the second needs its one segment.
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({ uploads: Array.from({ length: ASSET_SEGMENT_URLS_BATCH_LIMIT }, () => null) }),
+    );
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({ uploads: [{ url: 'https://r2/s', headers: { 'If-None-Match': '*' } }] }),
+    );
+
+    const uploads = await makeClient().requestAssetSegmentUrls(projectId, segments);
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const [url, init] = fetchMock.mock.calls[1] as [string, RequestInit];
+    expect(url).toBe(`${apiUrl}/projects/${projectId}/deploy/asset-segment-urls`);
+    expect(JSON.parse(init.body as string)).toEqual({
+      segments: [segments[ASSET_SEGMENT_URLS_BATCH_LIMIT]],
+    });
+    // In segment order across both requests.
+    expect(uploads).toEqual([
+      ...Array.from({ length: ASSET_SEGMENT_URLS_BATCH_LIMIT }, () => null),
+      { url: 'https://r2/s', headers: { 'If-None-Match': '*' } },
+    ]);
+  });
+
+  it('refuses an answer that does not match the request one for one', async () => {
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({ uploads: [{ url: 'https://r2/s', headers: {} }, null] }),
+    );
+
+    await expect(makeClient().requestAssetSegmentUrls(projectId, [segment(1)])).rejects.toThrow(
+      'Invalid asset upload URLs from platform.',
+    );
   });
 });
 
