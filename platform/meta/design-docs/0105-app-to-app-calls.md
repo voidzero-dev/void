@@ -731,9 +731,10 @@ which Workers Free includes:
 ### Failures and timeouts
 
 - Without a `signal`, `callApp()` aborts after 5 seconds with `AppCallError('timeout')`. A `signal`
-  replaces the default. The guide recommends a short `AbortSignal.timeout()` for calls on a page's
-  critical path, such as rendering or a data read, so a slow callee degrades one part of the page
-  instead of the whole request.
+  in `init` replaces the default. A `Request` input's own signal always applies as well, unlike in
+  `fetch`, so work already cancelled never reaches the callee. The guide recommends a short
+  `AbortSignal.timeout()` for calls on a page's critical path, such as rendering or a data read, so
+  a slow callee degrades one part of the page instead of the whole request.
 - Dispatch answers `unavailable` at once when the platform is in maintenance, the target has no
   deployment or is suspended, or its Worker throws or exceeds its limits. It answers `refused`
   when the caller or route isn't listed, and when the callee's route gate refuses a call dispatch

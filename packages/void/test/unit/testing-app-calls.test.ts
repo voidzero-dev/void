@@ -155,6 +155,33 @@ describe('callApp() with a stand-in app', () => {
     expect(requested).toHaveBeenCalledWith(10);
   });
 
+  it("aborts on a Request input's own signal when init has one too", async () => {
+    const inbox = recording(() => new Promise<Response>(() => {}));
+    const env = await start({ inbox: inbox.handler });
+    const call = (own: AbortSignal, signal: AbortSignal) =>
+      env.run(() =>
+        callApp('inbox', new Request('https://ignored.example/api/slow', { signal: own }), {
+          signal,
+        }),
+      );
+    const timedOut = AbortSignal.abort(new DOMException('Too late.', 'TimeoutError'));
+    const open = new AbortController().signal;
+
+    // Already over on either side: the inbox never sees the call.
+    expect((await appCallError(call(timedOut, open))).code).toBe('timeout');
+    expect((await appCallError(call(open, timedOut))).code).toBe('timeout');
+    await expect(call(AbortSignal.abort(), open)).rejects.toMatchObject({ name: 'AbortError' });
+    expect(inbox.requests).toHaveLength(0);
+
+    // Over while the inbox works on it.
+    const controller = new AbortController();
+    const running = call(controller.signal, open);
+    await vi.waitFor(() => expect(inbox.requests).toHaveLength(1));
+    controller.abort();
+    await expect(running).rejects.toMatchObject({ name: 'AbortError' });
+    expect((await appCallError(call(AbortSignal.timeout(10), open))).code).toBe('timeout');
+  });
+
   it('sends depth 0 and no person from a run without a caller, dropping forged headers', async () => {
     const inbox = recording(() => new Response('ok'));
     const env = await start({ inbox: inbox.handler });

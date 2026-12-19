@@ -29,8 +29,8 @@ const DEFAULT_TIMEOUT_MS = 5000;
  *   name it, or the call was too deep.
  * - `unavailable`: the platform is in maintenance, or the callee has no deployment, is suspended,
  *   threw or ran past its limits.
- * - `timeout`: the call's `signal` timed out, or without one in `init`, the callee's headers took
- *   over 5 seconds.
+ * - `timeout`: the `signal` in `init` or the `Request` input's own timed out, or without one in
+ *   `init`, the callee's headers took over 5 seconds.
  */
 export class AppCallError extends Error {
   override name = 'AppCallError';
@@ -109,16 +109,12 @@ export async function sendAppCall(
         : `callApp("${name}"): this app has no target for "${name}". Declare it in \`apps\` in void.config.ts with the project to call.`,
     );
   }
-  // A signal in `init` covers the whole call, body included, as `fetch`'s does, and replaces the
-  // default. The default covers only the wait for the headers, so a body that streams for longer
-  // isn't cut off. A `Request` input's own signal still aborts the call alongside it.
-  const own = init?.signal ?? null;
+  // A signal in `init` covers the whole call, body included, and replaces the default. The default
+  // covers only the wait for the headers, so a body that streams for longer isn't cut off. A
+  // `Request` input's own signal always aborts the call too, where `fetch` drops it for `init`'s.
   const headersTimeout = new AbortController();
-  const signal =
-    own ??
-    (typeof input === 'string'
-      ? headersTimeout.signal
-      : AbortSignal.any([input.signal, headersTimeout.signal]));
+  const limit = init?.signal ?? headersTimeout.signal;
+  const signal = typeof input === 'string' ? limit : AbortSignal.any([input.signal, limit]);
   const source = new Request(
     typeof input === 'string' ? new URL(input, 'https://app-call.invalid') : input,
     { ...init, signal },
@@ -143,7 +139,7 @@ export async function sendAppCall(
   if (dev) {
     request.headers.set(VoidHeader.CallerProject.name, dev.project);
   }
-  const timer = own
+  const timer = init?.signal
     ? undefined
     : setTimeout(
         () => headersTimeout.abort(new DOMException('The callee sent no headers.', 'TimeoutError')),
