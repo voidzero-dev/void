@@ -98,6 +98,16 @@ Before advertising Artifacts on a release that changes it, verify on a disposabl
 - Delete the project. Confirm its repositories and namespaces are gone, and that the cleanup job retried until Cloudflare finished deleting the repositories.
 - Confirm an app without Artifacts gets no binding, and that a runtime token without Artifacts Write fails the upgrade preflight with the permission named.
 
+## AI Search
+
+Before advertising AI Search on a release that changes it, verify on a disposable platform, in an account without an AI Search service token, with `void platform upgrade --ai-search`:
+
+- Deploy two projects that bind `cloudflare.ai_search_namespaces` and open an index with the same name. Add an item in each and confirm neither project can find, list or open the other's. A Worker in a dispatch namespace was confirmed to accept the binding, and to stay in its namespace, outside an installed platform.
+- From one project, call `create({ type: 'r2', source: '<a bucket in the account>' })` and confirm Cloudflare refuses it.
+- Deploy again, rename the binding and roll back. Confirm the items are still found.
+- Delete a project. Confirm its indexes and namespace are gone.
+- Confirm an app without AI Search gets no binding, that a runtime token without AI Search Write fails the upgrade preflight with the permission named, and that the upgrade refuses an account with a service token.
+
 ## AI Gateway logging
 
 On a disposable gateway with logging enabled, send identifiable test requests through a linked project after its logging policy has propagated.

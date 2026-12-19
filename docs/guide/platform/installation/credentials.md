@@ -143,6 +143,23 @@ void platform upgrade your-installation-id --artifacts
 
 Before saving the change, the command checks that the token can reach Artifacts. That check can't tell Read from Write without changing a repository, so make sure the token has Write: with Read only, project deletion and transfers fail to clean up repositories and tokens. A new installation created with `void platform install --artifacts` preselects it in the runtime-token link.
 
+## Enable AI Search {#enable-ai-search}
+
+[AI Search](/guide/ai-search#void-platform) adds **Account → AI Search → Write** to the runtime token. The platform uses it to create a namespace when a project first binds AI Search, and to delete the project's indexes with the project. Apps get no Cloudflare token.
+
+Add the permission to the runtime token in Cloudflare, then run:
+
+```sh
+VOID_PLATFORM_RUNTIME_CLOUDFLARE_API_TOKEN=your-runtime-token \
+void platform upgrade your-installation-id --ai-search
+```
+
+The command stops if the token can't reach AI Search. It can't tell Read from Write, so make sure the token has Write. A new installation created with `void platform install --ai-search` preselects it in the runtime-token link.
+
+::: warning
+Never add an AI Search **service token** to the platform's Cloudflare account. With one, any project that binds AI Search could index every R2 bucket in the account, including other projects' files. The command stops if it finds one, but can't stop one added later. The Cloudflare dashboard and Wrangler add one by themselves when someone creates an AI Search instance over an R2 bucket, so do that in another account.
+:::
+
 ## R2 Upload Credentials
 
 `void deploy --platform void` uploads your app's static files straight to R2 instead of through the platform API. The API signs short-lived upload links for them with an R2 key pair.

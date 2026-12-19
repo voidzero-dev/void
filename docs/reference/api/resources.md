@@ -95,6 +95,27 @@ Default secret names for `ai.provider()`. Use `apiKeyEnv` to choose another name
 | `ideogram`         | `IDEOGRAM_API_KEY`    |
 | `parallel`         | `PARALLEL_API_KEY`    |
 
+## AI Search {#ai-search}
+
+Imported from `"void/ai-search"`. Both functions work with the native types of a `cloudflare.ai_search_namespaces` binding. See the [AI Search guide](../../guide/ai-search.md).
+
+### `openSearchInstance(search, config)` {#open-search-instance}
+
+Returns an `AiSearchInstance`, creating it with `config` the first time. An existing instance keeps its own configuration. `cache` is `false` unless you set it.
+
+```ts
+import { openSearchInstance } from 'void/ai-search';
+
+const index = await openSearchInstance(c.env.SEARCH, {
+  id: 'messages',
+  custom_metadata: [{ field_name: 'project', data_type: 'text' }],
+});
+```
+
+### `deleteSearchItems(instance, { prefix })` {#delete-search-items}
+
+Deletes up to 500 items whose names start with `prefix`. Returns `{ deleted, done }`. Call it again while `done` is `false`.
+
 ## ISR {#isr}
 
 Imported from `"void/isr"`.

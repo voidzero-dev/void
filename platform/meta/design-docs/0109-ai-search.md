@@ -1,0 +1,80 @@
+---
+title: AI Search with a namespace per project
+status: implemented
+created: 2026-12-19
+---
+
+# AI Search with a namespace per project
+
+Background: [persistent resource names](./0087-persistent-resource-names.md),
+[installation plans](./0090-installation-plans.md), [app test harness](./0100-app-test-harness.md).
+Usage is in the [AI Search guide](../../../docs/guide/ai-search.md).
+
+## Decision
+
+Each project that binds `cloudflare.ai_search_namespaces` gets its own AI Search namespace, bound
+directly to its Worker. Cloudflare keeps the projects apart: a binding reaches one namespace, fixed
+at upload, and the manifest carries only the binding's name.
+
+- The namespace is named after the project (`proj-a1b2c3d4e5f6`), not the binding. Renaming the
+  binding keeps the indexes, and a project can't take several of the account's 100 namespaces.
+  A platform deploy refuses a second entry.
+- The API creates the namespace during the deploy, because Cloudflare refuses to upload a Worker
+  that binds a missing one. Apps create indexes at run time, so the platform doesn't track them.
+- Project deletion queues an `ai-search-namespace` job. It deletes indexes in bounded steps, then
+  the namespace, which Cloudflare refuses to delete while it holds one.
+- The feature is off by default, and an older runtime refuses manifest version 12.
+
+## What it costs
+
+- **At most 100 projects.** An account has 100 namespaces on every plan. The deploy that hits the
+  limit says so.
+- **No plan limits or metering.** Calls go straight to Cloudflare, so nothing can count or refuse
+  them. A busy project spends the platform account's allowance, then its money.
+- **The account must have no AI Search service token.** `create({ type: 'r2', source })` reads any
+  bucket in the account through that token, and the binding can't be limited to built-in storage.
+  Without a token Cloudflare refuses the call. Turning the feature on checks for one. Nothing
+  stops an administrator from adding one later, so the credentials page warns about it.
+
+## Rejected: one shared namespace behind the proxy
+
+The proxy would hold one binding and put the project ID in front of every index name, as `Images`
+does for its binding. That removes the 100-project cap, allows monthly limits, and can refuse
+bucket sources. It also makes Void's code the thing that keeps projects apart, across every
+method Cloudflare adds. The cap is acceptable for now. A platform
+that nears it would need the shared design, and projects would have to index their content again:
+Cloudflare can move an instance between namespaces but not rename it.
+
+Also rejected:
+
+- **One index for all projects with a project filter.** One missing filter would show a project's
+  content to another.
+- **A Void search API.** It would hide Cloudflare's options and need updating with each. Filters
+  pass through untouched.
+
+## Local index
+
+Cloudflare has no local simulator, and its dev tools always connect the binding to the account.
+`void dev` and `void/testing` bind a Worker with a SQLite Durable Object instead. It implements what
+permission tests depend on: items, replacement, deletion, filters and keyword search. Vector search
+throws, because invented similarity would pass tests that fail in production.
+
+It copies Cloudflare's failures, with one exception. Above 40 `$in` values a hybrid search on
+Cloudflare drops its keyword matches and reports nothing. The local index throws.
+
+## Measured behavior
+
+Measured against the deployed service on 2026-12-19 with made-up text, through the Worker binding
+unless noted. Small indexes, one account, one day: treat the times as an order of magnitude.
+
+| What                                                       | Result                                                                                                                    |
+| ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| Binding on a Worker in a dispatch namespace                | Accepted. Two Workers bound to two namespaces could not list, open or search each other's instances, by name or by path   |
+| `create({ type: 'r2' })` without a service token           | Refused: `ai_search_instance_invalid_token`                                                                               |
+| Right after `create()`                                     | `ai_search_not_found` for up to about a second, after a create that takes about 5                                         |
+| New item found (30 items)                                  | Keyword 24 s median, 28 s at most. Vector 117 to 133 s                                                                    |
+| Old metadata stops matching after a replacement (10 items) | Keyword 22 s median, 23 s at most. Vector 86 s median, 138 s at most                                                      |
+| Deleted item stops matching (10 items)                     | Keyword 3 s, vector 17 s. The item, its text and its chunks are unreadable at once                                        |
+| Filters during 1,212 writes and 132 deletes in 7 minutes   | 2,833 searches in all three modes returned about 48,000 hits, none outside the filter                                     |
+| `$in` with 41 values                                       | Keyword refuses it. Hybrid returns vector matches only, without an error, even with `return_on_failure: false` (REST API) |
+| Metadata values that aren't strings                        | Refused, although the types allow them                                                                                    |
