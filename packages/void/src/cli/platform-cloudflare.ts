@@ -289,8 +289,10 @@ export async function verifyPlatformRuntimeTokenPermissions(
 
   if (input.aiSearch) {
     await check('Account → AI Search → Write', async () => {
+      const aiSearch = apiPath`/accounts/${input.accountId}/ai-search`;
+      await client.request(`${aiSearch}/namespaces?per_page=1`);
       const serviceTokens = await client.request<ReadonlyArray<unknown>>(
-        `${apiPath`/accounts/${input.accountId}/ai-search/tokens`}?per_page=1`,
+        `${aiSearch}/tokens?per_page=1`,
       );
       aiSearchServiceToken = serviceTokens.length > 0;
     });

@@ -79,9 +79,13 @@ import { projectIdsFor } from '../../src/projects.ts';
 
 export const GET = defineHandler(async (c) => {
   const user = requireAuth(c);
+  const query = c.req.query('q');
+  if (!query) {
+    return c.json([]);
+  }
   const index = await openMessageIndex(c.env.SEARCH);
   const { chunks } = await index.search({
-    query: c.req.query('q') ?? '',
+    query,
     ai_search_options: {
       retrieval: {
         retrieval_type: 'hybrid',

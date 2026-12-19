@@ -77,4 +77,8 @@ unless noted. Small indexes, one account, one day: treat the times as an order o
 | Deleted item stops matching (10 items)                     | Keyword 3 s, vector 17 s. The item, its text and its chunks are unreadable at once                                        |
 | Filters during 1,212 writes and 132 deletes in 7 minutes   | 2,833 searches in all three modes returned about 48,000 hits, none outside the filter                                     |
 | `$in` with 41 values                                       | Keyword refuses it. Hybrid returns vector matches only, without an error, even with `return_on_failure: false` (REST API) |
+| Equality with a number, `{ seq: 5 }`                       | Vector finds the item, keyword finds nothing and reports nothing. `{ seq: '5' }` works in both                            |
+| Adding to one index                                        | About 9 items a second, then `You are being rate limited.` Four indexes at once took about 20 a second between them       |
+| Listing while items finish indexing                        | The order changes, so paging can skip an item                                                                             |
+| AI Gateway logs after the tests                            | No entry for any upload or search                                                                                         |
 | Metadata values that aren't strings                        | Refused, although the types allow them                                                                                    |

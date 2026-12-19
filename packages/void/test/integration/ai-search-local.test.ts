@@ -218,6 +218,13 @@ describe('the local AI Search index in void/testing', () => {
     });
   });
 
+  it('starts empty again after reset()', async () => {
+    await chat.add('reset', 'm1', 'website', 'A trombone solo.');
+    expect(await chat.search({ query: 'trombone' })).toEqual(['reset/m1.md']);
+    await app.reset();
+    expect(await chat.search({ query: 'trombone' })).toEqual([]);
+  });
+
   it('fails like the Cloudflare binding', async () => {
     expect(await chat.native()).toEqual({
       missing: 'AiSearchNotFoundError: ai_search_not_found',

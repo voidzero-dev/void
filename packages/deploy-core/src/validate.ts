@@ -849,9 +849,13 @@ function otherBindingNames(
     ...Object.values(bindings)
       .filter((value): value is Array<unknown> => Array.isArray(value))
       .flat(),
-    ...[bindings.browser, bindings.images, bindings.workersAi, bindings.versionMetadata].filter(
-      (name) => typeof name === 'string',
-    ),
+    ...[
+      bindings.browser,
+      bindings.images,
+      bindings.workersAi,
+      bindings.versionMetadata,
+      bindings.aiSearch,
+    ].filter((name) => typeof name === 'string'),
     ...Object.keys(isRecord(manifest.vars) ? manifest.vars : {}),
     ...(Array.isArray(manifest.queues)
       ? manifest.queues.map((queue) => (isRecord(queue) ? queue.bindingName : undefined))

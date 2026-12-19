@@ -307,10 +307,19 @@ describe('AI Search binding', () => {
       );
     },
   );
-  it('rejects a name another binding uses', () => {
-    expect(
-      validateManifestShape({ version: 12, bindings: { kv: ['SEARCH'], aiSearch: 'SEARCH' } }),
-    ).toContain('unique');
+  it.each([
+    ['a KV binding', { bindings: { kv: ['SEARCH'], aiSearch: 'SEARCH' } }, 'unique'],
+    ['the feature flags binding', { bindings: { flagship: true, aiSearch: 'FLAGS' } }, 'reserved'],
+    [
+      'a Workflow',
+      {
+        bindings: { aiSearch: 'WORKFLOW_ORDERS' },
+        workflows: [{ bindingName: 'WORKFLOW_ORDERS', className: 'Orders' }],
+      },
+      'unique local Workflow bindings',
+    ],
+  ])('rejects a name also used by %s', (_owner, fields, reason) => {
+    expect(validateManifestShape({ version: 12, type: 'void', ...fields })).toContain(reason);
   });
 });
 

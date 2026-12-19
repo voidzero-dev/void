@@ -41,7 +41,7 @@ type SearchListPage<T> = {
   result_info: { count: number; page: number; per_page: number; total_count: number };
 };
 
-function page<T>(
+function searchListPage<T>(
   all: ReadonlyArray<T>,
   params: { page?: number; per_page?: number },
 ): SearchListPage<T> {
@@ -234,7 +234,7 @@ class LocalSearchItems extends RpcTarget {
     const filter: unknown = params.metadata_filter && JSON.parse(params.metadata_filter);
     const items = await this.#store.items(this.#instance, params.search ?? '', filter || undefined);
     const wanted = (params.status ?? 'completed') === 'completed';
-    return page(wanted ? items.map(itemInfo) : [], params);
+    return searchListPage(wanted ? items.map(itemInfo) : [], params);
   }
 
   get(id: string): LocalSearchItem {
@@ -305,7 +305,10 @@ export class LocalAiSearch extends WorkerEntrypoint<LocalAiSearchEnv, { namespac
   }
 
   async list(params: AiSearchListInstancesParams = {}): Promise<AiSearchListResponse> {
-    return page((await this.#store.instances(params.search ?? '')).map(instanceInfo), params);
+    return searchListPage(
+      (await this.#store.instances(params.search ?? '')).map(instanceInfo),
+      params,
+    );
   }
 
   async delete(id: string): Promise<void> {
