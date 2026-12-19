@@ -31,6 +31,7 @@ const base = {
     webSearch: false,
     dynamicWorkers: false,
     vectorize: false,
+    pipelines: false,
   },
 };
 const modern = {

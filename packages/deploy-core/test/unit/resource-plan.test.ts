@@ -37,6 +37,7 @@ describe('createDeployResourcePlan', () => {
         hyperdrive: ['HYPERDRIVE'],
         artifacts: ['ARTIFACTS'],
         aiSearch: 'SEARCH',
+        pipeline: 'EVENTS',
         vectorize: [{ name: 'PRODUCTS', indexName: 'products', dimensions: 768, metric: 'cosine' }],
       },
       queues: [
@@ -64,6 +65,7 @@ describe('createDeployResourcePlan', () => {
         { type: 'hyperdrive', bindingName: 'HYPERDRIVE' },
         { type: 'artifacts', bindingName: 'ARTIFACTS' },
         { type: 'ai-search', bindingName: 'SEARCH' },
+        { type: 'pipeline', bindingName: 'EVENTS' },
         {
           type: 'vectorize',
           bindingName: 'PRODUCTS',

@@ -557,6 +557,42 @@ describe.each(['void', 'framework'] as const)('managed %s deployment', (kind) =>
   );
 });
 
+describe.each(['void', 'framework'] as const)('managed %s deployment with a pipeline', (kind) => {
+  const storageRoute = "import { storage } from 'void/storage'; export const GET = () => storage;";
+  const events = { binding: 'EVENTS', stream: 'a-stream-of-my-own' };
+
+  it('sends the binding name, never the stream, in manifest v17', async () => {
+    const manifest = await deployedManifest(
+      kind,
+      { cloudflare: { pipelines: [events] } },
+      storageRoute,
+    );
+    expect(manifest).toMatchObject({ version: 17, bindings: { pipeline: 'EVENTS' } });
+    expect(JSON.stringify(manifest)).not.toContain('a-stream-of-my-own');
+    expect(validateManifestShape(manifest)).toBeNull();
+    expect(requireCapability).toHaveBeenCalledExactlyOnceWith('pipelines', expect.any(String));
+  });
+
+  it.each([
+    ['the platform does not enable it', [events], storageRoute, 'upgrade --pipelines'],
+    ['the app declares two', [events, { binding: 'CLICKS' }], storageRoute, 'only one entry'],
+    ['the app has no storage', [events], undefined, 'doesn’t use storage'],
+  ])('stops before building when %s', async (_case, pipelines, route, message) => {
+    if (message.includes('upgrade')) {
+      lackCapability('pipelines');
+    }
+    await expect(
+      deployedManifest(
+        kind,
+        { cloudflare: { pipelines }, inference: { build: buildMarker } },
+        route,
+        false,
+      ),
+    ).rejects.toThrow(message);
+    expect(await pathExists(join(root, 'built'))).toBe(false);
+  });
+});
+
 it('names what a Vectorize entry needs before a platform can create its index', async () => {
   const deploy = (entry: object) =>
     deployedManifest(

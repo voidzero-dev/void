@@ -21,6 +21,7 @@ import {
   getQueueByName,
   setD1ReadReplication,
 } from './cloudflare-api.ts';
+import { deleteProjectPipeline, ensureProjectPipeline } from './pipelines.ts';
 import type { WorkerBinding } from './provision.ts';
 
 /**
@@ -30,7 +31,7 @@ import type { WorkerBinding } from './provision.ts';
  */
 export type EnsuredResourceKind = Extract<
   Resource['type'],
-  'd1' | 'kv' | 'r2' | 'queue' | 'flagship' | 'artifacts' | 'ai-search' | 'vectorize'
+  'd1' | 'kv' | 'r2' | 'queue' | 'flagship' | 'artifacts' | 'ai-search' | 'vectorize' | 'pipeline'
 >;
 
 export type EnsuredDeployResources = {
@@ -45,6 +46,8 @@ export type ResourceProvisioning = CloudflareAccount &
     projectId: string;
     /** The deployment's validated R2 location hint. */
     locationHint: R2LocationHint | undefined;
+    /** Where the project's pipeline writes its files. Set only for a pipeline. */
+    pipelineStorage?: Parameters<typeof ensureProjectPipeline>[2];
   }>;
 
 type ResourceDriver<Kind extends EnsuredResourceKind> = Readonly<{
@@ -216,6 +219,24 @@ export const RESOURCE_DRIVERS: ResourceDriverTable = {
       type: 'ai_search_namespace',
       name: bindingName,
       namespace: row.cf_id,
+    }),
+  },
+  pipeline: {
+    // One per project, whatever the app calls its binding. An account has only 20.
+    rowName: () => 'pipeline',
+    create({ pipelineStorage, projectId, ...account }) {
+      if (!pipelineStorage) {
+        throw new Error('A pipeline needs the project’s R2 bucket.');
+      }
+      return ensureProjectPipeline(account, projectId, pipelineStorage);
+    },
+    // Finds its parts by the project's name, so there is nothing to look up.
+    lookup: null,
+    delete: deleteProjectPipeline,
+    binding: (row, { bindingName }) => ({
+      type: 'pipelines',
+      name: bindingName,
+      stream: row.cf_id,
     }),
   },
   vectorize: {

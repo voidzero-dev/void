@@ -4,6 +4,7 @@ import {
   ARTIFACTS_MANIFEST_VERSION,
   BROWSER_MANIFEST_VERSION,
   IMAGES_MANIFEST_VERSION,
+  PIPELINES_MANIFEST_VERSION,
   RATE_LIMITS_MANIFEST_VERSION,
   VECTORIZE_MANIFEST_VERSION,
   WORKER_LOADERS_MANIFEST_VERSION,
@@ -71,6 +72,9 @@ type ManagedCloudflareManifestFields = {
   readonly placement?: DeployManifest['placement'];
 };
 
+/** What the app uses, which some keys depend on. */
+type ManagedSettingInputs = Pick<InferredBindings, 'needsBrowser' | 'needsR2'>;
+
 type ManagedCloudflareKeyPlatform = {
   /** The `/capabilities` flag a platform reports when it can apply the key. */
   readonly capability: PlatformCapability;
@@ -81,7 +85,7 @@ type ManagedCloudflareKeyPlatform = {
   /** The manifest fields for this app, or `undefined` when it doesn't use the key. */
   readonly resolve: (
     config: VoidConfig,
-    bindings: Pick<InferredBindings, 'needsBrowser'>,
+    bindings: ManagedSettingInputs,
   ) => ManagedCloudflareManifestFields | undefined;
 };
 
@@ -334,7 +338,33 @@ const SUPPORT = {
   oidc_tokens: { status: 'refused' },
   otlp: { status: 'refused' },
   pages_build_output_dir: { status: 'refused' },
-  pipelines: { status: 'refused' },
+  pipelines: {
+    status: 'per-project',
+    note: 'One binding, to the project’s own pipeline, when the platform enables Basin Pipelines. The platform ignores `stream` and writes to the project’s storage. See [Pipelines](../guide/pipelines.md#void-platform).',
+    platform: {
+      capability: 'pipelines',
+      unavailable:
+        'deploy: This Void platform does not enable Basin Pipelines, which `cloudflare.pipelines` in void.config.ts binds. Ask its administrator to run `void platform upgrade --pipelines`, or deploy with `void deploy --platform cloudflare`.',
+      manifestVersion: PIPELINES_MANIFEST_VERSION,
+      resolve(config, { needsR2 }) {
+        const [pipeline, ...others] = configuredBindings(config, 'pipelines');
+        if (pipeline === undefined) {
+          return undefined;
+        }
+        if (others.length > 0) {
+          throw new Error(
+            'deploy: A Void platform gives each project one pipeline, so `cloudflare.pipelines` in void.config.ts can have only one entry. Send different kinds of events through it with a field such as `type`.',
+          );
+        }
+        if (!needsR2) {
+          throw new Error(
+            'deploy: A Void platform writes the events of `cloudflare.pipelines` to your project’s storage, and this app doesn’t use storage. Read the files with `void/storage`, or set `inference.bindings.storage` to `true` in void.config.ts.',
+          );
+        }
+        return { bindings: { pipeline } };
+      },
+    },
+  },
   placement: {
     status: 'supported',
     note: 'Smart Placement only: `mode` (`smart` or `off`) and `hint`.',
@@ -486,7 +516,7 @@ export type ResolvedManagedCloudflareSetting = {
 /** Every platform-applied `cloudflare` key this app uses. */
 export function resolveManagedCloudflareSettings(
   config: VoidConfig,
-  bindings: Pick<InferredBindings, 'needsBrowser'>,
+  bindings: ManagedSettingInputs,
 ): Array<ResolvedManagedCloudflareSetting> {
   const settings: Array<ResolvedManagedCloudflareSetting> = [];
   for (const [key, { platform }] of SUPPORT_BY_KEY) {

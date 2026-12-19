@@ -181,6 +181,7 @@ describe('platform args', () => {
     ['--analytics-engine', 'analyticsEngine'],
     ['--media', 'media'],
     ['--web-search', 'webSearch'],
+    ['--pipelines', 'pipelines'],
     ['--vectorize', 'vectorize'],
     ['--dynamic-workers', 'dynamicWorkers'],
   ])('turns on a feature with %s only in install, upgrade, and repair', (flag, feature) => {

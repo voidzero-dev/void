@@ -229,6 +229,29 @@ it('carries the settings of a Vectorize index through the build to both deploys'
   ]);
 }, 60_000);
 
+// A platform fills in the stream, so an app that only deploys to one has none to name.
+it('builds an app whose pipeline has no stream for a Void platform', async () => {
+  const root = await workerFixture();
+  await writeFile(
+    join(root, 'void.config.ts'),
+    "export default { cloudflare: { pipelines: [{ binding: 'EVENTS' }] } };",
+  );
+  await writeFile(
+    join(root, 'vite.config.ts'),
+    "import {voidPlugin} from 'void'; export default {plugins:[voidPlugin()]};",
+  );
+  await mkdir(join(root, 'routes'));
+  await writeFile(
+    join(root, 'routes/index.ts'),
+    "import { storage } from 'void/storage'; export const GET = async () => Response.json(await storage.list());",
+  );
+  const build = await spawnAsync('vp', ['build'], { cwd: root, encoding: 'utf8' });
+  expect(build.status, build.stdout + build.stderr).toBe(0);
+
+  const { artifact } = await prepareDeployArtifact(root);
+  expect(artifact.manifest.bindings).toMatchObject({ pipeline: 'EVENTS', r2: ['STORAGE'] });
+}, 60_000);
+
 async function assetFixture(directory = './prebuilt') {
   const root = await workerFixture();
   const cloudflare = {

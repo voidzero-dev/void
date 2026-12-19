@@ -108,6 +108,15 @@ Before advertising AI Search on a release that changes it, verify on a disposabl
 - Delete a project. Confirm its indexes and namespace are gone.
 - Confirm an app without AI Search gets no binding, that a runtime token without AI Search Write fails the upgrade preflight with the permission named, and that the upgrade refuses an account with a service token.
 
+## Pipelines
+
+Before advertising Pipelines on a release that changes it, verify on a disposable platform with `void platform upgrade --pipelines`:
+
+- Deploy a new project that uses `void/storage` and binds a pipeline. Its first deploy creates the bucket and the sink together, which was only tested against a fake API. Confirm Cloudflare accepts the key for a bucket that new.
+- Send events and confirm a file appears under `pipelines/` in that project's bucket, and in no other.
+- Replace the R2 key with an upgrade. Confirm the next hourly run updates the sink and that new files still appear.
+- Delete the project. Confirm its stream, sink, pipeline and bucket are gone.
+
 ## Vectorize
 
 Before advertising Vectorize on a release that changes it, verify on a disposable platform with `void platform upgrade --vectorize`:

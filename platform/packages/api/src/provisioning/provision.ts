@@ -6,6 +6,7 @@ import { getProjectResources, createResource } from '../db.ts';
 import type { Db } from '../db.ts';
 import type { DeployManifest, Resource } from '../types.ts';
 import { ensureHyperdriveCachingDisabled } from './cloudflare-api.ts';
+import type { PipelineStorageKey } from './pipelines.ts';
 import { RESOURCE_DRIVERS } from './resource-drivers.ts';
 import type {
   EnsuredDeployResources,
@@ -25,7 +26,8 @@ export type WorkerBinding = Readonly<{
     | 'flagship'
     | 'artifacts'
     | 'ai_search_namespace'
-    | 'vectorize';
+    | 'vectorize'
+    | 'pipelines';
   name: string;
   id?: string;
   namespace_id?: string;
@@ -34,6 +36,8 @@ export type WorkerBinding = Readonly<{
   namespace?: string;
   bucket_name?: string;
   index_name?: string;
+  /** The ID of a Basin Pipelines stream. */
+  stream?: string;
   queue_name?: string;
   queue_id?: string;
   service?: string;
@@ -79,6 +83,8 @@ export async function provisionBindings(
      */
     emailSenderDomain?: string;
     storageLocationHint?: string;
+    /** The platform's R2 key, which Cloudflare needs to write a pipeline's files. */
+    storageKey?: PipelineStorageKey;
   },
 ): Promise<ReadonlyArray<WorkerBinding>> {
   const existing = await getProjectResources(db, projectId);
@@ -92,6 +98,7 @@ export async function provisionBindings(
 
   const provisioning: ResourceProvisioning = { accountId, apiToken, projectId, locationHint };
   const tasks: Array<Promise<WorkerBinding>> = [];
+  let bucket: Promise<WorkerBinding> | undefined;
 
   for (const resource of plan.resources) {
     // The database endpoint provisions Hyperdrive (`void db set-url`); a deploy only binds it.
@@ -115,7 +122,33 @@ export async function provisionBindings(
       );
       continue;
     }
-    tasks.push(ensureResource(db, provisioning, existing, resource.type, resource));
+    if (resource.type === 'pipeline') {
+      // Its files go to the project's bucket, which this deploy may still be creating.
+      tasks.push(
+        (async () => {
+          const storage = await bucket;
+          if (!storage?.bucket_name || !platform.storageKey) {
+            throw new Error('A pipeline needs the project’s R2 bucket.');
+          }
+          return ensureResource(
+            db,
+            {
+              ...provisioning,
+              pipelineStorage: { ...platform.storageKey, bucket: storage.bucket_name },
+            },
+            existing,
+            resource.type,
+            resource,
+          );
+        })(),
+      );
+      continue;
+    }
+    const task = ensureResource(db, provisioning, existing, resource.type, resource);
+    if (resource.type === 'r2') {
+      bucket ??= task;
+    }
+    tasks.push(task);
   }
 
   const bindings = await Promise.all(tasks);

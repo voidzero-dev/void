@@ -436,6 +436,21 @@ describe('Vectorize bindings', () => {
   });
 });
 
+// A pipeline requires manifest v17, so platforms that wouldn't create one refuse the app.
+describe('Basin Pipelines binding', () => {
+  it('requires manifest v17 and a bucket for its files', () => {
+    const bindings = { r2: ['STORAGE'], pipeline: 'EVENTS' };
+    expect(validateManifestShape({ version: 16, bindings })).toContain('version 17');
+    expect(validateManifestShape({ version: 17, bindings })).toBeNull();
+    expect(validateManifestShape({ version: 17, bindings: { pipeline: 'EVENTS' } })).toContain(
+      'requires an R2 binding',
+    );
+    expect(
+      validateManifestShape({ version: 17, bindings: { r2: ['EVENTS'], pipeline: 'EVENTS' } }),
+    ).toContain('must be unique');
+  });
+});
+
 // An AI Search binding requires manifest v12, so platforms that would drop it refuse the app.
 describe('AI Search binding', () => {
   it.each([3, 11])('requires manifest v12 instead of v%i', (version) => {

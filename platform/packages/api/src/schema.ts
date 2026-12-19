@@ -1091,6 +1091,7 @@ export const resources = pgTable(
         | 'artifacts'
         | 'ai-search'
         | 'vectorize'
+        | 'pipeline'
       >(),
     cf_id: text('cf_id').notNull(),
     binding_name: text('binding_name').notNull(),

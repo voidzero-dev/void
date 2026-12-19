@@ -8,7 +8,7 @@
  * platform reject the deployment instead.
  */
 export const SUPPORTED_MANIFEST_VERSIONS: ReadonlyArray<number> = [
-  3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
+  3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17,
 ];
 
 /** The first version that can declare custom Durable Objects. */
@@ -52,6 +52,9 @@ export const WORKER_LOADERS_MANIFEST_VERSION = 15;
 
 /** The first version that provisions per-project Vectorize indexes. */
 export const VECTORIZE_MANIFEST_VERSION = 16;
+
+/** The first version that provisions a per-project pipeline. */
+export const PIPELINES_MANIFEST_VERSION = 17;
 
 export function isSupportedManifestVersion(version: unknown): version is number {
   return typeof version === 'number' && SUPPORTED_MANIFEST_VERSIONS.includes(version);

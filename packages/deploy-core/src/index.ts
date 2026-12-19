@@ -17,6 +17,7 @@ export {
   DURABLE_OBJECTS_MANIFEST_VERSION,
   FLAGS_MANIFEST_VERSION,
   IMAGES_MANIFEST_VERSION,
+  PIPELINES_MANIFEST_VERSION,
   RATE_LIMITS_MANIFEST_VERSION,
   STORAGE_MANIFEST_VERSION,
   VECTORIZE_MANIFEST_VERSION,
@@ -374,6 +375,11 @@ export type DeployManifest = {
      * Requires manifest version 16 or later.
      */
     vectorize?: Array<VectorizeManifestBinding>;
+    /**
+     * Basin Pipelines binding name. The platform writes its events to files in the project's R2
+     * bucket, so it needs one. Requires manifest version 17 or later.
+     */
+    pipeline?: string;
   };
   migrations?: {
     dialect: 'sqlite' | 'postgresql' | 'mysql';

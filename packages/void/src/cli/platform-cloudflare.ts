@@ -243,6 +243,8 @@ export async function verifyPlatformRuntimeTokenPermissions(
     credential?: PlatformCredentialLabel;
     /** The shared email zone, only when platform email is on. */
     emailZoneId?: string;
+    /** Deploys create each project's pipeline with this token. */
+    pipelines?: boolean;
     /** Deploys create each project's Vectorize indexes with this token. */
     vectorize?: boolean;
     zoneId: string | null;
@@ -298,6 +300,12 @@ export async function verifyPlatformRuntimeTokenPermissions(
       );
       aiSearchServiceToken = serviceTokens.length > 0;
     });
+  }
+
+  if (input.pipelines) {
+    await check('Account → Pipelines → Write', () =>
+      client.request(`${apiPath`/accounts/${input.accountId}/pipelines/v1/streams`}?per_page=1`),
+    );
   }
 
   if (input.vectorize) {

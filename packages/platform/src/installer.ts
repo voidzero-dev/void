@@ -66,6 +66,7 @@ export type PlatformRuntimeProtocol =
   | 'webSearch'
   | 'dynamicWorkers'
   | 'vectorize'
+  | 'pipelines'
   | 'deploymentExecution'
   | 'privatePreviews'
   | 'emailProtocolVersion';
@@ -107,6 +108,8 @@ export const PLATFORM_RUNTIME_PROTOCOLS: Readonly<
   dynamicWorkers: { label: 'Dynamic Workers protocol' },
   /** The API creates and deletes per-project Vectorize indexes. */
   vectorize: { label: 'Vectorize protocol' },
+  /** The API creates, re-keys and deletes a stream, sink and pipeline per project. */
+  pipelines: { label: 'Basin Pipelines protocol' },
   /** Durable deployment Queue payload and PostgreSQL operation journal contract. */
   deploymentExecution: { label: 'deployment execution protocol' },
   privatePreviews: { label: 'private preview protocol' },

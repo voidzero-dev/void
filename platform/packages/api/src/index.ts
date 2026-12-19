@@ -108,6 +108,7 @@ import {
   getCustomHostname,
 } from './provisioning/cloudflare-api.ts';
 import { reconcileEmailDestinationCleanups } from './provisioning/email-destination-cleanup.ts';
+import { refreshPipelineStorageKeys } from './provisioning/pipelines.ts';
 import { retrySandboxControllerCleanup } from './provisioning/sandbox-controller.ts';
 import { reconcileProxyTokenRotations } from './proxy-token-rotation.ts';
 import { oidcRoutes } from './routes/auth-oidc.ts';
@@ -890,6 +891,12 @@ async function runScheduledMaintenance(
   await sweepEndedDeploymentBundles(env.STATIC_ASSETS_R2, env.ROUTING, db).catch((error: unknown) =>
     console.error('[scheduled] ended deployment bundle sweep failed', error),
   );
+
+  if (capabilities.pipelines) {
+    await refreshPipelineStorageKeys(db, env).catch((error: unknown) =>
+      console.error('[scheduled] pipeline storage key refresh failed:', error),
+    );
+  }
 
   // Security audits: reaper, re-poke, backlog skip, sweeps, retention, daily probe.
   if (capabilities.securityAudits) {
