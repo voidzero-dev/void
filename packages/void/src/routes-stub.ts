@@ -12,7 +12,7 @@ export type {
 } from './runtime/routing/route-url.ts';
 
 type MiddlewarePath = `/${string}`;
-export type MiddlewareMatcher = readonly [MiddlewarePath, ...Array<MiddlewarePath>];
+export type MiddlewarePaths = readonly [MiddlewarePath, ...Array<MiddlewarePath>];
 
 /** Known URL patterns and their parameter names, augmented by .void/routes.d.ts. */
 export interface RoutePathMap {}

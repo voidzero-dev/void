@@ -465,9 +465,9 @@ export function compileRouteTable(
     lines.push('app.use("*", __routingRuntime.headerMiddleware(__headerRules));');
   }
 
-  for (const [i, { matcher }] of middleware.entries()) {
-    const handler = matcher
-      ? `__scopeMiddleware(middleware${i}, ${JSON.stringify(matcher)})`
+  for (const [i, { paths }] of middleware.entries()) {
+    const handler = paths
+      ? `__scopeMiddleware(middleware${i}, ${JSON.stringify(paths)})`
       : `middleware${i}`;
     lines.push(`app.use(${handler});`);
   }

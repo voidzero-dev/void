@@ -288,9 +288,9 @@ Suppose the pages under `/account` require sign-in. Put the check in global midd
 // middleware/02.account.ts
 import { defineMiddleware } from 'void';
 import { requireAuth } from 'void/auth';
-import type { MiddlewareMatcher } from 'void/routes';
+import type { MiddlewarePaths } from 'void/routes';
 
-export const matcher = ['/account/**'] satisfies MiddlewareMatcher;
+export const paths = ['/account/**'] satisfies MiddlewarePaths;
 
 export default defineMiddleware(async (c, next) => {
   requireAuth(c);
@@ -298,7 +298,7 @@ export default defineMiddleware(async (c, next) => {
 });
 ```
 
-`/account/**` covers `/account` and everything below it. On direct Cloudflare deployments, eligible fingerprinted JavaScript skips the Worker when every global middleware file has a matcher and none can reach the assets directory.
+`/account/**` covers `/account` and everything below it. On direct Cloudflare deployments, eligible fingerprinted JavaScript skips the Worker when every global middleware file exports `paths` and none of the patterns match the assets directory.
 
 A signed-out visitor gets a `401`. If a page also requires a particular permission, check it before continuing and return `403` when a signed-in user lacks it.
 

@@ -38,10 +38,10 @@ export type MiddlewareDefinition = {
   order: number;
   /** Original filename */
   filePath: string;
-  matcher?: Array<string>;
+  paths?: Array<string>;
 };
 
-const MATCHER_EXPORT = new Set(['matcher']);
+const MIDDLEWARE_PATHS_EXPORT = new Set(['paths']);
 
 function isMiddlewarePath(pattern: string): boolean {
   if (!pattern.startsWith('/') || pattern.includes('//')) {
@@ -62,14 +62,14 @@ function isMiddlewarePath(pattern: string): boolean {
   );
 }
 
-function readMiddlewareMatcher(path: string, filename: string): Array<string> | string | undefined {
-  const exports = staticExports(readModuleExports(path), MATCHER_EXPORT);
-  const initializer = exports.initializers.get('matcher');
-  const unreadable = exports.unreadable.has('matcher');
+function readMiddlewarePaths(path: string, filename: string): Array<string> | string | undefined {
+  const exports = staticExports(readModuleExports(path), MIDDLEWARE_PATHS_EXPORT);
+  const initializer = exports.initializers.get('paths');
+  const unreadable = exports.unreadable.has('paths');
   if (!initializer && !unreadable) {
     return;
   }
-  const message = `middleware: '${filename}' must declare matcher in that file as a nonempty array of literal paths. Use exact paths like /account or subtree paths ending in /**, such as \`export const matcher = ['/account/**']\`.`;
+  const message = `middleware: '${filename}' must declare paths in that file as a nonempty array of literal paths. Use exact paths like /account or subtree paths ending in /**, such as \`export const paths = ['/account/**']\`.`;
   const array = unwrapStaticExpression(initializer);
   const elements =
     array?.type === 'ArrayExpression'
@@ -78,15 +78,15 @@ function readMiddlewareMatcher(path: string, filename: string): Array<string> | 
   if (unreadable || elements.length === 0) {
     return message;
   }
-  const matcher: Array<string> = [];
+  const paths: Array<string> = [];
   for (const entry of elements) {
     const value = staticLiteral(entry ?? undefined);
     if (typeof value !== 'string' || !isMiddlewarePath(value)) {
       return message;
     }
-    matcher.push(value);
+    paths.push(value);
   }
-  return matcher;
+  return paths;
 }
 
 function parseMiddlewareDefinitions(files: Array<string>): Array<MiddlewareDefinition> {
@@ -145,14 +145,14 @@ export async function scanRoutes(
     if (options.usesVoidRouting === false) {
       return file;
     }
-    const matcher = readMiddlewareMatcher(
+    const middlewarePaths = readMiddlewarePaths(
       join(paths.middlewareDir, file.filePath),
       paths.sourceRelative(`middleware/${file.filePath}`),
     );
-    if (typeof matcher === 'string') {
-      middlewareDiagnostic ??= matcher;
+    if (typeof middlewarePaths === 'string') {
+      middlewareDiagnostic ??= middlewarePaths;
     }
-    return Array.isArray(matcher) ? { ...file, matcher } : file;
+    return Array.isArray(middlewarePaths) ? { ...file, paths: middlewarePaths } : file;
   });
   return { ...inventory, routes, pages, middleware, middlewareDiagnostic };
 }

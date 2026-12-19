@@ -1546,7 +1546,7 @@ describe('routingPlugin native asset Worker bypass', () => {
         await mkdir(join(root, 'middleware'));
         await writeFile(
           join(root, 'middleware', '01.log.ts'),
-          "export const matcher = ['/assets/**'];\nexport default async (_c, next) => next();\n",
+          "export const paths = ['/assets/**'];\nexport default async (_c, next) => next();\n",
         );
       },
     ],

@@ -36,9 +36,9 @@ it('emits native chunk exemptions for `/account/**` middleware', async () => {
   const guard = `
 import { defineMiddleware } from 'void';
 import { requireAuth } from 'void/auth';
-import type { MiddlewareMatcher } from 'void/routes';
+import type { MiddlewarePaths } from 'void/routes';
 
-export const matcher = ['/account/**'] satisfies MiddlewareMatcher;
+export const paths = ['/account/**'] satisfies MiddlewarePaths;
 
 export default defineMiddleware(async (c, next) => {
   requireAuth(c);
@@ -77,13 +77,13 @@ export default { plugins: [voidPlugin(), voidReact()] };`,
     }
 
     await write(
-      'src/matcher.typecheck.ts',
-      `import type { MiddlewareMatcher } from 'void/routes';
-export const known = ['/account/settings', '/account/**', '/**'] as const satisfies MiddlewareMatcher;
+      'src/paths.typecheck.ts',
+      `import type { MiddlewarePaths } from 'void/routes';
+export const known = ['/account/settings', '/account/**', '/**'] as const satisfies MiddlewarePaths;
 // @ts-expect-error The generated route types reject a misspelled subtree.
-export const typo = ['/admn/**'] satisfies MiddlewareMatcher;
+export const typo = ['/admn/**'] satisfies MiddlewarePaths;
 // @ts-expect-error The account section has no index route.
-export const exact = ['/account'] satisfies MiddlewareMatcher;
+export const exact = ['/account'] satisfies MiddlewarePaths;
 `,
     );
     const typecheck = await spawnAsync(
@@ -112,7 +112,7 @@ export const exact = ['/account'] satisfies MiddlewareMatcher;
 
     await write(middlewarePath, guard.replace("['/account/**']", 'Array.of("/account/**")'));
     await expect(build()).rejects.toThrow(
-      "middleware: 'middleware/02.account.ts' must declare matcher",
+      "middleware: 'middleware/02.account.ts' must declare paths",
     );
   } finally {
     await cleanup();
@@ -123,10 +123,10 @@ it('matches the decoded path in file order across rewrites and edits', async () 
   const { root, cleanup } = await createIsolatedPlayground(REPO, 'playground/node-static');
   const write = writer(root);
   const scopeFile = 'middleware/02.scope.ts';
-  const diagnostic = "middleware: 'middleware/02.scope.ts' must declare matcher";
+  const diagnostic = "middleware: 'middleware/02.scope.ts' must declare paths";
   const mark = (name: string) =>
     `export default (c, next) => { c.set('calls', (c.get('calls') ?? '') + '${name}'); return next(); };`;
-  const scoped = `export const matcher = ['/account', '/account/**', '/users/~[id]/**'] as const;\n${mark('1')}`;
+  const scoped = `export const paths = ['/account', '/account/**', '/users/~[id]/**'] as const;\n${mark('1')}`;
   try {
     await rm(join(root, 'pages'), { recursive: true });
     await write('void.config.ts', "export default { target: 'node' };");
@@ -144,7 +144,7 @@ export default {
         'export const GET = c => c.json({ path: c.req.path, calls: c.get("calls") });',
       );
     }
-    await write(scopeFile, `export const matcher = [];\n${mark('1')}`);
+    await write(scopeFile, `export const paths = [];\n${mark('1')}`);
     await write(
       'middleware/10.unscoped.ts',
       `export default async (c, next) => {
@@ -159,7 +159,7 @@ export default {
   await next();
 };`,
     );
-    await write('middleware/20.exact.ts', `export const matcher = ['/account/x'];\n${mark('3')}`);
+    await write('middleware/20.exact.ts', `export const paths = ['/account/x'];\n${mark('3')}`);
 
     const server = await startServer((port) => spawnFixtureServer(root, 'dev', port), 15_000, {
       expectStatus: 500,
@@ -186,7 +186,7 @@ export default {
       expect(rewritten.headers.get('x-outer-calls')).toBe('2');
       expect(await rewritten.json()).toEqual({ path: '/account/x', calls: '123' });
 
-      await write(scopeFile, `export const matcher = ['/accounts'];\n${mark('1')}`);
+      await write(scopeFile, `export const paths = ['/accounts'];\n${mark('1')}`);
       await vi.waitFor(
         async () =>
           expect(await (await load('/account')).json()).toEqual({

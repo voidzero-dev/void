@@ -94,7 +94,7 @@ See [Pages Routing](/guide/pages-routing/overview) for the full guide.
 
 ## `middleware/`
 
-Global middleware applies to every path by default. Use a [`matcher`](./api/types.md#middlewarematcher) to limit a file to specific paths. Numeric prefixes control execution order.
+Global middleware applies to every path by default. Export [`paths`](./api/types.md#middlewarepaths) to limit a file to specific paths. Numeric prefixes control execution order.
 
 <FileTree :items="middlewareItems" default-expanded />
 

@@ -691,7 +691,7 @@ export function routingPlugin(
       runWorkerFirst: assets.run_worker_first,
       notFoundHandling: assets.not_found_handling,
       base: resolvedConfig.base,
-      hasUnscopedMiddleware: middleware.some(({ matcher }) => matcher === undefined),
+      hasUnscopedMiddleware: middleware.some((file) => file.paths === undefined),
       authEnabled: compileOptions.auth !== null,
       liveEnabled: options.live !== undefined,
       alwaysUseHttps: options.routing?.alwaysUseHttps === true,
@@ -703,7 +703,7 @@ export function routingPlugin(
         (existsSync(join(publicDir, '_headers')) || existsSync(join(publicDir, '_redirects'))),
       patterns: [
         ...routePatterns,
-        ...middleware.flatMap(({ matcher }) => matcher ?? []),
+        ...middleware.flatMap((file) => file.paths ?? []),
         ...pages.map((page) => page.pattern),
         ...(options.prerenderPaths ?? []).filter((path) => typeof path === 'string'),
         ...(revalidate && typeof revalidate === 'object' ? Object.keys(revalidate) : []),

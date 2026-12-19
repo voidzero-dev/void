@@ -172,7 +172,7 @@ Import these types from `void/routes`:
 | --------------------- | ------------------------------------------------------------------------------------------------- |
 | `RoutePathMap`        | Generated map of page, HTTP, and WebSocket route patterns to their parameter names.               |
 | `RoutePath`           | Union of the known route patterns in `RoutePathMap`.                                              |
-| `MiddlewareMatcher`   | Nonempty array of [path patterns for global middleware](#middlewarematcher).                      |
+| `MiddlewarePaths`     | Nonempty array of [path patterns for global middleware](#middlewarepaths).                        |
 | `PagePathMap`         | Generated map of page patterns to their parameter names.                                          |
 | `PagePath`            | Union of the page patterns in `PagePathMap`; accepted by `useParams()`.                           |
 | `PageParams<P>`       | The params page `P` receives, such as `{ id: string }` for `/users/[id]`.                         |
@@ -191,14 +191,14 @@ Annotate a dynamic page's `getPrerenderPaths()` as `Promise<PageParams<P>[]>` so
 
 `typedRoutes` is [`routing.typedRoutes`](../config.md#routing-typedroutes). See [Checked URL strings](../../guide/type-safety.md#checked-url-strings).
 
-### `MiddlewareMatcher` {#middlewarematcher}
+### `MiddlewarePaths` {#middlewarepaths}
 
-In a file under `middleware/`, declare `export const matcher` as a nonempty array of literal paths. Use `satisfies MiddlewareMatcher` to check exact paths against generated routes and subtree roots against those routes and their parent paths.
+In a file under `middleware/`, declare `export const paths` as a nonempty array of literal paths. Use `satisfies MiddlewarePaths` to check exact paths against generated routes and subtree roots against those routes and their parent paths.
 
 - `/account` matches that path exactly.
 - `/account/**` matches `/account` and every path below it.
 - `/**` matches every path.
 
-Single-segment route parameters such as `[id]` and `~[username]` work in both exact and subtree patterns. Void tests the same decoded path the router uses on each dispatch, including rewrites. Each file runs at most once per dispatch. Files that omit `matcher` run on every request through the global middleware chain.
+Single-segment route parameters such as `[id]` and `~[username]` work in both exact and subtree patterns. Void tests the same decoded path the router uses on each dispatch, including rewrites. Each file runs at most once per dispatch. Files that omit `paths` run on every request through the global middleware chain.
 
 See [Protecting a Pages section](../../guide/server-routing.md#protecting-a-pages-section) for an example.

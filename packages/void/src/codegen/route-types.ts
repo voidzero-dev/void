@@ -288,7 +288,7 @@ export function generateRouteTypes(
     '    ? `/${Segment}` | `/${Segment}${MiddlewarePrefix<`/${Rest}`>}`',
     '    : P extends "/" ? "" : P;',
     '  type MiddlewareScope = MiddlewarePath<RoutePath> | `${MiddlewarePath<MiddlewarePrefix<RoutePath>>}/**` | "/**";',
-    '  export type MiddlewareMatcher = readonly [MiddlewareScope, ...Array<MiddlewareScope>];',
+    '  export type MiddlewarePaths = readonly [MiddlewareScope, ...Array<MiddlewareScope>];',
     '  export type RouteQueryValue = string | number | boolean | null | undefined;',
     '  export type RouteQuery = Record<string, RouteQueryValue | ReadonlyArray<RouteQueryValue>>;',
     // A page's exported `query` schema, or never when it exports none.
