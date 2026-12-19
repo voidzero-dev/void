@@ -248,7 +248,9 @@ await stream.subscribe<{ online: number }>({
 
 When the first tab subscribes to `dashboard:presence`, that topic's Durable Object opens one subscription to the dashboard with `callApp()` and sends each event to every tab on the topic. It closes the subscription when the last tab leaves. A thousand tabs on the topic share one subscription.
 
-If the connection drops, the relay reconnects with the live client's backoff and resumes where it left off. When it can't tell what it missed, because the dashboard published while it was away or the inbox's topic restarted, each tab's subscription reports `live` with `missed: true` again. Refetch then, as for any [subscription status](./live.md#subscription-status).
+Opening it takes a moment, and the tab's own subscription doesn't wait for it. So once the relay is open, the tabs already subscribed report `live` with `missed: true`, even if the dashboard published nothing.
+
+If the connection drops, the relay reconnects with the live client's backoff and resumes where it left off. When it can't tell what it missed, because the dashboard published while it was away or the inbox's topic restarted, each tab's subscription reports `live` with `missed: true` again. Refetch each time, as for any [subscription status](./live.md#subscription-status).
 
 ### The App Alone
 

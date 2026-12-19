@@ -635,8 +635,11 @@ export const live = defineLiveStream({
   timeout.
 - **Reconnects and revocation.** The relay reconnects with `void/live`'s backoff and resumes from
   its last cursor, passing `missed: true` on when it can't tell what it missed: its tabs get a
-  `missed` event, and the client reports `live` with `missed: true` again. Every reconnect is
-  checked again. The dashboard closes app subscriptions after 15 minutes, so removing the inbox from
+  `missed` event, and the client reports `live` with `missed: true` again. The first open counts
+  too: tabs are live before the relay is, so what the dashboard published in between would
+  otherwise be lost silently. (Added after a run on real Workers, where that took 160 to 320 ms.)
+  Each such gap also moves the topic's cursor, so a tab that was away learns of it when it resumes.
+  Every reconnect is checked again. The dashboard closes app subscriptions after 15 minutes, so removing the inbox from
   `callers` or `allowApps` takes effect within 15 minutes plus the routing cache. A refusal stops the
   relay: the gate refusing the call, a 401 or 403 from the dashboard on the stream or a subscribe
   (its middleware, `onConnect` or `onSubscribe`), or its limits. Each retry would be a

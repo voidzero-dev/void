@@ -270,7 +270,8 @@ export class LiveTopic {
 
   /**
    * The relay can't tell what this topic's subscribers missed: tell each of them, in the root and,
-   * from the root, in every part.
+   * from the root, in every part. The cursor moves on for the ones away right now, whose resume
+   * would otherwise match it.
    */
   async missed(topic: { streamId: string; topicKey: string; part?: number }): Promise<Response> {
     const notify = async (): Promise<void> =>
@@ -285,6 +286,8 @@ export class LiveTopic {
       await notify();
       return Response.json({ ok: true });
     }
+    // Before the rows are read, so a subscriber stored after that reads the new cursor.
+    this.cursor.seq++;
     const parts = await this.loadParts(topic.streamId, topic.topicKey);
     await Promise.all([
       notify(),
@@ -399,43 +402,37 @@ export class LiveTopic {
         `live: trying the relay of "${topic}" from app "${source.target.app}" again, ${Math.round((Date.now() - stored.refusedAt) / 1000)} seconds after it was refused.`,
       );
     }
-    const relay: LiveRelay = new Relay(
-      source.target,
-      {
-        onEvent: (event) => {
-          void this.enqueue(async () =>
-            this.publish({
-              streamId,
-              topic,
-              topicKey,
-              data: event.data,
-              type: event.type,
-              eventId: event.eventId,
-              limits,
-            }),
-          ).then(async (response) => {
-            if (!response.ok) {
-              console.warn(
-                `live: relaying an event to "${topic}" failed: ${await response.text()}`,
-              );
-            }
-          });
-        },
-        onMissed: () => {
-          void this.missed({ streamId, topicKey });
-        },
-        onRefused: () => {
-          // A relay closed since has no stored source left to mark.
-          if (this.relay === relay) {
-            void this.state.storage.put(relayKey(streamId, topicKey), {
-              ...source,
-              refusedAt: Date.now(),
-            } satisfies RelaySource);
+    const relay: LiveRelay = new Relay(source.target, {
+      onEvent: (event) => {
+        void this.enqueue(async () =>
+          this.publish({
+            streamId,
+            topic,
+            topicKey,
+            data: event.data,
+            type: event.type,
+            eventId: event.eventId,
+            limits,
+          }),
+        ).then(async (response) => {
+          if (!response.ok) {
+            console.warn(`live: relaying an event to "${topic}" failed: ${await response.text()}`);
           }
-        },
+        });
       },
-      { recovering: stored !== undefined },
-    );
+      onMissed: () => {
+        void this.missed({ streamId, topicKey });
+      },
+      onRefused: () => {
+        // A relay closed since has no stored source left to mark.
+        if (this.relay === relay) {
+          void this.state.storage.put(relayKey(streamId, topicKey), {
+            ...source,
+            refusedAt: Date.now(),
+          } satisfies RelaySource);
+        }
+      },
+    });
     return relay;
   }
 

@@ -29,17 +29,18 @@ export type LiveRelayHandlers = {
  */
 export class LiveRelay {
   private readonly client: LiveClient;
-  /** The relay replaces one that lost its place, so the first `live` reports missed. */
-  private missedOnLive: boolean;
+  /**
+   * Whether it has been live. Its topic's subscribers were live before it, so its first `live`
+   * reports missed: it can't tell what the other app published until then.
+   */
+  private wasLive = false;
   /** The other app refused the relay, so it stopped. */
   refused = false;
 
   constructor(
     target: LiveRelayTarget,
     private readonly handlers: LiveRelayHandlers,
-    { recovering }: { recovering: boolean },
   ) {
-    this.missedOnLive = recovering;
     const app = target.app;
     const call = async (url: string, init: RequestInit) => {
       const { pathname, search } = new URL(url);
@@ -116,8 +117,8 @@ export class LiveRelay {
   }
 
   private status(target: LiveRelayTarget, status: LiveSubscriptionStatus): void {
-    if (status.state === 'live' && (status.missed || this.missedOnLive)) {
-      this.missedOnLive = false;
+    if (status.state === 'live' && (status.missed || !this.wasLive)) {
+      this.wasLive = true;
       this.handlers.onMissed();
     } else if (status.state === 'refused') {
       this.refuse(target, status.error.message);

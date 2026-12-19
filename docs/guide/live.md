@@ -462,7 +462,7 @@ export const live = defineLiveStream({
 });
 ```
 
-Your tabs subscribe to `dashboard:presence` or `dashboard:Person:1` like any topic, and `onSubscribe` still decides who may. A `*` segment matches one segment, and a `*` at the end matches the rest of the topic. Each relayed topic holds one subscription to the other app while any tab is subscribed, always as your app alone, and reconnects and resumes on its own. When it can't tell what it missed, its subscriptions report `live` with `missed: true` again.
+Your tabs subscribe to `dashboard:presence` or `dashboard:Person:1` like any topic, and `onSubscribe` still decides who may. A `*` segment matches one segment, and a `*` at the end matches the rest of the topic. Each relayed topic holds one subscription to the other app while any tab is subscribed, always as your app alone, and reconnects and resumes on its own. When it can't tell what it missed, its subscriptions report `live` with `missed: true` again. That includes the moment it first opens, so the first tab on a topic refetches once.
 
 The other app has to allow it. [Live subscriptions](./calling-another-app.md#live-subscriptions) covers both sides, who a subscription is for, its limits and its cost.
 

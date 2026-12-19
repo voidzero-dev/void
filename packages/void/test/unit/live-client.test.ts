@@ -911,6 +911,32 @@ describe('connectLiveStream status, retries and hidden tabs', () => {
     expect(statuses.at(-1)).toEqual({ state: 'live', missed: true });
   });
 
+  it('reports missed when the notice arrives before the subscribe answer', async () => {
+    let answer!: () => void;
+    const answered = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      await answered;
+      return ackAll(init, { cursor: 'abc:1' });
+    });
+    const statuses: Array<LiveSubscriptionStatus> = [];
+    const live = openLive(fetchMock);
+    const pending = live.subscribe({
+      id: 'card',
+      topic: 'inbox:presence',
+      onStatus: (status) => statuses.push(status),
+    });
+    const source = await emitOpen();
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    // The stream and the answer are separate responses, so either can come first.
+    source.emit('missed', JSON.stringify({ subscriptionId: 'card', topic: 'inbox:presence' }));
+    answer();
+    await pending;
+    await flushMicrotasks();
+    expect(statuses).toEqual([{ state: 'connecting' }, { state: 'live', missed: true }]);
+  });
+
   it('keeps a newer cursor from an event that arrived before the subscribe answer', async () => {
     vi.useFakeTimers();
     const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
