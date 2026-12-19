@@ -19,7 +19,27 @@ Generate SQL migration files from schema changes.
 
 Compares your schema with the last Drizzle snapshot and writes migrations under `db/migrations/`. It includes Void-managed auth tables and configured auth plugins, even without an application schema. Review and commit the generated files before deploying.
 
-For SQLite, Void checks that the migration history applies to a fresh database. If generation fails this check, the previous SQL, snapshots, and journal are restored. If an existing migration fails, repair that unapplied migration first: rerunning generation compares snapshots and does not repair existing SQL. This check does not verify that a migration preserves existing data; review table rebuilds and foreign-key actions carefully.
+For SQLite, Void checks that the migration history applies to a fresh database. If generation fails this check, the previous SQL, snapshots, and journal are restored. If an existing migration fails, repair that unapplied migration first: rerunning generation compares snapshots and does not repair existing SQL. Review the migration before you apply it: the check doesn't cover SQL you add or change yourself.
+
+### Table rebuilds on D1 {#void-db-generate-rebuilds}
+
+SQLite can't change a column's type, default, or `NOT NULL` in place. drizzle-kit copies the table, drops it, and renames the copy. D1 always enforces foreign keys, so the drop would delete the rows of tables that reference it with `onDelete: 'cascade'`, and clear references with `'set null'`.
+
+`void db generate` keeps those rows. The migration copies every table below the rebuilt one aside, including tables that reference those, and puts the rows back after the rebuild. It lists them:
+
+```
+Tables (drizzle-kit)
+  ~ users     rebuilt: name NOT NULL DEFAULT 'anon'
+  ↻ comments  rows set aside while users is rebuilt
+  ↻ posts     rows set aside while users is rebuilt
+```
+
+- The migration runs as one transaction. If any step fails, nothing changes.
+- It writes every row of the tables it sets aside twice, and needs room for the copies. On a large database, check the [D1 limits](https://developers.cloudflare.com/d1/platform/limits/) first.
+- If the rows can't be kept, generation stops, names the tables, and restores your files. This happens when the change removes the primary key or unique column that other tables reference.
+- If you remove a table that a table outside your schema still references, generation stops and names that table. Remove the reference first.
+
+Files from earlier Void versions, and rebuilds you write yourself, don't set rows aside. Void [refuses to apply them](#void-db-migrate-related-rows) when rows could be lost.
 
 On D1, generation also keeps [triggers](../../guide/database.md#triggers) in step with your schema:
 
@@ -136,6 +156,33 @@ void db migrate [--remote]
 Apply pending migrations to the local database. To allow a destructive migration, add `-- void:allow-destructive` on its own line in the SQL file. On D1, dropping and recreating a trigger with the same name in one migration is a replace, not a destructive change. Removing a trigger is destructive. Statements inside a trigger's body run later, not during the migration, so they don't count.
 
 Pass `--remote` to apply pending migrations to the saved target. Hosted projects require a Void login and link. Direct Cloudflare D1 projects use the binding's configured migration directory, table, and pattern. The D1 binding must set `migrations_dir`. Direct PostgreSQL and MySQL projects use the shell `DATABASE_URL`.
+
+### Migrations that would delete related rows {#void-db-migrate-related-rows}
+
+On D1, dropping a table deletes the rows that reference it with `onDelete: 'cascade'`, and clears references with `'set null'` or `'set default'`. A migration can't turn this off: D1 ignores `PRAGMA foreign_keys=OFF`. Void refuses a pending migration that would change other tables this way, and says what would happen to each:
+
+```
+These pending migrations would change rows in other tables:
+  - 20260410161500_add_default.sql drops users: deletes rows in comments, posts; clears user_id in notes
+```
+
+`void db migrate`, `void db migrate --remote`, the dev server, and `void deploy` all check this before they apply anything. How to continue depends on the migration:
+
+- **Void generated it, and no database has applied it.** First copy any SQL you wrote yourself out of this migration and every later one, because generating again doesn't bring it back. Then delete the SQL file, its snapshot in `meta/`, its entry in `meta/_journal.json`, and the same for every later migration. Run `void db generate` again, which writes [a migration that keeps the rows](#void-db-generate-rebuilds), and add your own SQL back.
+- **A teammate or another environment has applied it.** Don't delete or rename it, or that database will no longer match your files. Check out the commit that added the migration in a separate copy of the project, delete its files there, and run `void db generate`. Then replace the SQL in your original file with the new SQL. Databases that already applied the file don't run it again.
+- **You only need it locally.** If you can lose your local data, `void db reset` applies every migration to a new database.
+- **You want the change.** Make it yourself before the `DROP TABLE`, and only for the rows that reference the ones being removed. A post without a user isn't affected by the drop, so keep it. When the whole `users` table goes, that is:
+
+  ```sql
+  DELETE FROM posts WHERE user_id IS NOT NULL;
+  UPDATE notes SET user_id = NULL WHERE user_id IS NOT NULL;
+  ```
+
+  Deleting the posts also deletes their comments. The error lists the tables that lose rows, and the columns that are cleared.
+
+Applied migrations are not checked, and neither is a database that has no migrations yet. A `DELETE` that cascades is not refused. Locally, the migration runs if the related tables are empty. Void can't see how many rows a remote database has, so there it refuses even when they are empty. Tables that the same run creates start empty and don't count.
+
+The check runs your migration history in a temporary SQLite database. It fills each table with a made-up row, so a migration that only works on your real values, such as one that maps known names to numbers, can fail there. Void then applies it without this check.
 
 ## `void db studio` {#void-db-studio}
 
