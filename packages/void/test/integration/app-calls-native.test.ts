@@ -81,6 +81,20 @@ beforeAll(async () => {
 import { cloudflareAccess } from 'void/auth/cloudflare-access';
 export default defineAuth(({ defaults, env }) => ({
   ...defaults,
+  // Tests read a reset link's token back from the verification table, as the email would carry it.
+  emailAndPassword: { ...defaults.emailAndPassword, sendResetPassword: async () => {} },
+  // A provider whose ID token is the email it vouches for, so a test can sign in with it.
+  socialProviders: {
+    google: {
+      clientId: 'test',
+      clientSecret: 'test',
+      verifyIdToken: async () => true,
+      getUserInfo: async ({ idToken }) => ({
+        user: { id: 'google-' + idToken, email: idToken, emailVerified: true, name: idToken.split('@')[0] },
+        data: { sub: 'google-' + idToken, email: idToken, email_verified: true },
+      }),
+    },
+  },
   plugins: [
     cloudflareAccess({
       teamDomain: String(env.ACCESS_TEAM_DOMAIN),
@@ -129,16 +143,26 @@ export const POST = defineHandler(async (c) => {
   return c.json({ reserved });
 });
 `,
+    // Better Auth's password and provider sign-ins through its server API, which the Access plugin's
+    // 404 for its other endpoints doesn't cover, as an app with its own sign-in form would call them.
     'routes/api/password.ts': `import { defineHandler } from 'void';
 import { getAuth } from 'void/auth';
 export const POST = defineHandler(async (c) => {
-  const { action, email, password } = await c.req.json();
+  const { action, email, password, token } = await c.req.json();
   const api = getAuth(c).api;
+  const headers = c.req.raw.headers;
   try {
-    const result = action === 'sign-up'
-      ? await api.signUpEmail({ body: { email, password, name: email.split('@')[0] } })
-      : await api.signInEmail({ body: { email, password } });
-    return c.json({ token: result.token });
+    if (action === 'sign-up' || action === 'sign-in') {
+      const { headers: set, response } = action === 'sign-up'
+        ? await api.signUpEmail({ body: { email, password, name: email.split('@')[0] }, returnHeaders: true })
+        : await api.signInEmail({ body: { email, password }, returnHeaders: true });
+      return c.json({ token: response.token, userId: response.user.id, cookie: set.get('set-cookie') });
+    }
+    if (action === 'request-reset') return c.json(await api.requestPasswordReset({ body: { email } }));
+    if (action === 'reset') return c.json(await api.resetPassword({ body: { newPassword: password, token } }));
+    if (action === 'set') return c.json(await api.setPassword({ body: { newPassword: password }, headers }));
+    const result = await api.signInSocial({ body: { provider: 'google', idToken: { token: email } } });
+    return c.json({ token: result.token ?? null, userId: result.user?.id ?? null });
   } catch (error) {
     return c.json({ token: null, error: String(error?.message ?? error) });
   }
@@ -467,16 +491,47 @@ describe('the VoidAppCall entrypoint of a built Worker', () => {
 
 const PASSWORD = 'password-123456';
 
-/** Signs up or in with `PASSWORD` through the app's password route: the session token, or `null`. */
-async function password(app: TestApp, action: 'sign-up' | 'sign-in', email: string) {
+/** What the app's password route answers. */
+type SignInAnswer = {
+  token?: string | null;
+  userId?: string;
+  cookie?: string | null;
+  status?: boolean;
+  error?: string;
+};
+
+/** Runs one of Better Auth's sign-in actions through the app's password route. */
+async function signInAction(
+  app: TestApp,
+  body: { action: string; email?: string; password?: string; token?: string },
+  headers: Record<string, string> = {},
+): Promise<SignInAnswer> {
   const response = await app.fetch('/api/password', {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ action, email, password: PASSWORD }),
+    headers: { 'content-type': 'application/json', ...headers },
+    body: JSON.stringify(body),
   });
   const text = await response.text();
   expect(response.status, text).toBe(200);
-  return (JSON.parse(text) as { token: string | null }).token;
+  return JSON.parse(text) as SignInAnswer;
+}
+
+/** Signs up or in with `PASSWORD` through the app's password route: the session token, or `null`. */
+async function password(app: TestApp, action: 'sign-up' | 'sign-in', email: string) {
+  return (await signInAction(app, { action, email, password: PASSWORD })).token ?? null;
+}
+
+/** The session cookie in a `Set-Cookie` header, as `name=value`, or `null`. */
+function sessionCookie(setCookie: string | null | undefined): string | null {
+  return setCookie?.match(/(?:__Secure-)?better-auth\.session_token=[^;]+/)?.[0] ?? null;
+}
+
+async function userIdOf(app: TestApp, email: string): Promise<string | null> {
+  const row = await (app.env.DB as D1Database)
+    .prepare('select id from "user" where email = ?')
+    .bind(email)
+    .first<{ id: string }>();
+  return row?.id ?? null;
 }
 
 /** Which of `tokens` still have a session row. */
@@ -566,31 +621,130 @@ describe('appCallUsers on a built Worker', () => {
     },
   );
 
-  it.each(['existing', 'create'] as const)(
-    "%s: the person's own visit ends the password login and sessions a stranger could have set up",
+  it.each(['omitted', 'existing', 'create'] as const)(
+    "appCallUsers %s: the person's own visit ends the logins and sessions a stranger could have set up, and keeps the user",
     async (appCallUsers) => {
       await using app = await start(appCallUsers);
       // Anyone could sign up with the email before its owner proved it.
-      const signUp = await password(app, 'sign-up', UNVERIFIED);
-      const signIn = await password(app, 'sign-in', UNVERIFIED);
-      expect(signUp).toEqual(expect.any(String));
-      expect(signIn).toEqual(expect.any(String));
-      expect(await usersWithEmail(app, UNVERIFIED)).toEqual([{ verified: false }]);
-      expect(await savedSessions(app, [signUp, signIn])).toEqual([signUp, signIn]);
-
-      const visit = await app.fetch('/api/private', {
-        headers: { 'cf-access-jwt-assertion': await accessToken(UNVERIFIED) },
+      const signUp = await signInAction(app, {
+        action: 'sign-up',
+        email: UNVERIFIED,
+        password: PASSWORD,
       });
+      const signIn = await password(app, 'sign-in', UNVERIFIED);
+      expect(signUp.token).toEqual(expect.any(String));
+      expect(signIn).toEqual(expect.any(String));
+      const strangerCookie = sessionCookie(signUp.cookie);
+      expect(strangerCookie).toEqual(expect.any(String));
+      expect(await usersWithEmail(app, UNVERIFIED)).toEqual([{ verified: false }]);
+      expect(await savedSessions(app, [signUp.token ?? null, signIn])).toEqual([
+        signUp.token,
+        signIn,
+      ]);
+      // The app's own data for the user.
+      const database = app.env.DB as D1Database;
+      await database.prepare('create table note (user_id text not null, body text)').run();
+      await database
+        .prepare('insert into note (user_id, body) values (?, ?)')
+        .bind(signUp.userId, 'kept')
+        .run();
+
+      const accessHeaders = { 'cf-access-jwt-assertion': await accessToken(UNVERIFIED) };
+      const visit = await app.fetch('/api/private', { headers: accessHeaders });
       expect(await reportFrom(visit, app)).toMatchObject({ caller: null, user: UNVERIFIED });
       expect(await usersWithEmail(app, UNVERIFIED)).toEqual([{ verified: true }]);
+      expect(await userIdOf(app, UNVERIFIED)).toBe(signUp.userId);
+      expect(await database.prepare('select user_id, body from note').all()).toMatchObject({
+        results: [{ user_id: signUp.userId, body: 'kept' }],
+      });
 
-      // Calls now reach the account, so nothing from before the proof may still get into it.
-      expect(await savedSessions(app, [signUp, signIn])).toEqual([]);
+      // Nothing from before the proof gets into the account: the old password, or an old session
+      // cookie even beside the person's own Access token, which gets a new session instead.
+      expect(await savedSessions(app, [signUp.token ?? null, signIn])).toEqual([]);
       expect(await password(app, 'sign-in', UNVERIFIED)).toBeNull();
+      const oldCookie = await app.fetch('/api/private', {
+        headers: { ...accessHeaders, cookie: strangerCookie ?? '' },
+      });
+      expect(await reportFrom(oldCookie, app)).toMatchObject({ user: UNVERIFIED });
+      const replaced = sessionCookie(oldCookie.headers.getSetCookie().join('; '));
+      expect(replaced).toEqual(expect.any(String));
+      expect(replaced).not.toBe(strangerCookie);
+
       const call = await app.fetch('/api/notifications', { caller: dashboard(UNVERIFIED) });
-      expect((await reportFrom(call, app)).user).toBe(UNVERIFIED);
+      expect((await reportFrom(call, app)).user).toBe(
+        appCallUsers === 'omitted' ? null : UNVERIFIED,
+      );
     },
   );
+
+  // An app that also signs people in without Access, such as on a route outside the Access app.
+  it.each(['reset', 'set'] as const)(
+    'gives the person a password again after the cleanup, through %s, on the same user',
+    async (way) => {
+      await using app = await start('omitted');
+      const signUp = await signInAction(app, {
+        action: 'sign-up',
+        email: UNVERIFIED,
+        password: PASSWORD,
+      });
+      const accessHeaders = { 'cf-access-jwt-assertion': await accessToken(UNVERIFIED) };
+      const visit = await app.fetch('/api/private', { headers: accessHeaders });
+      expect(await reportFrom(visit, app)).toMatchObject({ user: UNVERIFIED });
+      const newPassword = 'new-password-123456';
+      if (way === 'reset') {
+        expect(
+          await signInAction(app, { action: 'request-reset', email: UNVERIFIED }),
+        ).toMatchObject({
+          status: true,
+        });
+        const row = await (app.env.DB as D1Database)
+          .prepare("select identifier from verification where identifier like 'reset-password:%'")
+          .first<{ identifier: string }>();
+        const token = row?.identifier.slice('reset-password:'.length) ?? '';
+        expect(await signInAction(app, { action: 'reset', token, password: newPassword })).toEqual({
+          status: true,
+        });
+      } else {
+        // setPassword runs for the signed-in person: their Access session.
+        const cookie = sessionCookie(visit.headers.getSetCookie().join('; ')) ?? '';
+        expect(
+          await signInAction(
+            app,
+            { action: 'set', password: newPassword },
+            { ...accessHeaders, cookie },
+          ),
+        ).toEqual({ status: true });
+      }
+      const again = await signInAction(app, {
+        action: 'sign-in',
+        email: UNVERIFIED,
+        password: newPassword,
+      });
+      expect(again).toMatchObject({ token: expect.any(String), userId: signUp.userId });
+    },
+  );
+
+  it('links a provider login again after the cleanup, on the same user', async () => {
+    await using app = await start('omitted');
+    const signUp = await signInAction(app, {
+      action: 'sign-up',
+      email: UNVERIFIED,
+      password: PASSWORD,
+    });
+    // Better Auth links a provider only to a user whose email is verified.
+    expect(await signInAction(app, { action: 'google', email: UNVERIFIED })).toEqual({
+      token: null,
+      error: 'account not linked',
+    });
+    const visit = await app.fetch('/api/private', {
+      headers: { 'cf-access-jwt-assertion': await accessToken(UNVERIFIED) },
+    });
+    expect(await reportFrom(visit, app)).toMatchObject({ user: UNVERIFIED });
+    expect(await signInAction(app, { action: 'google', email: UNVERIFIED })).toMatchObject({
+      token: expect.any(String),
+      userId: signUp.userId,
+    });
+  }, 30_000);
 
   /** Takes Better Auth's cleanup lock on the account with `email`. */
   async function holdCleanup(app: TestApp, email: string): Promise<void> {
