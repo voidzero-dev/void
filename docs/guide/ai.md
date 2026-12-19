@@ -192,7 +192,7 @@ export const GET = defineHandler(async (c) => {
 
 Each result in `items` has a `url`, `title` and `description`. A search returns at most 10. It's paid from your [AI Gateway credits](https://developers.cloudflare.com/ai-gateway/features/unified-billing/) or with your own key for the [provider](https://developers.cloudflare.com/web-search/providers/). Results are text from other sites, so don't let a model treat them as instructions.
 
-A Void platform supports it once its administrator [turns Web Search on](/reference/cli/platform-installation#lifecycle-commands). Until then, `websearch()` throws. The platform uses its own gateway and pays for the searches, so it ignores `gatewayId` and `byokAlias`.
+A Void platform supports it once its administrator [turns Web Search on](/reference/cli/platform-installation#lifecycle-commands). Until then, `websearch()` throws. The platform uses its own gateway and pays for the searches, so it ignores `gatewayId` and `byokAlias`. Cloudflare logs the text of each search, so it also throws if an administrator has set the project's [AI logging](./platform/administration/projects.md#ai-logging) to `off` or `metadata`.
 
 ## Provider-Native Requests
 

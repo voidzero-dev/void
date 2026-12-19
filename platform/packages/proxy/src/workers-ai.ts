@@ -1,7 +1,7 @@
 import { isRecord } from '@void/deploy-core';
 import { isProjectId } from '@voidcloud/api/id';
 import { WorkerEntrypoint } from 'cloudflare:workers';
-import { applyAiLoggingHeaders, readProjectAiLoggingMode } from './ai-logging.ts';
+import { readProjectAiLoggingMode } from './ai-logging.ts';
 import { DEFAULT_GATEWAY_ID, projectGatewayOptions } from './ai.ts';
 import { proxyCapabilityEnabled } from './capabilities.ts';
 import { isUsageBlocked } from './metered.ts';
@@ -103,13 +103,19 @@ export class WorkersAi extends WorkerEntrypoint<Env, WorkersAiProps> {
     if (!logging.ok) {
       throw new Error(logging.refusal.message);
     }
-    const headers = new Headers();
-    applyAiLoggingHeaders(headers, logging.mode);
+    // Cloudflare stores the query in the gateway's log whatever the logging headers say.
+    if (logging.mode === 'off' || logging.mode === 'metadata') {
+      throw new Error(
+        `Web Search is not available to this project. Its AI logging setting is "${logging.mode}", and Cloudflare always logs the text of a web search.`,
+      );
+    }
     const { query, provider, limit } = request;
-    return this.env.AI.websearch(
-      { gatewayId: this.env.AI_GATEWAY_ID ?? DEFAULT_GATEWAY_ID, query, provider, limit },
-      { extraHeaders: Object.fromEntries(headers) },
-    );
+    return this.env.AI.websearch({
+      gatewayId: this.env.AI_GATEWAY_ID ?? DEFAULT_GATEWAY_ID,
+      query,
+      provider,
+      limit,
+    });
   }
 
   /** Gateway calls would use the platform's gateway outside the project's usage tag. */
