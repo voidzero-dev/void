@@ -448,7 +448,26 @@ For larger data, store a record in `ctx.storage` keyed by `ctx.connection.id` (`
 
 If a route does not define `onRequest()`, non-WebSocket requests return `426 Upgrade Required`.
 
+## Room storage
+
+`ctx.storage` is the room's own [Durable Object storage](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/), with key-value methods and SQLite through `ctx.storage.sql`. It survives restarts and hibernation. How long it lasts after that depends on where you deploy:
+
+| Deployed to                                     | A room's data lasts                                  |
+| ----------------------------------------------- | ---------------------------------------------------- |
+| Your own Cloudflare account, as a direct deploy | Across deploys.                                      |
+| A Void platform                                 | Until the next deploy. Then every room starts empty. |
+
+On a Void platform, treat `ctx.storage` as a cache you can rebuild. Save anything that must last somewhere else:
+
+- [Durable State](./durable-state.md) keeps typed data under a name, such as a room ID, across deploys and rollbacks.
+- [D1 or another database](./database.md) suits data you query across rooms, such as message history.
+- [KV](./kv.md) and [object storage](./storage.md) suit shared values and files.
+
+If you've already deployed over data you need, [roll back](./deployment.md#logs-and-rollback) to the deployment that saved it, while the platform still keeps that deployment. Its rooms still have what they saved, without anything saved since.
+
 ## Move a route while keeping its state
+
+These steps keep a room's storage on direct Cloudflare deploys. On a Void platform they keep the route's Worker class and binding, but rooms start empty after [every deploy](#room-storage).
 
 Before moving a deployed route, run `void info`. For `routes/chat/[room].ws.ts`, the output includes:
 
