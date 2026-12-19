@@ -20,7 +20,7 @@ const COMPARISONS = ['$eq', '$ne', '$in', '$nin', '$lt', '$lte', '$gt', '$gte'] 
 const BUILT_IN_FIELDS: ReadonlyMap<string, string> = new Map([
   ['filename', 'text'],
   ['folder', 'text'],
-  ['timestamp', 'number'],
+  ['timestamp', 'datetime'],
 ]);
 
 export type SearchMetadataValue = string | number | boolean;
@@ -94,6 +94,16 @@ export function parseMetadataFilter(
       if (comparison === '$in' && values.length > MAX_IN_VALUES) {
         invalid(
           `metadata filter "${name}" $in has ${values.length} values, the maximum is ${MAX_IN_VALUES}. On Cloudflare a keyword search fails and a hybrid search silently drops its keyword matches. Run one search for every ${MAX_IN_VALUES} values.`,
+        );
+      }
+      // Checked against the deployed service: equality with a number finds nothing by keyword.
+      if (
+        type === 'number' &&
+        ['$eq', '$ne', '$in', '$nin'].includes(comparison) &&
+        values.some((entry) => typeof entry === 'number')
+      ) {
+        invalid(
+          `"${name}" is compared with a number. On Cloudflare a keyword search then finds nothing, without an error. Send the value as a string.`,
         );
       }
       conditions.push({

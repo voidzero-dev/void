@@ -1,7 +1,9 @@
-import { sleep } from '@void/deploy-core/async';
+import { mapPool, sleep } from '@void/deploy-core/async';
 
 /** The most items one `deleteSearchItems()` call deletes. Each takes a Worker subrequest. */
 const MAX_DELETES_PER_CALL = 500;
+/** Cloudflare takes about two seconds to delete an item. */
+const DELETES_AT_ONCE = 10;
 /** The most items Cloudflare lists at once. */
 const LIST_PAGE_SIZE = 50;
 
@@ -75,6 +77,35 @@ export async function openSearchInstance(
 }
 
 /**
+ * One pass over the items whose names start with `prefix`, up to `limit`. It can skip an item:
+ * Cloudflare reorders the list while items finish indexing, which moves some between pages.
+ */
+async function listItemIds(
+  instance: AiSearchInstance,
+  prefix: string,
+  limit: number,
+): Promise<Set<string>> {
+  const ids = new Set<string>();
+  for (let page = 1; ids.size < limit; page++) {
+    const { result } = await instance.items.list({
+      page,
+      per_page: LIST_PAGE_SIZE,
+      search: prefix,
+    });
+    // Cloudflare matches the text anywhere in a name and ignores case.
+    for (const item of result) {
+      if (item.key.startsWith(prefix) && ids.size < limit) {
+        ids.add(item.id);
+      }
+    }
+    if (result.length < LIST_PAGE_SIZE) {
+      break;
+    }
+  }
+  return ids;
+}
+
+/**
  * Delete the items whose names start with `prefix`, such as every message of one thread.
  * Cloudflare deletes items one at a time, so a call deletes at most 500 and returns
  * `done: false` when more may be left. Call it again until it returns `done: true`.
@@ -88,33 +119,28 @@ export async function deleteSearchItems(
       'deleteSearchItems() needs a prefix. To delete every item, delete the instance instead.',
     );
   }
-  const ids: Array<string> = [];
-  let done = false;
-  for (let page = 1; ids.length < MAX_DELETES_PER_CALL && !done; page++) {
-    const { result } = await instance.items.list({
-      page,
-      per_page: LIST_PAGE_SIZE,
-      search: prefix,
-      // Pages stay stable while nothing is deleted, so collect first.
-      sort_by: 'modified_at',
-    });
-    // Cloudflare matches the text anywhere in a name and ignores case.
-    for (const item of result) {
-      if (item.key.startsWith(prefix)) {
-        ids.push(item.id);
-      }
+  let deleted = 0;
+  while (deleted < MAX_DELETES_PER_CALL) {
+    const ids = await listItemIds(instance, prefix, MAX_DELETES_PER_CALL - deleted);
+    // Only a pass that finds nothing proves that nothing is left.
+    if (ids.size === 0) {
+      return { deleted, done: true };
     }
-    done = result.length < LIST_PAGE_SIZE;
+    await mapPool(
+      ids,
+      async (id) => {
+        try {
+          await instance.items.delete(id);
+        } catch (error) {
+          // Deleted by another call since it was listed.
+          if (!String(error).includes('item_not_found')) {
+            throw error;
+          }
+        }
+      },
+      { concurrency: DELETES_AT_ONCE },
+    );
+    deleted += ids.size;
   }
-  for (const id of ids) {
-    try {
-      await instance.items.delete(id);
-    } catch (error) {
-      // Deleted by another call since it was listed.
-      if (!String(error).includes('item_not_found')) {
-        throw error;
-      }
-    }
-  }
-  return { deleted: ids.length, done };
+  return { deleted, done: false };
 }

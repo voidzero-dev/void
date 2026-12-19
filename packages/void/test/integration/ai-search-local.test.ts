@@ -199,6 +199,11 @@ describe('the local AI Search index in void/testing', () => {
         error: expect.stringContaining('$in has 41 values, the maximum is 40'),
       });
     }
+    for (const seq of [2, { $in: [2, 3] }]) {
+      expect(await search({ seq })).toEqual({
+        error: expect.stringContaining('Send the value as a string'),
+      });
+    }
     expect(await search({ team: 'x' })).toEqual({
       error: expect.stringContaining('metadata_filter_unknown_field'),
     });
@@ -206,7 +211,7 @@ describe('the local AI Search index in void/testing', () => {
 
   it('answers a hybrid search with keyword matches and refuses a vector one', async () => {
     expect(
-      await chat.search({ query: 'legal', retrieval_type: 'hybrid', filters: { seq: 2 } }),
+      await chat.search({ query: 'legal', retrieval_type: 'hybrid', filters: { seq: '2' } }),
     ).toEqual(['launch/m2.md']);
     expect(await chat.search({ query: 'legal', retrieval_type: 'vector' })).toEqual({
       error: expect.stringContaining('Vector search needs Cloudflare'),

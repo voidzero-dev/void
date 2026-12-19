@@ -97,6 +97,8 @@ export const GET = defineHandler(async (c) => {
 
 **Keep each `$in` list to 40 values.** Above that, Cloudflare refuses a keyword search, and a hybrid search silently returns only its vector matches. For someone in more projects, run one search for every 40 and merge the results. The whole filter must also be under 2,048 bytes of JSON.
 
+Compare a `number` field with a string, such as `{ seq: '5' }`. With a number, a keyword search finds nothing and says nothing. Ranges such as `$gte` accept numbers.
+
 The index holds a copy of your data, and a change takes time to reach it. Check each result against your database before you show it.
 
 See [filtering](https://developers.cloudflare.com/ai-search/configuration/retrieval/filtering/) for every operator, and the [binding reference](https://developers.cloudflare.com/ai-search/api/search/workers-binding/) for every option.
@@ -122,7 +124,7 @@ export default defineQueue<{ thread: string }>(async (batch, env) => {
 });
 ```
 
-End the prefix with `/`, so deleting `thread-1` leaves `thread-10` alone. To delete everything, call `c.env.SEARCH.delete('messages')`.
+End the prefix with `/`, so deleting `thread-1` leaves `thread-10` alone. To delete everything, call `c.env.SEARCH.delete('messages')`. A running Worker that has already opened the index doesn't create it again, so call `c.env.SEARCH.create()` if you need it back at once.
 
 ## How soon a search finds it {#freshness}
 
@@ -134,11 +136,11 @@ Cloudflare indexes an upload in the background and publishes no delay for it. We
 | Stop finding old content    | About 25 seconds | 1½ minutes, up to 2½ |
 | Stop finding a deleted item | About 3 seconds  | About 17 seconds     |
 
-Expect longer when you add many items at once. Until a replacement is indexed, a search can return the item's old text and match its old metadata, which is why you check results before showing them. `index.items.uploadAndPoll()` waits until Cloudflare marks the item `completed`, but a vector search can still miss it for a while.
+Larger indexes and bursts may take longer. Until a replacement is indexed, a search can return the item's old text and match its old metadata, which is why you check results before showing them. `index.items.uploadAndPoll()` waits until Cloudflare marks the item `completed`, but a vector search can still miss it for a while.
 
 ## Development {#development}
 
-The dev server and [`void/testing`](./testing.md) use a local index, so you need no Cloudflare login. Adding, replacing and deleting items, metadata filters and keyword search all work, and new items are searchable at once. Dev items stay between restarts and are separate from deployed ones.
+The dev server and [`createTestApp()`](./testing.md#built-app) use a local index, so you need no Cloudflare login. Adding, replacing and deleting items, metadata filters and keyword search all work, and new items are searchable at once. Dev items stay between restarts and are separate from deployed ones.
 
 Some things need Cloudflare:
 
@@ -160,6 +162,6 @@ Cloudflare bills for the text you index, storage and searches past a monthly all
 
 A Void platform binds `cloudflare.ai_search_namespaces` once its administrator [turns AI Search on](/reference/cli/platform-installation#lifecycle-commands). Deploys to a platform without it fail before building.
 
-Your project gets one namespace of its own, and the platform ignores `namespace`, so declare one binding. Your code doesn't change, and other projects can't reach your indexes. They stay in place when you deploy, roll back, rename the binding or transfer the project, and are deleted with it.
+Your project gets one namespace of its own, and the platform ignores `namespace`, so declare one binding. Your code doesn't change, and other projects can't reach your indexes. They stay in place when you deploy, roll back, rename or remove the binding, or transfer the project, and are deleted with it.
 
 Up to 100 projects on a platform can use AI Search. All of them share the platform account's allowance, and plans set no AI Search limit. Indexing an R2 bucket or D1 database isn't available.
