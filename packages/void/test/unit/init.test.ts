@@ -3670,19 +3670,26 @@ jobs:
     try {
       // The value of an option or a second command in a script is no other root or target, and
       // a script next to `build` may write a static site.
+      const shared = '--dotenv .env --logLevel silent';
+      const staging = `${shared} --envName staging`;
+      const server = `${staging} --host 0.0.0.0 -h localhost --port 3000 -p 3001`;
       await writeFrameworkApp(root, NUXT, {
-        build:
-          'nuxt prepare && nuxt build --dotenv .env --envName staging ' +
-          '--host 0.0.0.0 -h localhost --logLevel silent --port 3000 -p 3001',
+        build: `nuxt prepare ${staging} && nuxt build ${staging} --profile verbose`,
         scripts: {
+          analyze: `nuxt analyze ${shared} --name bundle`,
           dev:
-            'nuxt dev --https --https.cert cert.pem --https.key key.pem --https.pfx cert.pfx ' +
+            `nuxt dev ${server} --profile verbose --open.url /admin --https ` +
+            '--https.cert cert.pem --https.key key.pem --https.pfx cert.pfx ' +
             '--https.passphrase secret --https.validityDays 30 --https.domains localhost ' +
-            '--sslCert cert.pem --sslKey key.pem --open.url /admin --publicURL https://app.test ' +
-            '--profile verbose',
-          typecheck: 'nuxt typecheck --checker vue-tsc',
-          generate: 'nuxt generate',
+            '--sslCert cert.pem --sslKey key.pem --publicURL https://app.test',
+          'dev:https':
+            'nuxt dev --no-fork --https --ssl-cert cert.pem --ssl-key key.pem --httpsDomains localhost ' +
+            '--https-validity-days 30 --public-url https://app.test',
+          generate: `nuxt generate ${staging} --profile verbose`,
+          preview: `nuxt preview ${server}`,
+          start: `nuxt start ${server}`,
           static: 'nuxt build --prerender',
+          typecheck: `nuxt typecheck ${shared} --checker vue-tsc`,
         },
       });
       // A file in `layers` is no layer.
@@ -3804,6 +3811,20 @@ jobs:
     [
       'a directory follows an option without a value',
       { scripts: { dev: 'nuxt dev --no-fork site' } },
+    ],
+    ['a directory follows an option of another command', { build: 'nuxt build --checker site' }],
+    [
+      'a directory follows an option that is the value of another',
+      { scripts: { dev: 'nuxt dev --host --port site' } },
+    ],
+    ['an option before the command has no value', { build: 'nuxt --profile build site' }],
+    [
+      'an option takes the next one as its value past a --no- option',
+      { build: 'nuxt build --profile --no-prerender --envName site' },
+    ],
+    [
+      'a directory follows a --no- option after an option without its value',
+      { scripts: { dev: 'nuxt dev --host --no-fork site' } },
     ],
     [
       'its Wrangler is older than the setup works with',
