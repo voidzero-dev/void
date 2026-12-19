@@ -757,10 +757,21 @@ account, or the inbox would start accepting that account's.
 - **Why the manifest.** The IDs belong to the deployment and travel with it. A column would need a
   migration for the same result.
 - **On the next deploy.** The deploy fails with `app_call_project_changed` when a slug now names a
-  different project than the live deployment stored for it. The exception is a project with the
-  deploying project's owner, who has recreated their own app. The check compares slugs, so renaming
-  an entry or pointing it at another slug still deploys. Removing the entry, deploying, and adding
-  it back accepts the new project on purpose.
+  different project than the one it was last deployed with: the ID stored by the newest deployment
+  that has one, among the live deployment and the deployments newer than it that went live
+  (`deployed_at` set). Only a rollback leaves newer ones, so rolling back to a deployment without
+  the entry doesn't accept the new owner. The exception is a project with the deploying project's
+  owner, who has recreated their own app. The check compares slugs, so renaming an entry or
+  pointing it at another slug still deploys.
+- **Accepting the new project.** Removing the entry, deploying, and adding it back accepts it on
+  purpose: deployments older than the live one don't count, or the name would stay blocked for
+  good. The refusal says so.
+- **Limit: an unset entry.** A deploy with the entry's project unset, such as an empty environment
+  variable, stores the same manifest as one that removed the entry, so the deploy after it accepts
+  whichever project has the name then. The platform can't tell the two apart.
+- **New apps that name each other.** `app_call_project_not_found` says to create the project
+  first with `void project link` (**Create new project**), since neither app can deploy before
+  the other exists.
 - **Clients can't send IDs.** The manifest allows only `project` in these entries, so an upload that
   carries a `projectId` is refused.
 
