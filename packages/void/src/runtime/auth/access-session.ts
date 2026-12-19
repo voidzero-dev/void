@@ -331,8 +331,8 @@ async function accessAccount(
     try {
       const adopted = await adoptUnverifiedUser(ctx, user, guardTakeover);
       // While another request holds Better Auth's cleanup lock, it returns the user as it finds
-      // it after a wait, which can still be unverified.
-      if (!adopted?.emailVerified) {
+      // it after a wait, which can still be unverified, or verified for an email changed meanwhile.
+      if (!adopted?.emailVerified || adopted.email.toLowerCase() !== identity.email) {
         return null;
       }
       user = adopted;
