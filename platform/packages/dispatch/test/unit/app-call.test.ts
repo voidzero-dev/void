@@ -286,7 +286,8 @@ describe('AppCallDispatcher', () => {
       () =>
         new Response('hi', {
           headers: {
-            [VoidHeader.AppError.name]: 'refused',
+            // Only 'refused' is a callee's to send: its route gate refuses its own caller with it.
+            [VoidHeader.AppError.name]: 'unavailable',
             [VoidHeader.CallerApp.name]: 'x',
             'Set-Cookie': 'inbox_session=secret',
           },
