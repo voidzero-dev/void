@@ -6,6 +6,7 @@ import { cloneFormValue, parseFormResetArgs } from './form-reset.ts';
 import type { FormResetOptions } from './form-reset.ts';
 import { isEqualFormValue } from './form-value-equality.ts';
 import { submitIslandAction } from './island-action.ts';
+import { allowUnload } from './leave-confirmation.ts';
 
 type FormValues = Record<string, unknown>;
 type FormErrorMessages = Record<string, string>;
@@ -366,8 +367,10 @@ export function submitIslandForm(
   return controller.submit((data) => submitIslandAction(url, method, data), {
     settled(reply) {
       if (reply.kind === 'redirect') {
+        allowUnload();
         window.location.href = reply.url;
       } else if (reply.kind === 'success') {
+        allowUnload();
         window.location.reload();
       }
     },

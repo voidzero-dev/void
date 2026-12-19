@@ -23,9 +23,10 @@ import {
   isVoidActionError,
 } from './action-result.ts';
 import type { ActionResult } from './action-result.ts';
+import { confirmLeave, hasUnsavedChanges, isConfirmingLeave } from './leave-confirmation.ts';
 import { createRouterPageReader, matchRouterPage } from './match.ts';
 import type { RouterPage } from './match.ts';
-import { createPageNavigationEngine } from './navigation-engine.ts';
+import { createPageNavigationEngine, mayLeaveWithoutAsking } from './navigation-engine.ts';
 import type {
   PageData,
   PageNavigationEngineConfig,
@@ -135,6 +136,7 @@ export type {
 export { pageNonce } from './page-nonce.ts';
 export { latestHotPageModule } from './page-hot.ts';
 export type { ClientRoutingRule } from './routing-rules.ts';
+export { createLeaveGuard, type LeaveConfirmation, type LeaveGuard } from './leave-confirmation.ts';
 export {
   createRouterPageReader,
   matchPage,
@@ -866,6 +868,60 @@ export async function createVoidRouter<Component = unknown>(
     };
   }
 
+  /**
+   * Whether a visit would replace the page while it has unsaved changes. The server can still
+   * answer with another page, so the visit checks again before it renders.
+   */
+  function mustAskBefore(target: string, options: VisitOptions): boolean {
+    if (options.shallow || mayLeaveWithoutAsking(options) || !hasUnsavedChanges()) {
+      return false;
+    }
+    const url = toUrl(target);
+    if (!isSameOrigin(url, getUrlOrigin())) {
+      return true;
+    }
+    // Middleware can serve a page the browser can't match, so the page's own path counts too.
+    if (options.preserveState !== false && url.pathname === router.url.pathname) {
+      return false;
+    }
+    const match = engine.matchPage(url.pathname + url.search);
+    return !(
+      match &&
+      keepsPageInstance(
+        shownPage.pageData,
+        { component: match.id, params: match.params },
+        options.preserveState,
+      )
+    );
+  }
+
+  /**
+   * The check just before a loaded page replaces the one on screen: a refresh redirected to
+   * sign-in, or text typed while the page was loading. Resolves false to drop the loaded page.
+   */
+  async function mayReplacePage(
+    resource: PageNavigationResource<Component>,
+    pageData: PageData,
+  ): Promise<boolean> {
+    const { options } = resource;
+    if (
+      mayLeaveWithoutAsking(options) ||
+      keepsPageInstance(shownPage.pageData, pageData, options.preserveState) ||
+      !hasUnsavedChanges()
+    ) {
+      return true;
+    }
+    // An open question belongs to a newer visit, which replaces this one. So does a visit
+    // that started while this one asked.
+    if (!isConfirmingLeave() && (await confirmLeave()) && activeNavigation === resource) {
+      return true;
+    }
+    if (options._popstate) {
+      await engine.returnToShownEntry();
+    }
+    return false;
+  }
+
   async function applyNavigationResource(
     resource: PageNavigationResource<Component>,
   ): Promise<PageData | undefined> {
@@ -897,6 +953,10 @@ export async function createVoidRouter<Component = unknown>(
       }
 
       const { pageData } = result;
+      if (!(await mayReplacePage(resource, pageData))) {
+        resource.dispose();
+        return undefined;
+      }
       const preserveState = resource.options.preserveState;
       // A retained form handles its own validation. A replacement page needs the
       // response errors because the submitting form unmounts.
@@ -1068,10 +1128,13 @@ export async function createVoidRouter<Component = unknown>(
       if (terminal) {
         return Promise.reject(terminal.error);
       }
-      const resource = engine.prepareVisit(
-        normalizeUrl(resolveVisitInput(url, routeQuery, router.url, router.page?.pattern)),
-        options,
-      );
+      const target = normalizeUrl(resolveVisitInput(url, routeQuery, router.url, router.page?.pattern));
+      if (mustAskBefore(target, options)) {
+        return confirmLeave().then((leave) =>
+          leave ? router.visit(target, { ...options, _leaveConfirmed: true }) : undefined,
+        );
+      }
+      const resource = engine.prepareVisit(target, options);
       if (resource.immediate) {
         return applyImmediateResource(resource);
       }
@@ -1111,9 +1174,12 @@ export async function createVoidRouter<Component = unknown>(
     },
   };
 
-  engine.setPopStateHandler((url, options) => {
-    void router.visit(pageRequestUrl(url), options);
-  });
+  engine.setPopStateHandler(
+    (url, options) => {
+      void router.visit(pageRequestUrl(url), options);
+    },
+    (url) => mustAskBefore(url, {}),
+  );
 
   let initialUrlPending = initialRouteUrl !== routeUrl;
   function syncInitialUrl() {
