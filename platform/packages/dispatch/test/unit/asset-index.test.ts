@@ -345,86 +345,209 @@ describe('hashed assets of another recent deployment', () => {
     expect(response.headers.get('Cache-Control')).toContain('immutable');
   });
 
-  describe('a hashed asset of another deployment, when the fallback page is unavailable', () => {
+  /** Each way a static deployment answers a path it does not list. */
+  const FALLBACKS = [
+    [
+      'a fallback rule',
+      '/index.html',
+      200,
+      { fallbackRules: [{ source: '/*', destination: '/index.html', status: 200 }] },
+    ],
+    [
+      'single-page-application',
+      '/index.html',
+      200,
+      { assetConfig: { not_found_handling: 'single-page-application' } },
+    ],
+    ['404-page', '/404.html', 404, { assetConfig: { not_found_handling: '404-page' } }],
+  ] as const;
+
+  /** The paths a lookup of `path` probes before any fallback. */
+  const probesOf = (path: string) => [path, `${path}.html`, `${path}/index.html`];
+
+  /**
+   * A routed deployment with NEW_ASSET, and a previous one with OLD_ASSET. The
+   * routed one's shard count keeps `fallbackPage` apart from every path a
+   * lookup of either asset probes, so only a fallback reads that page's shard.
+   */
+  function twoDeployments(
+    fallbackPage: string,
+    routing: Record<string, unknown>,
+    worker?: () => Response,
+  ) {
+    const store = createAssetStore();
+    const files: Record<string, string> = {
+      ...deployment(NEW_ASSET),
+      '/404.html': '<!doctype html><h1>missing</h1>',
+    };
+    const probes = [...probesOf(OLD_ASSET), ...probesOf(NEW_ASSET), ...probesOf('/assets/gone.js')];
+    let shards = 2;
+    while (
+      probes.some(
+        (path) => assetIndexShardOf(path, shards) === assetIndexShardOf(fallbackPage, shards),
+      )
+    ) {
+      shards++;
+    }
+    const routedId = deploymentId('fallback-routed');
+    const previousId = deploymentId('fallback-previous');
+    writeShardedDeployment(store, PROJECT, routedId, files, { shards });
+    writeShardedDeployment(store, PROJECT, previousId, deployment(OLD_ASSET), { shards: 2 });
+    store.r2.set(
+      `recent-deployments/${PROJECT}.json`,
+      JSON.stringify({ deployments: [routedId, previousId] }),
+    );
+    const { env, kvReads, r2Reads } = createAssetStoreEnv(
+      store,
+      worker
+        ? {
+            projectId: PROJECT,
+            workerName: 'user-app',
+            assetManifestId: routedId,
+            version: routedId,
+            hashedAssetsPrefix: 'assets',
+            ...routing,
+          }
+        : { ...staticRouting(routedId), ...routing },
+      worker,
+    );
+    const shardKey = (path: string) =>
+      assetIndexShardKey(routedId, assetIndexShardOf(path, shards));
+    return { env, files, kvReads, r2Reads, routedId, shardKey };
+  }
+
+  /** `env`, with reads of the KV key `unavailableKey` answered by `unavailable`. */
+  function withUnavailableKey(env: Env, unavailableKey: string, unavailable: () => Promise<never>) {
+    return {
+      ...env,
+      ROUTING: {
+        get: (key: string, options?: KVNamespaceGetOptions<'text'>) =>
+          key === unavailableKey ? unavailable() : env.ROUTING.get(key, options),
+      },
+    } as Env;
+  }
+
+  describe.each([
+    ['fails', () => Promise.reject(new Error('KV unavailable'))],
+    ['never answers', () => new Promise<never>(() => {})],
+  ] as const)('when the fallback page read %s', (_failure, unavailable) => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
     afterEach(() => {
       vi.useRealTimers();
     });
 
-    it.each([
-      ['fails', () => Promise.reject(new Error('KV unavailable'))],
-      ['never answers', () => new Promise<never>(() => {})],
-    ] as const)('is served when the fallback page read %s', async (_kind, unavailable) => {
-      vi.useFakeTimers();
-      const store = createAssetStore();
-      // A shard count that keeps the fallback page apart from every path the
-      // requested lookup probes, so only the fallback needs the unavailable shard.
-      const probes = [OLD_ASSET, `${OLD_ASSET}.html`, `${OLD_ASSET}/index.html`];
-      let shards = 2;
-      while (
-        probes.some(
-          (path) => assetIndexShardOf(path, shards) === assetIndexShardOf('/index.html', shards),
-        )
-      ) {
-        shards++;
-      }
-      const routedId = deploymentId('fallback-unavailable');
-      const previousId = deploymentId('fallback-previous');
-      writeShardedDeployment(store, PROJECT, routedId, deployment(NEW_ASSET), { shards });
-      writeShardedDeployment(store, PROJECT, previousId, deployment(OLD_ASSET), { shards: 2 });
-      store.r2.set(
-        `recent-deployments/${PROJECT}.json`,
-        JSON.stringify({ deployments: [routedId, previousId] }),
-      );
-      const { env } = createAssetStoreEnv(store, {
-        ...staticRouting(routedId),
-        fallbackRules: [{ source: '/*', destination: '/index.html', status: 200 }],
-      });
-      const fallbackShard = assetIndexShardKey(routedId, assetIndexShardOf('/index.html', shards));
-      const degraded = {
-        ...env,
-        ROUTING: {
-          get: (key: string, options?: KVNamespaceGetOptions<'text'>) =>
-            key === fallbackShard ? unavailable() : env.ROUTING.get(key, options),
-        },
-      } as Env;
+    // A cookie skips the shared cache, whose hashed path never applies
+    // fallbacks; a plain request goes through it.
+    const requests = [{ Cookie: 'session=1' }, undefined];
 
-      // A cookie skips the shared cache, whose hashed path never applies
-      // fallbacks; a plain request goes through it.
-      for (const headers of [{ Cookie: 'session=1' }, undefined]) {
-        const pending = get(degraded, OLD_ASSET, headers);
+    it.each(FALLBACKS)(
+      'serves a hashed asset of another deployment without waiting for it, with %s',
+      async (_fallback, page, _status, routing) => {
+        const { env, shardKey } = twoDeployments(page, routing);
+        const degraded = withUnavailableKey(env, shardKey(page), unavailable);
+
+        for (const headers of requests) {
+          const pending = get(degraded, OLD_ASSET, headers);
+          await vi.advanceTimersByTimeAsync(100);
+          const response = await pending;
+
+          expect(response.status).toBe(200);
+          expect(await response.text()).toBe(`// ${OLD_ASSET}`);
+        }
+      },
+    );
+
+    it.each(FALLBACKS)(
+      'reports the failure when no deployment has the asset, with %s',
+      async (_fallback, page, _status, routing) => {
+        const { env, shardKey } = twoDeployments(page, routing);
+        const degraded = withUnavailableKey(env, shardKey(page), unavailable);
+
+        const pending = get(degraded, '/assets/gone.js', { Cookie: 'session=1' });
         await vi.advanceTimersByTimeAsync(11_000);
-        const response = await pending;
 
-        expect(response.status).toBe(200);
-        expect(await response.text()).toBe(`// ${OLD_ASSET}`);
-      }
+        expect((await pending).status).toBe(503);
+      },
+    );
+
+    it('reports a failed read of the requested path itself', async () => {
+      const { env, shardKey } = twoDeployments('/index.html', FALLBACKS[1][3]);
+      const degraded = withUnavailableKey(env, shardKey(OLD_ASSET), unavailable);
+
+      const pending = get(degraded, OLD_ASSET, { Cookie: 'session=1' });
+      await vi.advanceTimersByTimeAsync(11_000);
+
+      expect((await pending).status).toBe(503);
     });
   });
 
+  it.each(FALLBACKS)(
+    'answers a path no deployment has with the fallback page, with %s',
+    async (_fallback, page, status, routing) => {
+      const { env, files } = twoDeployments(page, routing);
+
+      for (const path of ['/assets/gone.js', '/gone']) {
+        const response = await get(env, path, { Cookie: 'session=1' });
+
+        expect(response.status).toBe(status);
+        expect(await response.text()).toBe(files[page]);
+      }
+    },
+  );
+
+  it.each(FALLBACKS)(
+    'reads one shard and no history for an asset the deployment has, with %s',
+    async (_fallback, page, _status, routing) => {
+      const { env, kvReads, r2Reads, routedId, shardKey } = twoDeployments(page, routing);
+
+      const response = await get(env, NEW_ASSET, { Cookie: 'session=1' });
+
+      expect(await response.text()).toBe(`// ${NEW_ASSET}`);
+      expect(kvReads.map((read) => read.key)).toEqual([
+        `manifest:${routedId}`,
+        shardKey(NEW_ASSET),
+      ]);
+      expect(r2Reads).toHaveLength(1);
+    },
+  );
+
   describe('a fallback page in another shard, on the default budget', () => {
     const shards = 4;
-    const files = deployment(NEW_ASSET);
-    // A hashed file this deployment lacks, whose shard is not the fallback page's.
-    let gone = 0;
-    while (
-      assetIndexShardOf(`/assets/gone-${gone}.js`, shards) ===
-      assetIndexShardOf('/index.html', shards)
-    ) {
-      gone++;
+    const files: Record<string, string> = {
+      ...deployment(NEW_ASSET),
+      '/404.html': '<!doctype html><h1>missing</h1>',
+    };
+    /** A hashed file this deployment lacks, probed in no shard `page` is in. */
+    function missingApartFrom(page: string): string {
+      let gone = 0;
+      while (
+        probesOf(`/assets/gone-${gone}.js`).some(
+          (path) => assetIndexShardOf(path, shards) === assetIndexShardOf(page, shards),
+        )
+      ) {
+        gone++;
+      }
+      return `/assets/gone-${gone}.js`;
     }
-    const missing = `/assets/gone-${gone}.js`;
 
     /**
      * Dispatch over a deployment whose reads take `delays(key)` ms each, on fake
      * timers. With `stalledHistory`, the recent-deployments list never arrives,
      * so the history lookup gives up at its own deadline.
      */
-    function slowEnv(id: string, delays: (key: string) => number, stalledHistory = false) {
+    function slowEnv(
+      id: string,
+      routing: Record<string, unknown>,
+      delays: (key: string) => number,
+      stalledHistory = false,
+    ) {
       const store = createAssetStore();
       writeShardedDeployment(store, PROJECT, id, files, { shards });
       const { env } = createAssetStoreEnv(store, {
         ...staticRouting(id),
-        fallbackRules: [{ source: '/*', destination: '/index.html', status: 200 }],
+        ...routing,
       });
       const after = <T>(key: string, read: () => Promise<T>) =>
         new Promise<T>((resolve, reject) => {
@@ -453,33 +576,39 @@ describe('hashed assets of another recent deployment', () => {
       vi.useRealTimers();
     });
 
-    it('serves it when the history lookup stalls after a slow index read', async () => {
-      const id = deploymentId('fallback-slow-index');
-      const env = slowEnv(id, (key) => (key === `manifest:${id}` ? 9200 : 0), true);
+    it.each(FALLBACKS)(
+      'serves it when the history lookup stalls after a slow index read, with %s',
+      async (_fallback, page, status, routing) => {
+        const id = deploymentId('fallback-slow-index');
+        const env = slowEnv(id, routing, (key) => (key === `manifest:${id}` ? 9200 : 0), true);
 
-      const pending = get(env, missing, { Cookie: 'session=1' });
-      await vi.advanceTimersByTimeAsync(11_000);
-      const response = await pending;
+        const pending = get(env, missingApartFrom(page), { Cookie: 'session=1' });
+        await vi.advanceTimersByTimeAsync(11_000);
+        const response = await pending;
 
-      expect(response.status).toBe(200);
-      expect(await response.text()).toBe(files['/index.html']);
-    });
+        expect(response.status).toBe(status);
+        expect(await response.text()).toBe(files[page]);
+      },
+    );
 
-    it('charges its shard read to the time left for the file', async () => {
-      const id = deploymentId('fallback-slow-shard');
-      const fallbackShard = assetIndexShardKey(id, assetIndexShardOf('/index.html', shards));
-      const env = slowEnv(id, (key) =>
-        key === fallbackShard || key.startsWith('asset-segments/') ? 8000 : 0,
-      );
+    it.each(FALLBACKS.slice(0, 2))(
+      'charges its shard read to the time left for the file, with %s',
+      async (_fallback, page, _status, routing) => {
+        const id = deploymentId('fallback-slow-shard');
+        const fallbackShard = assetIndexShardKey(id, assetIndexShardOf(page, shards));
+        const env = slowEnv(id, routing, (key) =>
+          key === fallbackShard || key.startsWith('asset-segments/') ? 8000 : 0,
+        );
 
-      let settled = false;
-      const pending = get(env, missing, { Cookie: 'session=1' }).finally(() => {
-        settled = true;
-      });
-      await vi.advanceTimersByTimeAsync(10_100);
+        let settled = false;
+        const pending = get(env, missingApartFrom(page), { Cookie: 'session=1' }).finally(() => {
+          settled = true;
+        });
+        await vi.advanceTimersByTimeAsync(10_100);
 
-      expect(settled).toBe(true);
-      expect((await pending).status).toBe(503);
-    });
+        expect(settled).toBe(true);
+        expect((await pending).status).toBe(503);
+      },
+    );
   });
 });

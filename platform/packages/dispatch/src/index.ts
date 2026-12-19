@@ -43,6 +43,7 @@ import { readAnalyticsSetting } from './analytics-setting.ts';
 import {
   findListedAsset,
   openDeploymentAssetIndex,
+  resolveDeploymentAsset,
   STATIC_ASSET_HEDGE_DELAY_MS,
   StaticAssetReadError,
   staticAssetHedgeDelayMs,
@@ -1753,46 +1754,37 @@ const dispatcher = {
 
     // KV/R2-backed static serving — no WfP worker needed
     if (routing.staticDeploymentId) {
-      const staticAssetStartedAt = Date.now();
       const assetConfig: AssetConfig = routing.assetConfig ?? {};
-      const assetIndexFailure = (err: unknown) => {
-        if (err instanceof DispatchTimeoutError) {
-          return meterStaticAssetFailure(PLATFORM_STATIC_ASSET_TIMEOUT);
-        }
-        if (err instanceof StaticAssetReadError) {
-          return meterStaticAssetFailure(PLATFORM_STATIC_ASSET_ERROR);
-        }
-        throw err;
-      };
       // Capture pathname before the fallback rewrite potentially mutates it.
       // The edge cache must be keyed on the path seen here (what the client
       // requested, post any pre-asset rewrites), not the rewrite target —
       // otherwise future requests to this path miss the cache entry.
       const fallbackOriginPathname = pathname;
-      let assetIndex: DeploymentAssetIndex | null;
-      let requested: ResolvedDeploymentAsset | null;
+      let resolved: ResolvedDeploymentAsset | null;
+      let routedAssetTimeoutMs: number;
       try {
-        assetIndex = await openDeploymentAssetIndex(
+        const assetIndex = await openDeploymentAssetIndex(
           env,
           routing.staticDeploymentId,
           routing.projectId,
           timeoutMs,
         );
-        requested = assetIndex && (await assetIndex.resolve(pathname, assetConfig));
-      } catch (err) {
-        return assetIndexFailure(err);
-      }
-      if (!assetIndex) {
-        return meterStaticAssetFailure(PLATFORM_STATIC_ASSET_MISSING);
-      }
-
-      // A failed fallback read is reported only after the history lookup below,
-      // which can still serve a hashed file of another deployment without it.
-      let routed:
-        | { resolved: ResolvedDeploymentAsset | null; timeoutMs: number }
-        | { error: unknown };
-      try {
-        let resolved = requested;
+        if (!assetIndex) {
+          return meterStaticAssetFailure(PLATFORM_STATIC_ASSET_MISSING);
+        }
+        // Requests the shared cache skips (credentials, Range) reach here.
+        const answer = await resolveDeploymentAsset(
+          assetIndex,
+          pathname,
+          assetConfig,
+          hashedAssetRequest
+            ? () => serveRecentDeploymentAsset(env, routing, fallbackOriginPathname, timeoutMs)
+            : undefined,
+        );
+        if ('recent' in answer) {
+          return meter(applyHeaderRules(answer.recent, pathname, routing.headerRules));
+        }
+        ({ resolved } = answer);
         // Fallback rules run on an asset miss, before serving a custom 404 page.
         // Single-pass: re-resolve with rewritten path, no further fallbacks.
         // `fallbackRules` are status-200-only (enforced at API ingest), so
@@ -1807,32 +1799,16 @@ const dispatcher = {
             resolved = await assetIndex.resolve(pathname, assetConfig);
           }
         }
-        // The index, the fallback's shard and the routed file share a budget.
-        // The advisory history read below runs after the index lookups, on its
-        // own deadline, so it cannot exhaust the time left for any of them.
-        routed = { resolved, timeoutMs: remainingTimeoutBudget(staticAssetStartedAt, timeoutMs) };
-      } catch (error) {
-        routed = { error };
-      }
-
-      // Requests the shared cache skips (credentials, Range) reach here. The
-      // manifest does not list the path when it resolves to nothing or a shell.
-      if (hashedAssetRequest && (!requested || requested.notFound || requested.spa)) {
-        const recent = await serveRecentDeploymentAsset(
-          env,
-          routing,
-          fallbackOriginPathname,
-          timeoutMs,
-        );
-        if (recent) {
-          return meter(applyHeaderRules(recent, fallbackOriginPathname, routing.headerRules));
+        routedAssetTimeoutMs = assetIndex.budget.remaining();
+      } catch (err) {
+        if (err instanceof DispatchTimeoutError) {
+          return meterStaticAssetFailure(PLATFORM_STATIC_ASSET_TIMEOUT);
         }
+        if (err instanceof StaticAssetReadError) {
+          return meterStaticAssetFailure(PLATFORM_STATIC_ASSET_ERROR);
+        }
+        throw err;
       }
-
-      if ('error' in routed) {
-        return assetIndexFailure(routed.error);
-      }
-      const { resolved, timeoutMs: routedAssetTimeoutMs } = routed;
       if (!resolved) {
         return meter(createErrorResponse(request, 404, 'Not Found'));
       }

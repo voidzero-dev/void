@@ -22,7 +22,7 @@ import { readServingAssetManifest } from '@voidcloud/api/routing-records';
 import type { Env } from './env.ts';
 import { resolveStaticPath, safeDecodePathname } from './static.ts';
 import type { AssetConfig } from './static.ts';
-import { DispatchTimeoutError, remainingTimeoutBudget, withDelayedHedge } from './with-timeout.ts';
+import { DispatchTimeoutError, StaticAssetBudget, withDelayedHedge } from './with-timeout.ts';
 
 export const STATIC_ASSET_HEDGE_DELAY_MS = 1000;
 // Shard and header keys are written once and never change.
@@ -63,6 +63,8 @@ export type ResolvedDeploymentAsset = Readonly<{
 }>;
 
 export interface DeploymentAssetIndex {
+  /** What the index's reads share; the caller's read of the resolved file belongs to it too. */
+  readonly budget: StaticAssetBudget;
   /** Resolve a request pathname the way Cloudflare Workers Assets would. */
   resolve(pathname: string, config: AssetConfig): Promise<ResolvedDeploymentAsset | null>;
   /** The file at exactly `path` (a decoded on-disk path), if the deployment has one. */
@@ -120,8 +122,7 @@ type AssetIndexReader = Readonly<{
   env: Env;
   projectId: string;
   deploymentId: string;
-  startedAt: number;
-  timeoutMs: number;
+  budget: StaticAssetBudget;
 }>;
 
 /**
@@ -138,7 +139,7 @@ async function readAssetIndexKey<T>(
   const { env, projectId, deploymentId } = reader;
   let hedgeDelayMs = 0;
   try {
-    const timeoutMs = remainingTimeoutBudget(reader.startedAt, reader.timeoutMs);
+    const timeoutMs = reader.budget.remaining();
     hedgeDelayMs = staticAssetHedgeDelayMs(timeoutMs);
     const raw = await withDelayedHedge(() => env.ROUTING.get(key, { cacheTtl }), {
       delayMs: hedgeDelayMs,
@@ -188,9 +189,11 @@ async function readAssetIndexKey<T>(
 }
 
 class LegacyAssetIndex implements DeploymentAssetIndex {
+  readonly budget: StaticAssetBudget;
   readonly #manifest: Record<string, string>;
 
-  constructor(manifest: Record<string, string>) {
+  constructor(budget: StaticAssetBudget, manifest: Record<string, string>) {
+    this.budget = budget;
     this.#manifest = manifest;
   }
 
@@ -209,12 +212,14 @@ class LegacyAssetIndex implements DeploymentAssetIndex {
 }
 
 class ShardedAssetIndex implements DeploymentAssetIndex {
+  readonly budget: StaticAssetBudget;
   readonly #reader: AssetIndexReader;
   readonly #shardCount: number;
   // This request's shards, so an isolate-wide eviction mid-request cannot force a re-read.
   readonly #shards = new Map<number, AssetIndexShard>();
 
   constructor(reader: AssetIndexReader, shardCount: number) {
+    this.budget = reader.budget;
     this.#reader = reader;
     this.#shardCount = shardCount;
   }
@@ -327,8 +332,7 @@ export async function openDeploymentAssetIndex(
     env,
     projectId,
     deploymentId,
-    startedAt: Date.now(),
-    timeoutMs,
+    budget: new StaticAssetBudget(timeoutMs),
   };
   let head: AssetIndexHead;
   try {
@@ -357,7 +361,7 @@ export async function openDeploymentAssetIndex(
   }
   return 'shards' in head
     ? new ShardedAssetIndex(reader, head.shards)
-    : new LegacyAssetIndex(head.manifest);
+    : new LegacyAssetIndex(reader.budget, head.manifest);
 }
 
 function parseAssetIndexHeaderOrNull(raw: string): AssetIndexHeader | null {
@@ -366,6 +370,32 @@ function parseAssetIndexHeaderOrNull(raw: string): AssetIndexHeader | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * Resolve `pathname` against the routed deployment, and with `findRecent` (for
+ * a hashed asset) against other recent deployments: first what the path names
+ * here, clean URLs and their redirects included, then `findRecent`, and only
+ * then the page `not_found_handling` serves for a missing path. That page can
+ * be in a shard of its own, and failing to read it must not hide the asset.
+ */
+export async function resolveDeploymentAsset(
+  assetIndex: DeploymentAssetIndex,
+  pathname: string,
+  config: AssetConfig,
+  findRecent?: () => Promise<Response | null>,
+): Promise<{ recent: Response } | { resolved: ResolvedDeploymentAsset | null }> {
+  if (findRecent) {
+    const named = await assetIndex.resolve(pathname, { ...config, not_found_handling: 'none' });
+    if (named) {
+      return { resolved: named };
+    }
+    const recent = await assetIndex.budget.exclude(findRecent);
+    if (recent) {
+      return { recent };
+    }
+  }
+  return { resolved: await assetIndex.resolve(pathname, config) };
 }
 
 /** A file a request pathname names exactly. */
