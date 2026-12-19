@@ -3,6 +3,7 @@
  * subscriptions, which go as the app alone. Framework-internal; `void/apps` is the public entry.
  */
 import { appCallBindingName, appCallDevUrlVariable } from '@void/deploy-core';
+import { deadline } from '@void/deploy-core/async';
 import { VoidHeader } from '@void/edge';
 import {
   decodePersonGrant,
@@ -110,10 +111,11 @@ export async function sendAppCall(
     );
   }
   // A signal in `init` covers the whole call, body included, and replaces the default. The default
-  // covers only the wait for the headers, so a body that streams for longer isn't cut off. A
-  // `Request` input's own signal always aborts the call too, where `fetch` drops it for `init`'s.
-  const headersTimeout = new AbortController();
-  const limit = init?.signal ?? headersTimeout.signal;
+  // covers only the wait for the headers: leaving this function clears it, so a body that streams
+  // for longer isn't cut off. A `Request` input's own signal always aborts the call too, where
+  // `fetch` drops it for `init`'s.
+  using headersTimeout = deadline(init?.signal ? Number.POSITIVE_INFINITY : DEFAULT_TIMEOUT_MS);
+  const limit = init?.signal ?? headersTimeout;
   const signal = typeof input === 'string' ? limit : AbortSignal.any([input.signal, limit]);
   const source = new Request(
     typeof input === 'string' ? new URL(input, 'https://app-call.invalid') : input,
@@ -139,12 +141,6 @@ export async function sendAppCall(
   if (dev) {
     request.headers.set(VoidHeader.CallerProject.name, dev.project);
   }
-  const timer = init?.signal
-    ? undefined
-    : setTimeout(
-        () => headersTimeout.abort(new DOMException('The callee sent no headers.', 'TimeoutError')),
-        DEFAULT_TIMEOUT_MS,
-      );
   let response: Response;
   try {
     response = binding ? await binding.fetch(request) : await fetch(request);
@@ -157,8 +153,6 @@ export async function sendAppCall(
       throw new AppCallError('timeout', `callApp("${name}") timed out.`, { cause: error });
     }
     throw error;
-  } finally {
-    clearTimeout(timer);
   }
   const code = response.headers.get(VoidHeader.AppError.name);
   if (isAppCallErrorCode(code)) {
