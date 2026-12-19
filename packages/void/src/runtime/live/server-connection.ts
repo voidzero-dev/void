@@ -103,9 +103,15 @@ export class LiveConnection {
       generation,
     };
     if (message.appCall) {
-      const refusal = await this.takeConnectionSlot(message.appCall, slot);
+      const { caller, maxConnections } = message.appCall;
+      const refusal = await this.takeCallerSlot(slot.streamId, caller, '/app-connection', {
+        slot,
+        caller,
+        maxConnections,
+      } satisfies AppConnectionSlotRequest);
       if (refusal) {
-        return refusal;
+        const status = refusal.code === 'SUBSCRIPTION_LIMIT' ? 409 : 500;
+        return controlBatchError(refusal.code, refusal.message, status);
       }
     }
     const abort = new AbortController();
@@ -242,7 +248,12 @@ export class LiveConnection {
       connection.registering.set(revision, registration);
       try {
         if (connection.appCall) {
-          const refusal = await this.takeAppSlot(connection.appCall, row);
+          const { caller, maxSubscriptions } = connection.appCall;
+          const refusal = await this.takeCallerSlot(row.streamId, caller, '/app-slot', {
+            row,
+            caller,
+            maxSubscriptions,
+          } satisfies AppSlotRequest);
           if (!open()) {
             return streamClosedError();
           }
@@ -484,31 +495,29 @@ export class LiveConnection {
     ]);
   }
 
-  /** Takes a slot under the calling app's connection limit, or returns the refusal to answer. */
-  private async takeConnectionSlot(
-    appCall: LiveAppCallTerms,
-    slot: AppConnectionSlot,
-  ): Promise<Response | null> {
-    const response = await callerStub(this.env, slot.streamId, appCall.caller).fetch(
-      internalUrl('/app-connection'),
-      {
-        method: 'POST',
-        body: JSON.stringify({
-          slot,
-          caller: appCall.caller,
-          maxConnections: appCall.maxConnections,
-        } satisfies AppConnectionSlotRequest),
-      },
-    );
+  /**
+   * Takes a slot for a connection or a subscription from the calling app's counter, or returns why
+   * there is none.
+   */
+  private async takeCallerSlot(
+    streamId: string,
+    caller: string,
+    path: '/app-connection' | '/app-slot',
+    body: AppConnectionSlotRequest | AppSlotRequest,
+  ): Promise<{ code: LiveControlErrorCode; message: string } | null> {
+    const response = await callerStub(this.env, streamId, caller).fetch(internalUrl(path), {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
     if (response.ok) {
       await response.body?.cancel();
       return null;
     }
     if (response.status === 409) {
       const { message } = await response.json<{ message: string }>();
-      return controlBatchError('SUBSCRIPTION_LIMIT', message, 409);
+      return { code: 'SUBSCRIPTION_LIMIT', message };
     }
-    return controlBatchError('INTERNAL_ERROR', await response.text(), 500);
+    return { code: 'INTERNAL_ERROR', message: await response.text() };
   }
 
   /** Gives back the connection's slot. A slot that stays is found stale at the limit. */
@@ -523,33 +532,6 @@ export class LiveConnection {
       })
       .then((response) => response.body?.cancel())
       .catch(() => {});
-  }
-
-  /** Takes a slot under the calling app's limit for `row`, or returns why there is none. */
-  private async takeAppSlot(
-    appCall: LiveAppCallTerms,
-    row: SubscriberRow,
-  ): Promise<{ code: LiveControlErrorCode; message: string } | null> {
-    const response = await callerStub(this.env, row.streamId, appCall.caller).fetch(
-      internalUrl('/app-slot'),
-      {
-        method: 'POST',
-        body: JSON.stringify({
-          row,
-          caller: appCall.caller,
-          maxSubscriptions: appCall.maxSubscriptions,
-        } satisfies AppSlotRequest),
-      },
-    );
-    if (response.ok) {
-      await response.body?.cancel();
-      return null;
-    }
-    if (response.status === 409) {
-      const { message } = await response.json<{ message: string }>();
-      return { code: 'SUBSCRIPTION_LIMIT', message };
-    }
-    return { code: 'INTERNAL_ERROR', message: await response.text() };
   }
 
   /** Gives back the calling app's slots. Like unregistering, this is cleanup only. */
