@@ -185,10 +185,37 @@ A second copy stays in two cases:
 
 ### Move an app to Hono 5
 
-Update Void first. Older releases of Void depend on Hono 4 and would install a second copy next to your Hono 5.
+Update Void before installing Hono 5. Older releases of Void depend on Hono 4 and would install a second copy.
+
+Your Pages adapter and `void` must have the same version. Update them together to avoid npm's `ERESOLVE` error. If you use `@void/md`, add `@void/md@latest` to the same command.
+
+::: code-group
+
+```bash [React]
+npm install void@latest @void/react@latest
+```
+
+```bash [Vue]
+npm install void@latest @void/vue@latest
+```
+
+```bash [Svelte]
+npm install void@latest @void/svelte@latest
+```
+
+```bash [Solid]
+npm install void@latest @void/solid@latest
+```
+
+```bash [Without Pages]
+npm install void@latest
+```
+
+:::
+
+Then install Hono 5.
 
 ```bash
-npm install -D void@latest
 npm install hono@5
 ```
 
