@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vite-plus/test';
-import { findRowLoss } from '../../src/migrations/row-loss.ts';
+import { findRowLosses } from '../../src/migrations/row-loss.ts';
 
 const history = [
   {
@@ -45,7 +45,12 @@ INSERT INTO new_users SELECT * FROM users;
 DROP TABLE users;
 ALTER TABLE new_users RENAME TO users;`;
 
-describe('findRowLoss', () => {
+function findRowLoss(applied: typeof history, migration: (typeof history)[number]) {
+  const names = new Set(applied.map(({ name }) => name));
+  return findRowLosses([...applied, migration], names)[0]?.loss;
+}
+
+describe('findRowLosses', () => {
   // Each of these keeps every post, though some fail on the row the check fills a table with.
   it.each([
     {
@@ -113,7 +118,8 @@ DROP TABLE posts_backup;`,
     expect(applyToRows(sql)).toBe(0);
     expect(findRowLoss(history, { name: '0002.sql', sql })).toEqual({
       dropped: ['users'],
-      tables: ['posts'],
+      deleted: ['posts'],
+      cleared: [],
     });
   });
 
@@ -126,7 +132,8 @@ DROP TABLE posts_backup;`,
     expect(applyToRows(`${orders.sql}\n${rebuildUsers}`)).toBe(0);
     expect(findRowLoss([...history, orders], { name: '0003.sql', sql: rebuildUsers })).toEqual({
       dropped: ['users'],
-      tables: ['posts'],
+      deleted: ['posts'],
+      cleared: [],
     });
   });
 

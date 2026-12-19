@@ -10,14 +10,14 @@ import {
 import type { MigrationPlanHashInput } from '@void/deploy-core';
 import { getExecutableSql } from './executable-sql.ts';
 import type { MigrationRowLoss } from './row-loss-error.ts';
-import { findRowLoss } from './row-loss.ts';
+import { findBundledRowLoss } from './row-loss.ts';
 
 export const DESTRUCTIVE_PRAGMA = '-- void:allow-destructive';
 
 export type MigrationExecutionPlan = MigrationPlanHashInput & {
   planHash: string;
   warnings?: Array<string>;
-  /** Rows the migration would take from other tables; a database with migrations refuses it. */
+  /** What the migration would do to rows of other tables, for the Worker to refuse it. */
   rowLoss?: MigrationRowLoss;
 };
 
@@ -90,8 +90,9 @@ export function buildMigrationPlanBundle(
   migrations: ReadonlyArray<{ name: string; sql: string }>,
 ): MigrationPlanBundle {
   const plans = migrations.map((migration, index) => {
-    const rowLoss = findRowLoss(migrations.slice(0, index), migration);
-    return { ...classifyMigration(migration), ...(rowLoss ? { rowLoss } : {}) };
+    const plan = classifyMigration(migration);
+    const rowLoss = findBundledRowLoss([...migrations], index);
+    return { ...plan, ...(rowLoss ? { rowLoss } : {}) };
   });
   return {
     classifierVersion: MIGRATION_CLASSIFIER_VERSION,

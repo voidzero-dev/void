@@ -173,7 +173,7 @@ ALTER TABLE new_users RENAME TO users;`,
           ),
         noTriggers,
       ),
-    ).rejects.toThrow(/0001\.sql drops users, which changes posts/);
+    ).rejects.toThrow(/0001\.sql drops users: deletes rows in posts/);
     expect(await files(root)).toEqual(before);
   });
 

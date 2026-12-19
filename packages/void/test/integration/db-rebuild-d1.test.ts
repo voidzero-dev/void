@@ -10,6 +10,7 @@ import { resolveLocalD1Target } from '../../src/local-d1.ts';
 import { buildMigrationPlanBundle } from '../../src/migrations/plan.ts';
 import { createMigrationHandler } from '../../src/runtime/db/migrations/d1-handler.ts';
 import type { MigrationResponse } from '../../src/runtime/db/migrations/d1-handler.ts';
+import { createTestEnv } from '../../src/testing/index.ts';
 
 const packageRoot = join(import.meta.dirname, '../..');
 let root: string;
@@ -64,15 +65,15 @@ const table = (name: string, columns: string) =>
   `export const ${name} = sqliteTable('${name}', { ${columns} });\n`;
 const id = "id: integer('id').primaryKey()";
 const reference = (column: string, parent: string, onDelete: string) =>
-  `${column}: integer('${column}').references((): AnySQLiteColumn => ${parent}.id, { onDelete: '${onDelete}' })`;
+  `${column}: integer('${column}').references((): AnySQLiteColumn => ${parent}.id${onDelete && `, { onDelete: '${onDelete}' }`})`;
 
 async function writeSchema(...declarations: Array<string>): Promise<void> {
   await writeFile(
     join(root, 'db/schema.ts'),
     `import { sql } from 'void/db';
-import { blob, integer, sqliteTable, sqliteTrigger, text } from 'void/schema-d1';
+import { blob, foreignKey, integer, sqliteTable, sqliteTrigger, text, uniqueIndex } from 'void/schema-d1';
 import type { AnySQLiteColumn } from 'void/schema-d1';
-void [sql, blob, sqliteTrigger, text];
+void [sql, blob, foreignKey, sqliteTrigger, text, uniqueIndex];
 ${declarations.join('')}`,
   );
 }
@@ -264,6 +265,115 @@ describe(
       await generate();
       expect(await migrate()).toEqual(applied);
       expect(await query(queries)).toEqual(before);
+    });
+
+    it.each([
+      {
+        key: 'a unique column',
+        schema: (column: string) => [
+          table('users', `${id}, email: text('email').unique(), ${column}`),
+          table(
+            'posts',
+            `${id}, email: text('email').references(() => users.email, { onDelete: 'cascade' })`,
+          ),
+        ],
+        rows: [
+          "INSERT INTO users (id, email, name) VALUES (1, 'a@x.test', 'a')",
+          "INSERT INTO posts VALUES (10, 'a@x.test')",
+        ],
+        tables: ['users', 'posts'],
+      },
+      {
+        key: 'the columns of a unique index',
+        schema: (column: string) => [
+          `export const users = sqliteTable('users', { ${id}, region: text('region'), code: text('code'), ${column} },
+  (t) => [uniqueIndex('users_region_code').on(t.region, t.code)]);
+export const posts = sqliteTable('posts', { ${id}, region: text('region'), code: text('code') },
+  (t) => [foreignKey({ columns: [t.region, t.code], foreignColumns: [users.region, users.code] }).onDelete('cascade')]);
+`,
+        ],
+        rows: [
+          "INSERT INTO users (id, region, code, name) VALUES (1, 'eu', 'x', 'a')",
+          "INSERT INTO posts VALUES (10, 'eu', 'x')",
+        ],
+        tables: ['users', 'posts'],
+      },
+      {
+        key: 'a unique column of a table that is rebuilt too',
+        schema: (column: string) => [
+          table('users', `${id}, ${column}`),
+          table(
+            'posts',
+            `${id}, slug: text('slug').unique(), ${reference('userId', 'users', 'cascade')}, ${column}`,
+          ),
+          table(
+            'comments',
+            `${id}, slug: text('slug').references(() => posts.slug, { onDelete: 'cascade' })`,
+          ),
+        ],
+        rows: [
+          "INSERT INTO users (id, name) VALUES (1, 'a')",
+          "INSERT INTO posts (id, slug, userId, name) VALUES (10, 's', 1, 'p')",
+          "INSERT INTO comments VALUES (100, 's')",
+        ],
+        tables: ['users', 'posts', 'comments'],
+      },
+    ])('keeps the rows that reference $key', async ({ schema, rows, tables }) => {
+      await writeSchema(...schema(name));
+      await generate();
+      expect(await migrate()).toEqual(applied);
+      await insertRows(...rows);
+      const queries = Object.fromEntries(tables.map((entry) => [entry, `SELECT * FROM ${entry}`]));
+      const before = await query(queries);
+
+      await writeSchema(...schema(nameWithDefault));
+      await generate();
+      expect(await migrate()).toEqual(applied);
+      expect(await query(queries)).toEqual(before);
+    });
+
+    it.each([
+      {
+        tables: 'a table that references itself',
+        schema: (column: string) => [
+          table('users', `${id}, ${reference('parentId', 'users', '')}, ${column}`),
+          table('posts', `${id}, ${reference('userId', 'users', '')}`),
+        ],
+        rows: `INSERT INTO users (id, parentId, name) VALUES (1, NULL, 'a'), (2, 1, 'b');
+--> statement-breakpoint
+INSERT INTO posts VALUES (10, 2);
+`,
+      },
+      {
+        tables: 'tables that reference each other',
+        schema: (column: string) => [
+          table('users', `${id}, ${reference('postId', 'posts', '')}, ${column}`),
+          table('posts', `${id}, ${reference('userId', 'users', '')}`),
+        ],
+        rows: `INSERT INTO users (id, name) VALUES (2, 'b');
+--> statement-breakpoint
+INSERT INTO posts VALUES (10, 2);
+--> statement-breakpoint
+UPDATE users SET postId = 10 WHERE id = 2;
+`,
+      },
+    ])('keeps rows an earlier migration inserted into $tables', async ({ schema, rows }) => {
+      await writeSchema(...schema(name));
+      await generate();
+      await handWritten('rows', rows);
+      expect(await migrate()).toEqual(applied);
+      const queries = { users: 'SELECT * FROM users', posts: 'SELECT * FROM posts' };
+      const before = await query(queries);
+
+      await writeSchema(...schema(nameWithDefault));
+      await generate();
+      expect(await migrate()).toEqual(applied);
+      expect(await query(queries)).toEqual(before);
+
+      await using testing = await createTestEnv({ root });
+      const database = testing.env.DB as D1Database;
+      expect((await database.prepare(queries.users).all()).results).toEqual(before.users);
+      expect((await database.prepare(queries.posts).all()).results).toEqual(before.posts);
     });
 
     it('keeps the rows of a table that outlives the table it referenced', async () => {
@@ -540,12 +650,19 @@ describe('a pending D1 migration that drops a table others reference', { timeout
 
     const refused = await migrate();
     for (const error of [refused.local, refused.d1]) {
-      expect(error).toContain(`${file} drops users`);
-      expect(error).toMatch(/comments, notes, posts/);
+      expect(error).toContain(
+        `${file} drops users: deletes rows in comments, posts; clears userId in notes`,
+      );
+      expect(error).toContain('DELETE FROM `posts`;');
+      expect(error).toContain('UPDATE `notes` SET `userId` = NULL;');
+      expect(error).not.toContain('DELETE FROM `notes`');
       expect(error).toContain('No migration was applied');
       expect(error).toContain('If a teammate or another environment has already applied');
     }
     expect(await query(queries)).toEqual(before);
+
+    // The Worker doesn't know where the files are, or whether drizzle-kit tracks them.
+    expect(refused.d1).not.toContain('db/migrations');
 
     // Do what the error says.
     const tag = file.replace(/\.sql$/, '');
@@ -564,6 +681,73 @@ describe('a pending D1 migration that drops a table others reference', { timeout
     await generate();
     expect(await migrate()).toEqual(applied);
     expect(await query(queries)).toEqual(before);
+  });
+
+  it('warns that generating again does not bring back a later hand-written file', async () => {
+    await startWithRows();
+    await writeSchema(users("name: text('name').notNull().default('anon')"), ...related);
+    const { file } = await generate();
+    await writeFile(join(migrationsDir(), file), UNPROTECTED_REBUILD);
+    await handWritten('backfill', "UPDATE users SET name = 'x' WHERE name = 'a';\n");
+
+    const { local } = await migrate();
+    const later = (await sqlFiles()).at(-1)!;
+    const copyFirst = local?.indexOf('copy any SQL you wrote yourself') ?? -1;
+    expect(copyFirst).toBeGreaterThan(-1);
+    expect(local?.indexOf(`- db/migrations/${later}`)).toBeGreaterThan(copyFirst);
+  });
+
+  it('is applied when the related tables are created by the same run', async () => {
+    await writeSchema(table('tags', id));
+    await generate();
+    expect(await migrate()).toEqual(applied);
+    const create = `CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT);
+--> statement-breakpoint
+CREATE TABLE posts (id INTEGER PRIMARY KEY, userId INTEGER REFERENCES users(id) ON DELETE CASCADE);
+`;
+    await handWritten('create_posts', create);
+    await handWritten('rebuild_users', UNPROTECTED_REBUILD);
+    expect(await migrate()).toEqual(applied);
+  });
+
+  it('is refused when the same run creates the related tables with rows', async () => {
+    await writeSchema(table('tags', id));
+    await generate();
+    expect(await migrate()).toEqual(applied);
+    await handWritten(
+      'create_posts',
+      `CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT);
+--> statement-breakpoint
+CREATE TABLE posts (id INTEGER PRIMARY KEY, userId INTEGER REFERENCES users(id) ON DELETE CASCADE);
+--> statement-breakpoint
+INSERT INTO users VALUES (1, 'a');
+--> statement-breakpoint
+INSERT INTO posts VALUES (10, 1);
+`,
+    );
+    await handWritten('rebuild_users', UNPROTECTED_REBUILD);
+    const refused = await migrate();
+    expect(refused.local).toContain('drops users: deletes rows in posts');
+    expect(refused.d1).toContain('drops users: deletes rows in posts');
+  });
+
+  it('is refused when the file also renames the related table', async () => {
+    await writeSchema(users("name: text('name')"), related[0]);
+    await generate();
+    expect(await migrate()).toEqual(applied);
+    await insertRows("INSERT INTO users VALUES (1, 'a')", 'INSERT INTO posts VALUES (10, 1)');
+    const posts = { posts: queries.posts };
+    const before = await query(posts);
+    await handWritten(
+      'rename_posts',
+      `ALTER TABLE posts RENAME TO articles;
+--> statement-breakpoint
+${UNPROTECTED_REBUILD}`,
+    );
+    const refused = await migrate();
+    expect(refused.local).toContain('drops users: deletes rows in articles');
+    expect(refused.d1).toContain('drops users: deletes rows in articles');
+    expect(await query(posts)).toEqual(before);
   });
 
   it('is applied to a new database, and never checked once applied', async () => {

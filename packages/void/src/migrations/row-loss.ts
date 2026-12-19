@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
 import { join } from 'pathslash';
@@ -8,7 +9,7 @@ import {
 } from '../drizzle/sqlite-triggers.ts';
 import { getExecutableSql } from './executable-sql.ts';
 import { formatRowLossError } from './row-loss-error.ts';
-import type { MigrationRowLoss } from './row-loss-error.ts';
+import type { MigrationRowLoss, RefusedMigration } from './row-loss-error.ts';
 import { readStoredColumns, readTableNames } from './sqlite-tables.ts';
 import { openMigrationValidationDatabase } from './sqlite-validation.ts';
 
@@ -16,8 +17,14 @@ type SqlMigration = { name: string; sql: string };
 
 const DROP_TABLE = /\bDROP\s+TABLE\b[^;]*;?/gi;
 
-function hasRows(db: DatabaseSync, table: string): boolean {
-  return db.prepare(`SELECT 1 FROM ${quoteSqliteIdentifier(table)} LIMIT 1`).get() !== undefined;
+function dropsTable({ sql }: SqlMigration): boolean {
+  return getExecutableSql(sql).search(DROP_TABLE) !== -1;
+}
+
+function readFilledTables(db: DatabaseSync): Array<string> {
+  return readTableNames(db).filter((table) =>
+    db.prepare(`SELECT 1 FROM ${quoteSqliteIdentifier(table)} LIMIT 1`).get(),
+  );
 }
 
 /**
@@ -36,15 +43,6 @@ function fillTable(db: DatabaseSync, table: string): void {
   );
 }
 
-/** Replace every table's rows with one row. The database must have no triggers. */
-function fillTables(db: DatabaseSync): void {
-  db.exec('PRAGMA foreign_keys = OFF; PRAGMA ignore_check_constraints = ON;');
-  for (const table of readTableNames(db)) {
-    db.exec(`DELETE FROM ${quoteSqliteIdentifier(table)}`);
-    fillTable(db, table);
-  }
-}
-
 /**
  * Do to the rows that reference `parent` what D1 does when it drops `parent`, and return whether
  * any changed. SET DEFAULT counts as SET NULL: either way the row loses its reference.
@@ -58,7 +56,8 @@ function runDeleteActions(db: DatabaseSync, parent: string): boolean {
       )
       .all(child, parent) as Array<{ id: number; name: string; action: string }>;
     const table = quoteSqliteIdentifier(child);
-    for (const id of new Set(rows.map((row) => row.id))) {
+    const ids = new Set(rows.map((row) => row.id));
+    for (const id of ids) {
       const reference = rows.filter((row) => row.id === id);
       const { action } = reference[0];
       const names = reference.map((row) => quoteSqliteIdentifier(row.name));
@@ -79,33 +78,16 @@ function runDeleteActions(db: DatabaseSync, parent: string): boolean {
 }
 
 /**
- * Run a migration on a row in every table, with foreign keys off, and count the values each table
- * ends with. With `runActions`, a dropped table takes the rows that reference it along, as on D1.
+ * Run a migration with foreign keys off. With `runActions`, a dropped table takes the rows that
+ * reference it along, as on D1; returns the tables that did.
  */
-function countValuesAfter(history: Array<SqlMigration>, sql: string, runActions: boolean) {
-  using db = openMigrationValidationDatabase(history);
-  const triggers = readSqliteTriggers(db);
-  for (const trigger of triggers) {
-    dropSqliteTrigger(db, trigger.name);
-  }
-  fillTables(db);
-  // The migration may drop a trigger by name, but none should run.
-  const tables = new Set(readTableNames(db));
-  for (const { name, table, sql: original } of triggers) {
-    db.exec(
-      tables.has(table)
-        ? `CREATE TRIGGER ${quoteSqliteIdentifier(name)} AFTER INSERT ON ${quoteSqliteIdentifier(table)} WHEN 0 BEGIN SELECT 1; END`
-        : original,
-    );
-  }
-  // Inside a transaction, as on D1, the migration can't turn foreign keys back on.
-  db.exec('BEGIN');
+function runMigration(db: DatabaseSync, sql: string, runActions: boolean): Array<string> {
   const dropped: Array<string> = [];
   let end = 0;
   for (const match of getExecutableSql(sql).matchAll(DROP_TABLE)) {
     db.exec(sql.slice(end, match.index));
     end = match.index + match[0].length;
-    const filled = readTableNames(db).filter((table) => hasRows(db, table));
+    const filled = readFilledTables(db);
     db.exec(sql.slice(match.index, end));
     const left = new Set(readTableNames(db));
     const gone = filled.find((table) => !left.has(table));
@@ -114,50 +96,193 @@ function countValuesAfter(history: Array<SqlMigration>, sql: string, runActions:
     }
   }
   db.exec(sql.slice(end));
-  const values = new Map(
+  return dropped;
+}
+
+/** Count each table's rows, and the values in each of its columns. */
+function countValues(db: DatabaseSync) {
+  return new Map(
     readTableNames(db).map((table) => {
-      const counts = readStoredColumns(db, table).map(
-        (column) => `count(${quoteSqliteIdentifier(column.name)})`,
-      );
-      const row = db
-        .prepare(`SELECT ${counts.join(' + ')} AS total FROM ${quoteSqliteIdentifier(table)}`)
-        .get() as { total: number };
-      return [table, row.total];
+      const count = (expression: string) => {
+        const row = db
+          .prepare(`SELECT count(${expression}) AS total FROM ${quoteSqliteIdentifier(table)}`)
+          .get() as { total: number };
+        return row.total;
+      };
+      const columns = readStoredColumns(db, table).map(({ name }) => ({
+        name,
+        values: count(quoteSqliteIdentifier(name)),
+      }));
+      return [table, { rows: count('*'), columns }];
     }),
   );
-  return { values, dropped };
 }
 
 /**
- * The rows a migration takes from other tables by dropping one they reference, or `undefined`.
+ * Run a migration, and return the rows it takes from other tables by dropping one they reference.
  *
  * Compares the migration with and without those deletes, so rows it deletes itself, or sets aside
- * and puts back, don't count. SQL that fails on these rows says nothing about real ones, such as a
- * cast or a backfill written for the values the table holds, so it is not judged.
+ * and puts back, don't count.
  */
-export function findRowLoss(
-  history: Array<SqlMigration>,
-  migration: SqlMigration,
-): MigrationRowLoss | undefined {
-  if (getExecutableSql(migration.sql).search(DROP_TABLE) === -1) {
+function runAndCompare(db: DatabaseSync, migration: SqlMigration): MigrationRowLoss | undefined {
+  if (!dropsTable(migration)) {
+    runMigration(db, migration.sql, false);
     return undefined;
   }
-  try {
-    const kept = countValuesAfter(history, migration.sql, false).values;
-    const { values, dropped } = countValuesAfter(history, migration.sql, true);
-    const tables = [...kept.keys()].filter(
-      (table) => (values.get(table) ?? 0) < (kept.get(table) ?? 0),
+  db.exec('SAVEPOINT actions');
+  const dropped = runMigration(db, migration.sql, true);
+  const lossy = countValues(db);
+  db.exec('ROLLBACK TO actions');
+  runMigration(db, migration.sql, false);
+  const deleted: Array<string> = [];
+  const cleared: MigrationRowLoss['cleared'] = [];
+  const kept = [...countValues(db)].sort(([a], [b]) => (a < b ? -1 : 1));
+  for (const [table, { rows, columns }] of kept) {
+    const after = lossy.get(table);
+    if (!after || after.rows < rows) {
+      deleted.push(table);
+      continue;
+    }
+    const lost = columns.filter((column, index) => after.columns[index].values < column.values);
+    if (lost.length > 0) {
+      cleared.push({ table, columns: lost.map((column) => column.name) });
+    }
+  }
+  return deleted.length + cleared.length > 0 ? { dropped, deleted, cleared } : undefined;
+}
+
+/** Open a database with `history` applied and a row in each `filled` table, or in every table. */
+function openFilledDatabase(
+  history: Array<SqlMigration>,
+  filled: Array<string> | undefined,
+): DatabaseSync {
+  const db = openMigrationValidationDatabase(history);
+  const triggers = readSqliteTriggers(db);
+  for (const trigger of triggers) {
+    dropSqliteTrigger(db, trigger.name);
+  }
+  db.exec('PRAGMA foreign_keys = OFF; PRAGMA ignore_check_constraints = ON;');
+  const tables = readTableNames(db);
+  for (const table of tables) {
+    db.exec(`DELETE FROM ${quoteSqliteIdentifier(table)}`);
+    if (!filled || filled.includes(table)) {
+      fillTable(db, table);
+    }
+  }
+  // A migration may drop a trigger by name, but none should run.
+  for (const { name, table, sql } of triggers) {
+    db.exec(
+      tables.includes(table)
+        ? `CREATE TRIGGER ${quoteSqliteIdentifier(name)} AFTER INSERT ON ${quoteSqliteIdentifier(table)} WHEN 0 BEGIN SELECT 1; END`
+        : sql,
     );
-    return tables.length > 0 ? { dropped, tables } : undefined;
-  } catch {
-    return undefined;
+  }
+  // Inside a transaction, as on D1, a migration can't turn foreign keys back on.
+  db.exec('BEGIN');
+  return db;
+}
+
+/** Run a migration that failed on the made-up rows on empty tables, then fill them again. */
+function runWithoutRows(db: DatabaseSync, { sql }: SqlMigration): void {
+  const filled = readFilledTables(db);
+  for (const table of filled) {
+    db.exec(`DELETE FROM ${quoteSqliteIdentifier(table)}`);
+  }
+  runMigration(db, sql, false);
+  const left = new Set(readTableNames(db));
+  for (const table of filled) {
+    if (left.has(table)) {
+      fillTable(db, table);
+    }
   }
 }
 
-function readFilledTables(databasePath: string): Set<string> {
-  const { DatabaseSync } = process.getBuiltinModule('node:sqlite');
-  using db = new DatabaseSync(databasePath, { readOnly: true });
-  return new Set(readTableNames(db).filter((table) => hasRows(db, table)));
+/**
+ * The pending migrations that take rows from other tables by dropping one they reference.
+ *
+ * Starts from the applied migrations with a made-up row in each table, or, given a local database,
+ * in each table that has rows there. A table a pending migration creates starts empty. Then runs
+ * the pending migrations in order. One that fails on those rows says nothing about real ones, such
+ * as a backfill written for the values the table holds, so it is not judged.
+ */
+export function findRowLosses(
+  migrations: Array<SqlMigration>,
+  applied: ReadonlySet<string>,
+  localDatabase?: string,
+): Array<RefusedMigration> {
+  const pending = migrations.filter((migration) => !applied.has(migration.name));
+  if (!pending.some(dropsTable)) {
+    return [];
+  }
+  let filled: Array<string> | undefined;
+  if (localDatabase) {
+    const { DatabaseSync } = process.getBuiltinModule('node:sqlite');
+    using local = new DatabaseSync(localDatabase, { readOnly: true });
+    filled = readFilledTables(local);
+  }
+  const losses: Array<RefusedMigration> = [];
+  try {
+    using db = openFilledDatabase(
+      migrations.filter((migration) => applied.has(migration.name)),
+      filled,
+    );
+    for (const migration of pending) {
+      db.exec('SAVEPOINT migration');
+      try {
+        const loss = runAndCompare(db, migration);
+        if (loss) {
+          losses.push({ name: migration.name, loss });
+        }
+      } catch {
+        db.exec('ROLLBACK TO migration');
+        runWithoutRows(db, migration);
+      }
+      db.exec('RELEASE migration');
+    }
+  } catch {
+    // The files don't run in SQLite at all. D1 rejects them, or they need something only D1 has.
+  }
+  return losses;
+}
+
+// The dev server builds the Worker's plan again after each route change, mostly for the same files.
+const bundledLosses = new Map<string, MigrationRowLoss | undefined>();
+
+/**
+ * What the deployed Worker needs to refuse `migrations[index]`. The Worker learns which migrations
+ * are applied but can't run this check, so find the first one that must be: before it, the same
+ * run creates the related tables, empty.
+ */
+export function findBundledRowLoss(
+  migrations: Array<SqlMigration>,
+  index: number,
+): MigrationRowLoss | undefined {
+  if (!dropsTable(migrations[index])) {
+    return undefined;
+  }
+  const files = migrations.slice(0, index + 1);
+  const key = createHash('sha256').update(JSON.stringify(files)).digest('hex');
+  if (!bundledLosses.has(key)) {
+    bundledLosses.set(key, findLossAndCondition(files));
+  }
+  return bundledLosses.get(key);
+}
+
+function findLossAndCondition(files: Array<SqlMigration>): MigrationRowLoss | undefined {
+  const names = files.map((file) => file.name);
+  const last = names.length - 1;
+  const lossAfter = (count: number) =>
+    findRowLosses(files, new Set(names.slice(0, count))).find(({ name }) => name === names[last])
+      ?.loss;
+  const loss = lossAfter(last);
+  if (!loss) {
+    return undefined;
+  }
+  let count = 0;
+  while (!lossAfter(count)) {
+    count++;
+  }
+  return count === 0 ? loss : { ...loss, onlyAfter: names[count - 1] };
 }
 
 /**
@@ -180,29 +305,28 @@ export function assertPendingMigrationsKeepRows({
   /** Path of the local database, whose rows can be read: empty tables have nothing to lose. */
   localDatabase?: string;
 }): void {
-  if (applied.size === 0) {
+  const refused = applied.size > 0 ? findRowLosses(migrations, applied, localDatabase) : [];
+  if (refused.length === 0) {
     return;
   }
-  const losses = migrations.flatMap((migration, index) => {
-    const loss = applied.has(migration.name)
-      ? undefined
-      : findRowLoss(migrations.slice(0, index), migration);
-    return loss ? [{ name: migration.name, loss }] : [];
+  // Snapshots build on each other, so a file can only go together with every later one.
+  const first = migrations.findIndex((migration) => migration.name === refused[0].name);
+  const later = migrations.slice(first).map((migration) => migration.name);
+  const removable =
+    existsSync(join(migrationsDir, 'meta', '_journal.json')) &&
+    !later.some((name) => applied.has(name));
+  const remove = later.flatMap((name) => {
+    const tag = name.replace(/\.sql$/, '');
+    return [
+      `${directory}/${name}`,
+      `${directory}/meta/${tag.split('_')[0]}_snapshot.json`,
+      `the "${tag}" entry in ${directory}/meta/_journal.json`,
+    ];
   });
-  const filled = localDatabase && losses.length > 0 ? readFilledTables(localDatabase) : undefined;
-  const refused = losses.filter(
-    ({ loss }) => !filled || loss.tables.some((table) => filled.has(table)),
+  throw new Error(
+    formatRowLossError(refused, {
+      remove: removable ? remove : undefined,
+      local: localDatabase !== undefined,
+    }),
   );
-  if (refused.length > 0) {
-    throw new Error(
-      formatRowLossError({
-        losses: refused,
-        names: migrations.map((migration) => migration.name),
-        applied,
-        directory,
-        journal: existsSync(join(migrationsDir, 'meta', '_journal.json')),
-        local: localDatabase !== undefined,
-      }),
-    );
-  }
 }

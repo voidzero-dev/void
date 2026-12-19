@@ -11,7 +11,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { dirname, join } from 'pathslash';
 import { collectMigrations } from '../migrations/collect.ts';
 import { describeRowLoss } from '../migrations/row-loss-error.ts';
-import { findRowLoss } from '../migrations/row-loss.ts';
+import { findRowLosses } from '../migrations/row-loss.ts';
 import { openMigrationValidationDatabase } from '../migrations/sqlite-validation.ts';
 import { keepRowsThroughRebuilds } from './sqlite-rebuild.ts';
 import {
@@ -277,11 +277,9 @@ export async function generateValidatedSqliteMigrations(
         writeSqliteTriggerMigration(rebuild.sql, plan),
       );
     }
-    for (const migration of added()) {
-      const loss = findRowLoss(history, migration);
-      if (loss) {
-        throw new Error(`${describeRowLoss({ name: migration.name, loss })}.`);
-      }
+    const losses = findRowLosses(collectMigrations(migrationsDir), known);
+    if (losses.length > 0) {
+      throw new Error(`${losses.map(describeRowLoss).join('\n')}.`);
     }
     const db = openMigrationValidationDatabase(collectMigrations(migrationsDir));
     try {

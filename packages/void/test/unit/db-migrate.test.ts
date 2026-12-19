@@ -495,6 +495,43 @@ ALTER TABLE new_users RENAME TO users;`,
     },
   );
 
+  it('applies a remote D1 rebuild of tables the same run creates', async () => {
+    const migrations = {
+      '001_init.sql': 'CREATE TABLE tags (id INTEGER PRIMARY KEY);',
+      '002_orgs.sql': `CREATE TABLE orgs (id INTEGER PRIMARY KEY);
+CREATE TABLE members (id INTEGER PRIMARY KEY, org_id INTEGER REFERENCES orgs(id) ON DELETE CASCADE);`,
+      '003_rebuild.sql': `-- void:allow-destructive
+CREATE TABLE new_orgs (id INTEGER PRIMARY KEY, name TEXT);
+INSERT INTO new_orgs (id) SELECT id FROM orgs;
+DROP TABLE orgs;
+ALTER TABLE new_orgs RENAME TO orgs;`,
+    };
+    const root = await createProjectRoot(migrations);
+    await writeFile(
+      join(root, 'wrangler.jsonc'),
+      JSON.stringify({
+        name: 'linked-worker',
+        account_id: 'acc1',
+        d1_databases: [
+          {
+            binding: 'DB',
+            database_name: 'app-db',
+            database_id: '3f2a9c1e-0000-4000-8000-000000000000',
+            migrations_dir: './db/migrations',
+          },
+        ],
+      }),
+    );
+    await selectCloudflare(root);
+    mockReadCloudflareD1Migrations
+      .mockResolvedValueOnce(['001_init.sql'])
+      .mockResolvedValueOnce(Object.keys(migrations));
+
+    await runDbCommand(root, { action: 'migrate', remote: true });
+
+    expect(mockApplyCloudflareD1Migrations).toHaveBeenCalledOnce();
+  });
+
   it('applies pending PostgreSQL migrations directly for a Cloudflare target', async () => {
     const root = await createPgProjectRoot({
       '001_create_users.sql': 'CREATE TABLE users (id text primary key);',
