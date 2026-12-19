@@ -163,7 +163,7 @@ On D1, dropping a table deletes the rows that reference it with `onDelete: 'casc
 
 ```
 These pending migrations would change rows in other tables:
-  - 20260410161500_add_default.sql drops users: deletes rows in comments, posts; clears userId in notes
+  - 20260410161500_add_default.sql drops users: deletes rows in comments, posts; clears user_id in notes
 ```
 
 `void db migrate`, `void db migrate --remote`, the dev server, and `void deploy` all check this before they apply anything. How to continue depends on the migration:
@@ -171,7 +171,14 @@ These pending migrations would change rows in other tables:
 - **Void generated it, and no database has applied it.** First copy any SQL you wrote yourself out of this migration and every later one, because generating again doesn't bring it back. Then delete the SQL file, its snapshot in `meta/`, its entry in `meta/_journal.json`, and the same for every later migration. Run `void db generate` again, which writes [a migration that keeps the rows](#void-db-generate-rebuilds), and add your own SQL back.
 - **A teammate or another environment has applied it.** Don't delete or rename it, or that database will no longer match your files. Check out the commit that added the migration in a separate copy of the project, delete its files there, and run `void db generate`. Then replace the SQL in your original file with the new SQL. Databases that already applied the file don't run it again.
 - **You only need it locally.** If you can lose your local data, `void db reset` applies every migration to a new database.
-- **You want the change.** Make it yourself before the `DROP TABLE`. Delete rows that would be deleted with `DELETE FROM posts;`, and clear references that would be cleared with `UPDATE notes SET userId = NULL;`. The error lists the statements.
+- **You want the change.** Make it yourself before the `DROP TABLE`, and only for the rows that reference the ones being removed. A post without a user isn't affected by the drop, so keep it. When the whole `users` table goes, that is:
+
+  ```sql
+  DELETE FROM posts WHERE user_id IS NOT NULL;
+  UPDATE notes SET user_id = NULL WHERE user_id IS NOT NULL;
+  ```
+
+  Deleting the posts also deletes their comments. The error lists the tables that lose rows, and the columns that are cleared.
 
 Applied migrations are not checked, and neither is a database that has no migrations yet. A `DELETE` that cascades is not refused. Locally, the migration runs if the related tables are empty. Void can't see how many rows a remote database has, so there it refuses even when they are empty. Tables that the same run creates start empty and don't count.
 
