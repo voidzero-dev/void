@@ -970,24 +970,6 @@ const dispatcher = {
       );
     }
 
-    // A project that calls other apps gets a person grant, so its calls during this request carry
-    // this person (record 0105). Never on a preview: preview code could otherwise act for whoever
-    // opened it at production callees. Issued only when the request reaches the Worker, not for a
-    // static asset dispatch serves itself.
-    const grantPerson =
-      accessIdentity && routing.callsApps && !previewRoute && !privatePreview
-        ? async (workerRequest: Request): Promise<Request> => {
-            if (workerRequest.headers.has(VoidHeader.PersonAuth.name)) {
-              return workerRequest;
-            }
-            const personGrant = await issuePersonGrant(env, routing.projectId, accessIdentity);
-            return personGrant
-              ? rebuildRequest(workerRequest, workerRequest.url, (headers) =>
-                  headers.set(VoidHeader.PersonAuth.name, personGrant),
-                )
-              : workerRequest;
-          }
-        : undefined;
     if (accessIdentity) {
       request = rebuildRequest(request, request.url, (headers) => {
         forwardProjectAccess(headers, accessIdentity, routing.projectId);
@@ -1570,9 +1552,6 @@ const dispatcher = {
 
           // Cache miss: render via worker, cache in background
           requestType = 'isr';
-          if (grantPerson) {
-            workerRequest = await grantPerson(workerRequest);
-          }
           const worker = getWorker(env, routing);
           const isrWorkerStartedAt = Date.now();
           const isrWorkerDeadline =
@@ -1968,8 +1947,17 @@ const dispatcher = {
 
     // Dispatch to user worker — CF handles static assets transparently
     const worker = getWorker(env, routing);
-    if (grantPerson) {
-      workerRequest = await grantPerson(workerRequest);
+    // A project that calls other apps gets a person grant, so its calls during this request carry
+    // this person (record 0105). Never on a preview: preview code could otherwise act for whoever
+    // opened it at production callees. An asset dispatch serves itself needs none, and ISR never
+    // renders a request that carries an identity.
+    if (accessIdentity && routing.callsApps && !previewRoute && !privatePreview) {
+      const personGrant = await issuePersonGrant(env, routing.projectId, accessIdentity);
+      if (personGrant) {
+        workerRequest = rebuildRequest(workerRequest, workerRequest.url, (headers) =>
+          headers.set(VoidHeader.PersonAuth.name, personGrant),
+        );
+      }
     }
     try {
       let dispatchReq = workerRequest;
