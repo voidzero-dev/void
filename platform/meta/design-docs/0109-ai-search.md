@@ -34,7 +34,8 @@ at upload, and the manifest carries only the binding's name.
 - **A project can use any AI Gateway in the account.** `create()` takes a gateway ID, and
   `chatCompletions()` and query rewriting then run models through it, with any provider keys stored
   there. Those calls aren't tagged with the project, so they skip its AI limit, and they work even
-  when the platform has AI off. The binding has no setting that prevents it.
+  when the platform has AI off. The binding has no setting that prevents it. Accepted: the native
+  binding is worth more than closing this, and the credentials page warns operators.
 - **A project can publish its own index.** `create()` and `update()` accept a public endpoint. It
   exposes only that project's index, but its address keeps working after a transfer.
 - **The account must have no AI Search service token.** `create({ type: 'r2', source })` reads any

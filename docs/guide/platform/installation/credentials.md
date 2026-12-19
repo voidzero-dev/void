@@ -160,6 +160,10 @@ The command stops if the token can't reach AI Search. It can't tell Read from Wr
 Never add an AI Search **service token** to the platform's Cloudflare account. With one, any project that binds AI Search could index every R2 bucket in the account, including other projects' files. The command stops if it finds one, but can't stop one added later. The Cloudflare dashboard and Wrangler add one by themselves when someone creates an AI Search instance over an R2 bucket, so do that in another account.
 :::
 
+::: warning
+A project that binds AI Search can run models through any AI Gateway in the platform's Cloudflare account, including the platform's own. Those calls use any provider keys and credits the gateway has. They don't count toward the project's AI limit, and they work even if the platform has AI off. Cloudflare has no setting to prevent it, so turn AI Search on only if you accept that, and keep other gateways that hold provider keys in another account.
+:::
+
 ## R2 Upload Credentials
 
 `void deploy --platform void` uploads your app's static files straight to R2 instead of through the platform API. The API signs short-lived upload links for them with an R2 key pair.
