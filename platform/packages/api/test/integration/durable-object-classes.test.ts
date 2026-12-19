@@ -396,6 +396,38 @@ describe('deleting a Durable Object class', () => {
   });
 });
 
+describe('a class whose script a failed deploy never created', () => {
+  it('shows as unused, and deleting it frees its place', async () => {
+    const { project, deploy, publish, list, remove, storage } = await createRoomProject();
+    await publish('ChatWs');
+    const script = await durableObjectWorkerName(project.id, 'LobbyWs');
+    const provider = globalThis.fetch;
+    let failing = true;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) =>
+      failing && init?.method === 'PUT' && String(input).endsWith(`/scripts/${script}`)
+        ? cfError('Internal error', 500)
+        : provider(input, init),
+    );
+    expect(await deploy(['ChatWs', 'LobbyWs'])).toContainEqual(
+      expect.objectContaining({ event: 'error' }),
+    );
+    failing = false;
+
+    expect((await list()).classes[1]).toEqual({
+      className: 'LobbyWs',
+      inUse: false,
+      lastDeployedAt: null,
+      rollbackDeployments: [],
+    });
+    const response = await remove('LobbyWs');
+    expect(await response.json()).toMatchObject({ ok: true, storageDeleted: true, remaining: 1 });
+    expect((await list()).classes.map(({ className }) => className)).toEqual(['ChatWs']);
+
+    await publish('ChatWs', 'LobbyWs');
+    expect(await storage('LobbyWs')).toEqual(expect.any(String));
+  });
+});
+
 describe('when Cloudflare fails to delete the storage', () => {
   it('frees the place at once and retries later', async () => {
     const { publish, remove, list, storage, runCleanup } = await createRoomProject();
