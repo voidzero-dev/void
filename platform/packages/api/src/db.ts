@@ -111,6 +111,7 @@ export {
   getResourceByBinding,
   type ProjectCleanupJobInput,
   cleanupJobsForResource,
+  resourceCleanupTarget,
   enqueueProjectCleanupJobs,
   deleteProjectCascade,
   requestArtifactsTokenRevocation,

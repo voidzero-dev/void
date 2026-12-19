@@ -95,6 +95,14 @@ export async function getResourceByBinding(
 
 export type ProjectCleanupJobInput = typeof projectCleanupJobs.$inferInsert;
 
+/** The key of the cleanup job that deletes a resource's Cloudflare object. */
+export function resourceCleanupTarget(
+  projectId: string,
+  resource: Pick<Resource, 'type' | 'cf_id'>,
+): string {
+  return `cf-resource:${projectId}:${resource.type}:${resource.cf_id}`;
+}
+
 export function cleanupJobsForResource(
   projectId: string,
   resource: Resource,
@@ -114,7 +122,7 @@ export function cleanupJobsForResource(
   }
   const jobs: Array<ProjectCleanupJobInput> = [
     {
-      target: `cf-resource:${projectId}:${resource.type}:${resource.cf_id}`,
+      target: resourceCleanupTarget(projectId, resource),
       project_id: projectId,
       kind: 'cf-resource',
       payload: {

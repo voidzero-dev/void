@@ -1,0 +1,447 @@
+import { and, eq, sql } from 'drizzle-orm';
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vite-plus/test';
+import { createDeployment } from '../../src/db.ts';
+import app from '../../src/index.ts';
+import { reconcileProjectCleanupJobs } from '../../src/provisioning/cleanup.ts';
+import { durableObjectWorkerName } from '../../src/provisioning/durable-objects.ts';
+import {
+  deployments,
+  projectAuditEvents,
+  projectCleanupJobs,
+  projectMembers,
+  projects,
+  resources,
+  workflowRuns,
+} from '../../src/schema.ts';
+import {
+  cfError,
+  clearTables,
+  createTestProject,
+  createTestUser,
+  mockCfApi,
+  readAllEvents,
+  setupEnv,
+  skipOrphanSweepDelay,
+  teardownEnv,
+} from './helpers.ts';
+import type { TestEnv } from './helpers.ts';
+
+const context = {
+  waitUntil() {},
+  passThroughOnException() {},
+} as unknown as ExecutionContext;
+
+let env: TestEnv;
+
+beforeAll(async () => {
+  env = await setupEnv();
+});
+afterAll(async () => {
+  await teardownEnv();
+});
+beforeEach(async () => {
+  await clearTables(env.db);
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+type ClassList = {
+  limit: number;
+  classes: Array<{
+    className: string;
+    inUse: boolean;
+    lastDeployedAt: string | null;
+    rollbackDeployments: Array<{ id: string }>;
+  }>;
+};
+
+async function createRoomProject() {
+  const user = await createTestUser(env.db, 'room-owner', 'github', undefined, 'solo');
+  const project = await createTestProject(env.db, user.id, 'room-app');
+  const cf = mockCfApi();
+  skipOrphanSweepDelay();
+
+  async function request(method: string, path: string, body?: unknown, jwt = user.jwt) {
+    return app.fetch(
+      new Request(`http://localhost/projects/${project.id}${path}`, {
+        method,
+        headers: {
+          Authorization: `Bearer ${jwt}`,
+          ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+        },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      }),
+      env,
+      context,
+    );
+  }
+
+  async function activeId(): Promise<string> {
+    const [row] = await env.db.select().from(projects).where(eq(projects.id, project.id));
+    return row.active_deployment_id!;
+  }
+
+  /** Deploy an app whose WebSocket routes have these classes. */
+  async function deploy(classes: ReadonlyArray<string>) {
+    const exports = classes.map((name) => `export class ${name} {}`).join('\n');
+    return readAllEvents(
+      await request('POST', '/deploy', {
+        manifest: {
+          version: 3,
+          assetManifestVersion: 2,
+          type: 'void',
+          compatibilityDate: '2026-10-01',
+          bindings: {},
+          ...(classes.length > 0 && {
+            websocket: {
+              routes: classes.map((className) => ({ className, bindingName: className })),
+              classes,
+            },
+          }),
+        },
+        assetManifest: {},
+        workerFiles: { 'index.js': btoa(`${exports}\nexport default {};`) },
+      }),
+    );
+  }
+
+  return {
+    user,
+    project,
+    cf,
+    request,
+    activeId,
+    deploy,
+    async publish(...classes: ReadonlyArray<string>): Promise<string> {
+      expect(await deploy(classes)).toContainEqual(expect.objectContaining({ event: 'done' }));
+      return activeId();
+    },
+    rollback: (deploymentId: string) => request('POST', '/rollback', { deploymentId }),
+    remove: (className: string, jwt?: string) =>
+      request('DELETE', `/durable-objects/${className}`, undefined, jwt),
+    async list(): Promise<ClassList> {
+      const response = await request('GET', '/durable-objects');
+      expect(response.status).toBe(200);
+      return response.json<ClassList>();
+    },
+    /** The storage Cloudflare holds for a class. */
+    async storage(className: string): Promise<string | undefined> {
+      return cf.state.hostScripts
+        .get(await durableObjectWorkerName(project.id, className))
+        ?.classes.get(className);
+    },
+    /** Run the hourly retry as if every job were due. */
+    async runCleanup(): Promise<void> {
+      await env.db.update(projectCleanupJobs).set({ next_attempt_at: sql`now()` });
+      await reconcileProjectCleanupJobs(
+        env.db,
+        env as unknown as Parameters<typeof reconcileProjectCleanupJobs>[1],
+      );
+    },
+  };
+}
+
+/** Cloudflare refuses to delete class scripts until `restore` is called. */
+function failClassDeletes(): { restore: () => void } {
+  const provider = globalThis.fetch;
+  let failing = true;
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) =>
+    failing && init?.method === 'DELETE' && String(input).includes('/scripts/void-do-')
+      ? cfError('Internal error', 500)
+      : provider(input, init),
+  );
+  return {
+    restore: () => {
+      failing = false;
+    },
+  };
+}
+
+describe('listing Durable Object classes', () => {
+  it('shows which classes are unused and which deployments still need them', async () => {
+    const { user, publish, list, request, project } = await createRoomProject();
+    const first = await publish('ChatWs', 'LobbyWs');
+    const second = await publish('ChatWs', 'LobbyWs');
+    await publish('ChatWs');
+
+    const { limit, classes } = await list();
+    expect(limit).toBe(32);
+    expect(classes).toEqual([
+      {
+        className: 'ChatWs',
+        inUse: true,
+        lastDeployedAt: expect.any(String),
+        rollbackDeployments: [
+          expect.objectContaining({ id: second }),
+          { id: first, deployedAt: expect.any(String) },
+        ],
+      },
+      {
+        className: 'LobbyWs',
+        inUse: false,
+        lastDeployedAt: expect.any(String),
+        rollbackDeployments: [
+          expect.objectContaining({ id: second }),
+          expect.objectContaining({ id: first }),
+        ],
+      },
+    ]);
+
+    const reader = await createTestUser(env.db, 'room-reader');
+    await env.db.insert(projectMembers).values({
+      project_id: project.id,
+      user_id: reader.id,
+      role: 'reader',
+      added_by_user_id: user.id,
+    });
+    expect((await request('GET', '/durable-objects', undefined, reader.jwt)).status).toBe(200);
+  });
+});
+
+describe('deleting a Durable Object class', () => {
+  it('deletes its storage, and rollback to the deployments that need it', async () => {
+    const { cf, project, user, publish, remove, rollback, list, storage, activeId, runCleanup } =
+      await createRoomProject();
+    const before = await publish('ChatWs');
+    const withLobby = await publish('ChatWs', 'LobbyWs');
+    const live = await publish('ChatWs');
+    const chat = await storage('ChatWs');
+
+    const response = await remove('LobbyWs');
+    expect(response.status, await response.clone().text()).toBe(200);
+    expect(await response.json()).toEqual({
+      ok: true,
+      className: 'LobbyWs',
+      storageDeleted: true,
+      retiredDeployments: [withLobby],
+      remaining: 1,
+      limit: 32,
+    });
+    expect(await storage('LobbyWs')).toBeUndefined();
+    expect((await list()).classes.map(({ className }) => className)).toEqual(['ChatWs']);
+
+    const refused = await rollback(withLobby);
+    expect(refused.status).toBe(400);
+    expect(await refused.json()).toMatchObject({ error: 'deployment_not_retained' });
+    expect(await activeId()).toBe(live);
+
+    // Dispatch may still route to a deployment that was just replaced, so its Worker goes later.
+    const worker = `user-${project.slug}-${withLobby}`;
+    await reconcileProjectCleanupJobs(
+      env.db,
+      env as unknown as Parameters<typeof reconcileProjectCleanupJobs>[1],
+    );
+    expect(cf.state.hostScripts.has(worker)).toBe(true);
+    await runCleanup();
+    expect(cf.state.hostScripts.has(worker)).toBe(false);
+    expect(await env.db.select().from(projectCleanupJobs)).toEqual([]);
+
+    // Nothing else changed.
+    expect(await storage('ChatWs')).toBe(chat);
+    expect((await rollback(before)).status).toBe(200);
+    expect(await activeId()).toBe(before);
+
+    expect(
+      await env.db
+        .select({
+          actor: projectAuditEvents.actor_user_id,
+          role: projectAuditEvents.actor_role,
+          details: projectAuditEvents.details,
+        })
+        .from(projectAuditEvents)
+        .where(eq(projectAuditEvents.action, 'durable_object_deleted')),
+    ).toEqual([
+      {
+        actor: user.id,
+        role: 'owner',
+        details: { className: 'LobbyWs', retiredDeployments: [withLobby] },
+      },
+    ]);
+  });
+
+  it('frees a place for a new class in a full project', async () => {
+    const { deploy, publish, remove, list } = await createRoomProject();
+    const rooms = Array.from({ length: 31 }, (_, index) => `Room${index}Ws`);
+    await publish(...rooms, 'LobbyWs');
+    await publish(...rooms);
+    expect(await deploy([...rooms, 'NewWs'])).toContainEqual(
+      expect.objectContaining({
+        event: 'error',
+        message: expect.stringContaining(
+          'These are unused: LobbyWs. To delete one for good, run `void project durable-objects delete <class>`.',
+        ),
+      }),
+    );
+
+    expect((await remove('LobbyWs')).status).toBe(200);
+    await publish(...rooms, 'NewWs');
+    expect((await list()).classes).toHaveLength(32);
+  }, 60_000);
+
+  it('gives a class that is added back new, empty storage', async () => {
+    const { publish, remove, storage } = await createRoomProject();
+    await publish('LobbyWs');
+    const old = await storage('LobbyWs');
+    await publish();
+    expect((await remove('LobbyWs')).status).toBe(200);
+
+    await publish('LobbyWs');
+    const added = await storage('LobbyWs');
+    expect(added).toEqual(expect.any(String));
+    expect(added).not.toBe(old);
+  });
+
+  it('refuses a class the live deployment uses', async () => {
+    const { publish, remove, storage } = await createRoomProject();
+    await publish('ChatWs');
+    const response = await remove('ChatWs');
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({
+      error: 'durable_object_class_in_use',
+      message:
+        'ChatWs is used by the live deployment. Remove it from the app and deploy, then delete it.',
+    });
+    expect(await storage('ChatWs')).toEqual(expect.any(String));
+  });
+
+  it('counts a class as used when the live deployment is from before rooms had lasting storage', async () => {
+    const { publish, remove, storage } = await createRoomProject();
+    const live = await publish('ChatWs');
+    // Such a deployment names its rooms but was never bound to the lasting storage.
+    await env.db
+      .update(deployments)
+      .set({ manifest: sql`(${deployments.manifest}::jsonb - 'durableObjects')::text` })
+      .where(eq(deployments.id, live));
+    expect((await remove('ChatWs')).status).toBe(409);
+    expect(await storage('ChatWs')).toEqual(expect.any(String));
+  });
+
+  it('refuses while a deployment is running', async () => {
+    const { project, publish, remove, storage } = await createRoomProject();
+    await publish('LobbyWs');
+    await publish();
+    const running = await createDeployment(env.db, project.id, null);
+    const response = await remove('LobbyWs');
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({
+      error: 'deployment_in_progress',
+      deployment: running.id,
+    });
+    expect(await storage('LobbyWs')).toEqual(expect.any(String));
+  });
+
+  it('refuses while a Workflow run needs a deployment that uses the class', async () => {
+    const { project, publish, remove, storage } = await createRoomProject();
+    const old = await publish('LobbyWs');
+    await publish();
+    await env.db
+      .update(deployments)
+      .set({ manifest: sql`(${deployments.manifest}::jsonb || '{"workflows":[]}')::text` })
+      .where(eq(deployments.id, old));
+    await env.db.insert(workflowRuns).values({
+      project_id: project.id,
+      workflow: 'ReportWorkflow',
+      instance_id: 'sleeping',
+      deployment_id: old,
+    });
+    const response = await remove('LobbyWs');
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({
+      message: `A Workflow run still uses ${old}, which uses LobbyWs. Delete the class when the run finishes.`,
+    });
+    expect(await storage('LobbyWs')).toEqual(expect.any(String));
+
+    await env.db.delete(workflowRuns);
+    expect((await remove('LobbyWs')).status).toBe(200);
+  });
+
+  it('refuses a collaborator', async () => {
+    const { user, project, publish, remove, storage } = await createRoomProject();
+    await publish('LobbyWs');
+    await publish();
+    const collaborator = await createTestUser(env.db, 'room-collaborator');
+    await env.db.insert(projectMembers).values({
+      project_id: project.id,
+      user_id: collaborator.id,
+      role: 'collaborator',
+      added_by_user_id: user.id,
+    });
+    const response = await remove('LobbyWs', collaborator.jwt);
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({
+      message:
+        'Deleting stored data requires the admin or owner role. Ask a project admin or owner.',
+    });
+    expect(await storage('LobbyWs')).toEqual(expect.any(String));
+  });
+
+  it('answers 404 for a class the project does not have, such as one already deleted', async () => {
+    const { publish, remove } = await createRoomProject();
+    await publish('LobbyWs');
+    await publish();
+    expect((await remove('LobbyWs')).status).toBe(200);
+    const response = await remove('LobbyWs');
+    expect(response.status).toBe(404);
+    expect(await response.json()).toMatchObject({ error: 'durable_object_class_not_found' });
+  });
+});
+
+describe('when Cloudflare fails to delete the storage', () => {
+  it('frees the place at once and retries later', async () => {
+    const { publish, remove, list, storage, runCleanup } = await createRoomProject();
+    await publish('LobbyWs');
+    await publish();
+    const provider = failClassDeletes();
+    const response = await remove('LobbyWs');
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ storageDeleted: false, remaining: 0 });
+    expect((await list()).classes).toEqual([]);
+    expect(await storage('LobbyWs')).toEqual(expect.any(String));
+    // A deploy without the class is not held up by the unfinished deletion.
+    await publish('ChatWs');
+
+    provider.restore();
+    await runCleanup();
+    expect(await storage('LobbyWs')).toBeUndefined();
+    expect(await env.db.select().from(projectCleanupJobs)).toEqual([]);
+  });
+
+  it('never gives the old storage to a deploy that adds the class back', async () => {
+    const { project, deploy, publish, remove, storage, runCleanup } = await createRoomProject();
+    await publish('LobbyWs');
+    const old = await storage('LobbyWs');
+    await publish();
+    const provider = failClassDeletes();
+    await remove('LobbyWs');
+
+    // The deploy finishes the deletion first, so it fails while Cloudflare does.
+    expect(await deploy(['LobbyWs'])).toContainEqual(expect.objectContaining({ event: 'error' }));
+    expect(await storage('LobbyWs')).toBe(old);
+
+    provider.restore();
+    await publish('LobbyWs');
+    const added = await storage('LobbyWs');
+    expect(added).toEqual(expect.any(String));
+    expect(added).not.toBe(old);
+
+    // The retry has nothing left to delete.
+    await runCleanup();
+    expect(await storage('LobbyWs')).toBe(added);
+    expect(
+      await env.db
+        .select({ metadata: resources.metadata })
+        .from(resources)
+        .where(and(eq(resources.project_id, project.id), eq(resources.binding_name, 'LobbyWs'))),
+    ).toEqual([{ metadata: expect.objectContaining({ namespaceId: added }) }]);
+  });
+});

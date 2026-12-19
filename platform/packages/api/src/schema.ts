@@ -930,6 +930,7 @@ export const projectCleanupJobs = pgTable(
         | 'cf-resource'
         | 'worker'
         | 'worker-bundle'
+        | 'retired-deployment'
         | 'project-assets'
         | 'routing-key'
         | 'routing-put'

@@ -21,6 +21,8 @@ const PROJECT_AUDIT_ACTIONS = [
   'secret_set',
   'secret_deleted',
   'database_url_set',
+  // Data
+  'durable_object_deleted',
   // Security
   'cap_changed',
   'public_requested',
@@ -59,6 +61,9 @@ export type ProjectAuditDetails = Readonly<{
   /** For public-request events: the request and the state it moved to. */
   requestId?: string;
   requestState?: SecurityPublicRequestState;
+  /** For `durable_object_deleted`: the class, and the deployments that lost rollback with it. */
+  className?: string;
+  retiredDeployments?: ReadonlyArray<string>;
 }>;
 
 export type ProjectAuditEvent = Readonly<{
