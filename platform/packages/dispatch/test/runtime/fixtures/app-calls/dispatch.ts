@@ -7,6 +7,8 @@
  * - Analytics Engine and the usage queue keep what they are sent, for `control.test` to read.
  * - `control.test/clock?offset=` moves this isolate's `Date.now()`, so a test can have dispatch
  *   issue a grant that has already expired by the time the caller uses it.
+ * - `control.test/grant-key-reads` returns how often dispatch read the person grant key since the
+ *   last read, which it does for each grant it issues.
  * - `control.test/app-call-logs` returns the `[app-call]` lines dispatch logged since the last read.
  * - `control.test/app-calls?application=&base=` gives `AppCallDispatcher` alone another
  *   `PLATFORM_APPLICATION` and `BASE_HOSTNAME`, such as a workers.dev installation's, and
@@ -23,6 +25,7 @@ const dataPoints: Array<AnalyticsEngineDataPoint> = [];
 const usageEvents: Array<unknown> = [];
 let clockOffsetMs = 0;
 const appCallLogs: Array<unknown> = [];
+let grantKeyReads = 0;
 const consoleLog = console.log.bind(console);
 console.log = (...args: Array<unknown>) => {
   if (args[0] === '[app-call]') {
@@ -35,8 +38,21 @@ const systemNow = Date.now.bind(Date);
 Date.now = () => systemNow() + clockOffsetMs;
 
 function platformEnv(env: MiniflareBindings): Env {
+  const routing = env.ROUTING as KVNamespace;
   return {
     ...env,
+    ROUTING: {
+      get(name: string, options?: KVNamespaceGetOptions<'text'>) {
+        if (name === '__void:person-grant-key:v1') {
+          grantKeyReads += 1;
+        }
+        return routing.get(name, options);
+      },
+      getWithMetadata: routing.getWithMetadata.bind(routing),
+      put: routing.put.bind(routing),
+      delete: routing.delete.bind(routing),
+      list: routing.list.bind(routing),
+    },
     DISPATCH: {
       get(workerName: string) {
         const tenant = env[`TENANT_${workerName.toUpperCase().replaceAll('-', '_')}`];
@@ -70,6 +86,11 @@ export default {
       if (url.pathname === '/usage-events') {
         return Response.json(usageEvents.splice(0));
       }
+      if (url.pathname === '/grant-key-reads') {
+        const reads = grantKeyReads;
+        grantKeyReads = 0;
+        return Response.json(reads);
+      }
       if (url.pathname === '/app-call-logs') {
         return Response.json(appCallLogs.splice(0));
       }
@@ -94,20 +115,22 @@ export default {
 export class AppCallDispatcher extends PlatformAppCallDispatcher {
   constructor(ctx: ExecutionContext, env: MiniflareBindings) {
     const { application, base, routingFails } = appCallOverrides;
-    const routing = env.ROUTING as KVNamespace;
+    const platform = platformEnv({
+      ...env,
+      ...(application && { PLATFORM_APPLICATION: application }),
+      ...(base && { BASE_HOSTNAME: base }),
+    });
     super(
       ctx,
-      platformEnv({
-        ...env,
-        ...(application && { PLATFORM_APPLICATION: application }),
-        ...(base && { BASE_HOSTNAME: base }),
-        ...(routingFails && {
-          ROUTING: {
-            get: () => Promise.reject(new Error('KV read failed')),
-            put: routing.put.bind(routing),
-          },
-        }),
-      }),
+      routingFails
+        ? {
+            ...platform,
+            ROUTING: {
+              ...platform.ROUTING,
+              get: () => Promise.reject(new Error('KV read failed')),
+            },
+          }
+        : platform,
     );
   }
 }

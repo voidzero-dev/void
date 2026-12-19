@@ -750,6 +750,30 @@ describe('who the call is for', () => {
     });
   });
 
+  it('issues no grant for a static asset dispatch serves itself', async () => {
+    const assets = await platform.getKVNamespace('STATIC_ASSETS', 'dispatch');
+    await routing.put('manifest:dep-static', JSON.stringify({ '/notes.txt': 'notes-hash' }));
+    await assets.put('assets/' + PROJECT_IDS.dashboard + '/notes-hash', 'static notes');
+    await putRouting('dashboard', {
+      ...routingEntries.dashboard,
+      staticDeploymentId: 'dep-static',
+    });
+    try {
+      await control('/grant-key-reads');
+      const asset = await visit('dashboard', '/notes.txt', ALICE);
+      expect(await asset.text()).toBe('static notes');
+      expect(await (await control('/grant-key-reads')).json()).toBe(0);
+    } finally {
+      await putRouting('dashboard', routingEntries.dashboard);
+      await routing.delete('manifest:dep-static');
+      await assets.delete('assets/' + PROJECT_IDS.dashboard + '/notes-hash');
+    }
+    // A request the dashboard's Worker answers still gets one, so its calls carry the person.
+    const call = await callFromDashboard('inbox', '/api/whoami', ALICE);
+    expect(await call.json()).toMatchObject({ person: { email: ALICE.email } });
+    expect(await (await control('/grant-key-reads')).json()).toBeGreaterThan(0);
+  });
+
   it('gives no person on a call from a cron', async () => {
     const dashboard = await platform.getWorker('dashboard');
     const run = await dashboard.fetch('https://dashboard.void.app/__void/scheduled', {
