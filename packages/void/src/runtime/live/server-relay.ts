@@ -47,7 +47,14 @@ export class LiveRelay {
       // Control requests get that default when the client sends no signal.
       const { credentials: _credentials, ...rest } = init;
       try {
-        return await sendAppCall(app, `${pathname}${search}`, rest, 'app');
+        const response = await sendAppCall(app, `${pathname}${search}`, rest, 'app');
+        // The other app's middleware, `onConnect` or control checks refuse the stream or a
+        // subscribe with a 401 or 403.
+        if (response.status === 401 || response.status === 403) {
+          const body = (await response.clone().text()).trim().slice(0, 200);
+          this.refuse(target, `it answered ${response.status}${body && ` ("${body}")`}.`);
+        }
+        return response;
       } catch (error) {
         if (error instanceof AppCallError && error.code === 'refused') {
           this.refuse(target, error.message);
@@ -57,11 +64,8 @@ export class LiveRelay {
     };
     const openStream = async (url: string, init: RequestInit) => {
       const response = await call(url, init);
-      // The other app's own route gate, middleware or `onConnect` refuses with a 401 or 403, and
-      // its stream refuses past the connections it allows this app.
-      if (response.status === 401 || response.status === 403) {
-        this.refuse(target, `it answered ${response.status}.`);
-      } else if (response.status === 409) {
+      // Its stream refuses past the connections it allows this app.
+      if (response.status === 409) {
         const body = await response
           .clone()
           .json<LiveControlResponse>()
