@@ -192,6 +192,9 @@ export const GET = defineHandler((c) => {
     connectingIp: c.req.header('cf-connecting-ip') ?? null,
     forwardedFor: c.req.header('x-forwarded-for') ?? null,
     realIp: c.req.header('x-real-ip') ?? null,
+    cookie: c.req.header('cookie') ?? null,
+    accessJwt: c.req.header('cf-access-jwt-assertion') ?? null,
+    accessClientId: c.req.header('cf-access-client-id') ?? null,
     country: c.req.raw.cf?.country ?? null,
   });
   response.headers.append('Set-Cookie', 'inbox-own=1; Path=/');
@@ -469,6 +472,22 @@ describe('the VoidAppCall entrypoint of a built Worker', () => {
     const visit = await app.fetch('/api/client', { headers: { 'X-Real-IP': '203.0.113.9' } });
     expect(visit.headers.getSetCookie()).toEqual(['inbox-own=1; Path=/']);
     expect(await visit.json()).toMatchObject({ realIp: '203.0.113.9' });
+  });
+
+  it('gives the callee no cookie or Access header the caller set, as dispatch does', async () => {
+    const response = await app.fetch('/api/client', {
+      headers: {
+        Cookie: 'better-auth.session_token=stolen',
+        'Cf-Access-Jwt-Assertion': 'caller-chosen',
+        'Cf-Access-Client-Id': 'caller-chosen',
+      },
+      caller: dashboard(KNOWN),
+    });
+    expect(await response.json()).toMatchObject({
+      cookie: null,
+      accessJwt: null,
+      accessClientId: null,
+    });
   });
 
   it('gives the callee no cf the calling Worker set', async () => {

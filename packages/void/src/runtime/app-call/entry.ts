@@ -17,8 +17,11 @@ import type { DeliveredAppCall } from '@void/edge/app-call';
 import { recordAppCallScope } from './state.ts';
 import type { AppCallScope } from './state.ts';
 
+/** What the entry found for a request, and the request to hand the app. */
+export type EnteredAppCall = Readonly<{ scope: AppCallScope; request: Request }>;
+
 /** The dev entry's check of a call from another dev server, from `dev-entry.ts`. */
-export type DevAppCallEntry = (request: Request) => AppCallScope | Response;
+export type DevAppCallEntry = (request: Request) => EnteredAppCall | Response;
 
 // Every copy of the runtime shares one map, so the entrypoint and the Worker's fetch agree. Made
 // on first use, so a bundle that never calls into this module can drop it.
@@ -40,25 +43,25 @@ export function deliverInProcessAppCall(request: Request, call: DeliveredAppCall
  * deleted every client copy of `Void-*` and `X-Void-Auth-*` (`__VOID_ACCESS_IDENTITY` `'2'` or
  * later), so the caller headers count when they name this project, and the person grant goes back
  * to dispatch with this app's own calls. On `void dev`, `enterDev` (`enterDevAppCall`) checks a
- * call from another dev server and returns its refusal.
+ * call from another dev server, and returns its refusal or the request stripped as dispatch would.
  */
 export function enterAppCall(
   request: Request,
   env: Record<string, unknown>,
   enterDev: DevAppCallEntry | undefined,
-): AppCallScope | Response {
+): EnteredAppCall | Response {
   const inProcess = inProcessCalls().get(request);
   if (inProcess) {
-    return { incoming: inProcess, outgoing: null };
+    return { scope: { incoming: inProcess, outgoing: null }, request };
   }
   const binding = env[ACCESS_IDENTITY_BINDING];
   if (binding !== undefined && binding !== '1') {
     const delivered = readAppCallHeaders(request.headers);
     const incoming = delivered?.target === env.__PROJECT_ID ? delivered : null;
     const grant = incoming ? null : request.headers.get(VoidHeader.PersonAuth.name);
-    return { incoming, outgoing: grant ? { grant } : null };
+    return { scope: { incoming, outgoing: grant ? { grant } : null }, request };
   }
-  return enterDev?.(request) ?? { incoming: null, outgoing: null };
+  return enterDev?.(request) ?? { scope: { incoming: null, outgoing: null }, request };
 }
 
 /**

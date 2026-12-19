@@ -78,11 +78,15 @@ export async function serveNodeRequest(
   appCalls?: AppCallEntry,
   devAppCall?: DevAppCallEntry,
 ): Promise<Response> {
-  const appCall = appCalls?.enter(request, env, devAppCall) ?? null;
-  if (appCall instanceof Response) {
-    return appCall;
+  const entered = appCalls?.enter(request, env, devAppCall);
+  if (entered instanceof Response) {
+    return entered;
   }
-  const entry = enterVoidRuntime(request, env, { devAuth, stripAsserted: true });
+  const appCall = entered?.scope ?? null;
+  const entry = enterVoidRuntime(entered?.request ?? request, env, {
+    devAuth,
+    stripAsserted: true,
+  });
   return withNodeRequest(async () => {
     recordRuntimeCredentials(entry.credentials);
     if (appCall) {

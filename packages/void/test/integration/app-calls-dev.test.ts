@@ -106,6 +106,18 @@ export default defineAuth(({ defaults }) => ({
     // A granted catch-all, beside one without allowApps that the router also runs for /open/docs.
     'routes/open/[...path].ts': `export const allowApps = ['dashboard'];\n${report}`,
     'routes/open/docs/[...].ts': report,
+    // Reports the headers a caller must not choose for the callee's client.
+    'routes/api/client.ts': `import { defineHandler, getAccessIdentity } from 'void';
+export const allowApps = ['dashboard'];
+export const GET = defineHandler((c) =>
+  c.json({
+    person: getAccessIdentity(c.req.raw)?.email ?? null,
+    cookie: c.req.header('cookie') ?? null,
+    accessJwt: c.req.header('cf-access-jwt-assertion') ?? null,
+    realIp: c.req.header('x-real-ip') ?? null,
+  }),
+);
+`,
   });
   const dashboardRoot = await fixture('dashboard', {
     'void.config.ts': `export default {
@@ -185,6 +197,27 @@ describe('app calls between two void dev servers', () => {
 
   it('throws not_configured for an app without a dev URL', async () => {
     expect(await call('/api/notifications', 'archive')).toEqual({ error: 'not_configured' });
+  });
+
+  it('gives the callee no cookie, Access header or client address the caller set', async () => {
+    const response = await fetch(`${inbox.base}/api/client`, {
+      headers: {
+        [VoidHeader.CallerProject.name]: 'dashboard-dev',
+        [VoidHeader.CallerEmail.name]: CALLER_DEV_EMAIL,
+        Cookie: 'better-auth.session_token=stolen',
+        'Cf-Access-Jwt-Assertion': 'caller-chosen',
+        'X-Real-IP': '203.0.113.9',
+      },
+    });
+    const text = await response.text();
+    expect(response.status, text).toBe(200);
+    // The person travels in Void's own headers, which the strip leaves for the entry to read.
+    expect(JSON.parse(text)).toEqual({
+      person: CALLER_DEV_EMAIL,
+      cookie: null,
+      accessJwt: null,
+      realIp: null,
+    });
   });
 
   it('refuses a call from a project that callers does not list', async () => {

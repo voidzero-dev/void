@@ -312,13 +312,14 @@ Worker streams without buffering is [open](#open-questions).
    - a grant that fails its MAC, has expired, or names another project: `refused`;
    - depth past the limit: `refused`.
 5. **Dispatch calls the inbox.** It applies the [header rule](#headers-dispatch-owns) to the
-   caller's request, and also drops `Cookie` and `Cf-Access-*`, so nothing the dashboard sends can
-   look like a browser session or an Access login. It sets `Void-Caller-Target` (the inbox's
-   project ID), `Void-Caller-App` (the key from `callers`), `Void-Caller-Depth` and, for a call for a
-   person, `Void-Caller-Email`, `-Sub` and `-Name`. It changes only the URL's origin to the inbox's own
-   host, keeping the path the router will read, and checks the route on that delivered request,
-   then calls `getWorker` with the inbox's routing entry, so the call gets the inbox's current
-   deployment and plan limits.
+   caller's request, and also drops `Cookie`, `Cf-Access-*` and the client address headers
+   (`stripAppCallRequestHeaders`, which the native entrypoint and the dev server use too), so
+   nothing the dashboard sends can look like a browser session, an Access login or its client. It
+   sets `Void-Caller-Target` (the inbox's project ID), `Void-Caller-App` (the key from `callers`),
+   `Void-Caller-Depth` and, for a call for a person, `Void-Caller-Email`, `-Sub` and `-Name`. It
+   changes only the URL's origin to the inbox's own host, keeping the path the router will read,
+   and checks the route on that delivered request, then calls `getWorker` with the inbox's routing
+   entry, so the call gets the inbox's current deployment and plan limits.
 6. **The inbox's runtime** trusts `Void-Caller-*` only on a Worker with the platform binding that
    says dispatch sets them, and only when `Void-Caller-Target` matches `__PROJECT_ID`, as
    `getAccessIdentity()` does for `Void-Access-*`. For a call for a person, `getAccessIdentity()`
@@ -680,8 +681,9 @@ export const live = defineLiveStream({
 - **Pointing at another `void dev`.** `VOID_APP_INBOX_URL=http://localhost:5174` sends calls to the
   inbox's dev server over HTTP, with `Void-Caller-*` headers set by the caller's dev server. The
   person is the caller's dev identity, `VOID_DEV_ACCESS_EMAIL`. The callee's dev server checks the
-  calling project against its `callers`, then applies the same route gate and local-account rules
-  as production. There is
+  calling project against its `callers`, strips the call as dispatch does (dev servers on one host
+  share its cookies), then applies the same route gate and local-account rules as production. There
+  is
   no dev credential. The dev person is a free-form variable, so a key would protect nothing. A
   browser can't send these headers cross-origin without a preflight that the dev server doesn't
   answer. As with `VOID_DEV_ACCESS_EMAIL`, this code is only in the dev route module, never in a
@@ -943,6 +945,8 @@ real account.
   - the strip: a request with client-sent `Void-Caller-*`, `Void-App-Error`, `X-Void-Auth-Person`
     or another `X-Void-Auth-*` header reaches no project Worker with them. Covered on the public
     path, through `PreviewDispatcher`, and through the API's preview serving;
+  - a caller's `Cookie`, `Cf-Access-*` and client address headers reach no callee, through
+    dispatch, the native entrypoint or `void dev`, while the person still does;
   - a callee that sets `Void-App-Error` to anything but `refused` doesn't produce an `AppCallError`
     in the caller, and on a native deploy no route can set it at all;
   - previews: a preview deployment has no `__VOID_APP_*` binding, and a preview route request gets

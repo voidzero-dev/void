@@ -368,12 +368,13 @@ export function createWorkerFetch(
   // scope through `isPrerender()`, because user-facing `c.env` hides it.
   return async (request, env, ctx) => {
     // Before the boundary deletes the headers that say so (record 0105).
-    const appCall = options.appCalls?.enter(request, env, options.devAppCall) ?? null;
-    if (appCall instanceof Response) {
-      return appCall;
+    const entered = options.appCalls?.enter(request, env, options.devAppCall);
+    if (entered instanceof Response) {
+      return entered;
     }
+    const appCall = entered?.scope ?? null;
     // Before app middleware sees the request (record 0103).
-    const entry = enterVoidRuntime(request, env, {
+    const entry = enterVoidRuntime(entered?.request ?? request, env, {
       devAuth: options.devAuth,
       stripAsserted: true,
     });
