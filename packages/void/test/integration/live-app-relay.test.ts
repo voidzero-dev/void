@@ -855,21 +855,28 @@ describe('live subscriptions between two built apps', () => {
     expect((await stats()).attempts).toBe(refused);
   }, 60_000);
 
-  it("stops a relay past the dashboard's connections for the inbox, until the next subscribe", async () => {
+  it("stops a relay past the dashboard's connections for the inbox, and opens it on a later subscribe", async () => {
     await control({ limits: { maxConnectionsPerCaller: 1 } });
     onTestFinished(() => control({ limits: { maxConnectionsPerCaller: 1000 } }).then(() => {}));
     const presence = await openTab(inboxUrl.href).subscribe('dashboard:presence');
     await waitFor(stats, (s) => s.open === 1, 'the first relay');
-    const start = (await stats()).attempts;
-    // Alice's record check is one call, and the refused relay's stream one more.
-    await openTab(inboxUrl.href, ALICE).subscribe('dashboard:Person:capped');
-    await waitFor(stats, (s) => s.attempts > start + 1, 'the refused relay');
-    await delay(500);
-    const refused = await stats();
-    expect(refused.open).toBe(1);
-    await delay(6000);
-    expect((await stats()).attempts).toBe(refused.attempts);
+    const topic = 'dashboard:Person:capped';
+    const name = await topicObject(topic);
+    const first = await openTab(inboxUrl.href, ALICE).subscribe(topic);
+    await waitFor(
+      () => refusedAt(name),
+      (at) => at !== undefined,
+      'the refused relay',
+    );
+    expect((await stats()).open).toBe(1);
+    // The first relay's connection gives its slot back, and a subscribe once the refusal is 30
+    // seconds old opens the second relay.
     await presence.unsubscribe();
+    await waitFor(stats, (s) => s.open === 0, 'the first upstream to close');
+    await liveObject(name, 'age-refusal', 30_000);
+    const late = await openTab(inboxUrl.href, ALICE).subscribe(topic);
+    await waitFor(stats, (s) => s.open === 1, 'the second relay');
+    await Promise.all([first.unsubscribe(), late.unsubscribe()]);
     await waitFor(stats, (s) => s.open === 0, 'the upstream to close');
   }, 60_000);
 
@@ -1056,7 +1063,9 @@ describe('the dashboard taking app subscriptions', () => {
     expect((await connectWhenFree('/capped', 5000)).status).toBe(200);
   }, 30_000);
 
-  it('gives a connection slot back when the calling app closes the stream', async () => {
+  // The slot comes back from the closed stream's cleanup or, failing that, from the check at the
+  // limit; live-server.test.ts tells the two apart.
+  it('connects again once the calling app has closed its stream', async () => {
     await setLimits({ maxConnectionsPerCaller: 1 });
     onTestFinished(async () => {
       await setLimits({ maxConnectionsPerCaller: 1000 });

@@ -1271,6 +1271,20 @@ describe('live Durable Object runtime', () => {
     await readConnected(next.body!.getReader());
   });
 
+  it('gives a connection slot back when its stream closes on time, without asking around', async () => {
+    const checks: Array<string> = [];
+    const harness = createHarness({ fetch: countChecks(checks) });
+    const terms = { ...APP_CALL_TERMS, lifetimeMs: 50, maxConnections: 1 };
+    const first = await openAppConnection(harness, 'connection-timed', terms);
+    // The stream ends after its lifetime.
+    while (!(await first.reader.read()).done) {
+      // Nothing else is sent on it.
+    }
+    await flushMicrotasks();
+    await openAppConnection(harness, 'connection-next', terms);
+    expect(checks).toEqual([]);
+  });
+
   it("asks a calling app's connections once for a burst of connects at its limit", async () => {
     const checks: Array<string> = [];
     const harness = createHarness({ fetch: countChecks(checks) });
