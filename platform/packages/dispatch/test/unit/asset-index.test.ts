@@ -416,6 +416,14 @@ describe('hashed assets of another recent deployment', () => {
     return { env, files, kvReads, r2Reads, routedId, shardKey };
   }
 
+  /** What Cloudflare serves for an asset it deduplicated but does not hold. */
+  function assetStub(): Response {
+    const stub = 'Assets have not yet been deployed to this script.\n';
+    return new Response(stub, {
+      headers: { 'Content-Type': 'text/plain', 'Content-Length': String(stub.length) },
+    });
+  }
+
   /** `env`, with reads of the KV key `unavailableKey` answered by `unavailable`. */
   function withUnavailableKey(env: Env, unavailableKey: string, unavailable: () => Promise<never>) {
     return {
@@ -481,6 +489,24 @@ describe('hashed assets of another recent deployment', () => {
 
       expect((await pending).status).toBe(503);
     });
+
+    it.each(FALLBACKS.slice(1))(
+      'serves it behind the Cloudflare asset stub, with %s',
+      async (_fallback, page, _status, routing) => {
+        const { env, shardKey } = twoDeployments(page, routing, assetStub);
+        const degraded = withUnavailableKey(env, shardKey(page), unavailable);
+
+        for (const headers of requests) {
+          const pending = get(degraded, OLD_ASSET, headers);
+          await vi.advanceTimersByTimeAsync(100);
+          const response = await pending;
+
+          expect(response.status).toBe(200);
+          expect(await response.text()).toBe(`// ${OLD_ASSET}`);
+          expect(response.headers.get('Cache-Control')).toContain('immutable');
+        }
+      },
+    );
   });
 
   it.each(FALLBACKS)(
@@ -493,6 +519,24 @@ describe('hashed assets of another recent deployment', () => {
 
         expect(response.status).toBe(status);
         expect(await response.text()).toBe(files[page]);
+      }
+    },
+  );
+
+  it.each(FALLBACKS.slice(1))(
+    'looks in other deployments once behind the Cloudflare asset stub, with %s',
+    async (_fallback, page, status, routing) => {
+      const { env, files, r2Reads } = twoDeployments(page, routing, assetStub);
+
+      for (const headers of [{ Cookie: 'session=1' }, undefined]) {
+        r2Reads.length = 0;
+        const response = await get(env, '/assets/gone.js', headers);
+
+        expect(response.status).toBe(status);
+        expect(await response.text()).toBe(files[page]);
+        expect(
+          r2Reads.filter((read) => read.key === `recent-deployments/${PROJECT}.json`),
+        ).toHaveLength(1);
       }
     },
   );

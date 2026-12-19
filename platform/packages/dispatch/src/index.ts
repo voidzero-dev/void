@@ -527,23 +527,27 @@ async function serveWfpAssetFallback(
   pathname: string,
   timeoutMs = 10_000,
   fallbackPathname?: string,
+  findRecent?: () => Promise<Response | null>,
 ): Promise<{ response: Response; pathname: string } | null> {
   if (!routing.assetManifestId) {
     return null;
   }
-  const startedAt = Date.now();
   const assetIndex = await openDeploymentAssetIndex(
     env,
     routing.assetManifestId,
     routing.projectId,
-    remainingTimeoutBudget(startedAt, timeoutMs),
+    timeoutMs,
   );
   if (!assetIndex) {
     return null;
   }
   const assetConfig: AssetConfig = routing.assetConfig ?? { not_found_handling: 'none' };
   let resolvedPathname = pathname;
-  let resolved = await assetIndex.resolve(pathname, assetConfig);
+  const answer = await resolveDeploymentAsset(assetIndex, pathname, assetConfig, findRecent);
+  if ('recent' in answer) {
+    return { response: answer.recent, pathname };
+  }
+  let { resolved } = answer;
   if ((!resolved || resolved.notFound) && fallbackPathname && fallbackPathname !== pathname) {
     const fallbackResolved = await assetIndex.resolve(fallbackPathname, assetConfig);
     if (fallbackResolved && !fallbackResolved.notFound) {
@@ -569,7 +573,7 @@ async function serveWfpAssetFallback(
     resolved.path,
     routing.projectId,
     routing.assetManifestId,
-    remainingTimeoutBudget(startedAt, timeoutMs),
+    assetIndex.budget.remaining(),
   );
   if (!assetResponse) {
     return null;
@@ -609,6 +613,8 @@ async function maybeServeWfpAssetFallback(opts: {
   timeoutMs?: number;
   deadline?: Readonly<{ startedAt: number; timeoutMs: number }>;
   fallbackPathname?: string;
+  /** For a hashed asset, see `resolveDeploymentAsset`. */
+  findRecent?: () => Promise<Response | null>;
 }): Promise<{ response: Response; failureKind?: FailureKind; pathname: string }> {
   const startedAt = opts.deadline?.startedAt ?? Date.now();
   const timeoutMs = opts.deadline?.timeoutMs ?? opts.timeoutMs ?? 10_000;
@@ -634,6 +640,7 @@ async function maybeServeWfpAssetFallback(opts: {
       opts.pathname,
       remainingTimeoutBudget(startedAt, timeoutMs),
       opts.fallbackPathname,
+      opts.findRecent,
     );
   } catch (error) {
     // Once the CF poison stub is confirmed, never pass its HTTP 200 through:
@@ -1076,6 +1083,11 @@ const dispatcher = {
       !/\.html?$/i.test(pathname) &&
       pathname.startsWith('/' + routing.hashedAssetsPrefix + '/'),
     );
+    // One lookup per request, whichever of the paths below needs it first.
+    const hashedPathname = pathname;
+    let recentAsset: Promise<Response | null> | undefined;
+    const findRecentAsset = () =>
+      (recentAsset ??= serveRecentDeploymentAsset(env, routing, hashedPathname, timeoutMs));
     // Edge-cache hashed static assets (immutable, content-addressed URLs)
     if (hashedAssetRequest && !workerFirst) {
       if (isSharedStaticCacheRequestEligible(request)) {
@@ -1237,9 +1249,7 @@ const dispatcher = {
               throw err;
             }
           } else {
-            response =
-              (await serveRecentDeploymentAsset(env, routing, pathname, timeoutMs)) ??
-              createErrorResponse(request, 404, 'Not Found');
+            response = (await findRecentAsset()) ?? createErrorResponse(request, 404, 'Not Found');
           }
           if (isStaticCacheResponseEligible(response)) {
             const res = new Response(response.body, response);
@@ -1267,11 +1277,12 @@ const dispatcher = {
             response,
             userAgent: request.headers.get('user-agent'),
             deadline: { startedAt: wfpAssetStartedAt, timeoutMs },
+            findRecent: findRecentAsset,
           });
           response = fallbackResult.response;
           const failureKind = fallbackResult.failureKind;
           if (!failureKind && isHashedAssetMiss(response)) {
-            const recent = await serveRecentDeploymentAsset(env, routing, pathname, timeoutMs);
+            const recent = await findRecentAsset();
             if (!recent) {
               // Never cache a miss as the asset: a 200 here is the HTML shell.
               return finalizeAsset(response);
@@ -1777,9 +1788,7 @@ const dispatcher = {
           assetIndex,
           pathname,
           assetConfig,
-          hashedAssetRequest
-            ? () => serveRecentDeploymentAsset(env, routing, fallbackOriginPathname, timeoutMs)
-            : undefined,
+          hashedAssetRequest ? findRecentAsset : undefined,
         );
         if ('recent' in answer) {
           return meter(applyHeaderRules(answer.recent, pathname, routing.headerRules));
@@ -1928,6 +1937,7 @@ const dispatcher = {
           response,
           userAgent: request.headers.get('user-agent'),
           deadline: workerDeadline,
+          findRecent: hashedAssetRequest && !workerFirst ? findRecentAsset : undefined,
         });
         response = assetFallbackResult.response;
         responseFailureKind = assetFallbackResult.failureKind;
@@ -1942,9 +1952,10 @@ const dispatcher = {
           ? routing.type === 'void' &&
             response.status === 404 &&
             response.headers.get('X-Void-Asset-Miss') === '1'
-          : isHashedAssetMiss(response));
+          : // The stub's repair above may have found the asset already.
+            isHashedAssetMiss(response) || response === (await recentAsset));
       if (recoverableMiss) {
-        const recent = await serveRecentDeploymentAsset(env, routing, pathname, timeoutMs);
+        const recent = await findRecentAsset();
         if (recent) {
           const asset = applyHeaderRules(recent, pathname, routing.headerRules);
           if (workerFirst) {
