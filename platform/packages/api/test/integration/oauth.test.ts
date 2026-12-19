@@ -253,6 +253,7 @@ async function approvedHeaders(profile: string, slug: string, prepared: typeof a
   ).json<{ access_token: string }>();
   return {
     flowId: flow.id,
+    html: flow.html,
     headers: { Authorization: 'Bearer ' + access, 'Content-Type': 'application/json' },
   };
 }
@@ -1276,26 +1277,24 @@ describe('registered OAuth applications', () => {
     skipOrphanSweepDelay();
     async function publish() {
       const { artifact: prepared, assets } = await prepareDeployArtifact(root);
-      for (const [path, entry] of Object.entries(prepared.assetManifest)) {
-        await env.STATIC_ASSETS_R2.put(
-          'assets/' + project.id + '/' + entry.hash,
-          Uint8Array.from(atob(assets[path]), (char) => char.charCodeAt(0)),
-        );
-      }
-      const flow = await publishApproval(token.access_token, project.slug, prepared);
-      // The approving user sees the Sandbox and live streams the artifact brings.
-      expect(flow.html).toContain('Resources: sandbox, live.');
-      const consent = await approve(flow.id, flow.cookie);
-      const { access_token: access } = await (
-        await exchange(new URL(consent.headers.get('Location')!).searchParams.get('code')!)
-      ).json<{ access_token: string }>();
+      const { headers, flowId, html } = await approvedHeaders(
+        token.access_token,
+        project.slug,
+        prepared,
+      );
+      expect(html).toContain('Resources: sandbox, live.');
+      const { segment, bytes } = packSegment(
+        Object.entries(prepared.assetManifest).map(([path, entry]) => ({
+          path,
+          hash: entry.blake3,
+          bytes: Uint8Array.from(atob(assets[path]), (char) => char.charCodeAt(0)),
+        })),
+      );
+      const upload = await signSegment(project.id, headers, segment);
+      expect((await putPresigned(env.STATIC_ASSETS_R2, upload, bytes)).status).toBe(200);
       const result = await request('/projects/' + project.id + '/deploy', {
         method: 'POST',
-        headers: {
-          Authorization: 'Bearer ' + access,
-          'Content-Type': 'application/json',
-          'x-void-deploy-idempotency-key': flow.id,
-        },
+        headers: { ...headers, 'x-void-deploy-idempotency-key': flowId },
         body: JSON.stringify(prepared),
       });
       return readAllEvents(result) as Promise<Array<{ event: string; message?: string }>>;
