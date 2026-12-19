@@ -49,12 +49,15 @@ function readUnsetColumns(db: DatabaseSync): Map<string, Array<string>> {
  * The value is one a migration is unlikely to insert itself. `unset` columns stay NULL.
  */
 function fillTable(db: DatabaseSync, table: string, unset: Array<string> = []): void {
-  const columns = readStoredColumns(db, table).filter((column) => !unset.includes(column.name));
+  const columns = readStoredColumns(db, table);
   const names = columns.map((column) => quoteSqliteIdentifier(column.name)).join(', ');
-  // STRICT tables accept only a blob in a BLOB column.
-  const values = columns.map(({ type }) =>
-    type.toUpperCase() === 'BLOB' ? "CAST('918273645' AS BLOB)" : '918273645',
-  );
+  const values = columns.map(({ name, type }) => {
+    if (unset.includes(name)) {
+      return 'NULL';
+    }
+    // STRICT tables accept only a blob in a BLOB column.
+    return type.toUpperCase() === 'BLOB' ? "CAST('918273645' AS BLOB)" : '918273645';
+  });
   db.exec(
     `INSERT OR IGNORE INTO ${quoteSqliteIdentifier(table)}(${names}) VALUES (${values.join(', ')})`,
   );
@@ -221,9 +224,10 @@ function runWithoutRows(db: DatabaseSync, { sql }: SqlMigration): void {
  * The pending migrations that take rows from other tables by dropping one they reference.
  *
  * Starts from the applied migrations with a made-up row in each table, or, given a local database,
- * in each table that has rows there, with a value only in the columns that hold one. A table a pending migration creates starts empty. Then runs
- * the pending migrations in order. One that fails on those rows says nothing about real ones, such
- * as a backfill written for the values the table holds, so it is not judged.
+ * in each table that has rows there, with a value only in the columns that hold one. A table a
+ * pending migration creates starts empty. Then runs the pending migrations in order. One that fails
+ * on those rows says nothing about real ones, such as a backfill written for the values the table
+ * holds, so it is not judged.
  */
 export function findRowLosses(
   migrations: Array<SqlMigration>,

@@ -846,6 +846,27 @@ ${UNPROTECTED_REBUILD}`,
     expect(await query(queries)).toEqual(before);
   });
 
+  it('is refused when an unrelated table holds only empty rows', async () => {
+    await writeSchema(
+      users("name: text('name')"),
+      related[0],
+      table('drafts', "body: text('body')"),
+    );
+    await generate();
+    expect(await migrate()).toEqual(applied);
+    await insertRows(
+      "INSERT INTO users VALUES (1, 'a')",
+      'INSERT INTO posts VALUES (10, 1)',
+      'INSERT INTO drafts VALUES (NULL)',
+    );
+    const posts = { posts: queries.posts };
+    const before = await query(posts);
+    await handWritten('rebuild_users', UNPROTECTED_REBUILD);
+
+    expect((await migrate()).local).toContain('drops users: deletes rows in posts');
+    expect(await query(posts)).toEqual(before);
+  });
+
   it('is applied when a DELETE cascades, or the file deletes or restores the rows itself', async () => {
     await startWithRows();
     await handWritten('remove_user', 'DELETE FROM users WHERE id = 1;\n');
