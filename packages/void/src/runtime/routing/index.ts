@@ -684,7 +684,7 @@ export function createRoutingRuntime(
     },
     routingMiddleware: (rules) => async (c, next) => {
       // The gate checked the route this path runs; dispatch applies no rules to app calls either.
-      if (originalUrls.has(c.req.raw) || isRoutingRuleExempt(c.req.raw)) {
+      if (originalUrls.has(c.req.raw) || isRoutingRuleExempt()) {
         return next();
       }
       const response = await applyRules(c, rules, false);
@@ -772,12 +772,12 @@ export function createRoutingRuntime(
       }
     },
     applyFallback: (c, rules) =>
-      fallbackHandled.has(c.req.raw) || isRoutingRuleExempt(c.req.raw)
+      fallbackHandled.has(c.req.raw) || isRoutingRuleExempt()
         ? Promise.resolve(undefined)
         : applyRules(c, rules, true),
     answersWithFallback: (c, rules) =>
       !fallbackHandled.has(c.req.raw) &&
-      !isRoutingRuleExempt(c.req.raw) &&
+      !isRoutingRuleExempt() &&
       matchRule(rules, new URL(c.req.url), false) !== undefined,
     markNoMatch,
   };

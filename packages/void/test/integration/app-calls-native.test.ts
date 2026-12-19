@@ -73,8 +73,18 @@ beforeAll(async () => {
     'void.config.ts': `export default {
       cloudflare: { compatibility_date: '2026-03-24' },
       callers: { dashboard: 'dashboard-prod', feeds: 'feed-importer' },
-      // Moves a path the gate allows (items/[id]) to a route without allowApps.
-      routing: { rewrites: { '/api/items/rewritten': '/api/rewrite-target' } },
+      routing: {
+        // Moves a path the gate allows (items/[id]) to a route without allowApps.
+        rewrites: {
+          '/api/items/rewritten': '/api/rewrite-target',
+          '/api/swapped/rewritten': '/api/rewrite-target',
+        },
+        // Would answer a granted route's 404 from a route without allowApps.
+        fallbacks: {
+          '/api/gone': '/api/rewrite-target',
+          '/api/swapped/gone': '/api/rewrite-target',
+        },
+      },
     };`,
     // `APP_CALL_USERS` picks `appCallUsers` per test app, so one build covers all three settings.
     'auth.ts': `import { defineAuth } from 'void/auth';
@@ -203,6 +213,26 @@ export const GET = defineHandler(() =>
 export const allowApps = ['dashboard'];
 export const GET = defineHandler((c) => c.json({ ran: true }, 200, { 'Void-App-Error': 'refused' }));
 `,
+    // Hands a call it took to a route without allowApps, as the inbox's own decision.
+    'routes/api/hands-off.ts': `import { defineHandler } from 'void';
+export const allowApps = ['dashboard'];
+export const GET = defineHandler((c) => c.rewrite('/api/private'));
+`,
+    'routes/api/gone.ts': `import { defineHandler } from 'void';
+export const allowApps = ['dashboard'];
+export const GET = defineHandler((c) => c.notFound());
+`,
+    // Middleware that replaces the request before the granted routes below run.
+    'routes/api/swapped/_middleware.ts': `export default async (c, next) => {
+  c.req.raw = new Request(c.req.raw);
+  await next();
+};
+`,
+    'routes/api/swapped/gone.ts': `import { defineHandler } from 'void';
+export const allowApps = ['dashboard'];
+export const GET = defineHandler((c) => c.notFound());
+`,
+    'routes/api/swapped/[id].ts': `export const allowApps = ['dashboard'];\n${report}`,
     'routes/api/rewrite-target.ts': `import { defineHandler } from 'void';
 export const GET = defineHandler((c) => c.json({ target: true }));
 `,
@@ -454,6 +484,29 @@ describe('the VoidAppCall entrypoint of a built Worker', () => {
     expect((await reportFrom(call, app)).caller).toEqual({ app: 'dashboard' });
     // A browser request still follows the rewrite.
     const visit = await app.fetch('/api/items/rewritten');
+    expect(await visit.json()).toEqual({ target: true });
+  });
+
+  it("runs the route a granted handler's c.rewrite() picks, as the inbox's own decision", async () => {
+    const call = await app.fetch('/api/hands-off', { caller: dashboard(KNOWN) });
+    expect((await reportFrom(call, app)).caller).toEqual({ app: 'dashboard' });
+  });
+
+  it("answers a granted route's 404 without a fallback rule, even when middleware replaced the request", async () => {
+    for (const path of ['/api/gone', '/api/swapped/gone']) {
+      const call = await app.fetch(path, { caller: dashboard(KNOWN) });
+      expect(call.status, path).toBe(404);
+      await call.body?.cancel();
+      // A browser request still gets the fallback.
+      const visit = await app.fetch(path);
+      expect(await visit.json()).toEqual({ target: true });
+    }
+  });
+
+  it('skips routing rules on an app call when middleware replaced the request', async () => {
+    const call = await app.fetch('/api/swapped/rewritten', { caller: dashboard(KNOWN) });
+    expect((await reportFrom(call, app)).caller).toEqual({ app: 'dashboard' });
+    const visit = await app.fetch('/api/swapped/rewritten');
     expect(await visit.json()).toEqual({ target: true });
   });
 

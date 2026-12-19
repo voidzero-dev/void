@@ -438,6 +438,12 @@ chose to accept it:
   straight to the routed app, so Void's own endpoints, ISR and the HTTPS redirect can't answer it
   first. The gate covers every hop that delivers calls: dispatch, the native `VoidAppCall`
   entrypoint and the dev server.
+- **After the gate admits a call**, it records that on the call's request scope, never in a
+  header. A `c.rewrite()` in the admitted handler runs the gate again, which passes it: the
+  destination is the callee's own choice. Routing rules (rewrites, redirects and fallbacks) skip
+  the rest of the request, keyed on the request scope rather than the `Request`, so middleware
+  that replaces `c.req.raw`, or a granted route that answers 404, can't hand the call to another
+  route through a rule, as dispatch applies no rules to app calls either.
 - **One refusal on every host.** The gate records its decision on the call's request scope, and
   the runtime's entry answers a refusal with `Void-App-Error: refused` after it strips the app's
   own `Void-*` response headers, so `callApp()` throws `AppCallError('refused')` on a native
@@ -917,6 +923,8 @@ real account.
     callee's gate, and the caller gets `AppCallError('refused')`, logged as `callee_route` and
     metered;
   - a `//host/path` URL is delivered with the path dispatch matched;
+  - a granted handler's `c.rewrite()` runs its destination, while a fallback rule never answers a
+    granted route's 404, also after middleware replaced the request;
   - a call from a request with a verified person gives the callee that person from
     `getAccessIdentity()`; a cron call, and a call after the grant expires, give `null`;
   - without `appCallUsers`, `getUser()` is `null` on an app call even when a local user exists;

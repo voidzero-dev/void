@@ -45,7 +45,7 @@ The inbox decides which route a call may run. Before any handler or middleware o
 
 On Void Cloud the platform also checks the call before the inbox runs. Whichever check refuses it, `callApp()` throws `AppCallError` with the code `refused`, on Void Cloud, on a native Cloudflare deploy, on `void dev` and in `createTestApp()`.
 
-Rewrites, redirects and fallbacks from `routing` in `void.config.ts` don't apply to a call, so the route that's checked is the one that runs. A `c.rewrite()` in the inbox's own handler is the inbox's decision.
+Rewrites, redirects and fallbacks from `routing` in `void.config.ts` don't apply to a call, so the route that's checked is the one that runs. A `c.rewrite()` in a handler that took the call is the inbox's own decision, so the route it rewrites to runs the call even without `allowApps`.
 
 `getAccessIdentity()` returns the person the call is for, verified by Void exactly as on that person's own visit, or `null` on a call made by the app alone. Annotating `allowApps` with `AllowApps` makes a name that isn't in `callers` a type error, because `void prepare` and the dev server generate the names from your config.
 
