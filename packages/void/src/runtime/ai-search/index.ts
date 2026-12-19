@@ -151,34 +151,35 @@ export async function deleteSearchItems(
       'deleteSearchItems() needs a prefix. To delete every item, delete the instance instead.',
     );
   }
-  let deleted = 0;
-  let calls = 0;
-  for (let pass = 0; pass < MAX_LIST_PASSES && calls < MAX_DELETES_PER_CALL; pass++) {
+  const deleted = new Set<string>();
+  for (let pass = 0; pass < MAX_LIST_PASSES && deleted.size < MAX_DELETES_PER_CALL; pass++) {
     const { ids, complete } = await listItemsByPrefix(instance, prefix);
-    if (ids.length === 0) {
-      if (complete) {
-        return { deleted, done: true };
-      }
+    if (ids.length === 0 && complete) {
+      return { deleted: deleted.size, done: true };
+    }
+    // Cloudflare lists an item for some seconds after its delete.
+    const batch = ids
+      .filter((id) => !deleted.has(id))
+      .slice(0, MAX_DELETES_PER_CALL - deleted.size);
+    if (batch.length === 0) {
       await sleep(INCOMPLETE_PASS_DELAY_MS);
       continue;
     }
-    const batch = ids.slice(0, MAX_DELETES_PER_CALL - calls);
     await mapPool(
       batch,
       async (id) => {
         try {
           await whileRateLimited(() => instance.items.delete(id));
-          deleted += 1;
         } catch (error) {
-          // Already deleted: Cloudflare lists an item for a while after its delete.
+          // Deleted by another call since it was listed.
           if (!String(error).includes('item_not_found')) {
             throw error;
           }
         }
+        deleted.add(id);
       },
       { concurrency: DELETES_AT_ONCE },
     );
-    calls += batch.length;
   }
-  return { deleted, done: false };
+  return { deleted: deleted.size, done: false };
 }
