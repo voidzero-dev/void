@@ -1164,6 +1164,7 @@ describe('Tier 2 lane in the scheduler', () => {
     expect(h.state().calls.reduce((sum, [, calls]) => sum + calls, 0)).toBe(fake.insights.length);
   });
 
+  // A day of 5-minute ticks: 3 to 4 s on a quiet laptop, over the 5 s default under load.
   it('admits only reports whose run times have room, and over a day every admitted run is on time', async () => {
     fakeAnalytics();
     // A window share of 4 holds two ticks: 2 runs per tick.
@@ -1229,7 +1230,7 @@ describe('Tier 2 lane in the scheduler', () => {
       );
       expect([report.tier, slots]).toEqual([report.tier, expected]);
     }
-  });
+  }, 20_000);
 
   it('skips a run that missed its slot by more than one period, then runs the current slot', async () => {
     fakeAnalytics();
