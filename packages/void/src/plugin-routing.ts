@@ -52,7 +52,7 @@ import { scanMisplacedPageMiddleware } from './pages/scan.ts';
 import { readProjectPaths } from './project-paths.ts';
 import { onProjectChange } from './project/index.ts';
 import { readDeployBuildQueueNames } from './queues/cloudflare-names.ts';
-import { appCallers } from './router/app-callers.ts';
+import { appCallers, appCallTargets } from './router/app-callers.ts';
 import {
   compileRouteTable,
   compileBrowserClient,
@@ -834,6 +834,12 @@ export function routingPlugin(
     );
   }
 
+  /** Whether the app calls other apps or takes their calls, so its entry handles app calls. */
+  function hasAppCalls(): boolean {
+    const config = options.appCalls ?? {};
+    return Object.keys(appCallTargets(config)).length > 0 || appCallers(config) !== undefined;
+  }
+
   /** Write the Cloudflare worker entry from the completed scan. */
   function writeWorkerEntry(isr: WorkerEntryOptions['isr']): void {
     const { queues, websockets = [] } = completedScan();
@@ -862,6 +868,7 @@ export function routingPlugin(
         live: options.live,
         dev: compileOptions.dev,
         acceptsAppCalls: acceptsAppCalls(),
+        appCalls: hasAppCalls(),
         isr,
         notFound: policy.assetConfig.not_found_handling ?? 'none',
         durableObjects: options.durableObjects,
@@ -1236,6 +1243,7 @@ export function routingPlugin(
         }
         compileOptions.cspScriptHashes = markdownCspHashes();
         compileOptions.appCallers = appCallers(options.appCalls ?? {});
+        compileOptions.appCalls = hasAppCalls();
         return compileRouteTable(
           { ...completedScan(), directoryMiddleware },
           routesDir,
