@@ -1,4 +1,4 @@
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, like, sql } from 'drizzle-orm';
 import {
   afterAll,
   afterEach,
@@ -25,6 +25,7 @@ import {
 import {
   cfError,
   clearTables,
+  createTestCiCredential,
   createTestProject,
   createTestUser,
   mockCfApi,
@@ -385,6 +386,84 @@ describe('deleting a Durable Object class', () => {
     expect(await storage('LobbyWs')).toEqual(expect.any(String));
   });
 
+  it.each([
+    ['a rollback', 'rollback-lease', 'pending'],
+    ['a failed deployment being undone', null, 'compensating'],
+  ] as const)('refuses during %s', async (_operation, source, status) => {
+    const { project, publish, remove, storage } = await createRoomProject();
+    await publish('LobbyWs');
+    await publish();
+    const running = await createDeployment(env.db, project.id, null, source);
+    await env.db.update(deployments).set({ status }).where(eq(deployments.id, running.id));
+    const response = await remove('LobbyWs');
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ error: 'deployment_in_progress' });
+    expect(await storage('LobbyWs')).toEqual(expect.any(String));
+  });
+
+  it('refuses a deploy token, for listing too', async () => {
+    const { user, project, publish, remove, request, storage } = await createRoomProject();
+    await publish('LobbyWs');
+    await publish();
+    const { token } = await createTestCiCredential(env.db, {
+      projectId: project.id,
+      userId: user.id,
+    });
+    expect((await remove('LobbyWs', token)).status).toBe(403);
+    expect((await request('GET', '/durable-objects', undefined, token)).status).toBe(403);
+    expect(await storage('LobbyWs')).toEqual(expect.any(String));
+  });
+
+  it('does not reach a class of another project', async () => {
+    const { user, publish, storage } = await createRoomProject();
+    await publish('LobbyWs');
+    await publish();
+    const other = await createTestProject(env.db, user.id, 'other-app');
+    const response = await app.fetch(
+      new Request(`http://localhost/projects/${other.id}/durable-objects/LobbyWs`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${user.jwt}` },
+      }),
+      env,
+      context,
+    );
+    expect(response.status).toBe(404);
+    expect(await response.json()).toMatchObject({ error: 'durable_object_class_not_found' });
+    expect(await storage('LobbyWs')).toEqual(expect.any(String));
+  });
+
+  it('deletes once when two people delete it at the same time', async () => {
+    const { publish, remove, storage } = await createRoomProject();
+    await publish('LobbyWs');
+    await publish();
+    const responses = await Promise.all([remove('LobbyWs'), remove('LobbyWs')]);
+    expect(new Set(responses.map(({ status }) => status))).toEqual(new Set([200, 404]));
+    expect(await storage('LobbyWs')).toBeUndefined();
+    expect(
+      await env.db
+        .select()
+        .from(projectAuditEvents)
+        .where(eq(projectAuditEvents.action, 'durable_object_deleted')),
+    ).toHaveLength(1);
+  });
+
+  it('keeps rollback to a deployment that holds its own rooms of the same name', async () => {
+    const { publish, remove, list } = await createRoomProject();
+    const earlier = await publish('LobbyWs');
+    // From before rooms had lasting storage: it names its rooms, but is not bound to it.
+    await env.db
+      .update(deployments)
+      .set({ manifest: sql`(${deployments.manifest}::jsonb - 'durableObjects')::text` })
+      .where(eq(deployments.id, earlier));
+    await publish();
+    expect((await list()).classes).toEqual([
+      expect.objectContaining({ className: 'LobbyWs', inUse: false, rollbackDeployments: [] }),
+    ]);
+    expect(await (await remove('LobbyWs')).json()).toMatchObject({ retiredDeployments: [] });
+    const [row] = await env.db.select().from(deployments).where(eq(deployments.id, earlier));
+    expect(row.retained).toBe(true);
+  });
+
   it('answers 404 for a class the project does not have, such as one already deleted', async () => {
     const { publish, remove } = await createRoomProject();
     await publish('LobbyWs');
@@ -441,6 +520,71 @@ describe('when Cloudflare fails to delete the storage', () => {
     expect(await storage('LobbyWs')).toEqual(expect.any(String));
     // A deploy without the class is not held up by the unfinished deletion.
     await publish('ChatWs');
+
+    provider.restore();
+    await runCleanup();
+    expect(await storage('LobbyWs')).toBeUndefined();
+    expect(await env.db.select().from(projectCleanupJobs)).toEqual([]);
+  });
+
+  it('keeps the storage when an earlier platform release gave it back to the live app', async () => {
+    const { project, publish, remove, storage, runCleanup } = await createRoomProject();
+    const withLobby = await publish('LobbyWs');
+    const old = (await storage('LobbyWs'))!;
+    await publish();
+    const [row] = await env.db.select().from(resources).where(eq(resources.project_id, project.id));
+    expect(row.metadata.namespaceId).toBe(old);
+    const provider = failClassDeletes();
+    await remove('LobbyWs');
+    provider.restore();
+    const [job] = await env.db
+      .select()
+      .from(projectCleanupJobs)
+      .where(like(projectCleanupJobs.target, '%void-do-%'));
+    // The kinds the release before this one runs. It would delete the storage without a check.
+    expect
+      .soft([
+        'cf-resource',
+        'worker',
+        'worker-bundle',
+        'project-assets',
+        'routing-key',
+        'routing-put',
+        'cron',
+        'custom-hostname',
+        'project-ingress',
+        'artifacts-namespace',
+        'artifacts-tokens',
+      ])
+      .not.toContain(job.kind);
+
+    // Rolled back to that release, the platform deploys the class again: it finds the script
+    // still there and adopts it.
+    await env.db.insert(resources).values(row);
+    await env.db
+      .update(projects)
+      .set({ active_deployment_id: withLobby })
+      .where(eq(projects.id, project.id));
+
+    // Upgraded again.
+    await runCleanup();
+    expect(await storage('LobbyWs')).toBe(old);
+    expect(
+      await env.db
+        .select()
+        .from(projectCleanupJobs)
+        .where(eq(projectCleanupJobs.target, job.target)),
+    ).toEqual([]);
+  });
+
+  it('still deletes the storage after the project is deleted', async () => {
+    const { publish, remove, request, storage, runCleanup } = await createRoomProject();
+    await publish('LobbyWs');
+    await publish();
+    const provider = failClassDeletes();
+    await remove('LobbyWs');
+    expect((await request('DELETE', '')).status).toBe(200);
+    expect(await storage('LobbyWs')).toEqual(expect.any(String));
 
     provider.restore();
     await runCleanup();

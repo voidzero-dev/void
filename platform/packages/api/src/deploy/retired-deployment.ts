@@ -115,7 +115,10 @@ export function retiredDeploymentCleanupJob(
   };
 }
 
-/** Run a `retired-deployment` job. Its assets go with the next deploy's orphan sweep. */
+/**
+ * Run a `retired-deployment` job. Its assets go with the next deploy's orphan sweep, or with the
+ * project on a plan without a retention limit, where deploys sweep nothing.
+ */
 export async function runRetiredDeploymentCleanup(
   env: ApiEnv['Bindings'],
   db: Db,

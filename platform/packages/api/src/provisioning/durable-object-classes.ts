@@ -1,6 +1,5 @@
 import { and, eq, sql } from 'drizzle-orm';
 import {
-  cleanupJobsForResource,
   enqueueProjectCleanupJobs,
   getDeployment,
   getProjectResources,
@@ -14,7 +13,11 @@ import type { ProjectAuditActor } from '../project-audit.ts';
 import { deployments, resources } from '../schema.ts';
 import type { DeployManifest, Deployment, Project, Resource } from '../types.ts';
 import { pinnedWorkflowDeployments } from '../workflow-retention.ts';
-import { MAX_PROJECT_CLASSES, manifestDurableObjectClasses } from './durable-objects.ts';
+import {
+  durableObjectDeletionJob,
+  MAX_PROJECT_CLASSES,
+  manifestDurableObjectClasses,
+} from './durable-objects.ts';
 
 type DurableObjectClassStatus = Readonly<{
   className: string;
@@ -138,7 +141,7 @@ export async function recordDurableObjectClassDeletion(
     await markDeploymentRetained(tx, id, false);
   }
   await enqueueProjectCleanupJobs(tx, [
-    ...cleanupJobsForResource(project.id, resource),
+    durableObjectDeletionJob(project.id, resource),
     ...retiredDeployments.map((id) => retiredDeploymentCleanupJob(project.id, id)),
   ]);
   await recordProjectAuditEvent(tx, {

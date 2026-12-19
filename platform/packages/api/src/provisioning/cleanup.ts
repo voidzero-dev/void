@@ -144,6 +144,7 @@ const RETRYABLE_CLEANUP_JOB_KINDS = [
   'worker',
   'worker-bundle',
   'retired-deployment',
+  'durable-object-storage',
   'project-assets',
   'routing-key',
   'routing-put',
@@ -281,7 +282,7 @@ async function executeDueCleanupJob(
   env: ApiEnv['Bindings'],
   job: ProjectCleanupJobInput,
 ): Promise<UnfinishedCleanupJob | undefined> {
-  if (job.kind === 'cf-resource' && job.payload.type === 'durable-object') {
+  if (job.kind === 'durable-object-storage') {
     await finishDurableObjectDeletion(env, db, job.project_id, jobValue(job, 'cfId'));
     return;
   }

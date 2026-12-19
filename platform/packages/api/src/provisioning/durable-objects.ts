@@ -17,8 +17,8 @@ import { deleteDispatchScript } from '../cf-api.ts';
 import { platformCloudflareApi } from '../cloudflare-client.ts';
 import { R2_CALLS_AWAITING_HEADERS } from '../concurrency.ts';
 import { DEFAULT_DISPATCH_NAMESPACE } from '../constants.ts';
-import { getDeployment, getProject, getProjectResources, resourceCleanupTarget } from '../db.ts';
-import type { Db } from '../db.ts';
+import { getDeployment, getProject, getProjectResources } from '../db.ts';
+import type { Db, ProjectCleanupJobInput } from '../db.ts';
 import { assertProjectNotDeleting } from '../deploy/guards.ts';
 import { projectObservability } from '../deploy/shared.ts';
 import type { ApiEnv } from '../env.ts';
@@ -433,9 +433,7 @@ export async function prepareManagedDurableObjects(
     .where(eq(projectCleanupJobs.project_id, projectId));
   const unfinished = new Set(deletions.map(({ target }) => target));
   for (const { worker } of classes) {
-    if (
-      unfinished.has(resourceCleanupTarget(projectId, { type: 'durable-object', cf_id: worker }))
-    ) {
+    if (unfinished.has(durableObjectDeletionTarget(projectId, worker))) {
       await finishDurableObjectDeletion(env, db, projectId, worker);
     }
   }
@@ -1541,6 +1539,31 @@ export async function deleteManagedDurableObject(
   );
 }
 
+function durableObjectDeletionTarget(projectId: string, worker: string): string {
+  return `durable-object-storage:${projectId}:${worker}`;
+}
+
+/**
+ * The job that deletes the storage of a class its project removed; `finishDurableObjectDeletion`
+ * runs it. It has its own kind so an earlier platform release leaves it alone. That release would
+ * run a `cf-resource` job without checking whether a deploy has since taken the storage back.
+ */
+export function durableObjectDeletionJob(
+  projectId: string,
+  resource: Pick<Resource, 'cf_id' | 'binding_name' | 'metadata'>,
+): ProjectCleanupJobInput {
+  return {
+    target: durableObjectDeletionTarget(projectId, resource.cf_id),
+    project_id: projectId,
+    kind: 'durable-object-storage',
+    payload: {
+      cfId: resource.cf_id,
+      className: resource.binding_name,
+      metadata: JSON.stringify(resource.metadata),
+    },
+  };
+}
+
 /**
  * Run the recorded deletion of a class's storage, if it is still unfinished. The command that
  * deleted the class, the hourly retry and a deploy that adds the class back all come here. The
@@ -1557,14 +1580,20 @@ export async function finishDurableObjectDeletion(
     await tx.execute(sql`SELECT id FROM projects WHERE id = ${projectId} FOR UPDATE`);
     const [job] = await tx
       .delete(projectCleanupJobs)
-      .where(
-        eq(
-          projectCleanupJobs.target,
-          resourceCleanupTarget(projectId, { type: 'durable-object', cf_id: worker }),
-        ),
-      )
+      .where(eq(projectCleanupJobs.target, durableObjectDeletionTarget(projectId, worker)))
       .returning();
     if (!job) {
+      return;
+    }
+    // A deploy records a class's namespace only after this has finished, so a class that has one
+    // was added back by an earlier platform release, which found the script and kept its data.
+    const adopted = (await getProjectResources(tx, projectId)).some(
+      (resource) =>
+        resource.type === 'durable-object' &&
+        resource.cf_id === worker &&
+        resource.metadata.namespaceId !== undefined,
+    );
+    if (adopted) {
       return;
     }
     await deleteManagedDurableObject(env, projectId, {

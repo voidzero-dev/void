@@ -225,9 +225,9 @@ Void refuses to delete a class while:
 
 - The live deployment uses it. Remove it from the app and deploy first.
 - A deploy or rollback is running.
-- An unfinished Workflow run is on an older deployment that uses it.
+- An unfinished Workflow run is on an older deployment that uses it. A run that just finished can still count for up to two hours.
 
-If Cloudflare fails to delete the data, the class still stops counting toward the 32, and the platform tries again every hour. With `--json`, `storageDeleted` is `false` until then.
+If Cloudflare fails to delete the data, the class still stops counting toward the 32, and the platform tries again every hour. With `--json`, the response then has `"storageDeleted": false`.
 
 These commands are hosted-only. On your own Cloudflare account, delete a class with a [Durable Object migration](https://developers.cloudflare.com/durable-objects/reference/durable-objects-migrations/).
 
