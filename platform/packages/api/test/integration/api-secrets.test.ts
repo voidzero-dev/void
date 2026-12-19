@@ -12,6 +12,7 @@ import {
 import { getProjectSecrets } from '../../src/db.ts';
 import app from '../../src/index.ts';
 import { deployments, projects } from '../../src/schema.ts';
+import type { DeployManifest } from '../../src/types.ts';
 import {
   setupEnv,
   teardownEnv,
@@ -205,6 +206,53 @@ describe('project secrets API', () => {
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual([{ name: 'API_KEY' }, { name: 'BETTER_AUTH_SECRET' }]);
   });
+
+  it.each(['DB', 'CACHE', 'QUEUE_MAIL', 'MODELS', 'VERSION', 'WORKFLOW_SYNC', 'COUNTER', 'FLAGS'])(
+    'refuses %s, which the live app uses as a binding',
+    async (name) => {
+      const user = await createTestUser(env.db);
+      const project = await createTestProject(env.db, user.id, 'secret-binding-app');
+      const deployment = await createTestDeployment(env.db, project.id, 'live');
+      const manifest: DeployManifest = {
+        version: 10,
+        type: 'void',
+        bindings: {
+          d1: ['DB'],
+          kv: ['CACHE'],
+          workersAi: 'MODELS',
+          versionMetadata: 'VERSION',
+          flagship: true,
+        },
+        queues: [{ name: 'mail', bindingName: 'QUEUE_MAIL' }],
+        workflows: [{ bindingName: 'WORKFLOW_SYNC', className: 'Sync' }],
+        durableObjects: {
+          bindings: [{ bindingName: 'COUNTER', className: 'Counter', storage: 'sqlite' }],
+        },
+      };
+      await env.db
+        .update(deployments)
+        .set({ manifest: JSON.stringify(manifest) })
+        .where(eq(deployments.id, deployment.id));
+      const fetchMock = mockCfApi();
+
+      const response = await app.fetch(
+        new Request(`http://localhost/projects/${project.id}/secrets/${name}`, {
+          method: 'PUT',
+          headers: { Authorization: `Bearer ${user.jwt}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ value: 'secret' }),
+        }),
+        env,
+      );
+
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({
+        error: 'reserved_binding_name',
+        message: expect.stringContaining(name),
+      });
+      expect(await getProjectSecrets(env.db, project.id)).toEqual([]);
+      expect(fetchMock).not.toHaveBeenCalled();
+    },
+  );
 
   it('propagates secret updates to the active versioned worker', async () => {
     const user = await createTestUser(env.db);

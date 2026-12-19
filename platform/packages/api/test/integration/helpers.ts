@@ -1221,7 +1221,7 @@ export async function createTestDeployment(
     // (post-parse). Test fixtures seeding rows directly need a non-null
     // manifest so they're counted by `countUserDeploymentsToday` (which
     // filters `manifest IS NOT NULL` to exclude precheck placeholders).
-    manifest: '{}',
+    manifest: JSON.stringify({ version: 3, bindings: {} }),
     deployed_at: status === 'live' ? sql`now()` : null,
   });
   if (status === 'live') {
