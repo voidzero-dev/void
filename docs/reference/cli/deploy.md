@@ -89,6 +89,22 @@ project is created. The same applies to `VOID_PROJECT` and to another project on
 the current platform. A first deployment still links the project when no destination
 is configured. See [Deploy to another Void platform](../../guide/deployment.md#deploy-to-another-void-platform).
 
+### Asset count and CLI version {#asset-count-cli-version}
+
+On a Void platform, a deployment with more than 5,000 static asset files needs void CLI 1.19.0 or later, which uploads files in bundles. An older CLI is refused before any upload with HTTP 426 and this body:
+
+```json
+{
+  "error": "cli_outdated",
+  "reason": "asset_segments_required",
+  "message": "This deployment has 20000 assets. Deploying more than 5000 assets needs void CLI 1.19.0 or later, which uploads them in bundles. Upgrade with: npm i -g void@latest",
+  "minVersion": "1.19.0",
+  "clientVersion": "1.18.0"
+}
+```
+
+The CLI prints `message` and exits nonzero. Upgrade with `npm i -g void@latest` and deploy again. Up to 5,000 files, older CLIs keep working.
+
 ### Security notice
 
 On a platform with [security audits](../../guide/platform/administration/security-audits.md), the output includes the scan state and open urgent findings. Your deployment is already live. The audit notice leaves the exit code unchanged.

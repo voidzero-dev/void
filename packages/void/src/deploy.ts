@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { createDeployArtifact } from '@void/deploy-core';
 import type { DeployArtifact, DeployManifest } from '@void/deploy-core';
 import { resolve, join } from 'pathslash';
@@ -142,8 +142,8 @@ export async function prepareDeployArtifact(
       throw new Error('Static build output is missing. Run the app build first.');
     }
     const rules = mergeAndLintRoutingRules(preset.outputDir, config.routing);
-    const { assetManifest, assetFiles } = await collectAndHashAssets(preset.outputDir);
-    if (!assetFiles.size) {
+    const { assetManifest, assetPaths } = await collectAndHashAssets(preset.outputDir);
+    if (!assetPaths.size) {
       throw new Error('Static build output is empty. Run the app build first.');
     }
     const manifest = buildStaticManifest({
@@ -156,7 +156,7 @@ export async function prepareDeployArtifact(
     return {
       artifact: createDeployArtifact({ manifest, assetManifest }),
       assets: Object.fromEntries(
-        [...assetFiles].map(([path, bytes]) => [path, bytes.toString('base64')]),
+        [...assetPaths].map(([path, file]) => [path, readFileSync(file).toString('base64')]),
       ),
       warnings: warningsFor(manifest),
     };
@@ -249,7 +249,7 @@ export async function prepareDeployArtifact(
   if (hasWorkerReadiness(workerDir, workerMain ?? 'index.js', workerFiles)) {
     manifest.workerReadiness = true;
   }
-  const { assetManifest, assetFiles } = await collectAndHashAssets(clientDir);
+  const { assetManifest, assetPaths } = await collectAndHashAssets(clientDir);
   return {
     artifact: createDeployArtifact({
       manifest,
@@ -259,7 +259,7 @@ export async function prepareDeployArtifact(
       ),
     }),
     assets: Object.fromEntries(
-      [...assetFiles].map(([path, bytes]) => [path, bytes.toString('base64')]),
+      [...assetPaths].map(([path, file]) => [path, readFileSync(file).toString('base64')]),
     ),
     warnings: warningsFor(manifest),
   };

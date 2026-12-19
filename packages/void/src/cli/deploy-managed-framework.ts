@@ -200,12 +200,11 @@ export async function runFrameworkDeploy(
   const s = withDeployEstimate(createSpinner(), progress);
   const onProgress = (msg: string) => s.message(msg);
 
-  // Preflight: hash assets and check which ones changed.
-  // `assetFiles` is threaded through to the upload step so each asset is
-  // read from disk once, end-to-end.
+  // Preflight: hash assets and check which ones changed. The upload reads
+  // the needed ones from `assetPaths` and checks they still match.
   s.start('Checking for changes...');
   cliLog?.info('preflight_start', { dir: assetsDir });
-  const { assetManifest, assetFiles } = await collectAndHashAssets(assetsDir, onProgress, {
+  const { assetManifest, assetPaths } = await collectAndHashAssets(assetsDir, onProgress, {
     ignorePatterns: frameworkAssetIgnorePatterns,
   });
   const { needed, skipped } = await client.preflight(config.projectId, assetManifest, true);
@@ -276,7 +275,7 @@ export async function runFrameworkDeploy(
     projectId: config.projectId,
     manifest,
     assetManifest,
-    assetFiles,
+    assetPaths,
     needed,
     gitMetadata,
     preflightUsed: skipped > 0,

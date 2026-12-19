@@ -104,6 +104,32 @@ describe('deploy token scope enforcement', () => {
     expect(res.status).not.toBe(403);
   });
 
+  it('lets a deploy token request asset segment upload URLs', async () => {
+    const user = await createTestUser(env.db);
+    const project = await createTestProject(env.db, user.id, 'deploy-segment-upload');
+    const token = await deployToken(project.id, user.id);
+
+    const res = await app.fetch(
+      new Request(`http://localhost/projects/${project.id}/deploy/asset-segment-urls`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          segments: [
+            {
+              sha256: 'b'.repeat(64),
+              md5: 'c'.repeat(32),
+              size: 18,
+              assets: [{ hash: 'd'.repeat(32), size: 18 }],
+            },
+          ],
+        }),
+      }),
+      env,
+    );
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ uploads: [expect.any(Object)] });
+  });
+
   it('lets a deploy token request Worker module upload URLs', async () => {
     const user = await createTestUser(env.db);
     const project = await createTestProject(env.db, user.id, 'deploy-worker-upload');
