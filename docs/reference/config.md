@@ -481,6 +481,8 @@ To [keep an existing Worker entrypoint](../integrations/cloudflare.md#keep-your-
 
 On direct Cloudflare deployments, [`cloudflare.durable_objects.code_update_strategy`](../guide/durable-state.md#deploy-updates-to-active-objects) controls when active objects switch to new code. In deferred mode, `max_delay` accepts 0 to 86400 seconds with millisecond precision.
 
+On direct Cloudflare deployments, [`void/flags`](../guide/flags.md#deploy-directly-to-cloudflare) reads its Flagship app from `cloudflare.flagship`, as in `flagship: [{ binding: 'FLAGS', app_id: 'your-app-id' }]`. Name the binding `FLAGS` and use an app that already exists, because Void doesn't create one. `void deploy` checks the app, and `void flags set` writes to it. A Void platform provides its own app and refuses this key. To deploy to both, [set the key only for direct deploys](./cloudflare-platform-support.md#deploying-to-both).
+
 Void writes a generated Cloudflare config for its tooling and records provisioned resource IDs and append-only migration history in `void.lock.json`. Commit the lock when it changes. Root `wrangler.jsonc` and `wrangler.json` are migrated on `void init` or `void deploy`; Void keeps backup copies under `.void/config-migration/`.
 
 Void sets `assets.run_worker_first` itself for apps that use Void routing, static deploys and Void platforms, so `void.config.ts` can set it only for a framework app on `--platform cloudflare`. See [Static Assets](../guide/edge/static-assets.md#navigation-and-middleware).

@@ -106,6 +106,7 @@ const referenceItems: Array<SidebarItem> = [
       { text: 'Database', link: '/reference/cli/database' },
       { text: 'Code Generation', link: '/reference/cli/generate' },
       { text: 'Secrets and Environment', link: '/reference/cli/secrets' },
+      { text: 'Feature Flags', link: '/reference/cli/flags' },
       { text: 'GitHub and Builds', link: '/reference/cli/github' },
       { text: 'Custom Domains', link: '/reference/cli/domains' },
       { text: 'Email', link: '/reference/cli/email' },
