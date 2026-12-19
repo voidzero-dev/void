@@ -155,6 +155,15 @@ export function tablesChangedBy(tableSql: string): SqliteTablesChangedBy {
   };
 }
 
+/** The table a `CREATE INDEX` statement indexes. */
+export function indexedTable(statement: string): string | undefined {
+  const match = new RegExp(
+    String.raw`^CREATE\s+(?:UNIQUE\s+)?INDEX\s+${IDENTIFIER}\s+ON\s+${IDENTIFIER}`,
+    'i',
+  ).exec(statement);
+  return match ? identifierName(match[2]) : undefined;
+}
+
 const byName = (a: { name: string }, b: { name: string }) =>
   a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
 

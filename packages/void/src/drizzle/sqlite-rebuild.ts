@@ -7,6 +7,7 @@ import {
 } from '../migrations/sqlite-validation.ts';
 import {
   dropSqliteTrigger,
+  indexedTable,
   quoteSqliteIdentifier,
   readSqliteTriggers,
   tablesChangedBy,
@@ -111,19 +112,24 @@ export function keepRowsThroughRebuilds(
   for (const trigger of readSqliteTriggers(db)) {
     dropSqliteTrigger(db, trigger.name);
   }
-  const run = (statement: string): void => {
+  const execute = (sql: string): void => {
     try {
-      db.exec(statement);
+      db.exec(sql);
     } catch (cause) {
       throw new SqliteMigrationError(migrationName, cause);
     }
+  };
+  const run = (statement: string): void => {
+    execute(statement);
     statements.push(statement);
   };
+  execute('BEGIN');
 
   const postponed: Array<{ table: string; statement: string }> = [];
   let restore: Array<string> = [];
-  for (const statement of generated) {
-    if (/^PRAGMA foreign_keys\b/i.test(statement)) {
+  const indexed = new Set<string>();
+  for (const [position, statement] of generated.entries()) {
+    if (/^PRAGMA foreign_keys\b/i.test(statement) || indexed.has(statement)) {
       continue;
     }
     const [table] = /^DROP TABLE\b/i.test(statement) ? tablesChangedBy(statement).changed : [];
@@ -154,6 +160,14 @@ export function keepRowsThroughRebuilds(
         run(rows.copy);
         restore.push(...rows.restore);
       }
+      // Rows may reference a unique column, which needs its index back before they do.
+      const indexes = generated
+        .slice(position)
+        .filter((later) => referencing.length > 0 && indexedTable(later) === table);
+      restore.unshift(...indexes);
+      for (const index of indexes) {
+        indexed.add(index);
+      }
       const childrenFirst = [...referencing].reverse();
       for (const name of childrenFirst) {
         run(`DELETE FROM ${quoteSqliteIdentifier(name)};`);
@@ -175,6 +189,7 @@ export function keepRowsThroughRebuilds(
     }
     run(statement);
   }
+  execute('COMMIT');
 
   return { sql: `${statements.join(BREAKPOINT)}\n`, setAside };
 }
