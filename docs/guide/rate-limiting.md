@@ -75,4 +75,4 @@ Don't use a rate limiter for billing or for anything that must never go over. Ke
 
 Rate limiters work on every Void platform that has been upgraded to a release that supports them. There's nothing to turn on. Deploys to an older platform stop before building.
 
-Your `namespace_id` is private to your project. Two projects that both choose `1001` don't affect each other, so they also can't share a limit on purpose. On your own Cloudflare account, every Worker that uses `1001` shares its counts.
+Your `namespace_id` is private to your project. Two projects that both choose `1001` don't affect each other, so they also can't share a limit on purpose. All deployments of one project share its counts. A [private preview](./platform/administration/connected-apps.md#private-previews) is a project of its own, so it has separate counts. On your own Cloudflare account, every Worker that uses `1001` shares its counts.
