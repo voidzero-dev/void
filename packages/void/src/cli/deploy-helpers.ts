@@ -12,7 +12,7 @@ import { requiresSandboxPlatformImage, resolveSandboxConfig } from '../sandbox/c
 import type { ResolvedSandboxConfig } from '../sandbox/config.ts';
 import { buildEnv } from '../shared/untrusted-env.ts';
 import type { PlatformClient } from './client.ts';
-import type { DeploymentResponse, ProjectResponse } from './client.ts';
+import type { ProjectResponse } from './client.ts';
 import { formatCloudflareUserMessage, logCloudflareUserError } from './cloudflare-user-output.ts';
 import { promptAndCreateProject, reportProjectCreationWarnings } from './create-project.ts';
 import type {
@@ -36,15 +36,9 @@ import type { StaticPreset } from './preset.ts';
 import { attachSelectedPlatform, shouldLinkDeployProject, writeProjectConfig } from './project.ts';
 import type { ProjectConfig } from './project.ts';
 import { promptProjectSelection, promptProjectSetupAction } from './prompt.ts';
-import type { DeployManifest, QueueMeta, ScheduleMeta } from './types.ts';
-import {
-  readExistingLiveBindingConfig,
-  normalizeWranglerCompatibilityFlags,
-  ensureWranglerCompat,
-  resolveAppLiveBindingConfig,
-  syncWranglerBindings,
-} from './wrangler.ts';
-import type { LiveBindingConfig, WranglerCompat } from './wrangler.ts';
+import type { QueueMeta, ScheduleMeta } from './types.ts';
+import { normalizeWranglerCompatibilityFlags, ensureWranglerCompat } from './wrangler.ts';
+import type { WranglerCompat } from './wrangler.ts';
 import type { WrapperFeatures } from './wrapper.ts';
 import { needsWrapper, generateWrapper } from './wrapper.ts';
 
@@ -75,68 +69,6 @@ export async function generateDeployWrapperIfNeeded(
   return true;
 }
 
-const EMPTY_BINDINGS = {
-  needsD1: false,
-  needsKV: false,
-  needsR2: false,
-  needsAuth: false,
-  needsQueues: false,
-  needsAI: false,
-  needsSandbox: false,
-};
-
-function readLiveBindingConfigFromDeployment(
-  deployment: DeploymentResponse | undefined,
-): LiveBindingConfig | undefined {
-  if (!deployment?.manifest) {
-    return undefined;
-  }
-  let manifest: DeployManifest;
-  try {
-    manifest = JSON.parse(deployment.manifest) as DeployManifest;
-  } catch {
-    return undefined;
-  }
-  if (
-    typeof manifest.live?.bindingName !== 'string' ||
-    typeof manifest.live.className !== 'string'
-  ) {
-    return undefined;
-  }
-  return {
-    bindingName: manifest.live.bindingName,
-    className: manifest.live.className,
-  };
-}
-
-export async function ensurePreviouslyDeployedLiveBindingConfig(
-  root: string,
-  client: PlatformClient,
-  projectId: string,
-  cliLog?: CliLogger,
-): Promise<boolean> {
-  if (readExistingLiveBindingConfig(root)) {
-    return false;
-  }
-
-  const { deployments, activeDeploymentId } = await client.listDeployments(projectId);
-  const live = readLiveBindingConfigFromDeployment(
-    deployments.find((deployment) => deployment.id === activeDeploymentId),
-  );
-  if (!live) {
-    return false;
-  }
-
-  const synced = syncWranglerBindings(root, { ...EMPTY_BINDINGS, needsLive: true }, { live });
-  if (synced) {
-    cliLog?.info('live_binding_restored', {
-      bindingName: live.bindingName,
-      className: live.className,
-    });
-  }
-  return synced;
-}
-
 /**
  * Resolve the Sandbox configuration a managed deployment ships, refusing what it can't: a framework
  * adapter app, or a local Dockerfile with no pushed `sandbox.platformImage`. Managed deployment
@@ -159,27 +91,6 @@ export function resolveManagedSandboxConfig(
     );
   }
   return resolveSandboxConfig(config, root);
-}
-
-export async function resolveDeployLiveBindingConfig(
-  root: string,
-  client: PlatformClient,
-  projectId: string,
-  opts: {
-    isFrameworkMode: boolean;
-    analysis: Parameters<typeof resolveAppLiveBindingConfig>[1] & {
-      bindings: { needsLive?: boolean | undefined };
-    };
-    sandboxClassName?: string;
-    cliLog?: CliLogger;
-  },
-): Promise<LiveBindingConfig | undefined> {
-  if (opts.isFrameworkMode || !opts.analysis.bindings.needsLive) {
-    return undefined;
-  }
-
-  await ensurePreviouslyDeployedLiveBindingConfig(root, client, projectId, opts.cliLog);
-  return resolveAppLiveBindingConfig(root, opts.analysis, opts.sandboxClassName);
 }
 
 export function getExitCode(error: unknown): number {

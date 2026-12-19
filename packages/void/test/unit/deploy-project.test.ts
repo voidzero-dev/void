@@ -5,11 +5,9 @@ import { toSlash } from 'pathslash';
 import { afterEach, describe, expect, it } from 'vite-plus/test';
 import { pathExists } from '../../../../test/path-exists.ts';
 import { resolveDistDir, resolveWorkerDirName } from '../../src/cli/build-output-dir.ts';
-import type { PlatformClient, ProjectResponse } from '../../src/cli/client.ts';
+import type { ProjectResponse } from '../../src/cli/client.ts';
 import {
-  ensurePreviouslyDeployedLiveBindingConfig,
   generateDeployWrapperIfNeeded,
-  resolveDeployLiveBindingConfig,
   resolveDeployWorkerMain,
   resolveDeployWranglerCompat,
   resolveFullDeployBuildCommand,
@@ -226,136 +224,6 @@ describe('resolveDeployWorkerMain', () => {
     );
 
     expect(resolveDeployWorkerMain({ target: 'node' }, buildDir)).toBeUndefined();
-  });
-});
-
-describe('ensurePreviouslyDeployedLiveBindingConfig', () => {
-  it('restores the active deployment live binding into wrangler config', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'void-test-'));
-    tempDirs.push(root);
-    const client = {
-      async listDeployments() {
-        return {
-          activeDeploymentId: 'dpl_live',
-          deployments: [
-            {
-              id: 'dpl_live',
-              status: 'live',
-              source: null,
-              commit: null,
-              manifest: JSON.stringify({
-                version: 3,
-                bindings: {},
-                live: {
-                  bindingName: 'VOID_LIVE_a1b2c3d4',
-                  className: 'VoidLiveStreamDurableObject_a1b2c3d4',
-                  storage: 'sqlite',
-                  classes: ['VoidLiveStreamDurableObject_a1b2c3d4'],
-                },
-              }),
-              error_message: null,
-              retained: true,
-              applied_migrations: null,
-              created_at: '2026-05-12T00:00:00.000Z',
-              deployed_at: '2026-05-12T00:00:00.000Z',
-            },
-          ],
-        };
-      },
-    } as unknown as PlatformClient;
-
-    await expect(ensurePreviouslyDeployedLiveBindingConfig(root, client, 'proj_1')).resolves.toBe(
-      true,
-    );
-
-    const wrangler = JSON.parse(await readFile(join(root, 'wrangler.jsonc'), 'utf8'));
-    expect(wrangler.durable_objects.bindings).toContainEqual({
-      name: 'VOID_LIVE_a1b2c3d4',
-      class_name: 'VoidLiveStreamDurableObject_a1b2c3d4',
-    });
-    expect(wrangler.migrations).toContainEqual({
-      tag: 'live-v1',
-      new_sqlite_classes: ['VoidLiveStreamDurableObject_a1b2c3d4'],
-    });
-  });
-});
-
-describe('resolveDeployLiveBindingConfig', () => {
-  const noLiveResources = { allWebsockets: [], durableObjects: [], workflows: [] };
-  it('does not restore or activate live bindings when current source no longer needs live', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'void-test-'));
-    tempDirs.push(root);
-    await writeFile(
-      join(root, 'wrangler.jsonc'),
-      JSON.stringify({
-        durable_objects: {
-          bindings: [
-            {
-              name: 'VOID_LIVE_a1b2c3d4',
-              class_name: 'VoidLiveStreamDurableObject_a1b2c3d4',
-            },
-          ],
-        },
-      }),
-    );
-    const client = {
-      async listDeployments() {
-        throw new Error('listDeployments should not be called');
-      },
-    } as unknown as PlatformClient;
-
-    await expect(
-      resolveDeployLiveBindingConfig(root, client, 'proj_1', {
-        isFrameworkMode: false,
-        analysis: { ...noLiveResources, bindings: { needsLive: false } },
-      }),
-    ).resolves.toBeUndefined();
-
-    const wrangler = JSON.parse(await readFile(join(root, 'wrangler.jsonc'), 'utf8'));
-    expect(wrangler.migrations).toBeUndefined();
-  });
-
-  it('restores the active deployment live binding only when current source still needs live', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'void-test-'));
-    tempDirs.push(root);
-    const client = {
-      async listDeployments() {
-        return {
-          activeDeploymentId: 'dpl_live',
-          deployments: [
-            {
-              id: 'dpl_live',
-              status: 'live',
-              source: null,
-              commit: null,
-              manifest: JSON.stringify({
-                version: 3,
-                bindings: {},
-                live: {
-                  bindingName: 'VOID_LIVE_a1b2c3d4',
-                  className: 'VoidLiveStreamDurableObject_a1b2c3d4',
-                },
-              }),
-              error_message: null,
-              retained: true,
-              applied_migrations: null,
-              created_at: '2026-05-12T00:00:00.000Z',
-              deployed_at: '2026-05-12T00:00:00.000Z',
-            },
-          ],
-        };
-      },
-    } as unknown as PlatformClient;
-
-    await expect(
-      resolveDeployLiveBindingConfig(root, client, 'proj_1', {
-        isFrameworkMode: false,
-        analysis: { ...noLiveResources, bindings: { needsLive: true } },
-      }),
-    ).resolves.toEqual({
-      bindingName: 'VOID_LIVE_a1b2c3d4',
-      className: 'VoidLiveStreamDurableObject_a1b2c3d4',
-    });
   });
 });
 
