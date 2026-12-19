@@ -15,6 +15,9 @@ function needsCloudflare(feature: string): string {
   return `${feature} needs Cloudflare, and this is the local AI Search index. Set \`remote: true\` on the binding in void.config.ts to use the deployed one.`;
 }
 
+/** The most results a search returns, and the most items a list returns, on Cloudflare. */
+const MAX_RESULTS = 50;
+
 let warnedAboutHybrid = false;
 
 /** Options that make Cloudflare read a website, bucket or database, or run a language model. */
@@ -24,6 +27,7 @@ const REMOTE_CONFIG_KEYS: ReadonlyArray<keyof AiSearchConfig> = [
   'source_params',
   'token_id',
   'rewrite_query',
+  'reranking',
   'ai_search_model',
   'rewrite_model',
 ];
@@ -125,6 +129,13 @@ async function searchInstance(
   if (rewrite?.enabled) {
     throw new Error(needsCloudflare('Query rewriting'));
   }
+  if (request.ai_search_options?.reranking?.enabled) {
+    throw new Error(needsCloudflare('Reranking'));
+  }
+  const limit = retrieval.max_num_results ?? config.max_num_results ?? 10;
+  if (limit < 1 || limit > MAX_RESULTS) {
+    throw new Error(`\`max_num_results\` must be from 1 to ${MAX_RESULTS}.`);
+  }
   if (mode === 'vector') {
     throw new Error(needsCloudflare('Vector search'));
   }
@@ -138,7 +149,7 @@ async function searchInstance(
     query,
     filters: retrieval.filters,
     matchMode: retrieval.keyword_match_mode,
-    limit: retrieval.max_num_results ?? config.max_num_results ?? 10,
+    limit,
   });
   const best = hits[0]?.rank ?? 0;
   return hits.map(({ item, rank }, index) => {
@@ -196,6 +207,9 @@ class LocalSearchItem extends RpcTarget {
   }
 }
 
+/** The types leave out two lookups that the binding supports. */
+type LocalListItemsParams = AiSearchListItemsParams & { key?: string; item_id?: string };
+
 class LocalSearchItems extends RpcTarget {
   readonly #store: LocalNamespace;
   readonly #instance: string;
@@ -230,11 +244,22 @@ class LocalSearchItems extends RpcTarget {
     return this.upload(name, content, options);
   }
 
-  async list(params: AiSearchListItemsParams = {}): Promise<AiSearchListItemsResponse> {
+  async list(params: LocalListItemsParams = {}): Promise<AiSearchListItemsResponse> {
+    if ((params.per_page ?? 1) > MAX_RESULTS) {
+      throw new Error(`\`per_page\` can be at most ${MAX_RESULTS}.`);
+    }
     const filter: unknown = params.metadata_filter && JSON.parse(params.metadata_filter);
     const items = await this.#store.items(this.#instance, params.search ?? '', filter || undefined);
-    const wanted = (params.status ?? 'completed') === 'completed';
-    return searchListPage(wanted ? items.map(itemInfo) : [], params);
+    const found = items
+      .map(itemInfo)
+      .filter(
+        ({ id, key, source_id: source, status }) =>
+          id === (params.item_id ?? id) &&
+          key === (params.key ?? key) &&
+          source === (params.source ?? source) &&
+          status === (params.status ?? status),
+      );
+    return searchListPage(found, params);
   }
 
   get(id: string): LocalSearchItem {

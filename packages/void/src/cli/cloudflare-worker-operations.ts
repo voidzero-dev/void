@@ -24,7 +24,7 @@ import { dirname, join, resolve } from 'pathslash';
 import { prepareCfBuildOutput } from './cf-build-output.ts';
 import type { CfBuildOutput } from './cf-build-output.ts';
 import { withCloudflareVersionMessage } from './cf-version-message.ts';
-import { ensureAiSearchNamespaces } from './cloudflare-ai-search.ts';
+import { ensureAiSearchNamespaces, unreadableAiSearchError } from './cloudflare-ai-search.ts';
 import { deployCloudflareWorkerTriggers } from './cloudflare-worker-triggers.ts';
 import type { WranglerTriggerConfig } from './cloudflare-worker-triggers.ts';
 import {
@@ -592,7 +592,7 @@ async function deployPreview(
   }
   const assets = wrangler.assets;
   const { placement } = wrangler;
-  await ensureAiSearchNamespaces(api, scope.accountId, worker.bindings);
+  const unreadableAiSearch = await ensureAiSearchNamespaces(api, scope.accountId, worker.bindings);
   const jwt = await uploadBuildOutputAssets(api, scope.accountId, output, workerName);
   const metadata = {
     main_module: worker.mainModule,
@@ -629,10 +629,15 @@ async function deployPreview(
       new File([module.content], module.name, { type: cloudflareModuleContentType(module.type) }),
     );
   }
-  const deployment = await api.request<CloudflarePreviewDeploymentReply>('POST', deploymentsPath, {
-    form,
-    deadlineMs: 120_000,
-  });
+  let deployment: CloudflarePreviewDeploymentReply;
+  try {
+    deployment = await api.request<CloudflarePreviewDeploymentReply>('POST', deploymentsPath, {
+      form,
+      deadlineMs: 120_000,
+    });
+  } catch (cause) {
+    throw unreadableAiSearchError(cause, unreadableAiSearch) ?? cause;
+  }
   const previewUrl = firstUrl(preview.urls);
   const deploymentUrl = firstUrl(deployment.urls);
   const data: CloudflarePreviewUploadResult = {

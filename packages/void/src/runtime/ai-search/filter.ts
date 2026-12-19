@@ -91,6 +91,20 @@ export function parseMetadataFilter(
         invalid(`"${comparison}" on "${name}" needs ${isList ? 'an array' : 'one value'}.`);
       }
       const values = (isList ? value : [value]) as ReadonlyArray<FilterScalar>;
+      // Checked against the deployed service: it drops the condition, so everything matches.
+      if (values.some((entry) => entry === undefined || entry === null)) {
+        invalid(
+          `"${name}" has no value. On Cloudflare the search would ignore this condition and return items it should leave out.`,
+        );
+      }
+      for (const entry of values) {
+        if (
+          typeof entry === 'string' &&
+          new TextEncoder().encode(entry).length > FILTERABLE_BYTES
+        ) {
+          invalid(`"${name}": String must contain at most ${FILTERABLE_BYTES} UTF-8 byte(s)`);
+        }
+      }
       if (comparison === '$in' && values.length > MAX_IN_VALUES) {
         invalid(
           `metadata filter "${name}" $in has ${values.length} values, the maximum is ${MAX_IN_VALUES}. On Cloudflare a keyword search fails and a hybrid search silently drops its keyword matches. Run one search for every ${MAX_IN_VALUES} values.`,
@@ -98,7 +112,7 @@ export function parseMetadataFilter(
       }
       // Checked against the deployed service: equality with a number finds nothing by keyword.
       if (
-        type === 'number' &&
+        (type === 'number' || type === 'text') &&
         ['$eq', '$ne', '$in', '$nin'].includes(comparison) &&
         values.some((entry) => typeof entry === 'number')
       ) {
@@ -109,12 +123,8 @@ export function parseMetadataFilter(
       conditions.push({
         field,
         comparison: comparison as FilterComparison,
-        values: values.map((entry) =>
-          // Cloudflare compares a date with ISO text or milliseconds, and a number with its text.
-          entry === null
-            ? null
-            : (indexed(typedMetadataValue(String(entry), type)) as FilterScalar),
-        ),
+        // Cloudflare compares a date with ISO text or milliseconds, and a number with its text.
+        values: values.map((entry) => typedMetadataValue(String(entry), type)),
       });
     }
   }

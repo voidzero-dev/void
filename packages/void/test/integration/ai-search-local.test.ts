@@ -64,6 +64,31 @@ const files = {
       }
       return c.json({ total });
     };`,
+  'routes/filters.ts': `import { messageIndex } from '../src/message-index.ts';
+    export const POST = async (c) => {
+      const index = await messageIndex(c.env.SEARCH);
+      const attempt = async (filters, options = {}) => {
+        try {
+          const { chunks } = await index.search({ query: 'launch', ai_search_options: { ...options, retrieval: { retrieval_type: 'keyword', filters, ...options.retrieval } } });
+          return chunks.length;
+        } catch (error) { return error.message; }
+      };
+      return c.json({
+        missing: await attempt({ project: undefined }),
+        empty: await attempt({ project: null }),
+        long: await attempt({ project: 'p'.repeat(65) }),
+        number: await attempt({ project: 5 }),
+        none: await attempt({ project: { $in: [] } }),
+        many: await attempt(undefined, { retrieval: { max_num_results: 51 } }),
+        reranked: await attempt(undefined, { reranking: { enabled: true } }),
+      });
+    };`,
+  'routes/items.ts': `import { messageIndex } from '../src/message-index.ts';
+    export const POST = async (c) => {
+      const index = await messageIndex(c.env.SEARCH);
+      const { result } = await index.items.list(await c.req.json());
+      return c.json(result.map(({ id, key }) => ({ id, key })));
+    };`,
   'routes/native.ts': `export const POST = async (c) => {
       const attempt = async (call) => { try { return await call(); } catch (error) { return error.message; } };
       const search = c.env.SEARCH;
@@ -121,6 +146,9 @@ function client(send: (path: string, init: RequestInit) => Promise<Response>) {
       json('POST', path, { retrieval_type: 'keyword', ...search }),
     deleteThread: (thread: string) => json('DELETE', `/threads?thread=${thread}`),
     native: () => json('POST', '/native'),
+    filters: () => json('POST', '/filters', {}),
+    items: (params: AiSearchListItemsParams & { key?: string; item_id?: string }) =>
+      json('POST', '/items', params) as Promise<Array<{ id: string; key: string }>>,
   };
 }
 
@@ -207,6 +235,27 @@ describe('the local AI Search index in void/testing', () => {
     expect(await search({ team: 'x' })).toEqual({
       error: expect.stringContaining('metadata_filter_unknown_field'),
     });
+  });
+
+  // On Cloudflare a missing value drops the condition, so the search returns everything.
+  it('refuses filter values that Cloudflare drops, refuses or never matches', async () => {
+    expect(await chat.filters()).toEqual({
+      missing: expect.stringContaining('"project" has no value'),
+      empty: expect.stringContaining('"project" has no value'),
+      long: expect.stringContaining('at most 64 UTF-8 byte(s)'),
+      number: expect.stringContaining('Send the value as a string'),
+      none: 0,
+      many: expect.stringContaining('1 to 50'),
+      reranked: expect.stringContaining('Reranking needs Cloudflare'),
+    });
+  });
+
+  it('looks up one item by its name or ID', async () => {
+    const [item] = await chat.items({ key: 'launch/m2.md' });
+    expect(item.key).toBe('launch/m2.md');
+    expect(await chat.items({ item_id: item.id })).toEqual([item]);
+    expect(await chat.items({ key: 'launch/m' })).toEqual([]);
+    expect(await chat.items({ source: 'elsewhere' })).toEqual([]);
   });
 
   it('answers a hybrid search with keyword matches and refuses a vector one', async () => {

@@ -596,6 +596,7 @@ describe('uploads', () => {
     async function upload(
       namespaces: ReadonlyArray<string>,
       answer: (request: FakeCloudflareRequest) => unknown,
+      version?: () => unknown,
     ) {
       const prepared = await output({
         ai_search_namespaces: namespaces.map((namespace, index) => ({
@@ -606,7 +607,11 @@ describe('uploads', () => {
       try {
         const { result, requests } = run(
           (request) =>
-            request.path.startsWith(NAMESPACES) ? answer(request) : uploadRoute()(request),
+            request.path.startsWith(NAMESPACES)
+              ? answer(request)
+              : version && request.path === `${WORKERS}/versions`
+                ? version()
+                : uploadRoute()(request),
           { type: 'versions.upload', ...target, message: 'void:metadata' },
           prepared,
         );
@@ -651,6 +656,26 @@ describe('uploads', () => {
         method === 'GET' ? missing() : cloudflareApiFailure(403, 10_000, 'Authentication error'),
       );
       expect(sent).toMatchObject({ status: 1, uploaded: false });
+      expect(sent.stderr).toContain('Account → AI Search → Write');
+    });
+
+    it('says when the account has no namespace left, not that a permission is missing', async () => {
+      const sent = await upload(['chat'], ({ method }) =>
+        method === 'GET' ? missing() : cloudflareApiFailure(403, 7062, 'max_namespaces_reached'),
+      );
+      expect(sent).toMatchObject({ status: 1, uploaded: false });
+      expect(sent.stderr).toContain('100 AI Search namespaces');
+      expect(sent.stderr).not.toContain('Write');
+    });
+
+    it('explains a refused upload when it could not check the namespace', async () => {
+      const sent = await upload(
+        ['chat'],
+        () => cloudflareApiFailure(403, 10_000, 'Authentication error'),
+        () => cloudflareApiFailure(400, 10_021, 'namespace chat not found'),
+      );
+      expect(sent.status).toBe(1);
+      expect(sent.stderr).toContain('namespace chat not found');
       expect(sent.stderr).toContain('Account → AI Search → Write');
     });
 

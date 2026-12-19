@@ -8,6 +8,11 @@ const DELETES_AT_ONCE = 10;
 const RATE_LIMIT_DELAYS_MS = [1000, 2000, 4000, 8000];
 /** The most items Cloudflare lists at once. */
 const LIST_PAGE_SIZE = 50;
+/** Pages one pass reads at most: 5,000 items. */
+const MAX_LIST_PAGES = 100;
+/** Passes one call makes at most before it says that more may be left. */
+const MAX_LIST_PASSES = 5;
+const INCOMPLETE_PASS_DELAY_MS = 1000;
 
 /** A new instance answers `ai_search_not_found` from some locations for a moment. */
 const NEW_INSTANCE_ANSWERS = 3;
@@ -85,37 +90,57 @@ function whileRateLimited<T>(call: () => Promise<T>): Promise<T> {
   });
 }
 
+type SearchItemPass = Readonly<{
+  /** Items whose names start with the prefix. */
+  ids: ReadonlyArray<string>;
+  /** Whether the pass saw as many different items as Cloudflare counted. */
+  complete: boolean;
+}>;
+
 /**
- * One pass over the items whose names start with `prefix`, up to `limit`. It can skip an item:
- * Cloudflare reorders the list while items finish indexing, which moves some between pages.
+ * Lists the items whose names contain `prefix`, which is how Cloudflare searches names. It
+ * reorders the list while items finish indexing, so one can move to a page already read. Its count
+ * follows the search, so a pass that saw fewer different items than the count missed one.
  */
-async function listItemIds(
+async function listItemsByPrefix(
   instance: AiSearchInstance,
   prefix: string,
-  limit: number,
-): Promise<Set<string>> {
-  const ids = new Set<string>();
-  for (let page = 1; ids.size < limit; page++) {
-    const { result } = await whileRateLimited(() =>
+): Promise<SearchItemPass> {
+  const seen = new Set<string>();
+  const ids: Array<string> = [];
+  let counted = 0;
+  for (let page = 1; page <= MAX_LIST_PAGES; page++) {
+    const { result, result_info: info } = await whileRateLimited(() =>
       instance.items.list({ page, per_page: LIST_PAGE_SIZE, search: prefix }),
     );
-    // Cloudflare matches the text anywhere in a name and ignores case.
-    for (const item of result) {
-      if (item.key.startsWith(prefix) && ids.size < limit) {
-        ids.add(item.id);
+    counted = Math.max(counted, info?.total_count ?? 0);
+    for (const { id, key } of result) {
+      if (!seen.has(id)) {
+        seen.add(id);
+        // Cloudflare matches anywhere in a name and ignores case.
+        if (key.startsWith(prefix)) {
+          ids.push(id);
+        }
       }
     }
-    if (result.length < LIST_PAGE_SIZE) {
-      break;
+    if (ids.length >= MAX_DELETES_PER_CALL || result.length < LIST_PAGE_SIZE) {
+      return { ids, complete: seen.size >= counted };
     }
   }
-  return ids;
+  if (ids.length === 0) {
+    throw new Error(
+      `deleteSearchItems(): more than ${(MAX_LIST_PAGES * LIST_PAGE_SIZE).toLocaleString('en')} item names contain "${prefix}", and none of the first ones start with it. Use a longer prefix, such as one that starts with a word no other name has.`,
+    );
+  }
+  return { ids, complete: false };
 }
 
 /**
  * Delete the items whose names start with `prefix`, such as every message of one thread.
- * Cloudflare deletes items one at a time, so a call deletes at most 500 and returns
+ * Cloudflare deletes items one at a time, so a call deletes about 500 at most and returns
  * `done: false` when more may be left. Call it again until it returns `done: true`.
+ *
+ * Stop adding items with the prefix first: one added during the call can be missed.
  */
 export async function deleteSearchItems(
   instance: AiSearchInstance,
@@ -127,14 +152,18 @@ export async function deleteSearchItems(
     );
   }
   let deleted = 0;
-  while (deleted < MAX_DELETES_PER_CALL) {
-    const ids = await listItemIds(instance, prefix, MAX_DELETES_PER_CALL - deleted);
-    // Only a pass that finds nothing proves that nothing is left.
-    if (ids.size === 0) {
-      return { deleted, done: true };
+  for (let pass = 0; pass < MAX_LIST_PASSES && deleted < MAX_DELETES_PER_CALL; pass++) {
+    const { ids, complete } = await listItemsByPrefix(instance, prefix);
+    if (ids.length === 0) {
+      if (complete) {
+        return { deleted, done: true };
+      }
+      await sleep(INCOMPLETE_PASS_DELAY_MS);
+      continue;
     }
+    const batch = ids.slice(0, MAX_DELETES_PER_CALL - deleted);
     await mapPool(
-      ids,
+      batch,
       async (id) => {
         try {
           await whileRateLimited(() => instance.items.delete(id));
@@ -147,7 +176,7 @@ export async function deleteSearchItems(
       },
       { concurrency: DELETES_AT_ONCE },
     );
-    deleted += ids.size;
+    deleted += batch.length;
   }
   return { deleted, done: false };
 }

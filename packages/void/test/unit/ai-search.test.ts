@@ -1,11 +1,11 @@
 import { describe, expect, it, onTestFinished, vi } from 'vite-plus/test';
 import { deleteSearchItems, openSearchInstance } from '../../src/runtime/ai-search/index.ts';
 
-type Item = { id: string; key: string };
+type ListedMessage = { id: string; key: string };
 
 /** An instance whose list order changes between pages, as Cloudflare's does while items index. */
 function reorderingInstance(keys: ReadonlyArray<string>, moves: number) {
-  const items: Array<Item> = keys.map((key, index) => ({ id: `id-${index}`, key }));
+  const items: Array<ListedMessage> = keys.map((key, index) => ({ id: `id-${index}`, key }));
   let left = moves;
   const instance = {
     items: {
@@ -18,7 +18,10 @@ function reorderingInstance(keys: ReadonlyArray<string>, moves: number) {
           const [moved] = items.splice(items.indexOf(found[page * size]), 1);
           items.unshift(moved);
         }
-        return { result };
+        return {
+          result,
+          result_info: { count: result.length, page, per_page: size, total_count: found.length },
+        };
       },
       async delete(id: string) {
         const index = items.findIndex((item) => item.id === id);
@@ -46,6 +49,20 @@ describe('deleteSearchItems()', () => {
       done: true,
     });
     expect(items.map(({ key }) => key)).toEqual(names(3, 'thread-10'));
+  });
+
+  // Cloudflare's `search` matches anywhere in a name, so `1/` also lists `11/`.
+  it('finds an item that moved to a page it had already read', async () => {
+    const { items, instance } = reorderingInstance([...names(50, '11'), '1/m0.md', '11/z.md'], 1);
+    expect(await deleteSearchItems(instance, { prefix: '1/' })).toEqual({ deleted: 1, done: true });
+    expect(items.some(({ key }) => key === '1/m0.md')).toBe(false);
+  });
+
+  it('refuses a prefix that too many other names contain', async () => {
+    const { instance } = reorderingInstance(names(5100, '11'), 0);
+    await expect(deleteSearchItems(instance, { prefix: '1/' })).rejects.toThrow(
+      'more than 5,000 item names contain',
+    );
   });
 
   it('stops after 500 deletes and says more may be left', async () => {
