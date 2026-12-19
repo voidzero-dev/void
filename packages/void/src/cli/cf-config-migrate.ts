@@ -95,12 +95,33 @@ export function codeUpdateStrategy(
   return { mode: 'deferred', max_delay: delay };
 }
 
+/** Stands in for a stream the config leaves out. A Void platform binds the project's own. */
+export const PLATFORM_PIPELINE_STREAM = 'void-platform-stream';
+
+/** cf's format requires a stream, which an app that only deploys to a Void platform can't name. */
+function withPipelineStreams(raw: JsonObject) {
+  if (!Array.isArray(raw.pipelines)) {
+    return raw;
+  }
+  return {
+    ...raw,
+    pipelines: raw.pipelines.map((value: unknown) => {
+      const pipeline = record(value);
+      return pipeline && pipeline.stream === undefined && pipeline.pipeline === undefined
+        ? { ...pipeline, stream: PLATFORM_PIPELINE_STREAM }
+        : value;
+    }),
+  };
+}
+
 function normalizeBindings(raw: JsonObject) {
   if (codeUpdateStrategy(raw)) {
     const { code_update_strategy: _strategy, ...objects } = record(raw.durable_objects) ?? {};
     raw = { ...raw, durable_objects: objects };
   }
-  return withoutD1PreviewIds(normalizeQueueConcurrency(withoutVectorizeSettings(raw)));
+  return withPipelineStreams(
+    withoutD1PreviewIds(normalizeQueueConcurrency(withoutVectorizeSettings(raw))),
+  );
 }
 
 /** Remove build-only fields and settings translated into cf's typed config below. */

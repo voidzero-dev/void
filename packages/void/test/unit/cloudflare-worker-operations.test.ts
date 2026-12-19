@@ -616,6 +616,34 @@ describe('uploads', () => {
     }
   });
 
+  it.each([
+    [{ binding: 'EVENTS', stream: 'stream-1' }, 0],
+    [{ binding: 'EVENTS' }, 1],
+  ])('uploads a pipeline only with a stream: %o', async (pipeline, status) => {
+    const prepared = await output({ pipelines: [pipeline] });
+    try {
+      const { result, requests } = run(
+        uploadRoute(),
+        { type: 'versions.upload', ...target, message: 'void:metadata' },
+        prepared,
+      );
+      const done = await result;
+      expect(done.status).toBe(status);
+      if (status === 0) {
+        expect(uploadBody(requests).body.bindings).toContainEqual({
+          type: 'pipelines',
+          name: 'EVENTS',
+          stream: 'stream-1',
+        });
+      } else {
+        expect(done.stderr).toContain('The EVENTS entry of cloudflare.pipelines');
+        expect(requests.some(({ path }) => path === `${WORKERS}/versions`)).toBe(false);
+      }
+    } finally {
+      await prepared.dispose();
+    }
+  });
+
   describe('Vectorize indexes', () => {
     const INDEXES = `/accounts/${ACCOUNT}/vectorize/v2/indexes`;
     const settings = {
