@@ -37,10 +37,10 @@ import {
   hasPrerenderSources,
   resolveDeployWranglerCompat,
   resolveDeployWorkerMain,
-  assertEnvSchemaValid,
   generateDeployWrapperIfNeeded,
   assertWorkerMainUploaded,
   validateDeployMigrations,
+  assertEnvSchemaValid,
   ensureManagedHyperdrive,
   toManifestSchedulesAndQueues,
 } from './deploy-helpers.ts';
@@ -233,12 +233,6 @@ export async function runFullDeploy(
     paths.sourceRelative,
   );
 
-  // Pre-deploy: ensure Hyperdrive is provisioned for external SQL projects.
-  // Migrations on disk also gate this — even if inference says needsD1: false,
-  // buildVoidManifest will add the hyperdrive binding when migrations are present.
-  if (dialect !== 'sqlite' && analysis.needsDatabase) {
-    await ensureManagedHyperdrive(client, config.projectId, dialect);
-  }
   const rawJobs = analysis.jobs;
   const rawQueues = analysis.queues;
   const { schedules, queues } = toManifestSchedulesAndQueues(rawJobs, rawQueues);
@@ -316,6 +310,17 @@ export async function runFullDeploy(
     }
   }
 
+  // This app ships a Worker. The build can write env.ts or make a key required, so check the final
+  // schema before Hyperdrive and the upload. A static-output app is checked here for the first time.
+  await assertEnvSchemaValid(root, client, config.projectId, voidConfig.worker?.vars);
+
+  // Pre-deploy: ensure Hyperdrive is provisioned for external SQL projects.
+  // Migrations on disk also gate this — even if inference says needsD1: false,
+  // buildVoidManifest will add the hyperdrive binding when migrations are present.
+  if (dialect !== 'sqlite' && analysis.needsDatabase) {
+    await ensureManagedHyperdrive(client, config.projectId, dialect);
+  }
+
   // Resolve prerender paths. Skip in three cases:
   //   - output: "static" — pages are already built as static assets.
   //   - framework mode (Class A) — the framework's own worker entry has no
@@ -369,8 +374,6 @@ export async function runFullDeploy(
   );
   const workerMain = resolveDeployWorkerMain(voidConfig, join(distDir, workerDirName));
 
-  await assertEnvSchemaValid(root, client, config.projectId, voidConfig.worker?.vars);
-
   const s = withDeployEstimate(createSpinner(), progress);
   const onProgress = (msg: string) => s.message(msg);
 
@@ -386,12 +389,11 @@ export async function runFullDeploy(
     notFound: voidConfig.routing?.notFound,
   });
 
-  // Preflight: hash assets and check which ones changed.
-  // `assetFiles` carries the in-memory buffer cache through to the upload
-  // step so each asset is read from disk exactly once.
+  // Preflight: hash assets and check which ones changed. The upload reads
+  // the needed ones from `assetPaths` and checks they still match.
   s.start('Checking for changes...');
   cliLog?.info('preflight_start', { dir: clientDir });
-  const { assetManifest, assetFiles } = await collectAndHashAssets(clientDir, onProgress);
+  const { assetManifest, assetPaths } = await collectAndHashAssets(clientDir, onProgress);
   const { needed, skipped } = await client.preflight(config.projectId, assetManifest, true);
   s.clear();
   cliLog?.info('preflight_end', {
@@ -511,7 +513,7 @@ export async function runFullDeploy(
     projectId: config.projectId,
     manifest,
     assetManifest,
-    assetFiles,
+    assetPaths,
     needed,
     gitMetadata,
     preflightUsed: skipped > 0,

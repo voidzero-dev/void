@@ -156,7 +156,7 @@ export async function validateProdEnv(
   return { hasSchema: true, report };
 }
 
-export function formatEnvReport(report: EnvValidationReport): string {
+export function formatEnvReport(report: Pick<EnvValidationReport, 'missing' | 'invalid'>): string {
   const lines: Array<string> = [];
   if (report.missing.length > 0) {
     lines.push('Missing required env vars:');
@@ -324,24 +324,6 @@ export async function deriveSelfHostSchemaFacts(root: string): Promise<SelfHostS
   );
   const requiredKeys = [...required].filter((key) => !isClientEnvKey(key));
   return { hasSchema: true, serverKeys, requiredKeys };
-}
-
-/**
- * Build the gate context from the emitted vars. The caller has already rejected
- * server keys emitted as plaintext vars, so a required key here is only absent or not.
- */
-export function deriveSelfHostEnvContextFromVars(
-  emittedVars: Record<string, unknown>,
-  facts: SelfHostSchemaFacts,
-): SelfHostEnvContext {
-  if (!facts.hasSchema) {
-    return { hasSchema: false, absentRequired: [], invalidKeys: [] };
-  }
-  return {
-    hasSchema: true,
-    absentRequired: facts.requiredKeys.filter((key) => !Object.hasOwn(emittedVars, key)),
-    invalidKeys: [],
-  };
 }
 
 export type EmittedWorkerVarsResult =
@@ -572,8 +554,9 @@ function firstDeployMessage(missingKeys: Array<string>): string {
   ].join('\n');
 }
 
-function secretListOperation(configPath: string): SecretListOperation {
-  return { type: 'secret.list', configPath };
+/** Name the pinned Worker, which the config may not record before the first deploy. */
+function secretListOperation(configPath: string, workerName?: string): SecretListOperation {
+  return { type: 'secret.list', configPath, ...(workerName !== undefined && { workerName }) };
 }
 
 function secretListFailureMessage(
@@ -615,12 +598,12 @@ function secretListError(
  */
 async function fetchSelfHostSecretNames(
   run: RunSecretList,
-  configPath: string,
+  operation: SecretListOperation,
   missingKeys: Array<string>,
 ): Promise<Array<string>> {
   let result: SecretListRunResult;
   try {
-    result = await Promise.resolve(run(secretListOperation(configPath)));
+    result = await Promise.resolve(run(operation));
   } catch {
     throw secretListError('request-error');
   }
@@ -670,7 +653,11 @@ export async function listSelfHostSecretNames(
   const run =
     options.runWrangler ??
     createDefaultSecretListRunner(options.root, { accountId: effectiveAccountId });
-  return fetchSelfHostSecretNames(run, options.configPath, missingKeys);
+  return fetchSelfHostSecretNames(
+    run,
+    secretListOperation(options.configPath, options.workerName),
+    missingKeys,
+  );
 }
 
 /**

@@ -90,7 +90,6 @@ export {
   migrationRenameExists,
   invalidateMigrationRenamesForOldName,
   getRetainedDeploymentsExcluding,
-  getInFlightDeploymentsExcluding,
   getActivatedDeployments,
   getTerminalFailedDeployments,
   getDeploymentByProjectAndCommit,

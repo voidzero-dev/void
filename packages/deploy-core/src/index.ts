@@ -365,6 +365,9 @@ export { createDeployIntent, type DeployIntent, type DeployRuntimeFeatures } fro
 export type {
   DeployArtifact,
   DeployAssetManifestEntry,
+  DeployAssetSegment,
+  DeployAssetSegmentUrlsRequest,
+  DeployAssetSegmentUrlsResponse,
   DeployAssetUploadRequest,
   DeployOriginalSources,
   DeploySourceMetadata,
@@ -378,6 +381,9 @@ export type {
   DeployWorkerUploadUrl,
 } from './artifact.ts';
 export {
+  ASSET_SEGMENT_MAX_ASSETS,
+  ASSET_SEGMENT_TARGET_BYTES,
+  ASSET_SEGMENT_URLS_BATCH_LIMIT,
   DEPLOY_ARTIFACT_VERSION,
   DEPLOY_ASSET_LIMIT,
   DEPLOY_UPLOAD_URLS_BATCH_LIMIT,

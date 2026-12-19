@@ -11,7 +11,14 @@ import type {
 import { deadline } from '@void/deploy-core/async';
 import { eq } from 'drizzle-orm';
 import type { Context } from 'hono';
-import { revokedAssetsPrefix } from '../asset-inventory.ts';
+import {
+  buildDeploymentAssetIndex,
+  isDeployLocalAsset,
+  publishDeploymentAssetIndex,
+} from '../asset-segments/deployment-index.ts';
+import { discardSegments } from '../asset-segments/lifecycle.ts';
+import { bucketAssetLoader, readAssetBytes } from '../asset-segments/reader.ts';
+import type { AssetLocation } from '../asset-segments/reader.ts';
 import {
   AssetDigestError,
   assetReadTimer,
@@ -70,7 +77,6 @@ import {
   WORKER_UPLOAD_MIN_ATTEMPT_MS,
   WORKER_UPLOAD_RESPONSE_MS,
   WorkerModuleIntegrityError,
-  readR2Bytes,
   uploadWatchdog,
   withKnownLength,
   workerUploadBody,
@@ -82,7 +88,6 @@ import type {
   UploadWatchdog,
   WorkerModule,
 } from '../worker-upload.ts';
-import { ASSET_PACK_MAX_BYTES, assetPackKey, readAssetPack, writeAssetPack } from './asset-pack.ts';
 import {
   buildWebSocketUploadBindings,
   buildSandboxUploadBindings,
@@ -91,7 +96,6 @@ import {
 } from './durable-bindings.ts';
 import { assertDeploymentCanProceed } from './guards.ts';
 import { isCfAssetPlainText } from './migrations.ts';
-import { StaticAssetDisappearedError, attachServingStoreMetadata } from './serving-assets.ts';
 import {
   DEFAULT_TAIL_SERVICE_NAME,
   CF_RETRY,
@@ -294,6 +298,8 @@ export async function uploadDeploymentWorker(input: {
   readonly assetManifest: Record<string, AssetManifestEntry>;
   readonly logger: DeployLogger;
   readonly assetsByHash: Map<string, AssetEntry>;
+  /** Where admission found each declared asset. */
+  readonly assetLocations: ReadonlyMap<string, AssetLocation>;
   readonly incomingAssetManifest: Record<string, AssetManifestEntry>;
   wfpMirroredManifestDeploymentId: string | null;
   readonly workerFiles: ReadonlyArray<WorkerModule>;
@@ -319,6 +325,7 @@ export async function uploadDeploymentWorker(input: {
     assetManifest,
     logger,
     assetsByHash,
+    assetLocations,
     incomingAssetManifest,
     workerFiles,
     owner,
@@ -421,6 +428,7 @@ export async function uploadDeploymentWorker(input: {
   );
 
   let completionJwt: string | undefined;
+  let assetIndexDigest: string | undefined;
   if (assetCount > 0) {
     input.currentStep = 'asset_upload';
     markPhase('asset_upload');
@@ -441,61 +449,26 @@ export async function uploadDeploymentWorker(input: {
       blobsAvailable: assetsByHash.size,
     });
 
-    // Every declared asset was verified in scoped R2 before provisioning.
-    // Read only the bytes Cloudflare actually requests, as the upload reaches
-    // each bucket; the cachebuster already has its deploy-local bytes in
-    // assetsByHash.
+    // Admission found every declared asset in a stored segment. Read only
+    // the bytes Cloudflare asks for, a bucket at a time (design doc 0107); the
+    // cache buster already has its deploy-local bytes in assetsByHash.
     const hashesNeedingBytes = Array.from(new Set(session.buckets.flat())).filter(
       (hash) => !assetsByHash.has(hash),
     );
     const typeOf = resolveAssetTypes(incomingAssetManifest, hashesNeedingBytes);
-    // Keep the requested bytes in one object, and read those the live
-    // release kept from its own (design doc 0099).
-    const sizes = new Map(
-      Object.values(incomingAssetManifest).map((entry) => [entry.hash, entry.size]),
-    );
-    const packKey = assetPackKey(projectId, deployment.id);
-    const pack = writeAssetPack(
-      context.env.STATIC_ASSETS_R2,
-      packKey,
-      hashesNeedingBytes.map((hash) => [hash, sizes.get(hash) ?? 0]),
-    );
-    const baseId = project.active_deployment_id;
-    const baseKey =
-      baseId && baseId !== deployment.id ? assetPackKey(projectId, baseId) : undefined;
-    let base: ReturnType<typeof readAssetPack> | undefined;
-    const fromPack = new Set<string>();
     const readTimer = assetReadTimer();
-    const readStoredAsset = async (hash: string, signal: AbortSignal): Promise<Uint8Array> => {
-      const bytes = await readR2Bytes(
-        context.env.STATIC_ASSETS_R2,
-        `assets/${projectId}/${hash}`,
-        signal,
-      );
-      if (!bytes) {
-        throw new StaticAssetDisappearedError([hash]);
-      }
-      return bytes;
-    };
-    const loadAsset = async (hash: string, signal: AbortSignal) => {
-      const local = assetsByHash.get(hash);
-      if (local) {
-        return local;
-      }
-      base ??= baseKey
-        ? readAssetPack(context.env.STATIC_ASSETS_R2, baseKey)
-        : Promise.resolve({ fallback: 'missing' as const });
-      const read = await base;
-      const basePack = 'slices' in read ? read : undefined;
-      const slice = basePack?.slices.get(hash);
-      if (slice) {
-        fromPack.add(hash);
-      }
-      const bytes = slice ?? (await readTimer.time(readStoredAsset(hash, signal)));
-      // The base pack and the copies the new pack holds share one budget.
-      pack?.add(hash, bytes, !fromPack.has(hash), ASSET_PACK_MAX_BYTES - (basePack?.size ?? 0));
-      return { bytes, ...typeOf(hash) };
-    };
+    const readBucket = bucketAssetLoader(session.buckets, (hashes, signal) =>
+      readTimer.time(
+        readAssetBytes(
+          context.env.STATIC_ASSETS_R2,
+          assetLocations,
+          hashes.filter((hash) => !assetsByHash.has(hash)),
+          signal,
+        ),
+      ),
+    );
+    const loadAsset = async (hash: string, signal: AbortSignal) =>
+      assetsByHash.get(hash) ?? { bytes: await readBucket(hash, signal), ...typeOf(hash) };
     // Every byte was pre-uploaded direct-to-R2 by the CLI, so none are new
     // to this request.
     emit({
@@ -514,19 +487,14 @@ export async function uploadDeploymentWorker(input: {
         { readTimer },
       );
     } catch (error) {
-      if (error instanceof AssetDigestError) {
-        // Remove the bad copy, so the next deploy reads or uploads it again.
-        // A store object is marked first: the live deployment may still list
-        // it, and preflight must ask for it again.
-        const bad = (fromPack.has(error.hash) && baseKey) || `assets/${projectId}/${error.hash}`;
+      // A deploy-local part is built in this request and has no segment.
+      const location =
+        error instanceof AssetDigestError ? assetLocations.get(error.hash) : undefined;
+      if (error instanceof AssetDigestError && location) {
+        // The segment holding the bad part is damaged: take it out of use and
+        // remove its object, so preflight asks for its assets again.
         try {
-          if (bad !== baseKey) {
-            await context.env.STATIC_ASSETS_R2.put(
-              `${revokedAssetsPrefix(projectId)}${error.hash}`,
-              '',
-            );
-          }
-          await context.env.STATIC_ASSETS_R2.delete(bad);
+          await discardSegments(context.env, context.get('db'), projectId, [location.key]);
         } catch (removal) {
           // The next deploy finds the same bytes and removes them again.
           throw new Error(`${error.message} Removing it from storage failed. Deploy again.`, {
@@ -538,29 +506,13 @@ export async function uploadDeploymentWorker(input: {
         });
       }
       throw error;
-    } finally {
-      pack?.end();
-      const read = await base;
-      logger.info('asset_upload', 'asset_pack', {
-        baseDeploymentId: baseKey ? baseId : null,
-        packHits: fromPack.size,
-        packFallback: read && 'fallback' in read ? read.fallback : null,
-        packWritten: pack !== undefined,
-      });
-      // Drop the base pack before the Worker upload.
-      base = undefined;
     }
     // Cloudflare holds the requested asset bytes now. Keep only the
     // deploy-local cache buster, which a Durable Object snapshot stores, so
     // asset bytes are not held through the Worker upload.
-    const deployLocalHashes = new Set(
-      Object.entries(assetManifest)
-        .filter(([path]) => path.startsWith('/.void-deploy/'))
-        .map(([, entry]) => entry.hash),
-    );
-    for (const hash of assetsByHash.keys()) {
-      if (!deployLocalHashes.has(hash)) {
-        assetsByHash.delete(hash);
+    for (const [path, entry] of Object.entries(assetManifest)) {
+      if (!isDeployLocalAsset(path)) {
+        assetsByHash.delete(entry.hash);
       }
     }
     await assertDeploymentCanProceed(context.get('db'), deployment.id, projectId);
@@ -569,26 +521,17 @@ export async function uploadDeploymentWorker(input: {
     });
     emit({ event: 'asset_upload_done' });
 
-    // Mirror serving manifest. Direct-to-R2 already lands assets
-    // in our R2; we just need to write the per-deploy serving
-    // manifest so dispatch's WfP fallback can read them when CF's
-    // asset store returns the dedupe-poisoning stub.
-    const servingManifest = Object.fromEntries(
-      Object.entries(assetManifest)
-        .filter(([path]) => !path.startsWith('/.void-deploy/'))
-        .map(([path, entry]) => [path, `!${entry.hash}`]),
-    );
-    const persistedAssetManifest = attachServingStoreMetadata(assetManifest, servingManifest, true);
-    // Persist exact placement before the serving manifest/ready marker.
-    // GC protects every nonterminal row with asset_hashes, and recovery
-    // can reconstruct a lagging KV manifest without probing 5,000 keys.
-    await context
-      .get('db')
-      .update(deployments)
-      .set({ asset_hashes: JSON.stringify(persistedAssetManifest) })
-      .where(eq(deployments.id, deployment.id));
-    await context.env.ROUTING.put(`manifest:${deployment.id}`, JSON.stringify(servingManifest));
+    // The deployment's index, and the KV shards dispatch's fallback reads
+    // when Cloudflare's asset store answers with its missing-asset stub.
+    // Recorded first, so compensation also cleans up a publish that fails partway.
     input.wfpMirroredManifestDeploymentId = deployment.id;
+    assetIndexDigest = await publishDeploymentAssetIndex(
+      context.env,
+      context.get('db'),
+      projectId,
+      deployment.id,
+      buildDeploymentAssetIndex(assetManifest, assetLocations),
+    );
   }
 
   input.currentStep = 'worker_upload';
@@ -768,7 +711,13 @@ export async function uploadDeploymentWorker(input: {
               sandboxControllerWorkerName(projectId, sandboxControllers.project),
           ),
         ],
-        assetManifest,
+        // The index digest binds the snapshot to this deployment's files; only
+        // the deploy-local cache buster, whose bytes the snapshot keeps, is
+        // listed here (design doc 0107).
+        ...(assetIndexDigest ? { assetIndex: assetIndexDigest } : {}),
+        assetManifest: Object.fromEntries(
+          Object.entries(assetManifest).filter(([path]) => isDeployLocalAsset(path)),
+        ),
         appWorker: workerName,
         logProject: `user-${project.slug}`,
         customClasses: Object.fromEntries(

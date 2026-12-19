@@ -137,12 +137,11 @@ export async function runStaticDeploy(
   const s = withDeployEstimate(createSpinner(), progress);
   const onProgress = (msg: string) => s.message(msg);
 
-  // Preflight: hash assets and check which ones changed.
-  // `assetFiles` carries the in-memory buffer cache so the upload step
-  // consumes the same bytes that were hashed.
+  // Preflight: hash assets and check which ones changed. The upload reads
+  // the needed ones from `assetPaths` and checks they still match.
   s.start('Checking for changes...');
   cliLog?.info('preflight_start', { dir: preset.outputDir });
-  const { assetManifest, assetFiles } = await collectAndHashAssets(preset.outputDir, onProgress);
+  const { assetManifest, assetPaths } = await collectAndHashAssets(preset.outputDir, onProgress);
   const { needed, skipped } = await client.preflight(config.projectId, assetManifest);
   s.clear();
   cliLog?.info('preflight_end', {
@@ -175,7 +174,7 @@ export async function runStaticDeploy(
     projectId: config.projectId,
     manifest,
     assetManifest,
-    assetFiles,
+    assetPaths,
     needed,
     gitMetadata,
     preflightUsed: skipped > 0,
