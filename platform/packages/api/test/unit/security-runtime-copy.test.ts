@@ -113,6 +113,33 @@ it('gives a scan copy the same rate limits with counts of its own', () => {
   expect(new Set(ids.map((binding) => JSON.stringify(binding))).size).toBe(3);
 });
 
+it('drops the data points of a scan copy and leaves out Media, which costs money', () => {
+  const made = planSecurityRuntimeCopy(
+    {
+      version: 14,
+      workerMain: 'index.js',
+      bindings: { analyticsEngine: [{ name: 'EVENTS', dataset: 'signups' }], media: 'MEDIA' },
+    } as Partial<DeployManifest> as DeployManifest,
+    { engine: 'void_loop', script: SCRIPT, secretNames: [] },
+  );
+  if (made.kind !== 'copy') {
+    throw new Error(`expected a copy plan, got ${made.reason}`);
+  }
+  expect(made.dropped).toContain('MEDIA (media)');
+  const { bindings } = securityRuntimeCopyMetadata(
+    made,
+    { sandbox: TARGET.sandbox },
+    { ids: new Map(), fakes: new Map(), projectId: 'proj_1', projectSlug: 'app' },
+  );
+  expect(bindings).toContainEqual({
+    type: 'service',
+    name: 'EVENTS',
+    service: TARGET.sandbox,
+    entrypoint: 'AnalyticsEngineStub',
+  });
+  expect(bindings).not.toContainEqual(expect.objectContaining({ name: 'MEDIA' }));
+});
+
 it('leaves Artifacts out so a scan copy cannot reach the project repositories', () => {
   const made = planSecurityRuntimeCopy(
     {

@@ -22,6 +22,10 @@ type AiBinding = Readonly<{
   models(inputs?: unknown): Promise<unknown>;
   // oxlint-disable-next-line quality/no-unknown-returns -- Workers AI owns the format-conversion response.
   toMarkdown(inputs?: unknown, options?: unknown): Promise<unknown>;
+  websearch(
+    request: Readonly<Record<string, unknown>>,
+    params?: Readonly<{ extraHeaders?: Readonly<Record<string, string>> }>,
+  ): Promise<Response>;
 }>;
 
 export type ProxyBody = Record<string, unknown>;

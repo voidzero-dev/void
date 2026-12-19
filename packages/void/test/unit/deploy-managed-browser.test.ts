@@ -471,3 +471,51 @@ describe.each(['void', 'framework'] as const)(
     });
   },
 );
+
+// Both require manifest v14 and a platform that enables them.
+describe.each(['void', 'framework'] as const)('managed %s deployment', (kind) => {
+  it.each([
+    [
+      'Analytics Engine',
+      'analyticsEngine',
+      {
+        analytics_engine_datasets: [{ binding: 'EVENTS', dataset: 'signups' }, { binding: 'LOG' }],
+      },
+      {
+        analyticsEngine: [
+          { name: 'EVENTS', dataset: 'signups' },
+          { name: 'LOG', dataset: 'LOG' },
+        ],
+      },
+      'void platform upgrade --analytics-engine',
+    ],
+    [
+      'Media Transformations',
+      'media',
+      { media: { binding: 'MEDIA' } },
+      { media: 'MEDIA' },
+      'void platform upgrade --media',
+    ],
+  ] as const)(
+    'sends %s only to a platform that enables it',
+    async (_label, capability, cloudflare, bindings, upgrade) => {
+      const manifest = await deployedManifest(kind, { cloudflare: structuredClone(cloudflare) });
+      expect(manifest).toMatchObject({ version: 14, bindings });
+      expect(validateManifestShape(manifest)).toBeNull();
+      expect(requireCapability).toHaveBeenCalledExactlyOnceWith(capability, expect.any(String));
+
+      upload.mockClear();
+      lackCapability(capability);
+      await expect(
+        deployedManifest(
+          kind,
+          { cloudflare: structuredClone(cloudflare), inference: { build: buildMarker } },
+          undefined,
+          false,
+        ),
+      ).rejects.toThrow(upgrade);
+      expect(await pathExists(join(root, 'built'))).toBe(false);
+      expect(upload).not.toHaveBeenCalled();
+    },
+  );
+});

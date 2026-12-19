@@ -32,6 +32,8 @@ Choose the relevant page under that docs root.
   its keyword matches. Check results against the database before showing private content.
 - To limit how often a user can call a route, read `guide/rate-limiting.md`. Declare
   `cloudflare.ratelimits` and call `limit({ key })`. It works on Cloudflare and Void platforms.
+- To record events, read `guide/analytics-engine.md`. For video thumbnails and clips, read
+  `guide/video.md`. To search the web, read `guide/ai.md#web-search`.
 - For per-request state, read `guide/request-state.md`. Use `requestLocal()` from `void`, not
   `authContext` or a new `AsyncLocalStorage`.
 - For work a response shouldn't wait for, use `waitUntil()` from `void`, which works on every

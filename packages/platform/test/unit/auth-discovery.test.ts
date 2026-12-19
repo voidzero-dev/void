@@ -26,6 +26,9 @@ const base = {
     images: false,
     artifacts: false,
     aiSearch: false,
+    analyticsEngine: false,
+    media: false,
+    webSearch: false,
   },
 };
 const modern = {

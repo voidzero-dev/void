@@ -1,5 +1,6 @@
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { aiLoggingKey } from '@void/platform/ai-logging';
 import { ProxyKeyring } from '@void/platform/platform-key';
 import { deriveAiUsageTag } from '@voidcloud/api/proxy-token';
 import { rolldown } from 'rolldown';
@@ -33,6 +34,9 @@ const fakeAi = `
     models(params) {
       return [{ name: '@cf/meta/llama', params }];
     }
+    websearch(request, params) {
+      return Response.json({ request, params });
+    }
   }
   export default { fetch: () => new Response('ai') };
 `;
@@ -54,6 +58,13 @@ const app = `
         }
         if (url.pathname === '/models') {
           return Response.json(await ai.models({ task: 'Text Generation' }));
+        }
+        if (url.pathname === '/websearch') {
+          const response = await ai.websearch({
+            gatewayId: 'operator-gateway', byokAlias: 'operator-key',
+            query: 'void', provider: 'exa', limit: 3,
+          });
+          return Response.json(await response.json());
         }
         if (url.pathname === '/gateway') {
           await ai.gateway('mine');
@@ -121,6 +132,11 @@ beforeAll(async () => {
             script: app,
             serviceBindings: {
               MODELS: { name: 'proxy', entrypoint: 'WorkersAi', props: { projectId: PROJECT_ID } },
+              SEARCH: {
+                name: 'proxy-web-search',
+                entrypoint: 'WorkersAi',
+                props: { projectId: PROJECT_ID },
+              },
               ANONYMOUS: { name: 'proxy', entrypoint: 'WorkersAi' },
               BLOCKED: {
                 name: 'proxy',
@@ -136,6 +152,7 @@ beforeAll(async () => {
           }),
           proxy('proxy'),
           proxy('proxy-ai-off', JSON.stringify({ ai: false })),
+          proxy('proxy-web-search', JSON.stringify({ ai: true, webSearch: true })),
           worker({ name: 'fake-ai', script: fakeAi }),
         ],
       }),
@@ -198,6 +215,37 @@ describe('Workers AI proxy entrypoint over RPC', () => {
     const response = await call('/run', 'AI_OFF');
     expect(response.status).toBe(500);
     expect(await response.text()).toContain('This Void platform does not enable AI.');
+  });
+
+  it('searches the web through the platform gateway, never one the app names', async () => {
+    const response = await call('/websearch', 'SEARCH');
+    expect(response.status, await response.clone().text()).toBe(200);
+    expect(await response.json()).toEqual({
+      request: { gatewayId: 'void', query: 'void', provider: 'exa', limit: 3 },
+      params: { extraHeaders: {} },
+    });
+  });
+
+  it('keeps searches out of the gateway log when the project turns AI logging off', async () => {
+    const routing = await runtime.getKVNamespace('ROUTING', 'proxy');
+    await routing.put(aiLoggingKey(PROJECT_ID), 'off');
+    try {
+      const response = await call('/websearch', 'SEARCH');
+      expect(await response.json()).toMatchObject({
+        params: {
+          extraHeaders: { 'cf-aig-collect-log': 'false', 'cf-aig-collect-log-payload': 'false' },
+        },
+      });
+    } finally {
+      await routing.delete(aiLoggingKey(PROJECT_ID));
+    }
+  });
+
+  // Hosted Void Cloud sets no capabilities, like the `MODELS` proxy here.
+  it('refuses websearch() until the platform enables it', async () => {
+    const response = await call('/websearch');
+    expect(response.status).toBe(500);
+    expect(await response.text()).toContain('void platform upgrade --web-search');
   });
 
   it('refuses gateway() with a pointer to direct Cloudflare deploys', async () => {
