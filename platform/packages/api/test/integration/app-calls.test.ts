@@ -173,7 +173,8 @@ describe('app-to-app calls on the platform', () => {
     expect(result.status).toBe(409);
     expect(result.body).toContain('"error":"app_call_project_not_found"');
     expect(result.body).toContain('missing-app');
-    expect(result.body).toContain('first, then deploy this app again');
+    expect(result.body).toContain('Create it first by running `void project link`');
+    expect(result.body).toContain('Create new project');
     expect(result.uploads).toEqual([]);
     expect(await env.ROUTING.get('caller-app')).toBeNull();
   });
@@ -243,6 +244,9 @@ describe('app calls to a project name taken by another account', () => {
     expect(result.body).toContain('"event":"error"');
     expect(result.status).toBe(409);
     expect(result.body).toContain('"error":"app_call_project_changed"');
+    expect(result.body).toContain(
+      'remove callers.dashboard, deploy, then add it back and deploy again',
+    );
     expect(result.body).toContain('dashboard-prod');
     expect(result.uploads).toEqual([]);
     expect((await routingEntry('inbox-prod'))?.appCallers).toEqual({ [dashboard.id]: 'dashboard' });
@@ -282,6 +286,7 @@ describe('app calls to a project name taken by another account', () => {
     expect(result.body).toContain('"event":"error"');
     expect(result.status).toBe(409);
     expect(result.body).toContain('"error":"app_call_project_changed"');
+    expect(result.body).toContain('remove apps.inbox, deploy, then add it back and deploy again');
     expect(result.body).toContain('inbox-prod');
     expect(JSON.stringify(result.uploads)).not.toContain(taken.id);
   });
@@ -401,5 +406,84 @@ describe('app calls to a project name taken by another account', () => {
     expect(result.body).toContain('"error":"invalid_manifest"');
     expect(result.uploads).toEqual([]);
     expect(JSON.stringify(await routingEntry('inbox-prod'))).not.toContain(planted.id);
+  });
+
+  // Only a rollback leaves deployments newer than the live one. The newest of them that stored an
+  // ID for the name still decides, so rolling back past it doesn't accept the new owner.
+  it('refuses a name another account took after a rollback to a deployment without it', async () => {
+    const owner = await createTestUser(env.db, 'owner');
+    const newOwner = await createTestUser(env.db, 'new-owner');
+    const inbox = await createTestProject(env.db, owner.id, 'inbox-prod');
+    const dashboard = await createTestProject(env.db, owner.id, 'dashboard-prod');
+    const cf = mockCfApi();
+    const first = await deploy(inbox, owner.jwt, { version: 12 }, cf);
+    expect(first.status, first.body).toBe(200);
+    expect((await deploy(inbox, owner.jwt, callerManifest, cf)).status).toBe(200);
+    expect((await rollback(inbox, owner.jwt, first.deploymentId!)).status).toBe(200);
+
+    const taken = await reRegister(dashboard, newOwner);
+    const result = await deploy(inbox, owner.jwt, callerManifest, cf);
+
+    expect(result.status, result.body).toBe(409);
+    expect(result.body).toContain('"error":"app_call_project_changed"');
+    expect(JSON.stringify(await routingEntry('inbox-prod'))).not.toContain(taken.id);
+  });
+
+  it('accepts a name another account took once a deploy has removed the entry', async () => {
+    const owner = await createTestUser(env.db, 'owner');
+    const newOwner = await createTestUser(env.db, 'new-owner');
+    const inbox = await createTestProject(env.db, owner.id, 'inbox-prod');
+    const dashboard = await createTestProject(env.db, owner.id, 'dashboard-prod');
+    const cf = mockCfApi();
+    expect((await deploy(inbox, owner.jwt, callerManifest, cf)).status).toBe(200);
+
+    const taken = await reRegister(dashboard, newOwner);
+    expect((await deploy(inbox, owner.jwt, { version: 12 }, cf)).status).toBe(200);
+    const result = await deploy(inbox, owner.jwt, callerManifest, cf);
+
+    expect(result.status, result.body).toBe(200);
+    expect((await routingEntry('inbox-prod'))?.appCallers).toEqual({ [taken.id]: 'dashboard' });
+  });
+
+  // The deploy that removes the entry becomes the live deployment, so the newer deployment the
+  // rollback left behind no longer counts.
+  it('accepts a name another account took once a deploy after a rollback has removed the entry', async () => {
+    const owner = await createTestUser(env.db, 'owner');
+    const newOwner = await createTestUser(env.db, 'new-owner');
+    const inbox = await createTestProject(env.db, owner.id, 'inbox-prod');
+    const dashboard = await createTestProject(env.db, owner.id, 'dashboard-prod');
+    const cf = mockCfApi();
+    const first = await deploy(inbox, owner.jwt, { version: 12 }, cf);
+    expect(first.status, first.body).toBe(200);
+    expect((await deploy(inbox, owner.jwt, callerManifest, cf)).status).toBe(200);
+    expect((await rollback(inbox, owner.jwt, first.deploymentId!)).status).toBe(200);
+
+    const taken = await reRegister(dashboard, newOwner);
+    expect((await deploy(inbox, owner.jwt, { version: 12 }, cf)).status).toBe(200);
+    const result = await deploy(inbox, owner.jwt, callerManifest, cf);
+
+    expect(result.status, result.body).toBe(200);
+    expect((await routingEntry('inbox-prod'))?.appCallers).toEqual({ [taken.id]: 'dashboard' });
+  });
+
+  it('deploys two new apps that name each other once both projects exist', async () => {
+    const owner = await createTestUser(env.db, 'owner');
+    const inbox = await createTestProject(env.db, owner.id, 'inbox-prod');
+    const dashboard = await createTestProject(env.db, owner.id, 'dashboard-prod');
+    const cf = mockCfApi();
+
+    const caller = await deploy(dashboard, owner.jwt, appsManifest, cf);
+    const callee = await deploy(inbox, owner.jwt, { ...callerManifest, appCallRoutes }, cf);
+
+    expect(caller.status, caller.body).toBe(200);
+    expect(appBindings(caller.uploads)).toContainEqual(
+      expect.objectContaining({
+        props: { caller: dashboard.id, target: { projectId: inbox.id, slug: 'inbox-prod' } },
+      }),
+    );
+    expect(callee.status, callee.body).toBe(200);
+    expect((await routingEntry('inbox-prod'))?.appCallers).toEqual({
+      [dashboard.id]: 'dashboard',
+    });
   });
 });
