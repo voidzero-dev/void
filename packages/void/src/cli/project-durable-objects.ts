@@ -1,3 +1,4 @@
+import { CliCommandError } from './cli-command.ts';
 import type { DurableObjectClassResponse } from './client.ts';
 import { cancel, isCancel, text } from './interactive-prompts.ts';
 import {
@@ -167,8 +168,16 @@ export async function runProjectDurableObjectsCommand(
   if (!args.yes) {
     const { classes } = await client.listDurableObjectClasses(projectId);
     const entry = classes.find((candidate) => candidate.className === className);
-    // The platform refuses the rest, with its reason; don't ask about data it won't delete.
-    if (entry && !entry.inUse) {
+    // Never send an unconfirmed delete for a class the platform has: a deploy that stops using it
+    // could go live first, and the platform would then delete it.
+    if (entry?.inUse) {
+      throw new CliCommandError(
+        `project: ${className} is used by the live deployment. Remove it from the app and deploy, then delete it.`,
+        'durable_object_class_in_use',
+        409,
+      );
+    }
+    if (entry) {
       console.log();
       if (!(await confirmDeletion(entry, slug, deps))) {
         cancel('Delete cancelled.');

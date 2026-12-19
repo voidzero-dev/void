@@ -113,7 +113,8 @@ const deletions = () => api.mock.calls.filter(([, init]) => init?.method === 'DE
 describe('void project durable-objects list', () => {
   it('shows what is unused, since when, and what deleting it gives up', async () => {
     await run(['list']);
-    expect(output()).toBe(`
+    // Commands are blue in color and in backticks without it.
+    expect(output().replaceAll('`', '')).toBe(`
   class                         from               status   last deployed   rollback targets
 ● ChatWs                        WebSocket route    in use   2 hours ago
 ● VoidLiveStreamDurableObject   void/live          in use   2 hours ago
@@ -121,7 +122,7 @@ describe('void project durable-objects list', () => {
 ○ LobbyWs                       WebSocket route    unused   2 days ago      2 deployments
 
   room-app uses 4 of 32 classes. Unused classes keep their data until you delete them.
-→ To delete one for good, run \`void project durable-objects delete <class>\`.
+→ To delete one for good, run void project durable-objects delete <class>.
 
 `);
   });
@@ -177,19 +178,9 @@ describe('void project durable-objects delete', () => {
     expect(JSON.parse(output())).toEqual(deleted);
   });
 
-  it('passes on why the platform refuses, without asking about data it keeps', async () => {
-    api.mockImplementation(async (_input, init) =>
-      init?.method === 'DELETE'
-        ? Response.json(
-            {
-              error: 'durable_object_class_in_use',
-              message:
-                'ChatWs is used by the live deployment. Remove it from the app and deploy, then delete it.',
-            },
-            { status: 409 },
-          )
-        : Response.json(classes),
-    );
+  // A deploy that stops using the class can go live after the list, and the platform would then
+  // delete it, so only typing the name or --yes may send the request.
+  it('stops at a class in use without sending the delete', async () => {
     const confirmName = vi.fn();
     await expect(
       run(['delete', 'ChatWs'], { interactive: true, confirmName }),
@@ -199,6 +190,24 @@ describe('void project durable-objects delete', () => {
         'project: ChatWs is used by the live deployment. Remove it from the app and deploy, then delete it.',
     });
     expect(confirmName).not.toHaveBeenCalled();
+    expect(deletions()).toEqual([]);
+  });
+
+  it('passes on why the platform refuses', async () => {
+    api.mockResolvedValue(
+      Response.json(
+        {
+          error: 'deployment_in_progress',
+          message: 'A deployment or rollback is in progress. Delete the class when it completes.',
+        },
+        { status: 409 },
+      ),
+    );
+    await expect(run(['delete', 'LobbyWs', '--yes'])).rejects.toMatchObject({
+      code: 'deployment_in_progress',
+      message:
+        'project: A deployment or rollback is in progress. Delete the class when it completes.',
+    });
   });
 
   it('says when the data is still waiting to be deleted', async () => {
