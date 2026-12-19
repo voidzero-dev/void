@@ -761,6 +761,21 @@ describe('preview reuse and share', () => {
     expect(await quotaUsed()).toBe(5);
   });
 
+  it('fails a preview whose successful answer is over 4 MiB, without reading past it', async () => {
+    // One byte over the cap, through the shared Cloudflare client.
+    const fake = fakeAnalytics(() => new Response('x'.repeat(4 * 1024 * 1024 + 1)));
+    const h = harness();
+    const { user, project } = await owner('pro');
+    const report = await createReport(h, user.jwt, project.id);
+    const response = await act(h, user.jwt, report, 'preview', 'POST', { window: '1h' });
+    expect(response.status).toBe(200);
+    expect((await response.json<{ run: { status: string } }>()).run.status).toBe('failed');
+    expect(fake.tier2).toHaveLength(1);
+    expect((await runsOf(report.id)).map((run) => run.error)).toEqual([
+      'The result is too large or the query used too much memory or time. Add a LIMIT or narrow the WHERE.',
+    ]);
+  });
+
   it('answers busy when previews used their 100 units of the window', async () => {
     const fake = fakeAnalytics();
     const h = harness();

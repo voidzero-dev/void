@@ -319,6 +319,25 @@ describe('InsightsScheduler', () => {
     expect(h.state().pausedUntil).toBe(0);
   });
 
+  it('splits a shard whose successful answer is over 16 MiB, without reading past it', async () => {
+    const [first] = await twoProjects();
+    const fake = fakeAnalytics();
+    fake.events.push({ project: first, at: HOUR - 3 * MINUTE_MS });
+    // One byte over the cap, through the shared Cloudflare client.
+    fake.queued.push(() => new Response('x'.repeat(16 * 1024 * 1024 + 1)));
+    const h = harness();
+    await h.tick(HOUR + 7 * MINUTE_MS);
+
+    expect(fake.queries).toHaveLength(3);
+    expect(h.state().shards.map((shard) => [shard.lo, shard.hi])).toEqual([
+      [null, 'proj_i000'],
+      ['proj_i000', null],
+    ]);
+    expect(h.state().lastTick?.splits).toBe(1);
+    expect((await coreRows('5m')).map((entry) => entry.requests)).toEqual([1]);
+    expect(h.state().pausedUntil).toBe(0);
+  });
+
   it('merges neighbours past the shard cap before a tick, so every shard gets its CORE call', async () => {
     const fake = fakeAnalytics();
     vi.spyOn(console, 'warn').mockImplementation(() => {});

@@ -1,5 +1,6 @@
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { BodyTooLarge } from '@void/deploy-core/async';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import {
   CloudflareApiError,
@@ -268,6 +269,19 @@ describe('createCloudflareApi', () => {
     expect(JSON.parse(new TextDecoder().decode(answer.body))).toEqual({
       errorCode: 'FLAG_NOT_FOUND',
     });
+  });
+
+  it('refuses a success body over the given limit, and reads one at the limit', async () => {
+    const cloudflare = fakeCloudflare([
+      new Response('12345'),
+      new Response('1234'),
+      new Response('12345'),
+    ]);
+    const api = createCloudflareApi({ auth: cloudflareBearerAuth('t'), fetch: cloudflare.fetch });
+    await expect(api.requestText('POST', '/x', { limit: 4 })).rejects.toBeInstanceOf(BodyTooLarge);
+    await expect(api.requestText('POST', '/x', { limit: 4 })).resolves.toBe('1234');
+    // Without a limit the whole body is read, as before.
+    await expect(api.requestText('POST', '/x')).resolves.toBe('12345');
   });
 
   it('asks auth for headers on every attempt', async () => {
