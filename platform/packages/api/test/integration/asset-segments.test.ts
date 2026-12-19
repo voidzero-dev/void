@@ -38,6 +38,7 @@ import { computeAssetHash, R2_DELETE_BATCH } from '../../src/assets.ts';
 import { getDeployment } from '../../src/db.ts';
 import app from '../../src/index.ts';
 import { PER_ASSET_UPLOAD_LIMIT } from '../../src/middleware/cli-version.ts';
+import { reconcileProjectCleanupJobs } from '../../src/provisioning/cleanup.ts';
 import { durableObjectWorkerName } from '../../src/provisioning/durable-objects.ts';
 import type { DeployManifest } from '../../src/types.ts';
 import {
@@ -504,6 +505,81 @@ describe('asset segment collection', () => {
       expect(hasObject(`assets/${project.id}/${asset.hash}`)).toBe(true);
     }
   }, 60_000);
+
+  it.each(['a later deploy', 'deleting a class it uses'] as const)(
+    'removes the asset index and stored bundle of a deployment retired by %s',
+    async (retiredBy) => {
+      const cf = mockCfApi(cloudflareAssets());
+      const user = await createTestUser(env.db, 'retire-owner');
+      const project = await createTestProject(env.db, user.id, 'retire-app');
+      const client = deployClient(project, user.jwt);
+      const own = makeAssets(3, 'old');
+      const shared = makeAssets(2, 'new');
+      const segment = await client.uploadSegment(own);
+      const sharedSegment = await client.uploadSegment(shared);
+      const retired = await client.deploy([...own, ...shared], 'void', {
+        websocket: {
+          routes: [{ className: 'LobbyWs', bindingName: 'LobbyWs' }],
+          classes: ['LobbyWs'],
+        },
+      });
+      const live = await client.deploy(shared);
+      const left = async (id: string) => ({
+        script: cf.state.hostScripts.has(`user-${project.slug}-${id}`),
+        index: hasObject(deploymentAssetIndexKey(project.id, id)),
+        header: (await env.ROUTING.get(`manifest:${id}`)) !== null,
+        bundle:
+          (await env.STATIC_ASSETS_R2.list({ prefix: `worker-bundles/${project.id}/${id}/` }))
+            .objects.length > 0,
+      });
+      const everything = { script: true, index: true, header: true, bundle: true };
+      expect(await left(retired)).toEqual(everything);
+      expect(await getDeployment(env.db, retired)).toMatchObject({
+        retained: true,
+        bundle_stored: true,
+        asset_index: expect.any(String),
+      });
+
+      if (retiredBy === 'a later deploy') {
+        // The free plan keeps one deployment besides the active one.
+        await client.deploy(shared);
+      } else {
+        const response = await app.fetch(
+          new Request(`http://localhost/projects/${project.id}/durable-objects/LobbyWs`, {
+            method: 'DELETE',
+            headers: { Authorization: `Bearer ${user.jwt}` },
+          }),
+          env,
+        );
+        expect(await response.json()).toMatchObject({ retiredDeployments: [retired] });
+        // Dispatch may still route to it, so all of it stays until the scheduled cleanup.
+        expect(await left(retired)).toEqual(everything);
+        await env.db.execute(sql`UPDATE project_cleanup_jobs SET next_attempt_at = now()`);
+        await reconcileProjectCleanupJobs(
+          env.db,
+          env as unknown as Parameters<typeof reconcileProjectCleanupJobs>[1],
+        );
+        expect(hasObject(segment)).toBe(true);
+        await client.deploy(shared);
+      }
+
+      expect(await left(retired)).toEqual({
+        script: false,
+        index: false,
+        header: false,
+        bundle: false,
+      });
+      expect(await getDeployment(env.db, retired)).toMatchObject({
+        retained: false,
+        bundle_stored: false,
+        asset_index: null,
+      });
+      // The deploy that follows collects what only the retired deployment served.
+      expect(hasObject(segment)).toBe(false);
+      expect(hasObject(sharedSegment)).toBe(true);
+      expect((await getDeployment(env.db, live))?.asset_index).toEqual(expect.any(String));
+    },
+  );
 
   it.each([
     ['an older CLI', 'objects'],

@@ -21,6 +21,7 @@ import type {
 } from './analytics-api-types.ts';
 import { getApiUrl } from './auth.ts';
 import { ensurePlatformAccessToken, isCloudflareAccessChallenge } from './cf-access.ts';
+import { CliCommandError } from './cli-command.ts';
 import type { CliLogger } from './log-file.ts';
 import { Buffer } from './node-buffer.ts';
 import { readPlatformDiscoveryResponse } from './platform-discovery.ts';
@@ -198,6 +199,20 @@ export class PlatformApiError extends Error {
     this.code = platformErrorCode(parsePlatformErrorBody(body));
   }
 }
+
+export type DurableObjectClassResponse = {
+  className: string;
+  inUse: boolean;
+  /** Null for a class that only a failed deploy created. */
+  lastDeployedAt: string | null;
+  /** Older deployments that can't be rolled back to once the class is deleted, newest first. */
+  rollbackDeployments: Array<{ id: string; deployedAt: string | null }>;
+};
+
+export type DurableObjectClassesResponse = {
+  limit: number;
+  classes: Array<DurableObjectClassResponse>;
+};
 
 /** Whether `error` is a platform API refusal with `code`. */
 export function hasPlatformErrorCode(
@@ -1604,6 +1619,67 @@ export class PlatformClient {
       'Failed to change project member role',
       { method: 'PATCH', body: { role }, permission: 'members' },
     );
+  }
+
+  async listDurableObjectClasses(projectId: string): Promise<DurableObjectClassesResponse> {
+    return this.durableObjects(projectId, '', 'Failed to list Durable Object classes', {
+      permission: 'read',
+    });
+  }
+
+  async deleteDurableObjectClass(
+    projectId: string,
+    className: string,
+  ): Promise<{
+    ok: boolean;
+    className: string;
+    /** False while the platform still has to retry deleting the data at Cloudflare. */
+    storageDeleted: boolean;
+    retiredDeployments: Array<string>;
+    /** Classes the project has left. */
+    remaining: number;
+    limit: number;
+  }> {
+    return this.durableObjects(
+      projectId,
+      `/${encodeURIComponent(className)}`,
+      'Failed to delete the Durable Object class',
+      { method: 'DELETE', permission: 'settings' },
+    );
+  }
+
+  private async durableObjects<T>(
+    projectId: string,
+    path: string,
+    action: string,
+    options: { method?: string; permission: ProjectPermission },
+  ): Promise<T> {
+    try {
+      return await this.json<T>(
+        `${this.baseUrl}/projects/${projectId}/durable-objects${path}`,
+        action,
+        options,
+      );
+    } catch (error) {
+      if (
+        error instanceof PlatformApiError &&
+        error.status === 404 &&
+        parsePlatformErrorBody(error.body) === null
+      ) {
+        throw new Error(
+          'project: This Void platform cannot list or delete Durable Object classes yet. Ask its administrator to upgrade with `void platform upgrade`.',
+          { cause: error },
+        );
+      }
+      // A refusal is one sentence with its next step, such as deploying without the class first.
+      const message =
+        error instanceof PlatformApiError
+          ? platformErrorMessage(parsePlatformErrorBody(error.body))
+          : undefined;
+      throw error instanceof PlatformApiError && error.status < 500 && message
+        ? new CliCommandError(`project: ${message}`, error.code ?? 'request_failed', error.status)
+        : error;
+    }
   }
 
   async revokeProjectToken(projectId: string, credentialId: string): Promise<{ ok: boolean }> {

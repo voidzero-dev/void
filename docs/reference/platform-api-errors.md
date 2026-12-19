@@ -101,6 +101,13 @@ These failures pass on their own. Wait, then send the same request again.
 | `destructive_rollback`   | 400    | The rollback would undo migrations. `destructiveMigrations` lists them; confirm to roll back anyway |
 | `deployment_not_found`   | 404    | The deployment isn't part of this project                                                           |
 
+## Durable Object Classes
+
+| Code                             | Status | When                                                                                                                                            |
+| -------------------------------- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `durable_object_class_in_use`    | 409    | The live deployment uses the class, or an unfinished Workflow run is on an older deployment that does. `deployment` names that older deployment |
+| `durable_object_class_not_found` | 404    | The project has no such class, or it was already deleted                                                                                        |
+
 ## Secrets and Feature Flags
 
 | Code                        | Status | When                                                                                             |

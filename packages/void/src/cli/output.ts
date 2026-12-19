@@ -361,7 +361,7 @@ export function helpLine(command: string, description: string): string {
  * DB timestamps lack timezone info — appends 'Z' only when no
  * existing indicator (Z, z, or numeric offset) is present.
  */
-function ensureUtc(s: string): string {
+export function ensureUtc(s: string): string {
   const last = s.at(-1);
   if (last === 'Z' || last === 'z') {
     return s;

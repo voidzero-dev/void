@@ -1454,10 +1454,9 @@ async function readJsonFormPart(
   return parseJsonObject(part instanceof Blob ? await part.text() : part);
 }
 
-function mintNamespaceId(scriptName: string, className: string): string {
-  // Deterministic and unique per (scriptName, className). Test code only
-  // cares about stability across calls, not the exact format.
-  return `ns_${scriptName}_${className}`;
+/** Deterministic per script and class; like Cloudflare, a script deleted and created again gets new ids. */
+function mintNamespaceId(scriptName: string, className: string, creation: number): string {
+  return `ns_${scriptName}_${className}${creation > 1 ? `_${creation}` : ''}`;
 }
 
 function isMockWorkerBinding(value: unknown): value is SandboxMockHostScript['bindings'][number] {
@@ -1749,6 +1748,7 @@ export type MockCfApiHandle = ReturnType<typeof vi.fn> & {
 };
 
 export function mockCfApi(overrides: Partial<CfApiMocks> = {}): MockCfApiHandle {
+  const namespaceCreations = new Map<string, number>();
   const state = createSandboxMockState();
 
   // ------------------------------------------------------------------------
@@ -1806,7 +1806,10 @@ export function mockCfApi(overrides: Partial<CfApiMocks> = {}): MockCfApiHandle 
     const classes: Map<string, string> = new Map(existing?.classes);
     for (const className of declaredClasses) {
       if (!classes.has(className)) {
-        classes.set(className, mintNamespaceId(scriptName, className));
+        const key = `${scriptName} ${className}`;
+        const creation = (namespaceCreations.get(key) ?? 0) + 1;
+        namespaceCreations.set(key, creation);
+        classes.set(className, mintNamespaceId(scriptName, className, creation));
       }
     }
 

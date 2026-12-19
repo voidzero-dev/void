@@ -51,16 +51,17 @@
 
 === void project --json (exit 1)
 --- stderr
-{"error":"invalid_command","message":"project: Usage: void project <status|link|list|token|team|zero-trust|security|logs|analytics|requests|rollback|preview|cancel|delete|purge-cache>."}
+{"error":"invalid_command","message":"project: Usage: void project <status|link|list|token|team|zero-trust|security|durable-objects|logs|analytics|requests|rollback|preview|cancel|delete|purge-cache>."}
 
 === void project bogus-command (exit 1)
 --- stderr
-■ project: Usage: void project <status|link|list|token|team|zero-trust|security|
-  logs|analytics|requests|rollback|preview|cancel|delete|purge-cache>.
+■ project: Usage: void project 
+  <status|link|list|token|team|zero-trust|security|durable-objects|logs|analytic
+  s|requests|rollback|preview|cancel|delete|purge-cache>.
 
 === void project bogus-command --json (exit 1)
 --- stderr
-{"error":"invalid_command","message":"project: Usage: void project <status|link|list|token|team|zero-trust|security|logs|analytics|requests|rollback|preview|cancel|delete|purge-cache>."}
+{"error":"invalid_command","message":"project: Usage: void project <status|link|list|token|team|zero-trust|security|durable-objects|logs|analytics|requests|rollback|preview|cancel|delete|purge-cache>."}
 
 === void secret --json (exit 1)
 --- stderr
@@ -950,6 +951,14 @@
 {"error":"invalid_command","message":"project: Unknown option '--bogus-option'."}
 
 === void project security open --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: Unknown option '--bogus-option'."}
+
+=== void project durable-objects list --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: Unknown option '--bogus-option'."}
+
+=== void project durable-objects delete --bogus-option --json (exit 1)
 --- stderr
 {"error":"invalid_command","message":"project: Unknown option '--bogus-option'."}
 
