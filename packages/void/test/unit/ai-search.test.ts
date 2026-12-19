@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vite-plus/test';
+import { describe, expect, it, onTestFinished, vi } from 'vite-plus/test';
 import { deleteSearchItems, openSearchInstance } from '../../src/runtime/ai-search/index.ts';
 
 type Item = { id: string; key: string };
@@ -59,6 +59,25 @@ describe('deleteSearchItems()', () => {
       deleted: 20,
       done: true,
     });
+  });
+
+  it('waits and tries again when Cloudflare limits the rate', async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
+    const { items, instance } = reorderingInstance(names(30, 'thread'), 0);
+    const remove = instance.items.delete;
+    let refusals = 12;
+    instance.items.delete = async (id) => {
+      if (refusals > 0) {
+        refusals -= 1;
+        throw new Error('AiSearchError: You are being rate limited.');
+      }
+      await remove(id);
+    };
+    const result = deleteSearchItems(instance, { prefix: 'thread/' });
+    await vi.runAllTimersAsync();
+    expect(await result).toEqual({ deleted: 30, done: true });
+    expect(items).toEqual([]);
   });
 
   it('refuses an empty prefix, which would delete everything', async () => {

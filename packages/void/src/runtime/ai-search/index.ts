@@ -1,9 +1,11 @@
-import { mapPool, sleep } from '@void/deploy-core/async';
+import { mapPool, retry, sleep } from '@void/deploy-core/async';
 
 /** The most items one `deleteSearchItems()` call deletes. Each takes a Worker subrequest. */
 const MAX_DELETES_PER_CALL = 500;
 /** Cloudflare takes about two seconds to delete an item. */
 const DELETES_AT_ONCE = 10;
+/** Waits after Cloudflare limits the rate, which it does at about nine changes a second. */
+const RATE_LIMIT_DELAYS_MS = [1000, 2000, 4000, 8000];
 /** The most items Cloudflare lists at once. */
 const LIST_PAGE_SIZE = 50;
 
@@ -76,6 +78,13 @@ export async function openSearchInstance(
   return instance;
 }
 
+function whileRateLimited<T>(call: () => Promise<T>): Promise<T> {
+  return retry(call, {
+    delays: RATE_LIMIT_DELAYS_MS,
+    retryOn: (error) => /rate.?limited|overloaded/i.test(String(error)),
+  });
+}
+
 /**
  * One pass over the items whose names start with `prefix`, up to `limit`. It can skip an item:
  * Cloudflare reorders the list while items finish indexing, which moves some between pages.
@@ -87,11 +96,9 @@ async function listItemIds(
 ): Promise<Set<string>> {
   const ids = new Set<string>();
   for (let page = 1; ids.size < limit; page++) {
-    const { result } = await instance.items.list({
-      page,
-      per_page: LIST_PAGE_SIZE,
-      search: prefix,
-    });
+    const { result } = await whileRateLimited(() =>
+      instance.items.list({ page, per_page: LIST_PAGE_SIZE, search: prefix }),
+    );
     // Cloudflare matches the text anywhere in a name and ignores case.
     for (const item of result) {
       if (item.key.startsWith(prefix) && ids.size < limit) {
@@ -130,7 +137,7 @@ export async function deleteSearchItems(
       ids,
       async (id) => {
         try {
-          await instance.items.delete(id);
+          await whileRateLimited(() => instance.items.delete(id));
         } catch (error) {
           // Deleted by another call since it was listed.
           if (!String(error).includes('item_not_found')) {

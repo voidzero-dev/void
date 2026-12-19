@@ -64,7 +64,7 @@ export const POST = defineHandler(async (c) => {
 
 Names can have up to 128 characters. Uploading the same name again replaces the item, which is also how you change its metadata. Send every metadata value as a string, such as `String(count)`: Cloudflare refuses numbers and booleans, even for a `number` field.
 
-Cloudflare indexes in the background and limits how fast you can add items. Upload from a [queue](./queues.md) when many arrive at once, so a refused upload is retried.
+Cloudflare indexes in the background and limits how fast you can add items. When we measured, one index refused more than about nine uploads a second with `You are being rate limited.` Upload from a [queue](./queues.md) when many arrive at once, so a refused upload is retried.
 
 ## Search what someone may read {#search}
 
