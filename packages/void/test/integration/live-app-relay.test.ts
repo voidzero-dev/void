@@ -650,22 +650,24 @@ describe('live subscriptions between two built apps', () => {
     onTestFinished(() => route('current').then(() => {}));
     const start = (await stats()).attempts;
     // Alice's record check is one call, and the refused relay at least one more.
-    await openTab(inboxUrl.href, ALICE).subscribe('dashboard:Person:refused');
+    const first = await openTab(inboxUrl.href, ALICE).subscribe('dashboard:Person:refused');
     await waitFor(stats, (s) => s.attempts > start + 1, 'the refused relay');
     await delay(500);
     const refused = (await stats()).attempts;
     await delay(6000);
     expect((await stats()).attempts).toBe(refused);
-    // The dashboard allows the inbox again; the next tab's subscribe opens the relay.
+    // The dashboard allows the inbox again; the next tab's subscribe opens the relay, for the tab
+    // that stayed too, which hears that it may have missed events.
     expect(await route('current')).toBe('current');
     const second = await openTab(inboxUrl.href, ALICE).subscribe('dashboard:Person:refused');
     await waitFor(stats, (s) => s.open >= 1, 'the relay to open again');
     expect(await publish('Person:refused', { name: 'back' })).toBe('published');
     await waitFor(
-      () => second.events.length,
-      (n) => n === 1,
-      'the event',
+      () => [first.events.length, second.events.length],
+      (counts) => counts.every((n) => n === 1),
+      'the event in both tabs',
     );
+    expect(first.statuses).toContainEqual({ state: 'live', missed: true });
   }, 60_000);
 
   it('keeps a refused relay stopped after its topic object restarts', async () => {
