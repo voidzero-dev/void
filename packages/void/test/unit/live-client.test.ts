@@ -1009,6 +1009,42 @@ describe('connectLiveStream status, retries and hidden tabs', () => {
     expect(after.retryAt - Date.now()).toBeLessThanOrEqual(1200);
   });
 
+  it('reports a plain-text 403 on a control request as a refusal', async () => {
+    // A proxy or the app's own middleware turns the request away before the stream route runs.
+    const fetchMock = vi.fn(async () => new Response('Forbidden by policy', { status: 403 }));
+    const statuses: Array<LiveSubscriptionStatus> = [];
+    const live = openLive(fetchMock);
+    const subscribed = live.subscribe({
+      id: 'card',
+      topic: 'post:1',
+      onStatus: (status) => statuses.push(status),
+    });
+    await emitOpen();
+    await expect(subscribed).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'live: the control request was refused with 403: Forbidden by policy',
+    });
+    expect(statuses.at(-1)).toMatchObject({ state: 'refused', error: { code: 'FORBIDDEN' } });
+  });
+
+  it('retries a control request answered with a plain-text server error', async () => {
+    const fetchMock = vi.fn(async () => new Response('Bad gateway', { status: 502 }));
+    const statuses: Array<LiveSubscriptionStatus> = [];
+    const live = openLive(fetchMock);
+    void live
+      .subscribe({ id: 'card', topic: 'post:1', onStatus: (status) => statuses.push(status) })
+      .catch(() => {});
+    await emitOpen();
+    await flushMicrotasks(20);
+    expect(statuses.at(-1)).toMatchObject({
+      state: 'retrying',
+      error: {
+        code: 'INTERNAL_ERROR',
+        message: 'live: the control request answered 502: Bad gateway',
+      },
+    });
+  });
+
   it('restores more subscriptions than one control request may carry', async () => {
     vi.useFakeTimers();
     const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {

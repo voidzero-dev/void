@@ -100,13 +100,25 @@ export function connectLiveStream(
       } satisfies LiveControlRequest),
       signal: stream?.signal,
     });
-    const result = await response.json<LiveControlResponse>();
-    if (!response.ok || !result.accepted) {
-      throw result.accepted
-        ? new LiveSubscriptionError('INTERNAL_ERROR', response.statusText)
-        : new LiveSubscriptionError(result.error.code, result.error.message);
+    const text = await response.text();
+    const result = parseControlResponse(text);
+    if (response.ok && result?.accepted) {
+      return result.results;
     }
-    return result.results;
+    if (result?.accepted === false) {
+      throw new LiveSubscriptionError(result.error.code, result.error.message);
+    }
+    // Something in front of the stream route answered, such as a proxy or the app's middleware.
+    const detail = text.trim() ? `: ${text.trim().slice(0, 200)}` : '';
+    throw response.status === 401 || response.status === 403
+      ? new LiveSubscriptionError(
+          'FORBIDDEN',
+          `live: the control request was refused with ${response.status}${detail}`,
+        )
+      : new LiveSubscriptionError(
+          'INTERNAL_ERROR',
+          `live: the control request answered ${response.status}${detail}`,
+        );
   };
 
   let reported: LiveConnectionStatus['state'] = 'closed';
@@ -161,4 +173,12 @@ export function connectLiveStream(
       subscriptions.subscribe(subscribeOptions as LiveSubscribeOptions),
     close: () => subscriptions.close(),
   };
+}
+
+function parseControlResponse(text: string): LiveControlResponse | null {
+  try {
+    return JSON.parse(text) as LiveControlResponse;
+  } catch {
+    return null;
+  }
 }
