@@ -110,6 +110,10 @@ Before advertising AI Search on a release that changes it, verify on a disposabl
 - With a runtime token that has no AI Search access, confirm the upgrade preflight stops and names **Account → AI Search → Write**. The preflight only lists namespaces and service tokens, so a read-only token can pass. Verify Write access by deploying a new project and deleting it.
 - Confirm the upgrade refuses an account with an AI Search service token.
 
+## Dynamic Workers
+
+With the outbound network policy on, deploy a project that loads a Dynamic Worker without `globalOutbound`. Confirm its `fetch()` to a denied host gets a `403`. Cloudflare doesn't document that an outbound Worker covers loaded code, so check it again on each release that changes either.
+
 ## Analytics Engine
 
 Before advertising Analytics Engine on a release that changes it, verify on a disposable platform with `void platform upgrade --analytics-engine`:
