@@ -9,6 +9,7 @@ import { mkdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { dirname, join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { VoidHeader } from '@void/edge';
 import { SignJWT, exportJWK, generateKeyPair } from 'jose';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
@@ -112,6 +113,22 @@ export const POST = defineHandler((c) => c.json({ submitted: true }));
     'routes/api/auth/[...rest].ts': `export const allowApps = ['dashboard'];\n${report}`,
     // A password sign-up or sign-in through Better Auth's server API, which the Access plugin's
     // 404 for its other endpoints doesn't cover, as an app with its own sign-in form would call it.
+    // Takes Better Auth's lock on cleaning up an account, as a request still cleaning it up holds
+    // it, or as one that stopped partway leaves it.
+    'routes/api/hold-cleanup.ts': `import { defineHandler } from 'void';
+import { getAuth } from 'void/auth';
+export const POST = defineHandler(async (c) => {
+  const { email } = await c.req.json();
+  const context = await getAuth(c).$context;
+  const { user } = await context.internalAdapter.findUserByEmail(email);
+  const reserved = await context.internalAdapter.reserveVerificationValue({
+    identifier: 'revoke-unproven-account-access:' + user.id,
+    value: user.id,
+    expiresAt: new Date(Date.now() + 5000),
+  });
+  return c.json({ reserved });
+});
+`,
     'routes/api/password.ts': `import { defineHandler } from 'void';
 import { getAuth } from 'void/auth';
 export const POST = defineHandler(async (c) => {
@@ -574,4 +591,45 @@ describe('appCallUsers on a built Worker', () => {
       expect((await reportFrom(call, app)).user).toBe(UNVERIFIED);
     },
   );
+
+  /** Takes Better Auth's cleanup lock on the account with `email`. */
+  async function holdCleanup(app: TestApp, email: string): Promise<void> {
+    const hold = await app.fetch('/api/hold-cleanup', {
+      method: 'POST',
+      body: JSON.stringify({ email }),
+    });
+    expect(await hold.json()).toEqual({ reserved: true });
+  }
+
+  // While the lock is held, Better Auth waits up to 2 seconds for it, then returns the user as it
+  // finds it, which can still be unverified.
+  it('signs nobody in while another request holds the cleanup', async () => {
+    await using app = await start('existing');
+    const signUp = await password(app, 'sign-up', UNVERIFIED);
+    await holdCleanup(app, UNVERIFIED);
+    const visit = await app.fetch('/api/private', {
+      headers: { 'cf-access-jwt-assertion': await accessToken(UNVERIFIED) },
+    });
+    expect((await reportFrom(visit, app)).user).toBeNull();
+    // The stranger's password and session are still there, so the account stays unverified.
+    expect(await usersWithEmail(app, UNVERIFIED)).toEqual([{ verified: false }]);
+    expect(await savedSessions(app, [signUp])).toEqual([signUp]);
+  }, 30_000);
+
+  it('signs nobody in to an account whose email changed while the cleanup was held', async () => {
+    await using app = await start('existing');
+    await password(app, 'sign-up', UNVERIFIED);
+    await holdCleanup(app, UNVERIFIED);
+    const visit = app.fetch('/api/private', {
+      headers: { 'cf-access-jwt-assertion': await accessToken(UNVERIFIED) },
+    });
+    await delay(500);
+    // As the stranger changing the account's email would.
+    await (app.env.DB as D1Database)
+      .prepare('update "user" set email = ? where email = ?')
+      .bind(STRANGER, UNVERIFIED)
+      .run();
+    expect((await reportFrom(await visit, app)).user).toBeNull();
+    expect(await usersWithEmail(app, STRANGER)).toEqual([{ verified: false }]);
+  }, 30_000);
 });
