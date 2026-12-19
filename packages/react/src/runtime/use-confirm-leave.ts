@@ -1,4 +1,4 @@
-import { useLayoutEffect, useState, useSyncExternalStore } from 'react';
+import { useEffect, useLayoutEffect, useState, useSyncExternalStore } from 'react';
 import { createLeaveGuard } from 'void/pages-client';
 import type { LeaveConfirmation } from 'void/pages-client';
 
@@ -21,7 +21,8 @@ export function useConfirmLeave(hasChanges: boolean): LeaveConfirmation {
       },
     };
   });
-  useLayoutEffect(() => {
+  // Suspense runs layout cleanups when it hides a page, whose text is still there to lose.
+  useEffect(() => {
     guard.mount();
     return guard.unmount;
   }, [guard]);

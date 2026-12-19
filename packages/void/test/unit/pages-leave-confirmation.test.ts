@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { createFormController, submitIslandForm } from '../../src/pages/form-controller.ts';
-import { confirmLeave, createLeaveGuard } from '../../src/pages/leave-confirmation.ts';
+import { allowUnload, confirmLeave, createLeaveGuard } from '../../src/pages/leave-confirmation.ts';
 import type { LeaveGuard } from '../../src/pages/leave-confirmation.ts';
 
 let guards: Array<LeaveGuard> = [];
@@ -50,6 +50,15 @@ describe('leave confirmation', () => {
     guard.unmount();
     expect(unlisten).toHaveBeenCalledWith('beforeunload', expect.any(Function));
     expect(browserAsks()).toBe(false);
+  });
+
+  it('still asks later when a load was allowed without changes', () => {
+    const state = { changed: false };
+    const guard = mountGuard(state);
+    allowUnload();
+    state.changed = true;
+    guard.update();
+    expect(browserAsks()).toBe(true);
   });
 
   it('ends the visit when the component that asks goes away', async () => {

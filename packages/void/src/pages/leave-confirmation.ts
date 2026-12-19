@@ -139,7 +139,8 @@ let unloadConfirmed = false;
 
 /** Lets the document load that follows go ahead without the browser asking. */
 export function allowUnload(): void {
-  unloadConfirmed = true;
+  // Without changes nothing would ask, and nothing would clear this before a later unload.
+  unloadConfirmed = hasUnsavedChanges();
 }
 
 function onBeforeUnload(event: BeforeUnloadEvent): void {

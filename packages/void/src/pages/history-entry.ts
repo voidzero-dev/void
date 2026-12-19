@@ -78,6 +78,8 @@ export function createHistoryTraversalGuard(options: {
   shownEntry(this: void): HistoryEntryPosition;
   mustAsk(this: void, url: string): boolean;
   confirmLeave(this: void): Promise<boolean>;
+  /** Called when a traversal is stopped, before the browser is back. */
+  onHeld(this: void): void;
   /** Called when the browser is back at the page on screen. */
   onReturned(this: void): void;
   /** Visits a destination whose history entry is gone. */
@@ -136,7 +138,9 @@ export function createHistoryTraversalGuard(options: {
       if (confirmed) {
         return 'confirmed';
       }
-      if (returning && isSameEntry(arrived, options.shownEntry())) {
+      // App code can replace the state of the entry on screen, and the index with it.
+      const unmarked = arrived.key === null && arrived.index === null;
+      if (returning && (unmarked || isSameEntry(arrived, options.shownEntry()))) {
         const { focused, ask: askAgain } = returning;
         if (focused instanceof HTMLElement && document.activeElement !== focused) {
           focused.focus({ preventScroll: true });
@@ -148,6 +152,7 @@ export function createHistoryTraversalGuard(options: {
       }
       // Another Back can arrive before the return does. The latest destination wins.
       if (options.mustAsk(url) && startReturn(() => void ask(arrived, url))) {
+        options.onHeld();
         return 'held';
       }
       endReturn();

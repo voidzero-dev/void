@@ -249,6 +249,16 @@ export type PageNavigationResource<Component = unknown> = {
   dispose(): void;
 };
 
+/** How the router stops Back and Forward while the page has unsaved changes. */
+export type PageTraversalGuard = {
+  /** Whether a traversal to `url` needs the visitor's answer first. */
+  mustAsk(this: void, url: string): boolean;
+  /** The traversal is stopped, and the browser is on its way back. */
+  onHeld(this: void): void;
+  /** The browser is back at the page on screen. */
+  onReturned(this: void): void;
+};
+
 export type PageNavigationEngine<Component = unknown> = {
   readonly prefetchScope: object;
   _hoverDelay: number;
@@ -268,11 +278,8 @@ export type PageNavigationEngine<Component = unknown> = {
   isPrefetched(url: string): boolean;
   /** The page a same-origin URL matches in the browser, or null. */
   matchPage(url: string): PageRouteMatch | null;
-  /** `mustAsk` decides whether a traversal to `url` needs the visitor's answer first. */
-  setPopStateHandler(
-    handler: (url: string, options: VisitOptions) => void,
-    mustAsk?: (url: string) => boolean,
-  ): void;
+  setPopStateHandler(handler: (url: string, options: VisitOptions) => void): void;
+  setTraversalGuard(guard: PageTraversalGuard): void;
   /** Returns the address bar to the page on screen when a back/forward visit won't render. */
   returnToShownEntry(): Promise<void>;
   start(this: void): void;
@@ -772,7 +779,7 @@ export async function createPageNavigationEngine<Component>(
   // URL the page data came from.
   let _currentUrl = _currentFetchUrl;
   let popStateHandler: ((url: string, options: VisitOptions) => void) | null = null;
-  let mustAskBeforeTraversal: ((url: string) => boolean) | undefined;
+  let pageTraversalGuard: PageTraversalGuard | null = null;
   let initialScroll: RestoredScroll = null;
   const initialUrl = window.location.pathname + window.location.search + window.location.hash;
   // What a page rendered from `clientProps` gets without a request: the shared data and
@@ -782,9 +789,13 @@ export async function createPageNavigationEngine<Component>(
   const scrollRestoration = createScrollRestoration(SCROLL_RESTORATION);
   const traversalGuard: HistoryTraversalGuard = createHistoryTraversalGuard({
     shownEntry: () => scrollRestoration.shownEntry,
-    mustAsk: (url) => mustAskBeforeTraversal?.(url) ?? false,
+    mustAsk: (url) => pageTraversalGuard?.mustAsk(url) ?? false,
     confirmLeave,
-    onReturned: () => scrollRestoration.commit(),
+    onHeld: () => pageTraversalGuard?.onHeld(),
+    onReturned() {
+      scrollRestoration.returned();
+      pageTraversalGuard?.onReturned();
+    },
     visit: (url) => popStateHandler?.(url, { _leaveConfirmed: true }),
   });
   // History entries that belong to the page on screen: the entry it rendered into, plus the
@@ -2627,9 +2638,12 @@ export async function createPageNavigationEngine<Component>(
 
     matchPage: matchRouteParams,
 
-    setPopStateHandler(handler, mustAsk) {
+    setPopStateHandler(handler) {
       popStateHandler = handler;
-      mustAskBeforeTraversal = mustAsk;
+    },
+
+    setTraversalGuard(guard) {
+      pageTraversalGuard = guard;
     },
 
     returnToShownEntry: () => traversalGuard.returnToShownEntry(),

@@ -895,31 +895,23 @@ export async function createVoidRouter<Component = unknown>(
     );
   }
 
-  /**
-   * The check just before a loaded page replaces the one on screen: a refresh redirected to
-   * sign-in, or text typed while the page was loading. Resolves false to drop the loaded page.
-   */
-  async function mayReplacePage(
-    resource: PageNavigationResource<Component>,
-    pageData: PageData,
-  ): Promise<boolean> {
-    const { options } = resource;
-    if (
-      mayLeaveWithoutAsking(options) ||
-      keepsPageInstance(shownPage.pageData, pageData, options.preserveState) ||
-      !hasUnsavedChanges()
-    ) {
-      return true;
+  /** The latest way out replaces a visit that is still loading, but never a save. */
+  function dropLoadingVisit(): PageNavigationResource<Component> | null {
+    const loading = activeNavigation;
+    if (!loading || loading.options._onActionResult) {
+      return null;
     }
-    // An open question belongs to a newer visit, which replaces this one. So does a visit
-    // that started while this one asked.
-    if (!isConfirmingLeave() && (await confirmLeave()) && activeNavigation === resource) {
-      return true;
-    }
-    if (options._popstate) {
+    rendering?.abort();
+    loading.abort();
+    return loading;
+  }
+
+  async function askBeforeVisit(): Promise<boolean> {
+    // A back/forward visit has already moved the address bar.
+    if (dropLoadingVisit()?.options._popstate) {
       await engine.returnToShownEntry();
     }
-    return false;
+    return confirmLeave();
   }
 
   async function applyNavigationResource(
@@ -953,11 +945,28 @@ export async function createVoidRouter<Component = unknown>(
       }
 
       const { pageData } = result;
-      if (!(await mayReplacePage(resource, pageData))) {
-        resource.dispose();
-        return undefined;
-      }
       const preserveState = resource.options.preserveState;
+      // The page can still be replaced without a question so far: a refresh redirected to
+      // sign-in, or text typed while this page was loading.
+      if (
+        !mayLeaveWithoutAsking(resource.options) &&
+        !keepsPageInstance(shownPage.pageData, pageData, preserveState) &&
+        hasUnsavedChanges()
+      ) {
+        // An open question belongs to a newer visit, which replaces this one.
+        if (isConfirmingLeave() || !(await confirmLeave())) {
+          resource.dispose();
+          if (resource.options._popstate) {
+            await engine.returnToShownEntry();
+          }
+          return undefined;
+        }
+        if (activeNavigation !== resource) {
+          // A visit that kept the page, such as a background refresh, ended this one meanwhile.
+          await router.visit(resource.url, { ...resource.options, _leaveConfirmed: true });
+          return undefined;
+        }
+      }
       // A retained form handles its own validation. A replacement page needs the
       // response errors because the submitting form unmounts.
       const page =
@@ -1130,7 +1139,7 @@ export async function createVoidRouter<Component = unknown>(
       }
       const target = normalizeUrl(resolveVisitInput(url, routeQuery, router.url, router.page?.pattern));
       if (mustAskBefore(target, options)) {
-        return confirmLeave().then((leave) =>
+        return askBeforeVisit().then((leave) =>
           leave ? router.visit(target, { ...options, _leaveConfirmed: true }) : undefined,
         );
       }
@@ -1174,12 +1183,18 @@ export async function createVoidRouter<Component = unknown>(
     },
   };
 
-  engine.setPopStateHandler(
-    (url, options) => {
-      void router.visit(pageRequestUrl(url), options);
+  engine.setPopStateHandler((url, options) => {
+    void router.visit(pageRequestUrl(url), options);
+  });
+  engine.setTraversalGuard({
+    mustAsk: (url) => mustAskBefore(url, {}),
+    onHeld: () => void dropLoadingVisit(),
+    onReturned() {
+      // A visit dropped on the way back settled while the address bar showed its destination.
+      const { url, params, query } = committedPage.pageData;
+      setRouteState(committedRouteUrl(url, currentUrl()), params ?? {}, query ?? {});
     },
-    (url) => mustAskBefore(url, {}),
-  );
+  });
 
   let initialUrlPending = initialRouteUrl !== routeUrl;
   function syncInitialUrl() {

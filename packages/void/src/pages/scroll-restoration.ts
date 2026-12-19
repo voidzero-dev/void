@@ -24,6 +24,8 @@ type ScrollRestoration = {
   writeHistory(url: string, replace: boolean): void;
   commit(): void;
   pop(state: unknown): RestoredScroll;
+  /** The browser is back at the page on screen, whose entry app code may have rewritten. */
+  returned(): void;
 };
 
 const STORAGE_PREFIX = 'void:scroll:';
@@ -159,7 +161,8 @@ export function createScrollRestoration(restore = true): ScrollRestoration {
           {
             ...(history.state as HistoryState),
             __voidScrollKey: renderedKey,
-            ...historyIndexState(0),
+            // An entry seen before without an index has no known place among the others.
+            ...historyIndexState(revisitedDocument() ? null : 0),
           },
           '',
         );
@@ -204,6 +207,22 @@ export function createScrollRestoration(restore = true): ScrollRestoration {
       ready = true;
     },
 
+    returned(): void {
+      if (readKey(history.state) !== renderedKey) {
+        history.replaceState(
+          {
+            ...(history.state as HistoryState),
+            __voidScrollKey: renderedKey,
+            ...historyIndexState(shownEntry.index),
+          },
+          '',
+        );
+      }
+      incomingKey = null;
+      incomingFragment = false;
+      showCurrentEntry();
+    },
+
     pop(rawState: unknown): RestoredScroll {
       save();
       const state = rawState as HistoryState;
@@ -219,7 +238,7 @@ export function createScrollRestoration(restore = true): ScrollRestoration {
             ...state,
             __voidScrollKey: key,
             // An entry the app pushed itself has no known place among the router's.
-            ...historyIndexState(isFragmentOf(renderedUrl) ? nextIndex() : null),
+            ...historyIndexState(newFragment && isFragmentOf(renderedUrl) ? nextIndex() : null),
           },
           '',
         );
