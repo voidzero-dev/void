@@ -318,6 +318,7 @@ export function voidPlugin(options?: {
       ? undefined
       : { root, scan: () => getNativeWorkerSourceFiles(application) },
     () => ({
+      auth: authEnabled,
       authContext: authEnabled || bindings.needsLive === true || application.websockets.length > 0,
       database: application.needsDatabase,
     }),
