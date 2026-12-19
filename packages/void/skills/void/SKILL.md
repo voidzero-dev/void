@@ -29,6 +29,8 @@ Choose the relevant page under that docs root.
   `app.env` again after each reset. Void doesn't migrate or reset external databases.
 - For per-request state, read `guide/request-state.md`. Use `requestLocal()` from `void`, not
   `authContext` or a new `AsyncLocalStorage`.
+- Global middleware and routes don't run for cron jobs or queue batches. Put their logging or
+  timing in the handler. See `guide/jobs.md#logging-and-timing`.
 - For work a response shouldn't wait for, use `waitUntil()` from `void`, which works on every
   target and in tests. See `guide/server-routing.md#background-work`.
 - For a Content Security Policy, set `csp` in `void.config.ts` and pass `useNonce()` to inline

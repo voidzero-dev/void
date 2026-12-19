@@ -63,6 +63,7 @@ AI requests use your platform’s account and allowance in both local and remote
 ## Limitations
 
 - **Network latency:** each binding call makes a network request, so responses may be slower than local development.
+- **Middleware and catch-all routes:** the deployed app's middleware and routes don't run for binding calls, but only with an updated project deployment. Without one, middleware that redirects signed-out visitors makes writes and D1 queries fail.
 - **R2 multipart uploads:** `createMultipartUpload()` and `resumeMultipartUpload()` are not supported in remote mode.
 - **R2 range and conditional reads:** in remote mode, `get()` ignores request headers passed as `range` or `onlyIf` and returns the whole object. For example, `get(key, { range: request.headers, onlyIf: request.headers })` returns the whole object when the request has a `Range` or `If-None-Match` header. `get()` throws when `range` or `onlyIf` is an object that asks for a byte range or a condition, such as `{ offset: 0, length: 100 }` or `{ etagMatches: etag }`.
 - **R2 conditional writes:** `put(..., { onlyIf })` requires an updated platform and project deployment. Failed preconditions return `null`.

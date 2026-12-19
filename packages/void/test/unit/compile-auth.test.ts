@@ -175,7 +175,6 @@ describe('compileRouteTable auth integration', () => {
       'runVoidAuthMigrations(__voidGetMigrationEnv(), __voidAuthOptions, __voidAuthMigrationSchema)',
     );
     expect(code).toContain('if (request.method === "POST" && pathname === "/__void/migrate")');
-    expect(code).toContain('app.post("/__void/migrate"');
   });
 
   it('aliases custom D1 binding names for internal sqlite migrations', () => {

@@ -659,7 +659,7 @@ function worker(overrides: Partial<Parameters<typeof createWorkerFetch>[0]> = {}
     withRawEnv: wrap,
     withRuntimeEnv: wrap,
     filterBindings: (env) => filterInternalBindings(env, ['__VOID_']),
-    internalRoute: async () => null,
+    internalRoute: async () => new Response(null, { status: 404 }),
     collectPrerenderPaths: async () => ['/page'],
     ...overrides,
   });
@@ -985,7 +985,7 @@ describe('typed Worker fetch execution', () => {
   });
   it('routes email receipts through the scoped callback before app middleware and preserves its response', async () => {
     const emailReceipt = vi.fn(async () => new Response('receipt', { status: 202 }));
-    const internalRoute = vi.fn(async () => null);
+    const internalRoute = vi.fn(async () => new Response(null, { status: 404 }));
     const response = await worker({ emailReceipt, internalRoute })(
       new Request('https://app.test/__void/email/receipt/v1', { method: 'POST' }),
       {},
@@ -2666,8 +2666,7 @@ describe('native HTTPS policy', () => {
     const fetch = worker({
       alwaysUseHttps: true,
       emailReceipt: async () => new Response('receipt', { status: 202 }),
-      internalRoute: async (request) =>
-        new URL(request.url).pathname === '/__void/migrate' ? new Response('migrated') : null,
+      internalRoute: async (_request, pathname) => new Response('internal ' + pathname),
     });
     const ready = await fetch(new Request('http://oxc.rs/__void/ready'), {}, context);
     expect(await ready.json()).toEqual({ ready: true });
@@ -2682,7 +2681,7 @@ describe('native HTTPS policy', () => {
       {},
       context,
     );
-    expect(await migrate.text()).toBe('migrated');
+    expect(await migrate.text()).toBe('internal /__void/migrate');
     const discovery = await fetch(
       new Request('http://oxc.rs/__void/prerender-paths', { method: 'POST' }),
       { __VOID_PRERENDER: '1' },
