@@ -156,7 +156,7 @@ export async function validateProdEnv(
   return { hasSchema: true, report };
 }
 
-export function formatEnvReport(report: EnvValidationReport): string {
+export function formatEnvReport(report: Pick<EnvValidationReport, 'missing' | 'invalid'>): string {
   const lines: Array<string> = [];
   if (report.missing.length > 0) {
     lines.push('Missing required env vars:');

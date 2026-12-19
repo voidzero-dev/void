@@ -9,8 +9,6 @@ import { pathExists } from '../../../../test/path-exists.ts';
 import { deployTimingsPath, readDeployHistory } from '../../src/cli/deploy-timings.ts';
 import { runDeploy } from '../../src/cli/deploy.ts';
 import { savePlatformConnection } from '../../src/cli/platform-registry.ts';
-import { string } from '../../src/runtime/env/helpers.ts';
-import { defineEnv } from '../../src/runtime/env/public.ts';
 import { captureOutput } from '../helpers/cli-command.ts';
 import {
   conflictScenario,
@@ -253,6 +251,25 @@ it('never publishes repository data or local secrets from a static output folder
   ]);
 });
 
+const runtimeEnvUrl = (file: string) =>
+  JSON.stringify(pathToFileURL(join(import.meta.dirname, '../../src/runtime/env', file)).href);
+const ENV_IMPORTS = [
+  `import { defineEnv } from ${runtimeEnvUrl('public.ts')};`,
+  `import { string, url } from ${runtimeEnvUrl('helpers.ts')};`,
+].join('\n');
+
+/** An env.ts that registers `schema`, an expression over `string()` and what `imports` adds. */
+function envFile(schema: string, imports = ''): string {
+  return `${ENV_IMPORTS}\n${imports}\nexport default defineEnv(${schema});\n`;
+}
+
+async function writeAppFiles(files: Record<string, string>): Promise<void> {
+  for (const [path, content] of Object.entries(files)) {
+    await mkdir(dirname(join(root, path)), { recursive: true });
+    await writeFile(join(root, path), content);
+  }
+}
+
 /** A Void app and an Astro app, with the output their builds leave behind. */
 const VOID_APP_FILES = {
   'package.json': '{"name":"pg-app"}',
@@ -270,18 +287,13 @@ it.each([
   { app: 'an Astro app', files: ASTRO_APP_FILES },
 ])('stops $app on a missing secret before it builds or sets up Hyperdrive', async ({ files }) => {
   const { fake } = await linkFakePlatform(successScenario());
-  // The fixture env.ts only has to exist: the test registers the schema with defineEnv.
-  defineEnv({ STRIPE_KEY: string() });
   const build = `node -e "require('node:fs').writeFileSync('built', '')"`;
-  for (const [path, content] of Object.entries({
+  await writeAppFiles({
     ...files,
     'void.config.ts': `export default ${JSON.stringify({ database: 'pg', inference: { build } })};`,
-    'env.ts': 'export default {};\n',
+    'env.ts': envFile('{ STRIPE_KEY: string() }'),
     'routes/index.ts': "import 'void/db';\nexport const GET = () => 'ok';\n",
-  })) {
-    await mkdir(dirname(join(root, path)), { recursive: true });
-    await writeFile(join(root, path), content);
-  }
+  });
 
   await expect(runDeploy(root)).rejects.toThrow('env.ts schema is not satisfied');
 
@@ -295,37 +307,84 @@ it.each([
   expect(fake.requests).not.toContain(`POST /projects/${fake.projectId}/database`);
 });
 
-/** An env.ts that requires STRIPE_KEY, or gives it a default. */
-function stripeKeyEnv(defaulted: boolean): string {
-  const runtime = (file: string) =>
-    JSON.stringify(pathToFileURL(join(import.meta.dirname, '../../src/runtime/env', file)).href);
-  return [
-    `import { defineEnv } from ${runtime('public.ts')};`,
-    `import { string } from ${runtime('helpers.ts')};`,
-    `export default defineEnv({ STRIPE_KEY: ${defaulted ? "string().default('dev')" : 'string()'} });`,
-  ].join('\n');
-}
-
 it.each([
-  { app: 'a Void app', change: 'generates env.ts', files: VOID_APP_FILES },
-  { app: 'an Astro app', change: 'generates env.ts', files: ASTRO_APP_FILES },
-  { app: 'a Void app', change: 'makes a defaulted key required', files: VOID_APP_FILES },
-  { app: 'an Astro app', change: 'makes a defaulted key required', files: ASTRO_APP_FILES },
-])(
+  {
+    problem: 'a client value the build shell lacks',
+    env: envFile('{ VITE_TITLE: string() }'),
+    printed: 'Env validation failed:\n  Missing required env vars:\n    • VITE_TITLE\n',
+    thrown: 'deploy: Aborting because env.ts schema is not satisfied.',
+  },
+  {
+    problem: 'an invalid client value',
+    env: envFile('{ VITE_API: url() }'),
+    printed:
+      'Env validation failed:\n  Invalid env vars:\n    • VITE_API: Expected a valid URL, got "<redacted>"\n',
+    thrown: 'deploy: Aborting because env.ts schema is not satisfied.',
+  },
+  {
+    problem: 'a server key in worker.vars',
+    env: envFile('{ PUBLIC_MODE: string() }'),
+    printed: '',
+    thrown: 'env: Server env keys cannot be Worker plaintext vars: PUBLIC_MODE.',
+  },
+  {
+    problem: 'an env.ts that throws',
+    env: "throw new Error('No region is set');\n",
+    printed: '',
+    thrown: "env.ts': 'No region is set'.",
+  },
+])('stops on $problem before the build', async ({ env, printed, thrown }) => {
+  await linkFakePlatform(successScenario());
+  vi.stubEnv('VITE_TITLE', undefined);
+  vi.stubEnv('VITE_API', 'not a url');
+  await writeAppFiles({
+    ...VOID_APP_FILES,
+    'env.ts': env,
+    'void.config.ts': `export default ${JSON.stringify({
+      worker: { vars: { PUBLIC_MODE: 'on' } },
+      inference: { build: `node -e "require('node:fs').writeFileSync('built', '')"` },
+    })};`,
+  });
+
+  await expect(runDeploy(root)).rejects.toThrow(thrown);
+
+  expect(stripVTControlCharacters(output.errors())).toContain(printed);
+  expect(await pathExists(join(root, 'built'))).toBe(false);
+});
+
+const CHANGED_BY_BUILD = {
+  'generates env.ts': { target: 'env.ts', before: {}, after: envFile('{ STRIPE_KEY: string() }') },
+  'makes a defaulted key required': {
+    target: 'env.ts',
+    before: { 'env.ts': envFile("{ STRIPE_KEY: string().default('dev') }") },
+    after: envFile('{ STRIPE_KEY: string() }'),
+  },
+  'removes a default from a file env.ts imports': {
+    target: 'generated.ts',
+    before: {
+      'env.ts': envFile('fields', "import { fields } from './generated.ts';"),
+      'generated.ts': `${ENV_IMPORTS}\nexport const fields = { STRIPE_KEY: string().default('dev') };\n`,
+    },
+    after: `${ENV_IMPORTS}\nexport const fields = { STRIPE_KEY: string() };\n`,
+  },
+};
+
+it.each(
+  Object.entries(CHANGED_BY_BUILD).flatMap(([change, files]) => [
+    { app: 'a Void app', change, appFiles: VOID_APP_FILES, ...files },
+    { app: 'an Astro app', change, appFiles: ASTRO_APP_FILES, ...files },
+  ]),
+)(
   'stops $app before the upload when its build $change and a secret is missing',
-  async ({ change, files }) => {
+  async ({ appFiles, target, before, after }) => {
     const { fake } = await linkFakePlatform(successScenario());
-    const generated = change === 'generates env.ts';
-    await writeFile(join(root, 'build-env.ts'), stripeKeyEnv(false));
-    const build = `node -e "require('node:fs').copyFileSync('build-env.ts', 'env.ts')"`;
-    for (const [path, content] of Object.entries({
-      ...files,
+    const build = `node -e "require('node:fs').copyFileSync('from-build.ts', '${target}')"`;
+    await writeAppFiles({
+      ...appFiles,
+      ...before,
+      'from-build.ts': after,
       'void.config.ts': `export default ${JSON.stringify({ inference: { build } })};`,
-      ...(!generated && { 'env.ts': stripeKeyEnv(true) }),
-    })) {
-      await mkdir(dirname(join(root, path)), { recursive: true });
-      await writeFile(join(root, path), content);
-    }
+    });
 
     await expect(runDeploy(root)).rejects.toThrow('env.ts schema is not satisfied');
 
@@ -340,10 +399,10 @@ it.each([
 
 /** A static-output app with a stand-in for its built Worker, which has no extra paths to prerender. */
 async function writeStaticOutputApp(files: Record<string, string> = {}): Promise<void> {
-  for (const [path, content] of Object.entries({
+  await writeAppFiles({
     'package.json': '{"name":"static-app"}',
     'void.config.ts': `export default ${JSON.stringify({ output: 'static', database: 'pg' })};`,
-    'env.ts': 'export default {};\n',
+    'env.ts': envFile('{ STRIPE_KEY: string() }'),
     'pages/index.vue': '<template><p>Home</p></template>\n',
     'dist/ssr/index.js': 'export default { fetch() { return Response.json({ paths: [] }); } };',
     'dist/ssr/wrangler.json': JSON.stringify({
@@ -354,16 +413,12 @@ async function writeStaticOutputApp(files: Record<string, string> = {}): Promise
     'dist/client/index.html': '<h1>Home</h1>',
     'dist/client/404.html': '<h1>Not found</h1>',
     ...files,
-  })) {
-    await mkdir(dirname(join(root, path)), { recursive: true });
-    await writeFile(join(root, path), content);
-  }
+  });
 }
 
 it('deploys a fully prerendered static-output app without checking Worker secrets', async () => {
   const { fake } = await linkFakePlatform(successScenario());
   // No Worker ships, so a required server key has nothing to configure.
-  defineEnv({ STRIPE_KEY: string() });
   await writeStaticOutputApp();
 
   await runDeploy(root, { skipBuild: true });
@@ -375,7 +430,6 @@ it('deploys a fully prerendered static-output app without checking Worker secret
 
 it('stops a static-output app with a Worker on a missing secret before it sets up Hyperdrive', async () => {
   const { fake } = await linkFakePlatform(successScenario());
-  defineEnv({ STRIPE_KEY: string() });
   // The API route keeps the Worker.
   await writeStaticOutputApp({
     'routes/api/notes.ts': "import 'void/db';\nexport const GET = () => 'ok';\n",

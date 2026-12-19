@@ -59,7 +59,7 @@ import { bindingEntriesForField } from './wrangler.ts';
 
 /**
  * Derive the env schema's server and required key names in an isolated subprocess, so project
- * code never runs in the credentialed parent. Loaded lazily to keep it out of managed deploys.
+ * code never runs in the credentialed parent.
  */
 export async function resolveEnvSchemaFactsDefault(
   input: EnvSchemaProbeInput,
