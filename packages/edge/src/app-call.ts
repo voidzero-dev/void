@@ -92,13 +92,22 @@ export type DeliveredAppCall = Readonly<{
 }>;
 
 /**
- * Deletes the headers that name a client from an app call's request. The caller is another app,
- * not a client, so the callee mustn't read an address the caller chose as its client's.
+ * Deletes what a caller could send as if it were the callee's own client from an app call's
+ * request: a client address, a cookie (a session with the callee) and Cloudflare Access headers
+ * (a login). The caller is another app, so the callee must read none of them as its client's.
+ * Dispatch, the native `VoidAppCall` entrypoint and `void dev` all strip with this. The person a
+ * call is for travels in `Void-Caller-*`, which only a Void hop sets.
  */
-export function stripAppCallClientHeaders(headers: Headers): void {
+export function stripAppCallRequestHeaders(headers: Headers): void {
   headers.delete('CF-Connecting-IP');
   headers.delete('X-Forwarded-For');
   headers.delete('X-Real-IP');
+  headers.delete('Cookie');
+  // Collected first: deleting while iterating Headers skips entries.
+  const access = [...headers.keys()].filter((name) => name.startsWith('cf-access-'));
+  for (const name of access) {
+    headers.delete(name);
+  }
 }
 
 /** Sets the `Void-Caller-*` headers for a call. Strip client copies first. */

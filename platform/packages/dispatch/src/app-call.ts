@@ -13,7 +13,7 @@ import {
   PERSON_GRANT_TTL_SECONDS,
   readAppCallDepth,
   setAppCallHeaders,
-  stripAppCallClientHeaders,
+  stripAppCallRequestHeaders,
 } from '@void/edge/app-call';
 import type {
   AppCallBindingProps,
@@ -194,13 +194,7 @@ export async function deliverAppCall(
       // Nothing the caller sends can look like a browser session, an Access login, a client's
       // address, or a header a Void hop asserts. The caller set `cf` itself, so it's dropped too.
       stripAtVoidEdge(headers, 'request');
-      stripAppCallClientHeaders(headers);
-      headers.delete('Cookie');
-      // Collected first: deleting while iterating Headers skips entries.
-      const access = [...headers.keys()].filter((name) => name.startsWith('cf-access-'));
-      for (const name of access) {
-        headers.delete(name);
-      }
+      stripAppCallRequestHeaders(headers);
     },
     false,
   );
