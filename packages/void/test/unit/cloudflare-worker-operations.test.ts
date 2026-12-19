@@ -588,6 +588,34 @@ describe('uploads', () => {
     }
   });
 
+  it('uploads the scope of a rate limiter', async () => {
+    const limiter = { namespace_id: '1001', simple: { limit: 10, period: 60 } };
+    const prepared = await output({
+      ratelimits: [
+        { name: 'LIMITER', ...limiter },
+        { name: 'GLOBAL_LIMITER', ...limiter, scope: 'global' },
+      ],
+    });
+    try {
+      const { result, requests } = run(
+        uploadRoute(),
+        { type: 'versions.upload', ...target, message: 'void:metadata' },
+        prepared,
+      );
+      expect((await result).status).toBe(0);
+      const bindings = uploadBody(requests).body.bindings;
+      expect(bindings).toContainEqual({ type: 'ratelimit', name: 'LIMITER', ...limiter });
+      expect(bindings).toContainEqual({
+        type: 'ratelimit',
+        name: 'GLOBAL_LIMITER',
+        ...limiter,
+        scope: 'global',
+      });
+    } finally {
+      await prepared.dispose();
+    }
+  });
+
   describe('AI Search namespaces', () => {
     const NAMESPACES = `/accounts/${ACCOUNT}/ai-search/namespaces`;
     const missing = () => cloudflareApiFailure(404, 7063, 'namespace_not_found');
