@@ -130,15 +130,19 @@ export class LiveCallerSlots {
     return sweep.running ?? Promise.resolve();
   }
 
-  /** Asks the connections holding `held` which of them are gone, and forgets those. */
+  /**
+   * Asks the connections holding `held` which of them are gone, and forgets those. A connection
+   * that reconnected meanwhile put a new entry under its key, which the answer isn't about.
+   */
   private async dropStale<Row extends AppConnectionSlot | SubscriberRow>(
     held: Map<string, Row>,
     body: (rows: Array<Row>) => StaleCheckRequest,
   ): Promise<void> {
+    const checked = new Map(held);
     const stale: Array<string> = [];
     await fanOutToConnections(
       this.env,
-      [...held],
+      checked,
       '/check',
       body,
       STALE_CHECK_TIMEOUT_MS,
@@ -147,11 +151,12 @@ export class LiveCallerSlots {
         return false;
       },
     );
-    for (const key of stale) {
+    const gone = stale.filter((key) => held.get(key) === checked.get(key));
+    for (const key of gone) {
       held.delete(key);
     }
-    if (stale.length > 0) {
-      await this.state.storage.delete(stale);
+    if (gone.length > 0) {
+      await this.state.storage.delete(gone);
     }
   }
 

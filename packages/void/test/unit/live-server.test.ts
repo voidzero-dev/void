@@ -1301,6 +1301,52 @@ describe('live Durable Object runtime', () => {
     expect(checks).toEqual(['live:app:connection:connection-held']);
   });
 
+  it('keeps the slot of a connection that reconnects while its old stream is being checked', async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let answered!: () => void;
+    const checked = new Promise<void>((resolve) => {
+      answered = resolve;
+    });
+    let hold = true;
+    const lost = 'live:app:connection:connection-lost';
+    const harness = createHarness({
+      fetch(name, request) {
+        if (!hold || name !== lost || new URL(request.url).pathname !== '/check') {
+          return undefined;
+        }
+        hold = false;
+        return (async () => {
+          const response = await harness.stub(name).fetch(request);
+          expect(response.status).toBe(410);
+          answered();
+          await held;
+          return response;
+        })();
+      },
+    });
+    const terms = { ...APP_CALL_TERMS, maxConnections: 2 };
+    const connect = (connectionId: string) =>
+      harness
+        .stub(`live:app:connection:${connectionId}`)
+        .fetch(jsonRequest('/connect', appCallMessage(connectionId, terms)));
+    await openAppConnection(harness, 'connection-lost', terms);
+    await openAppConnection(harness, 'connection-open', terms);
+    // The object loses its memory and stream, so a check on the old stream answers that it's gone.
+    harness.restart(lost);
+    const third = connect('connection-third');
+    await checked;
+    // The same connection comes back before that answer arrives, and takes over its slot.
+    await openAppConnection(harness, 'connection-lost', terms);
+    release();
+    expect((await third).status).toBe(409);
+    // The slot is still in storage too, for when the counting object restarts.
+    harness.restart('live:app:caller:inbox');
+    expect((await connect('connection-third')).status).toBe(409);
+  });
+
   it("asks a calling app's connections once for a burst of subscribes at its limit", async () => {
     const checks: Array<string> = [];
     const harness = createHarness({ fetch: countChecks(checks) });
