@@ -632,4 +632,27 @@ describe('appCallUsers on a built Worker', () => {
     expect((await reportFrom(await visit, app)).user).toBeNull();
     expect(await usersWithEmail(app, STRANGER)).toEqual([{ verified: false }]);
   }, 30_000);
+
+  it('signs nobody in to an account that a held cleanup hands back verified for another email', async () => {
+    await using app = await start('existing');
+    await password(app, 'sign-up', UNVERIFIED);
+    await holdCleanup(app, UNVERIFIED);
+    const visit = app.fetch('/api/private', {
+      headers: { 'cf-access-jwt-assertion': await accessToken(UNVERIFIED) },
+    });
+    await delay(500);
+    // As an app's own change-email flow would once the stranger confirms their own address, and
+    // then as the request holding the lock would on finishing.
+    const database = app.env.DB as D1Database;
+    const { verified } = await userColumns(database);
+    await database
+      .prepare(`update "user" set email = ?, "${verified}" = 1 where email = ?`)
+      .bind(STRANGER, UNVERIFIED)
+      .run();
+    await database
+      .prepare("delete from verification where identifier like 'revoke-unproven-account-access:%'")
+      .run();
+    expect((await reportFrom(await visit, app)).user).toBeNull();
+    expect(await usersWithEmail(app, STRANGER)).toEqual([{ verified: true }]);
+  }, 30_000);
 });
