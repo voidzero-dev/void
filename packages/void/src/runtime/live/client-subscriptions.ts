@@ -9,7 +9,9 @@ import type {
 
 /**
  * Where a subscription stands. `live` carries `missed`: whether the topic published while this
- * subscription wasn't live, after a reconnect or a hidden tab. It's always false the first time.
+ * subscription wasn't live, after a reconnect or a hidden tab, or whether a relayed topic can't
+ * tell. A topic of this app is never `missed` the first time. A relayed one can be, since its
+ * relay opens after its first subscriber.
  */
 export type LiveSubscriptionStatus =
   | { state: 'connecting' }

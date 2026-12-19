@@ -52,22 +52,15 @@ const dashboardLive = `import { getAccessIdentity, getCaller } from 'void';
 import { __setLiveAppCallLimits, defineLiveStream } from 'void/live';
 
 export const stats = { connects: 0, subscribes: [], reads: [] };
-let held = null;
+let held = false;
 /** What the middleware answers the inbox on '/live', as { status, method }. */
 export let denial = null;
 
 export function control(body) {
   if (body.limits) __setLiveAppCallLimits(body.limits);
   if ('deny' in body) denial = body.deny;
-  if (body.hold) {
-    let release;
-    const promise = new Promise((resolve) => (release = resolve));
-    held = { promise, release };
-  }
-  if (body.release && held) {
-    held.release();
-    held = null;
-  }
+  if (body.hold) held = true;
+  if (body.release) held = false;
 }
 
 export const live = defineLiveStream({
@@ -75,7 +68,8 @@ export const live = defineLiveStream({
   async onConnect() {
     if (getCaller()) {
       stats.connects++;
-      if (held) await held.promise;
+      // Waits on its own timer: workerd cancels a request that only waits for another one's promise.
+      while (held) await scheduler.wait(20);
     }
   },
   async onSubscribe(ctx) {
@@ -681,6 +675,39 @@ describe('live subscriptions between two built apps', () => {
         events.length === 1 || statuses.some((status) => status.state === 'live' && status.missed),
       'the event, or the tab to report missed',
     );
+  }, 60_000);
+
+  it('tells every tab that waited for the relay to open once, and a later tab nothing', async () => {
+    const { connects } = JSON.parse(await control({ hold: true })) as { connects: number };
+    onTestFinished(async () => {
+      await control({ release: true });
+    });
+    const topic = 'dashboard:Person:org:waiting';
+    const first = await openTab(inboxUrl.href, ALICE).subscribe(topic);
+    await waitFor(stats, (s) => s.connects > connects, 'the relay to connect');
+    // The relay is still opening, so this tab has the same gap.
+    const second = await openTab(inboxUrl.href, ALICE).subscribe(topic);
+    await control({ release: true });
+    const missed = (tab: typeof first) =>
+      tab.statuses.filter((status) => status.state === 'live' && status.missed).length;
+    await waitFor(
+      () => [missed(first), missed(second)],
+      (counts) => counts.every((n) => n > 0),
+      'both tabs to report missed',
+    );
+
+    const late = await openTab(inboxUrl.href, ALICE).subscribe(topic);
+    expect(await publish('Person:org:waiting', { name: 'Ada' })).toBe('published');
+    // A notice would come before this event, on the same stream.
+    await waitFor(
+      () => [first, second, late].map((tab) => tab.events.length),
+      (counts) => counts.every((n) => n === 1),
+      'the event in every tab',
+    );
+    expect([first, second, late].map(missed)).toEqual([1, 1, 0]);
+    expect((await stats()).connects).toBe(connects + 1);
+    await Promise.all([first, second, late].map((tab) => tab.unsubscribe()));
+    await waitFor(stats, (s) => s.open === 0, 'the upstream to close');
   }, 60_000);
 
   it('tells a returning tab it missed events when another tab opened the relay meanwhile', async () => {
