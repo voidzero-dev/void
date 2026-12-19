@@ -11,13 +11,25 @@ const NUXT_CLI = /(?:^|[\\/])nux[ti](?:\.m?js)?(?:@\S+)?$/;
  * is not listed reads as a directory, and gets the manual step.
  */
 const NUXT_VALUE_OPTIONS = new Set([
+  '--checker',
   '--dotenv',
   '--envName',
   '--host',
   '-h',
+  '--https.cert',
+  '--https.domains',
+  '--https.key',
+  '--https.passphrase',
+  '--https.pfx',
+  '--https.validityDays',
   '--logLevel',
+  '--open.url',
   '--port',
   '-p',
+  '--profile',
+  '--publicURL',
+  '--sslCert',
+  '--sslKey',
 ]);
 
 /**

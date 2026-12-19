@@ -3674,7 +3674,16 @@ jobs:
         build:
           'nuxt prepare && nuxt build --dotenv .env --envName staging ' +
           '--host 0.0.0.0 -h localhost --logLevel silent --port 3000 -p 3001',
-        scripts: { generate: 'nuxt generate', static: 'nuxt build --prerender' },
+        scripts: {
+          dev:
+            'nuxt dev --https --https.cert cert.pem --https.key key.pem --https.pfx cert.pfx ' +
+            '--https.passphrase secret --https.validityDays 30 --https.domains localhost ' +
+            '--sslCert cert.pem --sslKey key.pem --open.url /admin --publicURL https://app.test ' +
+            '--profile verbose',
+          typecheck: 'nuxt typecheck --checker vue-tsc',
+          generate: 'nuxt generate',
+          static: 'nuxt build --prerender',
+        },
       });
       // A file in `layers` is no layer.
       await mkdir(join(root, 'layers'));

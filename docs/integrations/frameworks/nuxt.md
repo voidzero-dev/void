@@ -15,7 +15,7 @@ For any other config, and for an app without a config file, init prints the conf
 
 - The config has overrides such as `$production`, layers (`extends`, `theme`, or a folder in `layers/`), another root (`rootDir`, `workspaceDir`), or another bundler or server builder (`builder`, `server`).
 - A `compatibilityDate`, for Nuxt or in `nitro`, is before `2025-07-15` or in another form than `YYYY-MM-DD` or `latest`, or `nitro` sets `static`, `rootDir` or `output`.
-- A script passes Nuxt a directory, `--cwd`, `--target`, `--preset`, `--extends`, `NITRO_PRESET` or `COMPATIBILITY_DATE`, or the `build` script writes a static site with `nuxt generate` or `--prerender`.
+- A script passes Nuxt a directory, `--cwd`, `--target`, `--preset`, `--extends`, `NITRO_PRESET`, `SERVER_PRESET` or `COMPATIBILITY_DATE`, or the `build` script writes a static site with `nuxt generate` or `--prerender`.
 - The app depends on `nitro`, or a folder above it depends on `nitro` and the app does not declare `nitropack` itself. Nuxt then builds with Nitro 3.
 - The Nuxt release is not Nuxt 4, or the app’s Wrangler is not Wrangler 4. Init reads a version or a caret range in package.json, and prints the step for another range, a tag such as `latest` or a catalog entry.
 
