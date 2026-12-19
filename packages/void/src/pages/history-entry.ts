@@ -67,6 +67,8 @@ export type HistoryTraversalGuard = {
   arrive(url: string): HistoryArrival;
   /** Returns the address bar to the page on screen, for a traversal that is not completed. */
   returnToShownEntry(): Promise<void>;
+  /** A new history entry cancels a move the browser has not finished, without a `popstate`. */
+  interrupted(): void;
 };
 
 /**
@@ -130,33 +132,43 @@ export function createHistoryTraversalGuard(options: {
     }
   }
 
+  function arrive(url: string): HistoryArrival {
+    const arrived = currentHistoryEntry();
+    const confirmed = leavingFor !== null && isSameEntry(arrived, leavingFor);
+    leavingFor = null;
+    if (confirmed) {
+      return 'confirmed';
+    }
+    // App code can replace the state of the entry on screen, and the index with it.
+    const unmarked = arrived.key === null && arrived.index === null;
+    if (returning && (unmarked || isSameEntry(arrived, options.shownEntry()))) {
+      const { focused, ask: askAgain } = returning;
+      if (focused instanceof HTMLElement && document.activeElement !== focused) {
+        focused.focus({ preventScroll: true });
+      }
+      options.onReturned();
+      endReturn();
+      askAgain?.();
+      return 'held';
+    }
+    // Another Back can arrive before the return does. The latest destination wins.
+    if (options.mustAsk(url) && startReturn(() => void ask(arrived, url))) {
+      options.onHeld();
+      return 'held';
+    }
+    endReturn();
+    return 'unguarded';
+  }
+
   return {
     arrive(url) {
-      const arrived = currentHistoryEntry();
-      const confirmed = leavingFor !== null && isSameEntry(arrived, leavingFor);
+      const arrival = arrive(url);
+      focusedBeforeMove = null;
+      return arrival;
+    },
+    interrupted() {
       leavingFor = null;
-      if (confirmed) {
-        return 'confirmed';
-      }
-      // App code can replace the state of the entry on screen, and the index with it.
-      const unmarked = arrived.key === null && arrived.index === null;
-      if (returning && (unmarked || isSameEntry(arrived, options.shownEntry()))) {
-        const { focused, ask: askAgain } = returning;
-        if (focused instanceof HTMLElement && document.activeElement !== focused) {
-          focused.focus({ preventScroll: true });
-        }
-        options.onReturned();
-        endReturn();
-        askAgain?.();
-        return 'held';
-      }
-      // Another Back can arrive before the return does. The latest destination wins.
-      if (options.mustAsk(url) && startReturn(() => void ask(arrived, url))) {
-        options.onHeld();
-        return 'held';
-      }
       endReturn();
-      return 'unguarded';
     },
     returnToShownEntry() {
       if (!startReturn()) {

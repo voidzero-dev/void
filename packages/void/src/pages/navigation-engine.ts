@@ -798,6 +798,12 @@ export async function createPageNavigationEngine<Component>(
     },
     visit: (url) => popStateHandler?.(url, { _leaveConfirmed: true }),
   });
+  function writeEntry(url: string, replace: boolean): void {
+    scrollRestoration.writeHistory(url, replace);
+    if (!replace) {
+      traversalGuard.interrupted();
+    }
+  }
   // History entries that belong to the page on screen: the entry it rendered into, plus the
   // entries same-page hash visits and shallow visits wrote. Back and forward between them
   // renders nothing. Keys identify the entries, since two entries can share one URL.
@@ -1462,7 +1468,7 @@ export async function createPageNavigationEngine<Component>(
     writeHistory: boolean,
   ): void {
     if (writeHistory) {
-      scrollRestoration.writeHistory(pageRequestUrl(effectiveFetchUrl + hash), !!options.replace);
+      writeEntry(effectiveFetchUrl + hash, !!options.replace);
     }
     _currentFetchUrl = effectiveFetchUrl;
     _currentUrl = effectiveFetchUrl;
@@ -2210,7 +2216,7 @@ export async function createPageNavigationEngine<Component>(
           !!options.replace ||
           (resource.method !== 'GET' && historyUrl === currentDocumentUrl + commitTarget.hash);
         try {
-          scrollRestoration.writeHistory(pageRequestUrl(historyUrl), replaceHistory);
+          writeEntry(historyUrl, replaceHistory);
         } catch (error) {
           if (_pendingResource?.id === resourceId) {
             _pendingResource = null;
@@ -2409,10 +2415,7 @@ export async function createPageNavigationEngine<Component>(
           shell = Promise.reject(shallowError);
         } else {
           try {
-            scrollRestoration.writeHistory(
-              pageRequestUrl(effectiveFetchUrl + hash),
-              !!options.replace,
-            );
+            writeEntry(effectiveFetchUrl + hash, !!options.replace);
             _currentUrl = effectiveFetchUrl;
             scrollRestoration.commit();
             addRenderedKey();

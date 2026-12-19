@@ -81,7 +81,10 @@ export function createScrollRestoration(restore = true): ScrollRestoration {
   const positions = new Map<string, ScrollPosition>();
   let renderedKey: string | null = null;
   let shownEntry: HistoryEntryPosition = { key: null, index: null };
-  /** The index of the entry in the address bar, which is ahead of `shownEntry` after a pop. */
+  /**
+   * The index of the entry in the address bar, which is ahead of `shownEntry` after a pop. App
+   * code can clear the copy in `history.state`.
+   */
   let currentIndex: number | null = null;
   let incomingKey: string | null = null;
   let incomingFragment = false;
@@ -114,8 +117,7 @@ export function createScrollRestoration(restore = true): ScrollRestoration {
   }
 
   function showCurrentEntry(): void {
-    shownEntry = currentHistoryEntry();
-    currentIndex = shownEntry.index;
+    shownEntry = { ...currentHistoryEntry(), index: currentIndex };
   }
 
   function save(): void {
@@ -167,6 +169,7 @@ export function createScrollRestoration(restore = true): ScrollRestoration {
           '',
         );
       }
+      currentIndex = currentHistoryEntry().index;
       showCurrentEntry();
       history.scrollRestoration = 'manual';
       // Do not mutate history here: WebKit can already expose the incoming entry.
@@ -182,7 +185,7 @@ export function createScrollRestoration(restore = true): ScrollRestoration {
     writeHistory(url: string, replace: boolean): void {
       // A replaced entry keeps its key: its position is saved again when it is left.
       const key = (replace ? readKey(history.state) : null) ?? newKey();
-      const index = replace ? currentHistoryEntry().index : nextIndex();
+      const index = replace ? currentIndex : nextIndex();
       const state = {
         ...(replace ? (history.state as HistoryState) : {}),
         __voidScrollKey: key,
@@ -195,6 +198,7 @@ export function createScrollRestoration(restore = true): ScrollRestoration {
       }
       // Only once the entry exists: if the write throws, positions keep the current entry's key.
       renderedKey = key;
+      currentIndex = index;
       showCurrentEntry();
     },
 
@@ -220,6 +224,7 @@ export function createScrollRestoration(restore = true): ScrollRestoration {
       }
       incomingKey = null;
       incomingFragment = false;
+      currentIndex = shownEntry.index;
       showCurrentEntry();
     },
 

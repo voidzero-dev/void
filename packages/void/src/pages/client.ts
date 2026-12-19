@@ -881,7 +881,13 @@ export async function createVoidRouter<Component = unknown>(
       return true;
     }
     // Middleware can serve a page the browser can't match, so the page's own path counts too.
-    if (options.preserveState !== false && url.pathname === router.url.pathname) {
+    const ownPath = url.pathname === router.url.pathname;
+    if (options.preserveState !== false && ownPath) {
+      return false;
+    }
+    // A refresh while Back is loading reloads the page Back moved to, in that page's entry.
+    // Going back to ask first would put it in this page's entry, so it asks before rendering.
+    if (options._refresh && !ownPath) {
       return false;
     }
     const match = engine.matchPage(url.pathname + url.search);
@@ -896,21 +902,21 @@ export async function createVoidRouter<Component = unknown>(
   }
 
   /** The latest way out replaces a visit that is still loading, but never a save. */
-  function dropLoadingVisit(): PageNavigationResource<Component> | null {
-    const loading = activeNavigation;
-    if (!loading || loading.options._onActionResult) {
-      return null;
+  function dropLoadingVisit(): void {
+    if (activeNavigation && !activeNavigation.options._onActionResult) {
+      rendering?.abort();
+      activeNavigation.abort();
     }
-    rendering?.abort();
-    loading.abort();
-    return loading;
   }
 
   async function askBeforeVisit(): Promise<boolean> {
-    // A back/forward visit has already moved the address bar.
-    if (dropLoadingVisit()?.options._popstate) {
-      await engine.returnToShownEntry();
+    // The page may stay, so let its own refresh finish.
+    const loading = activeNavigation;
+    if (!loading?.options._refresh || toUrl(loading.fetchUrl).pathname !== router.url.pathname) {
+      dropLoadingVisit();
     }
+    // Back may have moved the address bar while its page was loading.
+    await engine.returnToShownEntry();
     return confirmLeave();
   }
 
@@ -956,14 +962,15 @@ export async function createVoidRouter<Component = unknown>(
         // An open question belongs to a newer visit, which replaces this one.
         if (isConfirmingLeave() || !(await confirmLeave())) {
           resource.dispose();
-          if (resource.options._popstate) {
-            await engine.returnToShownEntry();
-          }
+          await engine.returnToShownEntry();
           return undefined;
         }
         if (activeNavigation !== resource) {
           // A visit that kept the page, such as a background refresh, ended this one meanwhile.
-          await router.visit(resource.url, { ...resource.options, _leaveConfirmed: true });
+          // Load the page it led to. Its own request may have been a POST, which must not repeat.
+          const { fetchUrl, hash } = resource.destination;
+          const { method: _method, data: _data, ...options } = resource.options;
+          await router.visit(fetchUrl + hash, { ...options, _leaveConfirmed: true });
           return undefined;
         }
       }
