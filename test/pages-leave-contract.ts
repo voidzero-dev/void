@@ -28,14 +28,19 @@ export const loader = defineHandler<Props>(async (c) => {
   return cookie.includes('expired=1') ? c.redirect('/leave/other') : { load: ++loads };
 });
 
-export const action = defineHandler((c) => c.redirect('/leave/done'));
+export const action = defineHandler(async (c) => {
+  if (c.req.header('cookie')?.includes('saving=1')) {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+  return c.redirect('/leave/done');
+});
 `;
 
 const DONE_SERVER = `import { defineHandler } from 'void';
 
 export const loader = defineHandler(async (c) => {
   if (c.req.query('slow') !== undefined) {
-    await new Promise((resolve) => setTimeout(resolve, 1500));
+    await new Promise((resolve) => setTimeout(resolve, 2500));
   }
   return {};
 });
@@ -59,6 +64,11 @@ function formPage(framework: PagesFramework): string {
   const buttons = [
     button('saved', `router.visit('/leave/done', { confirmLeave: false })`),
     button('refresh', 'router.refresh()'),
+    button('restart', `router.visit('/leave', { preserveState: false })`),
+    button('duplicate', `router.visit('/leave?duplicate', { method: 'POST' })`),
+    button('panel', `router.visit('/leave?panel', { shallow: true })`),
+    button('act', `action('/leave')`),
+    button('visit-site', `router.visit('https://other.example/')`),
   ].join('\n      ');
   // The dialog the guide shows. Escape and its plain button close it, which means staying.
   const dialogForm = `<form method="dialog"><button data-testid="draft-stay">stay</button>${button('draft-leave', 'leaving.leave()')}</form>`;
@@ -68,7 +78,7 @@ function formPage(framework: PagesFramework): string {
 
   switch (framework) {
     case 'react':
-      return `import { Form, Link, useConfirmLeave, useForm, useRouter } from '@void/react';
+      return `import { Form, Link, action, useConfirmLeave, useForm, useRouter } from '@void/react';
 import { useState } from 'react';
 import type { Props } from './index.server.ts';
 
@@ -101,7 +111,7 @@ export default function LeavePage({ load }: Props) {
 `;
     case 'vue':
       return `<script setup lang="ts">
-import { Form, Link, useConfirmLeave, useForm, useRouter } from '@void/vue';
+import { Form, Link, action, useConfirmLeave, useForm, useRouter } from '@void/vue';
 import { ref } from 'vue';
 defineProps<{ load: number }>();
 const router = useRouter();
@@ -127,7 +137,7 @@ const leavingNote = useConfirmLeave(() => note.value !== '');
 `;
     case 'svelte':
       return `<script lang="ts">
-  import { Form, Link, useConfirmLeave, useForm, useRouter } from '@void/svelte';
+  import { Form, Link, action, useConfirmLeave, useForm, useRouter } from '@void/svelte';
   let { load }: { load: number } = $props();
   const router = useRouter();
   const form = useForm('/leave', { draft: '' });
@@ -149,7 +159,7 @@ const leavingNote = useConfirmLeave(() => note.value !== '');
 </main>
 `;
     case 'solid':
-      return `import { Form, Link, useConfirmLeave, useForm, useRouter } from '@void/solid';
+      return `import { Form, Link, action, useConfirmLeave, useForm, useRouter } from '@void/solid';
 import { Show, createSignal } from 'solid-js';
 import type { Props } from './index.server.ts';
 
@@ -233,6 +243,9 @@ export function registerConfirmLeaveTests({
     });
 
     const question = '#question';
+    const removeNavigationApi = () => {
+      Object.defineProperty(window, 'navigation', { value: undefined });
+    };
     const path = (page: Page) => page.url().slice(BASE.length);
 
     async function withForm(
@@ -265,6 +278,32 @@ export function registerConfirmLeaveTests({
       }
     }
 
+    async function setCookie(page: Page, cookie: string): Promise<void> {
+      await page.evaluate((value) => {
+        document.cookie = value;
+      }, cookie);
+    }
+
+    /** Refreshes as a timer would, without touching the page, and waits for the new data. */
+    async function refreshInBackground(page: Page): Promise<void> {
+      const load = await page.locator('#load').textContent();
+      await page.getByTestId('refresh').dispatchEvent('click');
+      await waitForNewLoad(page, load);
+    }
+
+    async function waitForNewLoad(page: Page, load: string | null): Promise<void> {
+      await page.waitForFunction(
+        (previous) => document.getElementById('load')?.textContent !== previous,
+        load,
+      );
+    }
+
+    async function serveOtherSite(page: Page): Promise<void> {
+      await page.route('https://other.example/', (route) =>
+        route.fulfill({ contentType: 'text/html', body: '<p id="site">Other site</p>' }),
+      );
+    }
+
     async function expectUntouched(page: Page, url = '/leave'): Promise<void> {
       expect(path(page)).toBe(url);
       expect(await page.locator('#draft').inputValue()).toBe('hello');
@@ -288,12 +327,7 @@ export function registerConfirmLeaveTests({
 
     it.each([
       ['with the Navigation API', undefined],
-      [
-        'without the Navigation API',
-        () => {
-          Object.defineProperty(window, 'navigation', { value: undefined });
-        },
-      ],
+      ['without the Navigation API', removeNavigationApi],
     ])('undoes Back, then repeats it when they leave, %s', async (_name, script) => {
       await withForm(
         async (page) => {
@@ -354,9 +388,7 @@ export function registerConfirmLeaveTests({
           await page.getByTestId('query').click();
           await page.waitForURL('**/leave?tab=b');
           const load = await page.locator('#load').textContent();
-          await page.evaluate(() => {
-            document.cookie = 'slow=1';
-          });
+          await setCookie(page, 'slow=1');
           await page.goBack();
           await page.goBack();
           await page.waitForSelector(question);
@@ -373,17 +405,157 @@ export function registerConfirmLeaveTests({
       await withForm(async (page) => {
         await page.locator('#draft').fill('');
         await page.getByTestId('slow').click();
-        await page.locator('#draft').pressSequentially('hello');
+        await page.locator('#draft').fill('hello');
         await page.waitForSelector(question);
-        const load = await page.locator('#load').textContent();
-        await page.getByTestId('refresh').dispatchEvent('click');
-        await page.waitForFunction(
-          (previous) => document.getElementById('load')?.textContent !== previous,
-          load,
-        );
+        await refreshInBackground(page);
         await page.getByTestId('draft-leave').click();
         await page.waitForSelector('#done');
         expect(path(page)).toBe('/leave/done?slow');
+      });
+    });
+
+    it('never repeats a POST that was already answered', async () => {
+      await withForm(async (page, { requests }) => {
+        await page.getByTestId('duplicate').click();
+        await page.waitForSelector(question);
+        await refreshInBackground(page);
+        await page.getByTestId('draft-leave').click();
+        await page.waitForSelector('#done');
+        expect(path(page)).toBe('/leave/done');
+        expect(requests.filter((request) => request.startsWith('POST'))).toHaveLength(1);
+      });
+    });
+
+    it('keeps a refresh that is loading when they stay', async () => {
+      await withForm(async (page) => {
+        const load = await page.locator('#load').textContent();
+        await setCookie(page, 'slow=1');
+        await page.getByTestId('refresh').click();
+        await page.getByTestId('done').click();
+        await page.waitForSelector(question);
+        await page.getByTestId('draft-stay').click();
+        await waitForNewLoad(page, load);
+        await expectUntouched(page);
+      });
+    });
+
+    it.each(['stay', 'leave'])('survives a refresh while Back loads, then %s', async (answer) => {
+      await withForm(
+        async (page) => {
+          await page.locator('#draft').fill('');
+          await page.goBack();
+          await page.locator('#draft').fill('hello');
+          await page.getByTestId('refresh').dispatchEvent('click');
+          await page.waitForSelector(question);
+          await page.getByTestId(`draft-${answer}`).click();
+          if (answer === 'stay') {
+            await page.waitForURL('**/leave');
+            await expectUntouched(page);
+            return;
+          }
+          await page.waitForSelector('#done');
+          await page.goForward();
+          await page.waitForSelector('#draft');
+          expect(path(page)).toBe('/leave');
+        },
+        { from: '/leave/done?slow' },
+      );
+    });
+
+    it('returns focus to the field they moved to while Back loaded', async () => {
+      await withForm(
+        async (page) => {
+          await page.locator('#draft').fill('');
+          await page.locator('#note').focus();
+          await page.goBack();
+          await page.locator('#draft').fill('hello');
+          await page.waitForSelector(question);
+          await page.keyboard.press('Escape');
+          await page.waitForURL('**/leave');
+          expect(await page.evaluate(() => document.activeElement?.id)).toBe('draft');
+        },
+        { from: '/leave/done?slow' },
+      );
+    });
+
+    it('still holds Back in older browsers after the app cleared the history state', async () => {
+      await withForm(
+        async (page) => {
+          await page.evaluate(() => history.replaceState(null, '', location.href));
+          await refreshInBackground(page);
+          await page.getByTestId('query').click();
+          await page.waitForURL('**/leave?tab=b');
+          await page.evaluate(() => history.go(-2));
+          await page.waitForSelector(question);
+          await page.getByTestId('draft-stay').click();
+          await expectUntouched(page, '/leave?tab=b');
+        },
+        { from: '/leave/other', script: removeNavigationApi },
+      );
+    });
+
+    it('forgets a way back that a shallow visit interrupted', async () => {
+      await withForm(
+        async (page) => {
+          // The push lands while the browser is returning to the form, which cancels the return.
+          await page.evaluate(() => {
+            window.addEventListener(
+              'popstate',
+              () => document.querySelector<HTMLElement>('[data-testid=panel]')?.click(),
+              { once: true },
+            );
+          });
+          await page.goBack();
+          await page.waitForURL('**/leave?panel');
+          await page.evaluate(() => {
+            location.hash = 'later';
+          });
+          await page.waitForTimeout(500);
+          expect(await page.locator(question).count()).toBe(0);
+          await expectUntouched(page, '/leave?panel#later');
+        },
+        { from: '/leave/other', script: removeNavigationApi },
+      );
+    });
+
+    it('holds Forward', async () => {
+      await withForm(async (page) => {
+        await page.locator('#draft').fill('');
+        await page.getByTestId('other').click();
+        await page.waitForSelector('#other');
+        await page.goBack();
+        await page.locator('#draft').fill('hello');
+        await page.goForward();
+        await page.waitForSelector(question);
+        await expectUntouched(page);
+        await page.getByTestId('draft-leave').click();
+        await page.waitForSelector('#other');
+      });
+    });
+
+    it('lets a save finish when Back is pressed meanwhile', async () => {
+      await withForm(
+        async (page, { requests }) => {
+          await setCookie(page, 'saving=1');
+          await page.getByTestId('save').click();
+          await page.goBack();
+          await page.waitForSelector(question);
+          await page.waitForSelector('#done');
+          expect(path(page)).toBe('/leave/done');
+          expect(requests.filter((request) => request.startsWith('POST'))).toHaveLength(1);
+        },
+        { from: '/leave/other' },
+      );
+    });
+
+    it('asks before starting the same page over', async () => {
+      await withForm(async (page) => {
+        await page.getByTestId('restart').click();
+        await page.waitForSelector(question);
+        await page.getByTestId('draft-leave').click();
+        await page.waitForFunction(
+          () => (document.getElementById('draft') as HTMLInputElement | null)?.value === '',
+        );
       });
     });
 
@@ -410,10 +582,12 @@ export function registerConfirmLeaveTests({
         await page.getByTestId('save').click();
         await page.waitForSelector('#done');
       });
-      await withForm(async (page) => {
-        await page.getByTestId('saved').click();
-        await page.waitForSelector('#done');
-      });
+      for (const id of ['saved', 'act']) {
+        await withForm(async (page) => {
+          await page.getByTestId(id).click();
+          await page.waitForSelector('#done');
+        });
+      }
     });
 
     it('asks before a Link sends a POST', async () => {
@@ -429,9 +603,7 @@ export function registerConfirmLeaveTests({
 
     it('asks before showing another page than the one requested', async () => {
       await withForm(async (page) => {
-        await page.evaluate(() => {
-          document.cookie = 'expired=1';
-        });
+        await setCookie(page, 'expired=1');
         await page.getByTestId('refresh').click();
         await page.waitForSelector(question);
         await page.getByTestId('draft-stay').click();
@@ -446,7 +618,7 @@ export function registerConfirmLeaveTests({
       await withForm(async (page) => {
         await page.locator('#draft').fill('');
         await page.getByTestId('slow').click();
-        await page.locator('#draft').pressSequentially('hello');
+        await page.locator('#draft').fill('hello');
         await page.waitForSelector(question);
         await page.getByTestId('draft-stay').click();
         await expectUntouched(page);
@@ -456,7 +628,7 @@ export function registerConfirmLeaveTests({
         async (page) => {
           await page.locator('#draft').fill('');
           await page.goBack();
-          await page.locator('#draft').pressSequentially('hello');
+          await page.locator('#draft').fill('hello');
           await page.waitForSelector(question);
           await page.getByTestId('draft-stay').click();
           await page.waitForURL('**/leave');
@@ -505,12 +677,13 @@ export function registerConfirmLeaveTests({
       });
     });
 
-    it('asks once for a Link to another site', async () => {
+    it.each([
+      ['a Link', 'site'],
+      ['router.visit()', 'visit-site'],
+    ])('asks once for %s to another site', async (_name, id) => {
       await withForm(async (page, { dialogs }) => {
-        await page.route('https://other.example/', (route) =>
-          route.fulfill({ contentType: 'text/html', body: '<p id="site">Other site</p>' }),
-        );
-        await page.getByTestId('site').click();
+        await serveOtherSite(page);
+        await page.getByTestId(id).click();
         await page.waitForSelector(question);
         await page.getByTestId('draft-leave').click();
         await page.waitForSelector('#site');
