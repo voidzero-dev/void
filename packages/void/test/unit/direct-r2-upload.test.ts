@@ -17,7 +17,8 @@ function makeItem(
   return {
     path,
     hash,
-    body,
+    size: body.length,
+    body: () => body,
     url: `https://r2/${hash}`,
     headers: { 'Content-Md5': 'aGVsbG8=', 'Content-Type': 'text/plain' },
   };
@@ -332,23 +333,45 @@ describe('uploadAssetsToR2', () => {
     expect(fetchMock).toHaveBeenCalledTimes(4);
   });
 
-  it('clears item.body and invokes onAfterPut after each successful PUT', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 200 }));
-    const items = [makeItem('/a.html', 'h1'), makeItem('/b.css', 'h2'), makeItem('/c.js', 'h3')];
+  it('reads each body only once its PUT fits the byte budget', async () => {
+    let bytesRead = 0;
+    let maxBytesRead = 0;
+    const fetchMock = vi.fn().mockImplementation(async (_url: string, init: RequestInit) => {
+      await new Promise((resolve) => {
+        setTimeout(resolve, 5);
+      });
+      bytesRead -= (init.body as Uint8Array).byteLength;
+      return new Response(null, { status: 200 });
+    });
+    const size = Math.floor(R2_PUT_MAX_BYTES_IN_FLIGHT / 4);
+    const items = Array.from({ length: 12 }, (_, i): DirectR2PutItem => ({
+      ...makeItem(`/f${i}.bin`, `h${i}`),
+      size,
+      body: () => {
+        bytesRead += size;
+        maxBytesRead = Math.max(maxBytesRead, bytesRead);
+        return Buffer.alloc(size);
+      },
+    }));
     const seen: Array<string> = [];
 
     await uploadAssetsToR2(items, cliLog, fetchMock, (item) => {
-      // body must already be cleared by the time the callback runs so the
-      // caller does not have to inspect it.
-      expect(item.body).toBeUndefined();
       seen.push(item.path);
     });
 
-    // Every item invoked the callback exactly once, with body cleared.
-    expect(seen.sort()).toEqual(['/a.html', '/b.css', '/c.js']);
-    for (const item of items) {
-      expect(item.body).toBeUndefined();
-    }
+    expect(maxBytesRead).toBe(size * 4);
+    expect(seen).toHaveLength(12);
+  });
+
+  it('fails without a PUT when reading a body fails', async () => {
+    const fetchMock = vi.fn<typeof fetch>();
+    const item: DirectR2PutItem = {
+      ...makeItem('/gone.html', 'h-gone'),
+      body: () => Promise.reject(new Error('gone.html changed')),
+    };
+
+    await expect(uploadAssetsToR2([item], cliLog, fetchMock)).rejects.toThrow('gone.html changed');
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('does not invoke onAfterPut when the PUT fails', async () => {
@@ -362,6 +385,5 @@ describe('uploadAssetsToR2', () => {
     // depend on this to avoid prematurely dropping refs they may need to
     // re-presign / retry against in a future iteration.
     expect(onAfterPut).not.toHaveBeenCalled();
-    expect(item.body).toBeDefined();
   });
 });
