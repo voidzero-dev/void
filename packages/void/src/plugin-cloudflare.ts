@@ -9,7 +9,7 @@ import { convertToWranglerConfig } from '@cloudflare/config';
 import { cloudflare as cloudflareV2 } from '@cloudflare/vite-plugin';
 import type { PluginConfig } from '@cloudflare/vite-plugin';
 import { dirname, isAbsolute, join, relative, resolve } from 'pathslash';
-import type { BuildEnvironment, Plugin } from 'vite';
+import type { BuildEnvironment, ConfigEnv, Plugin, UserConfig } from 'vite';
 import { isDockerReachable } from './cli/container-image.ts';
 import { readGeneratedWranglerConfigFile } from './cli/generated-wrangler-config.ts';
 import { configuredD1Databases } from './local-d1.ts';
@@ -52,6 +52,22 @@ export type { WorkerConfig, AuxiliaryWorkerConfig } from './plugin-cloudflare-co
 
 const buildRoot = new AsyncLocalStorage<string>();
 
+/** Leave the plugins out where `include` is false, and keep where each `apply` applies it. */
+function applyOnlyWhere(
+  plugins: Array<Plugin>,
+  include: (config: UserConfig, environment: ConfigEnv) => boolean,
+): Array<Plugin> {
+  for (const plugin of plugins) {
+    const apply = plugin.apply;
+    plugin.apply = (config, environment) =>
+      include(config, environment) &&
+      (typeof apply === 'function'
+        ? apply(config, environment)
+        : apply === undefined || apply === environment.command);
+  }
+  return plugins;
+}
+
 /**
  * Vitest runs tests in Node.js, in a Vite server of its own that turns off dependency
  * prebundling. The Cloudflare plugin needs prebundling to start the Worker, so the Worker would
@@ -59,15 +75,12 @@ const buildRoot = new AsyncLocalStorage<string>();
  * resolve `void/*`, `@schema` and the generated modules for tests.
  */
 function skipOnVitestServer(plugins: Array<Plugin>): Array<Plugin> {
-  for (const plugin of plugins) {
-    const apply = plugin.apply;
-    plugin.apply = (config, environment) =>
-      !isVitestServer(config) &&
-      (typeof apply === 'function'
-        ? apply(config, environment)
-        : apply === undefined || apply === environment.command);
-  }
-  return plugins;
+  return applyOnlyWhere(plugins, (config) => !isVitestServer(config));
+}
+
+/** Leave these plugins out of `vite preview`, so another plugin serves the build. */
+function skipOnPreview(plugins: Array<Plugin>): Array<Plugin> {
+  return applyOnlyWhere(plugins, (_config, environment) => environment.isPreview !== true);
 }
 
 /**
@@ -194,6 +207,20 @@ export function cloudflare(options: {
     environment: BuildEnvironment | undefined,
     assets: NonNullable<WorkerConfig['assets']>,
   ) => void;
+  /**
+   * Called before any build starts, with the directory that a build writes each Vite environment
+   * to, by the name of the environment. A build empties each of these directories first.
+   */
+  onOutputDirectories?: (directories: ReadonlyMap<string, string>) => void;
+  /** Called with the directories of the finished build. `workerDir` holds its `wrangler.json`. */
+  onBuildOutput?: (output: { workerDir: string; clientDir: string }) => void;
+  /**
+   * Called with the Worker config of the dev server, and a copy of the generated Cloudflare
+   * config as it was before the `config` callback added to it and changed it.
+   */
+  onDevConfig?: (config: Readonly<WorkerConfig>, declared: Readonly<WorkerConfig>) => void;
+  /** Pass false when another plugin serves `vite preview`: the Cloudflare preview stays off. */
+  preview?: boolean;
 }): Array<Plugin> {
   const root = process.cwd();
   const d1BindingName = options.d1BindingName ?? 'DB';
@@ -294,7 +321,13 @@ export function cloudflare(options: {
           directory: selected.assets?.directory ?? original.assets?.directory,
         };
       }
+      // A copy, taken before `options.config` changes `base`.
+      const declared =
+        environment.command === 'serve' && options.onDevConfig ? structuredClone(base) : undefined;
       workerConfig = mergeCloudflareConfig(options.config(base), base);
+      if (declared) {
+        options.onDevConfig?.(workerConfig, declared);
+      }
       native = toNativeCloudflareConfig(workerConfig, root, environment.command);
       pluginNative = structuredClone(native);
       configureD1(pluginNative.worker, process.env.CLOUDFLARE_ENV && raw.env ? raw : workerConfig);
@@ -353,6 +386,7 @@ export function cloudflare(options: {
           ),
         );
       }
+      options.onOutputDirectories?.(outputDirectories);
       // Use Vite's publicDir for a standalone Worker's prebuilt assets. A client
       // entry builds its own output and may start without an assets directory.
       const directory = workerConfig?.assets?.directory;
@@ -559,10 +593,11 @@ export function cloudflare(options: {
             cpSync(source, target, { recursive: true });
           }
         }
+        options.onBuildOutput?.({ workerDir: destination, clientDir: client });
       },
     },
   };
-  return skipOnVitestServer([
+  const plugins = skipOnVitestServer([
     bridge,
     directories,
     ...withLocalPreviewBindings(
@@ -609,4 +644,5 @@ export function cloudflare(options: {
     ),
     output,
   ]);
+  return options.preview === false ? skipOnPreview(plugins) : plugins;
 }

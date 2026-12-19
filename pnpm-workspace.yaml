@@ -71,6 +71,9 @@ catalog:
   astro: ^7.5.2
   magic-string: ^1.5.0
   miniflare: 5.20261210.1
+  # For playground/workerd-app: the workerd version that Miniflare depends on. Keep them equal, so
+  # an install has one workerd binary.
+  workerd: 1.20261210.1
   nuxt: ^4.7.1
   playwright: ^1.66.0
   postal-mime: ^4.2.1
