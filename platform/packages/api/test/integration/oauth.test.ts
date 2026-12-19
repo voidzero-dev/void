@@ -1,3 +1,7 @@
+import { createHash } from 'node:crypto';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createDeployArtifact } from '@void/deploy-core';
 import { eq, isNull, sql } from 'drizzle-orm';
 import {
@@ -11,6 +15,7 @@ import {
   expect,
   vi,
 } from 'vite-plus/test';
+import { prepareDeployArtifact } from 'void/deploy';
 import { aiLoggingKey, PLAN_AI_LOGGING_SETTING } from '../../src/ai-logging-policy.ts';
 import { computeAssetHash } from '../../src/assets.ts';
 import { importLegacyAuthentication } from '../../src/auth/configuration.ts';
@@ -50,7 +55,10 @@ import {
   createMockExecutionContext,
   mockCfApi,
   cfSuccess,
+  presignedKey,
+  putPresigned,
   readAllEvents,
+  skipOrphanSweepDelay,
   startTestSession,
 } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
@@ -68,6 +76,51 @@ const artifact = createDeployArtifact({
   workerFiles: { 'index.js': btoa("export default { fetch() { return new Response('ok') } }") },
 });
 const ctx = createMockExecutionContext();
+
+type PresignedUpload = Readonly<{ url: string; headers: Record<string, string> }>;
+type PackedAsset = Readonly<{ path: string; bytes: Uint8Array; hash: string }>;
+
+function packAsset(path: string, text: string): PackedAsset {
+  const bytes = new TextEncoder().encode(text);
+  return { path, bytes, hash: computeAssetHash(bytes.slice().buffer, path) };
+}
+
+function manifestOf(assets: ReadonlyArray<PackedAsset>) {
+  return Object.fromEntries(
+    assets.map((asset) => [
+      asset.path,
+      {
+        blake3: asset.hash,
+        hash: asset.hash,
+        md5: createHash('md5').update(asset.bytes).digest('hex'),
+        size: asset.bytes.length,
+      },
+    ]),
+  );
+}
+
+/** One segment holding these assets, as a current CLI packs it. */
+function packSegment(assets: ReadonlyArray<PackedAsset>) {
+  const bytes = new Uint8Array(assets.reduce((total, asset) => total + asset.bytes.length, 0));
+  let offset = 0;
+  for (const asset of assets) {
+    bytes.set(asset.bytes, offset);
+    offset += asset.bytes.length;
+  }
+  return {
+    bytes,
+    segment: {
+      sha256: createHash('sha256').update(bytes).digest('hex'),
+      md5: createHash('md5').update(bytes).digest('hex'),
+      size: bytes.length,
+      assets: assets.map((asset) => ({ hash: asset.hash, size: asset.bytes.length })),
+    },
+  };
+}
+
+function ownerHeaders() {
+  return { Authorization: 'Bearer ' + user.jwt, 'Content-Type': 'application/json' };
+}
 const basic = () => 'Basic ' + btoa(registration.client.id + ':' + registration.clientSecret);
 function cookies(response: Response) {
   return response.headers
@@ -184,7 +237,40 @@ async function publishApproval(profile: string, slug: string, prepared = artifac
     headers: { Cookie: '__Host-void_oauth_user=' + user.jwt },
   });
   expect(opened.status).toBe(200);
-  return { id, cookie: cookies(opened) + '; __Host-void_oauth_user=' + user.jwt };
+  return {
+    id,
+    cookie: cookies(opened) + '; __Host-void_oauth_user=' + user.jwt,
+    html: await opened.text(),
+  };
+}
+
+/** Approve publishing `prepared` and return the app's deploy credentials. */
+async function approvedHeaders(profile: string, slug: string, prepared: typeof artifact) {
+  const flow = await publishApproval(profile, slug, prepared);
+  const consent = await approve(flow.id, flow.cookie);
+  const { access_token: access } = await (
+    await exchange(new URL(consent.headers.get('Location')!).searchParams.get('code')!)
+  ).json<{ access_token: string }>();
+  return {
+    flowId: flow.id,
+    html: flow.html,
+    headers: { Authorization: 'Bearer ' + access, 'Content-Type': 'application/json' },
+  };
+}
+
+async function signSegment(
+  projectId: string,
+  headers: Record<string, string>,
+  segment: ReturnType<typeof packSegment>['segment'],
+): Promise<PresignedUpload> {
+  const response = await request('/projects/' + projectId + '/deploy/asset-segment-urls', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ segments: [segment] }),
+  });
+  expect(response.status).toBe(200);
+  const [upload] = (await response.json<{ uploads: Array<PresignedUpload> }>()).uploads;
+  return upload;
 }
 beforeAll(async () => {
   env = await setupEnv();
@@ -749,6 +835,220 @@ describe('registered OAuth applications', () => {
       ).status,
     ).toBe(401);
   });
+  it('signs asset segments holding only approved assets', async () => {
+    const { token } = await connect();
+    const project = await createTestProject(env.db, user.id, 'segment-app');
+    const bytes = new TextEncoder().encode('approved');
+    const hash = computeAssetHash(bytes.buffer, '/app.js');
+    const prepared = createDeployArtifact({
+      ...artifact,
+      assetManifest: { '/app.js': { blake3: hash, hash, md5: 'a'.repeat(32), size: bytes.length } },
+    });
+    const flow = await publishApproval(token.access_token, project.slug, prepared);
+    const consent = await approve(flow.id, flow.cookie);
+    const { access_token: access } = await (
+      await exchange(new URL(consent.headers.get('Location')!).searchParams.get('code')!)
+    ).json<{ access_token: string }>();
+    const segmentUrls = (assetHash: string) =>
+      request('/projects/' + project.id + '/deploy/asset-segment-urls', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer ' + access, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          segments: [
+            {
+              sha256: 'b'.repeat(64),
+              md5: 'c'.repeat(32),
+              size: bytes.length,
+              assets: [{ hash: assetHash, size: bytes.length }],
+            },
+          ],
+        }),
+      });
+
+    const signed = await segmentUrls(hash);
+    expect(signed.status).toBe(200);
+    expect(await signed.json()).toMatchObject({ uploads: [expect.any(Object)] });
+    expect((await segmentUrls('f'.repeat(32))).status).toBe(403);
+  });
+
+  it('never stores a segment whose bytes differ from the approved artifact', async () => {
+    const { token } = await connect();
+    const project = await createTestProject(env.db, user.id, 'segment-tamper');
+    const bytes = new TextEncoder().encode('approved');
+    const hash = computeAssetHash(bytes.buffer, '/app.js');
+    const prepared = createDeployArtifact({
+      ...artifact,
+      assetManifest: { '/app.js': { blake3: hash, hash, md5: 'a'.repeat(32), size: bytes.length } },
+    });
+    const flow = await publishApproval(token.access_token, project.slug, prepared);
+    const consent = await approve(flow.id, flow.cookie);
+    const { access_token: access } = await (
+      await exchange(new URL(consent.headers.get('Location')!).searchParams.get('code')!)
+    ).json<{ access_token: string }>();
+    const headers = { Authorization: 'Bearer ' + access, 'Content-Type': 'application/json' };
+    // The same length as the approved bytes, so only BLAKE3 can tell them apart.
+    const other = new TextEncoder().encode('imposter');
+    const sha256 = createHash('sha256').update(other).digest('hex');
+    const signed = await request('/projects/' + project.id + '/deploy/asset-segment-urls', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        segments: [
+          {
+            sha256,
+            md5: createHash('md5').update(other).digest('hex'),
+            size: other.length,
+            assets: [{ hash, size: bytes.length }],
+          },
+        ],
+      }),
+    });
+    expect(signed.status).toBe(200);
+    const [upload] = (await signed.json<{ uploads: Array<PresignedUpload> }>()).uploads;
+    // The bytes hash to their key, so R2 stores them; only BLAKE3 can tell.
+    expect((await putPresigned(env.STATIC_ASSETS_R2, upload, other)).status).toBe(200);
+    mockCfApi();
+
+    const result = await request('/projects/' + project.id + '/deploy', {
+      method: 'POST',
+      headers: { ...headers, 'x-void-deploy-idempotency-key': flow.id },
+      body: JSON.stringify(prepared),
+    });
+
+    expect(await readAllEvents(result)).toContainEqual(
+      expect.objectContaining({ event: 'error', message: expect.stringContaining('differs') }),
+    );
+    // The owner's own deploy of the same build must upload the asset itself.
+    const preflight = await request('/projects/' + project.id + '/deploy/preflight', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + user.jwt, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        assetManifest: { '/app.js': { hash, size: bytes.length } },
+        assetSegments: true,
+      }),
+    });
+    expect(await preflight.json()).toMatchObject({ needed: ['/app.js'] });
+  });
+
+  it('leaves segments the project owner uploaded alone', async () => {
+    const { token } = await connect();
+    const project = await createTestProject(env.db, user.id, 'owner-segment');
+    const shared = packAsset('/app.js', 'shared');
+    const ownerOnly = packAsset('/extra.js', 'owner only');
+    // The owner uploaded both assets in one segment and has not deployed yet.
+    const owner = packSegment([shared, ownerOnly]);
+    const ownerUpload = await signSegment(project.id, ownerHeaders(), owner.segment);
+    const ownerKey = (await putPresigned(env.STATIC_ASSETS_R2, ownerUpload, owner.bytes)).key;
+    // The approval declares only the shared asset and uploads it itself.
+    const prepared = createDeployArtifact({ ...artifact, assetManifest: manifestOf([shared]) });
+    const { headers, flowId } = await approvedHeaders(token.access_token, project.slug, prepared);
+    const own = packSegment([shared]);
+    const upload = await signSegment(project.id, headers, own.segment);
+    expect((await putPresigned(env.STATIC_ASSETS_R2, upload, own.bytes)).status).toBe(200);
+    mockCfApi();
+
+    const result = await request('/projects/' + project.id + '/deploy', {
+      method: 'POST',
+      headers: { ...headers, 'x-void-deploy-idempotency-key': flowId },
+      body: JSON.stringify(prepared),
+    });
+
+    expect(await readAllEvents(result)).toContainEqual(expect.objectContaining({ event: 'done' }));
+    expect(await env.STATIC_ASSETS_R2.head(ownerKey)).not.toBeNull();
+    const [row] = (
+      await env.db.execute<{ state: string; locations: number }>(sql`
+        SELECT s.state,
+          (SELECT count(*)::int FROM asset_locations l WHERE l.segment_id = s.id) AS locations
+        FROM asset_segments s WHERE s.key = ${ownerKey}
+      `)
+    ).rows;
+    expect(row).toEqual({ state: 'pending', locations: 2 });
+  });
+
+  it('never stores an approval upload it has not read in the owner deploy', async () => {
+    const { token } = await connect();
+    const project = await createTestProject(env.db, user.id, 'unread-approval');
+    const asset = packAsset('/app.js', 'approved');
+    const prepared = createDeployArtifact({ ...artifact, assetManifest: manifestOf([asset]) });
+    // The owner uploads the asset for its own deploy.
+    const owner = packSegment([asset]);
+    const ownerUpload = await signSegment(project.id, ownerHeaders(), owner.segment);
+    const ownerKey = (await putPresigned(env.STATIC_ASSETS_R2, ownerUpload, owner.bytes)).key;
+    // Then an approval declares the same asset over other bytes of its length,
+    // which hash to their own key, and never deploys.
+    const { headers } = await approvedHeaders(token.access_token, project.slug, prepared);
+    const other = new TextEncoder().encode('imposter');
+    const lie = {
+      sha256: createHash('sha256').update(other).digest('hex'),
+      md5: createHash('md5').update(other).digest('hex'),
+      size: other.length,
+      assets: [{ hash: asset.hash, size: asset.bytes.length }],
+    };
+    const upload = await signSegment(project.id, headers, lie);
+    const lieKey = (await putPresigned(env.STATIC_ASSETS_R2, upload, other)).key;
+    mockCfApi();
+
+    const result = await request('/projects/' + project.id + '/deploy', {
+      method: 'POST',
+      headers: ownerHeaders(),
+      body: JSON.stringify(prepared),
+    });
+
+    expect(await readAllEvents(result)).toContainEqual(expect.objectContaining({ event: 'done' }));
+    const rows = await env.db.execute<{ key: string; state: string }>(sql`
+      SELECT key, state FROM asset_segments WHERE project_id = ${project.id}
+    `);
+    expect(rows.rows).toEqual(
+      expect.arrayContaining([
+        { key: ownerKey, state: 'stored' },
+        { key: lieKey, state: 'pending' },
+      ]),
+    );
+  });
+
+  it("finds an approval's per-asset uploads with a listing, not a HEAD each", async () => {
+    const { token } = await connect();
+    const project = await createTestProject(env.db, user.id, 'approval-listing');
+    const assets = Array.from({ length: 8 }, (_, index) =>
+      packAsset('/page-' + index + '.html', 'page ' + index),
+    );
+    const prepared = createDeployArtifact({ ...artifact, assetManifest: manifestOf(assets) });
+    const { headers, flowId } = await approvedHeaders(token.access_token, project.slug, prepared);
+    const signed = await request('/projects/' + project.id + '/deploy/upload-urls', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        assets: assets.map((asset) => ({
+          blake3: asset.hash,
+          md5: createHash('md5').update(asset.bytes).digest('hex'),
+          size: asset.bytes.length,
+          contentType: 'text/html',
+        })),
+      }),
+    });
+    expect(signed.status).toBe(200);
+    const { urls } = await signed.json<{ urls: Record<string, PresignedUpload> }>();
+    const prefix = presignedKey(urls[assets[0].hash].url).replace(/assets\/[0-9a-f]+$/, 'assets/');
+    for (const asset of assets) {
+      expect((await putPresigned(env.STATIC_ASSETS_R2, urls[asset.hash], asset.bytes)).status).toBe(
+        200,
+      );
+    }
+    const head = vi.spyOn(env.STATIC_ASSETS_R2, 'head');
+    const list = vi.spyOn(env.STATIC_ASSETS_R2, 'list');
+    mockCfApi();
+
+    const result = await request('/projects/' + project.id + '/deploy', {
+      method: 'POST',
+      headers: { ...headers, 'x-void-deploy-idempotency-key': flowId },
+      body: JSON.stringify(prepared),
+    });
+
+    expect(await readAllEvents(result)).toContainEqual(expect.objectContaining({ event: 'done' }));
+    expect(list).toHaveBeenCalledWith(expect.objectContaining({ prefix }));
+    expect(head.mock.calls.filter(([key]) => key.startsWith(prefix))).toEqual([]);
+  });
+
   it('signs immutable asset uploads and rejects bytes that do not match the approved BLAKE3', async () => {
     const { token } = await connect();
     const project = await createTestProject(env.db, user.id, 'asset-app');
@@ -802,7 +1102,11 @@ describe('registered OAuth applications', () => {
       }),
     });
     expect(undeclared.status).toBe(403);
-    await env.STATIC_ASSETS_R2.put('assets/' + project.id + '/' + hash, 'tampered');
+    // R2 checks MD5, not BLAKE3, so an approval's objects go under its own prefix.
+    const tamperedKey = presignedKey(urls[hash].url);
+    expect(tamperedKey.startsWith('asset-segments/' + project.id + '/approvals/')).toBe(true);
+    expect(tamperedKey.endsWith('/assets/' + hash)).toBe(true);
+    await env.STATIC_ASSETS_R2.put(tamperedKey, 'tampered');
     mockCfApi();
     const result = await request('/projects/' + project.id + '/deploy', {
       method: 'POST',
@@ -812,12 +1116,28 @@ describe('registered OAuth applications', () => {
     expect(await readAllEvents(result)).toContainEqual(
       expect.objectContaining({ event: 'error', message: expect.stringContaining('differs') }),
     );
-    await env.STATIC_ASSETS_R2.put('assets/' + project.id + '/' + hash, bytes);
     const retry = await publishApproval(token.access_token, project.slug, prepared);
     const accepted = await approve(retry.id, retry.cookie);
     const renewed = await (
       await exchange(new URL(accepted.headers.get('Location')!).searchParams.get('code')!)
     ).json<{ access_token: string }>();
+    // The tampered object was removed, so the app uploads the asset again.
+    const reupload = await request('/projects/' + project.id + '/deploy/upload-urls', {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer ' + renewed.access_token,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        assets: [
+          { blake3: hash, md5: 'a'.repeat(32), size: bytes.length, contentType: 'text/javascript' },
+        ],
+      }),
+    });
+    expect(reupload.status).toBe(200);
+    expect(await env.STATIC_ASSETS_R2.head(tamperedKey)).toBeNull();
+    const { urls: retried } = await reupload.json<{ urls: Record<string, PresignedUpload> }>();
+    await env.STATIC_ASSETS_R2.put(presignedKey(retried[hash].url), bytes);
     const verified = await request('/projects/' + project.id + '/deploy', {
       method: 'POST',
       headers: {
@@ -919,6 +1239,115 @@ describe('registered OAuth applications', () => {
     expect(await rejected.json()).toMatchObject({
       error: 'invalid_request',
       error_description: expect.stringContaining('void platform upgrade'),
+    });
+  });
+  it('publishes prepared void/live and Sandbox apps, including a changed live class', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-prepared-live-'));
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
+    const image = `registry.cloudflare.com/account/code-sandbox@sha256:${'a'.repeat(64)}`;
+    await mkdir(join(root, 'routes'));
+    await mkdir(join(root, 'dist/server'), { recursive: true });
+    await mkdir(join(root, 'dist/client'), { recursive: true });
+    await writeFile(
+      join(root, 'routes/feed.ts'),
+      "import { defineLiveStream } from 'void/live'; export const feed = defineLiveStream({ id: 'feed' }); export const GET = () => feed;",
+    );
+    await writeFile(
+      join(root, 'routes/run.ts'),
+      "import { getSandbox } from 'void/sandbox'; export const GET = (c) => getSandbox(c.env);",
+    );
+    const configure = (cloudflare?: object) =>
+      writeFile(
+        join(root, 'void.config.ts'),
+        `export default ${JSON.stringify({ sandbox: { image: './Dockerfile', platformImage: image }, cloudflare })};`,
+      );
+    await configure();
+    await writeFile(
+      join(root, 'dist/server/index.js'),
+      "export class VoidLiveStreamDurableObject {} export class SandboxV1 {} export default { fetch() { return new Response('ok') } }",
+    );
+    await writeFile(
+      join(root, 'dist/server/wrangler.json'),
+      JSON.stringify({ main: 'index.js', compatibility_date: '2026-10-08' }),
+    );
+    await writeFile(join(root, 'dist/client/index.html'), '<h1>Live</h1>');
+    const { token } = await connect();
+    const project = await createTestProject(env.db, user.id, 'live-sandbox-app');
+    const cf = mockCfApi();
+    skipOrphanSweepDelay();
+    async function publish() {
+      const { artifact: prepared, assets } = await prepareDeployArtifact(root);
+      const { headers, flowId, html } = await approvedHeaders(
+        token.access_token,
+        project.slug,
+        prepared,
+      );
+      expect(html).toContain('Resources: sandbox, live.');
+      const { segment, bytes } = packSegment(
+        Object.entries(prepared.assetManifest).map(([path, entry]) => ({
+          path,
+          hash: entry.blake3,
+          bytes: Uint8Array.from(atob(assets[path]), (char) => char.charCodeAt(0)),
+        })),
+      );
+      const upload = await signSegment(project.id, headers, segment);
+      expect((await putPresigned(env.STATIC_ASSETS_R2, upload, bytes)).status).toBe(200);
+      const result = await request('/projects/' + project.id + '/deploy', {
+        method: 'POST',
+        headers: { ...headers, 'x-void-deploy-idempotency-key': flowId },
+        body: JSON.stringify(prepared),
+      });
+      return readAllEvents(result) as Promise<Array<{ event: string; message?: string }>>;
+    }
+    // Every deployment is its own script, so look up the active one.
+    async function activeScript() {
+      const [{ active_deployment_id: id }] = await env.db
+        .select()
+        .from(projects)
+        .where(eq(projects.id, project.id));
+      return cf.state.hostScripts.get(`user-${project.slug}-${id}`)!;
+    }
+
+    expect(await publish()).toContainEqual(expect.objectContaining({ event: 'done' }));
+    const first = await activeScript();
+    expect(first.bindings).toContainEqual(
+      expect.objectContaining({
+        type: 'durable_object_namespace',
+        name: 'VOID_LIVE',
+        class_name: 'VoidLiveStreamDurableObject',
+      }),
+    );
+    expect(first.bindings).toContainEqual(
+      expect.objectContaining({ type: 'service', name: '__VOID_SANDBOX' }),
+    );
+    expect(first.metadata.migrations).toMatchObject({
+      steps: [{ new_sqlite_classes: ['VoidLiveStreamDurableObject'] }],
+    });
+    // The Sandbox controller runs the pushed image the artifact references.
+    expect(
+      [...cf.state.hostScripts.values()].flatMap(
+        (script) => (script.metadata.containers as Array<unknown> | undefined) ?? [],
+      ),
+    ).toContainEqual(expect.objectContaining({ images: { default: image } }));
+
+    expect(await publish()).toContainEqual(expect.objectContaining({ event: 'done' }));
+    const second = await activeScript();
+    expect(second).not.toBe(first);
+    expect(second.metadata.migrations).toEqual(first.metadata.migrations);
+
+    // A build with other live names exports another class. The new script never had the old one,
+    // so its migrations must not name it.
+    const className = 'VoidLiveStreamDurableObject_a1b2c3d4';
+    await configure({
+      durable_objects: { bindings: [{ name: 'VOID_LIVE_a1b2c3d4', class_name: className }] },
+    });
+    expect(await publish()).toContainEqual(expect.objectContaining({ event: 'done' }));
+    const third = await activeScript();
+    expect(third.bindings).toContainEqual(
+      expect.objectContaining({ name: 'VOID_LIVE_a1b2c3d4', class_name: className }),
+    );
+    expect(third.metadata.migrations).toMatchObject({
+      steps: [{ new_sqlite_classes: [className] }],
     });
   });
   it('keeps connected-app Worker modules inside the approved artifact', async () => {

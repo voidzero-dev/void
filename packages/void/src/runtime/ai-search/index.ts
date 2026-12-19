@@ -127,12 +127,14 @@ async function listItemsByPrefix(
       return { ids, complete: seen.size >= counted };
     }
   }
-  if (ids.length === 0) {
+  // Every page was full, so only the count can show that the list ends here.
+  const complete = counted > 0 && seen.size >= counted;
+  if (ids.length === 0 && !complete) {
     throw new Error(
       `deleteSearchItems(): more than ${(MAX_LIST_PAGES * LIST_PAGE_SIZE).toLocaleString('en')} item names contain "${prefix}", and none of the first ones start with it. Use a longer prefix, such as one that starts with a word no other name has.`,
     );
   }
-  return { ids, complete: false };
+  return { ids, complete };
 }
 
 /**

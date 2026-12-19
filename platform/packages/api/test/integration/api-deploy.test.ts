@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { CLOUDFLARE_API_DEADLINE_MS } from '@void/deploy-cloudflare/api';
 import {
   DEPLOY_UPLOAD_URLS_BATCH_LIMIT,
@@ -8,6 +9,7 @@ import { SHARED_CACHE_POLICY_VERSION } from '@void/isr/core';
 import { createDefaultPlanCatalog } from '@void/platform/plans';
 import { ProxyKeyring } from '@void/platform/platform-key';
 import { desc, eq, inArray, sql } from 'drizzle-orm';
+import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
 import {
   describe,
   it,
@@ -18,6 +20,7 @@ import {
   afterEach,
   vi,
 } from 'vite-plus/test';
+import { readDeploymentAssetIndex } from '../../src/asset-segments/deployment-index.ts';
 import { computeAssetHash } from '../../src/assets.ts';
 import { readBudget } from '../../src/cloudflare-read-budget.ts';
 import {
@@ -73,6 +76,8 @@ import {
   answersReadiness,
   readyDispatchNamespace,
   withTestTransaction,
+  stageUploadedAsset,
+  putPresigned,
 } from './helpers.ts';
 import type { MockCfApiHandle, TestEnv } from './helpers.ts';
 import { setTestDb } from './setup.ts';
@@ -163,9 +168,8 @@ function injectLostGoLiveCommitAcknowledgement(projectId: string): {
 
 /**
  * Build a JSON-mode (direct-to-R2) deploy request body that mirrors the
- * shape the production CLI sends. Pre-uploads each asset's bytes into
- * `env.STATIC_ASSETS_R2` under the `assets/${projectId}/${blake3}` key so the
- * JSON-mode handler's parallel R2.head verification finds them.
+ * shape the production CLI sends. Uploads each asset first, as the CLI does
+ * through `upload-urls`, so admission finds it.
  */
 async function buildDeployRequest(
   env: TestEnv,
@@ -223,8 +227,8 @@ async function buildDeployRequest(
       // a deterministic 32-hex value so manifest validation accepts it.
       const md5 = blake3;
       assetManifest['/' + path] = { blake3, md5, size: bytes.length };
-      // Pre-upload to R2 under the content-addressed key the handler checks.
-      await env.STATIC_ASSETS_R2.put(`assets/${projectId}/${blake3}`, bytes);
+      // Upload the way the CLI does, so admission finds it.
+      await stageUploadedAsset(env, projectId, blake3, bytes);
     }
   }
 
@@ -305,6 +309,13 @@ function requireEvent<T extends DeployEvent>(events: Array<unknown>, name: strin
   );
   expect(event).toBeDefined();
   return event!;
+}
+
+/** The asset index a deployment recorded, checked against its digest. */
+async function readRecordedAssetIndex(projectId: string, deploymentId: string) {
+  const row = await getDeployment(env.db, deploymentId);
+  expect(row?.asset_index).toMatch(/^[0-9a-f]{64}$/);
+  return readDeploymentAssetIndex(env.STATIC_ASSETS_R2, projectId, deploymentId, row!.asset_index!);
 }
 
 /** Skips retry backoff. Run time limits keep their real length, so they never fire early. */
@@ -4571,36 +4582,30 @@ describe('Deploy deduplication (skip identical deploys)', () => {
     };
   });
 
+  function deployStaticSite(projectId: string, jwt: string): Promise<Response> {
+    return buildDeployRequest(env, projectId, jwt, {
+      manifest,
+      workers: {},
+      assets: { 'index.html': assetContent },
+      assetManifest,
+      preflight: 'true',
+    }).then((request) => app.fetch(request, env));
+  }
+
+  /** A real first deploy, so the live row records an asset index like any deploy today. */
+  async function deployLive(projectId: string, jwt: string): Promise<string> {
+    const response = await deployStaticSite(projectId, jwt);
+    return requireEvent<DoneEvent>(parseDeployStream(await response.text()), 'done').deployment;
+  }
+
   it('skips static-only deploy when manifest and assets are identical to live deployment', async () => {
     const user = await createTestUser(env.db);
     const project = await createTestProject(env.db, user.id, 'dedupe-app');
 
-    // Insert a live deployment with known manifest and asset_hashes
-    const liveDeployId = 'dpl_live_dedupe';
-    await env.db.insert(deployments).values({
-      id: liveDeployId,
-      project_id: project.id,
-      status: 'live',
-      manifest: JSON.stringify(manifest),
-      asset_hashes: JSON.stringify(assetManifest),
-      created_at: sql`now()`,
-    });
-    await env.db
-      .update(projects)
-      .set({ active_deployment_id: liveDeployId })
-      .where(eq(projects.id, project.id));
+    const liveDeployId = await deployLive(project.id, user.jwt);
 
     // Deploy with the same manifest and assetManifest
-    const res = await app.fetch(
-      await buildDeployRequest(env, project.id, user.jwt, {
-        manifest,
-        workers: {},
-        assets: { 'index.html': assetContent },
-        assetManifest,
-        preflight: 'true',
-      }),
-      env,
-    );
+    const res = await deployStaticSite(project.id, user.jwt);
 
     expect(res.status).toBe(200);
     const events = parseDeployStream(await res.text());
@@ -4622,32 +4627,22 @@ describe('Deploy deduplication (skip identical deploys)', () => {
     };
     const indexBody = '<h1>index</h1>';
     const appBody = 'console.log("app");';
-    const indexHash = computeAssetHash(new TextEncoder().encode(indexBody).buffer, '/index.html');
-    const appHash = computeAssetHash(new TextEncoder().encode(appBody).buffer, '/assets/app.js');
-
-    // Simulate a previously stored merged manifest whose insertion order no
-    // longer matches the raw JSON string the client sends on retry.
-    const liveAssetManifest = {
-      '/assets/app.js': { hash: appHash, size: appBody.length, store: 'r2', scope: 'project' },
-      '/index.html': { hash: indexHash, size: indexBody.length, store: 'r2', scope: 'project' },
-    };
-    const liveDeployId = 'dpl_live_dedupe_order';
-    await env.db.insert(deployments).values({
-      id: liveDeployId,
-      project_id: project.id,
-      status: 'live',
-      manifest: JSON.stringify(streamedManifest),
-      asset_hashes: JSON.stringify(liveAssetManifest),
-      retained: true,
-      created_at: sql`now()`,
-    });
-    await env.db
-      .update(projects)
-      .set({ active_deployment_id: liveDeployId })
-      .where(eq(projects.id, project.id));
-
-    await env.STATIC_ASSETS_R2.put(`assets/${project.id}/${indexHash}`, indexBody);
-    await env.STATIC_ASSETS_R2.put(`assets/${project.id}/${appHash}`, appBody);
+    // The live deployment saw the assets in the opposite order to the retry.
+    const live = await app.fetch(
+      await buildDeployRequest(env, project.id, user.jwt, {
+        manifest: streamedManifest,
+        workers: {},
+        assets: {
+          'assets/app.js': appBody,
+          'index.html': indexBody,
+        },
+      }),
+      env,
+    );
+    const liveDeployId = requireEvent<DoneEvent>(
+      parseDeployStream(await live.text()),
+      'done',
+    ).deployment;
 
     const res = await app.fetch(
       await buildDeployRequest(env, project.id, user.jwt, {
@@ -4679,35 +4674,13 @@ describe('Deploy deduplication (skip identical deploys)', () => {
     const user = await createTestUser(env.db);
     const project = await createTestProject(env.db, user.id, 'dedupe-secret-app');
 
-    // Insert a live deployment created in the past
-    const liveDeployId = 'dpl_live_secret';
-    await env.db.insert(deployments).values({
-      id: liveDeployId,
-      project_id: project.id,
-      status: 'live',
-      manifest: JSON.stringify(manifest),
-      asset_hashes: JSON.stringify(assetManifest),
-      created_at: sql`now() - interval '1 hour'`,
-    });
-    await env.db
-      .update(projects)
-      .set({ active_deployment_id: liveDeployId })
-      .where(eq(projects.id, project.id));
+    const liveDeployId = await deployLive(project.id, user.jwt);
 
     // Add a secret AFTER the deployment — identical static assets should still skip
     await createTestProjectSecret(env.db, env, project.id, 'API_KEY', 'secret-value');
 
     // Deploy with the same manifest — should still be skipped
-    const res = await app.fetch(
-      await buildDeployRequest(env, project.id, user.jwt, {
-        manifest,
-        workers: {},
-        assets: { 'index.html': assetContent },
-        assetManifest,
-        preflight: 'true',
-      }),
-      env,
-    );
+    const res = await deployStaticSite(project.id, user.jwt);
 
     expect(res.status).toBe(200);
     const events = parseDeployStream(await res.text());
@@ -5024,10 +4997,12 @@ describe('Deploy serialization (concurrent deploy guard)', () => {
     expect(parseDeployStream(await response.text()).at(-1)).toMatchObject({ event: 'done' });
     const activeId = (await getProject(env.db, project.id))?.active_deployment_id;
     expect(activeId).toBeTruthy();
-    const active = await getDeployment(env.db, activeId!);
-    expect(JSON.parse(active!.asset_hashes!)).toMatchObject({
-      '/index.html': { hash, store: 'r2' },
-    });
+    // The index records where each asset lives before go-live, so GC and
+    // later deploys find the uploaded object.
+    const index = await readRecordedAssetIndex(project.id, activeId!);
+    const served = index.files.find(([path]) => path === '/index.html');
+    expect(served).toEqual(['/index.html', hash, bytes.length, expect.any(Number), 0]);
+    expect(index.segments[served![3]]).toBe(`assets/${project.id}/${hash}`);
   });
 });
 
@@ -5196,7 +5171,13 @@ describe('POST /projects/:id/deploy (static)', () => {
     expect(events.at(-1)).toMatchObject({ event: 'done' });
     const done = events.at(-1) as { deployment: string };
     expect(await env.ROUTING.get(`manifest:${done.deployment}`, 'json')).toEqual({
-      '/index.html': `!${hash}`,
+      v: 2,
+      shards: 1,
+    });
+    expect(await env.ROUTING.get(`manifest:${done.deployment}:0`, 'json')).toEqual({
+      v: 1,
+      segments: [`assets/${project.id}/${hash}`],
+      files: { '/index.html': [0, 0, bytes.length, hash] },
     });
   });
 
@@ -5243,7 +5224,7 @@ describe('POST /projects/:id/deploy (static)', () => {
     expect(response.status).toBe(200);
     expect(parseDeployStream(await response.text()).at(-1)).toMatchObject({
       event: 'error',
-      message: expect.stringContaining('declared asset hash not found in R2'),
+      message: expect.stringContaining('1 declared asset hash not found in storage'),
     });
     expect((await getProject(env.db, project.id))?.active_deployment_id).toBe(source.id);
     expect(await env.ROUTING.get(project.slug, 'json')).toMatchObject({
@@ -5271,62 +5252,32 @@ describe('POST /projects/:id/deploy (static)', () => {
     const activeId = (await getProject(env.db, project.id))?.active_deployment_id;
     expect(activeId).toBeTruthy();
     const active = await getDeployment(env.db, activeId!);
-    expect(JSON.parse(active!.asset_hashes!)).toEqual({
-      '/index.html': { hash, size: bytes.length, store: 'r2', scope: 'project' },
+    expect(active).toMatchObject({ asset_hashes: null, asset_count: 1, asset_bytes: bytes.length });
+    expect(await readRecordedAssetIndex(project.id, activeId!)).toEqual({
+      v: 1,
+      segments: [`assets/${project.id}/${hash}`],
+      files: [['/index.html', hash, bytes.length, 0, 0]],
     });
   });
 
-  it('keeps an aged asset claimed by a deployment that becomes in-flight during GC', async () => {
+  it('keeps a segment whose deployment becomes in-flight before GC', async () => {
     const user = await createTestUser(env.db);
     const project = await createTestProject(env.db, user.id, 'static-inflight-asset-fence');
     const protectedDeployment = await createTestDeployment(env.db, project.id, 'failed');
-    const protectedHash = '9'.repeat(32);
-    const protectedKey = `assets/${project.id}/${protectedHash}`;
-    await env.db
-      .update(deployments)
-      .set({
-        asset_hashes: JSON.stringify({
-          '/pending.js': { hash: protectedHash, size: 100, store: 'r2' },
-        }),
-      })
-      .where(eq(deployments.id, protectedDeployment.id));
-    await env.STATIC_ASSETS_R2.put(protectedKey, new TextEncoder().encode('pending asset'));
-
-    const oldUpload = new Date(Date.now() - 2 * 60 * 60 * 1000);
-    const originalList = env.STATIC_ASSETS_R2.list.bind(env.STATIC_ASSETS_R2);
-    const originalHead = env.STATIC_ASSETS_R2.head.bind(env.STATIC_ASSETS_R2);
-    let transactionDepth = 0;
-    const listSpy = vi.spyOn(env.STATIC_ASSETS_R2, 'list').mockImplementation(async (options) => {
-      expect(transactionDepth).toBe(0);
-      const result = await originalList(options);
-      for (const object of result.objects) {
-        if (object.key === protectedKey) {
-          Object.defineProperty(object, 'uploaded', { configurable: true, value: oldUpload });
-        }
-      }
-      return result;
-    });
-    const headSpy = vi.spyOn(env.STATIC_ASSETS_R2, 'head').mockImplementation(async (key) => {
-      const object = await originalHead(key);
-      if (object && key === protectedKey) {
-        Object.defineProperty(object, 'uploaded', { configurable: true, value: oldUpload });
-      }
-      return object;
-    });
-
-    const realDb = env.db;
-    const realTransaction = realDb.transaction.bind(realDb);
-    const wrappedDb = withTestTransaction(realDb, async (callback) =>
-      realTransaction(async (tx) => {
-        transactionDepth++;
-        try {
-          return await callback(tx);
-        } finally {
-          transactionDepth--;
-        }
-      }),
+    const protectedKey = `assets/${project.id}/${'9'.repeat(32)}`;
+    const abandonedKey = `assets/${project.id}/${'8'.repeat(32)}`;
+    await stageUploadedAsset(env, project.id, '9'.repeat(32), 'pending asset');
+    await stageUploadedAsset(env, project.id, '8'.repeat(32), 'abandoned asset');
+    // The failed deployment's admission stored its segment and bound it.
+    await env.db.execute(sql`
+      UPDATE asset_segments SET state = 'stored', stored_at = now(), expires_at = NULL
+      WHERE key = ${protectedKey}`);
+    await env.db.execute(sql`
+      INSERT INTO deployment_segments (deployment_id, segment_id)
+      SELECT ${protectedDeployment.id}, id FROM asset_segments WHERE key = ${protectedKey}`);
+    await env.db.execute(
+      sql`UPDATE asset_segments SET expires_at = now() - interval '1 second' WHERE state = 'pending'`,
     );
-    setTestDb(wrappedDb);
 
     mockCfApi();
     const originalDelete = env.ROUTING.delete.bind(env.ROUTING);
@@ -5335,27 +5286,23 @@ describe('POST /projects/:id/deploy (static)', () => {
       await originalDelete(key);
       if (!insertedPending && key.startsWith('cutover-ready:')) {
         insertedPending = true;
-        await realDb
+        await env.db
           .update(deployments)
           .set({ status: 'pending' })
           .where(eq(deployments.id, protectedDeployment.id));
       }
     });
 
-    try {
-      const response = await app.fetch(
-        await buildStaticDeployRequest(env, project.id, user.jwt, { type: 'static' }),
-        env,
-      );
-      expect(response.status).toBe(200);
-      expect(parseDeployStream(await response.text()).at(-1)).toMatchObject({ event: 'done' });
-      expect(insertedPending).toBe(true);
-      expect(await env.STATIC_ASSETS_R2.head(protectedKey)).not.toBeNull();
-    } finally {
-      setTestDb(realDb);
-      listSpy.mockRestore();
-      headSpy.mockRestore();
-    }
+    const response = await app.fetch(
+      await buildStaticDeployRequest(env, project.id, user.jwt, { type: 'static' }),
+      env,
+    );
+    expect(response.status).toBe(200);
+    expect(parseDeployStream(await response.text()).at(-1)).toMatchObject({ event: 'done' });
+    expect(insertedPending).toBe(true);
+    expect(await env.STATIC_ASSETS_R2.head(protectedKey)).not.toBeNull();
+    // The same collection removed the expired upload no deployment reads.
+    expect(await env.STATIC_ASSETS_R2.head(abandonedKey)).toBeNull();
   });
 
   it('keeps the replaced Worker until the next deploy on a plan that retains one', async () => {
@@ -6384,6 +6331,74 @@ describe('Deploy with prerendering', () => {
     expect(await store.has(`${base}/__index__`)).toBe(true);
     expect(await store.has(`${base}/slow`)).toBe(false);
   });
+
+  it('does not store a page that redirects', async () => {
+    const user = await createTestUser(env.db);
+    const project = await createTestProject(env.db, user.id, 'prerender-redirect');
+    // Only workerd follows a redirect on a service binding as production does, so the app runs
+    // there and a relay Worker repeats each request the deploy makes.
+    const worker = { modules: true, compatibilityDate: '2026-02-12' };
+    const runtime = new Miniflare(
+      convertV4MiniflareOptions({
+        workers: [
+          {
+            ...worker,
+            name: 'relay',
+            serviceBindings: { APP: 'app' },
+            script: `export default {
+              fetch: (request, env) => env.APP.fetch(
+                new Request(request.url, { redirect: request.headers.get('x-redirect') }),
+              ),
+            };`,
+          },
+          {
+            ...worker,
+            name: 'app',
+            script: `export default {
+              fetch(request) {
+                const { pathname } = new URL(request.url);
+                return pathname === '/docs'
+                  ? new Response(null, { status: 302, headers: { Location: '/login' } })
+                  : new Response(pathname, { headers: { 'content-type': 'text/html' } });
+              },
+            };`,
+          },
+        ],
+      }),
+    );
+    try {
+      env.DISPATCH = answersReadiness({
+        get: vi.fn().mockReturnValue({
+          fetch: (request: Request) =>
+            runtime.dispatchFetch(request.url, {
+              headers: { 'x-redirect': request.redirect },
+              redirect: 'manual',
+            }),
+        }),
+      });
+      mockCfApi();
+
+      const res = await app.fetch(
+        await buildDeployRequest(env, project.id, user.jwt, {
+          manifest: { version: 3, bindings: {}, revalidate: 60, prerender: ['/about', '/docs'] },
+        }),
+        env,
+      );
+      const events = parseDeployStream(await res.text()) as Array<DeployEvent>;
+
+      expect(events.at(-1)?.event).toBe('done');
+      const [deployment] = await env.db
+        .select({ id: deployments.id })
+        .from(deployments)
+        .where(eq(deployments.project_id, project.id));
+      const store = createIsrStore(env.STATIC_ASSETS_R2);
+      const base = `${project.id}/isr/v3/${deployment.id}/${project.slug}.void.app`;
+      expect(await store.has(`${base}/about`)).toBe(true);
+      expect(await store.has(`${base}/docs`)).toBe(false);
+    } finally {
+      await runtime.dispose();
+    }
+  });
 });
 
 describe('Deploy-time calls into the new Worker', () => {
@@ -7255,8 +7270,8 @@ describe('Deploy-time calls into the new Worker', () => {
   });
 });
 
-describe('asset_hashes storage', () => {
-  it('stores asset_hashes in deployment record after successful deploy', async () => {
+describe('deployment asset index', () => {
+  it('records the asset index, count and bytes instead of asset_hashes after a deploy', async () => {
     const user = await createTestUser(env.db);
     const project = await createTestProject(env.db, user.id);
     mockCfApi();
@@ -7272,24 +7287,31 @@ describe('asset_hashes storage', () => {
     const events = await readAllEvents(res);
     const data = requireEvent<DoneEvent>(events, 'done');
 
-    const [row] = await env.db
-      .select({ asset_hashes: deployments.asset_hashes })
-      .from(deployments)
-      .where(eq(deployments.id, data.deployment));
-
-    expect(row?.asset_hashes).toBeTruthy();
-    const hashes = JSON.parse(row.asset_hashes!);
-    expect(hashes['/index.html']).toBeDefined();
-    expect(hashes['/index.html'].hash).toHaveLength(32);
-    expect(hashes['/index.html'].size).toBeGreaterThan(0);
+    const html = new TextEncoder().encode('<html>hello</html>');
+    const hash = computeAssetHash(html.buffer, '/index.html');
+    const row = await getDeployment(env.db, data.deployment);
+    // The Worker deploy adds a deploy-local cache buster to the uploaded asset.
+    expect(row).toMatchObject({ asset_hashes: null, asset_count: 2 });
+    const index = await readRecordedAssetIndex(project.id, data.deployment);
+    expect(row?.asset_bytes).toBe(index.files.reduce((total, [, , size]) => total + size, 0));
+    expect(index.files).toContainEqual(['/index.html', hash, html.length, 0, 0]);
+    expect(index.segments).toEqual([`assets/${project.id}/${hash}`]);
+    // Dispatch reads the sharded KV form, never a full path → hash map.
+    expect(await env.ROUTING.get(`manifest:${data.deployment}`, 'json')).toEqual({
+      v: 2,
+      shards: 1,
+    });
+    expect(await env.ROUTING.get(`manifest:${data.deployment}:0`, 'json')).toEqual({
+      v: 1,
+      segments: [`assets/${project.id}/${hash}`],
+      files: { '/index.html': [0, 0, html.length, hash] },
+    });
   });
 
-  it('persists asset_hashes on a failed deployment when the failure is past asset upload', async () => {
+  it('keeps uploaded assets stored for a retry when a deploy fails past asset upload', async () => {
     // A first-ever deploy fails at migrations AFTER assets were accepted by
-    // CF. asset_hashes is persisted as soon as CF accepts the bytes, so the
-    // deployment row left behind is a valid corroboration baseline for
-    // retries; without it the session-dedupe guard would lock the project
-    // out permanently.
+    // CF. Admission stored the uploaded assets, so the retry's preflight
+    // skips them instead of locking the project into re-uploads.
     const user = await createTestUser(env.db);
     const project = await createTestProject(env.db, user.id, 'first-deploy-migrate-fail');
     mockCfApi({ createD1: () => cfSuccess({ uuid: 'd1-recovery-uuid', name: 'fail-db' }) });
@@ -7343,7 +7365,7 @@ describe('asset_hashes storage', () => {
       const [dpl] = await env.db
         .select({
           status: deployments.status,
-          asset_hashes: deployments.asset_hashes,
+          id: deployments.id,
           error_message: deployments.error_message,
           retained: deployments.retained,
         })
@@ -7352,12 +7374,27 @@ describe('asset_hashes storage', () => {
       expect(dpl?.status).toBe('failed');
       expect(dpl?.error_message).toContain('D1_ERROR: near "broken": syntax error');
       // Retention claim happens after migrations succeed, so retained stays
-      // false — but asset_hashes MUST survive so the next deploy can
-      // corroborate against it.
+      // false, and the pre-routing failure removes the dispatch index.
       expect(dpl?.retained).toBe(false);
-      expect(dpl?.asset_hashes).toBeTruthy();
-      const persisted = JSON.parse(dpl.asset_hashes!);
-      expect(persisted['/index.html']).toBeDefined();
+      expect(await env.ROUTING.get(`manifest:${dpl.id}`)).toBeNull();
+      const html = new TextEncoder().encode('<h1>recappi</h1>');
+      const preflight = await app.fetch(
+        new Request(`http://localhost/projects/${project.id}/deploy/preflight`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${user.jwt}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            assetManifest: {
+              '/index.html': {
+                hash: computeAssetHash(html.buffer, '/index.html'),
+                size: html.byteLength,
+              },
+            },
+            hasWorker: true,
+          }),
+        }),
+        env,
+      );
+      expect(await preflight.json()).toEqual({ needed: [], total: 1, skipped: 1 });
     } finally {
       env.DISPATCH = originalDispatch;
     }
@@ -7365,7 +7402,7 @@ describe('asset_hashes storage', () => {
 
   // Contract: in JSON-mode, the CLI always sends the FULL assetManifest
   // (new uploads + preflight-skipped carry-forwards); the server does not
-  // fill in paths from the prior live manifest. Every path the CLI declared must end up in the persisted asset_hashes,
+  // fill in paths from the prior live manifest. Every path the CLI declared must end up in the deployment's asset index,
   // regardless of whether each entry was a new upload or a preflight skip.
   it('JSON-mode deploy with preflight=true preserves preflight-skipped paths in saved manifest', async () => {
     const user = await createTestUser(env.db);
@@ -7377,11 +7414,11 @@ describe('asset_hashes storage', () => {
     const newBytes = new TextEncoder().encode('body { color: blue }');
     const newHash = computeAssetHash(newBytes.buffer, '/style.css');
 
-    // Pre-upload BOTH paths to R2 — the carry-forward (preflight-skipped)
-    // path's bytes are already present from a hypothetical earlier deploy,
-    // and the new path's bytes were just uploaded direct-to-R2 by the CLI.
-    await env.STATIC_ASSETS_R2.put(`assets/${project.id}/${carriedHash}`, carriedBytes);
-    await env.STATIC_ASSETS_R2.put(`assets/${project.id}/${newHash}`, newBytes);
+    // Upload BOTH paths: the carry-forward (preflight-skipped) path's bytes
+    // are already present from a hypothetical earlier deploy, and the new
+    // path's bytes were just uploaded direct-to-R2 by the CLI.
+    await stageUploadedAsset(env, project.id, carriedHash, carriedBytes);
+    await stageUploadedAsset(env, project.id, newHash, newBytes);
 
     const res = await app.fetch(
       await buildDeployRequest(env, project.id, user.jwt, {
@@ -7407,17 +7444,11 @@ describe('asset_hashes storage', () => {
     const events = await readAllEvents(res);
     const done = requireEvent<DoneEvent>(events, 'done');
 
-    const [row] = await env.db
-      .select({ asset_hashes: deployments.asset_hashes })
-      .from(deployments)
-      .where(eq(deployments.id, done.deployment));
-
-    expect(row?.asset_hashes).toBeTruthy();
-    const persisted = JSON.parse(row.asset_hashes!);
-    expect(persisted['/index.html']).toBeDefined();
-    expect(persisted['/index.html'].hash).toBe(carriedHash);
-    expect(persisted['/style.css']).toBeDefined();
-    expect(persisted['/style.css'].hash).toBe(newHash);
+    const index = await readRecordedAssetIndex(project.id, done.deployment);
+    expect(index.files.map(([path, hash]) => [path, hash])).toEqual([
+      ['/index.html', carriedHash],
+      ['/style.css', newHash],
+    ]);
   });
 });
 
@@ -7466,8 +7497,10 @@ describe('POST /projects/:id/deploy/preflight', () => {
     const user = await createTestUser(env.db);
     const project = await createTestProject(env.db, user.id);
 
+    // Only the R2 entry has an object; the first deploy registers it from
+    // the live deployment's asset_hashes.
     const prevManifest = {
-      '/index.html': { hash: 'a'.repeat(32), size: 100 },
+      '/index.html': { hash: 'a'.repeat(32), size: 100, store: 'r2', scope: 'project' },
       '/app.js': { hash: 'b'.repeat(32), size: 200 },
       '/style.css': { hash: 'c'.repeat(32), size: 300 },
     };
@@ -7528,7 +7561,11 @@ describe('POST /projects/:id/deploy/preflight', () => {
     const prevDeploy = await createTestDeployment(env.db, project.id, 'live');
     await env.db
       .update(deployments)
-      .set({ asset_hashes: JSON.stringify({ '/index.html': unchanged }) })
+      .set({
+        asset_hashes: JSON.stringify({
+          '/index.html': { ...unchanged, store: 'r2', scope: 'project' },
+        }),
+      })
       .where(eq(deployments.id, prevDeploy.id));
     await env.STATIC_ASSETS_R2.put(`assets/${project.id}/${unchanged.hash}`, new Uint8Array(100));
     const assetManifest: Record<string, { hash: string; size: number }> = {
@@ -7545,7 +7582,8 @@ describe('POST /projects/:id/deploy/preflight', () => {
       new Request(`http://localhost/projects/${project.id}/deploy/preflight`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${user.jwt}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ assetManifest }),
+        // Past the per-asset upload limit only a CLI that uploads segments may deploy.
+        body: JSON.stringify({ assetManifest, assetSegments: true }),
       }),
       env,
     );
@@ -7930,7 +7968,7 @@ describe('POST /projects/:id/deploy/preflight', () => {
       const project = await createTestProject(env.db, user.id);
 
       const prevManifest = {
-        '/index.html': { hash: 'a'.repeat(32), size: 100 },
+        '/index.html': { hash: 'a'.repeat(32), size: 100, store: 'r2', scope: 'project' },
         '/app.js': { hash: 'b'.repeat(32), size: 200 },
       };
       const prevDeploy = await createTestDeployment(env.db, project.id, 'live');
@@ -8155,12 +8193,16 @@ describe('validateManifestShape — limits', () => {
   });
 });
 
-describe('asset packs (design doc 0099)', () => {
+describe('asset segment reads and damaged segments (design doc 0107)', () => {
   const site = { 'index.html': '<h1>hi</h1>', 'assets/app.js': "console.log('hi')" };
   const hashOf = (path: string, content: string) =>
     computeAssetHash(new TextEncoder().encode(content).buffer, `/${path}`);
-  const packKey = (projectId: string, deploymentId: string) =>
-    `worker-bundles/${projectId}/${deploymentId}/assets.pack`;
+  const siteManifest = Object.fromEntries(
+    Object.entries(site).map(([path, content]) => [
+      `/${path}`,
+      { hash: hashOf(path, content), size: new TextEncoder().encode(content).byteLength },
+    ]),
+  );
 
   /** Bodies Cloudflare's asset upload received, read to the end as Cloudflare would. */
   function recordAssetUploads(): Array<string> {
@@ -8193,6 +8235,17 @@ describe('asset packs (design doc 0099)', () => {
     return { events, live };
   }
 
+  /** A manifest-only deploy of assets that are already uploaded. */
+  async function deployUploaded(projectId: string, jwt: string) {
+    const res = await app.fetch(
+      await buildDeployRequest(env, projectId, jwt, { assetManifest: siteManifest }),
+      env,
+    );
+    const events = await readAllEvents(res);
+    const live = (await getProject(env.db, projectId))!.active_deployment_id;
+    return { events, live };
+  }
+
   async function firstDeploy(slug: string) {
     const user = await createTestUser(env.db);
     const project = await createTestProject(env.db, user.id, slug);
@@ -8203,86 +8256,111 @@ describe('asset packs (design doc 0099)', () => {
     return { user, project, bodies, base: live! };
   }
 
-  it('stores the requested assets and reads them back with one GET on the next deploy', async () => {
-    const { user, project, bodies, base } = await firstDeploy('asset-pack-round-trip');
-    expect(await env.STATIC_ASSETS_R2.head(packKey(project.id, base))).not.toBeNull();
+  /** What a current CLI does: presign the site's files as one segment and PUT it. */
+  async function uploadSiteSegment(projectId: string, jwt: string) {
+    const parts = Object.values(site).map((content) => new TextEncoder().encode(content));
+    const bytes = new Uint8Array(parts.reduce((total, part) => total + part.byteLength, 0));
+    let offset = 0;
+    for (const part of parts) {
+      bytes.set(part, offset);
+      offset += part.byteLength;
+    }
+    const sha256 = createHash('sha256').update(bytes).digest('hex');
+    const response = await app.fetch(
+      new Request(`http://localhost/projects/${projectId}/deploy/asset-segment-urls`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${jwt}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          segments: [
+            {
+              sha256,
+              md5: createHash('md5').update(bytes).digest('hex'),
+              size: bytes.byteLength,
+              assets: Object.values(siteManifest),
+            },
+          ],
+        }),
+      }),
+      env,
+    );
+    expect(response.status).toBe(200);
+    const { uploads } = await response.json<{
+      uploads: Array<{ url: string; headers: Record<string, string> }>;
+    }>();
+    const { status, key } = await putPresigned(env.STATIC_ASSETS_R2, uploads[0], bytes);
+    expect(status).toBe(200);
+    return { key, bytes };
+  }
+
+  async function preflightNeeded(projectId: string, jwt: string) {
+    const response = await app.fetch(
+      new Request(`http://localhost/projects/${projectId}/deploy/preflight`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${jwt}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ assetManifest: siteManifest }),
+      }),
+      env,
+    );
+    return await response.json();
+  }
+
+  it('reads a segment with one GET on every deploy that uploads its assets', async () => {
+    const user = await createTestUser(env.db);
+    const project = await createTestProject(env.db, user.id, 'segment-round-trip');
+    const bodies = recordAssetUploads();
+    const { key } = await uploadSiteSegment(project.id, user.jwt);
     const reads = recordReads();
-    const info = vi.spyOn(console, 'info');
 
-    const { live } = await deploy(project.id, user.jwt, site);
+    const first = await deployUploaded(project.id, user.jwt);
 
-    expect(live).not.toBe(base);
-    expect(reads.filter((key) => key === packKey(project.id, base))).toHaveLength(1);
-    expect(reads.filter((key) => key.startsWith(`assets/${project.id}/`))).toEqual([]);
-    // Pack hits are not store reads in the deploy timing log.
-    expect(
-      info.mock.calls
-        .filter(([line]) => line === '[assets] upload done')
-        .map(([, fields]): unknown => fields),
-    ).toEqual([expect.objectContaining({ reads: 0 })]);
+    expect(first.events.at(-1)).toMatchObject({ event: 'done' });
+    expect(reads.filter((read) => read === key)).toHaveLength(1);
+    expect(reads.filter((read) => read.startsWith(`assets/${project.id}/`))).toEqual([]);
     expect(bodies.join('')).toContain(btoa(site['index.html']));
     expect(bodies.join('')).toContain(btoa(site['assets/app.js']));
-    expect(await env.STATIC_ASSETS_R2.head(packKey(project.id, live!))).not.toBeNull();
-    // Only the live deployment's pack is kept.
-    expect(await env.STATIC_ASSETS_R2.head(packKey(project.id, base))).toBeNull();
+
+    // Each deploy is a new Cloudflare script, so it uploads and reads again.
+    reads.length = 0;
+    bodies.length = 0;
+    const second = await deployUploaded(project.id, user.jwt);
+
+    expect(second.live).not.toBe(first.live);
+    expect(reads.filter((read) => read === key)).toHaveLength(1);
+    expect(bodies.join('')).toContain(btoa(site['assets/app.js']));
   });
 
-  it('goes live when the previous pack cannot be deleted', async () => {
-    const { user, project, base } = await firstDeploy('asset-pack-delete-fails');
+  it('goes live when an unreferenced segment cannot be deleted and collects it next time', async () => {
+    const { user, project } = await firstDeploy('segment-delete-fails');
+    const abandoned = 'e'.repeat(32);
+    const abandonedKey = `assets/${project.id}/${abandoned}`;
+    await stageUploadedAsset(env, project.id, abandoned, 'abandoned upload');
+    await env.db.execute(
+      sql`UPDATE asset_segments SET expires_at = now() - interval '1 second' WHERE state = 'pending'`,
+    );
     const r2 = env.STATIC_ASSETS_R2;
     const remove = r2.delete.bind(r2);
-    vi.spyOn(r2, 'delete').mockImplementation(async (keys) => {
-      if (keys === packKey(project.id, base)) {
+    const deletes = vi.spyOn(r2, 'delete').mockImplementation(async (keys) => {
+      if ((Array.isArray(keys) ? keys : [keys]).includes(abandonedKey)) {
         throw new Error('delete unavailable');
       }
       await remove(keys);
     });
 
-    const { events, live } = await deploy(project.id, user.jwt, site);
+    const failed = await deploy(project.id, user.jwt, site);
 
-    expect(events.at(-1)).toMatchObject({ event: 'done' });
-    expect(live).not.toBe(base);
-    expect(await r2.head(packKey(project.id, base))).not.toBeNull();
-  });
+    expect(failed.events.at(-1)).toMatchObject({ event: 'done' });
+    expect(await r2.head(abandonedKey)).not.toBeNull();
 
-  it('reads only assets the live pack lacks from the store', async () => {
-    const { user, project } = await firstDeploy('asset-pack-partial');
-    const reads = recordReads();
-    const changed = "console.log('changed')";
+    deletes.mockRestore();
+    const next = await deploy(project.id, user.jwt, site);
 
-    const { live, events } = await deploy(project.id, user.jwt, {
-      ...site,
-      'assets/app.js': changed,
-    });
-
-    expect(events.at(-1)).toMatchObject({ event: 'done' });
-    expect(live).toBeTruthy();
-    expect(reads.filter((key) => key.startsWith(`assets/${project.id}/`))).toEqual([
-      `assets/${project.id}/${hashOf('assets/app.js', changed)}`,
-    ]);
-  });
-
-  it.each([
-    ['missing', () => null],
-    ['truncated', (bytes: Uint8Array) => bytes.subarray(0, bytes.byteLength - 1)],
-  ])('reads the store when the live pack is %s', async (_label, damage) => {
-    const { user, project, base } = await firstDeploy(`asset-pack-${_label}`);
-    const key = packKey(project.id, base);
-    const bytes = new Uint8Array(await (await env.STATIC_ASSETS_R2.get(key))!.arrayBuffer());
-    const damaged = damage(bytes);
-    await (damaged ? env.STATIC_ASSETS_R2.put(key, damaged) : env.STATIC_ASSETS_R2.delete(key));
-    const reads = recordReads();
-
-    const { live, events } = await deploy(project.id, user.jwt, site);
-
-    expect(events.at(-1)).toMatchObject({ event: 'done' });
-    expect(live).not.toBe(base);
-    expect(reads.filter((key) => key.startsWith(`assets/${project.id}/`))).toHaveLength(2);
+    expect(next.events.at(-1)).toMatchObject({ event: 'done' });
+    expect(await r2.head(abandonedKey)).toBeNull();
   });
 
   it('fails a deploy whose stored asset differs from its hash and removes the object', async () => {
     const user = await createTestUser(env.db);
-    const project = await createTestProject(env.db, user.id, 'asset-pack-tampered-store');
+    const project = await createTestProject(env.db, user.id, 'segment-tampered-store');
     const bodies = recordAssetUploads();
     const request = await buildDeployRequest(env, project.id, user.jwt, { assets: site });
     const key = `assets/${project.id}/${hashOf('index.html', site['index.html'])}`;
@@ -8302,7 +8380,7 @@ describe('asset packs (design doc 0099)', () => {
 
   it('keeps the digest error and the object when removing it fails', async () => {
     const user = await createTestUser(env.db);
-    const project = await createTestProject(env.db, user.id, 'asset-pack-removal-fails');
+    const project = await createTestProject(env.db, user.id, 'segment-removal-fails');
     recordAssetUploads();
     const request = await buildDeployRequest(env, project.id, user.jwt, { assets: site });
     const hash = hashOf('index.html', site['index.html']);
@@ -8318,22 +8396,19 @@ describe('asset packs (design doc 0099)', () => {
       event: 'error',
       message: expect.stringContaining('differs from its hash. Removing it from storage failed.'),
     });
-    // The marker is written before the delete, so preflight already asks for it.
-    expect(await env.STATIC_ASSETS_R2.head(`revoked-assets/${project.id}/${hash}`)).not.toBeNull();
+    // The segment is revoked before the delete, so preflight already asks for it.
+    expect(await preflightNeeded(project.id, user.jwt)).toEqual({
+      needed: ['/index.html'],
+      total: 2,
+      skipped: 1,
+    });
     expect(await env.STATIC_ASSETS_R2.head(key)).not.toBeNull();
   });
 
   it('asks for a removed asset again although the live deployment lists it', async () => {
-    const { user, project, base } = await firstDeploy('asset-pack-removed-preflight');
-    await env.STATIC_ASSETS_R2.delete(packKey(project.id, base));
+    const { user, project, base } = await firstDeploy('segment-removed-preflight');
     const key = `assets/${project.id}/${hashOf('index.html', site['index.html'])}`;
     const request = await buildDeployRequest(env, project.id, user.jwt, { assets: site });
-    const manifest = Object.fromEntries(
-      Object.entries(site).map(([path, content]) => [
-        `/${path}`,
-        { hash: hashOf(path, content), size: new TextEncoder().encode(content).byteLength },
-      ]),
-    );
     await env.STATIC_ASSETS_R2.put(key, '<h1>no</h1>');
     vi.spyOn(console, 'error').mockImplementation(() => {});
     expect((await readAllEvents(await app.fetch(request, env))).at(-1)).toMatchObject({
@@ -8341,44 +8416,85 @@ describe('asset packs (design doc 0099)', () => {
     });
     expect(await env.STATIC_ASSETS_R2.head(key)).toBeNull();
 
-    const preflight = await app.fetch(
-      new Request(`http://localhost/projects/${project.id}/deploy/preflight`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${user.jwt}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ assetManifest: manifest }),
-      }),
-      env,
-    );
-    expect(await preflight.json()).toEqual({ needed: ['/index.html'], total: 2, skipped: 1 });
+    expect(await preflightNeeded(project.id, user.jwt)).toEqual({
+      needed: ['/index.html'],
+      total: 2,
+      skipped: 1,
+    });
 
     // A deploy that skips the upload stops at admission, before the upload.
-    const skipped = await buildDeployRequest(env, project.id, user.jwt, { assets: site });
-    await env.STATIC_ASSETS_R2.delete(key);
-    expect((await readAllEvents(await app.fetch(skipped, env))).at(-1)).toMatchObject({
+    expect((await deployUploaded(project.id, user.jwt)).events.at(-1)).toMatchObject({
       event: 'error',
       step: 'asset_verify',
     });
     expect((await deploy(project.id, user.jwt, site)).live).not.toBe(base);
   });
 
-  it('fails a deploy whose live pack slice differs and removes only the pack', async () => {
-    const { user, project, bodies, base } = await firstDeploy('asset-pack-tampered-pack');
-    const key = packKey(project.id, base);
-    const bytes = new Uint8Array(await (await env.STATIC_ASSETS_R2.get(key))!.arrayBuffer());
-    bytes[bytes.byteLength - 1] ^= 1;
-    await env.STATIC_ASSETS_R2.put(key, bytes);
+  it('fails a deploy whose segment slice differs and asks for every asset it held again', async () => {
+    const user = await createTestUser(env.db);
+    const project = await createTestProject(env.db, user.id, 'segment-tampered-slice');
+    const bodies = recordAssetUploads();
+    const { key, bytes } = await uploadSiteSegment(project.id, user.jwt);
+    const damaged = bytes.slice();
+    damaged[damaged.byteLength - 1] ^= 1;
+    await env.STATIC_ASSETS_R2.put(key, damaged);
     vi.spyOn(console, 'error').mockImplementation(() => {});
 
-    const { events, live } = await deploy(project.id, user.jwt, site);
+    const { events, live } = await deployUploaded(project.id, user.jwt);
 
-    expect(events.at(-1)).toMatchObject({ event: 'error' });
+    expect(events.at(-1)).toMatchObject({
+      event: 'error',
+      message: expect.stringContaining('differs from its hash. It was removed from storage.'),
+    });
     expect(bodies).toEqual([]);
-    expect(live).toBe(base);
+    expect(live).toBeNull();
     expect(await env.STATIC_ASSETS_R2.head(key)).toBeNull();
-    for (const [path, content] of Object.entries(site)) {
-      expect(
-        await env.STATIC_ASSETS_R2.head(`assets/${project.id}/${hashOf(path, content)}`),
-      ).not.toBeNull();
-    }
+    // The whole segment is out of use, not only the damaged asset.
+    expect(await preflightNeeded(project.id, user.jwt)).toEqual({
+      needed: ['/index.html', '/assets/app.js'],
+      total: 2,
+      skipped: 0,
+    });
+  });
+});
+
+describe('rollback to a deployment from before segments', () => {
+  it('refuses a target whose recorded assets cannot be read', async () => {
+    const user = await createTestUser(env.db);
+    const project = await createTestProject(env.db, user.id, 'corrupt-asset-rollback');
+    mockCfApi();
+    const deployStatic = async (body: string) =>
+      requireEvent<DoneEvent>(
+        await readAllEvents(
+          await app.fetch(
+            await buildDeployRequest(env, project.id, user.jwt, {
+              assets: { 'index.html': body },
+            }),
+            env,
+          ),
+        ),
+        'done',
+      ).deployment;
+    const original = await deployStatic('<html>first</html>');
+    await deployStatic('<html>second</html>');
+    // A pre-segment row records its assets only in asset_hashes.
+    await env.db
+      .update(deployments)
+      .set({ asset_count: null, asset_bytes: null, asset_index: null, asset_hashes: '{not json' })
+      .where(eq(deployments.id, original));
+
+    const rollback = await app.fetch(
+      new Request(`http://localhost/projects/${project.id}/rollback`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${user.jwt}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ deploymentId: original }),
+      }),
+      env,
+    );
+
+    expect(rollback.status).toBe(400);
+    expect(await rollback.json()).toMatchObject({
+      error: 'invalid_asset_metadata',
+    });
   });
 });

@@ -53,7 +53,9 @@ const createPrerenderToken = vi.fn(async () => {
 const getResources = vi.fn(async () => [{ type: 'hyperdrive', binding_name: 'HYPERDRIVE' }]);
 const provisionDatabase = vi.fn(async () => ({ ok: true }));
 const preflight = vi.fn(async () => ({ needed: [], skipped: 0 }));
+const listDeployments = vi.fn();
 const client = {
+  listDeployments,
   preflight,
   requireCapability,
   requireFlagsSupport,
@@ -569,4 +571,26 @@ it('names what a Vectorize entry needs before a platform can create its index', 
   await expect(deploy({})).rejects.toThrow('needs `dimensions` and `metric`');
   await expect(deploy({ dimensions: 768 })).rejects.toThrow('`metric` must be "cosine"');
   expect(await pathExists(join(root, 'built'))).toBe(false);
+});
+
+// The build already put its live class in the Worker, so the manifest can't take another one from
+// the platform.
+it('names the live class the build exported, not the active deployment’s', async () => {
+  const live = {
+    bindingName: 'VOID_LIVE_a1b2c3d4',
+    className: 'VoidLiveStreamDurableObject_a1b2c3d4',
+  };
+  listDeployments.mockResolvedValue({
+    activeDeploymentId: 'dpl_live',
+    deployments: [{ id: 'dpl_live', manifest: JSON.stringify({ version: 3, bindings: {}, live }) }],
+  });
+  const manifest = await deployedManifest(
+    'void',
+    {},
+    "import { defineLiveStream } from 'void/live'; export const live = defineLiveStream({ id: 'feed' }); export const GET = () => 'ok';",
+  );
+  expect(manifest.live).toMatchObject({
+    bindingName: 'VOID_LIVE',
+    className: 'VoidLiveStreamDurableObject',
+  });
 });

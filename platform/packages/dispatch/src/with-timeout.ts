@@ -144,6 +144,22 @@ export async function withDelayedHedge<T>(
   }
 }
 
+/** What is left of `timeoutMs` since `startedAt`; throws once nothing is. */
+export function remainingTimeoutBudget(
+  startedAt: number,
+  timeoutMs: number,
+  label = 'static-asset',
+): number {
+  if (!(timeoutMs > 0 && Number.isFinite(timeoutMs))) {
+    return timeoutMs;
+  }
+  const remainingMs = timeoutMs - (Date.now() - startedAt);
+  if (remainingMs <= 0) {
+    throw new DispatchTimeoutError(label);
+  }
+  return remainingMs;
+}
+
 /**
  * Resolve the timeout budget (ms) from the raw `DISPATCH_TIMEOUT_MS` env value.
  *
@@ -157,4 +173,29 @@ export async function withDelayedHedge<T>(
  */
 export function resolveTimeoutMs(raw: string | undefined, fallback = 10_000): number {
   return raw === undefined ? fallback : Number(raw);
+}
+
+/** The time one request's reads of a static asset and its index share. */
+export class StaticAssetBudget {
+  readonly #timeoutMs: number;
+  #startedAt = Date.now();
+
+  constructor(timeoutMs: number) {
+    this.#timeoutMs = timeoutMs;
+  }
+
+  /** The time left for the next read. Throws `DispatchTimeoutError` when there is none. */
+  remaining(): number {
+    return remainingTimeoutBudget(this.#startedAt, this.#timeoutMs);
+  }
+
+  /** Run work that has a deadline of its own, without charging its time here. */
+  async exclude<T>(work: () => Promise<T>): Promise<T> {
+    const startedAt = Date.now();
+    try {
+      return await work();
+    } finally {
+      this.#startedAt += Date.now() - startedAt;
+    }
+  }
 }

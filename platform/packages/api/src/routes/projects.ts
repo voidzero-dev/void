@@ -1240,21 +1240,24 @@ const app = new Hono<ApiEnv>()
                         ? 'static'
                         : 'void');
           const isStaticDeployment = targetType === 'static' || targetType === 'spa';
-          let targetHasAssets = false;
-          if (target.asset_hashes) {
-            const assetManifest = parseAssetManifest(target.asset_hashes);
-            if (!assetManifest) {
-              throw new RollbackError(
-                apiError(
-                  context,
-                  400,
-                  'invalid_asset_metadata',
-                  'The target deployment has invalid asset metadata. Deploy again instead of rolling back to it.',
-                ),
-              );
-            }
-            targetHasAssets = Object.keys(assetManifest).length > 0;
+          // A deployment from before segments records its assets only in asset_hashes.
+          const legacyAssets =
+            target.asset_count === null
+              ? parseAssetManifest(target.asset_hashes ?? '{}')
+              : undefined;
+          if (legacyAssets === null) {
+            throw new RollbackError(
+              apiError(
+                context,
+                400,
+                'invalid_asset_metadata',
+                'The target deployment has invalid asset metadata. Deploy again instead of rolling back to it.',
+              ),
+            );
           }
+          const targetHasAssets = legacyAssets
+            ? Object.keys(legacyAssets).length > 0
+            : (target.asset_count ?? 0) > 0;
 
           let routingJson: string;
           if (isStaticDeployment) {
