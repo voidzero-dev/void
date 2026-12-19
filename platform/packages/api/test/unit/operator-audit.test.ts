@@ -112,6 +112,13 @@ describe('operator audit intent normalization', () => {
         body: { project: 'proj_000000000001', credential: 'secret' },
         target: { projects: 'proj_000000000001' },
       },
+      // Erase names a project or all; never the person's sub.
+      { action: 'people/erase', body: { sub: 'secret-sub' }, target: { project: 'all' } },
+      {
+        action: 'people/erase',
+        body: { sub: 'secret-sub', project: 'proj_000000000001' },
+        target: { project: 'proj_000000000001' },
+      },
       {
         action: 'workers/api/rollback',
         body: { environment: 'staging', versionId: 'ver_1' },

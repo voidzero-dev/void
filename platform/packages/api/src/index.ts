@@ -28,6 +28,7 @@ import { sweepAiLogging } from './ai-logging-sweep.ts';
 import { pruneCustomReports } from './analytics/custom-reports/runner.ts';
 import { isSelfHostedPlatform, readInsightsCapacity } from './analytics/insights/capacity.ts';
 import { InsightsScheduler, pokeInsightsScheduler } from './analytics/insights/scheduler.ts';
+import { prunePeople } from './analytics/people/prune.ts';
 import { apiError, legacyCliErrors } from './api-error.ts';
 import { pendingAuthenticationSetup } from './auth/bootstrap.ts';
 import { readAuthSettings, readEnabledLoginConnections } from './auth/configuration.ts';
@@ -905,6 +906,12 @@ async function runScheduledMaintenance(
   // Tier 2 custom reports: count, size, 91-day age and minimal-mode retention.
   await pruneCustomReports(db, Date.now(), env.PLATFORM_RUNTIME_LOGS === 'minimal').catch(
     (error: unknown) => console.error('[scheduled] custom report prune failed:', error),
+  );
+
+  // People analytics: minimal mode off, marker fix-up, clean-up and retention.
+  // Its queries carry dates and project IDs only, never an actor.
+  await prunePeople(db, env, Date.now()).catch((error: unknown) =>
+    console.error('[scheduled] people prune failed:', error),
   );
 
   // Insights: hand the scheduler its capacity and re-arm a killed alarm.

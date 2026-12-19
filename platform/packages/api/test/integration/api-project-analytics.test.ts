@@ -11,9 +11,10 @@ import {
 } from 'vite-plus/test';
 import { CACHE_MAX_BODY_BYTES } from '../../src/cloudflare-read-budget-store.ts';
 import app from '../../src/index.ts';
+import { PEOPLE_ROOT_KV_KEY } from '../../src/people-actor.ts';
 import { VISIT_QUERIES_TIMEOUT_MS } from '../../src/routes/project-analytics.ts';
-import { projectAnalyticsOffKey } from '../../src/routing-records.ts';
-import { domains, projectMembers, projects } from '../../src/schema.ts';
+import { projectAnalyticsOffKey, projectPeopleKey } from '../../src/routing-records.ts';
+import { domains, peopleStats, projectMembers, projects } from '../../src/schema.ts';
 import {
   setupEnv,
   teardownEnv,
@@ -1670,5 +1671,281 @@ describe('PUT /projects/:id/analytics/settings', () => {
 
     expect(res.status).toBe(200);
     expect(await env.ROUTING.get(projectAnalyticsOffKey(project.id))).toBeNull();
+  });
+});
+
+describe('PUT /projects/:id/analytics/people', () => {
+  async function putPeople(
+    projectId: string,
+    jwt: string,
+    body: unknown,
+    extraEnv: Record<string, unknown> = {},
+  ): Promise<Response> {
+    return app.fetch(
+      new Request(`http://localhost/projects/${projectId}/analytics/people`, {
+        method: 'PUT',
+        headers: { Authorization: `Bearer ${jwt}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      }),
+      { ...env, ...extraEnv },
+    );
+  }
+
+  async function peopleState(projectId: string) {
+    const [row] = await env.db.select().from(projects).where(eq(projects.id, projectId));
+    return {
+      enabled: row.people_enabled,
+      generation: row.people_generation,
+      since: row.people_since === null ? null : new Date(row.people_since).toISOString(),
+      marker: await env.ROUTING.get(projectPeopleKey(projectId)),
+    };
+  }
+
+  async function member(projectId: string, ownerId: string, role: 'collaborator' | 'admin') {
+    const user = await createTestUser(env.db, `people-${role}-${crypto.randomUUID()}`);
+    await env.db.insert(projectMembers).values({
+      project_id: projectId,
+      user_id: user.id,
+      role,
+      added_by_user_id: ownerId,
+    });
+    return user;
+  }
+
+  const OFF = { enabled: false, generation: 0, since: null, marker: null };
+
+  beforeEach(async () => {
+    // ROUTING outlives a test; each test starts before the first "on" wrote the root.
+    await env.ROUTING.delete(PEOPLE_ROOT_KV_KEY);
+  });
+
+  it('is off by default; readers and collaborators get 403, admins can turn it on', async () => {
+    const { owner, reader, project } = await setup();
+    const collaborator = await member(project.id, owner.id, 'collaborator');
+    const admin = await member(project.id, owner.id, 'admin');
+    expect(await peopleState(project.id)).toEqual(OFF);
+
+    for (const user of [reader, collaborator]) {
+      const res = await putPeople(project.id, user.jwt, { enabled: true });
+      expect(res.status).toBe(403);
+    }
+    expect(await peopleState(project.id)).toEqual(OFF);
+    expect(await env.ROUTING.get(PEOPLE_ROOT_KV_KEY)).toBeNull();
+
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(Date.UTC(2026, 11, 14, 10, 7, 30));
+    const on = await putPeople(project.id, admin.jwt, { enabled: true });
+    expect(on.status).toBe(200);
+    expect(await on.json()).toEqual({
+      projectId: project.id,
+      enabled: true,
+      startedAt: '2026-12-14T10:07:30Z',
+    });
+    expect(await peopleState(project.id)).toEqual({
+      enabled: true,
+      generation: 1,
+      since: '2026-12-14T10:07:30.000Z',
+      marker: '1',
+    });
+    expect(await env.ROUTING.get(PEOPLE_ROOT_KV_KEY)).not.toBeNull();
+    vi.useRealTimers();
+  });
+
+  it('adds 1 to the generation only from off to on, and off deletes the stats row and the marker', async () => {
+    const { owner, project } = await setup();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(Date.UTC(2026, 11, 14, 10));
+    expect((await putPeople(project.id, owner.jwt, { enabled: true })).status).toBe(200);
+    vi.setSystemTime(Date.UTC(2026, 11, 14, 11));
+    // On again: same generation and start time.
+    const again = await putPeople(project.id, owner.jwt, { enabled: true });
+    expect(await again.json()).toMatchObject({ enabled: true, startedAt: '2026-12-14T10:00:00Z' });
+    expect(await peopleState(project.id)).toMatchObject({ generation: 1, marker: '1' });
+
+    await env.db.insert(peopleStats).values({ project_id: project.id, generation: 1 });
+    const off = await putPeople(project.id, owner.jwt, { enabled: false });
+    expect(off.status).toBe(200);
+    expect(await off.json()).toEqual({ projectId: project.id, enabled: false, startedAt: null });
+    expect(await peopleState(project.id)).toEqual({ ...OFF, generation: 1 });
+    expect(await env.db.select().from(peopleStats)).toEqual([]);
+    // Off twice changes nothing more.
+    expect((await putPeople(project.id, owner.jwt, { enabled: false })).status).toBe(200);
+    expect(await peopleState(project.id)).toEqual({ ...OFF, generation: 1 });
+
+    vi.setSystemTime(Date.UTC(2026, 11, 14, 12));
+    const back = await putPeople(project.id, owner.jwt, { enabled: true });
+    expect(await back.json()).toMatchObject({ startedAt: '2026-12-14T12:00:00Z' });
+    expect(await peopleState(project.id)).toMatchObject({
+      enabled: true,
+      generation: 2,
+      marker: '2',
+    });
+    vi.useRealTimers();
+  });
+
+  it('answers 409 under minimal runtime logs without changing anything', async () => {
+    const { owner, project } = await setup();
+    const res = await putPeople(
+      project.id,
+      owner.jwt,
+      { enabled: true },
+      { PLATFORM_RUNTIME_LOGS: 'minimal' },
+    );
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ error: 'people_analytics_unavailable' });
+    expect(await peopleState(project.id)).toEqual(OFF);
+  });
+
+  it('answers 503 and changes nothing when the people root cannot be stored', async () => {
+    const { owner, project } = await setup();
+    vi.spyOn(env.ROUTING, 'put').mockRejectedValue(new Error('KV PUT failed: 500'));
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const res = await putPeople(project.id, owner.jwt, { enabled: true });
+
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({
+      error: 'people_setting_unavailable',
+      message: 'The People setting could not be saved. Try again.',
+    });
+    expect(await peopleState(project.id)).toEqual(OFF);
+  });
+
+  it('still saves the switch when the marker cannot be written, after one retry', async () => {
+    const { owner, project } = await setup();
+    const put = env.ROUTING.put.bind(env.ROUTING);
+    const markerPut = vi.fn();
+    vi.spyOn(env.ROUTING, 'put').mockImplementation(async (key, value) => {
+      if (key === projectPeopleKey(project.id)) {
+        markerPut();
+        throw new Error('KV PUT failed: 500');
+      }
+      return put(key, value);
+    });
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const res = await putPeople(project.id, owner.jwt, { enabled: true });
+
+    expect(res.status).toBe(200);
+    expect(markerPut).toHaveBeenCalledTimes(2);
+    expect(errors).toHaveBeenCalledWith(
+      '[people] marker write failed; the hourly prune repairs it',
+      { project: project.id, code: 'Error' },
+    );
+    expect(await peopleState(project.id)).toMatchObject({
+      enabled: true,
+      generation: 1,
+      marker: null,
+    });
+  });
+
+  it('keeps the marker of an "on" that commits after an "off" but writes its marker first', async () => {
+    const { owner, project } = await setup();
+    expect((await putPeople(project.id, owner.jwt, { enabled: true })).status).toBe(200);
+    // The "off" commits, then a second "on" runs in full before the "off" writes its marker.
+    let after: (() => Promise<unknown>) | null = null;
+    const realTransaction = env.db.transaction.bind(env.db);
+    setTestDb(
+      withTestTransaction(env.db, async (fn, config) => {
+        const result = await realTransaction(fn, config);
+        const change = after;
+        after = null;
+        await change?.();
+        return result;
+      }),
+    );
+    onTestFinished(() => setTestDb(env.db));
+
+    after = async () => {
+      expect((await putPeople(project.id, owner.jwt, { enabled: true })).status).toBe(200);
+      expect(await peopleState(project.id)).toMatchObject({ generation: 2, marker: '2' });
+    };
+    const off = await putPeople(project.id, owner.jwt, { enabled: false });
+
+    expect(off.status).toBe(200);
+    expect(after).toBeNull();
+    // The last commit is the "on", so dispatch must still see generation 2.
+    expect(await peopleState(project.id)).toMatchObject({
+      enabled: true,
+      generation: 2,
+      marker: '2',
+    });
+  });
+
+  it('writes the marker of an "on" sent right after an "off", within one KV write per key per second', async () => {
+    const { owner, project } = await setup();
+    expect((await putPeople(project.id, owner.jwt, { enabled: true })).status).toBe(200);
+    // Workers KV takes one write per key per second and answers 429 to the next one inside it.
+    const lastWrite = new Map<string, number>();
+    const limit = (key: string) => {
+      const last = lastWrite.get(key);
+      if (last !== undefined && Date.now() - last < 1000) {
+        throw new Error('KV PUT failed: 429 Too Many Requests');
+      }
+      lastWrite.set(key, Date.now());
+    };
+    const put = env.ROUTING.put.bind(env.ROUTING);
+    const remove = env.ROUTING.delete.bind(env.ROUTING);
+    vi.spyOn(env.ROUTING, 'put').mockImplementation(async (key, value) => {
+      limit(key);
+      return put(key, value);
+    });
+    vi.spyOn(env.ROUTING, 'delete').mockImplementation(async (key) => {
+      limit(key);
+      return remove(key);
+    });
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    expect((await putPeople(project.id, owner.jwt, { enabled: false })).status).toBe(200);
+    expect((await putPeople(project.id, owner.jwt, { enabled: true })).status).toBe(200);
+
+    expect(await peopleState(project.id)).toMatchObject({
+      enabled: true,
+      generation: 2,
+      marker: '2',
+    });
+    expect(errors).not.toHaveBeenCalled();
+  });
+
+  it('rejects a body without a boolean', async () => {
+    const { owner, project } = await setup();
+    const res = await putPeople(project.id, owner.jwt, { enabled: 'yes' });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ error: 'invalid_request' });
+    expect(await peopleState(project.id)).toEqual(OFF);
+  });
+
+  it('answers 403 and changes nothing when an admin is removed or demoted before the save', async () => {
+    const { owner, project } = await setup();
+    const removed = await member(project.id, owner.id, 'admin');
+    const demoted = await member(project.id, owner.id, 'admin');
+    // The change commits after the admin passed the first check, before the save.
+    let before: (() => Promise<unknown>) | null = null;
+    const realTransaction = env.db.transaction.bind(env.db);
+    setTestDb(
+      withTestTransaction(env.db, async (fn) => {
+        const change = before;
+        before = null;
+        await change?.();
+        return realTransaction(fn);
+      }),
+    );
+    onTestFinished(() => setTestDb(env.db));
+
+    before = () => env.db.delete(projectMembers).where(eq(projectMembers.user_id, removed.id));
+    expect((await putPeople(project.id, removed.jwt, { enabled: true })).status).toBe(403);
+    expect(before).toBeNull();
+    expect(await peopleState(project.id)).toEqual(OFF);
+
+    expect((await putPeople(project.id, owner.jwt, { enabled: true })).status).toBe(200);
+    const on = await peopleState(project.id);
+    before = () =>
+      env.db
+        .update(projectMembers)
+        .set({ role: 'collaborator' })
+        .where(eq(projectMembers.user_id, demoted.id));
+    expect((await putPeople(project.id, demoted.jwt, { enabled: false })).status).toBe(403);
+    expect(before).toBeNull();
+    expect(await peopleState(project.id)).toEqual(on);
   });
 });

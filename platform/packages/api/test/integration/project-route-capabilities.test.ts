@@ -105,6 +105,7 @@ const PROJECT_ROUTE_CAPABILITIES: Record<string, PermissionKey | 'unchecked'> = 
   'POST /projects/:id/zero-trust/reconcile': 'settings',
   'POST /projects/:projectId/tokens': 'tokens',
   'POST /projects/:projectId/tokens/:credentialId/renew': 'tokens',
+  'PUT /projects/:id/analytics/people': 'settings',
   'PUT /projects/:id/analytics/settings': 'settings',
   'PUT /projects/:id/database-url': 'configure',
   'PUT /projects/:id/email/alias': 'settings',

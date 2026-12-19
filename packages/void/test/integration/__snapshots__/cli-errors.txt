@@ -24,18 +24,18 @@
 
 === void platform --json (exit 1)
 --- stderr
-{"error":"invalid_command","message":"platform: Usage: void platform <auth|user|project|zero-trust|security|deployment|build|signup|invitation|system|custom-domains|email|worker|config|list|use|status|discover|domain|install|upgrade|rollback|repair|disable|enable|uninstall>."}
+{"error":"invalid_command","message":"platform: Usage: void platform <auth|user|project|zero-trust|security|people|deployment|build|signup|invitation|system|custom-domains|email|worker|config|list|use|status|discover|domain|install|upgrade|rollback|repair|disable|enable|uninstall>."}
 
 === void platform bogus-command (exit 1)
 --- stderr
 ■ platform: Usage: void platform 
-  <auth|user|project|zero-trust|security|deployment|build|signup|invitation|syst
-  em|custom-domains|email|worker|config|list|use|status|discover|domain|install|
-  upgrade|rollback|repair|disable|enable|uninstall>.
+  <auth|user|project|zero-trust|security|people|deployment|build|signup|invitati
+  on|system|custom-domains|email|worker|config|list|use|status|discover|domain|i
+  nstall|upgrade|rollback|repair|disable|enable|uninstall>.
 
 === void platform bogus-command --json (exit 1)
 --- stderr
-{"error":"invalid_command","message":"platform: Usage: void platform <auth|user|project|zero-trust|security|deployment|build|signup|invitation|system|custom-domains|email|worker|config|list|use|status|discover|domain|install|upgrade|rollback|repair|disable|enable|uninstall>."}
+{"error":"invalid_command","message":"platform: Usage: void platform <auth|user|project|zero-trust|security|people|deployment|build|signup|invitation|system|custom-domains|email|worker|config|list|use|status|discover|domain|install|upgrade|rollback|repair|disable|enable|uninstall>."}
 
 === void cloudflare --json (exit 1)
 --- stderr
@@ -454,6 +454,10 @@
 {"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
 
 === void platform security bypasses --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform people erase --bogus-option --json (exit 1)
 --- stderr
 {"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
 
@@ -962,6 +966,14 @@
 {"error":"invalid_command","message":"project: Unknown option '--bogus-option'."}
 
 === void project analytics off --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: Unknown option '--bogus-option'."}
+
+=== void project analytics people on --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: Unknown option '--bogus-option'."}
+
+=== void project analytics people off --bogus-option --json (exit 1)
 --- stderr
 {"error":"invalid_command","message":"project: Unknown option '--bogus-option'."}
 
@@ -1705,11 +1717,11 @@
 === void project analytics --report visitors (exit 1)
 --- stderr
 ■ project: --report must be traffic, pages, sources, audience, bots, errors, 
-  performance, or deploys.
+  performance, deploys, or people.
 
 === void project analytics --report visitors --json (exit 1)
 --- stderr
-{"error":"invalid_command","message":"project: --report must be traffic, pages, sources, audience, bots, errors, performance, or deploys."}
+{"error":"invalid_command","message":"project: --report must be traffic, pages, sources, audience, bots, errors, performance, deploys, or people."}
 
 === void project reports create a (exit 1)
 --- stderr
@@ -1722,6 +1734,26 @@
 === void project reports show a b --json (exit 1)
 --- stderr
 {"error":"invalid_command","message":"project: 'a b' is not a report name. Use 1-64 letters, digits, \"-\", \"_\" or \".\", starting with a letter or digit."}
+
+=== void project analytics people --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: Usage: void project analytics people <on|off>."}
+
+=== void project analytics people on --range 30d (exit 1)
+--- stderr
+■ project: Unknown option '--range'.
+
+=== void project analytics people on --range 30d --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: Unknown option '--range'."}
+
+=== void platform people erase (exit 1)
+--- stderr
+■ platform: Usage: void platform people erase <access-user-id> [options].
+
+=== void platform people erase --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Usage: void platform people erase <access-user-id> [options]."}
 
 === void db execute (exit 1)
 --- stderr

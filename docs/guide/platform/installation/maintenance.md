@@ -324,6 +324,8 @@ void platform upgrade [id] --runtime-logs full
 
 The setting also applies to existing project deployments, and later upgrades keep it. Previously stored logs remain until Cloudflare's retention period ends.
 
+Switching to minimal also turns [People analytics](/guide/analytics#people) off for every project within an hour, and its stored rows are deleted in the background. Switching back to full does not turn it on again; project owners turn it on themselves.
+
 If updating project logs fails, the platform upgrade still completes and prints a recovery command. Run `void platform repair [id]` after switching to minimal, or repeat the upgrade after switching to full.
 
 While runtime logs are minimal, `void platform rollback` refuses a runtime that does not support the setting. Run `void platform upgrade [id] --runtime-logs full` first.

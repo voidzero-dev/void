@@ -13,6 +13,9 @@ import {
   isInsightReport,
   refusedReportFilter,
 } from '../analytics/insights/report-types.ts';
+import { PeopleRangeError, readPeopleBody } from '../analytics/people/read.ts';
+import { PeopleRootUnavailableError, savePeopleSetting } from '../analytics/people/settings.ts';
+import type { ProjectPeopleSettingsBody } from '../analytics/people/settings.ts';
 import {
   EMPTY_VISIT_ROWS,
   VISIT_BREAKDOWN_DEFAULT_LIMIT,
@@ -51,6 +54,7 @@ import { getDomainsByProjectId } from '../db/domains.ts';
 import { isDevBypass } from '../env.ts';
 import type { ApiEnv } from '../env.ts';
 import { projectAccess } from '../middleware/project-access.ts';
+import { ProjectNotFoundError, projectAccessErrorResponse } from '../project-access.ts';
 import { parseRetryAfter } from '../retry-after.ts';
 import { projectAnalyticsOffKey } from '../routing-records.ts';
 import { projects } from '../schema.ts';
@@ -462,6 +466,24 @@ function analyticsUnavailable(context: Context<ApiEnv>) {
   );
 }
 
+/** `{"enabled": boolean}` of a switch route, or its 400. */
+async function readEnabledBody(context: Context<ApiEnv>): Promise<boolean | Response> {
+  let body: unknown;
+  try {
+    body = await context.req.json();
+  } catch {
+    return apiError(context, 400, 'invalid_json', 'Send a JSON body such as {"enabled":false}.');
+  }
+  const enabled =
+    body && typeof body === 'object' && !Array.isArray(body)
+      ? (body as Record<string, unknown>).enabled
+      : undefined;
+  if (typeof enabled !== 'boolean') {
+    return apiError(context, 400, 'invalid_request', 'Set "enabled" to true or false.');
+  }
+  return enabled;
+}
+
 const projectAnalytics = new Hono<ApiEnv>()
   .get('/:id/analytics', projectAccess('read'), async (context) => {
     const access = context.get('projectAccess');
@@ -498,6 +520,25 @@ const projectAnalytics = new Hono<ApiEnv>()
     const traffic =
       report === null || trafficGiven ? trafficParam : INSIGHT_REPORT_FILTERS[report].traffic[0];
 
+    // People comes from people_stats alone: no hosts query, no KV read, no Cloudflare call.
+    if (report === 'people') {
+      try {
+        const body = await readPeopleBody(
+          context.get('db'),
+          access.project,
+          rangeParam,
+          Date.now(),
+          pathsHidden,
+        );
+        return context.json(body, 200, { 'Cache-Control': 'private, max-age=60' });
+      } catch (error) {
+        if (!(error instanceof PeopleRangeError)) {
+          throw error;
+        }
+        return badParam(context, 'invalid_range', error.message);
+      }
+    }
+
     const scope = await readVisitScope(context, access.project);
     if (scope instanceof Response) {
       return scope;
@@ -519,6 +560,7 @@ const projectAnalytics = new Hono<ApiEnv>()
         pathsHidden,
         enabled: setting.enabled,
         settingPending: setting.settingPending,
+        people: pathsHidden ? null : access.project,
         now: Date.now(),
       });
       return context.json(body, 200, { 'Cache-Control': 'private, max-age=60' });
@@ -761,18 +803,9 @@ const projectAnalytics = new Hono<ApiEnv>()
 
   .put('/:id/analytics/settings', projectAccess('settings'), async (context) => {
     const projectId = context.get('projectAccess').project.id;
-    let body: unknown;
-    try {
-      body = await context.req.json();
-    } catch {
-      return apiError(context, 400, 'invalid_json', 'Send a JSON body such as {"enabled":false}.');
-    }
-    const enabled =
-      body && typeof body === 'object' && !Array.isArray(body)
-        ? (body as Record<string, unknown>).enabled
-        : undefined;
-    if (typeof enabled !== 'boolean') {
-      return apiError(context, 400, 'invalid_request', 'Set "enabled" to true or false.');
+    const enabled = await readEnabledBody(context);
+    if (enabled instanceof Response) {
+      return enabled;
     }
 
     // Dispatch reads only the ROUTING marker, and KV is not part of the
@@ -824,6 +857,57 @@ const projectAnalytics = new Hono<ApiEnv>()
       return locked;
     }
     const result: ProjectAnalyticsSettingsBody = { projectId, enabled };
+    return context.json(result);
+  })
+
+  // People analytics (design doc 0108), apart from the visit analytics switch above.
+  .put('/:id/analytics/people', projectAccess('settings'), async (context) => {
+    const projectId = context.get('projectAccess').project.id;
+    const enabled = await readEnabledBody(context);
+    if (enabled instanceof Response) {
+      return enabled;
+    }
+    if (context.env.PLATFORM_RUNTIME_LOGS === 'minimal') {
+      return apiError(
+        context,
+        409,
+        'people_analytics_unavailable',
+        'This platform keeps minimal runtime logs, so it does not offer People analytics.',
+      );
+    }
+    let result: ProjectPeopleSettingsBody | Response | null;
+    try {
+      // As for the analytics setting: check the caller again under the project row lock.
+      result = await savePeopleSetting(
+        context.get('db'),
+        context.env,
+        projectId,
+        enabled,
+        async (tx) => {
+          const locked = await requireProjectRouteCapability(context, projectId, 'settings', tx);
+          return locked instanceof Response ? locked : null;
+        },
+      );
+    } catch (error) {
+      if (!(error instanceof PeopleRootUnavailableError)) {
+        throw error;
+      }
+      console.error(
+        `[people] setting not saved for project ${projectId}: the people root is unavailable`,
+      );
+      return apiError(
+        context,
+        503,
+        'people_setting_unavailable',
+        'The People setting could not be saved. Try again.',
+      );
+    }
+    if (!result) {
+      return projectAccessErrorResponse(context, new ProjectNotFoundError());
+    }
+    if (result instanceof Response) {
+      return result;
+    }
     return context.json(result);
   });
 

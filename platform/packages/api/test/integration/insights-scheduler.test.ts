@@ -185,6 +185,8 @@ describe('InsightsScheduler', () => {
     // The hourly poke stored the capacity, and today's prune is done.
     const h = schedulerHarness(env, { capacity: {} });
     h.storage.set('insights:prune-day', TODAY);
+    // The People lane already ran this hour; it opens Postgres once an hour (people-lane.test.ts).
+    h.storage.set('insights:people', { hour: HOUR, more: false });
     const { queries } = await captureQueries(env.db, () => h.tick(HOUR + 2 * MINUTE_MS));
     expect(queries).toEqual([]);
     // CORE and the slot-0 bundle (SETTLE + D1-D5) ran and moved their watermarks.

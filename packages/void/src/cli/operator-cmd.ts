@@ -198,6 +198,10 @@ function output(value: unknown, json: boolean): void {
   console.log(json ? JSON.stringify(value) : humanLines(value).join('\n'));
 }
 
+/** Erase drops queued visits from before it, but not later ones. */
+const PEOPLE_ERASE_NOTE =
+  'Use of the app from about a minute after the erase adds rows for this person again.';
+
 const ZERO_TRUST_STATUS_COMMAND = '`void platform zero-trust status`';
 
 function outputMutation(result: Record<string, unknown>, args: OperatorArgs): void {
@@ -871,6 +875,9 @@ export async function runOperatorCommand(args: OperatorArgs): Promise<void> {
       return;
     }
     outputMutation(result, args);
+    if (args.group === 'people' && args.action === 'erase' && !args.json) {
+      console.log(PEOPLE_ERASE_NOTE);
+    }
   } else if (args.follow) {
     await followOperatorLogs(client, args);
   } else {

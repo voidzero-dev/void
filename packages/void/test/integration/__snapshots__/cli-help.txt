@@ -81,6 +81,7 @@
 │  void platform project <command>    Administer platform project              │
 │  void platform zero-trust <command> Administer platform zero-trust           │
 │  void platform security <command>   Administer platform security             │
+│  void platform people <command>     Administer platform people               │
 │  void platform deployment <command> Administer platform deployment           │
 │  void platform build <command>      Administer platform build                │
 │  void platform signup <command>     Administer platform signup               │
@@ -551,6 +552,7 @@ https://void.cloud
 │  project <command>                  Administer platform project              │
 │  zero-trust <command>               Administer platform zero-trust           │
 │  security <command>                 Administer platform security             │
+│  people <command>                   Administer platform people               │
 │  deployment <command>               Administer platform deployment           │
 │  build <command>                    Administer platform build                │
 │  signup <command>                   Administer platform signup               │
@@ -2030,6 +2032,65 @@ https://void.cloud
 │  --limit <number>                   Maximum 100 records per page             │
 │  --page <number>                    One-based page number                    │
 │  --project <value>                  Project id or slug                       │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+
+=== void help platform people (exit 0)
+--- stdout
+╭─void platform people─────────────────────────────────────────────────────────╮
+│                                                                              │
+│  Administer platform people. Operator credentials are separate from          │
+│  deployment credentials.                                                     │
+│                                                                              │
+│  Usage                                                                       │
+│    void platform people <command>                                            │
+│                                                                              │
+│  Commands                                                                    │
+│  erase <sub>                        Erase the People analytics rows of one   │
+│  person, by Cloudflare Access user ID (sub); the ID is sent in the request   │
+│  body                                                                        │
+│                                                                              │
+│  Options                                                                     │
+│  --connection <slug-or-url>         Choose a registered connection;          │
+│  otherwise use VOID_API_URL or the active connection                         │
+│  --json                             Write structured JSON to stdout (JSON    │
+│  Lines while following logs)                                                 │
+│  --plan                             Validate and preview without changing    │
+│  anything                                                                    │
+│  --yes                              Apply after preview without prompting;   │
+│  required in unattended scripts                                              │
+│  --timeout <seconds>                Mutation deadline (default 300 seconds;  │
+│   maximum 3600 seconds)                                                      │
+│  --project <value>                  Project ID; leave out to erase in every  │
+│   project                                                                    │
+│                                                                              │
+│  Run `void help platform people <command>` for command-specific help.        │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+
+=== void help platform people erase (exit 0)
+--- stdout
+╭─void platform people erase───────────────────────────────────────────────────╮
+│                                                                              │
+│  Erase the People analytics rows of one person, by Cloudflare Access user    │
+│  ID (sub); the ID is sent in the request body.                               │
+│                                                                              │
+│  Usage                                                                       │
+│    void platform people erase <access-user-id> [options]                     │
+│                                                                              │
+│  Options                                                                     │
+│  --connection <slug-or-url>         Choose a registered connection;          │
+│  otherwise use VOID_API_URL or the active connection                         │
+│  --json                             Write structured JSON to stdout (JSON    │
+│  Lines while following logs)                                                 │
+│  --plan                             Validate and preview without changing    │
+│  anything                                                                    │
+│  --yes                              Apply after preview without prompting;   │
+│  required in unattended scripts                                              │
+│  --timeout <seconds>                Mutation deadline (default 300 seconds;  │
+│   maximum 3600 seconds)                                                      │
+│  --project <value>                  Project ID; leave out to erase in every  │
+│   project                                                                    │
 │                                                                              │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 
@@ -5103,9 +5164,11 @@ https://void.cloud
 │  line, top pages, referrers, countries, devices, browsers, and AI & bots.    │
 │  The platform refreshes them on a schedule (every 5 minutes to every hour)   │
 │  and says when; `--path` reads one page live. `--report` shows one Insights  │
-│   report: traffic, pages, sources, audience, bots, errors, performance or    │
-│  deploys. `--by` instead lists views per path, user agent, or both. `on`     │
-│  and `off` start or stop collecting page views. For a direct Cloudflare      │
+│   report: traffic, pages, sources, audience, bots, errors, performance,      │
+│  deploys or people (7d, 30d or 90d). `--by` instead lists views per path,    │
+│  user agent, or both. `on` and `off` start or stop collecting page views.    │
+│  `people on` and `people off` start or stop counting people who sign in      │
+│  through Cloudflare Access; it is off by default. For a direct Cloudflare    │
 │  deploy it reads your zone analytics instead: page loads only, no            │
 │  referrers, up to 30d, and only for custom domains and zone routes. There,   │
 │  `--traffic human` drops only bots Cloudflare verified from the top lists,   │
@@ -5119,6 +5182,8 @@ https://void.cloud
 │  Commands                                                                    │
 │  on                                 Start collecting page views              │
 │  off                                Stop collecting page views               │
+│  people <command>                   Start or stop counting people who sign   │
+│  in through Cloudflare Access                                                │
 │                                                                              │
 │  Options                                                                     │
 │  --range <range>                    Time range: 24h|7d|30d|90d (default:     │
@@ -5130,7 +5195,7 @@ https://void.cloud
 │  --traffic <kind>                   Top lists count human|bots|all           │
 │  (default: human, or the report's own); totals show both                     │
 │  --report <name>                    Show one report:                         │
-│  traffic|pages|sources|audience|bots|errors|performance|deploys              │
+│  traffic|pages|sources|audience|bots|errors|performance|deploys|people       │
 │  --by <columns>                     List views per path|ua|path,ua instead   │
 │  of the report                                                               │
 │  --limit <n>                        Rows of the --by list, 1-1000 (default:  │
@@ -5146,6 +5211,8 @@ https://void.cloud
 │  void project analytics --by path,ua --traffic all See which user agents     │
 │  read each page                                                              │
 │  void project analytics off         Stop collecting page views               │
+│  void project analytics people on   Count people who sign in through         │
+│  Cloudflare Access                                                           │
 │                                                                              │
 │  Run `void help project analytics <command>` for command-specific help.      │
 │                                                                              │
@@ -5174,6 +5241,62 @@ https://void.cloud
 │                                                                    │
 │  Usage                                                             │
 │    void project analytics off [--project <name>] [--json]          │
+│                                                                    │
+│  Options                                                           │
+│  --project <name>                   Project name override          │
+│  --json                             Print machine-readable output  │
+│                                                                    │
+╰────────────────────────────────────────────────────────────────────╯
+
+=== void help project analytics people (exit 0)
+--- stdout
+╭─void project analytics people────────────────────────────────────────────────╮
+│                                                                              │
+│  Start or stop counting the people who sign in to the project through        │
+│  Cloudflare Access. It is off by default; only the owner and project         │
+│  administrators can switch it.                                               │
+│                                                                              │
+│  Usage                                                                       │
+│    void project analytics people <command>                                   │
+│                                                                              │
+│  Commands                                                                    │
+│  on                                 Count people who sign in through         │
+│  Cloudflare Access                                                           │
+│  off                                Stop counting people and delete their    │
+│  stored rows                                                                 │
+│                                                                              │
+│  Options                                                                     │
+│  --project <name>                   Project name override                    │
+│  --json                             Print machine-readable output            │
+│                                                                              │
+│  Run `void help project analytics people <command>` for command-specific     │
+│  help.                                                                       │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+
+=== void help project analytics people on (exit 0)
+--- stdout
+╭─void project analytics people on───────────────────────────────────╮
+│                                                                    │
+│  Count people who sign in through Cloudflare Access.               │
+│                                                                    │
+│  Usage                                                             │
+│    void project analytics people on [--project <name>] [--json]    │
+│                                                                    │
+│  Options                                                           │
+│  --project <name>                   Project name override          │
+│  --json                             Print machine-readable output  │
+│                                                                    │
+╰────────────────────────────────────────────────────────────────────╯
+
+=== void help project analytics people off (exit 0)
+--- stdout
+╭─void project analytics people off──────────────────────────────────╮
+│                                                                    │
+│  Stop counting people and delete their stored rows.                │
+│                                                                    │
+│  Usage                                                             │
+│    void project analytics people off [--project <name>] [--json]   │
 │                                                                    │
 │  Options                                                           │
 │  --project <name>                   Project name override          │

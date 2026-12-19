@@ -16,6 +16,8 @@ import { VISIT_RANGES } from '@void/edge/visit-analytics';
 import type { VisitRangeId } from '@void/edge/visit-analytics';
 import type { DbOrTx } from '../../db.ts';
 import type { ApiEnv } from '../../env.ts';
+import { readPeopleOverview } from '../people/read.ts';
+import type { PeopleOverviewInput } from '../people/read.ts';
 import { CONTENT_CLASS_NAMES } from '../report-sql/columns.ts';
 import { VISIT_TOP_LIMIT, foldBotLabels, visitTime } from '../visit-queries.ts';
 import type { ProjectAnalyticsBody, VisitTraffic, VisitWindow } from '../visit-queries.ts';
@@ -90,6 +92,8 @@ type InsightsReadInput = Readonly<{
   pathsHidden: boolean;
   enabled: boolean;
   settingPending: boolean;
+  /** The People switch for the overview's `people` field; `null` when not offered. */
+  people?: PeopleOverviewInput;
   now: number;
 }>;
 
@@ -555,13 +559,14 @@ async function overviewBody(loaded: Loaded): Promise<ProjectAnalyticsBody> {
   const { input, window } = loaded;
   const humans = input.traffic !== 'bots';
   const bots = input.traffic !== 'human';
-  const [rows, dimsRows, pages, files, referrers, audience] = await Promise.all([
+  const [rows, dimsRows, pages, files, referrers, audience, people] = await Promise.all([
     loadCore(loaded),
     readDimsBuckets(input.db, input.projectId, window, input.now),
     list(loaded, 'pages'),
     bots ? list(loaded, 'agent_files') : Promise.resolve(null),
     list(loaded, 'referrers'),
     list(loaded, 'audience'),
+    readPeopleOverview(input.db, input.projectId, input.people ?? null),
   ]);
   const dims = effectiveDimsRows(dimsRows);
   const buckets = coreBuckets(window, rows);
@@ -669,6 +674,7 @@ async function overviewBody(loaded: Loaded): Promise<ProjectAnalyticsBody> {
     countries: audienceTop(1).map(([code, [value]]) => ({ code, views: round(value) })),
     devices: audienceTop(2).map(([device, [value]]) => ({ device, views: round(value) })),
     browsers: audienceTop(3).map(([browser, [value]]) => ({ browser, views: round(value) })),
+    ...(people ? { people } : {}),
     ...buildMeta(
       loaded,
       input.host === null ? 'core' : 'dims',
@@ -1429,8 +1435,9 @@ async function deploysBody(loaded: Loaded): Promise<DeploysReportBody> {
   };
 }
 
+/** People is read from `people_stats`, not from the Insights rollups. */
 const REPORT_BUILDERS: Readonly<
-  Record<InsightReportName, (loaded: Loaded) => Promise<InsightsReportBody>>
+  Record<Exclude<InsightReportName, 'people'>, (loaded: Loaded) => Promise<InsightsReportBody>>
 > = {
   traffic: trafficBody,
   pages: pagesBody,
@@ -1446,14 +1453,18 @@ const REPORT_BUILDERS: Readonly<
 export async function readInsightsBody(
   input: InsightsReadInput,
 ): Promise<ProjectAnalyticsBody | InsightsReportBody> {
+  const report = input.report;
+  if (report === 'people') {
+    throw new Error('the people report is not built from the Insights rollups');
+  }
   const window = insightsWindow(input.range, input.now);
   const [freshness, since, markers] = await Promise.all([
     loadFreshness(input),
     readOldestCoreBucket(input.db, input.projectId),
-    input.report === null
+    report === null
       ? Promise.resolve([])
       : readDeployMarkers(input.db, input.projectId, window.from, window.to),
   ]);
   const loaded: Loaded = { input, window, freshness, since, markers };
-  return input.report === null ? overviewBody(loaded) : REPORT_BUILDERS[input.report](loaded);
+  return report === null ? overviewBody(loaded) : REPORT_BUILDERS[report](loaded);
 }

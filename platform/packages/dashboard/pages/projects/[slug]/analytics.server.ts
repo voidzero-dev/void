@@ -1,9 +1,9 @@
-// The project Insights page: eight report tabs. Each tab reads one report through the
+// The project Insights page: nine report tabs. Each tab reads one report through the
 // API's `GET /projects/:id/analytics?report=<name>` with the user's session (the API
-// serves it from its rollups, with no Cloudflare read) and changes the
-// per-project switch through `PUT /projects/:id/analytics/settings`, so every
-// rule is the API's. The switch redirects with `?done=`, or shows the page
-// again with the API's reason.
+// serves it from its rollups and People rows in Postgres, with no Cloudflare read) and
+// changes the per-project switches through `PUT /projects/:id/analytics/settings` (page
+// views) and `PUT /projects/:id/analytics/people` (People), so every rule is the API's.
+// A switch redirects with `?done=`, or shows the page again with the API's reason.
 import type { Context } from 'hono';
 import { defineHandler, defineHead } from 'void';
 import {
@@ -14,6 +14,7 @@ import {
   readFilters,
 } from '../../../lib/analytics.ts';
 import type { AnalyticsFilters } from '../../../lib/analytics.ts';
+import type { InsightReportName } from '../../../lib/api.ts';
 import { apiClient, fetchApi, getApiErrorMessage, readApiJson } from '../../../lib/api.ts';
 import type { InsightsReportBody } from '../../../lib/api.ts';
 import { freshnessLine } from '../../../lib/insights.ts';
@@ -26,7 +27,7 @@ export type AnalyticsNotice = Readonly<{ kind: 'ok' | 'error' | 'info'; text: st
 
 declare module 'void' {
   interface CloudContextVariables {
-    /** Set by a refused settings change; the loader shows it. */
+    /** Set by a refused switch change; the loader shows it. */
     analyticsNotice: AnalyticsNotice;
   }
 }
@@ -47,13 +48,17 @@ const UNKNOWN_HOST = 'That host is not one of this project’s hosts, so all hos
 const OLD_PLATFORM =
   'This platform does not serve Insights reports yet. Ask its administrator to upgrade it.';
 
-/** `?done=` keys the settings redirect sets, and the line the page shows for each. */
+/** `?done=` keys the switch redirects set, and the line the page shows for each. */
 interface AnalyticsDoneCopy {
   readonly [done: string]: string;
 }
 export const ANALYTICS_DONE_COPY: AnalyticsDoneCopy = {
   on: 'Analytics is on. New page views are recorded.',
   off: 'Analytics is off. Page views already recorded still show until they expire.',
+  'people-on':
+    'People analytics is on. Only people who sign in through Cloudflare Access are counted. Actives appear after the next hourly update.',
+  'people-off':
+    'People analytics is off. New activity is no longer stored, and stored people rows are deleted in the background.',
 };
 
 export const head = defineHead<Props>((_context, props) => ({
@@ -105,6 +110,17 @@ export function formatAge(cachedAt: string, now: number): string {
 /** The line shown above numbers the API served from its last copy while the platform is busy. */
 export function staleNotice(stale: NonNullable<InsightsReportBody['stale']>, now: number): string {
   return `Showing analytics from ${formatAge(stale.cachedAt, now)}. The platform is busy, so fresh numbers will load in ${aboutMinutes(stale.retryAfterSeconds)}.`;
+}
+
+/**
+ * The freshness line of a body. The People tab says what its gaps mean itself, and has no
+ * updates while People is off.
+ */
+function readFreshness(body: InsightsReportBody, now: number): string | null {
+  if (body.report !== 'people') {
+    return freshnessLine(body, now);
+  }
+  return body.people.enabled ? freshnessLine({ ...body, gaps: [] }, now) : null;
 }
 
 async function readAnalytics(
@@ -199,7 +215,7 @@ export const loader = defineHandler<Props>(async (context) => {
         project,
         filters,
         report: read.body,
-        freshness: freshnessLine(read.body, Date.now()),
+        freshness: readFreshness(read.body, Date.now()),
         notices,
       };
     }
@@ -237,48 +253,69 @@ function field(body: Body, name: string): string {
   return typeof value === 'string' ? value : '';
 }
 
-export const actions = {
-  /** The on/off switch: `enabled=1` turns analytics on, anything else turns it off. */
-  settings: defineHandler(async (context) => {
-    // Cookie-authenticated mutations must originate in this dashboard.
-    if (context.req.header('Origin') !== dashboardRequestOrigin(context)) {
-      return context.text(
-        'This request could not be verified. Refresh the analytics page and try again.',
-        403,
-      );
-    }
-    const slug = context.req.param('slug') ?? '';
-    const body = (await context.req.parseBody()) as Body;
-    const projectId = field(body, 'projectId');
-    if (!isProjectId(projectId)) {
-      context.set('analyticsNotice', { kind: 'error', text: 'Refresh the page and try again.' });
-      return;
-    }
-    const enabled = field(body, 'enabled') === '1';
-    const url = analytics(context).settings.$url({ param: { id: projectId } });
-    let response: Response;
-    try {
-      response = await fetchApi(context, `${url.pathname}${url.search}`, {
-        method: 'PUT',
-        body: JSON.stringify({ enabled }),
-      });
-    } catch {
-      context.set('analyticsNotice', { kind: 'error', text: UNAVAILABLE });
-      return;
-    }
-    if (!response.ok) {
-      context.set('analyticsNotice', {
-        kind: 'error',
-        text: await getApiErrorMessage(response),
-      });
-      return;
-    }
-    // Back to the tab the form was on.
-    const tab = analyticsHref(slug, {
-      ...DEFAULT_FILTERS,
-      report: readFilters({ report: field(body, 'report') }).report,
+/** One on/off switch: its API route, the tab to go back to and its `?done=` key. */
+type Switch = Readonly<{
+  url: (projectId: string) => URL;
+  report: (body: Body) => InsightReportName;
+  done: (enabled: boolean) => string;
+}>;
+
+/** Saves a switch through the API: `enabled=1` turns it on, anything else turns it off. */
+async function saveSwitch(context: Context, change: Switch) {
+  // Cookie-authenticated mutations must originate in this dashboard.
+  if (context.req.header('Origin') !== dashboardRequestOrigin(context)) {
+    return context.text(
+      'This request could not be verified. Refresh the analytics page and try again.',
+      403,
+    );
+  }
+  const slug = context.req.param('slug') ?? '';
+  const body = (await context.req.parseBody()) as Body;
+  const projectId = field(body, 'projectId');
+  if (!isProjectId(projectId)) {
+    context.set('analyticsNotice', { kind: 'error', text: 'Refresh the page and try again.' });
+    return;
+  }
+  const enabled = field(body, 'enabled') === '1';
+  const url = change.url(projectId);
+  let response: Response;
+  try {
+    response = await fetchApi(context, `${url.pathname}${url.search}`, {
+      method: 'PUT',
+      body: JSON.stringify({ enabled }),
     });
-    const done = `done=${enabled ? 'on' : 'off'}`;
-    return context.redirect(`${tab}${tab.includes('?') ? '&' : '?'}${done}`, 303);
-  }),
+  } catch {
+    context.set('analyticsNotice', { kind: 'error', text: UNAVAILABLE });
+    return;
+  }
+  if (!response.ok) {
+    context.set('analyticsNotice', {
+      kind: 'error',
+      text: await getApiErrorMessage(response),
+    });
+    return;
+  }
+  // Back to the tab the form was on.
+  const tab = analyticsHref(slug, { ...DEFAULT_FILTERS, report: change.report(body) });
+  const done = `done=${change.done(enabled)}`;
+  return context.redirect(`${tab}${tab.includes('?') ? '&' : '?'}${done}`, 303);
+}
+
+export const actions = {
+  /** The page view switch, sent from any tab but People. */
+  settings: defineHandler((context) =>
+    saveSwitch(context, {
+      url: (id) => analytics(context).settings.$url({ param: { id } }),
+      report: (body) => readFilters({ report: field(body, 'report') }).report,
+      done: (enabled) => (enabled ? 'on' : 'off'),
+    }),
+  ),
+  /** The People switch on the People tab. Owners and admins only; the API checks it. */
+  people: defineHandler((context) =>
+    saveSwitch(context, {
+      url: (id) => analytics(context).people.$url({ param: { id } }),
+      report: () => 'people',
+      done: (enabled) => (enabled ? 'people-on' : 'people-off'),
+    }),
+  ),
 };

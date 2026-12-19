@@ -46,7 +46,14 @@ export const PROJECT_PERMISSION_MESSAGES = {
   string
 >;
 
+/**
+ * A role this runtime does not know (a newer release wrote it, and then the platform was
+ * rolled back) has no rights, so a check never throws on it.
+ */
 export function hasProjectCapability(role: ProjectRole, capability: ProjectCapability): boolean {
+  if (!Object.hasOwn(PROJECT_ROLE_CAPABILITIES, role)) {
+    return false;
+  }
   return (PROJECT_ROLE_CAPABILITIES[role] as ReadonlyArray<ProjectCapability>).includes(capability);
 }
 

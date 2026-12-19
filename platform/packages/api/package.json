@@ -13,7 +13,8 @@
     "./isr-store": "./src/isr-store.ts",
     "./usage-auth": "./src/usage-auth.ts",
     "./proxy-token": "./src/proxy-token.ts",
-    "./platform-gate": "./src/platform-gate.ts"
+    "./platform-gate": "./src/platform-gate.ts",
+    "./people-actor": "./src/people-actor.ts"
   },
   "scripts": {
     "check:ai-logging": "node scripts/check-ai-logging.ts",

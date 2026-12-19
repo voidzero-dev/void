@@ -440,6 +440,13 @@ export const projects = pgTable(
     // Visit analytics switch. Dispatch reads the ROUTING KV marker
     // `project-analytics-off:<id>`, which mirrors this column when it is false.
     analytics_enabled: boolean('analytics_enabled').notNull().default(true),
+    // People analytics switch, off by default. Each "on" after "off" adds 1 to the
+    // generation, so codes start fresh. Dispatch reads the ROUTING marker
+    // `project-people:<id>`, whose value is the generation while this is on.
+    people_enabled: boolean('people_enabled').notNull().default(false),
+    people_generation: integer('people_generation').notNull().default(0),
+    /** When People was last turned on; `null` while it is off. */
+    people_since: timestamp('people_since', { mode: 'string', withTimezone: true }),
     created_at: timestamp('created_at', { mode: 'string' }).notNull().defaultNow(),
   },
   (table) => [
@@ -1889,3 +1896,5 @@ export * from './email/admission-schema.ts';
 export * from './security/schema.ts';
 
 export * from './analytics/schema.ts';
+
+export * from './analytics/people/schema.ts';

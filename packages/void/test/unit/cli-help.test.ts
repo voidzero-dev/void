@@ -169,6 +169,13 @@ describe('rendered help advertises the flags the parser honours', () => {
     expect(render(['project'])).toContain('analytics [command]');
     const page = render(['project', 'analytics']);
     expect(page).toContain('void project analytics [command]');
+    expect(page).toContain('people <command>');
+    expect(page).toContain('void project analytics people on');
+    expect(page).toContain('deploys|people');
+    expect(page).toContain('people who sign in through Cloudflare Access');
+    expect(render(['project', 'analytics', 'people', 'on'])).toContain(
+      'void project analytics people on [--project <name>] [--json]',
+    );
     for (const flag of [
       '--range <range>',
       '24h|7d|30d|90d',

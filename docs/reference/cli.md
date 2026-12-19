@@ -1180,6 +1180,23 @@ void platform security bypasses [options]
 | `--page <number>`            | One-based page number                                                               |
 | `--project <value>`          | Project id or slug                                                                  |
 
+#### `void platform people erase` {#void-platform-people-erase}
+
+Erase the People analytics rows of one person, by Cloudflare Access user ID (sub); the ID is sent in the request body.
+
+```
+void platform people erase <access-user-id> [options]
+```
+
+| Option                       | Description                                                                         |
+| ---------------------------- | ----------------------------------------------------------------------------------- |
+| `--connection <slug-or-url>` | Choose a registered connection; otherwise use VOID_API_URL or the active connection |
+| `--json`                     | Write structured JSON to stdout (JSON Lines while following logs)                   |
+| `--plan`                     | Validate and preview without changing anything                                      |
+| `--yes`                      | Apply after preview without prompting; required in unattended scripts               |
+| `--timeout <seconds>`        | Mutation deadline (default 300 seconds; maximum 3600 seconds)                       |
+| `--project <value>`          | Project ID; leave out to erase in every project                                     |
+
 #### `void platform deployment list` {#void-platform-deployment-list}
 
 List tenant deployments.
@@ -3071,24 +3088,24 @@ void project logs [options]
 
 #### `void project analytics` {#void-project-analytics}
 
-Show page views for a project hosted on a Void platform: totals, a trend line, top pages, referrers, countries, devices, browsers, and AI & bots. The platform refreshes them on a schedule (every 5 minutes to every hour) and says when; `--path` reads one page live. `--report` shows one Insights report: traffic, pages, sources, audience, bots, errors, performance or deploys. `--by` instead lists views per path, user agent, or both. `on` and `off` start or stop collecting page views. For a direct Cloudflare deploy it reads your zone analytics instead: page loads only, no referrers, up to 30d, and only for custom domains and zone routes. There, `--traffic human` drops only bots Cloudflare verified from the top lists, and `bots` shows only those; the human count also leaves out bots Void recognizes by user agent.
+Show page views for a project hosted on a Void platform: totals, a trend line, top pages, referrers, countries, devices, browsers, and AI & bots. The platform refreshes them on a schedule (every 5 minutes to every hour) and says when; `--path` reads one page live. `--report` shows one Insights report: traffic, pages, sources, audience, bots, errors, performance, deploys or people (7d, 30d or 90d). `--by` instead lists views per path, user agent, or both. `on` and `off` start or stop collecting page views. `people on` and `people off` start or stop counting people who sign in through Cloudflare Access; it is off by default. For a direct Cloudflare deploy it reads your zone analytics instead: page loads only, no referrers, up to 30d, and only for custom domains and zone routes. There, `--traffic human` drops only bots Cloudflare verified from the top lists, and `bots` shows only those; the human count also leaves out bots Void recognizes by user agent.
 
 ```
 void project analytics [options]
 void project analytics [command]
 ```
 
-| Option             | Description                                                                              |
-| ------------------ | ---------------------------------------------------------------------------------------- |
-| `--range <range>`  | Time range: 24h\|7d\|30d\|90d (default: 7d; 90d is Void hosting only)                    |
-| `--host <host>`    | Only count views of one of the project hosts                                             |
-| `--path <path>`    | Only count views of one page, such as /pricing                                           |
-| `--traffic <kind>` | Top lists count human\|bots\|all (default: human, or the report's own); totals show both |
-| `--report <name>`  | Show one report: traffic\|pages\|sources\|audience\|bots\|errors\|performance\|deploys   |
-| `--by <columns>`   | List views per path\|ua\|path,ua instead of the report                                   |
-| `--limit <n>`      | Rows of the --by list, 1-1000 (default: 100)                                             |
-| `--project <name>` | Project name override                                                                    |
-| `--json`           | Print machine-readable output                                                            |
+| Option             | Description                                                                                    |
+| ------------------ | ---------------------------------------------------------------------------------------------- |
+| `--range <range>`  | Time range: 24h\|7d\|30d\|90d (default: 7d; 90d is Void hosting only)                          |
+| `--host <host>`    | Only count views of one of the project hosts                                                   |
+| `--path <path>`    | Only count views of one page, such as /pricing                                                 |
+| `--traffic <kind>` | Top lists count human\|bots\|all (default: human, or the report's own); totals show both       |
+| `--report <name>`  | Show one report: traffic\|pages\|sources\|audience\|bots\|errors\|performance\|deploys\|people |
+| `--by <columns>`   | List views per path\|ua\|path,ua instead of the report                                         |
+| `--limit <n>`      | Rows of the --by list, 1-1000 (default: 100)                                                   |
+| `--project <name>` | Project name override                                                                          |
+| `--json`           | Print machine-readable output                                                                  |
 
 #### `void project analytics on` {#void-project-analytics-on}
 
@@ -3109,6 +3126,32 @@ Stop collecting page views.
 
 ```
 void project analytics off [--project <name>] [--json]
+```
+
+| Option             | Description                   |
+| ------------------ | ----------------------------- |
+| `--project <name>` | Project name override         |
+| `--json`           | Print machine-readable output |
+
+#### `void project analytics people on` {#void-project-analytics-people-on}
+
+Count people who sign in through Cloudflare Access.
+
+```
+void project analytics people on [--project <name>] [--json]
+```
+
+| Option             | Description                   |
+| ------------------ | ----------------------------- |
+| `--project <name>` | Project name override         |
+| `--json`           | Print machine-readable output |
+
+#### `void project analytics people off` {#void-project-analytics-people-off}
+
+Stop counting people and delete their stored rows.
+
+```
+void project analytics people off [--project <name>] [--json]
 ```
 
 | Option             | Description                   |

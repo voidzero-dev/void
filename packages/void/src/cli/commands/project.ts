@@ -375,7 +375,7 @@ const analyticsCommand = refuseRepeatedOptions(
   defineCommand({
     description: 'Show page views, top pages, referrers, and AI & bot traffic',
     summary:
-      'Show page views for a project hosted on a Void platform: totals, a trend line, top pages, referrers, countries, devices, browsers, and AI & bots. The platform refreshes them on a schedule (every 5 minutes to every hour) and says when; `--path` reads one page live. `--report` shows one Insights report: traffic, pages, sources, audience, bots, errors, performance or deploys. `--by` instead lists views per path, user agent, or both. `on` and `off` start or stop collecting page views. For a direct Cloudflare deploy it reads your zone analytics instead: page loads only, no referrers, up to 30d, and only for custom domains and zone routes. There, `--traffic human` drops only bots Cloudflare verified from the top lists, and `bots` shows only those; the human count also leaves out bots Void recognizes by user agent.',
+      'Show page views for a project hosted on a Void platform: totals, a trend line, top pages, referrers, countries, devices, browsers, and AI & bots. The platform refreshes them on a schedule (every 5 minutes to every hour) and says when; `--path` reads one page live. `--report` shows one Insights report: traffic, pages, sources, audience, bots, errors, performance, deploys or people (7d, 30d or 90d). `--by` instead lists views per path, user agent, or both. `on` and `off` start or stop collecting page views. `people on` and `people off` start or stop counting people who sign in through Cloudflare Access; it is off by default. For a direct Cloudflare deploy it reads your zone analytics instead: page loads only, no referrers, up to 30d, and only for custom domains and zone routes. There, `--traffic human` drops only bots Cloudflare verified from the top lists, and `bots` shows only those; the human count also leaves out bots Void recognizes by user agent.',
     options: {
       range: {
         type: 'string',
@@ -412,9 +412,10 @@ const analyticsCommand = refuseRepeatedOptions(
           'errors',
           'performance',
           'deploys',
+          'people',
         ] satisfies ReadonlyArray<InsightReportName>,
         description:
-          'Show one report: traffic|pages|sources|audience|bots|errors|performance|deploys',
+          'Show one report: traffic|pages|sources|audience|bots|errors|performance|deploys|people',
       },
       by: {
         type: 'string',
@@ -437,7 +438,10 @@ const analyticsCommand = refuseRepeatedOptions(
       ],
       ['void project analytics --by path,ua --traffic all', 'See which user agents read each page'],
       ['void project analytics off', 'Stop collecting page views'],
+      ['void project analytics people on', 'Count people who sign in through Cloudflare Access'],
     ],
+    // The menu names the People switch, which is one level further down.
+    prompt: { hint: 'on | off | people on|off' },
     subcommands: {
       on: defineCommand({
         description: 'Start collecting page views',
@@ -448,6 +452,23 @@ const analyticsCommand = refuseRepeatedOptions(
         description: 'Stop collecting page views',
         options: projectJsonOptions,
         run: runProject,
+      }),
+      people: defineCommand({
+        description: 'Start or stop counting people who sign in through Cloudflare Access',
+        summary:
+          'Start or stop counting the people who sign in to the project through Cloudflare Access. It is off by default; only the owner and project administrators can switch it.',
+        subcommands: {
+          on: defineCommand({
+            description: 'Count people who sign in through Cloudflare Access',
+            options: projectJsonOptions,
+            run: runProject,
+          }),
+          off: defineCommand({
+            description: 'Stop counting people and delete their stored rows',
+            options: projectJsonOptions,
+            run: runProject,
+          }),
+        },
       }),
     },
     run: runProject,

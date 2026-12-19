@@ -63,6 +63,7 @@ type PlatformOperatorGroup =
   | 'project'
   | 'zero-trust'
   | 'security'
+  | 'people'
   | 'deployment'
   | 'build'
   | 'signup'
@@ -685,6 +686,29 @@ const operatorGroups: Record<PlatformOperatorGroup, CliCommand> = {
           ...OPERATOR_OPTIONS,
           ...OPERATOR_PAGE_OPTIONS,
           project: { type: 'string', description: 'Project id or slug' },
+        },
+        run: runOperator,
+      }),
+    },
+  }),
+  people: defineCommand({
+    description: 'Administer platform people',
+    summary:
+      'Administer platform people. Operator credentials are separate from deployment credentials.',
+    prompt: { hint: OPERATOR_GROUP_HINT },
+    subcommands: {
+      erase: defineCommand({
+        description:
+          'Erase the People analytics rows of one person, by Cloudflare Access user ID (sub); the ID is sent in the request body',
+        args: ['<sub>'],
+        usage: ['void platform people erase <access-user-id> [options]'],
+        options: {
+          ...OPERATOR_OPTIONS,
+          ...OPERATOR_CHANGE_OPTIONS,
+          project: {
+            type: 'string',
+            description: 'Project ID; leave out to erase in every project',
+          },
         },
         run: runOperator,
       }),

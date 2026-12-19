@@ -77,5 +77,5 @@ With `--json`, results go to standard output and command errors go to standard e
 - [Users, projects, and signup access](./platform-users.md)
 - [Project Zero Trust](./platform-zero-trust.md)
 - [Security audits](./platform-security.md)
-- [Deployments, builds, and system operations](./platform-operations.md)
+- [Deployments, builds, system operations, and People analytics erase](./platform-operations.md)
 - [Email administration](./platform-email.md)

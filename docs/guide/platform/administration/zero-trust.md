@@ -189,6 +189,10 @@ Access's cookie is `HttpOnly` on every application Void manages, so your app's s
 
 An app that verifies `Cf-Access-Jwt-Assertion` itself receives the placeholder, so its check fails and it refuses visitors. Replace that check with `getAccessIdentity()`, or with `cloudflareAccess()` if the app uses Void auth. Rebuild apps that use `cloudflareAccess()` with `void` 1.16.0 or later: older builds verify the token themselves and sign every visitor out. Apps that only check whether the header is present keep treating the request as signed in.
 
+### People Analytics
+
+A project owner or project administrator can turn on [People analytics](/guide/analytics#people) to count the people who sign in to their protected project. It is off for every project by default. With it on, the platform turns each visitor's `sub` into a one-way code that is different in every project, and stores the code in the platform database for each day they use the project, with the app sections they opened, for 120 days. It does not store the email, name or `sub`. To erase one person's rows, see [Erase one person's People data](./projects.md#erase-people-data).
+
 ### Access Applications Void Creates
 
 Void creates and owns these self-hosted applications in your Zero Trust organization:

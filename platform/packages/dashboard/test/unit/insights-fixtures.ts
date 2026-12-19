@@ -7,6 +7,7 @@ import type {
   ErrorsReportBody,
   InsightsReportBody,
   PagesReportBody,
+  PeopleReportBody,
   PerformanceReportBody,
   SourcesReportBody,
   TrafficReportBody,
@@ -242,6 +243,54 @@ export function deploys(overrides: Partial<DeploysReportBody> = {}): DeploysRepo
       { t: '2026-12-07T13:00:00Z', byDeploy: { dep_old: 40, dep_live: 60 } },
     ],
     rollbacks: [],
+    ...overrides,
+  };
+}
+
+/** The People tab: counts per UTC day from Postgres, exact, refreshed hourly with daily lists. */
+export function people(overrides: Partial<PeopleReportBody> = {}): PeopleReportBody {
+  const point = (day: string, daily: number) => ({
+    day,
+    daily,
+    weekly: daily * 3,
+    monthly: daily * 6,
+    new: 2,
+  });
+  return {
+    ...base(),
+    report: 'people',
+    range: '30d',
+    from: '2026-11-08T00:00:00Z',
+    to: '2026-12-08T12:00:00Z',
+    bucketSeconds: 86_400,
+    hosts: [],
+    markers: [],
+    tier: '1h',
+    estimated: false,
+    nextUpdateAt: '2026-12-08T13:01:00Z',
+    lists: {
+      ...LISTS,
+      tier: '1d',
+      dataThrough: '2026-12-07',
+      nextUpdateAt: '2026-12-09T01:05:00Z',
+      prebuilt: true,
+    },
+    people: { enabled: true, startedAt: '2026-11-20T09:30:00Z' },
+    active: { day: '2026-12-07', daily: 14, weekly: 52, monthly: 1234 },
+    series: [point('2026-12-06', 9), point('2026-12-07', 14)],
+    newByWeek: [
+      { week: '2026-11-23', people: 12 },
+      { week: '2026-11-30', people: 7 },
+    ],
+    cohorts: [
+      { week: '2026-11-23', people: 12, weeks: [9, null] },
+      { week: '2026-11-30', people: 7, weeks: [6] },
+    ],
+    areas: [
+      { area: '/docs', people: 40 },
+      { area: '/settings/[id]', people: 6 },
+    ],
+    areasHidden: 3,
     ...overrides,
   };
 }

@@ -77,6 +77,16 @@ Use `rotate-proxy-tokens` to replace a project’s platform credentials without 
 
 Use the [platform lifecycle commands](./platform-installation.md#lifecycle-commands) to maintain your installation's Workers.
 
+## People Analytics {#operator-people}
+
+Erase one person's [People analytics](../../guide/analytics.md#people) rows by their Cloudflare Access user ID:
+
+```sh
+void platform people erase <access-user-id> [--project <id>]
+```
+
+Preview with `--plan` to count the rows, then apply with `--yes`. Without `--project`, it erases in every project that ever had People on. The result gives `projects`, the number of projects that held rows, and `rows`. The ID is sent in the request body, and the event log names only the project or `all`. An ID must be 1 to 320 printable characters without spaces. If the platform cannot read its People key from KV, the command fails without changes; try again. See [Erase one person's People data](../../guide/platform/administration/projects.md#erase-people-data) for where to find the ID.
+
 ## Hosted Workers {#operator-workers}
 
 The following commands manage the Workers of the hosted Void Cloud platform.

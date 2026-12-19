@@ -61,6 +61,7 @@ const OPERATOR_ROUTES = {
   'security public-requests': 'GET /security/public-requests',
   'security bypass': 'POST /projects/:id/security/public-request/bypass',
   'security bypasses': 'GET /security/bypasses',
+  'people erase': 'POST /people/erase',
   'deployment list': 'GET /deployments',
   'deployment show': 'GET /deployments/:id',
   'deployment cancel': 'POST /deployments/:id/cancel',
