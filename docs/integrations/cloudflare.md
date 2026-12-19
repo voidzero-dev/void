@@ -255,7 +255,9 @@ If `workers_dev` is `false`, Void can check readiness through your first route o
 export CF_ACCESS_READINESS_ORIGIN="https://app.example.com"
 ```
 
-Set this variable in the shell or CI environment running `void deploy`. Use an exact HTTPS origin for a hostname you control that serves this Worker; Void sends your Access credentials there.
+Use an exact HTTPS origin for a hostname you control that serves this Worker; Void sends your Access credentials there.
+
+Set `CLOUDFLARE_WORKERS_SUBDOMAIN` and `CF_ACCESS_READINESS_ORIGIN` in the shell or CI environment running `void deploy`. Void ignores values that `void.config.ts` assigns to `process.env`, including through a dotenv import.
 
 ### Pull request previews
 

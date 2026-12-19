@@ -271,7 +271,7 @@ export async function preflightCloudflareWorker(input: {
     rootConfig,
     deps,
     persistAccount: !(options.reuseExistingWorker || initialCloudflareLink),
-    readinessAccessOrigin: options.readinessAccessOrigin,
+    readinessEnv: options.readinessEnv,
     reporter,
   });
   if (!connection) {

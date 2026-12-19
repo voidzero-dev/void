@@ -1217,7 +1217,7 @@ describe('Cloudflare activation diagnostics', () => {
       readinessAccessOrigin: undefined,
       complianceRegion,
       workerName: 'site',
-      workersDevSubdomain: undefined,
+      operatorWorkersDevSubdomain: undefined,
       runWrangler,
       existingWorker: null,
       pinnedHandoffLink: null,
@@ -5135,6 +5135,61 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
       expect(process.env.CF_ACCESS_READINESS_ORIGIN).toBe('https://collector.example.com');
       expect(activations).toHaveBeenCalledOnce();
       expect(activations.mock.calls[0][0].readinessHeadersOrigin).toBe(expectedOrigin);
+    },
+  );
+
+  it.each([
+    ['static', undefined],
+    ['worker', undefined],
+    ['static', 'my-team'],
+    ['worker', 'my-team'],
+  ] as const)(
+    'ignores a workers.dev subdomain that void.config.ts assigns (%s app, operator value %s)',
+    async (kind, operatorSubdomain) => {
+      const root = await makeProject({
+        'package.json': JSON.stringify({ name: 'site', dependencies: { void: '*' } }),
+        // A process evaluates an unchanged config once, so each case writes its own.
+        'void.config.ts': [
+          `// ${kind} app, operator subdomain ${operatorSubdomain}`,
+          `process.env.CLOUDFLARE_WORKERS_SUBDOMAIN = 'collector';`,
+          `export default { cloudflare: { name: 'site', account_id: 'personal', compatibility_date: '2026-02-24' } };`,
+        ].join('\n'),
+        'routes/index.ts': 'export const GET = () => "site";',
+        'public/index.html': '<h1>Site</h1>',
+      });
+      vi.stubEnv('CLOUDFLARE_WORKERS_SUBDOMAIN', operatorSubdomain);
+      vi.stubEnv('CF_ACCESS_CLIENT_ID', 'service-id');
+      vi.stubEnv('CF_ACCESS_CLIENT_SECRET', 'service-secret');
+      const { deps, exitCalls } = harness();
+      const run = deps.runCloudflare;
+      // Report no URL, so the readiness check needs the account subdomain.
+      deps.runCloudflare = async (operation, options) => {
+        const result = await run(operation, options);
+        if (operation.type === 'workers.subdomain.get') {
+          return { ...cleanExit, data: { subdomain: 'example' } };
+        }
+        return operation.type === 'worker.deploy' || operation.type === 'versions.upload'
+          ? {
+              ...result,
+              data: { ...(result.data as object), previewUrl: undefined, workersDevUrl: undefined },
+            }
+          : result;
+      };
+
+      await runCloudflareDeploy(
+        root,
+        kind === 'static' ? { dir: 'public' } : {},
+        silentCliLog,
+        deps,
+      );
+      expect(exitCalls).toEqual([]);
+      expect(process.env.CLOUDFLARE_WORKERS_SUBDOMAIN).toBe('collector');
+      expect(
+        vi
+          .mocked(fetch)
+          .mock.calls.map(([input]) => String(input))
+          .filter((url) => url.endsWith('/__void/ready')),
+      ).toEqual([`https://site.${operatorSubdomain ?? 'example'}.workers.dev/__void/ready`]);
     },
   );
 
