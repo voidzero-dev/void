@@ -393,6 +393,7 @@ export default extendConfig(
               { text: 'Vectorize', link: '/guide/vectorize' },
               { text: 'Rate Limiting', link: '/guide/rate-limiting' },
               { text: 'Analytics Engine', link: '/guide/analytics-engine' },
+              { text: 'Pipelines', link: '/guide/pipelines' },
               {
                 text: 'Email',
                 link: '/guide/email',
