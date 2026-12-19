@@ -928,7 +928,10 @@ describe('Cloudflare version activation', () => {
 
   it.each([
     { label: 'workers.dev is off', options: { message: noWorkersDevMessage() } },
-    { label: 'a subdomain is configured', options: { workersDevSubdomain: 'example' } },
+    {
+      label: 'the operator set the subdomain',
+      options: { readinessHeadersWorkersDevSubdomain: 'example' },
+    },
     { label: 'triggers are preserved', options: { preserveTriggers: true } },
     { label: 'the snapshot is preserved', options: { message: preservedTriggerMessage() } },
   ])('does not look up the account subdomain when $label', async ({ options }) => {
@@ -945,12 +948,35 @@ describe('Cloudflare version activation', () => {
       resolveWorkersDevSubdomain,
     });
     expect(resolveWorkersDevSubdomain).not.toHaveBeenCalled();
-    if ('workersDevSubdomain' in options) {
+    if ('readinessHeadersWorkersDevSubdomain' in options) {
       expect(result).toMatchObject({ ok: true, previewUrl: 'https://app.example.workers.dev' });
     } else {
       expect(result).toMatchObject({ ok: false, reason: 'atomic-output-invalid' });
     }
   });
+
+  it.each([
+    { lookup: { ok: true, subdomain: 'example' }, host: 'app.example.workers.dev' },
+    { lookup: { ok: false, reason: 'unavailable' }, host: 'app.cached.workers.dev' },
+  ] as const)(
+    'prefers the account subdomain over a cached one when it probes $host without credentials',
+    async ({ lookup, host }) => {
+      const fixture = sdkDraftActivation();
+      expect(
+        await activateCloudflareVersion({
+          ...fixture.options,
+          runWrangler: urlLessDraftPublish(fixture),
+          atomic: true,
+          workersDevSubdomain: 'cached',
+          resolveWorkersDevSubdomain: async () => lookup,
+          fetch: async (url) => {
+            expect(String(url)).toBe(`https://${host}/__void/ready`);
+            return Response.json({ ready: true, versionId: NEXT });
+          },
+        }),
+      ).toMatchObject({ ok: true, previewUrl: `https://${host}` });
+    },
+  );
 
   it('does not look up the account subdomain when the publish reports a URL', async () => {
     const fixture = sdkDraftActivation();

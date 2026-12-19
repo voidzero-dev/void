@@ -247,7 +247,7 @@ export CF_ACCESS_TOKEN="$(cloudflared access token --app=https://<worker>.<accou
 
 Void uses Access credentials for readiness checks without saving them. If checks are denied, the deployment fails. A first-deploy bootstrap can already be active behind Access when this happens.
 
-By default, Void sends Access credentials only to `workers.dev` URLs in your account. Some Workers, such as those with Durable Objects, have no preview URL for each version. Void then confirms your account subdomain with Cloudflare and checks the Worker's own `workers.dev` URL. If Void can't confirm the subdomain, it withholds the credentials and the deploy fails. Set `CLOUDFLARE_WORKERS_SUBDOMAIN` to your account subdomain and retry.
+By default, Void sends Access credentials only to `workers.dev` URLs in your account. Some Workers, such as those with Durable Objects, have no preview URL for each version. Void then confirms your account subdomain with Cloudflare and checks the Worker's own `workers.dev` URL. If Void can't confirm the subdomain, it withholds the credentials and the deploy fails. A first deploy or an `--atomic` deploy is already live when this happens. Set `CLOUDFLARE_WORKERS_SUBDOMAIN` to your account subdomain and retry.
 
 If `workers_dev` is `false`, Void can check readiness through your first route or Custom Domain. To send the credentials there, set `CF_ACCESS_READINESS_ORIGIN` to that hostname's origin:
 

@@ -3199,10 +3199,12 @@ describe('existing Cloudflare site handoff', () => {
   });
 
   /**
-   * A Durable Object Worker behind Cloudflare Access after its first deploy. Its later versions get
-   * no preview URL, so a redeploy checks readiness on the account's workers.dev hostname.
+   * A Durable Object Worker behind Cloudflare Access, before its first deploy. Its versions get no
+   * preview URL. Operations in `urlless` report no URL, so readiness checks the account's
+   * workers.dev hostname.
    */
-  async function deployedAccessWorker(lookup: CloudflareCommandResult) {
+  async function accessWorker(lookup: CloudflareCommandResult) {
+    const urlless = new Set<CloudflareOperation['type']>(['versions.upload']);
     const root = await site();
     const configPath = join(root, 'wrangler.jsonc');
     const config = parseRootWranglerConfig(configPath);
@@ -3219,8 +3221,11 @@ describe('existing Cloudflare site handoff', () => {
       if (operation.type === 'workers.subdomain.get') {
         return lookup;
       }
-      return operation.type === 'versions.upload'
-        ? { ...result, data: { ...(result.data as object), previewUrl: undefined } }
+      return urlless.has(operation.type)
+        ? {
+            ...result,
+            data: { ...(result.data as object), previewUrl: undefined, workersDevUrl: undefined },
+          }
         : result;
     };
     const worker = globalThis.fetch;
@@ -3235,29 +3240,40 @@ describe('existing Cloudflare site handoff', () => {
         ? worker(input, init)
         : new Response('error code: 1050', { status: 403 });
     });
-    const deploy = () => runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps);
-    await deploy();
-    probes.length = 0;
-    operations.length = 0;
-    return { statePath: join(root, '.void/cloudflare.json'), deploy, probes, operations };
+    const deploy = (options: { atomic?: boolean } = {}) =>
+      runCloudflareDeploy(root, { platform: 'cloudflare', ...options }, silentCliLog, deps);
+    const cacheSubdomain = async (subdomain: string | undefined) => {
+      await mkdir(join(root, '.void'), { recursive: true });
+      await writeFile(
+        join(root, '.void/cloudflare.json'),
+        JSON.stringify(subdomain ? { workersDevSubdomains: { personal: subdomain } } : {}),
+      );
+    };
+    return { root, urlless, cacheSubdomain, deploy, probes, operations };
   }
+
+  /** {@link accessWorker} after its first deploy. */
+  async function deployedAccessWorker(lookup: CloudflareCommandResult) {
+    const worker = await accessWorker(lookup);
+    await worker.deploy();
+    worker.probes.length = 0;
+    worker.operations.length = 0;
+    return worker;
+  }
+
+  const ownSubdomain: CloudflareCommandResult = { ...cleanExit, data: { subdomain: 'example' } };
 
   it.each([
     { state: 'the subdomain the first deploy cached', cached: 'example' },
     { state: 'no cached subdomain, as in fresh CI', cached: undefined },
     { state: 'a cached subdomain of another account', cached: 'another-account' },
   ])('redeploys a Durable Object Worker behind Access with $state', async ({ cached }) => {
-    const { statePath, deploy, probes, operations } = await deployedAccessWorker({
-      ...cleanExit,
-      data: { subdomain: 'example' },
-    });
-    expect(JSON.parse(await readFile(statePath, 'utf8'))).toEqual({
+    const { root, cacheSubdomain, deploy, probes, operations } =
+      await deployedAccessWorker(ownSubdomain);
+    expect(JSON.parse(await readFile(join(root, '.void/cloudflare.json'), 'utf8'))).toEqual({
       workersDevSubdomains: { personal: 'example' },
     });
-    await writeFile(
-      statePath,
-      JSON.stringify(cached ? { workersDevSubdomains: { personal: cached } } : {}),
-    );
+    await cacheSubdomain(cached);
 
     expect(await captureDeployOutput(deploy)).toContain('Successfully deployed!');
     expect(probes).toEqual(['https://site.example.workers.dev/__void/ready']);
@@ -3281,6 +3297,47 @@ describe('existing Cloudflare site handoff', () => {
     expect(message).toContain('withheld your Cloudflare Access credentials');
     expect(message).toContain('https://site.example.workers.dev');
     expect(message).toContain('Set CLOUDFLARE_WORKERS_SUBDOMAIN');
+  });
+
+  describe.each([
+    { publish: 'a first publish', atomic: false },
+    { publish: 'an atomic redeploy', atomic: true },
+  ])('$publish that reports no URL, behind Access', ({ atomic }) => {
+    /** The Worker right before the publish under test, with another account's subdomain cached. */
+    async function beforePublish(lookup: CloudflareCommandResult) {
+      const worker = await (atomic ? deployedAccessWorker : accessWorker)(lookup);
+      worker.urlless.add('worker.deploy');
+      await worker.cacheSubdomain('another-account');
+      return { ...worker, deploy: () => worker.deploy({ atomic }) };
+    }
+    const lookups = (operations: ReadonlyArray<CloudflareOperation>) =>
+      operations.filter(({ type }) => type === 'workers.subdomain.get').length;
+
+    it('sends credentials to the subdomain Cloudflare confirms, not the cached one', async () => {
+      const { deploy, probes, operations } = await beforePublish(ownSubdomain);
+      expect(await captureDeployOutput(deploy)).toContain('Successfully deployed!');
+      expect(probes).toEqual(['https://site.example.workers.dev/__void/ready']);
+      expect(lookups(operations)).toBe(1);
+    });
+
+    it('withholds credentials when only the cache names the subdomain', async () => {
+      const { deploy, probes } = await beforePublish({ ...cleanExit, status: 1 });
+      const { stderr } = await captureDeployStreams(async () => {
+        await expect(deploy()).rejects.toBeInstanceOf(ExitError);
+      });
+      expect(probes).toEqual([]);
+      const message = stderr.replaceAll(/\s+/g, ' ');
+      expect(message).toContain('withheld your Cloudflare Access credentials');
+      expect(message).toContain('Set CLOUDFLARE_WORKERS_SUBDOMAIN');
+    });
+
+    it('sends credentials to the subdomain the operator set, without a lookup', async () => {
+      const { deploy, probes, operations } = await beforePublish({ ...cleanExit, status: 1 });
+      vi.stubEnv('CLOUDFLARE_WORKERS_SUBDOMAIN', 'example');
+      expect(await captureDeployOutput(deploy)).toContain('Successfully deployed!');
+      expect(probes).toEqual(['https://site.example.workers.dev/__void/ready']);
+      expect(lookups(operations)).toBe(0);
+    });
   });
 
   it.each([undefined, 2])(
