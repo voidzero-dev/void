@@ -5,7 +5,7 @@ import { hasAccessIdentityHeaders, matchLiteralPattern, matchSegmentPattern } fr
  * proven safe to share. Readers reject entries from earlier policies instead
  * of replaying opaque bodies whose private headers were stripped at write time.
  */
-export const SHARED_CACHE_POLICY_VERSION = 4 as const;
+export const SHARED_CACHE_POLICY_VERSION = 5 as const;
 export const SHARED_CACHE_POLICY_HEADER = 'x-void-shared-cache-policy';
 
 /** Stamp an internal edge-cache representation with the policy that admitted it. */
