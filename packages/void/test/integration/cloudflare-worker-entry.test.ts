@@ -2,7 +2,7 @@ import { mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { readBuildOutput } from '@cloudflare/build-output-utils';
 import { expect, it, onTestFinished } from 'vite-plus/test';
-import { execFileAsync } from '../../../../test/child-process.ts';
+import { execFileAsync, spawnAsync } from '../../../../test/child-process.ts';
 import {
   createIsolatedPlayground,
   killChild,
@@ -14,6 +14,7 @@ import { verifyGeneratedDeployConfig } from '../../src/cli/deploy-artifact-valid
 import { prepareCloudflareDeploySource } from '../../src/cli/deploy-cloudflare-preflight.ts';
 import { resolveCloudflareStaticPreset } from '../../src/cli/deploy-cloudflare-static.ts';
 import { readConfig } from '../../src/config.ts';
+import { prepareDeployArtifact } from '../../src/deploy.ts';
 import { CLOUDFLARE_DEPLOY_BUILD_ENV } from '../../src/shared/env.ts';
 
 async function workerFixture() {
@@ -171,6 +172,61 @@ it('deploys an existing module Worker with its own handlers, bindings and module
     ready: true,
     owner: 'app',
   });
+}, 60_000);
+
+// Neither Cloudflare's plugin nor cf's build format knows these fields.
+it('carries the settings of a Vectorize index through the build to both deploys', async () => {
+  const root = await workerFixture();
+  const accountId = 'a'.repeat(32);
+  const cloudflare = {
+    name: 'vector-worker',
+    account_id: accountId,
+    vectorize: [
+      {
+        binding: 'PRODUCTS',
+        index_name: 'products',
+        dimensions: 768,
+        metric: 'cosine',
+        metadata_indexes: { category: 'string' },
+      },
+    ],
+  };
+  await writeFile(join(root, 'void.config.ts'), 'export default ' + JSON.stringify({ cloudflare }));
+  await writeFile(
+    join(root, 'vite.config.ts'),
+    "import {voidPlugin} from 'void'; export default {plugins:[voidPlugin()]};",
+  );
+  await mkdir(join(root, 'routes'));
+  await writeFile(join(root, 'routes/index.ts'), "export const GET = () => new Response('ok');");
+  const build = await spawnAsync('vp', ['build'], {
+    cwd: root,
+    encoding: 'utf8',
+    env: { ...process.env, [CLOUDFLARE_DEPLOY_BUILD_ENV]: '1' },
+  });
+  expect(build.status, build.stderr).toBe(0);
+  expect(build.stdout + build.stderr).not.toMatch(/unexpected fields/i);
+  const settings = {
+    dimensions: 768,
+    metric: 'cosine',
+    metadataIndexes: { category: 'string' },
+  };
+
+  const { output } = await prepareNativeWorkerDeploy(
+    root,
+    join(root, 'dist/ssr/wrangler.json'),
+    accountId,
+  );
+  onTestFinished(() => output.dispose());
+  expect(output.vectorizeIndexes).toEqual([
+    { binding: 'PRODUCTS', indexName: 'products', settings },
+  ]);
+  const { config } = (await readBuildOutput(output.directory)).workers.default;
+  expect(config.env?.PRODUCTS).toEqual({ type: 'vectorize', name: 'products' });
+
+  const { artifact } = await prepareDeployArtifact(root);
+  expect(artifact.manifest.bindings.vectorize).toEqual([
+    { name: 'PRODUCTS', indexName: 'products', ...settings },
+  ]);
 }, 60_000);
 
 async function assetFixture(directory = './prebuilt') {
