@@ -110,15 +110,11 @@ export function connectLiveStream(
     }
     // Something in front of the stream route answered, such as a proxy or the app's middleware.
     const detail = text.trim() ? `: ${text.trim().slice(0, 200)}` : '';
-    throw response.status === 401 || response.status === 403
-      ? new LiveSubscriptionError(
-          'FORBIDDEN',
-          `live: the control request was refused with ${response.status}${detail}`,
-        )
-      : new LiveSubscriptionError(
-          'INTERNAL_ERROR',
-          `live: the control request answered ${response.status}${detail}`,
-        );
+    // Retried whatever the status: a tab recovers once its person signs in again, for example.
+    throw new LiveSubscriptionError(
+      'INTERNAL_ERROR',
+      `live: the control request answered ${response.status}${detail}`,
+    );
   };
 
   let reported: LiveConnectionStatus['state'] = 'closed';
