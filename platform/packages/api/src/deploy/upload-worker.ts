@@ -228,6 +228,8 @@ function uploadBinding(binding: WorkerBinding): CloudflareWorkerBinding {
       return { type: 'artifacts', name, namespace: field(binding.namespace) };
     case 'ai_search_namespace':
       return { type: 'ai_search_namespace', name, namespace: field(binding.namespace) };
+    case 'vectorize':
+      return { type: 'vectorize', name, index_name: field(binding.index_name) };
     case 'plain_text':
       return { type: 'plain_text', name, text: field(binding.text) };
     case 'service':

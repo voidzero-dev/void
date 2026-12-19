@@ -1021,6 +1021,7 @@ export const resources = pgTable(
         | 'flagship'
         | 'artifacts'
         | 'ai-search'
+        | 'vectorize'
       >(),
     cf_id: text('cf_id').notNull(),
     binding_name: text('binding_name').notNull(),

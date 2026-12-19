@@ -108,6 +108,15 @@ Before advertising AI Search on a release that changes it, verify on a disposabl
 - Delete a project. Confirm its indexes and namespace are gone.
 - Confirm an app without AI Search gets no binding, that a runtime token without AI Search Write fails the upgrade preflight with the permission named, and that the upgrade refuses an account with a service token.
 
+## Vectorize
+
+Before advertising Vectorize on a release that changes it, verify on a disposable platform with `void platform upgrade --vectorize`:
+
+- Deploy two projects with the same `index_name`. Add a vector in each and confirm neither project's query finds the other's.
+- Filter by a property from `metadata_indexes`. Add another property, deploy, and confirm it filters vectors added afterwards.
+- Change `dimensions` and deploy. Confirm the deploy stops and the old vectors are still found.
+- Delete a project and confirm its index is gone.
+
 ## Dynamic Workers
 
 With the outbound network policy on, deploy a project that loads a Dynamic Worker without `globalOutbound`. Confirm its `fetch()` to a denied host gets a `403`. Cloudflare doesn't document that an outbound Worker covers loaded code, so check it again on each release that changes either.
