@@ -1,8 +1,7 @@
 /**
  * Build-time decision for letting Cloudflare serve public and fingerprinted files
- * without starting the Worker. Native Cloudflare builds of apps with no global
- * middleware and no edge rules gain nothing from running the Worker for those
- * files: the Worker would only copy the asset response. Skipping it makes
+ * without starting the Worker. When no middleware or edge rule can reach an
+ * eligible asset, the Worker would only copy the asset response. Skipping it makes
  * those requests free static requests and keeps auth and its session read off
  * them. Each bypassed file gets a negative `run_worker_first` rule, because a
  * request matching a negative rule never reaches the Worker, even when the
@@ -50,7 +49,7 @@ export type AssetWorkerBypassFacts = {
   notFoundHandling: unknown;
   /** Vite's resolved `base`. */
   base: string;
-  hasMiddleware: boolean;
+  hasUnscopedMiddleware: boolean;
   authEnabled: boolean;
   liveEnabled: boolean;
   /** Keeps pages on the Worker, which a direct HTTP request for a page needs. */
@@ -60,7 +59,7 @@ export type AssetWorkerBypassFacts = {
   fallbackRuleCount: number;
   /** Whether `_headers` or `_redirects` exists in Vite's `publicDir`. */
   publicEdgeFiles: boolean;
-  /** Every route, page, WebSocket, prerender and revalidate pattern. */
+  /** Every route, page, middleware, WebSocket, prerender and revalidate pattern. */
   patterns: Array<string>;
   /** Vite's `build.assetsDir`. */
   assetsDir: string;
@@ -152,7 +151,7 @@ export function resolveAssetWorkerBypass(facts: AssetWorkerBypassFacts): AssetWo
     ) ||
     facts.notFoundHandling !== 'none' ||
     facts.base !== '/' ||
-    facts.hasMiddleware ||
+    facts.hasUnscopedMiddleware ||
     facts.headerRuleCount > 0 ||
     facts.redirectRuleCount > 0 ||
     facts.fallbackRuleCount > 0 ||

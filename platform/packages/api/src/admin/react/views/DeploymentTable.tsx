@@ -5,17 +5,18 @@ import type { TableColumn } from '@astryxdesign/core/Table';
 import { Text } from '@astryxdesign/core/Text';
 import { Link } from '@void/react';
 import type { CSSProperties } from 'react';
+import type { DeploymentHistoryRow } from '../../../db/deployments.ts';
 import type { Deployment } from '../../../types.ts';
 import { CopyButton } from './CopyButton.tsx';
 import { formatDateTime } from './format.ts';
 
-type DeploymentRow = Deployment & {
+type DeploymentRow = DeploymentHistoryRow & {
   project_slug?: string | null;
   active_deployment_id?: string | null;
 };
 
 export function displayStatus(
-  d: Deployment,
+  d: Pick<Deployment, 'id' | 'retained' | 'status'>,
   activeDeploymentId: string | null | undefined,
 ): string {
   if (d.status === 'failed') {

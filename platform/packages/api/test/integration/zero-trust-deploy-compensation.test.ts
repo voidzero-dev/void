@@ -26,6 +26,7 @@ import {
   readAllEvents,
   setupEnv,
   teardownEnv,
+  stageUploadedAsset,
 } from './helpers.ts';
 import type { MemoryKVNamespace, TestEnv } from './helpers.ts';
 
@@ -111,7 +112,7 @@ function accessApi() {
 async function deployRequest(projectId: string, jwt: string, type: 'static' | 'worker') {
   const bytes = new TextEncoder().encode('doomed replacement');
   const hash = computeAssetHash(bytes.buffer, '/index.html');
-  await env.STATIC_ASSETS_R2.put(`assets/${projectId}/${hash}`, bytes.buffer);
+  await stageUploadedAsset(env, projectId, hash, bytes);
   return new Request(`http://localhost/projects/${projectId}/deploy`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${jwt}`, 'Content-Type': 'application/json' },

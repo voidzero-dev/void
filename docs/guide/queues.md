@@ -36,6 +36,8 @@ Files or directories starting with `_` are ignored.
 
 Each batch is one [request](./request-state.md#what-counts-as-a-request): request locals start fresh for every batch.
 
+[Global middleware](./server-routing.md#global-middleware) doesn't run for batches. Put logging or timing in the handler, as [for a job](./jobs.md#logging-and-timing). On a Void platform, an app deployed with an older version of Void runs its middleware before each batch until you deploy it again. If that middleware redirects, the batch is retried.
+
 A queue handler gets no `ctx`. To keep work running after the batch, use [`waitUntil()`](./server-routing.md#background-work) from `void`.
 
 ## Sending messages

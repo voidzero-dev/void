@@ -8,9 +8,11 @@ import type { JobDefinition } from '../crons/scan.ts';
 import { assertJournalCoherence, validateMigrations } from '../migrations/validate.ts';
 import type { MigrationFile } from '../migrations/validate.ts';
 import type { QueueDefinition } from '../queues/scan.ts';
+import { requiresSandboxPlatformImage, resolveSandboxConfig } from '../sandbox/config.ts';
+import type { ResolvedSandboxConfig } from '../sandbox/config.ts';
 import { buildEnv } from '../shared/untrusted-env.ts';
 import type { PlatformClient } from './client.ts';
-import type { DeploymentResponse, ProjectResponse } from './client.ts';
+import type { ProjectResponse } from './client.ts';
 import { formatCloudflareUserMessage, logCloudflareUserError } from './cloudflare-user-output.ts';
 import { promptAndCreateProject, reportProjectCreationWarnings } from './create-project.ts';
 import type {
@@ -19,7 +21,7 @@ import type {
   ResourceSummary,
   RunDeployOptions,
 } from './deploy-types.ts';
-import { fetchRemoteSecretNames, formatEnvReport, validateProdEnv } from './env-validation.ts';
+import { fetchRemoteSecretNames, formatEnvReport } from './env-validation.ts';
 import { isCancel, log as clackLog, text } from './interactive-prompts.ts';
 import type { CliLogger } from './log-file.ts';
 import { pc } from './output.ts';
@@ -34,15 +36,9 @@ import type { StaticPreset } from './preset.ts';
 import { attachSelectedPlatform, shouldLinkDeployProject, writeProjectConfig } from './project.ts';
 import type { ProjectConfig } from './project.ts';
 import { promptProjectSelection, promptProjectSetupAction } from './prompt.ts';
-import type { DeployManifest, QueueMeta, ScheduleMeta } from './types.ts';
-import {
-  readExistingLiveBindingConfig,
-  normalizeWranglerCompatibilityFlags,
-  ensureWranglerCompat,
-  resolveLiveBindingConfig,
-  syncWranglerBindings,
-} from './wrangler.ts';
-import type { LiveBindingConfig, WranglerCompat } from './wrangler.ts';
+import type { QueueMeta, ScheduleMeta } from './types.ts';
+import { normalizeWranglerCompatibilityFlags, ensureWranglerCompat } from './wrangler.ts';
+import type { WranglerCompat } from './wrangler.ts';
 import type { WrapperFeatures } from './wrapper.ts';
 import { needsWrapper, generateWrapper } from './wrapper.ts';
 
@@ -73,89 +69,28 @@ export async function generateDeployWrapperIfNeeded(
   return true;
 }
 
-const EMPTY_BINDINGS = {
-  needsD1: false,
-  needsKV: false,
-  needsR2: false,
-  needsAuth: false,
-  needsQueues: false,
-  needsAI: false,
-  needsSandbox: false,
-};
-
-function readLiveBindingConfigFromDeployment(
-  deployment: DeploymentResponse | undefined,
-): LiveBindingConfig | undefined {
-  if (!deployment?.manifest) {
-    return undefined;
-  }
-  let manifest: DeployManifest;
-  try {
-    manifest = JSON.parse(deployment.manifest) as DeployManifest;
-  } catch {
-    return undefined;
-  }
-  if (
-    typeof manifest.live?.bindingName !== 'string' ||
-    typeof manifest.live.className !== 'string'
-  ) {
-    return undefined;
-  }
-  return {
-    bindingName: manifest.live.bindingName,
-    className: manifest.live.className,
-  };
-}
-
-export async function ensurePreviouslyDeployedLiveBindingConfig(
+/**
+ * Resolve the Sandbox configuration a managed deployment ships, refusing what it can't: a framework
+ * adapter app, or a local Dockerfile with no pushed `sandbox.platformImage`. Managed deployment
+ * never builds or pushes an image.
+ */
+export function resolveManagedSandboxConfig(
   root: string,
-  client: PlatformClient,
-  projectId: string,
-  cliLog?: CliLogger,
-): Promise<boolean> {
-  if (readExistingLiveBindingConfig(root)) {
-    return false;
-  }
-
-  const { deployments, activeDeploymentId } = await client.listDeployments(projectId);
-  const live = readLiveBindingConfigFromDeployment(
-    deployments.find((deployment) => deployment.id === activeDeploymentId),
-  );
-  if (!live) {
-    return false;
-  }
-
-  const synced = syncWranglerBindings(root, { ...EMPTY_BINDINGS, needsLive: true }, { live });
-  if (synced) {
-    cliLog?.info('live_binding_restored', {
-      bindingName: live.bindingName,
-      className: live.className,
-    });
-  }
-  return synced;
-}
-
-export async function resolveDeployLiveBindingConfig(
-  root: string,
-  client: PlatformClient,
-  projectId: string,
-  opts: {
-    isFrameworkMode: boolean;
-    needsLive: boolean | undefined;
-    webSockets: Array<{ bindingName: string; className: string }>;
-    sandboxClassName?: string;
-    cliLog?: CliLogger;
-  },
-): Promise<LiveBindingConfig | undefined> {
-  if (opts.isFrameworkMode || !opts.needsLive) {
+  config: VoidConfig,
+  opts: { isFrameworkMode: boolean; needsSandbox: boolean | undefined },
+): ResolvedSandboxConfig | undefined {
+  if (!opts.needsSandbox) {
     return undefined;
   }
-
-  await ensurePreviouslyDeployedLiveBindingConfig(root, client, projectId, opts.cliLog);
-  return resolveLiveBindingConfig(root, {
-    reservedBindings: opts.webSockets.map((route) => route.bindingName),
-    reservedClasses: [...opts.webSockets.map((route) => route.className), opts.sandboxClassName],
-  });
+  if (opts.isFrameworkMode) {
+    throw new Error('deploy: Cloudflare Sandboxes are currently supported in Void apps only.');
+  }
+  if (requiresSandboxPlatformImage(config)) {
+    throw new Error(
+      'deploy: `sandbox.image` points at a local Dockerfile. Add `sandbox.platformImage` with a pushed registry image for `void deploy`, or deploy this sandbox directly with Wrangler.',
+    );
+  }
+  return resolveSandboxConfig(config, root);
 }
 
 export function getExitCode(error: unknown): number {
@@ -546,12 +481,14 @@ export async function assertEnvSchemaValid(
   }
 
   const remoteSecrets = await fetchRemoteSecretNames(client, projectId);
-  const { hasSchema, report } = await validateProdEnv(root, {
-    productionOnly: true,
-    remoteSecrets,
-    workerVars,
-  });
-  if (!hasSchema || report.valid) {
+  // The deploy checks before and after the build. A child process each time keeps this one from
+  // caching what env.ts imports, which the build can rewrite.
+  const { validateManagedEnvViaSubprocess } = await import('./env-schema-probe.ts');
+  const report = await validateManagedEnvViaSubprocess(
+    { root, remoteSecrets, workerVars },
+    buildEnv(),
+  );
+  if (report.missing.length === 0 && report.invalid.length === 0) {
     return;
   }
 

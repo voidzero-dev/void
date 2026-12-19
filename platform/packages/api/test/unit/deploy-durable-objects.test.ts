@@ -403,104 +403,24 @@ describe('buildWebSocketUploadBindings', () => {
 });
 
 describe('enrichLiveManifest', () => {
-  it('adds a SQLite Durable Object migration for the live stream class', () => {
-    const result = enrichLiveManifest(
-      {
-        version: 3,
-        bindings: {},
-        live: {
-          bindingName: 'VOID_LIVE',
-          className: 'VoidLiveStreamDurableObject',
-          storage: 'sqlite',
-          classes: ['VoidLiveStreamDurableObject'],
-        },
-      },
-      null,
-      0,
-    );
-
-    expect(result.changed).toBe(true);
-    expect(result.nextVersion).toBe(1);
-    expect(result.manifest.live?.migrations).toEqual([
-      { tag: 'live-v1', newSqliteClasses: ['VoidLiveStreamDurableObject'] },
-    ]);
-  });
-
-  it('reuses previous live migrations when the class is unchanged', () => {
-    const previousManifest: DeployManifest = {
-      version: 3,
-      bindings: {},
-      live: {
-        bindingName: 'VOID_LIVE',
-        className: 'VoidLiveStreamDurableObject',
-        storage: 'sqlite',
-        classes: ['VoidLiveStreamDurableObject'],
-        migrations: [{ tag: 'live-v1', newSqliteClasses: ['VoidLiveStreamDurableObject'] }],
-      },
+  it('creates only the class this deployment exports', () => {
+    const live = {
+      bindingName: 'VOID_LIVE',
+      className: 'VoidLiveStreamDurableObject',
+      storage: 'sqlite' as const,
+      classes: ['VoidLiveStreamDurableObject', 'Stale'],
+      migrations: [{ tag: 'live-v3', newSqliteClasses: ['Stale'] }],
     };
-
-    const result = enrichLiveManifest(
-      {
-        version: 3,
-        bindings: {},
-        live: {
-          bindingName: 'VOID_LIVE',
-          className: 'VoidLiveStreamDurableObject',
-          storage: 'sqlite',
-          classes: ['VoidLiveStreamDurableObject', 'VoidLiveStreamDurableObject'],
-        },
-      },
-      previousManifest,
-      1,
-    );
-
-    expect(result.changed).toBe(false);
-    expect(result.nextVersion).toBe(1);
-    expect(result.manifest.live?.classes).toEqual(['VoidLiveStreamDurableObject']);
-    expect(result.manifest.live?.migrations).toEqual(previousManifest.live?.migrations);
+    expect(enrichLiveManifest({ version: 3, bindings: {}, live }).live).toEqual({
+      ...live,
+      classes: ['VoidLiveStreamDurableObject'],
+      migrations: [{ tag: 'live-v1', newSqliteClasses: ['VoidLiveStreamDurableObject'] }],
+    });
   });
 
-  it('does not preserve previous live metadata when the current manifest omits live', () => {
-    const previousManifest: DeployManifest = {
-      version: 3,
-      bindings: {},
-      live: {
-        bindingName: 'VOID_LIVE',
-        className: 'VoidLiveStreamDurableObject',
-        storage: 'sqlite',
-        classes: ['VoidLiveStreamDurableObject'],
-        migrations: [{ tag: 'live-v1', newSqliteClasses: ['VoidLiveStreamDurableObject'] }],
-      },
-    };
-
-    const result = enrichLiveManifest({ version: 3, bindings: {} }, previousManifest, 1);
-
-    expect(result.changed).toBe(false);
-    expect(result.nextVersion).toBe(1);
-    expect(result.manifest.live).toBeUndefined();
-  });
-
-  it('uses the shared Durable Object migration version sequence', () => {
-    const result = enrichLiveManifest(
-      {
-        version: 3,
-        bindings: {},
-        live: {
-          bindingName: 'VOID_LIVE',
-          className: 'VoidLiveStreamDurableObject',
-          storage: 'sqlite',
-          classes: ['VoidLiveStreamDurableObject'],
-        },
-      },
-      null,
-      3,
-    );
-
-    expect(result.changed).toBe(true);
-    expect(result.nextVersion).toBe(4);
-    expect(result.manifest.live?.migrations).toEqual([
-      { tag: 'live-v4', newSqliteClasses: ['VoidLiveStreamDurableObject'] },
-    ]);
+  it('leaves a manifest without live alone', () => {
+    const manifest: DeployManifest = { version: 3, bindings: {} };
+    expect(enrichLiveManifest(manifest)).toBe(manifest);
   });
 });
 

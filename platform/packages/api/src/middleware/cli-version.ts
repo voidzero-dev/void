@@ -129,3 +129,42 @@ export function checkCliVersionOrRespond(context: Context): Response | null {
 
   return null;
 }
+
+/**
+ * Most assets a deployment may declare when the CLI uploads each asset as its own object
+ * instead of in segments. Above this, a Worker redeploy reads every asset back one GET at a
+ * time and no longer fits the deploy deadline (about 260 s of reads at 5,000, 1,033 s at
+ * 20,000), so the platform asks for a CLI that writes segments.
+ */
+export const PER_ASSET_UPLOAD_LIMIT = 5000;
+
+/** First void CLI release that uploads assets in segments. */
+export const ASSET_SEGMENTS_MIN_CLI_VERSION = '1.19.0';
+
+/**
+ * Returns a 426 `cli_outdated` response when a CLI that doesn't write segments declares
+ * more than {@link PER_ASSET_UPLOAD_LIMIT} assets. Older CLIs print a `cli_outdated`
+ * message verbatim and stop, so the refusal reuses that code; `reason` tells it apart from
+ * the wire-format gate above.
+ */
+export function checkPerAssetUploadOrRespond(
+  context: Context,
+  assetCount: number,
+  assetSegments: boolean,
+): Response | null {
+  if (assetSegments || assetCount <= PER_ASSET_UPLOAD_LIMIT) {
+    return null;
+  }
+  const clientVersion = context.req.header('x-void-cli-version');
+  const body: CliOutdatedBody & { reason: 'asset_segments_required' } = {
+    error: 'cli_outdated',
+    reason: 'asset_segments_required',
+    message:
+      `This deployment has ${assetCount} assets. Deploying more than ${PER_ASSET_UPLOAD_LIMIT} ` +
+      `assets needs void CLI ${ASSET_SEGMENTS_MIN_CLI_VERSION} or later, which uploads them in bundles. ` +
+      'Upgrade with: npm i -g void@latest',
+    minVersion: ASSET_SEGMENTS_MIN_CLI_VERSION,
+    ...(clientVersion !== undefined && { clientVersion }),
+  };
+  return context.json(body, 426);
+}
