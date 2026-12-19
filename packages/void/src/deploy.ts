@@ -184,8 +184,6 @@ export async function prepareDeployArtifact(
   const workerDir = join(dist, resolveWorkerDirName(dist));
   const clientDir = join(dist, 'client');
   const { paths, dialect, bindings, authEnabled, scan, websockets } = analysis;
-  // Preparation can't read the active deployment's live names; the platform refuses a class
-  // that differs from them when this artifact is published.
   const liveConfig = bindings.needsLive
     ? resolveAppLiveBindingConfig(root, analysis, sandboxConfig?.className)
     : undefined;

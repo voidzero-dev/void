@@ -61,7 +61,7 @@ export function oauthMetadata(context: Context<ApiEnv>) {
     code_challenge_methods_supported: ['S256'],
   });
 }
-/** What a publish approval lets the artifact create or use, named for the approving user. */
+/** Resources to name on the approval page; the full manifest is shown below them. */
 function approvalResources(manifest: DeployManifest): Array<string> {
   return [
     ...Object.keys(manifest.bindings),

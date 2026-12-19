@@ -63,11 +63,7 @@ import {
 } from '../zero-trust/routing.ts';
 import { verifyApprovedAssets } from './approved-assets.ts';
 import { recoverFailedDeployment } from './compensate.ts';
-import {
-  enrichWebSocketManifest,
-  enrichLiveManifest,
-  liveClassChangeError,
-} from './durable-bindings.ts';
+import { enrichWebSocketManifest, enrichLiveManifest } from './durable-bindings.ts';
 import {
   PROJECT_DELETING_ERROR_MESSAGE,
   SUPERSEDED_BUILD_ERROR_MESSAGE,
@@ -691,23 +687,12 @@ export async function runDeploymentPipeline(input: {
       markPhase('manifest_validate');
 
       const previousManifest = readPreviousDeployManifest(currentLiveDeployment?.manifest);
-      const liveClassError = liveClassChangeError(incomingManifest, previousManifest);
-      if (liveClassError) {
-        emit({ event: 'error', message: liveClassError, step: currentStep });
-        return;
-      }
       const websocketManifestResult = enrichWebSocketManifest(
         incomingManifest,
         previousManifest,
         project.websocket_version,
       );
-      const liveManifestResult = enrichLiveManifest(
-        websocketManifestResult.manifest,
-        previousManifest,
-        websocketManifestResult.nextVersion,
-      );
-      const manifestVersionChanged = websocketManifestResult.changed || liveManifestResult.changed;
-      manifest = liveManifestResult.manifest;
+      manifest = enrichLiveManifest(websocketManifestResult.manifest);
       if (manifest.sandbox) {
         manifest = { ...manifest, sandbox: { ...manifest.sandbox, runtime: { protocol: 2 } } };
       }
@@ -810,11 +795,11 @@ export async function runDeploymentPipeline(input: {
       });
       currentDeploymentId = deployment.id;
       logger = logger.with({ deploymentId: deployment.id });
-      if (manifestVersionChanged) {
+      if (websocketManifestResult.changed) {
         await updateProjectWebSocketVersion(
           context.get('db'),
           projectId,
-          liveManifestResult.nextVersion,
+          websocketManifestResult.nextVersion,
         );
       }
       dispatchNamespace = context.env.DISPATCH_NAMESPACE ?? DEFAULT_DISPATCH_NAMESPACE;
