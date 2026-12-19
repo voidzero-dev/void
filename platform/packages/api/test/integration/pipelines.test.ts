@@ -252,6 +252,10 @@ it('leaves nothing behind when Cloudflare refuses the platform’s R2 key', asyn
 
   expect(failed.done).toBe(false);
   expect(failed.text).toContain('could not authenticate against the bucket');
+  // Deleting a project would not help here.
+  expect(failed.text).toContain('needs an R2 key that opens every bucket');
+  expect(failed.text).toContain('#r2-upload-credentials');
+  expect(failed.text).not.toContain('can have 20 of each');
   expect(names()).toEqual([]);
   expect(await pipelineRows(project.id)).toEqual([]);
 });
