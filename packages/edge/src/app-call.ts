@@ -65,7 +65,9 @@ export function matchAppCallRoute(
   const route = routes.find(
     ({ pattern, methods }) =>
       (methods === undefined || methods.includes(method)) &&
-      matchSegmentPattern(pattern, request.pathname),
+      (matchSegmentPattern(pattern, request.pathname) ||
+        // Hono runs a trailing `/*` (`files/[...].ts`) for the path without it too: `/files`.
+        (pattern.endsWith('/*') && matchSegmentPattern(pattern.slice(0, -2), request.pathname))),
   );
   return route?.apps.includes(app) ? route.pattern : null;
 }

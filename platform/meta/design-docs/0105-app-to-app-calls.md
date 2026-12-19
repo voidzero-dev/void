@@ -465,6 +465,9 @@ chose to accept it:
   Where the model and the router still differ, the callee's gate refuses.
 - **Patterns** come from the route files' paths, in Void's route syntax (`:param`, a catch-all),
   matched on the decoded path as dispatch decodes `/__void/` (`dispatch/src/index.ts:828-844`).
+  A trailing `/*` (`files/[...].ts`) also matches the path without it (`/files`), as Hono runs
+  it there. Only the app-call matcher reads it that way: `routing.revalidate` keys and ISR page
+  patterns share `matchSegmentPattern` and keep its stricter meaning.
 - **A deploy whose `callers` names an unknown project fails** and says which project to deploy
   first. Two apps that call each other need one extra deploy of the first.
 
@@ -915,6 +918,8 @@ real account.
   - refused before the callee runs: a project not in `callers`, a route file without `allowApps`
     or whose `allowApps` doesn't name the caller, a `/__void/*` path, a suspended caller owner, a
     suspended callee, a forged or another project's grant, and depth past the limit;
+  - a granted trailing catch-all takes `/shared` as well as `/shared/a`, and an ungranted one
+    refuses `/files` in dispatch;
   - refused by the callee's route gate, delivered straight to its Worker past dispatch's check:
     a route file without `allowApps`, a static route beside a granted dynamic one, a `/files/*`
     catch-all at `/files` beside a granted root catch-all, Better Auth, `/__void/ready`, and a
