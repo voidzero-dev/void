@@ -1,6 +1,5 @@
 import { planWebSocketMigrations } from '@void/deploy-core';
 import type { DeployManifest, LiveMigrationMeta, WebSocketMigrationMeta } from '../types.ts';
-import type { PreviousDeployManifest } from './persisted-manifest.ts';
 import { sortUnique } from './serving-assets.ts';
 
 export function buildDurableObjectUploadMigrations(
@@ -207,88 +206,20 @@ export function enrichWebSocketManifest(
 }
 
 /**
- * A void/live class is fixed once deployed: a Worker that stops exporting it orphans the live
- * streams' Durable Objects, and Cloudflare rejects the upload. The build picks a new class only
- * when an app resource takes the old name or the project's recorded names are lost.
+ * Each deployment uploads a new script with its own Durable Object namespaces, so its live
+ * migration creates only the class this build exports, whatever earlier deployments used.
  */
-export function liveClassChangeError(
-  manifest: Pick<DeployManifest, 'live' | 'durableObjects' | 'websocket' | 'workflows' | 'sandbox'>,
-  previousManifest: Pick<PreviousDeployManifest, 'live'> | null,
-): string | undefined {
-  const previous = previousManifest?.live;
-  if (!manifest.live || !previous?.className || manifest.live.className === previous.className) {
-    return undefined;
-  }
-  const taken = [
-    ...(manifest.durableObjects?.bindings ?? []),
-    ...(manifest.websocket?.routes ?? []),
-    ...(manifest.workflows ?? []),
-    ...(manifest.sandbox ? [manifest.sandbox] : []),
-  ].some(({ className }) => className === previous.className);
-  const fix = taken
-    ? `Rename the app's own ${previous.className} class so void/live keeps the name`
-    : `Commit the app's void.lock.json, or add { name: '${previous.bindingName}', class_name: '${previous.className}' } to cloudflare.durable_objects.bindings in void.config.ts`;
-  return `This build's void/live class is ${manifest.live.className}, but the active deployment's live streams use ${previous.className}. ${fix}, then rebuild.`;
-}
-
-export function enrichLiveManifest(
-  manifest: DeployManifest,
-  previousManifest: Pick<PreviousDeployManifest, 'live'> | null,
-  currentVersion: number,
-): EnrichedDurableManifest {
+export function enrichLiveManifest(manifest: DeployManifest): DeployManifest {
   if (!manifest.live) {
-    return { manifest, changed: false, nextVersion: currentVersion };
+    return manifest;
   }
-
-  const previousLive = previousManifest?.live;
-  const previousMigrations = previousLive?.migrations ?? [];
-  const nextClasses = sortUnique(manifest.live.classes);
-  const nextClass = manifest.live.className;
-
-  const existingClasses = new Set<string>();
-  if (previousLive?.className) {
-    existingClasses.add(previousLive.className);
-  }
-  for (const className of previousLive?.classes ?? []) {
-    existingClasses.add(className);
-  }
-  for (const migration of previousMigrations) {
-    for (const className of migration.newSqliteClasses ?? []) {
-      existingClasses.add(className);
-    }
-  }
-
-  if (existingClasses.has(nextClass)) {
-    return {
-      manifest: {
-        ...manifest,
-        live: {
-          ...manifest.live,
-          classes: nextClasses,
-          migrations: previousMigrations,
-        },
-      },
-      changed: false,
-      nextVersion: currentVersion,
-    };
-  }
-
-  const nextVersion = currentVersion + 1;
-  const migration: LiveMigrationMeta = {
-    tag: `live-v${nextVersion}`,
-    newSqliteClasses: [nextClass],
-  };
-
+  const { className } = manifest.live;
   return {
-    manifest: {
-      ...manifest,
-      live: {
-        ...manifest.live,
-        classes: nextClasses,
-        migrations: [...previousMigrations, migration],
-      },
+    ...manifest,
+    live: {
+      ...manifest.live,
+      classes: [className],
+      migrations: [{ tag: 'live-v1', newSqliteClasses: [className] }],
     },
-    changed: true,
-    nextVersion,
   };
 }

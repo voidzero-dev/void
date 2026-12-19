@@ -1240,7 +1240,7 @@ describe('registered OAuth applications', () => {
       error_description: expect.stringContaining('void platform upgrade'),
     });
   });
-  it('publishes prepared void/live and Sandbox apps and refuses a changed live class', async () => {
+  it('publishes prepared void/live and Sandbox apps, including a changed live class', async () => {
     const root = await mkdtemp(join(tmpdir(), 'void-prepared-live-'));
     onTestFinished(() => rm(root, { recursive: true, force: true }));
     const image = `registry.cloudflare.com/account/code-sandbox@sha256:${'a'.repeat(64)}`;
@@ -1255,13 +1255,10 @@ describe('registered OAuth applications', () => {
       join(root, 'routes/run.ts'),
       "import { getSandbox } from 'void/sandbox'; export const GET = (c) => getSandbox(c.env);",
     );
-    const configure = (live?: { name: string; class_name: string }) =>
+    const configure = (cloudflare?: object) =>
       writeFile(
         join(root, 'void.config.ts'),
-        `export default ${JSON.stringify({
-          sandbox: { image: './Dockerfile', platformImage: image },
-          ...(live && { cloudflare: { durable_objects: { bindings: [live] } } }),
-        })};`,
+        `export default ${JSON.stringify({ sandbox: { image: './Dockerfile', platformImage: image }, cloudflare })};`,
       );
     await configure();
     await writeFile(
@@ -1303,76 +1300,56 @@ describe('registered OAuth applications', () => {
       });
       return readAllEvents(result) as Promise<Array<{ event: string; message?: string }>>;
     }
-    function liveScript() {
-      return [...cf.state.hostScripts.values()].find((script) =>
-        script.bindings.some((binding) => binding.name === 'VOID_LIVE'),
-      );
+    // Every deployment is its own script, so look up the active one.
+    async function activeScript() {
+      const [{ active_deployment_id: id }] = await env.db
+        .select()
+        .from(projects)
+        .where(eq(projects.id, project.id));
+      return cf.state.hostScripts.get(`user-${project.slug}-${id}`)!;
     }
 
     expect(await publish()).toContainEqual(expect.objectContaining({ event: 'done' }));
-    expect(liveScript()?.bindings).toContainEqual(
+    const first = await activeScript();
+    expect(first.bindings).toContainEqual(
       expect.objectContaining({
         type: 'durable_object_namespace',
         name: 'VOID_LIVE',
         class_name: 'VoidLiveStreamDurableObject',
       }),
     );
-    expect(liveScript()?.bindings).toContainEqual(
+    expect(first.bindings).toContainEqual(
       expect.objectContaining({ type: 'service', name: '__VOID_SANDBOX' }),
     );
+    expect(first.metadata.migrations).toMatchObject({
+      steps: [{ new_sqlite_classes: ['VoidLiveStreamDurableObject'] }],
+    });
     // The Sandbox controller runs the pushed image the artifact references.
     expect(
       [...cf.state.hostScripts.values()].flatMap(
         (script) => (script.metadata.containers as Array<unknown> | undefined) ?? [],
       ),
     ).toContainEqual(expect.objectContaining({ images: { default: image } }));
-    const migrations = liveScript()!.metadata.migrations;
-    expect(migrations).toMatchObject({
-      new_tag: 'live-v1',
-      steps: [{ new_sqlite_classes: ['VoidLiveStreamDurableObject'] }],
-    });
-    const [first] = await env.db.select().from(projects).where(eq(projects.id, project.id));
 
-    // A republish keeps the class, so the live streams keep their Durable Objects.
     expect(await publish()).toContainEqual(expect.objectContaining({ event: 'done' }));
-    expect(liveScript()!.metadata.migrations).toEqual(migrations);
-    const [second] = await env.db.select().from(projects).where(eq(projects.id, project.id));
-    expect(second.active_deployment_id).not.toBe(first.active_deployment_id);
+    const second = await activeScript();
+    expect(second).not.toBe(first);
+    expect(second.metadata.migrations).toEqual(first.metadata.migrations);
 
-    // A Durable Object that takes the live class name moves void/live to a new class.
-    await mkdir(join(root, 'durable-objects'));
-    await writeFile(
-      join(root, 'durable-objects/void-live-stream.ts'),
-      "import { defineDurableObject } from 'void/durable'; export default defineDurableObject({ name: 'void-live-stream', class: class Stream {} });",
-    );
-    expect(await publish()).toContainEqual(
-      expect.objectContaining({
-        event: 'error',
-        message: expect.stringMatching(
-          /void\/live class is VoidLiveStreamDurableObject_[0-9a-f]{8}, but the active deployment's live streams use VoidLiveStreamDurableObject\. Rename the app's own VoidLiveStreamDurableObject class/,
-        ),
-      }),
-    );
-    await rm(join(root, 'durable-objects'), { recursive: true });
-
-    // Without a clash, the build used other recorded names. Pinning the deployed ones fixes it.
+    // A build with other live names exports another class. The new script never had the old one,
+    // so its migrations must not name it.
+    const className = 'VoidLiveStreamDurableObject_a1b2c3d4';
     await configure({
-      name: 'VOID_LIVE_a1b2c3d4',
-      class_name: 'VoidLiveStreamDurableObject_a1b2c3d4',
+      durable_objects: { bindings: [{ name: 'VOID_LIVE_a1b2c3d4', class_name: className }] },
     });
-    expect(await publish()).toContainEqual(
-      expect.objectContaining({
-        event: 'error',
-        message: expect.stringContaining(
-          "add { name: 'VOID_LIVE', class_name: 'VoidLiveStreamDurableObject' } to cloudflare.durable_objects.bindings in void.config.ts",
-        ),
-      }),
-    );
-    const [refused] = await env.db.select().from(projects).where(eq(projects.id, project.id));
-    expect(refused.active_deployment_id).toBe(second.active_deployment_id);
-    await configure({ name: 'VOID_LIVE', class_name: 'VoidLiveStreamDurableObject' });
     expect(await publish()).toContainEqual(expect.objectContaining({ event: 'done' }));
-    expect(liveScript()!.metadata.migrations).toEqual(migrations);
+    const third = await activeScript();
+    expect(third.bindings).toContainEqual(
+      expect.objectContaining({ name: 'VOID_LIVE_a1b2c3d4', class_name: className }),
+    );
+    expect(third.metadata.migrations).toMatchObject({
+      steps: [{ new_sqlite_classes: [className] }],
+    });
   });
   it('keeps connected-app Worker modules inside the approved artifact', async () => {
     const { token } = await connect();

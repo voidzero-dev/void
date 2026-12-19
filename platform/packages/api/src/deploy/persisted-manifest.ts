@@ -1,7 +1,6 @@
 import { isRecord } from '@void/deploy-core';
 import type {
   DeployManifest,
-  LiveManifestMeta,
   WebSocketManifestMeta,
   WebSocketMigrationMeta,
 } from '@void/deploy-core';
@@ -9,7 +8,6 @@ import type {
 export type PreviousDeployManifest = {
   queues?: Array<{ name: string }>;
   websocket?: DeployManifest['websocket'];
-  live?: Pick<LiveManifestMeta, 'bindingName' | 'className' | 'classes' | 'migrations'>;
 };
 
 function isStringArray(value: unknown): value is Array<string> {
@@ -53,17 +51,6 @@ function isWebSocket(value: unknown): value is WebSocketManifestMeta {
   );
 }
 
-function isLive(value: unknown): value is NonNullable<PreviousDeployManifest['live']> {
-  return (
-    isRecord(value) &&
-    typeof value.bindingName === 'string' &&
-    typeof value.className === 'string' &&
-    isStringArray(value.classes) &&
-    (value.migrations === undefined ||
-      (Array.isArray(value.migrations) && value.migrations.every(isClassMigration)))
-  );
-}
-
 /** Read only the history needed by a redeploy, including rows written by older clients. */
 export function readPreviousDeployManifest(
   raw: string | null | undefined,
@@ -78,13 +65,12 @@ export function readPreviousDeployManifest(
   if (!isRecord(value)) {
     throw new Error('Invalid persisted deployment manifest');
   }
-  const { queues, websocket, live } = value;
+  const { queues, websocket } = value;
   if (
     (queues !== undefined && (!Array.isArray(queues) || !queues.every(isQueue))) ||
-    (websocket !== undefined && !isWebSocket(websocket)) ||
-    (live !== undefined && !isLive(live))
+    (websocket !== undefined && !isWebSocket(websocket))
   ) {
     throw new Error('Invalid persisted deployment history');
   }
-  return { queues, websocket, live };
+  return { queues, websocket };
 }
