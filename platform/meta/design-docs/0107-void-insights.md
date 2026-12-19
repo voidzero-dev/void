@@ -31,11 +31,11 @@ Tier 2 lets owners save their own SQL ("custom reports").
 
 Viewers never query AE. A page view reads Postgres, so viewers and ranges add no AE calls.
 
-| Reading AE live on each page view                                                                     | Rollups in Postgres                                                                        |
-| ----------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| AE calls grow with viewers × reports × ranges, on the 1,200 per 5 min API limit that deploys also use | A fixed number of AE calls per shard per day: about 460 hosted, about 250 self-hosted      |
-| A 30- or 90-day query on a busy project is sampled at read time, so numbers can move between reloads  | Each window is read once while it is small, and a shard splits when `x-abr-multiplier` > 1 |
-| AE keeps 3 months                                                                                     | 1d totals keep 91 days by default, up to 181                                               |
+| Reading AE live on each page view                                                                                                               | Rollups in Postgres                                                                        |
+| ----------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| AE calls grow with viewers × reports × ranges, on the 1,200 per 5 min API limit that deploys also use                                           | A fixed number of AE calls per shard per day: about 460 hosted, about 250 self-hosted      |
+| A 30- or 90-day query reads a lower-resolution copy (read-time sampling). Totals stay close; rare paths and referrers can drop out of top lists | Each window is read once while it is small, and a shard splits when `x-abr-multiplier` > 1 |
+| AE keeps 3 months                                                                                                                               | 1d totals keep 91 days by default, up to 181                                               |
 
 The Analytics SQL binding (`env.ANALYTICS_SQL.query()`, Wrangler 4.145.0 or later) would
 change only how the scheduler reads AE: no API token and no HTTP call. Viewers would still
@@ -58,6 +58,12 @@ these:
 
 Move the scheduler to the binding once a run finds a sampling signal and limits at or above
 the 150-per-5-min scheduled share.
+
+The main reason for rollups is the 1,200 limit in the first row. If the run shows the binding
+is not counted against it, and its own limits hold every viewer of the hosted platform at peak,
+live reads through the binding with a short cache become the simpler design. A live read
+weights by `_sample_interval` and needs no sampling signal. That would replace most of the
+scheduler and the rollup tables.
 
 ## Architecture
 
