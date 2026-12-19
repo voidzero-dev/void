@@ -10,6 +10,7 @@ import { LEGACY_CONFIG_FILE, TYPED_CONFIG_FILE } from '../../config-loader.ts';
 import { renderDeploySeedConfig } from '../../config-write.ts';
 import type { VoidConfig } from '../../config.ts';
 import { assertNoRootSourceConventionConflicts } from '../../project-paths.ts';
+import { FRAMEWORK_APP_CALLS_ERROR } from '../../router/app-callers.ts';
 import { WRANGLER_CONFIG_FILES } from '../../shared/wrangler-config-files.ts';
 import { validateSsrEntry } from '../../ssr/entry.ts';
 import { FRAMEWORK_WORKFLOWS_ERROR } from '../../workflows/platform.ts';
@@ -86,6 +87,10 @@ export function classifyCloudflareDeployApp(
 
   if (framework && application.workflows.length > 0) {
     return unsupported(FRAMEWORK_WORKFLOWS_ERROR);
+  }
+
+  if (framework && (voidConfig.apps !== undefined || voidConfig.callers !== undefined)) {
+    return unsupported(FRAMEWORK_APP_CALLS_ERROR);
   }
 
   if (!framework && !voidConfig.cloudflare?.main && !hasBackendFiles(root)) {

@@ -411,7 +411,7 @@ There's no platform in between, so the inbox trusts the binding's claim of which
 - Calls for a person need an Access identity at the caller, which means a project behind [Zero Trust](./platform/administration/zero-trust.md).
 - Preview deployments can't call other apps, and requests to previews carry no person.
 - `allowApps` is read from route files under `routes/`, not from pages.
-- Astro and TanStack Start Workers can't call or be called.
+- Framework apps, such as Astro, TanStack Start and SvelteKit, can't call or be called. Deploying one that sets `apps` or `callers` fails before the build.
 - Calls can't open a WebSocket to the other app. Live data goes over [live subscriptions](#live-subscriptions), which are server-sent events, as the app alone.
 - `createTestApp()` doesn't take stand-in apps, so a test can't point a built Worker's relay at `testLiveApp()`.
 - After the inbox is renamed, the dashboard's calls fail with `unavailable` until the dashboard deploys again.

@@ -32,7 +32,7 @@ import { detectPreset } from './cli/preset.ts';
 import { findStaticOutputProblem } from './cli/static-output.ts';
 import { readConfig, isNodeTarget } from './config.ts';
 import { collectRevalidate } from './isr-config.ts';
-import { appCallGate, appCallTargets } from './router/app-callers.ts';
+import { appCallGate, appCallTargets, FRAMEWORK_APP_CALLS_ERROR } from './router/app-callers.ts';
 import { hasEmailHandlers } from './router/email.ts';
 import { hasWorkerReadiness } from './shared/worker-readiness.ts';
 import { validateSsrEntry } from './ssr/entry.ts';
@@ -167,7 +167,7 @@ export async function prepareDeployArtifact(
     throw new Error(FRAMEWORK_WORKFLOWS_ERROR);
   }
   if (analysis.framework && (config.apps !== undefined || config.callers !== undefined)) {
-    throw new Error('deploy: apps and callers are currently supported in Void apps only.');
+    throw new Error(FRAMEWORK_APP_CALLS_ERROR);
   }
   if (analysis.bindings.needsSandbox || analysis.bindings.needsLive) {
     throw new Error(

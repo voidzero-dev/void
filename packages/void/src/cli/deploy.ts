@@ -4,6 +4,7 @@ import { stashCloudflareDeployPointer } from '../cloudflare-config.ts';
 import { readConfig } from '../config.ts';
 import type { VoidConfig } from '../config.ts';
 import { detectFramework } from '../plugin-inference.ts';
+import { FRAMEWORK_APP_CALLS_ERROR } from '../router/app-callers.ts';
 import { hasOwnKey } from '../shared/has-own-key.ts';
 import { buildEnv } from '../shared/untrusted-env.ts';
 import { FRAMEWORK_WORKFLOWS_ERROR } from '../workflows/platform.ts';
@@ -400,6 +401,9 @@ async function runManagedDeploy(
       if (!preset && detected) {
         if (scanWorkflowModules(root).length) {
           throw new Error(FRAMEWORK_WORKFLOWS_ERROR);
+        }
+        if (voidConfig.apps !== undefined || voidConfig.callers !== undefined) {
+          throw new Error(FRAMEWORK_APP_CALLS_ERROR);
         }
         cliLog.info('framework_detected', {
           name: detected.name,

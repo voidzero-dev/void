@@ -214,9 +214,6 @@ export async function runFullDeploy(
   if (isFrameworkMode && bindings.needsLive) {
     throw new Error('deploy: void/live is currently supported in Void apps only.');
   }
-  if (isFrameworkMode && (voidConfig.apps !== undefined || voidConfig.callers !== undefined)) {
-    throw new Error('deploy: apps and callers are currently supported in Void apps only.');
-  }
 
   const sandboxConfig = bindings.needsSandbox ? resolveSandboxConfig(voidConfig, root) : undefined;
   if (bindings.needsSandbox && requiresSandboxPlatformImage(voidConfig)) {

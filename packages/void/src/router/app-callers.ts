@@ -4,6 +4,10 @@ import type { VoidConfig } from '../config.ts';
 import { voidWarn } from '../log.ts';
 import type { RouteDefinition } from './parse-filename.ts';
 
+/** A framework builds its own Worker, without the app-call bindings, entrypoint and route gate. */
+export const FRAMEWORK_APP_CALLS_ERROR =
+  'deploy: apps and callers are currently supported in Void apps only.';
+
 /** Ignored `allowApps` names already reported; a dev server rescans routes on every change. */
 const warnedAllowApps = new Set<string>();
 

@@ -97,6 +97,29 @@ it('deploys a static site to the fake platform', async () => {
   expect([...paths].some((request) => request.startsWith('PUT /__r2/assets/'))).toBe(true);
 });
 
+// The frameworks take two paths: TanStack Start deploys like a Void app, Astro through its own build.
+it.each([
+  ['@tanstack/react-start', { apps: { inbox: { project: 'inbox-prod' } } }],
+  ['@tanstack/react-start', { callers: { inbox: 'inbox-prod' } }],
+  ['astro', { apps: { inbox: { project: 'inbox-prod' } } }],
+  ['astro', { callers: { inbox: 'inbox-prod' } }],
+])('refuses %s with %j', async (dependency, config) => {
+  const { fake } = await linkFakePlatform(successScenario());
+  await writeFile(
+    join(root, 'package.json'),
+    JSON.stringify({ name: 'fwapp', dependencies: { [dependency]: '1.0.0' } }),
+  );
+  await writeFile(
+    join(root, 'void.json'),
+    JSON.stringify({ ...config, inference: { build: 'node -e ""' } }),
+  );
+
+  await expect(runDeploy(root, {})).rejects.toThrow(
+    'apps and callers are currently supported in Void apps only',
+  );
+  expect(fake.requests.filter((request) => request.startsWith('PUT '))).toEqual([]);
+});
+
 it('uploads more assets than the platform presigns in one request', async () => {
   const { fake, site } = await linkFakePlatform({
     ...successScenario(),

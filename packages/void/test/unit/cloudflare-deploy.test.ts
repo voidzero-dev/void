@@ -6657,6 +6657,36 @@ describe('runCloudflareDeploy — apps service bindings', () => {
   });
 });
 
+describe('runCloudflareDeploy — apps and callers in a framework app', () => {
+  it.each([
+    ['@tanstack/react-start', { apps: { inbox: { project: 'inbox-prod' } } }],
+    ['@tanstack/react-start', { callers: { inbox: 'inbox-prod' } }],
+    ['astro', { apps: { inbox: { project: 'inbox-prod' } } }],
+    ['astro', { callers: { inbox: 'inbox-prod' } }],
+    ['@sveltejs/kit', { apps: { inbox: { project: 'inbox-prod' } } }],
+    ['@sveltejs/kit', { callers: { inbox: 'inbox-prod' } }],
+  ])('refuses %s with %j before the build', async (dependency, config) => {
+    const root = await makeProject({
+      'package.json': JSON.stringify({ name: 'fwapp', dependencies: { [dependency]: '1.0.0' } }),
+      'void.json': JSON.stringify(config),
+      'wrangler.jsonc': JSON.stringify({ account_id: 'acc123', name: 'fwapp' }, null, 2),
+    });
+    const { deps, trace, exitCalls } = harness();
+    const { stderr } = await captureDeployStreams(async () => {
+      await runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps).catch(
+        (error: unknown) => {
+          expect(error).toBeInstanceOf(ExitError);
+        },
+      );
+    });
+    expect({ exitCalls, trace, stderr: stderr.replaceAll(/\s+/g, ' ') }).toEqual({
+      exitCalls: [1],
+      trace: [],
+      stderr: expect.stringContaining('apps and callers are currently supported in Void apps only'),
+    });
+  });
+});
+
 describe('runCloudflareDeploy — full Void app queues', () => {
   it('rejects configured Void routing rules for a Class-A framework before account mutation', async () => {
     const root = await makeProject({
