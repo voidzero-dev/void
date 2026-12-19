@@ -2,6 +2,7 @@ import { readConfig, isNodeTarget } from '../config.ts';
 import { runMySqlMigrations } from '../migrations/runner-mysql.ts';
 import { runPgMigrations } from '../migrations/runner-pg.ts';
 import { detectFramework } from '../plugin-inference.ts';
+import { frameworkAppCallsRefusal } from '../router/app-callers.ts';
 import { hasOwnKey } from '../shared/has-own-key.ts';
 import type { CfBuildOutput } from './cf-build-output.ts';
 import { readCloudflareCandidate } from './cloudflare-candidate.ts';
@@ -168,6 +169,12 @@ export async function runCloudflareDeploy(
         'own host/runtime, or use the default Cloudflare target for --platform cloudflare.',
       ].join('\n'),
     );
+    return exit(1);
+  }
+
+  const appCallsRefusal = frameworkAppCallsRefusal(root, voidConfig);
+  if (appCallsRefusal) {
+    log.error(appCallsRefusal.message);
     return exit(1);
   }
 

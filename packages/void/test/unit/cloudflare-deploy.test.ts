@@ -6658,26 +6658,34 @@ describe('runCloudflareDeploy — apps service bindings', () => {
 });
 
 describe('runCloudflareDeploy — apps and callers in a framework app', () => {
-  it.each([
-    ['@tanstack/react-start', { apps: { inbox: { project: 'inbox-prod' } } }],
-    ['@tanstack/react-start', { callers: { inbox: 'inbox-prod' } }],
-    ['astro', { apps: { inbox: { project: 'inbox-prod' } } }],
-    ['astro', { callers: { inbox: 'inbox-prod' } }],
-    ['@sveltejs/kit', { apps: { inbox: { project: 'inbox-prod' } } }],
-    ['@sveltejs/kit', { callers: { inbox: 'inbox-prod' } }],
-  ])('refuses %s with %j before the build', async (dependency, config) => {
+  it.each(
+    ['@tanstack/react-start', 'astro', '@sveltejs/kit'].flatMap((dependency) =>
+      [
+        { apps: { inbox: { project: 'inbox-prod' } } },
+        { callers: { inbox: 'inbox-prod' } },
+      ].flatMap((config) =>
+        [{}, { skipBuild: true }, { dir: 'site' }].map(
+          (options) => [dependency, config, options] as const,
+        ),
+      ),
+    ),
+  )('refuses %s with %j on a deploy with %j', async (dependency, config, options) => {
     const root = await makeProject({
+      'site/index.html': '<h1>Site</h1>',
       'package.json': JSON.stringify({ name: 'fwapp', dependencies: { [dependency]: '1.0.0' } }),
       'void.json': JSON.stringify(config),
       'wrangler.jsonc': JSON.stringify({ account_id: 'acc123', name: 'fwapp' }, null, 2),
     });
     const { deps, trace, exitCalls } = harness();
     const { stderr } = await captureDeployStreams(async () => {
-      await runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps).catch(
-        (error: unknown) => {
-          expect(error).toBeInstanceOf(ExitError);
-        },
-      );
+      await runCloudflareDeploy(
+        root,
+        { platform: 'cloudflare', ...options },
+        silentCliLog,
+        deps,
+      ).catch((error: unknown) => {
+        expect(error).toBeInstanceOf(ExitError);
+      });
     });
     expect({ exitCalls, trace, stderr: stderr.replaceAll(/\s+/g, ' ') }).toEqual({
       exitCalls: [1],

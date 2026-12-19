@@ -2,11 +2,22 @@ import { appCallBindingName } from '@void/deploy-core';
 import type { AppCallGate, AppCallRoute, DeployManifest } from '@void/deploy-core';
 import type { VoidConfig } from '../config.ts';
 import { voidWarn } from '../log.ts';
+import { detectFramework } from '../plugin-inference.ts';
 import type { RouteDefinition } from './parse-filename.ts';
 
-/** A framework builds its own Worker, without the app-call bindings, entrypoint and route gate. */
-export const FRAMEWORK_APP_CALLS_ERROR =
-  'deploy: apps and callers are currently supported in Void apps only.';
+/**
+ * The error for a framework app that sets `apps` or `callers`. A framework builds its own Worker,
+ * without the app-call bindings, entrypoint and route gate, so they would do nothing. Every deploy
+ * asks this before it creates, builds or uploads anything.
+ */
+export function frameworkAppCallsRefusal(
+  root: string,
+  config: Pick<VoidConfig, 'apps' | 'callers'>,
+): Error | undefined {
+  return (config.apps !== undefined || config.callers !== undefined) && detectFramework(root)
+    ? new Error('deploy: apps and callers are currently supported in Void apps only.')
+    : undefined;
+}
 
 /** Ignored `allowApps` names already reported; a dev server rescans routes on every change. */
 const warnedAllowApps = new Set<string>();
