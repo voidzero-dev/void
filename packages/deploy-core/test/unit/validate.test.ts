@@ -412,6 +412,12 @@ describe('Vectorize bindings', () => {
     ['too many dimensions', [{ ...products, dimensions: 1537 }]],
     ['another metric', [{ ...products, metric: 'manhattan' }]],
     ['another metadata type', [{ ...products, metadataIndexes: { at: 'date' } }]],
+    ['a metadata property with a quote', [{ ...products, metadataIndexes: { 'a"b': 'string' } }]],
+    [
+      'a metadata property that starts with $',
+      [{ ...products, metadataIndexes: { $a: 'string' } }],
+    ],
+    ['an unnamed metadata property', [{ ...products, metadataIndexes: { '': 'string' } }]],
     ['an unknown option', [{ ...products, preset: 'x' }]],
   ])('rejects %s', (_case, vectorize) => {
     expect(validateManifestShape({ version: 16, bindings: { vectorize } })).toContain(

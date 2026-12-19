@@ -34,12 +34,17 @@ export function vectorizeSettingsProblem(
     return undefined;
   }
   const properties = isRecord(metadataIndexes) ? Object.values(metadataIndexes) : undefined;
+  const names = isRecord(metadataIndexes) ? Object.keys(metadataIndexes) : [];
   if (
     !properties ||
     properties.length > MAX_METADATA_INDEXES ||
     !properties.every((type) => METADATA_TYPES.some((name) => name === type))
   ) {
     return `\`metadata_indexes\` must map at most ${MAX_METADATA_INDEXES} property names to ${METADATA_TYPES.map((name) => `"${name}"`).join(', ')}`;
+  }
+  // Cloudflare's rules for metadata keys. A dot reaches into a nested object, so it's allowed here.
+  if (names.some((name) => !name || name.startsWith('$') || name.includes('"'))) {
+    return '`metadata_indexes` needs property names that aren\'t empty, don\'t start with "$" and have no double quotes';
   }
   return undefined;
 }

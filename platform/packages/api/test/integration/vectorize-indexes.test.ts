@@ -46,7 +46,7 @@ type FakeIndex = {
  * 404 with code 3000 for a missing index, 410 with code 3005 for a deleted one, and a type name
  * with a capital in the metadata index list.
  */
-function fakeVectorizeApi() {
+function fakeVectorizeApi({ refuseMetadata = false } = {}) {
   const indexes = new Map<string, FakeIndex>();
   const calls: Array<string> = [];
   const json = (result: unknown) =>
@@ -69,6 +69,9 @@ function fakeVectorizeApi() {
     }
     if (index.deleted) {
       return failure(410, 3005, 'vectorize.index.deleted');
+    }
+    if (action === 'create' && refuseMetadata) {
+      return failure(400, 3999, 'vectorize.metadata_index.refused');
     }
     if (action === 'create') {
       index.metadata.set(String(input.propertyName), String(input.indexType));
@@ -170,6 +173,17 @@ async function deploy(
   };
 }
 
+async function deleteProject(project: { id: string }, user: { jwt: string }) {
+  const response = await app.fetch(
+    new Request(`http://localhost/projects/${project.id}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${user.jwt}` },
+    }),
+    env,
+  );
+  expect(response.status, await response.text()).toBe(200);
+}
+
 const rows = (projectId: string) =>
   env.db
     .select({ type: resources.type, cfId: resources.cf_id, name: resources.binding_name })
@@ -240,6 +254,35 @@ it('stops a deploy that asks for other dimensions, and keeps the vectors', async
   expect(await uploadedIndexes(cloudflare)).toHaveLength(1);
 });
 
+it('leaves no index behind when a deploy that created it fails', async () => {
+  const user = await createTestUser(env.db);
+  const project = await createTestProject(env.db, user.id, 'shop');
+  const { indexes } = fakeVectorizeApi({ refuseMetadata: true });
+
+  const failed = await deploy(project, user, [
+    { ...products, metadataIndexes: { category: 'string' } },
+  ]);
+  expect(failed.done).toBe(false);
+  expect(failed.text).toContain('metadata_index.refused');
+  await deleteProject(project, user);
+
+  expect(indexes.get(cloudflareName(project))?.deleted).toBe(true);
+});
+
+it('keeps an existing index when a new metadata index is refused', async () => {
+  const user = await createTestUser(env.db);
+  const project = await createTestProject(env.db, user.id, 'shop');
+  const { indexes } = fakeVectorizeApi({ refuseMetadata: true });
+  expect(await deploy(project, user, [products])).toMatchObject({ done: true });
+
+  const failed = await deploy(project, user, [
+    { ...products, metadataIndexes: { category: 'string' } },
+  ]);
+
+  expect(failed.done).toBe(false);
+  expect(indexes.get(cloudflareName(project))?.deleted).toBe(false);
+});
+
 it('refuses Vectorize until the platform enables it', async () => {
   const user = await createTestUser(env.db);
   const project = await createTestProject(env.db, user.id, 'shop');
@@ -263,15 +306,8 @@ it.each([
     index.deleted = gone;
   }
 
-  const response = await app.fetch(
-    new Request(`http://localhost/projects/${project.id}`, {
-      method: 'DELETE',
-      headers: { Authorization: `Bearer ${user.jwt}` },
-    }),
-    env,
-  );
+  await deleteProject(project, user);
 
-  expect(response.status, await response.text()).toBe(200);
   expect(index?.deleted).toBe(true);
   const { rows: jobs } = await env.db.execute(
     `SELECT kind, last_error FROM project_cleanup_jobs WHERE project_id = '${project.id}'`,

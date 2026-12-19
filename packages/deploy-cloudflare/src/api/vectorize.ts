@@ -18,7 +18,7 @@ const describe = (dimensions: number, metric: string) =>
 /**
  * Creates a Vectorize index and its metadata indexes where they don't exist yet. A Worker can't
  * bind a missing index, and queries only filter by a property indexed before its vectors were
- * added. Never deletes anything: an index whose fixed settings differ is an error.
+ * added. Never deletes an index that already existed: one whose fixed settings differ is an error.
  */
 export async function ensureVectorizeIndex(
   api: CloudflareApi,
@@ -68,9 +68,18 @@ export async function ensureVectorizeIndex(
   for (const [propertyName, indexType] of wanted) {
     const current = existing.get(propertyName);
     if (current === undefined) {
-      await api.request('POST', `${path}/metadata_index/create`, {
-        json: { propertyName, indexType },
-      });
+      try {
+        await api.request('POST', `${path}/metadata_index/create`, {
+          json: { propertyName, indexType },
+        });
+      } catch (error) {
+        // The caller hasn't recorded the index yet, so nothing else would ever delete it. It has no
+        // vectors: this call just created it.
+        if (created) {
+          await api.request('DELETE', path).catch(() => {});
+        }
+        throw error;
+      }
     } else if (current !== indexType) {
       throw new Error(
         `The Vectorize index "${configuredName}" already indexes the metadata property "${propertyName}" as a ${current}, but void.config.ts asks for a ${indexType}. Delete that metadata index first, or restore the old type.`,
