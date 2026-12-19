@@ -7,9 +7,9 @@ const whoami = defineHandler((c) => {
   const response = c.json(visit(c.req.raw));
   // Headers the inbox must not be able to send back to its caller.
   response.headers.append('Set-Cookie', 'inbox-own=1; Path=/');
-  const errorHeader = c.req.query('error-header');
-  if (errorHeader) {
-    response.headers.set(errorHeader, 'refused');
+  const code = c.req.query('app-error');
+  if (code) {
+    response.headers.set('Void-App-Error', code);
   }
   return response;
 });

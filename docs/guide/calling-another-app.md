@@ -43,7 +43,7 @@ A project with no `callers`, and a route file with no `allowApps`, accept no cal
 
 The inbox decides which route a call may run. Before any handler or middleware of yours runs, the inbox checks the route its own router matched for that path and method, and runs the call only when that route file's `allowApps` names the caller. `allowApps` in `routes/api/items/[id].ts` doesn't open `routes/api/items/archived.ts`, which answers `/api/items/archived` first, and `allowApps` in `routes/[...path].ts` doesn't open `routes/files/[...].ts`, which also answers `/files`. Better Auth's `/api/auth/*`, Void's own `/__void/*` endpoints and pages never take calls, even where a route file with `allowApps` would match the same path.
 
-On Void Cloud the platform also checks the call before the inbox runs, and answers its refusal with `AppCallError`. When only the inbox's own check refuses, `callApp()` returns the inbox's `403 Forbidden` response, like any response the inbox gives.
+On Void Cloud the platform also checks the call before the inbox runs. Whichever check refuses it, `callApp()` throws `AppCallError` with the code `refused`, on Void Cloud, on a native Cloudflare deploy, on `void dev` and in `createTestApp()`.
 
 Rewrites, redirects and fallbacks from `routing` in `void.config.ts` don't apply to a call, so the route that's checked is the one that runs. A `c.rewrite()` in the inbox's own handler is the inbox's decision.
 
@@ -294,12 +294,12 @@ The dashboard allows the inbox the whole type in its stream's `onSubscribe`, wit
 
 `callApp()` throws `AppCallError` when the call didn't reach the inbox's code. Its `code` says why:
 
-| `code`           | When                                                                                                             |
-| ---------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `not_configured` | This app has no target for that name. Thrown without a network call.                                             |
-| `refused`        | The inbox doesn't list this app in `callers`, the route's `allowApps` doesn't name it, or calls nested too deep. |
-| `unavailable`    | The platform is in maintenance, or the inbox has no deployment, is suspended, threw or ran past its limits.      |
-| `timeout`        | The call ran past its `signal`, or without one, the inbox took over 5 seconds to send its headers.               |
+| `code`           | When                                                                                                                              |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `not_configured` | This app has no target for that name. Thrown without a network call.                                                              |
+| `refused`        | The inbox doesn't list this app in `callers`, the route its router runs doesn't name it in `allowApps`, or calls nested too deep. |
+| `unavailable`    | The platform is in maintenance, or the inbox has no deployment, is suspended, threw or ran past its limits.                       |
+| `timeout`        | The call ran past its `signal`, or without one, the inbox took over 5 seconds to send its headers.                                |
 
 Any response the inbox's code returns, including a 404 or 500, comes back as a `Response`.
 

@@ -15,6 +15,12 @@ export type AppCallScope = {
    * which the callee trusts as far as it trusts every Worker on the account.
    */
   outgoing: { grant: string } | { person: AppCallPerson } | null;
+  /**
+   * What the route gate (`route-gate.ts`) decided for `incoming`, unset until it runs. A rewrite in
+   * an admitted call runs the gate again, which passes it; the entry answers a refusal as dispatch
+   * does.
+   */
+  routeGate?: 'admitted' | 'refused';
 };
 
 // Every copy of the runtime (Vite's SSR runner beside a bundled one) shares one key. Reads go
@@ -31,9 +37,12 @@ export function readAppCallScope(): AppCallScope | undefined {
   return currentRequestResources()?.get(appCallScopeKey()) as AppCallScope | undefined;
 }
 
-/** Records what the entry found. Call it once the entry opens the request scope. */
+/**
+ * Records what the entry found. Call it once the entry opens the request scope. The entry keeps
+ * `scope` to read the route gate's decision once the app has answered.
+ */
 export function recordAppCallScope(scope: AppCallScope): void {
-  currentRequestResources()?.set(appCallScopeKey(), { ...scope });
+  currentRequestResources()?.set(appCallScopeKey(), scope);
 }
 
 /**

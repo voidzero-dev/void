@@ -555,7 +555,8 @@ describe('the callee refuses an app call the route that runs it does not grant',
   ])('refuses %s before it runs', async (_, path) => {
     const response = await deliverToInbox(path);
     expect(response.status).toBe(403);
-    expect(response.headers.get(VoidHeader.AppError.name)).toBeNull();
+    // As dispatch refuses, so dispatch can tell the caller it was refused.
+    expect(response.headers.get(VoidHeader.AppError.name)).toBe('refused');
     await response.body?.cancel();
     expect(await visitsOf('inbox')).toEqual([]);
   });
@@ -564,6 +565,7 @@ describe('the callee refuses an app call the route that runs it does not grant',
     // The root catch-all answers GET only, so a POST that it would match runs nothing granted.
     const response = await deliverToInbox('/elsewhere', { method: 'POST', body: '{}' });
     expect(response.status).toBe(403);
+    expect(response.headers.get(VoidHeader.AppError.name)).toBe('refused');
     await response.body?.cancel();
   });
 });
@@ -650,11 +652,42 @@ describe('a call dispatch refuses before the callee runs', () => {
     const inbox = await platform.getWorker('inbox');
     await inbox.fetch('https://inbox.void.app/visits', { method: 'DELETE' });
     // Dispatch's model takes /files for the catch-all; the inbox's own router runs files/[...].ts,
-    // so its route gate refuses with its own 403, which callApp() returns as the inbox's answer.
-    const response = await callFromDashboard('inbox', '/files', ALICE);
-    expect(response.status).toBe(403);
-    expect(await response.text()).toBe('Forbidden');
-    expect(await visitsOf('inbox')).toEqual([]);
+    // so its route gate refuses, and callApp() throws as for dispatch's own refusal.
+    await expectRefusedBeforeInbox(await callFromDashboard('inbox', '/files', ALICE), 'refused');
+  });
+
+  it("refuses a call only the callee's route gate catches, as dispatch refuses one", async () => {
+    // A routing entry that grants a route the deployed Worker's own allowApps doesn't, as an
+    // entry out of step with its deploy would.
+    const routes = routingEntries.inbox.appCallRoutes as Array<Record<string, unknown>>;
+    await putRouting('inbox', {
+      ...routingEntries.inbox,
+      appCallRoutes: [{ pattern: '/api/private', apps: ['dashboard'] }, ...routes],
+    });
+    await control('/app-call-logs');
+    await control('/data-points');
+    try {
+      await expectRefusedBeforeInbox(
+        await callFromDashboard('inbox', '/api/private', ALICE),
+        'refused',
+      );
+    } finally {
+      await putRouting('inbox', routingEntries.inbox);
+    }
+    expect(await (await control('/app-call-logs')).json()).toEqual([
+      expect.objectContaining({
+        result: 'refused',
+        reason: 'callee_route',
+        route: '/api/private',
+        person: ALICE.sub,
+        status: 403,
+      }),
+    ]);
+    // The callee ran its route gate, so the call counts as its request.
+    const points = (await (await control('/data-points')).json()) as Array<{
+      blobs: Array<string>;
+    }>;
+    expect(points.filter((point) => point.blobs[1] === 'app')).toHaveLength(1);
   });
 
   it.each(['/__void/ready', '/__void/email/receipt/v1', '/__scheduled', '/__queue'])(
@@ -956,14 +989,19 @@ describe('local accounts', () => {
 });
 
 describe('responses', () => {
-  it("returns a callee's own Void-App-Error response as its response, not an AppCallError", async () => {
-    const response = await callFromDashboard(
-      'inbox',
-      `/api/whoami?error-header=${VoidHeader.AppError.name}`,
-      ALICE,
-    );
-    expect(response.status).toBe(200);
-    expect(await response.json()).toMatchObject({ caller: { app: 'dashboard' } });
+  it.each(['unavailable', 'not_configured', 'timeout'])(
+    "returns a callee's own Void-App-Error: %s as its response, not an AppCallError",
+    async (code) => {
+      const response = await callFromDashboard('inbox', `/api/whoami?app-error=${code}`, ALICE);
+      expect(response.status).toBe(200);
+      expect(response.headers.get(VoidHeader.AppError.name)).toBeNull();
+      expect(await response.json()).toMatchObject({ caller: { app: 'dashboard' } });
+    },
+  );
+
+  it('lets a callee refuse its own caller with Void-App-Error: refused, and nothing else', async () => {
+    const response = await callFromDashboard('inbox', '/api/whoami?app-error=refused', ALICE);
+    expect(await response.json()).toEqual({ appCallError: 'refused' });
   });
 
   it('meters a call as an app request to the callee', async () => {

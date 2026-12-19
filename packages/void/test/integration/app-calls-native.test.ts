@@ -198,6 +198,11 @@ export const GET = defineHandler(() =>
   ),
 );
 `,
+    // A granted route that sets the header that says an app call was refused.
+    'routes/api/self-refusal.ts': `import { defineHandler } from 'void';
+export const allowApps = ['dashboard'];
+export const GET = defineHandler((c) => c.json({ ran: true }, 200, { 'Void-App-Error': 'refused' }));
+`,
     'routes/api/rewrite-target.ts': `import { defineHandler } from 'void';
 export const GET = defineHandler((c) => c.json({ target: true }));
 `,
@@ -234,18 +239,14 @@ async function reportFrom(response: Response, app: TestApp): Promise<Report> {
   return JSON.parse(text) as Report;
 }
 
-/** The entrypoint's refusal of who is calling: a caller `callers` doesn't list, depth, an upgrade. */
+/**
+ * A refusal, which `callApp()` throws as `AppCallError('refused')`: the entrypoint's of who is
+ * calling (a caller `callers` doesn't list, depth, an upgrade), or the route gate's.
+ */
 async function expectRefused(response: Response): Promise<void> {
   expect(response.status).toBe(403);
   expect(response.headers.get(VoidHeader.AppError.name)).toBe('refused');
   await response.body?.cancel();
-}
-
-/** The route gate's refusal: the callee's own plain 403, before the route runs. */
-async function expectRouteRefused(response: Response): Promise<void> {
-  expect(response.status).toBe(403);
-  expect(response.headers.get(VoidHeader.AppError.name)).toBeNull();
-  expect(await response.text()).toBe('Forbidden');
 }
 
 /** The user table's columns, whatever casing the auth schema uses. */
@@ -360,11 +361,17 @@ describe('the VoidAppCall entrypoint of a built Worker', () => {
   });
 
   it('refuses a route file without allowApps', async () => {
-    await expectRouteRefused(await app.fetch('/api/private', { caller: dashboard(KNOWN) }));
+    await expectRefused(await app.fetch('/api/private', { caller: dashboard(KNOWN) }));
+  });
+
+  it('gives no route a way to refuse a call by setting Void-App-Error itself', async () => {
+    const response = await app.fetch('/api/self-refusal', { caller: dashboard(KNOWN) });
+    expect(response.headers.get(VoidHeader.AppError.name)).toBeNull();
+    expect(await response.json()).toEqual({ ran: true });
   });
 
   it("refuses a route whose allowApps doesn't name the caller", async () => {
-    await expectRouteRefused(await app.fetch('/api/feeds-only', { caller: dashboard(KNOWN) }));
+    await expectRefused(await app.fetch('/api/feeds-only', { caller: dashboard(KNOWN) }));
     const feeds = await app.fetch('/api/feeds-only', { caller: { app: 'feeds' } });
     expect((await reportFrom(feeds, app)).caller).toEqual({ app: 'feeds' });
   });
@@ -375,16 +382,8 @@ describe('the VoidAppCall entrypoint of a built Worker', () => {
     const file = await app.fetch('/api/files/a/b', { caller: dashboard(KNOWN) });
     expect((await reportFrom(file, app)).caller).toEqual({ app: 'dashboard' });
     // The router runs secret.ts and admin.ts here, and neither lists dashboard.
-    const answers = await Promise.all(
-      ['/api/items/secret', '/api/files/admin'].map(async (path) => {
-        const response = await app.fetch(path, { caller: dashboard(KNOWN) });
-        return { path, status: response.status, body: await response.text() };
-      }),
-    );
-    expect(answers).toEqual([
-      { path: '/api/items/secret', status: 403, body: 'Forbidden' },
-      { path: '/api/files/admin', status: 403, body: 'Forbidden' },
-    ]);
+    await expectRefused(await app.fetch('/api/items/secret', { caller: dashboard(KNOWN) }));
+    await expectRefused(await app.fetch('/api/files/admin', { caller: dashboard(KNOWN) }));
   });
 
   it('checks the route file that answers the method, not the first that matches the path', async () => {
@@ -394,7 +393,7 @@ describe('the VoidAppCall entrypoint of a built Worker', () => {
       caller: dashboard(KNOWN),
     });
     expect((await reportFrom(post, app)).caller).toEqual({ app: 'dashboard' });
-    await expectRouteRefused(await app.fetch('/api/items/drafts', { caller: dashboard(KNOWN) }));
+    await expectRefused(await app.fetch('/api/items/drafts', { caller: dashboard(KNOWN) }));
     const submit = await app.fetch('/api/submit', { method: 'POST', caller: dashboard(KNOWN) });
     expect(await submit.json()).toEqual({ submitted: true });
     // submit.ts answers POST only, so the router runs a GET on the root catch-all.
@@ -403,22 +402,20 @@ describe('the VoidAppCall entrypoint of a built Worker', () => {
   });
 
   it('refuses the Better Auth routes, even under a route file whose allowApps names the caller', async () => {
-    await expectRouteRefused(
-      await app.fetch('/api/auth/get-session', { caller: dashboard(KNOWN) }),
-    );
-    await expectRouteRefused(await app.fetch('/api/auth', { caller: dashboard(KNOWN) }));
+    await expectRefused(await app.fetch('/api/auth/get-session', { caller: dashboard(KNOWN) }));
+    await expectRefused(await app.fetch('/api/auth', { caller: dashboard(KNOWN) }));
   });
 
   it('refuses what the router runs instead of a granted root catch-all', async () => {
     const granted = await app.fetch('/elsewhere', { caller: dashboard(KNOWN) });
     expect(await granted.json()).toEqual({ catchAll: '/elsewhere' });
     // docs/[...].ts answers /docs as well as /docs/a.
-    await expectRouteRefused(await app.fetch('/docs', { caller: dashboard(KNOWN) }));
-    await expectRouteRefused(await app.fetch('/docs/a', { caller: dashboard(KNOWN) }));
+    await expectRefused(await app.fetch('/docs', { caller: dashboard(KNOWN) }));
+    await expectRefused(await app.fetch('/docs/a', { caller: dashboard(KNOWN) }));
     // Void answers its own endpoints ahead of the catch-all.
-    await expectRouteRefused(await app.fetch('/__void/ready', { caller: dashboard(KNOWN) }));
+    await expectRefused(await app.fetch('/__void/ready', { caller: dashboard(KNOWN) }));
     // The catch-all answers GET only.
-    await expectRouteRefused(
+    await expectRefused(
       await app.fetch('/elsewhere', { method: 'POST', body: '{}', caller: dashboard(KNOWN) }),
     );
   });
@@ -462,7 +459,7 @@ describe('the VoidAppCall entrypoint of a built Worker', () => {
 
   it('refuses a route that names a caller removed from callers', async () => {
     await expectRefused(await app.fetch('/api/retired', { caller: { app: 'retired' } }));
-    await expectRouteRefused(await app.fetch('/api/retired', { caller: dashboard() }));
+    await expectRefused(await app.fetch('/api/retired', { caller: dashboard() }));
   });
 
   it('refuses a WebSocket upgrade', async () => {

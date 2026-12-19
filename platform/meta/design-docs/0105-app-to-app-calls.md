@@ -328,8 +328,9 @@ Worker streams without buffering is [open](#open-questions).
    `cloudflareAccess()` already does for WebSocket upgrades. `getCaller()` returns the app.
 7. **The response goes back** through dispatch. Dispatch deletes any `Void-*` header the inbox set,
    including `Void-App-Error`, and any `Set-Cookie`, so the caller can never receive an inbox
-   session. It meters the call. It sets `Void-App-Error` only on answers it produced itself in
-   step 4, or when the inbox Worker threw or exceeded its limits (`unavailable`). The SDK turns a
+   session. It meters the call. It sets `Void-App-Error` on answers it produced itself in step 4,
+   when the inbox Worker threw or exceeded its limits (`unavailable`), and when the inbox's route
+   gate refused a call step 4 let through (`refused`, logged as `callee_route`). The SDK turns a
    response with `Void-App-Error` into an `AppCallError`, and returns every other response,
    whatever its status, as the inbox's own.
 
@@ -431,13 +432,20 @@ chose to accept it:
 - **The callee's route gate** is the first middleware of an app with `callers`, before CSP,
   routing rules, Better Auth and app middleware. On a trusted app call it reads the handlers Hono
   matched for the request and finds the route handler that will answer. Unless that is a route
-  file whose `allowApps` names the caller, it answers a plain 403 itself, before any handler or
-  Better Auth endpoint runs. Better Auth, pages, `/__void/*`, and a request that only middleware or
-  the not-found handler would answer are refused by default. The Worker entry hands an app call
+  file whose `allowApps` names the caller, it refuses the call before any handler or Better Auth
+  endpoint runs. Better Auth, pages, `/__void/*`, and a request that only middleware or the
+  not-found handler would answer are refused by default. The Worker entry hands an app call
   straight to the routed app, so Void's own endpoints, ISR and the HTTPS redirect can't answer it
   first. The gate covers every hop that delivers calls: dispatch, the native `VoidAppCall`
-  entrypoint and the dev server. Its refusal is the callee's own response, which `callApp()`
-  returns like any other; only dispatch answers with `Void-App-Error`.
+  entrypoint and the dev server.
+- **One refusal on every host.** The gate records its decision on the call's request scope, and
+  the runtime's entry answers a refusal with `Void-App-Error: refused` after it strips the app's
+  own `Void-*` response headers, so `callApp()` throws `AppCallError('refused')` on a native
+  deploy, on `void dev` and in `createTestApp()` as it does on a platform. On a platform the
+  entry strips nothing (dispatch does), so dispatch takes `refused` from a callee, answers the
+  caller with its own `refused` and logs `callee_route`; the call stays metered, since the callee
+  ran. A callee could set that header itself, which only refuses its own caller, so dispatch takes
+  no other code from a callee.
 - **Dispatch's early filter.** The callee's deploy resolves each `callers`
   value to a project ID. At cutover the API writes the result into the callee's routing entry as a
   new field, `appCallers: { [projectId]: app }`, beside `appCallRoutes: Array<{ pattern,
@@ -717,8 +725,8 @@ which Workers Free includes:
   instead of the whole request.
 - Dispatch answers `unavailable` at once when the platform is in maintenance, the target has no
   deployment or is suspended, or its Worker throws or exceeds its limits. It answers `refused`
-  when the caller or route isn't listed. When the callee's route gate refuses a call dispatch let
-  through, the caller gets the callee's plain 403 as its response.
+  when the caller or route isn't listed, and when the callee's route gate refuses a call dispatch
+  let through.
 - `not_configured` is thrown without a network call.
 - Calls work from `waitUntil()`. They carry the person within the 60-second grant, and go as the
   app alone after it. Each call is one subrequest for the caller.
@@ -904,7 +912,10 @@ real account.
   - refused by the callee's route gate, delivered straight to its Worker past dispatch's check:
     a route file without `allowApps`, a static route beside a granted dynamic one, a `/files/*`
     catch-all at `/files` beside a granted root catch-all, Better Auth, `/__void/ready`, and a
-    method the granted route file doesn't answer;
+    method the granted route file doesn't answer, each answered with `Void-App-Error: refused`;
+  - a call dispatch lets through on a routing entry out of step with the deploy is refused by the
+    callee's gate, and the caller gets `AppCallError('refused')`, logged as `callee_route` and
+    metered;
   - a `//host/path` URL is delivered with the path dispatch matched;
   - a call from a request with a verified person gives the callee that person from
     `getAccessIdentity()`; a cron call, and a call after the grant expires, give `null`;
@@ -919,7 +930,8 @@ real account.
   - the strip: a request with client-sent `Void-Caller-*`, `Void-App-Error`, `X-Void-Auth-Person`
     or another `X-Void-Auth-*` header reaches no project Worker with them. Covered on the public
     path, through `PreviewDispatcher`, and through the API's preview serving;
-  - a callee that sets `Void-App-Error` doesn't produce an `AppCallError` in the caller;
+  - a callee that sets `Void-App-Error` to anything but `refused` doesn't produce an `AppCallError`
+    in the caller, and on a native deploy no route can set it at all;
   - previews: a preview deployment has no `__VOID_APP_*` binding, and a preview route request gets
     no grant;
   - an app call is metered as an `app` request to the callee;
@@ -990,8 +1002,7 @@ real account.
 - **A five-minute grant.** It was sized for `waitUntil()`, but Workers end that work about 30
   seconds after the response, so a longer grant only widens what a caller can do with it.
 - **Route checks in the callee's runtime only.** That would run the callee's Worker for every
-  refused call. It would also let the callee's own code fake a refusal, so dispatch couldn't own
-  `Void-App-Error`.
+  refused call that dispatch's filter can catch first.
 - **A dev credential between dev servers.** The dev person is a free-form environment variable,
   so a machine key would protect nothing.
 - **The proxy as the hop.** Every Worker already has `__VOID_PROXY`, and its `dispatchToWorker`

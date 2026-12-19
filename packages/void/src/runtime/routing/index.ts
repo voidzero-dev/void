@@ -88,7 +88,8 @@ export async function serveNodeRequest(
     if (appCall) {
       appCalls?.record(appCall);
     }
-    return stripUntrustedVoidResponseHeaders(await app.fetch(entry.request, env), env);
+    const stripped = stripUntrustedVoidResponseHeaders(await app.fetch(entry.request, env), env);
+    return appCalls?.answer(appCall, stripped) ?? stripped;
   });
 }
 // Generated routes take Hono from here. Importing it by file path instead gives a dev Worker a
