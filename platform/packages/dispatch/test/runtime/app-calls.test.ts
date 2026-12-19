@@ -1044,6 +1044,23 @@ describe('responses', () => {
   });
 });
 
+describe('a redirect the called route returns', () => {
+  it.each(['/api/whoami', 'https://elsewhere.example/api/whoami'])(
+    'reaches the caller unfollowed when it leads to %s',
+    async (to) => {
+      const response = await callFromDashboard(
+        'inbox',
+        `/api/moved?to=${encodeURIComponent(to)}`,
+        ALICE,
+        { redirect: 'manual' },
+      );
+      expect(response.status).toBe(302);
+      expect(response.headers.get('Location')).toBe(to);
+      expect(await visitsOf('inbox')).toEqual([]);
+    },
+  );
+});
+
 describe('bodies', () => {
   it('passes a 25 MiB multipart upload through unchanged, streaming', async () => {
     const boundary = 'void-app-calls-boundary';

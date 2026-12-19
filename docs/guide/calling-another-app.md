@@ -305,6 +305,8 @@ The dashboard allows the inbox the whole type in its stream's `onSubscribe`, wit
 
 Any response the inbox's code returns, including a 404 or 500, comes back as a `Response`.
 
+That includes redirects: `callApp()` returns a `302` instead of following it, and a `redirect` option has no effect. Following one could send who the call is for to another site. When a redirect leads to another inbox route, call `callApp()` again with that path.
+
 Without a `signal`, a call aborts if the inbox takes over 5 seconds to send its headers. The response body can then stream for as long as it needs, so a large download isn't cut off. An upload is different: most routes read the whole request body before they answer, so sending it counts toward those 5 seconds. Pass a longer `signal` for a large upload. A `signal` you pass replaces the default and covers the whole call, body included. A `Request` you pass as input keeps its own signal too: the call aborts on whichever comes first, that signal or the `signal` in the options (or the default). This differs from `fetch`, where a `signal` in the options replaces the request's own. Pass a shorter `signal` for calls on a page's critical path, so a slow inbox costs one part of the page instead of the whole request:
 
 ```ts

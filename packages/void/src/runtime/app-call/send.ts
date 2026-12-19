@@ -117,9 +117,11 @@ export async function sendAppCall(
   using headersTimeout = deadline(init?.signal ? Number.POSITIVE_INFINITY : DEFAULT_TIMEOUT_MS);
   const limit = init?.signal ?? headersTimeout;
   const signal = typeof input === 'string' ? limit : AbortSignal.any([input.signal, limit]);
+  // Never followed: `fetch` on `void dev` would send who the call is for to wherever it leads, and
+  // through a binding any redirect, even to another site, would call that path on the callee.
   const source = new Request(
     typeof input === 'string' ? new URL(input, 'https://app-call.invalid') : input,
-    { ...init, signal },
+    { ...init, signal, redirect: 'manual' },
   );
   const url = new URL(source.url);
   const request = new Request(

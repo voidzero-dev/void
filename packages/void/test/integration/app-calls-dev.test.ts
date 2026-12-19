@@ -3,10 +3,13 @@
  * `callApp()` reaches the callee's dev server over HTTP because `VOID_APP_INBOX_URL` points there,
  * and the callee checks the calling project against its own `callers`.
  */
+import { once } from 'node:events';
 import { mkdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { dirname, join } from 'node:path';
 import { VoidHeader } from '@void/edge';
-import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
+import { afterAll, beforeAll, describe, expect, it, onTestFinished } from 'vite-plus/test';
 import { createPackageFixtureDir } from '../../../../test/fixture-dir.ts';
 import { killChild, spawnTestServer, startServer } from '../../../../test/integration-helpers.ts';
 import type { StartedServer } from '../../../../test/integration-helpers.ts';
@@ -101,6 +104,11 @@ export default defineAuth(({ defaults }) => ({
 `,
     'routes/api/notifications.ts': `export const allowApps = ['dashboard'];\n${report}`,
     'routes/api/private.ts': report,
+    // Redirects the calling app to `?to=`.
+    'routes/api/moved.ts': `import { defineHandler } from 'void';
+export const allowApps = ['dashboard'];
+export const GET = defineHandler((c) => new Response(null, { status: 302, headers: { Location: c.req.query('to') } }));
+`,
     // 'retired' was removed from callers; this file still names it.
     'routes/api/retired.ts': `export const allowApps = ['retired'];\n${report}`,
     // A granted catch-all, beside one without allowApps that the router also runs for /open/docs.
@@ -133,7 +141,8 @@ export const GET = defineHandler(async (c) => {
     return c.json({
       status: response.status,
       cookies: response.headers.getSetCookie(),
-      body: await response.json(),
+      location: response.headers.get('location') ?? undefined,
+      body: response.status === 302 ? null : await response.json(),
     });
   } catch (error) {
     return c.json({ error: error.code ?? String(error) });
@@ -154,7 +163,9 @@ afterAll(async () => {
   await Promise.all(roots.map((root) => rm(root, { recursive: true, force: true })));
 });
 
-type CallResult = { status: number; cookies: Array<string>; body: Report } | { error: string };
+type CallResult =
+  | { status: number; cookies: Array<string>; location?: string; body: Report | null }
+  | { error: string };
 
 async function call(path: string, app = 'inbox'): Promise<CallResult> {
   const response = await fetch(
@@ -188,6 +199,21 @@ describe('app calls between two void dev servers', () => {
   it('refuses a route without allowApps, and one naming a caller removed from callers', async () => {
     expect(await call('/api/private')).toEqual({ error: 'refused' });
     expect(await call('/api/retired')).toEqual({ error: 'refused' });
+  });
+
+  it('returns a redirect to the caller, and sends another origin no request', async () => {
+    let requests = 0;
+    const elsewhere = createServer((_request, response) => {
+      requests++;
+      response.end('{}');
+    }).listen(0, '127.0.0.1');
+    onTestFinished(() => void elsewhere.close());
+    await once(elsewhere, 'listening');
+    const { port } = elsewhere.address() as AddressInfo;
+    for (const to of ['/api/notifications', `http://127.0.0.1:${port}/collect`]) {
+      expect(await call(`/api/moved?to=${to}`)).toMatchObject({ status: 302, location: to });
+    }
+    expect(requests).toBe(0);
   });
 
   it('refuses the route the router runs, not the granted catch-all a model would pick', async () => {

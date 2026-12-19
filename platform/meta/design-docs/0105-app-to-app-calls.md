@@ -733,6 +733,10 @@ which Workers Free includes:
 
 ### Failures and timeouts
 
+- `callApp()` never follows a redirect: the caller gets the 3xx on every host, whatever `redirect`
+  says. On `void dev` a followed redirect sent the person's email to wherever it led, and through a
+  binding one to another site called that site's path on the callee. The caller can't tell which
+  redirects stay within the callee either, since it doesn't know the callee's hostname.
 - Without a `signal`, `callApp()` aborts after 5 seconds with `AppCallError('timeout')`. A `signal`
   in `init` replaces the default. A `Request` input's own signal always applies as well, unlike in
   `fetch`, so work already cancelled never reaches the callee. The guide recommends a short

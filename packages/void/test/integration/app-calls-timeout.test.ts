@@ -23,7 +23,7 @@ const INBOX = 'inbox-stand-in';
 
 /** What the dashboard's `/api/call` reports about its call to the inbox. */
 type CallReport =
-  | { status: number; body: string; ms: number }
+  | { status: number; location: string | null; body: string; ms: number }
   | { error: string; code: string | null; ms: number };
 
 /**
@@ -31,7 +31,8 @@ type CallReport =
  * own. `path` picks the inbox route. `request` sends a `Request` input instead of the path:
  * `plain`, `expired` with a signal that already timed out, or carrying its own
  * `AbortSignal.timeout(<ms>)`. `signal=<ms>` passes
- * `AbortSignal.timeout(<ms>)` in `init`. `upload` sends a body that trickles out over 6 seconds.
+ * `AbortSignal.timeout(<ms>)` in `init`. `upload` sends a body that trickles out over 6 seconds. `redirect`
+ * passes that redirect mode in `init`.
  */
 const callRoute = `import { defineHandler } from 'void';
 import { callApp } from 'void/apps';
@@ -54,6 +55,7 @@ export const GET = defineHandler(async (c) => {
   const request = query.get('request');
   const init = {};
   if (query.has('signal')) init.signal = AbortSignal.timeout(Number(query.get('signal')));
+  if (query.has('redirect')) init.redirect = query.get('redirect');
   if (query.has('upload')) Object.assign(init, { method: 'POST', body: trickle(), duplex: 'half' });
   const input = request === null
     ? path
@@ -67,7 +69,7 @@ export const GET = defineHandler(async (c) => {
     const response = await callApp('inbox', input, init);
     if (query.has('pass')) return response;
     const body = await response.text();
-    return c.json({ status: response.status, body, ms: Date.now() - started });
+    return c.json({ status: response.status, location: response.headers.get('location'), body, ms: Date.now() - started });
   } catch (error) {
     return c.json({ error: error.name, code: error.code ?? null, ms: Date.now() - started });
   }
@@ -100,6 +102,9 @@ export class VoidAppCall extends WorkerEntrypoint {
         },
       });
       return new Response(body);
+    }
+    if (url.pathname === '/moved') {
+      return new Response(null, { status: 302, headers: { Location: '/late' } });
     }
     if (url.pathname === '/upload') {
       // Reads the whole upload before it answers, as most routes do.
@@ -227,6 +232,19 @@ describe("callApp()'s timeout on a built Worker", () => {
     );
     expect(report).toMatchObject({ status: 200, body: 'late' });
   }, 20_000);
+
+  // `redirect: 'follow'` is what a `Request` says by default.
+  it.each(['', '&redirect=follow', '&request=plain'])(
+    "returns the inbox's redirect without following it (%s)",
+    async (options) => {
+      expect(await call(`path=/moved${options}`)).toMatchObject({
+        status: 302,
+        location: '/late',
+        body: '',
+      });
+    },
+    20_000,
+  );
 
   it('passes a body that streams past 5 seconds straight through as the response', async () => {
     const response = await fetch(new URL('/api/call?path=/slow-body&pass=1', dashboardUrl));

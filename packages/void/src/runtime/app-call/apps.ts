@@ -20,6 +20,9 @@ export type { AppCallErrorCode, AppName };
  * as from crons, queues and Durable Objects. Throws `AppCallError` when the call was refused or
  * couldn't be delivered.
  *
+ * A redirect comes back as the response too, whatever `redirect` says, so the call never says who
+ * it is for to another site.
+ *
  * Without a `signal` in `init`, the call aborts if the callee's headers take over 5 seconds; a
  * response body may then stream for as long as it needs. A callee that reads an upload before it
  * answers must do so within those 5 seconds, so pass a longer `signal` for a large upload. A

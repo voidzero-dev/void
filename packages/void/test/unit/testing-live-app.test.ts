@@ -128,15 +128,19 @@ describe('testLiveApp() in createTestEnv', () => {
 
   describe('a relay whose upstream fails', () => {
     /** A stand-in for the dashboard that answers every call with this `Void-App-Error` code. */
-    async function failingRelay(code: 'refused' | 'unavailable') {
+    const failing = (code: 'refused' | 'unavailable') => () =>
+      new Response(null, {
+        status: code === 'refused' ? 403 : 503,
+        headers: { [VoidHeader.AppError.name]: code },
+      });
+
+    /** A relay whose every call `answer` answers. */
+    async function failingRelay(answer: (request: Request) => Response | Promise<Response>) {
       const calls: Array<string> = [];
       const dashboard = Object.assign(
         (request: Request) => {
           calls.push(`${request.method} ${new URL(request.url).pathname}`);
-          return new Response(null, {
-            status: code === 'refused' ? 403 : 503,
-            headers: { [VoidHeader.AppError.name]: code },
-          });
+          return answer(request);
         },
         { publish: () => 0 },
       );
@@ -161,7 +165,7 @@ describe('testLiveApp() in createTestEnv', () => {
     }
 
     it('stops at a refusal instead of backing off forever', async () => {
-      const { calls, relay, advance } = await failingRelay('refused');
+      const { calls, relay, advance } = await failingRelay(failing('refused'));
       expect(calls).toEqual(['GET /live']);
       // Past every backoff step, up to the 30-second cap, many times over.
       await advance(10 * 60_000);
@@ -170,7 +174,7 @@ describe('testLiveApp() in createTestEnv', () => {
     });
 
     it('backs off while the other app is unavailable, and stops once closed', async () => {
-      const { calls, relay, advance } = await failingRelay('unavailable');
+      const { calls, relay, advance } = await failingRelay(failing('unavailable'));
       await advance(5 * 60_000);
       expect(calls.length).toBeGreaterThan(3);
       expect(relay.refused).toBe(false);
@@ -178,6 +182,21 @@ describe('testLiveApp() in createTestEnv', () => {
       const before = calls.length;
       await advance(10 * 60_000);
       expect(calls.length).toBe(before);
+    });
+
+    // callApp() returns a redirect, so the relay sees it as any other failed answer.
+    it.each(['GET', 'POST'])('backs off when a %s is answered with a redirect', async (method) => {
+      const standIn = testLiveApp();
+      const { calls, relay, advance } = await failingRelay((request) =>
+        request.method === method
+          ? Response.redirect('https://login.test/', 302)
+          : standIn(request),
+      );
+      await advance(5 * 60_000);
+      expect(calls.filter((call) => call.startsWith(method)).length).toBeGreaterThan(3);
+      // It waits a random time of up to 30 seconds between tries, and a try is one or two calls.
+      expect(calls.length).toBeLessThan(120);
+      expect(relay.refused).toBe(false);
     });
   });
 
