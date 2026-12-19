@@ -59,15 +59,16 @@ describe('deleteSearchItems()', () => {
   });
 
   // Cloudflare lists deleted items for a while.
-  it('counts an item once when the list still shows it after its delete', async () => {
+  it('deletes and counts an item once while the list still shows it', async () => {
     const { items, instance } = reorderingInstance(names(3, 'thread'), 0);
     const before = await instance.items.list({ page: 1, per_page: 50 });
-    const list = vi.spyOn(instance.items, 'list');
-    list.mockResolvedValueOnce(before).mockResolvedValueOnce(before);
+    vi.spyOn(instance.items, 'list').mockResolvedValueOnce(before).mockResolvedValueOnce(before);
+    const remove = vi.spyOn(instance.items, 'delete');
     expect(await deleteSearchItems(instance, { prefix: 'thread/' })).toEqual({
       deleted: 3,
       done: true,
     });
+    expect(remove).toHaveBeenCalledTimes(3);
     expect(items).toEqual([]);
   });
 
