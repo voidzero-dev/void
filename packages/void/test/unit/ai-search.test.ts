@@ -58,6 +58,19 @@ describe('deleteSearchItems()', () => {
     expect(items.some(({ key }) => key === '1/m0.md')).toBe(false);
   });
 
+  // Cloudflare lists deleted items for a while.
+  it('counts an item once when the list still shows it after its delete', async () => {
+    const { items, instance } = reorderingInstance(names(3, 'thread'), 0);
+    const before = await instance.items.list({ page: 1, per_page: 50 });
+    const list = vi.spyOn(instance.items, 'list');
+    list.mockResolvedValueOnce(before).mockResolvedValueOnce(before);
+    expect(await deleteSearchItems(instance, { prefix: 'thread/' })).toEqual({
+      deleted: 3,
+      done: true,
+    });
+    expect(items).toEqual([]);
+  });
+
   it('refuses a prefix that too many other names contain', async () => {
     const { instance } = reorderingInstance(names(5100, '11'), 0);
     await expect(deleteSearchItems(instance, { prefix: '1/' })).rejects.toThrow(
