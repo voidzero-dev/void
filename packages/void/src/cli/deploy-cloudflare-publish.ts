@@ -57,7 +57,7 @@ export async function publishCloudflareWorker(input: {
     assertUploaderStillPinned,
     schemaFacts,
     approvedHandoffKv,
-    workersDevSubdomain,
+    operatorWorkersDevSubdomain,
     readinessAccessOrigin,
   } = input.preflight;
   const { d1MigrateToken, generatedConfigPath, prepareBuildOutput } = input.build;
@@ -106,7 +106,7 @@ export async function publishCloudflareWorker(input: {
         apiBaseUrl,
         complianceRegion,
         workerName,
-        workersDevSubdomain,
+        operatorWorkersDevSubdomain,
         readinessAccessOrigin,
         runWrangler,
         existingWorker,

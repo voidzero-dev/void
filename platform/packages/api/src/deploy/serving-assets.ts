@@ -1,4 +1,9 @@
 import { isRecord } from '@void/deploy-core';
+import { assetManifestKey } from '../asset-index-records.ts';
+import {
+  readDeploymentAssetIndex,
+  republishAssetIndexKv,
+} from '../asset-segments/deployment-index.ts';
 import { KV_THRESHOLD } from '../assets.ts';
 import type { AssetManifestEntry } from '../assets.ts';
 import type { ApiEnv } from '../env.ts';
@@ -35,27 +40,6 @@ export function parseAssetManifest(raw: string | null): Record<string, AssetMani
   } catch {
     return null;
   }
-}
-
-export function equalAssetManifests(
-  a: Record<string, AssetManifestEntry> | null,
-  b: Record<string, AssetManifestEntry> | null,
-): boolean {
-  if (!a || !b) {
-    return false;
-  }
-  const aEntries = Object.entries(a);
-  const bEntries = Object.entries(b);
-  if (aEntries.length !== bEntries.length) {
-    return false;
-  }
-  for (const [path, entry] of aEntries) {
-    const other = b[path];
-    if (!other || other.hash !== entry.hash || other.size !== entry.size) {
-      return false;
-    }
-  }
-  return true;
 }
 
 export class StaticAssetDisappearedError extends Error {
@@ -147,10 +131,42 @@ function reconstructPersistedServingManifest(
   return servingManifest;
 }
 
+/**
+ * How many assets a deployment serves: `asset_count` once it has an index
+ * (design doc 0107), else the size of the older `asset_hashes` list.
+ */
+export function deploymentAssetCount(
+  deployment: Pick<Deployment, 'asset_count' | 'asset_hashes'>,
+): number {
+  if (deployment.asset_count !== null) {
+    return deployment.asset_count;
+  }
+  return Object.keys(parseAssetManifest(deployment.asset_hashes ?? '{}') ?? {}).length;
+}
+
+/**
+ * Checks the serving index of a deployment about to serve, and rewrites a
+ * missing one. Deployments from before design doc 0107 keep their single
+ * `manifest:{id}` map.
+ */
 export async function assertPersistedDeploymentServingAssetsExist(
   env: ApiEnv['Bindings'],
   deployment: Deployment,
 ): Promise<void> {
+  if (deployment.asset_index) {
+    // The header is written after its shards; a colo that does not see it yet
+    // gets the index rewritten from its immutable, digest-checked copy.
+    if ((await env.ROUTING.get(assetManifestKey(deployment.id))) === null) {
+      const index = await readDeploymentAssetIndex(
+        env.STATIC_ASSETS_R2,
+        deployment.project_id,
+        deployment.id,
+        deployment.asset_index,
+      );
+      await republishAssetIndexKv(env.ROUTING, deployment.id, index);
+    }
+    return;
+  }
   if (!deployment.asset_hashes) {
     return;
   }

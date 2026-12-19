@@ -1185,17 +1185,21 @@ export type CloudflareVersionActivationOptions = {
   assetsDirectoryOverride?: string;
   /** Optional Cloudflare Access headers used only by the readiness probe. */
   readinessHeaders?: Readonly<Record<string, string>>;
-  /** Account workers.dev subdomain used when this Worker cannot expose version preview URLs. */
+  /**
+   * Unconfirmed account workers.dev subdomain, such as a cached one. Probed without credentials
+   * when Cloudflare reports no URL and nothing confirms the account subdomain.
+   */
   workersDevSubdomain?: string;
   /**
-   * Look up the account workers.dev subdomain when a first publish reports no URL and
-   * `workersDevSubdomain` is not set. The subdomain includes the compliance-region label, for
-   * example `team.fed` for FedRAMP High. A thrown error counts as `unavailable`.
+   * Look up the account workers.dev subdomain from the authenticated Cloudflare API, when
+   * Cloudflare reports no URL and `readinessHeadersWorkersDevSubdomain` is not set. Readiness
+   * credentials may go to the subdomain it returns. The subdomain includes the compliance-region
+   * label, for example `team.fed` for FedRAMP High. A thrown error counts as `unavailable`.
    */
   resolveWorkersDevSubdomain?: () => Promise<CloudflareWorkersDevSubdomainLookup>;
   /**
    * Operator-provided workers.dev subdomain that may receive readiness credentials even when
-   * Wrangler cannot report a preview URL. Cached/project-controlled values must not be used here.
+   * Cloudflare reports no URL. Cached/project-controlled values must not be used here.
    */
   readinessHeadersWorkersDevSubdomain?: string;
   /**
@@ -1932,15 +1936,25 @@ async function activateCloudflareVersionWithSecretsFile(
         previousIsRestorePlaceholder,
       );
     }
-    readinessUrl = desiredTriggerConfig.workers_dev
-      ? workersDevReadinessUrl(options.workerName, options.workersDevSubdomain)
-      : customRouteReadinessUrl(desiredTriggerConfig.routes);
-    readinessUsesCustomRoute = !desiredTriggerConfig.workers_dev && readinessUrl !== undefined;
-    if (readinessUrl) {
-      const fallbackSubdomain = extractWorkersDevSubdomain(readinessUrl);
-      if (fallbackSubdomain && fallbackSubdomain === options.readinessHeadersWorkersDevSubdomain) {
-        authenticatedWorkersDevSubdomain = fallbackSubdomain;
+    if (desiredTriggerConfig.workers_dev) {
+      const target = await resolveWorkersDevReadinessTarget(options);
+      if (target === 'uploader-changed') {
+        return {
+          ok: false,
+          reason: 'uploader-changed',
+          beforeActivation: true,
+          versionId,
+          previousVersionId: previous.versionId,
+          rollback: 'not-needed',
+        };
       }
+      authenticatedWorkersDevSubdomain = target.authenticatedSubdomain;
+      readinessUrl = target.url;
+    } else {
+      readinessUrl = customRouteReadinessUrl(desiredTriggerConfig.routes);
+      readinessUsesCustomRoute = readinessUrl !== undefined;
+    }
+    if (readinessUrl) {
       const staging = await stageCandidateForReadiness(
         options,
         previous.versionId,
@@ -2010,10 +2024,7 @@ async function activateCloudflareVersionWithSecretsFile(
       !options.requirePreviewForReadiness
     ) {
       const stableReadinessUrl = desiredTriggerConfig.workers_dev
-        ? workersDevReadinessUrl(
-            options.workerName,
-            extractWorkersDevSubdomain(readinessUrl) ?? options.workersDevSubdomain,
-          )
+        ? workersDevReadinessUrl(options.workerName, authenticatedWorkersDevSubdomain)
         : customRouteReadinessUrl(desiredTriggerConfig.routes);
       if (stableReadinessUrl && stableReadinessUrl !== readinessUrl) {
         const staging = await stageCandidateForReadiness(
@@ -2026,7 +2037,6 @@ async function activateCloudflareVersionWithSecretsFile(
           return staging;
         }
         readinessUrl = stableReadinessUrl;
-        authenticatedWorkersDevSubdomain = extractWorkersDevSubdomain(stableReadinessUrl);
         readinessUsesCustomRoute = !desiredTriggerConfig.workers_dev;
         stagedVersionOverride = staging;
         ready = await probe(readinessUrl);
@@ -2861,26 +2871,33 @@ async function bootstrapFirstDeployment(
   const published = readUploadResult(bootstrap);
   const versionId = published?.versionId;
   const reportedUrl = published?.previewUrl ?? published?.workersDevUrl;
+  let authenticatedWorkersDevSubdomain = reportedUrl
+    ? extractWorkersDevSubdomain(reportedUrl)
+    : undefined;
   let reportedOrConfiguredUrl =
     reportedUrl ??
     (desiredTriggerConfig.workers_dev
-      ? workersDevReadinessUrl(options.workerName, options.workersDevSubdomain)
+      ? undefined
       : customRouteReadinessUrl(desiredTriggerConfig.routes));
+  const publishesWorkersDev =
+    !desiredTriggerConfig.preserve &&
+    !desiredTriggerConfig.preserveWorkersDev &&
+    !options.preserveTriggers;
   if (
     versionId &&
     !reportedOrConfiguredUrl &&
     desiredTriggerConfig.workers_dev &&
-    !desiredTriggerConfig.preserve &&
-    !desiredTriggerConfig.preserveWorkersDev &&
-    !options.preserveTriggers &&
-    options.resolveWorkersDevSubdomain
+    (publishesWorkersDev ||
+      options.readinessHeadersWorkersDevSubdomain ||
+      options.workersDevSubdomain)
   ) {
-    // A publish over a Worker with workers.dev disabled, such as the draft that
-    // `secret put` creates, reports no URL. Trigger synchronization below
-    // publishes `workers_dev: true` when no trigger is preserved, so the
-    // readiness URL needs only the account subdomain. The lookup can run the
-    // uploader to read the session token.
-    if (!options.verifyUploader()) {
+    // A Worker with a Durable Object, or a publish over a Worker with workers.dev disabled, such as
+    // the draft that `secret put` creates, reports no URL. Trigger synchronization below publishes
+    // `workers_dev: true` when no trigger is preserved, so the readiness URL needs only the account
+    // subdomain. With preserved triggers, workers.dev may be off, so an earlier deploy or the
+    // operator must have named the subdomain.
+    const target = await resolveWorkersDevReadinessTarget(options);
+    if (target === 'uploader-changed') {
       return {
         ok: false,
         reason: 'uploader-changed',
@@ -2889,24 +2906,8 @@ async function bootstrapFirstDeployment(
         rollback: 'unsafe',
       };
     }
-    let lookup: CloudflareWorkersDevSubdomainLookup;
-    try {
-      lookup = await options.resolveWorkersDevSubdomain();
-    } catch {
-      lookup = { ok: false, reason: 'unavailable' };
-    }
-    if (!lookup.ok && lookup.reason === 'uploader-changed') {
-      return {
-        ok: false,
-        reason: 'uploader-changed',
-        versionId,
-        previousVersionId,
-        rollback: 'unsafe',
-      };
-    }
-    reportedOrConfiguredUrl = lookup.ok
-      ? workersDevReadinessUrl(options.workerName, lookup.subdomain)
-      : undefined;
+    authenticatedWorkersDevSubdomain = target.authenticatedSubdomain;
+    reportedOrConfiguredUrl = target.url;
   }
   if (!versionId || !reportedOrConfiguredUrl) {
     return {
@@ -3102,7 +3103,7 @@ async function bootstrapFirstDeployment(
     `${previewUrl.replace(/\/$/, '')}/__void/ready`,
     options.workerName,
     withholdsCustomRouteHeaders ? undefined : options.readinessHeaders,
-    previewSubdomain,
+    authenticatedWorkersDevSubdomain,
     trustedReadinessOrigin,
     undefined,
     options.fetch ?? globalThis.fetch,
@@ -3497,7 +3498,21 @@ async function probeReadiness(
     trustedReadinessOrigin,
   );
   if (headers === null) {
-    return { status: 'failed' };
+    const subdomain = extractWorkersDevSubdomain(url);
+    return {
+      status: 'failed',
+      diagnostic: [
+        `Void sent no readiness probe to ${url}.`,
+        ...(subdomain && subdomain !== authenticatedWorkersDevSubdomain
+          ? [
+              'It withheld your Cloudflare Access credentials because it could not confirm that this hostname belongs to your account.',
+              'Set CLOUDFLARE_WORKERS_SUBDOMAIN to your account subdomain (for example "my-team", or "my-team.fed" for FedRAMP High), then retry.',
+            ]
+          : [
+              'It withheld your Cloudflare Access credentials because this is not a workers.dev hostname for this Worker.',
+            ]),
+      ].join('\n'),
+    };
   }
   const deadline = Date.now() + timeoutMs;
   const history: Array<string> = [];
@@ -3823,6 +3838,55 @@ async function restorePreviousVersion(
   return isCleanCommandExit(result)
     ? { rollback: 'succeeded', activeVersionId: previousVersionId }
     : await failed();
+}
+
+/** Look up the account subdomain. The lookup can run the uploader to read the session token. */
+async function lookUpWorkersDevSubdomain(
+  options: Pick<
+    Parameters<typeof activateCloudflareVersion>[0],
+    'verifyUploader' | 'resolveWorkersDevSubdomain'
+  >,
+): Promise<CloudflareWorkersDevSubdomainLookup> {
+  if (!options.resolveWorkersDevSubdomain) {
+    return { ok: false, reason: 'unavailable' };
+  }
+  if (!options.verifyUploader()) {
+    return { ok: false, reason: 'uploader-changed' };
+  }
+  try {
+    return await options.resolveWorkersDevSubdomain();
+  } catch {
+    return { ok: false, reason: 'unavailable' };
+  }
+}
+
+/**
+ * The Worker's workers.dev URL for a readiness check when Cloudflare reported none. Only the
+ * operator or the authenticated API can confirm that the hostname belongs to this account. An
+ * unconfirmed cached subdomain may be probed, but it is not `authenticatedSubdomain`, so it gets
+ * no credentials.
+ */
+async function resolveWorkersDevReadinessTarget(
+  options: CloudflareVersionActivationOptions,
+): Promise<
+  'uploader-changed' | { url: string | undefined; authenticatedSubdomain: string | undefined }
+> {
+  let authenticatedSubdomain = options.readinessHeadersWorkersDevSubdomain;
+  if (!authenticatedSubdomain) {
+    const lookup = await lookUpWorkersDevSubdomain(options);
+    if (lookup.ok) {
+      authenticatedSubdomain = lookup.subdomain;
+    } else if (lookup.reason === 'uploader-changed') {
+      return 'uploader-changed';
+    }
+  }
+  return {
+    url: workersDevReadinessUrl(
+      options.workerName,
+      authenticatedSubdomain ?? options.workersDevSubdomain,
+    ),
+    authenticatedSubdomain,
+  };
 }
 
 function workersDevReadinessUrl(workerName: string, value: string | undefined): string | undefined {

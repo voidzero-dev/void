@@ -112,7 +112,7 @@ export async function dispatchToWorker(
   }
 
   try {
-    // Sent exactly once. The Worker's own middleware runs before its
+    // Sent exactly once. An older Worker runs the app's middleware before its
     // `/__void/*` handler checks the token, so a rejected request is not free
     // to replay.
     const res = await worker.fetch(`https://worker/__void${path}`, {
@@ -122,7 +122,22 @@ export async function dispatchToWorker(
         'x-void-internal': resolution.proxyToken,
       },
       body: JSON.stringify(body),
+      redirect: 'manual',
     });
+
+    // An older Worker's app, such as its sign-in middleware, answered instead of the binding.
+    // Following the redirect would return its page as the operation's result.
+    if (res.status >= 300 && res.status < 400) {
+      return options.fallbackOnDispatchError
+        ? null
+        : Response.json(
+            {
+              error:
+                'the deployed app redirected this call instead of running it; deploy the app again',
+            },
+            { status: 502 },
+          );
+    }
 
     // 404 means old deploy without /__void handler → fall back
     if (res.status === 404) {

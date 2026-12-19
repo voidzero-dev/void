@@ -1,12 +1,17 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+// The preflight hook is synchronous, so its edit lands before the answer.
+import { writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { stripVTControlCharacters } from 'node:util';
-import { DEPLOY_UPLOAD_URLS_BATCH_LIMIT } from '@void/deploy-core';
+import { ASSET_SEGMENT_TARGET_BYTES, DEPLOY_UPLOAD_URLS_BATCH_LIMIT } from '@void/deploy-core';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 import { pathExists } from '../../../../test/path-exists.ts';
 import { deployTimingsPath, readDeployHistory } from '../../src/cli/deploy-timings.ts';
 import { runDeploy } from '../../src/cli/deploy.ts';
+import { Buffer } from '../../src/cli/node-buffer.ts';
 import { savePlatformConnection } from '../../src/cli/platform-registry.ts';
 import { captureOutput } from '../helpers/cli-command.ts';
 import {
@@ -44,9 +49,15 @@ afterEach(async () => {
 /** Start the fake platform, link the app to it and return it with the site folder to deploy. */
 async function linkFakePlatform(
   scenario: FakePlatformScenario,
+  { onPreflight }: { onPreflight?: (site: string) => void } = {},
 ): Promise<{ fake: FakePlatform; site: string }> {
+  const site = join(root, 'site');
   // A hundredth of the scenario's real-time pacing.
-  const fake = await startFakePlatform({ scenario, timeScale: 0.01 });
+  const fake = await startFakePlatform({
+    scenario,
+    timeScale: 0.01,
+    onPreflight: () => onPreflight?.(site),
+  });
   platform = fake;
   vi.stubEnv('VOID_API_URL', fake.url);
   savePlatformConnection({
@@ -67,7 +78,6 @@ async function linkFakePlatform(
       platformUrl: fake.url,
     }),
   );
-  const site = join(root, 'site');
   await mkdir(site);
   for (let index = 0; index < 6; index++) {
     await writeFile(join(site, `page-${index}.html`), `<h1>Page ${index}</h1>\n`);
@@ -95,6 +105,105 @@ it('deploys a static site to the fake platform', async () => {
   expect(paths).toContain(`POST /projects/${fake.projectId}/deploy/upload-urls`);
   expect(paths).toContain(`POST /projects/${fake.projectId}/deploy`);
   expect([...paths].some((request) => request.startsWith('PUT /__r2/assets/'))).toBe(true);
+  // A platform without asset segments gets the per-asset protocol.
+  expect(fake.preflightRequests[0]).not.toHaveProperty('assetSegments');
+  expect(fake.segmentPuts).toEqual([]);
+});
+
+/** The SHA-256 of the segment holding `names` in `site`: their bytes in this order. */
+async function segmentSha256(site: string, names: Array<string>): Promise<string> {
+  const hash = createHash('sha256');
+  for (const name of names) {
+    hash.update(await readFile(join(site, name)));
+  }
+  return hash.digest('hex');
+}
+
+const segmentScenario = (): FakePlatformScenario => ({
+  ...successScenario(),
+  firstDeploy: true,
+  uploadDelayMs: 0,
+  assetSegments: true,
+});
+
+it('uploads assets in bundles to a platform that stores segments', async () => {
+  const { fake, site } = await linkFakePlatform(segmentScenario());
+  // Larger than a segment, so it is a segment of its own.
+  await writeFile(join(site, 'video.mp4'), Buffer.alloc(ASSET_SEGMENT_TARGET_BYTES + 1, 7));
+  // The same bytes as page-0.html, so they are uploaded once.
+  await writeFile(join(site, 'twin.html'), '<h1>Page 0</h1>\n');
+
+  await runDeploy(root, { dir: site, skipBuild: true });
+
+  expect(stripVTControlCharacters(output.output())).toContain('Successfully deployed');
+  expect(fake.preflightRequests).toMatchObject([{ assetSegments: true }]);
+  expect(fake.requests).toContain(`POST /projects/${fake.projectId}/deploy/asset-segment-urls`);
+  expect(fake.requests).not.toContain(`POST /projects/${fake.projectId}/deploy/upload-urls`);
+  expect(fake.requests.some((request) => request.startsWith('PUT /__r2/assets/'))).toBe(false);
+  // The pages fill one segment in path order; the fake checked each body against its key.
+  const pages = Array.from({ length: 6 }, (_, index) => `page-${index}.html`);
+  expect(fake.segmentPuts).toHaveLength(2);
+  expect(fake.segmentPuts).toEqual(
+    expect.arrayContaining([
+      {
+        key: expect.any(String),
+        sha256: await segmentSha256(site, pages),
+        status: 200,
+        size: expect.any(Number),
+      },
+      {
+        key: expect.any(String),
+        sha256: await segmentSha256(site, ['video.mp4']),
+        status: 200,
+        size: ASSET_SEGMENT_TARGET_BYTES + 1,
+      },
+    ]),
+  );
+});
+
+it('uploads two segments of the same bytes declared as different assets', async () => {
+  const { fake, site } = await linkFakePlatform(segmentScenario());
+  // Byte-identical files with different extensions are different assets, and each is larger
+  // than a segment, so they are two segments of the same bytes in one request.
+  const model = Buffer.alloc(ASSET_SEGMENT_TARGET_BYTES + 1, 9);
+  await writeFile(join(site, 'model.bin'), model);
+  await writeFile(join(site, 'model.onnx'), model);
+
+  await runDeploy(root, { dir: site, skipBuild: true });
+
+  const sha256 = createHash('sha256').update(model).digest('hex');
+  const twins = fake.segmentPuts.filter((put) => put.sha256 === sha256);
+  expect(twins).toHaveLength(2);
+  expect(twins.map((put) => put.status)).toEqual([200, 200]);
+  expect(new Set(twins.map((put) => put.key)).size).toBe(2);
+});
+
+it('packs the same assets into the same segments, so a second deploy uploads none', async () => {
+  const { fake, site } = await linkFakePlatform(segmentScenario());
+
+  await runDeploy(root, { dir: site, skipBuild: true });
+  await runDeploy(root, { dir: site, skipBuild: true });
+
+  const presigns = fake.requests.filter(
+    (request) => request === `POST /projects/${fake.projectId}/deploy/asset-segment-urls`,
+  );
+  expect(presigns).toHaveLength(2);
+  expect(fake.segmentPuts).toHaveLength(1);
+});
+
+it.each<[string, FakePlatformScenario]>([
+  ['in bundles', segmentScenario()],
+  ['one at a time', { ...successScenario(), firstDeploy: true, uploadDelayMs: 0 }],
+])('fails the deploy when an asset changes after it was hashed (%s)', async (_case, scenario) => {
+  const { fake, site } = await linkFakePlatform(scenario, {
+    onPreflight: (dir) => writeFileSync(join(dir, 'page-3.html'), '<h1>Edited</h1>\n'),
+  });
+
+  await expect(runDeploy(root, { dir: site, skipBuild: true })).rejects.toThrow(
+    'deploy: The asset /page-3.html changed on disk during the deploy',
+  );
+  expect(fake.segmentPuts).toEqual([]);
+  expect(fake.deployRequests).toEqual([]);
 });
 
 it('uploads more assets than the platform presigns in one request', async () => {
@@ -249,3 +358,196 @@ it('never publishes repository data or local secrets from a static output folder
     Array.from({ length: 6 }, (_, index) => `/page-${index}.html`),
   ]);
 });
+
+const runtimeEnvUrl = (file: string) =>
+  JSON.stringify(pathToFileURL(join(import.meta.dirname, '../../src/runtime/env', file)).href);
+const ENV_IMPORTS = [
+  `import { defineEnv } from ${runtimeEnvUrl('public.ts')};`,
+  `import { string, url } from ${runtimeEnvUrl('helpers.ts')};`,
+].join('\n');
+
+/** An env.ts that registers `schema`, an expression over `string()` and what `imports` adds. */
+function envFile(schema: string, imports = ''): string {
+  return `${ENV_IMPORTS}\n${imports}\nexport default defineEnv(${schema});\n`;
+}
+
+async function writeAppFiles(files: Record<string, string>): Promise<void> {
+  for (const [path, content] of Object.entries(files)) {
+    await mkdir(dirname(join(root, path)), { recursive: true });
+    await writeFile(join(root, path), content);
+  }
+}
+
+/** A Void app and an Astro app, with the output their builds leave behind. */
+const VOID_APP_FILES = {
+  'package.json': '{"name":"pg-app"}',
+  'dist/ssr/index.js': 'export default { fetch() { return new Response("ok"); } };',
+  'dist/client/index.html': '<h1>Home</h1>',
+};
+const ASTRO_APP_FILES = {
+  'package.json': '{"name":"pg-app","dependencies":{"astro":"*"}}',
+  'dist/server/entry.mjs': 'export default { fetch() { return new Response("ok"); } };',
+  'dist/client/index.html': '<h1>Home</h1>',
+};
+
+it.each([
+  { app: 'a Void app', files: VOID_APP_FILES },
+  { app: 'an Astro app', files: ASTRO_APP_FILES },
+])('stops $app on a missing secret before it builds or sets up Hyperdrive', async ({ files }) => {
+  const { fake } = await linkFakePlatform(successScenario());
+  const build = `node -e "require('node:fs').writeFileSync('built', '')"`;
+  await writeAppFiles({
+    ...files,
+    'void.config.ts': `export default ${JSON.stringify({ database: 'pg', inference: { build } })};`,
+    'env.ts': envFile('{ STRIPE_KEY: string() }'),
+    'routes/index.ts': "import 'void/db';\nexport const GET = () => 'ok';\n",
+  });
+
+  await expect(runDeploy(root)).rejects.toThrow('env.ts schema is not satisfied');
+
+  const errors = stripVTControlCharacters(output.errors());
+  expect(errors).toContain('Missing required env vars:');
+  expect(errors).toContain('• STRIPE_KEY');
+  expect(await pathExists(join(root, 'built'))).toBe(false);
+  expect(fake.requests).toContain(`GET /projects/${fake.projectId}/secrets`);
+  // Hyperdrive setup starts by reading the project's resources.
+  expect(fake.requests).not.toContain(`GET /projects/${fake.projectId}/resources`);
+  expect(fake.requests).not.toContain(`POST /projects/${fake.projectId}/database`);
+});
+
+it.each([
+  {
+    problem: 'a client value the build shell lacks',
+    env: envFile('{ VITE_TITLE: string() }'),
+    printed: 'Env validation failed:\n  Missing required env vars:\n    • VITE_TITLE\n',
+    thrown: 'deploy: Aborting because env.ts schema is not satisfied.',
+  },
+  {
+    problem: 'an invalid client value',
+    env: envFile('{ VITE_API: url() }'),
+    printed:
+      'Env validation failed:\n  Invalid env vars:\n    • VITE_API: Expected a valid URL, got "<redacted>"\n',
+    thrown: 'deploy: Aborting because env.ts schema is not satisfied.',
+  },
+  {
+    problem: 'a server key in worker.vars',
+    env: envFile('{ PUBLIC_MODE: string() }'),
+    printed: '',
+    thrown: 'env: Server env keys cannot be Worker plaintext vars: PUBLIC_MODE.',
+  },
+  {
+    problem: 'an env.ts that throws',
+    env: "throw new Error('No region is set');\n",
+    printed: '',
+    thrown: "env.ts': 'No region is set'.",
+  },
+])('stops on $problem before the build', async ({ env, printed, thrown }) => {
+  await linkFakePlatform(successScenario());
+  vi.stubEnv('VITE_TITLE', undefined);
+  vi.stubEnv('VITE_API', 'not a url');
+  await writeAppFiles({
+    ...VOID_APP_FILES,
+    'env.ts': env,
+    'void.config.ts': `export default ${JSON.stringify({
+      worker: { vars: { PUBLIC_MODE: 'on' } },
+      inference: { build: `node -e "require('node:fs').writeFileSync('built', '')"` },
+    })};`,
+  });
+
+  await expect(runDeploy(root)).rejects.toThrow(thrown);
+
+  expect(stripVTControlCharacters(output.errors())).toContain(printed);
+  expect(await pathExists(join(root, 'built'))).toBe(false);
+});
+
+const CHANGED_BY_BUILD = {
+  'generates env.ts': { target: 'env.ts', before: {}, after: envFile('{ STRIPE_KEY: string() }') },
+  'makes a defaulted key required': {
+    target: 'env.ts',
+    before: { 'env.ts': envFile("{ STRIPE_KEY: string().default('dev') }") },
+    after: envFile('{ STRIPE_KEY: string() }'),
+  },
+  'removes a default from a file env.ts imports': {
+    target: 'generated.ts',
+    before: {
+      'env.ts': envFile('fields', "import { fields } from './generated.ts';"),
+      'generated.ts': `${ENV_IMPORTS}\nexport const fields = { STRIPE_KEY: string().default('dev') };\n`,
+    },
+    after: `${ENV_IMPORTS}\nexport const fields = { STRIPE_KEY: string() };\n`,
+  },
+};
+
+it.each(
+  Object.entries(CHANGED_BY_BUILD).flatMap(([change, files]) => [
+    { app: 'a Void app', change, appFiles: VOID_APP_FILES, ...files },
+    { app: 'an Astro app', change, appFiles: ASTRO_APP_FILES, ...files },
+  ]),
+)(
+  'stops $app before the upload when its build $change and a secret is missing',
+  async ({ appFiles, target, before, after }) => {
+    const { fake } = await linkFakePlatform(successScenario());
+    const build = `node -e "require('node:fs').copyFileSync('from-build.ts', '${target}')"`;
+    await writeAppFiles({
+      ...appFiles,
+      ...before,
+      'from-build.ts': after,
+      'void.config.ts': `export default ${JSON.stringify({ inference: { build } })};`,
+    });
+
+    await expect(runDeploy(root)).rejects.toThrow('env.ts schema is not satisfied');
+
+    const errors = stripVTControlCharacters(output.errors());
+    expect(errors).toContain('Missing required env vars:');
+    expect(errors).toContain('• STRIPE_KEY');
+    expect(fake.requests).not.toContain(`POST /projects/${fake.projectId}/deploy/upload-urls`);
+    expect(fake.requests).not.toContain(`POST /projects/${fake.projectId}/deploy`);
+  },
+  30_000,
+);
+
+/** A static-output app with a stand-in for its built Worker, which has no extra paths to prerender. */
+async function writeStaticOutputApp(files: Record<string, string> = {}): Promise<void> {
+  await writeAppFiles({
+    'package.json': '{"name":"static-app"}',
+    'void.config.ts': `export default ${JSON.stringify({ output: 'static', database: 'pg' })};`,
+    'env.ts': envFile('{ STRIPE_KEY: string() }'),
+    'pages/index.vue': '<template><p>Home</p></template>\n',
+    'dist/ssr/index.js': 'export default { fetch() { return Response.json({ paths: [] }); } };',
+    'dist/ssr/wrangler.json': JSON.stringify({
+      name: 'static-app',
+      main: 'index.js',
+      compatibility_date: '2026-01-01',
+    }),
+    'dist/client/index.html': '<h1>Home</h1>',
+    'dist/client/404.html': '<h1>Not found</h1>',
+    ...files,
+  });
+}
+
+it('deploys a fully prerendered static-output app without checking Worker secrets', async () => {
+  const { fake } = await linkFakePlatform(successScenario());
+  // No Worker ships, so a required server key has nothing to configure.
+  await writeStaticOutputApp();
+
+  await runDeploy(root, { skipBuild: true });
+
+  expect(stripVTControlCharacters(output.output())).toContain('Successfully deployed');
+  expect(fake.requests).not.toContain(`GET /projects/${fake.projectId}/secrets`);
+  // Prerendering starts a local Worker runtime.
+}, 30_000);
+
+it('stops a static-output app with a Worker on a missing secret before it sets up Hyperdrive', async () => {
+  const { fake } = await linkFakePlatform(successScenario());
+  // The API route keeps the Worker.
+  await writeStaticOutputApp({
+    'routes/api/notes.ts': "import 'void/db';\nexport const GET = () => 'ok';\n",
+  });
+
+  await expect(runDeploy(root, { skipBuild: true })).rejects.toThrow(
+    'env.ts schema is not satisfied',
+  );
+
+  expect(fake.requests).toContain(`GET /projects/${fake.projectId}/secrets`);
+  expect(fake.requests).not.toContain(`GET /projects/${fake.projectId}/resources`);
+  expect(fake.requests).not.toContain(`POST /projects/${fake.projectId}/database`);
+}, 30_000);
