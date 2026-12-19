@@ -170,13 +170,18 @@ For a sign-in check like this one, [`requireAuth(c, { throwRedirect: '/login' })
 
 Void works with Hono 4, from 4.13.26, and with Hono 5, from 5.0.3. Void uses the copy of Hono your app installs, so the `c` in a Void handler is the context that `hono/*` helpers expect.
 
-If TypeScript rejects a call such as `getCookie(c)` with an error that names both `CloudContext` and `Context`, your app has two copies of Hono. List them:
+If TypeScript rejects a call such as `getCookie(c)` with an error that names both `CloudContext` and `Context`, your app has two copies of Hono. On Cloudflare, a helper such as `routePath(c)` also throws at run time. List the copies:
 
 ```bash
 npm ls hono
 ```
 
-Install a Hono release from the ranges above so that one copy remains. With pnpm, run `pnpm dedupe` after going back from Hono 5 to Hono 4.
+Install a Hono release from the ranges above so that one copy remains. pnpm and Yarn report a release outside those ranges as an unmet peer dependency of `void`.
+
+A second copy stays in two cases:
+
+- npm and Bun install Void once for a workspace, and that copy uses one Hono. Keep the workspace's Void apps on the same Hono major. pnpm and Yarn give each app's Void that app's Hono.
+- Bun keeps Void on Hono 5 after `bun add hono@4` in an app that had no `hono` dependency. Delete `bun.lock` and `node_modules`, then run `bun install`.
 
 ### Move an app to Hono 5
 
