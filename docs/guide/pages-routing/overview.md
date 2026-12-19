@@ -835,7 +835,9 @@ A page with `layout = false` or a `!name` layout doesn't load the root layout. W
 | `styles-layout`, `vendor-layout`, `shell-layout` | What the root layout imports and no page outside it does | Pages inside the root layout        |
 | `styles-shared`, `vendor-shared`, `shell-shared` | What both the root layout and a page outside it import   | Pages inside, and pages that use it |
 
-Pages inside the layout load a few more files than they would without the page outside it, and their stylesheets apply in the same order. A page outside shares one file of scripts with the others outside. Stylesheets, and the scripts that import them, get a numbered file for each set of pages that loads them, so a page outside doesn't pick up a stylesheet from another one.
+Stylesheets keep their import order, inside and outside the layout. To do that, Void starts a new stylesheet file wherever the root layout's imports switch between styles it shares and styles only it uses. Pages inside load a few more files in most apps, and many more when most of your components have their own styles and several pages leave the layout out.
+
+A page outside shares one file of scripts with the others outside. Stylesheets, and the scripts that import them, get a numbered file for each set of pages that loads them, so a page outside doesn't pick up a stylesheet from another one.
 
 Void follows imports to decide what a page shares with the layout, before unused exports are dropped. If a page outside imports one component from a package's index, such as `import { Button } from 'ui-kit'`, it also gets the other `ui-kit` components your root layout uses, with their styles. To avoid that, import the component from its own path when the package has one, such as `ui-kit/button`.
 
