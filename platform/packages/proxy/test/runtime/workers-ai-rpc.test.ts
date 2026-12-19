@@ -34,8 +34,8 @@ const fakeAi = `
     models(params) {
       return [{ name: '@cf/meta/llama', params }];
     }
-    websearch(request, params) {
-      return Response.json({ request, params });
+    websearch(request) {
+      return Response.json(request);
     }
   }
   export default { fetch: () => new Response('ai') };
@@ -221,21 +221,21 @@ describe('Workers AI proxy entrypoint over RPC', () => {
     const response = await call('/websearch', 'SEARCH');
     expect(response.status, await response.clone().text()).toBe(200);
     expect(await response.json()).toEqual({
-      request: { gatewayId: 'void', query: 'void', provider: 'exa', limit: 3 },
-      params: { extraHeaders: {} },
+      gatewayId: 'void',
+      query: 'void',
+      provider: 'exa',
+      limit: 3,
     });
   });
 
-  it('keeps searches out of the gateway log when the project turns AI logging off', async () => {
+  // Cloudflare logs the query even when `cf-aig-collect-log` is false.
+  it.each(['off', 'metadata'])('refuses a search when AI logging is %s', async (mode) => {
     const routing = await runtime.getKVNamespace('ROUTING', 'proxy');
-    await routing.put(aiLoggingKey(PROJECT_ID), 'off');
+    await routing.put(aiLoggingKey(PROJECT_ID), mode);
     try {
       const response = await call('/websearch', 'SEARCH');
-      expect(await response.json()).toMatchObject({
-        params: {
-          extraHeaders: { 'cf-aig-collect-log': 'false', 'cf-aig-collect-log-payload': 'false' },
-        },
-      });
+      expect(response.status).toBe(500);
+      expect(await response.text()).toContain(`Its AI logging setting is "${mode}"`);
     } finally {
       await routing.delete(aiLoggingKey(PROJECT_ID));
     }
