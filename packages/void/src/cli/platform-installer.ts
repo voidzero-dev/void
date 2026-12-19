@@ -408,6 +408,9 @@ export async function installPlatform(
       manifest: state.manifest,
       requiresEmailSigningSecret:
         state.manifest.deployment.capabilities.email || state.plan.deployment.capabilities.email,
+      requiresWorkloadIdentityKeys:
+        state.manifest.deployment.capabilities.workloadIdentity === true ||
+        state.plan.deployment.capabilities.workloadIdentity === true,
     });
   const upgradePreflightLock = dependencies.upgradePreflightLock;
   const authenticationInput = { state, runtime, authenticationProtocolTransition, dependencies };

@@ -42,7 +42,7 @@ type PlatformDeploymentEntry = Readonly<{
  * Every deployment schema version this source reads and writes. Versions from 2 each belong to
  * one `PLATFORM_FEATURES` or `PLATFORM_DEPLOYMENT_SETTINGS` entry.
  */
-export type PlatformDeploymentSchemaVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11;
+export type PlatformDeploymentSchemaVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12;
 
 /** An installation capability: a `capabilities.<name>` boolean in the deployment manifest. */
 export type PlatformFeature = PlatformDeploymentEntry &
@@ -203,6 +203,20 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
     runtimeTokenPermissions: [{ key: 'f9e1ba803b8d4d52b4d4184825b07a28', type: 'edit' }],
     runtimeTokenCheck: 'Account → Artifacts → Write',
     deployCapability: 'artifacts',
+  },
+  workloadIdentity: {
+    label: 'project workload identity',
+    default: false,
+    hosted: false,
+    schemaVersion: 12,
+    runtime: {
+      protocol: 'workloadIdentity',
+      unsupported: 'Project workload identity is enabled. Choose a runtime that supports it.',
+    },
+    flag: {
+      name: '--workload-identity',
+      commands: ['install', 'upgrade', 'repair'],
+    },
   },
 };
 

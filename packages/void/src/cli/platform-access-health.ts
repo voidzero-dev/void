@@ -15,6 +15,7 @@ import {
   createPlatformAccessResource,
   platformAccessFingerprint,
   platformAccessPublicDestinations,
+  platformAccessWorkloadIdentityDestination,
   readRecordedPublicApplication,
   recoverPlatformAccessResource,
   verifyPublicApplication,
@@ -38,6 +39,30 @@ export function platformAccessHealthTargets(
   return [
     {
       key: `health-dispatch-${createHash('sha256').update(destination).digest('hex').slice(0, 12)}`,
+      destination,
+    },
+  ];
+}
+
+/**
+ * Federation services fetch the workload identity issuer's discovery document
+ * and JWKS anonymously (design record 0107). With company Access on the API
+ * origin, a path-scoped exception keeps exactly that prefix reachable; the API
+ * serves only two read-only documents under it.
+ */
+export function platformAccessWorkloadIdentityTargets(
+  plan: PlatformInstallPlan,
+): ReadonlyArray<{ key: string; destination: string }> {
+  if (
+    !plan.deployment.authentication.accessProtection ||
+    !plan.deployment.capabilities.workloadIdentity
+  ) {
+    return [];
+  }
+  const destination = platformAccessWorkloadIdentityDestination(plan.apiUrl);
+  return [
+    {
+      key: `oidc-api-${createHash('sha256').update(destination).digest('hex').slice(0, 12)}`,
       destination,
     },
   ];
@@ -411,7 +436,7 @@ async function reconcilePlatformAccessHealthChecks(
     policyLabel: string;
     /** An unrecorded application elsewhere already decides this traffic. */
     covered: (app: Record<string, unknown>) => boolean;
-    kind: 'health' | 'health-override' | 'platform';
+    kind: 'health' | 'health-override' | 'platform' | 'oidc';
     missing?: () => Error | undefined;
   }) => {
     const { key, destination, label } = target;
@@ -509,7 +534,11 @@ async function reconcilePlatformAccessHealthChecks(
       );
     }
     // A manually configured or project-managed exact exception is verified without taking ownership.
-    if (!recorded && target.kind === 'health' && matching.length === 1) {
+    if (
+      !recorded &&
+      (target.kind === 'health' || target.kind === 'oidc') &&
+      matching.length === 1
+    ) {
       await verifyPublicApplication(access, matching[0], destination, label, target.policyLabel);
       return;
     }
@@ -591,8 +620,9 @@ async function reconcilePlatformAccessHealthChecks(
   }
   // Each application has its own checkpoint key and name, and every save()
   // serializes the whole in-memory state synchronously, so concurrent
-  // reconciliation cannot lose another key's progress. At most four requests
-  // run at once: one dispatch health path plus the API, proxy and email gateway.
+  // reconciliation cannot lose another key's progress. At most five requests
+  // run at once: one dispatch health path, the workload identity issuer path,
+  // and the API, proxy and email gateway.
   // Wait for all of them, so no checkpoint write lands after the caller handles
   // the first failure.
   // Removed only while it is still exactly what Void created.
@@ -655,6 +685,23 @@ async function reconcilePlatformAccessHealthChecks(
             : undefined,
       });
     }),
+    ...platformAccessWorkloadIdentityTargets(input.plan).map(({ key, destination }) =>
+      ensureApplication({
+        key,
+        destination,
+        policyName: 'Void workload identity issuer',
+        label: 'workload identity issuer exception',
+        policyLabel: 'single Bypass policy for Everyone that Void created',
+        covered: () => false,
+        kind: 'oidc',
+        missing: () =>
+          spec.mode !== 'create'
+            ? new Error(
+                `platform: Configure an Access exception limited to ${destination} with a Bypass policy for Everyone, then resume. The API serves only the public workload identity discovery document and keys there.`,
+              )
+            : undefined,
+      }),
+    ),
     ...publicTargets.map((target) =>
       ensureApplication({
         key: target.key,

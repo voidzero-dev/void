@@ -88,6 +88,13 @@ export type Env = Readonly<{
    * `readSenderDomain` in `email.ts`.
    */
   EMAIL_SENDER_DOMAIN: string;
+
+  /** Workload identity (design record 0107). All three are unset while the feature is off. */
+  WORKLOAD_IDENTITY_ISSUER?: string;
+  WORKLOAD_IDENTITY_KEYS_JSON?: string;
+  WORKLOAD_IDENTITY_ACTIVE_KID?: string;
+  /** Per-project mint limit, keyed by project ID. */
+  WORKLOAD_IDENTITY_RATE_LIMIT?: RateLimit;
 }>;
 
 export type ProxyApiBindings = Pick<Env, 'API' | 'PLATFORM_PROXY_KEY' | 'JWT_SECRET'>;

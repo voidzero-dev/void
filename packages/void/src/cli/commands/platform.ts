@@ -43,6 +43,11 @@ const installFeatureOptions = {
     description:
       'Give each project its own Cloudflare Artifacts namespace. Needs Account → Artifacts → Write on the runtime token',
   },
+  'workload-identity': {
+    type: 'boolean',
+    description:
+      'Issue projects short-lived OIDC tokens for cloud federation. Cannot be turned off',
+  },
 } as const satisfies Record<string, CliOption>;
 
 /** Optional platform features, as `upgrade` and `repair` turn them on for an installation. */
@@ -64,6 +69,11 @@ const installedFeatureOptions = {
     type: 'boolean',
     description:
       'Give each project its own Cloudflare Artifacts namespace; omission keeps the saved setting',
+  },
+  'workload-identity': {
+    type: 'boolean',
+    description:
+      'Issue projects short-lived OIDC tokens; cannot be turned off, omission keeps the saved setting',
   },
 } as const satisfies Record<string, CliOption>;
 

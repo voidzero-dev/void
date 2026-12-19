@@ -459,6 +459,8 @@ export async function preparePlatformAccessSetup(input: {
   ownershipNonce: string;
   login?: { id: string; label: string; requiredGroups?: Array<string> };
   protection: boolean;
+  /** Workload identity is on, so provisioning accepts its issuer exception on the API hostname. */
+  workloadIdentity?: boolean;
   spec?: PlatformAccessSetupSpec;
   client: PlatformCloudflareClient;
   checkpoint: Record<string, string>;
@@ -748,6 +750,7 @@ export async function preparePlatformAccessSetup(input: {
       ...(input.protection
         ? {
             protection: { applicationId: spec.protectionApplicationId },
+            ...(input.workloadIdentity ? { workloadIdentity: true } : {}),
             publicAccess: recordedPublicAccess(
               input.checkpoint,
               input.plan.installationId,

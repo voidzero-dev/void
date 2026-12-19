@@ -36,6 +36,8 @@ export type PlatformCapabilities = Readonly<{
   images?: boolean;
   /** Missing means off. Gives each project an Artifacts namespace per binding. */
   artifacts?: boolean;
+  /** Missing means off. Makes the platform an OIDC issuer of short-lived project tokens. */
+  workloadIdentity?: boolean;
 }>;
 
 export type PlatformControlPlane = Readonly<{

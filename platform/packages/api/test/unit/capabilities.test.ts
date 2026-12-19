@@ -16,6 +16,7 @@ describe('platform capabilities', () => {
       flagship: false,
       images: false,
       artifacts: false,
+      workloadIdentity: false,
     });
   });
 

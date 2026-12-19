@@ -50,6 +50,8 @@ export type PlatformAccessProvisionInput = {
     requiredGroups?: ReadonlyArray<string>;
   };
   protection?: { applicationId?: string };
+  /** Workload identity is on, so its issuer exception on the API hostname is expected (design record 0107). */
+  workloadIdentity?: boolean;
   serviceToken?: { id: string; clientId: string; clientSecret: string };
   /**
    * The public Bypass applications Void created for platform hostnames under
@@ -395,6 +397,11 @@ export async function verifyPublicApplication(
   }
 }
 
+/** The one path on the API hostname that the workload identity issuer exception makes public. */
+export function platformAccessWorkloadIdentityDestination(apiUrl: string): string {
+  return `${new URL(apiUrl).hostname.toLowerCase()}/oidc/.well-known`;
+}
+
 function platformAccessOverlapsOrigin(destination: string, origin: string): boolean {
   const host = destination.split('/')[0];
   const pattern =
@@ -677,6 +684,9 @@ export async function provisionPlatformAccess(
   }> = [];
   if (input.protection) {
     const hostnames = new Set(origins.map((origin) => new URL(origin).hostname));
+    const issuerException = input.workloadIdentity
+      ? platformAccessWorkloadIdentityDestination(input.apiUrl)
+      : undefined;
     const overlaps: Array<string> = [];
     for (const app of inventory) {
       if (
@@ -702,6 +712,9 @@ export async function provisionPlatformAccess(
         (await readRecordedPublicApplication(client, recorded)) === destination
       ) {
         replacedPublicAccess.push({ ...recorded, destination });
+        continue;
+      }
+      if (issuerException && destination === issuerException && !others.length) {
         continue;
       }
       if (platformAccessOverlapsOrigins(app, origins)) {

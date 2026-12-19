@@ -1300,6 +1300,17 @@ export async function runPlatformLifecycleCommand(commandArgs: PlatformArgs): Pr
           ? ''
           : process.env.VOID_PLATFORM_EMAIL_SIGNING_SECRET || '',
       existingEmailEnabled: existing.deployment.capabilities.email,
+      workloadIdentityEnabled: plan.deployment.capabilities.workloadIdentity === true,
+      existingWorkloadIdentityEnabled: existing.deployment.capabilities.workloadIdentity === true,
+      // A saved key set wins on resume, like the email key.
+      workloadIdentityKeysJson:
+        updateExistingWorkers && values.workloadIdentityKeysJson
+          ? ''
+          : process.env.VOID_PLATFORM_WORKLOAD_IDENTITY_KEYS_JSON || '',
+      workloadIdentityActiveKid:
+        updateExistingWorkers && values.workloadIdentityKeysJson
+          ? ''
+          : process.env.VOID_PLATFORM_WORKLOAD_IDENTITY_ACTIVE_KID || '',
       githubClientId: checkpointValue(githubClientId),
       githubClientSecret: checkpointValue(githubClientSecret),
       r2AccessKeyId: checkpointValue(r2AccessKeyId),

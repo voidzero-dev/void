@@ -154,6 +154,46 @@ describe('Cloudflare Access provisioning', () => {
     expect(saved?.resources['service-token']?.clientSecret).toBe('service-secret');
   });
 
+  it('creates protection beside the workload identity issuer exception, and only that path', async () => {
+    const issuerException = {
+      id: 'oidc-exception',
+      name: 'oidc-exception',
+      type: 'self_hosted',
+      domain: 'api.example.com/oidc/.well-known',
+      policies: [{ decision: 'bypass', include: [{ everyone: {} }] }],
+    };
+    const refused = fixture();
+    refused.apps.set(issuerException.id, issuerException);
+    await expect(
+      provisionPlatformAccess(refused.client, { ...base, protection: {} }, fresh(), () => {}),
+    ).rejects.toThrow('overlap a platform endpoint: oidc-exception (oidc-exception)');
+
+    const wider = fixture();
+    wider.apps.set(issuerException.id, { ...issuerException, domain: 'api.example.com/oidc' });
+    await expect(
+      provisionPlatformAccess(
+        wider.client,
+        { ...base, protection: {}, workloadIdentity: true },
+        fresh(),
+        () => {},
+      ),
+    ).rejects.toThrow('overlap a platform endpoint: oidc-exception (oidc-exception)');
+
+    const env = fixture();
+    env.apps.set(issuerException.id, issuerException);
+    const result = await provisionPlatformAccess(
+      env.client,
+      { ...base, protection: {}, workloadIdentity: true },
+      fresh(),
+      () => {},
+    );
+    expect(result.protection?.applications.map((app) => app.origin)).toEqual([
+      base.apiUrl,
+      base.proxyUrl,
+    ]);
+    expect(env.apps.get(issuerException.id)).toEqual(issuerException);
+  });
+
   it('creates the service token on resume after Cloudflare rejected the first create', async () => {
     const env = fixture();
     let state = fresh();

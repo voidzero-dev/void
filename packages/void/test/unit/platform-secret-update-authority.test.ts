@@ -85,6 +85,34 @@ describe('platform Worker secret update authority', () => {
     ).not.toThrow();
   });
 
+  it('requires the workload identity keys in a complete replacement only while that is on', () => {
+    const manifest = manifestWithSteps([
+      { key: 'worker-secret-updates:1:pending', resultHash: 'intent-a' },
+      { key: 'worker-cutover:1:restored', resultHash: 'restored' },
+    ]);
+
+    expect(() =>
+      assertPlatformWorkerSecretUpdateAuthority({
+        explicitUpdates: completeReplacement,
+        manifest,
+        requiresEmailSigningSecret: false,
+        requiresWorkloadIdentityKeys: true,
+      }),
+    ).toThrow('owned by another encrypted recovery checkpoint');
+    expect(() =>
+      assertPlatformWorkerSecretUpdateAuthority({
+        explicitUpdates: {
+          ...completeReplacement,
+          WORKLOAD_IDENTITY_ACTIVE_KID: 'k2',
+          WORKLOAD_IDENTITY_KEYS_JSON: '{"k2":{}}',
+        },
+        manifest,
+        requiresEmailSigningSecret: false,
+        requiresWorkloadIdentityKeys: true,
+      }),
+    ).not.toThrow();
+  });
+
   it('allows a complete replacement from another host', () => {
     const manifest = manifestWithSteps([
       { key: 'worker-secret-updates:1:pending', resultHash: 'intent-a' },

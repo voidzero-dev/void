@@ -25,6 +25,7 @@ const base = {
     flagship: false,
     images: false,
     artifacts: false,
+    workloadIdentity: false,
   },
 };
 const modern = {

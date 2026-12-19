@@ -222,6 +222,28 @@ describe('platform usage queue bindings', () => {
     }
   });
 
+  it('gives the API and proxy the same workload identity issuer only when enabled', () => {
+    for (const worker of ['api', 'proxy'] as const) {
+      expect(workerConfigs()[worker].vars).not.toHaveProperty('WORKLOAD_IDENTITY_ISSUER');
+    }
+    const enabled = workerConfigs({
+      deployment: createPlatformDeploymentManifest({
+        ...deploymentInput,
+        capabilities: { workloadIdentity: true },
+      }),
+    });
+    const api = enabled.api.vars as Record<string, string>;
+    const proxy = enabled.proxy.vars as Record<string, string>;
+    expect(api.WORKLOAD_IDENTITY_ISSUER).toMatch(/^https:\/\/[^/]+\/oidc$/);
+    expect(proxy.WORKLOAD_IDENTITY_ISSUER).toBe(api.WORKLOAD_IDENTITY_ISSUER);
+    expect(new URL(api.WORKLOAD_IDENTITY_ISSUER).origin).toBe(
+      new URL(api.AUTH_REDIRECT_URI).origin,
+    );
+    for (const worker of ['dispatch', 'tail', 'emailGateway'] as const) {
+      expect(enabled[worker].vars ?? {}).not.toHaveProperty('WORKLOAD_IDENTITY_ISSUER');
+    }
+  });
+
   it('rate limits Browser Run Quick Actions per project in the proxy', () => {
     const configs = workerConfigs();
 
@@ -231,6 +253,11 @@ describe('platform usage queue bindings', () => {
         name: 'BROWSER_RATE_LIMIT_FREE',
         namespace_id: '7211',
         simple: { limit: 1, period: 10 },
+      },
+      {
+        name: 'WORKLOAD_IDENTITY_RATE_LIMIT',
+        namespace_id: '7221',
+        simple: { limit: 60, period: 60 },
       },
     ]);
   });

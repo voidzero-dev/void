@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 import {
   ensurePlatformAccessHealthChecks,
   platformAccessHealthTargets,
+  platformAccessWorkloadIdentityTargets,
   platformPublicAccessTargets,
   platformRetiredPublicAccess,
   verifyPlatformAccessHealthChecks,
@@ -416,6 +417,74 @@ describe('protected platform health checks', () => {
     env.calls.length = 0;
     await expect(ensurePlatformAccessHealthChecks(input)).rejects.toThrow('Access policy');
     expect(env.apps.get(String(original.id))).toEqual(original);
+    expect(env.calls.every((call) => call.method === 'GET')).toBe(true);
+  });
+
+  it('opens only the workload identity issuer path on the protected API, and reuses it', async () => {
+    const { env, input } = fixture();
+    const deployment = createPlatformDeploymentManifest({
+      ...input.plan.deployment,
+      capabilities: { ...input.plan.deployment.capabilities, workloadIdentity: true },
+    });
+    const enabled = { ...input, plan: { ...input.plan, deployment } };
+    const [target] = platformAccessWorkloadIdentityTargets(enabled.plan);
+    expect(target.destination).toBe('api.example.com/oidc/.well-known');
+
+    await ensurePlatformAccessHealthChecks(enabled);
+    const issuer = [...env.apps.values()].find((app) => app.domain === target.destination);
+    expect(issuer).toMatchObject({
+      type: 'self_hosted',
+      destinations: [{ type: 'public', uri: 'api.example.com/oidc/.well-known' }],
+      policies: [
+        {
+          name: 'Void workload identity issuer',
+          decision: 'bypass',
+          precedence: 1,
+          include: [{ everyone: {} }],
+        },
+      ],
+    });
+    expect(
+      JSON.parse(input.checkpoint.accessHealthProvisioningJson).resources[target.key],
+    ).toMatchObject({ id: issuer?.id, pending: false });
+    // The health exception plus the issuer exception, and nothing on resume.
+    expect(env.calls.filter((call) => call.method === 'POST')).toHaveLength(2);
+    await ensurePlatformAccessHealthChecks(enabled);
+    expect(env.calls.filter((call) => call.method === 'POST')).toHaveLength(2);
+  });
+
+  it('needs no issuer exception without company protection or without the feature', () => {
+    const { input } = fixture();
+    expect(platformAccessWorkloadIdentityTargets(input.plan)).toEqual([]);
+    const unprotected = createPlatformDeploymentManifest({
+      ...input.plan.deployment,
+      authentication: { providers: ['github'] },
+      capabilities: { ...input.plan.deployment.capabilities, workloadIdentity: true },
+    });
+    expect(
+      platformAccessWorkloadIdentityTargets({ ...input.plan, deployment: unprotected }),
+    ).toEqual([]);
+  });
+
+  it('asks the operator for the issuer exception when they manage Access themselves', async () => {
+    const { env, input } = fixture();
+    const deployment = createPlatformDeploymentManifest({
+      ...input.plan.deployment,
+      capabilities: { ...input.plan.deployment.capabilities, workloadIdentity: true },
+    });
+    const destination = platformAccessHealthTargets(input.plan)[0].destination;
+    env.apps.set('operator-health', {
+      id: 'operator-health',
+      name: 'Operator health',
+      type: 'self_hosted',
+      domain: destination,
+      destinations: [{ type: 'public', uri: destination }],
+      policies: [{ decision: 'bypass', include: [{ everyone: {} }] }],
+    });
+    input.checkpoint.accessSetupSpecJson = JSON.stringify({ mode: 'existing' });
+    await expect(
+      ensurePlatformAccessHealthChecks({ ...input, plan: { ...input.plan, deployment } }),
+    ).rejects.toThrow('Configure an Access exception limited to api.example.com/oidc/.well-known');
     expect(env.calls.every((call) => call.method === 'GET')).toBe(true);
   });
 

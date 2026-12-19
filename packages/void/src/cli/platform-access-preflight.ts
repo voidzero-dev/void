@@ -7,6 +7,7 @@ import {
   platformAccessNonce,
   platformAccessOverlapsOrigins,
   platformAccessPublicDestinations,
+  platformAccessWorkloadIdentityDestination,
   verifyPlatformAccessApplication,
 } from './platform-access-provision.ts';
 import type { PlatformAccessCheckpoint } from './platform-access-provision.ts';
@@ -122,8 +123,20 @@ export async function verifyInstalledPlatformAccessProtection(input: {
       'platform: Access audiences and complete origin coverage must match the active platform protection. Restore the current Access checkpoint or repair its applications.',
     );
   }
+  // Workload identity makes exactly its issuer's discovery path public (design record 0107).
+  const issuerException = input.manifest.deployment.capabilities.workloadIdentity
+    ? platformAccessWorkloadIdentityDestination(input.plan.apiUrl)
+    : undefined;
   for (const other of await access.list('apps')) {
     if (other.id === app.id) {
+      continue;
+    }
+    const destinations = platformAccessPublicDestinations(other);
+    if (
+      issuerException &&
+      destinations.length > 0 &&
+      destinations.every((destination) => destination === issuerException)
+    ) {
       continue;
     }
     if (platformAccessOverlapsOrigins(other, origins)) {

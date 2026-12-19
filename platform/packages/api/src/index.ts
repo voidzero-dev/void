@@ -144,6 +144,7 @@ import secrets from './routes/secrets.ts';
 import securityPageRoutes from './routes/security-page.ts';
 import { projectUsage, accountUsage } from './routes/usage.ts';
 import { webhookRoutes } from './routes/webhooks.ts';
+import workloadIdentityRoutes from './routes/workload-identity.ts';
 import { domainRouteKey } from './routing.ts';
 import { SandboxConcurrencyCounter } from './sandbox-concurrency-counter.ts';
 import { SandboxControl } from './sandbox-control.ts';
@@ -622,6 +623,7 @@ const app = new Hono<ApiEnv>()
   .route('/', platformBootstrapRoutes)
   .route('/auth', auth)
   .get('/.well-known/oauth-authorization-server', oauthMetadata)
+  .route('/oidc', workloadIdentityRoutes)
   .route('/oauth', oauth)
   .route('/auth', oidcRoutes)
   .route('/internal/revalidate', internalRevalidate)

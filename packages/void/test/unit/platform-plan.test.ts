@@ -671,6 +671,62 @@ describe('platform installation planning', () => {
     expect(later.deployment.capabilities.artifacts).toBe(true);
     expect(later.deployment.schemaVersion).toBe(11);
   });
+  it('turns workload identity on for an existing installation and keeps it on', async () => {
+    const existing = manifestFor(
+      await createPlatformInstallPlan(client(), input, null),
+      '2026-09-17T00:00:00.000Z',
+    );
+    expect(existing.deployment.capabilities.workloadIdentity).toBe(false);
+
+    const enabled = await createPlatformInstallPlan(
+      client(),
+      { ...input, features: { workloadIdentity: true } },
+      existing,
+    );
+    expect(enabled.deployment.capabilities.workloadIdentity).toBe(true);
+    expect(enabled.deployment.schemaVersion).toBe(12);
+
+    const later = await createPlatformInstallPlan(
+      client(),
+      input,
+      manifestFor(enabled, '2026-09-18T00:00:00.000Z'),
+    );
+    expect(later.deployment.capabilities.workloadIdentity).toBe(true);
+    expect(later.deployment.schemaVersion).toBe(12);
+  });
+
+  it('previews turning workload identity on, and an issuer change from a new API hostname', async () => {
+    const off = await createPlatformInstallPlan(client(), input, null);
+    const on = await createPlatformInstallPlan(
+      client(),
+      { ...input, features: { workloadIdentity: true } },
+      manifestFor(off, '2026-09-17T00:00:00.000Z'),
+    );
+    const issuer = `${new URL(on.apiUrl).origin}/oidc`;
+    const turningOn = stripVTControlCharacters(formatPlatformInstallPlan(on, off.deployment));
+    expect(turningOn).toContain(`Workload identity: Turning on, issuer ${issuer}`);
+    expect(turningOn).toContain('cannot be turned off');
+    expect(stripVTControlCharacters(formatPlatformInstallPlan(off, off.deployment))).not.toContain(
+      'Workload identity',
+    );
+    const unchanged = stripVTControlCharacters(formatPlatformInstallPlan(on, on.deployment));
+    expect(unchanged).toContain(`Workload identity: On, issuer ${issuer}`);
+    expect(unchanged).not.toContain('cannot be turned off');
+
+    const moved = {
+      ...on,
+      apiUrl: 'https://platform.example.app',
+      deployment: {
+        ...on.deployment,
+        controlPlane: { ...on.deployment.controlPlane, apiHostname: 'platform.example.app' },
+      },
+    };
+    const changed = stripVTControlCharacters(formatPlatformInstallPlan(moved, on.deployment));
+    expect(changed).toContain(
+      `Workload identity issuer: https://platform.example.app/oidc (was ${issuer})`,
+    );
+    expect(changed).toContain('must trust the new issuer');
+  });
 
   it('canonicalizes a trailing-dot sender domain before fresh-install resume checks', async () => {
     const configuredInput = {

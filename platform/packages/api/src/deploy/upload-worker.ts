@@ -82,6 +82,7 @@ import type {
   UploadWatchdog,
   WorkerModule,
 } from '../worker-upload.ts';
+import { workloadIdentityBindingIssuer } from '../workload-identity.ts';
 import { ASSET_PACK_MAX_BYTES, assetPackKey, readAssetPack, writeAssetPack } from './asset-pack.ts';
 import {
   buildWebSocketUploadBindings,
@@ -372,6 +373,7 @@ export async function uploadDeploymentWorker(input: {
       emailSenderDomain: context.env.EMAIL_SENDER_DOMAIN,
       storageLocationHint: context.env.R2_LOCATION_HINT,
       deploymentId: deployment.id,
+      workloadIdentityIssuer: workloadIdentityBindingIssuer(context.env),
     },
   );
   await assertDeploymentCanProceed(context.get('db'), deployment.id, projectId);

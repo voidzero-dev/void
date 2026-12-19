@@ -1573,6 +1573,47 @@ async function readRemoteOwnership(
   return null;
 }
 
+/** The issuer the platform Workers get, as `createPlatformWorkerConfigs` derives it. */
+function workloadIdentityIssuer(apiUrl: string): string {
+  return `${new URL(apiUrl).origin}/oidc`;
+}
+
+/**
+ * Turning workload identity on is permanent, and a new API hostname moves its issuer, which
+ * relying parties outside the platform trust by URL.
+ */
+function workloadIdentityPlanLines(
+  plan: PlatformInstallPlan,
+  previous: PlatformDeploymentManifest | undefined,
+): Array<string> {
+  if (!plan.deployment.capabilities.workloadIdentity) {
+    return [];
+  }
+  const issuer = workloadIdentityIssuer(plan.apiUrl);
+  if (!previous?.capabilities.workloadIdentity) {
+    return [
+      `${pc.bold('Workload identity:')} Turning on, issuer ${issuer}`,
+      pc.yellow(
+        'Workload identity cannot be turned off once on. Projects get tokens at their next deploy.',
+      ),
+    ];
+  }
+  const previousIssuer = workloadIdentityIssuer(
+    previous.controlPlane.apiHostname
+      ? `https://${previous.controlPlane.apiHostname}`
+      : `https://${previous.resources.apiWorker}.${plan.workersSubdomain}.workers.dev`,
+  );
+  if (previousIssuer === issuer) {
+    return [`${pc.bold('Workload identity:')} On, issuer ${issuer}`];
+  }
+  return [
+    `${pc.bold('Workload identity issuer:')} ${issuer} (was ${previousIssuer})`,
+    pc.yellow(
+      'Cloud providers and other relying parties must trust the new issuer. Tokens issued before the upgrade are refused until they expire, within 15 minutes.',
+    ),
+  ];
+}
+
 /**
  * Apps can set cookies for their zone and, while their workers.dev URLs exist, for the account's
  * workers.dev subdomain. Browsers treat every host there as the same site. Warn when the API or
@@ -1655,6 +1696,7 @@ export function formatPlatformInstallPlan(
             : []),
         ]
       : []),
+    ...workloadIdentityPlanLines(plan, previous),
     ...(plan.deployment.storageLocationHint || previous?.storageLocationHint
       ? [`${pc.bold('New bucket location:')} ${plan.deployment.storageLocationHint ?? 'automatic'}`]
       : []),
