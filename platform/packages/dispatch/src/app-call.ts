@@ -183,6 +183,8 @@ export async function deliverAppCall(
   // `new URL(pathname, base)` would read `//host/...` as a host and deliver another path.
   const target = new URL(request.url);
   target.protocol = 'https:';
+  // Setting `host` without a port keeps the caller's, so clear it first.
+  target.port = '';
   target.host = platformProjectHostname(
     { id: routing.projectId, slug: props.target.slug },
     readPlatformApplication(env),
