@@ -13,7 +13,7 @@ import { PAGES_BUILD_ID_DEFINE } from './build-id.ts';
 import {
   appSetsCodeSplitting,
   firstLoadChunkGroups,
-  orderLayoutStyles,
+  orderStyles,
   recordClientEntryGraph,
 } from './first-load-chunks.ts';
 import type { ClientEntryGraph, PagesClientEntries } from './first-load-chunks.ts';
@@ -415,6 +415,7 @@ export function createPagesPlugin(pagesDir: string, options: CreatePagesPluginOp
     otherEntriesLoad: new Set(),
     otherEntriesLazy: new Set(),
     layoutGroups: new Map(),
+    styleOrders: new Map(),
   };
   // The client build's entries that belong to the Pages client, so `common` leaves them out.
   let pagesClientEntries: PagesClientEntries = { client: '\0' + CLIENT_ENTRY_ID };
@@ -490,7 +491,7 @@ export function createPagesPlugin(pagesDir: string, options: CreatePagesPluginOp
     // Runs before Vite's own output plugins, which write the manifest and the preload lists.
     generateBundle(_, bundle) {
       if (this.environment.config.consumer === 'client' && groupsFirstLoad) {
-        orderLayoutStyles(bundle, pagesClientEntries.rootLayout, clientEntryGraph);
+        orderStyles(bundle, clientEntryGraph);
       }
     },
 

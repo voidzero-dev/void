@@ -35,6 +35,7 @@ function recordGraph(
     otherEntriesLoad: new Set(),
     otherEntriesLazy: new Set(),
     layoutGroups: new Map(),
+    styleOrders: new Map(),
   };
   recordClientEntryGraph(
     {

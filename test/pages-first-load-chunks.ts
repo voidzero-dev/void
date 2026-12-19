@@ -210,7 +210,18 @@ export function definePagesFirstLoadChunksTest(app: PagesFirstLoadApp): void {
       };
       await writeFiles(root, sharedModulesApp(app, false));
       const everyPageInside = await load(await build(root), 'index');
-      const layoutStyles = ['reset', 'nav', 'button', 'menu', 'field', 'badge', 'app', 'last'];
+      const layoutStyles = [
+        'reset',
+        'nav',
+        'button',
+        'menu',
+        'field',
+        'badge',
+        'app',
+        'last',
+        'theme',
+        'brand',
+      ];
       expect(everyPageInside.styles).toEqual(layoutStyles);
 
       await writeFiles(root, sharedModulesApp(app, true));
@@ -226,11 +237,16 @@ export function definePagesFirstLoadChunksTest(app: PagesFirstLoadApp): void {
       expect(withoutStyles(home.scripts)).toBeLessThan(withoutStyles(everyPageInside.scripts) + 8);
       expect(home.styles).toEqual(layoutStyles);
 
-      // Pages outside load what they import, and nothing else of the layout's.
+      // Pages outside load what they import, and nothing else of the layout's. Shared stylesheets
+      // apply in the page's own import order, after those that only the page or its layout imports,
+      // which every page links first.
       const login = await load(out, 'login');
       expect(login.styles).toEqual(['bare', 'app', 'login', 'button', 'field']);
       expect(login.code).toContain('button-marker');
       expect(login.code).not.toMatch(/(nav|menu|m7)-marker/);
+      // Not `kit-two`, which the package's index also exports, nor the lazy `menu-lazy`.
+      const signup = await load(out, 'signup');
+      expect(signup.styles).toEqual(['kit-one', 'brand', 'button', 'badge', 'field', 'theme']);
       const landing = await load(out, 'landing');
       expect(landing.styles).toEqual(['badge']);
       expect(landing.code).toContain('badge-marker');
@@ -267,8 +283,8 @@ const styleMarkers = (css: string) =>
 
 /**
  * An app whose pages share modules in many combinations, all of them imported by the root layout,
- * so Rolldown's default splitting makes a chunk for nearly every module. `login` and `landing`
- * render inside the root layout, or outside it when `optOut` is set.
+ * so Rolldown's default splitting makes a chunk for nearly every module. `login`, `signup` and
+ * `landing` render inside the root layout, or outside it when `optOut` is set.
  */
 function sharedModulesApp(app: PagesFirstLoadApp, optOut: boolean): Record<string, string> {
   const page = (name: string) => `pages/${name}.${app.extension}`;
@@ -286,6 +302,16 @@ const text = [${names.map((name) => `${name}()`).join(', ')}].join(' ');`;
     'src/badge.css': css('badge'),
     'src/app.css': css('app'),
     'src/last.css': css('last'),
+    'src/kit/one.css': css('kit-one'),
+    'src/kit/two.css': css('kit-two'),
+    'src/kit/package.json': JSON.stringify({ sideEffects: ['*.css'] }),
+    'src/kit/one.js':
+      "import './one.css';\nexport const one = () => 'kit-one' + globalThis.name;\n",
+    'src/kit/two.js':
+      "import './two.css';\nexport const two = () => 'kit-two' + globalThis.name;\n",
+    'src/kit/index.js': "export { one } from './one.js';\nexport { two } from './two.js';\n",
+    'src/theme.css': css('theme'),
+    'src/brand.css': css('brand'),
     'src/icon.ts': "export const icon = () => 'icon-marker' + globalThis.name;\n",
     'src/nav.ts': `import './nav.css';
 import { icon } from './icon';
@@ -295,6 +321,8 @@ export const nav = () => 'nav-marker' + icon();
 import { icon } from './icon';
 export const button = () => 'button-marker' + icon();
 `,
+    'src/menu-lazy.ts': "import './menu-lazy.css';\nexport const menuLazy = 'menu-lazy';\n",
+    'src/menu-lazy.css': css('menu-lazy'),
     'src/menu.ts':
       "import './menu.css';\nexport const menu = () => 'menu-marker' + globalThis.name;\n",
     'src/field.ts':
@@ -311,6 +339,8 @@ import { field } from '../src/field';
 import { badge } from '../src/badge';
 import '../src/app.css';
 import '../src/last.css';
+import '../src/theme.css';
+import '../src/brand.css';
 ${uses(modules)}
 console.log(nav(), button(), menu(), field(), badge());`),
     'pages/_layouts/bare.css': css('bare'),
@@ -321,6 +351,18 @@ const text = 'bare';`),
     [page('login')]: app.component(
       `import './login.css';\n${uses(['button', 'field', 'm3'])}`,
       optOut ? "'!bare'" : undefined,
+    ),
+    // Shares with both other pages outside, and imports two stylesheets in the opposite order.
+    [page('signup')]: app.component(
+      `import '../src/brand.css';
+import { button } from '../src/button';
+import { badge } from '../src/badge';
+import { field } from '../src/field';
+import '../src/theme.css';
+import { one } from '../src/kit/index.js';
+const text = button() + badge() + field() + one();
+globalThis.openMenu = () => import('../src/menu-lazy');`,
+      optOut ? 'false' : undefined,
     ),
     [page('landing')]: app.component(uses(['badge', 'm5']), optOut ? 'false' : undefined),
   };

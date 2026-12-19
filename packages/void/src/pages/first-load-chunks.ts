@@ -41,6 +41,11 @@ export type ClientEntryGraph = {
    * loads the module too, `-layout` when none does. Otherwise empty.
    */
   layoutGroups: Map<string, string>;
+  /**
+   * The stylesheets of the root layout, and of each page and layout outside it, in the order they
+   * apply. Recorded with `layoutGroups`.
+   */
+  styleOrders: Map<string, Array<string>>;
 };
 
 type ModuleGraphContext = {
@@ -95,6 +100,7 @@ export function recordClientEntryGraph(
   graph.otherEntriesLoad.clear();
   graph.otherEntriesLazy.clear();
   graph.layoutGroups.clear();
+  graph.styleOrders.clear();
   for (const id of context.getModuleIds()) {
     if (context.getModuleInfo(id)?.isEntry) {
       graph.entries.add(id);
@@ -118,7 +124,8 @@ export function recordClientEntryGraph(
   for (const id of lazy) {
     visitStaticImports(context, [id], graph.otherEntriesLazy, lazy);
   }
-  if (pages.insideRootLayout) {
+  if (pages.rootLayout && pages.insideRootLayout) {
+    graph.styleOrders.set(pages.rootLayout, [...graph.pagesLoad].filter(isStylesheet));
     recordLayoutGroups(context, pages.client, pages.insideRootLayout, everyPageLoads, graph);
   }
 }
@@ -155,6 +162,7 @@ function recordLayoutGroups(
     for (const id of loads) {
       loadedBy.get(id)?.push(index);
     }
+    graph.styleOrders.set(root, [...loads].filter(isStylesheet));
   }
   const loadersOf = (id: string) => loadedBy.get(id) ?? [];
 
@@ -181,19 +189,26 @@ function recordLayoutGroups(
     [...loaderSets].map((set, index) => [set, String(index + 1).padStart(3, '0')]),
   );
 
-  // Stylesheets apply in the order their files load. A file holds stylesheets that run one after
-  // another and that the same pages load, so the files keep the layout's import order.
+  // Stylesheets apply in the order their files load. A file only holds stylesheets that follow one
+  // another in the layout and on every page outside that loads them, so each keeps its own order.
+  const followers = [...graph.styleOrders.values()].map((styles) => {
+    const shared = styles.filter((id) => loadedBy.has(id));
+    return new Map(shared.map((id, index) => [id, shared[index + 1]]));
+  });
   let styleFile = 0;
-  let previous: string | undefined;
+  let previous = '';
   for (const id of layoutLoads) {
     const loaders = String(loadersOf(id));
     const suffix = loaders === '' ? '-layout' : '-shared';
     if (isStylesheet(id)) {
-      const consumers = `${loaders}|${graph.otherEntriesLoad.has(id)}`;
-      if (consumers !== previous) {
-        previous = consumers;
+      const joinsPrevious =
+        String(loadersOf(previous)) === loaders &&
+        graph.otherEntriesLoad.has(previous) === graph.otherEntriesLoad.has(id) &&
+        followers.every((next) => !next.has(id) || next.get(previous) === id);
+      if (!joinsPrevious) {
         styleFile++;
       }
+      previous = id;
       graph.layoutGroups.set(id, `${suffix}-${styleFile}`);
     } else {
       const set = suffix === '-shared' && bringsStyles.has(id) && loaderSetNumbers.get(loaders);
@@ -203,32 +218,37 @@ function recordLayoutGroups(
 }
 
 /**
- * Lists the stylesheet files of the root layout first among its imports, in the order they
- * apply. The page's HTML and Vite's preload both link stylesheets in the order they meet them on
- * a walk of these imports, and a script file can bring in a later one early.
+ * Lists the files that hold stylesheets first among the imports of the root layout, and of each
+ * page and layout outside it, in the order they apply. The page's HTML and Vite's preload both
+ * link stylesheets in the order they meet them on a walk of these imports, and a script file can
+ * bring in a later one early.
  */
-export function orderLayoutStyles(
-  bundle: Rolldown.OutputBundle,
-  rootLayout: string | undefined,
-  graph: ClientEntryGraph,
-): void {
-  const order = new Map([...graph.layoutGroups.keys()].map((id, index) => [id, index]));
+export function orderStyles(bundle: Rolldown.OutputBundle, graph: ClientEntryGraph): void {
   const chunks = Object.values(bundle).filter((output) => output.type === 'chunk');
-  const layout = chunks.find((chunk) => chunk.facadeModuleId === rootLayout);
-  if (order.size === 0 || !layout) {
-    return;
+  const fileOf = new Map(
+    chunks.flatMap((chunk) =>
+      chunk.moduleIds.filter(isStylesheet).map((id): [string, string] => [id, chunk.fileName]),
+    ),
+  );
+  for (const chunk of chunks) {
+    const styles = chunk.facadeModuleId && graph.styleOrders.get(chunk.facadeModuleId);
+    if (!styles) {
+      continue;
+    }
+    // The recorded order follows the import graph. Only list what the build kept and loads with
+    // this chunk, not a stylesheet that tree shaking dropped or a lazy component brings later.
+    const loads = new Set(chunk.imports);
+    for (const file of loads) {
+      const output = bundle[file];
+      if (output?.type === 'chunk') {
+        for (const imported of output.imports) {
+          loads.add(imported);
+        }
+      }
+    }
+    const files = styles.flatMap((id) => fileOf.get(id) ?? []).filter((file) => loads.has(file));
+    chunk.imports = [...new Set([...files, ...chunk.imports])];
   }
-  const styles = chunks
-    .flatMap((chunk) => {
-      // A stylesheet file holds a run of neighbours, so any of them gives its place.
-      const place = order.get(
-        chunk.moduleIds.find((id) => isStylesheet(id) && order.has(id)) ?? '',
-      );
-      return place === undefined ? [] : [{ file: chunk.fileName, place }];
-    })
-    .sort((a, b) => a.place - b.place)
-    .map((style) => style.file);
-  layout.imports = [...new Set([...styles, ...layout.imports])];
 }
 
 /** Whether the app chose how its client output splits, so Void adds no groups. */
