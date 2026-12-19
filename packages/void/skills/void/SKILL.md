@@ -30,6 +30,8 @@ Choose the relevant page under that docs root.
   `cloudflare.ai_search_namespaces` and open indexes with `openSearchInstance()` from
   `void/ai-search`. Keep `$in` filters to 40 values: above that a hybrid search silently drops
   its keyword matches. Check results against the database before showing private content.
+- To limit how often a user can call a route, read `guide/rate-limiting.md`. Declare
+  `cloudflare.ratelimits` and call `limit({ key })`. It works on Cloudflare and Void platforms.
 - For per-request state, read `guide/request-state.md`. Use `requestLocal()` from `void`, not
   `authContext` or a new `AsyncLocalStorage`.
 - For work a response shouldn't wait for, use `waitUntil()` from `void`, which works on every

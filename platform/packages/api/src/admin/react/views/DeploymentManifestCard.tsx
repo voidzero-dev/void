@@ -23,12 +23,14 @@ export function DeploymentManifestCard({
                 <TableRow key={type}>
                   <TableHeaderCell>{type.toUpperCase()}</TableHeaderCell>
                   <TableCell>
-                    {value.map((name: string, index: number) => (
-                      <span key={name}>
-                        {index > 0 && ', '}
-                        <code>{name}</code>
-                      </span>
-                    ))}
+                    {value
+                      .map((entry) => (typeof entry === 'string' ? entry : entry.name))
+                      .map((name, index) => (
+                        <span key={name}>
+                          {index > 0 && ', '}
+                          <code>{name}</code>
+                        </span>
+                      ))}
                   </TableCell>
                 </TableRow>
               ) : value === true ? (

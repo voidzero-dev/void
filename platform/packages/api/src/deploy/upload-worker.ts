@@ -91,6 +91,7 @@ import {
 } from './durable-bindings.ts';
 import { assertDeploymentCanProceed } from './guards.ts';
 import { isCfAssetPlainText } from './migrations.ts';
+import { rateLimitUploadBindings } from './rate-limits.ts';
 import { StaticAssetDisappearedError, attachServingStoreMetadata } from './serving-assets.ts';
 import {
   DEFAULT_TAIL_SERVICE_NAME,
@@ -618,6 +619,7 @@ export async function uploadDeploymentWorker(input: {
     ...workerBindings.map((binding) => binding.name),
     ...(manifest.workflows ?? []).map((binding) => binding.bindingName),
     ...(manifest.bindings.versionMetadata ? [manifest.bindings.versionMetadata] : []),
+    ...(manifest.bindings.rateLimits ?? []).map((binding) => binding.name),
   ];
   const shadowedBindings = applicationBindings.filter((name) => secretNames.has(name));
   if (shadowedBindings.length > 0) {
@@ -720,6 +722,7 @@ export async function uploadDeploymentWorker(input: {
     ...(manifest.bindings.versionMetadata
       ? [{ name: manifest.bindings.versionMetadata, type: 'version_metadata' as const }]
       : []),
+    ...rateLimitUploadBindings(projectId, manifest.bindings.rateLimits),
   ];
 
   if (!manifest.compatibilityDate) {

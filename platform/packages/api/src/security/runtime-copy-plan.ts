@@ -8,12 +8,15 @@
  *   platform proxy          PlatformStub (AI, email, revalidation answer a stub)
  *   project secrets         fake values; text vars whose name looks secret too
  *   other text vars         kept
+ *   rate limiters           the same limits, with counts of their own
  *   hyperdrive, artifacts,  left out (named in `dropped`)
  *   AI Search, sandbox,
  *   assets, cron, consumers
  */
+import type { CloudflareWorkerBinding } from '@void/deploy-cloudflare/api';
 import { createDeployIntent, FLAGS_BINDING, isWorkerManifestWithFlags } from '@void/deploy-core';
 import type { SecurityEngine } from '@void/platform/security-models';
+import { rateLimitUploadBindings } from '../deploy/rate-limits.ts';
 import type { DeployManifest } from '../types.ts';
 import { runtimeCopyStoreName } from './runtime-copy-names.ts';
 import { COPY_ENTRY_MODULE_NAME } from './runtime-copy-sources.ts';
@@ -44,6 +47,7 @@ export type SecurityCopyPlan = Readonly<{
   durableObjects: ReadonlyArray<Readonly<{ binding: string; className: string }>>;
   queues: ReadonlyArray<string>;
   vars: ReadonlyArray<Readonly<{ name: string; value: string }>>;
+  rateLimits: ReadonlyArray<CloudflareWorkerBinding>;
   fakes: ReadonlyArray<string>;
   dropped: ReadonlyArray<string>;
   mainModule: string;
@@ -180,6 +184,8 @@ export function planSecurityRuntimeCopy(
     durableObjects: [...durableObjects].map(([binding, className]) => ({ binding, className })),
     queues,
     vars,
+    // A scan must not use up the live app's limits.
+    rateLimits: rateLimitUploadBindings(options.script, manifest.bindings?.rateLimits),
     fakes: [...fakes].sort(),
     dropped: [...dropped, 'assets'],
     mainModule: manifest.workerMain ?? 'index.js',
@@ -238,6 +244,7 @@ export function securityRuntimeCopyMetadata(
   for (const { name, value } of plan.vars) {
     bindings.push({ type: 'plain_text', name, text: value });
   }
+  bindings.push(...plan.rateLimits);
   for (const name of plan.fakes) {
     bindings.push({ type: 'secret_text', name, text: ids.fakes.get(name) ?? '' });
   }

@@ -463,6 +463,7 @@ export type PlatformCapability =
   | 'artifacts'
   | 'browserRun'
   | 'images'
+  | 'rateLimits'
   | 'workersAi'
   | 'workerSettings';
 

@@ -7,7 +7,9 @@
  * the manifest and silently ignore the field. The new version makes that
  * platform reject the deployment instead.
  */
-export const SUPPORTED_MANIFEST_VERSIONS: ReadonlyArray<number> = [3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+export const SUPPORTED_MANIFEST_VERSIONS: ReadonlyArray<number> = [
+  3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13,
+];
 
 /** The first version that can declare custom Durable Objects. */
 export const DURABLE_OBJECTS_MANIFEST_VERSION = 4;
@@ -38,6 +40,9 @@ export const ARTIFACTS_MANIFEST_VERSION = 11;
 
 /** The first version that provisions a per-project AI Search namespace. */
 export const AI_SEARCH_MANIFEST_VERSION = 12;
+
+/** The first version that binds rate limiters. */
+export const RATE_LIMITS_MANIFEST_VERSION = 13;
 
 export function isSupportedManifestVersion(version: unknown): version is number {
   return typeof version === 'number' && SUPPORTED_MANIFEST_VERSIONS.includes(version);
