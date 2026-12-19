@@ -24,7 +24,6 @@ import {
 import { logPageError } from '../../pages/page-error-log.ts';
 import { pagesRedirectResponse } from '../../pages/redirect.ts';
 import { installRequestKindDefaults } from '../../pages/request-kind.ts';
-import { enterAppCall } from '../app-call/entry.ts';
 import {
   SHARED_CACHE_HEADERS,
   authDependentRequests,
@@ -53,8 +52,9 @@ import { intentionalNotFoundRequests } from './worker.ts';
 export { serveAppCall } from '../app-call/admit.ts';
 export { enterDevAppCall } from '../app-call/dev-entry.ts';
 export { appCallRouteGate, grantAppCalls } from '../app-call/route-gate.ts';
-import type { DevAppCallEntry } from '../app-call/entry.ts';
-import { readAppCallScope, recordAppCallScope } from '../app-call/state.ts';
+export { appCallEntry } from '../app-call/entry.ts';
+import type { AppCallEntry, DevAppCallEntry } from '../app-call/entry.ts';
+import { isRoutingRuleExempt } from './rule-exemption.ts';
 export { createErrorRenderer } from './errors.ts';
 
 /**
@@ -75,16 +75,19 @@ export async function serveNodeRequest(
   request: Request,
   env: Record<string, unknown>,
   devAuth: string | undefined,
+  appCalls?: AppCallEntry,
   devAppCall?: DevAppCallEntry,
 ): Promise<Response> {
-  const appCall = enterAppCall(request, env, devAppCall);
+  const appCall = appCalls?.enter(request, env, devAppCall) ?? null;
   if (appCall instanceof Response) {
     return appCall;
   }
   const entry = enterVoidRuntime(request, env, { devAuth, stripAsserted: true });
   return withNodeRequest(async () => {
     recordRuntimeCredentials(entry.credentials);
-    recordAppCallScope(appCall);
+    if (appCall) {
+      appCalls?.record(appCall);
+    }
     return stripUntrustedVoidResponseHeaders(await app.fetch(entry.request, env), env);
   });
 }
@@ -680,7 +683,7 @@ export function createRoutingRuntime(
     },
     routingMiddleware: (rules) => async (c, next) => {
       // The gate checked the route this path runs; dispatch applies no rules to app calls either.
-      if (originalUrls.has(c.req.raw) || readAppCallScope()?.incoming) {
+      if (originalUrls.has(c.req.raw) || isRoutingRuleExempt(c.req.raw)) {
         return next();
       }
       const response = await applyRules(c, rules, false);
@@ -768,12 +771,12 @@ export function createRoutingRuntime(
       }
     },
     applyFallback: (c, rules) =>
-      fallbackHandled.has(c.req.raw) || readAppCallScope()?.incoming
+      fallbackHandled.has(c.req.raw) || isRoutingRuleExempt(c.req.raw)
         ? Promise.resolve(undefined)
         : applyRules(c, rules, true),
     answersWithFallback: (c, rules) =>
       !fallbackHandled.has(c.req.raw) &&
-      !readAppCallScope()?.incoming &&
+      !isRoutingRuleExempt(c.req.raw) &&
       matchRule(rules, new URL(c.req.url), false) !== undefined,
     markNoMatch,
   };

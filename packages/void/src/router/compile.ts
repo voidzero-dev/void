@@ -135,6 +135,8 @@ export type CompileOptions = {
   appCallers?: AppCallGate['callers'];
   /** The other apps' dev servers that `callApp()` reaches. Only emitted when `dev` is true. */
   devAppCalls?: DevAppCallTargets;
+  /** Whether the app has `apps` or `callers`, so its Node entry takes app calls into account. */
+  appCalls?: boolean;
   /** Auth configuration (null = disabled) */
   auth: AuthCompileOptions | null;
   /** `node`/`bun`/`deno` target — omits executionCtx from ALS context */
@@ -301,7 +303,12 @@ export function compileRouteTable(
       `import { withNodeRequest as __withNodeRequest, serveNodeRequest as __serveNodeRequest } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
       `const withRuntimeEnv = (_env, fn) => __withNodeRequest(fn);`,
       // The built Node server and the Node dev server both enter through here.
-      `export function __voidServeNode(request, env) { return __serveNodeRequest(app, request, env, __voidDevAuth${options.dev === true && options.appCallers ? ', __voidDevAppCall' : ''}); }`,
+      ...(options.appCalls
+        ? [
+            `import { appCallEntry as __appCallEntry } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
+          ]
+        : []),
+      `export function __voidServeNode(request, env) { return __serveNodeRequest(app, request, env, __voidDevAuth${options.appCalls ? ', __appCallEntry' : ''}${options.dev === true && options.appCallers ? ', __voidDevAppCall' : ''}); }`,
     );
   } else {
     lines.push(`import { withRuntimeEnv } from ${JSON.stringify(options.runtimeEnvPath)};`);
@@ -1454,6 +1461,8 @@ export interface WorkerEntryOptions {
    * `__VOID_APP_*` service bindings reach. Without it, neither check is in the Worker.
    */
   acceptsAppCalls?: boolean;
+  /** Whether the app has `apps` or `callers`, so its entry takes app calls into account. */
+  appCalls?: boolean;
   /**
    * When present, wraps the render path with the self-host ISR cache ladder.
    * `runtimePath` is the import specifier for `handleIsr`. The deployment id is
@@ -1522,6 +1531,7 @@ export function compileWorkerEntry(options: WorkerEntryOptions = {}): string {
     live,
     dev = false,
     acceptsAppCalls = false,
+    appCalls = false,
     isr,
     notFound = 'none',
     durableObjects = [],
@@ -1652,7 +1662,7 @@ export const ${className} = ${workflow ? `__createWorkflowEntrypoint(${resourceC
   // Discovery reads route metadata in a build-time worker without remote
   // secrets. Readiness and application requests must still validate at boot.
   const exactNames = isr ? INTERNAL_BINDING_EXACT_NAMES : [];
-  const filterBindingsHelper = `import { filterInternalBindings as __filterBindings, createWorkerFetch as __createWorkerFetch } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};
+  const filterBindingsHelper = `import { filterInternalBindings as __filterBindings, createWorkerFetch as __createWorkerFetch${appCalls ? ', appCallEntry as __appCallEntry' : ''} } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};
 const __filterInternalBindings = (env) => __filterBindings(env, ${JSON.stringify(INTERNAL_BINDING_PREFIXES)}, ${JSON.stringify(exactNames)});
 `;
 
@@ -1675,7 +1685,7 @@ const __filterInternalBindings = (env) => __filterBindings(env, ${JSON.stringify
     app, assets: serveWithAssets, withRawEnv: __withRawEnv, withRuntimeEnv,
     staticNotFound: __voidRenderStaticNotFound,
     filterBindings: __filterInternalBindings,
-    internalRoute: __voidHandleInternalRoute, devAuth: __voidDevAuth,${acceptsAppCalls && dev ? ' devAppCall: __voidDevAppCall,' : ''}
+    internalRoute: __voidHandleInternalRoute, devAuth: __voidDevAuth,${appCalls ? ' appCalls: __appCallEntry,' : ''}${acceptsAppCalls && dev ? ' devAppCall: __voidDevAppCall,' : ''}
     collectPrerenderPaths: __voidCollectPrerenderPaths${alwaysUseHttps ? ', alwaysUseHttps: true' : ''}${versionMetadataBinding ? ', versionMetadataBinding: ' + JSON.stringify(versionMetadataBinding) : ''}${envSchemaModule ? ', validateEnv: _validateEnvOnce' : ''}${remotePath ? ', remoteEnv: (env) => ' + createRemoteEnvCall : ''}${hasEmail ? ', emailReceipt: __handleEmailReceipt' : ''}${isr ? ', isr: { deploymentId: __voidIsrDeploymentId, handle: (request, env, ctx, render) => handleIsr(request, env, ctx, { revalidate: __VOID_ISR_REVALIDATE, pages: __VOID_ISR_PAGES, pathRevalidate: __VOID_ISR_PATH_REVALIDATE, deploymentId: __voidIsrDeploymentId(env), queryAllowlist: ' + JSON.stringify(isr.queryAllowlist) + ' }, render) }' : ''}
   })`;
   const remoteEnvSwap = remotePath

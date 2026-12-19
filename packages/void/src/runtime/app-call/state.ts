@@ -19,19 +19,21 @@ export type AppCallScope = {
 
 // Every copy of the runtime (Vite's SSR runner beside a bundled one) shares one key. Reads go
 // through the browser-safe request view, because `getAccessIdentity()` loads in pages too.
-const APP_CALL_SCOPE_SYMBOL: unique symbol = Symbol.for('void.appCallScope.v1');
-const shared = globalThis as { [APP_CALL_SCOPE_SYMBOL]?: object };
-shared[APP_CALL_SCOPE_SYMBOL] ??= {};
-const APP_CALL_SCOPE_KEY: object = shared[APP_CALL_SCOPE_SYMBOL];
+// Made on first use, so a bundle that never calls into this module can drop it.
+const APP_CALL_SCOPE_SYMBOL: unique symbol = /* @__PURE__ */ Symbol.for('void.appCallScope.v1');
+function appCallScopeKey(): object {
+  const shared = globalThis as { [APP_CALL_SCOPE_SYMBOL]?: object };
+  return (shared[APP_CALL_SCOPE_SYMBOL] ??= {});
+}
 
 /** This request's app-call state, or `undefined` outside a request. */
 export function readAppCallScope(): AppCallScope | undefined {
-  return currentRequestResources()?.get(APP_CALL_SCOPE_KEY) as AppCallScope | undefined;
+  return currentRequestResources()?.get(appCallScopeKey()) as AppCallScope | undefined;
 }
 
 /** Records what the entry found. Call it once the entry opens the request scope. */
 export function recordAppCallScope(scope: AppCallScope): void {
-  currentRequestResources()?.set(APP_CALL_SCOPE_KEY, { ...scope });
+  currentRequestResources()?.set(appCallScopeKey(), { ...scope });
 }
 
 /**

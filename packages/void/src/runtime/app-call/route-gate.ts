@@ -9,6 +9,7 @@ import type { MiddlewareHandler } from 'hono';
 import { matchedRoutes } from 'hono/route';
 import { isVoidInternalPath } from '../routing/internal-path.ts';
 import { answeringRouteHandler } from '../routing/pages.ts';
+import { exemptFromRoutingRules } from '../routing/rule-exemption.ts';
 import { readAppCallScope } from './state.ts';
 
 const grants = new WeakMap<object, ReadonlyArray<string>>();
@@ -34,5 +35,7 @@ export const appCallRouteGate: MiddlewareHandler = async (c, next) => {
   if (isVoidInternalPath(c.req.path) || !handler || !grants.get(handler)?.includes(app)) {
     return c.text('Forbidden', 403, { 'Cache-Control': 'no-store' });
   }
+  // So a rewrite can't move the call off the route checked here.
+  exemptFromRoutingRules(c.req.raw);
   return next();
 };

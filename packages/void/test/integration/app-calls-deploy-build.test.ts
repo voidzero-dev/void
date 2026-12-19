@@ -86,6 +86,14 @@ describe('a native Cloudflare deploy build', () => {
     expect(code).not.toMatch(/\benterDevAppCall\b/);
   }, 120_000);
 
+  it('leaves the app-call entry and request state out of a Worker without apps or callers', async () => {
+    const { code } = await plain();
+    // runtime/app-call/entry.ts and state.ts, by the keys they register.
+    expect(code).not.toContain('void.inProcessAppCalls.v1');
+    expect(code).not.toContain('void.appCallScope.v1');
+    expect(code).not.toMatch(/\bappCallRouteGate\b/);
+  }, 120_000);
+
   it('binds each app with a project to its VoidAppCall entrypoint, with this Worker as the caller', async () => {
     const { config, code } = await deployBuild('dashboard-prod', {
       'void.config.ts': `export default {

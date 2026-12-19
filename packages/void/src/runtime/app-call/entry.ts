@@ -7,27 +7,31 @@
  *   app's own `callers` (`admit.ts`) and hands it over in-process;
  * - on `void dev`, another app's dev server, whose call the dev entry checks (`dev-entry.ts`).
  *
- * Every Worker imports this module, so the checks an app makes itself live in those two modules,
- * which only an app with `callers` imports.
+ * Only the entry of an app with `apps` or `callers` passes `appCallEntry` to the runtime, so
+ * a Worker without them carries none of this code. The checks an app makes itself live in
+ * `admit.ts` and `dev-entry.ts`, which only an app with `callers` imports.
  */
 import { ACCESS_IDENTITY_BINDING, VoidHeader } from '@void/edge';
 import { readAppCallHeaders } from '@void/edge/app-call';
 import type { DeliveredAppCall } from '@void/edge/app-call';
+import { recordAppCallScope } from './state.ts';
 import type { AppCallScope } from './state.ts';
 
 /** The dev entry's check of a call from another dev server, from `dev-entry.ts`. */
 export type DevAppCallEntry = (request: Request) => AppCallScope | Response;
 
-// Every copy of the runtime shares one map, so the entrypoint and the Worker's fetch agree.
-const IN_PROCESS_SYMBOL: unique symbol = Symbol.for('void.inProcessAppCalls.v1');
-const shared = globalThis as { [IN_PROCESS_SYMBOL]?: WeakMap<Request, DeliveredAppCall> };
-shared[IN_PROCESS_SYMBOL] ??= new WeakMap();
-const inProcessCalls: WeakMap<Request, DeliveredAppCall> = shared[IN_PROCESS_SYMBOL];
+// Every copy of the runtime shares one map, so the entrypoint and the Worker's fetch agree. Made
+// on first use, so a bundle that never calls into this module can drop it.
+const IN_PROCESS_SYMBOL: unique symbol = /* @__PURE__ */ Symbol.for('void.inProcessAppCalls.v1');
+function inProcessCalls(): WeakMap<Request, DeliveredAppCall> {
+  const shared = globalThis as { [IN_PROCESS_SYMBOL]?: WeakMap<Request, DeliveredAppCall> };
+  return (shared[IN_PROCESS_SYMBOL] ??= new WeakMap());
+}
 
 /** Hands `call` to the Worker's fetch with `request`, with no header a client could forge. */
 export function deliverInProcessAppCall(request: Request, call: DeliveredAppCall): Request {
   const delivered = new Request(request);
-  inProcessCalls.set(delivered, call);
+  inProcessCalls().set(delivered, call);
   return delivered;
 }
 
@@ -43,7 +47,7 @@ export function enterAppCall(
   env: Record<string, unknown>,
   enterDev: DevAppCallEntry | undefined,
 ): AppCallScope | Response {
-  const inProcess = inProcessCalls.get(request);
+  const inProcess = inProcessCalls().get(request);
   if (inProcess) {
     return { incoming: inProcess, outgoing: null };
   }
@@ -56,3 +60,11 @@ export function enterAppCall(
   }
   return enterDev?.(request) ?? { incoming: null, outgoing: null };
 }
+
+/** The runtime entry's app-call steps: `enter` before the header boundary, `record` in the scope. */
+export type AppCallEntry = Readonly<{
+  enter: typeof enterAppCall;
+  record: typeof recordAppCallScope;
+}>;
+
+export const appCallEntry: AppCallEntry = { enter: enterAppCall, record: recordAppCallScope };

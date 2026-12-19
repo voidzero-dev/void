@@ -1,9 +1,7 @@
 import { redirectToHttps, safeDecodePathname } from '@void/edge';
 import type { ExecutionContext } from 'hono';
 import { getPath } from 'hono/utils/url';
-import { enterAppCall } from '../app-call/entry.ts';
-import type { DevAppCallEntry } from '../app-call/entry.ts';
-import { recordAppCallScope } from '../app-call/state.ts';
+import type { AppCallEntry, DevAppCallEntry } from '../app-call/entry.ts';
 import type { AppCallScope } from '../app-call/state.ts';
 import type { AssetBinding } from '../env/bindings.ts';
 import type { WaitUntilHost } from '../request-scope.ts';
@@ -219,6 +217,8 @@ export type WorkerFetchOptions = {
   validateEnv?: (env: RuntimeEnvironment) => Promise<void>;
   /** The dev server's trigger token, which `/__void/scheduled` and `/__void/queue` accept in dev. */
   devAuth?: string;
+  /** In an app with `apps` or `callers`, how the entry learns a request is an app call (record 0105). */
+  appCalls?: AppCallEntry;
   /** On the dev server of an app with `callers`, its check of calls from other apps' dev servers. */
   devAppCall?: DevAppCallEntry;
   /** Native Cloudflare production builds redirect public HTTP requests to HTTPS. */
@@ -271,7 +271,7 @@ export function createWorkerFetch(
 ): (request: Request, env: RuntimeEnvironment, ctx: ExecutionContext) => Promise<Response> {
   const handle = async (
     { request, credentials }: VoidRuntimeEntry,
-    appCall: AppCallScope,
+    appCall: AppCallScope | null,
     originalEnv: RuntimeEnvironment,
     ctx: ExecutionContext,
     prerender: boolean,
@@ -298,12 +298,14 @@ export function createWorkerFetch(
         env,
         async () => {
           recordRuntimeCredentials(credentials);
-          recordAppCallScope(appCall);
+          if (appCall) {
+            options.appCalls?.record(appCall);
+          }
           const userEnv = options.filterBindings(env);
           const render = async (req: Request): Promise<Response> =>
             options.assets(req, env, await options.app.fetch(req, userEnv, ctx));
           // An app call reaches only the routed app, whose route gate decides (record 0105).
-          if (appCall.incoming) {
+          if (appCall?.incoming) {
             return render(request);
           }
           if (options.emailReceipt && url.pathname === '/__void/email/receipt/v1') {
@@ -366,7 +368,7 @@ export function createWorkerFetch(
   // scope through `isPrerender()`, because user-facing `c.env` hides it.
   return async (request, env, ctx) => {
     // Before the boundary deletes the headers that say so (record 0105).
-    const appCall = enterAppCall(request, env, options.devAppCall);
+    const appCall = options.appCalls?.enter(request, env, options.devAppCall) ?? null;
     if (appCall instanceof Response) {
       return appCall;
     }
