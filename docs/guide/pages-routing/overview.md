@@ -835,7 +835,7 @@ A page with `layout = false` or a `!name` layout doesn't load the root layout. W
 | `styles-layout`, `vendor-layout`, `shell-layout` | What the root layout imports and no page outside it does | Pages inside the root layout        |
 | `styles-shared`, `vendor-shared`, `shell-shared` | What both the root layout and a page outside it import   | Pages inside, and pages that use it |
 
-Stylesheets keep their import order, inside and outside the layout. To do that, Void starts a new stylesheet file wherever the root layout's imports switch between styles it shares and styles only it uses. Pages inside load a few more files in most apps, and many more when most of your components have their own styles and several pages leave the layout out.
+The root layout's stylesheets keep their import order, and so do the ones a page outside shares with it. A stylesheet that only the page imports loads before the shared ones, even if you import it last. To keep the shared order, Void starts a new stylesheet file wherever the root layout's imports switch between styles it shares and styles only it uses. Pages inside load a few more files in most apps, and many more when most of your components have their own styles and several pages leave the layout out.
 
 A page outside shares one file of scripts with the others outside. Stylesheets, and the scripts that import them, get a numbered file for each set of pages that loads them, so a page outside doesn't pick up a stylesheet from another one.
 
