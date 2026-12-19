@@ -20,6 +20,7 @@ import { deployments, projects, resources } from '../../src/schema.ts';
 import {
   clearTables,
   createTestProject,
+  createTestProjectSecret,
   createTestUser,
   mockCfApi,
   readAllEvents,
@@ -147,6 +148,19 @@ function lastUpload(cf: MockCfApiHandle, script: string): FormData {
 /** The module a room script was last uploaded with to export its class. */
 function uploadedEntry(cf: MockCfApiHandle, script: string): Promise<string> {
   return (lastUpload(cf, script).get('__void_durable_entry.js') as Blob).text();
+}
+
+/** Fail the next upload of a script, as a Cloudflare error would. */
+function failNextUpload(cf: MockCfApiHandle, script: string): void {
+  const respond = cf.getMockImplementation() as typeof fetch;
+  let failed = false;
+  cf.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (!failed && init?.method === 'PUT' && String(input).endsWith(`/scripts/${script}`)) {
+      failed = true;
+      return Response.json({ success: false, errors: [] }, { status: 500 });
+    }
+    return respond(input, init);
+  });
 }
 
 async function createRoomProject() {
@@ -512,6 +526,41 @@ describe('WebSocket room storage on managed deployments', () => {
     await publish('returned');
     expect(await activeRoomStorage()).toBe(storage);
   }, 30_000);
+
+  it.each(['deploys', 'rolls back'])(
+    '%s after a deploy failed before it created a new room script',
+    async (action) => {
+      const { project, cf, deploy, publish, rollback, activeRoomStorage } =
+        await createRoomProject();
+      const first = await publish('one', []);
+      await publish('two', []);
+      failNextUpload(cf, await durableObjectWorkerName(project.id, 'ChatWs'));
+      expect(await deploy('three', ['ChatWs'])).toContainEqual(
+        expect.objectContaining({ event: 'error', message: expect.stringContaining('HTTP 500') }),
+      );
+
+      await (action === 'deploys' ? publish('four', []) : rollback(first));
+
+      await publish('five', ['ChatWs']);
+      expect(await activeRoomStorage()).toEqual(expect.any(String));
+    },
+    30_000,
+  );
+
+  it('refuses a secret that has the name of a new class before it creates the class', async () => {
+    const { project, cf, deploy } = await createRoomProject();
+    await createTestProjectSecret(env.db, env, project.id, 'VOID_LIVE', 'value');
+    expect(await deploy('one', ['ChatWs'])).toContainEqual(
+      expect.objectContaining({
+        event: 'error',
+        message: expect.stringContaining('project secrets use binding names: VOID_LIVE.'),
+      }),
+    );
+    expect([...cf.state.hostScripts.keys()]).toEqual([]);
+    expect(
+      await env.db.select().from(resources).where(eq(resources.project_id, project.id)),
+    ).toEqual([]);
+  });
 
   it('refuses more classes than a project can have before it creates any', async () => {
     const { project, cf, deploy } = await createRoomProject();

@@ -1,11 +1,6 @@
 import type { CloudflareApiMethod } from '@void/deploy-cloudflare/api';
 import { FlagVariationRequiredError, setFlagValue } from '@void/deploy-cloudflare/flags';
-import {
-  FLAGS_BINDING,
-  isFlagKey,
-  isFlagValue,
-  isWorkerManifestWithFlags,
-} from '@void/deploy-core';
+import { FLAGS_BINDING, isFlagKey, isFlagValue } from '@void/deploy-core';
 import type { FlagValue } from '@void/deploy-core';
 import { sql } from 'drizzle-orm';
 import { Hono } from 'hono';
@@ -34,7 +29,7 @@ import { userActor } from '../project-audit.ts';
 import { deleteWorkerSecret, encryptProjectSecret, putWorkerSecret } from '../project-secrets.ts';
 import { cfFetch, flagshipAppUrl } from '../provisioning/cloudflare-api.ts';
 import { setDurableObjectSecret } from '../provisioning/durable-objects.ts';
-import { isReservedBindingName } from '../reserved-bindings.ts';
+import { applicationBindingNames, isReservedBindingName } from '../reserved-bindings.ts';
 import type { DeployManifest, Project } from '../types.ts';
 import { projectDeleting, requireProjectRouteCapability } from './project-access.ts';
 
@@ -181,27 +176,16 @@ const app = new Hono<ApiEnv>()
       const active = project.active_deployment_id
         ? await getDeployment(db, project.active_deployment_id)
         : null;
-      if (active?.manifest) {
-        const manifest = JSON.parse(active.manifest) as DeployManifest;
-        if (secretName === FLAGS_BINDING && isWorkerManifestWithFlags(manifest)) {
-          return apiError(
-            context,
-            400,
-            'reserved_binding_name',
-            'The active Worker uses FLAGS for feature flags.',
-          );
-        }
-        // The secret would take the binding's place in the live Worker and its class Workers.
-        if (
-          manifest.durableObjects?.bindings.some(({ bindingName }) => bindingName === secretName)
-        ) {
-          return apiError(
-            context,
-            400,
-            'reserved_binding_name',
-            `The active Worker uses ${secretName} for a Durable Object. Choose another secret name.`,
-          );
-        }
+      if (
+        active?.manifest &&
+        applicationBindingNames(JSON.parse(active.manifest) as DeployManifest).has(secretName)
+      ) {
+        return apiError(
+          context,
+          400,
+          'reserved_binding_name',
+          `The live app already uses ${secretName} as a binding. Choose another secret name.`,
+        );
       }
 
       await upsertProjectSecret(db, {
