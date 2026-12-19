@@ -221,13 +221,13 @@ Export `layout` directly from the page as a string literal or `false`. Computed 
 
 ### How the root layout loads
 
-When every page renders the root `pages/layout`, the client build adds it as an entry of its own. Rolldown then counts what the layout imports as loaded up front rather than splitting it by page, and each page preloads the layout's code and styles with its own. Island pages don't count, since they render without the client router.
+The client build adds the root `pages/layout` as an entry of its own. Rolldown then counts what the layout imports as loaded up front rather than splitting it by page, and each page inside the layout preloads the layout's code and styles with its own.
 
 The client still loads the layout like a page, so if the layout or something it imports throws as it loads in the browser, the page shows your [error page](./errors.md) and its recovery links.
 
-A page that leaves the root layout out, with `layout = false`, a `!name` layout, or a named layout that replaces the root, makes it an ordinary lazy import again. That page doesn't load the layout's styles.
+A page can leave the root layout out with `layout = false`, a `!name` layout, or a named layout that replaces the root. It doesn't load the layout, and the other pages still get the layout in a few files. When such a page imports a module or stylesheet that the root layout imports too, the build puts what they share in files of its own. See [Pages outside the root layout](./overview.md#pages-outside-the-root-layout).
 
-The build also leaves the layout a lazy import when the client output is one bundle (`codeSplitting: false`), which takes a single entry, or when your config already has a client input named `pages-root-layout`. The error page works the same either way.
+The build leaves the layout an ordinary lazy import when no page the client router renders uses it, when the client output is one bundle (`codeSplitting: false`), which takes a single entry, or when your config already has a client input named `pages-root-layout`. The error page works the same either way.
 
 ## Shared Data
 
