@@ -6,6 +6,7 @@ import {
   splitSqlStatements,
 } from '@void/deploy-core';
 import type { MigrationExecutionPlan, MigrationPlanBundle } from '../../../migrations/plan.ts';
+import { formatRowLossError } from '../../../migrations/row-loss-error.ts';
 
 export type MigrationEntry = {
   name: string;
@@ -279,6 +280,13 @@ async function runD1AppMigrations(
     warnings = verified.plans.flatMap((plan, index) =>
       applied.has(migrations[index].name) ? [] : (plan.warnings ?? []),
     );
+    // A database without migrations has no rows to lose.
+    const losses = verified.plans.flatMap(({ name, rowLoss }) =>
+      rowLoss && applied.size > 0 && !applied.has(name) ? [{ name, loss: rowLoss }] : [],
+    );
+    if (losses.length > 0) {
+      throw new Error(formatRowLossError({ losses, names: plannedNames, applied }));
+    }
 
     for (let index = 0; index < migrations.length; index++) {
       const migration = migrations[index];

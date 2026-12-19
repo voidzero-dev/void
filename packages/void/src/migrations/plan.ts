@@ -6,15 +6,19 @@ import {
   getMigrationPlanHashInput,
   MIGRATION_CLASSIFIER_VERSION,
   splitSqlStatements,
-  tokenizeSql,
 } from '@void/deploy-core';
 import type { MigrationPlanHashInput } from '@void/deploy-core';
+import { getExecutableSql } from './executable-sql.ts';
+import type { MigrationRowLoss } from './row-loss-error.ts';
+import { findRowLoss } from './row-loss.ts';
 
 export const DESTRUCTIVE_PRAGMA = '-- void:allow-destructive';
 
 export type MigrationExecutionPlan = MigrationPlanHashInput & {
   planHash: string;
   warnings?: Array<string>;
+  /** Rows the migration would take from other tables; a database with migrations refuses it. */
+  rowLoss?: MigrationRowLoss;
 };
 
 export type MigrationPlanBundle = {
@@ -35,19 +39,6 @@ function hashPlan(plan: MigrationPlanHashInput): string {
 
 function computeMigrationListHash(plans: ReadonlyArray<MigrationExecutionPlan>): string {
   return sha256Hex(canonicalJson(plans.map((plan) => [plan.name, plan.sqlHash, plan.planHash])));
-}
-
-/** Blank out comments, strings and quoted identifiers, keeping offsets stable. */
-function getExecutableSql(sql: string): string {
-  let out = '';
-  for (const segment of tokenizeSql(sql)) {
-    if (segment.kind === 'sql') {
-      out += sql.slice(segment.start, segment.end);
-    } else {
-      out += ' '.repeat(segment.end - segment.start);
-    }
-  }
-  return out;
 }
 
 function includesTransactionControl(sql: string): string | null {
@@ -98,7 +89,10 @@ export function classifyMigration(migration: {
 export function buildMigrationPlanBundle(
   migrations: ReadonlyArray<{ name: string; sql: string }>,
 ): MigrationPlanBundle {
-  const plans = migrations.map((migration) => classifyMigration(migration));
+  const plans = migrations.map((migration, index) => {
+    const rowLoss = findRowLoss(migrations.slice(0, index), migration);
+    return { ...classifyMigration(migration), ...(rowLoss ? { rowLoss } : {}) };
+  });
   return {
     classifierVersion: MIGRATION_CLASSIFIER_VERSION,
     destructiveValidation: 'passed',

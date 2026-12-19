@@ -33,6 +33,7 @@ import {
   stripSqlExt,
   writeJournal,
 } from '../migrations/collect.ts';
+import { assertPendingMigrationsKeepRows } from '../migrations/row-loss.ts';
 import type { MySqlClient } from '../migrations/runner-mysql.ts';
 import type { SqliteDatabase, SqliteStatement } from '../migrations/runner.ts';
 import { assertJournalCoherence, validateMigrations } from '../migrations/validate.ts';
@@ -1670,6 +1671,12 @@ async function runMigrate(root: string, dialect: DatabaseDialect, remote?: boole
         return;
       }
       validateMigrations(pending, dialect);
+      assertPendingMigrationsKeepRows({
+        migrations: rawMigrations,
+        applied: remoteBefore,
+        migrationsDir,
+        directory: paths.sourceRelative('db/migrations'),
+      });
       // Without `migrations_dir`, Cloudflare applies `./migrations`, which the check below
       // would not read.
       if (!context.migrationsDir) {
@@ -1750,6 +1757,14 @@ async function runMigrate(root: string, dialect: DatabaseDialect, remote?: boole
     }
 
     validateMigrations(pendingMigrations, dialect);
+    if (dialect === 'sqlite') {
+      assertPendingMigrationsKeepRows({
+        migrations: rawMigrations,
+        applied: remoteApplied,
+        migrationsDir,
+        directory: paths.sourceRelative('db/migrations'),
+      });
+    }
 
     const result = await client.applyRemoteMigrations(config.projectId, pendingMigrations);
 
@@ -1824,18 +1839,25 @@ async function runMigrate(root: string, dialect: DatabaseDialect, remote?: boole
   const { getAppliedMigrations, runMigrations } = await import('../migrations/runner.ts');
   const { databasePath: dbPath } = getLocalD1Target(root);
 
-  const existingRows = await getAppliedMigrations(dbPath);
-  validatePendingMigrations(rawMigrations, new Set(existingRows.map((row) => row.name)), dialect);
+  const applied = new Set((await getAppliedMigrations(dbPath)).map((row) => row.name));
+  validatePendingMigrations(rawMigrations, applied, dialect);
+  assertPendingMigrationsKeepRows({
+    migrations: rawMigrations,
+    applied,
+    migrationsDir,
+    directory: paths.sourceRelative('db/migrations'),
+    localDatabase: dbPath,
+  });
 
-  const applied = await runMigrations(migrationsDir, dbPath, paths.sourceRelative);
-  if (applied.length === 0) {
+  const added = await runMigrations(migrationsDir, dbPath, paths.sourceRelative);
+  if (added.length === 0) {
     log.info('All migrations are up to date.');
   } else {
-    for (const name of applied) {
+    for (const name of added) {
       log.step(name);
     }
     log.info(dim("Restart your dev server if it's running."));
-    printSuccess(`Applied ${formatCount(applied.length, 'migration')}.`);
+    printSuccess(`Applied ${formatCount(added.length, 'migration')}.`);
   }
 }
 

@@ -1,5 +1,11 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { classifySqlMigration } from '@void/deploy-core';
+import {
+  fillTable,
+  fillTables,
+  readStoredColumns,
+  readTableNames,
+} from '../migrations/sqlite-probe.ts';
 import { SqliteMigrationError } from '../migrations/sqlite-validation.ts';
 import {
   dropSqliteTrigger,
@@ -9,22 +15,6 @@ import {
 } from './sqlite-triggers.ts';
 
 const BREAKPOINT = '\n--> statement-breakpoint\n';
-
-function readTableNames(db: DatabaseSync): Array<string> {
-  const rows = db
-    .prepare(
-      String.raw`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite\_%' ESCAPE '\'`,
-    )
-    .all() as Array<{ name: string }>;
-  return rows.map((row) => row.name);
-}
-
-/** Columns that hold a value of their own; SQLite computes the generated ones. */
-function readStoredColumns(db: DatabaseSync, table: string): Array<{ name: string; type: string }> {
-  return db
-    .prepare('SELECT name, type FROM pragma_table_xinfo(?) WHERE hidden = 0')
-    .all(table) as Array<{ name: string; type: string }>;
-}
 
 /** Every other table that references `table`, directly or through another, parents first. */
 function readReferencingTables(db: DatabaseSync, table: string): Array<string> {
@@ -89,15 +79,6 @@ function setRowsAside(db: DatabaseSync, table: string, target: string) {
   };
 }
 
-/** Fill a table with one row of ones, so every reference between filled tables holds. */
-function fillTable(db: DatabaseSync, table: string): void {
-  const columns = readStoredColumns(db, table);
-  const names = columns.map((column) => quoteSqliteIdentifier(column.name)).join(', ');
-  // STRICT tables accept only a blob in a BLOB column.
-  const values = columns.map(({ type }) => (type.toUpperCase() === 'BLOB' ? "x'31'" : '1'));
-  db.exec(`INSERT INTO ${quoteSqliteIdentifier(table)}(${names}) VALUES (${values.join(', ')})`);
-}
-
 /** Run the migration on a row in every table, and return the tables whose row it lost or changed. */
 function findLostRows(
   db: DatabaseSync,
@@ -106,12 +87,7 @@ function findLostRows(
 ): Array<string> {
   const readRow = (table: string) =>
     db.prepare(`SELECT * FROM ${quoteSqliteIdentifier(table)}`).get();
-  db.exec('PRAGMA foreign_keys = OFF; PRAGMA ignore_check_constraints = ON;');
-  const filled = new Set(readTableNames(db));
-  for (const table of filled) {
-    db.exec(`DELETE FROM ${quoteSqliteIdentifier(table)}`);
-    fillTable(db, table);
-  }
+  fillTables(db);
   const before = new Map(tables.map((table) => [table, readRow(table)]));
   db.exec('PRAGMA foreign_keys = ON; BEGIN;');
   for (const statement of statements) {

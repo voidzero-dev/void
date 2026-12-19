@@ -367,9 +367,12 @@ describe(
       await generate();
       await handWritten(
         'comments_inserted',
-        `CREATE TRIGGER comments_inserted AFTER INSERT ON comments
+        `CREATE VIRTUAL TABLE comments_search USING fts5(postId, content='comments', content_rowid='id');
+--> statement-breakpoint
+CREATE TRIGGER comments_inserted AFTER INSERT ON comments
 BEGIN
   INSERT INTO audit (entry) VALUES ('comment added ' || NEW.id);
+  INSERT INTO comments_search (rowid, postId) VALUES (NEW.id, NEW.postId);
 END;
 --> statement-breakpoint
 `,
@@ -383,10 +386,12 @@ END;
       const queries = {
         comments: 'SELECT * FROM comments',
         audit: 'SELECT * FROM audit',
+        search: "SELECT rowid, postId FROM comments_search WHERE comments_search MATCH '10'",
         triggers: "SELECT name FROM sqlite_master WHERE type = 'trigger' ORDER BY name",
       };
       const before = await query(queries);
       expect(before.audit).toEqual([{ entry: 'comment added 100' }]);
+      expect(before.search).toHaveLength(1);
 
       await writeSchema(...schema(nameWithDefault));
       const { output } = await generate();
@@ -398,7 +403,7 @@ END;
       expect(await query(queries)).toEqual(before);
 
       await insertRows('DELETE FROM posts');
-      expect((await query(queries)).audit).toEqual([
+      expect((await query({ audit: queries.audit })).audit).toEqual([
         { entry: 'comment added 100' },
         { entry: 'post deleted 10' },
       ]);
@@ -486,3 +491,164 @@ END;
     });
   },
 );
+
+/** The SQL drizzle-kit writes to rebuild `users`, as earlier versions of Void left it. */
+const UNPROTECTED_REBUILD = `PRAGMA foreign_keys=OFF;--> statement-breakpoint
+CREATE TABLE \`__new_users\` (
+	\`id\` integer PRIMARY KEY NOT NULL,
+	\`name\` text DEFAULT 'anon' NOT NULL
+);
+--> statement-breakpoint
+INSERT INTO \`__new_users\`("id", "name") SELECT "id", "name" FROM \`users\`;--> statement-breakpoint
+DROP TABLE \`users\`;--> statement-breakpoint
+ALTER TABLE \`__new_users\` RENAME TO \`users\`;--> statement-breakpoint
+PRAGMA foreign_keys=ON;
+`;
+
+describe('a pending D1 migration that drops a table others reference', { timeout: 120_000 }, () => {
+  const users = (column: string) => table('users', `${id}, ${column}`);
+  const related = [
+    table('posts', `${id}, ${reference('userId', 'users', 'cascade')}`),
+    table('comments', `${id}, ${reference('postId', 'posts', 'cascade')}`),
+    table('notes', `${id}, ${reference('userId', 'users', 'set null')}`),
+  ];
+  const queries = {
+    users: 'SELECT * FROM users',
+    posts: 'SELECT * FROM posts',
+    comments: 'SELECT * FROM comments',
+    notes: 'SELECT * FROM notes',
+  };
+
+  async function startWithRows(): Promise<void> {
+    await writeSchema(users("name: text('name')"), ...related);
+    await generate();
+    expect(await migrate()).toEqual(applied);
+    await insertRows(
+      "INSERT INTO users VALUES (1, 'a'), (2, 'b')",
+      'INSERT INTO posts VALUES (10, 1), (20, 2)',
+      'INSERT INTO comments VALUES (100, 10), (200, 20)',
+      'INSERT INTO notes VALUES (5, 1), (6, 2)',
+    );
+  }
+
+  it('is refused until the files the error names are removed and generated again', async () => {
+    await startWithRows();
+    const before = await query(queries);
+    await writeSchema(users("name: text('name').notNull().default('anon')"), ...related);
+    const { file } = await generate();
+    await writeFile(join(migrationsDir(), file), UNPROTECTED_REBUILD);
+
+    const refused = await migrate();
+    for (const error of [refused.local, refused.d1]) {
+      expect(error).toContain(`${file} drops users`);
+      expect(error).toMatch(/comments, notes, posts/);
+      expect(error).toContain('No migration was applied');
+      expect(error).toContain('If a teammate or another environment has already applied');
+    }
+    expect(await query(queries)).toEqual(before);
+
+    // Do what the error says.
+    const tag = file.replace(/\.sql$/, '');
+    const snapshot = `${tag.split('_')[0]}_snapshot.json`;
+    expect(refused.local).toContain(`- db/migrations/${file}`);
+    expect(refused.local).toContain(`- db/migrations/meta/${snapshot}`);
+    expect(refused.local).toContain(`- the "${tag}" entry in db/migrations/meta/_journal.json`);
+    await rm(join(migrationsDir(), file));
+    await rm(join(migrationsDir(), 'meta', snapshot));
+    const journalPath = join(migrationsDir(), 'meta/_journal.json');
+    const journal = JSON.parse(await readFile(journalPath, 'utf8')) as {
+      entries: Array<{ tag: string }>;
+    };
+    journal.entries = journal.entries.filter((entry) => entry.tag !== tag);
+    await writeFile(journalPath, JSON.stringify(journal));
+    await generate();
+    expect(await migrate()).toEqual(applied);
+    expect(await query(queries)).toEqual(before);
+  });
+
+  it('is applied to a new database, and never checked once applied', async () => {
+    await startWithRows();
+    await writeSchema(users("name: text('name').notNull().default('anon')"), ...related);
+    const { file } = await generate();
+    await writeFile(
+      join(migrationsDir(), file),
+      `-- void:allow-destructive\n${UNPROTECTED_REBUILD}`,
+    );
+    expect((await runVoid('db', 'migrate')).status).toBe(1);
+
+    const reset = await runVoid('db', 'reset', '--yes');
+    expect(reset.status, reset.output).toBe(0);
+    await writeSchema(
+      users("name: text('name').notNull().default('anon'), email: text('email')"),
+      ...related,
+    );
+    await generate();
+    const next = await runVoid('db', 'migrate');
+    expect(next.status, next.output).toBe(0);
+  });
+
+  it('is applied locally when the related tables are empty', async () => {
+    await writeSchema(users("name: text('name')"), ...related);
+    await generate();
+    expect(await migrate()).toEqual(applied);
+    await writeSchema(users("name: text('name').notNull().default('anon')"), ...related);
+    const { file } = await generate();
+    await writeFile(join(migrationsDir(), file), UNPROTECTED_REBUILD);
+
+    expect(await migrate()).toEqual({
+      local: undefined,
+      d1: expect.stringContaining(`${file} drops users`),
+    });
+  });
+
+  it('is applied when a DELETE cascades, or the file deletes or restores the rows itself', async () => {
+    await startWithRows();
+    await handWritten('remove_user', 'DELETE FROM users WHERE id = 1;\n');
+    expect(await migrate()).toEqual(applied);
+    expect(await query(queries)).toEqual({
+      users: [{ id: 2, name: 'b' }],
+      posts: [{ id: 20, userId: 2 }],
+      comments: [{ id: 200, postId: 20 }],
+      notes: [
+        { id: 5, userId: null },
+        { id: 6, userId: 2 },
+      ],
+    });
+
+    await handWritten(
+      'restore_rows',
+      `CREATE TABLE posts_backup AS SELECT * FROM posts;
+--> statement-breakpoint
+CREATE TABLE comments_backup AS SELECT * FROM comments;
+--> statement-breakpoint
+CREATE TABLE notes_backup AS SELECT * FROM notes;
+--> statement-breakpoint
+${UNPROTECTED_REBUILD}--> statement-breakpoint
+INSERT INTO posts SELECT * FROM posts_backup;
+--> statement-breakpoint
+INSERT INTO comments SELECT * FROM comments_backup;
+--> statement-breakpoint
+UPDATE notes SET userId = (SELECT userId FROM notes_backup WHERE notes_backup.id = notes.id) WHERE true;
+`,
+    );
+    const before = await query(queries);
+    expect(await migrate()).toEqual(applied);
+    expect(await query(queries)).toEqual(before);
+
+    await handWritten(
+      'delete_rows',
+      `DELETE FROM notes;
+--> statement-breakpoint
+DELETE FROM posts;
+--> statement-breakpoint
+${UNPROTECTED_REBUILD}`,
+    );
+    expect(await migrate()).toEqual(applied);
+    expect(await query(queries)).toEqual({
+      users: [{ id: 2, name: 'b' }],
+      posts: [],
+      comments: [],
+      notes: [],
+    });
+  });
+});

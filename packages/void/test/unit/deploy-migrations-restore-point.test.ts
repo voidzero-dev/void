@@ -260,6 +260,60 @@ describe('the D1 restore point a deploy takes before migrating', () => {
   });
 });
 
+describe('a pending D1 migration that would delete rows of related tables', () => {
+  const migrations = [
+    {
+      name: '0001_init.sql',
+      sql: `CREATE TABLE users (id INTEGER PRIMARY KEY);
+CREATE TABLE posts (id INTEGER PRIMARY KEY, user_id INTEGER REFERENCES users(id) ON DELETE CASCADE);`,
+    },
+    {
+      name: '0002_rebuild.sql',
+      sql: `CREATE TABLE new_users (id INTEGER PRIMARY KEY, name TEXT);
+INSERT INTO new_users (id) SELECT id FROM users;
+DROP TABLE users;
+ALTER TABLE new_users RENAME TO users;`,
+    },
+  ];
+
+  it('stops the deploy before a restore point is saved or anything is applied', async () => {
+    const runner = recordingRunner({ 'd1.migrations.list': [pending(['0002_rebuild.sql'])] });
+
+    const applied = await applyAndVerifyRemoteD1Migrations(
+      'app-db',
+      'wrangler.json',
+      runner.run,
+      () => true,
+      false,
+      { migrations, migrationsDir: 'db/migrations', directory: 'db/migrations' },
+    );
+
+    expect(applied).toBe(false);
+    expect(runner.calls).toEqual(['d1.migrations.list']);
+    expect(errorText()).toContain('0002_rebuild.sql drops users');
+    expect(errorText()).toContain('posts');
+  });
+
+  it('is applied to a database without migrations', async () => {
+    const names = migrations.map((migration) => migration.name);
+    const runner = recordingRunner({
+      'd1.migrations.list': [pending(names), pending(names), pending([])],
+      'd1.time-travel.bookmark': [{ ...clean, data: { bookmark } }],
+    });
+
+    const applied = await applyAndVerifyRemoteD1Migrations(
+      'app-db',
+      'wrangler.json',
+      runner.run,
+      () => true,
+      false,
+      { migrations, migrationsDir: 'db/migrations', directory: 'db/migrations' },
+    );
+
+    expect(applied).toEqual({ restoreCommand: `void db restore --bookmark=${bookmark}` });
+  });
+});
+
 describe('the advice a failed D1 migration gives', () => {
   it('says which table rebuilds keep the rows of referencing tables', async () => {
     const runner = recordingRunner({

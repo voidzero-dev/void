@@ -5,6 +5,7 @@ import { Minimatch } from 'minimatch';
 import { dirname, join, normalize, resolve } from 'pathslash';
 import type { VoidAuthMigrationSchema } from '../auth/drizzle.ts';
 import type { DatabaseDialect } from '../config.ts';
+import { assertPendingMigrationsKeepRows } from '../migrations/row-loss.ts';
 import { openMigrationValidationDatabase } from '../migrations/sqlite-validation.ts';
 import { assertJournalCoherence, validateMigrations } from '../migrations/validate.ts';
 import { readProjectPaths } from '../project-paths.ts';
@@ -627,6 +628,8 @@ export async function applyAndVerifyRemoteD1Migrations(
   assertUploaderStillPinned: () => boolean,
   /** Set after a one-off `--platform cloudflare` deploy, which does not change the saved platform. */
   restorePlatformFlag = false,
+  /** The migration files, to refuse a pending one that would delete rows of other tables. */
+  source?: Omit<Parameters<typeof assertPendingMigrationsKeepRows>[0], 'applied'>,
 ): Promise<false | { restoreCommand: string | undefined }> {
   let restoreCommand: string | undefined;
   // Runs only after every local gate passes, so a failed gate never changes remote D1.
@@ -664,6 +667,18 @@ export async function applyAndVerifyRemoteD1Migrations(
       return false;
     }
     let restoreHint = '';
+    if (source) {
+      const names = source.migrations.map((migration) => migration.name);
+      try {
+        assertPendingMigrationsKeepRows({
+          ...source,
+          applied: new Set(names.filter((name) => !pendingBefore.includes(name))),
+        });
+      } catch (error) {
+        log.error(`deploy: ${getErrorMessage(error)}`);
+        return false;
+      }
+    }
     if (pendingBefore.length > 0) {
       const restorePoint = await Promise.resolve(
         runWrangler(

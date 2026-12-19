@@ -444,6 +444,57 @@ describe('void db migrate', () => {
     expect(mockApplyCloudflareD1Migrations).not.toHaveBeenCalled();
   });
 
+  it.each(['cloudflare', 'void'])(
+    'refuses a remote D1 migration that would delete rows of a related table on %s',
+    async (target) => {
+      const root = await createProjectRoot({
+        '001_init.sql': `CREATE TABLE users (id INTEGER PRIMARY KEY);
+CREATE TABLE posts (id INTEGER PRIMARY KEY, user_id INTEGER REFERENCES users(id) ON DELETE CASCADE);`,
+        '002_rebuild.sql': `-- void:allow-destructive
+CREATE TABLE new_users (id INTEGER PRIMARY KEY, name TEXT);
+INSERT INTO new_users (id) SELECT id FROM users;
+DROP TABLE users;
+ALTER TABLE new_users RENAME TO users;`,
+      });
+      const requests: Array<string> = [];
+      if (target === 'cloudflare') {
+        await writeFile(
+          join(root, 'wrangler.jsonc'),
+          JSON.stringify({
+            name: 'linked-worker',
+            account_id: 'acc1',
+            d1_databases: [
+              {
+                binding: 'DB',
+                database_name: 'app-db',
+                database_id: '3f2a9c1e-0000-4000-8000-000000000000',
+                migrations_dir: './db/migrations',
+              },
+            ],
+          }),
+        );
+        await selectCloudflare(root);
+        mockReadCloudflareD1Migrations.mockResolvedValue(['001_init.sql']);
+      } else {
+        await linkVoidProject(root);
+        vi.mocked(getToken).mockReturnValue('token');
+        vi.stubGlobal(
+          'fetch',
+          withPlatformDiscovery(async (input: RequestInfo | URL) => {
+            requests.push(input instanceof Request ? input.url : String(input));
+            return Response.json({ applied: [{ name: '001_init.sql', applied_at: '' }] });
+          }),
+        );
+      }
+
+      await expect(runDbCommand(root, { action: 'migrate', remote: true })).rejects.toThrow(
+        '002_rebuild.sql drops users',
+      );
+      expect(mockApplyCloudflareD1Migrations).not.toHaveBeenCalled();
+      expect(requests.filter((url) => url.endsWith('/apply'))).toEqual([]);
+    },
+  );
+
   it('applies pending PostgreSQL migrations directly for a Cloudflare target', async () => {
     const root = await createPgProjectRoot({
       '001_create_users.sql': 'CREATE TABLE users (id text primary key);',
