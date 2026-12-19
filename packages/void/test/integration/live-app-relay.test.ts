@@ -636,8 +636,11 @@ describe('live subscriptions between two built apps', () => {
       'the event after reconnecting',
     );
     expect(tab.events[0]).toMatchObject({ topic: 'dashboard:Person:org:2', data: { name: 'Ada' } });
-    // Nothing was published while it reconnected, so the tab never heard of a gap.
-    expect(tab.statuses).toEqual([{ state: 'connecting' }, { state: 'live', missed: false }]);
+    // The tab heard of one gap, from before the relay opened. Nothing was published while it
+    // reconnected, so there was no other.
+    expect(tab.statuses.filter((status) => status.state === 'live' && status.missed)).toEqual([
+      { state: 'live', missed: true },
+    ]);
   }, 60_000);
 
   it('tells the tab it missed events when the dashboard published while the relay reconnected', async () => {
@@ -660,6 +663,60 @@ describe('live subscriptions between two built apps', () => {
       'the tab to report missed',
     );
     expect(tab.events).toEqual([]);
+  }, 60_000);
+
+  it("doesn't silently lose what the dashboard publishes while the first tab's relay opens", async () => {
+    const { connects } = JSON.parse(await control({ hold: true })) as { connects: number };
+    onTestFinished(async () => {
+      await control({ release: true });
+    });
+    // The tab hears it is live while the relay still waits in the dashboard's onConnect.
+    const tab = await openTab(inboxUrl.href, ALICE).subscribe('dashboard:Person:org:first');
+    await waitFor(stats, (s) => s.connects > connects, 'the relay to connect');
+    expect(await publish('Person:org:first', { name: 'Ada' })).toBe('published');
+    await control({ release: true });
+    await waitFor(
+      () => tab,
+      ({ events, statuses }) =>
+        events.length === 1 || statuses.some((status) => status.state === 'live' && status.missed),
+      'the event, or the tab to report missed',
+    );
+  }, 60_000);
+
+  it('tells a returning tab it missed events when another tab opened the relay meanwhile', async () => {
+    const connectionId = crypto.randomUUID();
+    const stream = await fetch(new URL(`/live?connectionId=${connectionId}`, inboxUrl));
+    onTestFinished(() => stream.body?.cancel());
+    const send = async (operation: Record<string, unknown>) => {
+      const response = await fetch(new URL('/live', inboxUrl), {
+        method: 'POST',
+        body: JSON.stringify({ connectionId, operations: [{ id: 'a', ...operation }] }),
+      });
+      const { results } = await response.json<{
+        results: Array<{ ok: boolean; cursor?: string; missed?: boolean }>;
+      }>();
+      return results[0];
+    };
+    const topic = 'dashboard:presence';
+    const first = await send({ kind: 'subscribe', topic });
+    expect(first).toMatchObject({ ok: true, cursor: expect.any(String) });
+    await waitFor(stats, (s) => s.open === 1, 'the relay');
+    await send({ kind: 'unsubscribe' });
+    await waitFor(stats, (s) => s.open === 0, 'the relay to close with its only tab');
+
+    // Nobody relays this one.
+    expect(await publish('presence', { online: 7 })).toBe('published');
+    const before = (await stats()).subscribes.length;
+    const other = await openTab(inboxUrl.href).subscribe(topic);
+    await waitFor(stats, (s) => s.subscribes.length > before, 'the relay to open again');
+    await delay(500);
+    expect(await send({ kind: 'subscribe', topic, resume: first.cursor })).toMatchObject({
+      ok: true,
+      missed: true,
+    });
+    await send({ kind: 'unsubscribe' });
+    await other.unsubscribe();
+    await waitFor(stats, (s) => s.open === 0, 'the upstream to close');
   }, 60_000);
 
   it('is refused on the next reconnect once the rebuilt dashboard no longer allows the inbox', async () => {

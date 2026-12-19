@@ -107,7 +107,6 @@ describe('testLiveApp() in createTestEnv', () => {
       const relay = new LiveRelay(
         { app: 'dashboard', path: '/live', topic: 'presence' },
         { onEvent: (event) => relayed.push(event), onMissed: () => {}, onRefused: () => {} },
-        { recovering: false },
       );
       cleanups.push(() => relay.close());
     });
@@ -151,7 +150,6 @@ describe('testLiveApp() in createTestEnv', () => {
         relay = new LiveRelay(
           { app: 'dashboard', path: '/live', topic: 'presence' },
           { onEvent: () => {}, onMissed: () => {}, onRefused: () => {} },
-          { recovering: false },
         );
       });
       cleanups.push(() => relay.close());

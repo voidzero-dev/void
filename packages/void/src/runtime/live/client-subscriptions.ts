@@ -72,6 +72,8 @@ type LiveSubscription = {
   cursor?: string;
   wasLive: boolean;
   missed: boolean;
+  /** A `missed` event arrived before the answer to its subscribe. */
+  missedEarly: boolean;
   /** A retryable refusal it hasn't recovered from. */
   error?: LiveSubscriptionError;
   /** The status `onStatus` last received. */
@@ -150,6 +152,7 @@ export class LiveClientSubscriptions {
       onStatus: options.onStatus,
       wasLive: false,
       missed: false,
+      missedEarly: false,
       reported: null,
       settle: null,
       handle: Symbol(),
@@ -210,21 +213,23 @@ export class LiveClientSubscriptions {
   }
 
   /**
-   * A relayed topic can't tell what this subscription missed, after its relay reconnected. It
-   * reports `live` with `missed: true` again, even if it already did, so the app refetches.
+   * A relayed topic can't tell what this subscription missed while its relay opened or
+   * reconnected. It reports `live` with `missed: true` again, even if it already did, so the app
+   * refetches. Before its subscribe is answered, that waits for the answer.
    */
   missed(data: string): void {
     const event = this.parse<LiveSubscriptionNotice>(data);
     const subscription = event && this.wanted.get(event.subscriptionId);
-    if (
-      subscription &&
-      subscription.topic === event.topic &&
-      this.held.get(subscription.id) === subscription
-    ) {
-      subscription.missed = true;
-      subscription.reported = null;
-      this.update();
+    if (!subscription || subscription.topic !== event.topic) {
+      return;
     }
+    if (this.held.get(subscription.id) !== subscription) {
+      subscription.missedEarly = true;
+      return;
+    }
+    subscription.missed = true;
+    subscription.reported = null;
+    this.update();
   }
 
   close(): void {
@@ -407,7 +412,9 @@ export class LiveClientSubscriptions {
       const isWanted = this.wanted.get(subscription.id) === subscription;
       if (result?.ok) {
         this.held.set(subscription.id, subscription);
-        subscription.missed = subscription.wasLive && result.missed !== false;
+        subscription.missed =
+          subscription.missedEarly || (subscription.wasLive && result.missed !== false);
+        subscription.missedEarly = false;
         subscription.wasLive = true;
         subscription.error = undefined;
         if (result.cursor !== undefined) {
