@@ -236,7 +236,7 @@ You can apply middleware globally, to a route directory, or to a single handler.
 
 ### Global middleware
 
-Global middleware runs on every request. Place files in `middleware/` and use numeric prefixes for ordering:
+Global middleware applies to every path by default. Place files in `middleware/` and use numeric prefixes for ordering:
 
 - `middleware/01.logger.ts`
 - `middleware/02.auth.ts`
@@ -249,6 +249,8 @@ export default defineMiddleware(async (c, next) => {
   await next();
 });
 ```
+
+Cron jobs, queue batches and Void's other `/__void` endpoints don't go through global middleware or your routes, so a sign-in redirect or a catch-all route can't answer them. To log or time a job, [do it in the handler](./jobs.md#logging-and-timing).
 
 Use `basicAuth()` for a temporary site gate. Void's reserved `/__void` endpoints remain accessible for deployment and development tooling. Read credentials through callbacks:
 
@@ -288,14 +290,17 @@ Suppose the pages under `/account` require sign-in. Put the check in global midd
 // middleware/02.account.ts
 import { defineMiddleware } from 'void';
 import { requireAuth } from 'void/auth';
+import type { MiddlewarePaths } from 'void/routes';
+
+export const paths = ['/account/**'] satisfies MiddlewarePaths;
 
 export default defineMiddleware(async (c, next) => {
-  if (c.req.path === '/account' || c.req.path.startsWith('/account/')) {
-    requireAuth(c);
-  }
+  requireAuth(c);
   await next();
 });
 ```
+
+`/account/**` covers `/account` and everything below it. On direct Cloudflare deployments, eligible fingerprinted JavaScript skips the Worker when every global middleware file exports `paths` and none of the patterns match the assets directory.
 
 A signed-out visitor gets a `401`. If a page also requires a particular permission, check it before continuing and return `403` when a signed-in user lacks it.
 

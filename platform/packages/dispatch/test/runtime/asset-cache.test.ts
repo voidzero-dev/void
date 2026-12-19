@@ -1,29 +1,14 @@
-import { createRequire } from 'node:module';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import { rolldown } from 'rolldown';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
-
-type LocalRuntime = {
-  dispatchFetch(url: string): Promise<Response>;
-  dispose(): Promise<void>;
-};
+import { bundleFixture, dispatchSource, startRuntime } from './bundle.ts';
+import type { LocalRuntime } from './bundle.ts';
 
 let runtime: LocalRuntime;
 
 beforeAll(async () => {
-  const require = createRequire(import.meta.url);
-  const miniflarePath = createRequire(require.resolve('wrangler')).resolve('miniflare');
-  const { Miniflare, convertV4MiniflareOptions } = (await import(
-    pathToFileURL(miniflarePath).href
-  )) as {
-    Miniflare: new (options: Record<string, unknown>) => LocalRuntime;
-    convertV4MiniflareOptions(options: Record<string, unknown>): Record<string, unknown>;
-  };
-  const dispatchPath = fileURLToPath(new URL('../../src/index.ts', import.meta.url));
   // Use the real Workers Cache API: Map-backed Response mocks have writable
   // headers and cannot catch mutations of an immutable cache-hit response.
   const fixture = `
-    import dispatch from ${JSON.stringify(dispatchPath)};
+    import dispatch from ${JSON.stringify(dispatchSource('index.ts'))};
     let originCalls = 0;
     export default {
       async fetch(request) {
@@ -53,33 +38,12 @@ beforeAll(async () => {
       },
     };
   `;
-  const build = await rolldown({
-    input: 'virtual:asset-cache-runtime',
-    plugins: [
-      {
-        name: 'asset-cache-runtime',
-        resolveId: (id) => (id === 'virtual:asset-cache-runtime' ? id : undefined),
-        load: (id) => (id === 'virtual:asset-cache-runtime' ? fixture : undefined),
-      },
-    ],
+  runtime = await startRuntime({
+    modules: true,
+    compatibilityDate: '2026-02-12',
+    script: await bundleFixture(fixture),
   });
-  try {
-    const { output } = await build.generate({ format: 'esm' });
-    const entry = output.find((chunk) => chunk.type === 'chunk' && chunk.isEntry);
-    if (!entry || entry.type !== 'chunk') {
-      throw new Error('Dispatch test bundle is missing');
-    }
-    runtime = new Miniflare(
-      convertV4MiniflareOptions({
-        modules: true,
-        compatibilityDate: '2026-02-12',
-        script: entry.code,
-      }),
-    );
-  } finally {
-    await build.close();
-  }
-});
+}, 60_000);
 
 afterAll(async () => {
   await runtime?.dispose();

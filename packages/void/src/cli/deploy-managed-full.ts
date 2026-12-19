@@ -19,7 +19,6 @@ import {
   prerenderPagesNode,
 } from '../prerender.ts';
 import { hasEmailHandlers } from '../router/email.ts';
-import { requiresSandboxPlatformImage, resolveSandboxConfig } from '../sandbox/config.ts';
 import { resolveRemoteMode } from '../shared/env.ts';
 import { workerOriginalSourcesPath } from '../shared/original-sources.ts';
 import { buildEnv } from '../shared/untrusted-env.ts';
@@ -33,15 +32,15 @@ import { assertDeploySchemaDriftFree } from './deploy-drift.ts';
 import {
   resolveFullDeployBuildCommand,
   log,
-  resolveDeployLiveBindingConfig,
+  resolveManagedSandboxConfig,
   hasNonPageBackend,
   hasPrerenderSources,
   resolveDeployWranglerCompat,
   resolveDeployWorkerMain,
-  assertEnvSchemaValid,
   generateDeployWrapperIfNeeded,
   assertWorkerMainUploaded,
   validateDeployMigrations,
+  assertEnvSchemaValid,
   ensureManagedHyperdrive,
   toManifestSchedulesAndQueues,
 } from './deploy-helpers.ts';
@@ -68,6 +67,7 @@ import { formatProjectCommand } from './preset.ts';
 import type { FrameworkPreset } from './preset.ts';
 import type { ProjectConfig } from './project.ts';
 import type { AssetConfig, DeployManifest } from './types.ts';
+import { resolveAppLiveBindingConfig } from './wrangler.ts';
 import type { WrapperFeatures } from './wrapper.ts';
 import { needsWrapper } from './wrapper.ts';
 
@@ -207,18 +207,12 @@ export async function runFullDeploy(
     );
   }
 
-  if (isFrameworkMode && bindings.needsSandbox) {
-    throw new Error('deploy: Cloudflare Sandboxes are currently supported in Void apps only.');
-  }
+  const sandboxConfig = resolveManagedSandboxConfig(root, voidConfig, {
+    isFrameworkMode,
+    needsSandbox: bindings.needsSandbox,
+  });
   if (isFrameworkMode && bindings.needsLive) {
     throw new Error('deploy: void/live is currently supported in Void apps only.');
-  }
-
-  const sandboxConfig = bindings.needsSandbox ? resolveSandboxConfig(voidConfig, root) : undefined;
-  if (bindings.needsSandbox && requiresSandboxPlatformImage(voidConfig)) {
-    throw new Error(
-      'deploy: `sandbox.image` points at a local Dockerfile. Add `sandbox.platformImage` with a pushed registry image for `void deploy`, or deploy this sandbox directly with Wrangler.',
-    );
   }
 
   // Merge user/framework `_headers` / `_redirects` in the built client dir with
@@ -239,23 +233,13 @@ export async function runFullDeploy(
     paths.sourceRelative,
   );
 
-  // Pre-deploy: ensure Hyperdrive is provisioned for external SQL projects.
-  // Migrations on disk also gate this — even if inference says needsD1: false,
-  // buildVoidManifest will add the hyperdrive binding when migrations are present.
-  if (dialect !== 'sqlite' && analysis.needsDatabase) {
-    await ensureManagedHyperdrive(client, config.projectId, dialect);
-  }
   const rawJobs = analysis.jobs;
   const rawQueues = analysis.queues;
   const { schedules, queues } = toManifestSchedulesAndQueues(rawJobs, rawQueues);
   const webSockets = analysis.websockets;
-  const liveConfig = await resolveDeployLiveBindingConfig(root, client, config.projectId, {
-    isFrameworkMode,
-    needsLive: bindings.needsLive,
-    webSockets,
-    sandboxClassName: sandboxConfig?.className,
-    cliLog,
-  });
+  const liveConfig = bindings.needsLive
+    ? resolveAppLiveBindingConfig(root, analysis, sandboxConfig?.className)
+    : undefined;
   const hasPages = existsSync(paths.pagesDir);
   const hasRoutes = routeScan.routes.length > 0;
   const hasApiRoutes =
@@ -326,6 +310,17 @@ export async function runFullDeploy(
     }
   }
 
+  // This app ships a Worker. The build can write env.ts or make a key required, so check the final
+  // schema before Hyperdrive and the upload. A static-output app is checked here for the first time.
+  await assertEnvSchemaValid(root, client, config.projectId, voidConfig.worker?.vars);
+
+  // Pre-deploy: ensure Hyperdrive is provisioned for external SQL projects.
+  // Migrations on disk also gate this — even if inference says needsD1: false,
+  // buildVoidManifest will add the hyperdrive binding when migrations are present.
+  if (dialect !== 'sqlite' && analysis.needsDatabase) {
+    await ensureManagedHyperdrive(client, config.projectId, dialect);
+  }
+
   // Resolve prerender paths. Skip in three cases:
   //   - output: "static" — pages are already built as static assets.
   //   - framework mode (Class A) — the framework's own worker entry has no
@@ -379,8 +374,6 @@ export async function runFullDeploy(
   );
   const workerMain = resolveDeployWorkerMain(voidConfig, join(distDir, workerDirName));
 
-  await assertEnvSchemaValid(root, client, config.projectId, voidConfig.worker?.vars);
-
   const s = withDeployEstimate(createSpinner(), progress);
   const onProgress = (msg: string) => s.message(msg);
 
@@ -396,12 +389,11 @@ export async function runFullDeploy(
     notFound: voidConfig.routing?.notFound,
   });
 
-  // Preflight: hash assets and check which ones changed.
-  // `assetFiles` carries the in-memory buffer cache through to the upload
-  // step so each asset is read from disk exactly once.
+  // Preflight: hash assets and check which ones changed. The upload reads
+  // the needed ones from `assetPaths` and checks they still match.
   s.start('Checking for changes...');
   cliLog?.info('preflight_start', { dir: clientDir });
-  const { assetManifest, assetFiles } = await collectAndHashAssets(clientDir, onProgress);
+  const { assetManifest, assetPaths } = await collectAndHashAssets(clientDir, onProgress);
   const { needed, skipped } = await client.preflight(config.projectId, assetManifest, true);
   s.clear();
   cliLog?.info('preflight_end', {
@@ -444,7 +436,7 @@ export async function runFullDeploy(
     pageScan,
     isFrameworkMode,
     {
-      bindings: liveConfig ? { ...bindings, needsLive: true } : bindings,
+      bindings,
       alwaysUseHttps: voidConfig.routing?.alwaysUseHttps,
       storage: voidConfig.storage,
       cloudflareSettings: resolveManagedCloudflareSettings(voidConfig, bindings),
@@ -521,7 +513,7 @@ export async function runFullDeploy(
     projectId: config.projectId,
     manifest,
     assetManifest,
-    assetFiles,
+    assetPaths,
     needed,
     gitMetadata,
     preflightUsed: skipped > 0,

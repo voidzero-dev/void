@@ -11,10 +11,11 @@ import { scanWorkflowModules } from '../workflows/scan.ts';
 import { getApiUrl, getToken, getTokenSource } from './auth.ts';
 import { isExpiredTokenError, PlatformClient } from './client.ts';
 import { maybeLinkCloudflareDeploy } from './cloudflare-link.ts';
-import { withRecordedReadinessAccessOrigin } from './cloudflare-readiness.ts';
+import { withRecordedReadinessEnv } from './cloudflare-readiness.ts';
 import { runCloudflareDeploy } from './deploy-cloudflare.ts';
 import {
   log,
+  assertEnvSchemaValid,
   assertProjectDeployAccess,
   createProjectFromSlug,
   promptDeployProjectConfig,
@@ -69,7 +70,7 @@ export function resolveDeploymentPlatform(
 /** Run `void deploy`; a failure carries a summary of the deploy log in its message. */
 export async function runDeploy(root: string, options?: RunDeployOptions): Promise<void> {
   // The Cloudflare link check can evaluate void.config.ts, so record operator input first.
-  options = withRecordedReadinessAccessOrigin(options ?? {});
+  options = withRecordedReadinessEnv(options ?? {});
 
   const cliLog = openDeployLog({
     mirrorToStderr: options?.debug === true || process.env.VOID_DEPLOY_DEBUG === '1',
@@ -387,6 +388,14 @@ async function runManagedDeploy(
         if (note) {
           log.info(note);
         }
+      }
+
+      // A Worker deploy that would stop on a missing secret stops before it builds the app or
+      // sets up Hyperdrive. The deploy checks again after the build, before the upload. Static
+      // sites have no Worker to read secrets, and a static-output Void app learns whether it ships
+      // one only after prerendering, so only the final check covers it.
+      if (!preset && !(voidConfig.output === 'static' && !detected)) {
+        await assertEnvSchemaValid(root, client, config.projectId, voidConfig.worker?.vars);
       }
 
       // Detect git commit before build (only when not skipping build). Same scrub as

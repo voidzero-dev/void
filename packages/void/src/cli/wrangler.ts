@@ -293,6 +293,29 @@ export function resolveLiveBindingConfig(
   };
 }
 
+type LiveReservedResource = { readonly bindingName: string; readonly className: string };
+
+/**
+ * The void/live names a Void app's Worker exports: the generated binding in the project's
+ * Wrangler config, or fresh names clear of the app's other Durable Object resources. The build
+ * bakes them into the Worker, so every deploy path must resolve them here to match it.
+ */
+export function resolveAppLiveBindingConfig(
+  root: string,
+  app: {
+    readonly allWebsockets: ReadonlyArray<LiveReservedResource>;
+    readonly durableObjects: ReadonlyArray<LiveReservedResource>;
+    readonly workflows: ReadonlyArray<LiveReservedResource>;
+  },
+  sandboxClassName: string | undefined,
+): LiveBindingConfig {
+  const resources = [...app.allWebsockets, ...app.durableObjects, ...app.workflows];
+  return resolveLiveBindingConfig(root, {
+    reservedBindings: resources.map(({ bindingName }) => bindingName),
+    reservedClasses: [...resources.map(({ className }) => className), sandboxClassName],
+  });
+}
+
 export function readExistingLiveBindingConfig(root: string): LiveBindingConfig | undefined {
   const generated = findGeneratedLiveBinding(readWranglerDurableObjectBindings(root));
   return generated ? { bindingName: generated.name, className: generated.class_name } : undefined;

@@ -792,6 +792,31 @@ describe('handleIsr', () => {
     expect(await new Response(entry!.body).text()).toBe('<html>revalidated</html>');
   });
 
+  it.each([301, 302, 303, 307, 308])(
+    'drops a stored page once a refresh is answered with a %i',
+    async (status) => {
+      const { kv, store } = createKvMock();
+      const env = makeEnv(kv);
+      seedEntry(store, '/blog/post', {
+        body: '<html>v1</html>',
+        createdAt: BASE - 20_000,
+        ttl: 10,
+      });
+      const { render } = createRender(
+        () => new Response(null, { status, headers: { Location: '/blog/moved' } }),
+      );
+
+      const { ctx, flush } = createCtx();
+      const stale = await handleIsr(htmlRequest(), env, ctx, OPTS, render);
+      expect(await stale!.text()).toBe('<html>v1</html>');
+      await flush();
+
+      const next = await handleIsr(htmlRequest(), env, createCtx().ctx, OPTS, render);
+      expect(next!.status).toBe(status);
+      expect(next!.headers.get('Location')).toBe('/blog/moved');
+    },
+  );
+
   it('HTML edge HIT → serves the edge variant without touching KV or rendering', async () => {
     const { kv, store, getWithMetadata } = createKvMock();
     const env = makeEnv(kv);
