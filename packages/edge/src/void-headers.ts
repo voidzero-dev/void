@@ -122,7 +122,10 @@ export const VoidHeader = {
     direction: 'request',
     public: false,
   },
-  /** Dispatch's own answer to an app call it refused or couldn't deliver: an `AppCallError` code. */
+  /**
+   * An `AppCallError` code: dispatch's answer to an app call it refused or couldn't deliver, or
+   * `refused` from the callee's own route gate.
+   */
   AppError: { name: 'Void-App-Error', level: 'asserted', direction: 'response', public: true },
   /** Dispatch and the static edge Worker, after a rewrite or fallback: `c.originalUrl()`. */
   OriginalUrl: {

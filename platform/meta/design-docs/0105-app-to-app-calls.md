@@ -639,7 +639,7 @@ export const live = defineLiveStream({
   checked again. The dashboard closes app subscriptions after 15 minutes, so removing the inbox from
   `callers` or `allowApps` takes effect within 15 minutes plus the routing cache. A refusal stops the
   relay: the gate refusing the call, a 401 or 403 from the dashboard on the stream or a subscribe
-  (its route gate, middleware, `onConnect` or `onSubscribe`), or its limits. Each retry would be a
+  (its middleware, `onConnect` or `onSubscribe`), or its limits. Each retry would be a
   request the dashboard pays for, and while a refusal can lift without a deploy (a temporary 403, a
   slot freed, a lifted suspension), it rarely does within seconds. So the topic stores when it was
   refused with its relay, and tries again on a subscribe once the refusal is 30 seconds old, and from
