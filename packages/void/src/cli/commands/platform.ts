@@ -60,6 +60,10 @@ const installFeatureOptions = {
     type: 'boolean',
     description: 'Let projects search the web through the platform AI Gateway, unmetered',
   },
+  'dynamic-workers': {
+    type: 'boolean',
+    description: 'Let projects load code as Dynamic Workers, unmetered',
+  },
 } as const satisfies Record<string, CliOption>;
 
 /** Optional platform features, as `upgrade` and `repair` turn them on for an installation. */
@@ -101,6 +105,10 @@ const installedFeatureOptions = {
     type: 'boolean',
     description:
       'Let projects search the web through the platform AI Gateway; omission keeps the saved setting',
+  },
+  'dynamic-workers': {
+    type: 'boolean',
+    description: 'Let projects load code as Dynamic Workers; omission keeps the saved setting',
   },
 } as const satisfies Record<string, CliOption>;
 

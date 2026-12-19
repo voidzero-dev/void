@@ -44,6 +44,8 @@ export type PlatformCapabilities = Readonly<{
   media?: boolean;
   /** Missing means off. Adds `websearch()` to the Workers AI binding. */
   webSearch?: boolean;
+  /** Missing means off. Lets projects load code as Workers at run time. */
+  dynamicWorkers?: boolean;
 }>;
 
 export type PlatformControlPlane = Readonly<{
