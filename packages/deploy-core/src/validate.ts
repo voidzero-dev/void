@@ -616,18 +616,15 @@ export function validateManifestShape(manifest: unknown): string | null {
       if (!isRecord(route)) {
         return 'invalid manifest shape: websocket.routes entries must be objects';
       }
-      if (typeof route.className !== 'string') {
-        return 'invalid manifest shape: websocket.routes entries must have a string className';
+      if (!isClassName(route.className)) {
+        return 'invalid manifest shape: websocket.routes entries must have a className that is a JavaScript class name';
       }
       if (route.bindingName !== undefined && typeof route.bindingName !== 'string') {
         return 'invalid manifest shape: websocket.routes entry bindingName must be a string';
       }
     }
-    if (
-      !Array.isArray(websocket.classes) ||
-      !websocket.classes.every((x) => typeof x === 'string')
-    ) {
-      return 'invalid manifest shape: websocket.classes must be an array of strings';
+    if (!Array.isArray(websocket.classes) || !websocket.classes.every(isClassName)) {
+      return 'invalid manifest shape: websocket.classes must be an array of JavaScript class names';
     }
     const migrationsError = validateClassMigrations(
       'websocket.migrations',
@@ -690,6 +687,9 @@ export function validateManifestShape(manifest: unknown): string | null {
       if (typeof live[key] !== 'string' || live[key].length === 0) {
         return `invalid manifest shape: live.${key} must be a non-empty string`;
       }
+    }
+    if (!isClassName(live.className)) {
+      return 'invalid manifest shape: live.className must be a JavaScript class name';
     }
     if (live.storage !== 'sqlite') {
       return 'invalid manifest shape: live.storage must be "sqlite"';
@@ -824,6 +824,11 @@ export function validateManifestShape(manifest: unknown): string | null {
     }
   }
   return null;
+}
+
+/** The platform writes these names into the script that hosts each class. */
+function isClassName(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Za-z_$][\w$]*$/.test(value);
 }
 
 /** A binding name the application may own: not reserved for the platform. */

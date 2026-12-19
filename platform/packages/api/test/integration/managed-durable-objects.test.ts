@@ -117,7 +117,7 @@ let user: Awaited<ReturnType<typeof createTestUser>>;
 let project: Awaited<ReturnType<typeof createTestProject>>;
 let provider: MockCfApiHandle;
 let failPublication = false;
-// Take the body of a custom Durable Object upload, then never answer it.
+// Take the body of a Durable Object upload, then never answer it.
 let stallPublication = false;
 let stalled = false;
 const runtimeFetch = globalThis.fetch;
@@ -1213,7 +1213,7 @@ describe('managed native Durable Objects', () => {
       return writes.filter((write) => write.name === worker).at(-1)!.modules;
     };
 
-    it('stores the release modules in one pack when a deploy has custom Durable Objects', async () => {
+    it('stores the release modules in one pack when a deploy has Durable Objects', async () => {
       const result = await deploy('one', [binding], {}, {}, chunks(3));
       expect(result.id).toBeDefined();
       const pack = await env.STATIC_ASSETS_R2.get(packKey(result.id!));
@@ -2400,7 +2400,7 @@ describe('managed native Durable Objects', () => {
     expect(result.events).toContainEqual(
       expect.objectContaining({
         event: 'error',
-        message: 'Custom Durable Object was not visible after provisioning.',
+        message: 'Durable Object was not visible after provisioning.',
       }),
     );
   });
@@ -2417,7 +2417,7 @@ describe('managed native Durable Objects', () => {
         first.id!,
         await stored(first.id!),
       ),
-    ).rejects.toThrow('Custom Durable Object publication could not be verified.');
+    ).rejects.toThrow('Durable Object publication could not be verified.');
   });
 
   it('runs the published class through real RPC and retains data after upgrade, rollback, and restart', async () => {
@@ -3024,7 +3024,7 @@ describe('managed native Durable Objects', () => {
       await vi.advanceTimersByTimeAsync(100_000);
       await vi.waitFor(() => expect(outcome).not.toBe('pending'));
       expect(outcome).toMatchObject({
-        message: 'The deployment reached its time limit during the custom Durable Object upload.',
+        message: 'The deployment reached its time limit during the Durable Object upload.',
       });
       await settled;
     } finally {
@@ -3104,7 +3104,7 @@ describe('managed native Durable Objects', () => {
     };
   }
 
-  it('releases the custom Durable Object host after an application upload that used most of the run', async () => {
+  it('releases the Durable Object host after an application upload that used most of the run', async () => {
     // A large application upload ended 30 seconds before the run's upload
     // deadline. The host move needs one upload attempt and the time to undo
     // it, so it used to fail before sending anything, and so did every retry.
@@ -3128,7 +3128,7 @@ describe('managed native Durable Objects', () => {
     expect(currentRelease(worker)).not.toBe(first.id);
   });
 
-  it('releases every custom Durable Object host after an application upload that used most of the run', async () => {
+  it('releases every Durable Object host after an application upload that used most of the run', async () => {
     // Each class has its own host. One after another, the second host had to
     // keep time to move the first back as well as its own, so it ran out of
     // time once the first took 100 seconds. Hosts now move at once.
@@ -3794,7 +3794,7 @@ describe('managed native Durable Objects', () => {
         .filter((value): value is Error => value instanceof Error)
         .map((value) => value.message);
       expect(reported).toContain(
-        'Custom Durable Object hosts could not be restored: WorkspaceDurableObject.',
+        'Durable Object hosts could not be restored: WorkspaceDurableObject.',
       );
     },
   );
@@ -4145,8 +4145,7 @@ describe('managed native Durable Objects', () => {
       await vi.advanceTimersByTimeAsync(WORKER_UPLOAD_BUDGET_MS / 2);
       await vi.waitFor(() => expect(outcome).not.toBe('pending'));
       expect(outcome).toMatchObject({
-        message:
-          'The deployment reached its time limit while reading custom Durable Object assets.',
+        message: 'The deployment reached its time limit while reading Durable Object assets.',
       });
     } finally {
       vi.useRealTimers();
@@ -5151,7 +5150,7 @@ describe('managed native Durable Objects', () => {
         '[deploy-recovery] durable object host restore failed',
         expect.objectContaining({
           deploymentId: abandonedId,
-          err: `Custom Durable Object hosts could not be restored: ${binding.className}.`,
+          err: `Durable Object hosts could not be restored: ${binding.className}.`,
         }),
       );
       // Each move failed, so the locked finish found the host still on the

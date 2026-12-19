@@ -378,6 +378,27 @@ function manifestWithMigration(migration: unknown): DeployManifest {
 }
 
 describe('WebSocket deployment manifest validation', () => {
+  // The platform writes a class name into the script that hosts the class.
+  it.each(['Chat-Room', 'Chat} from "x"; export {y', '1Room', ''])(
+    'rejects %j as a room or live class name',
+    (className) => {
+      const route = {
+        version: 3,
+        bindings: {},
+        websocket: { routes: [{ className }], classes: [] },
+      };
+      const unrouted = { ...route, websocket: { routes: [], classes: [className] } };
+      const live = {
+        version: 3,
+        bindings: {},
+        live: { bindingName: 'VOID_LIVE', className, storage: 'sqlite', classes: [] },
+      };
+      for (const manifest of [route, unrouted, live]) {
+        expect(validateManifestShape(manifest)).toMatch(/class name|non-empty string/);
+      }
+    },
+  );
+
   it('accepts legacy and SQLite Durable Object migration history', () => {
     expect(
       validateManifestShape(manifestWithMigration({ tag: 'ws-v1', newClasses: ['LegacyRoom'] })),

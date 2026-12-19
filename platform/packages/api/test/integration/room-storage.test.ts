@@ -15,9 +15,9 @@ import {
   vi,
 } from 'vite-plus/test';
 import app from '../../src/index.ts';
-import { projects } from '../../src/schema.ts';
+import { durableObjectWorkerName } from '../../src/provisioning/durable-objects.ts';
+import { deployments, projects, resources } from '../../src/schema.ts';
 import {
-  cfSuccess,
   clearTables,
   createTestProject,
   createTestUser,
@@ -27,7 +27,7 @@ import {
   skipOrphanSweepDelay,
   teardownEnv,
 } from './helpers.ts';
-import type { TestEnv } from './helpers.ts';
+import type { MockCfApiHandle, TestEnv } from './helpers.ts';
 
 const wsRuntime = join(import.meta.dirname, '../../../../../packages/void/src/runtime/ws');
 const context = {
@@ -98,29 +98,29 @@ beforeEach(async () => {
 });
 afterEach(() => {
   vi.restoreAllMocks();
-  vi.unstubAllGlobals();
 });
+
+/** The body of the last upload of a script. */
+function lastUpload(cf: MockCfApiHandle, script: string): FormData {
+  const uploads: Array<FormData> = [];
+  for (const [url, init] of cf.mock.calls) {
+    const request = init as RequestInit | undefined;
+    if (String(url).endsWith(`/scripts/${script}`) && request?.body instanceof FormData) {
+      uploads.push(request.body);
+    }
+  }
+  return uploads.at(-1)!;
+}
+
+/** The module a room script was last uploaded with to export its class. */
+function uploadedEntry(cf: MockCfApiHandle, script: string): Promise<string> {
+  return (lastUpload(cf, script).get('__void_durable_entry.js') as Blob).text();
+}
 
 async function createRoomProject() {
   const user = await createTestUser(env.db);
   const project = await createTestProject(env.db, user.id, 'room-app');
   const cf = mockCfApi();
-  // Answer as Cloudflare does: 404 for a script that does not exist yet, and JSON for an upload.
-  const respond = globalThis.fetch;
-  vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
-    const url = input instanceof Request ? input.url : String(input);
-    const read = /\/scripts\/([^/?]+)\/bindings$/.exec(url)?.[1];
-    if (read && !cf.state.hostScripts.has(read)) {
-      return Response.json(
-        { success: false, errors: [{ code: 10_007, message: 'script not found' }] },
-        { status: 404 },
-      );
-    }
-    const response = await respond(input, init);
-    return response.ok && init?.method === 'PUT' && /\/scripts\/[^/?]+$/.test(url)
-      ? cfSuccess({})
-      : response;
-  });
   skipOrphanSweepDelay();
   const headers = { Authorization: `Bearer ${user.jwt}`, 'Content-Type': 'application/json' };
 
@@ -129,9 +129,9 @@ async function createRoomProject() {
     return row.active_deployment_id!;
   }
 
-  return {
-    async publish(code: string): Promise<string> {
-      const response = await app.fetch(
+  async function deploy(code: string, rooms: ReadonlyArray<string>) {
+    return readAllEvents(
+      await app.fetch(
         new Request(`http://localhost/projects/${project.id}/deploy`, {
           method: 'POST',
           headers,
@@ -143,18 +143,19 @@ async function createRoomProject() {
               compatibilityDate: '2026-10-01',
               compatibilityFlags: ['nodejs_compat'],
               bindings: {},
-              websocket: {
-                routes: [
-                  {
+              // The CLI leaves `websocket` out for an app without WebSocket routes.
+              ...(rooms.length > 0 && {
+                websocket: {
+                  routes: rooms.map((className) => ({
                     pattern: '/chat/:room',
                     filePath: 'chat/[room].ws.ts',
-                    className: 'ChatWs',
+                    className,
                     mode: 'room',
                     hasAuthGate: false,
-                  },
-                ],
-                classes: ['ChatWs'],
-              },
+                  })),
+                  classes: rooms,
+                },
+              }),
             },
             assetManifest: {},
             workerFiles: {
@@ -164,10 +165,16 @@ async function createRoomProject() {
         }),
         env,
         context,
-      );
-      expect(await readAllEvents(response)).toContainEqual(
-        expect.objectContaining({ event: 'done' }),
-      );
+      ),
+    );
+  }
+
+  return {
+    project,
+    cf,
+    deploy,
+    async publish(code: string, rooms: ReadonlyArray<string> = ['ChatWs']): Promise<string> {
+      expect(await deploy(code, rooms)).toContainEqual(expect.objectContaining({ event: 'done' }));
       return activeId();
     },
     async rollback(deploymentId: string): Promise<void> {
@@ -199,14 +206,7 @@ async function createRoomProject() {
         [...classes.values()].includes(storage),
       )!;
       const worker = async (name: string) => {
-        const uploads: Array<FormData> = [];
-        for (const [url, init] of cf.mock.calls) {
-          const request = init as RequestInit | undefined;
-          if (String(url).endsWith(`/scripts/${name}`) && request?.body instanceof FormData) {
-            uploads.push(request.body);
-          }
-        }
-        const body = uploads.at(-1)!;
+        const body = lastUpload(cf, name);
         const { main_module: main } = JSON.parse(await (body.get('metadata') as Blob).text()) as {
           main_module: string;
         };
@@ -307,4 +307,120 @@ describe('WebSocket room storage on managed deployments', () => {
       messages: ['before the deploy', 'before the rollback'],
     });
   }, 60_000);
+
+  it('starts rooms empty on the first deploy after a platform upgrade, then keeps them', async () => {
+    const { project, cf, publish, rollback, activeRoomStorage } = await createRoomProject();
+    const first = await publish('one');
+    const host = await durableObjectWorkerName(project.id, 'ChatWs');
+    // Make it a deployment of an earlier platform release, whose script held its own rooms.
+    const script = `user-${project.slug}-${first}`;
+    cf.state.hostScripts.delete(host);
+    cf.seedHostScript({
+      scriptName: script,
+      classes: { ChatWs: 'ns_before_upgrade' },
+      bindings: [
+        { type: 'plain_text', name: '__VOID_PROXY_TOKEN', text: 'mock-proxy-token' },
+        {
+          type: 'durable_object_namespace',
+          name: 'ChatWs',
+          class_name: 'ChatWs',
+          namespace_id: 'ns_before_upgrade',
+        },
+      ],
+    });
+    const [{ manifest }] = await env.db.select().from(deployments).where(eq(deployments.id, first));
+    const { durableObjects: _hosted, ...earlier } = JSON.parse(manifest!) as Record<
+      string,
+      unknown
+    >;
+    await env.db
+      .update(deployments)
+      .set({ manifest: JSON.stringify(earlier) })
+      .where(eq(deployments.id, first));
+    await env.db.delete(resources).where(eq(resources.project_id, project.id));
+    const hostRelease = () =>
+      cf.state.hostScripts
+        .get(host)!
+        .bindings.find(({ name }) => name === '__VOID_DURABLE_DEPLOYMENT')!.text;
+
+    const second = await publish('two');
+    const storage = await activeRoomStorage();
+    expect(storage).not.toBe('ns_before_upgrade');
+    expect(hostRelease()).toBe(second);
+
+    // The earlier deployment still serves its own rooms, and the lasting ones wait.
+    await rollback(first);
+    expect(await activeRoomStorage()).toBe('ns_before_upgrade');
+    expect(hostRelease()).toBe('');
+
+    const third = await publish('three');
+    expect(await activeRoomStorage()).toBe(storage);
+    expect(hostRelease()).toBe(third);
+  });
+
+  it('keeps the rooms of a removed route for when it returns, and closes its open sockets', async () => {
+    const { project, cf, publish, activeRoomStorage } = await createRoomProject();
+    await publish('one');
+    const storage = await activeRoomStorage();
+    await publish('removed', []);
+    expect(await activeRoomStorage()).toBeUndefined();
+
+    // A socket the room accepted before the deploy reaches the idle class with its next message.
+    const host = await durableObjectWorkerName(project.id, 'ChatWs');
+    const runtime = new Miniflare(
+      convertV4MiniflareOptions({
+        compatibilityDate: '2026-10-01',
+        modules: [
+          {
+            type: 'ESModule',
+            path: 'main.js',
+            contents: `import { ChatWs as Idle } from './idle.js';
+              export class ChatWs extends Idle {
+                fetch() {
+                  const [client, server] = Object.values(new WebSocketPair());
+                  this.ctx.acceptWebSocket(server);
+                  return new Response(null, { status: 101, webSocket: client });
+                }
+              }
+              export default { fetch: (request, env) => env.ROOM.getByName('general').fetch(request) };`,
+          },
+          { type: 'ESModule', path: 'idle.js', contents: await uploadedEntry(cf, host) },
+        ],
+        durableObjects: { ROOM: { className: 'ChatWs', useSQLite: true } },
+      }),
+    );
+    try {
+      const { webSocket } = await runtime.dispatchFetch('http://app.test/', {
+        headers: { Upgrade: 'websocket' },
+      });
+      const closed = new Promise<number>((resolve) => {
+        webSocket!.addEventListener('close', ({ code }) => resolve(code), { once: true });
+      });
+      webSocket!.accept();
+      webSocket!.send('hello');
+      expect(await closed).toBe(1012);
+    } finally {
+      await runtime.dispose();
+    }
+
+    await publish('returned');
+    expect(await activeRoomStorage()).toBe(storage);
+  }, 30_000);
+
+  it('refuses more classes than a project can have before it creates any', async () => {
+    const { project, cf, deploy } = await createRoomProject();
+    const rooms = Array.from({ length: 33 }, (_, index) => `Room${index}Ws`);
+    expect(await deploy('one', rooms)).toContainEqual(
+      expect.objectContaining({
+        event: 'error',
+        message: expect.stringContaining(
+          'would have 33 Durable Object classes, and the limit is 32',
+        ),
+      }),
+    );
+    expect([...cf.state.hostScripts.keys()]).toEqual([]);
+    expect(
+      await env.db.select().from(resources).where(eq(resources.project_id, project.id)),
+    ).toEqual([]);
+  });
 });

@@ -1762,7 +1762,7 @@ export function mockCfApi(overrides: Partial<CfApiMocks> = {}): MockCfApiHandle 
       metadata,
     });
 
-    return new Response('ok', { status: 200 });
+    return cfSuccess({});
   };
 
   // Default `listWorkerBindings` reads from state when the script has been
@@ -1772,6 +1772,9 @@ export function mockCfApi(overrides: Partial<CfApiMocks> = {}): MockCfApiHandle 
     const script = scriptName ? state.hostScripts.get(scriptName) : undefined;
     if (script) {
       return cfSuccess(script.bindings);
+    }
+    if (scriptName?.startsWith('void-do-')) {
+      return cfError('workers.api.error.script_not_found', 404, 10_007);
     }
     return cfSuccess([
       { type: 'plain_text', name: '__VOID_PROXY_TOKEN', text: 'mock-proxy-token' },

@@ -1001,19 +1001,15 @@ describe('registered OAuth applications', () => {
 
     expect(await publish()).toContainEqual(expect.objectContaining({ event: 'done' }));
     const first = await activeScript();
-    expect(first.bindings).toContainEqual(
-      expect.objectContaining({
-        type: 'durable_object_namespace',
-        name: 'VOID_LIVE',
-        class_name: 'VoidLiveStreamDurableObject',
-      }),
-    );
+    const liveStorage = (script: typeof first, name: string) =>
+      script.bindings.find((binding) => binding.name === name)?.namespace_id;
+    const storage = liveStorage(first, 'VOID_LIVE');
+    expect(storage).toContain('VoidLiveStreamDurableObject');
     expect(first.bindings).toContainEqual(
       expect.objectContaining({ type: 'service', name: '__VOID_SANDBOX' }),
     );
-    expect(first.metadata.migrations).toMatchObject({
-      steps: [{ new_sqlite_classes: ['VoidLiveStreamDurableObject'] }],
-    });
+    // The class runs in its own script, so the application script creates none.
+    expect(first.metadata.migrations).toBeUndefined();
     // The Sandbox controller runs the pushed image the artifact references.
     expect(
       [...cf.state.hostScripts.values()].flatMap(
@@ -1024,22 +1020,18 @@ describe('registered OAuth applications', () => {
     expect(await publish()).toContainEqual(expect.objectContaining({ event: 'done' }));
     const second = await activeScript();
     expect(second).not.toBe(first);
-    expect(second.metadata.migrations).toEqual(first.metadata.migrations);
+    // An open stream and the topics it follows stay reachable from the new deployment.
+    expect(liveStorage(second, 'VOID_LIVE')).toBe(storage);
 
-    // A build with other live names exports another class. The new script never had the old one,
-    // so its migrations must not name it.
+    // A build with other live names exports another class, which gets its own script.
     const className = 'VoidLiveStreamDurableObject_a1b2c3d4';
     await configure({
       durable_objects: { bindings: [{ name: 'VOID_LIVE_a1b2c3d4', class_name: className }] },
     });
     expect(await publish()).toContainEqual(expect.objectContaining({ event: 'done' }));
     const third = await activeScript();
-    expect(third.bindings).toContainEqual(
-      expect.objectContaining({ name: 'VOID_LIVE_a1b2c3d4', class_name: className }),
-    );
-    expect(third.metadata.migrations).toMatchObject({
-      steps: [{ new_sqlite_classes: [className] }],
-    });
+    expect(liveStorage(third, 'VOID_LIVE_a1b2c3d4')).toContain(className);
+    expect(liveStorage(third, 'VOID_LIVE')).toBeUndefined();
   });
   it('keeps connected-app Worker modules inside the approved artifact', async () => {
     const { token } = await connect();

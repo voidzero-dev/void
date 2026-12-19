@@ -782,7 +782,7 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
       context,
       400,
       'worker_required',
-      'Custom Durable Objects require a Worker deployment.',
+      'Durable Objects require a Worker deployment.',
     );
   }
   const workerFilesProblem = workerFilesError(

@@ -425,7 +425,7 @@ export async function recoverFailedDeployment(input: {
     if (claim !== null) {
       const compensationClaim = claim.id;
       const { hostMoves } = claim;
-      // Moving a custom Durable Object host back replays every module of the
+      // Moving a Durable Object host back replays every module of the
       // committed release onto it, which takes minutes for a large app: longer
       // than a transaction holding the project lock keeps its connection. Move
       // the hosts first, under this deployment's compensation claim, which

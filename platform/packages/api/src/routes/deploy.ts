@@ -997,13 +997,6 @@ export default app;
 
 export { databaseTimestampMs, settleDeploymentForSandboxDrain } from '../deploy/recovery.ts';
 
-export {
-  buildDurableObjectUploadMigrations,
-  buildWebSocketUploadBindings,
-  buildSandboxUploadBindings,
-  buildLiveUploadBindings,
-  enrichWebSocketManifest,
-  enrichLiveManifest,
-} from '../deploy/durable-bindings.ts';
+export { buildSandboxUploadBindings, hostRoomAndLiveClasses } from '../deploy/durable-bindings.ts';
 
 export { clearIsrCache } from '../deploy/cache.ts';
