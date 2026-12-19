@@ -13,9 +13,10 @@ import { PAGES_BUILD_ID_DEFINE } from './build-id.ts';
 import {
   appSetsCodeSplitting,
   firstLoadChunkGroups,
+  orderLayoutStyles,
   recordClientEntryGraph,
 } from './first-load-chunks.ts';
-import type { ClientEntryGraph } from './first-load-chunks.ts';
+import type { ClientEntryGraph, PagesClientEntries } from './first-load-chunks.ts';
 import { clientEntryRootLayout } from './layout-resolution.ts';
 import { escapeRegex, generateComponentManifest } from './manifest.ts';
 import { hotPageModuleCode } from './page-hot.ts';
@@ -413,9 +414,11 @@ export function createPagesPlugin(pagesDir: string, options: CreatePagesPluginOp
     pagesLoad: new Set(),
     otherEntriesLoad: new Set(),
     otherEntriesLazy: new Set(),
+    layoutGroups: new Map(),
   };
   // The client build's entries that belong to the Pages client, so `common` leaves them out.
-  const pagesClientEntries = new Set(['\0' + CLIENT_ENTRY_ID]);
+  let pagesClientEntries: PagesClientEntries = { client: '\0' + CLIENT_ENTRY_ID };
+  let groupsFirstLoad = false;
 
   return {
     name: options.name,
@@ -439,10 +442,15 @@ export function createPagesPlugin(pagesDir: string, options: CreatePagesPluginOp
       if (!pageScan) {
         await runRescan();
       }
-      const layout = pageScan && clientEntryRootLayout(pageScan);
-      if (layout) {
-        const layoutEntry = `${normalizedPagesDir}/${layout.filePath}`;
-        pagesClientEntries.add(layoutEntry);
+      const root = pageScan && clientEntryRootLayout(pageScan);
+      if (root) {
+        const moduleId = (file: string) => `${normalizedPagesDir}/${file}`;
+        const layoutEntry = moduleId(root.layout.filePath);
+        pagesClientEntries = {
+          ...pagesClientEntries,
+          rootLayout: layoutEntry,
+          insideRootLayout: root.optedOut ? new Set([...root.inside].map(moduleId)) : undefined,
+        };
         return { ...rolldownOptions, input: { ...input, [ROOT_LAYOUT_INPUT]: layoutEntry } };
       }
     },
@@ -470,11 +478,19 @@ export function createPagesPlugin(pagesDir: string, options: CreatePagesPluginOp
         buildsPagesClient(build.rolldownOptions.input) &&
         !appSetsCodeSplitting(output)
       ) {
+        groupsFirstLoad = true;
         return {
           ...output,
           strictExecutionOrder: output.strictExecutionOrder ?? true,
           codeSplitting: firstLoadChunkGroups(clientEntryGraph),
         };
+      }
+    },
+
+    // Runs before Vite's own output plugins, which write the manifest and the preload lists.
+    generateBundle(_, bundle) {
+      if (this.environment.config.consumer === 'client' && groupsFirstLoad) {
+        orderLayoutStyles(bundle, pagesClientEntries.rootLayout, clientEntryGraph);
       }
     },
 

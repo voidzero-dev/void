@@ -24,6 +24,13 @@ type PagesFirstLoadApp = {
    * adapter's `src/Counter.*` as an island.
    */
   files: Record<string, string>;
+  /** The file extension of the adapter's components, e.g. `tsx`. */
+  extension: string;
+  /**
+   * The source of a page or layout that runs `code` as it loads, renders the `text` it declares
+   * and its children, and exports `layout` when given.
+   */
+  component: (code: string, layout?: string) => string;
 };
 
 /**
@@ -190,6 +197,56 @@ export function definePagesFirstLoadChunksTest(app: PagesFirstLoadApp): void {
     240_000,
   );
 
+  it('keeps the root layout grouped when some pages leave it out', async () => {
+    const root = await createFixture(app);
+    try {
+      const load = async (out: BuiltApp, page: string) => {
+        const { scripts, styles } = await out.page(page);
+        return {
+          scripts,
+          code: (await Promise.all(scripts.map(out.text))).join('\n'),
+          styles: styleMarkers((await Promise.all(styles.map(out.text))).join('\n')),
+        };
+      };
+      await writeFiles(root, sharedModulesApp(app, false));
+      const everyPageInside = await load(await build(root), 'index');
+      const layoutStyles = ['reset', 'nav', 'button', 'menu', 'field', 'badge', 'app', 'last'];
+      expect(everyPageInside.styles).toEqual(layoutStyles);
+
+      await writeFiles(root, sharedModulesApp(app, true));
+      const out = await build(root);
+      const home = await load(out, 'index');
+      // The files hold everything the layout loads. Default splitting makes one per combination
+      // of pages instead, more than 20 here.
+      const own = new Set([out.entryFile, out.layoutEntryFile, ...out.pageChunks('index')]);
+      expect(home.scripts.filter((file) => !own.has(file) && !GROUP_FILE.test(file))).toEqual([]);
+      // Each stylesheet file comes with a small script of its own.
+      const withoutStyles = (files: Array<string>) =>
+        files.filter((file) => !file.startsWith('styles-')).length;
+      expect(withoutStyles(home.scripts)).toBeLessThan(withoutStyles(everyPageInside.scripts) + 8);
+      expect(home.styles).toEqual(layoutStyles);
+
+      // Pages outside load what they import, and nothing else of the layout's.
+      const login = await load(out, 'login');
+      expect(login.styles).toEqual(['bare', 'app', 'login', 'button', 'field']);
+      expect(login.code).toContain('button-marker');
+      expect(login.code).not.toMatch(/(nav|menu|m7)-marker/);
+      const landing = await load(out, 'landing');
+      expect(landing.styles).toEqual(['badge']);
+      expect(landing.code).toContain('badge-marker');
+      expect(landing.code).not.toMatch(/(nav|menu|button|m7)-marker/);
+
+      // The island page is outside the layout too, and loads only its own styles.
+      const island = await out.page('counter');
+      const islandCss = (await Promise.all(island.styles.map(out.text))).join('\n');
+      expect(islandCss).toContain('--counter');
+      expect(styleMarkers(islandCss)).toEqual([]);
+      expect(island.scripts.filter((file) => /-(layout|shared)-/.test(file))).toEqual([]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 240_000);
+
   it('leaves the output to the app when it sets codeSplitting', async () => {
     const root = await createFixture(
       app,
@@ -202,6 +259,78 @@ export function definePagesFirstLoadChunksTest(app: PagesFirstLoadApp): void {
       await rm(root, { recursive: true, force: true });
     }
   }, 240_000);
+}
+
+/** The markers of the stylesheets, in the order they apply. */
+const styleMarkers = (css: string) =>
+  [...css.matchAll(/--marker-([\w-]+)/g)].map(([, name]) => name);
+
+/**
+ * An app whose pages share modules in many combinations, all of them imported by the root layout,
+ * so Rolldown's default splitting makes a chunk for nearly every module. `login` and `landing`
+ * render inside the root layout, or outside it when `optOut` is set.
+ */
+function sharedModulesApp(app: PagesFirstLoadApp, optOut: boolean): Record<string, string> {
+  const page = (name: string) => `pages/${name}.${app.extension}`;
+  const css = (name: string) => `.${name} { --marker-${name}: 1; }\n`;
+  const modules = Array.from({ length: 24 }, (_, index) => `m${index}`);
+  const uses = (names: Array<string>) =>
+    `${names.map((name) => `import { ${name} } from '../src/${name}';`).join('\n')}
+const text = [${names.map((name) => `${name}()`).join(', ')}].join(' ');`;
+  const files: Record<string, string> = {
+    'src/reset.css': css('reset'),
+    'src/nav.css': css('nav'),
+    'src/button.css': css('button'),
+    'src/menu.css': css('menu'),
+    'src/field.css': css('field'),
+    'src/badge.css': css('badge'),
+    'src/app.css': css('app'),
+    'src/last.css': css('last'),
+    'src/icon.ts': "export const icon = () => 'icon-marker' + globalThis.name;\n",
+    'src/nav.ts': `import './nav.css';
+import { icon } from './icon';
+export const nav = () => 'nav-marker' + icon();
+`,
+    'src/button.ts': `import './button.css';
+import { icon } from './icon';
+export const button = () => 'button-marker' + icon();
+`,
+    'src/menu.ts':
+      "import './menu.css';\nexport const menu = () => 'menu-marker' + globalThis.name;\n",
+    'src/field.ts':
+      "import './field.css';\nexport const field = () => 'field-marker' + globalThis.name;\n",
+    'src/badge.ts':
+      "import './badge.css';\nexport const badge = () => 'badge-marker' + globalThis.name;\n",
+    // The stylesheets only the layout loads and those it shares take turns. `login` loads both
+    // `button` and `field`, which can share a file, and `menu.css` applies between theirs.
+    [page('layout')]: app.component(`import '../src/reset.css';
+import { nav } from '../src/nav';
+import { button } from '../src/button';
+import { menu } from '../src/menu';
+import { field } from '../src/field';
+import { badge } from '../src/badge';
+import '../src/app.css';
+import '../src/last.css';
+${uses(modules)}
+console.log(nav(), button(), menu(), field(), badge());`),
+    'pages/_layouts/bare.css': css('bare'),
+    [page('_layouts/bare')]: app.component(`import './bare.css';
+import '../../src/app.css';
+const text = 'bare';`),
+    'pages/login.css': css('login'),
+    [page('login')]: app.component(
+      `import './login.css';\n${uses(['button', 'field', 'm3'])}`,
+      optOut ? "'!bare'" : undefined,
+    ),
+    [page('landing')]: app.component(uses(['badge', 'm5']), optOut ? 'false' : undefined),
+  };
+  for (const [index, name] of modules.entries()) {
+    files[`src/${name}.ts`] = `export const ${name} = () => '${name}-marker' + globalThis.name;\n`;
+    files[page(index === 0 ? 'index' : `page${index}`)] = app.component(
+      uses(modules.filter((_, other) => (((other + 1) * (index + 1)) % 29) % 3 === 0)),
+    );
+  }
+  return files;
 }
 
 async function createFixture(app: PagesFirstLoadApp, extraConfig = ''): Promise<string> {
@@ -246,14 +375,20 @@ export const shellName = 'shell';
     'pages/layout.css': '.root-layout { --root-layout: 1; } button { color: red; }\n',
     ...app.files,
   };
+  await writeFiles(root, files);
+  return root;
+}
+
+async function writeFiles(root: string, files: Record<string, string>): Promise<void> {
   await Promise.all(
     Object.entries(files).map(async ([file, content]) => {
       await mkdir(dirname(join(root, file)), { recursive: true });
       await writeFile(join(root, file), content);
     }),
   );
-  return root;
 }
+
+type BuiltApp = Awaited<ReturnType<typeof build>>;
 
 type ViteManifestChunk = {
   file: string;
@@ -263,6 +398,7 @@ type ViteManifestChunk = {
 };
 
 async function build(root: string) {
+  await rm(join(root, 'dist'), { recursive: true, force: true });
   // The native loader keeps the config's imports in the adapter package scope.
   await execAsync('vp build --configLoader native', { cwd: root, stdio: 'pipe' });
   const client = join(root, 'dist/client');

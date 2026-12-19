@@ -4,7 +4,7 @@ import {
   firstLoadChunkGroups,
   recordClientEntryGraph,
 } from '../../src/pages/first-load-chunks.ts';
-import type { ClientEntryGraph } from '../../src/pages/first-load-chunks.ts';
+import type { ClientEntryGraph, PagesClientEntries } from '../../src/pages/first-load-chunks.ts';
 
 describe('appSetsCodeSplitting', () => {
   it.each([
@@ -19,14 +19,56 @@ describe('appSetsCodeSplitting', () => {
   });
 });
 
+type TestModule = {
+  isEntry?: boolean;
+  importedIds: Array<string>;
+  dynamicallyImportedIds?: Array<string>;
+};
+
+function recordGraph(
+  modules: Record<string, TestModule>,
+  pages: PagesClientEntries,
+): ClientEntryGraph {
+  const graph: ClientEntryGraph = {
+    entries: new Set(),
+    pagesLoad: new Set(),
+    otherEntriesLoad: new Set(),
+    otherEntriesLazy: new Set(),
+    layoutGroups: new Map(),
+  };
+  recordClientEntryGraph(
+    {
+      getModuleIds: () => Object.keys(modules).values(),
+      // A module that isn't listed, such as a stylesheet, imports nothing.
+      getModuleInfo: (id) => ({
+        isEntry: Boolean(modules[id]?.isEntry),
+        importers: Object.keys(modules).filter((other) => modules[other].importedIds.includes(id)),
+        importedIds: modules[id]?.importedIds ?? [],
+        dynamicallyImportedIds: modules[id]?.dynamicallyImportedIds ?? [],
+      }),
+    },
+    pages,
+    graph,
+  );
+  return graph;
+}
+
+/** The name of the group that takes a module. */
+function groupNames(graph: ClientEntryGraph) {
+  const groups = firstLoadChunkGroups(graph).groups!;
+  return (id: string) => {
+    const name = groups
+      .filter((group) => typeof group.test === 'function' && group.test(id))
+      .sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0))[0]?.name;
+    return typeof name === 'function' ? name(id, { getModuleInfo: () => null }) : name;
+  };
+}
+
 describe('firstLoadChunkGroups', () => {
   const PAGES = '\0virtual:void-pages-client';
   const ISLANDS = '\0virtual:void-islands-client';
   const LAYOUT = '/app/pages/layout.tsx';
-  const modules: Record<
-    string,
-    { isEntry?: boolean; importedIds: Array<string>; dynamicallyImportedIds?: Array<string> }
-  > = {
+  const modules: Record<string, TestModule> = {
     [PAGES]: { isEntry: true, importedIds: ['/nm/node_modules/react/index.js'] },
     [ISLANDS]: {
       isEntry: true,
@@ -49,34 +91,8 @@ describe('firstLoadChunkGroups', () => {
     '/nm/node_modules/react-dom/client.js': { importedIds: ['/nm/node_modules/react/index.js'] },
     '/nm/node_modules/icons/index.js': { importedIds: [] },
   };
-  const graph: ClientEntryGraph = {
-    entries: new Set(),
-    pagesLoad: new Set(),
-    otherEntriesLoad: new Set(),
-    otherEntriesLazy: new Set(),
-  };
-  recordClientEntryGraph(
-    {
-      getModuleIds: () => Object.keys(modules).values(),
-      getModuleInfo: (id) =>
-        modules[id]
-          ? {
-              isEntry: Boolean(modules[id].isEntry),
-              importedIds: modules[id].importedIds,
-              dynamicallyImportedIds: modules[id].dynamicallyImportedIds ?? [],
-            }
-          : null,
-    },
-    new Set([PAGES, LAYOUT]),
-    graph,
-  );
-  const groups = firstLoadChunkGroups(graph).groups!;
-  const groupOf = (id: string) => {
-    const name = groups
-      .filter((group) => typeof group.test === 'function' && group.test(id))
-      .sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0))[0]?.name;
-    return typeof name === 'function' ? name(id, { getModuleInfo: () => null }) : name;
-  };
+  const graph = recordGraph(modules, { client: PAGES, rootLayout: LAYOUT });
+  const groupOf = groupNames(graph);
 
   it('puts what the islands runtime loads in common, other packages in vendor, app modules in shell', () => {
     expect(groupOf('/nm/node_modules/react/index.js')).toBe('common');
@@ -101,8 +117,94 @@ describe('firstLoadChunkGroups', () => {
   });
 
   it('only groups what the first page loads', () => {
-    for (const group of groups) {
+    for (const group of firstLoadChunkGroups(graph).groups!) {
       expect(group.tags).toEqual(['$initial']);
     }
+  });
+});
+
+describe('firstLoadChunkGroups when pages leave the root layout out', () => {
+  const CLIENT = '\0virtual:void-pages-client';
+  const LAYOUT = '/app/pages/layout.tsx';
+  const groupOf = groupNames(
+    recordGraph(
+      {
+        [CLIENT]: {
+          isEntry: true,
+          importedIds: ['/nm/node_modules/react/index.js'],
+          dynamicallyImportedIds: [
+            LAYOUT,
+            '/app/pages/index.tsx',
+            '/app/pages/login.tsx',
+            '/app/pages/help.tsx',
+          ],
+        },
+        [LAYOUT]: {
+          isEntry: true,
+          importedIds: [
+            '/app/src/reset.css',
+            '/app/src/Nav.tsx',
+            '/app/src/Button.tsx',
+            '/app/src/Badge.tsx',
+            '/app/src/cn.ts',
+            '/nm/node_modules/menu/index.js',
+            '/app/src/last.css',
+          ],
+        },
+        '/app/src/Nav.tsx': {
+          importedIds: ['/app/src/nav.css', '/nm/node_modules/react/index.js'],
+        },
+        '/app/src/Button.tsx': { importedIds: ['/app/src/button.css', '/app/src/focus.ts'] },
+        '/app/src/focus.ts': { importedIds: ['/app/src/focus.css'] },
+        '/app/src/Badge.tsx': { importedIds: ['/app/src/badge.css'] },
+        '/app/src/cn.ts': { importedIds: [] },
+        '/nm/node_modules/menu/index.js': { importedIds: [] },
+        '/nm/node_modules/react/index.js': { importedIds: [] },
+        '/app/pages/index.tsx': { importedIds: ['/app/src/Nav.tsx', '/app/src/Badge.tsx'] },
+        '/app/pages/login.tsx': {
+          importedIds: ['/app/src/Button.tsx', '/app/src/cn.ts'],
+        },
+        '/app/pages/help.tsx': {
+          importedIds: ['/app/src/focus.ts'],
+          dynamicallyImportedIds: ['/app/src/Badge.tsx'],
+        },
+      },
+      {
+        client: CLIENT,
+        rootLayout: LAYOUT,
+        insideRootLayout: new Set([LAYOUT, '/app/pages/index.tsx']),
+      },
+    ),
+  );
+
+  it('keeps what every page loads apart from what only the layout loads', () => {
+    expect(groupOf('/nm/node_modules/react/index.js')).toBe('vendor');
+    expect(groupOf('/nm/node_modules/menu/index.js')).toBe('vendor-layout');
+    expect(groupOf('/app/src/Nav.tsx')).toBe('shell-layout');
+    expect(groupOf(LAYOUT)).toBeUndefined();
+  });
+
+  it('shares scripts without styles in one file, and scripts with styles by who loads them', () => {
+    expect(groupOf('/app/src/cn.ts')).toBe('shell-shared');
+    // login and help load focus.ts, which more pages load than Button, so it is claimed first.
+    expect(groupOf('/app/src/focus.ts')).toBe('shell-shared-001');
+    expect(groupOf('/app/src/Button.tsx')).toBe('shell-shared-002');
+    // help loads Badge lazily.
+    expect(groupOf('/app/src/Badge.tsx')).toBe('shell-shared-003');
+  });
+
+  it('starts a new stylesheet file wherever the pages that load the stylesheets change', () => {
+    expect(
+      ['reset', 'nav', 'focus', 'button', 'badge', 'last'].map((name) =>
+        groupOf(`/app/src/${name}.css`),
+      ),
+    ).toEqual([
+      'styles-layout-1',
+      'styles-layout-1',
+      'styles-shared-3',
+      'styles-shared-2',
+      'styles-shared-4',
+      'styles-layout-5',
+    ]);
   });
 });

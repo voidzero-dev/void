@@ -1,71 +1,234 @@
 import { isCSSRequest } from 'vite';
 import type { Rolldown } from 'vite';
 
+const NODE_MODULES = /[\\/]node_modules[\\/]/;
+/** CSS that Vite imports as a string or URL, which adds no stylesheet to the page. */
+const CSS_AS_VALUE = /[?&](?:inline|url|raw)\b/;
+
+function isStylesheet(id: string): boolean {
+  return isCSSRequest(id) && !CSS_AS_VALUE.test(id);
+}
+
+/** The entries of the Pages client. */
+export type PagesClientEntries = {
+  /** The client entry module, which every hydrated page loads. */
+  client: string;
+  /** The root layout, when the build adds it as an entry. */
+  rootLayout?: string | undefined;
+  /**
+   * Set when some pages leave the root layout out: the modules the client entry imports lazily
+   * that only ever load with the root layout.
+   */
+  insideRootLayout?: ReadonlySet<string> | undefined;
+};
+
 /**
- * The client build's entries and what the other entries load, recorded when the build ends
- * so the chunk groups can read it while Rolldown writes the output.
+ * The client build's entries and what they load, recorded when the build ends so the chunk
+ * groups can read it while Rolldown writes the output.
  */
 export type ClientEntryGraph = {
   /** Every entry module of the client build. */
   entries: Set<string>;
-  /** Static dependencies of the Pages client and root layout. */
+  /** Static dependencies of the Pages client and root layout, in the order they run. */
   pagesLoad: Set<string>;
   /** Static dependencies of other entries, such as the islands runtime. */
   otherEntriesLoad: Set<string>;
   /** Modules reached by dynamic imports from those entries. */
   otherEntriesLazy: Set<string>;
+  /**
+   * When some pages leave the root layout out, what the layout loads that not every page does,
+   * with the suffix of the group each module goes in: `-shared` when a page outside the layout
+   * loads the module too, `-layout` when none does. Otherwise empty.
+   */
+  layoutGroups: Map<string, string>;
 };
 
 type ModuleGraphContext = {
   getModuleIds(): IterableIterator<string>;
   getModuleInfo(id: string): {
     isEntry: boolean;
+    importers: ReadonlyArray<string>;
     importedIds: ReadonlyArray<string>;
     dynamicallyImportedIds: ReadonlyArray<string>;
   } | null;
 };
 
 /**
- * Records `graph` from the finished client build. `pagesEntries` are the entries of the Pages
- * client: its entry module and, when the build adds one, the root layout entry.
+ * Adds the static dependencies of `roots` to `seen`, each after what it imports, so `seen` lists
+ * modules in the order they run. Collects their dynamic imports in `dynamic`.
  */
+function visitStaticImports(
+  context: ModuleGraphContext,
+  roots: ReadonlyArray<string>,
+  seen: Set<string>,
+  dynamic?: Array<string>,
+): void {
+  const entered = new Set(seen);
+  const stack = roots.map((id) => ({ id, imported: false })).reverse();
+  for (let next = stack.pop(); next !== undefined; next = stack.pop()) {
+    const { id, imported } = next;
+    if (imported) {
+      seen.add(id);
+      continue;
+    }
+    if (entered.has(id)) {
+      continue;
+    }
+    entered.add(id);
+    stack.push({ id, imported: true });
+    const info = context.getModuleInfo(id);
+    if (info) {
+      stack.push(...info.importedIds.map((dep) => ({ id: dep, imported: false })).reverse());
+      dynamic?.push(...info.dynamicallyImportedIds);
+    }
+  }
+}
+
+/** Records `graph` from the finished client build. */
 export function recordClientEntryGraph(
   context: ModuleGraphContext,
-  pagesEntries: ReadonlySet<string>,
+  pages: PagesClientEntries,
   graph: ClientEntryGraph,
 ): void {
   graph.entries.clear();
   graph.pagesLoad.clear();
   graph.otherEntriesLoad.clear();
   graph.otherEntriesLazy.clear();
+  graph.layoutGroups.clear();
   for (const id of context.getModuleIds()) {
     if (context.getModuleInfo(id)?.isEntry) {
       graph.entries.add(id);
     }
   }
-  function visit(pending: Array<string>, seen: Set<string>, dynamic?: Array<string>) {
-    for (let id = pending.pop(); id !== undefined; id = pending.pop()) {
-      if (seen.has(id)) {
-        continue;
-      }
-      seen.add(id);
-      const info = context.getModuleInfo(id);
-      if (info) {
-        pending.push(...info.importedIds);
-        dynamic?.push(...info.dynamicallyImportedIds);
-      }
-    }
-  }
   const lazy: Array<string> = [];
-  visit([...pagesEntries], graph.pagesLoad);
-  visit(
-    [...graph.entries].filter((id) => !pagesEntries.has(id)),
+  visitStaticImports(context, [pages.client], graph.pagesLoad);
+  const everyPageLoads = new Set(graph.pagesLoad);
+  if (pages.rootLayout) {
+    visitStaticImports(context, [pages.rootLayout], graph.pagesLoad);
+  }
+  visitStaticImports(
+    context,
+    [...graph.entries].filter((id) => id !== pages.client && id !== pages.rootLayout),
     graph.otherEntriesLoad,
     lazy,
   );
   // A component loaded on visibility can share dependencies with the shell. Keep those
   // separate from both the layout's CSS and the code every island downloads immediately.
-  visit(lazy, graph.otherEntriesLazy, lazy);
+  // The walk adds the dynamic imports it finds to `lazy`, so it covers those too.
+  for (const id of lazy) {
+    visitStaticImports(context, [id], graph.otherEntriesLazy, lazy);
+  }
+  if (pages.insideRootLayout) {
+    recordLayoutGroups(context, pages.client, pages.insideRootLayout, everyPageLoads, graph);
+  }
+}
+
+/**
+ * Splits what the root layout loads for an app where some pages leave the layout out. The pages
+ * inside still load all of it in a few files. The rest load only the `-shared` files that hold
+ * something they import, so the layout's own code and styles stay off them.
+ *
+ * This follows the import graph, not what tree shaking keeps. A page that imports one component
+ * through a package's index counts as loading the whole package, as it does in dev, so it can
+ * download the components of that package that the layout uses.
+ */
+function recordLayoutGroups(
+  context: ModuleGraphContext,
+  client: string,
+  insideRootLayout: ReadonlySet<string>,
+  everyPageLoads: ReadonlySet<string>,
+  graph: ClientEntryGraph,
+): void {
+  const layoutLoads = [...graph.pagesLoad].filter((id) => !everyPageLoads.has(id));
+  // What else loads each module: pages outside the layout, their layouts, error pages and
+  // anything else the client entry imports lazily, with their own lazy imports.
+  const loadedBy = new Map(layoutLoads.map((id): [string, Array<number>] => [id, []]));
+  const outside = (context.getModuleInfo(client)?.dynamicallyImportedIds ?? []).filter(
+    (id) => !insideRootLayout.has(id),
+  );
+  for (const [index, root] of outside.entries()) {
+    const loads = new Set<string>();
+    const lazy = [root];
+    for (const id of lazy) {
+      visitStaticImports(context, [id], loads, lazy);
+    }
+    for (const id of loads) {
+      loadedBy.get(id)?.push(index);
+    }
+  }
+  const loadersOf = (id: string) => loadedBy.get(id) ?? [];
+
+  // A script brings along the stylesheets it imports. Those scripts only share a file with
+  // scripts that the same pages load, so no page gets a stylesheet it doesn't import. The rest
+  // go in one file: keeping them apart too would bring back a file per combination of pages.
+  const bringsStyles = new Set<string>();
+  const importers = layoutLoads.filter((id) => isStylesheet(id) && loadersOf(id).length > 0);
+  for (const id of importers) {
+    if (!bringsStyles.has(id)) {
+      bringsStyles.add(id);
+      importers.push(...(context.getModuleInfo(id)?.importers ?? []));
+    }
+  }
+  // Rolldown pulls a module's dependencies into its group and fills groups by name, so number the
+  // sets with more pages first: a module's dependencies load on at least the pages it does.
+  const loaderSets = new Set(
+    layoutLoads
+      .filter((id) => bringsStyles.has(id))
+      .sort((a, b) => loadersOf(b).length - loadersOf(a).length)
+      .map((id) => String(loadersOf(id))),
+  );
+  const loaderSetNumbers = new Map(
+    [...loaderSets].map((set, index) => [set, String(index + 1).padStart(3, '0')]),
+  );
+
+  // Stylesheets apply in the order their files load. A file holds stylesheets that run one after
+  // another and that the same pages load, so the files keep the layout's import order.
+  let styleFile = 0;
+  let previous: string | undefined;
+  for (const id of layoutLoads) {
+    const loaders = String(loadersOf(id));
+    const suffix = loaders === '' ? '-layout' : '-shared';
+    if (isStylesheet(id)) {
+      const consumers = `${loaders}|${graph.otherEntriesLoad.has(id)}`;
+      if (consumers !== previous) {
+        previous = consumers;
+        styleFile++;
+      }
+      graph.layoutGroups.set(id, `${suffix}-${styleFile}`);
+    } else {
+      const set = suffix === '-shared' && bringsStyles.has(id) && loaderSetNumbers.get(loaders);
+      graph.layoutGroups.set(id, set ? `${suffix}-${set}` : suffix);
+    }
+  }
+}
+
+/**
+ * Lists the stylesheet files of the root layout first among its imports, in the order they
+ * apply. The page's HTML and Vite's preload both link stylesheets in the order they meet them on
+ * a walk of these imports, and a script file can bring in a later one early.
+ */
+export function orderLayoutStyles(
+  bundle: Rolldown.OutputBundle,
+  rootLayout: string | undefined,
+  graph: ClientEntryGraph,
+): void {
+  const order = new Map([...graph.layoutGroups.keys()].map((id, index) => [id, index]));
+  const chunks = Object.values(bundle).filter((output) => output.type === 'chunk');
+  const layout = chunks.find((chunk) => chunk.facadeModuleId === rootLayout);
+  if (order.size === 0 || !layout) {
+    return;
+  }
+  const styles = chunks
+    .flatMap((chunk) => {
+      // A stylesheet file holds a run of neighbours, so any of them gives its place.
+      const place = order.get(
+        chunk.moduleIds.find((id) => isStylesheet(id) && order.has(id)) ?? '',
+      );
+      return place === undefined ? [] : [{ file: chunk.fileName, place }];
+    })
+    .sort((a, b) => a.place - b.place)
+    .map((style) => style.file);
+  layout.imports = [...new Set([...styles, ...layout.imports])];
 }
 
 /** Whether the app chose how its client output splits, so Void adds no groups. */
@@ -76,10 +239,6 @@ export function appSetsCodeSplitting(output: Rolldown.OutputOptions): boolean {
     output.manualChunks !== undefined
   );
 }
-
-const NODE_MODULES = /[\\/]node_modules[\\/]/;
-/** CSS that Vite imports as a string or URL, which adds no stylesheet to the page. */
-const CSS_AS_VALUE = /[?&](?:inline|url|raw)\b/;
 
 /**
  * Default chunk groups for the Pages client build. Rolldown's default splitting makes one chunk
@@ -93,51 +252,63 @@ const CSS_AS_VALUE = /[?&](?:inline|url|raw)\b/;
  * the page would never hydrate.
  */
 export function firstLoadChunkGroups(graph: ClientEntryGraph): Rolldown.CodeSplittingOptions {
+  const suffix = (id: string) => graph.layoutGroups.get(id) ?? '';
+  const isEntry = (id: string) => graph.entries.has(id);
+  // Rolldown pulls a grouped module's dependencies into its group, so what more pages load is
+  // claimed first. `-shared` and `-layout` stay empty unless a page leaves the root layout out.
+  const audiences = ['', '-shared', '-layout'];
   return {
-    groups: [
-      // Preserve import order within each set of consumers. Merging unrelated styles would
-      // apply the root layout's rules to an island that opted out, or island rules to Pages.
-      {
-        name: (id) => {
-          if (!graph.otherEntriesLoad.has(id)) {
-            return 'styles';
-          }
-          return graph.pagesLoad.has(id) ? 'styles-common' : 'styles-other';
-        },
+    groups: audiences.flatMap((audience, index) => {
+      const group = (
+        name: (id: string) => string,
+        test: (id: string) => boolean,
+        priority: number,
+      ): Rolldown.CodeSplittingGroup => ({
+        name: (id) => name(id) + suffix(id),
         tags: ['$initial'],
-        test: (id) => isCSSRequest(id) && !CSS_AS_VALUE.test(id),
-        priority: 5,
-      },
-      // What the islands runtime also loads. Rolldown pulls a grouped module's dependencies into
-      // its group, so without this the shell would take them and island pages would load it. Claim
-      // these modules before vendor and shell can.
-      {
-        name: 'common',
-        tags: ['$initial'],
-        test: (id) => graph.otherEntriesLoad.has(id) && !graph.entries.has(id),
-        priority: 4,
-      },
-      {
-        name: 'shared-lazy',
-        tags: ['$initial'],
-        test: (id) => graph.otherEntriesLazy.has(id) && !graph.entries.has(id),
-        priority: 3,
-      },
-      // Packages change when dependencies do, not on every deploy, so returning visitors keep
-      // this file cached.
-      {
-        name: 'vendor',
-        tags: ['$initial'],
-        test: (id) => NODE_MODULES.test(id),
-        priority: 2,
-      },
-      // The app's own modules that the entry and the root layout import.
-      {
-        name: 'shell',
-        tags: ['$initial'],
-        test: (id) => !graph.entries.has(id),
-        priority: 1,
-      },
-    ],
+        test: (id) =>
+          test(id) && (audience === '' ? suffix(id) === '' : suffix(id).startsWith(audience)),
+        priority: priority + 5 * (audiences.length - 1 - index),
+      });
+      return [
+        // Preserve import order within each set of consumers. Merging unrelated styles would
+        // apply the root layout's rules to an island that opted out, or island rules to Pages.
+        group(
+          (id) => {
+            if (!graph.otherEntriesLoad.has(id)) {
+              return 'styles';
+            }
+            return graph.pagesLoad.has(id) ? 'styles-common' : 'styles-other';
+          },
+          isStylesheet,
+          5,
+        ),
+        // What the islands runtime also loads. Without this the shell would take these modules
+        // and island pages would load it. Claim them before vendor and shell can.
+        group(
+          () => 'common',
+          (id) => !isEntry(id) && graph.otherEntriesLoad.has(id),
+          4,
+        ),
+        group(
+          () => 'shared-lazy',
+          (id) => !isEntry(id) && graph.otherEntriesLazy.has(id),
+          3,
+        ),
+        // Packages change when dependencies do, not on every deploy, so returning visitors keep
+        // this file cached.
+        group(
+          () => 'vendor',
+          (id) => NODE_MODULES.test(id),
+          2,
+        ),
+        // The app's own modules that the entry and the root layout import.
+        group(
+          () => 'shell',
+          (id) => !isEntry(id),
+          1,
+        ),
+      ];
+    }),
   };
 }
