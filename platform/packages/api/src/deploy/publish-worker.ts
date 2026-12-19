@@ -9,8 +9,6 @@ import { platformProjectHostname, readPlatformApplication } from '@void/platform
 import { sql as drizzleSql } from 'drizzle-orm';
 import type { Context } from 'hono';
 import type { AssetManifestEntry } from '../assets.ts';
-import { deleteDispatchScript } from '../cf-api.ts';
-import { platformCloudflareApi } from '../cloudflare-client.ts';
 import { clearCronScheduler, syncCronScheduler } from '../cron-scheduler-client.ts';
 import {
   getActiveDeployment,
@@ -31,21 +29,12 @@ import type { DeployLogger } from '../observability/logger.ts';
 import { resolvePlanLimits, workflowScheduleLimitError } from '../plans.ts';
 import { addQueueConsumer, removeQueueConsumer } from '../provisioning/cloudflare-api.ts';
 import {
-  deleteContainerApplicationIdempotent,
-  findContainerApplication,
-  perDeployContainerApplicationName,
-} from '../provisioning/containers.ts';
-import {
   moveDurableObjectHosts,
   reconcileManagedDurableObjects,
 } from '../provisioning/durable-objects.ts';
 import type { provisionBindings } from '../provisioning/provision.ts';
 import { reconcileManagedResources } from '../provisioning/reconcile.ts';
-import {
-  deleteCandidateSandboxController,
-  deleteSandboxController,
-  isManagedSandbox,
-} from '../provisioning/sandbox-controller.ts';
+import { deleteCandidateSandboxController } from '../provisioning/sandbox-controller.ts';
 import { getDeployTimeWorker } from '../routing-limits.ts';
 import { queueRouteKey, queueRouteRecord } from '../routing-records.ts';
 import { domainRouteKey, projectRouteKey } from '../routing.ts';
@@ -82,6 +71,7 @@ import {
   parseCutoverMarker,
 } from './recovery.ts';
 import type { CutoverMarker, requireActiveDeployAccess } from './recovery.ts';
+import { removeRetiredDeployment } from './retired-deployment.ts';
 import { projectPublicUrls } from './shared.ts';
 
 export async function publishWorkerDeployment(input: {
@@ -123,12 +113,10 @@ export async function publishWorkerDeployment(input: {
   /** The deployment that was live before this cutover, if any. */
   readonly previousActiveDeploymentId: string | null;
   readonly assetManifest: Record<string, AssetManifestEntry>;
-  readonly dispatchNamespace: string;
   readonly deleteAssetHashesWithProjectFence: (
     knownRetainedHashes: ReadonlySet<string>,
     hashes: ReadonlyArray<string>,
   ) => Promise<number>;
-  readonly evictStoredWorkerBundle: (deploymentId: string) => Promise<void>;
   orphanSweepAfterResponse: (() => Promise<void>) | null;
   readonly sweepAssetOrphansWithProjectFence: (
     knownRetainedHashes: ReadonlySet<string>,
@@ -165,9 +153,7 @@ export async function publishWorkerDeployment(input: {
     actor,
     planLimits,
     assetManifest,
-    dispatchNamespace,
     deleteAssetHashesWithProjectFence,
-    evictStoredWorkerBundle,
     sweepAssetOrphansWithProjectFence,
     projectDomains,
     workerFiles,
@@ -722,18 +708,17 @@ export async function publishWorkerDeployment(input: {
     const isrEvictions: Array<string> = [];
     for (const old of evictable) {
       try {
-        const oldWorkerName = `user-${project.slug}-${old.id}`;
-        await deleteDispatchScript(
-          platformCloudflareApi(context.env.CF_API_TOKEN),
-          context.env.CF_ACCOUNT_ID,
-          dispatchNamespace,
-          oldWorkerName,
-        ).catch((e: unknown) => {
-          input.logger.warn('retention_cleanup', 'evicted_dispatch_script_delete_failed', {
-            evictedDeploymentId: old.id,
-            err: e instanceof Error ? e.message : String(e),
-          });
-        });
+        await removeRetiredDeployment(
+          context.env,
+          context.get('db'),
+          project,
+          old,
+          (step, error) => {
+            input.logger.error('retention_cleanup', `evicted_${step}_delete_failed`, error, {
+              evictedDeploymentId: old.id,
+            });
+          },
+        );
         if (assetCleanupSafe && old.asset_hashes) {
           try {
             const evictedManifest = JSON.parse(old.asset_hashes) as Record<
@@ -753,67 +738,12 @@ export async function publishWorkerDeployment(input: {
                 );
               },
             );
-            await context.env.ROUTING.delete(`manifest:${old.id}`).catch((e: unknown) => {
-              input.logger.warn('retention_cleanup', 'evicted_routing_manifest_delete_failed', {
-                evictedDeploymentId: old.id,
-                err: e instanceof Error ? e.message : String(e),
-              });
-            });
           } catch (e) {
             input.logger.warn('retention_cleanup', 'evicted_asset_hashes_parse_failed', {
               evictedDeploymentId: old.id,
               err: e instanceof Error ? e.message : String(e),
             });
           }
-        }
-        if (old.manifest) {
-          try {
-            const oldManifest = JSON.parse(old.manifest) as DeployManifest;
-            if (oldManifest.sandbox) {
-              if (isManagedSandbox(oldManifest)) {
-                await deleteSandboxController(
-                  context.env.CF_ACCOUNT_ID,
-                  context.env.CF_API_TOKEN,
-                  projectId,
-                  old.id,
-                  oldManifest.sandbox,
-                  context.env.SANDBOX_CONCURRENCY_COUNTER,
-                  context.get('db'),
-                );
-              } else {
-                const oldContainerAppName = perDeployContainerApplicationName(
-                  projectId,
-                  old.id,
-                  oldManifest.sandbox.containerName,
-                );
-                const existing = await findContainerApplication(
-                  context.env.CF_ACCOUNT_ID,
-                  context.env.CF_API_TOKEN,
-                  oldContainerAppName,
-                );
-                if (existing) {
-                  await deleteContainerApplicationIdempotent(
-                    context.env.CF_ACCOUNT_ID,
-                    context.env.CF_API_TOKEN,
-                    existing.id,
-                  );
-                }
-              }
-            }
-          } catch (e) {
-            input.logger.error('retention_cleanup', 'evicted_sandbox_container_delete_failed', e, {
-              evictedDeploymentId: old.id,
-            });
-          }
-        }
-        // Every Worker deployment may hold a module index (design doc 0097), so
-        // remove the bundle prefix even when no release snapshot was stored.
-        try {
-          await evictStoredWorkerBundle(old.id);
-        } catch (e) {
-          input.logger.error('retention_cleanup', 'evicted_worker_bundle_delete_failed', e, {
-            evictedDeploymentId: old.id,
-          });
         }
         isrEvictions.push(old.id);
       } catch (e) {

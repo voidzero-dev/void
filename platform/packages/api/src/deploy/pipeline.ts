@@ -1099,9 +1099,7 @@ export async function runDeploymentPipeline(input: {
           },
           planLimits,
           assetManifest,
-          dispatchNamespace,
           deleteAssetHashesWithProjectFence,
-          evictStoredWorkerBundle,
           get orphanSweepAfterResponse() {
             return orphanSweepAfterResponse;
           },

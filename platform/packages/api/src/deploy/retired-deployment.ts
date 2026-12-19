@@ -1,0 +1,139 @@
+import { and, eq } from 'drizzle-orm';
+import { deleteWorkerBundle } from '../assets.ts';
+import { deleteDispatchScript } from '../cf-api.ts';
+import { platformCloudflareApi } from '../cloudflare-client.ts';
+import { DEFAULT_DISPATCH_NAMESPACE } from '../constants.ts';
+import { getDeployment, getProject } from '../db.ts';
+import type { Db, ProjectCleanupJobInput } from '../db.ts';
+import type { ApiEnv } from '../env.ts';
+import { createIsrStore } from '../isr-store.ts';
+import { getProjectDeploymentWorkerName } from '../naming.ts';
+import {
+  deleteContainerApplicationIdempotent,
+  findContainerApplication,
+  perDeployContainerApplicationName,
+} from '../provisioning/containers.ts';
+import { deleteSandboxController, isManagedSandbox } from '../provisioning/sandbox-controller.ts';
+import { deployments } from '../schema.ts';
+import type { DeployManifest, Deployment, Project } from '../types.ts';
+import { clearIsrCache } from './cache.ts';
+
+type RetiredDeploymentStep =
+  | 'dispatch_script'
+  | 'routing_manifest'
+  | 'sandbox_container'
+  | 'worker_bundle';
+
+/**
+ * Remove what a deployment that can no longer be rolled back to leaves behind, except its assets
+ * and page cache. Each step runs even when another failed; `failed` hears about each failure.
+ */
+export async function removeRetiredDeployment(
+  env: ApiEnv['Bindings'],
+  db: Db,
+  project: Pick<Project, 'id' | 'slug'>,
+  retired: Pick<Deployment, 'id' | 'manifest'>,
+  failed: (step: RetiredDeploymentStep, error: unknown) => void,
+): Promise<void> {
+  const attempt = async (step: RetiredDeploymentStep, run: () => Promise<void>) => {
+    try {
+      await run();
+    } catch (error) {
+      failed(step, error);
+    }
+  };
+  await attempt('dispatch_script', () =>
+    deleteDispatchScript(
+      platformCloudflareApi(env.CF_API_TOKEN),
+      env.CF_ACCOUNT_ID,
+      env.DISPATCH_NAMESPACE ?? DEFAULT_DISPATCH_NAMESPACE,
+      getProjectDeploymentWorkerName(project.slug, retired.id),
+    ),
+  );
+  await attempt('routing_manifest', () => env.ROUTING.delete(`manifest:${retired.id}`));
+  await attempt('sandbox_container', async () => {
+    const manifest = retired.manifest ? (JSON.parse(retired.manifest) as DeployManifest) : null;
+    const sandbox = manifest?.sandbox;
+    if (!sandbox) {
+      return;
+    }
+    if (isManagedSandbox(manifest)) {
+      await deleteSandboxController(
+        env.CF_ACCOUNT_ID,
+        env.CF_API_TOKEN,
+        project.id,
+        retired.id,
+        sandbox,
+        env.SANDBOX_CONCURRENCY_COUNTER,
+        db,
+      );
+      return;
+    }
+    const application = await findContainerApplication(
+      env.CF_ACCOUNT_ID,
+      env.CF_API_TOKEN,
+      perDeployContainerApplicationName(project.id, retired.id, sandbox.containerName),
+    );
+    if (application) {
+      await deleteContainerApplicationIdempotent(
+        env.CF_ACCOUNT_ID,
+        env.CF_API_TOKEN,
+        application.id,
+      );
+    }
+  });
+  // Every Worker deployment may hold a module index (design doc 0097), so
+  // remove the bundle prefix even when no release snapshot was stored.
+  await attempt('worker_bundle', async () => {
+    await deleteWorkerBundle(env.STATIC_ASSETS_R2, project.id, retired.id);
+    // Stored history protects its migrated asset copy until the bundle is
+    // actually gone. The next asset orphan sweep can then collect those bytes.
+    await db
+      .update(deployments)
+      .set({ bundle_stored: false })
+      .where(and(eq(deployments.id, retired.id), eq(deployments.project_id, project.id)));
+  });
+}
+
+/**
+ * How long a deployment retired between deploys keeps its Worker. Dispatch caches routing for
+ * 60 s, so requests can still reach a deployment that was just replaced.
+ */
+const RETIRED_DEPLOYMENT_GRACE_MS = 5 * 60_000;
+
+/** The job that removes a deployment retired between deploys; the scheduled runner picks it up. */
+export function retiredDeploymentCleanupJob(
+  projectId: string,
+  deploymentId: string,
+): ProjectCleanupJobInput {
+  return {
+    target: `retired-deployment:${projectId}:${deploymentId}`,
+    project_id: projectId,
+    kind: 'retired-deployment',
+    payload: { deploymentId },
+    next_attempt_at: new Date(Date.now() + RETIRED_DEPLOYMENT_GRACE_MS).toISOString(),
+  };
+}
+
+/** Run a `retired-deployment` job. Its assets go with the next deploy's orphan sweep. */
+export async function runRetiredDeploymentCleanup(
+  env: ApiEnv['Bindings'],
+  db: Db,
+  projectId: string,
+  deploymentId: string,
+): Promise<void> {
+  const [project, retired] = await Promise.all([
+    getProject(db, projectId),
+    getDeployment(db, deploymentId),
+  ]);
+  // Deleting the project removes all of this itself.
+  if (!project || !retired) {
+    return;
+  }
+  const errors: Array<unknown> = [];
+  await removeRetiredDeployment(env, db, project, retired, (_step, error) => errors.push(error));
+  await clearIsrCache(createIsrStore(env.STATIC_ASSETS_R2, env.ISR_CACHE), projectId, deploymentId);
+  if (errors.length > 0) {
+    throw errors[0];
+  }
+}
