@@ -3318,15 +3318,17 @@ describe('managed native Durable Objects', () => {
   it('gives class hosts a changed secret, and keeps it when a failed deploy moves them back', async () => {
     const first = await deploy();
     const worker = await durableObjectWorkerName(project.id, binding.className);
-    const secret = async (method: 'PUT' | 'DELETE', value?: string) => {
-      const response = await app.fetch(
-        new Request(`http://localhost/projects/${project.id}/secrets/API_KEY`, {
+    const change = (name: string, method: 'PUT' | 'DELETE', value?: string) =>
+      app.fetch(
+        new Request(`http://localhost/projects/${project.id}/secrets/${name}`, {
           method,
           headers: { Authorization: `Bearer ${user.jwt}`, 'Content-Type': 'application/json' },
           ...(value !== undefined && { body: JSON.stringify({ value }) }),
         }),
         env,
       );
+    const secret = async (method: 'PUT' | 'DELETE', value?: string) => {
+      const response = await change('API_KEY', method, value);
       expect(response.status, await response.clone().text()).toBe(200);
     };
     const secretCalls = () =>
@@ -3345,7 +3347,17 @@ describe('managed native Durable Objects', () => {
         .bindings.filter(({ name }) => name === 'API_KEY');
     };
 
+    // One failed R2 write must not leave the classes on the old value.
+    const put = env.STATIC_ASSETS_R2.put.bind(env.STATIC_ASSETS_R2);
+    let failedWrites = 0;
+    vi.spyOn(env.STATIC_ASSETS_R2, 'put').mockImplementation(async (key, value, options) => {
+      if (key.endsWith(`${first.id}/durable/snapshot.json`) && failedWrites++ === 0) {
+        throw new Error('put: internal error (10001)');
+      }
+      return put(key, value, options);
+    });
     await secret('PUT', 'changed');
+    expect(failedWrites).toBe(2);
     expect(secretCalls()).toEqual([
       ['PUT', { name: 'API_KEY', text: 'changed', type: 'secret_text' }],
     ]);
@@ -3356,6 +3368,11 @@ describe('managed native Durable Objects', () => {
     await secret('DELETE');
     expect(secretCalls().at(-1)).toEqual(['DELETE', undefined]);
     expect(await restoredSecrets()).toEqual([]);
+
+    // A secret named like the class's binding would take its place.
+    const refused = await change(binding.bindingName, 'PUT', 'value');
+    expect(refused.status).toBe(400);
+    expect(await refused.json()).toMatchObject({ error: 'reserved_binding_name' });
   });
 
   it('adds another class without migrating or replacing the existing namespace', async () => {

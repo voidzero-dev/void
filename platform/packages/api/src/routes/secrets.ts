@@ -35,7 +35,7 @@ import { deleteWorkerSecret, encryptProjectSecret, putWorkerSecret } from '../pr
 import { cfFetch, flagshipAppUrl } from '../provisioning/cloudflare-api.ts';
 import { setDurableObjectSecret } from '../provisioning/durable-objects.ts';
 import { isReservedBindingName } from '../reserved-bindings.ts';
-import type { Project } from '../types.ts';
+import type { DeployManifest, Project } from '../types.ts';
 import { projectDeleting, requireProjectRouteCapability } from './project-access.ts';
 
 /** The body of `PUT /projects/:id/flags/:key`. `replaceDefinition` is checked on its own below. */
@@ -178,14 +178,28 @@ const app = new Hono<ApiEnv>()
     const encrypted = await encryptProjectSecret(context.env, projectId, secretName, body.value);
     const value = body.value;
     return withProjectConfiguration(context, 'secret', async (db, project) => {
-      if (secretName === FLAGS_BINDING && project.active_deployment_id) {
-        const active = await getDeployment(db, project.active_deployment_id);
-        if (active?.manifest && isWorkerManifestWithFlags(JSON.parse(active.manifest))) {
+      const active = project.active_deployment_id
+        ? await getDeployment(db, project.active_deployment_id)
+        : null;
+      if (active?.manifest) {
+        const manifest = JSON.parse(active.manifest) as DeployManifest;
+        if (secretName === FLAGS_BINDING && isWorkerManifestWithFlags(manifest)) {
           return apiError(
             context,
             400,
             'reserved_binding_name',
             'The active Worker uses FLAGS for feature flags.',
+          );
+        }
+        // The secret would take the binding's place in the live Worker and its class Workers.
+        if (
+          manifest.durableObjects?.bindings.some(({ bindingName }) => bindingName === secretName)
+        ) {
+          return apiError(
+            context,
+            400,
+            'reserved_binding_name',
+            `The active Worker uses ${secretName} for a Durable Object. Choose another secret name.`,
           );
         }
       }

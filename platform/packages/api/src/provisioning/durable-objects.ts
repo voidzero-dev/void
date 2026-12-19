@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { apiPath } from '@void/deploy-cloudflare/api';
 import type { CloudflareApiAnswer } from '@void/deploy-cloudflare/api';
-import { mapPool, sleep, within } from '@void/deploy-core/async';
+import { mapPool, retry, sleep, within } from '@void/deploy-core/async';
 import { and, eq, sql } from 'drizzle-orm';
 import {
   assetReadTimer,
@@ -757,7 +757,10 @@ export async function setDurableObjectSecret(
       metadata: { ...snapshot.metadata, bindings },
     } satisfies Snapshot),
   );
-  await env.STATIC_ASSETS_R2.put(snapshotKey(projectId, live.id), JSON.stringify(credential));
+  await retry(
+    () => env.STATIC_ASSETS_R2.put(snapshotKey(projectId, live.id), JSON.stringify(credential)),
+    { delays: [200, 400], retryOn: () => true },
+  );
   await mapPool(
     [...classes],
     async (className) => {

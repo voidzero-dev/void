@@ -488,7 +488,10 @@ Earlier platform releases started every room empty on each deploy. After you upg
 
 People connected during that first deploy stay in the previous deployment's rooms. Their connections remain open but hear nothing from the new ones, so ask them to reload. The same happens if you roll back to a deployment from before the upgrade.
 
-Before that deploy, check that your rooms don't rely on starting empty. A `CREATE TABLE` without `IF NOT EXISTS` succeeds on the first deploy and fails on the next.
+Before that deploy, check that:
+
+- Your rooms don't rely on starting empty. A `CREATE TABLE` without `IF NOT EXISTS` succeeds on the first deploy and fails on the next.
+- The app has at most 32 Durable Object classes. Earlier releases didn't count WebSocket routes, so an app with more could deploy. Now the deploy is refused, and the live app keeps running.
 :::
 
 ### Open connections during a deploy
