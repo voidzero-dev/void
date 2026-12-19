@@ -1,3 +1,4 @@
+import { appCallBindingName } from '@void/deploy-core';
 import type { AppCallGate, AppCallRoute, DeployManifest } from '@void/deploy-core';
 import type { VoidConfig } from '../config.ts';
 import { voidWarn } from '../log.ts';
@@ -20,6 +21,32 @@ export function appCallTargets(
     }
   }
   return targets;
+}
+
+/** A native Worker's binding to an app it calls, as Cloudflare's `services` declares one. */
+export type AppCallServiceBinding = {
+  binding: string;
+  service: string;
+  entrypoint: string;
+  /** Fixed by Cloudflare on the binding. The other Worker reads who is calling from it. */
+  props: { caller: string };
+};
+
+/**
+ * The service bindings a native Worker named `caller` calls its `apps` through (record 0105): each
+ * reaches the other Worker's `VoidAppCall` entrypoint, and its props say who is calling. The build
+ * emits them, and the deploy pins the same ones before the build, so it can refuse any other.
+ */
+export function appCallServiceBindings(
+  config: Pick<VoidConfig, 'apps'>,
+  caller: string,
+): Array<AppCallServiceBinding> {
+  return Object.entries(appCallTargets(config)).map(([name, { project }]) => ({
+    binding: appCallBindingName(name),
+    service: project,
+    entrypoint: 'VoidAppCall',
+    props: { caller },
+  }));
 }
 
 // The generated app registers Better Auth's handlers ahead of every route file (`compileRouteTable`).

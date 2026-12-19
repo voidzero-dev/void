@@ -6906,6 +6906,56 @@ describe('runCloudflareDeploy — D1 migrations_dir gate', () => {
   });
 });
 
+describe('runCloudflareDeploy — apps service bindings', () => {
+  const binding = {
+    binding: '__VOID_APP_INBOX',
+    service: 'inbox-prod',
+    entrypoint: 'VoidAppCall',
+    props: { caller: 'dashboard-prod' },
+  };
+
+  async function deployEmitting(services: Array<Record<string, unknown>>) {
+    const root = await makeProject({
+      'package.json': JSON.stringify({ name: 'dashboard' }),
+      'void.json': JSON.stringify({ apps: { inbox: { project: 'inbox-prod' } } }),
+      'routes/index.ts': `export const GET = () => new Response('ok');`,
+      'wrangler.jsonc': JSON.stringify({ account_id: 'acc123', name: 'dashboard-prod' }, null, 2),
+    });
+    const { deps, trace, exitCalls } = harness({}, { emitted: { services } });
+    const { stderr } = await captureDeployStreams(async () => {
+      await runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps).catch(
+        (error: unknown) => {
+          expect(error).toBeInstanceOf(ExitError);
+        },
+      );
+    });
+    return {
+      uploaded: trace.includes('upload'),
+      exitCalls,
+      stderr: stderr.replaceAll(/\s+/g, ' '),
+    };
+  }
+
+  it('uploads a build with the binding apps adds', async () => {
+    expect(await deployEmitting([binding])).toMatchObject({ uploaded: true, exitCalls: [] });
+  });
+
+  // The other app decides who is calling from the binding's props, and trusts what they say.
+  it.each([
+    ['names another caller', { props: { caller: 'someone-else' } }, 'differs from the pre-build'],
+    ['reaches another Worker', { service: 'other-prod' }, 'differs from the pre-build'],
+    [
+      'adds one for an app apps does not name',
+      { binding: '__VOID_APP_BILLING' },
+      'was not present',
+    ],
+  ])('refuses a build that %s', async (_name, change, reason) => {
+    const { uploaded, exitCalls, stderr } = await deployEmitting([{ ...binding, ...change }]);
+    expect(stderr).toContain(reason);
+    expect({ uploaded, exitCalls }).toEqual({ uploaded: false, exitCalls: [1] });
+  });
+});
+
 describe('runCloudflareDeploy — full Void app queues', () => {
   it('rejects configured Void routing rules for a Class-A framework before account mutation', async () => {
     const root = await makeProject({
