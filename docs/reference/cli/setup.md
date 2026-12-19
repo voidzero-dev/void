@@ -12,7 +12,7 @@ void info
 void info --json
 ```
 
-List each Durable State, WebSocket, and Workflow with its source file, resource name, Worker class, and binding. `void info` works offline. The JSON output also includes each WebSocket’s route.
+List each Durable State, WebSocket, and Workflow with its source file, resource name, Worker class, and binding. `void info` works offline, so it can't show what a Void platform still stores for definitions you removed. Use [`void project durable-objects list`](./project.md#void-project-durable-objects) for that. The JSON output also includes each WebSocket’s route.
 
 Before moving a deployed definition, copy the suggested `name` into its helper so the new file still uses the same resource. See [Durable State](../../guide/durable-state.md#rename-a-file-while-keeping-its-state), [moving a WebSocket route or renaming its parameters](../../guide/websockets.md#move-a-route-while-keeping-its-state), and [Workflow names](../../guide/workflows.md#names-and-bindings).
 
