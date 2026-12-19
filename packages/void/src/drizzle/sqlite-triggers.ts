@@ -32,7 +32,7 @@ export type SqliteTriggerChange = {
   name: string;
   kind: SqliteTriggerChangeKind;
   /** For `recreated` and `kept`: the table this migration changes that the trigger depends on. */
-  table?: { name: string; rebuilt: boolean };
+  table?: { name: string; change: 'rebuilt' | 'set aside' | 'changed' };
 };
 
 /** What a migration does to triggers: drops before the table SQL, creates after it. */
@@ -112,8 +112,12 @@ function identifierName(token: string): string {
 
 const IDENTIFIER = String.raw`(\`[^\`]+\`|"[^"]+"|\[[^\]]+\]|[\w$]+)`;
 
-/** The tables a migration's table SQL changes, and the subset it rebuilds. */
-export type SqliteTablesChangedBy = { changed: Set<string>; rebuilt: Set<string> };
+/** The tables a migration's table SQL changes, and the subsets it rebuilds and drops for good. */
+export type SqliteTablesChangedBy = {
+  changed: Set<string>;
+  rebuilt: Set<string>;
+  dropped: Set<string>;
+};
 
 /**
  * The tables drizzle-kit's SQL drops, rebuilds, drops a column from or renames. A trigger on or
@@ -144,7 +148,11 @@ export function tablesChangedBy(tableSql: string): SqliteTablesChangedBy {
   for (const table of dropped) {
     changed.add(table);
   }
-  return { changed, rebuilt };
+  return {
+    changed,
+    rebuilt,
+    dropped: new Set([...dropped].filter((table) => !rebuilt.has(table))),
+  };
 }
 
 const byName = (a: { name: string }, b: { name: string }) =>
@@ -163,18 +171,29 @@ function dependency(trigger: SqliteTriggerDefinition, tables: Set<string>): stri
 
 /**
  * Compare the triggers the migration history creates with the ones the schema declares, given
- * the table SQL drizzle-kit generated for this migration.
+ * the table SQL drizzle-kit generated for this migration. `setAside` names the tables whose rows
+ * the migration deletes and puts back while it rebuilds another, which must not run triggers.
  */
 export function planSqliteTriggerChanges({
   stored,
   declared,
   tableSql,
+  setAside,
 }: {
   stored: Array<SqliteTriggerDefinition>;
   declared: Array<SqliteTriggerDefinition>;
   tableSql: string;
+  setAside: Iterable<string>;
 }): SqliteTriggerPlan {
   const { changed, rebuilt } = tablesChangedBy(tableSql);
+  const aside = new Set([...setAside].map((name) => name.toLowerCase()));
+  const describeTable = (name: string): NonNullable<SqliteTriggerChange['table']> => {
+    const key = name.toLowerCase();
+    return {
+      name,
+      change: rebuilt.has(key) ? 'rebuilt' : aside.has(key) ? 'set aside' : 'changed',
+    };
+  };
   const wanted = new Map(declared.map((trigger) => [trigger.name.toLowerCase(), trigger]));
   const existing = new Set(stored.map((trigger) => trigger.name.toLowerCase()));
   const drops: Array<string> = [];
@@ -185,7 +204,7 @@ export function planSqliteTriggerChanges({
   for (const trigger of stored) {
     const next = wanted.get(trigger.name.toLowerCase());
     const managed = isManagedTrigger(trigger.sql);
-    const table = dependency(trigger, next ? changed : rebuilt);
+    const table = dependency(trigger, new Set([...(next ? changed : rebuilt), ...aside]));
     let change: SqliteTriggerChange | undefined;
     if (next) {
       if (canonicalTriggerSql(next.sql) !== canonicalTriggerSql(trigger.sql)) {
@@ -196,7 +215,7 @@ export function planSqliteTriggerChanges({
         change = {
           name: trigger.name,
           kind: 'recreated',
-          table: { name: table, rebuilt: rebuilt.has(table.toLowerCase()) },
+          table: describeTable(table),
         };
       }
       if (change) {
@@ -205,8 +224,9 @@ export function planSqliteTriggerChanges({
     } else if (managed) {
       change = { name: trigger.name, kind: 'removed' };
     } else if (table) {
-      // A trigger the schema doesn't declare is left alone, but a rebuild would delete it.
-      change = { name: trigger.name, kind: 'kept', table: { name: table, rebuilt: true } };
+      // A trigger the schema doesn't declare is left alone, but a rebuild would delete it, and
+      // setting a table's rows aside would run it.
+      change = { name: trigger.name, kind: 'kept', table: describeTable(table) };
       keep.push(trigger);
     }
     if (change) {

@@ -547,10 +547,17 @@ async function runPush(root: string, dialect: DatabaseDialect): Promise<void> {
   process.exit(1);
 }
 
+const TRIGGER_TABLE_CHANGES = {
+  rebuilt: 'is rebuilt',
+  'set aside': 'is set aside',
+  changed: 'changes',
+};
+
 const TABLE_CHANGE_SYMBOLS: Record<SqliteTableChange['kind'], string> = {
   new: pc.green('+'),
   changed: pc.yellow('~'),
   dropped: pc.red('−'),
+  'set aside': pc.magenta('↻'),
 };
 
 /** The symbol, reason and statements `void db generate` prints for a trigger. */
@@ -560,7 +567,7 @@ function describeTriggerChange(
   change: SqliteGenerationReport['triggers'][number],
 ): SqliteTriggerChangeLine {
   const table = change.table
-    ? `${change.table.name} ${change.table.rebuilt ? 'is rebuilt' : 'changes'}`
+    ? `${change.table.name} ${TRIGGER_TABLE_CHANGES[change.table.change]}`
     : 'its table changes';
   switch (change.kind) {
     case 'new':
