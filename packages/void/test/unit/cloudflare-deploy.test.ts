@@ -3198,6 +3198,91 @@ describe('existing Cloudflare site handoff', () => {
     expect(publishes).toEqual([[`${live}@100`, `${next}@0`], [`${next}@100`]]);
   });
 
+  /**
+   * A Durable Object Worker behind Cloudflare Access after its first deploy. Its later versions get
+   * no preview URL, so a redeploy checks readiness on the account's workers.dev hostname.
+   */
+  async function deployedAccessWorker(lookup: CloudflareCommandResult) {
+    const root = await site();
+    const configPath = join(root, 'wrangler.jsonc');
+    const config = parseRootWranglerConfig(configPath);
+    config.migrations = [{ tag: 'v1', new_sqlite_classes: ['Room'] }];
+    config.workers_dev = true;
+    await writeFile(configPath, JSON.stringify(config));
+    vi.stubEnv('CLOUDFLARE_WORKERS_SUBDOMAIN', undefined);
+    vi.stubEnv('CF_ACCESS_CLIENT_ID', 'service-id');
+    vi.stubEnv('CF_ACCESS_CLIENT_SECRET', 'service-secret');
+    const { deps, operations } = harness({ runBuild: async () => await build(root) });
+    const run = deps.runCloudflare;
+    deps.runCloudflare = async (operation, options) => {
+      const result = await run(operation, options);
+      if (operation.type === 'workers.subdomain.get') {
+        return lookup;
+      }
+      return operation.type === 'versions.upload'
+        ? { ...result, data: { ...(result.data as object), previewUrl: undefined } }
+        : result;
+    };
+    const worker = globalThis.fetch;
+    const probes: Array<string> = [];
+    vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      if (!url.endsWith('/__void/ready')) {
+        return worker(input, init);
+      }
+      probes.push(url);
+      return new Headers(init?.headers).get('cf-access-client-secret') === 'service-secret'
+        ? worker(input, init)
+        : new Response('error code: 1050', { status: 403 });
+    });
+    const deploy = () => runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps);
+    await deploy();
+    probes.length = 0;
+    operations.length = 0;
+    return { statePath: join(root, '.void/cloudflare.json'), deploy, probes, operations };
+  }
+
+  it.each([
+    { state: 'the subdomain the first deploy cached', cached: 'example' },
+    { state: 'no cached subdomain, as in fresh CI', cached: undefined },
+    { state: 'a cached subdomain of another account', cached: 'another-account' },
+  ])('redeploys a Durable Object Worker behind Access with $state', async ({ cached }) => {
+    const { statePath, deploy, probes, operations } = await deployedAccessWorker({
+      ...cleanExit,
+      data: { subdomain: 'example' },
+    });
+    expect(JSON.parse(await readFile(statePath, 'utf8'))).toEqual({
+      workersDevSubdomains: { personal: 'example' },
+    });
+    await writeFile(
+      statePath,
+      JSON.stringify(cached ? { workersDevSubdomains: { personal: cached } } : {}),
+    );
+
+    expect(await captureDeployOutput(deploy)).toContain('Successfully deployed!');
+    expect(probes).toEqual(['https://site.example.workers.dev/__void/ready']);
+    expect(
+      operations.flatMap((operation) =>
+        operation.type === 'versions.deploy'
+          ? [operation.versions.map(({ percentage }) => percentage)]
+          : [],
+      ),
+    ).toEqual([[100, 0], [100]]);
+  });
+
+  it('says it withheld Access credentials when the account subdomain cannot be confirmed', async () => {
+    const { deploy, probes } = await deployedAccessWorker({ ...cleanExit, status: 1 });
+    const { stderr } = await captureDeployStreams(async () => {
+      await expect(deploy()).rejects.toBeInstanceOf(ExitError);
+    });
+    const message = stderr.replaceAll(/\s+/g, ' ');
+    expect(probes).toEqual([]);
+    expect(message).toContain('Void sent no readiness probe');
+    expect(message).toContain('withheld your Cloudflare Access credentials');
+    expect(message).toContain('https://site.example.workers.dev');
+    expect(message).toContain('Set CLOUDFLARE_WORKERS_SUBDOMAIN');
+  });
+
   it.each([undefined, 2])(
     'passes the effective readiness budget to a static deploy (CLI %s)',
     async (readinessAttempts) => {

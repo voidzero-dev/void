@@ -1188,9 +1188,11 @@ export type CloudflareVersionActivationOptions = {
   /** Account workers.dev subdomain used when this Worker cannot expose version preview URLs. */
   workersDevSubdomain?: string;
   /**
-   * Look up the account workers.dev subdomain when a first publish reports no URL and
-   * `workersDevSubdomain` is not set. The subdomain includes the compliance-region label, for
-   * example `team.fed` for FedRAMP High. A thrown error counts as `unavailable`.
+   * Look up the account workers.dev subdomain from the authenticated Cloudflare API, when a first
+   * publish reports no URL and `workersDevSubdomain` is not set, or when a later version has no
+   * preview URL and `readinessHeadersWorkersDevSubdomain` is not set. Readiness credentials may go
+   * to the subdomain it returns. The subdomain includes the compliance-region label, for example
+   * `team.fed` for FedRAMP High. A thrown error counts as `unavailable`.
    */
   resolveWorkersDevSubdomain?: () => Promise<CloudflareWorkersDevSubdomainLookup>;
   /**
@@ -1932,15 +1934,34 @@ async function activateCloudflareVersionWithSecretsFile(
         previousIsRestorePlaceholder,
       );
     }
-    readinessUrl = desiredTriggerConfig.workers_dev
-      ? workersDevReadinessUrl(options.workerName, options.workersDevSubdomain)
-      : customRouteReadinessUrl(desiredTriggerConfig.routes);
-    readinessUsesCustomRoute = !desiredTriggerConfig.workers_dev && readinessUrl !== undefined;
-    if (readinessUrl) {
-      const fallbackSubdomain = extractWorkersDevSubdomain(readinessUrl);
-      if (fallbackSubdomain && fallbackSubdomain === options.readinessHeadersWorkersDevSubdomain) {
-        authenticatedWorkersDevSubdomain = fallbackSubdomain;
+    if (desiredTriggerConfig.workers_dev) {
+      // Only the operator or the authenticated API can confirm that a workers.dev hostname belongs
+      // to this account. An unconfirmed cached subdomain may be probed, but gets no credentials.
+      authenticatedWorkersDevSubdomain = options.readinessHeadersWorkersDevSubdomain;
+      if (!authenticatedWorkersDevSubdomain) {
+        const lookup = await lookUpWorkersDevSubdomain(options);
+        if (lookup.ok) {
+          authenticatedWorkersDevSubdomain = lookup.subdomain;
+        } else if (lookup.reason === 'uploader-changed') {
+          return {
+            ok: false,
+            reason: 'uploader-changed',
+            beforeActivation: true,
+            versionId,
+            previousVersionId: previous.versionId,
+            rollback: 'not-needed',
+          };
+        }
       }
+      readinessUrl = workersDevReadinessUrl(
+        options.workerName,
+        authenticatedWorkersDevSubdomain ?? options.workersDevSubdomain,
+      );
+    } else {
+      readinessUrl = customRouteReadinessUrl(desiredTriggerConfig.routes);
+      readinessUsesCustomRoute = readinessUrl !== undefined;
+    }
+    if (readinessUrl) {
       const staging = await stageCandidateForReadiness(
         options,
         previous.versionId,
@@ -2872,29 +2893,13 @@ async function bootstrapFirstDeployment(
     desiredTriggerConfig.workers_dev &&
     !desiredTriggerConfig.preserve &&
     !desiredTriggerConfig.preserveWorkersDev &&
-    !options.preserveTriggers &&
-    options.resolveWorkersDevSubdomain
+    !options.preserveTriggers
   ) {
     // A publish over a Worker with workers.dev disabled, such as the draft that
     // `secret put` creates, reports no URL. Trigger synchronization below
     // publishes `workers_dev: true` when no trigger is preserved, so the
-    // readiness URL needs only the account subdomain. The lookup can run the
-    // uploader to read the session token.
-    if (!options.verifyUploader()) {
-      return {
-        ok: false,
-        reason: 'uploader-changed',
-        versionId,
-        previousVersionId,
-        rollback: 'unsafe',
-      };
-    }
-    let lookup: CloudflareWorkersDevSubdomainLookup;
-    try {
-      lookup = await options.resolveWorkersDevSubdomain();
-    } catch {
-      lookup = { ok: false, reason: 'unavailable' };
-    }
+    // readiness URL needs only the account subdomain.
+    const lookup = await lookUpWorkersDevSubdomain(options);
     if (!lookup.ok && lookup.reason === 'uploader-changed') {
       return {
         ok: false,
@@ -3497,7 +3502,21 @@ async function probeReadiness(
     trustedReadinessOrigin,
   );
   if (headers === null) {
-    return { status: 'failed' };
+    const subdomain = extractWorkersDevSubdomain(url);
+    return {
+      status: 'failed',
+      diagnostic: [
+        `Void sent no readiness probe to ${url}.`,
+        ...(subdomain && subdomain !== authenticatedWorkersDevSubdomain
+          ? [
+              'It withheld your Cloudflare Access credentials because it could not confirm that this hostname belongs to your account.',
+              'Set CLOUDFLARE_WORKERS_SUBDOMAIN to your account subdomain (for example "my-team", or "my-team.fed" for FedRAMP High), then retry.',
+            ]
+          : [
+              'It withheld your Cloudflare Access credentials because this is not a workers.dev hostname for this Worker.',
+            ]),
+      ].join('\n'),
+    };
   }
   const deadline = Date.now() + timeoutMs;
   const history: Array<string> = [];
@@ -3823,6 +3842,26 @@ async function restorePreviousVersion(
   return isCleanCommandExit(result)
     ? { rollback: 'succeeded', activeVersionId: previousVersionId }
     : await failed();
+}
+
+/** Look up the account subdomain. The lookup can run the uploader to read the session token. */
+async function lookUpWorkersDevSubdomain(
+  options: Pick<
+    Parameters<typeof activateCloudflareVersion>[0],
+    'verifyUploader' | 'resolveWorkersDevSubdomain'
+  >,
+): Promise<CloudflareWorkersDevSubdomainLookup> {
+  if (!options.resolveWorkersDevSubdomain) {
+    return { ok: false, reason: 'unavailable' };
+  }
+  if (!options.verifyUploader()) {
+    return { ok: false, reason: 'uploader-changed' };
+  }
+  try {
+    return await options.resolveWorkersDevSubdomain();
+  } catch {
+    return { ok: false, reason: 'unavailable' };
+  }
 }
 
 function workersDevReadinessUrl(workerName: string, value: string | undefined): string | undefined {

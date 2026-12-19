@@ -3932,7 +3932,11 @@ describe('Cloudflare version activation', () => {
         fetch: fetcher,
         sleep: async () => {},
       }),
-    ).resolves.toMatchObject({ ok: false, reason: 'readiness-failed' });
+    ).resolves.toMatchObject({
+      ok: false,
+      reason: 'readiness-failed',
+      diagnostic: expect.stringContaining('not a workers.dev hostname for this Worker'),
+    });
     expect(fetcher).not.toHaveBeenCalled();
   });
 
@@ -3994,6 +3998,34 @@ describe('Cloudflare version activation', () => {
       }),
     ).resolves.toMatchObject({ ok: false, reason: 'readiness-failed' });
     expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it('stops before staging when the subdomain lookup finds a changed uploader', async () => {
+    const runWrangler = runner({ upload: ok(`Worker Version ID: ${NEXT}`) });
+    const fetcher = vi.fn(async () => Response.json({ ready: true }));
+
+    await expect(
+      activateCloudflareVersion({
+        runWrangler,
+        verifyUploader: () => true,
+        workerName: 'my-worker',
+        workersDevSubdomain: 'cached',
+        resolveWorkersDevSubdomain: async () => ({ ok: false, reason: 'uploader-changed' }),
+        message: encodeCloudflareVersionMessage([]),
+        fetch: fetcher,
+      }),
+    ).resolves.toEqual({
+      ok: false,
+      reason: 'uploader-changed',
+      beforeActivation: true,
+      versionId: NEXT,
+      previousVersionId: CURRENT,
+      rollback: 'not-needed',
+    });
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(
+      runWrangler.mock.calls.some(([args]) => args[0] === 'versions' && args[1] === 'deploy'),
+    ).toBe(false);
   });
 
   it('sends Access headers to an explicitly trusted workers.dev fallback', async () => {

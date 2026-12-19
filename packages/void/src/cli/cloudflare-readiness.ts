@@ -73,9 +73,9 @@ export function resolveCloudflareReadinessAccessOrigin(
 }
 
 /**
- * Read the account subdomain from the Cloudflare API when a first publish reports no URL and
- * no subdomain is configured or cached. The API returns only the account label, so this adds
- * `.fed` for FedRAMP High, as Wrangler does. A failed lookup resolves `unavailable`.
+ * Read the account subdomain from the Cloudflare API, for a readiness URL that Cloudflare did not
+ * report. The API returns only the account label, so this adds `.fed` for FedRAMP High, as
+ * Wrangler does. A failed lookup resolves `unavailable`.
  */
 export async function readCloudflareWorkersDevSubdomain(options: {
   configPath: string;
