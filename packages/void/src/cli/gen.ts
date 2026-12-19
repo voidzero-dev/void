@@ -343,7 +343,7 @@ export const GET = defineHandler(async () => {
 });
 
 export const POST = defineHandler(async (c) => {
-  const body = await c.req.json();
+  const body = await c.req.json<typeof modelTable.$inferInsert>();
   await db.insert(modelTable).values(${values});
   return { created: true };
 });

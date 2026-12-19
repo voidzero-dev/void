@@ -442,9 +442,10 @@ describe('loader not-found dispatch', () => {
           load: async () => ({
             loader: defineHandler(
               async (c, next) => {
-                const notFound = c.notFound;
+                // Hono 5 returns a new function for each read, so compare the property.
+                const notFound = Object.getOwnPropertyDescriptor(c, 'notFound');
                 await next();
-                expect(c.notFound).toBe(notFound);
+                expect(Object.getOwnPropertyDescriptor(c, 'notFound')).toEqual(notFound);
               },
               async (c) => {
                 loaderCalls++;

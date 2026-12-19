@@ -459,7 +459,7 @@ Actions can throw `ValidationError` for custom validation logic:
 import { defineHandler, ValidationError } from 'void/handler';
 
 export const action = defineHandler(async (c) => {
-  const body = await c.req.json();
+  const body = await c.req.json<{ email: string }>();
   if (await emailExists(body.email)) {
     throw new ValidationError({ email: 'Email already taken' });
   }

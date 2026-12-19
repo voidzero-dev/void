@@ -48,7 +48,7 @@ import { defineHandler } from 'void';
 import { queues } from 'void/queues';
 
 export const POST = defineHandler(async (c) => {
-  const order = await c.req.json();
+  const order = await c.req.json<{ email: string }>();
   await queues.emails.send({
     to: order.email,
     subject: 'Order confirmed',
