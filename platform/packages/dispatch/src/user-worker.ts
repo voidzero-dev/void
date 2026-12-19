@@ -26,19 +26,23 @@ export function rebuildRequest(
   // the CF edge and read by user workers. A plain `new Request(url, init)`
   // does not propagate it; we have to thread it through init.cf explicitly.
   const cfProperties = forwardCf ? request.cf : undefined;
+  // A new `Request` follows redirects by default, so `worker.fetch` would follow the app's own
+  // `Location` here and drop its `Set-Cookie`. An incoming request says `manual`.
+  const { redirect } = request;
   if (request.bodyUsed || request.body?.locked) {
     headers.delete('content-length');
     headers.delete('transfer-encoding');
-    return new Request(url, { method: request.method, headers, cf: cfProperties });
+    return new Request(url, { method: request.method, headers, cf: cfProperties, redirect });
   }
   if (request.method === 'GET' || request.method === 'HEAD') {
-    return new Request(url, { method: request.method, headers, cf: cfProperties });
+    return new Request(url, { method: request.method, headers, cf: cfProperties, redirect });
   }
   return new Request(url, {
     method: request.method,
     headers,
     body: request.body,
     cf: cfProperties,
+    redirect,
     // @ts-expect-error -- duplex required for streaming bodies in CF Workers
     duplex: 'half',
   });

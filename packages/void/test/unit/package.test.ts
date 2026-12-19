@@ -1,3 +1,4 @@
+import { createHash, randomBytes } from 'node:crypto';
 import { mkdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { validateManifestShape } from '@void/deploy-core';
@@ -12,6 +13,7 @@ import {
   buildVoidManifest,
   computeAssetHash,
   collectAndHashAssets,
+  hashAssetFile,
   collectWorkerFiles,
   resolveSpaFallbackChain,
 } from '../../src/cli/package.ts';
@@ -497,13 +499,31 @@ describe('collectAndHashAssets', () => {
     await writeFile(join(TMP, 'index.html'), '<html>hello</html>');
     await writeFile(join(TMP, 'assets', 'app.js'), "console.log('hi')");
 
-    const { assetManifest, assetFiles } = await collectAndHashAssets(TMP);
+    const { assetManifest, assetPaths } = await collectAndHashAssets(TMP);
 
     expect(Object.keys(assetManifest).sort()).toEqual(['/assets/app.js', '/index.html']);
     expect(assetManifest['/index.html'].hash).toHaveLength(32);
     expect(assetManifest['/index.html'].size).toBe(Buffer.from('<html>hello</html>').length);
-    expect(assetFiles.size).toBe(2);
+    expect(assetPaths.get('/assets/app.js')).toBe(join(TMP, 'assets', 'app.js'));
+    expect(assetPaths.size).toBe(2);
   });
+
+  // The hasher reads 1.5 MiB at a time and streams only files larger than that.
+  const chunk = 3 * 512 * 1024;
+  it.each([0, 1, 2, 3, 4, chunk - 1, chunk, chunk + 1, chunk + 2, 2 * chunk + 1])(
+    'streams a %d-byte file to the same hash as computeAssetHash',
+    async (size) => {
+      const bytes = randomBytes(size);
+      const file = join(TMP, 'asset.woff2');
+      await writeFile(file, bytes);
+
+      expect(hashAssetFile(file)).toEqual({
+        blake3: computeAssetHash(bytes, file),
+        md5: createHash('md5').update(bytes).digest('hex'),
+        size,
+      });
+    },
+  );
 
   it('emits { blake3, md5, size, hash } per entry', async () => {
     await writeFile(join(TMP, 'a.js'), 'hello\n');
@@ -525,10 +545,10 @@ describe('collectAndHashAssets', () => {
   });
 
   it('returns empty manifest for missing directory', async () => {
-    const { assetManifest, assetFiles } = await collectAndHashAssets(join(TMP, 'nonexistent'));
+    const { assetManifest, assetPaths } = await collectAndHashAssets(join(TMP, 'nonexistent'));
 
     expect(Object.keys(assetManifest)).toHaveLength(0);
-    expect(assetFiles.size).toBe(0);
+    expect(assetPaths.size).toBe(0);
   });
 
   it('excludes _headers, _redirects, and .assetsignore from manifest', async () => {
@@ -537,10 +557,10 @@ describe('collectAndHashAssets', () => {
     await writeFile(join(TMP, '_redirects'), '/old /new 301');
     await writeFile(join(TMP, '.assetsignore'), '');
 
-    const { assetManifest, assetFiles } = await collectAndHashAssets(TMP);
+    const { assetManifest, assetPaths } = await collectAndHashAssets(TMP);
 
     expect(Object.keys(assetManifest)).toEqual(['/index.html']);
-    expect(assetFiles.size).toBe(1);
+    expect(assetPaths.size).toBe(1);
   });
 
   it('excludes macOS .DS_Store metadata files from manifest', async () => {
@@ -549,10 +569,10 @@ describe('collectAndHashAssets', () => {
     await writeFile(join(TMP, '.DS_Store'), 'metadata');
     await writeFile(join(TMP, 'assets', '.DS_Store'), 'metadata');
 
-    const { assetManifest, assetFiles } = await collectAndHashAssets(TMP);
+    const { assetManifest, assetPaths } = await collectAndHashAssets(TMP);
 
     expect(Object.keys(assetManifest)).toEqual(['/index.html']);
-    expect(assetFiles.size).toBe(1);
+    expect(assetPaths.size).toBe(1);
   });
 
   it('excludes dotenv files from manifest', async () => {
@@ -562,10 +582,10 @@ describe('collectAndHashAssets', () => {
     await writeFile(join(TMP, '.env.production.local'), 'PROD_SECRET=should-not-be-public');
     await writeFile(join(TMP, 'nested', '.env'), 'NESTED_SECRET=should-not-be-public');
 
-    const { assetManifest, assetFiles } = await collectAndHashAssets(TMP);
+    const { assetManifest, assetPaths } = await collectAndHashAssets(TMP);
 
     expect(Object.keys(assetManifest)).toEqual(['/index.html']);
-    expect(assetFiles.size).toBe(1);
+    expect(assetPaths.size).toBe(1);
   });
 
   it('honors custom .assetsignore patterns', async () => {
@@ -598,10 +618,10 @@ describe('_worker.js safety guard (collectAndHashAssets)', () => {
     await symlink('../outside-secret.txt', join(TMP, 'linked-secret.txt'));
     await writeFile(join(TMP, '.assetsignore'), 'linked-secret.txt');
 
-    const { assetManifest, assetFiles } = await collectAndHashAssets(TMP);
+    const { assetManifest, assetPaths } = await collectAndHashAssets(TMP);
 
     expect(Object.keys(assetManifest)).toEqual(['/index.html']);
-    expect(assetFiles.size).toBe(1);
+    expect(assetPaths.size).toBe(1);
   });
 
   it('allows symlinks excluded by deploy ignore patterns', async () => {
@@ -609,12 +629,12 @@ describe('_worker.js safety guard (collectAndHashAssets)', () => {
     await writeFile(join(import.meta.dirname, 'outside-secret.txt'), 'secret');
     await symlink('../outside-secret.txt', join(TMP, 'linked-secret.txt'));
 
-    const { assetManifest, assetFiles } = await collectAndHashAssets(TMP, undefined, {
+    const { assetManifest, assetPaths } = await collectAndHashAssets(TMP, undefined, {
       ignorePatterns: ['/linked-secret.txt'],
     });
 
     expect(Object.keys(assetManifest)).toEqual(['/index.html']);
-    expect(assetFiles.size).toBe(1);
+    expect(assetPaths.size).toBe(1);
   });
 
   it('throws when _worker.js file exists without .assetsignore', async () => {

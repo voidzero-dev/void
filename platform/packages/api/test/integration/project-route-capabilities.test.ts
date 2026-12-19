@@ -62,6 +62,7 @@ const PROJECT_ROUTE_CAPABILITIES: Record<string, PermissionKey | 'unchecked'> = 
   'PATCH /projects/:id/members/:userId': 'members',
   'POST /projects/:id/database': 'configure',
   'POST /projects/:id/deploy': 'deploy',
+  'POST /projects/:id/deploy/asset-segment-urls': 'deploy',
   'POST /projects/:id/deploy/preflight': 'deploy',
   'POST /projects/:id/deploy/upload-urls': 'deploy',
   'POST /projects/:id/deploy/worker-upload-urls': 'deploy',

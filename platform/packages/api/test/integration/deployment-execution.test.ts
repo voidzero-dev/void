@@ -79,6 +79,7 @@ import {
   MemoryKVNamespace,
   mockCfApi,
   setupEnv,
+  stageUploadedAsset,
   teardownEnv,
 } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
@@ -114,7 +115,7 @@ beforeEach(async () => {
   queuedEnv = { ...env, DEPLOYMENTS_QUEUE: { send } } as unknown as ApiEnv['Bindings'];
   user = await createTestUser(env.db);
   project = await createTestProject(env.db, user.id);
-  await env.STATIC_ASSETS_R2.put(`assets/${project.id}/${hash}`, bytes.buffer);
+  await stageUploadedAsset(env, project.id, hash, bytes);
   mockCfApi();
 });
 afterEach(() => {
@@ -819,7 +820,7 @@ describe('durable execution claim and revocation', () => {
       const blake3 = computeAssetHash(content.buffer, path);
       assetManifest[path] = { blake3, md5: 'b'.repeat(32), size: content.byteLength };
       const stored = index === tampered ? new TextEncoder().encode('<h1>page xxx</h1>') : content;
-      await env.STATIC_ASSETS_R2.put(`assets/${project.id}/${blake3}`, stored);
+      await stageUploadedAsset(env, project.id, blake3, stored, 'approval_test');
     }
     const response = await post(crypto.randomUUID(), { ...payload(), assetManifest });
     expect(response.status).toBe(200);
@@ -2049,28 +2050,39 @@ describe('durable execution of modules in the content-addressed store', () => {
     expect(await collectWorkerModules(env.db, env.STATIC_ASSETS_R2, project.id, later)).toBe(1);
   });
 
-  it('collects Worker modules before the asset orphan sweep after a deploy', async () => {
+  it('collects Worker modules before asset segments after a deploy', async () => {
     mockCfApi({ uploadWorker: async () => cfSuccess({}) });
     const { workerInput } = await uploadToStore({ 'index.js': 'export default {};' });
     const response = await post(crypto.randomUUID(), workerPayload(workerInput));
     expect(response.status).toBe(200);
     const id = response.headers.get('x-void-deployment-id')!;
+    // An abandoned upload whose protection has expired, for segment GC to delete.
+    const abandoned = `assets/${project.id}/${'e'.repeat(32)}`;
+    await stageUploadedAsset(env, project.id, 'e'.repeat(32), 'abandoned');
+    await env.db.execute(
+      sql`UPDATE asset_segments SET expires_at = now() - interval '1 second' WHERE key = ${abandoned}`,
+    );
     const r2 = env.STATIC_ASSETS_R2;
     const sweeps: Array<'modules' | 'assets'> = [];
     const watched = Object.create(r2) as R2Bucket;
     watched.list = (options) => {
       if (options?.prefix === `worker-modules/${project.id}/` && !options.startAfter) {
         sweeps.push('modules');
-      } else if (options?.prefix === `assets/${project.id}/` && options.limit === 1000) {
-        sweeps.push('assets');
       }
       return r2.list(options);
+    };
+    watched.delete = (keys) => {
+      if ((Array.isArray(keys) ? keys : [keys]).includes(abandoned)) {
+        sweeps.push('assets');
+      }
+      return r2.delete(keys);
     };
     queuedEnv = { ...queuedEnv, STATIC_ASSETS_R2: watched };
     expect((await run(id)).ack).toHaveBeenCalledOnce();
     expect(await env.db.select().from(deployments)).toMatchObject([{ id, status: 'live' }]);
-    // A run that ends during the asset sweep has still collected modules.
+    // A run that ends during segment collection has still collected modules.
     expect(sweeps).toEqual(['modules', 'assets']);
+    expect(await r2.head(abandoned)).toBeNull();
   });
 
   /**

@@ -11,7 +11,7 @@ import { hasDeployConfigSource } from './cloudflare-deploy/classify.ts';
 import { executeCloudflareOperation } from './cloudflare-executor.ts';
 import { confirmCloudflareIsrSetup } from './cloudflare-isr.ts';
 import { readCloudflareLink } from './cloudflare-link.ts';
-import { withRecordedReadinessAccessOrigin } from './cloudflare-readiness.ts';
+import { withRecordedReadinessEnv } from './cloudflare-readiness.ts';
 import {
   hasConfiguredVoidWorkerRoutingRules,
   removeDeployPointer,
@@ -54,7 +54,7 @@ export async function runCloudflareDeploy(
   deps: CloudflareDeployDeps = {},
 ): Promise<void> {
   // readConfig evaluates void.config.ts in this process. Record operator input before it runs.
-  options = withRecordedReadinessAccessOrigin(options);
+  options = withRecordedReadinessEnv(options);
   const initialCloudflareLink = readCloudflareLink(root);
   const initialCloudflareCandidate = readCloudflareCandidate(root);
   let d1RestoreCommand: string | undefined;

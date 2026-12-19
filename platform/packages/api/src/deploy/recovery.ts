@@ -1,4 +1,4 @@
-import { and, desc, eq, ne, sql as drizzleSql } from 'drizzle-orm';
+import { and, desc, eq, gt, ne, or, sql as drizzleSql } from 'drizzle-orm';
 import { publishAppCallRouting } from '../app-calls.ts';
 import { DEFAULT_DISPATCH_NAMESPACE } from '../constants.ts';
 import { clearCronScheduler, syncCronScheduler } from '../cron-scheduler-client.ts';
@@ -62,6 +62,7 @@ import {
   assertBoundBuildStillActive,
   assertDeploymentNotCanceled,
 } from './guards.ts';
+import { deploymentAssetCount } from './serving-assets.ts';
 
 export const CUTOVER_RECOVERY_STALE_MS = 90 * 60 * 1000;
 
@@ -168,7 +169,7 @@ export async function publishRecentAssetDeployments(
             eq(deployments.project_id, projectId),
             eq(deployments.retained, true),
             eq(deployments.status, 'live'),
-            ne(deployments.asset_hashes, '{}'),
+            or(gt(deployments.asset_count, 0), ne(deployments.asset_hashes, '{}')),
           ),
         )
         .orderBy(
@@ -372,11 +373,7 @@ export async function replayDeploymentCutover(
   const zeroTrust = options.restoreCommitted
     ? await resolveProjectZeroTrustRoutingForPublication(db, project.id)
     : await resolveProjectZeroTrustRouting(db, project.id);
-  let hasAssets = false;
-  if (deployment.asset_hashes) {
-    const assetHashes = JSON.parse(deployment.asset_hashes) as Record<string, unknown>;
-    hasAssets = Object.keys(assetHashes).length > 0;
-  }
+  const hasAssets = deploymentAssetCount(deployment) > 0;
   const routingJson = isStatic
     ? buildStaticRoutingJson({
         privatePreview: Boolean(project.preview_client_id),

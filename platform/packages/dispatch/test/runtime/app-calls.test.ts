@@ -40,8 +40,8 @@ import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import { rolldown } from 'rolldown';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vite-plus/test';
 
-const workspaceRoot = fileURLToPath(new URL('../../../../../', import.meta.url));
-const fixtures = fileURLToPath(new URL('./fixtures/app-calls/', import.meta.url));
+const workspaceRoot = fileURLToPath(new URL('../../../../../', import.meta.url).href);
+const fixtures = fileURLToPath(new URL('./fixtures/app-calls/', import.meta.url).href);
 const voidPackage = join(workspaceRoot, 'packages/void');
 const vp = join(voidPackage, 'node_modules/vite-plus/bin/vp');
 const voidCli = join(voidPackage, 'dist/cli/cli.mjs');
@@ -133,7 +133,7 @@ const routingEntries: Record<string, Record<string, unknown>> = {};
 /** Runs a Node script, as `vp` and the Void CLI are, in `cwd`. */
 function runNode(cwd: string, args: Array<string>, env: Record<string, string>): Promise<void> {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, args, {
+    const child = spawn(process.execPath as string, args, {
       cwd,
       env: { ...process.env, NODE_ENV: 'production', ...env },
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -244,7 +244,8 @@ function tenantModules(tenant: Tenant) {
       {
         type: 'ESModule',
         path: join(workDir, 'deployed', tenant.slug, name),
-        contents: Buffer.from(files[name], 'base64'),
+        // Workers types declare Buffer as any.
+        contents: (Buffer as BufferConstructor).from(files[name], 'base64'),
       },
     ];
   });
@@ -351,7 +352,7 @@ async function rawCall(
     },
   );
   expect(response.status).toBe(200);
-  return (await response.json()) as RawAnswer;
+  return await response.json<RawAnswer>();
 }
 
 /** `rawCall` at the whole `url`, kept as the caller wrote it: `new URL(path, base)` would rewrite it. */
@@ -362,14 +363,12 @@ async function rawCallUrl(url: string, headers: Record<string, string> = {}) {
     { headers: { 'x-raw-headers': JSON.stringify(headers) } },
   );
   expect(response.status).toBe(200);
-  return (await response.json()) as RawAnswer;
+  return await response.json<RawAnswer>();
 }
 
 async function visitsOf(slug: string): Promise<Array<InboxVisit>> {
   const worker = await platform.getWorker(slug);
-  return (await (
-    await worker.fetch(`https://${slug}.void.app/visits`)
-  ).json()) as Array<InboxVisit>;
+  return await (await worker.fetch(`https://${slug}.void.app/visits`)).json<Array<InboxVisit>>();
 }
 
 async function control(path: string): Promise<Response> {
@@ -702,9 +701,13 @@ describe('a call dispatch refuses before the callee runs', () => {
       }),
     ]);
     // The callee ran its route gate, so the call counts as its request.
-    const points = (await (await control('/data-points')).json()) as Array<{
-      blobs: Array<string>;
-    }>;
+    const points = await (
+      await control('/data-points')
+    ).json<
+      Array<{
+        blobs: Array<string>;
+      }>
+    >();
     expect(points.filter((point) => point.blobs[1] === 'app')).toHaveLength(1);
   });
 
@@ -833,9 +836,9 @@ describe('who the call is for', () => {
       body: JSON.stringify({ cron: '0 * * * *', scheduledTime: Date.now() }),
     });
     expect(run.status, await run.clone().text()).toBe(200);
-    const calls = (await (
+    const calls = await (
       await dashboard.fetch('https://dashboard.void.app/cron-calls')
-    ).json()) as Array<InboxVisit>;
+    ).json<Array<InboxVisit>>();
     expect(calls.at(-1)).toEqual({
       path: '/api/whoami',
       caller: { app: 'dashboard' },
@@ -849,7 +852,7 @@ describe('who the call is for', () => {
     const response = await dashboard.fetch(
       `https://dashboard.void.app/call?app=inbox&path=${encodeURIComponent('/api/whoami')}`,
     );
-    expect(((await response.json()) as InboxVisit).person).toBeNull();
+    expect((await response.json<InboxVisit>()).person).toBeNull();
   });
 
   it('gives no person once the grant has expired', async () => {
@@ -866,30 +869,28 @@ describe('who the call is for', () => {
 
 describe('local accounts', () => {
   it('gives no user without appCallUsers, even when the person has one', async () => {
-    const own = (await (await visit('inbox', '/api/me', ALICE)).json()) as InboxVisit;
+    const own = await (await visit('inbox', '/api/me', ALICE)).json<InboxVisit>();
     expect(own.user).toMatchObject({ email: ALICE.email, emailVerified: true });
-    const call = (await (
-      await callFromDashboard('inbox', '/api/whoami', ALICE)
-    ).json()) as InboxVisit;
+    const call = await (await callFromDashboard('inbox', '/api/whoami', ALICE)).json<InboxVisit>();
     expect(call.person?.email).toBe(ALICE.email);
     expect(call.user).toBeNull();
   });
 
   it("'existing' gives no user, and creates none, for a person without an account", async () => {
-    const call = (await (
+    const call = await (
       await callFromDashboard('inbox-existing', '/api/whoami', BOB)
-    ).json()) as InboxVisit;
+    ).json<InboxVisit>();
     expect(call.person?.email).toBe(BOB.email);
     expect(call.user).toBeNull();
     expect(await usersNamed('inbox-existing', BOB.email)).toEqual([]);
   });
 
   it("'existing' gives a person their verified account", async () => {
-    const own = (await (await visit('inbox-existing', '/api/me', DAVE)).json()) as InboxVisit;
+    const own = await (await visit('inbox-existing', '/api/me', DAVE)).json<InboxVisit>();
     expect(own.user).toMatchObject({ email: DAVE.email, emailVerified: true });
-    const call = (await (
+    const call = await (
       await callFromDashboard('inbox-existing', '/api/whoami', DAVE)
-    ).json()) as InboxVisit;
+    ).json<InboxVisit>();
     expect(call.user).toEqual(own.user);
   });
 
@@ -897,7 +898,7 @@ describe('local accounts', () => {
     expect(await usersNamed('inbox-create', BOB.email)).toEqual([]);
     const response = await callFromDashboard('inbox-create', '/api/whoami', BOB);
     expect(response.headers.get('set-cookie')).toBeNull();
-    const call = (await response.json()) as InboxVisit;
+    const call = await response.json<InboxVisit>();
     const created = await usersNamed('inbox-create', BOB.email);
     expect(created).toEqual([{ id: call.user?.id, email: BOB.email, emailVerified: 1 }]);
   });
@@ -990,23 +991,19 @@ describe('local accounts', () => {
         .bind(id, CAROL.name, CAROL.email, now, now)
         .run();
 
-      const call = (await (
-        await callFromDashboard(slug, '/api/whoami', CAROL)
-      ).json()) as InboxVisit;
+      const call = await (await callFromDashboard(slug, '/api/whoami', CAROL)).json<InboxVisit>();
       expect(call.person?.email).toBe(CAROL.email);
       expect(call.user).toBeNull();
       expect(await usersNamed(slug, CAROL.email)).toEqual([
         { id, email: CAROL.email, emailVerified: 0 },
       ]);
 
-      const own = (await (await visit(slug, '/api/me', CAROL)).json()) as InboxVisit;
+      const own = await (await visit(slug, '/api/me', CAROL)).json<InboxVisit>();
       expect(own.user).toEqual({ id, email: CAROL.email, emailVerified: true });
       expect(await usersNamed(slug, CAROL.email)).toEqual([
         { id, email: CAROL.email, emailVerified: 1 },
       ]);
-      const after = (await (
-        await callFromDashboard(slug, '/api/whoami', CAROL)
-      ).json()) as InboxVisit;
+      const after = await (await callFromDashboard(slug, '/api/whoami', CAROL)).json<InboxVisit>();
       expect(after.user).toEqual(own.user);
     },
   );
@@ -1031,11 +1028,15 @@ describe('responses', () => {
   it('meters a call as an app request to the callee', async () => {
     await control('/data-points');
     await callFromDashboard('inbox', '/api/whoami', ALICE);
-    const points = (await (await control('/data-points')).json()) as Array<{
-      indexes: Array<string>;
-      blobs: Array<string>;
-      doubles: Array<number>;
-    }>;
+    const points = await (
+      await control('/data-points')
+    ).json<
+      Array<{
+        indexes: Array<string>;
+        blobs: Array<string>;
+        doubles: Array<number>;
+      }>
+    >();
     const app = points.filter((point) => point.blobs[1] === 'app');
     expect(app).toHaveLength(1);
     expect(app[0].indexes).toEqual([PROJECT_IDS.inbox]);
@@ -1088,13 +1089,13 @@ describe('bodies', () => {
       body,
       duplex: 'half',
     });
-    const answer = (await response.json()) as {
+    const answer = await response.json<{
       sha256: string;
       bytes: number;
       contentType: string;
       started: number;
       finished: number;
-    };
+    }>();
     expect(answer).toMatchObject({
       sha256: expected,
       bytes: total,
@@ -1276,7 +1277,7 @@ async function openDashboardTab(path: string, person: Person | null) {
         body: JSON.stringify({ connectionId, generation, operations }),
       });
       expect(answer.status, await answer.clone().text()).toBe(200);
-      return (await answer.json()) as { results: Array<{ ok: boolean }> };
+      return await answer.json<{ results: Array<{ ok: boolean }> }>();
     },
     async subscribe(topic: string) {
       const { results } = await this.send([{ kind: 'subscribe', id: topic, topic }]);
@@ -1295,7 +1296,7 @@ async function inboxLive(init?: Record<string, unknown>, query = ''): Promise<Re
 }
 
 async function inboxLiveStats(): Promise<InboxLiveStats> {
-  return (await (await inboxLive()).json()) as InboxLiveStats;
+  return await (await inboxLive()).json<InboxLiveStats>();
 }
 
 async function publishFromInbox(topic: string, data: unknown): Promise<void> {
@@ -1309,7 +1310,7 @@ async function publishFromInbox(topic: string, data: unknown): Promise<void> {
 type DataPoint = { indexes: Array<string>; blobs: Array<string>; doubles: Array<number> };
 
 async function appRequestsToInbox(): Promise<Array<DataPoint>> {
-  const points = (await (await control('/data-points')).json()) as Array<DataPoint>;
+  const points = await (await control('/data-points')).json<Array<DataPoint>>();
   return points.filter(
     (point) => point.blobs[1] === 'app' && point.indexes[0] === PROJECT_IDS.inbox,
   );
