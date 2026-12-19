@@ -24,6 +24,7 @@ import { dirname, join, resolve } from 'pathslash';
 import { prepareCfBuildOutput } from './cf-build-output.ts';
 import type { CfBuildOutput } from './cf-build-output.ts';
 import { withCloudflareVersionMessage } from './cf-version-message.ts';
+import { ensureAiSearchNamespaces } from './cloudflare-ai-search.ts';
 import { deployCloudflareWorkerTriggers } from './cloudflare-worker-triggers.ts';
 import type { WranglerTriggerConfig } from './cloudflare-worker-triggers.ts';
 import {
@@ -591,6 +592,7 @@ async function deployPreview(
   }
   const assets = wrangler.assets;
   const { placement } = wrangler;
+  await ensureAiSearchNamespaces(api, scope.accountId, worker.bindings);
   const jwt = await uploadBuildOutputAssets(api, scope.accountId, output, workerName);
   const metadata = {
     main_module: worker.mainModule,
