@@ -1,4 +1,5 @@
 import { fileURLToPath } from 'node:url';
+import type { AppCallGate } from '@void/deploy-core';
 import { basename, relative } from 'pathslash';
 import { normalizePath } from 'vite';
 import type { VoidAuthProvider } from '../auth/providers.ts';
@@ -11,12 +12,14 @@ import { patternToRegex } from '../pages/manifest.ts';
 import { cloudflareQueueName } from '../queues/cloudflare-names.ts';
 import type { CloudflareQueueNames } from '../queues/cloudflare-names.ts';
 import { generateQueueResolverSource } from '../queues/dispatch.ts';
+import type { DevAppCallTargets } from '../runtime/app-call/apps.ts';
 import { INTERNAL_BINDING_EXACT_NAMES, INTERNAL_BINDING_PREFIXES } from '../runtime/env/raw.ts';
 import { ASSET_EXTENSIONS } from '../runtime/routing/assets.ts';
 import type { SegmentParams } from '../runtime/routing/segment-params.ts';
 import { DEFAULT_SANDBOX_CLASS_NAME } from '../sandbox/config.ts';
 import { readModuleExports } from '../shared/module-exports.ts';
 import { parseRouteSegment } from '../shared/route-segment.ts';
+import { grantedAppCalls } from './app-callers.ts';
 import { ISR_BUILD_ID_PLACEHOLDER } from './isr-build-id.ts';
 import type { ScanResult } from './scan.ts';
 
@@ -123,6 +126,17 @@ export type CompileOptions = {
    * `VOID_DEV_ACCESS_EMAIL`. Only emitted when `dev` is true.
    */
   devAccessEmail?: string;
+  /**
+   * The projects allowed to call this app, by their `callers` name (`appCallers`). Mounts the
+   * route gate, which refuses an app call unless the route file that answers it grants the caller.
+   * Exported as `__voidAppCallers`, which the dev server and the native `VoidAppCall` entrypoint
+   * check the calling project against. Unset without `callers`.
+   */
+  appCallers?: AppCallGate['callers'];
+  /** The other apps' dev servers that `callApp()` reaches. Only emitted when `dev` is true. */
+  devAppCalls?: DevAppCallTargets;
+  /** Whether the app has `apps` or `callers`, so its Node entry takes app calls into account. */
+  appCalls?: boolean;
   /** Auth configuration (null = disabled) */
   auth: AuthCompileOptions | null;
   /** `node`/`bun`/`deno` target — omits executionCtx from ALS context */
@@ -291,7 +305,12 @@ export function compileRouteTable(
       `import { withNodeRequest as __withNodeRequest, serveNodeRequest as __serveNodeRequest } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
       `const withRuntimeEnv = (_env, fn) => __withNodeRequest(fn);`,
       // The built Node server and the Node dev server both enter through here.
-      `export function __voidServeNode(request, env) { return __serveNodeRequest(app, request, env, __voidDevAuth); }`,
+      ...(options.appCalls
+        ? [
+            `import { appCallEntry as __appCallEntry } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
+          ]
+        : []),
+      `export function __voidServeNode(request, env) { return __serveNodeRequest(app, request, env, __voidDevAuth${options.appCalls ? ', __appCallEntry' : ''}${options.dev === true && options.appCallers ? ', __voidDevAppCall' : ''}); }`,
     );
   } else {
     lines.push(`import { withRuntimeEnv } from ${JSON.stringify(options.runtimeEnvPath)};`);
@@ -299,6 +318,24 @@ export function compileRouteTable(
   if (options.dev === true && options.devAccessEmail) {
     lines.push(
       `globalThis[Symbol.for("void.devAccessEmail.v1")] = ${JSON.stringify(options.devAccessEmail)};`,
+    );
+  }
+  if (options.dev === true && options.devAppCalls) {
+    lines.push(
+      `globalThis[Symbol.for("void.devAppCalls.v1")] = ${JSON.stringify(options.devAppCalls)};`,
+    );
+  }
+  if (options.appCallers) {
+    lines.push(
+      `export const __voidAppCallers = ${JSON.stringify(options.appCallers)};`,
+      `import { appCallRouteGate as __appCallRouteGate, grantAppCalls as __grantAppCalls } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
+    );
+  }
+  // The dev server's check of calls from other dev servers. A production build never emits it.
+  if (options.dev === true && options.appCallers) {
+    lines.push(
+      `import { enterDevAppCall as __enterDevAppCall } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
+      'export const __voidDevAppCall = (request) => __enterDevAppCall(request, __voidAppCallers);',
     );
   }
 
@@ -398,6 +435,10 @@ export function compileRouteTable(
     'app.use(__routingRuntime.requestMiddleware);',
     '',
   );
+  // First, so it refuses an app call before CSP, routing rules, Better Auth or app middleware runs.
+  if (options.appCallers) {
+    lines.push('app.use(__appCallRouteGate);', '');
+  }
   // Before routing rules, auth and app middleware: they read and replace `c.get('csp')`,
   // and the report endpoint must answer signed-out pages too.
   if (options.csp) {
@@ -526,10 +567,12 @@ export function compileRouteTable(
       );
     }
 
+    const apps = options.appCallers ? grantedAppCalls(options.appCallers, route) : [];
     const handler = (method: string) => {
       const unguarded = `__createHttpRouteHandler(${loaderName}, ${JSON.stringify(method)})`;
       const guarded = wrapWithDirectoryMiddleware(route.filePath, unguarded);
-      return guarded === unguarded ? unguarded : `__markRouteHandler(${guarded})`;
+      const marked = guarded === unguarded ? unguarded : `__markRouteHandler(${guarded})`;
+      return apps.length > 0 ? `__grantAppCalls(${marked}, ${JSON.stringify(apps)})` : marked;
     };
     if (route.methods.length === 0) {
       // No recognized HTTP exports — register as all()
@@ -1409,6 +1452,16 @@ export interface WorkerEntryOptions {
    */
   dev?: boolean;
   /**
+   * Whether this entry delivers calls from other apps itself, with `__voidAppCallers` from the route
+   * module (`CompileOptions.appCallers`). The dev
+   * entry passes the route module's `__voidDevAppCall` to the runtime to check calls from other dev
+   * servers; a built entry exports the `VoidAppCall` entrypoint that other Workers'
+   * `__VOID_APP_*` service bindings reach. Without it, neither check is in the Worker.
+   */
+  acceptsAppCalls?: boolean;
+  /** Whether the app has `apps` or `callers`, so its entry takes app calls into account. */
+  appCalls?: boolean;
+  /**
    * When present, wraps the render path with the self-host ISR cache ladder.
    * `runtimePath` is the import specifier for `handleIsr`. The deployment id is
    * NOT passed here: it is the Worker version id when the build has a version
@@ -1475,6 +1528,8 @@ export function compileWorkerEntry(options: WorkerEntryOptions = {}): string {
     hasEmail = false,
     live,
     dev = false,
+    acceptsAppCalls = false,
+    appCalls = false,
     isr,
     notFound = 'none',
     durableObjects = [],
@@ -1605,7 +1660,7 @@ export const ${className} = ${workflow ? `__createWorkflowEntrypoint(${resourceC
   // Discovery reads route metadata in a build-time worker without remote
   // secrets. Readiness and application requests must still validate at boot.
   const exactNames = isr ? INTERNAL_BINDING_EXACT_NAMES : [];
-  const filterBindingsHelper = `import { filterInternalBindings as __filterBindings, createWorkerFetch as __createWorkerFetch } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};
+  const filterBindingsHelper = `import { filterInternalBindings as __filterBindings, createWorkerFetch as __createWorkerFetch${appCalls ? ', appCallEntry as __appCallEntry' : ''} } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};
 const __filterInternalBindings = (env) => __filterBindings(env, ${JSON.stringify(INTERNAL_BINDING_PREFIXES)}, ${JSON.stringify(exactNames)});
 `;
 
@@ -1628,7 +1683,7 @@ const __filterInternalBindings = (env) => __filterBindings(env, ${JSON.stringify
     app, assets: serveWithAssets, withRawEnv: __withRawEnv, withRuntimeEnv,
     staticNotFound: __voidRenderStaticNotFound,
     filterBindings: __filterInternalBindings,
-    internalRoute: __voidHandleInternalRoute, devAuth: __voidDevAuth,
+    internalRoute: __voidHandleInternalRoute, devAuth: __voidDevAuth,${appCalls ? ' appCalls: __appCallEntry,' : ''}${acceptsAppCalls && dev ? ' devAppCall: __voidDevAppCall,' : ''}
     collectPrerenderPaths: __voidCollectPrerenderPaths${alwaysUseHttps ? ', alwaysUseHttps: true' : ''}${versionMetadataBinding ? ', versionMetadataBinding: ' + JSON.stringify(versionMetadataBinding) : ''}${envSchemaModule ? ', validateEnv: _validateEnvOnce' : ''}${remotePath ? ', remoteEnv: (env) => ' + createRemoteEnvCall : ''}${hasEmail ? ', emailReceipt: __handleEmailReceipt' : ''}${isr ? ', isr: { deploymentId: __voidIsrDeploymentId, handle: (request, env, ctx, render) => handleIsr(request, env, ctx, { revalidate: __VOID_ISR_REVALIDATE, pages: __VOID_ISR_PAGES, pathRevalidate: __VOID_ISR_PATH_REVALIDATE, deploymentId: __voidIsrDeploymentId(env), queryAllowlist: ' + JSON.stringify(isr.queryAllowlist) + ' }, render) }' : ''}
   })`;
   const remoteEnvSwap = remotePath
@@ -1694,6 +1749,18 @@ ${envValidateCall}${remoteEnvSwap}  const userEnv = __filterInternalBindings(env
   // platform mail enters through the authenticated receipt fetch endpoint.
   const entryImport = `import { WorkerEntrypoint } from "cloudflare:workers";\n`;
   const fetchDeclaration = `const __voidFetch = ${fetchHandler};`;
+  // Another Worker's `__VOID_APP_<NAME>` service binding (record 0105). The binding's props name the
+  // caller, which `serveAppCall` checks against `callers` before the route gate checks the route.
+  const appCallEntrypoint =
+    acceptsAppCalls && !dev
+      ? `import { serveAppCall as __serveAppCall } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};
+export class VoidAppCall extends WorkerEntrypoint {
+  fetch(request) {
+    return __serveAppCall(__voidAppCallers, this.ctx.props.caller, request, (delivered) => __voidFetch(delivered, this.env, this.ctx));
+  }
+}
+`
+      : '';
   const queueMethodBody = hasQueues
     ? `  async queue(batch) { return __voidQueue(batch, this.env, this.ctx); }\n`
     : '';
@@ -1743,7 +1810,7 @@ ${envValidateCall}${remoteEnvSwap}${isrDeploymentStamp}  const userEnv = __filte
 
 `
     : '';
-  return `${sandboxImport}${entryImport}${liveRuntimeImport}import app, { scheduled, __voidCollectPrerenderPaths, __voidRenderStaticNotFound, __voidHandleInternalRoute, __voidDevAuth, __withRawEnv${queueImport}${emailImport}${webSocketClasses.length > 0 ? `, ${webSocketClasses.join(', ')}` : ''}${liveRouteImport} } from 'virtual:void-routes';
+  return `${sandboxImport}${entryImport}${liveRuntimeImport}import app, { scheduled, __voidCollectPrerenderPaths, __voidRenderStaticNotFound, __voidHandleInternalRoute, __voidDevAuth, __withRawEnv${acceptsAppCalls ? (dev ? ', __voidDevAppCall' : ', __voidAppCallers') : ''}${queueImport}${emailImport}${webSocketClasses.length > 0 ? `, ${webSocketClasses.join(', ')}` : ''}${liveRouteImport} } from 'virtual:void-routes';
 ${workflowEntryImport}${runtimeEnvImport}${emailProxyImport}${envSchemaImport}${remoteImport}${isrImport}${filterBindingsHelper}${assetHelper}
 ${fetchDeclaration}
 ${scheduledHandler}
@@ -1754,7 +1821,7 @@ ${liveExport}
 ${sandboxExport}
 ${resourceExports(durableObjects, 'durable-objects')}
 ${resourceExports(workflows, 'workflows')}
-${file ? `export * from ${JSON.stringify(normalizePath(file))};` : ''}
+${appCallEntrypoint}${file ? `export * from ${JSON.stringify(normalizePath(file))};` : ''}
 ${entryClass}`;
 }
 

@@ -8,7 +8,10 @@ import {
   PAGES_BUILD_HEADER,
   PAGES_PROTOCOL_VERSION,
   redirectToHttps,
+  VoidHeader,
 } from '@void/edge';
+import { appCallErrorResponse } from '@void/edge/app-call';
+import type { AppCallBindingProps } from '@void/edge/app-call';
 import { PlatformHeader } from '@void/edge/platform-headers';
 import {
   checkVoidCredential,
@@ -40,6 +43,7 @@ import { WorkerEntrypoint } from 'cloudflare:workers';
 import { getPath } from 'hono/utils/url';
 import { forwardProjectAccess, projectAccessVerifier } from './access.ts';
 import { readAnalyticsSetting } from './analytics-setting.ts';
+import { deliverAppCall, issuePersonGrant } from './app-call.ts';
 import {
   findListedAsset,
   openDeploymentAssetIndex,
@@ -88,10 +92,12 @@ import type { FailureKind, RequestType } from './metering.ts';
 import { classifyPageView, isHtmlResponse } from './page-view.ts';
 import type { PageView } from './page-view.ts';
 import { applicationEdgeCache, resolveProjectHostname } from './project-hostname.ts';
+import { isProjectSuspended } from './project-suspension.ts';
 import { classifyDynamicRequestType, hasExtension, isApiPath } from './request-type.ts';
 import { applyRoutingRules, mergeQueryIntoLocation } from './routing-rules.ts';
 import { getContentType, resolveAssetContentType, safeDecodePathname } from './static.ts';
 import type { AssetConfig } from './static.ts';
+import { getWorker, isReservedWorkerPath, rebuildRequest } from './user-worker.ts';
 import {
   buildVariantOriginalUrl,
   exactQueryAllowlist,
@@ -105,11 +111,10 @@ import {
   withDelayedHedge,
 } from './with-timeout.ts';
 
-// Written by the API (suspension.ts projectSuspensionKey) while an administrator
-// has suspended the project's owner.
-async function isProjectSuspended(env: Env, projectId: string): Promise<boolean> {
+// A failed read relays the batch rather than holding it.
+async function pausesQueueRelay(env: Env, projectId: string): Promise<boolean> {
   try {
-    return (await env.ROUTING.get(`project-suspended:${projectId}`, { cacheTtl: 60 })) !== null;
+    return await isProjectSuspended(env, projectId);
   } catch (error) {
     console.error(`[queue-relay] suspension check failed project="${projectId}"; relaying`, error);
     return false;
@@ -689,50 +694,6 @@ async function maybeServeWfpAssetFallback(opts: {
   return fallback;
 }
 
-/**
- * Rebuild a `Request` with mutated headers, optionally under a new URL.
- * Handles the body-preservation cases we hit at three points in the fetch
- * handler (ingress header-strip, rewrite URL swap, post-ISR dispatch):
- *
- * - Body already consumed/locked: drop body and any stale framing headers
- *   (`content-length` / `transfer-encoding`) — some runtimes reject bodiless
- *   frames that still advertise a framing size.
- * - GET / HEAD: no body to forward; skip the body + duplex dance.
- * - Everything else: forward the streaming body with `duplex: 'half'`.
- */
-export function rebuildRequest(
-  request: Request,
-  url: string,
-  mutateHeaders: (headers: Headers) => void,
-): Request {
-  const headers = new Headers(request.headers);
-  mutateHeaders(headers);
-  // `cf` (country, colo, botManagement, tlsClientAuth, …) is populated by
-  // the CF edge and read by user workers. A plain `new Request(url, init)`
-  // does not propagate it; we have to thread it through init.cf explicitly.
-  const cfProperties = request.cf;
-  // A new `Request` follows redirects by default, so `worker.fetch` would follow the app's own
-  // `Location` here and drop its `Set-Cookie`. An incoming request says `manual`.
-  const { redirect } = request;
-  if (request.bodyUsed || request.body?.locked) {
-    headers.delete('content-length');
-    headers.delete('transfer-encoding');
-    return new Request(url, { method: request.method, headers, cf: cfProperties, redirect });
-  }
-  if (request.method === 'GET' || request.method === 'HEAD') {
-    return new Request(url, { method: request.method, headers, cf: cfProperties, redirect });
-  }
-  return new Request(url, {
-    method: request.method,
-    headers,
-    body: request.body,
-    cf: cfProperties,
-    redirect,
-    // @ts-expect-error -- duplex required for streaming bodies in CF Workers
-    duplex: 'half',
-  });
-}
-
 const dispatcher = {
   async fetch(
     request: Request,
@@ -795,21 +756,9 @@ const dispatcher = {
     const timeoutMs = resolveTimeoutMs(env.DISPATCH_TIMEOUT_MS);
     const workerTimeoutMs = resolveTimeoutMs(env.DISPATCH_TIMEOUT_MS, 0);
 
-    // Block Void-internal routes from external HTTP access.
-    // Only /__void/* is reserved by the platform — other __ prefixes
-    // (e.g. /__nuxt_content, /__og-image__) are user/framework assets.
-    // The project Worker matches routes on Hono's decoded path, where
-    // `/%5F%5Fvoid/queue` is `/__void/queue`, so check that path, not the raw one.
-    const routePath = getPath(request);
-    if (
-      routePath === '/__void' ||
-      routePath.startsWith('/__void/') ||
-      // Legacy: old SDK versions register these top-level paths. Block them
-      // at the edge so we don't rely solely on worker-side token checks.
-      // TODO: remove once all deployed workers use /__void/* paths. See #88
-      routePath === '/__scheduled' ||
-      routePath === '/__queue'
-    ) {
+    // Block Void-internal routes from external HTTP access, at the edge so we don't rely solely
+    // on worker-side token checks.
+    if (isReservedWorkerPath(getPath(request))) {
       return createErrorResponse(request, 404, 'Not Found');
     }
 
@@ -1909,6 +1858,18 @@ const dispatcher = {
 
     // Dispatch to user worker — CF handles static assets transparently
     const worker = getWorker(env, routing);
+    // A project that calls other apps gets a person grant, so its calls during this request carry
+    // this person (record 0105). Never on a preview: preview code could otherwise act for whoever
+    // opened it at production callees. An asset dispatch serves itself needs none, and ISR never
+    // renders a request that carries an identity.
+    if (accessIdentity && routing.callsApps && !previewRoute && !privatePreview) {
+      const personGrant = await issuePersonGrant(env, routing.projectId, accessIdentity);
+      if (personGrant) {
+        workerRequest = rebuildRequest(workerRequest, workerRequest.url, (headers) =>
+          headers.set(VoidHeader.PersonAuth.name, personGrant),
+        );
+      }
+    }
     try {
       let dispatchReq = workerRequest;
       if (dispatchReq.bodyUsed) {
@@ -2252,7 +2213,7 @@ const dispatcher = {
       return;
     }
     const { workerName, projectId, queueName, proxyToken } = routing;
-    if (projectId && (await isProjectSuspended(env, projectId))) {
+    if (projectId && (await pausesQueueRelay(env, projectId))) {
       console.warn(
         `[queue-relay] project suspended; retrying queue="${batch.queue}" in ${SUSPENDED_PROJECT_QUEUE_RETRY_DELAY_SECONDS}s`,
       );
@@ -2379,6 +2340,24 @@ const dispatcher = {
 } satisfies ExportedHandler<Env>;
 
 export default dispatcher;
+
+/**
+ * The target of every caller's `__VOID_APP_*` binding (record 0105). Like `PreviewDispatcher`, it
+ * is a named entrypoint with no route, so only a binding the API injects can reach it, and the
+ * binding's props name the calling project.
+ */
+export class AppCallDispatcher extends WorkerEntrypoint<Env, AppCallBindingProps> {
+  async fetch(request: Request): Promise<Response> {
+    try {
+      const env = await resolvePlatformApplicationEnvironment(this.env);
+      return await deliverAppCall(request, env, this.ctx, this.ctx.props);
+    } catch (error) {
+      // A failed read of routing or platform state. callApp() reports it as AppCallError.
+      console.error('[app-call] dispatch failed', error);
+      return appCallErrorResponse('unavailable');
+    }
+  }
+}
 
 /** Only the platform API is bound to this entrypoint; public HTTP uses dispatcher. */
 export class PreviewDispatcher extends WorkerEntrypoint<Env> {
@@ -2583,17 +2562,6 @@ async function fetchSegmentAsset(
     range: { offset: segment.offset, length: segment.size },
   });
   return obj ? new Response(obj.body, { headers }) : null;
-}
-
-/** Get a dispatch worker, applying custom limits if configured. */
-function getWorker(env: Env, routing: Pick<RoutingEntry, 'workerName' | 'limits'>): Fetcher {
-  if (routing.workerName === undefined) {
-    throw new Error('Worker routing entry is missing a Worker name');
-  }
-  if (routing.limits) {
-    return env.DISPATCH.get(routing.workerName, {}, { limits: routing.limits });
-  }
-  return env.DISPATCH.get(routing.workerName);
 }
 
 /**

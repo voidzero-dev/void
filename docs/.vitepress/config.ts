@@ -374,6 +374,7 @@ export default extendConfig(
                 ],
               },
               { text: 'Typed Fetch', link: '/guide/typed-fetch' },
+              { text: 'Calling Another App', link: '/guide/calling-another-app' },
               { text: 'Key-Value Storage', link: '/guide/kv' },
               { text: 'Object Storage', link: '/guide/storage' },
               { text: 'Durable State', link: '/guide/durable-state' },

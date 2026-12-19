@@ -1,3 +1,4 @@
+import type { AppCallPerson } from '@void/edge/app-call';
 /**
  * Sessions from a Cloudflare Access identity, shared by `cloudflareAccess()` and the sign-in Void
  * adds for protected Void platform projects. It imports nothing from jose, so the built-in sign-in
@@ -12,6 +13,7 @@ import {
   parseUserOutput,
   revokeUnprovenAccountAccess,
 } from 'better-auth/db';
+import { readAppCallScope } from '../app-call/state.ts';
 import { nonEmptyString } from './dispatch-access.ts';
 import type { AccessIdentity } from './dispatch-access.ts';
 import type { VoidAuthRequest } from './request-plugins.ts';
@@ -21,6 +23,12 @@ import { isTrustedRequestOrigin } from './trusted-origin.ts';
 export const CLOUDFLARE_ACCESS_PLUGIN_ID = 'cloudflare-access';
 
 export type CloudflareAccessIdentity = { email: string; name: string | null };
+
+/**
+ * Whether a call from another app (`callApp()`) gets a local user for its person: none (`null`),
+ * only an existing one whose email is verified, or that and a new one when nobody has the email.
+ */
+export type AppCallUsers = 'existing' | 'create' | null;
 
 /**
  * Who a request is from: `verified` with an identity, `missing` when it
@@ -218,16 +226,22 @@ export async function activeTakeover(
  * Takes over an account whose email nobody verified, for the person Access verified. Anyone could
  * have signed up with that email while the project was public, so Better Auth's
  * `revokeUnprovenAccountAccess`, which email proofs such as magic links use for the same case,
- * deletes its linked accounts and sessions, then marks the email verified. A marker written first
- * lets platform Workers refuse, and clean up after, any other request that touches the account for
- * a minute (see `repeatTakeoverWipe`), which covers sign-ins already under way.
+ * deletes its linked accounts and sessions, then marks the email verified. With `guard`, a marker
+ * written first lets platform Workers refuse, and clean up after, any other request that touches
+ * the account for a minute (see `repeatTakeoverWipe`), which covers sign-ins already under way.
  */
-async function adoptUnverifiedUser(ctx: AuthMiddlewareContext, user: User): Promise<User | null> {
-  await writeVerification(ctx.context, {
-    identifier: takeoverMarker(user.id),
-    value: user.id,
-    expiresAt: new Date(Date.now() + TAKEOVER_GUARD_MS),
-  });
+async function adoptUnverifiedUser(
+  ctx: AuthMiddlewareContext,
+  user: User,
+  guard: boolean,
+): Promise<User | null> {
+  if (guard) {
+    await writeVerification(ctx.context, {
+      identifier: takeoverMarker(user.id),
+      value: user.id,
+      expiresAt: new Date(Date.now() + TAKEOVER_GUARD_MS),
+    });
+  }
   return await revokeUnprovenAccountAccess(ctx, user.id);
 }
 
@@ -279,8 +293,8 @@ type AccessAccount = { user: User; sessionsEnded: boolean };
  * request already has a session for that email. `sessionUser` is that session's user, when it
  * has one, and saves a query: an account with nothing to change costs none.
  *
- * - With `takeOver`, an existing user whose email isn't verified is taken over (see
- *   `adoptUnverifiedUser`), which ends its sessions.
+ * - An existing user whose email isn't verified is taken over (see `adoptUnverifiedUser`), which
+ *   ends its sessions. `guardTakeover` adds the platform's guard.
  * - A user still named after their email takes the token's name. Void names a user that way only
  *   when Access gave no name; any other name is one the person chose, and stays.
  *
@@ -290,7 +304,7 @@ async function accessAccount(
   ctx: AuthMiddlewareContext,
   identity: CloudflareAccessIdentity,
   sessionUser: User | null,
-  takeOver: boolean,
+  guardTakeover: boolean,
 ): Promise<AccessAccount | null> {
   const adapter = ctx.context.internalAdapter;
   const fallbackName = emailLocalPart(identity.email);
@@ -311,10 +325,14 @@ async function accessAccount(
     }
   }
   let sessionsEnded = false;
-  if (takeOver && !user.emailVerified) {
+  // Access verified the email, so app calls may match this account from now on, and nothing a
+  // stranger could have added before then may still get into it.
+  if (!user.emailVerified) {
     try {
-      const adopted = await adoptUnverifiedUser(ctx, user);
-      if (!adopted) {
+      const adopted = await adoptUnverifiedUser(ctx, user, guardTakeover);
+      // While another request holds Better Auth's cleanup lock, it returns the user as it finds
+      // it after a wait, which can still be unverified, or verified for an email changed meanwhile.
+      if (!adopted?.emailVerified || adopted.email.toLowerCase() !== identity.email) {
         return null;
       }
       user = adopted;
@@ -329,6 +347,38 @@ async function accessAccount(
     user = await adapter.updateUser(user.id, { name: identity.name });
   }
   return { user, sessionsEnded };
+}
+
+/**
+ * The local user an app call gets for its person, under `appCallUsers`. It never changes an
+ * account: one whose email nobody verified is never matched, and `'create'` makes no second
+ * account beside it. That account moves to Access only on the person's own visit.
+ */
+async function appCallUser(
+  ctx: AuthMiddlewareContext,
+  person: AppCallPerson,
+  appCallUsers: 'existing' | 'create',
+): Promise<User | null> {
+  const access = dispatchCheck(person);
+  if (access.status !== 'verified') {
+    return null;
+  }
+  const { email, name } = access.identity;
+  const adapter = ctx.context.internalAdapter;
+  const existing = (await adapter.findUserByEmail(email))?.user ?? null;
+  if (existing || appCallUsers === 'existing') {
+    return existing?.emailVerified ? existing : null;
+  }
+  try {
+    return await adapter.createUser(
+      { email, name: name ?? emailLocalPart(email), emailVerified: true },
+      { method: 'cloudflare-access' },
+    );
+  } catch {
+    // Another request created the same user first, perhaps a password sign-up.
+    const raced = (await adapter.findUserByEmail(email))?.user ?? null;
+    return raced?.emailVerified ? raced : null;
+  }
 }
 
 /**
@@ -352,19 +402,20 @@ function connectionSession(ctx: AuthMiddlewareContext, user: User): Session {
 /**
  * A plugin that signs visitors in from `source`. It serves only the session lookup and sign-out
  * under the auth base path, and each session lookup keeps, replaces or ends the session to match
- * the request's identity. `devIdentity` stands in when a request presents none. `takeOver` is
- * for Void's own sign-in on a platform, where the app has no auth of its own: an unverified
- * account with the visitor's email loses what a stranger could have added. `cloudflareAccess()`
- * signs people in to an existing account as it always has.
+ * the request's identity. `devIdentity` stands in when a request presents none. An unverified
+ * account with the visitor's email loses what a stranger could have added before Access verified
+ * it. `guardTakeover` is for Void's own sign-in on a platform, whose Workers also refuse other
+ * requests that touch the account for a minute after.
  */
 export function accessSessionPlugin(options: {
   id: string;
   source: AccessIdentitySource;
   devIdentity: CloudflareAccessIdentity | null;
   bound: VoidAuthRequest | null;
-  takeOver: boolean;
+  guardTakeover: boolean;
+  appCallUsers: AppCallUsers;
 }): BetterAuthPlugin {
-  const { source, devIdentity, bound, takeOver } = options;
+  const { source, devIdentity, bound, guardTakeover, appCallUsers } = options;
   // Void looks the session up in its middleware and again in the `/api/auth` handler, with
   // the same request's cookies. One request starts at most one session, so the second lookup
   // reuses it instead of leaving an orphaned row behind. The plugin serves many requests.
@@ -386,6 +437,22 @@ export function accessSessionPlugin(options: {
             const headers = ctx.headers ?? ctx.request?.headers;
             if (!headers) {
               return;
+            }
+            // A call from another app: the person it carries, if this app takes them, for this
+            // request only. No saved session, no cookie, and the request's own session (which a
+            // platform call can't carry) doesn't count.
+            const appCall = readAppCallScope()?.incoming;
+            if (appCall) {
+              const user =
+                appCall.person && appCallUsers
+                  ? await appCallUser(ctx, appCall.person, appCallUsers)
+                  : null;
+              const output = user && {
+                user: parseUserOutput(ctx.context.options, user),
+                session: parseSessionOutput(ctx.context.options, connectionSession(ctx, user)),
+              };
+              ctx.context.session = output;
+              return ctx.json(output);
             }
             const current = readReturnedSession(ctx.context.returned);
             // Signing in follows Void's rule for using the session cookie, so a cross-origin
@@ -412,7 +479,7 @@ export function accessSessionPlugin(options: {
                     ctx,
                     identity,
                     current?.user.email.toLowerCase() === identity.email ? current.user : null,
-                    takeOver,
+                    guardTakeover,
                   );
             const action = decideSession({ access, identity, account, session: current, start });
             if (action.kind === 'keep') {
@@ -438,7 +505,7 @@ export function accessSessionPlugin(options: {
                   const session = user
                     ? await ctx.context.internalAdapter.createSession(user.id)
                     : null;
-                  if (session && takeOver) {
+                  if (session && guardTakeover) {
                     await recordAccessSession(ctx.context, session);
                   }
                   if (bound && user && session) {

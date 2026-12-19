@@ -249,6 +249,17 @@ it('records an audit event for each update', async () => {
 });
 ```
 
+## Calls between apps {#app-calls}
+
+For an app that [calls another app](./calling-another-app.md) or is called by one:
+
+- `createTestApp().fetch(path, { caller: { app, person } })` sends a call from another app through the built Worker, which checks `callers` and `allowApps`.
+- `createTestEnv({ apps: { inbox: (request) => Response.json(...) } })` stands in for the apps `callApp()` reaches. As with a real app, a call that times out or is aborted fails even when the stand-in never answers.
+- `run(fn, { caller })` runs `fn` as a call from another app, for code that reads `getCaller()` or `getAccessIdentity()`.
+- `testLiveApp()` stands in for another app's `void/live` stream in `apps`, and its `publish(topic, data)` reaches every subscription to that topic.
+
+See [Testing](./calling-another-app.md#testing) in that guide for examples.
+
 ## Rooms {#rooms}
 
 To test a chat broadcast, connect two users to the same room, send a message from one and inspect what the other received. Pass `rooms: true` to `createTestEnv()` to run the room in a local Worker with the test database.

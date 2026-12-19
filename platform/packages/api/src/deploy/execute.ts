@@ -11,6 +11,7 @@ import type { Context } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { apiError, apiErrorSentence } from '../api-error.ts';
 import type { ApiErrorCode } from '../api-error.ts';
+import { AppCallProjectError, withAppCallProjects } from '../app-calls.ts';
 import { bindDeploymentSegments, findAssetLocations } from '../asset-segments/store.ts';
 import { paginatedR2Delete } from '../assets.ts';
 import type { AssetManifestEntry } from '../assets.ts';
@@ -901,7 +902,11 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
         }>;
       }
     | { resourceLimit: string }
+    | { appCallProject: AppCallProjectError }
     | { missingWorkerModules: ReadonlyArray<string> };
+  // The manifest with the project IDs its `apps` and `callers` name, resolved once under the
+  // project lock; the deployment stores it, and nothing looks the slugs up again (record 0105).
+  let manifestWithAppCallProjects = incomingManifest;
   // Set only inside the admission transaction; read only after it commits.
   let recoveredSecurityScan: SecurityScanEnqueued | null = null;
   let recoveredDeploymentId: string | null = null;
@@ -957,6 +962,18 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
       const resourceLimit = await resourceLimitError(tx, projectId, incomingManifest, planLimits);
       if (resourceLimit) {
         return { resourceLimit } as const;
+      }
+      try {
+        manifestWithAppCallProjects = await withAppCallProjects(
+          tx,
+          lockedProject,
+          incomingManifest,
+        );
+      } catch (error) {
+        if (error instanceof AppCallProjectError) {
+          return { appCallProject: error } as const;
+        }
+        throw error;
       }
       await requireNormalizedProject(tx, lockedProject);
       if (execution) {
@@ -1593,6 +1610,10 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
       `The requested ${field} of ${requested} exceeds your plan maximum of ${maximum}.`,
     );
   }
+  if ('appCallProject' in precheckResult) {
+    const { code, message } = precheckResult.appCallProject;
+    return deployRejected(context, 409, code, message);
+  }
   if ('resourceLimit' in precheckResult) {
     return deployRejected(
       context,
@@ -1658,7 +1679,7 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
     project,
     incomingAssetManifest,
     currentLiveDeployment,
-    incomingManifest,
+    incomingManifest: manifestWithAppCallProjects,
     hasWorkerFiles,
     source,
     commit,

@@ -1,3 +1,4 @@
+import type { AppCallRoute, CallerProject } from './app-calls.ts';
 import type { WorkflowDefinition } from './workflows.ts';
 export { isWorkflowSettings, type WorkflowDefinition, type WorkflowSettings } from './workflows.ts';
 import type { StorageConfig } from './storage.ts';
@@ -9,6 +10,15 @@ export {
 } from './storage.ts';
 
 export {
+  APP_NAME_PATTERN,
+  PROJECT_SLUG_PATTERN,
+  appCallBindingName,
+  appCallDevUrlVariable,
+} from './app-calls.ts';
+export type { AppCallGate, AppCallRoute, CallerProject } from './app-calls.ts';
+
+export {
+  APP_CALLS_MANIFEST_VERSION,
   ARTIFACTS_MANIFEST_VERSION,
   BROWSER_MANIFEST_VERSION,
   DURABLE_OBJECTS_MANIFEST_VERSION,
@@ -367,7 +377,26 @@ export type DeployManifest = {
   live?: LiveManifestMeta;
   durableObjects?: DurableObjectManifestMeta;
   workflows?: Array<WorkflowDefinition>;
+  /**
+   * The apps this Worker calls with `callApp()`, by the name its code uses, each with the platform
+   * project it calls. Requires manifest version 12 or later.
+   */
+  apps?: Record<string, AppCallTarget>;
+  /**
+   * The projects that may call this Worker, by the name its route files use in `allowApps`.
+   * Requires manifest version 12 or later, and comes with `appCallRoutes`.
+   */
+  callers?: Record<string, CallerProject>;
+  /**
+   * The Worker's routes in the order its router tries them, each with the `callers` names it
+   * grants, so a call is checked against the route that would run it. Routes past the last one
+   * that grants a name are left off: they can only refuse. Requires manifest version 12 or later.
+   */
+  appCallRoutes?: Array<AppCallRoute>;
 };
+
+/** An app a Worker calls: the platform project's slug. */
+export type AppCallTarget = { project: string };
 
 export type DeployEvent =
   | { event: 'start'; deploymentId: string }
