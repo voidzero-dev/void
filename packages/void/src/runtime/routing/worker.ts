@@ -384,6 +384,7 @@ export function createWorkerFetch(
     const response = await (env.__VOID_PRERENDER === '1'
       ? withPrerender(() => handle(entry, appCall, env, ctx, true))
       : handle(entry, appCall, env, ctx, false));
-    return stripUntrustedVoidResponseHeaders(response, env);
+    const stripped = stripUntrustedVoidResponseHeaders(response, env);
+    return options.appCalls?.answer(appCall, stripped) ?? stripped;
   };
 }

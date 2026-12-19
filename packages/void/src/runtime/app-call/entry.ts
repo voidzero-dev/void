@@ -12,7 +12,7 @@
  * `admit.ts` and `dev-entry.ts`, which only an app with `callers` imports.
  */
 import { ACCESS_IDENTITY_BINDING, VoidHeader } from '@void/edge';
-import { readAppCallHeaders } from '@void/edge/app-call';
+import { appCallErrorResponse, readAppCallHeaders } from '@void/edge/app-call';
 import type { DeliveredAppCall } from '@void/edge/app-call';
 import { recordAppCallScope } from './state.ts';
 import type { AppCallScope } from './state.ts';
@@ -61,10 +61,31 @@ export function enterAppCall(
   return enterDev?.(request) ?? { incoming: null, outgoing: null };
 }
 
-/** The runtime entry's app-call steps: `enter` before the header boundary, `record` in the scope. */
+/**
+ * The app's `response`, or the route gate's refusal answered as dispatch answers its own, so
+ * `callApp()` throws `AppCallError('refused')` on every host. Call it after the header boundary
+ * strips the response, so only the gate can set `Void-App-Error` here.
+ */
+export function answerAppCall(scope: AppCallScope | null, response: Response): Response {
+  if (scope?.routeGate !== 'refused') {
+    return response;
+  }
+  void response.body?.cancel();
+  return appCallErrorResponse('refused');
+}
+
+/**
+ * The runtime entry's app-call steps: `enter` before the header boundary, `record` in the scope,
+ * and `answer` once the boundary has stripped the response.
+ */
 export type AppCallEntry = Readonly<{
   enter: typeof enterAppCall;
   record: typeof recordAppCallScope;
+  answer: typeof answerAppCall;
 }>;
 
-export const appCallEntry: AppCallEntry = { enter: enterAppCall, record: recordAppCallScope };
+export const appCallEntry: AppCallEntry = {
+  enter: enterAppCall,
+  record: recordAppCallScope,
+  answer: answerAppCall,
+};

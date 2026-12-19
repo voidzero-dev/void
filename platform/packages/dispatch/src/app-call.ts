@@ -135,7 +135,8 @@ function logAppCall(
 
 /**
  * Delivers an app call to the callee's current production deployment, after the same checks as
- * public traffic, in the record's order. Any failure is answered here, so the callee never runs.
+ * public traffic, in the record's order. A failed check is answered here, so the callee never
+ * runs; a refusal from the callee's own route gate is answered as one of dispatch's own.
  * `props` come from the binding the platform injected into the caller, never from the request.
  */
 export async function deliverAppCall(
@@ -266,14 +267,21 @@ export async function deliverAppCall(
       }),
     );
   }
+  // The callee's route gate refused a call this early check let through. A callee could send the
+  // header itself, but only to refuse its own caller, so `refused` is the one code taken from it.
+  const calleeRefused = !failed && response.headers.get(VoidHeader.AppError.name) === 'refused';
   logAppCall(props, person, {
-    result: failed ? 'unavailable' : 'delivered',
-    reason: failed ? 'callee_failed' : 'ok',
+    result: failed ? 'unavailable' : calleeRefused ? 'refused' : 'delivered',
+    reason: failed ? 'callee_failed' : calleeRefused ? 'callee_route' : 'ok',
     route,
     status: response.status,
   });
   if (failed) {
     return response;
+  }
+  if (calleeRefused) {
+    await response.body?.cancel();
+    return appCallErrorResponse('refused');
   }
   // The callee can't answer for dispatch, and the caller never holds a callee session.
   const forwarded = new Response(response.body, response);

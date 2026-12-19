@@ -989,11 +989,8 @@ describe('the dashboard taking app subscriptions', () => {
   }
 
   it('refuses an app subscription to a stream route without allowApps', async () => {
-    // The route gate's own plain 403, not the entrypoint's `Void-App-Error`.
-    const { response } = await connect('/private-live', { caller: { app: 'inbox' } });
-    expect(response.status).toBe(403);
-    expect(response.headers.get(VoidHeader.AppError.name)).toBeNull();
-    expect(await response.text()).toBe('Forbidden');
+    // The route gate refuses as the entrypoint does, so callApp() throws 'refused'.
+    await expectRefused((await connect('/private-live', { caller: { app: 'inbox' } })).response);
   });
 
   it('refuses an app subscription from a caller not in callers', async () => {

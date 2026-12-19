@@ -118,11 +118,10 @@ import { callApp } from 'void/apps';
 export const GET = defineHandler(async (c) => {
   try {
     const response = await callApp(c.req.query('app') ?? 'inbox', c.req.query('path') ?? '/');
-    const text = await response.text();
     return c.json({
       status: response.status,
       cookies: response.headers.getSetCookie(),
-      body: response.headers.get('content-type')?.includes('json') ? JSON.parse(text) : text,
+      body: await response.json(),
     });
   } catch (error) {
     return c.json({ error: error.code ?? String(error) });
@@ -143,9 +142,7 @@ afterAll(async () => {
   await Promise.all(roots.map((root) => rm(root, { recursive: true, force: true })));
 });
 
-type CallResult =
-  | { status: number; cookies: Array<string>; body: Report | string }
-  | { error: string };
+type CallResult = { status: number; cookies: Array<string>; body: Report } | { error: string };
 
 async function call(path: string, app = 'inbox'): Promise<CallResult> {
   const response = await fetch(
@@ -175,17 +172,15 @@ describe('app calls between two void dev servers', () => {
     });
   });
 
-  // The callee's route gate answers with its own plain 403, which callApp() returns as is.
-  const refusedByRoute = { status: 403, cookies: [], body: 'Forbidden' };
-
+  // The callee's route gate refuses as dispatch does on a platform, so callApp() throws.
   it('refuses a route without allowApps, and one naming a caller removed from callers', async () => {
-    expect(await call('/api/private')).toEqual(refusedByRoute);
-    expect(await call('/api/retired')).toEqual(refusedByRoute);
+    expect(await call('/api/private')).toEqual({ error: 'refused' });
+    expect(await call('/api/retired')).toEqual({ error: 'refused' });
   });
 
   it('refuses the route the router runs, not the granted catch-all a model would pick', async () => {
     expect(await call('/open/elsewhere')).toMatchObject({ status: 200 });
-    expect(await call('/open/docs')).toEqual(refusedByRoute);
+    expect(await call('/open/docs')).toEqual({ error: 'refused' });
   });
 
   it('throws not_configured for an app without a dev URL', async () => {
