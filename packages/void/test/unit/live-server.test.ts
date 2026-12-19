@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vite-plus/test';
+import { describe, expect, it, onTestFinished, vi } from 'vite-plus/test';
 import type { CloudContext } from '../../src/runtime/handler/index.ts';
 import { __setLiveDev, defineLiveStream } from '../../src/runtime/live/index.ts';
 import type { LiveControlOperationResult, LiveLimits } from '../../src/runtime/live/index.ts';
@@ -1259,9 +1259,46 @@ describe('live Durable Object runtime', () => {
 
     // The object loses its memory, so its stream never runs the cleanup that gives the slot back.
     harness.restart('live:app:connection:connection-lost');
+    // The refusal above checked the connections, and that answer stands for five seconds.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    expect((await connect('connection-next')).status).toBe(409);
+    vi.setSystemTime(Date.now() + 5000);
     const next = await connect('connection-next');
     expect(next.status).toBe(200);
     await readConnected(next.body!.getReader());
+  });
+
+  it("asks a calling app's connections once for a burst of connects at its limit", async () => {
+    const checks: Array<string> = [];
+    const harness = createHarness({ fetch: countChecks(checks) });
+    const terms = { ...APP_CALL_TERMS, maxConnections: 1 };
+    await openAppConnection(harness, 'connection-held', terms);
+    const connect = (connectionId: string) =>
+      harness
+        .stub(`live:app:connection:${connectionId}`)
+        .fetch(jsonRequest('/connect', appCallMessage(connectionId, terms)));
+    const burst = await Promise.all([1, 2, 3, 4, 5].map((n) => connect(`connection-burst-${n}`)));
+    expect(burst.map((response) => response.status)).toEqual([409, 409, 409, 409, 409]);
+    // One more right after finds the answer still fresh.
+    expect((await connect('connection-late')).status).toBe(409);
+    expect(checks).toEqual(['live:app:connection:connection-held']);
+  });
+
+  it("asks a calling app's connections once for a burst of subscribes at its limit", async () => {
+    const checks: Array<string> = [];
+    const harness = createHarness({ fetch: countChecks(checks) });
+    const terms = { ...APP_CALL_TERMS, maxSubscriptions: 1 };
+    const held = await openAppConnection(harness, 'connection-held', terms);
+    expect((await held.control([subscribe('post:1')]))[0].ok).toBe(true);
+    const others = await Promise.all(
+      [1, 2, 3, 4, 5].map((n) => openAppConnection(harness, `connection-burst-${n}`, terms)),
+    );
+    const results = await Promise.all(others.map((other) => other.control([subscribe('post:2')])));
+    expect(results.map(([result]) => result.ok)).toEqual([false, false, false, false, false]);
+    expect(checks).toEqual(['live:app:connection:connection-held']);
   });
 });
 
@@ -2124,6 +2161,50 @@ async function openConnection(
       );
       return (await result.json<{ results: Array<LiveControlOperationResult> }>()).results;
     },
+  };
+}
+
+const APP_CALL_TERMS = {
+  caller: 'inbox',
+  lifetimeMs: 60_000,
+  maxSubscriptions: 10,
+  maxConnections: 10,
+};
+
+function appCallMessage(connectionId: string, appCall: typeof APP_CALL_TERMS) {
+  return { streamId: 'app', connectionId, owner: 'app:inbox', limits: LIMITS, appCall };
+}
+
+/** A connection from another app, as a relay opens it. */
+async function openAppConnection(
+  harness: ReturnType<typeof createHarness>,
+  connectionId: string,
+  appCall: typeof APP_CALL_TERMS,
+) {
+  const connection = harness.stub(`live:app:connection:${connectionId}`);
+  const message = appCallMessage(connectionId, appCall);
+  const response = await connection.fetch(jsonRequest('/connect', message));
+  expect(response.status).toBe(200);
+  const reader = response.body!.getReader();
+  await readConnected(reader);
+  return {
+    reader,
+    async control(operations: Array<Record<string, unknown>>) {
+      const result = await connection.fetch(
+        jsonRequest('/control', { ...message, operations, authorizedAt: Date.now() }),
+      );
+      return (await result.json<{ results: Array<LiveControlOperationResult> }>()).results;
+    },
+  };
+}
+
+/** Records the connection each stale check goes to, and lets it through. */
+function countChecks(checks: Array<string>) {
+  return (name: string, request: Request) => {
+    if (new URL(request.url).pathname === '/check') {
+      checks.push(name);
+    }
+    return undefined;
   };
 }
 

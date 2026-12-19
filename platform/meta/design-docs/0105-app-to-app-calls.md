@@ -638,7 +638,8 @@ export const live = defineLiveStream({
   subscriptions, each holding a dashboard Durable Object for 15 minutes. A relay is one connection
   with one subscription, so the same 1,000 never refuses a relay the subscription cap would allow.
   A connection gives its slot back when its stream ends, the 15-minute close included, and the
-  counter asks the connections it holds which are gone once the cap is reached.) A topic large
+  counter asks the connections it holds which are gone once the cap is reached, at most once every
+  5 seconds however many calls arrive at the cap.) A topic large
   enough to have parts keeps its root's prune alarm while it relays, since a part's last
   unsubscribe doesn't reach the root. Each upstream connection is metered as one `app` request to
   the dashboard when it opens, and its subscribe, a control request, as another.

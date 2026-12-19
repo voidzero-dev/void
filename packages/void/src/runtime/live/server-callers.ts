@@ -12,6 +12,15 @@ import type {
 const SLOT_PREFIX = 'app-slot:';
 const CONNECTION_SLOT_PREFIX = 'app-connection:';
 const STALE_CHECK_TIMEOUT_MS = 1500;
+/**
+ * How long one answer about which connections are gone stands. Calls at the limit within it are
+ * refused without asking again, so a burst costs one round of checks, not one per call. A slot
+ * that went stale just after a check waits at most this long to be found.
+ */
+const STALE_SWEEP_INTERVAL_MS = 5000;
+
+/** A round of checks for one kind of slot: the one running, and when the last one finished. */
+type StaleSweep = { running: Promise<void> | null; finishedAt: number };
 
 /**
  * One calling app's open subscriptions and connections to one stream (record 0105), so the stream
@@ -24,6 +33,10 @@ const STALE_CHECK_TIMEOUT_MS = 1500;
 export class LiveCallerSlots {
   private slots: Map<string, SubscriberRow> | null = null;
   private connections: Map<string, AppConnectionSlot> | null = null;
+  private readonly sweeps: Record<'slots' | 'connections', StaleSweep> = {
+    slots: { running: null, finishedAt: -Infinity },
+    connections: { running: null, finishedAt: -Infinity },
+  };
 
   constructor(
     private readonly state: DurableObjectState,
@@ -33,7 +46,7 @@ export class LiveCallerSlots {
   async take(request: AppSlotRequest): Promise<Response> {
     const slots = await this.loadSlots();
     if (this.full(slots, request)) {
-      await this.dropStale(slots, (rows) => ({ subscriptions: rows }));
+      await this.sweep('slots', slots, (rows) => ({ subscriptions: rows }));
     }
     // Checked again after the awaits above, with none before the slot is taken.
     if (this.full(slots, request)) {
@@ -72,7 +85,7 @@ export class LiveCallerSlots {
     const full = () => !connections.has(key) && connections.size >= request.maxConnections;
     if (full()) {
       // Any open stream answers; a connection object that lost its stream answers 410.
-      await this.dropStale(connections, () => ({ subscriptions: [] }));
+      await this.sweep('connections', connections, () => ({ subscriptions: [] }));
     }
     if (full()) {
       return Response.json(
@@ -96,6 +109,25 @@ export class LiveCallerSlots {
       await this.state.storage.delete(key);
     }
     return Response.json({ ok: true });
+  }
+
+  /**
+   * Drops the slots of connections that are gone, sharing a round of checks already running and
+   * skipping one that finished within `STALE_SWEEP_INTERVAL_MS`.
+   */
+  private sweep<Row extends AppConnectionSlot | SubscriberRow>(
+    kind: 'slots' | 'connections',
+    held: Map<string, Row>,
+    body: (rows: Array<Row>) => StaleCheckRequest,
+  ): Promise<void> {
+    const sweep = this.sweeps[kind];
+    if (!sweep.running && Date.now() - sweep.finishedAt >= STALE_SWEEP_INTERVAL_MS) {
+      sweep.running = this.dropStale(held, body).finally(() => {
+        sweep.running = null;
+        sweep.finishedAt = Date.now();
+      });
+    }
+    return sweep.running ?? Promise.resolve();
   }
 
   /** Asks the connections holding `held` which of them are gone, and forgets those. */
