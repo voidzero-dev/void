@@ -24,7 +24,12 @@ import { projectObservability } from '../deploy/shared.ts';
 import type { ApiEnv } from '../env.ts';
 import { generateId } from '../id.ts';
 import type { InvocationBudget } from '../invocation-budget.ts';
-import { encryptPlatformCredential, decryptPlatformCredential } from '../project-secrets.ts';
+import {
+  decryptPlatformCredential,
+  deleteWorkerSecret,
+  encryptPlatformCredential,
+  putWorkerSecret,
+} from '../project-secrets.ts';
 import { projects, resources, deployments } from '../schema.ts';
 import type { DeployManifest, Deployment, Resource } from '../types.ts';
 import {
@@ -713,6 +718,56 @@ async function readSnapshot(
   return JSON.parse(
     await decryptPlatformCredential(env, projectId, `durable:${deploymentId}`, credential),
   ) as Snapshot;
+}
+
+/**
+ * Set a project secret, or delete it with `null`, in the live release's class hosts. The release
+ * snapshot takes the change first: a host that moves back to this release, such as after a failed
+ * deploy, gets its secrets from there.
+ */
+export async function setDurableObjectSecret(
+  env: Env,
+  projectId: string,
+  live: Pick<Deployment, 'id' | 'manifest'>,
+  name: string,
+  value: string | null,
+): Promise<void> {
+  const manifest = live.manifest ? (JSON.parse(live.manifest) as DeployManifest) : null;
+  const classes = new Set(manifest?.durableObjects?.bindings.map(({ className }) => className));
+  if (classes.size === 0) {
+    return;
+  }
+  const snapshot = await readSnapshot(env, projectId, live.id);
+  if (!snapshot) {
+    throw new WorkerModuleIntegrityError('Durable Object release snapshot is missing.');
+  }
+  // As in the application Worker, a new secret replaces a plain variable of the same name.
+  const bindings = snapshot.metadata.bindings.filter(
+    (binding) => binding.name !== name || (value === null && binding.type !== 'secret_text'),
+  );
+  if (value !== null) {
+    bindings.push({ type: 'secret_text', name, text: value });
+  }
+  const credential = await encryptPlatformCredential(
+    env,
+    projectId,
+    `durable:${live.id}`,
+    JSON.stringify({
+      ...snapshot,
+      metadata: { ...snapshot.metadata, bindings },
+    } satisfies Snapshot),
+  );
+  await env.STATIC_ASSETS_R2.put(snapshotKey(projectId, live.id), JSON.stringify(credential));
+  await mapPool(
+    [...classes],
+    async (className) => {
+      const worker = await durableObjectWorkerName(projectId, className);
+      await (value === null
+        ? deleteWorkerSecret(env, namespace(env), worker, name)
+        : putWorkerSecret(env, namespace(env), worker, name, value));
+    },
+    { concurrency: HOST_MOVES_AT_ONCE },
+  );
 }
 
 /**

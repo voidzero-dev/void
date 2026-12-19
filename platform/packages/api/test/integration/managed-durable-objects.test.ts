@@ -3315,6 +3315,49 @@ describe('managed native Durable Objects', () => {
     },
   );
 
+  it('gives class hosts a changed secret, and keeps it when a failed deploy moves them back', async () => {
+    const first = await deploy();
+    const worker = await durableObjectWorkerName(project.id, binding.className);
+    const secret = async (method: 'PUT' | 'DELETE', value?: string) => {
+      const response = await app.fetch(
+        new Request(`http://localhost/projects/${project.id}/secrets/API_KEY`, {
+          method,
+          headers: { Authorization: `Bearer ${user.jwt}`, 'Content-Type': 'application/json' },
+          ...(value !== undefined && { body: JSON.stringify({ value }) }),
+        }),
+        env,
+      );
+      expect(response.status, await response.clone().text()).toBe(200);
+    };
+    const secretCalls = () =>
+      provider.mock.calls.flatMap(([url, init]) =>
+        String(url).includes(`/scripts/${worker}/secrets`)
+          ? [[init?.method, typeof init?.body === 'string' ? JSON.parse(init.body) : undefined]]
+          : [],
+      );
+    const restoredSecrets = async () => {
+      failPublication = true;
+      const failed = await deploy('two');
+      expect(failed.events.some((event) => event.event === 'error')).toBe(true);
+      expect(currentRelease(worker)).toBe(first.id);
+      return provider.state.hostScripts
+        .get(worker)!
+        .bindings.filter(({ name }) => name === 'API_KEY');
+    };
+
+    await secret('PUT', 'changed');
+    expect(secretCalls()).toEqual([
+      ['PUT', { name: 'API_KEY', text: 'changed', type: 'secret_text' }],
+    ]);
+    expect(await restoredSecrets()).toEqual([
+      { type: 'secret_text', name: 'API_KEY', text: 'changed' },
+    ]);
+
+    await secret('DELETE');
+    expect(secretCalls().at(-1)).toEqual(['DELETE', undefined]);
+    expect(await restoredSecrets()).toEqual([]);
+  });
+
   it('adds another class without migrating or replacing the existing namespace', async () => {
     const first = await deploy();
     const next = await deploy('two-classes', [

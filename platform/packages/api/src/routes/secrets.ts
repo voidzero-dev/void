@@ -33,6 +33,7 @@ import { getProjectDeploymentWorkerName } from '../naming.ts';
 import { userActor } from '../project-audit.ts';
 import { deleteWorkerSecret, encryptProjectSecret, putWorkerSecret } from '../project-secrets.ts';
 import { cfFetch, flagshipAppUrl } from '../provisioning/cloudflare-api.ts';
+import { setDurableObjectSecret } from '../provisioning/durable-objects.ts';
 import { isReservedBindingName } from '../reserved-bindings.ts';
 import type { Project } from '../types.ts';
 import { projectDeleting, requireProjectRouteCapability } from './project-access.ts';
@@ -87,6 +88,42 @@ async function withProjectConfiguration(
     }
     return update(tx, project);
   });
+}
+
+/** Give the live Worker and its Durable Object classes a changed secret, or remove it with `null`. */
+async function updateLiveSecret(
+  context: Context<ApiEnv>,
+  db: Db,
+  project: Project,
+  name: string,
+  value: string | null,
+): Promise<Response> {
+  const live = project.active_deployment_id
+    ? await getDeployment(db, project.active_deployment_id)
+    : null;
+  if (live) {
+    const dispatchNamespace = context.env.DISPATCH_NAMESPACE ?? DEFAULT_DISPATCH_NAMESPACE;
+    const workerName = getProjectDeploymentWorkerName(project.slug, live.id);
+    try {
+      await (value === null
+        ? deleteWorkerSecret(context.env, dispatchNamespace, workerName, name)
+        : putWorkerSecret(context.env, dispatchNamespace, workerName, name, value));
+      await setDurableObjectSecret(context.env, project.id, live, name, value);
+    } catch (error) {
+      return apiError(
+        context,
+        502,
+        'secret_propagation_failed',
+        `The secret was ${value === null ? 'deleted' : 'stored'}, but updating the live Worker failed. Redeploy to apply it.`,
+        {
+          name,
+          liveUpdated: false,
+          details: error instanceof Error ? error.message : String(error),
+        },
+      );
+    }
+  }
+  return context.json({ ok: true, name });
 }
 
 const app = new Hono<ApiEnv>()
@@ -162,30 +199,7 @@ const app = new Hono<ApiEnv>()
         actor: userActor(context.get('user').id, access.role),
       });
 
-      if (project.active_deployment_id) {
-        const dispatchNamespace = context.env.DISPATCH_NAMESPACE ?? DEFAULT_DISPATCH_NAMESPACE;
-        const workerName = getProjectDeploymentWorkerName(
-          project.slug,
-          project.active_deployment_id,
-        );
-        try {
-          await putWorkerSecret(context.env, dispatchNamespace, workerName, secretName, value);
-        } catch (error) {
-          return apiError(
-            context,
-            502,
-            'secret_propagation_failed',
-            'The secret was stored, but updating the live Worker failed. Redeploy to apply it.',
-            {
-              name: secretName,
-              liveUpdated: false,
-              details: error instanceof Error ? error.message : String(error),
-            },
-          );
-        }
-      }
-
-      return context.json({ ok: true, name: secretName });
+      return updateLiveSecret(context, db, project, secretName, value);
     });
   })
 
@@ -261,30 +275,7 @@ const app = new Hono<ApiEnv>()
         actor: userActor(context.get('user').id, access.role),
       });
 
-      if (project.active_deployment_id) {
-        const dispatchNamespace = context.env.DISPATCH_NAMESPACE ?? DEFAULT_DISPATCH_NAMESPACE;
-        const workerName = getProjectDeploymentWorkerName(
-          project.slug,
-          project.active_deployment_id,
-        );
-        try {
-          await deleteWorkerSecret(context.env, dispatchNamespace, workerName, secretName);
-        } catch (error) {
-          return apiError(
-            context,
-            502,
-            'secret_propagation_failed',
-            'The secret was deleted, but updating the live Worker failed. Redeploy to apply it.',
-            {
-              name: secretName,
-              liveUpdated: false,
-              details: error instanceof Error ? error.message : String(error),
-            },
-          );
-        }
-      }
-
-      return context.json({ ok: true, name: secretName });
+      return updateLiveSecret(context, db, project, secretName, null);
     });
   });
 
