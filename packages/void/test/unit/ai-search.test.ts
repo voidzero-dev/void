@@ -79,6 +79,24 @@ describe('deleteSearchItems()', () => {
     );
   });
 
+  // 5,000 names fill the last page a pass reads, so only Cloudflare's count shows the list ends.
+  it('is done when exactly 5,000 other names contain the prefix', async () => {
+    const { instance } = reorderingInstance(names(5000, '11'), 0);
+    expect(await deleteSearchItems(instance, { prefix: '1/' })).toEqual({ deleted: 0, done: true });
+  });
+
+  it('does not take a full last page without a count for the end of the list', async () => {
+    const { instance } = reorderingInstance(names(5000, '11'), 0);
+    const list = instance.items.list.bind(instance.items);
+    vi.spyOn(instance.items, 'list').mockImplementation(async (params) => {
+      const { result } = await list(params);
+      return { result };
+    });
+    await expect(deleteSearchItems(instance, { prefix: '1/' })).rejects.toThrow(
+      'more than 5,000 item names contain',
+    );
+  });
+
   it('stops after 500 deletes and says more may be left', async () => {
     const { items, instance } = reorderingInstance(names(520, 'thread'), 0);
     expect(await deleteSearchItems(instance, { prefix: 'thread/' })).toEqual({
