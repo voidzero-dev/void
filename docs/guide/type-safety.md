@@ -547,7 +547,7 @@ Variables that Hono middleware add to Hono's `ContextVariableMap` are typed too.
 
 ## Custom Binding Types
 
-For native Cloudflare deployments, declare a binding in `void.config.ts` to give `c.env` its type. For example, add a [rate limiter](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/):
+Declare a binding in `void.config.ts` to give `c.env` its type. For example, add a [rate limiter](./rate-limiting.md). A Void platform [supports some bindings](../reference/cloudflare-platform-support.md), and your own Cloudflare account supports all of them:
 
 ```ts
 // void.config.ts
