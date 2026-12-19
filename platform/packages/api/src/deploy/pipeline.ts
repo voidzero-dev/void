@@ -21,7 +21,6 @@ import {
   getDeployment,
   updateDeploymentManifest,
   updateDeploymentStatus,
-  updateProjectWebSocketVersion,
   getDomainsByProjectId,
   countUserDeploymentsToday,
   getActiveDeployment,
@@ -687,12 +686,7 @@ export async function runDeploymentPipeline(input: {
       markPhase('manifest_validate');
 
       const previousManifest = readPreviousDeployManifest(currentLiveDeployment?.manifest);
-      const websocketManifestResult = enrichWebSocketManifest(
-        incomingManifest,
-        previousManifest,
-        project.websocket_version,
-      );
-      manifest = enrichLiveManifest(websocketManifestResult.manifest);
+      manifest = enrichLiveManifest(enrichWebSocketManifest(incomingManifest));
       if (manifest.sandbox) {
         manifest = { ...manifest, sandbox: { ...manifest.sandbox, runtime: { protocol: 2 } } };
       }
@@ -795,13 +789,6 @@ export async function runDeploymentPipeline(input: {
       });
       currentDeploymentId = deployment.id;
       logger = logger.with({ deploymentId: deployment.id });
-      if (websocketManifestResult.changed) {
-        await updateProjectWebSocketVersion(
-          context.get('db'),
-          projectId,
-          websocketManifestResult.nextVersion,
-        );
-      }
       dispatchNamespace = context.env.DISPATCH_NAMESPACE ?? DEFAULT_DISPATCH_NAMESPACE;
       workerName = `user-${project.slug}-${deployment.id}`;
 
