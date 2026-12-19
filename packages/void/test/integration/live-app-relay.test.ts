@@ -615,7 +615,7 @@ describe('live subscriptions between two built apps', () => {
 
   it("checks each tab's record topic in the inbox's onSubscribe, as that tab's person", async () => {
     const before = (await stats()).reads.length;
-    await openTab(inboxUrl.href, ALICE).subscribe('dashboard:Person:org:1');
+    const tab = await openTab(inboxUrl.href, ALICE).subscribe('dashboard:Person:org:1');
     const refused = await openTab(inboxUrl.href, BOB)
       .subscribe('dashboard:Person:org:1')
       .then(
@@ -635,6 +635,8 @@ describe('live subscriptions between two built apps', () => {
       { topic: 'Person:org:1', person: BOB },
       { topic: 'Person:org:1', person: null },
     ]);
+    await tab.unsubscribe();
+    await waitFor(stats, (s) => s.open === 0, 'the upstream to close');
   }, 60_000);
 
   it('reconnects transparently after the dashboard closes the app connection on time', async () => {
@@ -657,6 +659,8 @@ describe('live subscriptions between two built apps', () => {
     expect(tab.statuses.filter((status) => status.state === 'live' && status.missed)).toEqual([
       { state: 'live', missed: true },
     ]);
+    await tab.unsubscribe();
+    await waitFor(stats, (s) => s.open === 0, 'the upstream to close');
   }, 60_000);
 
   it('tells the tab it missed events when the dashboard published while the relay reconnected', async () => {
@@ -679,6 +683,8 @@ describe('live subscriptions between two built apps', () => {
       'the tab to report missed',
     );
     expect(tab.events).toEqual([]);
+    await tab.unsubscribe();
+    await waitFor(stats, (s) => s.open === 0, 'the upstream to close');
   }, 60_000);
 
   it("doesn't silently lose what the dashboard publishes while the first tab's relay opens", async () => {
@@ -697,6 +703,8 @@ describe('live subscriptions between two built apps', () => {
         events.length === 1 || statuses.some((status) => status.state === 'live' && status.missed),
       'the event, or the tab to report missed',
     );
+    await tab.unsubscribe();
+    await waitFor(stats, (s) => s.open === 0, 'the upstream to close');
   }, 60_000);
 
   it('tells every tab that waited for the relay to open once, and a later tab nothing', async () => {
