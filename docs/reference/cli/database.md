@@ -180,7 +180,7 @@ These pending migrations would change rows in other tables:
 
   Deleting the posts also deletes their comments. The error lists the tables that lose rows, and the columns that are cleared.
 
-Applied migrations are not checked, and neither is a database that has no migrations yet. A `DELETE` that cascades is not refused. Locally, the migration runs if the related tables are empty. Void can't see how many rows a remote database has, so there it refuses even when they are empty. Tables that the same run creates start empty and don't count.
+Applied migrations are not checked, and neither is a database that has no migrations yet. A `DELETE` that cascades is not refused. Locally, the migration runs if the related tables are empty, or if none of their rows hold a reference. Void can't see how many rows a remote database has, or what they hold, so there it refuses either way. Tables that the same run creates start empty and don't count.
 
 The check runs your migration history in a temporary SQLite database. It fills each table with a made-up row, so a migration that only works on your real values, such as one that maps known names to numbers, can fail there. Void then applies it without this check.
 
