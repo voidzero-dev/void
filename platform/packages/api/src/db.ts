@@ -50,7 +50,6 @@ export {
   getProjectsByIds,
   getProjectsWithOwnerByIds,
   updateProjectType,
-  updateProjectWebSocketVersion,
 } from './db/projects.ts';
 
 export {

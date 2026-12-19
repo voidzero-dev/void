@@ -22,13 +22,7 @@ import type {
 } from './schema.ts';
 
 export { SUPPORTED_MANIFEST_VERSIONS } from '@void/deploy-core';
-export type {
-  AssetConfig,
-  DeployEvent,
-  DeployManifest,
-  LiveMigrationMeta,
-  WebSocketMigrationMeta,
-} from '@void/deploy-core';
+export type { AssetConfig, DeployEvent, DeployManifest } from '@void/deploy-core';
 
 export type InvitationStatus = 'pending' | 'accepted' | 'revoked';
 export type InvitationEmailDeliveryStatus = 'sent' | 'failed' | 'unavailable';

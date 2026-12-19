@@ -1,37 +1,7 @@
 import { describe, expect, it } from 'vite-plus/test';
-import { appendSqliteClassMigration, planWebSocketMigrations } from '../../src/index.ts';
+import { appendSqliteClassMigration } from '../../src/index.ts';
 
 describe('Durable Object migration planning', () => {
-  it('creates fresh WebSocket classes on SQLite storage', () => {
-    expect(
-      planWebSocketMigrations({
-        nextClasses: ['ChatRoom'],
-        previousClasses: [],
-        previousMigrations: [],
-        currentVersion: 0,
-      }),
-    ).toEqual({
-      classes: ['ChatRoom'],
-      migrations: [{ tag: 'ws-v1', newSqliteClasses: ['ChatRoom'] }],
-      changed: true,
-      nextVersion: 1,
-    });
-  });
-
-  it('preserves legacy class history while adding SQLite classes', () => {
-    expect(
-      planWebSocketMigrations({
-        nextClasses: ['PresenceRoom', 'LegacyRoom'],
-        previousClasses: ['LegacyRoom'],
-        previousMigrations: [{ tag: 'ws-v1', newClasses: ['LegacyRoom'] }],
-        currentVersion: 1,
-      }).migrations,
-    ).toEqual([
-      { tag: 'ws-v1', newClasses: ['LegacyRoom'] },
-      { tag: 'ws-v2', newSqliteClasses: ['PresenceRoom'] },
-    ]);
-  });
-
   it('does not reclassify a legacy Wrangler migration', () => {
     expect(
       appendSqliteClassMigration(

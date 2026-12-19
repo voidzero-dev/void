@@ -1,81 +1,28 @@
-import { planWebSocketMigrations } from '@void/deploy-core';
-import type { DeployManifest, LiveMigrationMeta, WebSocketMigrationMeta } from '../types.ts';
+import type { DeployManifest } from '../types.ts';
 import { sortUnique } from './serving-assets.ts';
 
+/** The migrations of a new script, from a manifest whose migrations were set for this deployment. */
 export function buildDurableObjectUploadMigrations(
-  websocketMigrations: ReadonlyArray<WebSocketMigrationMeta> | undefined,
-  liveMigrations?: ReadonlyArray<LiveMigrationMeta>,
+  manifest: Pick<DeployManifest, 'websocket' | 'live'>,
 ):
   | {
       new_tag: string;
-      steps: ReadonlyArray<{
-        new_classes?: ReadonlyArray<string>;
-        new_sqlite_classes?: ReadonlyArray<string>;
-        deleted_classes?: ReadonlyArray<string>;
-      }>;
+      steps: ReadonlyArray<{ new_sqlite_classes: ReadonlyArray<string> }>;
     }
   | undefined {
-  const steps: Array<{
-    tag: string;
-    index: number;
-    new_classes?: ReadonlyArray<string>;
-    new_sqlite_classes?: ReadonlyArray<string>;
-    deleted_classes?: ReadonlyArray<string>;
-  }> = [];
-
-  for (const migration of websocketMigrations ?? []) {
-    steps.push({
-      tag: migration.tag,
-      index: steps.length,
-      ...(migration.newClasses?.length ? { new_classes: migration.newClasses } : {}),
-      ...(migration.newSqliteClasses?.length
-        ? { new_sqlite_classes: migration.newSqliteClasses }
-        : {}),
-      ...(migration.deletedClasses?.length ? { deleted_classes: migration.deletedClasses } : {}),
-    });
-  }
-
-  for (const migration of liveMigrations ?? []) {
-    steps.push({
-      tag: migration.tag,
-      index: steps.length,
-      ...(migration.newSqliteClasses?.length
-        ? { new_sqlite_classes: migration.newSqliteClasses }
-        : {}),
-    });
-  }
-
-  if (steps.length === 0) {
-    return undefined;
-  }
-
-  const sortedSteps = [...steps].sort(compareDurableObjectMigrationSteps);
-
-  const lastStep = sortedSteps.at(-1);
-  if (!lastStep) {
-    throw new Error('No Durable Object migration steps to upload.');
-  }
-  return {
-    new_tag: lastStep.tag,
-    steps: sortedSteps.map(({ tag: _tag, index: _index, ...step }) => step),
-  };
-}
-
-function compareDurableObjectMigrationSteps(
-  firstStep: { tag: string; index: number },
-  secondStep: { tag: string; index: number },
-): number {
-  const firstVersion = parseMigrationTagVersion(firstStep.tag);
-  const secondVersion = parseMigrationTagVersion(secondStep.tag);
-  if (firstVersion !== null && secondVersion !== null && firstVersion !== secondVersion) {
-    return firstVersion - secondVersion;
-  }
-  return firstStep.index - secondStep.index;
-}
-
-function parseMigrationTagVersion(tag: string): number | null {
-  const match = /-v(\d+)$/.exec(tag);
-  return match ? Number(match[1]) : null;
+  const migrations = [
+    ...(manifest.websocket?.migrations ?? []),
+    ...(manifest.live?.migrations ?? []),
+  ];
+  const last = migrations.at(-1);
+  return (
+    last && {
+      new_tag: last.tag,
+      steps: migrations.map(({ newSqliteClasses = [] }) => ({
+        new_sqlite_classes: newSqliteClasses,
+      })),
+    }
+  );
 }
 
 export function buildWebSocketUploadBindings(
@@ -156,59 +103,27 @@ export function buildLiveUploadBindings(live: DeployManifest['live'] | undefined
   ];
 }
 
-type EnrichedDurableManifest = { manifest: DeployManifest; changed: boolean; nextVersion: number };
+/*
+ * Each deployment uploads a new script with its own Durable Object namespaces, so its migrations
+ * create only the classes this build exports, whatever earlier deployments used. They are stored
+ * in the manifest because a platform rolled back to an earlier release plans from them.
+ */
 
-export function enrichWebSocketManifest(
-  manifest: DeployManifest,
-  previousManifest: Pick<DeployManifest, 'websocket'> | null,
-  currentVersion: number,
-): EnrichedDurableManifest {
-  const previousMigrations = previousManifest?.websocket?.migrations ?? [];
-  const planned = planWebSocketMigrations({
-    nextClasses: manifest.websocket?.classes,
-    previousClasses: previousManifest?.websocket?.classes,
-    previousMigrations,
-    currentVersion,
-  });
-
-  if (!planned.changed) {
-    if (!manifest.websocket && previousMigrations.length === 0) {
-      return { manifest, changed: false, nextVersion: currentVersion };
-    }
-    return {
-      manifest: {
-        ...manifest,
-        websocket: manifest.websocket
-          ? {
-              ...manifest.websocket,
-              classes: planned.classes,
-              migrations: planned.migrations,
-            }
-          : previousManifest?.websocket,
-      },
-      changed: false,
-      nextVersion: currentVersion,
-    };
+export function enrichWebSocketManifest(manifest: DeployManifest): DeployManifest {
+  if (!manifest.websocket) {
+    return manifest;
   }
-
+  const classes = sortUnique(manifest.websocket.classes);
   return {
-    manifest: {
-      ...manifest,
-      websocket: {
-        routes: manifest.websocket?.routes ?? [],
-        classes: planned.classes,
-        migrations: planned.migrations,
-      },
+    ...manifest,
+    websocket: {
+      ...manifest.websocket,
+      classes,
+      migrations: classes.length > 0 ? [{ tag: 'ws-v1', newSqliteClasses: classes }] : [],
     },
-    changed: true,
-    nextVersion: planned.nextVersion,
   };
 }
 
-/**
- * Each deployment uploads a new script with its own Durable Object namespaces, so its live
- * migration creates only the class this build exports, whatever earlier deployments used.
- */
 export function enrichLiveManifest(manifest: DeployManifest): DeployManifest {
   if (!manifest.live) {
     return manifest;
