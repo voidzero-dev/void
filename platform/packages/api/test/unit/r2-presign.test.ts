@@ -79,6 +79,21 @@ describe('presignAssetPut', () => {
     expect(headerNames).toContain('host');
   });
 
+  it('signs the SHA-256 checksum as base64 of the raw digest, so R2 refuses other bytes', async () => {
+    // SHA-256 of the empty string.
+    const sha256 = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
+    const out = await presignAssetPut({ ...BASE_OPTS, sha256 });
+    expect(out.headers['x-amz-checksum-sha256']).toBe(
+      '47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=',
+    );
+    expect(new URL(out.url).searchParams.get('X-Amz-SignedHeaders')?.split(';')).toContain(
+      'x-amz-checksum-sha256',
+    );
+    await expect(presignAssetPut({ ...BASE_OPTS, sha256: 'ab' })).rejects.toThrow(
+      'sha256 must be 64 hex characters',
+    );
+  });
+
   it('signs If-Match with the quoted ETag of the object a PUT may replace', async () => {
     const etag = '900150983cd24fb0d6963f7d28e17f72';
     const out = await presignAssetPut({ ...BASE_OPTS, ifMatch: etag });

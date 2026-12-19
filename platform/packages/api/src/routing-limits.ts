@@ -98,7 +98,8 @@ export class DispatchLimitError extends Error {}
 /**
  * The new Worker for one kind of deploy-time call. Under limits, Cloudflare's
  * exception for going over one becomes a {@link DispatchLimitError} that says
- * which limit and where it came from.
+ * which limit and where it came from. A redirect is returned, not followed: the
+ * deploy asked for this path, and another page's answer must not stand in for it.
  */
 export function getDeployTimeWorker(
   dispatch: DispatchNamespace,
@@ -109,15 +110,15 @@ export function getDeployTimeWorker(
   }>,
   call: DeployWorkerCall,
 ): DeployWorker {
-  if (call === 'migration') {
-    return dispatch.get(workerName);
-  }
-  const limits = computeDispatchLimits(source.planLimits, source.manifestLimits);
+  const limits =
+    call === 'migration'
+      ? undefined
+      : computeDispatchLimits(source.planLimits, source.manifestLimits);
   const worker = getLimitedUserWorker(dispatch, workerName, limits);
   return {
     fetch: async (input, init) => {
       try {
-        return await worker.fetch(input, init);
+        return await worker.fetch(new Request(input, { ...init, redirect: 'manual' }));
       } catch (err) {
         const exceeded = describeLimitExceeded(err, limits, source.manifestLimits);
         throw exceeded ? new DispatchLimitError(exceeded, { cause: err }) : err;

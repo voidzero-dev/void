@@ -42,7 +42,6 @@ import type {
   EnvSchemaValidateResult,
 } from './env-schema-probe.ts';
 import {
-  deriveSelfHostEnvContextFromVars,
   dischargeSelfHostEnvContext,
   readEmittedWorkerVars,
   readGeneratedWranglerConfig,
@@ -60,7 +59,7 @@ import { bindingEntriesForField } from './wrangler.ts';
 
 /**
  * Derive the env schema's server and required key names in an isolated subprocess, so project
- * code never runs in the credentialed parent. Loaded lazily to keep it out of managed deploys.
+ * code never runs in the credentialed parent.
  */
 export async function resolveEnvSchemaFactsDefault(
   input: EnvSchemaProbeInput,
@@ -628,7 +627,7 @@ export function verifyCloudflareDeployArtifact(
   return true;
 }
 
-/** Validate emitted Worker vars and required secrets against post-build ground truth. */
+/** Validate the Worker vars the build emitted, then confirm the required secrets again. */
 export async function validateCloudflarePostBuildEnv(options: {
   preparedConfigPath?: string;
   root: string;
@@ -646,10 +645,8 @@ export async function validateCloudflarePostBuildEnv(options: {
 }): Promise<boolean> {
   const {
     root,
-    configPath,
     accountId,
     apiBaseUrl,
-    workerName,
     schemaFacts,
     authEnabled,
     existingWorker,
@@ -706,9 +703,8 @@ export async function validateCloudflarePostBuildEnv(options: {
     return false;
   }
 
-  // A required key the build did not emit must exist as a remote secret. Value validation runs
-  // project code, so it stays in the isolated probe.
-  const envContext = deriveSelfHostEnvContextFromVars(emittedVars, schemaFacts);
+  // Validating the emitted values runs project code, so it stays in the isolated probe.
+  let invalidKeys: Array<string> = [];
   if (schemaFacts.hasSchema) {
     let validateResult: EnvSchemaValidateResult;
     try {
@@ -726,30 +722,59 @@ export async function validateCloudflarePostBuildEnv(options: {
       log.error(`deploy: ${selfHostSchemaFailureMessage(validateResult.reason)}`);
       return false;
     }
-    envContext.invalidKeys = validateResult.invalidKeys;
-  }
-  // The deploy provisions the auth secret itself later, so the generic gate must not reject it.
-  if (authEnabled) {
-    envContext.absentRequired = envContext.absentRequired.filter(
-      (key) => key !== BETTER_AUTH_SECRET_NAME,
-    );
-    envContext.invalidKeys = envContext.invalidKeys.filter(
-      (key) => key !== BETTER_AUTH_SECRET_NAME,
+    // The deploy provisions the auth secret itself later, so the generic gate must not reject it.
+    invalidKeys = validateResult.invalidKeys.filter(
+      (key) => !(authEnabled && key === BETTER_AUTH_SECRET_NAME),
     );
   }
   // The probe above ran project code, so re-check the uploader before the credentialed secret list.
   if (!assertUploaderStillPinned()) {
     return false;
   }
+  // A secret deleted since preflight would fail the Worker at runtime, so list them again before
+  // the deploy applies migrations or uploads.
+  return await confirmCloudflareRequiredSecrets({ ...options, invalidKeys });
+}
+
+/**
+ * Fail unless every required server key is set as a remote secret of the pinned Worker, and no
+ * emitted value is invalid. Server keys may never ship as plaintext Worker vars, so the build
+ * cannot supply one. Preflight runs this before the deploy provisions a resource or builds
+ * anything, and the post-build gate runs it again before migrations and the upload.
+ */
+export async function confirmCloudflareRequiredSecrets(options: {
+  root: string;
+  configPath: string;
+  accountId: string;
+  workerName: string;
+  schemaFacts: SelfHostSchemaFacts;
+  authEnabled: boolean;
+  invalidKeys?: Array<string>;
+  deps: Pick<ResolvedCloudflareDeployDeps, 'runCloudflare'>;
+}): Promise<boolean> {
+  const { root, configPath, accountId, workerName, schemaFacts, authEnabled, deps } = options;
+  // The deploy provisions the auth secret itself later, so the generic gate must not reject it.
+  const absentRequired = schemaFacts.requiredKeys.filter(
+    (key) => !(authEnabled && key === BETTER_AUTH_SECRET_NAME),
+  );
+  return await reportSelfHostEnvFailure(() =>
+    dischargeSelfHostEnvContext(
+      { hasSchema: schemaFacts.hasSchema, absentRequired, invalidKeys: options.invalidKeys ?? [] },
+      {
+        root,
+        configPath,
+        accountId,
+        workerName,
+        runWrangler: (operation) => deps.runCloudflare(operation, { accountId, capture: true }),
+      },
+    ),
+  );
+}
+
+/** Log a secret-gate failure and return false. Other errors propagate. */
+async function reportSelfHostEnvFailure(check: () => Promise<void>): Promise<boolean> {
   try {
-    await dischargeSelfHostEnvContext(envContext, {
-      root,
-      configPath,
-      accountId,
-      // The probe could have rewritten the config's `name`; pin the expected Worker.
-      workerName,
-      runWrangler: (operation) => deps.runCloudflare(operation, { accountId, capture: true }),
-    });
+    await check();
   } catch (err) {
     if (
       err instanceof SelfHostFirstDeployError ||
@@ -762,6 +787,5 @@ export async function validateCloudflarePostBuildEnv(options: {
     }
     throw err;
   }
-
   return true;
 }

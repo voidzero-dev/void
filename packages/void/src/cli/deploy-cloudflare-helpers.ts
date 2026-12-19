@@ -43,11 +43,13 @@ import {
   createCloudflareEmptyDomainPublisher,
 } from './cloudflare-operations.ts';
 import {
+  readCachedWorkersDevSubdomain,
   readCloudflareWorkersDevSubdomain,
   rememberCloudflareWorkersDevSubdomain,
   resolveCloudflareReadinessAccessOrigin,
-  resolveCloudflareWorkersDevSubdomain,
+  resolveOperatorWorkersDevSubdomain,
 } from './cloudflare-readiness.ts';
+import type { RecordedReadinessEnv } from './cloudflare-readiness.ts';
 import { isCloudflareWorkerOperation } from './cloudflare-worker-operations.ts';
 import {
   assertWranglerUploaderUnchanged,
@@ -147,8 +149,8 @@ export type CloudflareDeployConnection = {
   cfUploaderIsPinned: () => boolean;
   assertUploaderStillPinned: () => boolean;
   accountId: string;
-  workersDevSubdomain: string | undefined;
-  /** Validated operator origin that may receive readiness Access credentials. */
+  /** Validated operator input that may receive readiness Access credentials. */
+  operatorWorkersDevSubdomain: string | undefined;
   readinessAccessOrigin: string | undefined;
   runWrangler: CloudflareDeployRun;
   /** The root config, read again after a first-run account choice. */
@@ -165,8 +167,8 @@ export async function connectCloudflareDeployAccount(options: {
   rootConfig: Record<string, unknown>;
   deps: Pick<ResolvedCloudflareDeployDeps, 'runCloudflare' | 'stagesBuildOutput'>;
   persistAccount: boolean;
-  /** `CF_ACCESS_READINESS_ORIGIN` as recorded before project code ran. */
-  readinessAccessOrigin: string | null | undefined;
+  /** The operator's readiness input, recorded before project code ran. */
+  readinessEnv: RecordedReadinessEnv | undefined;
   /** Scrubs and logs every child this connection runs. */
   reporter: CloudflareChildReporter;
 }): Promise<CloudflareDeployConnection | null> {
@@ -208,14 +210,13 @@ export async function connectCloudflareDeployAccount(options: {
       return null;
     }
   }
-  let workersDevSubdomain: string | undefined;
+  let operatorWorkersDevSubdomain: string | undefined;
   let readinessAccessOrigin: string | undefined;
+  const readinessEnv = options.readinessEnv ?? {};
   try {
-    workersDevSubdomain = resolveCloudflareWorkersDevSubdomain(root, accountId);
-    // Reject an invalid opt-in before the build.
-    readinessAccessOrigin = resolveCloudflareReadinessAccessOrigin({
-      CF_ACCESS_READINESS_ORIGIN: options.readinessAccessOrigin ?? undefined,
-    });
+    // Reject invalid operator input before the build.
+    operatorWorkersDevSubdomain = resolveOperatorWorkersDevSubdomain(readinessEnv);
+    readinessAccessOrigin = resolveCloudflareReadinessAccessOrigin(readinessEnv);
   } catch (error) {
     log.error(getErrorMessage(error));
     return null;
@@ -225,7 +226,7 @@ export async function connectCloudflareDeployAccount(options: {
     apiBaseUrl,
     complianceRegion,
     accountId,
-    workersDevSubdomain,
+    operatorWorkersDevSubdomain,
     readinessAccessOrigin,
     runWrangler: observeCloudflareRunner(
       (operation, opts) => deps.runCloudflare(operation, { ...opts, accountId, apiBaseUrl }),
@@ -373,8 +374,8 @@ export function cloudflareCandidateActivationOptions(options: {
   /** The workers.dev region that the connection pinned. Undefined if it did not resolve. */
   complianceRegion: ComplianceRegion | undefined;
   workerName: string;
-  workersDevSubdomain: string | undefined;
-  /** Validated operator origin from the deploy connection. */
+  /** Validated operator input from the deploy connection. */
+  operatorWorkersDevSubdomain: string | undefined;
   readinessAccessOrigin: string | undefined;
   runWrangler: CloudflareDeployRun;
   existingWorker: ExistingCloudflareWorker | null;
@@ -393,7 +394,7 @@ export function cloudflareCandidateActivationOptions(options: {
   | 'requireVersionMetadata'
   | 'requirePreviewForReadiness'
 > {
-  const { root, accountId, workerName, workersDevSubdomain, runWrangler, existingWorker } = options;
+  const { root, accountId, workerName, runWrangler, existingWorker } = options;
   const { pinnedHandoffLink, initialCloudflareCandidate } = options;
   const configPath = options.uploadConfigPath;
   const candidateReceipt = pinnedHandoffLink?.candidateReceipt;
@@ -446,7 +447,7 @@ export function cloudflareCandidateActivationOptions(options: {
           }
         },
     readinessHeaders: cloudflareWorkerReadinessHeaders(),
-    workersDevSubdomain,
+    workersDevSubdomain: readCachedWorkersDevSubdomain(root, accountId),
     resolveWorkersDevSubdomain: async () => {
       const { complianceRegion } = options;
       // Without a region, the host is unknown. Do not guess one.
@@ -460,9 +461,7 @@ export function cloudflareCandidateActivationOptions(options: {
         verifyUploader: options.assertUploaderStillPinned,
       });
     },
-    readinessHeadersWorkersDevSubdomain: process.env.CLOUDFLARE_WORKERS_SUBDOMAIN?.trim()
-      ? workersDevSubdomain
-      : undefined,
+    readinessHeadersWorkersDevSubdomain: options.operatorWorkersDevSubdomain,
     readinessHeadersOrigin: options.readinessAccessOrigin,
     ...createCloudflareEmptyTriggerPublishers({
       accountId,

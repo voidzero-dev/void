@@ -89,6 +89,22 @@ project is created. The same applies to `VOID_PROJECT` and to another project on
 the current platform. A first deployment still links the project when no destination
 is configured. See [Deploy to another Void platform](../../guide/deployment.md#deploy-to-another-void-platform).
 
+### Asset count and CLI version {#asset-count-cli-version}
+
+On a Void platform, a deployment with more than 5,000 static asset files needs void CLI 1.19.0 or later, which uploads files in bundles. An older CLI is refused before any upload with HTTP 426 and this body:
+
+```json
+{
+  "error": "cli_outdated",
+  "reason": "asset_segments_required",
+  "message": "This deployment has 20000 assets. Deploying more than 5000 assets needs void CLI 1.19.0 or later, which uploads them in bundles. Upgrade with: npm i -g void@latest",
+  "minVersion": "1.19.0",
+  "clientVersion": "1.18.0"
+}
+```
+
+The CLI prints `message` and exits nonzero. Upgrade with `npm i -g void@latest` and deploy again. Up to 5,000 files, older CLIs keep working.
+
 ### Security notice
 
 On a platform with [security audits](../../guide/platform/administration/security-audits.md), the output includes the scan state and open urgent findings. Your deployment is already live. The audit notice leaves the exit code unchanged.
@@ -106,17 +122,17 @@ void deploy --platform cloudflare --require-email   # fail instead of deploying 
 
 Void signs you in through your browser when needed and saves the selected account. In CI, set `CLOUDFLARE_API_TOKEN` and, if the token can access several accounts, `CLOUDFLARE_ACCOUNT_ID`. If the account you want isn't offered, run `void cloudflare login` and sign in as a user who can access it. See [Deploy to your own Cloudflare account](../../integrations/cloudflare.md#deploy-to-your-own-cloudflare-account).
 
-| Option or setting              | Cloudflare behavior                                                                                                                           |
-| ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--dir`, `--spa`               | Deploy static output through a small Worker and Workers Assets                                                                                |
-| `--skip-build`                 | Reuse existing static, SPA, or SSG output; unavailable for Worker apps                                                                        |
-| `--skip-migrations`            | Skip database migrations; existing PostgreSQL/MySQL Hyperdrive bindings do not require `DATABASE_URL` just to skip SQL                        |
-| `--project`                    | Unavailable; the Worker and account come from `void.config.ts` and `void.lock.json`                                                           |
-| Named environments             | Unavailable; use the top-level `cloudflare` config                                                                                            |
-| `CLOUDFLARE_WORKERS_SUBDOMAIN` | Needed in fresh CI when a workers.dev Worker has no preview URL; cached locally after a deploy. It does not apply when `workers_dev` is false |
-| `CF_ACCESS_READINESS_ORIGIN`   | Lets Access credentials reach the readiness check on a route or Custom Domain, for example `https://app.example.com`                          |
-| `--require-email`              | Fail instead of deploying without email when the email step cannot run, as in CI                                                              |
-| `DATABASE_URL`                 | Required in the deploy environment for PostgreSQL or MySQL provisioning and migrations                                                        |
+| Option or setting              | Cloudflare behavior                                                                                                     |
+| ------------------------------ | ----------------------------------------------------------------------------------------------------------------------- |
+| `--dir`, `--spa`               | Deploy static output through a small Worker and Workers Assets                                                          |
+| `--skip-build`                 | Reuse existing static, SPA, or SSG output; unavailable for Worker apps                                                  |
+| `--skip-migrations`            | Skip database migrations; existing PostgreSQL/MySQL Hyperdrive bindings do not require `DATABASE_URL` just to skip SQL  |
+| `--project`                    | Unavailable; the Worker and account come from `void.config.ts` and `void.lock.json`                                     |
+| Named environments             | Unavailable; use the top-level `cloudflare` config                                                                      |
+| `CLOUDFLARE_WORKERS_SUBDOMAIN` | Your workers.dev subdomain, for when Void cannot read it from Cloudflare. It does not apply when `workers_dev` is false |
+| `CF_ACCESS_READINESS_ORIGIN`   | Lets Access credentials reach the readiness check on a route or Custom Domain, for example `https://app.example.com`    |
+| `--require-email`              | Fail instead of deploying without email when the email step cannot run, as in CI                                        |
+| `DATABASE_URL`                 | Required in the deploy environment for PostgreSQL or MySQL provisioning and migrations                                  |
 
 After `--skip-migrations`, direct Cloudflare deployment history shows the applied migration state as unknown. Rolling back code doesn't reverse database changes.
 

@@ -20,7 +20,7 @@ import {
   readWranglerCompat,
   readWranglerWebSocketTombstones,
   readExistingLiveBindingConfig,
-  resolveLiveBindingConfig,
+  resolveAppLiveBindingConfig,
   syncWranglerDurableObjects,
   syncWranglerWebSockets,
 } from './cli/wrangler.ts';
@@ -381,13 +381,11 @@ export function voidPlugin(options?: {
     : undefined;
   const liveConfig = !isNodeTarget(config.target)
     ? bindings.needsLive
-      ? resolveLiveBindingConfig(root, {
-          reservedBindings: reservedResources.map(({ bindingName }) => bindingName),
-          reservedClasses: [
-            ...reservedResources.map(({ className }) => className),
-            sandboxConfig?.className,
-          ],
-        })
+      ? resolveAppLiveBindingConfig(
+          root,
+          { allWebsockets: websocketRoutes, durableObjects, workflows },
+          sandboxConfig?.className,
+        )
       : existingLiveConfig
     : undefined;
   const shouldEmitLive = () => bindings.needsLive || existingLiveConfig !== undefined;
