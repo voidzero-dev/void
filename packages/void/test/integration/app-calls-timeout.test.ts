@@ -29,7 +29,8 @@ type CallReport =
 /**
  * Calls the inbox and reads the whole body, or with `pass` returns the inbox's response as its
  * own. `path` picks the inbox route. `request` sends a `Request` input instead of the path:
- * `plain`, or carrying its own `AbortSignal.timeout(<ms>)`. `signal=<ms>` passes
+ * `plain`, `expired` with a signal that already timed out, or carrying its own
+ * `AbortSignal.timeout(<ms>)`. `signal=<ms>` passes
  * `AbortSignal.timeout(<ms>)` in `init`. `upload` sends a body that trickles out over 6 seconds.
  */
 const callRoute = `import { defineHandler } from 'void';
@@ -56,7 +57,11 @@ export const GET = defineHandler(async (c) => {
   if (query.has('upload')) Object.assign(init, { method: 'POST', body: trickle(), duplex: 'half' });
   const input = request === null
     ? path
-    : new Request('https://inbox.invalid' + path, request === 'plain' ? {} : { signal: AbortSignal.timeout(Number(request)) });
+    : new Request('https://inbox.invalid' + path, request === 'plain' ? {} : {
+        signal: request === 'expired'
+          ? AbortSignal.abort(new DOMException('Too late.', 'TimeoutError'))
+          : AbortSignal.timeout(Number(request)),
+      });
   const started = Date.now();
   try {
     const response = await callApp('inbox', input, init);
@@ -194,6 +199,18 @@ describe("callApp()'s timeout on a built Worker", () => {
     expect(report).toMatchObject({ error: 'AppCallError', code: 'timeout' });
     expect(report.ms).toBeLessThan(2000);
   }, 20_000);
+
+  it.each(['200', 'expired'])(
+    "honors a Request input's own signal (%s) when init has a longer one",
+    async (request) => {
+      const report = await call(
+        `path=${encodeURIComponent('/late?headers-after=2000')}&request=${request}&signal=20000`,
+      );
+      expect(report).toMatchObject({ error: 'AppCallError', code: 'timeout' });
+      expect(report.ms).toBeLessThan(2000);
+    },
+    20_000,
+  );
 
   it('gives a Request input without its own timeout the default on the headers', async () => {
     const report = await call(

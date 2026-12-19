@@ -24,8 +24,8 @@ export type { AppCallErrorCode, AppName };
  * response body may then stream for as long as it needs. A callee that reads an upload before it
  * answers must do so within those 5 seconds, so pass a longer `signal` for a large upload. A
  * `signal` in `init` replaces the default and covers the whole call, body included. A `Request`
- * input's own signal aborts the call too. Pass a shorter `AbortSignal.timeout()` for a call on a
- * page's critical path.
+ * input's own signal always aborts the call too, unlike `fetch`, which drops it for `init`'s. Pass
+ * a shorter `AbortSignal.timeout()` for a call on a page's critical path.
  */
 export function callApp(
   name: AppName,
