@@ -159,21 +159,21 @@ Pass `--remote` to apply pending migrations to the saved target. Hosted projects
 
 ### Migrations that would delete related rows {#void-db-migrate-related-rows}
 
-On D1, dropping a table deletes the rows that reference it with `onDelete: 'cascade'`, and clears references with `'set null'` or `'set default'`. A migration can't turn this off: D1 ignores `PRAGMA foreign_keys=OFF`. Void refuses a pending migration that would change other tables this way, and names them:
+On D1, dropping a table deletes the rows that reference it with `onDelete: 'cascade'`, and clears references with `'set null'` or `'set default'`. A migration can't turn this off: D1 ignores `PRAGMA foreign_keys=OFF`. Void refuses a pending migration that would change other tables this way, and says what would happen to each:
 
 ```
-These pending migrations would delete rows in other tables, or clear their references:
-  - 20260410161500_add_default.sql drops users, which changes posts, comments
+These pending migrations would change rows in other tables:
+  - 20260410161500_add_default.sql drops users: deletes rows in comments, posts; clears userId in notes
 ```
 
 `void db migrate`, `void db migrate --remote`, the dev server, and `void deploy` all check this before they apply anything. How to continue depends on the migration:
 
-- **No database has applied it.** Delete the files the error lists: the SQL file, its snapshot, its entry in `meta/_journal.json`, and the same for every later migration. Run `void db generate` again, which writes [a migration that keeps the rows](#void-db-generate-rebuilds). Copy over any SQL you had added by hand.
+- **Void generated it, and no database has applied it.** First copy any SQL you wrote yourself out of this migration and every later one, because generating again doesn't bring it back. Then delete the SQL file, its snapshot in `meta/`, its entry in `meta/_journal.json`, and the same for every later migration. Run `void db generate` again, which writes [a migration that keeps the rows](#void-db-generate-rebuilds), and add your own SQL back.
 - **A teammate or another environment has applied it.** Don't delete or rename it, or that database will no longer match your files. Check out the commit that added the migration in a separate copy of the project, delete its files there, and run `void db generate`. Then replace the SQL in your original file with the new SQL. Databases that already applied the file don't run it again.
 - **You only need it locally.** If you can lose your local data, `void db reset` applies every migration to a new database.
-- **You want the rows gone.** Delete them yourself before the `DROP TABLE`, for example with `DELETE FROM posts;`.
+- **You want the change.** Make it yourself before the `DROP TABLE`. Delete rows that would be deleted with `DELETE FROM posts;`, and clear references that would be cleared with `UPDATE notes SET userId = NULL;`. The error lists the statements.
 
-Applied migrations are not checked, and neither is a database that has no migrations yet. A `DELETE` that cascades is not refused. Locally, the migration runs if the related tables are empty. Void can't see how many rows a remote database has, so there it refuses even when they are empty.
+Applied migrations are not checked, and neither is a database that has no migrations yet. A `DELETE` that cascades is not refused. Locally, the migration runs if the related tables are empty. Void can't see how many rows a remote database has, so there it refuses even when they are empty. Tables that the same run creates start empty and don't count.
 
 The check runs your migration history in a temporary SQLite database. It fills each table with a made-up row, so a migration that only works on your real values, such as one that maps known names to numbers, can fail there. Void then applies it without this check.
 
