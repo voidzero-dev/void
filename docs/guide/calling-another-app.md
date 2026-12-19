@@ -61,7 +61,7 @@ export default defineConfig({
 });
 ```
 
-Deploy the inbox first. A deploy whose `callers` or `apps` names a project the platform doesn't have fails and names the project to deploy first.
+Both projects must exist before either app deploys. A deploy whose `callers` or `apps` names a project the platform doesn't have fails with `app_call_project_not_found`. To create a project without deploying it, run `void project link` in its app's directory and choose **Create new project**. Two apps that name each other can then both deploy.
 
 Then call it by name from any server code:
 
@@ -415,4 +415,5 @@ There's no platform in between, so the inbox trusts the binding's claim of which
 - Calls can't open a WebSocket to the other app. Live data goes over [live subscriptions](#live-subscriptions), which are server-sent events, as the app alone.
 - `createTestApp()` doesn't take stand-in apps, so a test can't point a built Worker's relay at `testLiveApp()`.
 - After the inbox is renamed, the dashboard's calls fail with `unavailable` until the dashboard deploys again.
-- If the inbox is deleted and another account later registers its project name, the dashboard's next deploy fails with `app_call_project_changed` instead of calling that project. The same goes for a project in `callers`. Point the entry at the project you mean, or remove it, then deploy again. If you deleted and recreated the project yourself, deploys continue as normal. Rolling back restores the projects the earlier deployment used.
+- If the inbox is deleted and another account later registers its project name, the dashboard's next deploy fails with `app_call_project_changed` instead of calling that project. The same goes for a project in `callers`. Void compares the name with the project the app was last deployed with, including after a rollback. If the new project is the one you mean, remove the entry from `apps` or `callers`, deploy, then add it back and deploy again. If you deleted and recreated the project yourself, deploys continue as normal. Rolling back restores the projects the earlier deployment used.
+- A deploy with the entry's project unset, such as an empty `INBOX_PROJECT` variable, looks the same as one that removed the entry. The deploy after it accepts whichever project has the name then, even one another account registered.
