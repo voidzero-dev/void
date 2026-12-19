@@ -101,7 +101,9 @@ export const GET = defineHandler(async (c) => {
 
 **Keep each `$in` list to 40 values.** Above that, Cloudflare refuses a keyword search, and a hybrid search silently returns only its vector matches. For someone in more projects, run one search for every 40 and merge the results. The whole filter must also be under 2,048 bytes of JSON.
 
-Compare a `number` field with a string, such as `{ seq: '5' }`. With a number, a keyword search finds nothing and says nothing. Ranges such as `$gte` accept numbers.
+**Never pass `undefined` or `null` in a filter.** Cloudflare can drop that condition and return everything. An empty `$in` list is safe: it matches nothing. Values can have up to 64 bytes. A longer stored value can match a filter for its first 64, so keep IDs shorter than that.
+
+Compare a `number` or `text` field with a string, such as `{ seq: '5' }`. With a number, a keyword search finds nothing and gives no error. Ranges such as `$gte` accept numbers.
 
 The index holds a copy of your data, and a change takes time to reach it. Check each result against your database before you show it.
 
@@ -109,26 +111,28 @@ See [filtering](https://developers.cloudflare.com/ai-search/configuration/retrie
 
 ## Delete a thread {#delete}
 
-`deleteSearchItems()` deletes every item whose name starts with a prefix. Cloudflare deletes one item at a time, so each call deletes at most 500 and tells you when it's done. Run it from a queue:
+`deleteSearchItems()` deletes every item whose name starts with a prefix. Cloudflare deletes one item at a time, so each call deletes at most 500 and tells you when it's done. Run it from a queue, and send the message again until it is:
 
 ```ts
 // queues/deleted-threads.ts
 import { defineQueue } from 'void';
 import { deleteSearchItems } from 'void/ai-search';
+import { queues } from 'void/queues';
 import { openMessageIndex } from '../src/message-index.ts';
 
 export default defineQueue<{ thread: string }>(async (batch, env) => {
   const index = await openMessageIndex(env.SEARCH);
-  for (const { body } of batch.messages) {
-    let done = false;
-    while (!done) {
-      ({ done } = await deleteSearchItems(index, { prefix: `${body.thread}/` }));
+  for (const message of batch.messages) {
+    const { done } = await deleteSearchItems(index, { prefix: `${message.body.thread}/` });
+    if (!done) {
+      await queues['deleted-threads'].send(message.body);
     }
+    message.ack();
   }
 });
 ```
 
-End the prefix with `/`, so deleting `thread-1` leaves `thread-10` alone. To delete everything, call `c.env.SEARCH.delete('messages')`. A running Worker that has already opened the index doesn't create it again, so call `c.env.SEARCH.create()` if you need it back at once.
+Stop adding messages to the thread first, because one added during a call can be missed. End the prefix with `/`, so deleting `thread-1` leaves `thread-10` alone. Cloudflare searches for the prefix anywhere in a name, so use thread IDs that aren't part of other names. If more than 5,000 names contain it, the call can fail. To delete everything, call `c.env.SEARCH.delete('messages')`. A running Worker that has already opened the index doesn't create it again, so call `c.env.SEARCH.create()` if you need it back at once.
 
 ## How soon a search finds it {#freshness}
 
@@ -150,15 +154,15 @@ Some things need Cloudflare:
 
 - A vector search throws, and a hybrid search returns only keyword matches.
 - Only text can be indexed, and each item comes back whole instead of in chunks. Scores differ from Cloudflare's.
-- `chatCompletions()`, query rewriting, and indexing a website, bucket or database throw.
+- `chatCompletions()`, query rewriting, reranking, and indexing a website, bucket or database throw.
 
-The local index throws for a filter Cloudflare would refuse, and for a hybrid search with more than 40 `$in` values. Set `remote: true` on the binding to use the deployed namespace instead. `vp preview` always does.
+The local index throws for a filter Cloudflare would refuse, drop or never match, and for a hybrid search with more than 40 `$in` values. Set `remote: true` on the binding to use the deployed namespace instead. `vp preview` always does.
 
 ## Deployment {#deployment}
 
 `void deploy --platform cloudflare` creates the namespace if it doesn't exist. If you deploy with an API token, give it **Account → AI Search → Write**.
 
-AI Search works on Workers Free and Workers Paid. An account can have 100 namespaces. Each index holds up to 100,000 items on Workers Free, or 500,000 with keyword search on Workers Paid. To go further, open more indexes and search up to 10 at once with `c.env.SEARCH.search()` and `instance_ids`.
+AI Search works on Workers Free and Workers Paid. An account can have 100 namespaces. Each index holds up to 100,000 items on Workers Free, or 500,000 with keyword search on Workers Paid. An account can have 100 indexes on Workers Free, or 5,000 on Workers Paid unless Cloudflare raises it. To go further, open more indexes and search up to 10 at once with `c.env.SEARCH.search()` and `instance_ids`.
 
 Cloudflare bills for the text you index, storage and searches past a monthly allowance. See [limits and pricing](https://developers.cloudflare.com/ai-search/platform/limits-pricing/).
 
@@ -168,4 +172,4 @@ A Void platform binds `cloudflare.ai_search_namespaces` once its administrator [
 
 Your project gets one namespace of its own, and the platform ignores `namespace`, so declare one binding. Your code doesn't change, and other projects can't reach your indexes. They stay in place when you deploy, roll back, rename or remove the binding, or transfer the project, and are deleted with it.
 
-Up to 100 projects on a platform can use AI Search. All of them share the platform account's allowance, and plans set no AI Search limit. Indexing an R2 bucket or D1 database isn't available.
+Up to 100 projects on a platform can use AI Search. All of them share the platform account's allowance and its limit on indexes, and plans set no AI Search limit. Indexing an R2 bucket or D1 database isn't available.

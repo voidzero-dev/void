@@ -114,7 +114,7 @@ const index = await openSearchInstance(c.env.SEARCH, {
 
 ### `deleteSearchItems(instance, { prefix })` {#delete-search-items}
 
-Deletes up to 500 items whose names start with `prefix`. Returns `{ deleted, done }`. Call it again while `done` is `false`.
+Deletes up to 500 items whose names start with `prefix`. Returns `{ deleted, done }`. Call it again while `done` is `false`. Don't add items with the prefix at the same time: a call can miss one.
 
 ## ISR {#isr}
 
