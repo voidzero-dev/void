@@ -374,10 +374,10 @@ function parseAssetIndexHeaderOrNull(raw: string): AssetIndexHeader | null {
 
 /**
  * Resolve `pathname` against the routed deployment, and with `findRecent` (for
- * a hashed asset) against other recent deployments: first what the path names
- * here, clean URLs and their redirects included, then `findRecent`, and only
- * then the page `not_found_handling` serves for a missing path. That page can
- * be in a shard of its own, and failing to read it must not hide the asset.
+ * a hashed asset) against other recent deployments: first the exact file here,
+ * then `findRecent`, and only then the HTML files the path could stand for:
+ * clean URLs, their redirects and the page `not_found_handling` serves. Those
+ * can be in shards of their own, and failing to read one must not hide the asset.
  */
 export async function resolveDeploymentAsset(
   assetIndex: DeploymentAssetIndex,
@@ -386,9 +386,9 @@ export async function resolveDeploymentAsset(
   findRecent?: () => Promise<Response | null>,
 ): Promise<{ recent: Response } | { resolved: ResolvedDeploymentAsset | null }> {
   if (findRecent) {
-    const named = await assetIndex.resolve(pathname, { ...config, not_found_handling: 'none' });
-    if (named) {
-      return { resolved: named };
+    const listed = await findListedAsset(assetIndex, pathname);
+    if (listed) {
+      return { resolved: listed };
     }
     const recent = await assetIndex.budget.exclude(findRecent);
     if (recent) {

@@ -362,13 +362,16 @@ describe('hashed assets of another recent deployment', () => {
     ['404-page', '/404.html', 404, { assetConfig: { not_found_handling: '404-page' } }],
   ] as const;
 
+  /** The HTML files `html_handling` would serve `path` from. */
+  const htmlSourcesOf = (path: string) => [`${path}.html`, `${path}/index.html`];
   /** The paths a lookup of `path` probes before any fallback. */
-  const probesOf = (path: string) => [path, `${path}.html`, `${path}/index.html`];
+  const probesOf = (path: string) => [path, ...htmlSourcesOf(path)];
 
   /**
    * A routed deployment with NEW_ASSET, and a previous one with OLD_ASSET. The
    * routed one's shard count keeps `fallbackPage` apart from every path a
-   * lookup of either asset probes, so only a fallback reads that page's shard.
+   * lookup of either asset probes, so only a fallback reads that page's shard,
+   * and OLD_ASSET apart from its HTML sources.
    */
   function twoDeployments(
     fallbackPage: string,
@@ -382,10 +385,11 @@ describe('hashed assets of another recent deployment', () => {
     };
     const probes = [...probesOf(OLD_ASSET), ...probesOf(NEW_ASSET), ...probesOf('/assets/gone.js')];
     let shards = 2;
+    const shareShard = (one: string, other: string) =>
+      assetIndexShardOf(one, shards) === assetIndexShardOf(other, shards);
     while (
-      probes.some(
-        (path) => assetIndexShardOf(path, shards) === assetIndexShardOf(fallbackPage, shards),
-      )
+      probes.some((path) => shareShard(path, fallbackPage)) ||
+      htmlSourcesOf(OLD_ASSET).some((path) => shareShard(path, OLD_ASSET))
     ) {
       shards++;
     }
@@ -438,7 +442,7 @@ describe('hashed assets of another recent deployment', () => {
   describe.each([
     ['fails', () => Promise.reject(new Error('KV unavailable'))],
     ['never answers', () => new Promise<never>(() => {})],
-  ] as const)('when the fallback page read %s', (_failure, unavailable) => {
+  ] as const)('when an index read %s', (_failure, unavailable) => {
     beforeEach(() => {
       vi.useFakeTimers();
     });
@@ -451,7 +455,7 @@ describe('hashed assets of another recent deployment', () => {
     const requests = [{ Cookie: 'session=1' }, undefined];
 
     it.each(FALLBACKS)(
-      'serves a hashed asset of another deployment without waiting for it, with %s',
+      'serves a hashed asset of another deployment without the fallback page, with %s',
       async (_fallback, page, _status, routing) => {
         const { env, shardKey } = twoDeployments(page, routing);
         const degraded = withUnavailableKey(env, shardKey(page), unavailable);
@@ -477,6 +481,28 @@ describe('hashed assets of another recent deployment', () => {
         await vi.advanceTimersByTimeAsync(11_000);
 
         expect((await pending).status).toBe(503);
+      },
+    );
+
+    it.each([
+      ['a static deployment', '.html', undefined],
+      ['a static deployment', '/index.html', undefined],
+      ['the Cloudflare asset stub', '.html', assetStub],
+      ['the Cloudflare asset stub', '/index.html', assetStub],
+    ] as const)(
+      'serves a hashed asset of another deployment behind %s without its %s source',
+      async (_label, source, worker) => {
+        const { env, shardKey } = twoDeployments('/index.html', FALLBACKS[1][3], worker);
+        const degraded = withUnavailableKey(env, shardKey(`${OLD_ASSET}${source}`), unavailable);
+
+        for (const headers of requests) {
+          const pending = get(degraded, OLD_ASSET, headers);
+          await vi.advanceTimersByTimeAsync(100);
+          const response = await pending;
+
+          expect(response.status).toBe(200);
+          expect(await response.text()).toBe(`// ${OLD_ASSET}`);
+        }
       },
     );
 
@@ -556,6 +582,31 @@ describe('hashed assets of another recent deployment', () => {
       expect(r2Reads).toHaveLength(1);
     },
   );
+
+  it('serves a clean URL under the hashed prefix that no deployment has a file for', async () => {
+    const store = createAssetStore();
+    const id = deploymentId('clean-url');
+    const page = '<!doctype html><h1>guide</h1>';
+    writeShardedDeployment(
+      store,
+      PROJECT,
+      id,
+      { ...deployment(NEW_ASSET), '/assets/guide.html': page, '/assets/docs/index.html': page },
+      { shards: 5 },
+    );
+    const { env } = createAssetStoreEnv(
+      store,
+      staticRouting(id, { html_handling: 'force-trailing-slash' }),
+    );
+    const autoRouting = createAssetStoreEnv(store, staticRouting(id));
+
+    const redirect = await get(env, '/assets/docs', { Cookie: 'session=1' });
+    expect(redirect.status).toBe(308);
+    expect(redirect.headers.get('Location')).toBe('/assets/docs/');
+    const response = await get(autoRouting.env, '/assets/guide', { Cookie: 'session=1' });
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe(page);
+  });
 
   describe('a fallback page in another shard, on the default budget', () => {
     const shards = 4;
