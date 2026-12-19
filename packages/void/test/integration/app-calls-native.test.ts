@@ -114,6 +114,13 @@ export default defineAuth(({ defaults, env }) => ({
   ],
 }));
 `,
+    'middleware/01.items.ts': `import { defineMiddleware } from 'void';
+export const paths = ['/api/items/**'];
+export default defineMiddleware(async (c, next) => {
+  await next();
+  c.res.headers.set('x-items-middleware', 'ran');
+});
+`,
     'routes/api/notifications.ts': `export const allowApps = ['dashboard'];\n${report}`,
     'routes/api/private.ts': report,
     'routes/api/feeds-only.ts': `export const allowApps = ['feeds'];\n${report}`,
@@ -345,6 +352,16 @@ describe('the VoidAppCall entrypoint of a built Worker', () => {
       person: { email: KNOWN, name: 'Known Person', sub: 'sub-known' },
       user: null,
     });
+  });
+
+  it('runs middleware limited to some paths on the paths a browser request would run it on', async () => {
+    const ran = async (path: string, init?: Parameters<TestApp['fetch']>[1]) =>
+      (await app.fetch(path, init)).headers.get('x-items-middleware');
+    for (const path of ['/api/items/7', '/api/notifications']) {
+      expect(await ran(path, { caller: dashboard(KNOWN) })).toBe(await ran(path));
+    }
+    expect(await ran('/api/items/7', { caller: dashboard(KNOWN) })).toBe('ran');
+    expect(await ran('/api/notifications', { caller: dashboard(KNOWN) })).toBeNull();
   });
 
   it('gives a call with no person a null identity', async () => {
