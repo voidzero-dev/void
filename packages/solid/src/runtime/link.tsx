@@ -128,7 +128,7 @@ export function Link(props: LinkProps): JSX.Element {
     handleLinkClick(event, router, link(), local);
   }
 
-  const requestPrefetch = () => prefetchLink(router, prefetchHref(), local.cacheFor);
+  const requestPrefetch = () => prefetchLink(router, link().href, local.cacheFor);
   const intentPrefetch = createLinkIntentPrefetch(router?._hoverDelay ?? 75);
   const [element, setElement] = createSignal<HTMLElement>();
 

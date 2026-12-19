@@ -617,6 +617,7 @@ type PagePrefetchEntry = {
   /** Settles once `prefetch` has been called, so `clientProps` sees what it started. */
   called: Promise<void>;
   abortOnTimeout: boolean;
+  noHook?: boolean;
 };
 
 function pagePrefetchKey(match: PageRouteMatch, url: string): string {
@@ -945,6 +946,7 @@ export async function createPageNavigationEngine<Component>(
         markCalled();
       }
       if (typeof newestPageModule(match.id, loaded).prefetch !== 'function') {
+        entry.noHook = true;
         removePagePrefetch(key, entry);
         return;
       }
@@ -959,6 +961,7 @@ export async function createPageNavigationEngine<Component>(
       const latest = config.hotPageModule?.(match.id);
       const { prefetch } = latest ?? loaded;
       if (typeof prefetch !== 'function') {
+        entry.noHook = true;
         removePagePrefetch(key, entry);
         return;
       }
@@ -2518,7 +2521,7 @@ export async function createPageNavigationEngine<Component>(
       if (automatic) {
         // A rejected hook or flushed loader can be retried while the other is pending.
         automatic.canReuse = () =>
-          (!hook?.controller?.signal.aborted || _pagePrefetches.has(hook.key)) &&
+          (!hook || hook.noHook || _pagePrefetches.has(hook.key)) &&
           (!loader || _prefetchCache.has(prefetchUrl, method));
       }
       // A client navigation renders from `clientProps` when it returns props for this

@@ -384,11 +384,11 @@ function hasQueryParams(current: URLSearchParams, params: URLSearchParams): bool
   return true;
 }
 
-/** Resolves `href` against `base`, or returns `null` for a malformed or other-origin href. */
-function resolveSameOrigin(href: string, base: URL): URL | null {
+/** Resolve against the link's base URL and reject malformed or other-origin targets. */
+function resolveSameOrigin(href: string, base: URL, relativeTo = base.href): URL | null {
   let target: URL;
   try {
-    target = new URL(href, base);
+    target = new URL(href, relativeTo);
   } catch {
     // A malformed href still renders; it just never matches.
     return null;
@@ -400,7 +400,7 @@ function resolveSameOrigin(href: string, base: URL): URL | null {
   return target;
 }
 
-/** Resolve against the route being rendered, which can precede the history update. */
+/** Use the URL a click will resolve against, even before the new page commits history. */
 export function resolveLinkPrefetchUrl(
   router: VoidRouter | null | undefined,
   href: Href,
@@ -416,7 +416,7 @@ function linkPrefetchTarget(router: VoidRouter | null | undefined, href: Href): 
   const base =
     (router ? currentRouterUrl(router) : undefined) ??
     (typeof window === 'undefined' ? undefined : new URL(window.location.href));
-  return base ? resolveSameOrigin(href, base) : null;
+  return base ? resolveSameOrigin(href, base, router?._prefetchBase?.()) : null;
 }
 
 /** Link's automatic prefetch. `router.prefetch()` called directly is not limited by the connection. */

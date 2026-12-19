@@ -137,8 +137,8 @@ export function Link({
   const prefetchSource = router?._schedulePrefetch ?? router;
   const prefetchRouter = useRef(router);
   const requestPrefetch = useCallback(
-    () => prefetchLink(router, prefetchHref, cacheFor),
-    [cacheFor, prefetchHref, router],
+    () => prefetchLink(router, link.href, cacheFor),
+    [cacheFor, link.href, router],
   );
   const intentPrefetch = useMemo(() => {
     if (!prefetchSource || strategies.length === 0) {

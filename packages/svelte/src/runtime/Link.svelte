@@ -45,7 +45,7 @@
     });
   }
 
-  const requestPrefetch = () => prefetchLink(router, prefetchHref, cacheFor);
+  const requestPrefetch = () => prefetchLink(router, link.href, cacheFor);
   const intentPrefetch = createLinkIntentPrefetch(router?._hoverDelay ?? 75);
   let el = $state<HTMLElement | null>(null);
 
