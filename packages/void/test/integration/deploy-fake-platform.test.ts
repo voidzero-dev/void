@@ -207,13 +207,26 @@ it.each<[string, FakePlatformScenario]>([
 });
 
 // The frameworks take two paths: TanStack Start deploys like a Void app, Astro through its own build.
-it.each([
-  ['@tanstack/react-start', { apps: { inbox: { project: 'inbox-prod' } } }],
-  ['@tanstack/react-start', { callers: { inbox: 'inbox-prod' } }],
-  ['astro', { apps: { inbox: { project: 'inbox-prod' } } }],
-  ['astro', { callers: { inbox: 'inbox-prod' } }],
-])('refuses %s with %j', async (dependency, config) => {
+// `dir` is a third, publishing a folder of either as a static site.
+it.each(
+  ['@tanstack/react-start', 'astro'].flatMap((dependency) =>
+    [{ apps: { inbox: { project: 'inbox-prod' } } }, { callers: { inbox: 'inbox-prod' } }].flatMap(
+      (config) =>
+        [{}, { skipBuild: true }, { dir: 'site' }, { projectSlug: 'new-app' }].map(
+          (options) => [dependency, config, options] as const,
+        ),
+    ),
+  ),
+)('refuses %s with %j on a deploy with %j', async (dependency, config, options) => {
   const { fake } = await linkFakePlatform(successScenario());
+  // An earlier build, for `skipBuild` to upload.
+  await mkdir(join(root, 'dist', 'server'), { recursive: true });
+  await mkdir(join(root, 'dist', 'client'));
+  await writeFile(
+    join(root, 'dist', 'server', 'entry.mjs'),
+    'export default { fetch: () => new Response("built") };',
+  );
+  await writeFile(join(root, 'dist', 'client', 'index.html'), '<h1>Built</h1>');
   await writeFile(
     join(root, 'package.json'),
     JSON.stringify({ name: 'fwapp', dependencies: { [dependency]: '1.0.0' } }),
@@ -223,10 +236,11 @@ it.each([
     JSON.stringify({ ...config, inference: { build: 'node -e ""' } }),
   );
 
-  await expect(runDeploy(root, {})).rejects.toThrow(
+  await expect(runDeploy(root, options)).rejects.toThrow(
     'apps and callers are currently supported in Void apps only',
   );
-  expect(fake.requests.filter((request) => request.startsWith('PUT '))).toEqual([]);
+  // Reads only: no project created, nothing provisioned or uploaded.
+  expect(fake.requests.filter((request) => !request.startsWith('GET '))).toEqual([]);
 });
 
 it('uploads more assets than the platform presigns in one request', async () => {

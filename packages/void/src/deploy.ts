@@ -34,7 +34,7 @@ import { findStaticOutputProblem } from './cli/static-output.ts';
 import { resolveAppLiveBindingConfig } from './cli/wrangler.ts';
 import { readConfig, isNodeTarget } from './config.ts';
 import { collectRevalidate } from './isr-config.ts';
-import { appCallGate, appCallTargets, FRAMEWORK_APP_CALLS_ERROR } from './router/app-callers.ts';
+import { appCallGate, appCallTargets, frameworkAppCallsRefusal } from './router/app-callers.ts';
 import { hasEmailHandlers } from './router/email.ts';
 import { hasWorkerReadiness } from './shared/worker-readiness.ts';
 import { validateSsrEntry } from './ssr/entry.ts';
@@ -107,7 +107,8 @@ export async function prepareDeployArtifact(
   }
   const refusal =
     managedCloudflareRefusal(findRefusedManagedCloudflareKeys(authoredConfig)) ??
-    managedRunWorkerFirstRefusal(authoredConfig);
+    managedRunWorkerFirstRefusal(authoredConfig) ??
+    frameworkAppCallsRefusal(root, authoredConfig);
   if (refusal) {
     throw refusal;
   }
@@ -167,9 +168,6 @@ export async function prepareDeployArtifact(
   analysis ??= await analyzeApplication(root, { config, environment: 'prod' });
   if (analysis.framework && analysis.workflows.length) {
     throw new Error(FRAMEWORK_WORKFLOWS_ERROR);
-  }
-  if (analysis.framework && (config.apps !== undefined || config.callers !== undefined)) {
-    throw new Error(FRAMEWORK_APP_CALLS_ERROR);
   }
   // A Sandbox ships as a reference to its pushed platform image; preparation never builds one.
   const sandboxConfig = resolveManagedSandboxConfig(root, config, {
