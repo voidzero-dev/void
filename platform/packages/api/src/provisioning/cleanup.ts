@@ -66,13 +66,14 @@ import type { Build, DeployManifest, Project, ProjectOwnershipPeriod, Resource }
 import { METERED_USAGE_KINDS } from '../usage-metered.ts';
 import { cleanupProjectZeroTrust } from '../zero-trust/project.ts';
 import {
+  deleteAiSearchNamespaceStep,
   deleteArtifactsNamespaceStep,
   deleteCustomHostname,
   deleteHyperdrive,
   ignoreMissingCloudflareObject,
   revokeArtifactsTokensStep,
 } from './cloudflare-api.ts';
-import type { ArtifactsCleanupStep } from './cloudflare-api.ts';
+import type { NamespaceCleanupStep } from './cloudflare-api.ts';
 import {
   deleteContainerApplicationIdempotent,
   findContainerApplication,
@@ -158,15 +159,16 @@ const RETRYABLE_CLEANUP_JOB_KINDS = [
 const STEPPED_CLEANUP_JOB_KINDS = [
   'artifacts-namespace',
   'artifacts-tokens',
+  'ai-search-namespace',
 ] as const satisfies ReadonlyArray<ProjectCleanupJobInput['kind']>;
 const steppedCleanupJobKinds: ReadonlySet<string> = new Set(STEPPED_CLEANUP_JOB_KINDS);
 
 /** A stepped job that is not finished: its next payload and when to run the next step. */
 type UnfinishedCleanupJob = Readonly<{ payload: Record<string, string>; retryInSeconds: number }>;
 
-function artifactsJobProgress(
+function namespaceJobProgress(
   job: ProjectCleanupJobInput,
-  step: ArtifactsCleanupStep,
+  step: NamespaceCleanupStep,
 ): UnfinishedCleanupJob | undefined {
   const namespace = jobValue(job, 'namespace');
   switch (step.state) {
@@ -175,7 +177,7 @@ function artifactsJobProgress(
     case 'continue':
       return { payload: { namespace, cursor: step.cursor }, retryInSeconds: 0 };
     case 'wait':
-      // Cloudflare is still deleting repositories; list them again on a later run.
+      // Cloudflare is still deleting the contents; list them again on a later run.
       return { payload: { namespace }, retryInSeconds: 120 };
   }
 }
@@ -249,7 +251,7 @@ async function executeCleanupJob(
       });
       return;
     case 'artifacts-namespace':
-      return artifactsJobProgress(
+      return namespaceJobProgress(
         job,
         await deleteArtifactsNamespaceStep(
           env.CF_ACCOUNT_ID,
@@ -259,13 +261,22 @@ async function executeCleanupJob(
         ),
       );
     case 'artifacts-tokens':
-      return artifactsJobProgress(
+      return namespaceJobProgress(
         job,
         await revokeArtifactsTokensStep(
           env.CF_ACCOUNT_ID,
           env.CF_API_TOKEN,
           jobValue(job, 'namespace'),
           job.payload.cursor ?? '',
+        ),
+      );
+    case 'ai-search-namespace':
+      return namespaceJobProgress(
+        job,
+        await deleteAiSearchNamespaceStep(
+          env.CF_ACCOUNT_ID,
+          env.CF_API_TOKEN,
+          jobValue(job, 'namespace'),
         ),
       );
     default:
@@ -636,7 +647,7 @@ async function cleanupBestEffortResources(
     }
     cleanedCfIds.add(resource.cf_id);
     cleanup.push(
-      // Queue routing keys are removed below; an Artifacts namespace job is queued, not run.
+      // Queue routing keys are removed below; a namespace job is queued, not run.
       ...cleanupJobsForResource(projectId, resource).filter((job) => job.kind !== 'routing-key'),
     );
   }
@@ -990,7 +1001,7 @@ export async function reconcileProjectCleanupJobs(
     )
     .orderBy(asc(projectCleanupJobs.created_at), asc(projectCleanupJobs.target))
     .limit(50);
-  // At most one stepped job per run: a step makes up to ARTIFACTS_CALLS_PER_STEP Cloudflare
+  // At most one stepped job per run: a step makes up to CLEANUP_CALLS_PER_STEP Cloudflare
   // calls, and runs come every two minutes.
   const steps = await db
     .select()

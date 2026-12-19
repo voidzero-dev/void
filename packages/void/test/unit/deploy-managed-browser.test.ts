@@ -364,3 +364,59 @@ describe.each(['void', 'framework'] as const)('managed %s deployment with Artifa
     expect(requireCapability).not.toHaveBeenCalledWith('artifacts', expect.anything());
   });
 });
+
+// AI Search requires manifest v12, so platforms without per-project namespaces refuse the app.
+describe.each(['void', 'framework'] as const)('managed %s deployment with AI Search', (kind) => {
+  const searchConfig: VoidConfig = {
+    cloudflare: { ai_search_namespaces: [{ binding: 'SEARCH', namespace: 'chat' }] },
+  };
+
+  it('sends the binding name, never the namespace, in manifest v12', async () => {
+    const manifest = await deployedManifest(kind, searchConfig);
+    expect(manifest).toMatchObject({ version: 12, bindings: { aiSearch: 'SEARCH' } });
+    expect(JSON.stringify(manifest)).not.toContain('chat');
+    expect(validateManifestShape(manifest)).toBeNull();
+    expect(requireCapability).toHaveBeenCalledExactlyOnceWith('aiSearch', expect.any(String));
+  });
+
+  it.each([
+    [
+      'the platform does not enable AI Search',
+      searchConfig,
+      true,
+      'void platform upgrade --ai-search',
+    ],
+    [
+      'the app declares two namespaces',
+      {
+        cloudflare: {
+          ai_search_namespaces: [
+            { binding: 'BLOG', namespace: 'blog' },
+            { binding: 'SUPPORT', namespace: 'support' },
+          ],
+        },
+      },
+      false,
+      'can have only one entry',
+    ],
+  ] satisfies ReadonlyArray<[string, VoidConfig, boolean, string]>)(
+    'stops before building when %s',
+    async (_case, config, lacking, message) => {
+      if (lacking) {
+        lackCapability('aiSearch');
+      }
+      await expect(
+        deployedManifest(kind, { ...config, inference: { build: buildMarker } }, undefined, false),
+      ).rejects.toThrow(message);
+      expect(await pathExists(join(root, 'built'))).toBe(false);
+      expect(upload).not.toHaveBeenCalled();
+    },
+  );
+
+  it('does not ask the platform about AI Search for an app without the binding', async () => {
+    const manifest = await deployedManifest(kind, browserConfig);
+    expect(manifest.bindings).not.toHaveProperty('aiSearch');
+    expect(manifest.version).toBeLessThan(12);
+    expect(requireCapability).not.toHaveBeenCalledWith('aiSearch', expect.anything());
+  });
+});

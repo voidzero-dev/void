@@ -755,6 +755,12 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
     return capabilityUnavailable(context, 'artifacts');
   }
   if (
+    incomingManifest.bindings.aiSearch !== undefined &&
+    !getPlatformCapabilities(context.env).aiSearch
+  ) {
+    return capabilityUnavailable(context, 'aiSearch');
+  }
+  if (
     incomingManifest.bindings.workersAi !== undefined &&
     !getPlatformCapabilities(context.env).ai
   ) {

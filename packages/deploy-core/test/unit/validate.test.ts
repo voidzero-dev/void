@@ -287,6 +287,33 @@ describe('Images binding', () => {
   });
 });
 
+// An AI Search binding requires manifest v12, so platforms that would drop it refuse the app.
+describe('AI Search binding', () => {
+  it.each([3, 11])('requires manifest v12 instead of v%i', (version) => {
+    expect(validateManifestShape({ version, bindings: { aiSearch: 'SEARCH' } })).toContain(
+      'version 12',
+    );
+  });
+  it('accepts one binding name beside other bindings', () => {
+    expect(
+      validateManifestShape({ version: 12, bindings: { d1: ['DB'], aiSearch: 'SEARCH' } }),
+    ).toBeNull();
+  });
+  it.each([[['SEARCH']], ['__VOID_PROXY'], [{ binding: 'SEARCH', namespace: 'other' }]])(
+    'rejects %j',
+    (aiSearch) => {
+      expect(validateManifestShape({ version: 12, bindings: { aiSearch } })).toContain(
+        'bindings.aiSearch must be a valid binding name',
+      );
+    },
+  );
+  it('rejects a name another binding uses', () => {
+    expect(
+      validateManifestShape({ version: 12, bindings: { kv: ['SEARCH'], aiSearch: 'SEARCH' } }),
+    ).toContain('unique');
+  });
+});
+
 // Artifacts requires manifest v11 so platforms that predate per-project namespaces refuse the app.
 describe('Artifacts bindings', () => {
   it.each([3, 9, 10])('requires manifest v11 instead of v%i', (version) => {

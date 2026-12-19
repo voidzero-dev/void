@@ -234,6 +234,8 @@ export async function verifyPlatformRuntimeTokenPermissions(
   input: {
     accountId: string;
     applicationDomain: string;
+    /** Deploys create each project's AI Search namespace with this token. */
+    aiSearch?: boolean;
     /** Projects get Artifacts namespaces, which the API cleans up with this token. */
     artifacts?: boolean;
     customDomains: boolean;
@@ -249,6 +251,7 @@ export async function verifyPlatformRuntimeTokenPermissions(
   // authorization answer shows a missing permission; anything else stops.
   const denials: Array<PlatformCredentialDenial & { error: PlatformCloudflareApiError }> = [];
   let emailDenial: PlatformRuntimeTokenEmailPermissionError | undefined;
+  let aiSearchServiceToken = false;
   // Callers keep a token that only lacks email access, so this error keeps
   // its own class when email is the only problem.
   const deniedError = (): Error | undefined =>
@@ -282,6 +285,15 @@ export async function verifyPlatformRuntimeTokenPermissions(
     await check('Account → Artifacts → Write', () =>
       client.request(`${apiPath`/accounts/${input.accountId}/artifacts/namespaces`}?limit=1`),
     );
+  }
+
+  if (input.aiSearch) {
+    await check('Account → AI Search → Write', async () => {
+      const serviceTokens = await client.request<ReadonlyArray<unknown>>(
+        `${apiPath`/accounts/${input.accountId}/ai-search/tokens`}?per_page=1`,
+      );
+      aiSearchServiceToken = serviceTokens.length > 0;
+    });
   }
 
   if (input.emailZoneId) {
@@ -318,6 +330,13 @@ export async function verifyPlatformRuntimeTokenPermissions(
   const denied = deniedError();
   if (denied) {
     throw denied;
+  }
+  // Projects hold their namespace binding directly, and `create({ type: 'r2', source })` reads any
+  // bucket in the account through the account's service token.
+  if (aiSearchServiceToken) {
+    throw new Error(
+      'platform: This Cloudflare account has an AI Search service token, which lets every project that binds AI Search index any R2 bucket in the account, including other projects’ files. Delete the token in the Cloudflare dashboard under AI Search, or install the platform in an account of its own, then retry.',
+    );
   }
 }
 

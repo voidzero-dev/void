@@ -36,6 +36,8 @@ export type PlatformCapabilities = Readonly<{
   images?: boolean;
   /** Missing means off. Gives each project an Artifacts namespace per binding. */
   artifacts?: boolean;
+  /** Missing means off. Gives each project that binds AI Search its own namespace. */
+  aiSearch?: boolean;
 }>;
 
 export type PlatformControlPlane = Readonly<{

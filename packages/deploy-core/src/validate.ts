@@ -1,6 +1,7 @@
 import { FLAGS_BINDING, isWorkerManifestWithFlags } from './flags.ts';
 import { isRecord } from './is-record.ts';
 import {
+  AI_SEARCH_MANIFEST_VERSION,
   ARTIFACTS_MANIFEST_VERSION,
   BROWSER_MANIFEST_VERSION,
   DURABLE_OBJECTS_MANIFEST_VERSION,
@@ -216,6 +217,7 @@ export function validateManifestShape(manifest: unknown): string | null {
     ['images', IMAGES_MANIFEST_VERSION],
     ['workersAi', WORKER_SETTINGS_MANIFEST_VERSION],
     ['versionMetadata', WORKER_SETTINGS_MANIFEST_VERSION],
+    ['aiSearch', AI_SEARCH_MANIFEST_VERSION],
   ] as const) {
     const name = bindings[key];
     if (name === undefined) {
