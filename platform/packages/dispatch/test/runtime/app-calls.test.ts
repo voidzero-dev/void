@@ -927,6 +927,12 @@ describe('local accounts', () => {
     }
   });
 
+  it("calls the callee at its own host, without the port of the caller's URL", async () => {
+    const answer = await rawCallUrl('https://inbox.void.app:8080/api/client');
+    expect(answer.status, answer.body).toBe(200);
+    expect(JSON.parse(answer.body)).toMatchObject({ host: 'inbox.void.app' });
+  });
+
   it('answers unavailable when dispatch cannot read its routing', async () => {
     await control('/app-calls?routing=fail');
     try {
