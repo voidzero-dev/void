@@ -391,6 +391,45 @@ describe('Worker Loader bindings', () => {
   });
 });
 
+// Vectorize indexes require manifest v16, so platforms that wouldn't create them refuse the app.
+describe('Vectorize bindings', () => {
+  const products = { name: 'PRODUCTS', indexName: 'products', dimensions: 768, metric: 'cosine' };
+
+  it('requires manifest v16', () => {
+    const bindings = {
+      vectorize: [{ ...products, metadataIndexes: { category: 'string', price: 'number' } }],
+    };
+    expect(validateManifestShape({ version: 15, bindings })).toContain('version 16');
+    expect(validateManifestShape({ version: 16, bindings })).toBeNull();
+  });
+  it.each([
+    ['no indexes', []],
+    ['a reserved name', [{ ...products, name: '__VOID_PROXY' }]],
+    // With the project's ID in front, Cloudflare's 64 characters leave 46.
+    ['an index name that is too long', [{ ...products, indexName: 'a'.repeat(47) }]],
+    ['an index name with capitals', [{ ...products, indexName: 'Products' }]],
+    ['too few dimensions', [{ ...products, dimensions: 31 }]],
+    ['too many dimensions', [{ ...products, dimensions: 1537 }]],
+    ['another metric', [{ ...products, metric: 'manhattan' }]],
+    ['another metadata type', [{ ...products, metadataIndexes: { at: 'date' } }]],
+    ['an unknown option', [{ ...products, preset: 'x' }]],
+  ])('rejects %s', (_case, vectorize) => {
+    expect(validateManifestShape({ version: 16, bindings: { vectorize } })).toContain(
+      'bindings.vectorize must be',
+    );
+  });
+  it('binds each index once, under a name of its own', () => {
+    const bind = (other: object) =>
+      validateManifestShape({
+        version: 16,
+        bindings: { vectorize: [products, { ...products, ...other }] },
+      });
+    expect(bind({ name: 'AGAIN' })).toContain('each index once');
+    expect(bind({ indexName: 'other' })).toContain('names must be unique');
+    expect(bind({ name: 'OTHER', indexName: 'other' })).toBeNull();
+  });
+});
+
 // An AI Search binding requires manifest v12, so platforms that would drop it refuse the app.
 describe('AI Search binding', () => {
   it.each([3, 11])('requires manifest v12 instead of v%i', (version) => {

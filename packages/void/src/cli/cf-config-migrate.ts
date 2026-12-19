@@ -8,6 +8,7 @@ import {
   triggers,
 } from '@cloudflare/config';
 import { isRecord } from '@void/deploy-core';
+import { withoutVectorizeSettings } from './vectorize-indexes.ts';
 
 type JsonObject = Record<string, unknown>;
 
@@ -99,7 +100,7 @@ function normalizeBindings(raw: JsonObject) {
     const { code_update_strategy: _strategy, ...objects } = record(raw.durable_objects) ?? {};
     raw = { ...raw, durable_objects: objects };
   }
-  return withoutD1PreviewIds(normalizeQueueConcurrency(raw));
+  return withoutD1PreviewIds(normalizeQueueConcurrency(withoutVectorizeSettings(raw)));
 }
 
 /** Remove build-only fields and settings translated into cf's typed config below. */

@@ -58,6 +58,7 @@ import {
   unsafeUploadBinding,
 } from './cloudflare-upload-bindings.ts';
 import type { ContainerImagePush } from './container-image.ts';
+import { ensureConfiguredVectorizeIndexes } from './vectorize-indexes.ts';
 
 type BuildOutput = Awaited<ReturnType<typeof readBuildOutput>>;
 type BuildOutputExports = NonNullable<ParsedBuildOutputWorkerConfig['exports']>;
@@ -1255,6 +1256,7 @@ export async function uploadCloudflareWorkerVersion(
     upload.signal,
   );
   const unreadableAiSearch = await ensureAiSearchNamespaces(api, accountId, worker.bindings);
+  await ensureConfiguredVectorizeIndexes(api, accountId, output.vectorizeIndexes ?? []);
   const jwt = await uploadBuildOutputAssets(api, accountId, output, workerName);
   const body = await encodeWorkerVersionBody({
     mainModule: worker.mainModule,

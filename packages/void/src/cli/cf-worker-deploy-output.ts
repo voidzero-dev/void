@@ -9,6 +9,7 @@ import { codeUpdateStrategy, record } from './cf-config-migrate.ts';
 import { normalizeContainerImagePaths } from './deploy-binding-snapshot.ts';
 import { readGeneratedWranglerConfigFile } from './generated-wrangler-config.ts';
 import type { ComplianceRegion } from './provision.ts';
+import { configuredVectorizeIndexes } from './vectorize-indexes.ts';
 
 /** Stage the single Worker selected for deploy, including its original module manifest. */
 export async function prepareNativeWorkerDeploy(
@@ -116,6 +117,7 @@ export async function prepareNativeWorkerDeploy(
       output: {
         ...output,
         codeUpdateStrategy: codeUpdateStrategy(raw),
+        vectorizeIndexes: configuredVectorizeIndexes(raw),
         ...(worker.assetsDir && { assetsDirectory: getWorkerAssetsDir(output.directory) }),
         verifySettings,
         dispose,

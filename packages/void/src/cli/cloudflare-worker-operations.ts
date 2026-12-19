@@ -35,6 +35,7 @@ import {
 } from './cloudflare-worker-upload.ts';
 import type { CloudflareContainerImages } from './cloudflare-worker-upload.ts';
 import { pushContainerImage } from './container-image.ts';
+import { ensureConfiguredVectorizeIndexes } from './vectorize-indexes.ts';
 
 type Json = Record<string, unknown>;
 
@@ -593,6 +594,7 @@ async function deployPreview(
   const assets = wrangler.assets;
   const { placement } = wrangler;
   const unreadableAiSearch = await ensureAiSearchNamespaces(api, scope.accountId, worker.bindings);
+  await ensureConfiguredVectorizeIndexes(api, scope.accountId, output.vectorizeIndexes ?? []);
   const jwt = await uploadBuildOutputAssets(api, scope.accountId, output, workerName);
   const metadata = {
     main_module: worker.mainModule,
