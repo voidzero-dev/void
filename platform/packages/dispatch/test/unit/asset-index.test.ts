@@ -18,9 +18,10 @@ import {
 } from '../execution-context.ts';
 
 // No edge cache: every request below reaches the deployment index.
-vi.stubGlobal('caches', {
+const NO_EDGE_CACHE = {
   default: { match: async () => undefined, put: async () => {}, delete: async () => false },
-});
+};
+vi.stubGlobal('caches', NO_EDGE_CACHE);
 
 const PROJECT = 'proj-segments';
 let deploymentSequence = 0;
@@ -606,6 +607,66 @@ describe('hashed assets of another recent deployment', () => {
     const response = await get(autoRouting.env, '/assets/guide', { Cookie: 'session=1' });
     expect(response.status).toBe(200);
     expect(await response.text()).toBe(page);
+  });
+
+  describe('a Cloudflare asset stub in the edge cache', () => {
+    const entries = new Map<string, Response>();
+
+    beforeEach(() => {
+      entries.clear();
+      vi.stubGlobal('caches', {
+        default: {
+          match: async (key: Request) => entries.get(key.url)?.clone(),
+          put: async (key: Request, response: Response) => {
+            // Like workerd's cache, which knows the length of what it stored.
+            const body = await response.arrayBuffer();
+            const headers = new Headers(response.headers);
+            headers.set('Content-Length', String(body.byteLength));
+            entries.set(key.url, new Response(body, { status: response.status, headers }));
+          },
+          delete: async (key: Request) => entries.delete(key.url),
+        },
+      });
+    });
+    afterEach(() => {
+      vi.stubGlobal('caches', NO_EDGE_CACHE);
+    });
+
+    /** A stub that cannot be told apart by its length until it has been cached. */
+    function assetStubWithoutLength(): Response {
+      const response = assetStub();
+      response.headers.delete('Content-Length');
+      return response;
+    }
+
+    it.each(FALLBACKS.slice(1))(
+      'is replaced by the asset another deployment has, with %s',
+      async (_fallback, page, _status, routing) => {
+        const { env } = twoDeployments(page, routing, assetStubWithoutLength);
+        await get(env, OLD_ASSET);
+        expect(entries.size).toBe(1);
+
+        const response = await get(env, OLD_ASSET);
+
+        expect(response.status).toBe(200);
+        expect(await response.text()).toBe(`// ${OLD_ASSET}`);
+        const [stored] = entries.values();
+        expect(await stored.text()).toBe(`// ${OLD_ASSET}`);
+      },
+    );
+
+    it('is not replaced by the HTML shell when no deployment has the asset', async () => {
+      const [, page, , routing] = FALLBACKS[1];
+      const { env, files } = twoDeployments(page, routing, assetStubWithoutLength);
+      await get(env, '/assets/gone.js');
+      expect(entries.size).toBe(1);
+
+      const response = await get(env, '/assets/gone.js');
+
+      expect(await response.text()).toBe(files[page]);
+      expect(response.headers.get('Cache-Control') ?? '').not.toContain('immutable');
+      expect(entries.size).toBe(0);
+    });
   });
 
   describe('a fallback page in another shard, on the default budget', () => {

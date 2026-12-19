@@ -1175,9 +1175,14 @@ const dispatcher = {
               response: cached,
               userAgent: request.headers.get('user-agent'),
               timeoutMs,
+              findRecent: findRecentAsset,
             });
             if (repairResult.response !== cached) {
-              if (isStaticCacheResponseEligible(repairResult.response)) {
+              if (
+                isStaticCacheResponseEligible(repairResult.response) &&
+                // Never cache a miss as the asset: a 200 here can be the HTML shell.
+                !isHashedAssetMiss(repairResult.response)
+              ) {
                 const repaired = new Response(repairResult.response.body, repairResult.response);
                 repaired.headers.set('Cache-Control', 'public, max-age=31536000, immutable');
                 markSharedCachePolicy(repaired.headers);
