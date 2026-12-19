@@ -80,6 +80,13 @@ import type { DeploymentPlatform } from './project.ts';
 import { parseVersion, satisfiesRange } from './runtime-support.ts';
 import { runBehindSpinner } from './subprocess.ts';
 import {
+  createVinextStarterTemplate,
+  isVinextStarterMode,
+  VINEXT_FRAMEWORK_OPTION,
+  VINEXT_SCAFFOLD_FRAMEWORK,
+  VINEXT_STARTER_MODES,
+} from './template-vinext.ts';
+import {
   createPagesStarterTemplate,
   detectScaffoldFrameworkFromDependencies,
   getGeneratedViteConfigPath,
@@ -96,12 +103,15 @@ import { findWorkspaceMemberRoot, findWorkspaceRoot, stripYamlLineComment } from
 import { LATEST_KNOWN_COMPAT_DATE, writeProvisionedWranglerConfig } from './wrangler.ts';
 import { buildDrizzleKitSpawnEnv, drizzleKitBin, findInstalledYarnPnpRuntime } from './yarn-pnp.ts';
 
+/** A Pages framework, or vinext, which renders its own routes. */
+type InitFramework = ScaffoldFramework | typeof VINEXT_SCAFFOLD_FRAMEWORK;
+
 export type InitArgs = {
   tsconfig: boolean;
   github: boolean;
   install?: boolean;
   git?: boolean;
-  framework?: ScaffoldFramework;
+  framework?: InitFramework;
   starter?: ScaffoldStarterMode;
   deploy?: DeploymentPlatform;
 };
@@ -129,7 +139,7 @@ function readDelegatedPackageManager(): PackageManager | undefined {
 
 export function toInitArgs(input: CliInput): InitArgs {
   const values = input.values as {
-    framework?: ScaffoldFramework;
+    framework?: InitFramework;
     starter?: ScaffoldStarterMode;
     deploy?: DeploymentPlatform;
     toolchain?: string;
@@ -248,7 +258,7 @@ const EMPTY_PROJECT_BASE_PACKAGES = new Set([
   '@void/solid',
 ]);
 
-// scaffoldPagesApp() replaces these starter scripts; custom scripts make the
+// scaffoldStarterApp() replaces these starter scripts; custom scripts make the
 // package an existing project.
 const EMPTY_PROJECT_ALLOWED_SCRIPTS = {
   test: undefined,
@@ -1211,7 +1221,13 @@ function assertInteractive(flag: string, choices: ReadonlyArray<string>): void {
   }
 }
 
-async function promptStarterMode(starter?: ScaffoldStarterMode): Promise<ScaffoldStarterMode> {
+async function promptStarterMode(
+  starter: ScaffoldStarterMode | undefined,
+  framework: InitFramework,
+): Promise<ScaffoldStarterMode> {
+  if (framework === VINEXT_SCAFFOLD_FRAMEWORK) {
+    return promptVinextStarterMode(starter);
+  }
   if (starter) {
     return starter;
   }
@@ -1250,17 +1266,55 @@ async function promptStarterMode(starter?: ScaffoldStarterMode): Promise<Scaffol
   return choice;
 }
 
-async function promptScaffoldFramework(framework?: ScaffoldFramework): Promise<ScaffoldFramework> {
+/** The vinext starter has D1 or no database. Void does not test vinext with PostgreSQL or MySQL. */
+async function promptVinextStarterMode(
+  starter?: ScaffoldStarterMode,
+): Promise<ScaffoldStarterMode> {
+  if (starter) {
+    if (!isVinextStarterMode(starter)) {
+      throw new Error(
+        `init: The vinext starter supports --starter ${VINEXT_STARTER_MODES.join(' or ')}.`,
+      );
+    }
+    return starter;
+  }
+  assertInteractive('starter', VINEXT_STARTER_MODES);
+  const choice = await select({
+    message: 'Choose a starter:',
+    options: [
+      {
+        value: 'sqlite',
+        label: 'D1 (SQLite)',
+        hint: 'Recommended starter. Scaffolds a DB-backed page, server action, schema, generated migration, seed file, and API route.',
+      },
+      {
+        value: 'static',
+        label: 'No database',
+        hint: 'A single App Router page. Add Void features later.',
+      },
+    ],
+  });
+
+  if (isCancel(choice) || typeof choice === 'symbol') {
+    cancel('Setup cancelled.');
+    process.exit(0);
+  }
+
+  return choice;
+}
+
+async function promptScaffoldFramework(framework?: InitFramework): Promise<InitFramework> {
   if (framework) {
     return framework;
   }
+  const options = [...SCAFFOLD_FRAMEWORK_OPTIONS, VINEXT_FRAMEWORK_OPTION];
   assertInteractive(
     'framework',
-    SCAFFOLD_FRAMEWORK_OPTIONS.map((option) => option.value),
+    options.map((option) => option.value),
   );
   const choice = await select({
-    message: 'Choose a Pages framework to scaffold:',
-    options: [...SCAFFOLD_FRAMEWORK_OPTIONS],
+    message: 'Choose a framework to scaffold:',
+    options,
   });
 
   if (isCancel(choice)) {
@@ -2093,10 +2147,10 @@ export async function generateStarterMigration(
   }
 }
 
-function scaffoldPagesApp(
+function scaffoldStarterApp(
   root: string,
   packageManager: PackageManager,
-  framework: ScaffoldFramework,
+  framework: InitFramework,
   starterMode: ScaffoldStarterMode,
   report: InitReport,
   writeDevEnginesPackageManager: boolean,
@@ -2124,17 +2178,26 @@ function scaffoldPagesApp(
     pkg.type = 'module';
   }
 
-  const template = createPagesStarterTemplate({
-    framework,
-    starterMode,
-    packageType: pkg.type,
-    voidPackageSpec: resolveScaffoldDependencySpec(root, 'void', getOwnVersion()),
-    adapterPackageSpec: resolveScaffoldDependencySpec(
-      root,
-      SCAFFOLD_FRAMEWORKS[framework].adapterPackage,
-      getOwnVersion(),
-    ),
-  });
+  const voidPackageSpec = resolveScaffoldDependencySpec(root, 'void', getOwnVersion());
+  const template =
+    framework === VINEXT_SCAFFOLD_FRAMEWORK
+      ? createVinextStarterTemplate({
+          // promptVinextStarterMode() has rejected the other modes.
+          starterMode: isVinextStarterMode(starterMode) ? starterMode : 'static',
+          packageType: pkg.type,
+          voidPackageSpec,
+        })
+      : createPagesStarterTemplate({
+          framework,
+          starterMode,
+          packageType: pkg.type,
+          voidPackageSpec,
+          adapterPackageSpec: resolveScaffoldDependencySpec(
+            root,
+            SCAFFOLD_FRAMEWORKS[framework].adapterPackage,
+            getOwnVersion(),
+          ),
+        });
 
   const scripts = asRecord(pkg.scripts) ?? {};
   pkg.scripts = scripts;
@@ -2788,15 +2851,18 @@ async function injectAgentBlock(
 
 /** The summary of a new starter, such as "Created a React Pages starter with D1 (SQLite)". */
 function describeStarter(
-  framework: ScaffoldFramework,
+  framework: InitFramework,
   starterMode: ScaffoldStarterMode,
   folder: string | undefined,
 ): string {
-  const label = SCAFFOLD_FRAMEWORKS[framework].label;
+  const vinext = framework === VINEXT_SCAFFOLD_FRAMEWORK;
+  const kind = vinext
+    ? 'vinext App Router starter'
+    : `${SCAFFOLD_FRAMEWORKS[framework].label} Pages starter`;
+  // A vinext app without a database still renders on the server.
+  const plain = vinext ? `Created a ${kind}` : `Created a static ${kind}`;
   const starter =
-    starterMode === 'static'
-      ? `Created a static ${label} Pages starter`
-      : `Created a ${label} Pages starter with ${DATABASE_LABELS[starterMode]}`;
+    starterMode === 'static' ? plain : `Created a ${kind} with ${DATABASE_LABELS[starterMode]}`;
   return folder ? `${starter} in ./${folder}` : starter;
 }
 
@@ -2827,8 +2893,10 @@ async function runInitSteps(root: string, report: InitReport, initArgs?: InitArg
   let voidPlatformDiscovery: PlatformDiscoveryDocument | null = null;
   if (!targeted && !interactive) {
     if (!detectFramework(root) && isScaffoldableEmptyProject(root)) {
-      await promptScaffoldFramework(detectPagesFramework(root) ?? initArgs?.framework);
-      await promptStarterMode(initArgs?.starter);
+      const scaffoldFramework = await promptScaffoldFramework(
+        detectPagesFramework(root) ?? initArgs?.framework,
+      );
+      await promptStarterMode(initArgs?.starter, scaffoldFramework);
     }
     deploymentPlatform = await askDeploymentPlatform(
       root,
@@ -2870,8 +2938,8 @@ async function runInitSteps(root: string, report: InitReport, initArgs?: InitArg
     // Init found nothing to detect in a folder it has just created.
     log.info(
       subfolder
-        ? `Creating a Pages starter in ./${subfolder}.`
-        : 'Empty project detected. Creating a Pages starter.',
+        ? `Creating a starter in ./${subfolder}.`
+        : 'Empty project detected. Creating a starter.',
     );
   } else if (!targeted) {
     log.info('Existing project detected. Configuring Void.');
@@ -2888,15 +2956,19 @@ async function runInitSteps(root: string, report: InitReport, initArgs?: InitArg
   let workspaceSubpackageSkip = false;
 
   if (scaffoldStarter) {
+    let scaffoldedFramework: InitFramework;
     if (detectedPagesFramework) {
-      scaffoldedPagesFramework = detectedPagesFramework;
+      scaffoldedFramework = detectedPagesFramework;
       log.info(
         `Detected ${SCAFFOLD_FRAMEWORKS[detectedPagesFramework].label} adapter in package.json`,
       );
     } else {
-      scaffoldedPagesFramework = await promptScaffoldFramework(initArgs?.framework);
+      scaffoldedFramework = await promptScaffoldFramework(initArgs?.framework);
     }
-    const starterMode = await promptStarterMode(initArgs?.starter);
+    if (scaffoldedFramework !== VINEXT_SCAFFOLD_FRAMEWORK) {
+      scaffoldedPagesFramework = scaffoldedFramework;
+    }
+    const starterMode = await promptStarterMode(initArgs?.starter, scaffoldedFramework);
     // A partial starter takes the existing-project path on retry, so ask every
     // question before creating its files. The deployment choice is saved below.
     deploymentPlatform ??= await askDeploymentPlatform(root, initArgs?.deploy);
@@ -2910,15 +2982,15 @@ async function runInitSteps(root: string, report: InitReport, initArgs?: InitArg
       !hasPackageManager && !delegatedPackageManager
         ? 'pnpm'
         : detectProjectState(root, delegatedPackageManager).packageManager;
-    const scaffoldWroteDeps = scaffoldPagesApp(
+    const scaffoldWroteDeps = scaffoldStarterApp(
       root,
       scaffoldPackageManager,
-      scaffoldedPagesFramework,
+      scaffoldedFramework,
       starterMode,
       report,
       !workspaceSubpackage,
     );
-    report.setStarter(describeStarter(scaffoldedPagesFramework, starterMode, subfolder));
+    report.setStarter(describeStarter(scaffoldedFramework, starterMode, subfolder));
 
     // A workspace member installs from the workspace root: a leaf install would
     // leave a stray lockfile or reject `workspace:` specs, and drizzle-kit needs
@@ -2934,7 +3006,7 @@ async function runInitSteps(root: string, report: InitReport, initArgs?: InitArg
           ? '.'
           : `,\nthen run \`void db generate\` from ./${relRoot} to create the initial migration.`;
       note(
-        `Scaffolded the Pages starter in ./${relRoot}.\n\n` +
+        `Scaffolded the starter in ./${relRoot}.\n\n` +
           `Run your workspace install from ${deferral.workspaceRoot} to pick up the new dependencies${dbFollowUp}`,
         'Workspace subpackage',
       );

@@ -12,7 +12,7 @@ cd my-app
 npm run dev
 ```
 
-The setup command asks which framework and starter to use. Choose React, Vue, Svelte, or Solid, then pick a database (D1, PostgreSQL, or MySQL) or Static Pages. It installs dependencies and configures TypeScript and coding agents for the new app.
+The setup command asks which framework and starter to use. Choose React, Vue, Svelte, or Solid, then pick a database (D1, PostgreSQL, or MySQL) or Static Pages. To use the Next.js App Router API, choose the experimental [vinext starter](https://void.cloud/reference/cli/setup#vinext-starter), with D1 or no database. It installs dependencies and configures TypeScript and coding agents for the new app.
 
 Starters include the Cloudflare Oxlint config: run `vp check` to format, lint, and typecheck your code.
 

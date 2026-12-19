@@ -310,6 +310,7 @@ describe('init scaffold arguments', () => {
     expect(
       parseInitArgs(['--framework=vue', '--starter', 'static', '--deploy', 'none']),
     ).toMatchObject({ framework: 'vue', starter: 'static', deploy: 'none' });
+    expect(parseInitArgs(['--framework', 'vinext'])).toMatchObject({ framework: 'vinext' });
     expect(parseInitArgs([])).toMatchObject({
       framework: undefined,
       starter: undefined,
@@ -320,7 +321,7 @@ describe('init scaffold arguments', () => {
       'init: --toolchain is no longer supported. New apps use Vite+.',
     );
     expect(() => parseInitArgs(['--framework', 'angular'])).toThrow(
-      'init: --framework must be react, vue, svelte, or solid.',
+      'init: --framework must be react, vue, svelte, solid, or vinext.',
     );
     expect(parseInitArgs(['--no-install', '--no-git'])).toMatchObject({
       install: false,
@@ -454,7 +455,7 @@ describe('init scaffold arguments', () => {
     try {
       Object.defineProperty(process.stdin, 'isTTY', { configurable: true, get: () => false });
       await expect(runInitCommand(root, parseInitArgs(['--starter', 'static']))).rejects.toThrow(
-        'init: Pass --framework (react, vue, svelte, solid) when running without an interactive terminal.',
+        'init: Pass --framework (react, vue, svelte, solid, vinext) when running without an interactive terminal.',
       );
       expect(mockSelect).not.toHaveBeenCalled();
       expect(await readdir(root)).toEqual([]);
@@ -488,7 +489,7 @@ describe('init scaffold arguments', () => {
 describe('init question order', () => {
   const DEPLOY_PROMPT = 'Where should this project deploy?';
   const answers: Record<string, string | undefined> = {
-    'Choose a Pages framework to scaffold:': 'react',
+    'Choose a framework to scaffold:': 'react',
     'Choose a Pages starter:': 'static',
     'Choose a database setup for this project:': 'none',
     [DEPLOY_PROMPT]: 'none',
@@ -536,7 +537,7 @@ describe('init question order', () => {
   });
 
   it.each([
-    ['an empty folder', 'Empty project detected. Creating a Pages starter.', false],
+    ['an empty folder', 'Empty project detected. Creating a starter.', false],
     ['an existing app', 'Existing project detected. Configuring Void.', true],
   ])('says what it does in %s before asking about Git', async (_name, message, existing) => {
     const root = await mkdtemp(join(tmpdir(), 'void-init-order-git-'));
@@ -2747,7 +2748,7 @@ describe('isScaffoldableEmptyProject', () => {
       expect(tsconfig.include).toContain('workflows');
       expect(tsconfig.include).toContain('db');
 
-      expect(mockLogInfo).toHaveBeenCalledWith('Empty project detected. Creating a Pages starter.');
+      expect(mockLogInfo).toHaveBeenCalledWith('Empty project detected. Creating a starter.');
       // The starter has its own pages.
       expect(mockLogInfo).not.toHaveBeenCalledWith(expect.stringContaining('skipping demo'));
     } finally {
@@ -2804,7 +2805,7 @@ describe('isScaffoldableEmptyProject', () => {
       ]);
 
       const frameworkPrompt = mockSelect.mock.calls[0]?.[0];
-      expect(frameworkPrompt.message).toBe('Choose a Pages framework to scaffold:');
+      expect(frameworkPrompt.message).toBe('Choose a framework to scaffold:');
       expect(frameworkPrompt.options).toEqual([
         {
           value: 'react',
@@ -2825,6 +2826,11 @@ describe('isScaffoldableEmptyProject', () => {
           value: 'solid',
           label: 'Solid',
           hint: 'Fine-grained TSX Pages starter with the Solid adapter.',
+        },
+        {
+          value: 'vinext',
+          label: 'vinext (experimental)',
+          hint: 'Next.js App Router API on Vite. Uses vinext routes instead of Void Pages.',
         },
       ]);
 
@@ -2856,6 +2862,104 @@ describe('isScaffoldableEmptyProject', () => {
       await rm(root, { recursive: true, force: true });
     }
   });
+
+  it('scaffolds a vinext App Router starter with D1', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-init-'));
+    try {
+      mockSelect.mockResolvedValueOnce('vinext').mockResolvedValueOnce('sqlite');
+      mockConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
+
+      await runInitCommand(root);
+
+      const starterPrompt = mockSelect.mock.calls[1]?.[0];
+      expect(starterPrompt.message).toBe('Choose a starter:');
+      expect(starterPrompt.options.map((option) => option.value)).toEqual(['sqlite', 'static']);
+
+      const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
+      expect(Object.keys(pkg.dependencies).sort()).toEqual([
+        'react',
+        'react-dom',
+        'react-server-dom-webpack',
+        'vinext',
+      ]);
+      expect(pkg.devDependencies).toMatchObject({
+        '@vitejs/plugin-rsc': expect.any(String),
+        void: expect.any(String),
+        'vite-plus': SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES['vite-plus'],
+      });
+      expect(pkg.devDependencies['@void/react']).toBeUndefined();
+      expect(pkg.scripts).toMatchObject({ dev: 'vp dev', build: 'vp build' });
+
+      const viteConfig = await readFile(join(root, 'vite.config.ts'), 'utf8');
+      expect(viteConfig).toContain('import vinext from "vinext";');
+      expect(viteConfig).toContain('plugins: [voidPlugin(), vinext()]');
+      const page = await readFile(join(root, 'app', 'page.tsx'), 'utf8');
+      expect(page).toContain('await db.select().from(messages)');
+      expect(page).toContain('<form action={addMessage}');
+      expect(await readFile(join(root, 'app', 'actions.ts'), 'utf8')).toMatch(/^"use server";/);
+      expect(await readFile(join(root, 'app', 'layout.tsx'), 'utf8')).toContain('<html lang="en">');
+      expect(await pathExists(join(root, 'app', 'api', 'hello', 'route.ts'))).toBe(true);
+      // vinext routes replace Void Pages and routes.
+      expect(await pathExists(join(root, 'pages'))).toBe(false);
+      expect(await pathExists(join(root, 'routes'))).toBe(false);
+      expect(await listMigrationSqlFiles(root)).toEqual(['0000_generated.sql']);
+
+      const tsconfig = JSON.parse(await readFile(join(root, 'tsconfig.json'), 'utf8'));
+      expect(tsconfig.extends).toBe('./.void/tsconfig.json');
+      expect(tsconfig.compilerOptions.jsx).toBe('react-jsx');
+      expect(tsconfig.compilerOptions.types).toEqual(['vite/client', 'void/env', 'vinext/types']);
+      expect(tsconfig.include).toContain('app');
+
+      expect(readConfig(root)).toEqual({
+        worker: { compatibility_date: LATEST_KNOWN_COMPAT_DATE },
+      });
+      expect(summaryMessages('✓')).toEqual([
+        'Created a vinext App Router starter with D1 (SQLite)',
+        INSTALLED,
+        'Generated the initial database migration',
+      ]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('scaffolds a vinext starter without a database from flags', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-init-'));
+    try {
+      Object.defineProperty(process.stdin, 'isTTY', { configurable: true, get: () => false });
+      await runInitCommand(
+        root,
+        parseInitArgs(['--framework', 'vinext', '--starter', 'static', '--deploy', 'none']),
+      );
+
+      expect(mockSelect).not.toHaveBeenCalled();
+      expect(await readFile(join(root, 'app', 'page.tsx'), 'utf8')).not.toContain('from "void/db"');
+      expect(await pathExists(join(root, 'app', 'actions.ts'))).toBe(false);
+      expect(await pathExists(join(root, 'db'))).toBe(false);
+      expect(summaryMessages('✓')).toEqual(['Created a vinext App Router starter', INSTALLED]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['postgresql', 'mysql'])(
+    'rejects the %s starter for vinext before writing files',
+    async (starter) => {
+      const root = await mkdtemp(join(tmpdir(), 'void-init-'));
+      try {
+        Object.defineProperty(process.stdin, 'isTTY', { configurable: true, get: () => false });
+        await expect(
+          runInitCommand(
+            root,
+            parseInitArgs(['--framework', 'vinext', '--starter', starter, '--deploy', 'none']),
+          ),
+        ).rejects.toThrow('init: The vinext starter supports --starter sqlite or static.');
+        expect(await readdir(root)).toEqual([]);
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+  );
 
   it('opts a newly scaffolded MySQL starter into DATETIME auth columns without enabling auth', async () => {
     await withTempDirAsync(async (root) => {
@@ -3147,7 +3251,7 @@ describe('isScaffoldableEmptyProject', () => {
       );
       await expectPnpmAllowBuilds(root);
 
-      expect(mockSelect.mock.calls[0]?.[0].message).toBe('Choose a Pages framework to scaffold:');
+      expect(mockSelect.mock.calls[0]?.[0].message).toBe('Choose a framework to scaffold:');
       expect(mockSelect.mock.calls[1]?.[0].message).toBe('Choose a Pages starter:');
     } finally {
       await rm(root, { recursive: true, force: true });
@@ -3172,7 +3276,7 @@ describe('isScaffoldableEmptyProject', () => {
       expect(await pathExists(join(root, 'package.json'))).toBe(false);
       expect(await pathExists(join(root, 'vite.config.ts'))).toBe(false);
       // Init created the folder, so it does not report detecting an empty project.
-      expect(mockLogInfo).toHaveBeenCalledWith('Creating a Pages starter in ./my-new-app.');
+      expect(mockLogInfo).toHaveBeenCalledWith('Creating a starter in ./my-new-app.');
       expect(mockLogInfo).not.toHaveBeenCalledWith(expect.stringContaining('detected'));
       expect(summaryMessages('✓')).toEqual([
         'Created a static React Pages starter in ./my-new-app',
@@ -4469,7 +4573,7 @@ export default config;
 
       expect(mockSelect.mock.calls[0]?.[0].message).toBe('Choose a Pages starter:');
       expect(mockSelect).not.toHaveBeenCalledWith(
-        expect.objectContaining({ message: 'Choose a Pages framework to scaffold:' }),
+        expect.objectContaining({ message: 'Choose a framework to scaffold:' }),
       );
       expect(mockSpawnSync).toHaveBeenCalledWith(
         'vp',
@@ -4810,7 +4914,7 @@ export default config;
     try {
       mockSelect.mockImplementation((options: { message?: string }) => {
         switch (options.message) {
-          case 'Choose a Pages framework to scaffold:':
+          case 'Choose a framework to scaffold:':
             return 'react';
           case 'Choose a Pages starter:':
             return 'static';
@@ -5503,7 +5607,7 @@ export default config;
       const notes = workspaceNotes();
       expect(notes.length).toBeGreaterThan(0);
       const body = String(notes[0][0]);
-      expect(body).toMatch(/Scaffolded the Pages starter/);
+      expect(body).toMatch(/Scaffolded the starter/);
       expect(body).toMatch(/void db generate/);
       expect(body).toContain(toSlash(wsroot));
       // The starter's own files stay hidden, but not the edit to the workspace root.
