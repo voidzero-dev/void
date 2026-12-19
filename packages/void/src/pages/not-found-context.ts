@@ -1,4 +1,5 @@
 import type { Context } from 'hono';
+import { replaceContextMethod } from './context-method.ts';
 
 const loaderNotFound = new WeakSet<Context>();
 const loaderBoundaries = new WeakSet<Context>();
@@ -29,7 +30,7 @@ export async function withLoaderNotFoundDecision(
 ): Promise<unknown> {
   const notFound = c.notFound;
   const alreadyOwned = loaderBoundaries.has(c);
-  c.notFound = () => {
+  const restoreNotFound = replaceContextMethod(c, 'notFound', () => {
     // The outer page owns the decision when a fallback render re-enters a loader.
     if (!loaderNotFound.has(c)) {
       loaderNotFound.add(c);
@@ -38,11 +39,11 @@ export async function withLoaderNotFoundDecision(
       }
     }
     return notFound.call(c);
-  };
+  });
   try {
     return await load();
   } finally {
-    c.notFound = notFound;
+    restoreNotFound();
     if (!alreadyOwned) {
       loaderBoundaries.delete(c);
     }

@@ -10,7 +10,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { createRequire } from 'node:module';
+import { createRequire, findPackageJSON } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path/posix';
 import { fileURLToPath } from 'node:url';
@@ -118,6 +118,11 @@ async function run(command, args, cwd, env = environment) {
     clearTimeout(timeout);
     await task.stop();
   }
+}
+
+/** The version of the copy of Hono that a module at `from` imports. */
+function honoVersion(from) {
+  return String(JSON.parse(readFileSync(findPackageJSON('hono', from), 'utf8')).version);
 }
 
 const packages = readArchives(archiveDir, !process.env.VOID_RELEASE_DIR);
@@ -579,39 +584,88 @@ if (runtime.manifest.platformVersion !== ${JSON.stringify(version)}) throw new E
             join(fixture, 'pages/form.server.ts'),
             "import { defineHandler, ValidationError } from 'void/handler';\nexport const action = defineHandler(() => {\n  throw new ValidationError({ email: 'Email already taken' });\n});\n",
           );
-          await run(process.execPath, [vite, 'build'], fixture);
-          const task = launch(
-            process.execPath,
-            [vite, 'preview', '--host', '127.0.0.1', '--port', '0', '--strictPort'],
-            fixture,
+          // An app passes Void's context to Hono's helpers and puts Hono's middleware in front
+          // of Void's handlers, so both must use one copy of Hono, on each major Void supports.
+          mkdirSync(join(fixture, 'routes/api'), { recursive: true });
+          writeFileSync(
+            join(fixture, 'routes/api/hono.ts'),
+            `import { getCookie } from 'hono/cookie';
+import { validator } from 'hono/validator';
+import { defineHandler, defineMiddleware } from 'void';
+type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
+type Assert<T extends true> = T;
+const passThrough = defineMiddleware(async (_c, next) => { await next(); });
+const query = validator('query', (value) => ({ name: String(value.name) }));
+const leaf = defineHandler.withValidator({})((c) => ({ name: c.req.query('name') ?? null, seen: getCookie(c, 'seen') ?? null }));
+export const GET = defineHandler(passThrough, query, leaf);
+// Hono's validator must not make defineHandler() forget the types of the handler after it.
+export type KeepsLeaf = Assert<Equal<typeof GET, typeof leaf>>;
+`,
           );
-          try {
-            const deadline = Date.now() + 60_000;
-            let base;
-            while (!base && Date.now() < deadline) {
-              if (task.child.exitCode !== null) {
-                throw new Error(task.failure());
+          // The starter installs Hono 5. An app that stays on Hono 4 must keep working.
+          for (const major of ['5', '4']) {
+            if (major === '4') {
+              await run(manager, [manager === 'npm' ? 'install' : 'add', 'hono@4'], fixture);
+              if (manager === 'pnpm') {
+                // pnpm keeps Void on Hono 5 until both ranges are resolved together again.
+                await run(manager, ['dedupe'], fixture);
               }
-              base = packedServerUrl(task.output());
-              await new Promise((resolve) => {
-                setTimeout(resolve, 200);
-              });
             }
-            assert(base, task.failure());
-            const response = await fetch(`${base}/form`, {
-              method: 'POST',
-              headers: { accept: 'text/html' },
-              body: new URLSearchParams({ email: 'taken@example.com' }),
-            });
-            const body = await response.text();
-            assert.equal(response.status, 200, `${body}\n${task.failure()}`);
-            assert(body.includes('Email already taken'), body);
-          } finally {
-            await task.stop();
+            const installed = honoVersion(join(fixture, 'package.json'));
+            assert.equal(
+              installed.split('.')[0],
+              major,
+              `Expected Hono ${major}, found ${installed}`,
+            );
+            assert.equal(
+              honoVersion(realpathSync(join(fixture, 'node_modules/void/package.json'))),
+              installed,
+              'Void must use the app’s copy of Hono',
+            );
+            await run(process.execPath, [vite, 'build'], fixture);
+            await run(
+              process.execPath,
+              [join(fixture, 'node_modules/typescript/bin/tsc'), '--noEmit'],
+              fixture,
+            );
+            const task = launch(
+              process.execPath,
+              [vite, 'preview', '--host', '127.0.0.1', '--port', '0', '--strictPort'],
+              fixture,
+            );
+            try {
+              const deadline = Date.now() + 60_000;
+              let base;
+              while (!base && Date.now() < deadline) {
+                if (task.child.exitCode !== null) {
+                  throw new Error(task.failure());
+                }
+                base = packedServerUrl(task.output());
+                await new Promise((resolve) => {
+                  setTimeout(resolve, 200);
+                });
+              }
+              assert(base, task.failure());
+              const response = await fetch(`${base}/form`, {
+                method: 'POST',
+                headers: { accept: 'text/html' },
+                body: new URLSearchParams({ email: 'taken@example.com' }),
+              });
+              const body = await response.text();
+              assert.equal(response.status, 200, `${body}\n${task.failure()}`);
+              assert(body.includes('Email already taken'), body);
+              const route = await fetch(`${base}/api/hono?name=packed`, {
+                headers: { cookie: 'seen=1' },
+              });
+              assert.equal(route.status, 200, `Hono ${installed}: ${task.failure()}`);
+              assert.deepEqual(await route.json(), { name: 'packed', seen: '1' });
+            } finally {
+              await task.stop();
+            }
           }
         }
         console.log(
-          `Passed packed ${label} (${suite}): init, frozen install, Vite+ build/typecheck/test, assets, KV, email, runtime integrity${full ? ', dev/preview, hydration/navigation' : ', dev HTTP'}${framework === 'react' ? ', Node target' : ''}`,
+          `Passed packed ${label} (${suite}): init, frozen install, Vite+ build/typecheck/test, assets, KV, email, runtime integrity${full ? ', dev/preview, hydration/navigation' : ', dev HTTP'}${framework === 'react' ? ', Node target on Hono 5 and 4' : ''}`,
         );
       } catch (error) {
         failures.push({ fixture: label, error: String(error.stack ?? error) });

@@ -11,7 +11,7 @@ Void handlers run on [Hono](https://hono.dev). Add `hono` to your app’s depend
 npm install hono
 ```
 
-Void already exports [HTML templates](../reference/api/html.md) from `void/html` and [JSX for route handlers](../guide/server-routing.md#jsx-handlers) from `void/jsx`. You only need to install Hono for direct `hono/*` imports.
+Void already exports [HTML templates](../reference/api/html.md) from `void/html` and [JSX for route handlers](../guide/server-routing.md#jsx-handlers) from `void/jsx`. You only need to install Hono for direct `hono/*` imports. Void works with [Hono 4 and Hono 5](#hono-4-and-hono-5).
 
 ## Built-in Middleware
 
@@ -165,3 +165,32 @@ export function requirePageUser(c: CloudContext) {
 This works in loaders, actions, and middleware, including client-side page navigation. For a redirect after a mutation, use `new HTTPException(303, { res: c.redirect('/login', 303) })` so the next request is a GET.
 
 For a sign-in check like this one, [`requireAuth(c, { throwRedirect: '/login' })`](../reference/api/auth.md#requireauth-c) provides the same guard and selects the redirect status for you.
+
+## Hono 4 and Hono 5
+
+Void works with Hono 4, from 4.13.26, and with Hono 5, from 5.0.3. Void uses the copy of Hono your app installs, so the `c` in a Void handler is the context that `hono/*` helpers expect.
+
+If TypeScript rejects a call such as `getCookie(c)` with an error that names both `CloudContext` and `Context`, your app has two copies of Hono. List them:
+
+```bash
+npm ls hono
+```
+
+Install a Hono release from the ranges above so that one copy remains. With pnpm, run `pnpm dedupe` after going back from Hono 5 to Hono 4.
+
+### Move an app to Hono 5
+
+Update Void first. Older releases of Void depend on Hono 4 and would install a second copy next to your Hono 5.
+
+```bash
+npm install -D void@latest
+npm install hono@5
+```
+
+Hono's [migration guide](https://github.com/honojs/hono/blob/main/docs/MIGRATION.md) lists what changed. In a Void app, check these first:
+
+- `c.req.json()` returns `unknown`. Pass the type, as in `c.req.json<{ name: string }>()`, or validate the body with [`defineHandler.withValidator()`](../guide/server-routing.md#validation).
+- In [global middleware](../guide/server-routing.md#global-middleware), `c.req.param()` no longer returns the route's params after `await next()`. Read them in the handler or in [directory middleware](../guide/server-routing.md#directory-middleware).
+- Signed cookies that your app set under Hono 4 fail verification. `getSignedCookie()` returns `false` for one until your app sets it again.
+
+Hono 5 has a `defineHandler()` of its own in `hono/handler`. Keep importing `defineHandler` and `defineMiddleware` from `void`: the [typed fetch client](../guide/typed-fetch.md) and page props take their types from Void's.

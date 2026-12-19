@@ -21,6 +21,7 @@ import {
   searchWithoutActionKey,
   searchWithoutPreservedQuery,
 } from '../../pages/action-key.ts';
+import { replaceContextMethod } from '../../pages/context-method.ts';
 import { logPageError } from '../../pages/page-error-log.ts';
 import { pagesRedirectResponse } from '../../pages/redirect.ts';
 import { installRequestKindDefaults } from '../../pages/request-kind.ts';
@@ -290,7 +291,7 @@ export function createRoutingRuntime(
       });
     }
     const header = c.header.bind(c);
-    c.header = (...args) => {
+    replaceContextMethod(c, 'header', (...args) => {
       const before = c.finalized ? c.res : undefined;
       header(...args);
       if (before && c.res !== before) {
@@ -299,7 +300,7 @@ export function createRoutingRuntime(
           markOrigin(c, c.res, origin);
         }
       }
-    };
+    });
   };
   const warnedPatterns = new Set<string>();
   const requestContext = new AsyncLocalStorage<RequestContextStore>();
@@ -440,14 +441,14 @@ export function createRoutingRuntime(
       intentionalNotFoundRequests.delete(c.req.raw);
       const notFound = c.notFound.bind(c);
       // Hono calls its fallback directly when the router runs out of handlers.
-      c.notFound = () => {
+      replaceContextMethod(c, 'notFound', () => {
         explicitNotFound.add(c);
         try {
           return notFound();
         } finally {
           explicitNotFound.delete(c);
         }
-      };
+      });
     }
     if (options.managedDispatch && !originalUrls.has(c.req.raw)) {
       const original = c.req.raw.headers.get('X-Void-Original-URL');
@@ -485,7 +486,7 @@ export function createRoutingRuntime(
       return dispatch(request, c, `c.rewrite -> ${path} (middleware)`);
     };
     const redirect = context.redirect.bind(context);
-    c.redirect = (destination, status) => {
+    replaceContextMethod(c, 'redirect', (destination, status) => {
       const location = toUrlString(destination);
       // A named action still places its key and keeps the page query. Every
       // other code redirect sends the location it was given. routing.redirects
@@ -494,7 +495,7 @@ export function createRoutingRuntime(
         return redirect(redirectLocation(c.req.raw, location, status), status);
       }
       return redirect(location, status);
-    };
+    });
     c.originalUrl = () => originalUrls.get(c.req.raw) ?? null;
     c.isRewritten = () => originalUrls.has(c.req.raw);
     installRequestKindDefaults(c);
@@ -571,7 +572,7 @@ export function createRoutingRuntime(
             throw error;
           }
           c.error = error;
-          c.notFound = originalNotFound;
+          replaceContextMethod(c, 'notFound', originalNotFound);
           try {
             const response = await onError(error, c);
             if (response.status === 404 && guardErrors.get(c) !== error && !originOf(c, response)) {
@@ -579,13 +580,13 @@ export function createRoutingRuntime(
             }
             c.res = response;
           } finally {
-            c.notFound = denyNotFound;
+            replaceContextMethod(c, 'notFound', denyNotFound);
           }
         };
         const run = async (index: number): Promise<void> => {
           const entry = guards[index];
           if (!entry) {
-            c.notFound = originalNotFound;
+            replaceContextMethod(c, 'notFound', originalNotFound);
             try {
               const result = await terminal(c);
               const response = c.finalized ? c.res : result;
@@ -596,7 +597,7 @@ export function createRoutingRuntime(
                 c.res = response;
               }
             } finally {
-              c.notFound = denyNotFound;
+              replaceContextMethod(c, 'notFound', denyNotFound);
             }
             return;
           }
@@ -641,13 +642,13 @@ export function createRoutingRuntime(
             throw error;
           }
         };
-        c.notFound = denyNotFound;
+        const restoreNotFound = replaceContextMethod(c, 'notFound', denyNotFound);
         try {
           await run(0);
           guardErrors.delete(c);
           return c.res;
         } finally {
-          c.notFound = originalNotFound;
+          restoreNotFound();
         }
       };
     },

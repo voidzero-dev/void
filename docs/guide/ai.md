@@ -43,7 +43,7 @@ import { defineHandler } from 'void';
 import { ai } from 'void/ai';
 
 export const POST = defineHandler(async (c) => {
-  const { prompt } = await c.req.json();
+  const { prompt } = await c.req.json<{ prompt: string }>();
 
   const result = await ai.run('@cf/meta/llama-3.3-70b-instruct-fp8-fast', {
     messages: [{ role: 'user', content: prompt }],
@@ -65,7 +65,7 @@ import { defineHandler } from 'void';
 import { ai } from 'void/ai';
 
 export const POST = defineHandler(async (c) => {
-  const { prompt } = await c.req.json();
+  const { prompt } = await c.req.json<{ prompt: string }>();
 
   return ai.stream('@cf/meta/llama-3.3-70b-instruct-fp8-fast', {
     messages: [{ role: 'user', content: prompt }],
@@ -130,7 +130,7 @@ import { ai } from 'void/ai';
 import { UsageLimit } from 'void/limits';
 
 export const POST = defineHandler(async (c) => {
-  const { prompt } = await c.req.json();
+  const { prompt } = await c.req.json<{ prompt: string }>();
   try {
     const result = await ai.run('@cf/meta/llama-3.3-70b-instruct-fp8-fast', {
       messages: [{ role: 'user', content: prompt }],
@@ -197,7 +197,7 @@ import { defineHandler } from 'void';
 import { ai } from 'void/ai';
 
 export const POST = defineHandler(async (c) => {
-  const { prompt } = await c.req.json();
+  const { prompt } = await c.req.json<{ prompt: string }>();
 
   return ai.provider('openai').fetch('/chat/completions', {
     body: {
@@ -248,7 +248,7 @@ Use `ai.run()` or `ai.image()` for Cloudflare-native image models:
 
 ```ts
 export const POST = defineHandler(async (c) => {
-  const { prompt } = await c.req.json();
+  const { prompt } = await c.req.json<{ prompt: string }>();
   return ai.image('@cf/black-forest-labs/flux-1-schnell', { prompt });
 });
 ```
@@ -257,7 +257,7 @@ Use `ai.provider().fetch()` for provider-native image APIs. Match the [provider'
 
 ```ts
 export const POST = defineHandler(async (c) => {
-  const { prompt } = await c.req.json();
+  const { prompt } = await c.req.json<{ prompt: string }>();
 
   return ai.provider('openai').fetch('/images/generations', {
     body: {
