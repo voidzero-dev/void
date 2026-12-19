@@ -910,7 +910,7 @@ describe('readConfig migration errors', () => {
 
 describe('readConfig target', () => {
   it('accepts valid target values', async () => {
-    for (const target of ['cloudflare', 'node', 'bun', 'deno']) {
+    for (const target of ['cloudflare', 'node', 'bun', 'deno', 'workerd']) {
       await setup(JSON.stringify({ target }));
       const config = readConfig(tmpDir);
       expect(config.target).toBe(target);
@@ -920,7 +920,9 @@ describe('readConfig target', () => {
 
   it('rejects invalid target value', async () => {
     await setup(JSON.stringify({ target: 'lambda' }));
-    expect(() => readConfig(tmpDir)).toThrow('"target" in void.json must be one of');
+    expect(() => readConfig(tmpDir)).toThrow(
+      '"target" in void.json must be one of: cloudflare, node, bun, deno, workerd.',
+    );
     await cleanup();
   });
 
@@ -930,6 +932,8 @@ describe('readConfig target', () => {
     expect(isNodeTarget('deno')).toBe(true);
     expect(isNodeTarget(undefined)).toBe(false);
     expect(isNodeTarget('cloudflare')).toBe(false);
+    // workerd runs the Worker of the Cloudflare build.
+    expect(isNodeTarget('workerd')).toBe(false);
   });
 });
 

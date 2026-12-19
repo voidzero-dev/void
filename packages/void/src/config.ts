@@ -237,7 +237,7 @@ export type CloudflareConfig = Record<string, unknown> & {
 export type VoidConfig = {
   storage?: StorageConfig | undefined;
   sourceDir?: string | undefined;
-  target?: 'cloudflare' | 'node' | 'bun' | 'deno' | undefined;
+  target?: 'cloudflare' | 'node' | 'bun' | 'deno' | 'workerd' | undefined;
   output?: 'server' | 'static' | undefined;
   /** Write Brotli and gzip copies of built client assets and serve them. Applies to Node.js and Bun targets. Omitted means on; `false` turns it off. */
   precompress?: boolean | undefined;
@@ -262,7 +262,7 @@ export type VoidConfig = {
 
 const CONFIG_FILE = 'void.json';
 
-const VALID_TARGETS = new Set(['cloudflare', 'node', 'bun', 'deno']);
+const VALID_TARGETS = new Set(['cloudflare', 'node', 'bun', 'deno', 'workerd']);
 const VALID_APP_TYPES = new Set(['spa', 'static', 'void', 'framework']);
 const VALID_OUTPUTS = new Set(['server', 'static']);
 /**
@@ -543,7 +543,7 @@ function validateConfigObject(obj: unknown): VoidConfig {
   if (obj.target !== undefined) {
     if (typeof obj.target !== 'string' || !VALID_TARGETS.has(obj.target)) {
       throw new Error(
-        `config: "target" in ${CONFIG_FILE} must be one of: cloudflare, node, bun, deno.`,
+        `config: "target" in ${CONFIG_FILE} must be one of: cloudflare, node, bun, deno, workerd.`,
       );
     }
   }
@@ -1204,7 +1204,10 @@ export function precompressesAssets(config: Pick<VoidConfig, 'target' | 'precomp
   return (config.target === 'node' || config.target === 'bun') && config.precompress !== false;
 }
 
-/** Returns true if the target is a non-Cloudflare runtime (Node.js, Bun, Deno). */
+/**
+ * Returns true if the target is a non-Cloudflare runtime (Node.js, Bun, Deno). `workerd` is not
+ * one: it runs the Worker that the Cloudflare build produces.
+ */
 export function isNodeTarget(target: VoidConfig['target']): boolean {
   return target === 'node' || target === 'bun' || target === 'deno';
 }

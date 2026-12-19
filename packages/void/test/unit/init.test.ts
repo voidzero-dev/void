@@ -115,6 +115,28 @@ it('pins compatibility date in the lock without rewriting authored TypeScript', 
   }
 });
 
+it.each([
+  ['workerd', true],
+  ['node', false],
+] as const)('pins the compatibility date for target %s: %s', async (target, pinned) => {
+  const root = await mkdtemp(join(tmpdir(), 'void-init-target-'));
+  try {
+    await writeFile(
+      join(root, 'void.config.ts'),
+      `import { defineConfig } from 'void/config';\nexport default defineConfig({ target: '${target}', remote: process.env.REMOTE === '1' });\n`,
+    );
+    ensureVoidWorkerCompatibilityDate(root, new InitReport());
+    // workerd runs the Worker of the Cloudflare build, which needs a date. Node.js has no Worker.
+    expect(await pathExists(join(root, 'void.lock.json'))).toBe(pinned);
+    if (pinned) {
+      const lock = JSON.parse(await readFile(join(root, 'void.lock.json'), 'utf8'));
+      expect(lock.resolved.compatibility_date).toBe(LATEST_KNOWN_COMPAT_DATE);
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 it('keeps an existing typed Astro adapter with dynamic options during targeted init', async () => {
   const root = await mkdtemp(join(tmpdir(), 'void-init-typed-astro-'));
   const adapter =

@@ -75,6 +75,14 @@ describe('custom Cloudflare binding types', () => {
     expect(await pathExists(join(root, '.void/bindings.d.ts'))).toBe(false);
   });
 
+  it('generates types for target workerd, which runs the Cloudflare build', () => {
+    const dts = generateBindingTypes({
+      target: 'workerd',
+      cloudflare: { kv_namespaces: [{ binding: 'CACHE' }] },
+    });
+    expect(dts).toContain('"CACHE": KVNamespace;');
+  });
+
   it('includes types in the project config and removes stale types when bindings disappear', async () => {
     const root = await mkdtemp(join(tmpdir(), 'void-binding-types-'));
     roots.push(root);
