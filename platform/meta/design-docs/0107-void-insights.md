@@ -27,6 +27,38 @@ Tier 2 lets owners save their own SQL ("custom reports").
 - 5 refresh tiers exactly: 5m, 15m, 30m, 1h, 1d. Days are UTC.
 - The scheduler never takes from the 300 user window or the deploy and background share.
 
+## Why rollups, and why REST
+
+Viewers never query AE. A page view reads Postgres, so viewers and ranges add no AE calls.
+
+| Reading AE live on each page view                                                                     | Rollups in Postgres                                                                        |
+| ----------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| AE calls grow with viewers × reports × ranges, on the 1,200 per 5 min API limit that deploys also use | A fixed number of AE calls per shard per day: about 460 hosted, about 250 self-hosted      |
+| A 30- or 90-day query on a busy project is sampled at read time, so numbers can move between reloads  | Each window is read once while it is small, and a shard splits when `x-abr-multiplier` > 1 |
+| AE keeps 3 months                                                                                     | 1d totals keep 91 days by default, up to 181                                               |
+
+The Analytics SQL binding (`env.ANALYTICS_SQL.query()`, Wrangler 4.145.0 or later) would
+change only how the scheduler reads AE: no API token and no HTTP call. Viewers would still
+read Postgres. The binding was planned as an optional last phase (Phase 9) and cut to keep
+this change smaller, before check 9 measured it. REST stays until a test-account run settles
+these:
+
+- Read-time sampling. The binding returns `data`, `rows` and `statistics` (`elapsed_ms`,
+  `rows_read`, `bytes_read`) and no response headers. The scheduler splits a shard when
+  `x-abr-multiplier` > 1. Through the binding it could not see that, and would fold sampled
+  counts.
+- Limits. Cloudflare names request-rate, concurrency, queue and execution-time limits for the
+  SQL API but publishes no numbers. No page says whether the binding shares the 1,200 per
+  5 min API limit.
+- Dialect. The binding goes through the SQL API, not the AE SQL endpoint. Tables are named
+  `events.analyticsEngine."<dataset>"` and `FORMAT` is refused. Every builder would change,
+  and the Tier 2 rules in "AE SQL rules found live" would need checking again.
+- Scope. The binding reads the whole account, as the API token does, so it adds no tenant
+  isolation.
+
+Move the scheduler to the binding once a run finds a sampling signal and limits at or above
+the 150-per-5-min scheduled share.
+
 ## Architecture
 
 ```
@@ -69,7 +101,7 @@ Query families, each one cross-project query per shard:
 | D3  | Tiers: CORE 5m hosted / 15m self-hosted; D5 30m / 1h; SETTLE + D1-D5 hourly as one per-shard bundle in 10 slots (hh+1:02 … :47); new projects D1-D4 every 15 min for 2 h; deploy boost D5 at 15m for 2 h. |
 | D4  | SETTLE re-reads each closed hour at hour grain. 5m rows self-correct through the CORE overlap.                                                                                                            |
 | D5  | p50/p95 from `quantileExactWeighted` per bucket; a geometric histogram for merged points, marked ≈. Bins: see Phase 0 check 3.                                                                            |
-| D6  | Read channel: REST with a new ReadKind `scheduled`, 150 per 5 min, in the same counter DO. The Analytics SQL binding is out of scope.                                                                     |
+| D6  | Read channel: REST with a new ReadKind `scheduled`, 150 per 5 min, in the same counter DO. Not the Analytics SQL binding yet: see "Why rollups, and why REST".                                            |
 | D7  | Host: one SQLite DO with alarms, no new cron, no queue. The hourly cron pokes it as a backstop. `*/2` stays Postgres-free.                                                                                |
 | D8  | Shards start at 1 (no project filter), split on a query-limit 429 or a too-large answer, and merge back after 7 quiet days, up to the count the slowest plan fits. Key: blob1 range (Phase 0 check 1).    |
 | D9  | Insights tiers are the same for every plan. Plans gate only the deploy boost and Tier 2.                                                                                                                  |
@@ -111,7 +143,7 @@ runs checks 2 and 4 read-only on staging with the shipped CORE and DIMS queries 
 | Ratelimit backoff      | Fixed per-tick cap (scheduled window / 2 = 75). The `Ratelimit` header is present but its remaining count does not track the 5-min window. The admin meter shows the last header. |
 | Alarm lag and overlap  | Keep the alarm at boundary + 2 min and the 10-min CORE overlap.                                                                                                                   |
 | Visit-flag host source | The request host, as `referrerHost()` does today. The routing entry has no host list. Moving between a project's own hosts counts as a new visit; documented.                     |
-| Analytics SQL binding  | Out of scope (Phase 9 dropped). REST only.                                                                                                                                        |
+| Analytics SQL binding  | REST for now. Reasons in "Why rollups, and why REST".                                                                                                                             |
 
 ### Per check
 
@@ -233,7 +265,8 @@ columns: 3.4 MiB / 5k rows 25 ms; 13.8 MiB / 20k rows 72 ms; 41.5 MiB / 60k rows
 Memory, not CPU, is the limit. Decision: no queue; read each answer with a 16 MiB bound and
 split the shard above it.
 
-**9. Analytics SQL binding.** Out of scope; not checked.
+**9. Analytics SQL binding.** Not measured. "Why rollups, and why REST" lists what a
+test-account run must show before the scheduler moves to it.
 
 **10. Does the routing entry carry the project's host list?** No. `RoutingEntry`
 ([routing-records.ts](../../packages/api/src/routing-records.ts)) has `projectId`, `version`,
