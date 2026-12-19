@@ -1,5 +1,4 @@
 import { describe, expect, it, vi } from 'vite-plus/test';
-import { revokedAssetsPrefix } from '../../src/asset-inventory.ts';
 import { deleteProjectAssets } from '../../src/assets.ts';
 import {
   readRecentAssetDeployments,
@@ -19,7 +18,7 @@ describe('recent asset deployments', () => {
   });
 
   it('removes the markers of removed assets with the project', async () => {
-    const marker = `${revokedAssetsPrefix('proj-1')}${'a'.repeat(32)}`;
+    const marker = `revoked-assets/proj-1/${'a'.repeat(32)}`;
     const bucket = {
       delete: vi.fn(async () => {}),
       list: async ({ prefix }: R2ListOptions) => ({

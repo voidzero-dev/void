@@ -220,7 +220,13 @@ export type WorkerFetchOptions = {
   /** Authored/generated version metadata binding used to prove the served native version. */
   versionMetadataBinding?: string;
   remoteEnv?: (env: RuntimeEnvironment) => RuntimeEnvironment;
-  internalRoute: (request: Request, pathname: string) => Promise<Response | null>;
+  /** Answers every `/__void` path the entry doesn't, so the app never sees a platform call. */
+  internalRoute: (
+    request: Request,
+    pathname: string,
+    env: RuntimeEnvironment,
+    ctx: ExecutionContext,
+  ) => Promise<Response>;
   collectPrerenderPaths: (
     request: Request,
     env: RuntimeEnvironment,
@@ -316,11 +322,9 @@ export function createWorkerFetch(
           if (discovery) {
             return prerenderPathsResponse(() => options.collectPrerenderPaths(request, env, ctx));
           }
+          const userEnv = options.filterBindings(env);
           if (isVoidInternalPath(getPath(request))) {
-            const internal = await options.internalRoute(request, url.pathname);
-            if (internal) {
-              return internal;
-            }
+            return options.internalRoute(request, url.pathname, userEnv, ctx);
           }
           // After the Void endpoints that tools and the platform call above, and
           // before ISR, so a cached page is never served over HTTP. The
@@ -331,7 +335,6 @@ export function createWorkerFetch(
               return redirect;
             }
           }
-          const userEnv = options.filterBindings(env);
           const render = async (req: Request): Promise<Response> =>
             options.assets(req, env, await options.app.fetch(req, userEnv, ctx));
           if (

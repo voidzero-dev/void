@@ -1,4 +1,5 @@
 import { Buffer } from 'node:buffer';
+import { createHash } from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
 import {
   afterAll,
@@ -11,6 +12,10 @@ import {
   vi,
 } from 'vite-plus/test';
 import type { Env as DispatchEnv } from '../../../dispatch/src/env.ts';
+import {
+  collectAssetSegments,
+  ensureAssetLocationsBackfilled,
+} from '../../src/asset-segments/lifecycle.ts';
 import { computeAssetHash, KV_THRESHOLD } from '../../src/assets.ts';
 import { getDeployment, getProject } from '../../src/db.ts';
 import { app } from '../../src/index.ts';
@@ -286,6 +291,106 @@ async function assertMigrated(id: string, projectId: string, entries: Array<Asse
 }
 
 describe('operator deployment asset migration', () => {
+  /** Old CLI: presign `entry` through `upload-urls`, upload it, and never deploy. */
+  async function abandonUpload(projectId: string, entry: Asset) {
+    const urls = await app.fetch(
+      new Request(`http://localhost/projects/${projectId}/deploy/upload-urls`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${owner.jwt}`,
+          'Content-Type': 'application/json',
+          'X-Void-CLI-Version': '0.8.3',
+        },
+        body: JSON.stringify({
+          assets: [
+            {
+              blake3: entry.hash,
+              md5: createHash('md5').update(new Uint8Array(entry.bytes)).digest('hex'),
+              size: entry.size,
+              contentType: 'text/html; charset=utf-8',
+            },
+          ],
+        }),
+      }),
+      env,
+    );
+    expect(urls.status, await urls.clone().text()).toBe(200);
+    await env.STATIC_ASSETS_R2.put(`assets/${projectId}/${entry.hash}`, entry.bytes, {
+      httpMetadata: { contentType: 'text/html; charset=utf-8' },
+    });
+  }
+
+  test('keeps serving an abandoned upload when GC runs while the page is copied', async () => {
+    const entry = asset('/index.html', 'Existing KV app', 'kv');
+    const { project, deployment } = await fixture([entry]);
+    await env.STATIC_ASSETS.put(`assets/${project.id}/${entry.hash}`, entry.bytes);
+    await ensureAssetLocationsBackfilled(env, env.db, project.id);
+    await abandonUpload(project.id, entry);
+    await env.db.execute(
+      sql`UPDATE asset_segments SET expires_at = now() - interval '1 hour' WHERE project_id = ${project.id}`,
+    );
+    const plan = await preview(deployment.id);
+    // GC runs right after the page reads the abandoned object back.
+    const get = vi.mocked(env.STATIC_ASSETS_R2.get) as unknown as {
+      getMockImplementation(): (key: string, options?: unknown) => Promise<unknown>;
+      mockImplementation(fn: (key: string, options?: unknown) => Promise<unknown>): void;
+    };
+    const read = get.getMockImplementation();
+    let collected = false;
+    get.mockImplementation(async (key, options) => {
+      const object = await read(key, options);
+      if (!collected && key === `assets/${project.id}/${entry.hash}`) {
+        collected = true;
+        await collectAssetSegments(env, env.db, project.id);
+      }
+      return object;
+    });
+
+    const response = await request(deployment.id, { dryRun: false, expected: plan.expected });
+
+    expect(collected).toBe(true);
+    expect(response.status, await response.clone().text()).toBe(200);
+    await serveAsset(project, entry);
+  });
+
+  test('keeps serving an object it reused from an abandoned upload after GC', async () => {
+    const entry = asset('/index.html', 'Existing KV app', 'kv');
+    const { project, deployment } = await fixture([entry]);
+    await env.STATIC_ASSETS.put(`assets/${project.id}/${entry.hash}`, entry.bytes);
+    await ensureAssetLocationsBackfilled(env, env.db, project.id);
+    // An older CLI uploads the same file and never finishes its deploy.
+    await abandonUpload(project.id, entry);
+
+    const response = await apply(deployment.id);
+    expect(response.status, await response.clone().text()).toBe(200);
+    expect(await response.json()).toMatchObject({ copied: 0, complete: true });
+    // The upload's protection runs out, and GC runs.
+    await env.db.execute(
+      sql`UPDATE asset_segments SET expires_at = now() - interval '1 hour' WHERE project_id = ${project.id}`,
+    );
+    await collectAssetSegments(env, env.db, project.id);
+
+    expect(await env.STATIC_ASSETS_R2.head(`assets/${project.id}/${entry.hash}`)).not.toBeNull();
+    await serveAsset(project, entry);
+  });
+
+  test('keeps serving a Void 0.22 R2 deployment after an abandoned upload of its file expires', async () => {
+    const entry = asset('/index.html', 'Existing R2 app', 'r2');
+    const { project } = await fixture([entry]);
+    await env.STATIC_ASSETS_R2.put(`assets/${project.id}/${entry.hash}`, entry.bytes, {
+      httpMetadata: { contentType: 'text/html; charset=utf-8' },
+    });
+    await ensureAssetLocationsBackfilled(env, env.db, project.id);
+    // An older CLI asks to upload the same file again and never deploys.
+    await abandonUpload(project.id, entry);
+    await env.db.execute(
+      sql`UPDATE asset_segments SET expires_at = now() - interval '1 hour' WHERE project_id = ${project.id}`,
+    );
+    await collectAssetSegments(env, env.db, project.id);
+
+    await serveAsset(project, entry);
+  });
+
   test.each(['scoped', 'unscoped'] as const)(
     'copies %s KV assets without changing routing, active identity, or source',
     async (source) => {
@@ -740,12 +845,25 @@ describe('operator deployment asset migration', () => {
     const entry = asset('/index.html', 'Verified app survives failed database commit', 'kv');
     const { project, deployment } = await fixture([entry]);
     await env.STATIC_ASSETS.put(`assets/${entry.hash}`, entry.bytes);
+    // An older CLI uploaded the same file and never deployed, so GC has a row
+    // for the key the page copies to. Only the deployment's listing keeps it.
+    await abandonUpload(project.id, entry);
     const plan = await preview(deployment.id);
+    // Only the transaction that publishes to KV fails to commit.
+    const put = env.ROUTING.put.bind(env.ROUTING);
+    let published = false;
+    vi.spyOn(env.ROUTING, 'put').mockImplementation(async (...args) => {
+      published = true;
+      return put(...args);
+    });
     const transaction = env.db.transaction.bind(env.db);
     const failedCommit = vi.spyOn(env.db, 'transaction').mockImplementation(async (callback) =>
       transaction(async (tx) => {
-        await callback(tx);
-        throw new Error('Database transaction cannot commit');
+        const result = await callback(tx);
+        if (published) {
+          throw new Error('Database transaction cannot commit');
+        }
+        return result;
       }),
     );
     const response = await request(deployment.id, { dryRun: false, expected: plan.expected });
@@ -758,6 +876,12 @@ describe('operator deployment asset migration', () => {
       [entry.path]: `!${entry.hash}`,
     });
     expect(await env.STATIC_ASSETS.get(`assets/${entry.hash}`, 'arrayBuffer')).toEqual(entry.bytes);
+    // KV already serves the R2 object. GC runs after the upload's protection runs out.
+    await env.db.execute(
+      sql`UPDATE asset_segments SET expires_at = now() - interval '1 hour' WHERE project_id = ${project.id}`,
+    );
+    await collectAssetSegments(env, env.db, project.id);
+    await serveAsset(project, entry);
     const retry = await apply(deployment.id);
     expect(retry.status, await retry.clone().text()).toBe(200);
     await assertMigrated(deployment.id, project.id, [entry]);
@@ -982,6 +1106,29 @@ describe('operator asset migration inventory', () => {
       });
     },
   );
+
+  test('leaves out a deployment with an asset index and refuses to migrate it', async () => {
+    const legacy = await fixture([asset('/index.html', 'Legacy KV app', 'kv')]);
+    // Deployments since asset segments record an index and no asset_hashes.
+    const indexed = await fixture([]);
+    await env.db
+      .update(deployments)
+      .set({ asset_hashes: null, asset_index: 'a'.repeat(64), asset_count: 1, asset_bytes: 13 })
+      .where(eq(deployments.id, indexed.deployment.id));
+
+    const response = await inventory();
+    expect(response.status, await response.clone().text()).toBe(200);
+    const body = await response.json<{
+      deployments: Array<{ id: string }>;
+      pagination: { total: number };
+    }>();
+    expect(body.deployments.map(({ id }) => id)).toEqual([legacy.deployment.id]);
+    expect(body.pagination.total).toBe(1);
+
+    const refused = await request(indexed.deployment.id, { dryRun: true });
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toMatchObject({ error: 'already_migrated' });
+  });
 
   test('reports a missing serving route even when durable R2 placement was already marked', async () => {
     const entry = asset('/index.html', 'The serving route still needs restoring', 'r2');

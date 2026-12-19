@@ -30,7 +30,7 @@ function bypassFacts(overrides: Partial<AssetWorkerBypassFacts>): AssetWorkerByp
     runWorkerFirst: ['/**'],
     notFoundHandling: 'none',
     base: '/',
-    hasMiddleware: false,
+    hasUnscopedMiddleware: false,
     authEnabled: false,
     liveEnabled: false,
     alwaysUseHttps: false,
