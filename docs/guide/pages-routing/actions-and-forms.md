@@ -245,6 +245,168 @@ await action('/users/[id]?update', {
 
 In React, set `preserveScroll` in the third argument to `useForm()`. In Vue, Svelte, and Solid, pass it to the submit method, such as `form.post({ preserveScroll: false })`.
 
+## Ask before leaving {#confirm-leave}
+
+Someone writes a long talk proposal, then presses Back before saving. Call `useConfirmLeave()` with `form.hasChanges`, and show your own question while `asking` is true:
+
+::: code-group
+
+```tsx [React]
+// pages/proposals/new.tsx
+import { Form, useConfirmLeave, useForm } from '@void/react';
+
+export default function NewProposal() {
+  const form = useForm('/proposals/new', { title: '' });
+  const leaving = useConfirmLeave(form.hasChanges);
+
+  return (
+    <>
+      <Form form={form}>
+        <input value={form.data.title} onChange={(e) => form.setData('title', e.target.value)} />
+        <button disabled={form.pending}>Save</button>
+      </Form>
+
+      {leaving.asking && (
+        <dialog ref={(dialog) => dialog?.showModal()} onClose={leaving.stay}>
+          <form method="dialog">
+            <p>Leave without saving?</p>
+            <button>Keep editing</button>
+            <button type="button" onClick={leaving.leave}>
+              Leave
+            </button>
+          </form>
+        </dialog>
+      )}
+    </>
+  );
+}
+```
+
+```vue [Vue]
+<!-- pages/proposals/new.vue -->
+<script setup lang="ts">
+import { Form, useConfirmLeave, useForm } from '@void/vue';
+
+const form = useForm('/proposals/new', { title: '' });
+const leaving = useConfirmLeave(() => form.hasChanges);
+</script>
+
+<template>
+  <Form :form="form">
+    <input v-model="form.data.title" />
+    <button :disabled="form.pending">Save</button>
+  </Form>
+
+  <dialog
+    v-if="leaving.asking"
+    :ref="(el) => (el as HTMLDialogElement | null)?.showModal()"
+    @close="leaving.stay"
+  >
+    <form method="dialog">
+      <p>Leave without saving?</p>
+      <button>Keep editing</button>
+      <button type="button" @click="leaving.leave">Leave</button>
+    </form>
+  </dialog>
+</template>
+```
+
+```svelte [Svelte]
+<!-- pages/proposals/new.svelte -->
+<script lang="ts">
+  import { Form, useConfirmLeave, useForm } from '@void/svelte';
+
+  const form = useForm('/proposals/new', { title: '' });
+  const leaving = useConfirmLeave(() => form.hasChanges);
+</script>
+
+<Form {form}>
+  <input bind:value={form.data.title} />
+  <button disabled={form.pending}>Save</button>
+</Form>
+
+{#if leaving.asking}
+  <dialog {@attach (dialog) => dialog.showModal()} onclose={leaving.stay}>
+    <form method="dialog">
+      <p>Leave without saving?</p>
+      <button>Keep editing</button>
+      <button type="button" onclick={leaving.leave}>Leave</button>
+    </form>
+  </dialog>
+{/if}
+```
+
+```tsx [Solid]
+// pages/proposals/new.tsx
+import { Form, useConfirmLeave, useForm } from '@void/solid';
+import { Show } from 'solid-js';
+
+export default function NewProposal() {
+  const form = useForm('/proposals/new', { title: '' });
+  const leaving = useConfirmLeave(() => form.hasChanges);
+
+  return (
+    <>
+      <Form form={form}>
+        <input value={form.data.title} onInput={(e) => form.setData('title', e.target.value)} />
+        <button disabled={form.pending}>Save</button>
+      </Form>
+
+      <Show when={leaving.asking}>
+        <dialog ref={(dialog) => queueMicrotask(() => dialog.showModal())} onClose={leaving.stay}>
+          <form method="dialog">
+            <p>Leave without saving?</p>
+            <button>Keep editing</button>
+            <button type="button" onClick={leaving.leave}>
+              Leave
+            </button>
+          </form>
+        </dialog>
+      </Show>
+    </>
+  );
+}
+```
+
+:::
+
+Type a title and press Back. The dialog opens over the form. **Keep editing** leaves the text, scroll position, and address as they were. **Leave** goes to the page you asked for, and Forward still works.
+
+You can pass any condition, such as an upload in progress. React takes the value. Vue, Svelte, and Solid take a function, so they can read the latest one.
+
+### When Void asks
+
+Void asks before anything replaces the page: a `Link`, `router.visit()`, Back, Forward, or a `router.refresh()` that redirects to sign-in. It doesn't ask when:
+
+- **The page stays.** Hash links, query changes, and refreshes keep the text on screen. A visit with `preserveState: false` starts the page over, so it asks.
+- **You submit with `useForm` or `action()`.** That includes the redirect after saving. A `Link` or `router.visit()` with another method, such as a sign-out, asks before it sends the request.
+
+If your app saves another way and then navigates, skip the question for that visit:
+
+```ts
+await saveDraft(form.data);
+await router.visit('/proposals', { confirmLeave: false });
+```
+
+In React, do the same for a visit inside `onSuccess`, which runs before `form.hasChanges` updates.
+
+If someone tries to leave another way while your question is open, it stays open and **Leave** goes to the latest destination. When two components on the page have changes, each asks in turn. To ask once, pass both conditions to one call.
+
+Call `useConfirmLeave()` in the page. A layout stays mounted between pages, but it would still ask on each one.
+
+### What Void can't stop
+
+- **Closing or reloading the tab, or following a plain `<a>`:** the browser asks in its own words, and only if the visitor has clicked or typed on the page.
+- **Safari on a Mac:** a plain `<a>` to another site can leave without asking. Use `Link`, which shows your question.
+- **iPhone and iPad:** the browser never asks. Your question still appears for links, Back, and Forward inside your app.
+- **Phones:** swiping the browser away closes the page without asking.
+- **[Island pages](./islands.md):** every navigation loads a new document, so only the browser's prompt appears.
+- **Text typed while a save redirects:** it isn't protected. Disable the fields while `form.pending` is true.
+
+When someone presses Back, the address bar can briefly show the previous page before your question appears. In Safari before 26.2 and Firefox before 147, Void can't stop Back to a history entry your app added with its own `history.pushState()`.
+
+If losing the text would hurt, save drafts as people type.
+
 ## Named Actions
 
 When a page needs multiple mutations, such as updating and deleting a user on the same page, export `actions` (plural) instead of `action`:
