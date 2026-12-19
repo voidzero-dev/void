@@ -846,6 +846,31 @@ describe('platform Cloudflare client', () => {
     expect(failure).toContain('Account → Artifacts → Write');
   });
 
+  it('checks Vectorize access only when it is enabled', async () => {
+    const probe = async (vectorize: boolean) => {
+      const requests: Array<string> = [];
+      const client = new PlatformCloudflareClient('token', {
+        fetcher: async (input) => {
+          const { pathname } = new URL(String(input));
+          requests.push(pathname);
+          return pathname.includes('/vectorize/')
+            ? Response.json({ success: false, errors: [] }, { status: 403 })
+            : Response.json({ success: true, result: [] });
+        },
+      });
+      const failure = await verifyPlatformRuntimeTokenPermissions(client, {
+        accountId: 'account',
+        applicationDomain: '',
+        customDomains: false,
+        vectorize,
+        zoneId: null,
+      }).then(() => '', String);
+      return { failure, asked: requests.some((path) => path.includes('/vectorize/')) };
+    };
+    expect(await probe(false)).toEqual({ failure: '', asked: false });
+    expect((await probe(true)).failure).toContain('Account → Vectorize → Write');
+  });
+
   it('checks AI Search access, and for a service token, only when it is enabled', async () => {
     const probe = async (aiSearch: boolean, tokens: () => Response) => {
       const requests: Array<string> = [];

@@ -1,4 +1,6 @@
+import { apiPath, ensureVectorizeIndex } from '@void/deploy-cloudflare/api';
 import type { DeployResource, R2LocationHint } from '@void/deploy-core';
+import { platformCloudflareApi } from '../cloudflare-client.ts';
 import { getProjectQueueName } from '../naming.ts';
 import type { Resource } from '../types.ts';
 import {
@@ -28,7 +30,7 @@ import type { WorkerBinding } from './provision.ts';
  */
 export type EnsuredResourceKind = Extract<
   Resource['type'],
-  'd1' | 'kv' | 'r2' | 'queue' | 'flagship' | 'artifacts' | 'ai-search'
+  'd1' | 'kv' | 'r2' | 'queue' | 'flagship' | 'artifacts' | 'ai-search' | 'vectorize'
 >;
 
 export type EnsuredDeployResources = {
@@ -81,6 +83,25 @@ const AI_SEARCH_RESOURCE = 'ai-search';
 /** `proj-a1b2c3d4e5f6`: Cloudflare allows 28 lowercase letters, digits and hyphens. */
 function aiSearchNamespaceName(projectId: string): string {
   return projectId.replace('_', '-');
+}
+
+function ensureProjectVectorizeIndex(
+  { accountId, apiToken }: CloudflareAccount,
+  indexName: string,
+  {
+    indexName: configuredName,
+    dimensions,
+    metric,
+    metadataIndexes,
+  }: EnsuredDeployResources['vectorize'],
+) {
+  return ensureVectorizeIndex(platformCloudflareApi(apiToken), accountId, {
+    indexName,
+    configuredName,
+    dimensions,
+    metric,
+    ...(metadataIndexes ? { metadataIndexes } : {}),
+  });
 }
 
 const byBindingName = (resource: { bindingName: string }) => resource.bindingName;
@@ -195,6 +216,30 @@ export const RESOURCE_DRIVERS: ResourceDriverTable = {
       type: 'ai_search_namespace',
       name: bindingName,
       namespace: row.cf_id,
+    }),
+  },
+  vectorize: {
+    // Keyed by the app's index name, so renaming the binding keeps the vectors.
+    rowName: (resource) => resource.indexName,
+    async create(provisioning, resourceName, resource) {
+      const { created } = await ensureProjectVectorizeIndex(provisioning, resourceName, resource);
+      return { id: resourceName, created };
+    },
+    lookup: null,
+    // Adds metadata indexes, and refuses new dimensions or another metric.
+    async reconcile(provisioning, cfId, resource) {
+      await ensureProjectVectorizeIndex(provisioning, cfId, resource);
+    },
+    async delete({ accountId, apiToken }, cfId) {
+      await platformCloudflareApi(apiToken).request(
+        'DELETE',
+        apiPath`/accounts/${accountId}/vectorize/v2/indexes/${cfId}`,
+      );
+    },
+    binding: (row, { bindingName }) => ({
+      type: 'vectorize',
+      name: bindingName,
+      index_name: row.cf_id,
     }),
   },
 };

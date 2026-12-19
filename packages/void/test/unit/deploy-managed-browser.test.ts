@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path';
 import { isWorkerManifestWithFlags, validateManifestShape } from '@void/deploy-core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { pathExists } from '../../../../test/path-exists.ts';
-import type { PlatformClient } from '../../src/cli/client.ts';
+import type { PlatformCapability, PlatformClient } from '../../src/cli/client.ts';
 import { runFrameworkDeploy } from '../../src/cli/deploy-managed-framework.ts';
 import { runFullDeploy } from '../../src/cli/deploy-managed-full.ts';
 import type { VoidConfig } from '../../src/config.ts';
@@ -506,10 +506,40 @@ describe.each(['void', 'framework'] as const)('managed %s deployment', (kind) =>
       'void platform upgrade --dynamic-workers',
       15,
     ],
-  ] as const)(
+    [
+      'Vectorize',
+      'vectorize',
+      {
+        vectorize: [
+          {
+            binding: 'PRODUCTS',
+            index_name: 'products',
+            dimensions: 768,
+            metric: 'cosine',
+            metadata_indexes: { category: 'string' },
+          },
+        ],
+      },
+      {
+        vectorize: [
+          {
+            name: 'PRODUCTS',
+            indexName: 'products',
+            dimensions: 768,
+            metric: 'cosine',
+            metadataIndexes: { category: 'string' },
+          },
+        ],
+      },
+      'void platform upgrade --vectorize',
+      16,
+    ],
+  ] satisfies ReadonlyArray<
+    [string, PlatformCapability, VoidConfig['cloudflare'], object, string, number]
+  >)(
     'sends %s only to a platform that enables it',
     async (_label, capability, cloudflare, bindings, upgrade, version) => {
-      const manifest = await deployedManifest(kind, { cloudflare: structuredClone(cloudflare) });
+      const manifest = await deployedManifest(kind, { cloudflare });
       expect(manifest).toMatchObject({ version, bindings });
       expect(validateManifestShape(manifest)).toBeNull();
       expect(requireCapability).toHaveBeenCalledExactlyOnceWith(capability, expect.any(String));
@@ -517,15 +547,26 @@ describe.each(['void', 'framework'] as const)('managed %s deployment', (kind) =>
       upload.mockClear();
       lackCapability(capability);
       await expect(
-        deployedManifest(
-          kind,
-          { cloudflare: structuredClone(cloudflare), inference: { build: buildMarker } },
-          undefined,
-          false,
-        ),
+        deployedManifest(kind, { cloudflare, inference: { build: buildMarker } }, undefined, false),
       ).rejects.toThrow(upgrade);
       expect(await pathExists(join(root, 'built'))).toBe(false);
       expect(upload).not.toHaveBeenCalled();
     },
   );
+});
+
+it('names what a Vectorize entry needs before a platform can create its index', async () => {
+  const deploy = (entry: object) =>
+    deployedManifest(
+      'void',
+      {
+        cloudflare: { vectorize: [{ binding: 'PRODUCTS', index_name: 'products', ...entry }] },
+        inference: { build: buildMarker },
+      },
+      undefined,
+      false,
+    );
+  await expect(deploy({})).rejects.toThrow('needs `dimensions` and `metric`');
+  await expect(deploy({ dimensions: 768 })).rejects.toThrow('`metric` must be "cosine"');
+  expect(await pathExists(join(root, 'built'))).toBe(false);
 });

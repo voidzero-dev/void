@@ -1104,6 +1104,7 @@ export async function runPlatformLifecycleCommand(commandArgs: PlatformArgs): Pr
             applicationDomain,
             credential,
             aiSearch: plan.deployment.capabilities.aiSearch === true,
+            vectorize: plan.deployment.capabilities.vectorize === true,
             artifacts: plan.deployment.capabilities.artifacts === true,
             customDomains: plan.deployment.capabilities.customDomains,
             ...(plan.deployment.capabilities.email && plan.deployment.emailSharedZoneId

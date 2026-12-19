@@ -1,0 +1,45 @@
+import { isRecord } from './is-record.ts';
+
+const METRICS = ['cosine', 'euclidean', 'dot-product'] as const;
+const METADATA_TYPES = ['string', 'number', 'boolean'] as const;
+const MIN_DIMENSIONS = 32;
+const MAX_DIMENSIONS = 1536;
+const MAX_METADATA_INDEXES = 10;
+
+/** What a Vectorize index is created with. Cloudflare fixes the first two for its lifetime. */
+export type VectorizeIndexSettings = {
+  dimensions: number;
+  metric: (typeof METRICS)[number];
+  /** Metadata properties that queries can filter by, with their types. */
+  metadataIndexes?: Record<string, (typeof METADATA_TYPES)[number]>;
+};
+
+/** Why Cloudflare could not create an index from these settings, or `undefined` when it can. */
+export function vectorizeSettingsProblem(
+  // oxlint-disable-next-line quality/no-unsafe-dictionary-type -- Reads settings before their shape is validated.
+  settings: Readonly<Record<keyof VectorizeIndexSettings, unknown>>,
+): string | undefined {
+  const { dimensions, metric, metadataIndexes } = settings;
+  if (
+    !Number.isInteger(dimensions) ||
+    Number(dimensions) < MIN_DIMENSIONS ||
+    Number(dimensions) > MAX_DIMENSIONS
+  ) {
+    return `\`dimensions\` must be a whole number from ${MIN_DIMENSIONS} to ${MAX_DIMENSIONS}`;
+  }
+  if (!METRICS.some((name) => name === metric)) {
+    return `\`metric\` must be ${METRICS.map((name) => `"${name}"`).join(', ')}`;
+  }
+  if (metadataIndexes === undefined) {
+    return undefined;
+  }
+  const properties = isRecord(metadataIndexes) ? Object.values(metadataIndexes) : undefined;
+  if (
+    !properties ||
+    properties.length > MAX_METADATA_INDEXES ||
+    !properties.every((type) => METADATA_TYPES.some((name) => name === type))
+  ) {
+    return `\`metadata_indexes\` must map at most ${MAX_METADATA_INDEXES} property names to ${METADATA_TYPES.map((name) => `"${name}"`).join(', ')}`;
+  }
+  return undefined;
+}

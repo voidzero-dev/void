@@ -1,0 +1,280 @@
+import { eq } from 'drizzle-orm';
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vite-plus/test';
+import app from '../../src/index.ts';
+import { resources } from '../../src/schema.ts';
+import {
+  clearTables,
+  createTestProject,
+  createTestUser,
+  mockCfApi,
+  readAllEvents,
+  setupEnv,
+  skipOrphanSweepDelay,
+  teardownEnv,
+} from './helpers.ts';
+import type { TestEnv } from './helpers.ts';
+
+let env: TestEnv;
+
+beforeAll(async () => {
+  env = await setupEnv();
+});
+
+afterAll(async () => {
+  await teardownEnv();
+});
+
+beforeEach(async () => {
+  skipOrphanSweepDelay();
+  await clearTables(env.db);
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+type FakeIndex = {
+  dimensions: number;
+  metric: string;
+  metadata: Map<string, string>;
+  deleted: boolean;
+};
+
+/**
+ * Cloudflare's Vectorize REST API for the routes the platform calls, with the answers it gives:
+ * 404 with code 3000 for a missing index, 410 with code 3005 for a deleted one, and a type name
+ * with a capital in the metadata index list.
+ */
+function fakeVectorizeApi() {
+  const indexes = new Map<string, FakeIndex>();
+  const calls: Array<string> = [];
+  const json = (result: unknown) =>
+    Response.json({ success: true, errors: [], messages: [], result });
+  const failure = (status: number, code: number, message: string) =>
+    Response.json({ success: false, errors: [{ code, message }], result: null }, { status });
+  const handle = (url: URL, method: string, body: unknown): Response => {
+    const [, path = ''] = url.pathname.split('/vectorize/v2/indexes');
+    calls.push(`${method} ${path}`);
+    const [, name, , action] = path.split('/');
+    const input = body ? (JSON.parse(String(body)) as Record<string, unknown>) : {};
+    if (name === undefined) {
+      const { dimensions, metric } = input.config as FakeIndex;
+      indexes.set(String(input.name), { dimensions, metric, metadata: new Map(), deleted: false });
+      return json(input);
+    }
+    const index = indexes.get(name);
+    if (!index) {
+      return failure(404, 3000, 'vectorize.index.not_found');
+    }
+    if (index.deleted) {
+      return failure(410, 3005, 'vectorize.index.deleted');
+    }
+    if (action === 'create') {
+      index.metadata.set(String(input.propertyName), String(input.indexType));
+      return json({ mutationId: 'm' });
+    }
+    if (action === 'list') {
+      return json({
+        metadataIndexes: [...index.metadata].map(([propertyName, type]) => ({
+          propertyName,
+          indexType: type[0].toUpperCase() + type.slice(1),
+        })),
+      });
+    }
+    if (method === 'DELETE') {
+      index.deleted = true;
+      return json(null);
+    }
+    return json({ name, config: { dimensions: index.dimensions, metric: index.metric } });
+  };
+  const cloudflare = mockCfApi();
+  const forward = globalThis.fetch;
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      return url.pathname.includes('/vectorize/')
+        ? handle(url, init?.method ?? 'GET', init?.body)
+        : forward(input, init);
+    }),
+  );
+  return { calls, cloudflare, indexes };
+}
+
+async function uploadedIndexes(cloudflare: ReturnType<typeof mockCfApi>) {
+  const names: Array<unknown> = [];
+  for (const [url, init] of cloudflare.mock.calls) {
+    const request = init as RequestInit | undefined;
+    if (
+      String(url).includes('/workers/dispatch/') &&
+      request?.method === 'PUT' &&
+      request.body instanceof FormData
+    ) {
+      const { bindings } = JSON.parse(await (request.body.get('metadata') as Blob).text()) as {
+        bindings: Array<Record<string, unknown>>;
+      };
+      names.push(...bindings.filter(({ type }) => type === 'vectorize'));
+    }
+  }
+  return names;
+}
+
+const products = { name: 'PRODUCTS', indexName: 'products', dimensions: 768, metric: 'cosine' };
+
+async function deploy(
+  project: { id: string },
+  user: { jwt: string },
+  vectorize: unknown,
+  enabled = true,
+) {
+  const response = await app.fetch(
+    new Request(`http://localhost/projects/${project.id}/deploy`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${user.jwt}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        manifest: { assetManifestVersion: 2, version: 16, bindings: { vectorize } },
+        assetManifest: {},
+        source: null,
+        commit: null,
+        repositoryUrl: null,
+        commitUrl: null,
+        gitRef: null,
+        preflight: null,
+        workerFiles: { 'index.js': btoa("export default { fetch: () => new Response('ok') }") },
+      }),
+    }),
+    {
+      ...env,
+      PLATFORM_CAPABILITIES: JSON.stringify({
+        ai: true,
+        customDomains: true,
+        email: true,
+        githubActions: true,
+        githubOAuth: true,
+        googleOAuth: true,
+        managedBuilds: true,
+        sandbox: true,
+        vectorize: enabled,
+      }),
+    },
+  );
+  if (response.status !== 200) {
+    return { status: response.status, done: false, text: await response.text() };
+  }
+  const events = (await readAllEvents(response)) as Array<{ event: string }>;
+  return {
+    status: response.status,
+    done: events.some(({ event }) => event === 'done'),
+    text: JSON.stringify(events),
+  };
+}
+
+const rows = (projectId: string) =>
+  env.db
+    .select({ type: resources.type, cfId: resources.cf_id, name: resources.binding_name })
+    .from(resources)
+    .where(eq(resources.project_id, projectId));
+
+const cloudflareName = (project: { id: string }) => `${project.id.replace('_', '-')}-products`;
+
+it('gives two projects that use the same name an index each', async () => {
+  const user = await createTestUser(env.db);
+  const first = await createTestProject(env.db, user.id, 'shop-one');
+  const second = await createTestProject(env.db, user.id, 'shop-two');
+  const { cloudflare, indexes } = fakeVectorizeApi();
+  const entry = { ...products, metadataIndexes: { category: 'string' } };
+
+  expect(await deploy(first, user, [entry])).toMatchObject({ done: true });
+  expect(await deploy(second, user, [entry])).toMatchObject({ done: true });
+
+  expect([...indexes.keys()]).toEqual([cloudflareName(first), cloudflareName(second)]);
+  expect(indexes.get(cloudflareName(first))).toMatchObject({
+    dimensions: 768,
+    metric: 'cosine',
+    metadata: new Map([['category', 'string']]),
+  });
+  expect(await uploadedIndexes(cloudflare)).toEqual([
+    { type: 'vectorize', name: 'PRODUCTS', index_name: cloudflareName(first) },
+    { type: 'vectorize', name: 'PRODUCTS', index_name: cloudflareName(second) },
+  ]);
+});
+
+it('keeps the index when the binding is renamed, and adds new metadata indexes', async () => {
+  const user = await createTestUser(env.db);
+  const project = await createTestProject(env.db, user.id, 'shop');
+  const { calls, indexes } = fakeVectorizeApi();
+  await deploy(project, user, [{ ...products, metadataIndexes: { category: 'string' } }]);
+  calls.length = 0;
+
+  const again = await deploy(project, user, [
+    { ...products, name: 'CATALOG', metadataIndexes: { category: 'string', price: 'number' } },
+  ]);
+
+  expect(again).toMatchObject({ done: true });
+  const path = `/${cloudflareName(project)}`;
+  expect(calls).toEqual([
+    `GET ${path}`,
+    `GET ${path}/metadata_index/list`,
+    `POST ${path}/metadata_index/create`,
+  ]);
+  expect(indexes.size).toBe(1);
+  expect(await rows(project.id)).toEqual([
+    { type: 'vectorize', cfId: cloudflareName(project), name: 'products' },
+  ]);
+});
+
+it('stops a deploy that asks for other dimensions, and keeps the vectors', async () => {
+  const user = await createTestUser(env.db);
+  const project = await createTestProject(env.db, user.id, 'shop');
+  const { cloudflare, indexes } = fakeVectorizeApi();
+  await deploy(project, user, [products]);
+
+  const changed = await deploy(project, user, [{ ...products, dimensions: 1024 }]);
+
+  expect(changed.done).toBe(false);
+  expect(changed.text).toContain('created with 768 dimensions');
+  // The error names the app's index, not the platform's.
+  expect(changed.text).toContain(String.raw`\"products\"`);
+  expect(indexes.get(cloudflareName(project))).toMatchObject({ dimensions: 768, deleted: false });
+  expect(await uploadedIndexes(cloudflare)).toHaveLength(1);
+});
+
+it('refuses Vectorize until the platform enables it', async () => {
+  const user = await createTestUser(env.db);
+  const project = await createTestProject(env.db, user.id, 'shop');
+  const { calls } = fakeVectorizeApi();
+  const refused = await deploy(project, user, [products], false);
+  expect(refused.status).toBe(501);
+  expect(refused.text).toContain('does not enable Vectorize');
+  expect(calls).toEqual([]);
+});
+
+it.each([
+  ['a used index', false],
+  ['an index that is already gone', true],
+])('deletes %s with its project', async (_case, gone) => {
+  const user = await createTestUser(env.db);
+  const project = await createTestProject(env.db, user.id, 'shop');
+  const { indexes } = fakeVectorizeApi();
+  await deploy(project, user, [products]);
+  const index = indexes.get(cloudflareName(project));
+  if (index) {
+    index.deleted = gone;
+  }
+
+  const response = await app.fetch(
+    new Request(`http://localhost/projects/${project.id}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${user.jwt}` },
+    }),
+    env,
+  );
+
+  expect(response.status, await response.text()).toBe(200);
+  expect(index?.deleted).toBe(true);
+  const { rows: jobs } = await env.db.execute(
+    `SELECT kind, last_error FROM project_cleanup_jobs WHERE project_id = '${project.id}'`,
+  );
+  expect(jobs).toEqual([]);
+});

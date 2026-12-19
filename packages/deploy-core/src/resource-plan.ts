@@ -1,5 +1,6 @@
 import { FLAGS_BINDING, isWorkerManifestWithFlags } from './flags.ts';
 import type { DeployManifest, QueueMeta } from './index.ts';
+import type { VectorizeIndexSettings } from './vectorize.ts';
 
 export type DeployResource =
   | { type: 'd1'; bindingName: string; readReplication?: boolean }
@@ -9,6 +10,7 @@ export type DeployResource =
   | { type: 'hyperdrive'; bindingName: string }
   | { type: 'artifacts'; bindingName: string }
   | { type: 'ai-search'; bindingName: string }
+  | ({ type: 'vectorize'; bindingName: string; indexName: string } & VectorizeIndexSettings)
   | { type: 'flagship'; bindingName: typeof FLAGS_BINDING };
 
 export type DeployResourcePlan = {
@@ -62,6 +64,9 @@ export function createDeployResourcePlan(manifest: DeployManifest): DeployResour
   }
   if (manifest.bindings.aiSearch) {
     resources.push({ type: 'ai-search', bindingName: manifest.bindings.aiSearch });
+  }
+  for (const { name, ...index } of manifest.bindings.vectorize ?? []) {
+    resources.push({ type: 'vectorize', bindingName: name, ...index });
   }
 
   if (isWorkerManifestWithFlags(manifest)) {

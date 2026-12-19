@@ -616,6 +616,109 @@ describe('uploads', () => {
     }
   });
 
+  describe('Vectorize indexes', () => {
+    const INDEXES = `/accounts/${ACCOUNT}/vectorize/v2/indexes`;
+    const settings = {
+      dimensions: 768,
+      metric: 'cosine',
+      metadata_indexes: { category: 'string' },
+    };
+
+    /** Uploads a Worker that binds `products` and returns its Vectorize requests, in order. */
+    async function upload(
+      entry: Record<string, unknown>,
+      answer: (request: FakeCloudflareRequest) => unknown,
+    ) {
+      const prepared = await output({
+        vectorize: [{ binding: 'PRODUCTS', index_name: 'products', ...entry }],
+      });
+      try {
+        const { result, requests } = run(
+          (request) =>
+            request.path.startsWith(INDEXES) ? answer(request) : uploadRoute()(request),
+          { type: 'versions.upload', ...target, message: 'void:metadata' },
+          prepared,
+        );
+        const { status, stderr } = await result;
+        const body = requests.find(
+          ({ method, path }) => method === 'POST' && path === `${WORKERS}/versions`,
+        )?.json as { bindings?: unknown } | undefined;
+        return {
+          status,
+          stderr,
+          bindings: body?.bindings,
+          asked: requests
+            .filter(({ path }) => path.startsWith(INDEXES))
+            .map(({ method, path, json }) => [method, path.slice(INDEXES.length), json]),
+        };
+      } finally {
+        await prepared.dispose();
+      }
+    }
+
+    it('creates a missing index and its metadata indexes before the upload', async () => {
+      const sent = await upload(settings, ({ method }) =>
+        method === 'GET'
+          ? cloudflareApiFailure(404, 3000, 'vectorize.index.not_found')
+          : { mutationId: 'm' },
+      );
+      expect(sent).toMatchObject({ status: 0 });
+      expect(sent.asked).toEqual([
+        ['GET', '/products', undefined],
+        ['POST', '', { name: 'products', config: { dimensions: 768, metric: 'cosine' } }],
+        [
+          'POST',
+          '/products/metadata_index/create',
+          { propertyName: 'category', indexType: 'string' },
+        ],
+      ]);
+      expect(sent.bindings).toContainEqual({
+        type: 'vectorize',
+        name: 'PRODUCTS',
+        index_name: 'products',
+      });
+    });
+
+    it('only adds the metadata indexes an existing index lacks', async () => {
+      const sent = await upload(
+        { ...settings, metadata_indexes: { category: 'string', price: 'number' } },
+        ({ method, path }) =>
+          path.endsWith('/list')
+            ? { metadataIndexes: [{ propertyName: 'category', indexType: 'String' }] }
+            : method === 'GET'
+              ? { name: 'products', config: { dimensions: 768, metric: 'cosine' } }
+              : { mutationId: 'm' },
+      );
+      expect(sent).toMatchObject({ status: 0 });
+      expect(sent.asked.filter(([method]) => method === 'POST')).toEqual([
+        ['POST', '/products/metadata_index/create', { propertyName: 'price', indexType: 'number' }],
+      ]);
+    });
+
+    it('stops when the index was created with other dimensions', async () => {
+      const sent = await upload(settings, () => ({
+        name: 'products',
+        config: { dimensions: 1024, metric: 'cosine' },
+      }));
+      expect(sent).toMatchObject({ status: 1, bindings: undefined });
+      expect(sent.stderr).toContain('created with 1024 dimensions');
+      expect(sent.stderr).toContain('Set a new `index_name`');
+    });
+
+    it('names the permission when the credential cannot reach Vectorize', async () => {
+      const sent = await upload(settings, () =>
+        cloudflareApiFailure(403, 10_000, 'Authentication error'),
+      );
+      expect(sent).toMatchObject({ status: 1, bindings: undefined });
+      expect(sent.stderr).toContain('Account → Vectorize → Write');
+    });
+
+    it('asks nothing when the config leaves the index to the user', async () => {
+      const sent = await upload({}, () => undefined);
+      expect(sent).toMatchObject({ status: 0, asked: [] });
+    });
+  });
+
   describe('AI Search namespaces', () => {
     const NAMESPACES = `/accounts/${ACCOUNT}/ai-search/namespaces`;
     const missing = () => cloudflareApiFailure(404, 7063, 'namespace_not_found');

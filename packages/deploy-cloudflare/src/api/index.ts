@@ -41,6 +41,7 @@ export {
 } from './errors.ts';
 export type { CloudflareApiResult } from './schema.ts';
 export { runCloudflareUploads } from './upload-pool.ts';
+export { ensureVectorizeIndex, type RequiredVectorizeIndex } from './vectorize.ts';
 export {
   CLOUDFLARE_ASSET_UPLOAD_CONCURRENCY,
   CLOUDFLARE_UNKNOWN_ASSET_TYPE,
