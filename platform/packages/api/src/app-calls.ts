@@ -98,14 +98,14 @@ export async function withAppCallProjects<
       if (!named || named.status === 'deleting' || named.preview_client_id) {
         throw new AppCallProjectError(
           'app_call_project_not_found',
-          `${field}.${name} names the project "${slug}", which this platform doesn't have. Deploy "${slug}" first, then deploy this app again.`,
+          `${field}.${name} names the project "${slug}", which this platform doesn't have. Create it first by running \`void project link\` in its app's directory and choosing "Create new project", then deploy this app again. Two apps that name each other can both deploy once both projects exist.`,
         );
       }
       const liveId = liveIds.get(slug);
       if (liveId !== undefined && liveId !== named.id && named.user_id !== project.user_id) {
         throw new AppCallProjectError(
           'app_call_project_changed',
-          `${field}.${name} names the project "${slug}", which now belongs to a different project than the one your live deployment uses. Point ${field}.${name} at the project you mean, or remove it, then deploy again.`,
+          `${field}.${name} names the project "${slug}", which now belongs to a different project than the one this app was last deployed with. If that project is the one you mean, remove ${field}.${name}, deploy, then add it back and deploy again. Otherwise point ${field}.${name} at the right project.`,
         );
       }
       resolved[name] = { project: slug, projectId: named.id };
