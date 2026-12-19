@@ -29,7 +29,8 @@ import {
 } from './helpers.ts';
 import type { MockCfApiHandle, TestEnv } from './helpers.ts';
 
-const wsRuntime = join(import.meta.dirname, '../../../../../packages/void/src/runtime/ws');
+const voidRuntime = join(import.meta.dirname, '../../../../../packages/void/src/runtime');
+const runtimeImport = (path: string) => JSON.stringify(join(voidRuntime, path));
 const context = {
   waitUntil() {},
   passThroughOnException() {},
@@ -39,13 +40,19 @@ let env: TestEnv;
 let directory: string;
 let roomWorker: string;
 
-/** A Worker with one real `defineRoom()` route that saves every message in the room's SQLite. */
+/**
+ * A Worker with one real `defineRoom()` route that saves every message in the room's SQLite, and
+ * one real live stream at `/live`.
+ */
 async function buildRoomWorker(): Promise<string> {
   const entry = join(directory, 'entry.ts');
   await writeFile(
     entry,
-    `import { defineRoom } from ${JSON.stringify(join(wsRuntime, 'index.ts'))};
-import { createWebSocketDurableObject, forwardWebSocketRequest } from ${JSON.stringify(join(wsRuntime, 'server.ts'))};
+    `import { defineRoom } from ${runtimeImport('ws/index.ts')};
+import { getRoom } from ${runtimeImport('ws/room.ts')};
+import { __registerWebSocketRoutes, createWebSocketDurableObject, forwardWebSocketRequest } from ${runtimeImport('ws/server.ts')};
+import { defineLiveStream } from ${runtimeImport('live/index.ts')};
+import { createLiveDurableObject } from ${runtimeImport('live/server.ts')};
 
 const any = { '~standard': { version: 1, vendor: 'test', validate: (value) => ({ value }) } };
 const room = defineRoom({
@@ -60,10 +67,35 @@ const room = defineRoom({
     const messages = tables.length ? ctx.storage.sql.exec('SELECT text FROM messages').toArray() : [];
     return Response.json({ code: 'CODE_VERSION', messages: messages.map(({ text }) => text) });
   },
+  actions: {
+    announce: (ctx, text) => ctx.room.broadcast({ announced: text }),
+  },
 });
 const route = { pattern: '/chat/:room', params: ['room'], className: 'ChatWs', bindingName: 'ChatWs', mode: 'room' };
 export const ChatWs = createWebSocketDurableObject(room, route);
-export default { fetch: (request, env) => forwardWebSocketRequest(request, env, route) };
+__registerWebSocketRoutes([route]);
+
+const news = defineLiveStream({ id: 'news', allowAnonymousControl: true });
+export const VoidLiveStreamDurableObject = createLiveDurableObject();
+
+export default {
+  async fetch(request, env) {
+    const { pathname, searchParams } = new URL(request.url);
+    if (pathname === '/announce') {
+      await getRoom('/chat/[room]', { params: { room: 'general' }, env }).actions.announce(searchParams.get('text'));
+      return new Response('announced');
+    }
+    if (pathname === '/live') {
+      const ctx = { env, req: { raw: request } };
+      if (request.method === 'PUT') {
+        await news.withEnv(env).publish('headlines', await request.json());
+        return new Response('published');
+      }
+      return request.method === 'POST' ? news.control(ctx) : news.connect(ctx);
+    }
+    return forwardWebSocketRequest(request, env, route);
+  },
+};
 `,
   );
   await build({
@@ -143,6 +175,12 @@ async function createRoomProject() {
               compatibilityDate: '2026-10-01',
               compatibilityFlags: ['nodejs_compat'],
               bindings: {},
+              live: {
+                bindingName: 'VOID_LIVE',
+                className: 'VoidLiveStreamDurableObject',
+                storage: 'sqlite',
+                classes: ['VoidLiveStreamDurableObject'],
+              },
               // The CLI leaves `websocket` out for an app without WebSocket routes.
               ...(rooms.length > 0 && {
                 websocket: {
@@ -196,16 +234,42 @@ async function createRoomProject() {
       return script.bindings.find(({ name }) => name === 'ChatWs')?.namespace_id;
     },
     /**
-     * Run the active deployment in workerd, as Cloudflare would: the app script, and the script
-     * that owns the room storage the app binds, each with the code it was last uploaded with.
+     * Run deployments in workerd, by default the active one, as Cloudflare would: each app script,
+     * and every script that owns storage it binds, with the code each was last uploaded with.
      */
-    async run<T>(visit: (runtime: Miniflare) => Promise<T>): Promise<T> {
-      const appScript = `user-${project.slug}-${await activeId()}`;
-      const storage = (await this.activeRoomStorage())!;
-      const [owner] = [...cf.state.hostScripts].find(([, { classes }]) =>
-        [...classes.values()].includes(storage),
-      )!;
-      const worker = async (name: string) => {
+    async run<T>(
+      visit: (runtime: Miniflare) => Promise<T>,
+      deploymentIds?: ReadonlyArray<string>,
+    ): Promise<T> {
+      const scripts = cf.state.hostScripts;
+      const owners = new Map(
+        [...scripts].flatMap(([scriptName, { classes }]) =>
+          [...classes].map(([className, id]) => [id, { scriptName, className }] as const),
+        ),
+      );
+      const names = new Set(
+        (deploymentIds ?? [await activeId()]).map((id) => `user-${project.slug}-${id}`),
+      );
+      const workers = [];
+      // Owners join the set while it is walked.
+      for (const name of names) {
+        const objects = scripts
+          .get(name)!
+          .bindings.filter(({ type }) => type === 'durable_object_namespace')
+          .map(
+            (binding) =>
+              [
+                binding.name!,
+                {
+                  ...owners.get(binding.namespace_id!)!,
+                  useSQLite: true,
+                  unsafeUniqueKey: binding.namespace_id!,
+                },
+              ] as const,
+          );
+        for (const [, { scriptName }] of objects) {
+          names.add(scriptName);
+        }
         const body = lastUpload(cf, name);
         const { main_module: main } = JSON.parse(await (body.get('metadata') as Blob).text()) as {
           main_module: string;
@@ -217,7 +281,7 @@ async function createRoomProject() {
               : [],
           ),
         );
-        return {
+        workers.push({
           name,
           compatibilityDate: '2026-10-01',
           compatibilityFlags: ['nodejs_compat'],
@@ -231,20 +295,13 @@ async function createRoomProject() {
             path: join(directory, name, path),
             contents,
           })),
-          durableObjects: {
-            ChatWs: {
-              className: 'ChatWs',
-              scriptName: owner,
-              useSQLite: true,
-              unsafeUniqueKey: storage,
-            },
-          },
-        };
-      };
+          durableObjects: Object.fromEntries(objects),
+        });
+      }
       const runtime = new Miniflare(
         convertV4MiniflareOptions({
           resourcePersistencePath: join(directory, 'state', project.id),
-          workers: await Promise.all([...new Set([appScript, owner])].map(worker)),
+          workers,
         }),
       );
       try {
@@ -306,6 +363,55 @@ describe('WebSocket room storage on managed deployments', () => {
       code: 'one',
       messages: ['before the deploy', 'before the rollback'],
     });
+  }, 60_000);
+
+  it('reaches a socket and a live stream opened before a deploy from the new release', async () => {
+    const project = await createRoomProject();
+    const first = await project.publish('one');
+    const second = await project.publish('two');
+    const page = 'http://app.test';
+    await project.run(
+      async (runtime) => {
+        // The first script serves requests here, so these connect as they did before the deploy.
+        const { webSocket } = await runtime.dispatchFetch(`${page}/chat/general`, {
+          headers: { Upgrade: 'websocket' },
+        });
+        const heard: Array<unknown> = [];
+        webSocket!.addEventListener('message', ({ data }) => heard.push(JSON.parse(String(data))));
+        webSocket!.accept();
+        const connectionId = crypto.randomUUID();
+        const stream = await runtime.dispatchFetch(`${page}/live?connectionId=${connectionId}`);
+        let events = '';
+        const decoder = new TextDecoder();
+        const read = async () => {
+          for await (const chunk of stream.body!) {
+            events += decoder.decode(chunk as Uint8Array, { stream: true });
+          }
+        };
+        // The stream breaks off when the runtime stops.
+        void read().catch(() => {});
+        const subscribed = await runtime.dispatchFetch(`${page}/live`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            connectionId,
+            operations: [{ kind: 'subscribe', id: 'first', topic: 'headlines' }],
+          }),
+        });
+        expect(await subscribed.json()).toMatchObject({ accepted: true, results: [{ ok: true }] });
+
+        const next = await runtime.getWorker(`user-${project.project.slug}-${second}`);
+        await next.fetch(`${page}/announce?text=deployed`);
+        await next.fetch(`${page}/live`, { method: 'PUT', body: JSON.stringify('deployed') });
+
+        const heardBoth = () => heard.length > 0 && events.includes('"deployed"');
+        await vi.waitUntil(heardBoth, { timeout: 5000 }).catch(() => {});
+        expect.soft(heard).toEqual([{ announced: 'deployed' }]);
+        expect(events).toContain('"data":"deployed"');
+        webSocket!.close(1000);
+      },
+      [first, second],
+    );
   }, 60_000);
 
   it('starts rooms empty on the first deploy after a platform upgrade, then keeps them', async () => {
@@ -414,7 +520,7 @@ describe('WebSocket room storage on managed deployments', () => {
       expect.objectContaining({
         event: 'error',
         message: expect.stringContaining(
-          'would have 33 Durable Object classes, and the limit is 32',
+          'would have 34 Durable Object classes, and the limit is 32',
         ),
       }),
     );

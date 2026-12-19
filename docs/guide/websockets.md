@@ -486,6 +486,8 @@ On a Void platform:
 ::: warning Upgrading a Void platform
 Earlier platform releases started every room empty on each deploy. After you upgrade the platform, the first deploy of an app does that one last time. Until the platform removes the previous deployment, you can [roll back](./deployment.md#logs-and-rollback) to it to reach its rooms.
 
+People connected during that first deploy stay in the previous deployment's rooms. Their connections remain open but hear nothing from the new ones, so ask them to reload. The same happens if you roll back to a deployment from before the upgrade.
+
 Before that deploy, check that your rooms don't rely on starting empty. A `CREATE TABLE` without `IF NOT EXISTS` succeeds on the first deploy and fails on the next.
 :::
 
