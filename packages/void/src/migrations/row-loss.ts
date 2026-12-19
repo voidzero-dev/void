@@ -27,12 +27,29 @@ function readFilledTables(db: DatabaseSync): Array<string> {
   );
 }
 
+/** The tables that have rows, each with its columns that hold no value in any row. */
+function readUnsetColumns(db: DatabaseSync): Map<string, Array<string>> {
+  return new Map(
+    readFilledTables(db).map((table) => {
+      const unset = readStoredColumns(db, table).filter(({ name }) => {
+        const column = quoteSqliteIdentifier(name);
+        return !db
+          .prepare(
+            `SELECT 1 FROM ${quoteSqliteIdentifier(table)} WHERE ${column} IS NOT NULL LIMIT 1`,
+          )
+          .get();
+      });
+      return [table, unset.map((column) => column.name)];
+    }),
+  );
+}
+
 /**
  * Add a row with the same value in every column, so every reference between filled tables holds.
- * The value is one a migration is unlikely to insert itself.
+ * The value is one a migration is unlikely to insert itself. `unset` columns stay NULL.
  */
-function fillTable(db: DatabaseSync, table: string): void {
-  const columns = readStoredColumns(db, table);
+function fillTable(db: DatabaseSync, table: string, unset: Array<string> = []): void {
+  const columns = readStoredColumns(db, table).filter((column) => !unset.includes(column.name));
   const names = columns.map((column) => quoteSqliteIdentifier(column.name)).join(', ');
   // STRICT tables accept only a blob in a BLOB column.
   const values = columns.map(({ type }) =>
@@ -151,10 +168,13 @@ function runAndCompare(db: DatabaseSync, migration: SqlMigration): MigrationRowL
   return deleted.length + cleared.length > 0 ? { dropped, deleted, cleared } : undefined;
 }
 
-/** Open a database with `history` applied and a row in each `filled` table, or in every table. */
+/**
+ * Open a database with `history` applied and a row in each table: in every one, or, given the
+ * `local` database's tables with rows, in those, with the columns it leaves unset NULL.
+ */
 function openFilledDatabase(
   history: Array<SqlMigration>,
-  filled: Array<string> | undefined,
+  local: Map<string, Array<string>> | undefined,
 ): DatabaseSync {
   const db = openMigrationValidationDatabase(history);
   const triggers = readSqliteTriggers(db);
@@ -165,8 +185,8 @@ function openFilledDatabase(
   const tables = readTableNames(db);
   for (const table of tables) {
     db.exec(`DELETE FROM ${quoteSqliteIdentifier(table)}`);
-    if (!filled || filled.includes(table)) {
-      fillTable(db, table);
+    if (!local || local.has(table)) {
+      fillTable(db, table, local?.get(table));
     }
   }
   // A migration may drop a trigger by name, but none should run.
@@ -184,15 +204,15 @@ function openFilledDatabase(
 
 /** Run a migration that failed on the made-up rows on empty tables, then fill them again. */
 function runWithoutRows(db: DatabaseSync, { sql }: SqlMigration): void {
-  const filled = readFilledTables(db);
-  for (const table of filled) {
+  const filled = readUnsetColumns(db);
+  for (const table of filled.keys()) {
     db.exec(`DELETE FROM ${quoteSqliteIdentifier(table)}`);
   }
   runMigration(db, sql, false);
   const left = new Set(readTableNames(db));
-  for (const table of filled) {
+  for (const [table, unset] of filled) {
     if (left.has(table)) {
-      fillTable(db, table);
+      fillTable(db, table, unset);
     }
   }
 }
@@ -201,7 +221,7 @@ function runWithoutRows(db: DatabaseSync, { sql }: SqlMigration): void {
  * The pending migrations that take rows from other tables by dropping one they reference.
  *
  * Starts from the applied migrations with a made-up row in each table, or, given a local database,
- * in each table that has rows there. A table a pending migration creates starts empty. Then runs
+ * in each table that has rows there, with a value only in the columns that hold one. A table a pending migration creates starts empty. Then runs
  * the pending migrations in order. One that fails on those rows says nothing about real ones, such
  * as a backfill written for the values the table holds, so it is not judged.
  */
@@ -214,17 +234,17 @@ export function findRowLosses(
   if (!pending.some(dropsTable)) {
     return [];
   }
-  let filled: Array<string> | undefined;
+  let local: Map<string, Array<string>> | undefined;
   if (localDatabase) {
     const { DatabaseSync } = process.getBuiltinModule('node:sqlite');
-    using local = new DatabaseSync(localDatabase, { readOnly: true });
-    filled = readFilledTables(local);
+    using database = new DatabaseSync(localDatabase, { readOnly: true });
+    local = readUnsetColumns(database);
   }
   const losses: Array<RefusedMigration> = [];
   try {
     using db = openFilledDatabase(
       migrations.filter((migration) => applied.has(migration.name)),
-      filled,
+      local,
     );
     for (const migration of pending) {
       db.exec('SAVEPOINT migration');

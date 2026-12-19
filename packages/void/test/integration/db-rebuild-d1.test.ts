@@ -824,6 +824,28 @@ ${UNPROTECTED_REBUILD}`,
     });
   });
 
+  it('is applied locally when no row references the dropped table', async () => {
+    await writeSchema(users("name: text('name')"), ...related);
+    await generate();
+    expect(await migrate()).toEqual(applied);
+    await insertRows(
+      "INSERT INTO users VALUES (1, 'a')",
+      'INSERT INTO posts VALUES (30, NULL)',
+      'INSERT INTO comments VALUES (300, 30)',
+      'INSERT INTO notes VALUES (5, NULL)',
+    );
+    const before = await query(queries);
+    await handWritten('rebuild_users', UNPROTECTED_REBUILD);
+
+    // The Worker can't read the rows when its plan is built, so it still refuses.
+    const { local, d1: remote } = await migrate();
+    expect(local).toBeUndefined();
+    expect(remote).toContain(
+      'drops users: deletes rows in comments, posts; clears userId in notes',
+    );
+    expect(await query(queries)).toEqual(before);
+  });
+
   it('is applied when a DELETE cascades, or the file deletes or restores the rows itself', async () => {
     await startWithRows();
     await handWritten('remove_user', 'DELETE FROM users WHERE id = 1;\n');
