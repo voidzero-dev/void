@@ -16,6 +16,7 @@ Void configures Cloudflare bindings from the imports and environment bindings yo
 | `STORAGE`        | `R2Bucket`                 | `import { storage } from "void/storage"`                                                                                                                         | `env.STORAGE` or `c.env.STORAGE`                                               |
 | `AI`             | `Ai`                       | `import { ai } from "void/ai"`                                                                                                                                   | `env.AI` or `c.env.AI`                                                         |
 | `BROWSER`        | `BrowserRun`               | `import { ImageResponse } from "void/image"`                                                                                                                     | n/a                                                                            |
+| `FLAGS`          | `Flagship`                 | `import { defineFlags } from "void/flags"`                                                                                                                       | n/a                                                                            |
 | `SANDBOX`        | Managed Sandbox capability | `import { getSandbox } from "void/sandbox"`                                                                                                                      | `getSandbox()`; native Cloudflare also exposes `env.SANDBOX` / `c.env.SANDBOX` |
 | Auth             | none                       | `import { ... } from "void/auth"` or `import { auth } from "void/client"` / `void/client/react` / `void/client/vue` / `void/client/svelte` / `void/client/solid` | none                                                                           |
 | `QUEUE_*`        | `Queue`                    | `import { queues } from "void/queues"`                                                                                                                           | `env.QUEUE_*`                                                                  |
@@ -32,6 +33,8 @@ use [explicit binding overrides](#explicit-binding-overrides).
 Durable state is inferred from files in `durable-objects/`. For example, `durable-objects/shopping-cart.ts` creates the `SHOPPING_CART` binding, exports `ShoppingCartDurableObject`, and records its migration. See [Durable State](../guide/durable-state.md).
 
 For example, `workflows/publish-post.ts` gives you the `WORKFLOW_PUBLISH_POST` binding and exports the `PublishPostWorkflow` class. Void also looks in subdirectories. Use a leading underscore on a file or directory to keep a step helper out of Workflow discovery. See [Workflows](../guide/workflows.md).
+
+Importing `void/flags` binds `FLAGS` to a Flagship app. A Void platform with feature flags enabled provides the app. A direct Cloudflare deployment needs an existing app in [`cloudflare.flagship`](./config.md#cloudflare), and `void deploy` stops before the build without one. See [Feature Flags](../guide/flags.md).
 
 ## Scanned Directories
 
