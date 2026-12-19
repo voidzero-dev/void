@@ -23,12 +23,13 @@ export type WorkerBinding = Readonly<{
     | 'plain_text'
     | 'hyperdrive'
     | 'flagship'
-    | 'artifacts';
+    | 'artifacts'
+    | 'ai_search_namespace';
   name: string;
   id?: string;
   namespace_id?: string;
   app_id?: string;
-  /** Artifacts namespace; Cloudflare creates it with its first repository. */
+  /** Artifacts or AI Search namespace. Cloudflare creates an Artifacts one with its first repository. */
   namespace?: string;
   bucket_name?: string;
   queue_name?: string;

@@ -27,6 +27,10 @@ Choose the relevant page under that docs root.
   Use a Cloudflare Worker build, including Pages with prerendering. Supply required values
   in `vars`, including a test `DATABASE_URL` for PostgreSQL or MySQL. Read `app.url` and
   `app.env` again after each reset. Void doesn't migrate or reset external databases.
+- To search an app's own content, read `guide/ai-search.md`. Declare
+  `cloudflare.ai_search_namespaces` and open indexes with `openSearchInstance()` from
+  `void/ai-search`. Keep `$in` filters to 40 values: above that a hybrid search silently drops
+  its keyword matches. Check results against the database before showing private content.
 - For per-request state, read `guide/request-state.md`. Use `requestLocal()` from `void`, not
   `authContext` or a new `AsyncLocalStorage`.
 - Global middleware and routes don't run for cron jobs or queue batches. Put their logging or

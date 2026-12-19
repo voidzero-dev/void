@@ -1,6 +1,7 @@
 import { FLAGS_BINDING, isWorkerManifestWithFlags } from './flags.ts';
 import { isRecord } from './is-record.ts';
 import {
+  AI_SEARCH_MANIFEST_VERSION,
   ARTIFACTS_MANIFEST_VERSION,
   BROWSER_MANIFEST_VERSION,
   DURABLE_OBJECTS_MANIFEST_VERSION,
@@ -216,6 +217,7 @@ export function validateManifestShape(manifest: unknown): string | null {
     ['images', IMAGES_MANIFEST_VERSION],
     ['workersAi', WORKER_SETTINGS_MANIFEST_VERSION],
     ['versionMetadata', WORKER_SETTINGS_MANIFEST_VERSION],
+    ['aiSearch', AI_SEARCH_MANIFEST_VERSION],
   ] as const) {
     const name = bindings[key];
     if (name === undefined) {
@@ -847,9 +849,13 @@ function otherBindingNames(
     ...Object.values(bindings)
       .filter((value): value is Array<unknown> => Array.isArray(value))
       .flat(),
-    ...[bindings.browser, bindings.images, bindings.workersAi, bindings.versionMetadata].filter(
-      (name) => typeof name === 'string',
-    ),
+    ...[
+      bindings.browser,
+      bindings.images,
+      bindings.workersAi,
+      bindings.versionMetadata,
+      bindings.aiSearch,
+    ].filter((name) => typeof name === 'string'),
     ...Object.keys(isRecord(manifest.vars) ? manifest.vars : {}),
     ...(Array.isArray(manifest.queues)
       ? manifest.queues.map((queue) => (isRecord(queue) ? queue.bindingName : undefined))

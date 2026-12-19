@@ -43,6 +43,11 @@ const installFeatureOptions = {
     description:
       'Give each project its own Cloudflare Artifacts namespace. Needs Account → Artifacts → Write on the runtime token',
   },
+  'ai-search': {
+    type: 'boolean',
+    description:
+      'Let up to 100 projects bind Cloudflare AI Search, unmetered. Needs Account → AI Search → Write on the runtime token',
+  },
 } as const satisfies Record<string, CliOption>;
 
 /** Optional platform features, as `upgrade` and `repair` turn them on for an installation. */
@@ -64,6 +69,11 @@ const installedFeatureOptions = {
     type: 'boolean',
     description:
       'Give each project its own Cloudflare Artifacts namespace; omission keeps the saved setting',
+  },
+  'ai-search': {
+    type: 'boolean',
+    description:
+      'Let up to 100 projects bind Cloudflare AI Search, unmetered; omission keeps the saved setting',
   },
 } as const satisfies Record<string, CliOption>;
 

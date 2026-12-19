@@ -588,6 +588,110 @@ describe('uploads', () => {
     }
   });
 
+  describe('AI Search namespaces', () => {
+    const NAMESPACES = `/accounts/${ACCOUNT}/ai-search/namespaces`;
+    const missing = () => cloudflareApiFailure(404, 7063, 'namespace_not_found');
+
+    /** Uploads a Worker that binds `namespaces` and returns its AI Search requests. */
+    async function upload(
+      namespaces: ReadonlyArray<string>,
+      answer: (request: FakeCloudflareRequest) => unknown,
+      version?: () => unknown,
+    ) {
+      const prepared = await output({
+        ai_search_namespaces: namespaces.map((namespace, index) => ({
+          binding: `SEARCH_${index}`,
+          namespace,
+        })),
+      });
+      try {
+        const { result, requests } = run(
+          (request) =>
+            request.path.startsWith(NAMESPACES)
+              ? answer(request)
+              : version && request.path === `${WORKERS}/versions`
+                ? version()
+                : uploadRoute()(request),
+          { type: 'versions.upload', ...target, message: 'void:metadata' },
+          prepared,
+        );
+        const { status, stderr } = await result;
+        const calls = requests.map(({ method, path }) => `${method} ${path}`);
+        return {
+          status,
+          stderr,
+          asked: calls.filter((call) => call.includes('/ai-search/')),
+          created: requests
+            .filter(({ method, path }) => method === 'POST' && path === NAMESPACES)
+            .map(({ json }) => json),
+          uploaded: calls.includes(`POST ${WORKERS}/versions`),
+        };
+      } finally {
+        await prepared.dispose();
+      }
+    }
+
+    it('creates a missing namespace before the upload, and only that one', async () => {
+      const sent = await upload(['chat', 'docs', 'default'], ({ method, path }) =>
+        method === 'GET' && path.endsWith('/chat') ? missing() : { name: 'any' },
+      );
+      expect(sent).toMatchObject({ status: 0, uploaded: true, created: [{ name: 'chat' }] });
+      // Every account has the default namespace.
+      expect(sent.asked).toEqual([
+        `GET ${NAMESPACES}/chat`,
+        `POST ${NAMESPACES}`,
+        `GET ${NAMESPACES}/docs`,
+      ]);
+    });
+
+    it('accepts a namespace another deploy creates first', async () => {
+      const sent = await upload(['chat'], ({ method }) =>
+        method === 'GET' ? missing() : cloudflareApiFailure(409, 7064, 'namespace_already_exists'),
+      );
+      expect(sent).toMatchObject({ status: 0, uploaded: true });
+    });
+
+    it('names the permission when the credential cannot create it', async () => {
+      const sent = await upload(['chat'], ({ method }) =>
+        method === 'GET' ? missing() : cloudflareApiFailure(403, 10_000, 'Authentication error'),
+      );
+      expect(sent).toMatchObject({ status: 1, uploaded: false });
+      expect(sent.stderr).toContain('Account → AI Search → Write');
+    });
+
+    it('says when the account has no namespace left, not that a permission is missing', async () => {
+      const sent = await upload(['chat'], ({ method }) =>
+        method === 'GET' ? missing() : cloudflareApiFailure(403, 7062, 'max_namespaces_reached'),
+      );
+      expect(sent).toMatchObject({ status: 1, uploaded: false });
+      expect(sent.stderr).toContain('100 AI Search namespaces');
+      expect(sent.stderr).not.toContain('Write');
+    });
+
+    it('explains a refused upload when it could not check the namespace', async () => {
+      const sent = await upload(
+        ['chat'],
+        () => cloudflareApiFailure(403, 10_000, 'Authentication error'),
+        () => cloudflareApiFailure(400, 10_021, 'namespace chat not found'),
+      );
+      expect(sent.status).toBe(1);
+      expect(sent.stderr).toContain('namespace chat not found');
+      expect(sent.stderr).toContain('Account → AI Search → Write');
+    });
+
+    it('still uploads with a credential that cannot read AI Search', async () => {
+      const sent = await upload(['chat'], () =>
+        cloudflareApiFailure(403, 10_000, 'Authentication error'),
+      );
+      expect(sent).toMatchObject({ status: 0, uploaded: true, created: [] });
+    });
+
+    it('asks nothing for a Worker without the binding', async () => {
+      const sent = await upload([], () => undefined);
+      expect(sent).toMatchObject({ status: 0, uploaded: true, asked: [] });
+    });
+  });
+
   it('refuses an assets directory other than the prepared one', async () => {
     const prepared = await output();
     try {

@@ -229,6 +229,8 @@ function uploadBinding(binding: WorkerBinding): CloudflareWorkerBinding {
       return { type: 'flagship', name, app_id: field(binding.app_id) };
     case 'artifacts':
       return { type: 'artifacts', name, namespace: field(binding.namespace) };
+    case 'ai_search_namespace':
+      return { type: 'ai_search_namespace', name, namespace: field(binding.namespace) };
     case 'plain_text':
       return { type: 'plain_text', name, text: field(binding.text) };
     case 'service':
