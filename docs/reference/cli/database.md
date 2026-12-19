@@ -36,7 +36,7 @@ Tables (drizzle-kit)
 
 - The migration runs as one transaction. If any step fails, nothing changes.
 - It writes every row of the tables it sets aside twice, and needs room for the copies. On a large database, check the [D1 limits](https://developers.cloudflare.com/d1/platform/limits/) first.
-- Void tests the migration on a database with a row in each table. If a row would be lost, generation stops, names the tables, and restores your files. This happens when the change removes the primary key or unique column that other tables reference.
+- If the rows can't be kept, generation stops, names the tables, and restores your files. This happens when the change removes the primary key or unique column that other tables reference.
 - If you remove a table that a table outside your schema still references, generation stops and names that table. Remove the reference first.
 
 Files from earlier Void versions, and rebuilds you write yourself, don't set rows aside. Void [refuses to apply them](#void-db-migrate-related-rows) when rows could be lost.
@@ -175,7 +175,7 @@ These pending migrations would delete rows in other tables, or clear their refer
 
 Applied migrations are not checked, and neither is a database that has no migrations yet. A `DELETE` that cascades is not refused. Locally, the migration runs if the related tables are empty. Void can't see how many rows a remote database has, so there it refuses even when they are empty.
 
-The check runs your migration history in a temporary SQLite database. It skips a migration that doesn't run there.
+The check runs your migration history in a temporary SQLite database. It fills each table with a made-up row, so a migration that only works on your real values, such as one that maps known names to numbers, can fail there. Void then applies it without this check.
 
 ## `void db studio` {#void-db-studio}
 
