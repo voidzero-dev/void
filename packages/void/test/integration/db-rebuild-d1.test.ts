@@ -615,6 +615,28 @@ describe('a pending D1 migration that drops a table others reference', { timeout
       ],
     });
 
+    // Fails on the made-up row the check uses, which has neither kind.
+    await handWritten(
+      'tags',
+      "CREATE TABLE tags (id INTEGER PRIMARY KEY, kind TEXT);\n--> statement-breakpoint\nINSERT INTO tags VALUES (1, 'red'), (2, 'blue');\n",
+    );
+    expect(await migrate()).toEqual(applied);
+    await handWritten(
+      'number_tags',
+      `CREATE TABLE new_tags (id INTEGER PRIMARY KEY, kind INTEGER NOT NULL);
+--> statement-breakpoint
+INSERT INTO new_tags SELECT id, CASE kind WHEN 'red' THEN 1 WHEN 'blue' THEN 2 END FROM tags;
+--> statement-breakpoint
+DROP TABLE tags;
+--> statement-breakpoint
+ALTER TABLE new_tags RENAME TO tags;
+`,
+    );
+    expect(await migrate()).toEqual(applied);
+    expect(await query({ tags: 'SELECT kind FROM tags' })).toEqual({
+      tags: [{ kind: 1 }, { kind: 2 }],
+    });
+
     await handWritten(
       'restore_rows',
       `CREATE TABLE posts_backup AS SELECT * FROM posts;

@@ -9,7 +9,7 @@ import {
 import { getExecutableSql } from './executable-sql.ts';
 import { formatRowLossError } from './row-loss-error.ts';
 import type { MigrationRowLoss } from './row-loss-error.ts';
-import { fillTables, readStoredColumns, readTableNames } from './sqlite-probe.ts';
+import { readStoredColumns, readTableNames } from './sqlite-tables.ts';
 import { openMigrationValidationDatabase } from './sqlite-validation.ts';
 
 type SqlMigration = { name: string; sql: string };
@@ -18,6 +18,31 @@ const DROP_TABLE = /\bDROP\s+TABLE\b[^;]*;?/gi;
 
 function hasRows(db: DatabaseSync, table: string): boolean {
   return db.prepare(`SELECT 1 FROM ${quoteSqliteIdentifier(table)} LIMIT 1`).get() !== undefined;
+}
+
+/**
+ * Add a row with the same value in every column, so every reference between filled tables holds.
+ * The value is one a migration is unlikely to insert itself.
+ */
+function fillTable(db: DatabaseSync, table: string): void {
+  const columns = readStoredColumns(db, table);
+  const names = columns.map((column) => quoteSqliteIdentifier(column.name)).join(', ');
+  // STRICT tables accept only a blob in a BLOB column.
+  const values = columns.map(({ type }) =>
+    type.toUpperCase() === 'BLOB' ? "CAST('918273645' AS BLOB)" : '918273645',
+  );
+  db.exec(
+    `INSERT OR IGNORE INTO ${quoteSqliteIdentifier(table)}(${names}) VALUES (${values.join(', ')})`,
+  );
+}
+
+/** Replace every table's rows with one row. The database must have no triggers. */
+function fillTables(db: DatabaseSync): void {
+  db.exec('PRAGMA foreign_keys = OFF; PRAGMA ignore_check_constraints = ON;');
+  for (const table of readTableNames(db)) {
+    db.exec(`DELETE FROM ${quoteSqliteIdentifier(table)}`);
+    fillTable(db, table);
+  }
 }
 
 /**
@@ -107,7 +132,8 @@ function countValuesAfter(history: Array<SqlMigration>, sql: string, runActions:
  * The rows a migration takes from other tables by dropping one they reference, or `undefined`.
  *
  * Compares the migration with and without those deletes, so rows it deletes itself, or sets aside
- * and puts back, don't count. SQL that fails here can't be judged; it is left for D1 to reject.
+ * and puts back, don't count. SQL that fails on these rows says nothing about real ones, such as a
+ * cast or a backfill written for the values the table holds, so it is not judged.
  */
 export function findRowLoss(
   history: Array<SqlMigration>,

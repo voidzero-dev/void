@@ -1,6 +1,10 @@
 /** The rows a migration's `DROP TABLE` deletes or changes in other tables. */
 export type MigrationRowLoss = { dropped: Array<string>; tables: Array<string> };
 
+export function describeRowLoss({ name, loss }: { name: string; loss: MigrationRowLoss }): string {
+  return `${name} drops ${loss.dropped.join(', ')}, which changes ${loss.tables.join(', ')}`;
+}
+
 /**
  * Explain why pending migrations are refused, and what to do. Also runs in the deployed Worker,
  * which knows only the file names.
@@ -26,10 +30,7 @@ export function formatRowLossError({
 }): string {
   const lines = [
     'These pending migrations would delete rows in other tables, or clear their references:',
-    ...losses.map(
-      ({ name, loss }) =>
-        `  - ${name} drops ${loss.dropped.join(', ')}, which changes ${loss.tables.join(', ')}`,
-    ),
+    ...losses.map((entry) => `  - ${describeRowLoss(entry)}`),
     '',
     'Dropping a table on D1 runs the ON DELETE actions of tables that reference it. PRAGMA foreign_keys=OFF does not prevent that. No migration was applied.',
   ];

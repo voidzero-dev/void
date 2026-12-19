@@ -1,12 +1,10 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { classifySqlMigration } from '@void/deploy-core';
+import { readStoredColumns, readTableNames } from '../migrations/sqlite-tables.ts';
 import {
-  fillTable,
-  fillTables,
-  readStoredColumns,
-  readTableNames,
-} from '../migrations/sqlite-probe.ts';
-import { SqliteMigrationError } from '../migrations/sqlite-validation.ts';
+  openMigrationValidationDatabase,
+  SqliteMigrationError,
+} from '../migrations/sqlite-validation.ts';
 import {
   dropSqliteTrigger,
   quoteSqliteIdentifier,
@@ -79,43 +77,6 @@ function setRowsAside(db: DatabaseSync, table: string, target: string) {
   };
 }
 
-/** Run the migration on a row in every table, and return the tables whose row it lost or changed. */
-function findLostRows(
-  db: DatabaseSync,
-  statements: Array<string>,
-  tables: Array<string>,
-): Array<string> {
-  const readRow = (table: string) =>
-    db.prepare(`SELECT * FROM ${quoteSqliteIdentifier(table)}`).get();
-  fillTables(db);
-  const before = new Map(tables.map((table) => [table, readRow(table)]));
-  db.exec('PRAGMA foreign_keys = ON; BEGIN;');
-  for (const statement of statements) {
-    const existing = new Set(readTableNames(db));
-    db.exec(statement);
-    // A kept row may reference a table this migration creates.
-    if (/^CREATE TABLE `(?!__new_|__keep_)/.test(statement)) {
-      for (const table of readTableNames(db)) {
-        if (!existing.has(table)) {
-          fillTable(db, table);
-        }
-      }
-    }
-  }
-  db.exec('COMMIT');
-  return tables.filter((table) => {
-    const old = before.get(table);
-    const row = readRow(table);
-    return (
-      !old ||
-      !row ||
-      Object.keys(row).some(
-        (column) => column in old && String(row[column]) !== String(old[column]),
-      )
-    );
-  });
-}
-
 /** A migration's table SQL, and the tables whose rows it sets aside while it rebuilds others. */
 export type SqliteRebuildMigration = {
   sql: string;
@@ -131,11 +92,9 @@ export type SqliteRebuildMigration = {
  * never does, and SQLite ignores that PRAGMA inside a transaction. So copy the rows of every
  * table below it aside, delete them, and put them back once the new table has its name. The
  * whole file is one transaction.
- *
- * `openHistory` opens a new database with the existing migrations applied.
  */
 export function keepRowsThroughRebuilds(
-  openHistory: () => DatabaseSync,
+  history: Array<{ name: string; sql: string }>,
   { name: migrationName, sql: tableSql }: { name: string; sql: string },
 ): SqliteRebuildMigration {
   const setAside = new Map<string, string>();
@@ -143,18 +102,15 @@ export function keepRowsThroughRebuilds(
   if (rebuilt.size === 0 && dropped.size === 0) {
     return { sql: tableSql, setAside };
   }
-  const openWithoutTriggers = (): DatabaseSync => {
-    const db = openHistory();
-    for (const trigger of readSqliteTriggers(db)) {
-      dropSqliteTrigger(db, trigger.name);
-    }
-    return db;
-  };
   const classified = classifySqlMigration(tableSql);
   const generated =
     classified.kind === 'breakpoint-framed' ? classified.statements : [tableSql.trim()];
   const statements: Array<string> = [];
-  using db = openWithoutTriggers();
+  using db = openMigrationValidationDatabase(history);
+  // The migration drops the triggers these tables need gone before this SQL runs.
+  for (const trigger of readSqliteTriggers(db)) {
+    dropSqliteTrigger(db, trigger.name);
+  }
   const run = (statement: string): void => {
     try {
       db.exec(statement);
@@ -220,23 +176,5 @@ export function keepRowsThroughRebuilds(
     run(statement);
   }
 
-  if (setAside.size > 0) {
-    const tables = [...setAside.keys()];
-    let lost: Array<string>;
-    let cause: unknown;
-    try {
-      using filled = openWithoutTriggers();
-      lost = findLostRows(filled, statements, tables);
-    } catch (error) {
-      lost = tables;
-      cause = error;
-    }
-    if (lost.length > 0) {
-      throw new Error(
-        `This change rebuilds ${[...new Set(setAside.values())].join(', ')}, and Void cannot keep the rows of ${lost.join(', ')}${cause instanceof Error ? ` (${cause.message})` : ''}.`,
-        { cause },
-      );
-    }
-  }
   return { sql: `${statements.join(BREAKPOINT)}\n`, setAside };
 }
