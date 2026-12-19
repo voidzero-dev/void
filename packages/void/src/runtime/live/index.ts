@@ -215,18 +215,12 @@ let liveBindingName = 'VOID_LIVE';
  * What another app's connection gets (record 0105): it closes after 15 minutes, and one calling
  * app holds at most 1,000 open subscriptions and 1,000 open connections to a stream. A relay is
  * one connection with one subscription per relayed topic, so a calling app within its
- * subscriptions always fits its connections. Tests lower them.
+ * subscriptions always fits its connections.
  */
-const appCallLimits: LiveAppCallLimits = {
+const APP_CALL_LIMITS: Omit<LiveAppCallTerms, 'caller'> = {
   lifetimeMs: 15 * 60_000,
-  maxSubscriptionsPerCaller: 1000,
-  maxConnectionsPerCaller: 1000,
-};
-
-type LiveAppCallLimits = {
-  lifetimeMs: number;
-  maxSubscriptionsPerCaller: number;
-  maxConnectionsPerCaller: number;
+  maxSubscriptions: 1000,
+  maxConnections: 1000,
 };
 // Only the worker entry compiled by the Vite dev server turns this on. Builds
 // never call the setter, so production clients get a fixed internal error.
@@ -257,11 +251,6 @@ export function __setLiveBindingName(name: string): void {
 
 export function __getLiveBindingName(): string {
   return liveBindingName;
-}
-
-/** Lowers the limits on other apps' connections, for tests that can't wait 15 minutes. */
-export function __setLiveAppCallLimits(limits: Partial<LiveAppCallLimits>): void {
-  Object.assign(appCallLimits, limits);
 }
 
 export function __setLiveDev(dev: boolean): void {
@@ -314,12 +303,7 @@ export function defineLiveStream(options: LiveStreamOptions): LiveStream {
       return {
         owner: `app:${incoming.app}`,
         user: null,
-        appCall: {
-          caller: incoming.app,
-          lifetimeMs: appCallLimits.lifetimeMs,
-          maxSubscriptions: appCallLimits.maxSubscriptionsPerCaller,
-          maxConnections: appCallLimits.maxConnectionsPerCaller,
-        },
+        appCall: { caller: incoming.app, ...APP_CALL_LIMITS },
       };
     }
     // `null` means no user; `undefined` is the same as leaving `user` out.

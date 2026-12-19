@@ -49,15 +49,17 @@ const BOB = 'bob@example.test';
 
 /** The dashboard's stream. `stats` is what the tests read back through `/api/stats`. */
 const dashboardLive = `import { getAccessIdentity, getCaller } from 'void';
-import { __setLiveAppCallLimits, defineLiveStream } from 'void/live';
+import { defineLiveStream } from 'void/live';
 
 export const stats = { connects: 0, subscribes: [], reads: [] };
 let held = false;
 /** What the middleware answers the inbox on '/live', as { status, method }. */
 export let denial = null;
+/** Replaces the terms the live objects get for the inbox, so no test waits 15 minutes. */
+export const terms = {};
 
 export function control(body) {
-  if (body.limits) __setLiveAppCallLimits(body.limits);
+  if (body.limits) Object.assign(terms, body.limits);
   if ('deny' in body) denial = body.deny;
   if (body.hold) held = true;
   if (body.release) held = false;
@@ -105,6 +107,26 @@ function dashboardFiles(allowApps: boolean): Record<string, string> {
     };`,
     'src/live.ts': dashboardLive,
     'routes/live.ts': streamRoute('live', allowApps),
+    // Runs before any live object exists: the runtime reads an object's 'fetch' when it creates it.
+    'middleware/00.app-call-terms.ts': `import { defineMiddleware } from 'void';
+import { VoidLiveStreamDurableObject } from 'virtual:void-routes';
+import { terms } from '../src/live';
+let ready = false;
+export default defineMiddleware(async (c, next) => {
+  if (!ready) {
+    ready = true;
+    const prototype = VoidLiveStreamDurableObject.prototype;
+    const fetch = prototype.fetch;
+    prototype.fetch = async function (request) {
+      const body = await request.clone().json().catch(() => null);
+      return fetch.call(this, body?.appCall
+        ? new Request(request, { body: JSON.stringify({ ...body, appCall: { ...body.appCall, ...terms } }) })
+        : request);
+    };
+  }
+  await next();
+});
+`,
     // The dashboard's own middleware turning the inbox away with a plain-text answer.
     'middleware/01.deny.ts': `import { defineMiddleware, getCaller } from 'void';
 import { denial } from '../src/live';
@@ -860,20 +882,20 @@ describe('live subscriptions between two built apps', () => {
   it('recovers a relay that lost its connection slot at the timed close', async () => {
     await control({ limits: { lifetimeMs: 1000 } });
     onTestFinished(async () => {
-      await control({ limits: { lifetimeMs: 15 * 60_000, maxConnectionsPerCaller: 1000 } });
+      await control({ limits: { lifetimeMs: 15 * 60_000, maxConnections: 1000 } });
     });
     const topic = 'dashboard:Person:slot';
     const name = await topicObject(topic);
     const tab = await openTab(inboxUrl.href, ALICE).subscribe(topic);
     await waitFor(stats, (s) => s.open === 1, 'the relay');
     // Its next reconnect finds the inbox holding all the connections the dashboard allows.
-    await control({ limits: { maxConnectionsPerCaller: 0 } });
+    await control({ limits: { maxConnections: 0 } });
     await waitFor(
       () => refusedAt(name),
       (at) => at !== undefined,
       'the refusal at the reconnect',
     );
-    await control({ limits: { lifetimeMs: 15 * 60_000, maxConnectionsPerCaller: 1000 } });
+    await control({ limits: { lifetimeMs: 15 * 60_000, maxConnections: 1000 } });
     await liveObject(name, 'age-refusal', 15 * 60_000);
     expect(await runAlarm(name)).toBe('alarm ran');
     await waitFor(stats, (s) => s.open === 1, 'the relay to open again');
@@ -940,8 +962,8 @@ describe('live subscriptions between two built apps', () => {
   }, 60_000);
 
   it("stops a relay past the dashboard's connections for the inbox, and opens it on a later subscribe", async () => {
-    await control({ limits: { maxConnectionsPerCaller: 1 } });
-    onTestFinished(() => control({ limits: { maxConnectionsPerCaller: 1000 } }).then(() => {}));
+    await control({ limits: { maxConnections: 1 } });
+    onTestFinished(() => control({ limits: { maxConnections: 1000 } }).then(() => {}));
     const presence = await openTab(inboxUrl.href).subscribe('dashboard:presence');
     await waitFor(stats, (s) => s.open === 1, 'the first relay');
     const topic = 'dashboard:Person:capped';
@@ -1124,9 +1146,9 @@ describe('the dashboard taking app subscriptions', () => {
   }
 
   it('refuses past the connections one calling app may hold, until one closes on time', async () => {
-    await setLimits({ maxConnectionsPerCaller: 1, lifetimeMs: 1000 });
+    await setLimits({ maxConnections: 1, lifetimeMs: 1000 });
     onTestFinished(async () => {
-      await setLimits({ maxConnectionsPerCaller: 1000, lifetimeMs: 15 * 60_000 });
+      await setLimits({ maxConnections: 1000, lifetimeMs: 15 * 60_000 });
     });
     const first = await openStream('/capped');
     const { response } = await connect('/capped', { caller: { app: 'inbox' } });
@@ -1147,9 +1169,9 @@ describe('the dashboard taking app subscriptions', () => {
   // The slot comes back from the closed stream's cleanup or, failing that, from the check at the
   // limit; live-server.test.ts tells the two apart.
   it('connects again once the calling app has closed its stream', async () => {
-    await setLimits({ maxConnectionsPerCaller: 1 });
+    await setLimits({ maxConnections: 1 });
     onTestFinished(async () => {
-      await setLimits({ maxConnectionsPerCaller: 1000 });
+      await setLimits({ maxConnections: 1000 });
     });
     const first = await openStream('/capped');
     const { response } = await connect('/capped', { caller: { app: 'inbox' } });
@@ -1163,12 +1185,12 @@ describe('the dashboard taking app subscriptions', () => {
   it('refuses past the open subscriptions one calling app may hold, across connections', async () => {
     await app.fetch('/api/stats', {
       method: 'POST',
-      body: JSON.stringify({ limits: { maxSubscriptionsPerCaller: 3 } }),
+      body: JSON.stringify({ limits: { maxSubscriptions: 3 } }),
     });
     onTestFinished(async () => {
       await app.fetch('/api/stats', {
         method: 'POST',
-        body: JSON.stringify({ limits: { maxSubscriptionsPerCaller: 1000 } }),
+        body: JSON.stringify({ limits: { maxSubscriptions: 1000 } }),
       });
     });
     const first = await openStream('/capped');
