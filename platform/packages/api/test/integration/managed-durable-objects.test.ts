@@ -3315,6 +3315,14 @@ describe('managed native Durable Objects', () => {
     },
   );
 
+  it('stops when a class host that held storage is gone', async () => {
+    const first = await deploy();
+    provider.state.hostScripts.delete(await durableObjectWorkerName(project.id, binding.className));
+    const next = await deploy('removed', []);
+    expect(next.id).toBeUndefined();
+    expect((await getDeployment(env.db, first.id!))?.status).toBe('live');
+  });
+
   it('gives class hosts a changed secret, and keeps it when a failed deploy moves them back', async () => {
     const first = await deploy();
     const worker = await durableObjectWorkerName(project.id, binding.className);
@@ -3369,7 +3377,7 @@ describe('managed native Durable Objects', () => {
     expect(secretCalls().at(-1)).toEqual(['DELETE', undefined]);
     expect(await restoredSecrets()).toEqual([]);
 
-    // A secret named like the class's binding would take its place.
+    // A secret with a binding's name would take its place in the release snapshot.
     const refused = await change(binding.bindingName, 'PUT', 'value');
     expect(refused.status).toBe(400);
     expect(await refused.json()).toMatchObject({ error: 'reserved_binding_name' });

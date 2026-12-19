@@ -1291,6 +1291,11 @@ async function planHostMoves(
     }
     const current = await readBindings(env, resource.cf_id);
     if (!current) {
+      // A deploy that ends before it creates a class's Worker leaves only the class's row. The
+      // namespace is recorded once the Worker exists, so without one there is nothing to idle.
+      if (resource.metadata.namespaceId === undefined && !desired.has(resource.binding_name)) {
+        return;
+      }
       throw new Error('Durable Object Worker is missing.');
     }
     // Skip a host this pass leaves alone before checking it against
