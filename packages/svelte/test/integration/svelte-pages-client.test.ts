@@ -34,6 +34,10 @@ import {
   defineSharedIslandTests,
 } from '../../../../test/pages-island-contract.ts';
 import {
+  registerConfirmLeaveTests,
+  writeConfirmLeaveFixture,
+} from '../../../../test/pages-leave-contract.ts';
+import {
   registerSharedLiveStatusDevTest,
   writeLiveStatusFixture,
 } from '../../../../test/pages-live-contract.ts';
@@ -52,6 +56,7 @@ beforeAll(async () => {
   fixture = await createIsolatedPlayground(ROOT, 'playground/svelte-pages');
   await writeHeadOverrideFixture(fixture.root, 'svelte');
   await writePageIdentityFixture(fixture.root, 'svelte');
+  await writeConfirmLeaveFixture(fixture.root, 'svelte');
   await writeFormContractFixtures(fixture.root, 'svelte');
   await writeLiveStatusFixture(fixture.root, 'svelte');
   await writeFile(
@@ -86,6 +91,7 @@ function registerClientTests(getBase: () => string, coverage: 'smoke' | 'full') 
     return;
   }
   registerPageIdentityTests({ getBase, newPage, waitForHydration });
+  registerConfirmLeaveTests({ getBase, newPage, waitForHydration });
 
   let BASE: string;
   beforeAll(() => {
