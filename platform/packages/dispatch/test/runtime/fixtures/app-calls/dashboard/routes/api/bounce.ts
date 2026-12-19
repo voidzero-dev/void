@@ -1,3 +1,4 @@
+/// <reference types="@cloudflare/workers-types" />
 import { env } from 'cloudflare:workers';
 import { defineHandler } from 'void';
 
