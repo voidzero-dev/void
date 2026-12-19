@@ -93,7 +93,7 @@ export default defineConfig({
 | --------- | --------------------- | ------------------------------------------------------------------------ |
 | `project` | `string \| undefined` | Project slug: lowercase letters, digits and `-`. Unset leaves no target. |
 
-When `project` is unset, as when `INBOX_PROJECT` isn't set, the app still builds and `callApp('inbox', ...)` throws `AppCallError` with code `not_configured`. Names start with a letter and use letters, digits, `_` and `-`. Two names that differ only by case or `-` versus `_` are an error. `void prepare` and the dev server generate the `AppName` type from these keys, so `callApp()` rejects a name you haven't declared. `apps` and `callers` work in Void apps: deploying an Astro or TanStack Start Worker that sets either fails.
+When `project` is unset, as when `INBOX_PROJECT` isn't set, the app still builds and `callApp('inbox', ...)` throws `AppCallError` with code `not_configured`. Names start with a letter and use letters, digits, `_` and `-`. Two names that differ only by case or `-` versus `_` are an error. `void prepare` and the dev server generate the `AppName` type from these keys, so `callApp()` rejects a name you haven't declared. `apps` and `callers` work in Void apps: deploying a framework app that sets either, such as Astro, TanStack Start or SvelteKit, fails.
 
 See [Calling Another App](../guide/calling-another-app.md) for both sides of a call, dev and tests.
 
