@@ -34,7 +34,7 @@ export type AppCallRoute = {
   /** Void route syntax: `/api/items/:id`, `/files/:path{.+}`. */
   pattern: string;
   /** The methods it answers, where `GET` answers `HEAD` too. Unset when it answers every method. */
-  methods?: Array<string>;
+  methods?: Array<string> | undefined;
   /** The `callers` names its route file's `allowApps` grants. Empty when it grants none. */
   apps: Array<string>;
 };
