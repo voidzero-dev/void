@@ -24,7 +24,7 @@ import type { BindingIdentitySnapshot, DeployVerification } from './deploy-types
 import type { DesiredResourceSet, ProvisionDriftEntry } from './provision.ts';
 import {
   readExistingLiveBindingConfig,
-  resolveLiveBindingConfig,
+  resolveAppLiveBindingConfig,
   bindingEntriesForField,
   FRIENDLY_BINDING_NAMES,
   hasDurableObjectSqliteMigration,
@@ -319,20 +319,8 @@ export function reconstructExpectedDurableObjectState(
   }
 
   const analysis = options.analysis ?? analyzeApplicationSync(root, { config });
-  const websocketRoutes = analysis.allWebsockets;
-  const durableObjects = analysis.durableObjects;
   const live = options.needsLive
-    ? resolveLiveBindingConfig(root, {
-        reservedBindings: [
-          ...websocketRoutes.map((route) => route.bindingName),
-          ...durableObjects.map((module) => module.bindingName),
-        ],
-        reservedClasses: [
-          ...websocketRoutes.map((route) => route.className),
-          ...durableObjects.map((module) => module.className),
-          sandbox?.className,
-        ],
-      })
+    ? resolveAppLiveBindingConfig(root, analysis, sandbox?.className)
     : readExistingLiveBindingConfig(root);
   if (live) {
     if (!bindings.some((binding) => binding.name === live.bindingName)) {

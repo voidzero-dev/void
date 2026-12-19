@@ -7,7 +7,7 @@ import type { Deployment } from './types.ts';
 export async function pinnedWorkflowDeployments(
   db: Db,
   projectId: string,
-  candidates: ReadonlyArray<Deployment>,
+  candidates: ReadonlyArray<Pick<Deployment, 'id' | 'manifest'>>,
 ) {
   const workflowDeployments = candidates.flatMap((candidate) =>
     candidate.manifest?.includes('"workflows"') ? [candidate.id] : [],

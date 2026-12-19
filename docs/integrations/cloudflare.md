@@ -198,9 +198,9 @@ Before changing dashboard-managed triggers or visibility later, add the current 
 
 ### What happens during deploy
 
-Void creates missing resources, builds the app, checks secrets and migrations, uploads the Worker, verifies readiness, and updates traffic and triggers. Resource IDs are saved in `void.lock.json`.
+Void checks that every required secret is set, creates missing resources, builds the app, checks migrations and secrets again, applies migrations, uploads the Worker, verifies readiness, and updates traffic and triggers. Resource IDs are saved in `void.lock.json`.
 
-A failed build or validation can leave provisioned resources in your account. Run the first deploy from one machine at a time, then commit the lock file before deploying from other machines or CI.
+A missing secret stops the deploy before it provisions resources or builds the app. The second check catches a secret deleted during the build, before migrations or the upload. Set it with `void secret put <NAME>` and deploy again. A failed build or later check can leave provisioned resources in your account. Run the first deploy from one machine at a time, then commit the lock file before deploying from other machines or CI.
 
 Apps using email need `email.from` in `void.config.ts`. Void reviews the domain's setup before building and asks before changing it. See [Email](../guide/email/domains.md#your-own-cloudflare-account).
 
@@ -222,14 +222,14 @@ Void shares its sign-in with the `cf` CLI, so a `cf auth login` session works in
 
 Set these CI secrets and variables as needed:
 
-| Name                                             | When needed                                                                                                                                                                               |
-| ------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `CLOUDFLARE_API_TOKEN`                           | Required. Workers Admin for the first deploy, or Workers Editor to deploy to an existing Worker.                                                                                          |
-| `CLOUDFLARE_ACCOUNT_ID`                          | When the token can access several accounts.                                                                                                                                               |
-| `DATABASE_URL`                                   | PostgreSQL and MySQL provisioning and migrations.                                                                                                                                         |
-| `CLOUDFLARE_WORKERS_SUBDOMAIN`                   | When workers.dev is enabled and the version has no preview URL. Use `my-team` or `my-team.workers.dev`. An account subdomain does not create a readiness URL when `workers_dev` is false. |
-| `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET` | When Cloudflare Access protects the readiness URL.                                                                                                                                        |
-| `CF_ACCESS_READINESS_ORIGIN`                     | When Access protects a route or Custom Domain and `workers_dev` is `false`. See [Cloudflare Access](#cloudflare-access).                                                                  |
+| Name                                             | When needed                                                                                                                                                              |
+| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `CLOUDFLARE_API_TOKEN`                           | Required. Workers Admin for the first deploy, or Workers Editor to deploy to an existing Worker.                                                                         |
+| `CLOUDFLARE_ACCOUNT_ID`                          | When the token can access several accounts.                                                                                                                              |
+| `DATABASE_URL`                                   | PostgreSQL and MySQL provisioning and migrations.                                                                                                                        |
+| `CLOUDFLARE_WORKERS_SUBDOMAIN`                   | When Void can't read your workers.dev subdomain from Cloudflare. Use `my-team` or `my-team.workers.dev`. It does not create a readiness URL when `workers_dev` is false. |
+| `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET` | When Cloudflare Access protects the readiness URL.                                                                                                                       |
+| `CF_ACCESS_READINESS_ORIGIN`                     | When Access protects a route or Custom Domain and `workers_dev` is `false`. See [Cloudflare Access](#cloudflare-access).                                                 |
 
 Grant **Workers → Admin** for the account when Void creates the Worker. For subsequent deploys, **Workers → Editor** is enough for the Worker itself. Add **Workers Routes Write** for each zone where the deploy adds, updates, or removes a route or Custom Domain. Grant access to any resources Void reads or provisions, such as D1 or KV. See [Cloudflare Workers roles and permissions](https://developers.cloudflare.com/workers/authorization/workers/).
 
@@ -247,13 +247,17 @@ export CF_ACCESS_TOKEN="$(cloudflared access token --app=https://<worker>.<accou
 
 Void uses Access credentials for readiness checks without saving them. If checks are denied, the deployment fails. A first-deploy bootstrap can already be active behind Access when this happens.
 
-By default, Void sends Access credentials only to `workers.dev` URLs. If `workers_dev` is `false`, Void can check readiness through your first route or Custom Domain. To send the credentials there, set `CF_ACCESS_READINESS_ORIGIN` to that hostname's origin:
+By default, Void sends Access credentials only to `workers.dev` URLs in your account. Some Workers, such as those with Durable Objects, have no preview URL for each version. Void then confirms your account subdomain with Cloudflare and checks the Worker's own `workers.dev` URL. If Void can't confirm the subdomain, it withholds the credentials and the deploy fails. A first deploy or an `--atomic` deploy is already live when this happens. Set `CLOUDFLARE_WORKERS_SUBDOMAIN` to your account subdomain and retry.
+
+If `workers_dev` is `false`, Void can check readiness through your first route or Custom Domain. To send the credentials there, set `CF_ACCESS_READINESS_ORIGIN` to that hostname's origin:
 
 ```sh
 export CF_ACCESS_READINESS_ORIGIN="https://app.example.com"
 ```
 
-Set this variable in the shell or CI environment running `void deploy`. Use an exact HTTPS origin for a hostname you control that serves this Worker; Void sends your Access credentials there.
+Use an exact HTTPS origin for a hostname you control that serves this Worker; Void sends your Access credentials there.
+
+Set `CLOUDFLARE_WORKERS_SUBDOMAIN` and `CF_ACCESS_READINESS_ORIGIN` in the shell or CI environment running `void deploy`. Void ignores values that `void.config.ts` assigns to `process.env`, including through a dotenv import.
 
 ### Pull request previews
 

@@ -70,5 +70,6 @@ If the cached page expires before your next deploy, the next request waits for a
 - Prerender happens once per deployment, before traffic is routed to the new version. Prerendered pages are cached at the edge.
 - Only paths with a positive revalidate TTL are prerendered (TTL `0` is skipped).
 - Prerender failures never block the deploy. A page that fails, or takes longer than 30 seconds, is skipped with a warning and renders on its first request.
+- A page that redirects, such as one that sends signed-out visitors to `/login`, isn't prerendered or cached. Each visitor gets the redirect.
 - A page whose Content Security Policy uses a nonce isn't prerendered or cached, so with [`csp`](../pages-routing/content-security-policy.md#cached-and-static-pages) set it renders on every request.
 - A deploy can prerender up to 1,000 pages with a positive revalidate TTL. A deploy with more fails before it starts; set `export const prerender = false` on some pages to render them on request.

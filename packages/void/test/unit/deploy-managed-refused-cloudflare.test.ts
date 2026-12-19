@@ -84,6 +84,9 @@ vi.mock('../../src/cli/client', () => ({
     async supportsWorkerModuleStore() {
       return false;
     }
+    async supportsAssetSegments() {
+      return false;
+    }
     async requestWorkerUploadUrls() {
       throw new Error('stop-here: reached the managed Worker upload');
     }
