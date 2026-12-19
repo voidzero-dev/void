@@ -631,6 +631,7 @@ async function disableProjectZeroTrust(
         protected_application_id: null,
         protected_application_name: null,
         protected_application_audience: null,
+        protected_application_platform_hostnames: null,
         last_error: null,
       });
     });

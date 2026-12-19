@@ -901,6 +901,14 @@
 --- stderr
 {"error":"invalid_command","message":"project: Unknown option '--bogus-option'."}
 
+=== void project zero-trust enable-oauth --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: Unknown option '--bogus-option'."}
+
+=== void project zero-trust disable-oauth --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: Unknown option '--bogus-option'."}
+
 === void project security status --bogus-option --json (exit 1)
 --- stderr
 {"error":"invalid_command","message":"project: Unknown option '--bogus-option'."}

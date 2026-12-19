@@ -452,6 +452,8 @@ type ProjectZeroTrustState = {
   project_id: string;
   desired_protected: boolean;
   effective_protected: boolean;
+  /** Missing on platforms without Managed OAuth support. */
+  managed_oauth?: boolean;
   state: 'public' | 'protected' | 'reconciling' | 'error';
   last_error: string | null;
   updated_at: string;
@@ -1238,6 +1240,16 @@ export class PlatformClient {
       `${this.baseUrl}/projects/${projectId}/zero-trust`,
       'Failed to update project Zero Trust',
       { method: 'PUT', body: { protected: protectedProject }, permission: 'settings' },
+    );
+  }
+  async setProjectZeroTrustManagedOAuth(
+    projectId: string,
+    enabled: boolean,
+  ): Promise<ProjectZeroTrustUpdateResponse> {
+    return this.json(
+      `${this.baseUrl}/projects/${projectId}/zero-trust/managed-oauth`,
+      'Failed to update project Managed OAuth',
+      { method: 'PUT', body: { enabled }, permission: 'settings' },
     );
   }
 

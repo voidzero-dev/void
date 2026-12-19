@@ -95,6 +95,9 @@ function statusLines(
     `Desired: ${project ? (project.desired_protected ? 'protected' : 'public') : 'not initialized'}`,
     `Effective: ${project ? (project.effective_protected ? 'protected' : 'public') : 'not initialized'}`,
     `State: ${project?.state ?? 'not initialized'}`,
+    ...(project?.managed_oauth !== undefined
+      ? [`Managed OAuth: ${project.managed_oauth ? 'on' : 'off'}`]
+      : []),
     ...(project?.last_error ? [`Last error: ${sanitizeTerminalText(project.last_error)}`] : []),
     ...(!result.available ? [unavailableMessage] : []),
     ...(isOpenRequest(result.publicRequest)
@@ -291,6 +294,18 @@ export async function runProjectZeroTrustCommand(
       : NO_SECURITY;
     note(statusLines(result, security, slug), slug);
     outro(`${slug} Zero Trust status`);
+    return;
+  }
+  if (args.action === 'enable-oauth' || args.action === 'disable-oauth') {
+    const enabled = args.action === 'enable-oauth';
+    const result = await client.setProjectZeroTrustManagedOAuth(projectId, enabled);
+    if (args.json) {
+      printJson(result);
+      return;
+    }
+    printSuccess(
+      `Managed OAuth is ${enabled ? 'on' : 'off'} for ${slug} (${result.project.state}).`,
+    );
     return;
   }
   const result: ProjectZeroTrustUpdateResponse =

@@ -781,6 +781,10 @@ export const projectZeroTrust = pgTable(
     protected_application_id: text('protected_application_id'),
     protected_application_name: text('protected_application_name'),
     protected_application_audience: text('protected_application_audience'),
+    managed_oauth: boolean('managed_oauth').notNull().default(false),
+    protected_application_platform_hostnames: jsonb(
+      'protected_application_platform_hostnames',
+    ).$type<Array<string>>(),
     // Last custom hostname whose routing protection was cleared. Public
     // projects can have more domains than fit in one reconciliation run.
     routing_cursor: text('routing_cursor'),
