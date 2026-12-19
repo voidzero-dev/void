@@ -30,7 +30,7 @@ jobs:
     if: ${{ vars.VOID_PLATFORM_DEPLOY_ENABLED == 'true' && github.ref == 'refs/heads/main' }}
     outputs:
       deployed: ${{ steps.publish.outcome == 'success' }}
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     environment: Staging
     permissions:
       actions: read

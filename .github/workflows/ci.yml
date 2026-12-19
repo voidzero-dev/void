@@ -17,7 +17,7 @@ permissions: {}
 jobs:
   checks:
     name: build and typecheck (${{ matrix.os }})
-    runs-on: ${{ matrix.os == 'ubuntu-latest' && github.repository == 'voidzero-dev/void' && 'blacksmith-4vcpu-ubuntu-2404' || matrix.os }}
+    runs-on: ${{ matrix.os }}
     permissions:
       contents: read
       # Remote cache uploads authenticate with a GitHub Actions OIDC token.
@@ -48,7 +48,7 @@ jobs:
 
   test:
     name: test (${{ matrix.os }}, ${{ matrix.shard }}${{ matrix.unitShard && format(' {0}', matrix.unitShard) || '' }})
-    runs-on: ${{ matrix.os == 'ubuntu-latest' && github.repository == 'voidzero-dev/void' && 'blacksmith-4vcpu-ubuntu-2404' || matrix.os }}
+    runs-on: ${{ matrix.os }}
     permissions:
       contents: read
     # No Cloudflare creds in this job. The credentialed live deploy e2e runs in the separate
@@ -120,7 +120,7 @@ jobs:
   # the live-deploy gate into a silent green no-op (the `test` job's uncredentialed run still skips).
   live-e2e:
     if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'voidzero-dev/void' }}
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     permissions:
       contents: read
     environment: cloudflare-e2e
