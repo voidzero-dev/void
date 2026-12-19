@@ -5,8 +5,8 @@ import { defineHandler } from 'void';
 type Binding = { fetch(request: Request): Promise<Response> };
 
 // Calls `?app=` at `?path=` (or at the whole `?url=`, which `new URL(path, base)` would rewrite)
-// straight through its binding, bypassing the SDK, with the headers
-// in the JSON `x-raw-headers` request header and the `cf` in `x-raw-cf`, as code that forges a grant or a depth would. The
+// straight through its binding, bypassing the SDK, with the headers in the JSON `x-raw-headers`
+// request header and the `cf` in `x-raw-cf`, as code that forges a grant or a depth would. The
 // answer describes the callee's response, since this app's own runtime would strip its headers.
 export const GET = defineHandler(async (c) => {
   const app = (c.req.query('app') ?? 'inbox').toUpperCase().replaceAll('-', '_');
@@ -16,7 +16,10 @@ export const GET = defineHandler(async (c) => {
     new Request(
       c.req.query('url') ??
         new URL(c.req.query('path') ?? '/api/whoami', 'https://app-call.invalid'),
-      { headers, cf: JSON.parse(c.req.header('x-raw-cf') ?? 'null') ?? undefined },
+      {
+        headers,
+        cf: (JSON.parse(c.req.header('x-raw-cf') ?? 'null') as CfProperties | null) ?? undefined,
+      },
     ),
   );
   return c.json({
