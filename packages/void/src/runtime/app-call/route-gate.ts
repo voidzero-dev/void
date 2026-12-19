@@ -33,6 +33,10 @@ export const appCallRouteGate: MiddlewareHandler = async (c, next) => {
   if (!scope || app === undefined) {
     return next();
   }
+  // A `c.rewrite()` in the handler admitted here runs the gate again, and is the callee's own choice.
+  if (scope.routeGate === 'admitted') {
+    return next();
+  }
   const handler = answeringRouteHandler(matchedRoutes, c);
   if (isVoidInternalPath(c.req.path) || !handler || !grants.get(handler)?.includes(app)) {
     // The entry answers with `Void-App-Error`, after it strips any the app set itself.
@@ -40,7 +44,7 @@ export const appCallRouteGate: MiddlewareHandler = async (c, next) => {
     return c.body(null, 403);
   }
   scope.routeGate = 'admitted';
-  // So a rewrite can't move the call off the route checked here.
-  exemptFromRoutingRules(c.req.raw);
+  // So no routing rule or fallback moves the call off the route checked here.
+  exemptFromRoutingRules();
   return next();
 };
