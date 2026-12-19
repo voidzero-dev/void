@@ -57,3 +57,12 @@ export function isUsageProtocolVersion(value: unknown): value is 0 | 1 | 2 {
 export function isSourceRevision(value: string): boolean {
   return value.length <= 200 && /^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(value);
 }
+
+/**
+ * The keys of a table declared as `Record<K, …>`, typed as `K`. `Object.keys` returns
+ * `string[]`, and a filter type guard would never reject anything.
+ */
+export function tableKeys<K extends string>(table: Readonly<Record<K, unknown>>): Array<K> {
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- A `Record<K, …>` value has exactly the keys of K.
+  return Object.keys(table) as Array<K>;
+}

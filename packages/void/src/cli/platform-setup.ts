@@ -1,9 +1,12 @@
+import { platformRuntimeTokenPermissions } from '@void/platform';
 import type { PlatformDeploymentManifest } from '@void/platform';
 import { isCancel } from '@voidzero-dev/vite-plus-prompts';
 import type { CANCEL_SYMBOL } from '@voidzero-dev/vite-plus-prompts';
 import { openBrowser } from './auth.ts';
 import { formatLink, pc, log } from './output.ts';
 import type { PlatformManagementAccess } from './platform-auth.ts';
+import { platformFeatureFlagArguments } from './platform-features.ts';
+import type { PlatformFeatureRequests } from './platform-features.ts';
 import { planCreatesZone, planWritesDns } from './platform-plan-writes.ts';
 import type { PlatformInstallPlan } from './platform-plan.ts';
 import type { PlatformStorageLocation } from './platform-storage.ts';
@@ -177,31 +180,7 @@ export function platformSetupPages(plan: PlatformInstallPlan): PlatformSetupPage
   const permissions = [
     ...platformAccountTokenPermissions(needsGateway),
     ...(plan.deployment.application.zoneName ? [{ key: 'cache', type: 'purge' }] : []),
-    ...(plan.deployment.capabilities.customDomains
-      ? [{ key: 'ssl_and_certificates', type: 'edit' }]
-      : []),
-    // Security audits run the scanner on Containers, as Sandbox does.
-    ...(plan.deployment.capabilities.sandbox || plan.deployment.capabilities.securityAudits
-      ? [
-          { key: 'containers', type: 'edit' },
-          { key: 'cloudchamber', type: 'edit' },
-        ]
-      : []),
-    // Email domain setup and destination consent use this token.
-    ...(plan.deployment.capabilities.email
-      ? [
-          { key: 'zone', type: 'read' },
-          { key: 'zone_settings', type: 'edit' },
-          { key: 'email_routing_address', type: 'edit' },
-          { key: 'email_routing_rule', type: 'edit' },
-          { key: 'email_sending', type: 'edit' },
-        ]
-      : []),
-    // Artifacts Write, which has no short key. Project deletion and transfer delete
-    // repositories and revoke tokens with this token.
-    ...(plan.deployment.capabilities.artifacts
-      ? [{ key: 'f9e1ba803b8d4d52b4d4184825b07a28', type: 'edit' }]
-      : []),
+    ...platformRuntimeTokenPermissions(plan.deployment.capabilities),
   ];
   const zoneName = plan.deployment.application.zoneName;
   const query = new URLSearchParams({
@@ -320,10 +299,8 @@ export type PlatformInstallCommandOptions = {
   zoneName: string;
   controlPlaneDomain: string;
   dashboardUrl?: string;
-  customDomains?: boolean;
-  securityAudits?: boolean;
-  images?: boolean;
-  artifacts?: boolean;
+  /** Feature flags the operator passed, repeated in the printed command. */
+  features?: PlatformFeatureRequests;
   dedicatedZone: boolean;
   workersDev: boolean;
   authConfig?: string;
@@ -363,9 +340,6 @@ export function platformInstallCommandArguments(
       } else {
         parts.push('--no-dedicated-zone');
       }
-      if (options.customDomains) {
-        parts.push('--custom-domains');
-      }
     }
     flag('--control-plane-domain', options.controlPlaneDomain);
     if (!options.controlPlaneDomain) {
@@ -384,15 +358,7 @@ export function platformInstallCommandArguments(
     );
   }
   flag('--dashboard-url', options.dashboardUrl ?? '');
-  if (options.securityAudits) {
-    parts.push('--security-audits');
-  }
-  if (options.images) {
-    parts.push('--images');
-  }
-  if (options.artifacts) {
-    parts.push('--artifacts');
-  }
+  parts.push(...platformFeatureFlagArguments(options.features, 'install'));
   flag('--runtime', options.runtime);
   flag('--runtime-logs', options.runtimeLogs ?? '');
   flag('--storage-location', options.storageLocation ?? '');

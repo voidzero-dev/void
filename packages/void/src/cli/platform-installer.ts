@@ -25,6 +25,7 @@ import {
 } from './platform-auth-bootstrap.ts';
 import { verifyExternalPlatformHyperdrive } from './platform-auth-database.ts';
 import { parsePostgresConnectionString } from './platform-cloudflare.ts';
+import { assertPlatformRuntimeSupportsDeployment } from './platform-features.ts';
 import { enableInstallationServices } from './platform-install-activation.ts';
 import {
   preflightInstallationAuthentication,
@@ -40,7 +41,7 @@ import {
   assertVoidCreatedHyperdriveTrustsDatabase,
   claimPlatformDatabase,
   assertPlatformRuntimeSafety,
-  PLAN_LIMIT_RUNTIME_FLAGS,
+  PLATFORM_ROLLBACK_GUARDED_PROTOCOLS,
 } from './platform-installer-database.ts';
 import { verifyPlatformHealth, verifyPlatformSandboxDrain } from './platform-installer-health.ts';
 import {
@@ -49,10 +50,7 @@ import {
   hash,
   saveInstalledPlatformConnection,
 } from './platform-installer-resources.ts';
-import {
-  assertPlatformFlagsSupported,
-  verifyRuntimeArtifacts,
-} from './platform-installer-runtime.ts';
+import { verifyRuntimeArtifacts } from './platform-installer-runtime.ts';
 import {
   sanitizeWorkerSecretUpdates,
   assertRequiredPlatformSecrets,
@@ -95,10 +93,7 @@ import {
   writeInstallationManifest,
   writePendingInstallationSecrets,
 } from './platform-registry.ts';
-import { assertPlatformRuntimeLogsSupported } from './platform-runtime-logs.ts';
 import { assertPlatformWorkerSecretUpdateAuthority } from './platform-secret-update-authority.ts';
-import { assertPlatformSecurityAuditsSupported } from './platform-security-audits.ts';
-import { assertPlatformStorageSupported } from './platform-storage.ts';
 import { platformManagedWorkerTraffic } from './platform-traffic.ts';
 
 export { PLATFORM_REMOTE_INSTALLATION_MANIFEST_KEY as REMOTE_INSTALLATION_MANIFEST_KEY } from '@void/platform';
@@ -248,13 +243,7 @@ export async function installPlatform(
   const resolvedRuntime = dependencies.runtime ?? resolvePlatformRuntime();
   const runtimeDirectory = resolvedRuntime.directory;
   const runtime = resolvedRuntime.manifest;
-  if (plan.deployment.appAccess && runtime.appAccessSetup !== 1) {
-    throw new Error('platform: This runtime does not support the installation’s app access setup.');
-  }
-  assertPlatformRuntimeLogsSupported(plan.deployment, runtime);
-  assertPlatformFlagsSupported(plan.deployment, runtime);
-  assertPlatformSecurityAuditsSupported(plan.deployment, runtime);
-  assertPlatformStorageSupported(plan.deployment, runtime);
+  assertPlatformRuntimeSupportsDeployment(plan.deployment, runtime);
   const hasEmailGatewayArtifact = runtime.artifacts.emailGateway !== undefined;
   if (
     existing?.steps.some((step) => step.key === 'private-previews-initialized:v1') &&
@@ -290,11 +279,6 @@ export async function installPlatform(
   if (plan.deployment.authentication.configurable && !runtime.authenticationProtocolVersion) {
     throw new Error(
       'platform: This runtime does not support configurable authentication. Upgrade Void or use a compatible runtime.',
-    );
-  }
-  if (plan.deployment.application.workersDev && runtime.applicationRoutingVersion !== 1) {
-    throw new Error(
-      'platform: This runtime does not support workers.dev application routing. Use a current platform runtime.',
     );
   }
   verifyRuntimeArtifacts(runtimeDirectory, runtime);
@@ -429,42 +413,22 @@ export async function installPlatform(
   const authenticationInput = { state, runtime, authenticationProtocolTransition, dependencies };
   let checkedAuthentication: PlatformLiveAuthenticationState | null | undefined;
   const checkResourceCompatibility = async (
-    lock: Pick<
-      PlatformDatabaseLifecycleLock,
-      'assertWorkflowRollbackSafe' | 'assertFlagsRollbackSafe' | 'assertProjectLimitsRollbackSafe'
-    >,
+    lock: Pick<PlatformDatabaseLifecycleLock, 'assertRollbackSafe'>,
   ) => {
-    if (
-      runtime.flagship !== 1 &&
-      (state.manifest.flagship === 1 ||
-        dependencies.databaseRollbackSource?.manifest.flagship === 1)
-    ) {
-      if (!lock.assertFlagsRollbackSafe) {
-        throw new Error('platform: Cannot check feature flag resources in the platform database.');
-      }
-      await lock.assertFlagsRollbackSafe();
-    }
-    if (
-      runtime.managedWorkflows !== 1 &&
-      (state.manifest.managedWorkflows === 1 ||
-        dependencies.databaseRollbackSource?.manifest.managedWorkflows === 1)
-    ) {
-      if (!lock.assertWorkflowRollbackSafe) {
-        throw new Error('platform: Cannot check Workflow state on the platform database.');
-      }
-      await lock.assertWorkflowRollbackSafe();
-    }
-    const removedPlanLimitFlags = PLAN_LIMIT_RUNTIME_FLAGS.filter(
-      (flag) =>
-        runtime[flag] !== 1 &&
-        (state.manifest[flag] === 1 || dependencies.databaseRollbackSource?.manifest[flag] === 1),
+    // Protocols the installed runtime or the rollback source had and the new runtime lacks.
+    const removed = PLATFORM_ROLLBACK_GUARDED_PROTOCOLS.filter(
+      (protocol) =>
+        runtime[protocol] !== 1 &&
+        (state.manifest[protocol] === 1 ||
+          dependencies.databaseRollbackSource?.manifest[protocol] === 1),
     );
-    if (removedPlanLimitFlags.length > 0) {
-      if (!lock.assertProjectLimitsRollbackSafe) {
-        throw new Error('platform: Cannot check saved plan limits in the platform database.');
-      }
-      await lock.assertProjectLimitsRollbackSafe(removedPlanLimitFlags);
+    if (removed.length === 0) {
+      return;
     }
+    if (!lock.assertRollbackSafe) {
+      throw new Error('platform: Cannot check the platform database before this rollback.');
+    }
+    await lock.assertRollbackSafe(removed);
   };
   if (upgradePreflightLock) {
     await checkResourceCompatibility(upgradePreflightLock);

@@ -1,23 +1,8 @@
 import { createHash } from 'node:crypto';
-import type { PlatformDeploymentManifest, PlatformInstallationManifest } from '@void/platform';
+import type { PlatformInstallationManifest } from '@void/platform';
 import { Buffer } from './node-buffer.ts';
 import { PlatformCloudflareApiError } from './platform-cloudflare.ts';
 import type { PlatformCloudflareClient } from './platform-cloudflare.ts';
-
-/**
- * A runtime without the scanner classes must not be paired with the capability: the
- * API would report security audits as installed and have nothing to run them.
- */
-export function assertPlatformSecurityAuditsSupported(
-  deployment: PlatformDeploymentManifest,
-  runtime: Readonly<{ securityAudits?: 1 }>,
-): void {
-  if (deployment.capabilities.securityAudits && runtime.securityAudits !== 1) {
-    throw new Error(
-      'platform: This platform runtime does not include security audits. Use a current packaged runtime, or leave out --security-audits.',
-    );
-  }
-}
 
 // The scanner is created by the API Worker at turn-on (platform/packages/api/src/provisioning/
 // security-scanner.ts). Names and the ownership marker are derived the same way here, because

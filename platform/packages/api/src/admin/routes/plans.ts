@@ -1,4 +1,4 @@
-import { PLAN_EDITABLE_LIMIT_KEYS, parsePlatformPlanId } from '@void/platform/plans';
+import { editablePlanLimitKeys, parsePlatformPlanId } from '@void/platform/plans';
 import type { PlatformPlanCatalog } from '@void/platform/plans';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
@@ -185,12 +185,9 @@ app.post('/preview', async (context) => {
     if (securityCap !== undefined) {
       body.securityCap = securityCap;
     }
-    // The form leaves the Images limit out while Images is off.
-    const images = getPlatformCapabilities(context.env).images === true;
+    // The form leaves out limits whose capability is off.
     body.limits = Object.fromEntries(
-      PLAN_EDITABLE_LIMIT_KEYS.filter(
-        (key) => images || key !== 'imageTransformationsPerMonth',
-      ).map((key) => {
+      editablePlanLimitKeys(getPlatformCapabilities(context.env)).map((key) => {
         const value = form[key];
         if (typeof value !== 'string' || !/^\d+$/.test(value)) {
           throw new OperatorError(400, 'Enter a nonnegative whole number for every limit.');

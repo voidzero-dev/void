@@ -8,6 +8,7 @@ import { writeProvisionedWranglerConfig } from '../../src/cli/wrangler.ts';
 import {
   materializeCloudflareConfig,
   persistCloudflareConfig,
+  readCloudflareConfig,
   restoreCloudflarePreviewPointer,
   seedCloudflareConfig,
   stashCloudflareDeployPointer,
@@ -69,6 +70,27 @@ describe('materializeCloudflareConfig', () => {
       account_id: '123',
       vars: { FOO: 'new', GENERATED: 'yes' },
     });
+  });
+
+  it('reads the merged settings without writing generated files', async () => {
+    await config('export default { cloudflare: { name: "app", vars: { FOO: "old" } } };\n');
+    const path = materializeCloudflareConfig(root);
+    await writeFile(path, JSON.stringify({ name: 'app', account_id: '123', vars: { FOO: 'old' } }));
+    persistCloudflareConfig(root);
+    await rm(path);
+    const lock = await readFile(join(root, 'void.lock.json'), 'utf8');
+    await writeFile(
+      join(root, 'void.config.ts'),
+      'export default { cloudflare: { name: "app", vars: { FOO: "new" } } };\n',
+    );
+
+    expect(readCloudflareConfig(root)).toEqual({
+      name: 'app',
+      account_id: '123',
+      vars: { FOO: 'new' },
+    });
+    expect(await pathExists(path)).toBe(false);
+    expect(await readFile(join(root, 'void.lock.json'), 'utf8')).toBe(lock);
   });
 
   it('retains provisioned bindings when authored binding arrays change', async () => {

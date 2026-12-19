@@ -10,7 +10,12 @@ import {
   TableRow,
 } from '@astryxdesign/core/Table';
 import { useToast } from '@astryxdesign/core/Toast';
-import { PLAN_EDITABLE_LIMIT_KEYS, PLAN_LIMITS } from '@void/platform/plans';
+import {
+  PLAN_EDITABLE_LIMIT_KEYS,
+  PLAN_LIMIT_FIELDS,
+  PLAN_LIMIT_GROUPS,
+  PLAN_LIMITS,
+} from '@void/platform/plans';
 import type { EditablePlanLimit, PlatformPlanDefinition } from '@void/platform/plans';
 import { formatPlanSecurityCap, planSecurityCap } from '@void/platform/security-policy';
 import type { SecurityPlanCap } from '@void/platform/security-policy';
@@ -27,64 +32,13 @@ import { PageStack } from './PageStack.tsx';
 import { SectionStack } from './SectionStack.tsx';
 
 const HOME = '/admin/config/plans';
-const fields: Array<{ title: string; keys: Array<EditablePlanLimit> }> = [
-  {
-    title: 'Requests',
-    keys: [
-      'requestsPerMonth',
-      'cpuMsPerRequest',
-      'maxCpuMsPerRequest',
-      'subRequestsPerInvocation',
-      'aiNeuronsPerMonth',
-    ],
-  },
-  { title: 'Projects', keys: ['maxProjects', 'resourcesPerProject'] },
-  {
-    title: 'Deployments and builds',
-    keys: ['deploysPerDay', 'retainedDeployments', 'concurrentBuilds', 'buildTimeoutMinutes'],
-  },
-  {
-    title: 'Workflows',
-    keys: ['workflowsPerProject', 'workflowSchedulesPerProject', 'workflowMaxConcurrentInstances'],
-  },
-  {
-    title: 'Sandbox',
-    keys: [
-      'sandboxRuntimeSecondsPerMonth',
-      'sandboxMaxConcurrentInstances',
-      'sandboxMaxSnapshots',
-      'sandboxMaxSnapshotBytes',
-    ],
-  },
-  {
-    title: 'Browser Run',
-    keys: ['browserRuntimeSecondsPerMonth', 'browserRequestsPer10Seconds'],
-  },
-  { title: 'Images', keys: ['imageTransformationsPerMonth'] },
-];
-const labels: Record<EditablePlanLimit, string> = {
-  requestsPerMonth: 'Requests per billing month',
-  cpuMsPerRequest: 'Default CPU per request (ms)',
-  maxCpuMsPerRequest: 'Maximum app CPU per request (ms)',
-  subRequestsPerInvocation: 'Subrequests per invocation',
-  aiNeuronsPerMonth: 'AI neurons per billing month',
-  deploysPerDay: 'Deployments per day',
-  retainedDeployments: 'Retained Worker deployments',
-  concurrentBuilds: 'Concurrent builds',
-  buildTimeoutMinutes: 'Build timeout (minutes)',
-  sandboxRuntimeSecondsPerMonth: 'Sandbox runtime per billing month (seconds)',
-  sandboxMaxConcurrentInstances: 'Concurrent Sandbox instances',
-  sandboxMaxSnapshots: 'Sandbox snapshots per project',
-  sandboxMaxSnapshotBytes: 'Sandbox snapshot storage per project (bytes)',
-  workflowsPerProject: 'Workflow definitions per project',
-  workflowSchedulesPerProject: 'Recurring Workflow schedules per project',
-  workflowMaxConcurrentInstances: 'Concurrent Workflow instances per project',
-  browserRuntimeSecondsPerMonth: 'Browser Run time per billing month (seconds)',
-  imageTransformationsPerMonth: 'Image transformations per billing month',
-  browserRequestsPer10Seconds: 'Browser Run requests per app in 10 seconds',
-  maxProjects: 'Projects per account',
-  resourcesPerProject: 'D1, KV, R2 and Queue resources per project',
-};
+/** The admin sections of these limits, leaving out empty ones. */
+function limitGroups(keys: ReadonlyArray<EditablePlanLimit>) {
+  return PLAN_LIMIT_GROUPS.map((title) => ({
+    title,
+    keys: keys.filter((key) => PLAN_LIMIT_FIELDS[key].group === title),
+  })).filter((group) => group.keys.length > 0);
+}
 function limit(value: number, key?: EditablePlanLimit) {
   return value === 0
     ? key === 'buildTimeoutMinutes'
@@ -276,16 +230,20 @@ export function PlansPage({ path, platformName, username }: AdminPageProps) {
 
 export function PlanEditPage({ path, platformName, username }: AdminPageProps) {
   usePlanConfirmation(path);
-  const { catalog, accounts, aiLogging, securityCaps, securityAudits, images, selectedPlanId } =
-    usePlans(path);
+  const {
+    catalog,
+    accounts,
+    aiLogging,
+    securityCaps,
+    securityAudits,
+    editableLimits,
+    selectedPlanId,
+  } = usePlans(path);
   const plan = catalog.plans.find((p) => p.id === selectedPlanId);
   const securityCap = plan ? planSecurityCap(securityCaps, plan.id) : 'inherit';
   const pending = catalog.reconciliation && !catalog.reconciliation.complete;
   const count = accounts.find((a) => a.planId === plan?.id)?.count ?? 0;
-  // The Images limit is editable only while Images is on.
-  const shownFields = images
-    ? fields
-    : fields.filter((group) => !group.keys.includes('imageTransformationsPerMonth'));
+  const shownFields = limitGroups(editableLimits);
   return (
     <Layout
       platformName={platformName}
@@ -346,7 +304,7 @@ export function PlanEditPage({ path, platformName, username }: AdminPageProps) {
                         <FormNumberInput
                           key={`${plan.id}:${key}`}
                           name={key}
-                          label={labels[key]}
+                          label={PLAN_LIMIT_FIELDS[key].label}
                           initialValue={plan.limits[key]}
                           min={0}
                           max={key === 'buildTimeoutMinutes' ? 60 : undefined}
@@ -559,7 +517,7 @@ function differences(
         ]
       : []),
     ...PLAN_EDITABLE_LIMIT_KEYS.map((key) => ({
-      label: labels[key],
+      label: PLAN_LIMIT_FIELDS[key].label,
       before: before ? limit(before.limits[key], key) : '—',
       after: limit(after.limits[key], key),
     })),
@@ -668,7 +626,10 @@ export function PlanPreviewPage({
                 <Link className="void-admin-resource-link" href={`/admin/users/${a.id}`}>
                   {a.login}
                 </Link>
-                : {a.reasons.map((key) => labels[key as EditablePlanLimit] ?? key).join(', ')}
+                :{' '}
+                {a.reasons
+                  .map((key) => PLAN_LIMIT_FIELDS[key as EditablePlanLimit].label)
+                  .join(', ')}
               </li>
             ))}
           </ul>
