@@ -15,7 +15,6 @@ const files = {
   'vite.config.ts':
     "import { voidPlugin } from 'void'; export default { plugins: [voidPlugin()] };",
   'void.config.ts': `export default {
-    worker: { compatibility_date: '2026-04-01' },
     cloudflare: {
       ai_search_namespaces: [
         { binding: 'SEARCH', namespace: 'chat' },
@@ -285,22 +284,6 @@ describe('the local AI Search index in void/testing', () => {
     });
   });
 });
-
-it('stops a build whose compatibility date is too old for AI Search', async () => {
-  const app = await writeApp({
-    ...files,
-    'void.config.ts':
-      "export default { cloudflare: { ai_search_namespaces: [{ binding: 'SEARCH', namespace: 'chat' }] } };",
-  });
-  onTestFinished(() => rm(app, { recursive: true, force: true }));
-  await expect(
-    execFileAsync('vp', ['build'], { cwd: app, encoding: 'utf8' }),
-  ).rejects.toMatchObject({
-    stderr: expect.stringContaining(
-      'Set worker.compatibility_date in void.config.ts to 2026-03-27 or later',
-    ),
-  });
-}, 60_000);
 
 it('starts the dev server without a Cloudflare login and keeps items across restarts', async () => {
   const home = await createPackageFixtureDir(packageRoot, 'ai-search-home-');

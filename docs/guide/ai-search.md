@@ -15,14 +15,13 @@ Declare a namespace in `void.config.ts`. It holds your app's indexes, which Clou
 import { defineConfig } from 'void/config';
 
 export default defineConfig({
-  worker: { compatibility_date: '2026-04-01' },
   cloudflare: {
     ai_search_namespaces: [{ binding: 'SEARCH', namespace: 'chat' }],
   },
 });
 ```
 
-AI Search needs a compatibility date of `2026-03-27` or later. Run `void prepare` or start the dev server to generate the type for `c.env.SEARCH`.
+Run `void prepare` or start the dev server to generate the type for `c.env.SEARCH`.
 
 ## Open an index {#index}
 
@@ -125,12 +124,14 @@ export default defineQueue<{ thread: string }>(async (batch, env) => {
   for (const message of batch.messages) {
     const { done } = await deleteSearchItems(index, { prefix: `${message.body.thread}/` });
     if (!done) {
-      await queues['deleted-threads'].send(message.body);
+      await queues['deleted-threads'].send(message.body, { delaySeconds: 30 });
     }
     message.ack();
   }
 });
 ```
+
+Cloudflare can list an item for a while after it's deleted. `done` stays `false` until it no longer does, so wait before calling again.
 
 Stop adding messages to the thread first, because one added during a call can be missed. End the prefix with `/`, so deleting `thread-1` leaves `thread-10` alone. Cloudflare searches for the prefix anywhere in a name, so use thread IDs that aren't part of other names. If more than 5,000 names contain it, the call can fail. To delete everything, call `c.env.SEARCH.delete('messages')`. A running Worker that has already opened the index doesn't create it again, so call `c.env.SEARCH.create()` if you need it back at once.
 

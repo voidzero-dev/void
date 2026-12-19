@@ -31,10 +31,7 @@ import {
   sandboxContainerConfig,
   assertSandboxNamespaceConfig,
 } from './sandbox/config.ts';
-import {
-  assertAiSearchCompatibility,
-  assertBrowserCompatibility,
-} from './shared/browser-compat.ts';
+import { assertBrowserCompatibility } from './shared/browser-compat.ts';
 import { CLOUDFLARE_DEPLOY_BUILD_ENV, CLOUDFLARE_WORKER_NAME_BUILD_ENV } from './shared/env.ts';
 import {
   CLOUDFLARE_PRESERVE_BINDINGS_BUILD_ENV,
@@ -259,11 +256,6 @@ export function mergeWorkerBindings(
       vars.__VOID_AI_GATEWAY = config.ai.gateway;
     }
     result.vars = vars;
-  }
-
-  const compatibilityDate = result.compatibility_date ?? resolved.compatibility_date;
-  if (resolved.ai_search_namespaces?.length && typeof compatibilityDate === 'string') {
-    assertAiSearchCompatibility(compatibilityDate);
   }
 
   // void/image reads a custom Browser Run binding name from a private runtime
