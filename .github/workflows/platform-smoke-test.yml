@@ -32,7 +32,7 @@ jobs:
   smoke-test:
     if: ${{ vars.VOID_PLATFORM_DEPLOY_ENABLED == 'true' && github.ref == 'refs/heads/main' && !inputs.security_audits }}
     needs: check-ref
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     # Configure all three credentials in Staging. Reusable callers must declare
     # these secret names explicitly for GitHub to resolve the environment values.
     environment: Staging
@@ -119,7 +119,7 @@ jobs:
     # would take the scan model's only slot. Not a release gate.
     if: ${{ !cancelled() && needs.check-ref.result == 'success' && vars.VOID_PLATFORM_DEPLOY_ENABLED == 'true' && github.ref == 'refs/heads/main' && ((github.event_name == 'workflow_dispatch' && inputs.security_audits) || github.event_name == 'schedule') }}
     needs: [check-ref, smoke-test]
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     environment: Staging
     concurrency:
       group: staging-security-audits-smoke

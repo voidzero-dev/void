@@ -90,6 +90,21 @@ function normalize(markdown: string): string {
     .trim();
 }
 
+// The Command Groups table is hand-written, because the grouping and the pages are. A command
+// without a row has no page that explains when to use it.
+it('gives every command a row in the Command Groups table', async () => {
+  const text = await readFile(page, 'utf8');
+  const start = text.indexOf('## Command Groups');
+  expect(start).toBeGreaterThan(-1);
+  const listed = text
+    .slice(start, text.indexOf('\n## ', start + 1))
+    .split('\n')
+    .filter((line) => line.startsWith('| `'))
+    .flatMap((row) => row.split('|')[1].match(/[\w-]+/g) ?? []);
+  const commands = Object.keys(voidCommand.subcommands ?? {}).filter((name) => name !== 'help');
+  expect(listed.sort()).toEqual(commands.sort());
+});
+
 it('matches the command reference in docs/reference/cli.md', async () => {
   const text = await readFile(page, 'utf8');
   const start = text.indexOf(START);
