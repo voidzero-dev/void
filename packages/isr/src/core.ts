@@ -393,6 +393,14 @@ export function isSharedCacheableResponse(response: Response): boolean {
   );
 }
 
+/**
+ * Return whether a page now redirects. A redirect is never stored, so nothing replaces the page's
+ * stored copy: a refresh that gets one must delete the copy, or it would be served stale for good.
+ */
+export function isPageRedirect(response: Response): boolean {
+  return [301, 302, 303, 307, 308].includes(response.status);
+}
+
 /** Resolve the first matching path TTL using Void route-pattern semantics. */
 export function resolvePathTtl(
   revalidate: number | Record<string, number> | undefined,

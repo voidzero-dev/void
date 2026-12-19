@@ -56,6 +56,7 @@ import {
   hasCurrentPagesJsonCachePolicy,
   hasCurrentSharedCachePolicy,
   hasSharedCacheOptOut,
+  isPageRedirect,
   isSharedCacheableResponse,
   markPagesJsonCachePolicy,
   usesCspNonce,
@@ -2785,8 +2786,7 @@ async function revalidateInBackground(
     } else if (
       !isApiPath(effectiveBgPathname) &&
       !fallbackResult.applied &&
-      // The page now redirects. A redirect is never stored, so it answers live from here on.
-      ([301, 302, 303, 307, 308].includes(response.status) ||
+      (isPageRedirect(response) ||
         (response.status === 200 &&
           (ttl === 0 ||
             hasSharedCacheOptOut(response) ||
