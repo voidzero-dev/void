@@ -324,6 +324,47 @@ describe('security audits Worker configs', () => {
   });
 });
 
+describe('Insights Worker configs', () => {
+  it('adds only the scheduler binding and its named migration after the security tag', () => {
+    const before = workerConfigs({ securityScanScheduler: true });
+    const configs = workerConfigs({ securityScanScheduler: true, insightsScheduler: true });
+    const { durable_objects: bindings, migrations, ...rest } = configs.api;
+    const {
+      durable_objects: beforeBindings,
+      migrations: beforeMigrations,
+      ...beforeRest
+    } = before.api;
+    expect(rest).toEqual(beforeRest);
+    expect((bindings as { bindings: Array<unknown> }).bindings).toEqual([
+      ...(beforeBindings as { bindings: Array<unknown> }).bindings,
+      { name: 'INSIGHTS_SCHEDULER', class_name: 'InsightsScheduler' },
+    ]);
+    expect(migrations).toEqual([
+      ...(beforeMigrations as Array<unknown>),
+      { tag: 'insights-v1', new_sqlite_classes: ['InsightsScheduler'] },
+    ]);
+    const { api: _api, ...others } = configs;
+    const { api: _beforeApi, ...beforeOthers } = before;
+    expect(others).toEqual(beforeOthers);
+  });
+
+  it('declares the class but leaves it unbound for the maintenance version', () => {
+    const deferred = workerConfigs({
+      securityScanScheduler: true,
+      insightsScheduler: true,
+      deferInsightsSchedulerBinding: true,
+    });
+    const bindings = (deferred.api.durable_objects as { bindings: Array<{ name: string }> })
+      .bindings;
+    expect(bindings.map((binding) => binding.name)).toContain('SECURITY_SCAN_SCHEDULER');
+    expect(bindings.map((binding) => binding.name)).not.toContain('INSIGHTS_SCHEDULER');
+    expect(deferred.api.migrations).toContainEqual({
+      tag: 'insights-v1',
+      new_sqlite_classes: ['InsightsScheduler'],
+    });
+  });
+});
+
 // A deploy reads each asset Cloudflare asks for from R2 and uploads it in at
 // most one request, all in one invocation of the API Worker.
 it('lets one API Worker invocation deploy the most assets a deployment may list', () => {

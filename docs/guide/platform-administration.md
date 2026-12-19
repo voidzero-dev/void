@@ -15,7 +15,7 @@ For a new platform, choose the [Void browser installer](./self-hosted-platform.m
 
 If the dashboard or CLI says **The platform is busy right now**, wait for the time shown and try again. The platform reserves some of its Cloudflare API requests for deploys, so reads such as domain status or migration status can ask you to retry.
 
-Two commands handle the wait for you. `void platform deployment logs --follow` resumes streaming on its own. `void project analytics` shows its last report when one is available and tells you how old it is. If `void db migrate --remote` asks you to retry while checking migration status, run it again after the wait.
+Two commands handle the wait for you. `void platform deployment logs --follow` resumes streaming on its own. `void project analytics --path` and `--by` show their last answer when one is available and tell you how old it is. The analytics overview and reports do not wait: they come from [Insights rollups](/guide/platform/administration/operations#insights) that the platform builds on a schedule. If `void db migrate --remote` asks you to retry while checking migration status, run it again after the wait.
 
 ## Administration Guides
 

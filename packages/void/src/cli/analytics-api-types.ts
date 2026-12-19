@@ -4,13 +4,42 @@ import type { VisitRangeId } from '@void/edge/visit-analytics';
  * Replies of the project visit analytics routes, as the CLI reads them. They mirror
  * `ProjectAnalyticsBody`, `ProjectAnalyticsBreakdownBody` and `ProjectAnalyticsSettingsBody` in
  * `platform/packages/api/src/analytics/visit-queries.ts`; SDK packages cannot import
- * from `platform/`.
+ * from `platform/`. The Insights report bodies keep only the fields the CLI reads; the full
+ * shapes are in `platform/packages/api/src/analytics/insights/report-types.ts`.
  */
 
 export type VisitTraffic = 'human' | 'bots' | 'all';
 
+export const INSIGHT_TIERS = ['5m', '15m', '30m', '1h', '1d'] as const;
+/** The 5 Insights refresh tiers. */
+export type InsightTier = (typeof INSIGHT_TIERS)[number];
+
+/**
+ * Freshness fields of a body served from the Insights rollups. Older platforms and the live
+ * `--path` read leave them out.
+ */
+export type InsightsMeta = {
+  /** The platform's last update run; `null` before the first. */
+  generatedAt: string | null;
+  dataThrough: string | null;
+  tier: InsightTier;
+  /** Some number is an estimate: merged percentiles, a day spread over buckets, a cut list. */
+  estimated: boolean;
+  /** The project's oldest stored data, when it starts after the range does. */
+  since?: string;
+  gaps: Array<{ from: string; to: string }>;
+  nextUpdateAt: string | null;
+  lists?: {
+    tier: InsightTier;
+    dataThrough: string | null;
+    nextUpdateAt: string | null;
+    complete: boolean;
+    provisional: boolean;
+  };
+};
+
 /** `GET /projects/:id/analytics`. */
-export type ProjectAnalyticsBody = {
+export type ProjectAnalyticsBody = Partial<InsightsMeta> & {
   projectId: string;
   range: VisitRangeId;
   from: string;
@@ -29,7 +58,11 @@ export type ProjectAnalyticsBody = {
   hosts: Array<string>;
   /** `traffic` filters only the five top lists. */
   filter: { host: string | null; path: string | null; traffic: VisitTraffic };
-  /** Humans and bots, whatever `filter.traffic` is: `views` = `humanViews` + `botViews`. */
+  /**
+   * Humans and bots, whatever `filter.traffic` is: `views` = `humanViews` + `botViews`.
+   * From the Insights rollups, `documentViews` and `navViews` split the views of the hours
+   * the hourly lists hold, so they can add up to less than `views` in the current hour.
+   */
   totals: {
     views: number;
     humanViews: number;
@@ -66,8 +99,178 @@ export type ProjectAnalyticsQuery = {
   range: VisitRangeId;
   host: string;
   path: string;
-  traffic: VisitTraffic;
+  /** `null` leaves it out: the platform default (`human`, or a report's own). */
+  traffic: VisitTraffic | null;
+  /** One Insights report instead of the overview. */
+  report?: InsightReportName;
 };
+
+export const INSIGHT_REPORTS = [
+  'traffic',
+  'pages',
+  'sources',
+  'audience',
+  'bots',
+  'errors',
+  'performance',
+  'deploys',
+] as const;
+export type InsightReportName = (typeof INSIGHT_REPORTS)[number];
+
+/** Common fields of `GET /projects/:id/analytics?report=<name>`. */
+type InsightsReportBase = InsightsMeta & {
+  range: VisitRangeId;
+  pathsHidden: boolean;
+  /** The filters applied; `traffic` is the report's own when it takes one value. */
+  filter: { host: string | null; traffic: VisitTraffic };
+  stale?: { retryAfterSeconds: number };
+};
+
+/** Why a list is `null`: minimal runtime logs, or the analytics switch is off. */
+type InsightsHidden = 'not_recorded' | 'analytics_off' | null;
+
+type TrafficReportBody = InsightsReportBase & {
+  report: 'traffic';
+  requestsWholeProject: boolean;
+  viewsHidden: boolean;
+  totals: {
+    requests: number;
+    bytes: number;
+    views: number;
+    visits: number;
+    apiRequests: number;
+    botShare: number;
+    cachedShare: number | null;
+    change: {
+      requests: number | null;
+      bytes: number | null;
+      views: number | null;
+      visits: number | null;
+    };
+  };
+  series: Array<{ byType: Record<string, { requests: number }> }>;
+};
+
+type PageEntry = { host: string; path: string; views: number; visits: number };
+
+type PagesReportBody = InsightsReportBase & {
+  report: 'pages';
+  hidden: InsightsHidden;
+  pages: Array<PageEntry> | null;
+  landing: Array<PageEntry> | null;
+};
+
+type ReferrerGroup = 'direct' | 'search' | 'social' | 'ai' | 'other';
+
+type SourcesReportBody = InsightsReportBase & {
+  report: 'sources';
+  hidden: InsightsHidden;
+  referrers: Array<{
+    referrer: string;
+    group: ReferrerGroup;
+    views: number;
+    visits: number;
+  }> | null;
+  groups: Record<ReferrerGroup, { views: number }> | null;
+};
+
+type AudienceReportBody = InsightsReportBase & {
+  report: 'audience';
+  countries: Array<{ code: string; views: number; requests: number }>;
+  devices: Array<{ device: string; views: number }>;
+  browsers: Array<{ browser: string; views: number }>;
+};
+
+export type BotsReportBody = InsightsReportBase & {
+  report: 'bots';
+  hidden: InsightsHidden;
+  crawlers: Array<{
+    label: string;
+    group: string;
+    requests: number;
+    views: number;
+    bytes: number;
+    lastSeen: string | null;
+    status: { s2xx: number; s3xx: number; s4xx: number; s5xx: number };
+    classes: Record<string, number>;
+  }>;
+  groups: Array<{ group: string; requests: number; views: number }>;
+  series: Array<{ t: string; byGroup: Record<string, number> }>;
+  files: Array<{
+    host: string;
+    label: string;
+    path: string;
+    class: string;
+    statusClass: string;
+    requests: number;
+    views: number;
+    bytes: number;
+    lastSeen: string | null;
+  }> | null;
+  cards: { llms: { requests: number }; robots: { requests: number } };
+};
+
+type FailingPath = {
+  path: string;
+  type: string;
+  status: string;
+  requests: number;
+  lastSeen: string | null;
+};
+
+export type ErrorsReportBody = InsightsReportBase & {
+  report: 'errors';
+  /** Totals, rates and series count all traffic; `filter.traffic` applies to `topPaths` only. */
+  totalsAllTraffic: boolean;
+  totals: {
+    requests: number;
+    s4xx: number;
+    s404: number;
+    s5xx: number;
+    botS4xx: number;
+    platformFailures: number;
+  };
+  rate5xx: number;
+  rate4xxExcl404: number;
+  count404: number;
+  bot4xxShare: number;
+  series: Array<{ t: string; requests: number; s4xx: number; s404: number; s5xx: number }>;
+  topPaths: { s5xx: Array<FailingPath>; s404: Array<FailingPath> } | null;
+};
+
+type PerformanceReportBody = InsightsReportBase & {
+  report: 'performance';
+  byType: Array<{ type: string; requests: number; p50: number | null; p95: number | null }>;
+  slowPaths: Array<{ path: string; type: string; requests: number; p95: number | null }> | null;
+};
+
+type DeploysReportBody = InsightsReportBase & {
+  report: 'deploys';
+  deploys: Array<{
+    id: string;
+    deployedAt: string;
+    commit: string | null;
+    requestsPerHour: number | null;
+    rate5xx: number | null;
+    p95Approx: number | null;
+    vsPrevious: {
+      enoughTraffic: boolean;
+      before: { rate5xx: number } | null;
+      after: { rate5xx: number } | null;
+    };
+  }>;
+  rollbacks: Array<{ t: string; from: string; to: string }>;
+};
+
+export type InsightsReportBody =
+  | TrafficReportBody
+  | PagesReportBody
+  | SourcesReportBody
+  | AudienceReportBody
+  | BotsReportBody
+  | ErrorsReportBody
+  | PerformanceReportBody
+  | DeploysReportBody;
 
 /** A column `--by` groups views on. The CLI's `ua` is `userAgent`. */
 export type AnalyticsBreakdownColumn = 'path' | 'userAgent';

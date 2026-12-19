@@ -183,3 +183,60 @@ describe('chart components', () => {
     );
   });
 });
+
+describe('deploy markers and line charts', () => {
+  it('puts each deploy in the bucket it went live in, and drops ones outside', async () => {
+    const { bucketMarkers } = await import('../../ui/components/charts/markers.ts');
+    const times = ['2026-12-07T00:00:00Z', '2026-12-07T06:00:00Z'];
+    const markers = bucketMarkers(
+      times,
+      21_600,
+      [
+        { id: 'a', deployedAt: '2026-12-07T05:59:59Z' },
+        { id: 'b', deployedAt: '2026-12-07T06:00:00Z' },
+        { id: 'c', deployedAt: '2026-12-07T12:00:00Z' },
+        { id: 'd', deployedAt: 'not a time' },
+      ],
+      (deploy) => deploy.id,
+    );
+    expect(markers).toEqual([
+      { key: 'a', index: 0, label: 'a' },
+      { key: 'b', index: 1, label: 'b' },
+    ]);
+  });
+
+  it('breaks a line at a missing value and marks estimates in the table', async () => {
+    const { default: LineChart, brokenLinePath } =
+      await import('../../ui/components/charts/LineChart.tsx');
+    expect(brokenLinePath([0, 10, 20, 30], [1, null, 3, 4])).toBe('M0,1 M20,3 L30,4');
+    const html = renderToStaticMarkup(
+      createElement(LineChart, {
+        label: 'p95',
+        series: [{ key: 'ssr', name: 'SSR' }],
+        rows: [
+          { label: 'a', values: [120] },
+          { label: 'b', values: [null], approx: true },
+          { label: 'c', values: [300], approx: true },
+        ],
+        format: (value: number) => `${value} ms`,
+        emptyText: 'none',
+        markers: [{ key: 'dep', index: 1, label: 'Deploy dep' }],
+      }),
+    );
+    expect(html).toContain('<td>≈ 300 ms</td>');
+    expect(html).toContain('<td>–</td>');
+    expect(html).toContain('class="chart-marker"');
+    expect(html).toContain('Deploy dep');
+    expect(
+      renderToStaticMarkup(
+        createElement(LineChart, {
+          label: 'p95',
+          series: [{ key: 'ssr', name: 'SSR' }],
+          rows: [{ label: 'a', values: [null] }],
+          format: String,
+          emptyText: 'Nothing yet',
+        }),
+      ),
+    ).toContain('Nothing yet');
+  });
+});

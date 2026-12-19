@@ -1,6 +1,7 @@
 import type { PlanLimitCapability } from '@void/platform/plans';
 import type { Context } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
+import type { CustomReportErrorCode } from '../analytics/custom-reports/store.ts';
 import { busyBody } from '../cloudflare-read-budget.ts';
 import type { PlatformBusyError } from '../cloudflare-read-budget.ts';
 import type { ApiEnv } from '../env.ts';
@@ -9,10 +10,11 @@ import type { SecurityErrorCode } from '../security/errors.ts';
 /**
  * Every `error` code the operator API answers with. Operator clients branch on these, so a
  * new failure gets a new snake_case code here rather than prose. Security refusals keep
- * their shared `SecurityErrorCode`.
+ * their shared `SecurityErrorCode`, and custom report refusals their `CustomReportErrorCode`.
  */
 export type OperatorErrorCode =
   | SecurityErrorCode
+  | CustomReportErrorCode
   | 'access_human_identity_required'
   | 'access_verification_required'
   | 'ai_logging_publish_failed'

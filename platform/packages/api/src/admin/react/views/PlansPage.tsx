@@ -126,7 +126,8 @@ function PlanAction({
 
 export function PlansPage({ path, platformName, username }: AdminPageProps) {
   usePlanConfirmation(path);
-  const { catalog, accounts, aiLogging, securityCaps, securityAudits } = usePlans(path);
+  const { catalog, accounts, aiLogging, securityCaps, insightsCaps, securityAudits } =
+    usePlans(path);
   const pending = catalog.reconciliation && !catalog.reconciliation.complete;
   const publishPending = aiLogging.publish && !aiLogging.publish.complete;
   return (
@@ -224,7 +225,104 @@ export function PlansPage({ path, platformName, username }: AdminPageProps) {
           ))}
         </TableBody>
       </Table>
+      <InsightsCapsSection plans={catalog.plans} caps={insightsCaps} />
     </Layout>
+  );
+}
+
+const INSIGHT_TIERS = ['5m', '15m', '30m', '1h', '1d'] as const;
+const CAP_FIELDS = [
+  ['reports', 'Running reports'],
+  ['runsPerDay', 'Runs per day'],
+  ['previewsPerHour', 'Previews per hour'],
+  ['submitsPerHour', 'Submits per hour'],
+] as const;
+
+/** `0` (or an empty field) is no limit. */
+function limitText(value: number): string {
+  return value === 0 ? 'No limit' : value.toLocaleString('en-US');
+}
+
+/**
+ * Per-owner custom report caps of each plan ('plans:insights-caps'). Each form saves one
+ * plan. Void sets no limits: a plan without a saved entry has none.
+ */
+function InsightsCapsSection({
+  plans,
+  caps,
+}: {
+  plans: ReadonlyArray<{ id: string; name: string }>;
+  caps: ReturnType<typeof usePlans>['insightsCaps'];
+}) {
+  return (
+    <SectionStack id="plans:insights-caps" aria-label="Insights caps">
+      <h2>Insights caps</h2>
+      <p>
+        Custom report limits for each owner on a plan, across all their projects. Void sets no
+        limits by default. Leave a field empty or enter 0 for no limit.
+      </p>
+      {plans.map((plan) => {
+        const entry = caps.find((item) => item.planId === plan.id);
+        if (!entry) {
+          return null;
+        }
+        return (
+          <SectionStack
+            key={plan.id}
+            as="form"
+            method="post"
+            action="/admin/insights/caps"
+            aria-label={`Insights caps for ${plan.name}`}
+          >
+            <h3>
+              {plan.name} <code>{plan.id}</code>
+              {entry.saved ? '' : ' (no limits set)'}
+            </h3>
+            <p>
+              Now:{' '}
+              {CAP_FIELDS.map(([name, label]) => `${label} ${limitText(entry.caps[name])}`).join(
+                ' · ',
+              )}
+            </p>
+            <input type="hidden" name="planId" value={plan.id} />
+            <input type="hidden" name="boostField" value="yes" />
+            <div className="void-admin-plan-fields">
+              {CAP_FIELDS.map(([name, label]) => (
+                <FormNumberInput
+                  key={name}
+                  label={label}
+                  name={name}
+                  initialValue={entry.caps[name] === 0 ? null : entry.caps[name]}
+                  min={0}
+                />
+              ))}
+            </div>
+            <fieldset className="void-admin-security-models">
+              <legend>Tiers allowed</legend>
+              {INSIGHT_TIERS.map((tier) => (
+                <div key={tier}>
+                  <FormCheckbox
+                    label={`Every ${tier}`}
+                    name={`tier:${tier}`}
+                    submitValue="yes"
+                    initialValue={entry.caps.tiers.includes(tier)}
+                  />
+                </div>
+              ))}
+            </fieldset>
+            <FormCheckbox
+              label="Deploy boost of the Insights lists"
+              name="boost"
+              submitValue="yes"
+              initialValue={entry.caps.boost}
+            />
+            <div>
+              <Button type="submit" label={`Save ${plan.name} caps`} variant="secondary" />
+            </div>
+          </SectionStack>
+        );
+      })}
+    </SectionStack>
   );
 }
 

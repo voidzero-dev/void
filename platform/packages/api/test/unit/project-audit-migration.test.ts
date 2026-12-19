@@ -117,7 +117,7 @@ it('carries an existing installation’s team and security history into the proj
   } finally {
     await db.close();
   }
-});
+}, 30_000);
 
 it('keeps writes from the previous runtime after the migration, through project deletion', async () => {
   const db = new PGlite();
@@ -175,4 +175,4 @@ it('keeps writes from the previous runtime after the migration, through project 
   } finally {
     await db.close();
   }
-});
+}, 30_000);

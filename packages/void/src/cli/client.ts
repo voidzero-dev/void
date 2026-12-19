@@ -17,6 +17,8 @@ import type {
   ProjectAnalyticsBreakdownQuery,
   ProjectAnalyticsQuery,
   ProjectAnalyticsSettingsBody,
+  InsightReportName,
+  InsightsReportBody,
 } from './analytics-api-types.ts';
 import { getApiUrl } from './auth.ts';
 import { ensurePlatformAccessToken, isCloudflareAccessChallenge } from './cf-access.ts';
@@ -31,6 +33,14 @@ import {
 } from './platform-errors.ts';
 import type { PlatformErrorCode, ProjectPermission } from './platform-errors.ts';
 import { normalizePlatformApiUrl } from './platform-registry.ts';
+import type {
+  ReportChangedBody,
+  ReportCheckBody,
+  ReportDetailBody,
+  ReportListBody,
+  ReportRunBody,
+  ReportSavedBody,
+} from './reports-api-types.ts';
 import type {
   ProjectSecurityStatus,
   SecurityPublicRequest,
@@ -343,6 +353,35 @@ function analyticsApiError(error: PlatformApiError): Error {
     error.message = message;
   }
   return error;
+}
+
+/**
+ * Turns a refused custom report route into the sentence the user should read. A 404 with no
+ * JSON body comes from a platform without custom reports; the platform message is the copy
+ * for the other refusals (a 403 keeps the permission sentence).
+ */
+function reportsApiError(error: PlatformApiError): Error {
+  const parsed = parsePlatformErrorBody(error.body);
+  if (error.status === 404 && parsed === null) {
+    return new Error(
+      'project: This Void platform does not support custom reports yet. Ask its administrator to upgrade with `void platform upgrade`.',
+      { cause: error },
+    );
+  }
+  const busy = readPlatformBusy(error);
+  if (busy) {
+    error.message = `project: The platform is busy right now. Try again in ${aboutMinutes(busy.retryAfterSeconds)}.`;
+    return error;
+  }
+  const message = platformErrorMessage(parsed);
+  if (message && [400, 404, 409, 413, 422, 429].includes(error.status)) {
+    error.message = `project: ${message}`;
+  }
+  return error;
+}
+
+function reportPath(projectId: string, reportId: string, rest = ''): string {
+  return `${projectId}/reports/${encodeURIComponent(reportId)}${rest}`;
 }
 
 export function isExpiredTokenError(error: unknown): boolean {
@@ -2461,16 +2500,40 @@ export class PlatformClient {
     projectId: string,
     query: ProjectAnalyticsQuery,
   ): Promise<ProjectAnalyticsBody> {
-    const params = new URLSearchParams({ range: query.range, traffic: query.traffic });
+    const params = new URLSearchParams({ range: query.range });
+    if (query.traffic) {
+      params.set('traffic', query.traffic);
+    }
     if (query.host) {
       params.set('host', query.host);
     }
     if (query.path) {
       params.set('path', query.path);
     }
+    if (query.report) {
+      params.set('report', query.report);
+    }
     return this.analytics(`${projectId}/analytics?${params}`, 'Failed to read analytics', {
       permission: 'read',
     });
+  }
+
+  /**
+   * One Insights report (traffic, pages, …); any member with read access may call it. A
+   * platform from before Insights ignores `report` and answers the overview, which has no
+   * `report` field.
+   */
+  async getProjectAnalyticsReport(
+    projectId: string,
+    query: ProjectAnalyticsQuery & { report: InsightReportName },
+  ): Promise<InsightsReportBody> {
+    const body = (await this.getProjectAnalytics(projectId, query)) as Partial<InsightsReportBody>;
+    if (body.report !== query.report) {
+      throw new Error(
+        'project: This Void platform does not serve Insights reports yet. Ask its administrator to upgrade with `void platform upgrade`.',
+      );
+    }
+    return body as InsightsReportBody;
   }
 
   /** Page views grouped by path, user agent, or both; any member with read access may call it. */
@@ -2481,9 +2544,11 @@ export class PlatformClient {
     const params = new URLSearchParams({
       by: query.by.join(','),
       range: query.range,
-      traffic: query.traffic,
       limit: String(query.limit),
     });
+    if (query.traffic) {
+      params.set('traffic', query.traffic);
+    }
     if (query.host) {
       params.set('host', query.host);
     }
@@ -2534,6 +2599,125 @@ export class PlatformClient {
     } catch (error) {
       throw error instanceof PlatformApiError ? analyticsApiError(error) : error;
     }
+  }
+
+  /** Custom report routes; a 404 with no JSON body is a platform that predates them. */
+  private async reports<T>(
+    path: string,
+    action: string,
+    options: { method?: string; body?: unknown; permission: ProjectPermission },
+    read: (res: Response) => Promise<T> = (res) => res.json(),
+  ): Promise<T> {
+    try {
+      return await read(await this.call(`${this.baseUrl}/projects/${path}`, action, options));
+    } catch (error) {
+      throw error instanceof PlatformApiError ? reportsApiError(error) : error;
+    }
+  }
+
+  async listReports(projectId: string): Promise<ReportListBody> {
+    return this.reports(`${projectId}/reports`, 'Failed to list custom reports', {
+      permission: 'read',
+    });
+  }
+
+  async getReport(projectId: string, reportId: string): Promise<ReportDetailBody> {
+    return this.reports(reportPath(projectId, reportId), 'Failed to read the custom report', {
+      permission: 'read',
+    });
+  }
+
+  async createReport(
+    projectId: string,
+    body: { name: string; sql: string; tier?: string; window?: string },
+  ): Promise<ReportSavedBody> {
+    return this.reports(`${projectId}/reports`, 'Failed to save the custom report', {
+      method: 'POST',
+      body,
+      permission: 'settings',
+    });
+  }
+
+  async updateReport(
+    projectId: string,
+    reportId: string,
+    body: { name?: string; sql?: string; tier?: string; window?: string },
+  ): Promise<ReportSavedBody> {
+    return this.reports(reportPath(projectId, reportId), 'Failed to save the custom report', {
+      method: 'PATCH',
+      body,
+      permission: 'settings',
+    });
+  }
+
+  async deleteReport(projectId: string, reportId: string): Promise<{ deleted: true; id: string }> {
+    return this.reports(reportPath(projectId, reportId), 'Failed to delete the custom report', {
+      method: 'DELETE',
+      permission: 'settings',
+    });
+  }
+
+  async checkReport(
+    projectId: string,
+    body: { sql: string; window?: string },
+  ): Promise<ReportCheckBody> {
+    return this.reports(`${projectId}/reports/check`, 'Failed to check the report SQL', {
+      method: 'POST',
+      body,
+      permission: 'settings',
+    });
+  }
+
+  async previewReport(
+    projectId: string,
+    reportId: string,
+    body: { window?: string },
+  ): Promise<ReportRunBody> {
+    return this.reports(
+      reportPath(projectId, reportId, '/preview'),
+      'Failed to preview the custom report',
+      { method: 'POST', body, permission: 'settings' },
+    );
+  }
+
+  async changeReport(
+    projectId: string,
+    reportId: string,
+    change: 'submit' | 'pause' | 'resume',
+  ): Promise<ReportChangedBody> {
+    return this.reports(
+      reportPath(projectId, reportId, `/${change}`),
+      `Failed to ${change} the custom report`,
+      { method: 'POST', permission: 'settings' },
+    );
+  }
+
+  /** `runId` `latest` reads the newest scheduled result. */
+  async getReportRun(projectId: string, reportId: string, runId: string): Promise<ReportRunBody> {
+    return this.reports(
+      reportPath(projectId, reportId, `/runs/${encodeURIComponent(runId)}`),
+      'Failed to read the custom report result',
+      { permission: 'read' },
+    );
+  }
+
+  /** The export file as text (CSV, or JSON with the rows). */
+  async exportReportRun(
+    projectId: string,
+    reportId: string,
+    runId: string,
+    format: 'csv' | 'json',
+  ): Promise<string> {
+    return this.reports(
+      reportPath(
+        projectId,
+        reportId,
+        `/runs/${encodeURIComponent(runId)}?${new URLSearchParams({ format })}`,
+      ),
+      'Failed to export the custom report',
+      { permission: 'read' },
+      (res) => res.text(),
+    );
   }
 
   async listBuilds(projectId: string, limit = 20): Promise<Array<BuildSummary>> {

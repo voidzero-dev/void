@@ -792,6 +792,47 @@ describe('WfP asset fallback on CF stub', () => {
     expect(await res.text()).toBe('console.log(1)');
   });
 
+  // dispatch double8 (doubles[7]): 4 = cache miss, 6 = platform storage.
+  const hashedRouting = {
+    workerName: 'user-app',
+    projectId: 'proj_1',
+    assetManifestId: 'dep_abc',
+    hashedAssetsPrefix: 'assets',
+  };
+
+  it.each([
+    ['a hashed asset served from the mirror', '/assets/app-abc.js', true, 200],
+    ['a hashed asset the mirror lacks', '/assets/app-abc.js', false, 503],
+    ['a worker-routed asset served from the mirror', '/logo.js', true, 200],
+    ['a worker-routed asset the mirror lacks', '/logo.js', false, 503],
+  ])('records %s after a CF stub as storage, not a miss', async (_, path, mirrored, status) => {
+    const content = new TextEncoder().encode('console.log(1)').buffer;
+    const { env, analyticsWrite } = createEnv({
+      routing: hashedRouting,
+      servingManifest: { [path]: 'hashjs' },
+      staticAssets: mirrored
+        ? { 'assets/proj_1/hashjs': { content, ct: 'application/javascript' } }
+        : {},
+      workerResponse: stubResponse(),
+    });
+    const res = await app.fetch(new Request(`https://my-app.void.app${path}`), env, createCtx());
+    expect(res.status).toBe(status);
+    expect(analyticsWrite.mock.calls[0]?.[0].doubles[7]).toBe(6);
+  });
+
+  it('records a cold hashed asset the worker serves as a cache miss', async () => {
+    const { env, analyticsWrite } = createEnv({
+      routing: hashedRouting,
+      workerResponse: new Response('console.log(1)', {
+        headers: { 'Content-Type': 'application/javascript' },
+      }),
+    });
+    const request = new Request('https://my-app.void.app/assets/app-abc.js');
+    const res = await app.fetch(request, env, createCtx());
+    expect(res.status).toBe(200);
+    expect(analyticsWrite.mock.calls[0]?.[0].doubles[7]).toBe(4);
+  });
+
   it('repairs a pre-existing immutable poison entry without calling the worker', async () => {
     const request = new Request('https://my-app.void.app/assets/app-abc.js');
     const cacheUrl = `${request.url}?_p=proj_1`;

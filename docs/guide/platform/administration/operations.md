@@ -67,6 +67,31 @@ Health checks use the services configured for the selected platform. An unhealth
 
 The dashboard’s **System Status** page refreshes health checks every 30 seconds and shows errors beside the affected service.
 
+### Insights
+
+The platform builds each project's [analytics reports](/guide/analytics#reports) on a schedule. A scheduler reads the raw request data from Cloudflare Analytics Engine and stores rollups in the platform database, so reading a report or the project list makes no Cloudflare call.
+
+| Data                                      | Self-hosted default | Kept    |
+| ----------------------------------------- | ------------------- | ------- |
+| Request totals, errors and response times | every 15 min        | 91 days |
+| Top pages, sources, audience and bots     | every hour          | 91 days |
+
+The scheduler has its own Cloudflare read allowance of 150 reads per 5 minutes. It never takes reads from the 300 that live views such as `void project analytics --path` and `void project requests` share. Custom report previews may use at most 100 of those 300. When Cloudflare rate-limits the account, the platform is busy, or Analytics Engine keeps failing, the scheduler slows down and reports show `stale` with the time of their last update. A missed span shows up as a gap right away. The scheduler fills it in later when it is less than 24 hours old; older missing spans stay gaps. After a production deploy, the scheduler refreshes that project's failing and slow paths every 15 minutes for 2 hours. It refreshes only as many projects at once as **Deploy boost calls per 5 min** can serve, 15 at the default of 10; a deploy past that gets no extra refresh, and the platform logs it.
+
+The admin dashboard's **Insights** page shows the scheduler: its last run, how far the data lags, the next runs, shards, the slow-down step, gaps and the backlog. Its capacity meter compares the reads of the last 5 minutes with the scheduled allowance and marks the planned peak. Below it you can change the allowance, how often each part runs, the deploy refresh, auto-approval of custom reports, and pause Insights. The next run uses the new settings. If the scheduler does not answer the save, the page says so: the settings are saved, but the scheduler keeps the old ones until its hourly check, up to 60 minutes. Save again to retry. A project's admin page shows when its data was last updated and how many rollup rows it stores.
+
+In the user dashboard, the project list's request counts and sparklines come from the same rollups and can be 5 to 15 minutes old. The first upgrade to a runtime with Insights pauses traffic briefly; see [platform maintenance](/guide/platform/installation/maintenance#resume-repair-recover-and-upgrade).
+
+#### Custom reports
+
+Project members can save their own SQL reports and have the scheduler run them. [Custom reports](/guide/analytics#custom-reports) Each report runs as one Analytics Engine read. Custom reports only get the reads that Insights, the deploy refresh and 10 spare reads leave in each 5-minute window: at most 60 by default, which is 30 per scheduler run, and 10,000 a day. A report is approved only when its runs fit the runs already planned at the same times, so approved reports run on time; Insights is never slowed down for them.
+
+When a member submits a report, the scheduler first estimates how much data it reads. On Void Cloud a report starts at once when it fits the platform's share and any limits you set for the owner's plan. On a self-hosted platform it waits for your approval under **Insights**, **Custom reports** in the admin dashboard, unless you turn on auto-approval on the **Insights** page. The queue shows each report's SQL, what the platform compiled from it, the estimate and the owner's usage. Approving binds to the version you reviewed: if the owner edits the report meanwhile, the approval is refused and the new version waits in the queue. When you approve, you set how often it runs, its window and its row cap. A rejection sends your note to the owner.
+
+You can pause any report from the queue page or the project's admin page. An owner can't resume a report an administrator paused. Reports whose own query fails 5 runs in a row pause themselves: Analytics Engine refuses the SQL, the result is too large, or the query runs out of time (Analytics Engine's own limit, or no answer within 25 seconds). Runs that fail because Analytics Engine is down or busy are recorded but never pause a report. When an owner's plan no longer covers their reports, the newest ones pause until there is room.
+
+Void sets no per-owner limits on custom reports. To add them, use the **Insights caps** section of the **Plans** page. It sets limits per plan, counted across all of an owner's projects: how many reports may run, how often (`5m` to `1d`), runs per day, and previews and submits per hour. Leave a number empty or enter 0 for no limit. The section shows each plan's current limits. The platform-wide share above applies either way. It is planned first come, first served: when approved reports fill it, new reports wait until there is room, whoever owns them. Runs within the share take turns by owner. Results are kept for 91 days. With [minimal runtime logs](/guide/platform/installation/cli#runtime-logs), results that read paths, referrers or user agents are hidden and their stored rows cleared within an hour.
+
 Use `void platform upgrade`, `repair`, `disable`, and `enable` to maintain your platform. See [platform maintenance](/guide/platform/installation/maintenance#resume-repair-recover-and-upgrade).
 
 During an upgrade or rollback, the admin UI shows progress at `/admin/status`. See [Follow upgrade and rollback progress](/guide/platform/installation/maintenance#follow-upgrade-and-rollback-progress).

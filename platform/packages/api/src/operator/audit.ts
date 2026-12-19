@@ -28,6 +28,10 @@ function boundedExactString(value: unknown, maximum: number) {
     : undefined;
 }
 
+function wholeTarget(value: unknown) {
+  return Number.isSafeInteger(value) ? value : undefined;
+}
+
 function pathIdentifier(value: string | undefined) {
   return boundedString(value, 512);
 }
@@ -513,6 +517,42 @@ function auditTarget(
         workerName: id,
         environment,
         versionId: boundedString(body.versionId, 128),
+      });
+    }
+  }
+  if (segments[0] === 'insights') {
+    // Report and revision IDs and the chosen numbers; never the note or the SQL.
+    if (segments[1] === 'reports' && segments[2]) {
+      return JSON.stringify({
+        reportId: pathIdentifier(segments[2]),
+        revisionId: segments[3] === 'revisions' ? pathIdentifier(segments[4]) : undefined,
+        action: pathIdentifier(segments.at(-1)),
+        tier: boundedExactString(body.tier, 8),
+        windowSeconds: wholeTarget(body.windowSeconds),
+        rowCap: wholeTarget(body.rowCap),
+      });
+    }
+    if (segments[1] === 'settings' && segments.length === 2) {
+      return JSON.stringify(
+        Object.fromEntries(
+          Object.entries(body).filter(
+            ([, value]) =>
+              typeof value === 'boolean' ||
+              Number.isSafeInteger(value) ||
+              (typeof value === 'string' && value.length <= 8),
+          ),
+        ),
+      );
+    }
+    if (segments[1] === 'caps' && segments.length === 2) {
+      return JSON.stringify({
+        planId: boundedString(body.planId, 64),
+        reports: wholeTarget(body.reports),
+        tiers: boundedList(body.tiers, 5, 8),
+        runsPerDay: wholeTarget(body.runsPerDay),
+        previewsPerHour: wholeTarget(body.previewsPerHour),
+        submitsPerHour: wholeTarget(body.submitsPerHour),
+        boost: typeof body.boost === 'boolean' ? body.boost : undefined,
       });
     }
   }

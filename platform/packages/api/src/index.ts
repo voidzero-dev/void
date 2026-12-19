@@ -14,6 +14,7 @@ import adminBuilds from './admin/routes/builds.tsx';
 import connectedApps from './admin/routes/connected-apps.ts';
 import adminDeployments from './admin/routes/deployments.tsx';
 import adminEmail from './admin/routes/email.tsx';
+import adminInsights from './admin/routes/insights.ts';
 import adminInvitations from './admin/routes/invitations.tsx';
 import adminLogin from './admin/routes/login.ts';
 import adminPlans from './admin/routes/plans.ts';
@@ -24,6 +25,9 @@ import { dashboardHandler, adminSystem } from './admin/routes/system.tsx';
 import adminUsers from './admin/routes/users.tsx';
 import adminZeroTrust from './admin/routes/zero-trust.tsx';
 import { sweepAiLogging } from './ai-logging-sweep.ts';
+import { pruneCustomReports } from './analytics/custom-reports/runner.ts';
+import { isSelfHostedPlatform, readInsightsCapacity } from './analytics/insights/capacity.ts';
+import { InsightsScheduler, pokeInsightsScheduler } from './analytics/insights/scheduler.ts';
 import { apiError, legacyCliErrors } from './api-error.ts';
 import { pendingAuthenticationSetup } from './auth/bootstrap.ts';
 import { readAuthSettings, readEnabledLoginConnections } from './auth/configuration.ts';
@@ -130,6 +134,7 @@ import me from './routes/me.ts';
 import oauth, { oauthMetadata } from './routes/oauth.ts';
 import platformBootstrapRoutes from './routes/platform-bootstrap.ts';
 import projectAnalyticsRoutes from './routes/project-analytics.ts';
+import projectReportsRoutes from './routes/project-reports.ts';
 import projectSecurityRoutes from './routes/project-security.ts';
 import {
   myProjectInvitationRoutes,
@@ -668,6 +673,7 @@ const app = new Hono<ApiEnv>()
   .route('/projects', githubProjectRoutes)
   .route('/projects', projectUsage)
   .route('/projects', projectAnalyticsRoutes)
+  .route('/projects', projectReportsRoutes)
   .use('/usage', authMiddleware)
   .route('/usage', accountUsage);
 
@@ -685,6 +691,7 @@ app.route('/admin/users', adminUsers);
 app.route('/admin/projects', adminProjectSecurity);
 app.route('/admin/projects', adminProjects);
 app.route('/admin/security', adminSecurity);
+app.route('/admin/insights', adminInsights);
 app.route('/admin/email', adminEmail);
 app.route('/admin/zero-trust', adminZeroTrust);
 app.route('/admin/builds', adminBuilds);
@@ -894,6 +901,16 @@ async function runScheduledMaintenance(
       console.error('[scheduled] security audit maintenance failed:', error),
     );
   }
+
+  // Tier 2 custom reports: count, size, 91-day age and minimal-mode retention.
+  await pruneCustomReports(db, Date.now(), env.PLATFORM_RUNTIME_LOGS === 'minimal').catch(
+    (error: unknown) => console.error('[scheduled] custom report prune failed:', error),
+  );
+
+  // Insights: hand the scheduler its capacity and re-arm a killed alarm.
+  await readInsightsCapacity(db, isSelfHostedPlatform(env))
+    .then(async (capacity) => pokeInsightsScheduler(env, capacity))
+    .catch((error: unknown) => console.error('[scheduled] Insights scheduler poke failed:', error));
 
   if (capabilities.sandbox) {
     await retrySandboxControllerCleanup(db, env).catch((error: unknown) =>
@@ -1301,6 +1318,7 @@ export {
   ManagedWorkflowControl,
   SecurityScanControl,
   SecurityScanScheduler,
+  InsightsScheduler,
   BuildScheduler,
   BuildManager,
   BuildManagerLarge,

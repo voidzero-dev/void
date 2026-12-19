@@ -274,6 +274,7 @@ To count views per page or user agent over days instead of listing single reques
 ```
 void project analytics [--range <range>] [--host <host>] [--path <path>] [--traffic <kind>] [--project <name>] [--json]
 void project analytics --by <path|ua|path,ua> [--limit <n>] [--range <range>] [--host <host>] [--path <path>] [--traffic <kind>] [--project <name>] [--json]
+void project analytics --report <name> [--range <range>] [--host <host>] [--traffic <kind>] [--project <name>] [--json]
 void project analytics <on|off> [--project <name>] [--json]
 ```
 
@@ -283,20 +284,25 @@ To see where visitors to your pricing page came from this month, run the command
 void project analytics --path /pricing --range 30d
 ```
 
-On a Void platform, the report shows views over time, referrers, countries, devices, browsers, and bot traffic. A direct Cloudflare project reads page loads from its zone. [What counts as a page view](/guide/analytics#what-counts-as-a-page-view)
+On a Void platform, the overview shows views over time, referrers, countries, devices, browsers, and bot traffic. `--report` prints one of eight reports: `traffic`, `pages`, `sources`, `audience`, `bots`, `errors`, `performance` or `deploys`. [Reports](/guide/analytics#reports) A direct Cloudflare project reads page loads from its zone. [What counts as a page view](/guide/analytics#what-counts-as-a-page-view)
 
-| Flag               | Purpose                                                                                                     | Default        |
-| ------------------ | ----------------------------------------------------------------------------------------------------------- | -------------- |
-| `--range <range>`  | Time range: `24h`, `7d`, `30d`, or `90d`.                                                                   | `7d`           |
-| `--host <host>`    | Count only views of one of the project's hosts, such as its custom domain.                                  | all hosts      |
-| `--path <path>`    | Count only views of one page, such as `/pricing`.                                                           | all pages      |
-| `--traffic <kind>` | What the top lists count: `human`, `bots`, or `all`. The totals and trend line always show humans and bots. | `human`        |
-| `--by <columns>`   | List views per `path`, per user agent (`ua`), or per pair (`path,ua`) instead of the report.                | report         |
-| `--limit <n>`      | Rows of the `--by` list, from 1 to 1000.                                                                    | `100`          |
-| `--project <name>` | Read a project other than the linked one.                                                                   | linked project |
-| `--json`           | Print the data as JSON, for scripts.                                                                        | off            |
+| Flag               | Purpose                                                                                                     | Default                                    |
+| ------------------ | ----------------------------------------------------------------------------------------------------------- | ------------------------------------------ |
+| `--range <range>`  | Time range: `24h`, `7d`, `30d`, or `90d`.                                                                   | `7d`                                       |
+| `--host <host>`    | Count only views of one host. Not used with `--report errors`, `performance` or `deploys`.                  | all hosts                                  |
+| `--path <path>`    | Count only views of one page, such as `/pricing`. Not used with `--report`.                                 | all pages                                  |
+| `--traffic <kind>` | What the top lists count: `human`, `bots`, or `all`. The totals and trend line always show humans and bots. | `human`; with `--report`, the report's own |
+| `--by <columns>`   | List views per `path`, per user agent (`ua`), or per pair (`path,ua`) instead of the report.                | report                                     |
+| `--limit <n>`      | Rows of the `--by` list, from 1 to 1000.                                                                    | `100`                                      |
+| `--report <name>`  | Print one report instead of the overview. Not used with `--by`.                                             | overview                                   |
+| `--project <name>` | Read a project other than the linked one.                                                                   | linked project                             |
+| `--json`           | Print the data as JSON, for scripts.                                                                        | off                                        |
 
-Counts are estimates and are marked with `≈`. The numbers refresh at most once a minute.
+A report takes `--host` and `--traffic` only where it has the data to split them, and refuses them otherwise. [Report filters](/guide/analytics#reports)
+
+Counts are estimates and are marked with `≈`. The overview and the reports come from stored rollups; the first line says when they were updated. Request totals, `traffic`, `errors`, `performance` and `deploys` refresh every 5 minutes. Top lists, `pages`, `sources`, `audience` and `bots` refresh every hour. A self-hosted platform refreshes every 15 minutes by default. In JSON output, read `generatedAt`, `dataThrough`, `nextUpdateAt` and `gaps`.
+
+`--path` and `--by` stay live: they read the raw requests each time and refresh at most once a minute.
 
 `--by` lists the most viewed paths, user agents, or pairs, with the same filters as the report. To see which clients read your guide this week, including bots:
 
@@ -308,7 +314,7 @@ void project analytics --by path,ua --path /docs/guide --traffic all
 
 If the CLI reports a truncated list, narrow it with `--path` or `--host`. Results are limited to about 96 KB and can stop before `--limit`. In JSON output, check `truncated`.
 
-On a busy platform the report includes the age of the cached data. In a script, read `stale.cachedAt` for the timestamp and wait `stale.retryAfterSeconds` before requesting fresh data. If there is no cached report, the CLI tells you when to retry.
+On a busy platform a live read (`--path` or `--by`) includes the age of the cached data. When the platform holds back the Insights schedule, the overview and reports also carry `stale`. In a script, read `stale.cachedAt` for the timestamp and wait `stale.retryAfterSeconds` before requesting fresh data. If there is no cached report, the CLI tells you when to retry.
 
 `void project analytics off` stops collecting page views for the project, and `on` starts again. Page views already collected stay until they age out after about 90 days. Any project member can read analytics; the owner and project administrators can turn it on or off.
 
@@ -321,6 +327,7 @@ When the project's saved deploy target is Cloudflare, the command reads your Clo
 | `--range`    | `24h`, `7d`, `30d`, `90d`        | `24h`, `7d`, `30d`                                                      |
 | `--traffic`  | Filters the top lists            | `human` drops only bots Cloudflare verifies; `bots` shows only those    |
 | `--by`       | Views per path and user agent    | Page loads per path and user agent                                      |
+| `--report`   | Eight reports                    | Not available: use the Cloudflare dashboard                             |
 | `on` / `off` | Start or stop collecting         | Not available: zone analytics are always on                             |
 | `--project`  | Read another project             | Not available                                                           |
 | Needs        | A hosted project                 | A custom domain or zone route; a login or token that can read analytics |
@@ -328,6 +335,57 @@ When the project's saved deploy target is Cloudflare, the command reads your Clo
 Zone counts cover the whole host, including paths served by other Workers. For an app served only on `workers.dev`, add a custom domain to use zone analytics. The token needs **Zone → Analytics → Read** and **Zone → Zone → Read**. [Direct Cloudflare deploys](/guide/analytics#direct-cloudflare-deploys)
 
 When an app spans several zones, `--by` combines the top 1,000 rows from each. Rows outside a zone’s top 1,000 can be missing or undercounted. The CLI flags a partial report. In JSON output, check `partial`.
+
+## `void project reports` {#void-project-reports}
+
+```
+void project reports [list] [--project <name>] [--json]
+void project reports show <name> [--project <name>] [--json]
+void project reports create <name> --file <query.sql> [--tier <tier>] [--window <window>] [--project <name>] [--json]
+void project reports edit <name> [--file <query.sql>] [--tier <tier>] [--window <window>] [--rename <name>] [--project <name>] [--json]
+void project reports check --file <query.sql> [--window <window>] [--project <name>] [--json]
+void project reports preview <name> [--window <window>] [--project <name>] [--json]
+void project reports <submit|pause|resume> <name> [--project <name>] [--json]
+void project reports delete <name> --yes [--project <name>] [--json]
+void project reports export <name> [--format csv|json] [--out <path>] [--run <id>] [--project <name>]
+```
+
+Save a SQL query over your project's requests and run it on a schedule. To see which crawlers read your docs pages each hour, write the query to `agent-files.sql` and run:
+
+```sh
+void project reports create agent-files --file agent-files.sql
+void project reports preview agent-files
+void project reports submit agent-files
+```
+
+| Command   | What it does                                                                                      |
+| --------- | ------------------------------------------------------------------------------------------------- |
+| `list`    | Lists reports with their state, schedule and last result, and your plan's limits. The default.    |
+| `show`    | Prints the SQL, the schedule, the estimate, an administrator's note and the latest result.        |
+| `create`  | Saves a new report as a draft. The SQL must compile.                                              |
+| `edit`    | Saves a new draft or renames the report. The approved version keeps running until you submit.     |
+| `check`   | Compiles a file and lists its columns, without reading data.                                      |
+| `preview` | Runs the draft once and prints at most 100 rows. Counts toward a preview limit, if one is set.    |
+| `submit`  | Sends the draft for an estimate. The platform then starts it or asks an administrator to approve. |
+| `pause`   | Stops the scheduled runs. `resume` starts them again if your plan still has room.                 |
+| `delete`  | Deletes the report and its stored results. Needs `--yes`.                                         |
+| `export`  | Prints the latest result as CSV (default) or JSON, or writes it with `--out`.                     |
+
+| Flag                | Purpose                                                                          | Default            |
+| ------------------- | -------------------------------------------------------------------------------- | ------------------ |
+| `--file <path>`     | The `.sql` file, at most 8 KiB.                                                  |                    |
+| `--tier <tier>`     | How often it runs: `5m`, `15m`, `30m`, `1h` or `1d`. An admin may allow fewer.   | `1h`               |
+| `--window <window>` | Rows it reads, such as `24h` or `30d`, up to `90d`. A preview reads up to `24h`. | `7d`, preview `1h` |
+| `--rename <name>`   | `edit`: the new name.                                                            |                    |
+| `--format <format>` | `export`: `csv` or `json`.                                                       | `csv`              |
+| `--out <path>`      | `export`: write the file instead of printing it.                                 | stdout             |
+| `--run <id>`        | `export`: one earlier run, from `--json` output.                                 | latest result      |
+| `--project <name>`  | Use a project other than the linked one.                                         | linked project     |
+| `--json`            | Print the platform's answer as JSON.                                             | off                |
+
+Running the preview again within 5 minutes, without editing the report and with the same `--window`, prints the stored answer and its age. It makes no new read and doesn't count toward the preview limit. In JSON output, it has `reused: true`.
+
+Report names use letters, digits, `-`, `_` and `.`. A CSV export marks text cells that start with `=`, `+`, `-`, `@`, a tab or a carriage return with a leading `'`, so a spreadsheet does not run them. For the query language, the columns and the limits, see [Custom reports](/guide/analytics#custom-reports). Custom reports need a project hosted on a Void platform.
 
 ## `void project rollback [deployId]` {#void-project-rollback-deployid}
 

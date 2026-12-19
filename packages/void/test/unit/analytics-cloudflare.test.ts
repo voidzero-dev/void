@@ -1073,6 +1073,7 @@ describe('void project analytics on a direct Cloudflare deploy', () => {
     traffic: 'human',
     by: [],
     limit: 100,
+    report: null,
     json: true,
   };
 
@@ -1250,6 +1251,8 @@ describe('cloudflareAnalyticsLines', () => {
       'The lists below leave out bots Cloudflare verified; other bots can still show.',
     );
     expect(lines.join('\n')).not.toContain('Referrers');
+    // Native output keeps reading zone GraphQL: no Insights freshness line.
+    expect(lines.join('\n')).not.toContain('refreshes every');
     expect(lines).toContain('Top pages  Views   Countries  Views');
     expect(lines.slice(-2)).toEqual([
       'Skipped *.example.com/*: a wildcard route names no single host.',

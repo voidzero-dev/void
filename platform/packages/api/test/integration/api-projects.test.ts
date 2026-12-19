@@ -1,6 +1,7 @@
 import { ProxyKeyring } from '@void/platform/platform-key';
 import { eq } from 'drizzle-orm';
 import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from 'vite-plus/test';
+import { clearInsightsFreshnessCache } from '../../src/analytics/insights/freshness.ts';
 import { authenticateBearer } from '../../src/auth/bearer.ts';
 import { importLegacyAuthentication } from '../../src/auth/configuration.ts';
 import { hmacSignState } from '../../src/auth/hmac.ts';
@@ -55,6 +56,7 @@ import {
   withTestTransaction,
 } from './helpers.ts';
 import type { MockCfApiHandle, TestEnv } from './helpers.ts';
+import { schedulerAnswering, seedCore } from './insights-harness.ts';
 import { setTestDb } from './setup.ts';
 
 let env: TestEnv;
@@ -216,36 +218,20 @@ describe('GET /projects', () => {
       status: 'active',
     });
 
-    const bucketNow = Math.floor(Date.now() / 1000 / 15) * 15;
-    const lastSeen = new Date().toISOString();
-    mockCfApi({
-      analyticsQuery: (_url, init) => {
-        expect(init?.body).toContain('FROM void_requests');
-        expect(init?.body).toContain('WHERE blob1 IN');
-        // A Browser Run row must not count as traffic or move "last seen".
-        expect(init?.body).toContain("AND blob2 != 'browser'");
-        return Response.json({
-          data: [
-            {
-              project_id: alpha.id,
-              bucket: bucketNow - 15,
-              last_seen: lastSeen,
-              requests: 4,
-              responses_4xx: 1,
-              responses_5xx: 0,
-            },
-            {
-              project_id: beta.id,
-              bucket: bucketNow,
-              last_seen: lastSeen,
-              requests: 9,
-              responses_4xx: 0,
-              responses_5xx: 2,
-            },
-          ],
-        });
-      },
-    });
+    // Traffic comes from the newest Insights 5m rows, not a live Analytics Engine read.
+    const now = Date.UTC(2026, 11, 14, 10, 7, 30);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(now);
+    const end = Date.UTC(2026, 11, 14, 10, 5);
+    await seedCore(env.db, alpha.id, [
+      { grain: '5m', at: end - 10 * 60_000, requests: 4, s4xx: 1 },
+    ]);
+    await seedCore(env.db, beta.id, [
+      { grain: '5m', at: end - 5 * 60_000, requests: 9, s5xx: 2 },
+      // Older than 15 minutes: only in the sparkline.
+      { grain: '5m', at: end - 30 * 60_000, requests: 5 },
+    ]);
+    const cf = mockCfApi();
 
     const res = await app.fetch(
       new Request('http://localhost/projects', {
@@ -272,13 +258,72 @@ describe('GET /projects', () => {
       source: 'preview',
     });
     expect(projects[0].traffic.requests5m).toBe(9);
-    expect(projects[0].traffic.lastSeenAt).toBe(lastSeen);
+    expect(projects[0].traffic.lastSeenAt).toBe(new Date(end).toISOString());
     expect(projects[0].traffic.sparkline5m).toHaveLength(20);
+    expect(projects[0].traffic.sparkline5m.slice(-6)).toEqual([5, 0, 0, 0, 0, 9]);
+    expect(projects[1].traffic.requests5m).toBe(0);
+    expect(cf.state.recordedCalls).toHaveLength(0);
+    vi.useRealTimers();
     expect(projects[0].health.responses5xx15m).toBe(2);
     expect(projects[0].health.errorRate5xx15m).toBeCloseTo(2 / 9);
     expect(projects[1].latest_deployment?.id).toBe(alphaDeploy.id);
     expect(projects[1].custom_domain).toBe('alpha.example.com');
     expect(projects[1].health.responses4xx15m).toBe(1);
+  });
+
+  async function listTraffic(jwt: string, bindings: typeof env) {
+    const res = await app.fetch(
+      new Request('http://localhost/projects', { headers: { Authorization: `Bearer ${jwt}` } }),
+      bindings,
+    );
+    expect(res.status).toBe(200);
+    const [listed] =
+      await res.json<Array<{ traffic: { requests5m: number; sparkline5m: Array<number> } }>>();
+    return listed.traffic;
+  }
+
+  const seedFiveMinute = (projectId: string, at: number, requests: number) =>
+    seedCore(env.db, projectId, [{ grain: '5m', at, requests }]);
+
+  it('without the scheduler, ends the traffic window on the newest bucket CORE has written', async () => {
+    const user = await createTestUser(env.db, 'traffic-user');
+    const project = await createTestProject(env.db, user.id, 'traffic');
+    // 10:06: the bucket 10:00-10:05 is written at 10:07, so the newest one is 09:55-10:00.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(Date.UTC(2026, 11, 14, 10, 6));
+    await seedFiveMinute(project.id, Date.UTC(2026, 11, 14, 9, 55), 7);
+
+    const traffic = await listTraffic(user.jwt, env);
+    vi.useRealTimers();
+
+    expect(traffic.requests5m).toBe(7);
+    expect(traffic.sparkline5m.at(-1)).toBe(7);
+  });
+
+  it('keeps the traffic of a CORE tier slowed to 30 minutes', async () => {
+    const user = await createTestUser(env.db, 'traffic-user');
+    const project = await createTestProject(env.db, user.id, 'traffic');
+    clearInsightsFreshnessCache();
+    const now = Date.UTC(2026, 11, 14, 10, 31);
+    // CORE runs every 30 min: at 10:31 it has written everything before 10:00.
+    const coreThrough = Date.UTC(2026, 11, 14, 10);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(now);
+    await seedFiveMinute(project.id, coreThrough - 5 * 60_000, 4);
+    const scheduler = schedulerAnswering({
+      coreThrough,
+      tiers: { core: '30m', d1d4: '1h', d5: '1h' },
+      heldBack: { reason: 'degraded', until: coreThrough + 32 * 60_000 },
+    }).namespace;
+
+    const traffic = await listTraffic(user.jwt, {
+      ...env,
+      INSIGHTS_SCHEDULER: scheduler,
+    } as unknown as typeof env);
+    vi.useRealTimers();
+    clearInsightsFreshnessCache();
+
+    expect(traffic.requests5m).toBe(4);
   });
 });
 
@@ -4937,10 +4982,11 @@ describe('shared Cloudflare read budget', () => {
     expect(analyticsCalls(cf)).toHaveLength(0);
   });
 
-  it('takes one unit for the project list overview', async () => {
+  it('spends no read unit and makes no Cloudflare call for the project list', async () => {
     const user = await createTestUser(env.db);
     await createTestProject(env.db, user.id, 'unit-list');
-    mockCfApi({ analyticsQuery: () => Response.json({ data: [] }) });
+    const cf = mockCfApi({ analyticsQuery: () => Response.json({ data: [] }) });
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
     const budget = readBudgetNamespace({ limit: 1 });
 
     const first = await app.fetch(
@@ -4950,7 +4996,9 @@ describe('shared Cloudflare read budget', () => {
       { ...env, SANDBOX_CONCURRENCY_COUNTER: budget.namespace },
     );
     expect(first.status).toBe(200);
-    expect(budget.calls.begin).toBe(1);
+    expect(budget.calls.begin).toBe(0);
+    expect(analyticsCalls(cf)).toHaveLength(0);
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 
   for (const route of ['logs', 'requests'] as const) {

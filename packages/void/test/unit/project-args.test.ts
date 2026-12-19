@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vite-plus/test';
+import { INSIGHT_REPORTS } from '../../src/cli/analytics-api-types.ts';
 import { subcommandMenu } from '../../src/cli/cli-run.ts';
 import { projectCommand } from '../../src/cli/commands/project.ts';
 import { parseProjectArgs } from '../helpers/cli-args.ts';
@@ -582,7 +583,7 @@ describe('parseProjectArgs preview', () => {
 });
 
 describe('parseProjectArgs analytics', () => {
-  it('reads the last 7 days of human views by default', () => {
+  it('reads the last 7 days by default and leaves traffic to the platform', () => {
     expect(parseProjectArgs(['analytics'])).toEqual({
       subcommand: 'analytics',
       action: 'show',
@@ -590,9 +591,10 @@ describe('parseProjectArgs analytics', () => {
       range: '7d',
       host: '',
       path: '',
-      traffic: 'human',
+      traffic: null,
       by: [],
       limit: 100,
+      report: null,
       json: false,
     });
   });
@@ -627,8 +629,37 @@ describe('parseProjectArgs analytics', () => {
       traffic: 'bots',
       by: ['path', 'userAgent'],
       limit: 25,
+      report: null,
       json: true,
     });
+  });
+
+  it('reads --report with the range, host and traffic filters', () => {
+    expect(
+      parseProjectArgs('analytics --report bots --range 30d --host docs.example.com'.split(' ')),
+    ).toMatchObject({
+      action: 'show',
+      report: 'bots',
+      range: '30d',
+      host: 'docs.example.com',
+      traffic: null,
+    });
+    expect(parseProjectArgs('analytics --report errors --traffic all'.split(' '))).toMatchObject({
+      report: 'errors',
+      traffic: 'all',
+    });
+  });
+
+  it.each([
+    [
+      'analytics --report visitors',
+      'project: --report must be traffic, pages, sources, audience, bots, errors, performance, or deploys.',
+    ],
+    ['analytics --report pages --by path', '--report and --by cannot be used together.'],
+    ['analytics --report pages --path /blog/hello', '--path is not used with --report.'],
+    ['analytics off --report pages', "project: Unknown option '--report'."],
+  ])('rejects %s', (line, message) => {
+    expect(() => parseProjectArgs(line.split(' '))).toThrow(message);
   });
 
   it.each([
@@ -734,6 +765,11 @@ describe('parseProjectArgs analytics', () => {
   it('is offered in the interactive project list with its on/off hint', () => {
     const entry = projectMenu.find((item) => item.name === 'analytics');
     expect(entry).toMatchObject({ hint: 'on | off' });
-    expect(() => parseProjectArgs(['nope'])).toThrow('logs|analytics|requests');
+    expect(() => parseProjectArgs(['nope'])).toThrow('logs|analytics|reports|requests');
+  });
+
+  it('offers every Insights report to --report', () => {
+    const report = projectCommand.subcommands?.analytics.options?.report;
+    expect(report?.choices).toEqual(INSIGHT_REPORTS);
   });
 });

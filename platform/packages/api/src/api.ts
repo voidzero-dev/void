@@ -7,6 +7,7 @@ import type { ApiEnv } from './env.ts';
 import domains from './routes/domains.ts';
 import me from './routes/me.ts';
 import projectAnalyticsRoutes from './routes/project-analytics.ts';
+import projectReportsRoutes from './routes/project-reports.ts';
 import projectSecurityRoutes from './routes/project-security.ts';
 import projectZeroTrustRoutes from './routes/project-zero-trust.ts';
 import projects from './routes/projects.ts';
@@ -26,6 +27,7 @@ const api = new Hono<ApiEnv>()
   .route('/projects', projectSecurityRoutes)
   .route('/projects', projectUsage)
   .route('/projects', projectAnalyticsRoutes)
+  .route('/projects', projectReportsRoutes)
   .route('/usage', accountUsage);
 
 export type ApiRoutes = typeof api;
@@ -54,3 +56,34 @@ export type {
   ProjectAnalyticsBreakdownBody,
   ProjectAnalyticsSettingsBody,
 } from './analytics/visit-queries.ts';
+
+/** `GET /projects/:id/analytics?report=<name>`: the eight Insights reports. */
+export type {
+  AudienceReportBody,
+  BotsReportBody,
+  DeploysReportBody,
+  ErrorsReportBody,
+  InsightReportName,
+  InsightsDeployMarker,
+  InsightsListMeta,
+  InsightsMeta,
+  InsightsReportBody,
+  PagesReportBody,
+  PerformanceReportBody,
+  SourcesReportBody,
+  TrafficReportBody,
+} from './analytics/insights/report-types.ts';
+export type { InsightTier } from './analytics/insights/capacity.ts';
+
+/** Tier 2 custom reports (`/projects/:id/reports`). */
+export type {
+  CustomReportCheckBody,
+  CustomReportDetailBody,
+  CustomReportListBody,
+  CustomReportRevisionBody,
+  CustomReportRunBody,
+  CustomReportRunSummary,
+  CustomReportSqlError,
+  CustomReportSummary,
+  CustomReportUsage,
+} from './analytics/custom-reports/views.ts';

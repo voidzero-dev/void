@@ -1,7 +1,8 @@
 // Tabs between a project's pages.
 const TABS = [
   { id: 'security', label: 'Security' },
-  { id: 'analytics', label: 'Analytics' },
+  { id: 'analytics', label: 'Insights' },
+  { id: 'reports', label: 'Reports' },
 ] as const;
 
 export type ProjectTab = (typeof TABS)[number]['id'];

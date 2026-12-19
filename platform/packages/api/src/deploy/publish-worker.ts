@@ -8,6 +8,7 @@ import type { IsrCacheMetadata } from '@void/isr/core';
 import { platformProjectHostname, readPlatformApplication } from '@void/platform';
 import { sql as drizzleSql } from 'drizzle-orm';
 import type { Context } from 'hono';
+import { requestInsightsDeployBoost } from '../analytics/insights/boost.ts';
 import type { AssetManifestEntry } from '../assets.ts';
 import { deleteDispatchScript } from '../cf-api.ts';
 import { platformCloudflareApi } from '../cloudflare-client.ts';
@@ -890,5 +891,7 @@ export async function publishWorkerDeployment(input: {
     originalSources,
   );
   await recheckPublicRequestBestEffort(context.env, context.get('db'), project.id, 'a deploy');
+  // Insights: refresh this project's error and slow paths every 15 min for 2 h.
+  await requestInsightsDeployBoost(context.env, context.get('db'), project.id);
   await finishOrphanSweep();
 }

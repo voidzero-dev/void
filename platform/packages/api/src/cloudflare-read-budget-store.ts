@@ -4,7 +4,11 @@
  *
  * - a sliding window of user-triggered Cloudflare reads (10 s slots, counted
  *   for 310 s, so a unit is counted for at least 300 s),
- * - a GraphQL sub-cap inside that window,
+ * - a GraphQL sub-cap inside that window, and a custom report preview share
+ *   of 100, so previews never use the whole window,
+ * - a separate window of `scheduled` units (150 per 300 s by default) for the
+ *   Insights scheduler. It is counted on its own, so scheduled reads never
+ *   reduce the 300 user units, and the same 429 block stops both,
  * - a block after Cloudflare rate limited the token: an HTTP 429 stops every
  *   capped read, a GraphQL `budget` error stops only GraphQL reads,
  * - the analytics response cache: fresh for 60 s, kept for 24 h as a stale
@@ -16,7 +20,13 @@
  * Durable Object and the tests run the same code.
  */
 
-export type ReadKind = 'rest' | 'graphql';
+/**
+ * `rest`, `graphql` and `preview` (a custom report preview) are user-triggered
+ * reads in the 300-unit window. `scheduled` is the Insights scheduler's own
+ * window (`scheduledLimit`): it never takes user units, and a token block stops
+ * it like every read.
+ */
+export type ReadKind = 'rest' | 'graphql' | 'preview' | 'scheduled';
 
 /**
  * What a Cloudflare rate limit stops. `all`: an HTTP 429, which could be the
@@ -30,14 +40,28 @@ export type ReadBudgetLimits = Readonly<{
   limit: number;
   /** GraphQL units per window (also counted in `limit`). */
   graphqlLimit: number;
+  /** Preview units per window (also counted in `limit`). 100 when missing. */
+  previewLimit?: number;
+  /** Scheduled units per window, counted apart from `limit`. 150 when missing. */
+  scheduledLimit?: number;
 }>;
 
-export const READ_BUDGET_LIMITS: ReadBudgetLimits = { limit: 300, graphqlLimit: 30 };
+const SCHEDULED_READ_LIMIT = 150;
+const PREVIEW_READ_LIMIT = 100;
+
+export const READ_BUDGET_LIMITS: ReadBudgetLimits = {
+  limit: 300,
+  graphqlLimit: 30,
+  previewLimit: PREVIEW_READ_LIMIT,
+  scheduledLimit: SCHEDULED_READ_LIMIT,
+};
+/** The range an administrator may set for the scheduled window (`insights:capacity`). */
+export const SCHEDULED_LIMIT_RANGE = { min: 50, max: 300 } as const;
 
 const READ_WINDOW_MS = 300_000;
 const SLOT_MS = 10_000;
 /** One extra slot so a unit taken late in its slot is still counted for 300 s. */
-const COUNTED_SPAN_MS = READ_WINDOW_MS + SLOT_MS;
+export const COUNTED_SPAN_MS = READ_WINDOW_MS + SLOT_MS;
 export const DEFAULT_RATE_LIMIT_SECONDS = 300;
 const MAX_RATE_LIMIT_SECONDS = 600;
 
@@ -76,8 +100,38 @@ export interface ReadBudgetStorage {
   delete(key: string): Promise<boolean>;
 }
 
-/** `[slot start ms, all units, graphql units]`. */
-type Slot = [number, number, number];
+/**
+ * `[slot start ms, user units, graphql units]`, plus scheduled units as a 4th
+ * entry when there are any, plus preview units (also in user units) as a 5th
+ * when there are any. Slots stored before scheduled reads have 3 entries. An
+ * older build drops the 5th entry when it rewrites a slot, which undercounts
+ * previews for one window only.
+ */
+type Slot =
+  | [number, number, number]
+  | [number, number, number, number]
+  | [number, number, number, number, number];
+
+function scheduledUnits(slot: Slot): number {
+  return slot[3] ?? 0;
+}
+
+function previewUnits(slot: Slot): number {
+  return slot[4] ?? 0;
+}
+
+function makeSlot(
+  start: number,
+  user: number,
+  graphql: number,
+  scheduled: number,
+  preview: number,
+): Slot {
+  if (preview > 0) {
+    return [start, user, graphql, scheduled, preview];
+  }
+  return scheduled > 0 ? [start, user, graphql, scheduled] : [start, user, graphql];
+}
 
 type WindowState = {
   slots: Array<Slot>;
@@ -98,6 +152,11 @@ export type BeginReadInput = Readonly<{
   cacheKey?: string;
   /** Take no units: return a fresh copy, or a refusal with any stale copy. */
   staleOnly?: boolean;
+  /**
+   * `scheduled` reads only: the window size an administrator set (50..300).
+   * Missing or out of range uses the default.
+   */
+  scheduledLimit?: number;
 }>;
 
 export type BeginReadResult =
@@ -152,10 +211,15 @@ function liveSlots(state: WindowState, now: number): Array<Slot> {
  * Seconds until `needed` units of the chosen column have expired. Slots are
  * walked oldest first; a request larger than the limit waits a full window.
  */
-function retryAfterFor(slots: ReadonlyArray<Slot>, column: 1 | 2, needed: number, now: number) {
+function retryAfterFor(
+  slots: ReadonlyArray<Slot>,
+  column: 1 | 2 | 3 | 4,
+  needed: number,
+  now: number,
+) {
   let freed = 0;
   for (const slot of slots) {
-    freed += slot[column];
+    freed += slot[column] ?? 0;
     if (freed >= needed) {
       return secondsUntil(slot[0] + COUNTED_SPAN_MS, now);
     }
@@ -187,16 +251,36 @@ function takeUnits(
   const slots = liveSlots(state, now).sort((left, right) => left[0] - right[0]);
   let used = 0;
   let graphqlUsed = 0;
+  let scheduledUsed = 0;
+  let previewUsed = 0;
   for (const slot of slots) {
     used += slot[1];
     graphqlUsed += slot[2];
+    scheduledUsed += scheduledUnits(slot);
+    previewUsed += previewUnits(slot);
   }
+  if (kind === 'scheduled') {
+    // Its own window: the 300 user units are neither read nor taken.
+    const scheduledLimit = limits.scheduledLimit ?? SCHEDULED_READ_LIMIT;
+    if (scheduledUsed + units > scheduledLimit) {
+      return {
+        ok: false,
+        retryAfterSeconds: retryAfterFor(slots, 3, scheduledUsed + units - scheduledLimit, now),
+        blocked: false,
+      };
+    }
+    return { ok: true, state: { ...state, slots: addToSlots(slots, now, 0, 0, units) } };
+  }
+  const preview = kind === 'preview' ? units : 0;
+  const previewLimit = limits.previewLimit ?? PREVIEW_READ_LIMIT;
+  const previewWait =
+    preview > 0 && previewUsed + preview > previewLimit
+      ? retryAfterFor(slots, 4, previewUsed + preview - previewLimit, now)
+      : null;
   if (used + units > limits.limit) {
-    return {
-      ok: false,
-      retryAfterSeconds: retryAfterFor(slots, 1, used + units - limits.limit, now),
-      blocked: false,
-    };
+    // When the preview share is full too, wait for whichever frees last.
+    const wait = retryAfterFor(slots, 1, used + units - limits.limit, now);
+    return { ok: false, retryAfterSeconds: Math.max(wait, previewWait ?? 0), blocked: false };
   }
   const graphqlUnits = kind === 'graphql' ? units : 0;
   if (graphqlUsed + graphqlUnits > limits.graphqlLimit) {
@@ -211,16 +295,50 @@ function takeUnits(
       blocked: false,
     };
   }
+  if (previewWait !== null) {
+    return { ok: false, retryAfterSeconds: previewWait, blocked: false };
+  }
+  return {
+    ok: true,
+    state: { ...state, slots: addToSlots(slots, now, units, graphqlUnits, 0, preview) },
+  };
+}
+
+/** A copy of `slots` (sorted, live) with the units added to the slot that holds `now`. */
+function addToSlots(
+  slots: ReadonlyArray<Slot>,
+  now: number,
+  user: number,
+  graphql: number,
+  scheduled: number,
+  preview = 0,
+): Array<Slot> {
   const start = Math.floor(now / SLOT_MS) * SLOT_MS;
-  const next = slots.map((slot): Slot => [slot[0], slot[1], slot[2]]);
+  const next = slots.map((slot) =>
+    makeSlot(slot[0], slot[1], slot[2], scheduledUnits(slot), previewUnits(slot)),
+  );
   const last = next.at(-1);
   if (last && last[0] === start) {
-    last[1] += units;
-    last[2] += graphqlUnits;
+    next[next.length - 1] = makeSlot(
+      start,
+      last[1] + user,
+      last[2] + graphql,
+      scheduledUnits(last) + scheduled,
+      previewUnits(last) + preview,
+    );
   } else {
-    next.push([start, units, graphqlUnits]);
+    next.push(makeSlot(start, user, graphql, scheduled, preview));
   }
-  return { ok: true, state: { ...state, slots: next } };
+  return next;
+}
+
+function validScheduledLimit(value: unknown): value is number {
+  return (
+    typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= SCHEDULED_LIMIT_RANGE.min &&
+    value <= SCHEDULED_LIMIT_RANGE.max
+  );
 }
 
 /** Clamp a Cloudflare `Retry-After` to 1..600 s; a missing value means 300 s. */
@@ -368,9 +486,16 @@ export async function beginRead(
   now: number,
   limits: ReadBudgetLimits = READ_BUDGET_LIMITS,
 ): Promise<BeginReadResult> {
-  if (!validUnits(input.units) || (input.kind !== 'rest' && input.kind !== 'graphql')) {
+  if (
+    !validUnits(input.units) ||
+    !['rest', 'graphql', 'preview', 'scheduled'].includes(input.kind)
+  ) {
     throw new TypeError('invalid Cloudflare read request');
   }
+  const windowLimits =
+    input.kind === 'scheduled' && validScheduledLimit(input.scheduledLimit)
+      ? { ...limits, scheduledLimit: input.scheduledLimit }
+      : limits;
   const copy = await readCopy(storage, input.cacheKey, now);
   if (copy && isFresh(copy, now)) {
     return { status: 'fresh', copy };
@@ -387,7 +512,7 @@ export async function beginRead(
   if (leaseUntil !== undefined && !activeBlock(state, input.kind, now)) {
     return refusal(Math.min(REFRESH_RETRY_SECONDS, secondsUntil(leaseUntil, now)), undefined, copy);
   }
-  const taken = takeUnits(state, input.units, input.kind, now, limits);
+  const taken = takeUnits(state, input.units, input.kind, now, windowLimits);
   if (!taken.ok) {
     return refusal(taken.retryAfterSeconds, taken.blocked ? taken.blockScope : undefined, copy);
   }

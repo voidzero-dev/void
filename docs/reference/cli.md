@@ -3071,23 +3071,24 @@ void project logs [options]
 
 #### `void project analytics` {#void-project-analytics}
 
-Show page views for a project hosted on a Void platform: totals, a trend line, top pages, referrers, countries, devices, browsers, and AI & bots. `--by` instead lists views per path, user agent, or both. `on` and `off` start or stop collecting page views. For a direct Cloudflare deploy it reads your zone analytics instead: page loads only, no referrers, up to 30d, and only for custom domains and zone routes. There, `--traffic human` drops only bots Cloudflare verified from the top lists, and `bots` shows only those; the human count also leaves out bots Void recognizes by user agent.
+Show page views for a project hosted on a Void platform: totals, a trend line, top pages, referrers, countries, devices, browsers, and AI & bots. The platform refreshes them on a schedule (every 5 minutes to every hour) and says when; `--path` reads one page live. `--report` shows one Insights report: traffic, pages, sources, audience, bots, errors, performance or deploys. `--by` instead lists views per path, user agent, or both. `on` and `off` start or stop collecting page views. For a direct Cloudflare deploy it reads your zone analytics instead: page loads only, no referrers, up to 30d, and only for custom domains and zone routes. There, `--traffic human` drops only bots Cloudflare verified from the top lists, and `bots` shows only those; the human count also leaves out bots Void recognizes by user agent.
 
 ```
 void project analytics [options]
 void project analytics [command]
 ```
 
-| Option             | Description                                                           |
-| ------------------ | --------------------------------------------------------------------- |
-| `--range <range>`  | Time range: 24h\|7d\|30d\|90d (default: 7d; 90d is Void hosting only) |
-| `--host <host>`    | Only count views of one of the project hosts                          |
-| `--path <path>`    | Only count views of one page, such as /pricing                        |
-| `--traffic <kind>` | Top lists count human\|bots\|all (default: human); totals show both   |
-| `--by <columns>`   | List views per path\|ua\|path,ua instead of the report                |
-| `--limit <n>`      | Rows of the --by list, 1-1000 (default: 100)                          |
-| `--project <name>` | Project name override                                                 |
-| `--json`           | Print machine-readable output                                         |
+| Option             | Description                                                                              |
+| ------------------ | ---------------------------------------------------------------------------------------- |
+| `--range <range>`  | Time range: 24h\|7d\|30d\|90d (default: 7d; 90d is Void hosting only)                    |
+| `--host <host>`    | Only count views of one of the project hosts                                             |
+| `--path <path>`    | Only count views of one page, such as /pricing                                           |
+| `--traffic <kind>` | Top lists count human\|bots\|all (default: human, or the report's own); totals show both |
+| `--report <name>`  | Show one report: traffic\|pages\|sources\|audience\|bots\|errors\|performance\|deploys   |
+| `--by <columns>`   | List views per path\|ua\|path,ua instead of the report                                   |
+| `--limit <n>`      | Rows of the --by list, 1-1000 (default: 100)                                             |
+| `--project <name>` | Project name override                                                                    |
+| `--json`           | Print machine-readable output                                                            |
 
 #### `void project analytics on` {#void-project-analytics-on}
 
@@ -3114,6 +3115,176 @@ void project analytics off [--project <name>] [--json]
 | ------------------ | ----------------------------- |
 | `--project <name>` | Project name override         |
 | `--json`           | Print machine-readable output |
+
+#### `void project reports` {#void-project-reports}
+
+Save SQL reports over the request data of a project hosted on a Void platform, and run them on a schedule. A report is one SELECT over the requests table, written in Void SQL; the platform adds the project and time window. Save it as a draft, preview it (at most 100 rows, counted toward an hourly limit if an administrator set one), then submit it. The platform estimates its cost, then starts it or asks an administrator to approve it. Results are kept 91 days. Built-in reports: `void project analytics --report <name>`.
+
+```
+void project reports <command> [<name>] [options]
+```
+
+| Option             | Description                   |
+| ------------------ | ----------------------------- |
+| `--project <name>` | Project name override         |
+| `--json`           | Print machine-readable output |
+
+#### `void project reports list` {#void-project-reports-list}
+
+List reports, their state and last result, and the plan limits.
+
+```
+void project reports list [--project <name>] [--json]
+```
+
+| Option             | Description                   |
+| ------------------ | ----------------------------- |
+| `--project <name>` | Project name override         |
+| `--json`           | Print machine-readable output |
+
+#### `void project reports show` {#void-project-reports-show}
+
+Show the SQL, the schedule, the estimate and the latest result.
+
+```
+void project reports show <name> [--project <name>] [--json]
+```
+
+| Option             | Description                   |
+| ------------------ | ----------------------------- |
+| `--project <name>` | Project name override         |
+| `--json`           | Print machine-readable output |
+
+#### `void project reports create` {#void-project-reports-create}
+
+Save a new report as a draft.
+
+```
+void project reports create <name> --file <query.sql> [options]
+```
+
+| Option              | Description                                    |
+| ------------------- | ---------------------------------------------- |
+| `--file <path>`     | The .sql file (at most 8 KiB)                  |
+| `--tier <tier>`     | Run every 5m, 15m, 30m, 1h or 1d (default: 1h) |
+| `--window <window>` | Rows of the last 7d (default) up to 90d        |
+| `--project <name>`  | Project name override                          |
+| `--json`            | Print machine-readable output                  |
+
+#### `void project reports edit` {#void-project-reports-edit}
+
+Save a new draft (--file, --tier, --window) or rename it (--rename).
+
+```
+void project reports edit <name> [options]
+```
+
+| Option              | Description                                           |
+| ------------------- | ----------------------------------------------------- |
+| `--file <path>`     | The .sql file (at most 8 KiB)                         |
+| `--tier <tier>`     | Run every 5m, 15m, 30m, 1h or 1d (default: unchanged) |
+| `--window <window>` | Rows of a window up to 90d (default: unchanged)       |
+| `--rename <name>`   | The new report name                                   |
+| `--project <name>`  | Project name override                                 |
+| `--json`            | Print machine-readable output                         |
+
+#### `void project reports check` {#void-project-reports-check}
+
+Compile the SQL and list its columns, without reading data.
+
+```
+void project reports check --file <query.sql> [options]
+```
+
+| Option              | Description                             |
+| ------------------- | --------------------------------------- |
+| `--file <path>`     | The .sql file (at most 8 KiB)           |
+| `--window <window>` | Rows of the last 7d (default) up to 90d |
+| `--project <name>`  | Project name override                   |
+| `--json`            | Print machine-readable output           |
+
+#### `void project reports preview` {#void-project-reports-preview}
+
+Run the draft once over a short window (default 1h, up to 24h).
+
+```
+void project reports preview <name> [--window <window>] [--project <name>] [--json]
+```
+
+| Option              | Description                             |
+| ------------------- | --------------------------------------- |
+| `--window <window>` | Rows of the last 1h (default) up to 24h |
+| `--project <name>`  | Project name override                   |
+| `--json`            | Print machine-readable output           |
+
+#### `void project reports submit` {#void-project-reports-submit}
+
+Ask the platform to run the draft on its schedule.
+
+```
+void project reports submit <name> [--project <name>] [--json]
+```
+
+| Option             | Description                   |
+| ------------------ | ----------------------------- |
+| `--project <name>` | Project name override         |
+| `--json`           | Print machine-readable output |
+
+#### `void project reports pause` {#void-project-reports-pause}
+
+Stop the scheduled runs.
+
+```
+void project reports pause <name> [--project <name>] [--json]
+```
+
+| Option             | Description                   |
+| ------------------ | ----------------------------- |
+| `--project <name>` | Project name override         |
+| `--json`           | Print machine-readable output |
+
+#### `void project reports resume` {#void-project-reports-resume}
+
+Start the scheduled runs again.
+
+```
+void project reports resume <name> [--project <name>] [--json]
+```
+
+| Option             | Description                   |
+| ------------------ | ----------------------------- |
+| `--project <name>` | Project name override         |
+| `--json`           | Print machine-readable output |
+
+#### `void project reports delete` {#void-project-reports-delete}
+
+Delete the report and its stored results.
+
+```
+void project reports delete <name> --yes [options]
+```
+
+| Option             | Description                   |
+| ------------------ | ----------------------------- |
+| `--yes`            | Delete without asking         |
+| `--project <name>` | Project name override         |
+| `--json`           | Print machine-readable output |
+
+#### `void project reports export` {#void-project-reports-export}
+
+Print the latest result as CSV or JSON.
+
+```
+void project reports export <name> [options]
+```
+
+| Option              | Description                           |
+| ------------------- | ------------------------------------- |
+| `--format <format>` | csv (default) or json                 |
+| `--out <path>`      | Write the file instead of printing it |
+| `--run <id>`        | One run instead of the latest result  |
+| `--project <name>`  | Project name override                 |
+| `--json`            | Print machine-readable output         |
 
 #### `void project requests` {#void-project-requests}
 

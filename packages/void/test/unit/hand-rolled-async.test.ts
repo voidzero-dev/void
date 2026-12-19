@@ -117,6 +117,13 @@ const KEPT: ReadonlyArray<{ file: string; kind: HandRolledKind; count: number; r
     reason: 'React polling effect: reschedules after each poll and aborts on unmount',
   },
   {
+    file: 'platform/packages/api/src/analytics/insights/scheduler.ts',
+    kind: 'worker-pool',
+    count: 1,
+    reason:
+      'drops to one lane mid-pass once Analytics Engine answers too many queries; mapPool keeps its concurrency',
+  },
+  {
     file: 'platform/packages/api/src/auth/identity-network.ts',
     kind: 'byte-loop',
     count: 1,

@@ -57,6 +57,7 @@ export type PlatformRuntimeProtocol =
   | 'runtimeLogs'
   | 'storageLocationHint'
   | 'securityAudits'
+  | 'insights'
   | 'images'
   | 'outboundPolicy'
   | 'cloudflareArtifacts'
@@ -83,6 +84,8 @@ export const PLATFORM_RUNTIME_PROTOCOLS: Readonly<
   storageLocationHint: { label: 'storage location hint protocol' },
   /** The runtime ships the `SecurityScanScheduler` class and reads `capabilities.securityAudits`. */
   securityAudits: { label: 'security audits protocol' },
+  /** The runtime ships the `InsightsScheduler` class (design doc 0107). */
+  insights: { label: 'Insights protocol' },
   /** The proxy meters the `Images` entrypoint and the API counts its usage. */
   images: { label: 'Cloudflare Images protocol' },
   /** The tail Worker serves the outbound network policy (`network.outbound`). */

@@ -175,6 +175,7 @@ describe('rendered help advertises the flags the parser honours', () => {
       '--host <host>',
       '--path <path>',
       '--traffic <kind>',
+      '--report <name>',
       '--by <columns>',
       'path|ua|path,ua',
       '--limit <n>',
@@ -183,6 +184,12 @@ describe('rendered help advertises the flags the parser honours', () => {
     ]) {
       expect(page).toContain(flag);
     }
+  });
+
+  it('points `project reports` to the built-in reports', () => {
+    expect(render(['project', 'reports'])).toContain(
+      'Built-in reports: `void project analytics --report <name>`.',
+    );
   });
 
   it('lists the `project requests` flags', () => {

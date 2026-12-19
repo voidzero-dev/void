@@ -6,6 +6,13 @@ import { platformProjectHostnames, readPlatformApplication } from '@void/platfor
 import { eq, sql as drizzleSql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
+import { readInsightsBody } from '../analytics/insights/report-read.ts';
+import {
+  INSIGHT_REPORTS,
+  INSIGHT_REPORT_FILTERS,
+  isInsightReport,
+  refusedReportFilter,
+} from '../analytics/insights/report-types.ts';
 import {
   EMPTY_VISIT_ROWS,
   VISIT_BREAKDOWN_DEFAULT_LIMIT,
@@ -65,6 +72,7 @@ export const VISIT_QUERIES_TIMEOUT_MS = 25_000;
 const KV_RETRY_DELAYS_MS = [100, 400];
 
 type VisitParameterError =
+  | 'invalid_report'
   | 'invalid_range'
   | 'invalid_traffic'
   | 'invalid_path'
@@ -80,13 +88,20 @@ function isControlCharacter(code: number): boolean {
   return code < 0x20 || (code >= 0x7f && code <= 0x9f);
 }
 
-/** A path filter: starts with `/`, at most 1024 bytes of UTF-8, no control characters. */
+/**
+ * A path filter: starts with `/`, at most 1024 bytes of UTF-8, no control characters, and no
+ * `'` or `\`. The path goes into Analytics Engine SQL as a string literal, and that SQL has no
+ * escape: it refuses any literal holding either character with a 422 (design doc 0107, Phase 0
+ * check 7). Refusing them here answers 400 instead of failing the query.
+ * Recorded paths never hold `\` (URL parsing turns it into `/`).
+ */
 function validPath(path: string): boolean {
   if (!path.startsWith('/') || new TextEncoder().encode(path).length > MAX_PATH_BYTES) {
     return false;
   }
   for (let index = 0; index < path.length; index++) {
-    if (isControlCharacter(path.charCodeAt(index))) {
+    const code = path.charCodeAt(index);
+    if (isControlCharacter(code) || path[index] === "'" || path[index] === '\\') {
       return false;
     }
   }
@@ -317,7 +332,7 @@ function readVisitFilters(context: Context<ApiEnv>): VisitFilters | Response {
       return badParam(
         context,
         'invalid_path',
-        'Use a path that starts with "/", has no control characters and is at most 1024 bytes.',
+        'Use a path that starts with "/", has no control characters, quotes or backslashes, and is at most 1024 bytes.',
       );
     }
   }
@@ -452,17 +467,64 @@ const projectAnalytics = new Hono<ApiEnv>()
     const access = context.get('projectAccess');
     const projectId = access.project.id;
 
+    const report = context.req.query('report') || null;
+    if (report !== null && !isInsightReport(report)) {
+      return badParam(context, 'invalid_report', `Use one of ${INSIGHT_REPORTS.join(', ')}.`);
+    }
     const filters = readVisitFilters(context);
     if (filters instanceof Response) {
       return filters;
     }
     const { range: rangeParam, traffic: trafficParam, pathsHidden, path } = filters;
+    if (report !== null && path !== null) {
+      return badParam(
+        context,
+        'invalid_path',
+        'A report covers the whole project. Leave out report to see one page with path, or write a custom report.',
+      );
+    }
+    // A report refuses a filter it cannot apply; one it takes is applied to its numbers.
+    const trafficGiven = Boolean(context.req.query('traffic'));
+    if (report !== null) {
+      const refused = refusedReportFilter(
+        report,
+        context.req.query('host') || null,
+        trafficGiven ? trafficParam : null,
+      );
+      if (refused) {
+        return badParam(context, refused.code, refused.message);
+      }
+    }
+    const traffic =
+      report === null || trafficGiven ? trafficParam : INSIGHT_REPORT_FILTERS[report].traffic[0];
 
     const scope = await readVisitScope(context, access.project);
     if (scope instanceof Response) {
       return scope;
     }
     const { hosts, host: hostParam, setting } = scope;
+
+    // Without a path the overview and every report come from the Insights rollups in
+    // Postgres: no Cloudflare call and no read budget (design doc 0107 D13).
+    if (path === null) {
+      const body = await readInsightsBody({
+        db: context.get('db'),
+        env: context.env,
+        projectId,
+        report,
+        range: rangeParam,
+        traffic,
+        host: hostParam,
+        hosts,
+        pathsHidden,
+        enabled: setting.enabled,
+        settingPending: setting.settingPending,
+        now: Date.now(),
+      });
+      return context.json(body, 200, { 'Cache-Control': 'private, max-age=60' });
+    }
+
+    // With a path: the live per-page report, as before (capped by the user read budget).
 
     const window = visitWindow(VISIT_RANGES[rangeParam], new Date());
     const bodyInput = {

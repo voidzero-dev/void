@@ -1,6 +1,7 @@
 // One stacked bar per time bucket, a segment per series (people, then each
 // bot label). Inline SVG; series past the six chart colors fold into one.
-import { ChartLegend, NumbersTable } from './ChartParts.tsx';
+import { ChartLegend, MarkerLines, MarkerList, NumbersTable } from './ChartParts.tsx';
+import type { ChartMarker } from './ChartParts.tsx';
 import { formatCount, formatFull } from './format.ts';
 import type { ChartRow, ChartSeries } from './scale.ts';
 import { bandLayout, chartColor, foldSeries, niceTicks, round2, scaleLinear } from './scale.ts';
@@ -19,6 +20,8 @@ export type StackedBarChartProps = Readonly<{
   /** Name of the folded series when there are more series than colors. */
   otherName: string;
   emptyText: string;
+  /** Deploys inside the range, by bucket. */
+  markers?: ReadonlyArray<ChartMarker>;
 }>;
 
 function sum(values: ReadonlyArray<number>): number {
@@ -130,7 +133,14 @@ export default function StackedBarChart(props: StackedBarChartProps) {
             </g>
           );
         })}
+        <MarkerLines
+          markers={props.markers ?? []}
+          x={(index) => bands.x(index) + bands.width / 2}
+          top={PAD.top}
+          bottom={bottom}
+        />
       </svg>
+      <MarkerList markers={props.markers ?? []} />
       <ChartLegend
         items={series.map((item, index) => ({
           key: item.key,

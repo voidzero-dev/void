@@ -54,6 +54,7 @@ import {
   projectCleanupJobs,
   users,
 } from '../../src/schema.ts';
+import { fastSchedulerTimeout, schedulerNamespace } from './custom-reports-harness.ts';
 import {
   setupEnv,
   teardownEnv,
@@ -806,6 +807,58 @@ describe('POST /projects/:id/deploy', () => {
     expect(done.deployment).toMatch(/^dpl_/);
     expect(done.url).toBe('https://minimal-app.void.app');
 
+    const [dpl] = await env.db
+      .select({ status: deployments.status })
+      .from(deployments)
+      .where(eq(deployments.id, done.deployment));
+    expect(dpl?.status).toBe('live');
+  });
+
+  it('asks the Insights scheduler for a deploy boost when a project goes live', async () => {
+    // A plan with the boost turned off gets none: requestInsightsDeployBoost in insights-dims.test.ts.
+    const boosts: Array<unknown> = [];
+    const insightsScheduler = schedulerNamespace(async (url, init) => {
+      boosts.push({ url, body: JSON.parse(String(init?.body)) });
+      return Response.json({ ok: true });
+    });
+    const paid = await createTestUser(env.db, 'paid-owner', 'github', undefined, 'pro');
+    const project = await createTestProject(env.db, paid.id, 'boosted-app');
+    mockCfApi();
+
+    const res = await app.fetch(await buildDeployRequest(env, project.id, paid.jwt), {
+      ...env,
+      INSIGHTS_SCHEDULER: insightsScheduler,
+    });
+    expect(res.status).toBe(200);
+    requireEvent<DoneEvent>(await readAllEvents(res), 'done');
+    expect(boosts).toEqual([
+      {
+        url: 'https://insights-scheduler/boost',
+        body: { projectId: project.id, ownerId: paid.id },
+      },
+    ]);
+  });
+
+  it('does not wait more than 2 s on an Insights scheduler that never answers', async () => {
+    const signals: Array<AbortSignal | undefined> = [];
+    const insightsScheduler = schedulerNamespace((_url, init) => {
+      signals.push(init?.signal ?? undefined);
+      return new Promise<Response>(() => {});
+    });
+    const paid = await createTestUser(env.db, 'stalled-owner', 'github', undefined, 'pro');
+    const project = await createTestProject(env.db, paid.id, 'stalled-boost');
+    mockCfApi();
+    fastSchedulerTimeout();
+
+    const res = await app.fetch(await buildDeployRequest(env, project.id, paid.jwt), {
+      ...env,
+      INSIGHTS_SCHEDULER: insightsScheduler,
+    });
+    expect(res.status).toBe(200);
+    const done = requireEvent<DoneEvent>(await readAllEvents(res), 'done');
+
+    expect(signals).toHaveLength(1);
+    expect(signals[0]?.aborted).toBe(true);
     const [dpl] = await env.db
       .select({ status: deployments.status })
       .from(deployments)

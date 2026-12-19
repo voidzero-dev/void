@@ -253,12 +253,22 @@ export async function installPlatform(
       'platform: This installation has private previews. Use a runtime with private preview support.',
     );
   }
-  if (
-    runtime.securityAudits !== 1 &&
-    existing?.steps.some((step) => step.key.startsWith('worker-scheduler-migration:'))
-  ) {
+  // A class an interrupted maintenance version provisioned must stay exported. The step's
+  // `resultHash` lists the provisioned classes, comma separated; steps from before Insights
+  // hold `SecurityScanScheduler` alone, which reads the same way.
+  const migratedClasses = new Set(
+    (existing?.steps ?? [])
+      .filter((step) => step.key.startsWith('worker-scheduler-migration:'))
+      .flatMap((step) => step.resultHash.split(',')),
+  );
+  if (runtime.securityAudits !== 1 && migratedClasses.has('SecurityScanScheduler')) {
     throw new Error(
       'platform: Resume this installation with a runtime that exports SecurityScanScheduler.',
+    );
+  }
+  if (runtime.insights !== 1 && migratedClasses.has('InsightsScheduler')) {
+    throw new Error(
+      'platform: Resume this installation with a runtime that exports InsightsScheduler.',
     );
   }
   if (runtime.emailProtocolVersion !== 1 && plan.deployment.capabilities.email) {
@@ -635,14 +645,27 @@ export async function installPlatform(
     const requiresSandboxDrain =
       !preserveDisabled && targetSandboxDrainProtocol >= 1 && sandboxDrainState === 'pending';
     const apiAction = state.plan.actions.find((action) => action.key === 'api-worker');
-    const provisionScheduler =
-      runtime.securityAudits === 1 &&
-      apiAction?.action === 'update' &&
-      !(await dependencies.client.hasWorkerDurableObjectBinding(
-        plan.account.id,
-        apiAction.name,
-        'SecurityScanScheduler',
-      ));
+    // Classes the runtime exports that the existing API Worker does not bind yet. Cloudflare
+    // refuses a binding to a class before the version that declares it is active.
+    const provisionedClasses: Array<string> = [];
+    if (apiAction?.action === 'update') {
+      for (const [shipped, className] of [
+        [runtime.securityAudits === 1, 'SecurityScanScheduler'],
+        [runtime.insights === 1, 'InsightsScheduler'],
+      ] as const) {
+        if (
+          shipped &&
+          !(await dependencies.client.hasWorkerDurableObjectBinding(
+            plan.account.id,
+            apiAction.name,
+            className,
+          ))
+        ) {
+          provisionedClasses.push(className);
+        }
+      }
+    }
+    const provisionScheduler = provisionedClasses.length > 0;
     const requiresTrafficGuard =
       provisionScheduler ||
       !previousPublicEndpoints ||
@@ -673,6 +696,7 @@ export async function installPlatform(
       deploymentExecution: runtime.deploymentExecution,
       healthProbeToken: createPlatformHealthProbeToken(state.manifest.ownershipNonce),
       securityScanScheduler: runtime.securityAudits === 1,
+      insightsScheduler: runtime.insights === 1,
       installationId: state.manifest.id,
       ownershipNonce: state.manifest.ownershipNonce,
       platformVersion: version,
@@ -709,7 +733,8 @@ export async function installPlatform(
           privatePreviews: runtime.privatePreviews === 1,
           publicEndpoints: !preserveDisabled,
           trafficState: 'staging',
-          deferSecurityScanSchedulerBinding: true,
+          deferSecurityScanSchedulerBinding: provisionedClasses.includes('SecurityScanScheduler'),
+          deferInsightsSchedulerBinding: provisionedClasses.includes('InsightsScheduler'),
         })
       : null;
     const requiresStagedCommit = !preserveDisabled && requiresTrafficGuard;
@@ -863,6 +888,7 @@ export async function installPlatform(
         workerKeys: ['api'],
         configs: schedulerConfigs,
         provisionsDurableObject: true,
+        provisionedClasses,
       });
       state.manifest = recordWorkerCutoverResolution(
         state.manifest,

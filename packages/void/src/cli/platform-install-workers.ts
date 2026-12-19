@@ -102,6 +102,8 @@ export function platformWorkerDeployCallbacks(input: {
   readonly action: PlatformInstallPlanAction;
   readonly generation: number;
   readonly provisionsDurableObject?: boolean;
+  /** The classes the maintenance version provisions, recorded with the roll-forward step. */
+  readonly provisionedClasses?: ReadonlyArray<string>;
   readonly now: () => string;
   readonly readManifest: () => PlatformInstallationManifest;
   readonly writeManifest: (manifest: PlatformInstallationManifest) => Promise<void>;
@@ -110,6 +112,7 @@ export function platformWorkerDeployCallbacks(input: {
   PlatformWorkerDeploymentOptions,
   | 'readCloudflare'
   | 'onStaged'
+  | 'onProvisionIntent'
   | 'onTrafficPublished'
   | 'onUnsafeTraffic'
   | 'publishCustomDomains'
@@ -130,12 +133,32 @@ export function platformWorkerDeployCallbacks(input: {
     writeManifest,
     checkpoint,
   } = input;
+  const withSchedulerMigration = (manifest: PlatformInstallationManifest, completedAt: string) =>
+    input.provisionsDurableObject
+      ? recordInstallationStep(
+          manifest,
+          {
+            key: `worker-scheduler-migration:${generation}`,
+            resultHash: input.provisionedClasses?.length
+              ? input.provisionedClasses.join(',')
+              : 'SecurityScanScheduler',
+            completedAt,
+          },
+          completedAt,
+        )
+      : manifest;
   return {
     readCloudflare: (path) => client.request(path),
+    onProvisionIntent: async () => {
+      await checkpoint(async () => {
+        const completedAt = now();
+        await writeManifest(withSchedulerMigration(readManifest(), completedAt));
+      });
+    },
     onStaged: async (previousVersionId, stagedVersionId, previousTriggers) => {
       await checkpoint(async () => {
         const completedAt = now();
-        let next = recordWorkerCutoverStage(
+        const next = recordWorkerCutoverStage(
           readManifest(),
           generation,
           key,
@@ -146,18 +169,7 @@ export function platformWorkerDeployCallbacks(input: {
           completedAt,
         );
         // Save roll-forward intent with the version id, before Cloudflare can activate it.
-        if (input.provisionsDurableObject) {
-          next = recordInstallationStep(
-            next,
-            {
-              key: `worker-scheduler-migration:${generation}`,
-              resultHash: 'SecurityScanScheduler',
-              completedAt,
-            },
-            completedAt,
-          );
-        }
-        await writeManifest(next);
+        await writeManifest(withSchedulerMigration(next, completedAt));
       });
     },
     onTrafficPublished: async () => {
@@ -207,6 +219,7 @@ export async function uploadInstallationWorkers(input: {
   readonly state: PlatformInstallRunState;
   readonly dependencies: PlatformInstallerDependencies;
   readonly provisionsDurableObject?: boolean;
+  readonly provisionedClasses?: ReadonlyArray<string>;
   readonly recoveringUnsafeTraffic: boolean;
   readonly workerActions: ReadonlyArray<PlatformInstallPlanAction>;
   readonly workerKeys: ReadonlyArray<PlatformWorkerKey>;
@@ -418,6 +431,7 @@ export async function uploadInstallationWorkers(input: {
             action,
             generation: workerCutoverGeneration,
             provisionsDurableObject: input.provisionsDurableObject,
+            provisionedClasses: input.provisionedClasses,
             now,
             readManifest: () => state.manifest,
             writeManifest,

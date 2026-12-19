@@ -73,6 +73,7 @@ export const adminComponents = {
   securityPreview: async () => ({
     default: (await import('./views/SecurityPage.tsx')).SecurityPreviewPage,
   }),
+  insights: async () => ({ default: (await import('./views/InsightsPage.tsx')).InsightsPage }),
   zeroTrust: async () => ({ default: (await import('./views/ZeroTrustPage.tsx')).ZeroTrustPage }),
 };
 
@@ -165,6 +166,9 @@ export function matchAdminRoute(path: string): AdminPageId | null {
     path === '/admin/security/requests'
   ) {
     return 'security';
+  }
+  if (path === '/admin/insights' || path === '/admin/insights/reports') {
+    return 'insights';
   }
   if (path === '/admin/zero-trust') {
     return 'zeroTrust';

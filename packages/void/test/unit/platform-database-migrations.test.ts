@@ -77,6 +77,53 @@ describe('platform database migrations', { timeout: 20_000 }, () => {
     },
   );
 
+  it('upgrades a 1.15.0 database to the Insights tables, keeping its rows and queries', async () => {
+    database = await createTestPostgres();
+    const { database: target } = readPlatformRuntimeManifest();
+    const directory = getPlatformRuntimeDirectory();
+    const connection = pgQueryConnection(database);
+    const migrations = target.migrations.filter(({ index }) => index <= 71);
+    const previous = {
+      ...target,
+      migrations,
+      schemaDigest: platformDatabaseSchemaDigest(target.lineage, migrations),
+    };
+    expect(previous.schemaDigest).toBe(
+      '9bf381149ce7d2e01d8d06ea91e7c2f77dd849838fc6883e8490a1747fe5c278',
+    );
+    await preparePlatformDatabaseConnection(connection, directory, previous, null, false);
+    await database.exec(`
+      INSERT INTO users (id, login) VALUES ('owner', 'owner');
+      INSERT INTO projects (id, user_id, slug) VALUES ('proj_aaaaaaaaaaaa', 'owner', 'site');
+    `);
+
+    // The 1.15.0 Workers keep serving during the upgrade, so it must be declared safe.
+    const upgrade = await preparePlatformDatabaseConnection(
+      connection,
+      directory,
+      target,
+      '1.15.0',
+      true,
+    );
+    expect(upgrade.appliedMigrations).toBe(target.migrations.length - migrations.length);
+    // What a 1.15.0 Worker does still works: the tables it knows did not change.
+    await database.exec(
+      "INSERT INTO projects (id, user_id, slug) VALUES ('proj_bbbbbbbbbbbb', 'owner', 'docs')",
+    );
+    await database.exec(`
+      INSERT INTO insight_core (project_id, grain, bucket_start, type, latency_bins)
+      VALUES ('proj_aaaaaaaaaaaa', '5m', '2026-12-14T10:00:00Z', 'ssr', '{1,2}')
+    `);
+    await expect(
+      database.exec(`
+        INSERT INTO insight_core (project_id, grain, bucket_start, type, latency_bins)
+        VALUES ('proj_aaaaaaaaaaaa', '2m', '2026-12-14T10:00:00Z', 'ssr', '{}')
+      `),
+    ).rejects.toMatchObject({ code: '23514' });
+    await database.exec("DELETE FROM projects WHERE id = 'proj_aaaaaaaaaaaa'");
+    expect((await database.query('SELECT * FROM insight_core')).rows).toEqual([]);
+  });
+
   it.each(['1.6.0', '1.7.0'])(
     'upgrades a released %s database before applying project AI logging policies',
     async (version) => {

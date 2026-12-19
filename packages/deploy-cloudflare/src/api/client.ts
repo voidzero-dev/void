@@ -142,12 +142,13 @@ export interface CloudflareApi {
   /**
    * Send a request whose success body is not an envelope, such as a KV value or a GraphQL
    * answer, and read it to its end within the deadline, so a body that stalls fails like
-   * stalled headers. Failures throw a `CloudflareApiError`.
+   * stalled headers. Failures throw a `CloudflareApiError`. More than `limit` bytes of a
+   * success body rejects with `BodyTooLarge`.
    */
   requestBytes(
     method: CloudflareApiMethod,
     path: string,
-    init?: CloudflareApiRequestInit,
+    init?: CloudflareApiRequestInit & { limit?: number },
   ): Promise<Uint8Array>;
   /**
    * Send a request and read its answer to the end within the deadline, whatever its status, for
@@ -163,7 +164,7 @@ export interface CloudflareApi {
   requestText(
     method: CloudflareApiMethod,
     path: string,
-    init?: CloudflareApiRequestInit,
+    init?: CloudflareApiRequestInit & { limit?: number },
   ): Promise<string>;
   /**
    * Send a request and return the 2xx response with its body unread, for a body the caller
@@ -368,7 +369,7 @@ export function createCloudflareApi(init: CloudflareApiInit): CloudflareApi {
     requestBytes(
       method: CloudflareApiMethod,
       path: string,
-      options: CloudflareApiRequestInit = {},
+      options: CloudflareApiRequestInit & { limit?: number } = {},
     ) {
       return send(method, path, options, async (response, request, signal) => {
         if (!response.ok) {
@@ -380,7 +381,7 @@ export function createCloudflareApi(init: CloudflareApiInit): CloudflareApi {
         }
         // Read with the deadline's signal, which cancels the stream: in workerd a pending
         // read does not stop for the signal given to fetch.
-        return readBytes(response, { limit: Number.POSITIVE_INFINITY, signal });
+        return readBytes(response, { limit: options.limit ?? Number.POSITIVE_INFINITY, signal });
       });
     },
     requestAnswer(
@@ -400,7 +401,7 @@ export function createCloudflareApi(init: CloudflareApiInit): CloudflareApi {
     async requestText(
       method: CloudflareApiMethod,
       path: string,
-      options: CloudflareApiRequestInit = {},
+      options: CloudflareApiRequestInit & { limit?: number } = {},
     ) {
       return new TextDecoder().decode(await api.requestBytes(method, path, options));
     },

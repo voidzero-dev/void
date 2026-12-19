@@ -48,3 +48,19 @@ export function fit(text: string, width: number): string {
 export function padEnd(text: string, width: number): string {
   return text + ' '.repeat(Math.max(0, width - displayWidth(text)));
 }
+
+/** One table row: cells padded to `widths`, right-aligned where `right` says, two spaces apart. */
+export function tableRow(
+  cells: ReadonlyArray<string>,
+  widths: ReadonlyArray<number>,
+  right: (index: number) => boolean,
+): string {
+  return cells
+    .map((text, index) =>
+      right(index)
+        ? ' '.repeat(Math.max(0, widths[index] - displayWidth(text))) + text
+        : padEnd(text, widths[index]),
+    )
+    .join('  ')
+    .trimEnd();
+}

@@ -3,10 +3,21 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { readFilters } from '../../lib/analytics.ts';
-import type { ProjectAnalyticsBody } from '../../lib/api.ts';
+import type { InsightsReportBody } from '../../lib/api.ts';
 import { actions, formatAge, loader } from '../../pages/projects/[slug]/analytics.server.ts';
 import type { Props } from '../../pages/projects/[slug]/analytics.server.ts';
 import AnalyticsPage from '../../pages/projects/[slug]/analytics.tsx';
+import {
+  ALL_REPORTS,
+  LISTS,
+  audience,
+  bots,
+  errors,
+  pages,
+  performance,
+  sources,
+  traffic,
+} from './insights-fixtures.ts';
 
 const API = 'https://api.example.com';
 const DASHBOARD = 'https://dashboard.example.com';
@@ -34,40 +45,6 @@ function stubApi(routes: Record<string, (url: URL) => Response>) {
 function projectList(role = 'owner', analyticsEnabled = true) {
   return () =>
     Response.json([{ id: 'proj_1', slug: 'acme-web', role, analytics_enabled: analyticsEnabled }]);
-}
-
-function analyticsBody(overrides: Partial<ProjectAnalyticsBody> = {}): ProjectAnalyticsBody {
-  return {
-    projectId: 'proj_1',
-    range: '7d',
-    from: '2026-11-29T12:00:00Z',
-    to: '2026-12-06T12:00:00Z',
-    bucketSeconds: 21_600,
-    estimated: true,
-    enabled: true,
-    settingPending: false,
-    pathsHidden: false,
-    hosts: ['acme-web.void.app', 'acme.example.com'],
-    filter: { host: null, path: null, traffic: 'human' },
-    totals: { views: 120, humanViews: 100, botViews: 20, documentViews: 70, navViews: 50 },
-    series: [
-      { t: '2026-11-29T12:00:00Z', views: 70, botViews: 15 },
-      { t: '2026-11-29T18:00:00Z', views: 50, botViews: 5 },
-    ],
-    bots: {
-      labels: [{ key: 'GPTBot', name: 'GPTBot', category: 'ai', views: 20 }],
-      series: [
-        { t: '2026-11-29T12:00:00Z', human: 55, byLabel: { GPTBot: 15 } },
-        { t: '2026-11-29T18:00:00Z', human: 45, byLabel: { GPTBot: 5 } },
-      ],
-    },
-    topPages: [{ path: '/blog', views: 80 }],
-    referrers: [{ host: '', views: 90 }],
-    countries: [{ code: 'US', views: 100 }],
-    devices: [{ device: 'desktop', views: 100 }],
-    browsers: [{ browser: 'Chrome', views: 100 }],
-    ...overrides,
-  };
 }
 
 const page = new Hono()
@@ -120,33 +97,82 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe('analytics loader', () => {
-  it('drops an unknown range, traffic or host before calling the API', async () => {
-    const calls = stubApi({
-      'GET /projects': projectList(),
-      [`GET ${PROJECT_PATH}`]: () => Response.json(analyticsBody()),
-    });
-    const props = await load('?range=1y&traffic=robots&host=evil.example%2F..%2Fme');
-    expect(props.filters).toEqual({ range: '7d', host: null, traffic: 'human' });
+/** The analytics route: answers with the seeded body of the requested report. */
+function reports(overrides: Partial<Record<string, InsightsReportBody>> = {}) {
+  return (url: URL) => {
+    const name = url.searchParams.get('report') ?? '';
+    const body = overrides[name] ?? ALL_REPORTS.find((report) => report.report === name);
+    return body ? Response.json(body) : Response.json({ error: 'bad' }, { status: 400 });
+  };
+}
+
+describe('insights loader', () => {
+  it('drops an unknown report, range, traffic or host before calling the API', async () => {
+    const calls = stubApi({ 'GET /projects': projectList(), [`GET ${PROJECT_PATH}`]: reports() });
+    const props = await load('?report=sql&range=1y&traffic=robots&host=evil.example%2F..%2Fme');
+    expect(props.filters).toEqual({ report: 'traffic', range: '7d', host: null, traffic: 'human' });
     const read = calls.find((call) => call.path === PROJECT_PATH);
-    expect(new URLSearchParams(read?.search).get('range')).toBe('7d');
-    expect(new URLSearchParams(read?.search).get('traffic')).toBe('human');
-    expect(new URLSearchParams(read?.search).has('host')).toBe(false);
-    expect(props.analytics?.totals.views).toBe(120);
+    // The traffic tab counts humans and bots, so it sends no traffic filter.
+    expect(Object.fromEntries(new URLSearchParams(read?.search))).toEqual({
+      report: 'traffic',
+      range: '7d',
+    });
+    expect(props.report?.report).toBe('traffic');
   });
 
-  it('passes known filters through, with the host lowercased', async () => {
-    const calls = stubApi({
-      'GET /projects': projectList(),
-      [`GET ${PROJECT_PATH}`]: () => Response.json(analyticsBody()),
-    });
-    await load('?range=30d&traffic=bots&host=ACME.example.com');
+  it('asks for the tab’s report with the known filters, the host lowercased', async () => {
+    const calls = stubApi({ 'GET /projects': projectList(), [`GET ${PROJECT_PATH}`]: reports() });
+    const props = await load('?report=pages&range=30d&traffic=bots&host=DOCS.example.com');
     const read = calls.find((call) => call.path === PROJECT_PATH);
     expect(Object.fromEntries(new URLSearchParams(read?.search))).toEqual({
+      report: 'pages',
       range: '30d',
       traffic: 'bots',
-      host: 'acme.example.com',
+      host: 'docs.example.com',
     });
+    expect(props.report?.report).toBe('pages');
+  });
+
+  it.each([
+    ['bots', { host: 'docs.example.com' }],
+    ['sources', { host: 'docs.example.com' }],
+    ['errors', { traffic: 'all' }],
+    ['performance', {}],
+    ['deploys', {}],
+  ])('sends the %s tab only the filters its report takes', async (report, sent) => {
+    const calls = stubApi({ 'GET /projects': projectList(), [`GET ${PROJECT_PATH}`]: reports() });
+    const props = await load(`?report=${report}&traffic=all&host=docs.example.com`);
+    const read = calls.find((call) => call.path === PROJECT_PATH);
+    expect(Object.fromEntries(new URLSearchParams(read?.search))).toEqual({
+      report,
+      range: '7d',
+      ...sent,
+    });
+    // The links keep both filters for the next tab.
+    expect(props.filters).toMatchObject({ host: 'docs.example.com', traffic: 'all' });
+  });
+
+  it('works out the freshness line on the server', async () => {
+    const generatedAt = new Date(Date.now() - 4 * 60_000 - 5000).toISOString();
+    stubApi({
+      'GET /projects': projectList(),
+      [`GET ${PROJECT_PATH}`]: reports({ pages: pages({ generatedAt }) }),
+    });
+    const props = await load('?report=pages');
+    expect(props.freshness).toBe('Updated 4 min ago · every 5 min · lists hourly');
+    expect(render(props)).toContain('Updated 4 min ago · every 5 min · lists hourly');
+  });
+
+  it('says the platform is too old when it answers the overview instead of the report', async () => {
+    stubApi({
+      'GET /projects': projectList(),
+      [`GET ${PROJECT_PATH}`]: () => Response.json({ projectId: 'proj_1', totals: {} }),
+    });
+    const props = await load('?report=errors');
+    expect(props.report).toBeNull();
+    expect(props.notices).toEqual([
+      { kind: 'error', text: expect.stringContaining('does not serve Insights reports yet') },
+    ]);
   });
 
   it('shows all hosts when the API does not know the host', async () => {
@@ -158,12 +184,12 @@ describe('analytics loader', () => {
               { error: 'invalid_host', message: 'Use one of this project’s hosts.' },
               { status: 400 },
             )
-          : Response.json(analyticsBody()),
+          : Response.json(traffic()),
     });
     const props = await load('?host=other.example.com');
     expect(calls.filter((call) => call.path === PROJECT_PATH)).toHaveLength(2);
     expect(props.filters.host).toBeNull();
-    expect(props.analytics).not.toBeNull();
+    expect(props.report).not.toBeNull();
     expect(props.notices).toEqual([{ kind: 'error', text: expect.stringContaining('all hosts') }]);
   });
 
@@ -174,7 +200,7 @@ describe('analytics loader', () => {
         Response.json({ error: 'analytics unavailable' }, { status: 503 }),
     });
     const props = await load();
-    expect(props.analytics).toBeNull();
+    expect(props.report).toBeNull();
     expect(props.notices).toEqual([
       { kind: 'error', text: 'Analytics is unavailable right now. Try again shortly.' },
     ]);
@@ -191,7 +217,7 @@ describe('analytics loader', () => {
         ),
     });
     const busy = await load();
-    expect(busy.analytics).toBeNull();
+    expect(busy.report).toBeNull();
     expect(busy.notices).toEqual([{ kind: 'error', text: message }]);
 
     stubApi({
@@ -203,17 +229,15 @@ describe('analytics loader', () => {
     ]);
   });
 
-  it('says how old the numbers are when the API serves its last copy', async () => {
+  it('says the scheduler is held back when the API sets stale', async () => {
     const cachedAt = new Date(Date.now() - 5 * 60_000 - 10_000).toISOString();
     stubApi({
       'GET /projects': projectList(),
-      [`GET ${PROJECT_PATH}`]: () =>
-        Response.json(
-          analyticsBody({ stale: { cachedAt, reason: 'rate_limited', retryAfterSeconds: 120 } }),
-        ),
+      [`GET ${PROJECT_PATH}`]: reports({
+        traffic: traffic({ stale: { cachedAt, reason: 'rate_limited', retryAfterSeconds: 120 } }),
+      }),
     });
     const props = await load();
-    expect(props.analytics?.totals.views).toBe(120);
     expect(props.notices).toEqual([
       {
         kind: 'info',
@@ -224,23 +248,13 @@ describe('analytics loader', () => {
     expect(html).toContain('<p class="security-notice" role="status">Showing analytics from');
   });
 
-  it('shows the ?done= line after a settings change', async () => {
-    stubApi({
-      'GET /projects': projectList(),
-      [`GET ${PROJECT_PATH}`]: () => Response.json(analyticsBody({ enabled: false })),
-    });
-    const props = await load('?done=off');
-    expect(props.notices).toEqual([{ kind: 'ok', text: expect.stringContaining('off') }]);
-  });
-
-  it('ignores a ?done= value that is not one of its own keys', async () => {
-    stubApi({
-      'GET /projects': projectList(),
-      [`GET ${PROJECT_PATH}`]: () => Response.json(analyticsBody()),
-    });
+  it('shows the ?done= line after a settings change, and ignores keys it does not own', async () => {
+    stubApi({ 'GET /projects': projectList(), [`GET ${PROJECT_PATH}`]: reports() });
+    expect((await load('?done=off')).notices).toEqual([
+      { kind: 'ok', text: expect.stringContaining('off') },
+    ]);
     for (const done of ['constructor', '__proto__', 'toString', 'nope']) {
-      const props = await load(`?done=${done}`);
-      expect(props.notices).toEqual([]);
+      expect((await load(`?done=${done}`)).notices).toEqual([]);
     }
   });
 
@@ -269,11 +283,15 @@ describe('formatAge', () => {
 
 describe('readFilters', () => {
   it('keeps only values the API accepts', () => {
-    expect(readFilters({ range: '24h', host: 'a.b', traffic: 'all' })).toEqual({
+    expect(readFilters({ report: 'deploys', range: '24h', host: 'a.b', traffic: 'all' })).toEqual({
+      report: 'deploys',
       range: '24h',
       host: 'a.b',
       traffic: 'all',
     });
+    for (const report of ['', 'constructor', 'Traffic', 'sql']) {
+      expect(readFilters({ report }).report).toBe('traffic');
+    }
     for (const host of ['', 'a..b', '-a.b', 'a_b.c', 'a b', 'a.b:8080', 'x'.repeat(64)]) {
       expect(readFilters({ host }).host).toBeNull();
     }
@@ -289,21 +307,23 @@ describe('analytics settings action', () => {
     expect(calls).toHaveLength(0);
   });
 
-  it('turns analytics off through the API, then redirects with ?done=', async () => {
+  it('turns analytics off through the API, then redirects to the same tab with ?done=', async () => {
     const path = `${PROJECT_PATH}/settings`;
     const calls = stubApi({
       [`PUT ${path}`]: () => Response.json({ projectId: 'proj_1', enabled: false }),
     });
-    const response = await submit({});
+    const response = await submit({ report: 'pages' });
     expect(response.status).toBe(303);
-    expect(response.headers.get('location')).toBe('/projects/acme-web/analytics?done=off');
+    expect(response.headers.get('location')).toBe(
+      '/projects/acme-web/analytics?report=pages&done=off',
+    );
     expect(calls).toEqual([{ method: 'PUT', path, search: '', body: { enabled: false } }]);
   });
 
   it('turns analytics on and keeps the API reason when it refuses', async () => {
     const path = `${PROJECT_PATH}/settings`;
     stubApi({ [`PUT ${path}`]: () => Response.json({ projectId: 'proj_1', enabled: true }) });
-    const on = await submit({ enabled: '1' });
+    const on = await submit({ enabled: '1', report: 'nope' });
     expect(on.headers.get('location')).toBe('/projects/acme-web/analytics?done=on');
 
     stubApi({
@@ -329,99 +349,213 @@ function switchTag(html: string): string {
   return html.slice(start, html.indexOf('>', start) + 1);
 }
 
-describe('analytics page', () => {
+/** Text of rendered HTML, without React's text separators. */
+function text(html: string): string {
+  return html.replaceAll('<!-- -->', '');
+}
+
+describe('insights tabs', () => {
   const base: Props = {
     slug: 'acme-web',
     project: { id: 'proj_1', role: 'owner', analyticsEnabled: true },
-    filters: { range: '7d', host: null, traffic: 'human' },
-    analytics: analyticsBody(),
+    filters: { report: 'traffic', range: '7d', host: null, traffic: 'human' },
+    report: traffic(),
+    freshness: 'Updated 3 min ago · every 5 min',
     notices: [],
   };
+  const withReport = (report: InsightsReportBody): Props => ({
+    ...base,
+    filters: { ...base.filters, report: report.report },
+    report,
+  });
+  /** The tab text for a report rendered with the base props. */
+  const tab = (report: InsightsReportBody) => text(render(withReport(report)));
 
-  it('shows totals with ≈, the charts, top lists and the switch for an owner', () => {
-    const html = render(base);
-    expect(html).toContain('≈ 120');
-    expect(html).toContain('role="img"');
-    expect(html).toContain('/blog');
-    expect(html).toContain('(direct or unknown)');
-    expect(html).toContain('AI crawlers &amp; assistants');
-    expect(html).toContain('action="?settings"');
-    expect(html).toContain('aria-current="page"');
+  it.each(ALL_REPORTS.map((report) => [report.report, report] as const))(
+    'renders the %s tab from seeded rows',
+    (name, report) => {
+      const html = tab(report);
+      expect(html).toContain(
+        `href="/projects/acme-web/analytics${name === 'traffic' ? '' : `?report=${name}`}" aria-current="page"`,
+      );
+      expect(html).toContain('Updated 3 min ago · every 5 min');
+      expect(html).toContain('action="?settings"');
+      expect(html).not.toContain('first update at');
+    },
+  );
+
+  it('shows each tab’s own numbers', () => {
+    expect(tab(traffic())).toContain('+12% vs previous');
+    expect(tab(traffic())).toContain('Served from cache or storage');
+    expect(tab(pages())).toContain('/guide/intro');
+    expect(tab(sources())).toContain('chatgpt.com');
+    expect(tab(sources())).toContain('AI assistants · 12 visits');
+    expect(tab(audience())).toContain('Firefox');
+    const botsHtml = tab(bots());
+    expect(botsHtml).toContain('GPTBot');
+    expect(botsHtml).toContain('/llms.txt');
+    expect(botsHtml).toContain('By user agent');
+    const perf = tab(performance());
+    expect(perf).toContain('≈ 380 ms');
+    expect(perf).toContain('/search');
+    expect(perf).toContain('Slowest of the busiest paths');
+    expect(perf).toContain('Not page load time');
   });
 
-  it('works without JavaScript: range links and a GET filter form', () => {
-    const html = render(base);
-    expect(html).toContain('href="/projects/acme-web/analytics?range=30d"');
-    expect(html).toContain('<form class="analytics-filter-form" method="get">');
-    expect(html).toContain('<option value="acme.example.com">');
+  it('marks the range’s production deploys on every time chart', () => {
+    for (const report of [traffic(), bots(), errors(), performance()]) {
+      const html = render(withReport(report));
+      expect([report.report, html.includes('class="chart-marker"')]).toEqual([report.report, true]);
+      expect(text(html)).toContain('Deploy dep_live at Dec 7 13:10 UTC');
+    }
+    // A deploy outside every bucket draws no marker.
+    const outside = traffic({ markers: [{ id: 'dep_old', deployedAt: '2026-11-01T00:00:00Z' }] });
+    expect(render(withReport(outside))).not.toContain('class="chart-marker"');
   });
 
-  it('says paths and referrers are not recorded in minimal mode', () => {
+  it('splits the Errors headline: 5xx rate, 4xx without 404, and 404 on its own line', () => {
+    const html = tab(errors());
+    expect(html).toContain('5xx rate');
+    expect(html).toContain('0.5%');
+    expect(html).toContain('4xx rate (excluding 404)');
+    expect(html).toContain('2.0%');
+    expect(html).toContain('404s');
+    expect(html).toContain('mostly bots and scanners (75% of 4xx from bots)');
+    expect(html).toContain('/wp-login.php');
+    expect(html).toContain('/api/checkout');
+  });
+
+  it('says the Errors rates count everyone when Count narrows the failing paths', () => {
+    const note = 'The rates and this chart count everyone; Count applies to the failing paths.';
+    expect(tab(errors())).toContain(note);
+    const everyone = errors({
+      totalsAllTraffic: false,
+      filter: { host: null, path: null, traffic: 'all' },
+    });
+    expect(tab(everyone)).not.toContain(note);
+  });
+
+  it('says when traffic first appears for a project with no request yet', () => {
+    const html = tab(
+      traffic({
+        generatedAt: null,
+        dataThrough: null,
+        nextUpdateAt: '2026-12-08T10:17:00Z',
+        totals: { ...traffic().totals, requests: 0, views: 0, visits: 0 },
+        series: [],
+      }),
+    );
+    expect(html).toContain(
+      'Traffic appears within 5 min of the first request. Next update at 10:17 UTC.',
+    );
+  });
+
+  it('gives the first update time of an empty list in its first hour', () => {
+    const html = tab(
+      pages({
+        pages: [],
+        landing: [],
+        lists: { ...LISTS, dataThrough: null, nextUpdateAt: '2026-12-08T10:20:00Z' },
+      }),
+    );
+    expect(html).toContain('Top pages: first update at 10:20 UTC, then hourly.');
+    expect(html).toContain('Landing pages: first update at 10:20 UTC, then hourly.');
+  });
+
+  it('says 30d lists are merged until the first daily build, and not after it', () => {
+    const before = withReport(pages({ range: '30d' }));
+    expect(text(render(before))).toContain('The full daily list is built after 00:10 UTC.');
+    const after = withReport(pages({ range: '30d', lists: { ...LISTS, prebuilt: true } }));
+    expect(text(render(after))).not.toContain('The full daily list');
+    expect(tab(pages())).not.toContain('The full daily list');
+  });
+
+  it('flags a top list that may miss items', () => {
+    const html = tab(pages({ lists: { ...LISTS, complete: false } }));
+    expect(html).toContain('Top list may miss items.');
+  });
+
+  it('says page views are off on Pages, Sources and the views of Traffic', () => {
+    const off = { enabled: false, hidden: 'analytics_off' as const };
+    const pagesHtml = tab(pages({ ...off, pages: null, landing: null, kinds: null, other: null }));
+    expect(pagesHtml).toContain('Page views are off for this project.');
+    expect(pagesHtml).not.toContain('/guide/intro');
+    const sourcesHtml = tab(sources({ ...off, referrers: null, refPages: null, groups: null }));
+    expect(sourcesHtml).toContain('Page views are off for this project.');
+    const trafficHtml = tab(traffic({ enabled: false, viewsHidden: true }));
+    expect(trafficHtml).toContain('Page views are off for this project.');
+    expect(trafficHtml).toContain('Requests by type');
+    expect(switchTag(render(withReport(traffic({ enabled: false }))))).not.toContain('checked');
+  });
+
+  it('names a request path that was never recorded instead of leaving the cell blank', () => {
+    // Rows from before platform 1.15.0 carry no request path, so a 30d or 90d list can
+    // hold one row with path '' for all of them.
+    const cells = (report: InsightsReportBody) => text(render(withReport(report))).split('<td>');
+    const named = (report: InsightsReportBody) =>
+      cells(report).filter((cell) => cell.startsWith('(not recorded)</td>')).length;
+    const blank = (report: InsightsReportBody) =>
+      cells(report).filter((cell) => cell.startsWith('</td>')).length;
+    const lastSeen = '2026-12-08T11:40:00Z';
+    const reports = [
+      errors({
+        topPaths: {
+          s5xx: [{ path: '', type: 'ssr', status: '500', requests: 900, lastSeen }],
+          s404: [{ path: '', type: 'static', status: '404', requests: 70, lastSeen }],
+        },
+      }),
+      performance({ slowPaths: [{ path: '', type: 'ssr', requests: 400, p50: 90, p95: 2400 }] }),
+      bots({ files: [{ ...bots().files![0], host: '', path: '', class: 'old' }] }),
+    ];
+    expect(reports.map((report) => [report.report, named(report), blank(report)])).toEqual([
+      ['errors', 2, 0],
+      ['performance', 1, 0],
+      ['bots', 1, 0],
+    ]);
+  });
+
+  it('says path panels are not recorded in minimal mode', () => {
+    const minimal = 'Not recorded on this platform (minimal runtime logs).';
+    const hidden = { pathsHidden: true, hidden: 'not_recorded' as const };
+    for (const report of [
+      pages({ ...hidden, pages: null, landing: null, kinds: null, other: null }),
+      sources({ ...hidden, referrers: null, refPages: null, groups: null }),
+      bots({ ...hidden, files: null }),
+      errors({ pathsHidden: true, topPaths: null }),
+      performance({ pathsHidden: true, slowPaths: null }),
+    ]) {
+      const html = tab(report);
+      expect([report.report, html.includes(minimal)]).toEqual([report.report, true]);
+      expect(html).not.toContain('/guide/intro');
+      expect(html).not.toContain('/llms.txt');
+    }
+    // The crawler table stays.
+    expect(tab(bots({ ...hidden, files: null }))).toContain('GPTBot');
+  });
+
+  it('works without JavaScript: tab and range links keep the filters, the GET form keeps the tab', () => {
     const html = render({
-      ...base,
-      analytics: analyticsBody({ pathsHidden: true, topPages: null, referrers: null }),
+      ...withReport(pages()),
+      filters: { report: 'pages', range: '30d', host: 'docs.example.com', traffic: 'all' },
     });
-    const message = 'This platform does not record page paths or referrers.';
-    expect(html.split(message)).toHaveLength(3);
-    expect(html).not.toContain('/blog');
-  });
-
-  it('shows the empty state when there are no page views', () => {
-    const empty = analyticsBody({
-      totals: { views: 0, humanViews: 0, botViews: 0, documentViews: 0, navViews: 0 },
-      series: [],
-      bots: { labels: [], series: [] },
+    expect(html).toContain(
+      'href="/projects/acme-web/analytics?report=errors&amp;range=30d&amp;host=docs.example.com&amp;traffic=all"',
+    );
+    expect(html).toContain('<input type="hidden" name="report" value="pages"/>');
+    expect(html).toContain('<option value="docs.example.com" selected="">');
+    // Errors have no host choice, so the form carries the host on.
+    const errorsHtml = render({
+      ...withReport(errors()),
+      filters: { report: 'errors', range: '7d', host: 'docs.example.com', traffic: 'human' },
     });
-    const html = render({ ...base, analytics: empty });
-    expect(html).toContain('No page views in the last 7 days.');
-    expect(html).not.toContain('role="img"');
-  });
-
-  it('says analytics is off and still shows the stored data', () => {
-    const html = render({ ...base, analytics: analyticsBody({ enabled: false }) });
-    expect(html).toContain('Analytics is off for this project.');
-    expect(html).toContain('role="img"');
-    expect(switchTag(html)).not.toContain('checked');
+    expect(errorsHtml).toContain('<input type="hidden" name="host" value="docs.example.com"/>');
+    expect(errorsHtml).toContain('name="traffic"');
   });
 
   it('says a settings change did not finish and keeps the saved "on" checked', () => {
-    const html = render({
-      ...base,
-      analytics: analyticsBody({ enabled: false, settingPending: true }),
-    });
+    const html = render(withReport(traffic({ enabled: false, settingPending: true })));
     expect(html).toContain('The last change to the analytics setting did not finish');
-    expect(html).not.toContain('Analytics is off for this project.');
     expect(switchTag(html)).toContain('checked');
-  });
-
-  it('names the folded chart series apart from the API "Other bots" row', () => {
-    const named = [
-      ['GPTBot', 'ai', 100],
-      ['ClaudeBot', 'ai', 90],
-      ['Googlebot', 'search', 80],
-      ['bingbot', 'search', 70],
-      ['facebookexternalhit', 'social', 60],
-      ['archive.org_bot', 'other', 50],
-    ] as const;
-    const labels = [
-      ...named.map(([key, category, views]) => ({ key, name: key, category, views })),
-      { key: 'other', name: 'Other bots', category: 'other' as const, views: 40 },
-    ];
-    const byLabel = Object.fromEntries(labels.map((label) => [label.key, label.views]));
-    const html = render({
-      ...base,
-      analytics: analyticsBody({
-        totals: { views: 990, humanViews: 500, botViews: 490, documentViews: 990, navViews: 0 },
-        series: [{ t: '2026-11-29T12:00:00Z', views: 990, botViews: 490 }],
-        bots: { labels, series: [{ t: '2026-11-29T12:00:00Z', human: 500, byLabel }] },
-      }),
-    });
-    // The chart folds facebookexternalhit, archive.org_bot and the API row: 60 + 50 + 40.
-    expect(html).toContain('More bots <span class="chart-legend-value">150</span>');
-    // "Other bots" names only the API row in the list, and is not the group
-    // line of the named bot in the `other` group.
-    expect(html.split('Other bots')).toHaveLength(2);
-    expect(html).toContain('archive.org_bot</span>');
   });
 
   it('hides the switch from readers', () => {
@@ -433,49 +567,33 @@ describe('analytics page', () => {
   });
 });
 
-describe('analytics switch while the analytics read fails', () => {
+describe('analytics switch while the report read fails', () => {
   const unavailable = () => Response.json({ error: 'analytics unavailable' }, { status: 503 });
 
   it('lets an admin turn collection off while analytics answers 503', async () => {
     stubApi({ 'GET /projects': projectList('admin'), [`GET ${PROJECT_PATH}`]: unavailable });
-    const props = await load();
-    expect(props.analytics).toBeNull();
+    const props = await load('?report=deploys');
+    expect(props.report).toBeNull();
     const html = render(props);
     expect(html).toContain('Analytics is unavailable right now.');
     expect(html).toContain('action="?settings"');
-    expect(html).toContain('name="projectId" value="proj_1"');
+    expect(html).toContain('name="report" value="deploys"');
     expect(switchTag(html)).toContain('checked');
-
-    const path = `${PROJECT_PATH}/settings`;
-    const calls = stubApi({
-      [`PUT ${path}`]: () => Response.json({ projectId: 'proj_1', enabled: false }),
-    });
-    const response = await submit({});
-    expect(response.status).toBe(303);
-    expect(calls).toEqual([{ method: 'PUT', path, search: '', body: { enabled: false } }]);
   });
 
-  it('keeps the project and the switch when the analytics read times out', async () => {
+  it('keeps the project and the switch when the read times out', async () => {
     stubApi({
-      'GET /projects': projectList('owner'),
+      'GET /projects': projectList('owner', false),
       [`GET ${PROJECT_PATH}`]: () => {
         throw new DOMException('The operation timed out.', 'TimeoutError');
       },
     });
     const props = await load();
-    expect(props.project).toEqual({ id: 'proj_1', role: 'owner', analyticsEnabled: true });
-    expect(props.analytics).toBeNull();
+    expect(props.project).toEqual({ id: 'proj_1', role: 'owner', analyticsEnabled: false });
     expect(props.notices).toEqual([
       { kind: 'error', text: 'Analytics is unavailable right now. Try again shortly.' },
     ]);
     const html = render(props);
-    expect(html).toContain('action="?settings"');
-    expect(switchTag(html)).toContain('checked');
-  });
-
-  it('shows the saved "off" from the project list', async () => {
-    stubApi({ 'GET /projects': projectList('owner', false), [`GET ${PROJECT_PATH}`]: unavailable });
-    const html = render(await load());
     expect(html).toContain('action="?settings"');
     expect(switchTag(html)).not.toContain('checked');
   });
