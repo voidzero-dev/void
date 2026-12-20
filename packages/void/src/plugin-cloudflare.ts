@@ -186,6 +186,7 @@ export function cloudflare(options: {
   d1BindingName?: string;
   persistState?: PluginConfig['persistState'];
   remoteBindings?: boolean;
+  previewAuthEnabled?: () => boolean;
   viteEnvironment: NonNullable<PluginConfig['viteEnvironment']>;
   localQueueProducers?: LocalQueueProducers;
   /** The Sandbox Durable Object class, when the app uses `void/sandbox`. */
@@ -619,6 +620,7 @@ export function cloudflare(options: {
       ),
       root,
       d1BindingName,
+      () => buildRoot.getStore() !== root && options.previewAuthEnabled?.() === true,
       options.localQueueProducers,
       warnLocalRemoteBindings,
     ),

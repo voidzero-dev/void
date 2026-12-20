@@ -80,6 +80,10 @@ await auth.signOut();
 
 Signing in or out, or any other call that changes the session, clears the page data that [Pages](./pages-routing/overview.md#prefetching) prefetched or cached in this tab. A client from `createAuthClient` does the same. The next navigation to a page with [`clientProps`](./pages-routing/loaders.md#client-props) also asks the server, so middleware runs for the new session and the layout gets its shared data.
 
+When the Void auth client signs out, revokes all sessions, or signs in and receives a session directly, other open Pages tabs on the same origin reload their current URL. This resets in-memory state and can discard unsaved edits. The tab that made the call keeps control of navigation.
+
+Tabs use a change marker in `localStorage` and check it again when they resume. The marker contains no user data or credentials. This requires shared storage and does not cover changes made outside the client, such as a server-side redirect callback or session expiry.
+
 ## Config
 
 Auth turns on automatically when you:
