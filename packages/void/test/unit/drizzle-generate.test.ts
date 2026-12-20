@@ -148,6 +148,35 @@ describe('SQLite migration generation', () => {
     expect(await files(root)).toEqual(before);
   });
 
+  it('stops when the migration would still delete rows of a related table', async () => {
+    const root = await fixture();
+    await writeFile(
+      join(root, '0000.sql'),
+      `CREATE TABLE users (id INTEGER PRIMARY KEY);
+CREATE TABLE posts (id INTEGER PRIMARY KEY, userId INTEGER REFERENCES users(id) ON DELETE CASCADE);`,
+    );
+    const before = await files(root);
+    await expect(
+      generateValidatedSqliteMigrations(
+        root,
+        // drizzle-kit doesn't name the schema, so Void doesn't recognize this rebuild.
+        () =>
+          writeFileSync(
+            join(root, '0001.sql'),
+            `CREATE TABLE new_users (id INTEGER PRIMARY KEY, name TEXT);
+--> statement-breakpoint
+INSERT INTO new_users (id) SELECT id FROM users;
+--> statement-breakpoint
+DROP TABLE main.users;
+--> statement-breakpoint
+ALTER TABLE new_users RENAME TO users;`,
+          ),
+        noTriggers,
+      ),
+    ).rejects.toThrow(/0001\.sql drops users: deletes rows in posts/);
+    expect(await files(root)).toEqual(before);
+  });
+
   it('removes newly created migration artifacts after a failed initial generation', async () => {
     const root = join(await fixture(), 'migrations');
     await expect(

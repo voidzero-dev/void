@@ -517,7 +517,9 @@ export default defineRoom({
 });
 ```
 
-Move the file to `routes/rooms/[room].ws.ts`, update clients to connect to `/rooms/[room]`, and deploy normally. Keep the same parameter names and values: room `general` still uses its existing storage. The Worker class and binding stay the same on both Cloudflare and Void platform deployments, and so does the migration history on Cloudflare.
+Move the file to `routes/rooms/[room].ws.ts`, update clients to connect to `/rooms/[room]`, and deploy normally. Keep the same parameter names and values. When you deploy to your own Cloudflare account, room `general` still uses its existing storage, and the Worker class, binding, and migration history stay the same.
+
+On a Void platform, the Worker class and binding stay the same too, but [every deploy starts rooms with empty storage](#deployment), whether or not you move the route.
 
 Both `defineRoom()` and `defineWebSocket()` accept optional `name`. Use a static string, inline or in a local `const`. Each route must produce a distinct Worker class; changing the name selects a different resource. If you already moved a route, `void info` also shows unmatched identities recorded in `void.lock.json`. Identify the original resource before adopting its suggested name; otherwise restore the original source and discover the name there.
 
@@ -537,7 +539,7 @@ export default defineRoom({
 });
 ```
 
-Clients now connect to `/rooms/[id]` with `params: { id: 'general' }`. The key remains `room=general`, so storage and `ctx.id` stay the same. Returning only `params.id` would select a different instance.
+Clients now connect to `/rooms/[id]` with `params: { id: 'general' }`. The key remains `room=general`, so `ctx.id` stays the same, and so does storage when you deploy to your own Cloudflare account. Returning only `params.id` would select a different instance.
 
 `key` is optional on both WebSocket helpers. It must return a string synchronously and consistently for the same parameters. Preserve the complete old key when migrating multiple parameters. Keep the callback stable after deployment.
 
@@ -552,3 +554,5 @@ To connect to a room from Vitest, use `t.room()` from `void/testing`. See [Rooms
 ## Deployment
 
 WebSocket routes work on Cloudflare and Void platform deployments. Commit `void.lock.json` when Void adds a binding or migration. If you deploy to your own Cloudflare account, do not delete or reorder deployed migration steps.
+
+On a Void platform, each deployment has its own rooms, and their `ctx.storage` starts empty. A rollback returns to the rooms of the deployment you roll back to. Keep data that must outlast a deploy in [Durable State](./durable-state.md) or a [database](./database.md).

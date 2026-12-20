@@ -1226,7 +1226,7 @@ describe('routingPlugin', () => {
       resolveConfig(plugin, command);
 
       const code = await load('virtual:void-routes');
-      expect(code).toContain('app.post("/__void/scheduled"');
+      expect(code).toContain('"/__void/scheduled": __scheduledHandler');
       expect(code).toContain(`const __VOID_SERVE = ${serve};`);
     },
   );
@@ -1366,7 +1366,7 @@ describe('routingPlugin', () => {
       const load = getHookHandler(plugin.load) as (id: string) => Promise<string | undefined>;
       const routes = await load('virtual:void-routes');
       expect(routes?.includes('createBindingHandler')).toBe(emitted);
-      expect(routes?.includes('app.all("/__void/*"')).toBe(emitted);
+      expect(routes?.includes('return __voidHandleBindingCall(request);')).toBe(emitted);
     } finally {
       vi.unstubAllEnvs();
     }

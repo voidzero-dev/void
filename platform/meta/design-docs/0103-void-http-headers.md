@@ -2,7 +2,7 @@
 title: Void HTTP headers and trust levels
 status: accepted
 created: 2026-12-14
-updated: 2026-12-16
+updated: 2026-12-19
 ---
 
 # Void HTTP headers and trust levels
@@ -109,6 +109,14 @@ A strip that runs first would delete credentials before the code that reads them
 So each edge takes the credentials it reads, then strips. The runtime takes the project, cron and
 dev credentials at its entry, before app middleware. The `/__void/*` handlers check the recorded
 verdict, not the header, so app middleware never sees a credential.
+
+Since 2026-12-19 a Void Worker also answers `/__void/*` before the app, as the framework wrapper
+already did for its triggers. App middleware used to run first, and a site-wide sign-in redirect or a
+catch-all route could answer a queue batch, a cron run or a binding call in place of its handler. Global
+middleware therefore no longer runs for those calls, as on native Cloudflare. A framework Worker
+has no binding handler, so its wrapper answers binding calls with 404 and the proxy uses the REST
+API. Workers deployed earlier keep the old order, so the queue relay, the cron relay and the proxy don't
+follow a redirect and treat it as a failure.
 
 ## Names after the change
 
@@ -522,8 +530,9 @@ fail on the code before it.
      rollback below the floor is refused.
 3. Credential plumbing under today's names: take, then strip, at every edge. The runtime takes
    credentials before app middleware. Constant-time compares everywhere.
-   - Tests: in workerd, app global middleware on `POST /__void/scheduled` sees no `x-void-internal`
-     or `x-void-auth-*`, and the request returns 200, in both native and wrapper builds.
+   - Tests: in workerd, `POST /__void/scheduled` returns 200 without running app global middleware,
+     and app requests carry no `x-void-internal` or `x-void-auth-*`, in both native and wrapper
+     builds.
 4. The installer credential with dual acceptance, and the hosted probe secret. `X-Health-Check`
    goes after that.
    - Tests: the probe alone on `domain-activate` returns 404. `X-Void-Auth-Setup: x` while traffic
