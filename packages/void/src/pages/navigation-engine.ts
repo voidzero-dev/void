@@ -280,7 +280,9 @@ export type PageNavigationEngine<Component = unknown> = {
   matchPage(url: string): PageRouteMatch | null;
   setPopStateHandler(handler: (url: string, options: VisitOptions) => void): void;
   setTraversalGuard(guard: PageTraversalGuard): void;
-  /** Returns the address bar to the page on screen when a back/forward visit won't render. */
+  /** Whether Back or Forward has moved the address bar ahead of the page on screen. */
+  readonly addressIsAhead: boolean;
+  /** Returns the address bar to the page on screen, if it is ahead. */
   returnToShownEntry(): Promise<void>;
   start(this: void): void;
   /** Called after the adapter commits the initial page DOM. */
@@ -2649,7 +2651,16 @@ export async function createPageNavigationEngine<Component>(
       pageTraversalGuard = guard;
     },
 
-    returnToShownEntry: () => traversalGuard.returnToShownEntry(),
+    get addressIsAhead() {
+      return scrollRestoration.incomingKey !== null;
+    },
+
+    async returnToShownEntry() {
+      // Otherwise the entry in the address bar is this page's, even one the app added itself.
+      if (engine.addressIsAhead) {
+        await traversalGuard.returnToShownEntry();
+      }
+    },
 
     commitInitialRender() {
       const saved = initialScroll;

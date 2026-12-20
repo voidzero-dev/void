@@ -909,15 +909,23 @@ export async function createVoidRouter<Component = unknown>(
     }
   }
 
+  /** Asks, and puts the address back when they stay. A newer visit's question takes over. */
+  async function askToLeave(): Promise<boolean> {
+    const leave = await confirmLeave();
+    if (!leave && !isConfirmingLeave()) {
+      await engine.returnToShownEntry();
+    }
+    return leave;
+  }
+
   async function askBeforeVisit(): Promise<boolean> {
     // The page may stay, so let its own refresh finish.
     const loading = activeNavigation;
     if (!loading?.options._refresh || toUrl(loading.fetchUrl).pathname !== router.url.pathname) {
       dropLoadingVisit();
     }
-    // Back may have moved the address bar while its page was loading.
     await engine.returnToShownEntry();
-    return confirmLeave();
+    return askToLeave();
   }
 
   async function applyNavigationResource(
@@ -959,10 +967,9 @@ export async function createVoidRouter<Component = unknown>(
         !keepsPageInstance(shownPage.pageData, pageData, preserveState) &&
         hasUnsavedChanges()
       ) {
-        // An open question belongs to a newer visit, which replaces this one.
-        if (isConfirmingLeave() || !(await confirmLeave())) {
+        // An open question belongs to another visit, which also settles the address.
+        if (isConfirmingLeave() || !(await askToLeave())) {
           resource.dispose();
-          await engine.returnToShownEntry();
           return undefined;
         }
         if (activeNavigation !== resource) {
@@ -970,7 +977,12 @@ export async function createVoidRouter<Component = unknown>(
           // Load the page it led to. Its own request may have been a POST, which must not repeat.
           const { fetchUrl, hash } = resource.destination;
           const { method: _method, data: _data, ...options } = resource.options;
-          await router.visit(fetchUrl + hash, { ...options, _leaveConfirmed: true });
+          await router.visit(fetchUrl + hash, {
+            ...options,
+            // It writes its own entry if the other visit moved the address bar off this one's.
+            _popstate: options._popstate && engine.addressIsAhead,
+            _leaveConfirmed: true,
+          });
           return undefined;
         }
       }
