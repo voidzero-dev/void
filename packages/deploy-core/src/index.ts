@@ -15,6 +15,7 @@ export {
   DURABLE_OBJECTS_MANIFEST_VERSION,
   FLAGS_MANIFEST_VERSION,
   IMAGES_MANIFEST_VERSION,
+  RATE_LIMITS_MANIFEST_VERSION,
   STORAGE_MANIFEST_VERSION,
   WORKER_SETTINGS_MANIFEST_VERSION,
   WORKFLOWS_MANIFEST_VERSION,
@@ -297,6 +298,16 @@ export type DurableObjectManifestMeta = {
   runtime?: { protocol: 1; namespaces: Record<string, string> };
 };
 
+/** A rate limiter binding, as `cloudflare.ratelimits` declares it. */
+export type RateLimitManifestBinding = {
+  name: string;
+  /** The app's own ID. Bindings with the same one share their counts. */
+  namespace_id: string;
+  simple: { limit: number; period: 10 | 60 };
+  /** Count requests across all of Cloudflare's locations, not in each one. */
+  scope?: 'global';
+};
+
 export type DeployManifest = {
   version: number;
   /** D1 provisioning preferences. Omitted preserves existing replication; false disables it. */
@@ -335,6 +346,12 @@ export type DeployManifest = {
      * version 12 or later.
      */
     aiSearch?: string;
+    /**
+     * Rate limiter bindings, each in Wrangler's shape. The platform binds an ID of its own in place
+     * of `namespace_id`, because Cloudflare shares IDs across an account. Requires manifest version
+     * 13 or later.
+     */
+    rateLimits?: Array<RateLimitManifestBinding>;
   };
   migrations?: {
     dialect: 'sqlite' | 'postgresql' | 'mysql';
@@ -437,6 +454,7 @@ export {
   MANIFEST_REDIRECT_RULE_STATUSES,
   MAX_REVALIDATE_QUERY_ALLOWLIST_ENTRIES,
   MAX_ROUTING_RULES,
+  manifestBindingNames,
   validateManifestShape,
 } from './validate.ts';
 export {

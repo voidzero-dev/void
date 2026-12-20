@@ -1,4 +1,13 @@
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile, realpath } from 'node:fs/promises';
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rm,
+  symlink,
+  writeFile,
+  realpath,
+} from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -10,6 +19,7 @@ import {
 import { createBuilder, createServer, normalizePath, preview, resolveConfig } from 'vite';
 import type { InlineConfig } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
+import { voidPlugin } from 'void';
 import { execFileAsync } from '../../../../test/child-process.ts';
 import { pathExists } from '../../../../test/path-exists.ts';
 import { prepareNativeWorkerDeploy } from '../../src/cli/cf-worker-deploy-output.ts';
@@ -45,6 +55,41 @@ afterEach(async () => {
 });
 
 describe('Cloudflare v2 compatibility', () => {
+  it('previews a Void Auth app with a shell-only secret', async () => {
+    const root = await project();
+    await mkdir(join(root, 'node_modules'));
+    await symlink(join(import.meta.dirname, '../..'), join(root, 'node_modules/void'), 'junction');
+    await mkdir(join(root, 'routes'));
+    await writeFile(
+      join(root, 'void.config.ts'),
+      'export default { auth: { providers: ["email"] } };',
+    );
+    await writeFile(
+      join(root, 'routes/index.ts'),
+      'export const GET = (c) => c.text("Auth preview");',
+    );
+    vi.stubEnv('BETTER_AUTH_SECRET', undefined);
+    vi.stubEnv('VOID_CLOUDFLARE_DEPLOY_BUILD', undefined);
+    vi.stubEnv('VOID_INSPECTOR_PORT', 'false');
+    const config = (): InlineConfig => ({
+      root,
+      configFile: false,
+      logLevel: 'silent',
+      plugins: voidPlugin(),
+    });
+    await (await createBuilder(config())).buildApp();
+
+    vi.stubEnv('BETTER_AUTH_SECRET', 'void-preview-test-secret-0123456789abcdef');
+    const server = await preview({ ...config(), preview: { host: '127.0.0.1', port: 0 } });
+    try {
+      const response = await fetch(server.resolvedUrls!.local[0]);
+      expect(response.status).toBe(200);
+      expect(await response.text()).toBe('Auth preview');
+    } finally {
+      await server.close();
+    }
+  });
+
   it('uses local D1 IDs in dev and preview for entry and auxiliary Workers', async () => {
     const root = await project();
     const configPath = join(root, 'worker-config.json');

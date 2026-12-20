@@ -109,7 +109,7 @@ import { defineMiddleware } from 'void';
 export default defineMiddleware(uaBlocker({ blocklist: aiBots }));
 ```
 
-Workers do not allow timers, random values, or I/O at the top level of a file. A package that uses them when you create its middleware, such as `hono-rate-limiter` with its default store, works in dev but fails in preview and production. To rate-limit requests, keep the count in [Durable State](../guide/durable-state.md) or, on direct Cloudflare deployments, use a [Workers Rate Limiting binding](../guide/type-safety.md#custom-binding-types).
+Workers do not allow timers, random values, or I/O at the top level of a file. A package that uses them when you create its middleware, such as `hono-rate-limiter` with its default store, works in dev but fails in preview and production. To rate-limit requests, use a [rate limiter](../guide/rate-limiting.md), or keep an exact count in [Durable State](../guide/durable-state.md).
 
 ## Validate a query
 

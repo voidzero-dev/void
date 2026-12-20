@@ -151,7 +151,13 @@ export function knownUploadBinding(
         ...(binding.jurisdiction ? { jurisdiction: binding.jurisdiction } : {}),
       };
     case 'rate-limit':
-      return { name, type: 'ratelimit', namespace_id: binding.namespace, simple: binding.simple };
+      return {
+        name,
+        type: 'ratelimit',
+        namespace_id: binding.namespace,
+        simple: binding.simple,
+        ...(binding.scope ? { scope: binding.scope } : {}),
+      };
     case 'realtime-kit':
       return { name, type: 'realtimekit', app_id: binding.id };
     case 'secret':

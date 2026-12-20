@@ -1,11 +1,8 @@
+import { manifestBindingNames } from '@void/deploy-core';
 import { describe, it, expect } from 'vite-plus/test';
 import type { Db } from '../../src/db.ts';
 import { provisionBindings } from '../../src/provisioning/provision.ts';
-import {
-  RESERVED_BINDING_NAMES,
-  applicationBindingNames,
-  isReservedBindingName,
-} from '../../src/reserved-bindings.ts';
+import { RESERVED_BINDING_NAMES, isReservedBindingName } from '../../src/reserved-bindings.ts';
 import type { DeployManifest } from '../../src/types.ts';
 
 /**
@@ -158,7 +155,7 @@ it('lists every application binding a deploy provisions', async () => {
     'void-proxy',
     { projectSlug: 'my-app', proxyToken: 'test-proxy-token' },
   );
-  const names = applicationBindingNames(manifest);
+  const names = manifestBindingNames(manifest);
   expect(
     provisioned.filter(({ name }) => !names.has(name) && !isReservedBindingName(name)),
   ).toEqual([]);

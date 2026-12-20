@@ -1,6 +1,3 @@
-import { createDeployIntent } from '@void/deploy-core';
-import type { DeployManifest } from './types.ts';
-
 /**
  * Binding names a user worker upload may not declare — as a manifest var
  * (`manifest.vars`) or as a project secret.
@@ -49,19 +46,4 @@ export const RESERVED_BINDING_NAMES: ReadonlySet<string> = new Set([
 
 export function isReservedBindingName(name: string): boolean {
   return RESERVED_BINDING_NAMES.has(name);
-}
-
-/**
- * The names an app's own resources, Workflows and Durable Object classes are bound to. A project
- * secret with one of them would be a duplicate binding: a deploy rejects it, and the secrets route
- * rejects it while the app is live. Vars are not listed, because a secret overrides a var.
- */
-export function applicationBindingNames(manifest: DeployManifest): ReadonlySet<string> {
-  const { browser, images, workersAi, versionMetadata } = manifest.bindings;
-  return new Set([
-    ...createDeployIntent(manifest).resourcePlan.resources.map(({ bindingName }) => bindingName),
-    ...[browser, images, workersAi, versionMetadata].filter((name) => name !== undefined),
-    ...(manifest.workflows ?? []).map(({ bindingName }) => bindingName),
-    ...(manifest.durableObjects?.bindings ?? []).map(({ bindingName }) => bindingName),
-  ]);
 }

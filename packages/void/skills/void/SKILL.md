@@ -15,6 +15,7 @@ Choose the relevant page under that docs root.
   Use `guide/pages-routing/` for Void Pages or `integrations/frameworks/` for framework integrations.
 - Use `reference/api.md` for public `void` and `@void/*` imports and `reference/config.md`
   for authored settings. Feature guides live under `guide/`.
+- See `guide/auth.md#4-sign-out` for how the Void auth client clears page data and reloads other Pages tabs after a session change.
 - For live updates, read `guide/live.md`. Use `connectLiveStream()`'s `onStatus` for the shared stream and `subscribe()`'s `onStatus` for one topic.
 - To keep an existing module Worker and its router on direct Cloudflare deploys, use `cloudflare.main` with no framework or Void backend. See `integrations/cloudflare.md`.
 - For named RPC entrypoints in a Void Worker, use `worker.exports.ts` as described in `integrations/cloudflare.md`.
@@ -31,6 +32,8 @@ Choose the relevant page under that docs root.
   `cloudflare.ai_search_namespaces` and open indexes with `openSearchInstance()` from
   `void/ai-search`. Keep `$in` filters to 40 values: above that a hybrid search silently drops
   its keyword matches. Check results against the database before showing private content.
+- To limit how often a user can call a route, read `guide/rate-limiting.md`. Declare
+  `cloudflare.ratelimits` and call `limit({ key })`. It works on Cloudflare and Void platforms.
 - For per-request state, read `guide/request-state.md`. Use `requestLocal()` from `void`, not
   `authContext` or a new `AsyncLocalStorage`.
 - Global middleware and routes don't run for cron jobs or queue batches. Put their logging or

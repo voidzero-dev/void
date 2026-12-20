@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vite-plus/test';
-import { SUPPORTED_MANIFEST_VERSIONS, validateManifestShape } from '../../src/index.ts';
+import {
+  SUPPORTED_MANIFEST_VERSIONS,
+  manifestBindingNames,
+  validateManifestShape,
+} from '../../src/index.ts';
 import type { DeployManifest } from '../../src/index.ts';
 
 describe('manifest version', () => {
@@ -287,6 +291,49 @@ describe('Images binding', () => {
   });
 });
 
+// Rate limiters require manifest v13, so platforms that would drop them refuse the app.
+describe('Rate limiter bindings', () => {
+  const limiter = { name: 'LIMITER', namespace_id: '1001', simple: { limit: 10, period: 60 } };
+
+  it.each([3, 12])('requires manifest v13 instead of v%i', (version) => {
+    expect(validateManifestShape({ version, bindings: { rateLimits: [limiter] } })).toContain(
+      'version 13',
+    );
+  });
+  it('accepts limiters that share an ID, beside other bindings', () => {
+    const rateLimits = [limiter, { ...limiter, name: 'GLOBAL_LIMITER', scope: 'global' }];
+    expect(validateManifestShape({ version: 13, bindings: { d1: ['DB'], rateLimits } })).toBeNull();
+  });
+  it.each([
+    ['no limiters', []],
+    ['a reserved name', [{ ...limiter, name: '__VOID_PROXY' }]],
+    ['a numeric ID', [{ ...limiter, namespace_id: 1001 }]],
+    ['a limit of 0', [{ ...limiter, simple: { limit: 0, period: 60 } }]],
+    ['another period', [{ ...limiter, simple: { limit: 10, period: 30 } }]],
+    ['another scope', [{ ...limiter, scope: 'region' }]],
+    ['an unknown option', [{ ...limiter, simple: { ...limiter.simple, mitigation_timeout: 60 } }]],
+  ])('rejects %s', (_case, rateLimits) => {
+    expect(validateManifestShape({ version: 13, bindings: { rateLimits } })).toContain(
+      'bindings.rateLimits must be',
+    );
+  });
+  it.each([
+    ['another limiter', { bindings: { rateLimits: [limiter, limiter] } }],
+    ['a KV binding', { bindings: { kv: ['LIMITER'], rateLimits: [limiter] } }],
+    ['a var', { bindings: { rateLimits: [limiter] }, vars: { LIMITER: 'x' } }],
+  ])('rejects a name also used by %s', (_owner, fields) => {
+    expect(validateManifestShape({ version: 13, ...fields })).toContain('must be unique');
+  });
+  it('keeps other bindings from taking a limiter name', () => {
+    expect(
+      validateManifestShape({
+        version: 13,
+        bindings: { images: 'LIMITER', rateLimits: [limiter] },
+      }),
+    ).toContain('bindings.images must be unique');
+  });
+});
+
 // An AI Search binding requires manifest v12, so platforms that would drop it refuse the app.
 describe('AI Search binding', () => {
   it.each([3, 11])('requires manifest v12 instead of v%i', (version) => {
@@ -412,6 +459,70 @@ function manifestWithMigration(migration: unknown): DeployManifest {
     },
   };
 }
+
+describe('manifestBindingNames', () => {
+  const rooms = {
+    websocket: {
+      routes: [{ className: 'ChatWs', bindingName: 'CHAT' }, { className: 'LobbyWs' }],
+      classes: ['ChatWs', 'LobbyWs', 'UnroutedWs'],
+    },
+    live: { bindingName: 'VOID_LIVE', className: 'Live', storage: 'sqlite', classes: ['Live'] },
+  };
+  const roomNames = ['CHAT', 'LobbyWs', 'VOID_LIVE', 'UnroutedWs'];
+
+  it('reads rooms and live from a manifest that lists them only on their own', () => {
+    expect([...manifestBindingNames({ version: 3, bindings: {}, ...rooms })].sort()).toEqual(
+      [...roomNames].sort(),
+    );
+  });
+
+  it('reads every kind of binding from a manifest that also lists them as Durable Objects', () => {
+    const manifest = {
+      version: 13,
+      type: 'void',
+      bindings: {
+        d1: ['DB'],
+        ai: true,
+        workersAi: 'MODELS',
+        aiSearch: 'SEARCH',
+        flagship: true,
+        rateLimits: [{ name: 'LIMITER', namespace_id: '1', simple: { limit: 1, period: 10 } }],
+      },
+      queues: [{ name: 'mail', bindingName: 'QUEUE_MAIL' }],
+      workflows: [{ bindingName: 'WORKFLOW_SYNC', className: 'Sync' }],
+      durableObjects: {
+        bindings: [
+          { bindingName: 'COUNTER', className: 'Counter', storage: 'sqlite' },
+          { bindingName: 'CHAT', className: 'ChatWs', storage: 'sqlite' },
+        ],
+      },
+      vars: { PLAIN: 'value' },
+      // Not binding names: the platform binds these apps under names of its own.
+      apps: { billing: { project: 'billing-app' } },
+      callers: { portal: { project: 'portal-app' } },
+      ...rooms,
+    };
+    expect([...manifestBindingNames(manifest)].sort()).toEqual(
+      [
+        ...roomNames,
+        'DB',
+        'MODELS',
+        'SEARCH',
+        'FLAGS',
+        'LIMITER',
+        'QUEUE_MAIL',
+        'WORKFLOW_SYNC',
+        'COUNTER',
+      ].sort(),
+    );
+  });
+
+  it('skips malformed fields', () => {
+    for (const manifest of [null, {}, { bindings: 1, queues: {}, websocket: [], live: 'x' }]) {
+      expect(manifestBindingNames(manifest)).toEqual(new Set());
+    }
+  });
+});
 
 describe('WebSocket deployment manifest validation', () => {
   // The platform writes a class name into the script that hosts the class.

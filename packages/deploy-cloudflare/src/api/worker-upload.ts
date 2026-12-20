@@ -116,6 +116,8 @@ export type CloudflareWorkerBinding =
       {
         namespace_id: string;
         simple: Readonly<{ limit: number; period: number; mitigation_timeout?: number }>;
+        /** Count requests across all of Cloudflare's locations, not in each one. */
+        scope?: 'global';
       }
     >
   | Named<'secrets_store_secret', { store_id: string; secret_name: string }>

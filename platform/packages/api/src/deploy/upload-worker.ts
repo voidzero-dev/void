@@ -8,6 +8,7 @@ import type {
   CloudflareWorkerBinding,
   CloudflareWorkerScript,
 } from '@void/deploy-cloudflare/api';
+import { manifestBindingNames } from '@void/deploy-core';
 import { deadline } from '@void/deploy-core/async';
 import { eq } from 'drizzle-orm';
 import type { Context } from 'hono';
@@ -65,7 +66,7 @@ import {
 import type { DeploymentSandboxControllers } from '../provisioning/sandbox-controller.ts';
 import { prepareManagedWorkflows } from '../provisioning/workflows.ts';
 import { issueProjectProxyToken } from '../proxy-token-rotation.ts';
-import { RESERVED_BINDING_NAMES, applicationBindingNames } from '../reserved-bindings.ts';
+import { RESERVED_BINDING_NAMES } from '../reserved-bindings.ts';
 import { ensureProjectUsagePolicy } from '../routing.ts';
 import { deployments } from '../schema.ts';
 import type { DeployManifest, DeployEvent, Deployment, Project } from '../types.ts';
@@ -91,6 +92,7 @@ import type {
 import { buildSandboxUploadBindings } from './durable-bindings.ts';
 import { assertDeploymentCanProceed } from './guards.ts';
 import { isCfAssetPlainText } from './migrations.ts';
+import { rateLimitUploadBindings } from './rate-limits.ts';
 import {
   DEFAULT_TAIL_SERVICE_NAME,
   CF_RETRY,
@@ -547,7 +549,7 @@ export async function uploadDeploymentWorker(input: {
   const secretNames = new Set(userSecretNames);
   // A secret with a resource binding's name (for example `BROWSER`) would be a
   // duplicate binding that Cloudflare rejects with a less actionable error.
-  const shadowedBindings = [...applicationBindingNames(manifest)].filter((name) =>
+  const shadowedBindings = [...manifestBindingNames(manifest)].filter((name) =>
     secretNames.has(name),
   );
   if (shadowedBindings.length > 0) {
@@ -646,6 +648,7 @@ export async function uploadDeploymentWorker(input: {
     ...(manifest.bindings.versionMetadata
       ? [{ name: manifest.bindings.versionMetadata, type: 'version_metadata' as const }]
       : []),
+    ...rateLimitUploadBindings(projectId, manifest.bindings.rateLimits),
   ];
 
   if (!manifest.compatibilityDate) {

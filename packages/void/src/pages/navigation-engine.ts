@@ -33,7 +33,7 @@ import type { ClientRoutingRule } from './routing-rules.ts';
 import { createScrollRestoration } from './scroll-restoration.ts';
 import type { RestoredScroll } from './scroll-restoration.ts';
 import { decodePageData, deserializePageData, serializePageData } from './serialize.ts';
-import { PAGES_SESSION_CHANGE_EVENT } from './session-change.ts';
+import { watchSessionChanges } from './session-change.ts';
 import {
   decodePagePath,
   isSameOrigin,
@@ -708,14 +708,12 @@ export async function createPageNavigationEngine<Component>(
   const prefetchScope = {};
   let _pagePrefetchContext: Promise<PagePrefetchContext> | null = null;
   let _pagePrefetchContextReady = false;
-  // Page data belongs to the session that loaded it. Signing in or out in this tab
-  // must not show the previous session's pages from memory.
-  // Sign-ins and sign-outs in this tab, and how many the page on screen came after.
+  // Session changes since this tab opened and when the current page committed.
   // Until a page from the new session commits, its shared data and head are the old
   // session's, so `clientProps` pages ask the server.
   let _sessionChanges = 0;
   let _committedSession = 0;
-  window.addEventListener?.(PAGES_SESSION_CHANGE_EVENT, () => {
+  watchSessionChanges(() => {
     _prefetchCache.flushAll();
     clearPagePrefetches();
     _sessionChanges++;

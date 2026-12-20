@@ -1,6 +1,6 @@
 import type { CloudflareApiMethod } from '@void/deploy-cloudflare/api';
 import { FlagVariationRequiredError, setFlagValue } from '@void/deploy-cloudflare/flags';
-import { FLAGS_BINDING, isFlagKey, isFlagValue } from '@void/deploy-core';
+import { FLAGS_BINDING, isFlagKey, isFlagValue, manifestBindingNames } from '@void/deploy-core';
 import type { FlagValue } from '@void/deploy-core';
 import { sql } from 'drizzle-orm';
 import { Hono } from 'hono';
@@ -29,8 +29,8 @@ import { userActor } from '../project-audit.ts';
 import { deleteWorkerSecret, encryptProjectSecret, putWorkerSecret } from '../project-secrets.ts';
 import { cfFetch, flagshipAppUrl } from '../provisioning/cloudflare-api.ts';
 import { setDurableObjectSecret } from '../provisioning/durable-objects.ts';
-import { applicationBindingNames, isReservedBindingName } from '../reserved-bindings.ts';
-import type { DeployManifest, Project } from '../types.ts';
+import { isReservedBindingName } from '../reserved-bindings.ts';
+import type { Project } from '../types.ts';
 import { projectDeleting, requireProjectRouteCapability } from './project-access.ts';
 
 /** The body of `PUT /projects/:id/flags/:key`. `replaceDefinition` is checked on its own below. */
@@ -176,10 +176,7 @@ const app = new Hono<ApiEnv>()
       const active = project.active_deployment_id
         ? await getDeployment(db, project.active_deployment_id)
         : null;
-      if (
-        active?.manifest &&
-        applicationBindingNames(JSON.parse(active.manifest) as DeployManifest).has(secretName)
-      ) {
+      if (active?.manifest && manifestBindingNames(JSON.parse(active.manifest)).has(secretName)) {
         return apiError(
           context,
           400,
