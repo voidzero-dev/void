@@ -31,8 +31,8 @@ const dbSessionResolved = fileURLToPath(import.meta.resolve('#self/runtime/db-se
 const drizzleNodePgResolved = fileURLToPath(import.meta.resolve('drizzle-orm/node-postgres'));
 const drizzleMysql2Resolved = fileURLToPath(import.meta.resolve('drizzle-orm/mysql2'));
 
-const VIRTUAL_DB_ID = '\0virtual:void-db';
-const VIRTUAL_SCHEMA_DB_ID = '\0virtual:void-db-schema';
+export const VIRTUAL_DB_ID = '\0virtual:void-db';
+export const VIRTUAL_SCHEMA_DB_ID = '\0virtual:void-db-schema';
 
 // Workers tie a connection to the request that opened it. void/db's PostgreSQL and MySQL
 // templates share one drizzle instance whose client looks up the current request's pool on

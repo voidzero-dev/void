@@ -1166,7 +1166,24 @@ function aiSearchNamespacesUrl(accountId: string): string {
   return `${CF_API_BASE}/${accountId}/ai-search/namespaces`;
 }
 
-/** Creates a project's namespace. A Worker cannot bind one that does not exist. */
+/** A previous create may have taken the account's last slot before its reply was lost. */
+export async function aiSearchNamespaceExists(
+  accountId: string,
+  apiToken: string,
+  name: string,
+): Promise<boolean> {
+  try {
+    await cfFetch(`${aiSearchNamespacesUrl(accountId)}/${name}`, apiToken);
+    return true;
+  } catch (error) {
+    if (isCloudflareNotFound(error)) {
+      return false;
+    }
+    throw error;
+  }
+}
+
+/** Creates a project's namespace, adopting an earlier deploy's namespace by name. */
 export async function createAiSearchNamespace(
   accountId: string,
   apiToken: string,
@@ -1179,6 +1196,9 @@ export async function createAiSearchNamespace(
       body: JSON.stringify({ name, description: `Void project ${projectId}` }),
     });
   } catch (error) {
+    if (isCloudflareAlreadyExists(error)) {
+      return;
+    }
     if (error instanceof CloudflareApiError && error.code === AI_SEARCH_NAMESPACE_LIMIT) {
       throw new Error(
         'This Void platform cannot give another project AI Search. Each project that uses it takes one of the 100 AI Search namespaces in the platform’s Cloudflare account, and all of them are in use. Ask the platform’s administrator to delete a project that no longer needs it, or to request a higher limit from Cloudflare.',
@@ -1190,7 +1210,7 @@ export async function createAiSearchNamespace(
 }
 
 /** Deletes an empty namespace. */
-export async function deleteAiSearchNamespace(
+async function deleteAiSearchNamespace(
   accountId: string,
   apiToken: string,
   namespace: string,
