@@ -38,12 +38,12 @@ export type ClientEntryGraph = {
   /**
    * When some pages leave the root layout out, what the layout loads that not every page does,
    * with the suffix of the group each module goes in: `-shared` when a page outside the layout
-   * loads the module too, `-layout` when none does. Otherwise empty.
+   * loads the module too, now or later, `-layout` when none does. Otherwise empty.
    */
   layoutGroups: Map<string, string>;
   /**
-   * The stylesheets of the root layout, and of each page and layout outside it, in the order they
-   * apply. Recorded with `layoutGroups`.
+   * The stylesheets of the root layout, and of everything the browser imports outside it, in the
+   * order they apply. Recorded with `layoutGroups`.
    */
   styleOrders: Map<string, Array<string>>;
 };
@@ -147,18 +147,20 @@ function recordLayoutGroups(
   graph: ClientEntryGraph,
 ): void {
   const layoutLoads = [...graph.pagesLoad].filter((id) => !everyPageLoads.has(id));
-  // What else loads each module: pages outside the layout, their layouts, error pages and
-  // anything else the client entry imports lazily, with their own lazy imports.
+  // What else loads each module. The browser imports pages outside the layout, their layouts and
+  // error pages one by one, and what those import lazily when they ask for it. Each import counts
+  // on its own, so a page doesn't load what it only opens later.
   const loadedBy = new Map(layoutLoads.map((id): [string, Array<number>] => [id, []]));
   const outside = (context.getModuleInfo(client)?.dynamicallyImportedIds ?? []).filter(
     (id) => !insideRootLayout.has(id),
   );
-  for (const [index, root] of outside.entries()) {
-    const loads = new Set<string>();
-    const lazy = [root];
-    for (const id of lazy) {
-      visitStaticImports(context, [id], loads, lazy);
+  const imports = [...outside];
+  for (const [index, root] of imports.entries()) {
+    if (graph.styleOrders.has(root)) {
+      continue;
     }
+    const loads = new Set<string>();
+    visitStaticImports(context, [root], loads, imports);
     for (const id of loads) {
       loadedBy.get(id)?.push(index);
     }
@@ -167,8 +169,9 @@ function recordLayoutGroups(
   const loadersOf = (id: string) => loadedBy.get(id) ?? [];
 
   // A script brings along the stylesheets it imports. Those scripts only share a file with
-  // scripts that the same pages load, so no page gets a stylesheet it doesn't import. The rest
-  // go in one file: keeping them apart too would bring back a file per combination of pages.
+  // scripts that the same imports load, so no page gets a stylesheet it doesn't import. The rest
+  // go in one file, or two with those no page needs right away: keeping each combination of pages
+  // apart would bring back the many small files.
   const bringsStyles = new Set<string>();
   const importers = layoutLoads.filter((id) => isStylesheet(id) && loadersOf(id).length > 0);
   for (const id of importers) {
@@ -177,8 +180,8 @@ function recordLayoutGroups(
       importers.push(...(context.getModuleInfo(id)?.importers ?? []));
     }
   }
-  // Rolldown pulls a module's dependencies into its group and fills groups by name, so number the
-  // sets with more pages first: a module's dependencies load on at least the pages it does.
+  // Rolldown pulls a module's dependencies into its group and fills groups by name, so the names
+  // sort what more imports load first: a module's dependencies load wherever it does.
   const loaderSets = new Set(
     layoutLoads
       .filter((id) => bringsStyles.has(id))
@@ -190,7 +193,7 @@ function recordLayoutGroups(
   );
 
   // Stylesheets apply in the order their files load. A file only holds stylesheets that follow one
-  // another in the layout and on every page outside that loads them, so each keeps its own order.
+  // another in the layout and everywhere outside it that loads them, so each keeps its own order.
   const followers = [...graph.styleOrders.values()].map((styles) => {
     const shared = styles.filter((id) => loadedBy.has(id));
     return new Map(shared.map((id, index) => [id, shared[index + 1]]));
@@ -199,7 +202,7 @@ function recordLayoutGroups(
   let previous = '';
   for (const id of layoutLoads) {
     const loaders = String(loadersOf(id));
-    const suffix = loaders === '' ? '-layout' : '-shared';
+    const isShared = loaders !== '';
     if (isStylesheet(id)) {
       const joinsPrevious =
         String(loadersOf(previous)) === loaders &&
@@ -209,10 +212,14 @@ function recordLayoutGroups(
         styleFile++;
       }
       previous = id;
-      graph.layoutGroups.set(id, `${suffix}-${styleFile}`);
+      graph.layoutGroups.set(id, `${isShared ? '-shared' : '-layout'}-${styleFile}`);
+    } else if (!isShared) {
+      graph.layoutGroups.set(id, '-layout');
+    } else if (bringsStyles.has(id)) {
+      graph.layoutGroups.set(id, `-shared-styled-${loaderSetNumbers.get(loaders)}`);
     } else {
-      const set = suffix === '-shared' && bringsStyles.has(id) && loaderSetNumbers.get(loaders);
-      graph.layoutGroups.set(id, set ? `${suffix}-${set}` : suffix);
+      const isNeededNow = loadersOf(id).some((index) => index < outside.length);
+      graph.layoutGroups.set(id, isNeededNow ? '-shared' : '-shared-lazy');
     }
   }
 }

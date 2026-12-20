@@ -263,6 +263,65 @@ export function definePagesFirstLoadChunksTest(app: PagesFirstLoadApp): void {
     }
   }, 240_000);
 
+  // The root layout imports the overlay and the dialog, which the page outside it only opens later.
+  it('keeps what a page outside the root layout loads later off its first load', async () => {
+    const root = await createFixture(app);
+    try {
+      const styled = (name: string) => ({
+        [`src/${name}.css`]: `.${name} { --marker-${name}: 1; }\n`,
+        [`src/${name}.ts`]: `import './${name}.css';
+export const ${name} = () => '${name}-marker' + globalThis.name;
+`,
+      });
+      const plain = (name: string) => ({
+        [`src/${name}.ts`]: `export const ${name} = () => '${name}-marker' + globalThis.name;\n`,
+      });
+      await writeFiles(root, {
+        'src/common.css': '.common { --marker-common: 1; }\n',
+        ...styled('overlay'),
+        ...styled('dialog'),
+        ...styled('chip'),
+        ...plain('tokens'),
+        ...plain('editor'),
+        [`pages/layout.${app.extension}`]: app.component(`import '../src/common.css';
+import { overlay } from '../src/overlay';
+import { dialog } from '../src/dialog';
+import { chip } from '../src/chip';
+import { tokens } from '../src/tokens';
+import { editor } from '../src/editor';
+const text = overlay() + dialog() + chip() + tokens() + editor();`),
+        [`pages/account.${app.extension}`]: app.component(
+          `import '../src/common.css';
+import { chip } from '../src/chip';
+import { tokens } from '../src/tokens';
+const text = chip() + tokens();
+globalThis.openLater = [
+  () => import('../src/overlay'),
+  () => import('../src/dialog'),
+  () => import('../src/editor'),
+];`,
+          'false',
+        ),
+      });
+      const out = await build(root);
+      const account = await out.page('account');
+      const code = (await Promise.all(account.scripts.map(out.text))).join('\n');
+      const styles = async (files: Array<string>) =>
+        styleMarkers((await Promise.all(files.map(out.text))).join('\n'));
+      expect(await styles(account.styles)).toEqual(['common', 'chip']);
+      expect(code).toMatch(/chip-marker/);
+      expect(code).not.toMatch(/(overlay|dialog|editor)-marker/);
+      // Opening one doesn't bring the other's styles.
+      expect(await styles(out.stylesOf('src/overlay.ts'))).toEqual(['overlay']);
+      expect(await styles(out.stylesOf('src/dialog.ts'))).toEqual(['dialog']);
+      // The layout still applies all of them in its own order.
+      const home = await out.page('index');
+      expect(await styles(home.styles)).toEqual(['common', 'overlay', 'dialog', 'chip']);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 240_000);
+
   it('leaves the output to the app when it sets codeSplitting', async () => {
     const root = await createFixture(
       app,
@@ -435,6 +494,7 @@ type BuiltApp = Awaited<ReturnType<typeof build>>;
 type ViteManifestChunk = {
   file: string;
   isEntry?: boolean;
+  css?: Array<string>;
   imports?: Array<string>;
   dynamicImports?: Array<string>;
 };
@@ -475,6 +535,16 @@ async function build(root: string) {
         }
       }
       return closure;
+    },
+    /** The stylesheets a module brings when the browser imports it, with those of its imports. */
+    stylesOf(key: string): Array<string> {
+      const seen = new Set([key]);
+      for (const next of seen) {
+        for (const imported of manifest[next].imports ?? []) {
+          seen.add(imported);
+        }
+      }
+      return [...seen].flatMap((next) => (manifest[next].css ?? []).map(name));
     },
     /** A page's own chunk and what it imports outside the groups. */
     pageChunks(page: string): Set<string> {

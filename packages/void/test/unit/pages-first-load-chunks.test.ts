@@ -148,6 +148,7 @@ describe('firstLoadChunkGroups when pages leave the root layout out', () => {
             '/app/src/Button.tsx',
             '/app/src/Badge.tsx',
             '/app/src/cn.ts',
+            '/app/src/editor.ts',
             '/nm/node_modules/menu/index.js',
             '/app/src/last.css',
           ],
@@ -159,6 +160,7 @@ describe('firstLoadChunkGroups when pages leave the root layout out', () => {
         '/app/src/focus.ts': { importedIds: ['/app/src/focus.css'] },
         '/app/src/Badge.tsx': { importedIds: ['/app/src/badge.css'] },
         '/app/src/cn.ts': { importedIds: [] },
+        '/app/src/editor.ts': { importedIds: ['/app/src/cn.ts'] },
         '/nm/node_modules/menu/index.js': { importedIds: [] },
         '/nm/node_modules/react/index.js': { importedIds: [] },
         '/app/pages/index.tsx': { importedIds: ['/app/src/Nav.tsx', '/app/src/Badge.tsx'] },
@@ -167,7 +169,7 @@ describe('firstLoadChunkGroups when pages leave the root layout out', () => {
         },
         '/app/pages/help.tsx': {
           importedIds: ['/app/src/focus.ts'],
-          dynamicallyImportedIds: ['/app/src/Badge.tsx'],
+          dynamicallyImportedIds: ['/app/src/Badge.tsx', '/app/src/editor.ts'],
         },
       },
       {
@@ -188,10 +190,11 @@ describe('firstLoadChunkGroups when pages leave the root layout out', () => {
   it('shares scripts without styles in one file, and scripts with styles by who loads them', () => {
     expect(groupOf('/app/src/cn.ts')).toBe('shell-shared');
     // login and help load focus.ts, which more pages load than Button, so it is claimed first.
-    expect(groupOf('/app/src/focus.ts')).toBe('shell-shared-001');
-    expect(groupOf('/app/src/Button.tsx')).toBe('shell-shared-002');
-    // help loads Badge lazily.
-    expect(groupOf('/app/src/Badge.tsx')).toBe('shell-shared-003');
+    expect(groupOf('/app/src/focus.ts')).toBe('shell-shared-styled-001');
+    expect(groupOf('/app/src/Button.tsx')).toBe('shell-shared-styled-002');
+    // help loads these two lazily, so they stay out of what it loads right away.
+    expect(groupOf('/app/src/editor.ts')).toBe('shell-shared-lazy');
+    expect(groupOf('/app/src/Badge.tsx')).toBe('shell-shared-styled-003');
   });
 
   it('starts a new stylesheet file wherever the pages that load the stylesheets change', () => {
