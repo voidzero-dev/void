@@ -1771,12 +1771,15 @@ export function compileNodeApp(
   },
 ): string {
   const { envSchemaModule } = options;
-  const staticImport =
+  // Hono 5 has no `hono/bun` or `hono/deno`. The adapter packages are dependencies of Void,
+  // so the app imports them by path. A Node.js app installs `@hono/node-server` itself.
+  const adapter =
     target === 'bun'
-      ? `import { serveStatic } from "hono/bun";`
+      ? import.meta.resolve('@hono/bun')
       : target === 'deno'
-        ? `import { serveStatic } from "hono/deno";`
-        : `import { serveStatic } from "@hono/node-server/serve-static";`;
+        ? import.meta.resolve('@hono/deno')
+        : undefined;
+  const staticImport = `import { serveStatic } from ${JSON.stringify(adapter ? normalizePath(fileURLToPath(adapter)) : '@hono/node-server/serve-static')};`;
 
   const envSchemaImport = envSchemaModule
     ? `import ${JSON.stringify(envSchemaModule.importPath)};\nimport { _validateEnvOnce } from ${JSON.stringify(envSchemaModule.helperPath)};\n`
