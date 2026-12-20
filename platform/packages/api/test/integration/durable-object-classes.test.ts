@@ -168,6 +168,38 @@ function failClassDeletes(): { restore: () => void } {
   };
 }
 
+/** Fail the requests about class scripts that `matches`, until `restore` is called. */
+function failClassRequests(
+  matches: (request: { method: string; url: string; deleted: boolean }) => boolean,
+  { afterwards = false }: { afterwards?: boolean } = {},
+): { failed: () => number; restore: () => void } {
+  const provider = globalThis.fetch;
+  let failing = true;
+  let failed = 0;
+  let deleted = false;
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const method = init?.method ?? 'GET';
+    if (failing && url.includes('/scripts/void-do-') && matches({ method, url, deleted })) {
+      failed++;
+      if (afterwards) {
+        await provider(input, init);
+        throw new Error('connection lost');
+      }
+      return cfError('Internal error', 500);
+    }
+    const response = await provider(input, init);
+    deleted ||= method === 'DELETE' && url.includes('/scripts/void-do-');
+    return response;
+  });
+  return {
+    failed: () => failed,
+    restore: () => {
+      failing = false;
+    },
+  };
+}
+
 describe('listing Durable Object classes', () => {
   it('shows which classes are unused and which deployments still need them', async () => {
     const { user, publish, list, request, project } = await createRoomProject();
@@ -525,6 +557,100 @@ describe('when Cloudflare fails to delete the storage', () => {
     await runCleanup();
     expect(await storage('LobbyWs')).toBeUndefined();
     expect(await env.db.select().from(projectCleanupJobs)).toEqual([]);
+  });
+
+  it.each([
+    ['reading the script before the delete', ({ method, deleted }) => method === 'GET' && !deleted],
+    ['the delete', ({ method }) => method === 'DELETE'],
+    ['the check that it is gone', ({ method, deleted }) => method === 'GET' && deleted],
+  ] satisfies Array<[string, Parameters<typeof failClassRequests>[0]]>)(
+    'finishes on a retry when %s fails',
+    async (_call, matches) => {
+      const { publish, remove, storage, list, runCleanup } = await createRoomProject();
+      await publish('LobbyWs');
+      await publish();
+      const provider = failClassRequests(matches);
+      expect(await (await remove('LobbyWs')).json()).toMatchObject({ storageDeleted: false });
+      expect(provider.failed()).toBeGreaterThan(0);
+      expect((await list()).classes).toEqual([]);
+      expect(await env.db.select().from(projectCleanupJobs)).toContainEqual(
+        expect.objectContaining({ kind: 'durable-object-storage' }),
+      );
+
+      provider.restore();
+      await runCleanup();
+      expect(await storage('LobbyWs')).toBeUndefined();
+      expect(await env.db.select().from(projectCleanupJobs)).toEqual([]);
+      await publish('LobbyWs');
+      expect(await storage('LobbyWs')).toEqual(expect.any(String));
+    },
+  );
+
+  it('finishes on a retry when Cloudflare deletes the script but the answer is lost', async () => {
+    const { publish, remove, storage, runCleanup } = await createRoomProject();
+    await publish('LobbyWs');
+    await publish();
+    const provider = failClassRequests(({ method }) => method === 'DELETE', { afterwards: true });
+    expect(await (await remove('LobbyWs')).json()).toMatchObject({ storageDeleted: false });
+    expect(await storage('LobbyWs')).toBeUndefined();
+
+    provider.restore();
+    // Two scheduled runs can overlap.
+    await Promise.all([runCleanup(), runCleanup()]);
+    expect(await env.db.select().from(projectCleanupJobs)).toEqual([]);
+    await publish('LobbyWs');
+    expect(await storage('LobbyWs')).toEqual(expect.any(String));
+  });
+
+  it('can delete the class again after a deploy failed to add it back', async () => {
+    const { deploy, publish, rollback, remove, list, storage, runCleanup } =
+      await createRoomProject();
+    await publish('LobbyWs');
+    const before = await publish();
+    await publish('ChatWs');
+    const provider = failClassDeletes();
+    await remove('LobbyWs');
+    expect(await deploy(['ChatWs', 'LobbyWs'])).toContainEqual(
+      expect.objectContaining({ event: 'error' }),
+    );
+    // The half-added class stops neither a rollback nor a deploy.
+    expect((await rollback(before)).status).toBe(200);
+    await publish('ChatWs');
+
+    expect(await (await remove('LobbyWs')).json()).toMatchObject({ storageDeleted: false });
+    expect((await list()).classes.map(({ className }) => className)).toEqual(['ChatWs']);
+    provider.restore();
+    await runCleanup();
+    expect(await storage('LobbyWs')).toBeUndefined();
+    expect(await storage('ChatWs')).toEqual(expect.any(String));
+    expect(await env.db.select().from(projectCleanupJobs)).toEqual([]);
+  });
+
+  it('keeps the storage when the earlier release adopts it before the command deletes it', async () => {
+    const { project, publish, remove, storage } = await createRoomProject();
+    await publish('LobbyWs');
+    const old = await storage('LobbyWs');
+    await publish();
+    const [row] = await env.db.select().from(resources).where(eq(resources.project_id, project.id));
+    // While a platform upgrade rolls out, a deploy on the earlier release can run between the
+    // command's two transactions. It finds the script still there and binds it.
+    const transaction = env.db.transaction.bind(env.db);
+    let calls = 0;
+    vi.spyOn(env.db, 'transaction').mockImplementation(async (run, config) => {
+      if (++calls === 2) {
+        await env.db.insert(resources).values(row);
+      }
+      return transaction(run, config);
+    });
+    expect((await remove('LobbyWs')).status).toBe(200);
+    vi.mocked(env.db.transaction).mockRestore();
+    expect(await storage('LobbyWs')).toBe(old);
+    expect(
+      await env.db
+        .select()
+        .from(projectCleanupJobs)
+        .where(eq(projectCleanupJobs.kind, 'durable-object-storage')),
+    ).toEqual([]);
   });
 
   it('keeps the storage when an earlier platform release gave it back to the live app', async () => {

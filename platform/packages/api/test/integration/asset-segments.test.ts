@@ -581,6 +581,88 @@ describe('asset segment collection', () => {
     },
   );
 
+  it.each(['Worker script', 'asset index', 'stored bundle'] as const)(
+    'finishes retiring a deployment on a retry when deleting its %s fails',
+    async (part) => {
+      const cf = mockCfApi(cloudflareAssets());
+      const user = await createTestUser(env.db, 'halfway-owner');
+      const project = await createTestProject(env.db, user.id, 'halfway-app');
+      const client = deployClient(project, user.jwt);
+      const assets = makeAssets(2, 'old');
+      await client.uploadSegment(assets);
+      const retired = await client.deploy(assets, 'void', {
+        websocket: {
+          routes: [{ className: 'LobbyWs', bindingName: 'LobbyWs' }],
+          classes: ['LobbyWs'],
+        },
+      });
+      await client.deploy(assets);
+      const script = `user-${project.slug}-${retired}`;
+      const bundle = `worker-bundles/${project.id}/${retired}/`;
+      const index = deploymentAssetIndexKey(project.id, retired);
+      const response = await app.fetch(
+        new Request(`http://localhost/projects/${project.id}/durable-objects/LobbyWs`, {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${user.jwt}` },
+        }),
+        env,
+      );
+      expect(response.status).toBe(200);
+      const runCleanup = async () => {
+        await env.db.execute(sql`UPDATE project_cleanup_jobs SET next_attempt_at = now()`);
+        await reconcileProjectCleanupJobs(
+          env.db,
+          env as unknown as Parameters<typeof reconcileProjectCleanupJobs>[1],
+        );
+        const jobs = await env.db.execute(sql`SELECT target FROM project_cleanup_jobs`);
+        return jobs.rows.length;
+      };
+
+      let failures = 0;
+      const provider = globalThis.fetch;
+      if (part === 'Worker script') {
+        vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+          if (init?.method === 'DELETE' && String(input).endsWith(`/scripts/${script}`)) {
+            failures++;
+            return cfError('Internal error', 500);
+          }
+          return provider(input, init);
+        });
+      }
+      const remove = env.STATIC_ASSETS_R2.delete.bind(env.STATIC_ASSETS_R2);
+      const deleting = vi.spyOn(env.STATIC_ASSETS_R2, 'delete').mockImplementation(async (keys) => {
+        const first = Array.isArray(keys) ? keys[0] : keys;
+        if (
+          (part === 'asset index' && first === index) ||
+          (part === 'stored bundle' && first?.startsWith(bundle))
+        ) {
+          failures++;
+          throw new Error('R2 delete failed');
+        }
+        await remove(keys);
+      });
+      expect(await runCleanup()).toBe(1);
+      expect(failures).toBeGreaterThan(0);
+      // The other steps ran.
+      const left = async () => ({
+        'Worker script': cf.state.hostScripts.has(script),
+        'asset index': hasObject(index),
+        'stored bundle': (await env.STATIC_ASSETS_R2.list({ prefix: bundle })).objects.length > 0,
+      });
+      const gone = { 'Worker script': false, 'asset index': false, 'stored bundle': false };
+      expect(await left()).toEqual({ ...gone, [part]: true });
+
+      deleting.mockRestore();
+      vi.stubGlobal('fetch', provider);
+      expect(await runCleanup()).toBe(0);
+      expect(await left()).toEqual(gone);
+      expect(await getDeployment(env.db, retired)).toMatchObject({
+        bundle_stored: false,
+        asset_index: null,
+      });
+    },
+  );
+
   it.each([
     ['an older CLI', 'objects'],
     ['the current CLI', 'segment'],

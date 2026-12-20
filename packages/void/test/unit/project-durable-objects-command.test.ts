@@ -132,12 +132,15 @@ describe('void project durable-objects list', () => {
     expect(JSON.parse(output())).toEqual(classes);
   });
 
-  it('says so when the platform is too old', async () => {
-    api.mockResolvedValue(new Response('404 Not Found', { status: 404 }));
-    await expect(run(['list'])).rejects.toThrow(
-      'project: This Void platform cannot list or delete Durable Object classes yet. Ask its administrator to upgrade',
-    );
-  });
+  it.each([['list'], ['delete', 'LobbyWs'], ['delete', 'LobbyWs', '--yes']])(
+    'says so when the platform is too old for %s %s %s',
+    async (...argv) => {
+      api.mockImplementation(async () => new Response('404 Not Found', { status: 404 }));
+      await expect(run(argv, { interactive: true })).rejects.toThrow(
+        'project: This Void platform cannot list or delete Durable Object classes yet. Ask its administrator to upgrade',
+      );
+    },
+  );
 });
 
 describe('void project durable-objects delete', () => {
