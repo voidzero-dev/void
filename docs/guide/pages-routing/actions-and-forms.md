@@ -376,7 +376,7 @@ You can pass any condition, such as an upload in progress. React takes the value
 
 ### When Void asks
 
-Void asks before anything replaces the page: a `Link`, `router.visit()`, Back, Forward, or a `router.refresh()` that redirects to sign-in. It doesn't ask when:
+Void asks before anything replaces the page: a `Link`, `router.visit()`, Back, Forward, or a `router.refresh()` that redirects to sign-in. It keeps watching until the next page is on screen, so text typed while that page loads or waits in a Suspense counts too. It doesn't ask when:
 
 - **The page stays.** Hash links, query changes, and refreshes keep the text on screen. A visit with `preserveState: false` starts the page over, so it asks.
 - **You submit with `useForm` or `action()`.** That includes the redirect after saving. A `Link` or `router.visit()` that sends another method to a different page, such as a sign-out, asks before it sends the request. One sent to the page's own path goes out without a question. If its answer is another page, Void asks before showing it, and staying doesn't undo the request.
@@ -402,6 +402,7 @@ Call `useConfirmLeave()` in the page. A layout stays mounted between pages, but 
 - **iPhone and iPad:** the browser never asks in these cases. Your question still appears for links, Back, and Forward inside your app.
 - **Phones:** swiping the browser away closes the page without asking.
 - **[Island pages](./islands.md):** every navigation loads a new document, so only the browser's prompt appears.
+- **Text typed after the browser starts loading another document:** a plain `<a>`, a reload, or a link to another site can take a moment to arrive, and the browser asks only at the start.
 - **Text typed while a save redirects:** it isn't protected. Disable the fields while `form.pending` is true.
 
 When someone presses Back, the address bar can briefly show the previous page before your question appears. In Safari before 26.2 and Firefox before 147, Void can't stop Back to a history entry your app wrote with its own `history.pushState()` or `replaceState()`, and a longer jump back over such an entry can stop one entry short.
