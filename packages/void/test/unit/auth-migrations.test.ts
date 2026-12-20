@@ -786,10 +786,25 @@ describe('runLocalVoidAuthMigrations', () => {
             .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
             .all() as Array<{ name: string }>;
           expect(tables.map((table) => table.name)).toEqual([
+            '_void_auth_dev_objects',
             'account',
             'session',
             'user',
             'verification',
+          ]);
+          const recorded = db
+            .prepare('SELECT kind, name, tbl FROM _void_auth_dev_objects ORDER BY kind, tbl, name')
+            .all();
+          expect(recorded).toEqual([
+            { kind: 'index', name: 'account_userid_idx', tbl: 'account' },
+            { kind: 'index', name: 'session_token_uidx', tbl: 'session' },
+            { kind: 'index', name: 'session_userid_idx', tbl: 'session' },
+            { kind: 'index', name: 'user_email_uidx', tbl: 'user' },
+            { kind: 'index', name: 'verification_identifier_idx', tbl: 'verification' },
+            { kind: 'table', name: 'account', tbl: 'account' },
+            { kind: 'table', name: 'session', tbl: 'session' },
+            { kind: 'table', name: 'user', tbl: 'user' },
+            { kind: 'table', name: 'verification', tbl: 'verification' },
           ]);
         } finally {
           db.close();
@@ -800,6 +815,46 @@ describe('runLocalVoidAuthMigrations', () => {
     },
     process.platform === 'win32' ? 60_000 : undefined,
   );
+
+  it('records only newly added columns and indexes when tables already exist', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-auth-migrations-'));
+    try {
+      const persistRoot = join(root, '.void');
+      const dbPath = getMiniflareDatabasePath(persistRoot, 'local');
+      await runLocalVoidAuthMigrations(root, 'sqlite', persistRoot, 'local', null);
+      const { DatabaseSync } = await import('node:sqlite');
+      const db = new DatabaseSync(dbPath);
+      try {
+        // Simulate tables already covered by SQL migrations (no dev records for them).
+        db.exec('DELETE FROM _void_auth_dev_objects');
+      } finally {
+        db.close();
+      }
+
+      const configPath = join(root, 'auth.mjs');
+      await writeFile(
+        configPath,
+        'export default ({ defaults }) => ({ ...defaults, user: { additionalFields: { role: { type: "string", required: false, index: true } } } });',
+      );
+      await runLocalVoidAuthMigrations(root, 'sqlite', persistRoot, 'local', configPath);
+
+      const verify = new DatabaseSync(dbPath, { readOnly: true });
+      try {
+        expect(
+          verify
+            .prepare('SELECT kind, name, tbl FROM _void_auth_dev_objects ORDER BY kind, tbl, name')
+            .all(),
+        ).toEqual([
+          { kind: 'column', name: 'role', tbl: 'user' },
+          { kind: 'index', name: 'user_role_idx', tbl: 'user' },
+        ]);
+      } finally {
+        verify.close();
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
 
   // An empty DATABASE_URL in the shell counts as unset, so the one in .env is used.
   it('uses DATABASE_URL from .env when the shell value is empty', async () => {

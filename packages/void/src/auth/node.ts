@@ -87,7 +87,8 @@ export async function runLocalVoidAuthMigrations(
             return db.prepare(sql).all() as Array<T>;
           },
           async run(sql: string) {
-            db.prepare(sql).run();
+            const { runDevAuthSql } = await import('../migrations/dev-auth-objects.ts');
+            runDevAuthSql(db, sql);
           },
         },
         migrationSchema,

@@ -530,7 +530,7 @@ async function runPush(root: string, dialect: DatabaseDialect): Promise<void> {
   try {
     const pushed = await runDrizzleKitWithDatabaseUrl(root, databasePath, dialect, 'push', {
       additionalSchemas,
-      tablesFilter: [...INTERNAL_TABLES, '_migrations', '_cf_KV', migrationsTable].map(
+      tablesFilter: [...INTERNAL_TABLES, ...SQLITE_INTERNAL_TABLES, migrationsTable].map(
         (table) => `!${escape(table, { magicalBraces: true })}`,
       ),
     });
@@ -2382,13 +2382,15 @@ const INTERNAL_TABLES = new Set([
   '__drizzle_migrations',
 ]);
 
+const SQLITE_INTERNAL_TABLES = ['_migrations', '_void_auth_dev_objects', '_cf_KV'];
+
 function isInternalTable(name: string, dialect: DatabaseDialect): boolean {
   if (INTERNAL_TABLES.has(name)) {
     return true;
   }
   return (
     dialect === 'sqlite' &&
-    (name === '_migrations' || name.startsWith('_cf_') || name.startsWith('sqlite_'))
+    (SQLITE_INTERNAL_TABLES.includes(name) || name.startsWith('_cf_') || name.startsWith('sqlite_'))
   );
 }
 

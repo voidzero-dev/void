@@ -37,12 +37,15 @@ export type AppliedMigration = {
   applied_at: string;
 };
 
+export const DEV_TABLE: string = '_void_auth_dev_objects';
 const SQLITE_INTERNAL_TABLES = new Set([
   '_cf_METADATA',
   '_migrations',
   '_void_migrations',
+  DEV_TABLE,
   '__drizzle_migrations',
 ]);
+const DUPLICATE_DDL_ERROR = /^(?:(?:table|index) .+ already exists$|duplicate column name:)/i;
 
 function projectUsesVitePlus(startDir: string = process.cwd()): boolean {
   const nearest = readNearestPackageJson(startDir);
@@ -226,7 +229,10 @@ function assertLocalMigrationState(
 
 /**
  * Apply pending SQL migrations and record them in `_void_migrations`.
- * Each file runs through one `exec` so SQLite parses multi-statement SQL itself.
+ * SQLite parses the whole file on the first attempt. A duplicate table, index, or column error
+ * in a database that records dev-created Auth objects reruns the file statement by statement
+ * in a new transaction. Statements that recreate a recorded object unchanged are skipped
+ * (`dev-auth-objects.ts`).
  * `sourceRelative` (`ProjectPaths.sourceRelative`) adds the configured `sourceDir` to the
  * migrations folder that errors name.
  */
@@ -276,17 +282,19 @@ export async function runMigrations(
       classifyMigration(migration);
     }
 
+    const hasDevTable = `SELECT 1 FROM sqlite_master WHERE type='table' AND name='${DEV_TABLE}'`;
     const insertStmt = db.prepare('INSERT INTO _void_migrations (name) VALUES (?)');
     const checkStmt = db.prepare('SELECT 1 FROM _void_migrations WHERE name = ?');
     const appliedNames: Array<string> = [];
 
     for (const migration of pending) {
+      let runSql = () => db.exec(migration.sql);
       const tx = db.transaction(() => {
         // Re-check under the write lock: a concurrent local runner may have applied it already.
         if (checkStmt.get(migration.name)) {
           return false;
         }
-        db.exec(migration.sql);
+        runSql();
         insertStmt.run(migration.name);
         return true;
       });
@@ -294,7 +302,21 @@ export async function runMigrations(
       // A throw inside the transaction rolls the whole file back.
       let applied: boolean;
       try {
-        applied = tx.immediate();
+        try {
+          applied = tx.immediate();
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          if (!DUPLICATE_DDL_ERROR.test(message) || !db.prepare(hasDevTable).get()) {
+            throw error;
+          }
+          const [{ splitSqliteStatements }, dev] = await Promise.all([
+            import('../cli/db-execute-results.ts'),
+            import('./dev-auth-objects.ts'),
+          ]);
+          runSql = () =>
+            dev.execStatementsSkippingDevObjects(db, splitSqliteStatements(migration.sql));
+          applied = tx.immediate();
+        }
       } catch (err) {
         throw new Error(
           `migration ${migration.name} failed: ${err instanceof Error ? err.message : String(err)}`,

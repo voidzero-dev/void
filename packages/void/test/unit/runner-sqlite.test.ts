@@ -1,9 +1,13 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it } from 'vite-plus/test';
+import { runLocalVoidAuthMigrations } from '../../src/auth/node.ts';
+import { runDbCommand } from '../../src/cli/db.ts';
 import {
   getAppliedMigrations,
+  getMiniflareDatabasePath,
   openSqliteDatabase,
   runMigrations,
   toBetterSqlite3Error,
@@ -421,5 +425,340 @@ describe('runMigrations (local SQLite)', () => {
     } finally {
       db.close();
     }
+  });
+});
+
+describe('runMigrations with dev-created Better Auth objects', () => {
+  const MESSAGES_SQL = 'CREATE TABLE `messages` (`id` integer PRIMARY KEY, `text` text NOT NULL);';
+  const NOTES_SQL = 'CREATE TABLE `notes` (`id` integer PRIMARY KEY, `body` text NOT NULL);';
+  const USER_TABLE_SQL =
+    'CREATE TABLE `user` (`id` text PRIMARY KEY NOT NULL, `name` text NOT NULL, `email` text NOT NULL, `emailVerified` integer NOT NULL, `image` text, `createdAt` integer NOT NULL, `updatedAt` integer NOT NULL);';
+  const DRIZZLE_AUTH_SQL = [
+    'CREATE TABLE `account` (`id` text PRIMARY KEY NOT NULL, `accountId` text NOT NULL, `providerId` text NOT NULL, `userId` text NOT NULL, `accessToken` text, `refreshToken` text, `idToken` text, `accessTokenExpiresAt` integer, `refreshTokenExpiresAt` integer, `scope` text, `password` text, `createdAt` integer NOT NULL, `updatedAt` integer NOT NULL, FOREIGN KEY (`userId`) REFERENCES `user`(`id`) ON UPDATE no action ON DELETE cascade);',
+    '--> statement-breakpoint',
+    'CREATE INDEX `account_userId_idx` ON `account` (`userId`);--> statement-breakpoint',
+    'CREATE TABLE `session` (`id` text PRIMARY KEY NOT NULL, `expiresAt` integer NOT NULL, `token` text NOT NULL, `createdAt` integer NOT NULL, `updatedAt` integer NOT NULL, `ipAddress` text, `userAgent` text, `userId` text NOT NULL, FOREIGN KEY (`userId`) REFERENCES `user`(`id`) ON UPDATE no action ON DELETE cascade);',
+    '--> statement-breakpoint',
+    'CREATE UNIQUE INDEX `session_token_unique` ON `session` (`token`);--> statement-breakpoint',
+    'CREATE INDEX `session_userId_idx` ON `session` (`userId`);--> statement-breakpoint',
+    USER_TABLE_SQL,
+    '--> statement-breakpoint',
+    'CREATE UNIQUE INDEX `user_email_unique` ON `user` (`email`);--> statement-breakpoint',
+    'CREATE TABLE `verification` (`id` text PRIMARY KEY NOT NULL, `identifier` text NOT NULL, `value` text NOT NULL, `expiresAt` integer NOT NULL, `createdAt` integer NOT NULL, `updatedAt` integer NOT NULL);',
+    '--> statement-breakpoint',
+    'CREATE INDEX `verification_identifier_idx` ON `verification` (`identifier`);',
+  ].join('\n');
+
+  async function createDevAuthCase() {
+    const root = await createDir();
+    const persistRoot = join(root, '.void');
+    await writeFile(join(root, 'void.json'), JSON.stringify({ auth: {} }) + '\n', 'utf8');
+    return {
+      root,
+      migDir: join(root, 'db', 'migrations'),
+      dbPath: getMiniflareDatabasePath(persistRoot, 'local'),
+      seedDevAuth: (config?: unknown) =>
+        runLocalVoidAuthMigrations(
+          root,
+          'sqlite',
+          persistRoot,
+          'local',
+          config ? 'auth.ts' : null,
+          undefined,
+          config ? async () => ({ default: config }) : undefined,
+        ),
+    };
+  }
+
+  function hasTable(dbPath: string, name: string): boolean {
+    using db = new DatabaseSync(dbPath, { readOnly: true });
+    return (
+      db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name) !==
+      undefined
+    );
+  }
+
+  it('skips dev-created Auth tables/indexes, applies a new table, tracks the file, and preserves rows', async () => {
+    const { migDir, dbPath, seedDevAuth } = await createDevAuthCase();
+    await writeMigration(migDir, '001_messages.sql', MESSAGES_SQL);
+    await runMigrations(migDir, dbPath);
+    await seedDevAuth();
+    using db = new DatabaseSync(dbPath);
+    db.prepare(
+      'INSERT INTO user (id, name, email, emailVerified, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?, ?)',
+    ).run('u1', 'Alice', 'alice@example.com', 0, 1, 1);
+    await writeMigration(
+      migDir,
+      '002_auth_and_notes.sql',
+      `${DRIZZLE_AUTH_SQL}\n--> statement-breakpoint\n${NOTES_SQL}`,
+    );
+
+    expect(await runMigrations(migDir, dbPath)).toEqual(['002_auth_and_notes.sql']);
+    expect((await getAppliedMigrations(dbPath)).map((row) => row.name)).toEqual([
+      '001_messages.sql',
+      '002_auth_and_notes.sql',
+    ]);
+    expect(hasTable(dbPath, 'notes')).toBe(true);
+    expect(db.prepare('SELECT id, email FROM user').all()).toEqual([
+      { id: 'u1', email: 'alice@example.com' },
+    ]);
+  });
+
+  it('keeps the empty-history reset error when dev created Auth tables with no earlier migrations', async () => {
+    const { migDir, dbPath, seedDevAuth } = await createDevAuthCase();
+    await seedDevAuth();
+    await writeMigration(
+      migDir,
+      '001_init.sql',
+      `${MESSAGES_SQL}\n--> statement-breakpoint\n${DRIZZLE_AUTH_SQL}`,
+    );
+
+    await expect(runMigrations(migDir, dbPath)).rejects.toThrow(
+      /Local database already has application tables but no Void migration history\.[\s\S]*Existing tables: account, session, user, verification[\s\S]*Run `void db reset`/,
+    );
+    expect(hasTable(dbPath, 'messages')).toBe(false);
+  });
+
+  it('skips ALTER TABLE ADD COLUMN when dev added the Auth column', async () => {
+    const { migDir, dbPath, seedDevAuth } = await createDevAuthCase();
+    await writeMigration(migDir, '001_auth.sql', DRIZZLE_AUTH_SQL);
+    await runMigrations(migDir, dbPath);
+    await seedDevAuth(({ defaults }: { defaults: Record<string, unknown> }) => ({
+      ...defaults,
+      user: { additionalFields: { role: { type: 'string', required: false } } },
+    }));
+    await writeMigration(
+      migDir,
+      '002_role.sql',
+      `ALTER TABLE \`user\` ADD \`role\` text;\n--> statement-breakpoint\n${NOTES_SQL}`,
+    );
+
+    expect(await runMigrations(migDir, dbPath)).toEqual(['002_role.sql']);
+    expect(hasTable(dbPath, 'notes')).toBe(true);
+  });
+
+  it("fails with SQLite's error on non-Auth collisions and rolls back the whole migration file", async () => {
+    const { migDir, dbPath, seedDevAuth } = await createDevAuthCase();
+    await writeMigration(migDir, '001_messages.sql', MESSAGES_SQL);
+    await runMigrations(migDir, dbPath);
+    await seedDevAuth();
+    await writeMigration(
+      migDir,
+      '002_collision.sql',
+      `${DRIZZLE_AUTH_SQL}\n--> statement-breakpoint\n${NOTES_SQL}\n--> statement-breakpoint\n${MESSAGES_SQL}`,
+    );
+
+    await expect(runMigrations(migDir, dbPath)).rejects.toThrow(
+      'migration 002_collision.sql failed: table `messages` already exists',
+    );
+    expect((await getAppliedMigrations(dbPath)).map((row) => row.name)).toEqual([
+      '001_messages.sql',
+    ]);
+    expect(hasTable(dbPath, 'notes')).toBe(false);
+    // Consumed dev records rolled back with the transaction, so fixing the file still applies.
+    await writeMigration(
+      migDir,
+      '002_collision.sql',
+      `${DRIZZLE_AUTH_SQL}\n--> statement-breakpoint\n${NOTES_SQL}`,
+    );
+    expect(await runMigrations(migDir, dbPath)).toEqual(['002_collision.sql']);
+  });
+
+  it('applies app DDL written alongside a colliding Auth statement without a breakpoint between them', async () => {
+    const { migDir, dbPath, seedDevAuth } = await createDevAuthCase();
+    await writeMigration(migDir, '001_messages.sql', MESSAGES_SQL);
+    await runMigrations(migDir, dbPath);
+    await seedDevAuth();
+    await writeMigration(
+      migDir,
+      '002_mixed_statements.sql',
+      DRIZZLE_AUTH_SQL.replace(
+        '--> statement-breakpoint',
+        `${NOTES_SQL}\n--> statement-breakpoint`,
+      ),
+    );
+
+    expect(await runMigrations(migDir, dbPath)).toEqual(['002_mixed_statements.sql']);
+    expect(hasTable(dbPath, 'notes')).toBe(true);
+  });
+
+  it('fails on a second migration creating an Auth object already covered by an earlier file', async () => {
+    const { root, migDir, dbPath, seedDevAuth } = await createDevAuthCase();
+    await writeMigration(migDir, '001_messages.sql', MESSAGES_SQL);
+    await runMigrations(migDir, dbPath);
+    await seedDevAuth();
+    await writeMigration(migDir, '002_auth.sql', DRIZZLE_AUTH_SQL);
+    await runDbCommand(root, { action: 'migrate' });
+    expect((await getAppliedMigrations(dbPath)).map((row) => row.name)).toEqual([
+      '001_messages.sql',
+      '002_auth.sql',
+    ]);
+
+    await writeMigration(migDir, '003_dup_user.sql', USER_TABLE_SQL);
+    await expect(runDbCommand(root, { action: 'migrate' })).rejects.toThrow(
+      'migration 003_dup_user.sql failed: table `user` already exists',
+    );
+  });
+
+  it('does not skip a CREATE UNIQUE INDEX when dev created a non-unique index of the same name', async () => {
+    const { root, migDir, dbPath, seedDevAuth } = await createDevAuthCase();
+    await writeMigration(migDir, '001_messages.sql', MESSAGES_SQL);
+    await runMigrations(migDir, dbPath);
+    await seedDevAuth();
+    await writeMigration(
+      migDir,
+      '002_unique_idx.sql',
+      'CREATE UNIQUE INDEX `account_userId_idx` ON `account` (`userId`);',
+    );
+
+    await expect(runDbCommand(root, { action: 'migrate' })).rejects.toThrow(
+      'migration 002_unique_idx.sql failed: index account_userId_idx already exists',
+    );
+  });
+
+  it("fails with SQLite's error when a migration creates a recorded Auth table with a different definition", async () => {
+    const { root, migDir, dbPath, seedDevAuth } = await createDevAuthCase();
+    await writeMigration(migDir, '001_messages.sql', MESSAGES_SQL);
+    await runMigrations(migDir, dbPath);
+    await seedDevAuth();
+    await writeMigration(
+      migDir,
+      '002_app_user.sql',
+      'CREATE TABLE `user` (`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL, `username` text NOT NULL);',
+    );
+
+    await expect(runDbCommand(root, { action: 'migrate' })).rejects.toThrow(
+      'migration 002_app_user.sql failed: table `user` already exists',
+    );
+    expect((await getAppliedMigrations(dbPath)).map((row) => row.name)).toEqual([
+      '001_messages.sql',
+    ]);
+  });
+
+  it('fails when ALTER TABLE ADD of a recorded Auth column has a syntax error', async () => {
+    const { root, migDir, dbPath, seedDevAuth } = await createDevAuthCase();
+    await writeMigration(migDir, '001_auth.sql', DRIZZLE_AUTH_SQL);
+    await runMigrations(migDir, dbPath);
+    await seedDevAuth(({ defaults }: { defaults: Record<string, unknown> }) => ({
+      ...defaults,
+      user: { additionalFields: { role: { type: 'string', required: false } } },
+    }));
+    await writeMigration(
+      migDir,
+      '002_role.sql',
+      `ALTER TABLE \`user\` ADD \`role\` text NOT NULL BROKEN SYNTAX (((;\n--> statement-breakpoint\n${NOTES_SQL}`,
+    );
+
+    await expect(runDbCommand(root, { action: 'migrate' })).rejects.toThrow(
+      'migration 002_role.sql failed: duplicate column name: role',
+    );
+    expect(hasTable(dbPath, 'notes')).toBe(false);
+  });
+
+  it('skips a dev-added required column whose backfill default Drizzle omits, while rejecting a different default', async () => {
+    const { root, migDir, dbPath, seedDevAuth } = await createDevAuthCase();
+    await writeMigration(migDir, '001_auth.sql', DRIZZLE_AUTH_SQL);
+    await runMigrations(migDir, dbPath);
+    await seedDevAuth(({ defaults }: { defaults: Record<string, unknown> }) => ({
+      ...defaults,
+      user: {
+        additionalFields: { role: { type: 'string', required: true, defaultValue: 'member' } },
+      },
+    }));
+
+    await writeMigration(
+      migDir,
+      '002_role.sql',
+      "ALTER TABLE `user` ADD `role` text DEFAULT 'admin' NOT NULL;",
+    );
+    await expect(runDbCommand(root, { action: 'migrate' })).rejects.toThrow(
+      'migration 002_role.sql failed: duplicate column name: role',
+    );
+
+    await writeMigration(
+      migDir,
+      '002_role.sql',
+      `ALTER TABLE \`user\` ADD \`role\` text NOT NULL;\n--> statement-breakpoint\n${NOTES_SQL}`,
+    );
+    await runDbCommand(root, { action: 'migrate' });
+    expect((await getAppliedMigrations(dbPath)).map((row) => row.name)).toEqual([
+      '001_auth.sql',
+      '002_role.sql',
+    ]);
+    expect(hasTable(dbPath, 'notes')).toBe(true);
+  });
+
+  it('skips a CREATE TABLE covering dev-added fields whose backfill defaults Drizzle omits, while rejecting a different default', async () => {
+    const { migDir, dbPath, seedDevAuth } = await createDevAuthCase();
+    await writeMigration(migDir, '001_messages.sql', MESSAGES_SQL);
+    await runMigrations(migDir, dbPath);
+    await seedDevAuth();
+    await seedDevAuth(({ defaults }: { defaults: Record<string, unknown> }) => ({
+      ...defaults,
+      user: {
+        additionalFields: {
+          plan: { type: 'string', required: true, defaultValue: 'free' },
+          lang: { type: 'string', defaultValue: 'en' },
+        },
+      },
+    }));
+
+    const wrongDefault = DRIZZLE_AUTH_SQL.replace(
+      USER_TABLE_SQL,
+      USER_TABLE_SQL.replace(');', ", `plan` text DEFAULT 'pro' NOT NULL, `lang` text NOT NULL);"),
+    );
+    await writeMigration(migDir, '002_auth.sql', wrongDefault);
+    await expect(runMigrations(migDir, dbPath)).rejects.toThrow(
+      'migration 002_auth.sql failed: table `user` already exists',
+    );
+
+    const authWithFields = DRIZZLE_AUTH_SQL.replace(
+      USER_TABLE_SQL,
+      USER_TABLE_SQL.replace(');', ', `plan` text NOT NULL, `lang` text NOT NULL);'),
+    );
+    await writeMigration(
+      migDir,
+      '002_auth.sql',
+      `${authWithFields}\n--> statement-breakpoint\n${NOTES_SQL}`,
+    );
+    expect(await runMigrations(migDir, dbPath)).toEqual(['002_auth.sql']);
+    expect(hasTable(dbPath, 'notes')).toBe(true);
+  });
+
+  it('clears dev column records when a CREATE TABLE skip covers that table', async () => {
+    const { migDir, dbPath, seedDevAuth } = await createDevAuthCase();
+    await writeMigration(migDir, '001_messages.sql', MESSAGES_SQL);
+    await runMigrations(migDir, dbPath);
+    await seedDevAuth();
+    await seedDevAuth(({ defaults }: { defaults: Record<string, unknown> }) => ({
+      ...defaults,
+      user: { additionalFields: { role: { type: 'string', required: false } } },
+    }));
+    const authWithRole = DRIZZLE_AUTH_SQL.replace(
+      USER_TABLE_SQL,
+      USER_TABLE_SQL.replace(');', ', `role` text);'),
+    );
+    await writeMigration(migDir, '002_auth.sql', authWithRole);
+    expect(await runMigrations(migDir, dbPath)).toEqual(['002_auth.sql']);
+
+    await writeMigration(migDir, '003_dup_role.sql', 'ALTER TABLE `user` ADD `role` text;');
+    await expect(runMigrations(migDir, dbPath)).rejects.toThrow(
+      'migration 003_dup_role.sql failed: duplicate column name: role',
+    );
+  });
+
+  it("fails with SQLite's error on existing Auth tables that have no dev records", async () => {
+    const { migDir, dbPath, seedDevAuth } = await createDevAuthCase();
+    await writeMigration(migDir, '001_messages.sql', MESSAGES_SQL);
+    await runMigrations(migDir, dbPath);
+    await seedDevAuth();
+    // Auth tables that an older Void created have no records.
+    using db = new DatabaseSync(dbPath);
+    db.exec('DROP TABLE IF EXISTS _void_auth_dev_objects');
+    await writeMigration(migDir, '002_auth.sql', DRIZZLE_AUTH_SQL);
+
+    await expect(runMigrations(migDir, dbPath)).rejects.toThrow(
+      /^migration 002_auth\.sql failed: table `\w+` already exists$/,
+    );
   });
 });

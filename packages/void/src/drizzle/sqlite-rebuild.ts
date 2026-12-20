@@ -7,7 +7,7 @@ import {
 } from '../migrations/sqlite-validation.ts';
 import {
   dropSqliteTrigger,
-  indexedTable,
+  parseCreateIndex,
   quoteSqliteIdentifier,
   readSqliteTriggers,
   tablesChangedBy,
@@ -163,7 +163,7 @@ export function keepRowsThroughRebuilds(
       // Rows may reference a unique column, which needs its index back before they do.
       const indexes = generated
         .slice(position)
-        .filter((later) => referencing.length > 0 && indexedTable(later) === table);
+        .filter((later) => referencing.length > 0 && parseCreateIndex(later)?.table === table);
       restore.unshift(...indexes);
       for (const index of indexes) {
         indexed.add(index);
