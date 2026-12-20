@@ -189,10 +189,11 @@ type RouteQueryOptions<P, Options = RouteQueryOptionsForPath<P>> = [
 type RequiredQueryKeys<T> = {
   [K in keyof T]-?: Record<never, never> extends Pick<T, K> ? never : K;
 }[keyof T];
+// Keep required keys as never so a variable or spread cannot supply them as defaults.
 type OptionalQueryKeys<T> = Exclude<keyof T, RequiredQueryKeys<T>>;
 type QueryDefaultsOf<T> = [OptionalQueryKeys<T>] extends [never]
   ? undefined
-  : Partial<Pick<T, OptionalQueryKeys<T>>>;
+  : { [K in keyof T]?: Record<never, never> extends Pick<T, K> ? T[K] : never };
 
 export type RouteOptions<P extends RoutePath> = {
   hash?: string | undefined;

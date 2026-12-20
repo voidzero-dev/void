@@ -765,6 +765,11 @@ it('types functional query updates and explicit query defaults', async () => {
       "routeUrl('/orders', { query: { status: 'open' }, queryDefaults: { status: 'open' } });",
       '// @ts-expect-error query defaults cannot remove a required key',
       "router.visit({ pathname: '/orders', query: { status: 'open' }, queryDefaults: { status: 'open' } });",
+      "const defaults = { status: 'open', page: 1 } as const;",
+      '// @ts-expect-error a shared defaults object cannot remove status either',
+      "routeUrl('/orders', { query: defaults, queryDefaults: defaults });",
+      '// @ts-expect-error spreading defaults into a visit must also preserve status',
+      "router.visit({ pathname: '/orders', query: () => defaults, queryDefaults: { ...defaults } });",
       '// @ts-expect-error routeUrl does not accept a query updater',
       "routeUrl('/orders', { query: (previous: { status: 'open' }) => previous });",
     ].join('\n'),
@@ -782,6 +787,23 @@ it('rejects a query updater for destinations with different schemas', async () =
       "declare const path: '/a' | '/b';",
       '// @ts-expect-error narrow the destination before passing a query updater',
       "router.visit({ pathname: path, query: (previous: { q: string }) => ({ ...previous, debug: '1' }) });",
+    ].join('\n'),
+  });
+  expectClean(result, result);
+});
+
+it('preserves required query keys when the schema also accepts arbitrary keys', async () => {
+  const result = await typecheck([page('/orders', 'orders.server.ts')], {
+    'pages/orders.server.ts': pageWithSchema(
+      '{ status: string; page?: number; [key: string]: unknown }',
+      '{ status: string; page: number }',
+    ),
+    'check.ts': [
+      "import { routeUrl } from 'void/routes';",
+      "const query = { status: 'paid', page: 1 };",
+      "routeUrl('/orders', { query, queryDefaults: { page: 1, sort: 'newest' } });",
+      '// @ts-expect-error the index signature does not make status optional',
+      "routeUrl('/orders', { query, queryDefaults: { status: 'paid', page: 1 } });",
     ].join('\n'),
   });
   expectClean(result, result);

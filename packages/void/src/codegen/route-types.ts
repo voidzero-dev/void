@@ -325,10 +325,11 @@ export function generateRouteTypes(
     // Links shared by two environments can use only keys accepted by both. A
     // required key missing from one schema makes the pair incompatible.
     '  type RequiredQueryKeys<T> = { [K in keyof T]-?: {} extends Pick<T, K> ? never : K }[keyof T];',
+    // Keep required keys as never so a variable or spread cannot supply them as defaults.
     '  type OptionalQueryKeys<T> = Exclude<keyof T, RequiredQueryKeys<T>>;',
     '  type QueryDefaultsOf<T> = [OptionalQueryKeys<T>] extends [never]',
     '    ? undefined',
-    '    : Partial<Pick<T, OptionalQueryKeys<T>>>;',
+    '    : { [K in keyof T]?: {} extends Pick<T, K> ? T[K] : never };',
     '  type SharedPageQueryFields<A, B, K extends keyof A & keyof B = keyof A & keyof B> =',
     '    [Exclude<RequiredQueryKeys<A>, keyof B> | Exclude<RequiredQueryKeys<B>, keyof A>] extends [never]',
     '      ? [K] extends [never] ? Record<string, never> : Pick<A & B, K> & { [Key in K]?: A[Key] & B[Key] }',

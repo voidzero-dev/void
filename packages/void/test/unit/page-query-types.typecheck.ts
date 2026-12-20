@@ -70,10 +70,10 @@ export function checkDestinationQuery(router: VoidRouter): void {
     query: { status: 'paid' },
     queryDefaults: { page: '1' },
   });
+  // @ts-expect-error query defaults cannot remove a required key
   void router.visit({
     pathname: '/typed-query-payments',
     query: { status: 'paid' },
-    // @ts-expect-error query defaults cannot remove a required key
     queryDefaults: { status: 'paid' },
   });
   routeUrl('/typed-query-payments', {
@@ -85,6 +85,9 @@ export function checkDestinationQuery(router: VoidRouter): void {
     // @ts-expect-error query defaults cannot remove a required key
     queryDefaults: { status: 'paid' },
   });
+  const defaults = { status: 'paid', page: 1 } as const;
+  // @ts-expect-error a shared defaults object cannot remove the required status
+  routeUrl('/typed-query-payments', { query: defaults, queryDefaults: defaults });
   routeUrl('/typed-query-payments', {
     // @ts-expect-error routeUrl keeps accepting only query objects
     query: (previous: PageQuery<'/typed-query-payments'>) => ({ ...previous, status: 'paid' }),
