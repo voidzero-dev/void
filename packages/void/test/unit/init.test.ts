@@ -4020,7 +4020,7 @@ jobs:
         ([, title]) => title === 'Manual Analog config step',
       );
       for (const line of [
-        'Install `nitro-cloudflare-dev` as a dev dependency.',
+        'Install `nitro-cloudflare-dev` and `wrangler` as dev dependencies.',
         'preset: "cloudflare-module",',
         'modules: ["nitro-cloudflare-dev", "void/nitro"],',
         'cloudflareDev: { configPath: "./.void-wrangler.jsonc" },',

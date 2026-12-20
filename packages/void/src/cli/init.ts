@@ -2456,7 +2456,7 @@ function noteManualFrameworkConfigSetup(framework: DetectedFramework, root: stri
   if (framework.name === 'analog') {
     note(
       `Detected Analog. Void init does not patch vite.config.* automatically.\n\n` +
-        `Install \`nitro-cloudflare-dev\` as a dev dependency. Add \`voidPlugin()\` to the Vite plugins, and the Cloudflare preset, \`void/nitro\` and the generated Cloudflare config to Analog's Nitro options:\n\n` +
+        `Install \`nitro-cloudflare-dev\` and \`wrangler\` as dev dependencies. Add \`voidPlugin()\` to the Vite plugins, and the Cloudflare preset, \`void/nitro\` and the generated Cloudflare config to Analog's Nitro options:\n\n` +
         `import analog from "@analogjs/platform";\n` +
         `import { voidPlugin } from "void";\n\n` +
         `export default defineConfig({\n` +
