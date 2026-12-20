@@ -53,6 +53,8 @@ type LoginContext = {
   nonce?: string;
   cliState?: string;
   codeChallenge?: string;
+  /** The CLI asked for every failure. Older ones understand only `signup_restricted`. */
+  returnErrors?: boolean;
   companyIdentity?: CompanyIdentity;
   actor?: AuthenticationActor;
   testId?: string;
@@ -78,7 +80,46 @@ function oidcProvider(configuration: PlatformLoginConfiguration): PlatformOidcPr
 }
 
 /** What is known about the login attempt when it failed. */
-type LoginAttemptDetails = { purpose?: string; connectionId?: string; redirectUri?: string };
+type LoginAttemptDetails = {
+  purpose?: string;
+  connectionId?: string;
+  redirectUri?: string;
+  /** Where the CLI that started this login waits for its outcome. */
+  cliCallback?: { url: URL; returnErrors: boolean };
+};
+
+/**
+ * What to tell the person, most important line first. Every line is this platform's own text, never
+ * a provider's response, so it can go on a page or back to the CLI.
+ */
+function loginFailureLines(
+  context: Context<ApiEnv>,
+  error: unknown,
+  attempt: LoginAttemptDetails,
+): [message: string, ...details: Array<string>] {
+  if (error instanceof LoginFailure) {
+    const hint = loginFailureHint(error.code);
+    return [
+      hint.message,
+      `Error code: ${error.code}`,
+      ...(hint.callback
+        ? [
+            `Callback URL: ${attempt.redirectUri ?? context.env.AUTH_REDIRECT_URI ?? new URL('/auth/callback', context.req.url).href}`,
+          ]
+        : []),
+    ];
+  }
+  if (error instanceof AuthenticationConfigurationError) {
+    // An email that matches an existing account is the one refusal a person can fix alone, by
+    // signing in the way they did before.
+    return [
+      error.code === 'identity_link_required'
+        ? 'This email belongs to an existing account. Sign in again with the GitHub or Google account you used before.'
+        : error.message,
+    ];
+  }
+  return ['Login could not be completed. Start a new login or check the provider configuration.'];
+}
 
 function authenticationError(
   context: Context<ApiEnv>,
@@ -97,6 +138,13 @@ function authenticationError(
     ...(attempt.purpose ? { purpose: attempt.purpose } : {}),
     ...(attempt.connectionId ? { connectionId: attempt.connectionId } : {}),
   });
+  const [message, ...details] = loginFailureLines(context, error, attempt);
+  const { cliCallback } = attempt;
+  if (cliCallback && (cliCallback.returnErrors || code === 'signup_restricted')) {
+    cliCallback.url.searchParams.set('error', code);
+    cliCallback.url.searchParams.set('error_description', [message, ...details].join('\n'));
+    return context.redirect(cliCallback.url.href);
+  }
   // The admin dashboard starts its logins from a browser page, so they always end on one.
   const browser = attempt.purpose === 'admin' || acceptsBrowserHtml(context);
   const adminRejection =
@@ -113,20 +161,14 @@ function authenticationError(
     return adminAccessRejected(context, adminRejection);
   }
   if (error instanceof LoginFailure) {
-    const hint = loginFailureHint(error.code);
     if (!browser) {
-      return apiError(context, 400, 'login_failed', hint.message, { code: error.code });
+      return apiError(context, 400, 'login_failed', message, { code: error.code });
     }
     const bootstrap = attempt.purpose === 'bootstrap';
     const groups = error.code === 'oidc_group_not_allowed';
-    return platformBrowserError(context, 'Login failed', hint.message, 400, {
+    return platformBrowserError(context, 'Login failed', message, 400, {
       details: [
-        `Error code: ${error.code}`,
-        ...(hint.callback
-          ? [
-              `Callback URL: ${attempt.redirectUri ?? context.env.AUTH_REDIRECT_URI ?? new URL('/auth/callback', context.req.url).href}`,
-            ]
-          : []),
+        ...details,
         ...(bootstrap
           ? [
               groups
@@ -145,33 +187,16 @@ function authenticationError(
   }
   if (error instanceof AuthenticationConfigurationError) {
     if (browser) {
-      // An email that matches an existing account is the one refusal a person can fix alone, by
-      // signing in the way they did before, so it gets its own page.
-      const [title, message] =
-        error.code === 'identity_link_required'
-          ? [
-              'This login is not linked',
-              'This email belongs to an existing account. Sign in again with the GitHub or Google account you used before.',
-            ]
-          : ['Login failed', error.message];
+      const title =
+        error.code === 'identity_link_required' ? 'This login is not linked' : 'Login failed';
       return platformBrowserError(context, title, message, error.status as ContentfulStatusCode);
     }
     return apiError(context, error.status as ContentfulStatusCode, error.code, error.message);
   }
   if (browser) {
-    return platformBrowserError(
-      context,
-      'Login failed',
-      'Login could not be completed. Start a new login or check the provider configuration.',
-      400,
-    );
+    return platformBrowserError(context, 'Login failed', message, 400);
   }
-  return apiError(
-    context,
-    400,
-    'login_failed',
-    'Login could not be completed. Start a new login or check the provider configuration.',
-  );
+  return apiError(context, 400, 'login_failed', message);
 }
 
 async function preserveLegacyLoginEffects(
@@ -517,6 +542,7 @@ export async function startPlatformLogin(
       }
       saved.cliState = cliState;
       saved.codeChallenge = challenge;
+      saved.returnErrors = context.req.query('return_errors') === '1';
     }
     const authorization = await authorizationFor(revision.configuration, redirectUri, state);
     saved.verifier = authorization.verifier;
@@ -582,6 +608,22 @@ export async function completePlatformLogin(context: Context<ApiEnv>): Promise<R
       connectionId: attempt.connection_id,
       redirectUri: saved.redirectUri,
     };
+    if (attempt.purpose === 'login') {
+      if (
+        !isAllowedRedirect(
+          saved.redirect,
+          context.env.DASHBOARD_URL,
+          context.env.PLATFORM_INSTALLATION_ID,
+          context.env.AUTH_REDIRECT_URI,
+        )
+      ) {
+        throw new Error('Login redirect no longer allowed');
+      }
+      const url = new URL(saved.redirect);
+      if (isLocalhostRedirect(url)) {
+        details.cliCallback = { url, returnErrors: saved.returnErrors === true };
+      }
+    }
     const currentCompany = context.get('companyIdentity');
     if (
       saved.companyIdentity?.issuer !== currentCompany?.issuer ||
@@ -856,16 +898,6 @@ export async function completePlatformLogin(context: Context<ApiEnv>): Promise<R
       path: '/auth/link',
       maxAge: FLOW_SECONDS,
     });
-    if (
-      !isAllowedRedirect(
-        saved.redirect,
-        context.env.DASHBOARD_URL,
-        context.env.PLATFORM_INSTALLATION_ID,
-        context.env.AUTH_REDIRECT_URI,
-      )
-    ) {
-      throw new Error('Login redirect no longer allowed');
-    }
     const redirect = new URL(saved.redirect);
     const code = crypto.randomUUID();
     if (
