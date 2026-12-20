@@ -156,9 +156,13 @@ beforeEach(async () => {
   );
 });
 
-async function start(provider = 'company') {
+/** Start a CLI login. A CLI that shows every failure in the terminal also sends `return_errors`. */
+async function start(provider = 'company', options: { returnErrors?: boolean } = {}) {
   const url = new URL('/auth/login', origin);
   url.searchParams.set('provider', provider);
+  if (options.returnErrors) {
+    url.searchParams.set('return_errors', '1');
+  }
   url.searchParams.set('redirect', 'http://localhost:3456/callback?state=cli-state');
   url.searchParams.set('code_challenge', await createCodeChallenge(verifier));
   url.searchParams.set('code_challenge_method', 'S256');
@@ -187,6 +191,14 @@ function callback(flow: { state: string; cookie: string }, accept = 'application
     }),
     env,
   );
+}
+
+/** What a failed login sent back to the CLI's callback. */
+function returnedFailure(response: Response) {
+  expect(response.status).toBe(302);
+  const location = new URL(response.headers.get('Location')!);
+  expect(location.origin + location.pathname).toBe('http://localhost:3456/callback');
+  return Object.fromEntries(location.searchParams);
 }
 
 function operator(path: string, body?: unknown) {
@@ -639,7 +651,9 @@ describe('configured platform login routes', () => {
     await env.db.update(platformAuthSettings).set({ admission: { mode: 'restricted' } });
     await putAllowlist(env.ROUTING, [entry]);
 
-    expect((await callback(await start())).status).toBe(403);
+    expect(returnedFailure(await callback(await start()))).toMatchObject({
+      error: 'signup_restricted',
+    });
     expect(await env.db.select().from(users)).toHaveLength(1);
   });
   it('refuses new accounts through a group-less OIDC login an older company policy trusts', async () => {
@@ -649,10 +663,11 @@ describe('configured platform login routes', () => {
       .set({ admission: { mode: 'company', connections: ['company'], access: false } });
 
     const refused = await callback(await start());
-    expect(refused.status).toBe(403);
-    expect(await refused.text()).toContain(
-      'Company signup through Company SSO needs a required group. An administrator can add one in its settings under Authentication.',
-    );
+    expect(returnedFailure(refused)).toMatchObject({
+      error: 'signup_restricted',
+      error_description:
+        'Company signup through Company SSO needs a required group. An administrator can add one in its settings under Authentication.',
+    });
     expect(await env.db.select().from(users)).toHaveLength(1);
 
     const existing = await createTestUser(env.db, 'existing-employee', 'oidc:company', 'employee');
@@ -1101,11 +1116,22 @@ describe('configured platform login routes', () => {
     expect(logged).not.toContain('test-github-client-secret');
     expect(logged).not.toContain('passed are incorrect');
 
-    const cli = await callback(await start('github'));
-    expect(cli.status).toBe(400);
-    expect(await cli.json()).toMatchObject({
+    const api = await callback(await start('github'));
+    expect(api.status).toBe(400);
+    expect(await api.json()).toMatchObject({
       error: 'login_failed',
       code: 'github_incorrect_client_credentials',
+    });
+
+    const cli = await callback(await start('github', { returnErrors: true }), 'text/html');
+    expect(returnedFailure(cli)).toEqual({
+      state: 'cli-state',
+      error: 'github_incorrect_client_credentials',
+      error_description: [
+        'GitHub rejected this platform’s client ID or client secret.',
+        'Error code: github_incorrect_client_credentials',
+        `Callback URL: ${origin}/auth/callback`,
+      ].join('\n'),
     });
 
     const denied = await start('github');
@@ -1285,8 +1311,221 @@ describe('configured platform login routes', () => {
     expect(callbackCount).toBe(1);
   });
 
+  describe('a failed login the CLI started', () => {
+    it('returns a restricted signup to the CLI with its state and the reason', async () => {
+      await env.db.update(platformAuthSettings).set({ admission: { mode: 'restricted' } });
+
+      const response = await callback(
+        await start('company', { returnErrors: true }),
+        'text/html,application/xhtml+xml',
+      );
+      expect(returnedFailure(response)).toEqual({
+        state: 'cli-state',
+        error: 'signup_restricted',
+        error_description: 'This identity is not approved to join the platform.',
+      });
+      expect(response.headers.get('Referrer-Policy')).toBe('no-referrer');
+      expect(await env.db.select().from(users)).toHaveLength(1);
+    });
+
+    it('returns a login method that changed and a failure without a known cause', async () => {
+      const changed = await start('company', { returnErrors: true });
+      await env.db
+        .update(platformLoginConnections)
+        .set({ enabled: false })
+        .where(eq(platformLoginConnections.id, 'company'));
+      expect(returnedFailure(await callback(changed, 'text/html'))).toMatchObject({
+        error: 'login_changed',
+        error_description: 'The login method changed. Start a new login.',
+      });
+
+      const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => {
+          throw new TypeError('connect ECONNREFUSED 10.0.0.1');
+        }),
+      );
+      const unexpected = await callback(await start('github', { returnErrors: true }), 'text/html');
+      expect(returnedFailure(unexpected)).toEqual({
+        state: 'cli-state',
+        error: 'unexpected',
+        error_description:
+          'Login could not be completed. Start a new login or check the provider configuration.',
+      });
+      errors.mockRestore();
+    });
+
+    it('tells the CLI how to sign in when the email belongs to an existing account', async () => {
+      const existing = await createTestUser(env.db, 'existing-employee', 'github', 'existing-id');
+      await env.db.update(users).set({ email: oidcEmail }).where(eq(users.id, existing.id));
+
+      const response = await callback(await start('company', { returnErrors: true }), 'text/html');
+      expect(returnedFailure(response)).toMatchObject({
+        error: 'identity_link_required',
+        error_description:
+          'This email belongs to an existing account. Sign in again with the GitHub or Google account you used before.',
+      });
+    });
+
+    it('keeps the page for an older CLI, except for the one failure it understands', async () => {
+      const denied = await start('github');
+      const page = await app.fetch(
+        new Request(`${origin}/auth/callback?error=access_denied&state=${denied.state}`, {
+          headers: { Cookie: denied.cookie, Accept: 'text/html' },
+        }),
+        env,
+      );
+      expect(page.status).toBe(400);
+      expect(await page.text()).toContain('Sign-in was cancelled or denied at the provider.');
+
+      await env.db.update(platformAuthSettings).set({ admission: { mode: 'restricted' } });
+      expect(returnedFailure(await callback(await start(), 'text/html'))).toMatchObject({
+        state: 'cli-state',
+        error: 'signup_restricted',
+      });
+    });
+
+    it('keeps the page for a dashboard login', async () => {
+      const dashboard = 'https://dashboard.example.com';
+      const previous = env.DASHBOARD_URL;
+      env.DASHBOARD_URL = dashboard;
+      try {
+        await env.db.update(platformAuthSettings).set({ admission: { mode: 'restricted' } });
+        const url = new URL('/auth/login', origin);
+        url.searchParams.set('provider', 'company');
+        url.searchParams.set('redirect', `${dashboard}/auth/callback`);
+        url.searchParams.set('return_errors', '1');
+        const started = await app.fetch(new Request(url), env);
+        authorization = new URL(started.headers.get('Location')!);
+        const response = await callback(
+          {
+            state: authorization.searchParams.get('state')!,
+            cookie: started.headers.get('Set-Cookie')!.split(';')[0],
+          },
+          'text/html',
+        );
+        expect(response.status).toBe(403);
+        expect(await response.text()).toContain(
+          'This identity is not approved to join the platform.',
+        );
+      } finally {
+        env.DASHBOARD_URL = previous;
+      }
+    });
+  });
+
+  describe('a login that fails before it reaches the provider', () => {
+    const cliRedirect = 'http://localhost:3456/callback?state=cli-state';
+
+    /** Open `/auth/login` in a browser, as a current CLI does unless `params` says otherwise. */
+    async function openLogin(params: Record<string, string>, bindings: TestEnv = env) {
+      const url = new URL('/auth/login', origin);
+      url.search = new URLSearchParams({
+        provider: 'company',
+        redirect: cliRedirect,
+        code_challenge: await createCodeChallenge(verifier),
+        code_challenge_method: 'S256',
+        return_errors: '1',
+        ...params,
+      }).toString();
+      return app.fetch(new Request(url, { headers: { Accept: 'text/html' } }), bindings);
+    }
+    async function disableCompany() {
+      await env.db
+        .update(platformLoginConnections)
+        .set({ enabled: false })
+        .where(eq(platformLoginConnections.id, 'company'));
+    }
+
+    it('returns an issuer whose discovery fails to the CLI', async () => {
+      // The mocked provider names its real issuer, so a different one never matches.
+      await stageLoginConfiguration(
+        env.db,
+        env,
+        {
+          id: 'wrong-issuer',
+          kind: 'oidc',
+          label: 'Wrong issuer',
+          clientId: 'client',
+          issuer: 'https://wrong.login-example.com',
+        },
+        'client-secret',
+        null,
+      );
+      await env.db
+        .update(platformLoginConnections)
+        .set({ enabled: true, active_revision: 1 })
+        .where(eq(platformLoginConnections.id, 'wrong-issuer'));
+
+      expect(returnedFailure(await openLogin({ provider: 'wrong-issuer' }))).toEqual({
+        state: 'cli-state',
+        error: 'oidc_discovery_failed',
+        error_description: [
+          'The issuer URL did not return a matching OpenID configuration. Check it exactly, including any trailing slash.',
+          'Error code: oidc_discovery_failed',
+        ].join('\n'),
+      });
+    });
+
+    it('returns a disabled login method to the CLI', async () => {
+      await disableCompany();
+      expect(returnedFailure(await openLogin({}))).toEqual({
+        state: 'cli-state',
+        error: 'provider_unavailable',
+        error_description: 'This login method is unavailable.',
+      });
+    });
+
+    it.each([
+      {
+        label: 'wait for administrator setup',
+        bindings: { PLATFORM_AUTH_SETUP_TOKEN: 'setup-token' },
+        failure: {
+          error: 'setup_pending',
+          error_description: 'Finish platform administrator setup first.',
+        },
+      },
+      {
+        label: 'cannot be imported',
+        bindings: { GITHUB_CLIENT_SECRET: '' },
+        failure: {
+          error: 'auth_configuration',
+          error_description:
+            'Configure the existing GitHub credentials before migrating login settings.',
+        },
+      },
+    ])('returns login settings that $label to the CLI', async ({ bindings, failure }) => {
+      await env.db.delete(platformAuthSettings);
+      expect(returnedFailure(await openLogin({}, { ...env, ...bindings }))).toEqual({
+        state: 'cli-state',
+        ...failure,
+      });
+    });
+
+    it.each<{ label: string; params: Record<string, string>; status: number }>([
+      { label: 'an older CLI', params: { return_errors: '' }, status: 404 },
+      {
+        label: 'a dashboard login',
+        params: { redirect: 'https://dash.void.cloud/auth/callback' },
+        status: 404,
+      },
+      {
+        label: 'a redirect that is not allowed',
+        params: { redirect: 'https://attacker.example/callback?state=cli-state' },
+        status: 400,
+      },
+    ])('keeps the page for $label', async ({ params, status }) => {
+      await disableCompany();
+      const response = await openLogin(params);
+      expect(response.status).toBe(status);
+      expect(response.headers.get('Location')).toBeNull();
+      expect(await response.text()).toContain('Login failed');
+    });
+  });
+
   it('does not consume a legitimate flow when another browser sends its state', async () => {
-    const flow = await start();
+    const flow = await start('company', { returnErrors: true });
     expect((await callback({ ...flow, cookie: 'void_platform_auth=another-browser' })).status).toBe(
       400,
     );
