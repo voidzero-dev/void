@@ -263,7 +263,7 @@ afterAll(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
-async function start(appCallUsers: 'existing' | 'create' | 'omitted'): Promise<TestApp> {
+async function start(appCallUsers: string): Promise<TestApp> {
   return await createTestApp({
     root,
     vars: { ACCESS_TEAM_DOMAIN: team, APP_CALL_USERS: appCallUsers },
@@ -674,6 +674,14 @@ describe('appCallUsers on a built Worker', () => {
     const again = await app.fetch('/api/notifications', { caller: dashboard(STRANGER) });
     expect((await reportFrom(again, app)).user).toBe(STRANGER);
     expect(await usersWithEmail(app, STRANGER)).toHaveLength(1);
+  });
+
+  it.each(['existing ', 'false', ''])('refuses %j, and creates nobody', async (value) => {
+    await using app = await start(value);
+    await expect(app.fetch('/api/notifications', { caller: dashboard(STRANGER) })).rejects.toThrow(
+      "appCallUsers must be 'existing' or 'create', or left out",
+    );
+    expect(await usersWithEmail(app, STRANGER)).toEqual([]);
   });
 
   it("'create' gives a call with no person no user", async () => {

@@ -136,12 +136,12 @@ export default defineAuth(({ defaults }) => ({
 }));
 ```
 
-| Option         | Type                               | Description                                                                                                                                                                                  |
-| -------------- | ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `teamDomain`   | `string`                           | Your Zero Trust team domain, an `https` origin with no path. Anything else throws when auth starts.                                                                                          |
-| `audience`     | `string \| ReadonlyArray<string>`  | The AUD tag of the Access application, or several. A token must carry one. When it's empty, nobody can sign in.                                                                              |
-| `devUser`      | `{ email: string; name?: string }` | Optional. Signed in on `void dev` when a request has no Access token. Production builds ignore it.                                                                                           |
-| `appCallUsers` | `'existing' \| 'create'`           | Optional. Whether a [call from another app](../../guide/calling-another-app.md#local-users-in-the-called-app) gets a local user for its person. Omitted, `getUser()` is `null` on app calls. |
+| Option         | Type                               | Description                                                                                                                                                                                                          |
+| -------------- | ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `teamDomain`   | `string`                           | Your Zero Trust team domain, an `https` origin with no path. Anything else throws when auth starts.                                                                                                                  |
+| `audience`     | `string \| ReadonlyArray<string>`  | The AUD tag of the Access application, or several. A token must carry one. When it's empty, nobody can sign in.                                                                                                      |
+| `devUser`      | `{ email: string; name?: string }` | Optional. Signed in on `void dev` when a request has no Access token. Production builds ignore it.                                                                                                                   |
+| `appCallUsers` | `'existing' \| 'create'`           | Optional. Whether a [call from another app](../../guide/calling-another-app.md#local-users-in-the-called-app) gets a local user for its person. Omitted, `getUser()` is `null` on app calls. Any other value throws. |
 
 The app serves only the `get-session` and `sign-out` auth endpoints while the plugin is active.
 

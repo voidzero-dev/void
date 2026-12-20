@@ -70,6 +70,13 @@ function createPlugin(
  * The app serves only Better Auth's `get-session` and `sign-out` endpoints.
  */
 export function cloudflareAccess(options: CloudflareAccessOptions): BetterAuthPlugin {
+  const { appCallUsers } = options;
+  // Often from an environment variable, which the type can't check.
+  if (appCallUsers !== undefined && appCallUsers !== 'existing' && appCallUsers !== 'create') {
+    throw new Error(
+      `cloudflareAccess: appCallUsers must be 'existing' or 'create', or left out. It is ${JSON.stringify(appCallUsers)}.`,
+    );
+  }
   const verify = resolveIdentitySource(options);
   // The person this app verified itself goes with its own app calls on a native deploy.
   const source: AccessIdentitySource = async (headers) => {
