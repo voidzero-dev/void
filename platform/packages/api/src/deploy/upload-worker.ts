@@ -91,6 +91,7 @@ import type {
 import { buildSandboxUploadBindings } from './durable-bindings.ts';
 import { assertDeploymentCanProceed } from './guards.ts';
 import { isCfAssetPlainText } from './migrations.ts';
+import { rateLimitUploadBindings } from './rate-limits.ts';
 import {
   DEFAULT_TAIL_SERVICE_NAME,
   CF_RETRY,
@@ -646,6 +647,7 @@ export async function uploadDeploymentWorker(input: {
     ...(manifest.bindings.versionMetadata
       ? [{ name: manifest.bindings.versionMetadata, type: 'version_metadata' as const }]
       : []),
+    ...rateLimitUploadBindings(projectId, manifest.bindings.rateLimits),
   ];
 
   if (!manifest.compatibilityDate) {

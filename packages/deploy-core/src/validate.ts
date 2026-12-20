@@ -1,4 +1,5 @@
 import { FLAGS_BINDING, isWorkerManifestWithFlags } from './flags.ts';
+import type { RateLimitManifestBinding } from './index.ts';
 import { isRecord } from './is-record.ts';
 import {
   AI_SEARCH_MANIFEST_VERSION,
@@ -7,6 +8,7 @@ import {
   DURABLE_OBJECTS_MANIFEST_VERSION,
   FLAGS_MANIFEST_VERSION,
   IMAGES_MANIFEST_VERSION,
+  RATE_LIMITS_MANIFEST_VERSION,
   WORKER_SETTINGS_MANIFEST_VERSION,
   WORKFLOWS_MANIFEST_VERSION,
   STORAGE_MANIFEST_VERSION,
@@ -269,6 +271,29 @@ export function validateManifestShape(manifest: unknown): string | null {
     const lowercase = names.map((name) => name.toLowerCase());
     if (new Set(lowercase).size !== names.length) {
       return 'invalid manifest shape: bindings.artifacts names must differ by more than case, because each gets its own lowercase Artifacts namespace';
+    }
+  }
+
+  if (bindings.rateLimits !== undefined) {
+    const limiters = bindings.rateLimits;
+    if (version < RATE_LIMITS_MANIFEST_VERSION) {
+      return `invalid manifest shape: bindings.rateLimits requires manifest version ${RATE_LIMITS_MANIFEST_VERSION} or later`;
+    }
+    if (
+      !Array.isArray(limiters) ||
+      limiters.length === 0 ||
+      !limiters.every(isRateLimitManifestBinding)
+    ) {
+      return 'invalid manifest shape: bindings.rateLimits must be a non-empty array of { name, namespace_id, simple: { limit, period }, scope }, with a valid binding name, a whole limit above 0, a period of 10 or 60, and "global" as the only scope';
+    }
+    const names = limiters.map(({ name }) => name);
+    const others = otherBindingNames(manifest, { ...bindings, rateLimits: undefined });
+    const durable = isRecord(manifest.durableObjects) ? manifest.durableObjects.bindings : [];
+    for (const binding of Array.isArray(durable) ? durable : []) {
+      others.add(isRecord(binding) ? binding.bindingName : undefined);
+    }
+    if (new Set(names).size !== names.length || names.some((name) => others.has(name))) {
+      return 'invalid manifest shape: bindings.rateLimits names must be unique among bindings and vars';
     }
   }
 
@@ -842,6 +867,25 @@ function isApplicationBindingName(name: string): boolean {
   );
 }
 
+const RATE_LIMIT_FIELDS: ReadonlySet<string> = new Set(['name', 'namespace_id', 'simple', 'scope']);
+
+/** Refuses fields it doesn't know, so an option Cloudflare adds later is never dropped silently. */
+function isRateLimitManifestBinding(value: unknown): value is RateLimitManifestBinding {
+  return (
+    isRecord(value) &&
+    Object.keys(value).every((key) => RATE_LIMIT_FIELDS.has(key)) &&
+    typeof value.name === 'string' &&
+    isApplicationBindingName(value.name) &&
+    typeof value.namespace_id === 'string' &&
+    isRecord(value.simple) &&
+    Object.keys(value.simple).every((key) => key === 'limit' || key === 'period') &&
+    Number.isInteger(value.simple.limit) &&
+    Number(value.simple.limit) > 0 &&
+    (value.simple.period === 10 || value.simple.period === 60) &&
+    (value.scope === undefined || value.scope === 'global')
+  );
+}
+
 /** Every application binding and var name other than custom Durable Objects. */
 function otherBindingNames(
   // oxlint-disable-next-line quality/no-unsafe-dictionary-type -- Reads untrusted manifest fields before their shape is validated.
@@ -853,7 +897,8 @@ function otherBindingNames(
   return new Set([
     ...Object.values(bindings)
       .filter((value): value is Array<unknown> => Array.isArray(value))
-      .flat(),
+      .flat()
+      .map((entry) => (isRecord(entry) ? entry.name : entry)),
     ...[
       bindings.browser,
       bindings.images,

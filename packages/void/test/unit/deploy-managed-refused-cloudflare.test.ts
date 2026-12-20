@@ -498,6 +498,12 @@ describe('managed `void deploy` with cloudflare settings it cannot honor', () =>
       { ai_search_namespaces: [{ binding: 'SEARCH', namespace: 'chat' }] },
       'cloudflare.ai_search_namespaces binding SEARCH',
     ],
+    [
+      {
+        ratelimits: [{ name: 'LIMITER', namespace_id: '1001', simple: { limit: 10, period: 60 } }],
+      },
+      'cloudflare.ratelimits binding LIMITER',
+    ],
     [{ browser: { binding: 'BROWSER' } }, 'cloudflare.browser binding BROWSER'],
     [{ ai: { binding: 'AI' } }, 'cloudflare.ai binding AI'],
     [{ version_metadata: { binding: 'VERSION' } }, 'cloudflare.version_metadata binding VERSION'],
