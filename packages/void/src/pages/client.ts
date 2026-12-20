@@ -909,10 +909,13 @@ export async function createVoidRouter<Component = unknown>(
     }
   }
 
-  /** Asks, and puts the address back when they stay. */
-  async function askToLeave(): Promise<boolean> {
+  /** Asks, and puts the address back when the page stays. */
+  async function askToLeave(resource?: PageNavigationResource<Component>): Promise<boolean> {
     const answer = await confirmLeave();
-    if (answer === 'stay') {
+    // Without an answer, another visit that is running settles the address. If none is, only
+    // the component that asked went away.
+    const replaced = activeNavigation !== null && activeNavigation !== resource;
+    if (answer === 'stay' || (answer === 'dropped' && !replaced)) {
       await engine.returnToShownEntry();
     }
     return answer === 'leave';
@@ -968,16 +971,15 @@ export async function createVoidRouter<Component = unknown>(
         hasUnsavedChanges()
       ) {
         // An open question belongs to another visit, which also settles the address.
-        if (isConfirmingLeave() || !(await askToLeave())) {
+        if (isConfirmingLeave() || !(await askToLeave(resource))) {
           resource.dispose();
           return undefined;
         }
         // Other visits and the app can move the address bar while the question is open, so
         // where it is now decides how this one ends.
         const { entry } = resource;
-        if (entry && !engine.isOnEntry(entry)) {
+        if (entry && engine.moveToEntry(entry, resource.url)) {
           resource.dispose();
-          engine.moveToEntry(entry, resource.url);
           return undefined;
         }
         if (activeNavigation !== resource) {

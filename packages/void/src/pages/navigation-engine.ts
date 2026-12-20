@@ -287,13 +287,11 @@ export type PageNavigationEngine<Component = unknown> = {
   setTraversalGuard(guard: PageTraversalGuard): void;
   /** Returns the address bar to the page on screen, if Back or Forward moved it ahead. */
   returnToShownEntry(): Promise<void>;
-  /** Whether the address bar is on a visit's `entry`. */
-  isOnEntry(entry: HistoryEntryPosition): boolean;
   /**
-   * Moves the address bar to a visit's `entry`, whose page then loads without asking again.
-   * Visits `url` when the entry is gone.
+   * Moves the address bar to a visit's `entry`, whose page then loads without asking again, or
+   * visits `url` when the entry is gone. Returns false when the address bar is already there.
    */
-  moveToEntry(entry: HistoryEntryPosition, url: string): void;
+  moveToEntry(entry: HistoryEntryPosition, url: string): boolean;
   start(this: void): void;
   /** Called after the adapter commits the initial page DOM. */
   commitInitialRender(this: void): void;
@@ -2674,9 +2672,13 @@ export async function createPageNavigationEngine<Component>(
       }
     },
 
-    isOnEntry: (entry) => isSameEntry(currentHistoryEntry(), entry),
-
-    moveToEntry: (entry, url) => traversalGuard.leaveFor(entry, url),
+    moveToEntry(entry, url) {
+      if (isSameEntry(currentHistoryEntry(), entry)) {
+        return false;
+      }
+      traversalGuard.leaveFor(entry, url);
+      return true;
+    },
 
     commitInitialRender() {
       const saved = initialScroll;

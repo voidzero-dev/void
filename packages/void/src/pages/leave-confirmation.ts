@@ -22,7 +22,7 @@ export type LeaveGuard = {
 
 /**
  * How a visit's question ended. 'dropped' is no answer: a newer visit took the question over,
- * or the component that asked is gone, usually because another visit replaced its page.
+ * or the component that asked is gone, with its page or without it.
  */
 export type LeaveAnswer = 'leave' | 'stay' | 'dropped';
 
