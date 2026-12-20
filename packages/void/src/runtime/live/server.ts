@@ -77,7 +77,9 @@ export function createLiveDurableObject(): LiveDurableObjectClass {
         case '/relay-missed':
           return this.topic().missed(await request.json<{ streamId: string; topicKey: string }>());
         case '/summary':
-          return this.topic().summary(await request.json<{ streamId: string; topicKey: string }>());
+          return this.topic().summary(
+            await request.json<{ streamId: string; topicKey: string; checkLive?: boolean }>(),
+          );
         case '/publish': {
           const topic = this.topic();
           return topic.enqueue(async () => topic.publish(await request.json<PublishRequest>()));

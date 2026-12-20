@@ -242,6 +242,18 @@ export const POST = defineHandler((c) => {
 `,
 };
 
+/** The inbox deployed again with another `relay` in its stream, or none. */
+function inboxWithRelay(relay: string): Record<string, string> {
+  const live = inboxFiles['src/live.ts'];
+  const line = "  relay: { dashboard: { path: '/live', topics: ['presence', 'Person:*'] } },\n";
+  expect(live).toContain(line);
+  return {
+    ...inboxFiles,
+    'package.json': JSON.stringify({ name: 'inbox', type: 'module' }),
+    'src/live.ts': live.replace(line, relay),
+  };
+}
+
 const roots: Array<string> = [];
 
 async function build(name: string, files: Record<string, string>): Promise<string> {
@@ -520,6 +532,9 @@ describe('live subscriptions between two built apps', () => {
   /** When the relay `name` holds was last refused, if it was. */
   const refusedAt = async (name: string) =>
     (JSON.parse(await liveObject(name, 'relay')) as { refusedAt?: number } | null)?.refusedAt;
+  /** Replaces the inbox with a build of it, whose live objects keep their storage. */
+  let deployInbox: (root: string) => Promise<void>;
+  let inboxRoots: { current: string; local: string; moved: string };
   const route = (to: string) =>
     server
       .getWorker(ROUTER)
@@ -530,8 +545,13 @@ describe('live subscriptions between two built apps', () => {
     standInServer.listen(0, '127.0.0.1');
     await once(standInServer, 'listening');
     const standInUrl = `http://127.0.0.1:${(standInServer.address() as AddressInfo).port}`;
-    const [inboxRoot, dashboardRoot, rebuiltRoot] = await Promise.all([
+    const [inboxRoot, local, moved, dashboardRoot, rebuiltRoot] = await Promise.all([
       build('inbox', inboxFiles),
+      build('inbox-local', inboxWithRelay('')),
+      build(
+        'inbox-moved',
+        inboxWithRelay("  relay: { dashboard: { path: '/capped', topics: ['presence'] } },\n"),
+      ),
       build('dashboard', dashboardFiles(true)),
       // The dashboard rebuilt after the inbox was removed from the stream route's allowApps.
       build('dashboard-rebuilt', dashboardFiles(false)),
@@ -540,27 +560,32 @@ describe('live subscriptions between two built apps', () => {
     const rebuiltBuild = serve(rebuiltRoot);
     dashboardName = dashboardBuild.name;
     rebuiltName = rebuiltBuild.name;
-    const inbox = serve(inboxRoot, {
+    inboxRoots = { current: inboxRoot, local, moved };
+    const inboxEnv = {
       [appCallBindingName('dashboard')]: { type: 'worker', worker: ROUTER },
       // A platform Worker, whose tabs' requests carry dispatch's person grant.
       [ACCESS_IDENTITY_BINDING]: { type: 'text', value: '2' },
-    });
-    inboxName = inbox.name;
+    };
     server = createTestServer();
-    await server.update({
-      workers: [
-        { projectDir: inbox.projectDir },
-        { projectDir: dashboardBuild.projectDir },
-        { projectDir: rebuiltBuild.projectDir },
-        {
-          miniflareConfig: routerWorker(
-            { current: dashboardName, rebuilt: rebuiltName },
-            standInUrl,
-          ) as never,
-        },
-      ],
-    });
-    ({ url: inboxUrl } = await server.listen());
+    deployInbox = async (root) => {
+      const inbox = serve(root, inboxEnv);
+      inboxName = inbox.name;
+      await server.update({
+        workers: [
+          { projectDir: inbox.projectDir },
+          { projectDir: dashboardBuild.projectDir },
+          { projectDir: rebuiltBuild.projectDir },
+          {
+            miniflareConfig: routerWorker(
+              { current: dashboardName, rebuilt: rebuiltName },
+              standInUrl,
+            ) as never,
+          },
+        ],
+      });
+      ({ url: inboxUrl } = await server.listen());
+    };
+    await deployInbox(inboxRoot);
   }, 240_000);
 
   afterAll(async () => {
@@ -851,6 +876,32 @@ describe('live subscriptions between two built apps', () => {
     await waitFor(stats, (s) => s.open === 0, 'the upstream to close');
   }, 60_000);
 
+  it('waits out a refusal after the last tab leaves, then forgets it', async () => {
+    expect(await route('rebuilt')).toBe('rebuilt');
+    onTestFinished(() => route('current').then(() => {}));
+    const topic = 'dashboard:Person:refused-alone';
+    const name = await topicObject(topic);
+    const first = await openTab(inboxUrl.href, ALICE).subscribe(topic);
+    await waitFor(
+      () => refusedAt(name),
+      (at) => at !== undefined,
+      'the refusal',
+    );
+    await first.unsubscribe();
+    const { attempts } = await stats();
+    const again = await openTab(inboxUrl.href, ALICE).subscribe(topic);
+    await delay(1500);
+    // Only the tab's own record check reached the dashboard.
+    expect((await stats()).attempts).toBe(attempts + 1);
+    await again.unsubscribe();
+
+    // With no tab left and the 30 seconds over, the alarm clears it and schedules no other.
+    await liveObject(name, 'age-refusal', 30_000);
+    expect(await runAlarm(name)).toBe('alarm ran');
+    expect(await liveObject(name, 'relay')).toBe('null');
+    expect(await runAlarm(name)).toBe('no alarm');
+  }, 60_000);
+
   it('tries a refused relay again from its prune alarm once the refusal is 15 minutes old', async () => {
     expect(await route('rebuilt')).toBe('rebuilt');
     onTestFinished(() => route('current').then(() => {}));
@@ -1014,6 +1065,88 @@ describe('live subscriptions between two built apps', () => {
     expect(await runAlarm(root)).toBe('alarm ran');
     await waitFor(stats, (s) => s.open === 0, 'the relay to close');
   }, 60_000);
+
+  describe('after the inbox is deployed with another relay', () => {
+    const topic = 'dashboard:presence';
+
+    /** A tab that relays the topic, closed without unsubscribing, then `root` deployed. */
+    async function redeploy(root: string): Promise<string> {
+      await deployInbox(inboxRoots.current);
+      const tab = openTab(inboxUrl.href);
+      await tab.subscribe(topic);
+      await waitFor(stats, (s) => s.open === 1, 'the relay');
+      tab.client.close();
+      await deployInbox(root);
+      return await topicObject(topic);
+    }
+
+    afterAll(() => deployInbox(inboxRoots.current));
+
+    it('no longer relays a topic whose relay was removed', async () => {
+      const name = await redeploy(inboxRoots.local);
+      const { connects } = await stats();
+      const fresh = await openTab(inboxUrl.href).subscribe(topic);
+      expect(await runAlarm(name)).toBe('alarm ran');
+      await delay(1000);
+      expect(await publish('presence', { online: 9 })).toBe('published');
+      await delay(1000);
+      expect({ connects: (await stats()).connects, events: fresh.events }).toEqual({
+        connects,
+        events: [],
+      });
+      expect(await liveObject(name, 'relay')).toBe('null');
+      await fresh.unsubscribe();
+    }, 90_000);
+
+    it('opens no removed relay for the dead subscriptions of a large topic', async () => {
+      await deployInbox(inboxRoots.current);
+      // The 257th subscription opens a part, which the root asks about its subscribers.
+      const crowd = openTab(inboxUrl.href);
+      await Promise.all(
+        Array.from({ length: 256 }, (_, index) =>
+          crowd.client.subscribe({ id: `crowd-${index}`, topic, onEvent() {} }),
+        ),
+      );
+      const last = openTab(inboxUrl.href);
+      await last.subscribe(topic);
+      await waitFor(stats, (s) => s.open === 1, 'the relay');
+      crowd.client.close();
+      last.client.close();
+      await deployInbox(inboxRoots.local);
+      const name = await topicObject(topic);
+      const { connects } = await stats();
+      expect(await runAlarm(name)).toBe('alarm ran');
+      await delay(1500);
+      expect((await stats()).connects).toBe(connects);
+      expect(await liveObject(name, 'relay')).toBe('null');
+    }, 90_000);
+
+    it('relays the stream the new definition names', async () => {
+      const name = await redeploy(inboxRoots.moved);
+      const { connects } = await stats();
+      const fresh = await openTab(inboxUrl.href).subscribe(topic);
+      await waitFor(stats, (s) => s.open === 1, 'the relay of the other stream');
+      // What a restarted topic object would open the relay from.
+      expect(JSON.parse(await liveObject(name, 'relay'))).toMatchObject({
+        target: { path: '/capped' },
+      });
+      expect(await runAlarm(name)).toBe('alarm ran');
+      await delay(1000);
+      expect(await publish('presence', { from: 'live' })).toBe('published');
+      await dashboard('/capped?topic=presence', { method: 'PUT', body: '{"from":"capped"}' });
+      await waitFor(
+        () => fresh.events.length,
+        (n) => n > 0,
+        'an event',
+      );
+      await delay(1000);
+      expect({
+        connects: (await stats()).connects,
+        events: fresh.events.map((event) => event.data),
+      }).toEqual({ connects, events: [{ from: 'capped' }] });
+      await fresh.unsubscribe();
+    }, 90_000);
+  });
 
   it('relays a testLiveApp() publish to the tabs', async () => {
     expect(await route('stand-in')).toBe('stand-in');
