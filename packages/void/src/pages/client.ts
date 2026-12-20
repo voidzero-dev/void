@@ -974,9 +974,10 @@ export async function createVoidRouter<Component = unknown>(
         }
         // Other visits and the app can move the address bar while the question is open, so
         // where it is now decides how this one ends.
-        if (!engine.isOnEntry(resource)) {
+        const { entry } = resource;
+        if (entry && !engine.isOnEntry(entry)) {
           resource.dispose();
-          engine.moveToEntry(resource);
+          engine.moveToEntry(entry, resource.url);
           return undefined;
         }
         if (activeNavigation !== resource) {
