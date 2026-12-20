@@ -2915,7 +2915,7 @@ describe('createVoidRouter', () => {
     }
 
     describe('when the Void auth client changes the session', () => {
-      async function setup() {
+      async function setup(stored = new Map<string, string>(), signOutBeforeMount = false) {
         stubClientGlobals();
         const events = new EventTarget();
         Object.assign(window, {
@@ -2923,13 +2923,26 @@ describe('createVoidRouter', () => {
           removeEventListener: events.removeEventListener.bind(events),
           dispatchEvent: events.dispatchEvent.bind(events),
         });
+        const reload = vi.fn();
+        window.location.reload = reload;
+        Object.assign(window, {
+          localStorage: {
+            getItem: (key: string) => stored.get(key) ?? null,
+            setItem: (key: string, value: string) => stored.set(key, value),
+          },
+        });
         const pageRequests: Array<string> = [];
         vi.stubGlobal(
           'fetch',
           vi.fn(async (input: RequestInfo | URL) => {
             const url = new URL(input instanceof Request ? input.url : input, 'http://localhost');
             if (url.pathname.startsWith('/api/auth/')) {
-              return Response.json(url.pathname === '/api/auth/get-session' ? null : {});
+              if (url.pathname === '/api/auth/sign-in/email') {
+                return Response.json({ token: 'test-token', user: { id: 'other-user' } });
+              }
+              return Response.json(
+                url.pathname === '/api/auth/get-session' ? null : { success: true },
+              );
             }
             pageRequests.push(url.pathname);
             return noStorePageJson({ component: 'account', props: {} });
@@ -2937,13 +2950,95 @@ describe('createVoidRouter', () => {
         );
         const { createAuthClient } = await import('../../src/runtime/auth/client.ts');
         const auth = createAuthClient({ baseURL: 'http://localhost/api/auth' });
+        if (signOutBeforeMount) {
+          await auth.signOut();
+        }
         const { router } = await createTestRouter({
           components: { home: loadComponent, account: loadComponent },
           matchRoute: () => 'account',
           cacheVisitedPageData: true,
         });
-        return { auth, router, pageRequests };
+        return { auth, router, pageRequests, reload, stored, events };
       }
+
+      it.each(['sign-in', 'sign-out', 'revoke-sessions'])(
+        'signals %s without reloading the initiating tab',
+        async (action) => {
+          const tab = await setup();
+          if (action === 'sign-out') {
+            await tab.auth.signOut();
+          } else if (action === 'revoke-sessions') {
+            await tab.auth.revokeSessions();
+          } else {
+            await tab.auth.signIn.email({ email: 'b@example.com', password: 'password' });
+          }
+          const key = 'void:session-change';
+          const marker = tab.stored.get(key);
+          expect(marker).toBeTruthy();
+          expect(marker).not.toContain('test-token');
+          expect(marker).not.toContain('other-user');
+          tab.events.dispatchEvent(new Event('pageshow'));
+          expect(tab.reload).not.toHaveBeenCalled();
+        },
+      );
+
+      it('clears the cache and reloads once when another tab changes the session', async () => {
+        const { router, events, stored, reload, pageRequests } = await setup();
+        await router.prefetch('/account');
+        const key = 'void:session-change';
+        stored.set(key, 'next');
+        events.dispatchEvent(Object.assign(new Event('storage'), { key }));
+        expect(reload).toHaveBeenCalledOnce();
+        events.dispatchEvent(new Event('pageshow'));
+        expect(reload).toHaveBeenCalledOnce();
+        await router.visit('/account');
+        expect(pageRequests).toEqual(['/account', '/account']);
+      });
+
+      it('keeps the initiating tab when signing out before the router mounts', async () => {
+        const { reload, events } = await setup(new Map(), true);
+        events.dispatchEvent(new Event('pageshow'));
+        expect(reload).not.toHaveBeenCalled();
+      });
+
+      it('reloads if the session changed while loading the initial page', async () => {
+        const { reload } = await setup(new Map([['void:session-change', Date.now() + ':abc']]));
+        expect(reload).toHaveBeenCalledOnce();
+      });
+
+      it.each(['pageshow', 'visibilitychange'])(
+        'catches up once on %s after missing the storage event',
+        async (event) => {
+          const stored = new Map([['void:session-change', 'first']]);
+          const { events, reload } = await setup(stored);
+          events.dispatchEvent(new Event(event));
+          expect(reload).not.toHaveBeenCalled();
+          stored.set('void:session-change', 'next');
+          events.dispatchEvent(new Event(event));
+          events.dispatchEvent(new Event(event));
+          expect(reload).toHaveBeenCalledOnce();
+        },
+      );
+
+      it('does not reload other tabs on a session read or profile update', async () => {
+        const { auth, stored } = await setup();
+        await auth.getSession();
+        await auth.updateUser({ name: 'Changed' });
+        expect(stored.has('void:session-change')).toBe(false);
+      });
+
+      it('keeps same-tab invalidation working when storage is blocked', async () => {
+        const { auth, router, pageRequests } = await setup();
+        Object.defineProperty(window, 'localStorage', {
+          get() {
+            throw new Error('Blocked');
+          },
+        });
+        await router.prefetch('/account');
+        await auth.signOut();
+        await router.visit('/account');
+        expect(pageRequests).toEqual(['/account', '/account']);
+      });
 
       it('refetches a prefetched page after sign-out', async () => {
         const { auth, router, pageRequests } = await setup();
