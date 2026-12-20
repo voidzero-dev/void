@@ -65,6 +65,8 @@ function formPage(framework: PagesFramework): string {
     ];
     return `<button type="button" data-testid="${id}" ${event}=${vue ? `"${call}"` : `{() => ${call}}`}>${id}</button>`;
   };
+  const setPanel = (open: boolean) =>
+    vue || framework === 'svelte' ? `panel = ${open}` : `setPanel(${open})`;
   const buttons = [
     button('saved', `router.visit('/leave/done', { confirmLeave: false })`),
     button('refresh', 'router.refresh()'),
@@ -72,6 +74,8 @@ function formPage(framework: PagesFramework): string {
     button('restart', `router.visit('/leave', { preserveState: false })`),
     button('duplicate', `router.visit('/leave?duplicate', { method: 'POST' })`),
     button('panel', `router.visit('/leave?panel', { shallow: true })`),
+    button('open-panel', setPanel(true)),
+    button('close-panel', setPanel(false)),
     button('act', `action('/leave')`),
     button('visit-site', `router.visit('https://other.example/')`),
   ].join('\n      ');
@@ -85,12 +89,14 @@ function formPage(framework: PagesFramework): string {
     case 'react':
       return `import { Form, Link, action, useConfirmLeave, useForm, useRouter } from '@void/react';
 import { useState } from 'react';
+import Panel from './_Panel.tsx';
 import type { Props } from './index.server.ts';
 
 export default function LeavePage({ load }: Props) {
   const router = useRouter();
   const form = useForm('/leave', { draft: '' });
   const [note, setNote] = useState('');
+  const [panel, setPanel] = useState(false);
   const leaving = useConfirmLeave(form.hasChanges);
   const leavingNote = useConfirmLeave(note !== '');
   return (
@@ -108,6 +114,7 @@ export default function LeavePage({ load }: Props) {
       {leaving.asking && (
         <dialog id="question" ref={(dialog) => dialog?.showModal()} onClose={leaving.stay}>${dialogForm}</dialog>
       )}
+      {panel && <Panel />}
       {leavingNote.asking && <div id="note-question">${noteAnswers}</div>}
       <p id="notes">notes</p>
     </main>
@@ -118,10 +125,12 @@ export default function LeavePage({ load }: Props) {
       return `<script setup lang="ts">
 import { Form, Link, action, useConfirmLeave, useForm, useRouter } from '@void/vue';
 import { ref } from 'vue';
+import Panel from './_Panel.vue';
 defineProps<{ load: number }>();
 const router = useRouter();
 const form = useForm('/leave', { draft: '' });
 const note = ref('');
+const panel = ref(false);
 const leaving = useConfirmLeave(() => form.hasChanges);
 const leavingNote = useConfirmLeave(() => note.value !== '');
 </script>
@@ -135,6 +144,7 @@ const leavingNote = useConfirmLeave(() => note.value !== '');
       ${post}
       ${buttons}
     <dialog v-if="leaving.asking" id="question" :ref="(el) => (el as HTMLDialogElement | null)?.showModal()" @close="leaving.stay">${dialogForm}</dialog>
+    <Panel v-if="panel" />
     <div v-if="leavingNote.asking" id="note-question">${noteAnswers}</div>
     <p id="notes">notes</p>
   </main>
@@ -143,10 +153,12 @@ const leavingNote = useConfirmLeave(() => note.value !== '');
     case 'svelte':
       return `<script lang="ts">
   import { Form, Link, action, useConfirmLeave, useForm, useRouter } from '@void/svelte';
+  import Panel from './_Panel.svelte';
   let { load }: { load: number } = $props();
   const router = useRouter();
   const form = useForm('/leave', { draft: '' });
   let note = $state('');
+  let panel = $state(false);
   const leaving = useConfirmLeave(() => form.hasChanges);
   const leavingNote = useConfirmLeave(() => note !== '');
 </script>
@@ -159,6 +171,7 @@ const leavingNote = useConfirmLeave(() => note.value !== '');
       ${post}
       ${buttons}
   {#if leaving.asking}<dialog id="question" {@attach (dialog) => dialog.showModal()} onclose={leaving.stay}>${dialogForm}</dialog>{/if}
+  {#if panel}<Panel />{/if}
   {#if leavingNote.asking}<div id="note-question">${noteAnswers}</div>{/if}
   <p id="notes">notes</p>
 </main>
@@ -166,12 +179,14 @@ const leavingNote = useConfirmLeave(() => note.value !== '');
     case 'solid':
       return `import { Form, Link, action, useConfirmLeave, useForm, useRouter } from '@void/solid';
 import { Show, createSignal } from 'solid-js';
+import Panel from './_Panel.tsx';
 import type { Props } from './index.server.ts';
 
 export default function LeavePage(props: Props) {
   const router = useRouter();
   const form = useForm('/leave', { draft: '' });
   const [note, setNote] = createSignal('');
+  const [panel, setPanel] = createSignal(false);
   const leaving = useConfirmLeave(() => form.hasChanges);
   const leavingNote = useConfirmLeave(() => note() !== '');
   return (
@@ -189,12 +204,28 @@ export default function LeavePage(props: Props) {
       <Show when={leaving.asking}>
         <dialog id="question" ref={(dialog) => queueMicrotask(() => dialog.showModal())} onClose={leaving.stay}>${dialogForm}</dialog>
       </Show>
+      <Show when={panel()}><Panel /></Show>
       <Show when={leavingNote.asking}><div id="note-question">${noteAnswers}</div></Show>
       <p id="notes">notes</p>
     </main>
   );
 }
 `;
+  }
+}
+
+/** A part of the form page with changes of its own, which the page can close. */
+function panelComponent(framework: PagesFramework): string {
+  const hook = `import { useConfirmLeave } from '@void/${framework}';`;
+  switch (framework) {
+    case 'react':
+      return `${hook}\n\nexport default function Panel() {\n  const leaving = useConfirmLeave(true);\n  return leaving.asking && <p id="panel-question">Leave?</p>;\n}\n`;
+    case 'vue':
+      return `<script setup lang="ts">\n${hook}\nconst leaving = useConfirmLeave(() => true);\n</script>\n<template><p v-if="leaving.asking" id="panel-question">Leave?</p></template>\n`;
+    case 'svelte':
+      return `<script lang="ts">\n  ${hook}\n  const leaving = useConfirmLeave(() => true);\n</script>\n{#if leaving.asking}<p id="panel-question">Leave?</p>{/if}\n`;
+    case 'solid':
+      return `${hook}\nimport { Show } from 'solid-js';\n\nexport default function Panel() {\n  const leaving = useConfirmLeave(() => true);\n  return <Show when={leaving.asking}><p id="panel-question">Leave?</p></Show>;\n}\n`;
   }
 }
 
@@ -221,6 +252,7 @@ export async function writeConfirmLeaveFixture(
   await Promise.all([
     writeFile(join(dir, 'index.server.ts'), FORM_SERVER),
     writeFile(join(dir, `index.${extension}`), formPage(framework)),
+    writeFile(join(dir, `_Panel.${extension}`), panelComponent(framework)),
     writeFile(join(dir, 'done.server.ts'), DONE_SERVER),
     writeFile(join(dir, `done.${extension}`), plainPage(framework, 'done')),
     writeFile(join(dir, `other.${extension}`), plainPage(framework, 'other')),
@@ -547,6 +579,26 @@ export function registerConfirmLeaveTests({
         );
       },
     );
+
+    it('puts the address back when only the part that asked goes away', async () => {
+      await withForm(
+        async (page) => {
+          await page.locator('#draft').fill('');
+          await page.goBack();
+          await page.getByTestId('open-panel').click();
+          await page.waitForSelector('#panel-question');
+          await page.getByTestId('close-panel').click();
+          await page.waitForURL('**/leave');
+          expect(await page.locator('#draft').count()).toBe(1);
+
+          // Nothing is left to ask about, so the next Back goes through.
+          await page.goBack();
+          await page.waitForSelector('#done');
+          expect(path(page)).toBe('/leave/done?slow');
+        },
+        { from: '/leave/done?slow' },
+      );
+    });
 
     it.each(['done', 'refresh'])(
       'stays on a history entry the app added when %s asks',
