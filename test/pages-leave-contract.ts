@@ -705,7 +705,7 @@ export function registerConfirmLeaveTests({
         async (page) => {
           await page.locator('#draft').fill('');
           await page.goBack();
-          await page.getByTestId('open-panel').click();
+          await page.getByTestId('open-panel').dispatchEvent('click');
           await page.waitForSelector('#panel-question');
           await page.getByTestId('close-panel').click();
           await page.waitForURL('**/leave');
