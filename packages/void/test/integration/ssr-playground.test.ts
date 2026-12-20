@@ -1,7 +1,8 @@
 import type { ChildProcess } from 'node:child_process';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { getWorkerAssetsDir, getWorkerConfigPath } from '@cloudflare/build-output-utils';
+import type { Manifest } from 'vite';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import { execFileAsync } from '../../../../test/child-process.ts';
 import {
@@ -91,7 +92,59 @@ describe('playground/ssr build + preview', () => {
     await mkdir(join(fixture.root, 'public'), { recursive: true });
     await writeFile(join(fixture.root, 'public/favicon.ico'), 'icon');
     await writeFile(join(fixture.root, 'public/about'), 'shadow');
-    await execFileAsync('vp', ['run', 'build'], { cwd: fixture.root, stdio: 'pipe' });
+    await appendFile(join(fixture.root, 'src/main.client.tsx'), "\nimport './test.css';\n");
+    await writeFile(
+      join(fixture.root, 'src/test.css'),
+      `@font-face { font-family: Test; src: url("./test.woff2"); }
+body { background-image: url("./withdrawn.svg?no-inline"), url("./intact.svg"); }`,
+    );
+    await writeFile(join(fixture.root, 'src/test.woff2'), new Uint8Array(4097));
+    await writeFile(join(fixture.root, 'src/withdrawn.svg'), '<svg/>');
+    await writeFile(
+      join(fixture.root, 'src/intact.svg'),
+      `<svg xmlns="http://www.w3.org/2000/svg"><desc>${'x'.repeat(4096)}</desc></svg>`,
+    );
+    await writeFile(
+      join(fixture.root, 'late-output.config.ts'),
+      `
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { mergeConfig } from 'vite';
+import config from './vite.config.ts';
+
+export default mergeConfig(config, {
+  plugins: [{
+    name: 'late-output',
+    writeBundle: {
+      order: 'post',
+      handler() {
+        if (this.environment.name !== 'client') return;
+        const dir = this.environment.config.build.outDir;
+        const path = join(dir, '.vite/manifest.json');
+        const manifest = JSON.parse(readFileSync(path, 'utf8'));
+        const withdrawn = manifest['src/withdrawn.svg'].file;
+        if (!Object.values(manifest).some((entry) => entry.immutableFiles?.includes(withdrawn))) {
+          throw new Error('Expected the emitted SVG to have immutable provenance');
+        }
+        for (const entry of Object.values(manifest)) {
+          if (entry.immutableFiles) {
+            entry.immutableFiles = entry.immutableFiles.filter((file) => file !== withdrawn);
+          }
+        }
+        const late = 'assets/late-abcdefgh.svg';
+        writeFileSync(join(dir, late), '<svg/>');
+        manifest.late = { file: late, immutableFiles: [late] };
+        writeFileSync(path, JSON.stringify(manifest));
+      },
+    },
+  }],
+});
+`,
+    );
+    await execFileAsync('vp', ['build', '--config', 'late-output.config.ts'], {
+      cwd: fixture.root,
+      stdio: 'pipe',
+    });
 
     const server = await startServer((port) => {
       child = spawnFixtureServer(fixture.root, 'preview', port);
@@ -146,6 +199,33 @@ describe('playground/ssr build + preview', () => {
     const native = JSON.parse(await readFile(getWorkerConfigPath(nativeRoot), 'utf8'));
     expect(native.assets.runWorkerFirst).toEqual(runWorkerFirst);
     expect(await readFile(join(getWorkerAssetsDir(nativeRoot), '_headers'), 'utf8')).toBe(headers);
+  });
+
+  it('bypasses fingerprinted CSS, fonts and images with final manifest provenance', async () => {
+    const assetsDir = getWorkerAssetsDir(fixture.root);
+    const manifest = JSON.parse(
+      await readFile(join(assetsDir, '.vite/manifest.json'), 'utf8'),
+    ) as Manifest;
+    const files = [
+      manifest['src/main.client.tsx'].css![0],
+      manifest['src/test.woff2'].file,
+      manifest['src/intact.svg'].file,
+    ];
+    const config = JSON.parse(await readFile(getWorkerConfigPath(fixture.root), 'utf8'));
+    const headers = await readFile(join(assetsDir, '_headers'), 'utf8');
+    for (const file of files) {
+      expect.soft(config.assets.runWorkerFirst).toContain(`!/${file}`);
+      expect
+        .soft(headers)
+        .toContain(`/${file}\n  Cache-Control: public, max-age=31536000, immutable\n`);
+    }
+    for (const { file } of [manifest['src/withdrawn.svg'], manifest.late]) {
+      expect(config.assets.runWorkerFirst).not.toContain(`!/${file}`);
+      expect(headers).not.toContain(`/${file}\n`);
+    }
+    const missing = await fetch(`${PREVIEW_BASE}/assets/unlisted-abcdefgh.css`);
+    expect(missing.status).toBe(404);
+    expect(await missing.text()).toBe('Not Found');
   });
 
   it('preview serves the hashed client entry immutable with and without cookies', async () => {

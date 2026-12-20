@@ -345,6 +345,58 @@ export async function deleteR2Bucket(
   });
 }
 
+/** Cloudflare's code for deleting a bucket that holds objects or unfinished multipart uploads. */
+const R2_BUCKET_NOT_EMPTY = 10_008;
+/** Objects one Cloudflare call lists or deletes at most. */
+const R2_OBJECTS_PER_CALL = 1000;
+/** Lists and deletes one step makes, so a large bucket leaves API calls and time for other work. */
+const R2_PAGES_PER_STEP = 20;
+
+/**
+ * Deletes a project's files, then its bucket, in steps. Deleted files leave the list, so every
+ * step reads the first page and also finds files written since the last one. Returns `wait` when
+ * the list is empty but Cloudflare still refuses: the bucket holds an unfinished multipart upload.
+ * The REST API can't list or abort those; every bucket starts with a rule that aborts them after
+ * seven days.
+ */
+export async function deleteR2BucketStep(
+  accountId: string,
+  apiToken: string,
+  bucketName: string,
+): Promise<'done' | 'continue' | 'wait'> {
+  const objectsUrl = `${CF_API_BASE}/${accountId}/r2/buckets/${bucketName}/objects`;
+  for (let page = 0; page < R2_PAGES_PER_STEP; page++) {
+    let objects: ReadonlyArray<{ key: string }>;
+    try {
+      objects = await cfFetch<ReadonlyArray<{ key: string }>>(
+        `${objectsUrl}?per_page=${R2_OBJECTS_PER_CALL}`,
+        apiToken,
+      );
+    } catch (error) {
+      if (isCloudflareNotFound(error)) {
+        return 'done';
+      }
+      throw error;
+    }
+    if (objects.length === 0) {
+      try {
+        await deleteR2Bucket(accountId, apiToken, bucketName);
+      } catch (error) {
+        if (error instanceof CloudflareApiError && error.code === R2_BUCKET_NOT_EMPTY) {
+          return 'wait';
+        }
+        throw error;
+      }
+      return 'done';
+    }
+    await cfFetch<unknown>(objectsUrl, apiToken, {
+      method: 'DELETE',
+      body: JSON.stringify(objects.map(({ key }) => key)),
+    });
+  }
+  return 'continue';
+}
+
 // --- Queues ---
 
 export type QueueInfo = Readonly<{
