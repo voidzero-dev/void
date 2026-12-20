@@ -89,6 +89,9 @@ beforeAll(async () => {
     // `APP_CALL_USERS` picks `appCallUsers` per test app, so one build covers all three settings.
     'auth.ts': `import { defineAuth } from 'void/auth';
 import { cloudflareAccess } from 'void/auth/cloudflare-access';
+// A value only the deployed Worker has, which nothing sees when it's built or started.
+const deployed = (env) =>
+  typeof WebSocketPair === 'undefined' ? undefined : env.DEPLOYED_APP_CALL_USERS;
 export default defineAuth(({ defaults, env }) => ({
   ...defaults,
   // Tests read a reset link's token back from the verification table, as the email would carry it.
@@ -109,7 +112,8 @@ export default defineAuth(({ defaults, env }) => ({
     cloudflareAccess({
       teamDomain: String(env.ACCESS_TEAM_DOMAIN),
       audience: ${JSON.stringify(AUDIENCE)},
-      appCallUsers: env.APP_CALL_USERS === 'omitted' ? undefined : env.APP_CALL_USERS,
+      appCallUsers:
+        deployed(env) ?? (env.APP_CALL_USERS === 'omitted' ? undefined : env.APP_CALL_USERS),
     }),
   ],
 }));
@@ -676,9 +680,26 @@ describe('appCallUsers on a built Worker', () => {
     expect(await usersWithEmail(app, STRANGER)).toHaveLength(1);
   });
 
-  it.each(['existing ', 'false', ''])('refuses %j, and creates nobody', async (value) => {
-    await using app = await start(value);
-    await expect(app.fetch('/api/notifications', { caller: dashboard(STRANGER) })).rejects.toThrow(
+  // The value comes from the environment, so its type never sees these.
+  it.each(['existing ', 'false', ''])('fails to load auth.ts with %j', async (value) => {
+    await expect(start(value)).rejects.toThrow(
+      "appCallUsers must be 'existing' or 'create', or left out",
+    );
+  });
+
+  it('fails every request, and creates nobody, with a bad value only the deployed Worker has', async () => {
+    await using app = await createTestApp({
+      root,
+      vars: {
+        ACCESS_TEAM_DOMAIN: team,
+        APP_CALL_USERS: 'omitted',
+        DEPLOYED_APP_CALL_USERS: 'existing ',
+      },
+    });
+    const response = await app.fetch('/api/notifications', { caller: dashboard(STRANGER) });
+    await response.body?.cancel();
+    expect(response.status).toBe(500);
+    expect(JSON.stringify(app.logs)).toContain(
       "appCallUsers must be 'existing' or 'create', or left out",
     );
     expect(await usersWithEmail(app, STRANGER)).toEqual([]);
