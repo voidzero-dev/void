@@ -586,12 +586,15 @@ export function createRoutingRuntime(
       return async (c) => {
         const originalNotFound = c.notFound;
         const denyNotFound = () => notFound(c);
+        const restoreNotFound = replaceContextMethod(c, 'notFound', denyNotFound);
+        // The writable field now shadows Hono 5's getter until restoreNotFound runs.
+        const writable: { notFound: typeof originalNotFound } = c;
         const renderError = async (error: unknown) => {
           if (!(error instanceof Error)) {
             throw error;
           }
           c.error = error;
-          replaceContextMethod(c, 'notFound', originalNotFound);
+          writable.notFound = originalNotFound;
           try {
             const response = await onError(error, c);
             if (response.status === 404 && guardErrors.get(c) !== error && !originOf(c, response)) {
@@ -599,13 +602,13 @@ export function createRoutingRuntime(
             }
             c.res = response;
           } finally {
-            replaceContextMethod(c, 'notFound', denyNotFound);
+            writable.notFound = denyNotFound;
           }
         };
         const run = async (index: number): Promise<void> => {
           const entry = guards[index];
           if (!entry) {
-            replaceContextMethod(c, 'notFound', originalNotFound);
+            writable.notFound = originalNotFound;
             try {
               const result = await terminal(c);
               const response = c.finalized ? c.res : result;
@@ -616,7 +619,7 @@ export function createRoutingRuntime(
                 c.res = response;
               }
             } finally {
-              replaceContextMethod(c, 'notFound', denyNotFound);
+              writable.notFound = denyNotFound;
             }
             return;
           }
@@ -661,7 +664,6 @@ export function createRoutingRuntime(
             throw error;
           }
         };
-        const restoreNotFound = replaceContextMethod(c, 'notFound', denyNotFound);
         try {
           await run(0);
           guardErrors.delete(c);
