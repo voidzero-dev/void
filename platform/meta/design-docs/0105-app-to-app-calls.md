@@ -511,7 +511,7 @@ is off unless it opts in.
 - **`appCallUsers: 'create'`.** As `'existing'`, and when no user has that email, the call creates
   one, as that person's first browser visit with `cloudflareAccess()` would. The privacy cost: the
   callee gets an account and the verified identity of someone who never opened it. That is why it
-  takes an explicit opt-in.
+  takes an explicit opt-in, and any value but these two is an error.
 - **An existing account with an unverified email** (for example, one created with an email and
   password that was never confirmed) is never matched by an app call: `getUser()` is `null`, and
   `'create'` doesn't make a second account for that email. It moves to Access authentication only
@@ -651,6 +651,14 @@ export const live = defineLiveStream({
   have missed events. (Changed in review: a refusal first stopped the relay until any subscribe,
   which left stayed tabs stale indefinitely and let every page load retry.) The relay backs off only
   while the dashboard is unavailable or the stream dropped, and stops once its last tab leaves.
+- **What a topic relays is the stream's definition, not what it stored.** The definition reaches a
+  topic with each subscribe, and the newest one wins: without `relay`, or with another `path`, the
+  topic ends the old relay and forgets it. The stored row only lets a restarted topic object open the
+  relay again for tabs that stayed, and remembers a refusal for its 30 seconds even when every tab
+  leaves. A deploy ends every connection, so before a restarted topic opens a relay it checks that
+  its subscriptions, those in its parts included, are still connected. The alarm clears the row.
+  (Changed in review: a removed relay came back from its stored row, and closing the last tab reset
+  the 30 seconds.)
 - **Limits.** The dashboard's `void/live` limits apply. One stream takes at most 1,000 open app
   subscriptions and 1,000 open connections from one calling app; past either it refuses with
   `SUBSCRIPTION_LIMIT`, the connection at connect. A Durable Object per stream and calling app
@@ -746,6 +754,8 @@ which Workers Free includes:
   deployment or is suspended, or its Worker throws or exceeds its limits. It answers `refused`
   when the caller or route isn't listed, and when the callee's route gate refuses a call dispatch
   let through.
+- `callApp()` throws `unavailable` for any failure to deliver the call, such as a dev server that
+  isn't running. The caller's own cancellation stays its own error.
 - `not_configured` is thrown without a network call.
 - Calls work from `waitUntil()`. They carry the person within the 60-second grant, and go as the
   app alone after it. Each call is one subrequest for the caller.
@@ -787,6 +797,9 @@ account, or the inbox would start accepting that account's.
   once, at admission under the project lock, and stores the project ID beside it in the
   deployment's manifest. Upload, cutover, rollback and recovery use those IDs and never look a slug
   up again, so a rollback restores exactly the projects that deployment was deployed with.
+- **Queued deploys.** The queued operation keeps the IDs from admission. When the queue runs it, a
+  slug that no longer has its accepted project fails the deploy with `app_call_project_changed`,
+  whoever owns the name now, since nobody chose the new project for this deploy.
 - **Why the manifest.** The IDs belong to the deployment and travel with it. A column would need a
   migration for the same result.
 - **On the next deploy.** The deploy fails with `app_call_project_changed` when a slug now names a

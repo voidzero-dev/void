@@ -29,7 +29,7 @@ const DEFAULT_TIMEOUT_MS = 5000;
  * - `refused`: the callee doesn't list this app in `callers`, or the route's `allowApps` doesn't
  *   name it, or the call was too deep.
  * - `unavailable`: the platform is in maintenance, or the callee has no deployment, is suspended,
- *   threw or ran past its limits.
+ *   threw, ran past its limits or couldn't be reached, as when its dev server isn't running.
  * - `timeout`: the `signal` in `init` or the `Request` input's own timed out, or without one in
  *   `init`, the callee's headers took over 5 seconds.
  */
@@ -154,7 +154,13 @@ export async function sendAppCall(
     ) {
       throw new AppCallError('timeout', `callApp("${name}") timed out.`, { cause: error });
     }
-    throw error;
+    // The caller's own cancellation stays its own error.
+    if (signal.aborted) {
+      throw error;
+    }
+    throw new AppCallError('unavailable', `callApp("${name}"): the call couldn't be delivered.`, {
+      cause: error,
+    });
   }
   const code = response.headers.get(VoidHeader.AppError.name);
   if (isAppCallErrorCode(code)) {
