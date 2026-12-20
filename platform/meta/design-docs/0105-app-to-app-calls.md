@@ -655,8 +655,10 @@ export const live = defineLiveStream({
   topic with each subscribe, and the newest one wins: without `relay`, or with another `path`, the
   topic ends the old relay and forgets it. The stored row only lets a restarted topic object open the
   relay again for tabs that stayed, and remembers a refusal for its 30 seconds even when every tab
-  leaves. A deploy ends every connection, so before a restarted topic opens a relay it checks that
-  its subscriptions, those in its parts included, are still connected. The alarm clears the row.
+  leaves. A deploy ends every connection, so the alarm opens a relay again only once a connection of
+  one of the topic's subscriptions, those in its parts included, answers that it's open. A check that
+  fails doesn't count: the last tab may have left before a deploy that removed the relay. The alarm
+  clears the row.
   (Changed in review: a removed relay came back from its stored row, and closing the last tab reset
   the 30 seconds.)
 - **Limits.** The dashboard's `void/live` limits apply. One stream takes at most 1,000 open app
@@ -799,7 +801,8 @@ account, or the inbox would start accepting that account's.
   up again, so a rollback restores exactly the projects that deployment was deployed with.
 - **Queued deploys.** The queued operation keeps the IDs from admission. When the queue runs it, a
   slug that no longer has its accepted project fails the deploy with `app_call_project_changed`,
-  whoever owns the name now, since nobody chose the new project for this deploy.
+  whoever owns the name now, since nobody chose the new project for this deploy. A client's retry of
+  a deploy already accepted gets that deploy's receipt before anything is resolved again.
 - **Why the manifest.** The IDs belong to the deployment and travel with it. A column would need a
   migration for the same result.
 - **On the next deploy.** The deploy fails with `app_call_project_changed` when a slug now names a

@@ -140,7 +140,7 @@ function payload() {
   };
 }
 
-async function post(key = crypto.randomUUID(), body: unknown = payload(), jwt = user.jwt) {
+async function post(key: string = crypto.randomUUID(), body: unknown = payload(), jwt = user.jwt) {
   const response = await app.fetch(
     new Request(`https://api.test/projects/${project.id}/deploy`, {
       method: 'POST',
@@ -1250,7 +1250,7 @@ describe('durable execution claim and revocation', () => {
     type AppCallUpload = { bindings: Array<{ name: string; props?: unknown }> };
     const uploads: Array<AppCallUpload> = [];
 
-    async function admitAppCalls(): Promise<string> {
+    async function admitAppCalls(key: string = crypto.randomUUID()): Promise<string> {
       uploads.length = 0;
       queuedEnv.DISPATCH = {
         get: () => ({ fetch: async () => Response.json({ ready: true }) }),
@@ -1262,10 +1262,10 @@ describe('durable execution claim and revocation', () => {
           return cfSuccess({});
         },
       });
-      const response = await post(crypto.randomUUID(), {
+      const response = await post(key, {
         ...payload(),
         manifest: {
-          version: 12,
+          version: 14,
           assetManifestVersion: 2,
           bindings: {},
           type: 'void',
@@ -1304,6 +1304,21 @@ describe('durable execution claim and revocation', () => {
       const events = (await getDeploymentOperation(env.db, id))?.events.map(({ event }) => event);
       expect(JSON.stringify(events)).toContain('was deleted or replaced after this deploy');
     });
+
+    it.each(['before', 'after'])(
+      'returns the receipt of the same request once a project it names is gone, %s it ran',
+      async (when) => {
+        const inbox = await createTestProject(env.db, user.id, 'inbox-prod');
+        const key = crypto.randomUUID();
+        const id = await admitAppCalls(key);
+        if (when === 'after') {
+          await run(id);
+          expect(await env.db.select().from(deployments)).toMatchObject([{ id, status: 'live' }]);
+        }
+        await deleteProjectCascade(env.db, inbox.id);
+        expect(await admitAppCalls(key)).toBe(id);
+      },
+    );
 
     it('fails when a project it names was deleted before the queue ran it', async () => {
       const inbox = await createTestProject(env.db, user.id, 'inbox-prod');

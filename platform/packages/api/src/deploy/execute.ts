@@ -939,6 +939,20 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
         throw new Error(PROJECT_DELETING_ERROR_MESSAGE);
       }
       const lockedAccess = await requireActiveDeployAccess(tx, projectId, actor.id);
+      // Before anything that may have changed since the deploy was accepted, such as its limits or
+      // the projects it names: a retry gets the receipt of the deploy it already made.
+      if (stagedInput) {
+        const existing = await findDeploymentOperation(tx, projectId, actor.id, idempotencyKey);
+        if (existing) {
+          if (
+            existing.input_digest !== stagedInput.digest ||
+            existing.build_id !== (deployBuild ?? null)
+          ) {
+            throw new Error('deployment idempotency key was reused for different input');
+          }
+          return { receipt: existing.id } as const;
+        }
+      }
       if (usesFlags) {
         const secrets = await listProjectSecretNames(tx, projectId);
         const collision = secrets.find(({ name }) => name === FLAGS_BINDING);
@@ -1004,33 +1018,21 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
           owner: lockedAccess.owner,
         } as const;
       }
-      if (stagedInput) {
-        const existing = await findDeploymentOperation(tx, projectId, actor.id, idempotencyKey);
-        if (existing) {
-          if (
-            existing.input_digest !== stagedInput.digest ||
-            existing.build_id !== (deployBuild ?? null)
-          ) {
-            throw new Error('deployment idempotency key was reused for different input');
-          }
-          return { receipt: existing.id } as const;
-        }
-        if (workerInput) {
-          // One operation owns an uploaded prefix, and its input cleanup
-          // deletes it. A retry of the same deploy matched the key above.
-          const [claimed] = await tx
-            .select({ id: deploymentOperations.id })
-            .from(deploymentOperations)
-            .where(
-              and(
-                eq(deploymentOperations.project_id, projectId),
-                eq(deploymentOperations.input_prefix, stagedInput.prefix),
-              ),
-            )
-            .limit(1);
-          if (claimed) {
-            throw new Error(WORKER_UPLOAD_CLAIMED_MESSAGE);
-          }
+      if (stagedInput && workerInput) {
+        // One operation owns an uploaded prefix, and its input cleanup
+        // deletes it. A retry of the same deploy matched the key above.
+        const [claimed] = await tx
+          .select({ id: deploymentOperations.id })
+          .from(deploymentOperations)
+          .where(
+            and(
+              eq(deploymentOperations.project_id, projectId),
+              eq(deploymentOperations.input_prefix, stagedInput.prefix),
+            ),
+          )
+          .limit(1);
+        if (claimed) {
+          throw new Error(WORKER_UPLOAD_CLAIMED_MESSAGE);
         }
       }
       const [unfinishedOperation] = await tx
