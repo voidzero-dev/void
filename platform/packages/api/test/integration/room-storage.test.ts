@@ -16,7 +16,7 @@ import {
 } from 'vite-plus/test';
 import app from '../../src/index.ts';
 import { durableObjectWorkerName } from '../../src/provisioning/durable-objects.ts';
-import { deployments, projects, resources } from '../../src/schema.ts';
+import { deployments, projectCleanupJobs, projects, resources } from '../../src/schema.ts';
 import {
   clearTables,
   createTestProject,
@@ -242,6 +242,14 @@ async function createRoomProject() {
       expect(response.status, await response.clone().text()).toBe(200);
       expect(await activeId()).toBe(deploymentId);
     },
+    async deleteProject(): Promise<void> {
+      const response = await app.fetch(
+        new Request(`http://localhost/projects/${project.id}`, { method: 'DELETE', headers }),
+        env,
+        context,
+      );
+      expect(response.status, await response.clone().text()).toBe(200);
+    },
     /** The storage the script that serves the app binds for its room class. */
     async activeRoomStorage(): Promise<string | undefined> {
       const script = cf.state.hostScripts.get(`user-${project.slug}-${await activeId()}`)!;
@@ -429,7 +437,7 @@ describe('WebSocket room storage on managed deployments', () => {
   }, 60_000);
 
   it('starts rooms empty on the first deploy after a platform upgrade, then keeps them', async () => {
-    const { project, cf, publish, rollback, activeRoomStorage } = await createRoomProject();
+    const { project, cf, deploy, publish, rollback, activeRoomStorage } = await createRoomProject();
     const first = await publish('one');
     const host = await durableObjectWorkerName(project.id, 'ChatWs');
     // Make it a deployment of an earlier platform release, whose script held its own rooms.
@@ -462,6 +470,23 @@ describe('WebSocket room storage on managed deployments', () => {
       cf.state.hostScripts
         .get(host)!
         .bindings.find(({ name }) => name === '__VOID_DURABLE_DEPLOYMENT')!.text;
+
+    // A first deploy that fails after its rooms moved leaves the earlier deployment as it was.
+    const put = env.ROUTING.put.bind(env.ROUTING);
+    let failed = false;
+    vi.spyOn(env.ROUTING, 'put').mockImplementation(async (key, value, options) => {
+      if (key === project.slug && !failed) {
+        failed = true;
+        throw new Error('routing write failed');
+      }
+      return put(key, value, options);
+    });
+    expect(await deploy('failed', ['ChatWs'])).toContainEqual(
+      expect.objectContaining({ event: 'error' }),
+    );
+    expect(failed).toBe(true);
+    expect(await activeRoomStorage()).toBe('ns_before_upgrade');
+    expect(hostRelease()).toBe('');
 
     const second = await publish('two');
     const storage = await activeRoomStorage();
@@ -561,6 +586,50 @@ describe('WebSocket room storage on managed deployments', () => {
       await env.db.select().from(resources).where(eq(resources.project_id, project.id)),
     ).toEqual([]);
   });
+
+  it('deletes the room and live scripts with the project, also when a bucket is left to empty', async () => {
+    const { project, cf, publish, deleteProject } = await createRoomProject();
+    await publish('one');
+    await env.db.insert(resources).values({
+      id: 'res_room_bucket',
+      project_id: project.id,
+      type: 'r2',
+      cf_id: 'room-bucket',
+      binding_name: 'STORAGE',
+    });
+
+    await deleteProject();
+
+    expect([...cf.state.hostScripts.keys()]).toEqual([]);
+    expect(
+      await env.db.select().from(resources).where(eq(resources.project_id, project.id)),
+    ).toEqual([]);
+    // Only the bucket, which is emptied in steps, is left for the scheduled cleanup.
+    const jobs = await env.db
+      .select({ payload: projectCleanupJobs.payload })
+      .from(projectCleanupJobs);
+    expect(jobs).toEqual([{ payload: { type: 'r2', cfId: 'room-bucket' } }]);
+  });
+
+  it('deploys as many classes as a project can have, and refuses one more', async () => {
+    const { project, cf, deploy, publish } = await createRoomProject();
+    // The live stream is the 32nd class.
+    const rooms = Array.from({ length: 31 }, (_, index) => `Room${index}Ws`);
+    const hosts = () =>
+      [...cf.state.hostScripts.keys()].filter((name) => name.startsWith('void-do-'));
+    const full = await publish('full', rooms);
+    expect(hosts()).toHaveLength(32);
+
+    expect(await deploy('over', [...rooms, 'OneMoreWs'])).toContainEqual(
+      expect.objectContaining({
+        event: 'error',
+        message: expect.stringContaining('would have 33 Durable Object classes'),
+      }),
+    );
+    expect(hosts()).toHaveLength(32);
+    const [row] = await env.db.select().from(projects).where(eq(projects.id, project.id));
+    expect(row.active_deployment_id).toBe(full);
+  }, 60_000);
 
   it('refuses more classes than a project can have before it creates any', async () => {
     const { project, cf, deploy } = await createRoomProject();

@@ -3316,6 +3316,45 @@ describe('managed native Durable Objects', () => {
     },
   );
 
+  it('finishes a secret change on every class host when it is sent again', async () => {
+    const counter = { ...binding, bindingName: 'COUNTER', className: 'CounterDurableObject' };
+    await deploy('one', [binding, counter]);
+    const hosts = await Promise.all(
+      [binding, counter].map(({ className }) => durableObjectWorkerName(project.id, className)),
+    );
+    const updated = new Set<string>();
+    let failed = false;
+    const stubbed = globalThis.fetch;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = input instanceof Request ? input.url : String(input);
+      const host = hosts.find((name) => url.endsWith(`/scripts/${name}/secrets`));
+      if (host === hosts[1] && !failed) {
+        failed = true;
+        return Response.json({ success: false, errors: [] }, { status: 500 });
+      }
+      const response = await stubbed(input, init);
+      if (host && response.ok) {
+        updated.add(host);
+      }
+      return response;
+    });
+    const change = () =>
+      app.fetch(
+        new Request(`http://localhost/projects/${project.id}/secrets/API_KEY`, {
+          method: 'PUT',
+          headers: { Authorization: `Bearer ${user.jwt}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ value: 'changed' }),
+        }),
+        env,
+      );
+
+    const first = await change();
+    expect(first.status).toBe(502);
+    expect(await first.json()).toMatchObject({ error: 'secret_propagation_failed' });
+    expect((await change()).status).toBe(200);
+    expect([...updated].sort()).toEqual([...hosts].sort());
+  });
+
   it('stops when a class host that held storage is gone', async () => {
     const first = await deploy();
     provider.state.hostScripts.delete(await durableObjectWorkerName(project.id, binding.className));
