@@ -633,7 +633,9 @@ Add `prefetch` to a `Link` to load its page before the user clicks. This markup 
 
 The page loads on hover, press, keyboard focus, or touch. The next visit can use the cached data. Use `cacheFor` to choose how long to reuse it. If the page keeps its data in a client-side store, export a [client `prefetch`](./loaders.md#prefetching-client-data) to start those requests too.
 
-For an app-wide default, set `prefetch.defaultStrategy` in your [adapter plugin](../../reference/api/pages.md#prefetching). A link's own `prefetch` value overrides it. Prefer `'hover'` or `'click'`; `'mount'` and `'visible'` can load many pages in a long list.
+For an app-wide default, set `prefetch.defaultStrategy` in your adapter plugin. A link's own `prefetch` value overrides it.
+
+On a long list, Pages prefetches links using `'visible'` or `'mount'` one at a time. Combine `'visible'` with `'hover'` to give a link priority when someone hovers over it, focuses it, or presses it. Following a link starts navigation without waiting for other prefetches to finish.
 
 `Link` skips prefetching when the browser reports data saver or a 2G connection. Only Chromium-based browsers report these settings. See [Prefetching](../../reference/api/pages.md#prefetching) for all strategies and cache options.
 
@@ -780,6 +782,15 @@ A module in a group runs when the module that imports it runs, not as soon as th
 
 Void keeps stylesheets that load together in import order. For example, a component library can override a reset you import before it, and your own stylesheet can override the library. When your app also has island pages, Void separates the styles both entries use from those only one entry needs. This keeps the root layout’s styles off an island page that sets `layout = false` when no other island uses that layout.
 
+A page's own stylesheets load after the shared ones it imports, so a page can override a component's styles:
+
+```ts
+import { Card } from '../src/card'; // imports card.css, and another page uses it too
+import './pricing.css'; // overrides card.css
+```
+
+Import a page's own stylesheets last. In a build, they load after shared stylesheets even if you import them first, while the dev server follows your import order.
+
 The groups reach the root layout's imports when the build adds the layout as an entry, which happens when every page that isn't an island renders it. See [How the root layout loads](./layouts.md#how-the-root-layout-loads).
 
 A change to a shell module changes the whole shell file, not one small chunk. A deploy that only changes pages leaves the shell alone. If you deploy shell changes many times a day and would rather keep Rolldown's default splitting, set `codeSplitting` yourself. Void leaves the client output alone when your config sets `codeSplitting`, `advancedChunks` or `manualChunks`:
@@ -801,7 +812,9 @@ export default defineConfig({
 });
 ```
 
-To choose your own groups instead, list them. Void adds none of its own, and doesn't turn on `strictExecutionOrder` either. Set it yourself if your groups take what the root layout imports, so a throw there still shows your error page. Group stylesheets that load together to preserve their import order. If your app has multiple entries, keep their separate styles in separate groups.
+To choose your own groups instead, list them. Void adds none of its own, and doesn't turn on `strictExecutionOrder` either. Set it yourself if your groups take what the root layout imports, so a throw there still shows your error page. Set it too if pages share a stylesheet they import directly, such as `import '../src/theme.css'`. Without it, that stylesheet loads after the page's own.
+
+Group stylesheets that load together to preserve their import order. A group's stylesheets load before those of the files that import it. If you put a component library in a group of its own, a reset you import before the library then overrides it. If your app has multiple entries, keep their separate styles in separate groups.
 
 ```ts
 // vite.config.ts

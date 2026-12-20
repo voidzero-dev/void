@@ -1,3 +1,4 @@
+import { eq } from 'drizzle-orm';
 import {
   describe,
   it,
@@ -9,6 +10,7 @@ import {
   vi,
 } from 'vite-plus/test';
 import app from '../../src/index.ts';
+import { deployments, projects } from '../../src/schema.ts';
 import {
   setupEnv,
   teardownEnv,
@@ -17,6 +19,8 @@ import {
   createTestProject,
   createTestProjectSecret,
   mockCfApi,
+  readAllEvents,
+  skipOrphanSweepDelay,
 } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
 
@@ -280,5 +284,105 @@ describe('cloudflare Worker settings in managed deployments', () => {
     expect(JSON.parse(result.body).message).toMatch(
       /^The requested limits\.subRequests of 1000000 exceeds your plan maximum of \d+\.$/,
     );
+  });
+});
+
+describe('WebSocket migrations across managed deployments', () => {
+  /** Republishes one project and returns the upload metadata of its active script. */
+  async function createWebSocketProject() {
+    const user = await createTestUser(env.db);
+    const project = await createTestProject(env.db, user.id, 'socket-app');
+    const cf = mockCfApi();
+    skipOrphanSweepDelay();
+    async function activeDeploymentId() {
+      const [row] = await env.db.select().from(projects).where(eq(projects.id, project.id));
+      return row.active_deployment_id!;
+    }
+    async function publish(classNames: ReadonlyArray<string>) {
+      // The CLI leaves `websocket` out for an app without WebSocket routes.
+      const websocket = classNames.length > 0 && {
+        routes: classNames.map((className) => ({
+          pattern: `/${className.toLowerCase()}`,
+          filePath: `${className.toLowerCase()}.ws.ts`,
+          className,
+          mode: 'room',
+          hasAuthGate: false,
+        })),
+        classes: classNames,
+      };
+      const response = await app.fetch(
+        buildDeployRequest(project.id, user.jwt, {
+          version: 3,
+          bindings: {},
+          ...(websocket && { websocket }),
+        }),
+        env,
+      );
+      expect(await readAllEvents(response)).toContainEqual(
+        expect.objectContaining({ event: 'done' }),
+      );
+      const name = `user-${project.slug}-${await activeDeploymentId()}`;
+      const { metadata, bindings } = cf.state.hostScripts.get(name)!;
+      return {
+        name,
+        migrations: metadata.migrations,
+        objects: bindings.flatMap((binding) =>
+          binding.type === 'durable_object_namespace' ? [binding.class_name] : [],
+        ),
+      };
+    }
+    return { publish, activeDeploymentId };
+  }
+
+  it('names only the classes the uploaded script exports', async () => {
+    const { publish } = await createWebSocketProject();
+
+    const both = await publish(['Chat', 'Lobby']);
+    expect(both.objects).toEqual(['Chat', 'Lobby']);
+    expect(both.migrations).toEqual({
+      new_tag: 'ws-v1',
+      steps: [{ new_sqlite_classes: ['Chat', 'Lobby'] }],
+    });
+
+    const chatOnly = await publish(['Chat']);
+    expect(chatOnly.name).not.toBe(both.name);
+    expect(chatOnly.objects).toEqual(['Chat']);
+    expect(chatOnly.migrations).toEqual({
+      new_tag: 'ws-v1',
+      steps: [{ new_sqlite_classes: ['Chat'] }],
+    });
+
+    const none = await publish([]);
+    expect(none.objects).toEqual([]);
+    expect(none.migrations).toBeUndefined();
+  });
+
+  it('drops the history an earlier platform release stored', async () => {
+    const { publish, activeDeploymentId } = await createWebSocketProject();
+    await publish(['Chat']);
+    const id = await activeDeploymentId();
+    const [{ manifest }] = await env.db.select().from(deployments).where(eq(deployments.id, id));
+    const stored = JSON.parse(manifest!) as { websocket: object };
+    await env.db
+      .update(deployments)
+      .set({
+        manifest: JSON.stringify({
+          ...stored,
+          websocket: {
+            ...stored.websocket,
+            migrations: [
+              { tag: 'ws-v1', newClasses: ['Chat', 'Removed'] },
+              { tag: 'ws-v2', newSqliteClasses: ['AlsoRemoved'] },
+            ],
+          },
+        }),
+      })
+      .where(eq(deployments.id, id));
+
+    // The class set is unchanged, which is when the stored history used to be sent as it was.
+    expect((await publish(['Chat'])).migrations).toEqual({
+      new_tag: 'ws-v1',
+      steps: [{ new_sqlite_classes: ['Chat'] }],
+    });
   });
 });

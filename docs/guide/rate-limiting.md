@@ -48,7 +48,7 @@ export const POST = defineHandler(async (c) => {
 });
 ```
 
-Send the request 11 times within a minute. The last one returns `429`. The dev server counts too, so you can try it before you deploy.
+To check it, start the dev server and send the request 11 times. The last one returns `429`. The dev server starts a new count when the minute on the clock changes, so send them all within the same minute. A deployed app can let a few more through before it refuses, as [How exact it is](#accuracy) explains.
 
 Each `key` has its own count. Use the ID of a user, team or API key. Avoid IP addresses, because many people can share one.
 

@@ -690,10 +690,7 @@ export async function uploadDeploymentWorker(input: {
     logger.warn('worker_upload', 'missing_compatibility_date');
   }
   const assetConfig = manifest.assetConfig ?? { not_found_handling: 'none' };
-  const durableObjectMigrations = buildDurableObjectUploadMigrations(
-    manifest.websocket?.migrations,
-    manifest.live?.migrations,
-  );
+  const durableObjectMigrations = buildDurableObjectUploadMigrations(manifest);
   const tailServiceName = context.env.TAIL_SERVICE_NAME ?? DEFAULT_TAIL_SERVICE_NAME;
   const script: CloudflareWorkerScript = {
     mainModule: manifest.workerMain ?? DEFAULT_WORKER_MAIN_MODULE,

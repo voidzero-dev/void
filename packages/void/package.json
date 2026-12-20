@@ -427,6 +427,8 @@
     "@cloudflare/workers-auth": "catalog:",
     "@cloudflare/workers-types": "catalog:",
     "@cloudflare/workers-utils": "catalog:",
+    "@hono/bun": "catalog:",
+    "@hono/deno": "catalog:",
     "@napi-rs/keyring": "catalog:",
     "@void/deploy-cloudflare": "workspace:*",
     "@void/deploy-core": "workspace:*",
@@ -492,6 +494,7 @@
   },
   "peerDependencies": {
     "arktype": ">=2.0.0",
+    "hono": "catalog:",
     "valibot": ">=1.0.0-beta.7",
     "vite": "^8.4.2",
     "zod": "^3.25.0 || ^4.0.0"
@@ -531,6 +534,7 @@
   ],
   "manifestOnlyDependencies": [
     "@astrojs/cloudflare",
-    "vite-plus"
+    "vite-plus",
+    "wrangler"
   ]
 }

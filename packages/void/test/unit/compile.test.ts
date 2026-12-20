@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { compilePattern as sharedCompilePattern, matchPatternCaptures } from '@void/edge';
 import { Hono } from 'hono';
 import { serveStatic } from 'hono/serve-static';
-import { parseSync } from 'vite';
+import { normalizePath, parseSync } from 'vite';
 import { describe, expect, it } from 'vite-plus/test';
 import {
   compileRouteTable,
@@ -1226,19 +1226,17 @@ describe('compileNodeApp', () => {
     },
   );
 
-  it('generates bun app with hono/bun serveStatic', () => {
-    const code = compileNodeApp('bun', { precompress: false });
-    expect(code).toContain('import { serveStatic } from "hono/bun"');
-    expect(code).toContain('export default app');
-    expect(code).not.toContain('@hono/node-server');
-  });
-
-  it('generates deno app with hono/deno serveStatic', () => {
-    const code = compileNodeApp('deno', { precompress: false });
-    expect(code).toContain('import { serveStatic } from "hono/deno"');
-    expect(code).toContain('export default app');
-    expect(code).not.toContain('@hono/node-server');
-  });
+  // Hono 5 has no `hono/bun` or `hono/deno`, and an app does not install the adapters itself.
+  it.each(['bun', 'deno'] as const)(
+    'generates %s app with serveStatic from the adapter package Void installs',
+    (target) => {
+      const code = compileNodeApp(target, { precompress: false });
+      const adapter = normalizePath(fileURLToPath(import.meta.resolve(`@hono/${target}`)));
+      expect(code).toContain(`import { serveStatic } from ${JSON.stringify(adapter)};`);
+      expect(code).toContain('export default app');
+      expect(code).not.toContain('@hono/node-server');
+    },
+  );
 
   it('omits boot-time env validation when no envSchemaModule is provided', () => {
     const code = compileNodeApp('node', { precompress: false });
