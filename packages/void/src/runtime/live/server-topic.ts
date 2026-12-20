@@ -31,6 +31,8 @@ type PartSummary = {
   count: number;
   /** The bytes its longest subscription id adds to an encoded event. */
   idBytes: number;
+  /** Asked with `checkLive`: a connection of one of them just answered that it's open. */
+  connected?: boolean;
 };
 
 /** What the root knows about one of its parts. Only in memory: a restarted root asks again. */
@@ -203,10 +205,11 @@ export class LiveTopic {
     topicKey: string;
     checkLive?: boolean;
   }): Promise<Response> {
-    if (topic.checkLive) {
-      await this.dropStaleRows();
-    }
-    return Response.json(summarize(await this.rows(topic)) satisfies PartSummary);
+    const checked = topic.checkLive ? await this.dropStaleRows() : null;
+    return Response.json({
+      ...summarize(await this.rows(topic)),
+      ...(checked && { connected: checked.connected }),
+    } satisfies PartSummary);
   }
 
   async unregister(row: Partial<SubscriberRow>): Promise<Response> {
@@ -272,7 +275,7 @@ export class LiveTopic {
       this.deliver(rows, event),
       ...targets.map((part) => this.exchange('/publish', event, part, event.limits)),
     ]);
-    for (const response of [local.response, ...forwarded]) {
+    for (const response of [local.response, ...forwarded.map((part) => part.response)]) {
       if (response?.status === 413) {
         return response;
       }
@@ -364,25 +367,28 @@ export class LiveTopic {
    * part doesn't reach it, so only the alarm closes a relay whose last subscriber left from one.
    */
   async alarm(): Promise<void> {
-    const live = await this.dropStaleRows();
+    const { left, connected } = await this.dropStaleRows();
     for (const state of this.partStates.values()) {
       state.full = false;
     }
     const revokes = await this.revokes.expire();
-    const relaying = await this.checkRelay();
-    if (live > 0 || revokes > 0 || relaying) {
+    const relaying = await this.checkRelay(connected);
+    if (left > 0 || revokes > 0 || relaying) {
       await this.schedulePruneAlarm();
     }
   }
 
-  /** Drops the rows whose connection is gone, and returns how many are left. */
-  private async dropStaleRows(): Promise<number> {
+  /**
+   * Drops the rows whose connection is gone. Returns how many are `left`, which includes the ones
+   * whose check failed, and whether any connection answered that it's still open.
+   */
+  private async dropStaleRows(): Promise<{ left: number; connected: boolean }> {
     const rows = await this.state.storage.list<SubscriberRow>({ prefix: 'sub:' });
-    const staleRowKeys = await this.findStaleSubscriberKeys([...rows], 1500);
-    if (staleRowKeys.length > 0) {
-      await this.state.storage.delete(staleRowKeys);
+    const { stale, connected } = await this.checkSubscribers([...rows], 1500);
+    if (stale.length > 0) {
+      await this.state.storage.delete(stale);
     }
-    return rows.size - staleRowKeys.length;
+    return { left: rows.size - stale.length, connected };
   }
 
   private changeRelay<T>(change: () => Promise<T>): Promise<T> {
@@ -493,20 +499,23 @@ export class LiveTopic {
   /**
    * On the prune alarm: asks the parts whether they still hold subscribers, so a relay whose last
    * subscriber left from a part closes, and opens again a relay that a restart lost or that was
-   * refused 15 minutes ago. Returns whether the topic still has one stored.
+   * refused 15 minutes ago. Only for a subscriber whose connection answers that it's open, in the
+   * root (`connected`) or a part: a failed check may hide that the last tab left before a deploy
+   * that removed the relay. Returns whether the topic still has one stored.
    */
-  private async checkRelay(): Promise<boolean> {
+  private async checkRelay(connected: boolean): Promise<boolean> {
     const [asked] = (await this.storedRelays()).values();
     if (!asked) {
       return false;
     }
     const { streamId, topicKey, limits } = asked;
     const parts = await this.loadParts(streamId, topicKey);
-    // A root without its relay may have restarted for a deploy, which left only dead subscriptions.
-    const summary = { streamId, topicKey, ...(!this.relay && { checkLive: true }) };
-    await Promise.all(
+    const closed = !this.relay || this.relay.refused;
+    const summary = { streamId, topicKey, ...(closed && { checkLive: true }) };
+    const answers = await Promise.all(
       this.subscribedParts(parts).map((part) => this.exchange('/summary', summary, part, limits)),
     );
+    const wanted = connected || answers.some((answer) => answer.summary?.connected);
     return await this.changeRelay(async () => {
       await this.closeUnusedRelay(asked);
       const [[key, stored] = []] = await this.storedRelays();
@@ -515,7 +524,8 @@ export class LiveTopic {
       }
       if (
         (this.relay && !this.relay.refused) ||
-        refusedWithin(stored, ALARM_RETRY_AFTER_REFUSAL_MS)
+        refusedWithin(stored, ALARM_RETRY_AFTER_REFUSAL_MS) ||
+        !wanted
       ) {
         return true;
       }
@@ -600,10 +610,11 @@ export class LiveTopic {
 
     let activeRows = [...current].filter(([key]) => !deletedKeys.has(key));
     if (reclaim && activeRows.length >= capacity) {
-      for (const key of await this.findStaleSubscriberKeys(
+      const { stale } = await this.checkSubscribers(
         activeRows,
         row.limits.deliveryAttemptTimeoutMs,
-      )) {
+      );
+      for (const key of stale) {
         deletedKeys.add(key);
       }
       activeRows = activeRows.filter(([key]) => !deletedKeys.has(key));
@@ -633,7 +644,7 @@ export class LiveTopic {
     message: { streamId: string; topicKey: string; checkLive?: boolean },
     part: number,
     limits: PublishRequest['limits'],
-  ): Promise<Response | null> {
+  ): Promise<{ response: Response | null; summary: PartSummary | null }> {
     const state = this.partState(part);
     // Reports are serialized. Keep the old bound if this request fails, and collect
     // registrations that finish while we wait separately from what the report covers.
@@ -645,7 +656,7 @@ export class LiveTopic {
       state.idBytes = summary.idBytes;
       state.full = summary.count >= partCapacity(limits.maxSubscriptionsPerTopic, part);
     }
-    return response;
+    return { response, summary };
   }
 
   /** The longest id an event to this part may carry, as far as the root knows. */
@@ -707,11 +718,16 @@ export class LiveTopic {
     return { response: refused ?? Response.json({ ok: true }), removed: new Set(removed) };
   }
 
-  private async findStaleSubscriberKeys(
+  /**
+   * Asks each connection about its rows: the keys of those that are `stale`, and whether any
+   * connection answered that one of its rows is still subscribed. A check that fails says neither.
+   */
+  private async checkSubscribers(
     entries: Array<[string, SubscriberRow]>,
     timeoutMs: number,
-  ): Promise<Array<string>> {
+  ): Promise<{ stale: Array<string>; connected: boolean }> {
     const stale: Array<string> = [];
+    let connected = false;
     await fanOutToConnections(
       this.env,
       entries,
@@ -719,11 +735,13 @@ export class LiveTopic {
       (subscriptions) => ({ subscriptions }) satisfies StaleCheckRequest,
       timeoutMs,
       async (response, items) => {
-        stale.push(...(await staleKeys(response, items)));
+        const gone = await staleKeys(response, items);
+        stale.push(...gone);
+        connected ||= response?.ok === true && gone.length < items.length;
         return false;
       },
     );
-    return stale;
+    return { stale, connected };
   }
 
   private async loadParts(streamId: string, topicKey: string): Promise<{ count: number }> {

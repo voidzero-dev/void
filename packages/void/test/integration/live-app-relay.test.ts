@@ -193,12 +193,14 @@ export const POST = defineHandler((c) => live.control(c));
   // can't be called over RPC. 'run-alarm' runs its prune alarm as the runtime would when it's
   // due: only if one is scheduled, and clearing it first, so the test sees whether the alarm
   // scheduled another. 'relay' reads its stored relay, and 'age-refusal' moves the relay's
-  // refusal back by 'ms', as if that much time had passed. The runtime reads an object's
+  // refusal back by 'ms', as if that much time had passed. 'fail-checks' makes the next 'ms'
+  // connection checks answer 503. The runtime reads an object's
   // 'fetch' when it creates the object, so middleware changes it on the first request, before
   // any live object exists.
   'middleware/01.live-object.ts': `import { defineMiddleware } from 'void';
 import { VoidLiveStreamDurableObject } from 'virtual:void-routes';
 let ready = false;
+let failingChecks = 0;
 function reachIntoLiveObjects() {
   const prototype = VoidLiveStreamDurableObject.prototype;
   const fetch = prototype.fetch;
@@ -210,6 +212,14 @@ function reachIntoLiveObjects() {
       await storage.deleteAlarm();
       await this.alarm();
       return new Response('alarm ran');
+    }
+    if (url.pathname === '/__fail-checks') {
+      failingChecks = Number(url.searchParams.get('ms'));
+      return new Response('failing');
+    }
+    if (url.pathname === '/check' && failingChecks > 0) {
+      failingChecks--;
+      return new Response('busy', { status: 503 });
     }
     if (url.pathname === '/__relay') {
       const [source] = (await storage.list({ prefix: 'relay:' })).values();
@@ -519,7 +529,11 @@ describe('live subscriptions between two built apps', () => {
   /** The inbox's live object for `topic`'s root. */
   const topicObject = async (topic: string) =>
     topicInstanceName('app', await topicDigest('app', topic));
-  const liveObject = (name: string, action: 'run-alarm' | 'relay' | 'age-refusal', ms = 0) =>
+  const liveObject = (
+    name: string,
+    action: 'run-alarm' | 'relay' | 'age-refusal' | 'fail-checks',
+    ms = 0,
+  ) =>
     server
       .getWorker(inboxName)
       .fetch(
@@ -1098,6 +1112,19 @@ describe('live subscriptions between two built apps', () => {
       await fresh.unsubscribe();
     }, 90_000);
 
+    it('opens no removed relay while it cannot tell whether a subscriber is left', async () => {
+      const name = await redeploy(inboxRoots.local);
+      const { connects } = await stats();
+      await liveObject(name, 'fail-checks', 1);
+      expect(await runAlarm(name)).toBe('alarm ran');
+      await delay(1500);
+      expect((await stats()).connects).toBe(connects);
+      // The next alarm finds out that the tab is gone.
+      expect(await runAlarm(name)).toBe('alarm ran');
+      expect(await liveObject(name, 'relay')).toBe('null');
+      expect(await runAlarm(name)).toBe('no alarm');
+    }, 90_000);
+
     it('opens no removed relay for the dead subscriptions of a large topic', async () => {
       await deployInbox(inboxRoots.current);
       // The 257th subscription opens a part, which the root asks about its subscribers.
@@ -1115,9 +1142,13 @@ describe('live subscriptions between two built apps', () => {
       await deployInbox(inboxRoots.local);
       const name = await topicObject(topic);
       const { connects } = await stats();
-      expect(await runAlarm(name)).toBe('alarm ran');
-      await delay(1500);
-      expect((await stats()).connects).toBe(connects);
+      // The checks of both connections, one asked by the root and one by the part, fail at first.
+      await liveObject(name, 'fail-checks', 2);
+      for (let alarm = 0; alarm < 2; alarm++) {
+        expect(await runAlarm(name)).toBe('alarm ran');
+        await delay(1500);
+        expect((await stats()).connects).toBe(connects);
+      }
       expect(await liveObject(name, 'relay')).toBe('null');
     }, 90_000);
 
