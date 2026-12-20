@@ -463,6 +463,7 @@ type ProjectZeroTrustState = {
 
 /** `/capabilities` flags that a `cloudflare` key's platform entry can require. */
 export type PlatformCapability =
+  | 'aiSearch'
   | 'artifacts'
   | 'browserRun'
   | 'images'

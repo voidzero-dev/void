@@ -9,6 +9,7 @@ export {
 } from './storage.ts';
 
 export {
+  AI_SEARCH_MANIFEST_VERSION,
   ARTIFACTS_MANIFEST_VERSION,
   BROWSER_MANIFEST_VERSION,
   DURABLE_OBJECTS_MANIFEST_VERSION,
@@ -329,6 +330,11 @@ export type DeployManifest = {
      * Requires manifest version 11 or later.
      */
     artifacts?: Array<string>;
+    /**
+     * AI Search namespace binding name, bound to the project's own namespace. Requires manifest
+     * version 12 or later.
+     */
+    aiSearch?: string;
   };
   migrations?: {
     dialect: 'sqlite' | 'postgresql' | 'mysql';

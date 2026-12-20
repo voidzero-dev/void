@@ -60,6 +60,7 @@ export type PlatformRuntimeProtocol =
   | 'images'
   | 'outboundPolicy'
   | 'cloudflareArtifacts'
+  | 'aiSearch'
   | 'deploymentExecution'
   | 'privatePreviews'
   | 'emailProtocolVersion';
@@ -89,6 +90,8 @@ export const PLATFORM_RUNTIME_PROTOCOLS: Readonly<
   outboundPolicy: { label: 'outbound network policy protocol' },
   /** The API provisions, cleans up and revokes tokens in per-project Artifacts namespaces. */
   cloudflareArtifacts: { label: 'Cloudflare Artifacts protocol' },
+  /** The API provisions and deletes per-project AI Search namespaces. */
+  aiSearch: { label: 'AI Search protocol' },
   /** Durable deployment Queue payload and PostgreSQL operation journal contract. */
   deploymentExecution: { label: 'deployment execution protocol' },
   privatePreviews: { label: 'private preview protocol' },

@@ -59,18 +59,16 @@ export type AssetWorkerBypassFacts = {
   headerRuleCount: number;
   redirectRuleCount: number;
   fallbackRuleCount: number;
-  /** Whether `_headers` or `_redirects` exists in Vite's `publicDir`. */
+  /** Whether the app supplies its own `_headers` or `_redirects`. */
   publicEdgeFiles: boolean;
   /** Every route, page, middleware, WebSocket, prerender and revalidate pattern. */
   patterns: Array<string>;
   /** Vite's `build.assetsDir`. */
   assetsDir: string;
-  /** Fingerprinted files the manifest marks immutable, relative to the client root. */
+  /** Deployable fingerprinted files marked immutable in the final client manifest. */
   clientAssets: Array<ClientAsset>;
   /** Copied public files, relative to the client root. */
   publicFiles?: Iterable<string>;
-  /** Fingerprinted non-chunks with provenance in the final deployable output. */
-  deployableNonChunks?: Iterable<string>;
   /**
    * For an `output: "static"` Pages build, the patterns with server code:
    * routes, WebSockets, and pages that have a server module or parameters.
@@ -222,20 +220,18 @@ function resolveFileBypass(
     }
   }
   const available = MAX_RUN_WORKER_FIRST_RULES - rules.length;
-  if (
-    canBypassFingerprinted &&
-    !facts.alwaysUseHttps &&
-    available > 0 &&
-    facts.deployableNonChunks
-  ) {
-    const additions = [...facts.deployableNonChunks]
+  if (canBypassFingerprinted && !facts.alwaysUseHttps && available > 0) {
+    const additions = facts.clientAssets
       .filter(
-        (file) =>
+        ({ file, chunk }) =>
+          !chunk &&
+          file.startsWith(assetsDir + '/') &&
           file.length + 2 <= MAX_RUN_WORKER_FIRST_RULE_LENGTH &&
           isPlainPath(file) &&
           PATH_WITH_EXTENSION.test(file) &&
           !/\.s?html?$/i.test(file),
       )
+      .map(({ file }) => file)
       .sort((a, b) => nonChunkPriority(a) - nonChunkPriority(b) || (a < b ? -1 : a > b ? 1 : 0))
       .slice(0, available);
     rules.push(...additions.map((file) => '!/' + file));

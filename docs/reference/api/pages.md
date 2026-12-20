@@ -91,11 +91,15 @@ type LinkPrefetchStrategy = 'hover' | 'click' | 'mount' | 'visible';
 | ------------------- | ---------------------------------------------------------------------------------------------------------------- |
 | `'hover'` or `true` | When the pointer rests on the link for `hoverDelay`, when it's pressed, when it gets keyboard focus, or on touch |
 | `'click'`           | When the mouse button or finger goes down, just before the click                                                 |
-| `'mount'`           | As soon as the link renders                                                                                      |
-| `'visible'`         | Once the link has stayed in view for 300 ms. Links scrolled quickly past are skipped                             |
+| `'mount'`           | Queues a prefetch when the link renders                                                                          |
+| `'visible'`         | Queues a prefetch after 300 ms in view. Leaving view cancels a queued visibility prefetch.                       |
 | `false`             | Never                                                                                                            |
 
-Combine strategies with an array such as `['visible', 'hover']`. The first one triggered loads the page; later triggers reuse it.
+Combine strategies with an array such as `['visible', 'hover']`. Links to the same destination share a queued prefetch.
+
+Pages runs up to two automatic page prefetches at once. Only one at a time can start from `'visible'` or `'mount'`. Prefetches triggered by `'hover'` or `'click'` take priority over queued links. Following a link starts navigation immediately and pauses new automatic prefetches until the destination renders.
+
+After five seconds, Pages stops waiting for an automatic prefetch and can start another. If you call `router.prefetch()` for the same destination, the shared request can continue past that limit.
 
 Only same-origin GET links to a page prefetch, including URLs that [`routing.rewrites`](../../guide/edge/rewrites.md#client-navigation) send to a page. `Link` skips prefetching when Chromium reports data saver or a 2G connection. Calling `router.prefetch()` explicitly still loads the page.
 
@@ -158,6 +162,8 @@ export function usePageCachePolicy() {
 ```
 
 ### Keeping prefetched data alive
+
+Return the promise from your page's `prefetch` function so Pages can track the work until it finishes or times out. Pass the supplied `signal` to `fetch` if Pages can safely cancel the request.
 
 A page’s `prefetch` receives a `signal`. Use it to release resources held for a future visit. For example, if your cache returns a release function, register it with `signal.addEventListener('abort', release, { once: true })`.
 

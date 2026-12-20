@@ -96,10 +96,11 @@ describe('playground/ssr build + preview', () => {
     await writeFile(
       join(fixture.root, 'src/test.css'),
       `@font-face { font-family: Test; src: url("./test.woff2"); }
-body { background-image: url("./withdrawn.svg?no-inline"), url("./intact.svg"); }`,
+body { background-image: url("./withdrawn.svg?no-inline"), url("./intact.svg"), url("./removed.svg?no-inline"); }`,
     );
     await writeFile(join(fixture.root, 'src/test.woff2'), new Uint8Array(4097));
     await writeFile(join(fixture.root, 'src/withdrawn.svg'), '<svg/>');
+    await writeFile(join(fixture.root, 'src/removed.svg'), '<svg><desc>removed</desc></svg>');
     await writeFile(
       join(fixture.root, 'src/intact.svg'),
       `<svg xmlns="http://www.w3.org/2000/svg"><desc>${'x'.repeat(4096)}</desc></svg>`,
@@ -107,7 +108,7 @@ body { background-image: url("./withdrawn.svg?no-inline"), url("./intact.svg"); 
     await writeFile(
       join(fixture.root, 'late-output.config.ts'),
       `
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { mergeConfig } from 'vite';
 import config from './vite.config.ts';
@@ -122,6 +123,7 @@ export default mergeConfig(config, {
         const dir = this.environment.config.build.outDir;
         const path = join(dir, '.vite/manifest.json');
         const manifest = JSON.parse(readFileSync(path, 'utf8'));
+        rmSync(join(dir, manifest['src/removed.svg'].file));
         const withdrawn = manifest['src/withdrawn.svg'].file;
         if (!Object.values(manifest).some((entry) => entry.immutableFiles?.includes(withdrawn))) {
           throw new Error('Expected the emitted SVG to have immutable provenance');
@@ -215,11 +217,19 @@ export default mergeConfig(config, {
     const headers = await readFile(join(assetsDir, '_headers'), 'utf8');
     for (const file of files) {
       expect.soft(config.assets.runWorkerFirst).toContain(`!/${file}`);
+      const response = await fetch(`${PREVIEW_BASE}/${file}`, { headers: { cookie: 'a=b' } });
+      expect(response.status).toBe(200);
+      expect(response.headers.get('cache-control')).toBe('public, max-age=31536000, immutable');
+      await response.arrayBuffer();
       expect
         .soft(headers)
         .toContain(`/${file}\n  Cache-Control: public, max-age=31536000, immutable\n`);
     }
-    for (const { file } of [manifest['src/withdrawn.svg'], manifest.late]) {
+    for (const { file } of [
+      manifest['src/withdrawn.svg'],
+      manifest['src/removed.svg'],
+      manifest.late,
+    ]) {
       expect(config.assets.runWorkerFirst).not.toContain(`!/${file}`);
       expect(headers).not.toContain(`/${file}\n`);
     }

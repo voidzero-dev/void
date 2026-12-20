@@ -31,6 +31,8 @@ import type {
   PrefetchOptions,
 } from './navigation-engine.ts';
 import { keepsPageInstance } from './page-identity.ts';
+import { createPrefetchScheduler, isConstrainedConnection } from './prefetch-scheduler.ts';
+import type { SchedulePrefetch } from './prefetch-scheduler.ts';
 import type { LinkPrefetchValue } from './prefetch.ts';
 import { deserializePageData, ISLAND_FRONTMATTER_ID } from './serialize.ts';
 import {
@@ -39,9 +41,11 @@ import {
   currentRouterUrl,
   committedRouteUrl,
   isSameOrigin,
+  pageRequestUrl,
   pageRouteUrl,
   pageUrlQuery,
   prerenderedRouteUrl,
+  resolveRenderedPageUrl,
 } from './url.ts';
 
 export { getValidationErrors, isModifiedEvent, mergeDataIntoHref } from './adapter-helpers.ts';
@@ -52,6 +56,7 @@ export {
   type RouterNavigationStore,
 } from './navigation-store.ts';
 export {
+  createLinkIntentPrefetch,
   getLinkStatus,
   handleLinkClick,
   isLinkActive,
@@ -63,6 +68,8 @@ export {
   linkStatusEquals,
   observeLinkVisible,
   prefetchLink,
+  resolveLinkPrefetchUrl,
+  setupLinkPrefetch,
   resolveLink,
   getResolvedLinkStatus,
   matchResolvedLink,
@@ -185,6 +192,9 @@ export type VoidRouter = {
   readonly prefetchSignal?: AbortSignal;
   /** Stable identity shared by this router's facades and prefetch context factories. */
   readonly prefetchScope?: object;
+  readonly _schedulePrefetch?: SchedulePrefetch | undefined;
+  /** The browser URL relative Links will navigate from, including during a render. */
+  readonly _prefetchBase?: (() => string) | undefined;
 };
 
 export type PageUpdateOptions = {
@@ -356,6 +366,8 @@ export function createRouterFacade(
   const resolveHref = createHrefCache();
   return {
     prefetchScope: router.prefetchScope,
+    _schedulePrefetch: router._schedulePrefetch,
+    _prefetchBase: router._prefetchBase,
     get prefetchSignal() {
       return getPrefetchSignal();
     },
@@ -372,7 +384,7 @@ export function createRouterFacade(
     },
 
     get url() {
-      return new URL(getCurrentUrl() || '/', router.url);
+      return resolveRenderedPageUrl(getCurrentUrl() || '/', router.url);
     },
 
     _currentHref() {
@@ -440,7 +452,7 @@ export function createSsrRouter(
   const router = {
     _hoverDelay: 75,
     get url() {
-      return new URL(url || '/', requestUrl ?? getUrlBase());
+      return resolveRenderedPageUrl(url || '/', requestUrl ?? getUrlBase());
     },
     _currentHref() {
       return resolveHref(url || '/', requestUrl ?? getUrlBase());
@@ -493,7 +505,7 @@ export function refreshPage(
   options: VisitOptions = {},
 ): Promise<unknown> {
   const { pathname, search, hash } = window.location;
-  return router.visit(pathname + search + hash, {
+  return router.visit(pageRequestUrl(pathname + search + hash), {
     preserveScroll: true,
     replace: true,
     ...withoutUnsetOptions(options),
@@ -662,6 +674,11 @@ export async function createVoidRouter<Component = unknown>(
   failNavigation(this: void, error: unknown): void;
 }> {
   const engine = await createPageNavigationEngine(config);
+  const prefetchScheduler = createPrefetchScheduler(
+    engine.prefetch,
+    (url) =>
+      url !== window.location.pathname + window.location.search && !isConstrainedConnection(),
+  );
   const { adapter } = config;
   const initialPageData = engine.initialPageData;
   let routeUrl = committedRouteUrl(initialPageData.url, currentUrl());
@@ -689,7 +706,10 @@ export async function createVoidRouter<Component = unknown>(
   // the committed page back.
   let failedRender: { preserveState: boolean | undefined } | null = null;
   // The render a newer visit supersedes, until its applyUpdate settles.
-  let rendering: AbortController | null = null;
+  let rendering: {
+    controller: AbortController;
+    resource: PageNavigationResource<Component> | undefined;
+  } | null = null;
   const setRouteState = (
     url: string,
     params: Record<string, string> = routeParams,
@@ -709,14 +729,15 @@ export async function createVoidRouter<Component = unknown>(
     page: PageNavigationResult<Component>,
     url: string,
     preserveState: boolean | undefined,
-    discardPageData: () => void,
+    resource?: PageNavigationResource<Component>,
   ): Promise<boolean> {
     const key = keepsPageInstance(shownPage.pageData, page.pageData, preserveState)
       ? shownPage.key
       : String(++pageKeyGeneration);
     failedRender = null;
-    const superseded = new AbortController();
-    rendering = superseded;
+    const render = { controller: new AbortController(), resource };
+    rendering = render;
+    const discardPageData = resource ? discardVisit(resource) : () => {};
     let shown;
     try {
       if (terminal) {
@@ -727,13 +748,13 @@ export async function createVoidRouter<Component = unknown>(
         url,
         discardPageData,
         prefetchSignal: page.prefetchSignal,
-        superseded: superseded.signal,
+        superseded: render.controller.signal,
       });
     } catch (error) {
       discardPageData();
       throw error;
     } finally {
-      if (rendering === superseded) {
+      if (rendering === render) {
         rendering = null;
       }
     }
@@ -759,7 +780,7 @@ export async function createVoidRouter<Component = unknown>(
     resource: PageNavigationResource<Component>,
   ): Promise<PageData | undefined> {
     activeNavigation = resource;
-    rendering?.abort();
+    rendering?.controller.abort();
     setNavigation(navigationStateFor(resource.fetchUrl + resource.hash, resource.method));
     const { showPending } = adapter;
     if (showPending) {
@@ -801,7 +822,7 @@ export async function createVoidRouter<Component = unknown>(
       routeQuery = pageData.query ?? {};
 
       const renderAndCommit = async (): Promise<boolean> => {
-        if (!(await renderPage(page, url, preserveState, discardVisit(resource)))) {
+        if (!(await renderPage(page, url, preserveState, resource))) {
           return false;
         }
         const rendered = shownPage;
@@ -869,7 +890,6 @@ export async function createVoidRouter<Component = unknown>(
               page,
               committedRouteUrl(page.pageData.url, currentUrl()),
               preserveState,
-              () => {},
             );
           } catch (error) {
             // The visit already rejects with the history error; keep that one.
@@ -916,11 +936,18 @@ export async function createVoidRouter<Component = unknown>(
       return shownPage.prefetchSignal;
     },
     prefetchScope: engine.prefetchScope,
+    _schedulePrefetch: prefetchScheduler.schedule,
+    _prefetchBase() {
+      // Only an incoming render precedes its history write. Hydration and rollback
+      // use the address bar, which can differ from the canonical page URL.
+      const destination = rendering?.resource?.destination;
+      return destination ? getUrlOrigin() + destination.fetchUrl : getUrlBase();
+    },
     _hoverDelay: engine._hoverDelay,
     _prefetchDefaultStrategy: engine._prefetchDefaultStrategy,
 
     get url() {
-      return toUrl(routeUrl);
+      return resolveRenderedPageUrl(routeUrl || '/', getUrlBase());
     },
 
     _currentHref() {
@@ -955,7 +982,8 @@ export async function createVoidRouter<Component = unknown>(
       if (resource.immediate) {
         return applyImmediateResource(resource);
       }
-      const rendered = applyNavigationResource(resource);
+      const resumePrefetch = prefetchScheduler.pause();
+      const rendered = applyNavigationResource(resource).finally(resumePrefetch);
       const visit =
         resource.options.resolveOn === 'data' || resource.options._resolveOnShell
           ? resolveOnData(resource, rendered)
@@ -991,7 +1019,7 @@ export async function createVoidRouter<Component = unknown>(
   };
 
   engine.setPopStateHandler((url, options) => {
-    void router.visit(url, options);
+    void router.visit(pageRequestUrl(url), options);
   });
 
   let initialUrlPending = initialRouteUrl !== routeUrl;

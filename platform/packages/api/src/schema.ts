@@ -1008,6 +1008,7 @@ export const projectCleanupJobs = pgTable(
         | 'proxy-token-rotation'
         | 'artifacts-namespace'
         | 'artifacts-tokens'
+        | 'ai-search-namespace'
       >(),
     payload: jsonb('payload').notNull().$type<Record<string, string>>(),
     attempts: integer('attempts').notNull().default(0),
@@ -1089,6 +1090,7 @@ export const resources = pgTable(
         | 'workflow'
         | 'flagship'
         | 'artifacts'
+        | 'ai-search'
       >(),
     cf_id: text('cf_id').notNull(),
     binding_name: text('binding_name').notNull(),
