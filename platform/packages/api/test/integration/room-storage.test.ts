@@ -631,6 +631,42 @@ describe('WebSocket room storage on managed deployments', () => {
     expect(row.active_deployment_id).toBe(full);
   }, 60_000);
 
+  it('uses no place in the limit for classes a failed deploy never tried to create', async () => {
+    const { project, cf, deploy, publish } = await createRoomProject();
+    // With the live stream, as many classes as a project can have.
+    const rooms = Array.from({ length: 31 }, (_, index) => `Room${index}Ws`);
+    failNextUpload(cf, await durableObjectWorkerName(project.id, 'Room0Ws'));
+    expect(await deploy('full', rooms)).toContainEqual(
+      expect.objectContaining({ event: 'error', message: expect.stringContaining('HTTP 500') }),
+    );
+
+    // The class whose upload failed is taken up again, and the others were never recorded.
+    await publish('one room', ['Room0Ws']);
+    await publish('another room', ['Room0Ws', 'OtherWs']);
+  }, 60_000);
+
+  it('uses no place in the limit for a class that failed and is not deployed again', async () => {
+    const { project, cf, deploy, publish } = await createRoomProject();
+    failNextUpload(cf, await durableObjectWorkerName(project.id, 'FailedWs'));
+    expect(await deploy('failed', ['FailedWs'])).toContainEqual(
+      expect.objectContaining({ event: 'error', message: expect.stringContaining('HTTP 500') }),
+    );
+
+    // With the live stream, exactly as many classes as a project can have.
+    const rooms = Array.from({ length: 31 }, (_, index) => `Room${index}Ws`);
+    await publish('full', rooms);
+    // Now that every place is taken, the failed class is one over like any other.
+    for (const className of ['FailedWs', 'OneMoreWs']) {
+      expect(await deploy('over', [...rooms, className])).toContainEqual(
+        expect.objectContaining({
+          event: 'error',
+          message: expect.stringContaining('would have 33 Durable Object classes'),
+        }),
+      );
+    }
+    await publish('still full', rooms);
+  }, 60_000);
+
   it('refuses more classes than a project can have before it creates any', async () => {
     const { project, cf, deploy } = await createRoomProject();
     const rooms = Array.from({ length: 33 }, (_, index) => `Room${index}Ws`);

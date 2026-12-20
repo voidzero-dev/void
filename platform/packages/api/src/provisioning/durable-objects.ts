@@ -27,7 +27,7 @@ import { platformCloudflareApi } from '../cloudflare-client.ts';
 import { R2_CALLS_AWAITING_HEADERS } from '../concurrency.ts';
 import { DEFAULT_DISPATCH_NAMESPACE } from '../constants.ts';
 import { getProjectResources } from '../db.ts';
-import type { Db } from '../db.ts';
+import type { Db, DbOrTx } from '../db.ts';
 import { assertProjectNotDeleting } from '../deploy/guards.ts';
 import { projectObservability } from '../deploy/shared.ts';
 import type { ApiEnv } from '../env.ts';
@@ -365,36 +365,44 @@ export async function prepareManagedDurableObjects(
       worker: await durableObjectWorkerName(projectId, className),
     })),
   );
-  // Check the limit before creating anything, so a refused deploy uses up no class.
-  await db.transaction(async (tx) => {
+  // Lock the project and return its class rows. Throws when this deploy's new classes would take
+  // it over the limit. A row without a namespace is left by a deploy whose class was never
+  // created: it holds no storage, so it counts only while this deploy wants the class.
+  const lockClasses = async (tx: DbOrTx) => {
     await tx.execute(sql`SELECT id FROM projects WHERE id = ${projectId} FOR UPDATE`);
-    const existing = new Set(
-      (await getProjectResources(tx, projectId)).flatMap((value) =>
-        value.type === 'durable-object' ? [value.binding_name] : [],
-      ),
+    const rows = (await getProjectResources(tx, projectId)).filter(
+      (value) => value.type === 'durable-object',
     );
-    const added = classes.filter(({ className }) => !existing.has(className));
-    if (added.length === 0) {
-      return;
-    }
-    if (existing.size + added.length > MAX_PROJECT_CLASSES) {
+    const stored = new Set(
+      rows.flatMap((row) => (row.metadata.namespaceId === undefined ? [] : [row.binding_name])),
+    );
+    const added = classes.filter(({ className }) => !stored.has(className));
+    if (added.length > 0 && stored.size + added.length > MAX_PROJECT_CLASSES) {
       throw new Error(
-        `This project would have ${existing.size + added.length} Durable Object classes, and the limit is ${MAX_PROJECT_CLASSES}. WebSocket routes, void/live and the classes in durable-objects/ all count. Classes you removed count too, because they keep their storage until the project is deleted.`,
+        `This project would have ${stored.size + added.length} Durable Object classes, and the limit is ${MAX_PROJECT_CLASSES}. WebSocket routes, void/live and the classes in durable-objects/ all count. Classes you removed count too, because they keep their storage until the project is deleted.`,
       );
     }
-    await tx.insert(resources).values(
-      added.map(({ className, worker }) => ({
-        id: generateId('res'),
-        project_id: projectId,
-        type: 'durable-object' as const,
-        cf_id: worker,
-        binding_name: className,
-        metadata: { dispatchNamespace: namespace(env) },
-      })),
-    );
-  });
+    return rows;
+  };
+  // Check the whole batch before creating anything, so a refused deploy creates no class.
+  await db.transaction(lockClasses);
   const namespaces = Object.create(null) as Record<string, string>;
   for (const { className, worker } of classes) {
+    // Commit a class's row before its Worker exists, so deleting the project finds the Worker.
+    // Check the limit again, because another deploy can add classes in between.
+    await db.transaction(async (tx) => {
+      const rows = await lockClasses(tx);
+      if (!rows.some((row) => row.binding_name === className)) {
+        await tx.insert(resources).values({
+          id: generateId('res'),
+          project_id: projectId,
+          type: 'durable-object',
+          cf_id: worker,
+          binding_name: className,
+          metadata: { dispatchNamespace: namespace(env) },
+        });
+      }
+    });
     await db.transaction(async (tx) => {
       await tx.execute(sql`SELECT id FROM projects WHERE id = ${projectId} FOR UPDATE`);
       const [project] = await tx.select().from(projects).where(eq(projects.id, projectId));
