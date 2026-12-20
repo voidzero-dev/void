@@ -4,6 +4,16 @@ import { definePagesFirstLoadChunksTest } from '../../../../test/pages-first-loa
 definePagesFirstLoadChunksTest({
   packageDir: join(import.meta.dirname, '../..'),
   pluginName: 'voidSvelte',
+  extension: 'svelte',
+  component: (
+    code,
+    layout,
+  ) => `${layout ? `<script module>\nexport const layout = ${layout};\n</script>` : ''}
+<script>
+${code}
+  let { children } = $props();
+</script>
+<div>{text}{@render children?.()}</div>`,
   files: {
     'src/Counter.svelte': `<script>
   import './counter-state';

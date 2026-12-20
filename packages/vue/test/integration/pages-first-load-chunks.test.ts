@@ -4,6 +4,15 @@ import { definePagesFirstLoadChunksTest } from '../../../../test/pages-first-loa
 definePagesFirstLoadChunksTest({
   packageDir: join(import.meta.dirname, '../..'),
   pluginName: 'voidVue',
+  extension: 'vue',
+  component: (
+    code,
+    layout,
+  ) => `${layout ? `<script>\nexport const layout = ${layout};\n</script>` : ''}
+<script setup>
+${code}
+</script>
+<template><div>{{ text }}<slot /></div></template>`,
   files: {
     'src/Counter.vue': `<script setup>
 import './counter-state';
