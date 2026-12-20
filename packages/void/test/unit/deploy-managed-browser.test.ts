@@ -423,6 +423,57 @@ describe.each(['void', 'framework'] as const)('managed %s deployment with AI Sea
   });
 });
 
+// Rate limiters require manifest v13, so platforms that would share their IDs refuse the app.
+describe.each(['void', 'framework'] as const)(
+  'managed %s deployment with rate limiters',
+  (kind) => {
+    const limiterConfig: VoidConfig = {
+      cloudflare: {
+        ratelimits: [
+          { name: 'LIMITER', namespace_id: '1001', simple: { limit: 10, period: 60 } },
+          {
+            name: 'SIGNUP_LIMITER',
+            namespace_id: '1002',
+            simple: { limit: 3, period: 10 },
+            scope: 'global',
+          },
+        ],
+      },
+    };
+
+    it('sends each limiter in manifest v13', async () => {
+      const manifest = await deployedManifest(kind, limiterConfig);
+      expect(manifest).toMatchObject({
+        version: 13,
+        bindings: { rateLimits: limiterConfig.cloudflare?.ratelimits },
+      });
+      expect(validateManifestShape(manifest)).toBeNull();
+      expect(requireCapability).toHaveBeenCalledExactlyOnceWith('rateLimits', expect.any(String));
+    });
+
+    it('stops before building when the platform is too old', async () => {
+      lackCapability('rateLimits');
+      await expect(
+        deployedManifest(
+          kind,
+          { ...limiterConfig, inference: { build: buildMarker } },
+          undefined,
+          false,
+        ),
+      ).rejects.toThrow('void platform upgrade');
+      expect(await pathExists(join(root, 'built'))).toBe(false);
+      expect(upload).not.toHaveBeenCalled();
+    });
+
+    it('still deploys an app without a limiter to an older platform', async () => {
+      const manifest = await deployedManifest(kind, browserConfig);
+      expect(manifest.bindings).not.toHaveProperty('rateLimits');
+      expect(manifest.version).toBeLessThan(13);
+      expect(requireCapability).not.toHaveBeenCalledWith('rateLimits', expect.anything());
+    });
+  },
+);
+
 // The build already put its live class in the Worker, so the manifest can't take another one from
 // the platform.
 it('names the live class the build exported, not the active deployment’s', async () => {

@@ -389,6 +389,7 @@ export default extendConfig(
               { text: 'Authentication', link: '/guide/auth' },
               { text: 'AI', link: '/guide/ai' },
               { text: 'AI Search', link: '/guide/ai-search' },
+              { text: 'Rate Limiting', link: '/guide/rate-limiting' },
               {
                 text: 'Email',
                 link: '/guide/email',

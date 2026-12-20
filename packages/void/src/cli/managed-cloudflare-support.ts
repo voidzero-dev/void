@@ -3,6 +3,7 @@ import {
   ARTIFACTS_MANIFEST_VERSION,
   BROWSER_MANIFEST_VERSION,
   IMAGES_MANIFEST_VERSION,
+  RATE_LIMITS_MANIFEST_VERSION,
   WORKER_SETTINGS_MANIFEST_VERSION,
   isRecord,
 } from '@void/deploy-core';
@@ -327,7 +328,22 @@ const SUPPORT = {
     status: 'per-project',
     note: 'Only the R2 binding Void infers: `STORAGE`, or the name in [`inference.bindings`](./config.md#inference-bindings).',
   },
-  ratelimits: { status: 'refused' },
+  ratelimits: {
+    status: 'supported',
+    note: 'The platform keeps each project’s counts apart, so `namespace_id` is private to your project. See [Rate Limiting](../guide/rate-limiting.md#void-platform).',
+    platform: {
+      capability: 'rateLimits',
+      unavailable:
+        'deploy: This Void platform cannot apply cloudflare.ratelimits from void.config.ts. Ask its administrator to upgrade with `void platform upgrade`.',
+      manifestVersion: RATE_LIMITS_MANIFEST_VERSION,
+      resolve(config) {
+        const rateLimits: unknown = config.cloudflare?.ratelimits;
+        return Array.isArray(rateLimits) && rateLimits.length
+          ? { bindings: { rateLimits } }
+          : undefined;
+      },
+    },
+  },
   realtimekit: { status: 'refused' },
   route: { status: 'native-only', note: 'Add domains with `void domain add`.' },
   routes: { status: 'native-only', note: 'Add domains with `void domain add`.' },

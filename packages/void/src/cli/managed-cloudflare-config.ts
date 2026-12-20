@@ -188,6 +188,13 @@ export type ManagedCloudflareBindingCheck = {
   readonly leftovers: ReadonlyArray<string>;
 };
 
+/** The names in a manifest binding field: one name, or a list of names or of named entries. */
+function boundNames(field: unknown): Array<unknown> {
+  return (Array.isArray(field) ? field : [field]).map((entry: unknown) =>
+    isRecord(entry) ? entry.name : entry,
+  );
+}
+
 /**
  * Entries of `per-project` and `proxied` keys that the platform does not bind for this app,
  * in config order. What the platform binds depends on the packaged app, so this reads the
@@ -217,8 +224,9 @@ export function checkManagedCloudflareBindings(
       const deployed: unknown = bindings[field];
       const wanted: unknown = resolved[field];
       // A list binds one name per entry, such as one Artifacts namespace per binding.
-      for (const name of Array.isArray(wanted) ? wanted : [wanted]) {
-        if (Array.isArray(deployed) ? !deployed.includes(name) : deployed !== name) {
+      const deployedNames = boundNames(deployed);
+      for (const name of boundNames(wanted)) {
+        if (!deployedNames.includes(name)) {
           unprovided.push(`cloudflare.${key} binding ${String(name)}`);
         }
       }
