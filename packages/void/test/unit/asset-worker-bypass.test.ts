@@ -199,8 +199,10 @@ describe('resolveAssetWorkerBypass', () => {
 
   it('keeps fingerprinted .shtml files on the Worker', () => {
     expect(
-      resolveAssetWorkerBypass(facts({ deployableNonChunks: ['assets/embed-abcdefgh.shtml'] })),
-    ).toEqual(resolveAssetWorkerBypass(facts()));
+      resolveAssetWorkerBypass(
+        facts({ clientAssets: clientAssets([], ['assets/embed-abcdefgh.shtml']) }),
+      ),
+    ).toBeNull();
   });
 
   it.each([
@@ -218,9 +220,8 @@ describe('resolveAssetWorkerBypass', () => {
     const selected = priorityFiles.slice(0, assetCount);
     const bypass = resolveAssetWorkerBypass(
       facts({
-        clientAssets: clientAssets([...chunks].reverse()),
+        clientAssets: clientAssets([...chunks].reverse(), [...priorityFiles].reverse()),
         publicFiles: ['favicon.ico'],
-        deployableNonChunks: [...priorityFiles].reverse(),
       }),
     );
     expect
