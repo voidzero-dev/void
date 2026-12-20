@@ -1415,6 +1415,115 @@ describe('configured platform login routes', () => {
     });
   });
 
+  describe('a login that fails before it reaches the provider', () => {
+    const cliRedirect = 'http://localhost:3456/callback?state=cli-state';
+
+    /** Open `/auth/login` in a browser, as a current CLI does unless `params` says otherwise. */
+    async function openLogin(params: Record<string, string>, bindings: TestEnv = env) {
+      const url = new URL('/auth/login', origin);
+      url.search = new URLSearchParams({
+        provider: 'company',
+        redirect: cliRedirect,
+        code_challenge: await createCodeChallenge(verifier),
+        code_challenge_method: 'S256',
+        return_errors: '1',
+        ...params,
+      }).toString();
+      return app.fetch(new Request(url, { headers: { Accept: 'text/html' } }), bindings);
+    }
+    async function disableCompany() {
+      await env.db
+        .update(platformLoginConnections)
+        .set({ enabled: false })
+        .where(eq(platformLoginConnections.id, 'company'));
+    }
+
+    it('returns an issuer whose discovery fails to the CLI', async () => {
+      // The mocked provider names its real issuer, so a different one never matches.
+      await stageLoginConfiguration(
+        env.db,
+        env,
+        {
+          id: 'wrong-issuer',
+          kind: 'oidc',
+          label: 'Wrong issuer',
+          clientId: 'client',
+          issuer: 'https://wrong.login-example.com',
+        },
+        'client-secret',
+        null,
+      );
+      await env.db
+        .update(platformLoginConnections)
+        .set({ enabled: true, active_revision: 1 })
+        .where(eq(platformLoginConnections.id, 'wrong-issuer'));
+
+      expect(returnedFailure(await openLogin({ provider: 'wrong-issuer' }))).toEqual({
+        state: 'cli-state',
+        error: 'oidc_discovery_failed',
+        error_description: [
+          'The issuer URL did not return a matching OpenID configuration. Check it exactly, including any trailing slash.',
+          'Error code: oidc_discovery_failed',
+        ].join('\n'),
+      });
+    });
+
+    it('returns a disabled login method to the CLI', async () => {
+      await disableCompany();
+      expect(returnedFailure(await openLogin({}))).toEqual({
+        state: 'cli-state',
+        error: 'provider_unavailable',
+        error_description: 'This login method is unavailable.',
+      });
+    });
+
+    it.each([
+      {
+        label: 'wait for administrator setup',
+        bindings: { PLATFORM_AUTH_SETUP_TOKEN: 'setup-token' },
+        failure: {
+          error: 'setup_pending',
+          error_description: 'Finish platform administrator setup first.',
+        },
+      },
+      {
+        label: 'cannot be imported',
+        bindings: { GITHUB_CLIENT_SECRET: '' },
+        failure: {
+          error: 'auth_configuration',
+          error_description:
+            'Configure the existing GitHub credentials before migrating login settings.',
+        },
+      },
+    ])('returns login settings that $label to the CLI', async ({ bindings, failure }) => {
+      await env.db.delete(platformAuthSettings);
+      expect(returnedFailure(await openLogin({}, { ...env, ...bindings }))).toEqual({
+        state: 'cli-state',
+        ...failure,
+      });
+    });
+
+    it.each<{ label: string; params: Record<string, string>; status: number }>([
+      { label: 'an older CLI', params: { return_errors: '' }, status: 404 },
+      {
+        label: 'a dashboard login',
+        params: { redirect: 'https://dash.void.cloud/auth/callback' },
+        status: 404,
+      },
+      {
+        label: 'a redirect that is not allowed',
+        params: { redirect: 'https://attacker.example/callback?state=cli-state' },
+        status: 400,
+      },
+    ])('keeps the page for $label', async ({ params, status }) => {
+      await disableCompany();
+      const response = await openLogin(params);
+      expect(response.status).toBe(status);
+      expect(response.headers.get('Location')).toBeNull();
+      expect(await response.text()).toContain('Login failed');
+    });
+  });
+
   it('does not consume a legitimate flow when another browser sends its state', async () => {
     const flow = await start('company', { returnErrors: true });
     expect((await callback({ ...flow, cookie: 'void_platform_auth=another-browser' })).status).toBe(

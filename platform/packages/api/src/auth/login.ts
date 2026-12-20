@@ -89,6 +89,48 @@ type LoginAttemptDetails = {
 };
 
 /**
+ * Check where a login ends, and return the callback of the CLI waiting there. A dashboard login
+ * has none: its failures are pages here.
+ */
+function checkLoginRedirect(
+  context: Context<ApiEnv>,
+  redirect: string,
+  returnErrors: boolean,
+): LoginAttemptDetails['cliCallback'] {
+  if (
+    !isAllowedRedirect(
+      redirect,
+      context.env.DASHBOARD_URL,
+      context.env.PLATFORM_INSTALLATION_ID,
+      context.env.AUTH_REDIRECT_URI,
+    )
+  ) {
+    throw new AuthenticationConfigurationError(
+      'A localhost or dashboard redirect is required.',
+      'invalid_redirect',
+      400,
+    );
+  }
+  const url = new URL(redirect);
+  return isLocalhostRedirect(url) ? { url, returnErrors } : undefined;
+}
+
+/** Send a failure to the CLI that started the login, if one did and it understands the code. */
+function returnFailureToCli(
+  context: Context<ApiEnv>,
+  { cliCallback }: LoginAttemptDetails,
+  code: string,
+  description: string,
+): Response | null {
+  if (!cliCallback || !(cliCallback.returnErrors || code === 'signup_restricted')) {
+    return null;
+  }
+  cliCallback.url.searchParams.set('error', code);
+  cliCallback.url.searchParams.set('error_description', description);
+  return context.redirect(cliCallback.url.href);
+}
+
+/**
  * What to tell the person, most important line first. Every line is this platform's own text, never
  * a provider's response, so it can go on a page or back to the CLI.
  */
@@ -139,11 +181,9 @@ function authenticationError(
     ...(attempt.connectionId ? { connectionId: attempt.connectionId } : {}),
   });
   const [message, ...details] = loginFailureLines(context, error, attempt);
-  const { cliCallback } = attempt;
-  if (cliCallback && (cliCallback.returnErrors || code === 'signup_restricted')) {
-    cliCallback.url.searchParams.set('error', code);
-    cliCallback.url.searchParams.set('error_description', [message, ...details].join('\n'));
-    return context.redirect(cliCallback.url.href);
+  const returned = returnFailureToCli(context, attempt, code, [message, ...details].join('\n'));
+  if (returned) {
+    return returned;
   }
   // The admin dashboard starts its logins from a browser page, so they always end on one.
   const browser = attempt.purpose === 'admin' || acceptsBrowserHtml(context);
@@ -453,19 +493,26 @@ export async function startLoginTest(
  * settings yet. Import them before anything lists or starts a login, so every login starts a
  * session. A refusal is the response to send instead.
  */
-export async function ensureLoginSettings(context: Context<ApiEnv>): Promise<Response | null> {
+export async function ensureLoginSettings(
+  context: Context<ApiEnv>,
+  attempt: LoginAttemptDetails = {},
+): Promise<Response | null> {
   const db = context.get('db');
   if (await readAuthSettings(db)) {
     return null;
   }
   if (context.env.PLATFORM_AUTH_SETUP_TOKEN) {
-    return apiError(context, 503, 'setup_pending', 'Finish platform administrator setup first.');
+    const message = 'Finish platform administrator setup first.';
+    return (
+      returnFailureToCli(context, attempt, 'setup_pending', message) ??
+      apiError(context, 503, 'setup_pending', message)
+    );
   }
   try {
     await importLegacyAuthentication(db, context.env);
     return null;
   } catch (error) {
-    return authenticationError(context, error);
+    return authenticationError(context, error, attempt);
   }
 }
 
@@ -476,11 +523,18 @@ export async function startPlatformLogin(
   providerId?: string,
 ): Promise<Response> {
   const db = context.get('db');
-  const refusal = await ensureLoginSettings(context);
-  if (refusal) {
-    return refusal;
-  }
+  const details: LoginAttemptDetails = {};
   try {
+    const redirect = purpose === 'admin' ? '/admin/' : (context.req.query('redirect') ?? '');
+    if (purpose === 'login') {
+      // First, so that every later failure can reach the CLI.
+      const returnErrors = context.req.query('return_errors') === '1';
+      details.cliCallback = checkLoginRedirect(context, redirect, returnErrors);
+    }
+    const refusal = await ensureLoginSettings(context, details);
+    if (refusal) {
+      return refusal;
+    }
     const id = providerId ?? context.req.query('provider') ?? 'github';
     const connection = await readLoginConnection(db, id);
     if (!connection?.enabled || !connection.active_revision) {
@@ -494,23 +548,6 @@ export async function startPlatformLogin(
     if (!revision) {
       throw new Error('Missing active configuration');
     }
-    const redirect = purpose === 'admin' ? '/admin/' : context.req.query('redirect');
-    if (
-      !redirect ||
-      (purpose === 'login' &&
-        !isAllowedRedirect(
-          redirect,
-          context.env.DASHBOARD_URL,
-          context.env.PLATFORM_INSTALLATION_ID,
-          context.env.AUTH_REDIRECT_URI,
-        ))
-    ) {
-      throw new AuthenticationConfigurationError(
-        'A localhost or dashboard redirect is required.',
-        'invalid_redirect',
-        400,
-      );
-    }
     const redirectUri =
       context.env.AUTH_REDIRECT_URI ?? new URL('/auth/callback', context.req.url).href;
     const state = `platform.${crypto.randomUUID()}`;
@@ -522,9 +559,8 @@ export async function startPlatformLogin(
       companyIdentity: context.get('companyIdentity'),
     };
     if (
-      purpose === 'login' &&
-      (isLocalhostRedirect(new URL(redirect)) ||
-        isAuthorizationRedirect(redirect, context.env.AUTH_REDIRECT_URI))
+      details.cliCallback ||
+      (purpose === 'login' && isAuthorizationRedirect(redirect, context.env.AUTH_REDIRECT_URI))
     ) {
       const cliState = new URL(redirect).searchParams.get('state');
       const challenge = context.req.query('code_challenge');
@@ -542,7 +578,7 @@ export async function startPlatformLogin(
       }
       saved.cliState = cliState;
       saved.codeChallenge = challenge;
-      saved.returnErrors = context.req.query('return_errors') === '1';
+      saved.returnErrors = details.cliCallback?.returnErrors;
     }
     const authorization = await authorizationFor(revision.configuration, redirectUri, state);
     saved.verifier = authorization.verifier;
@@ -560,7 +596,7 @@ export async function startPlatformLogin(
     bindBrowser(context, browserProof);
     return context.redirect(authorization.url);
   } catch (error) {
-    return authenticationError(context, error);
+    return authenticationError(context, error, details);
   }
 }
 
@@ -609,20 +645,11 @@ export async function completePlatformLogin(context: Context<ApiEnv>): Promise<R
       redirectUri: saved.redirectUri,
     };
     if (attempt.purpose === 'login') {
-      if (
-        !isAllowedRedirect(
-          saved.redirect,
-          context.env.DASHBOARD_URL,
-          context.env.PLATFORM_INSTALLATION_ID,
-          context.env.AUTH_REDIRECT_URI,
-        )
-      ) {
-        throw new Error('Login redirect no longer allowed');
-      }
-      const url = new URL(saved.redirect);
-      if (isLocalhostRedirect(url)) {
-        details.cliCallback = { url, returnErrors: saved.returnErrors === true };
-      }
+      details.cliCallback = checkLoginRedirect(
+        context,
+        saved.redirect,
+        saved.returnErrors === true,
+      );
     }
     const currentCompany = context.get('companyIdentity');
     if (
