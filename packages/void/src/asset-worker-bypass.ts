@@ -5,15 +5,15 @@
  * those requests free static requests and keeps auth and its session read off
  * them. Each bypassed file gets a negative `run_worker_first` rule, because a
  * request matching a negative rule never reaches the Worker, even when the
- * file is missing. Misses and other paths in the folder keep the Worker's
+ * file is missing. Paths outside the exact rules keep the Worker's
  * not-found, SPA and page handling.
- * `routing.alwaysUseHttps` alone does not block this: hashed files are only
- * linked from pages the Worker has already moved to HTTPS. Public files
- * can be linked directly and must keep that redirect.
+ * With `routing.alwaysUseHttps`, public files and non-chunk assets keep the
+ * Worker's redirect. Fingerprinted chunks are linked from pages the Worker
+ * has already moved to HTTPS.
  *
  * The asset layer does not know which files are fingerprinted, so a generated
- * `_headers` file gives every bypassed chunk the immutable policy the Worker
- * would have set.
+ * `_headers` file gives bypassed fingerprinted files the immutable policy the
+ * Worker would have set.
  *
  * An `output: "static"` Pages build goes further when nothing site-wide must
  * run first (auth, live, `routing.alwaysUseHttps`): every file answers first,
@@ -41,6 +41,8 @@ const MAX_HEADERS_LINE_LENGTH = 2000;
 
 const IMMUTABLE_CACHE_CONTROL = 'public, max-age=31536000, immutable';
 const AUTH_PATTERNS = ['/api/auth/*'];
+// Extensionless paths can render documents through createSsrFallback.
+const PATH_WITH_EXTENSION = /\/[^/]+\.[^/]+$/;
 
 export type AssetWorkerBypassFacts = {
   /** `assets.run_worker_first` as the Worker build wrote it. */
@@ -57,13 +59,13 @@ export type AssetWorkerBypassFacts = {
   headerRuleCount: number;
   redirectRuleCount: number;
   fallbackRuleCount: number;
-  /** Whether `_headers` or `_redirects` exists in Vite's `publicDir`. */
+  /** Whether the app supplies its own `_headers` or `_redirects`. */
   publicEdgeFiles: boolean;
   /** Every route, page, middleware, WebSocket, prerender and revalidate pattern. */
   patterns: Array<string>;
   /** Vite's `build.assetsDir`. */
   assetsDir: string;
-  /** Fingerprinted files the manifest marks immutable, relative to the client root. */
+  /** Deployable fingerprinted files marked immutable in the final client manifest. */
   clientAssets: Array<ClientAsset>;
   /** Copied public files, relative to the client root. */
   publicFiles?: Iterable<string>;
@@ -160,7 +162,6 @@ export function resolveAssetWorkerBypass(facts: AssetWorkerBypassFacts): AssetWo
     return null;
   }
   const assetsDir = normalizeAssetsDir(facts.assetsDir);
-  // The Worker gives other fingerprinted files their immutable policy.
   const chunkFiles =
     assetsDir === null
       ? []
@@ -178,7 +179,7 @@ export function resolveAssetWorkerBypass(facts: AssetWorkerBypassFacts): AssetWo
 function resolveFileBypass(
   facts: AssetWorkerBypassFacts,
   assetsDir: string | null,
-  files: Array<string>,
+  chunkFiles: Array<string>,
 ): AssetWorkerBypass | null {
   const patterns = [
     ...facts.patterns,
@@ -186,28 +187,23 @@ function resolveFileBypass(
     ...VOID_INTERNAL_WORKER_FIRST,
     ...(facts.authEnabled ? AUTH_PATTERNS : []),
   ];
-  const chunkRules = ['/**', ...files.map((file) => '!/' + file)];
-  let headers: string | null = null;
-  if (
-    assetsDir &&
+  const chunkRules = ['/**', ...chunkFiles.map((file) => '!/' + file)];
+  const canBypassFingerprinted =
+    assetsDir !== null &&
     isPlainPath(assetsDir) &&
-    files.length > 0 &&
-    files.every((file) => isPlainPath(file)) &&
+    chunkFiles.every((file) => isPlainPath(file)) &&
     !patterns.some((pattern) => patternCanReachUnder(pattern, assetsDir)) &&
-    fitsRunWorkerFirstLimits(chunkRules)
-  ) {
-    headers = renderGeneratedAssetHeaders(files);
-  }
+    fitsRunWorkerFirstLimits(chunkRules);
 
-  const rules = headers ? chunkRules : ['/**'];
+  const headerFiles = canBypassFingerprinted ? [...chunkFiles] : [];
+  const rules = canBypassFingerprinted ? chunkRules : ['/**'];
   if (facts.publicFiles && !facts.alwaysUseHttps && rules.length < MAX_RUN_WORKER_FIRST_RULES) {
     for (const file of facts.publicFiles) {
       const path = '/' + file;
       if (
         path.length + 1 > MAX_RUN_WORKER_FIRST_RULE_LENGTH ||
         !isPlainPath(file) ||
-        // Extensionless paths can render documents through createSsrFallback.
-        !/\/[^/]+\.[^/]+$/.test(path) ||
+        !PATH_WITH_EXTENSION.test(path) ||
         /\.html?$/i.test(file) ||
         patterns.some(
           (pattern) =>
@@ -223,7 +219,33 @@ function resolveFileBypass(
       }
     }
   }
+  const available = MAX_RUN_WORKER_FIRST_RULES - rules.length;
+  if (canBypassFingerprinted && !facts.alwaysUseHttps && available > 0) {
+    const additions = facts.clientAssets
+      .filter(
+        ({ file, chunk }) =>
+          !chunk &&
+          file.startsWith(assetsDir + '/') &&
+          file.length + 2 <= MAX_RUN_WORKER_FIRST_RULE_LENGTH &&
+          isPlainPath(file) &&
+          PATH_WITH_EXTENSION.test(file) &&
+          !/\.s?html?$/i.test(file),
+      )
+      .map(({ file }) => file)
+      .sort((a, b) => nonChunkPriority(a) - nonChunkPriority(b) || (a < b ? -1 : a > b ? 1 : 0))
+      .slice(0, available);
+    rules.push(...additions.map((file) => '!/' + file));
+    headerFiles.push(...additions);
+  }
+  const headers = headerFiles.length > 0 ? renderGeneratedAssetHeaders(headerFiles) : null;
   return rules.length > 1 ? { runWorkerFirst: rules, headers } : null;
+}
+
+function nonChunkPriority(file: string): number {
+  if (/\.css$/i.test(file)) {
+    return 0;
+  }
+  return /\.(?:woff2?|ttf|otf|ttc|otc|eot)$/i.test(file) ? 1 : 2;
 }
 
 /**

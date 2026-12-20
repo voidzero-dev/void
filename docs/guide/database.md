@@ -525,6 +525,10 @@ To use Void with a PostgreSQL database that Drizzle has already migrated, record
 
 Repeat these steps for each database; development and production may have different migration histories. Keep Drizzle's history table, and use Void for future migrations.
 
+## Change a table other tables reference on D1 {#d1-related-rows}
+
+Changing a column's type, default, or `NOT NULL` makes SQLite drop and recreate its table. On D1, that would delete the rows that reference it with `onDelete: 'cascade'`. Migrations from `void db generate` keep those rows. Void refuses to apply an older or hand-written migration that would lose them, and says which files to change. See [Table rebuilds on D1](../reference/cli/database.md#void-db-generate-rebuilds) and [Migrations that would delete related rows](../reference/cli/database.md#void-db-migrate-related-rows).
+
 ## Hand-written migrations {#hand-written-migrations}
 
 Deploy compares your Drizzle schema with the snapshots in `db/migrations/meta/`. If you have SQL migrations without this metadata, running `void db generate` would create another migration for the same tables.

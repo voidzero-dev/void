@@ -105,6 +105,7 @@ export type DurableObjectMigrationStep = {
   transferred_classes?: ReadonlyArray<{ from: string; from_script: string; to: string }>;
 };
 
+/** @deprecated Only {@link planWebSocketMigrations} returns this. */
 export type PlannedWebSocketMigrations = {
   classes: ReadonlyArray<string>;
   migrations: ReadonlyArray<WebSocketMigrationMeta>;
@@ -115,6 +116,10 @@ export type PlannedWebSocketMigrations = {
 /**
  * Preserve an existing WebSocket class history while assigning every genuinely
  * new class to SQLite-backed Durable Object storage.
+ *
+ * @deprecated Nothing in Void plans from a WebSocket history any more. A managed deployment
+ * uploads a new script, which has none, and direct Cloudflare deploys use
+ * {@link appendSqliteClassMigration}.
  */
 export function planWebSocketMigrations(input: {
   nextClasses: ReadonlyArray<string> | undefined;

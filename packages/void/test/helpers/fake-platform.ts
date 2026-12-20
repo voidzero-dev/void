@@ -652,7 +652,6 @@ export async function startFakePlatform(options: FakePlatformOptions): Promise<F
         uploads.push({
           url: `${origin}/__r2/asset-segments/${projectId}/${key}`,
           headers: {
-            'Content-MD5': Buffer.from(segment.md5, 'hex').toString('base64'),
             'x-amz-checksum-sha256': Buffer.from(segment.sha256, 'hex').toString('base64'),
             'Content-Length': String(segment.size),
             'If-None-Match': '*',
@@ -665,10 +664,11 @@ export async function startFakePlatform(options: FakePlatformOptions): Promise<F
       const key = path.slice(`/__r2/asset-segments/${projectId}/`.length);
       const body = await readBody(req);
       await sleep(scaled(scenario.uploadDelayMs ?? 0));
-      // R2 checks the signed length, MD5 and SHA-256, then refuses to replace an existing object.
+      // R2 checks the signed length and SHA-256, refuses a second checksum such as
+      // Content-MD5, then refuses to replace an existing object.
       const sha256 = createHash('sha256').update(body);
       const status =
-        req.headers['content-md5'] !== createHash('md5').update(body).digest('base64') ||
+        req.headers['content-md5'] !== undefined ||
         req.headers['x-amz-checksum-sha256'] !== sha256.copy().digest('base64') ||
         req.headers['if-none-match'] !== '*' ||
         presignedSegments.get(key) !== body.length ||

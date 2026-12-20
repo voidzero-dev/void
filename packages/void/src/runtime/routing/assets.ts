@@ -142,6 +142,10 @@ function collectManifestFiles(
   }
   return [...seen];
 }
+/**
+ * A file's imports come before its own stylesheets, so a page's styles override those of the
+ * components it imports. Vite adds stylesheets in the same order when the client loads a page.
+ */
 function collectRouteCss(manifest: ClientManifest, roots: Array<string>): Set<string> {
   const css = new Set<string>();
   const visited = new Set<string>();
@@ -154,14 +158,14 @@ function collectRouteCss(manifest: ClientManifest, roots: Array<string>): Set<st
     if (!chunk) {
       return;
     }
-    if (Array.isArray(chunk.css)) {
-      for (const file of chunk.css) {
-        css.add(file);
-      }
-    }
     if (Array.isArray(chunk.imports)) {
       for (const imported of chunk.imports) {
         visit(imported);
+      }
+    }
+    if (Array.isArray(chunk.css)) {
+      for (const file of chunk.css) {
+        css.add(file);
       }
     }
   };
@@ -251,28 +255,16 @@ export function createClientAssetTags(
     if (hasExtra) {
       ids.push(...collectManifestFiles(manifest, [extraEntryId], false));
     }
-    const css =
-      options.kind === 'ssr'
-        ? new Set<string>()
-        : collectRouteCss(manifest, [
-            options.entryId,
-            ...(options.pageCssKeys?.[componentId] ?? []),
-          ]);
-    if (hasExtra) {
-      for (const file of collectRouteCss(manifest, [extraEntryId])) {
-        css.add(file);
-      }
-    }
+    const css = collectRouteCss(manifest, [
+      options.entryId,
+      ...(options.pageCssKeys?.[componentId] ?? []),
+      ...(hasExtra ? [extraEntryId] : []),
+    ]);
     const preloads = new Set<string>();
     for (const id of ids) {
       const chunk = manifest[id];
       if (!chunk || typeof chunk !== 'object') {
         continue;
-      }
-      if (options.kind === 'ssr' && Array.isArray(chunk.css)) {
-        for (const file of chunk.css) {
-          css.add(file);
-        }
       }
       if (
         id !== options.entryId &&
