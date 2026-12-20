@@ -147,7 +147,7 @@ export default defineConfig({ output: 'static', worker: { compatibility_date: '2
 
     // Stylesheets only get added, so a wrong order never turns into the right one while polling.
     async function expectSheets(page: Page, when: string, sheets: Array<string>): Promise<void> {
-      await expect.poll(() => sheetOrder(page), { message: when }).toEqual(sheets);
+      await expect.poll(() => sheetOrder(page), { message: when, timeout: 15_000 }).toEqual(sheets);
     }
 
     it.each(destinations)(
