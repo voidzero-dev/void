@@ -8,7 +8,7 @@ description: 'Which cloudflare keys in void.config.ts work on a Void platform, a
 
 ## When a Deploy Stops
 
-Say your config sends analytics events and places the Worker in one region:
+Say your config shows a client certificate to a partner's API and places the Worker in one region:
 
 ```ts
 // void.config.ts
@@ -16,7 +16,7 @@ import { defineConfig } from 'void/config';
 
 export default defineConfig({
   cloudflare: {
-    analytics_engine_datasets: [{ binding: 'EVENTS', dataset: 'my_app_events' }],
+    mtls_certificates: [{ binding: 'PARTNER', certificate_id: 'your-certificate-id' }],
     placement: { region: 'aws:us-east-1' },
   },
 });
@@ -25,11 +25,11 @@ export default defineConfig({
 `void deploy` to a Void platform stops with:
 
 ```txt
-Void platforms don't support cloudflare.analytics_engine_datasets, cloudflare.placement.region in void.config.ts. These settings work with `void deploy --platform cloudflare`. Remove them to deploy to a Void platform.
+Void platforms don't support cloudflare.mtls_certificates, cloudflare.placement.region in void.config.ts. These settings work with `void deploy --platform cloudflare`. Remove them to deploy to a Void platform.
 See https://void.cloud/reference/cloudflare-platform-support for each key.
 ```
 
-Use Smart Placement, `placement: { mode: 'smart' }`, which works on both. `analytics_engine_datasets` works only on direct Cloudflare deploys. Deploy with `--platform cloudflare`, remove it, or [set it only for direct deploys](#deploying-to-both).
+Use Smart Placement, `placement: { mode: 'smart' }`, which works on both. `mtls_certificates` works only on direct Cloudflare deploys. Deploy with `--platform cloudflare`, remove it, or [set it only for direct deploys](#deploying-to-both).
 
 The deploy doesn't stop for entries Void wrote for local development that the app no longer uses. These are `DB`, `KV` and `STORAGE` bindings, unless [`inference.bindings`](./config.md#inference-bindings) turns that kind off, Durable Objects added by Void's WebSocket and live migrations, and `__VOID_*` variables. `void deploy` skips them and prints a note naming them.
 
@@ -45,8 +45,8 @@ const direct = process.env.DEPLOY_TARGET === 'cloudflare';
 
 export default defineConfig({
   cloudflare: {
-    analytics_engine_datasets: direct
-      ? [{ binding: 'EVENTS', dataset: 'my_app_events' }]
+    mtls_certificates: direct
+      ? [{ binding: 'PARTNER', certificate_id: 'your-certificate-id' }]
       : undefined,
   },
 });
@@ -56,7 +56,7 @@ export default defineConfig({
 DEPLOY_TARGET=cloudflare void deploy --platform cloudflare
 ```
 
-On a platform the binding is undefined, so check for `env.EVENTS` before using it.
+On a platform the binding is undefined, so check for `env.PARTNER` before using it.
 
 ## Statuses
 
