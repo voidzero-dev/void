@@ -825,6 +825,15 @@ function generateWrapperSource(
     );
   }
 
+  // The proxy's remote binding calls. A framework Worker has no handler for them, and the 404 sends
+  // the proxy to the REST API. The framework's own answer, such as a redirect, would be taken for
+  // the result.
+  lines.push(
+    '  if (__project && ["/__void/d1/", "/__void/kv/", "/__void/r2/"].some((path) => url.pathname.startsWith(path))) {',
+    '    return new Response(null, { status: 404 });',
+    '  }',
+  );
+
   if (features.isr) {
     lines.push(
       '  if (env.ISR_CACHE && request.headers.get("upgrade")?.toLowerCase() !== "websocket") {',

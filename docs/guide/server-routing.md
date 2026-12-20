@@ -31,7 +31,7 @@ export const GET = defineHandler(async () => {
 });
 
 export const POST = defineHandler(async (c) => {
-  const body = await c.req.json();
+  const body = await c.req.json<{ name: string }>();
   await db.insert(users).values({ name: body.name });
   return { created: true };
 });
@@ -249,6 +249,8 @@ export default defineMiddleware(async (c, next) => {
   await next();
 });
 ```
+
+Cron jobs, queue batches and Void's other `/__void` endpoints don't go through global middleware or your routes, so a sign-in redirect or a catch-all route can't answer them. To log or time a job, [do it in the handler](./jobs.md#logging-and-timing).
 
 Use `basicAuth()` for a temporary site gate. Void's reserved `/__void` endpoints remain accessible for deployment and development tooling. Read credentials through callbacks:
 

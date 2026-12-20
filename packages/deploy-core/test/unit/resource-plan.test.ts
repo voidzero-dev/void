@@ -36,6 +36,7 @@ describe('createDeployResourcePlan', () => {
         ai: true,
         hyperdrive: ['HYPERDRIVE'],
         artifacts: ['ARTIFACTS'],
+        aiSearch: 'SEARCH',
       },
       queues: [
         {
@@ -61,6 +62,7 @@ describe('createDeployResourcePlan', () => {
         },
         { type: 'hyperdrive', bindingName: 'HYPERDRIVE' },
         { type: 'artifacts', bindingName: 'ARTIFACTS' },
+        { type: 'ai-search', bindingName: 'SEARCH' },
       ],
       runtime: {
         ai: true,

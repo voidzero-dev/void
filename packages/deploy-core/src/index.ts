@@ -9,6 +9,7 @@ export {
 } from './storage.ts';
 
 export {
+  AI_SEARCH_MANIFEST_VERSION,
   ARTIFACTS_MANIFEST_VERSION,
   BROWSER_MANIFEST_VERSION,
   DURABLE_OBJECTS_MANIFEST_VERSION,
@@ -102,6 +103,79 @@ export type DurableObjectMigrationStep = {
   transferred_classes?: ReadonlyArray<{ from: string; from_script: string; to: string }>;
 };
 
+/** @deprecated Only {@link planWebSocketMigrations} returns this. */
+export type PlannedWebSocketMigrations = {
+  classes: ReadonlyArray<string>;
+  migrations: ReadonlyArray<WebSocketMigrationMeta>;
+  changed: boolean;
+  nextVersion: number;
+};
+
+/**
+ * Preserve an existing WebSocket class history while assigning every genuinely
+ * new class to SQLite-backed Durable Object storage.
+ *
+ * @deprecated Nothing in Void plans from a WebSocket history any more. A managed deployment
+ * uploads a new script, which has none, and direct Cloudflare deploys use
+ * {@link appendSqliteClassMigration}.
+ */
+export function planWebSocketMigrations(input: {
+  nextClasses: ReadonlyArray<string> | undefined;
+  previousClasses: ReadonlyArray<string> | undefined;
+  previousMigrations: ReadonlyArray<WebSocketMigrationMeta> | undefined;
+  currentVersion: number;
+  tagPrefix?: string;
+}): PlannedWebSocketMigrations {
+  const nextClasses = sortUniqueStrings(input.nextClasses);
+  const previousClasses = sortUniqueStrings(input.previousClasses);
+  const previousMigrations = input.previousMigrations ?? [];
+  const changed = !sameStringSet(nextClasses, previousClasses);
+  if (!changed) {
+    return {
+      classes: nextClasses,
+      migrations: previousMigrations,
+      changed: false,
+      nextVersion: input.currentVersion,
+    };
+  }
+
+  const existingClasses = new Set(previousClasses);
+  for (const migration of previousMigrations) {
+    for (const name of migration.newClasses ?? []) {
+      existingClasses.add(name);
+    }
+    for (const name of migration.newSqliteClasses ?? []) {
+      existingClasses.add(name);
+    }
+    for (const name of migration.deletedClasses ?? []) {
+      existingClasses.delete(name);
+    }
+  }
+  const additions = nextClasses.filter((name) => !existingClasses.has(name));
+  if (additions.length === 0) {
+    return {
+      classes: nextClasses,
+      migrations: previousMigrations,
+      changed: true,
+      nextVersion: input.currentVersion,
+    };
+  }
+
+  const nextVersion = input.currentVersion + 1;
+  return {
+    classes: nextClasses,
+    migrations: [
+      ...previousMigrations,
+      {
+        tag: `${input.tagPrefix ?? 'ws'}-v${nextVersion}`,
+        newSqliteClasses: additions,
+      },
+    ],
+    changed: true,
+    nextVersion,
+  };
+}
+
 type SqliteClassMigrationResult = {
   migrations: ReadonlyArray<DurableObjectMigrationStep>;
   added: boolean;
@@ -156,6 +230,10 @@ export function appendSqliteClassMigration(
 
 function sortUniqueStrings(values: ReadonlyArray<string> | undefined): Array<string> {
   return [...new Set(values ?? [])].sort((a, b) => a.localeCompare(b));
+}
+
+function sameStringSet(a: ReadonlyArray<string>, b: ReadonlyArray<string>): boolean {
+  return a.length === b.length && a.every((value, index) => value === b[index]);
 }
 
 export type WebSocketManifestMeta = {
@@ -252,6 +330,11 @@ export type DeployManifest = {
      * Requires manifest version 11 or later.
      */
     artifacts?: Array<string>;
+    /**
+     * AI Search namespace binding name, bound to the project's own namespace. Requires manifest
+     * version 12 or later.
+     */
+    aiSearch?: string;
   };
   migrations?: {
     dialect: 'sqlite' | 'postgresql' | 'mysql';

@@ -91,6 +91,7 @@ export const platformAccessProtection: MiddlewareHandler<ApiEnv> = async (contex
     const probe = hasInstallerProbe(context.req.raw, context.env);
     if (
       (path === '/.well-known/void-platform' && method === 'GET') ||
+      (path === '/capabilities' && method === 'GET') ||
       (probe &&
         ((path === '/health' && method === 'GET') ||
           (path === '/internal/platform/sandbox-drain' && method === 'GET') ||

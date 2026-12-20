@@ -82,7 +82,7 @@ it('leaves Artifacts out so a scan copy cannot reach the project repositories', 
     {
       version: 11,
       workerMain: 'index.js',
-      bindings: { artifacts: ['REPOS'] },
+      bindings: { artifacts: ['REPOS'], aiSearch: 'SEARCH' },
     } as Partial<DeployManifest> as DeployManifest,
     { engine: 'void_loop', script: SCRIPT, secretNames: [] },
   );
@@ -90,6 +90,7 @@ it('leaves Artifacts out so a scan copy cannot reach the project repositories', 
     throw new Error(`expected a copy plan, got ${made.reason}`);
   }
   expect(made.dropped).toContain('REPOS (artifacts)');
+  expect(made.dropped).toContain('SEARCH (AI Search)');
   const { bindings } = securityRuntimeCopyMetadata(
     made,
     { sandbox: TARGET.sandbox },

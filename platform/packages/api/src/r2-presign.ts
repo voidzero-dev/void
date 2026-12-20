@@ -15,8 +15,9 @@
  * No server-side rehash. MD5 is used purely as an upload-integrity
  * primitive — content-addressing and security-relevant identity stay on
  * BLAKE3 (the storage key) and project-scoped namespacing. Asset segments
- * also sign `x-amz-checksum-sha256`, the digest their key is named by, so
- * R2 stores only bytes that hash to the key.
+ * sign `x-amz-checksum-sha256` instead, the digest their key is named by, so
+ * R2 stores only bytes that hash to the key. R2 refuses a PUT that carries
+ * both ("You can only specify one non-default checksum at a time").
  *
  * Pure module: takes credentials as parameters, reads no env. Endpoints
  * that call this load `R2_ACCESS_KEY_ID` / `R2_SECRET_ACCESS_KEY` from env
@@ -42,7 +43,8 @@ export type PresignAssetPutOptions = Readonly<{
    * 64 lowercase hex characters — SHA-256 of the object bytes. Signed as
    * `x-amz-checksum-sha256`, so R2 rejects a body that does not hash to it
    * (400 BadDigest). Asset segments name their key by this digest, which makes
-   * the key a content address rather than a claim.
+   * the key a content address rather than a claim. Cannot be combined with
+   * `md5`: R2 accepts one checksum per PUT.
    */
   sha256?: string;
   contentType: string;
@@ -144,6 +146,9 @@ export async function presignAssetPut(
     > = {
     'Content-Type': opts.contentType,
   };
+  if (opts.md5 !== undefined && opts.sha256 !== undefined) {
+    throw new Error('Pass md5 or sha256, not both: R2 accepts one checksum per PUT');
+  }
   if (opts.md5 !== undefined) {
     headers['Content-Md5'] = hexToBase64('md5', opts.md5, 32);
   }

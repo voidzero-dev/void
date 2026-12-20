@@ -735,11 +735,7 @@ export function compileRouteTable(
     lines.push('export async function scheduled() {}', '');
   }
 
-  const triggerPaths: Array<string> = [];
-  function registerTrigger(path: string, handler: string): string {
-    triggerPaths.push(path);
-    return `app.post(${JSON.stringify(path)}, __markRouteHandler(${handler}));`;
-  }
+  const triggers: Array<string> = [];
 
   if (scan.jobs.length > 0 || scan.queues.length > 0) {
     // Builds embed no per-build secret: one would change the Worker on every rebuild.
@@ -757,21 +753,21 @@ export function compileRouteTable(
     const crons = [...new Set(scan.jobs.flatMap((job) => job.crons))];
     lines.push(
       `const __jobCrons = ${JSON.stringify(crons)};`,
-      'const __scheduledHandler = async (c) => {',
-      '  if (__voidTriggerUnauthorized()) return c.json({ error: "unauthorized" }, 401);',
-      '  const { cron, scheduledTime } = await c.req.json();',
+      'const __scheduledHandler = async (request, env, ctx) => {',
+      '  if (__voidTriggerUnauthorized()) return Response.json({ error: "unauthorized" }, { status: 401 });',
+      '  const { cron, scheduledTime } = await request.json();',
       // In dev, report a cron that no job exports, as the framework dev trigger does.
       // Deployed Workers keep answering 200: the platform relay treats 404 as a legacy Worker.
       '  if (__VOID_SERVE && !__jobCrons.includes(cron)) {',
-      '    return c.json({ error: `No cron handler matches "${cron}"` }, 404);',
+      '    return Response.json({ error: `No cron handler matches "${cron}"` }, { status: 404 });',
       '  }',
       '  const controller = { cron, scheduledTime, noRetry() {} };',
-      '  await scheduled(controller, c.env, c.executionCtx);',
-      '  return c.json({ ok: true });',
+      '  await scheduled(controller, env, ctx);',
+      '  return Response.json({ ok: true });',
       '};',
-      registerTrigger('/__void/scheduled', '__scheduledHandler'),
       '',
     );
+    triggers.push('"/__void/scheduled": __scheduledHandler');
   }
 
   if (scan.queues.length > 0) {
@@ -843,18 +839,18 @@ export function compileRouteTable(
       '  return { ok: __ok, ...(__decisions.size > 0 ? { decisions: Object.fromEntries(__decisions) } : {}) };',
       '}',
       '',
-      'const __queueHandler = async (c) => {',
-      '  if (__voidTriggerUnauthorized()) return c.json({ error: "unauthorized" }, 401);',
-      '  const payload = await c.req.json();',
-      '  const result = await __processQueue(payload, c.env);',
+      'const __queueHandler = async (request, env) => {',
+      '  if (__voidTriggerUnauthorized()) return Response.json({ error: "unauthorized" }, { status: 401 });',
+      '  const payload = await request.json();',
+      '  const result = await __processQueue(payload, env);',
       // In dev, report a queue that no handler exports with 404, as the framework dev trigger does.
       // Deployed Workers keep answering 200: the platform relay treats 404 as a legacy Worker.
-      '  if (__VOID_SERVE && __resolveQueueIndex(payload.queue) === -1) return c.json(result, 404);',
-      '  return c.json(result);',
+      '  if (__VOID_SERVE && __resolveQueueIndex(payload.queue) === -1) return Response.json(result, { status: 404 });',
+      '  return Response.json(result);',
       '};',
-      registerTrigger('/__void/queue', '__queueHandler'),
       '',
     );
+    triggers.push('"/__void/queue": __queueHandler');
   }
 
   // Inbound email: the first recipient pattern in scanner order wins, then `_default`.
@@ -935,17 +931,28 @@ export function compileRouteTable(
     lines.push('}', '');
   }
 
-  // The binding handler owns the remaining namespace. Without it, only the
-  // configured POST triggers still need to pass through application middleware.
-  const internalFallback = options.bindingHandlerPath
-    ? ['  return null;']
-    : [
-        ...triggerPaths.map(
-          (path) =>
-            `  if (request.method === "POST" && pathname === ${JSON.stringify(path)}) return null;`,
-        ),
-        '  return new Response(null, { status: 404 });',
-      ];
+  // Void answers its whole namespace before the app. App middleware or a catch-all route that
+  // answered one of these calls first would lose the queue batch, cron run or binding call.
+  const internalRoutes = [
+    ...(triggers.length > 0
+      ? [
+          `  const trigger = request.method === "POST" ? { ${triggers.join(', ')} }[pathname] : undefined;`,
+          '  if (trigger) {',
+          // The scope a server-side `fetch` in a handler reads.
+          '    return requestContext.run({ request, executionCtx: ctx }, async () => {',
+          '      try {',
+          '        return await trigger(request, env, ctx);',
+          '      } catch (error) {',
+          '        return Response.json({ error: String(error) }, { status: 500 });',
+          '      }',
+          '    });',
+          '  }',
+        ]
+      : []),
+    options.bindingHandlerPath
+      ? '  return __voidHandleBindingCall(request);'
+      : '  return new Response(null, { status: 404 });',
+  ];
 
   // /__void/migrate handler — runs bundled DB + auth migrations in-worker
   if (options.migrationHandlerPath && (options.migrations?.length || auth)) {
@@ -985,7 +992,7 @@ export function compileRouteTable(
       '  );',
       '  return (request) => handler(request, __hasRuntimeCredential("project"));',
       '}',
-      'export async function __voidHandleInternalRoute(request, pathname) {',
+      'export async function __voidHandleInternalRoute(request, pathname, env, ctx) {',
       '  if (request.method === "POST" && pathname === "/__void/migrate") {',
       `    return __voidCreateMigrationRequestHandler(${auth ? 'true' : 'false'}, false)(request);`,
       '  }',
@@ -1006,24 +1013,11 @@ export function compileRouteTable(
         '  }',
       );
     }
-    lines.push(
-      ...internalFallback,
-      '}',
-      `app.post("/__void/migrate", __markRouteHandler((c) => __voidCreateMigrationRequestHandler(${auth ? 'true' : 'false'}, false)(c.req.raw)));`,
-      `app.get("/__void/migrate/capabilities", __markRouteHandler((c) => __voidCreateMigrationRequestHandler(${auth ? 'true' : 'false'}, true)(c.req.raw)));`,
-      'app.post("/__void/migrate/app", __markRouteHandler((c) => __voidCreateMigrationRequestHandler(false, true)(c.req.raw)));',
-      'app.get("/__void/migrate/app/attempt/:attemptId", __markRouteHandler((c) => __voidCreateMigrationRequestHandler(false, true)(c.req.raw)));',
-    );
-    if (auth) {
-      lines.push(
-        'app.post("/__void/migrate/auth", __markRouteHandler((c) => __voidCreateMigrationRequestHandler(true, true)(c.req.raw)));',
-      );
-    }
-    lines.push('');
+    lines.push(...internalRoutes, '}', '');
   } else {
     lines.push(
-      'export async function __voidHandleInternalRoute(request, pathname) {',
-      ...internalFallback,
+      'export async function __voidHandleInternalRoute(request, pathname, env, ctx) {',
+      ...internalRoutes,
       '}',
       '',
     );
@@ -1034,13 +1028,13 @@ export function compileRouteTable(
     lines.push(
       `import { createBindingHandler as __createBindingHandler } from ${JSON.stringify(options.bindingHandlerPath)};`,
       'let __voidBindingApp;',
-      'app.all("/__void/*", __markRouteHandler(async (c) => {',
-      '  if (!__hasRuntimeCredential("project")) return c.json({ error: "unauthorized" }, 403);',
+      'function __voidHandleBindingCall(request) {',
+      '  if (!__hasRuntimeCredential("project")) return Response.json({ error: "unauthorized" }, { status: 403 });',
       '  if (!__voidBindingApp) __voidBindingApp = __createBindingHandler(__getRawEnv());',
-      '  const url = new URL(c.req.url);',
+      '  const url = new URL(request.url);',
       '  url.pathname = url.pathname.slice(7);',
-      '  return __voidBindingApp.fetch(new Request(url.toString(), c.req.raw));',
-      '}));',
+      '  return __voidBindingApp.fetch(new Request(url.toString(), request));',
+      '}',
       '',
     );
   }
@@ -1777,12 +1771,15 @@ export function compileNodeApp(
   },
 ): string {
   const { envSchemaModule } = options;
-  const staticImport =
+  // Hono 5 has no `hono/bun` or `hono/deno`. The adapter packages are dependencies of Void,
+  // so the app imports them by path. A Node.js app installs `@hono/node-server` itself.
+  const adapter =
     target === 'bun'
-      ? `import { serveStatic } from "hono/bun";`
+      ? import.meta.resolve('@hono/bun')
       : target === 'deno'
-        ? `import { serveStatic } from "hono/deno";`
-        : `import { serveStatic } from "@hono/node-server/serve-static";`;
+        ? import.meta.resolve('@hono/deno')
+        : undefined;
+  const staticImport = `import { serveStatic } from ${JSON.stringify(adapter ? normalizePath(fileURLToPath(adapter)) : '@hono/node-server/serve-static')};`;
 
   const envSchemaImport = envSchemaModule
     ? `import ${JSON.stringify(envSchemaModule.importPath)};\nimport { _validateEnvOnce } from ${JSON.stringify(envSchemaModule.helperPath)};\n`

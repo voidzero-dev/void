@@ -1291,6 +1291,11 @@ export async function putPresigned(
   const md5 = headers.get('content-md5');
   const sha256 = headers.get('x-amz-checksum-sha256');
   const length = headers.get('content-length');
+  // Like R2, refuse a PUT that declares two checksums ("You can only specify
+  // one non-default checksum at a time").
+  if (md5 !== undefined && sha256 !== undefined) {
+    return { status: 400, key };
+  }
   if (
     (md5 !== undefined && md5 !== digest('md5')) ||
     (sha256 !== undefined && sha256 !== digest('sha256')) ||

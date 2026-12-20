@@ -444,7 +444,7 @@ TypeScript reports a pattern that no WebSocket route uses, and a param name the 
 
 Keep IDs and small flags in connection state. Cloudflare restores that state when a hibernating socket wakes up. The serialized attachment has a 16 KiB limit shared with the route params, user and session. Custom auth fields count toward it too. `setState()` throws if the total exceeds the limit.
 
-For larger data, store a record in `ctx.storage` keyed by `ctx.connection.id` (`ctx.socket.id` in `defineWebSocket()`). Delete it in `onClose`.
+For larger data, store a record in `ctx.storage` keyed by `ctx.connection.id` (`ctx.socket.id` in `defineWebSocket()`). Delete it in `onClose`. A room that restarts can drop its connections without running `onClose`, and its [storage lasts](#room-storage), so also delete records whose connection is no longer in `ctx.room.getConnections()`.
 
 If a route does not define `onRequest()`, non-WebSocket requests return `426 Upgrade Required`.
 
@@ -491,7 +491,7 @@ People connected during that first deploy stay in the previous deployment's room
 Before that deploy, check that:
 
 - Your rooms don't rely on starting empty. A `CREATE TABLE` without `IF NOT EXISTS` succeeds on the first deploy and fails on the next.
-- The app has at most 32 Durable Object classes. Earlier releases didn't count WebSocket routes, so an app with more could deploy. Now the deploy is refused, and the live app keeps running.
+- The app has at most 32 Durable Object classes. Earlier releases didn't count WebSocket routes, so an app with more could deploy. Now the deploy is refused, and the live app keeps running. Combine routes to get under the limit.
 :::
 
 ### Open connections during a deploy
@@ -537,7 +537,7 @@ export default defineRoom({
 });
 ```
 
-Clients now connect to `/rooms/[id]` with `params: { id: 'general' }`. The key remains `room=general`, so storage and `ctx.id` stay the same. Returning only `params.id` would select a different instance.
+Clients now connect to `/rooms/[id]` with `params: { id: 'general' }`. The key remains `room=general`, so `ctx.id` and storage stay the same. Returning only `params.id` would select a different instance.
 
 `key` is optional on both WebSocket helpers. It must return a string synchronously and consistently for the same parameters. Preserve the complete old key when migrating multiple parameters. Keep the callback stable after deployment.
 
@@ -552,3 +552,5 @@ To connect to a room from Vitest, use `t.room()` from `void/testing`. See [Rooms
 ## Deployment
 
 WebSocket routes work on Cloudflare and Void platform deployments. Commit `void.lock.json` when Void adds a binding or migration. If you deploy to your own Cloudflare account, do not delete or reorder deployed migration steps.
+
+On a Void platform, a deploy or rollback changes your rooms' code and [keeps their storage](#room-storage). Platform releases before this started rooms empty on every deploy, and the first deploy after you upgrade the platform does so one last time.

@@ -177,6 +177,15 @@ describe('platform args', () => {
       expect(() => parsePlatformArgs([command, '--artifacts'])).toThrow();
     }
   });
+  it('turns on AI Search only in install, upgrade, and repair', () => {
+    for (const command of ['install', 'upgrade', 'repair']) {
+      expect(parsePlatformArgs([command, '--ai-search'])).toMatchObject({ aiSearch: true });
+      expect(parsePlatformArgs([command])).not.toHaveProperty('aiSearch');
+    }
+    for (const command of ['enable', 'disable', 'rollback', 'uninstall']) {
+      expect(() => parsePlatformArgs([command, '--ai-search'])).toThrow();
+    }
+  });
   it('accepts replacement login settings only in repair', () => {
     expect(parsePlatformArgs(['repair', 'team', '--auth-config', 'auth.json'])).toEqual({
       subcommand: 'repair',

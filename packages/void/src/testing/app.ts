@@ -22,6 +22,7 @@ import { resolveVoidAuthMigrationSchema } from '../auth/drizzle.ts';
 import { loadVoidAuthRuntime } from '../auth/node.ts';
 import { detectPreset, hasBackendFiles, isStaticAppType } from '../cli/preset.ts';
 import { isNodeTarget, readConfig } from '../config.ts';
+import { bindLocalAiSearch, localAiSearchEntry, localAiSearchWorker } from '../local-ai-search.ts';
 import { addLocalQueueProducers } from '../plugin-cloudflare-config.ts';
 import { DEFAULT_WORKER_COMPAT_DATE } from '../shared/browser-compat.ts';
 import { migrate } from './d1.ts';
@@ -91,7 +92,6 @@ function analyzeTestApp(root: string): ApplicationAnalysis {
 const alwaysRemote = new Set([
   'ai',
   'ai-search',
-  'ai-search-namespace',
   'media',
   'vpc-service',
   'vpc-network',
@@ -190,6 +190,13 @@ async function prepareWorkers(
   }
   const workers: TestServerOptions['workers'] = [{ projectDir }];
   const hyperdriveOverrides: Array<string> = [];
+  // Tests never reach Cloudflare, so `remote: true` gets the local index too.
+  for (const binding of Object.values(env)) {
+    if (binding.type === 'ai-search-namespace') {
+      delete binding.dev;
+    }
+  }
+  const usesLocalAiSearch = bindLocalAiSearch(env);
   let stubbed = false;
   for (const [name, binding] of Object.entries(env)) {
     // Miniflare resolves omitted secrets and Hyperdrive connections from the shell.
@@ -217,6 +224,19 @@ async function prepareWorkers(
   }
   if (stubbed) {
     workers.push({ miniflareConfig: stubWorker });
+  }
+  if (usesLocalAiSearch) {
+    workers.push({
+      miniflareConfig: {
+        ...localAiSearchWorker,
+        manifest: {
+          mainModule: 'index.js',
+          modules: {
+            'index.js': { type: 'esm', contents: readFileSync(localAiSearchEntry(), 'utf8') },
+          },
+        },
+      },
+    });
   }
   // Declared vars and the explicit ones that replace them, as the Worker reads them.
   const workerVars = Object.fromEntries(

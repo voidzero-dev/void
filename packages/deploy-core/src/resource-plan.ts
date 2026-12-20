@@ -8,6 +8,7 @@ export type DeployResource =
   | { type: 'queue'; bindingName: string; resourceName: string; consumer: QueueMeta }
   | { type: 'hyperdrive'; bindingName: string }
   | { type: 'artifacts'; bindingName: string }
+  | { type: 'ai-search'; bindingName: string }
   | { type: 'flagship'; bindingName: typeof FLAGS_BINDING };
 
 export type DeployResourcePlan = {
@@ -58,6 +59,9 @@ export function createDeployResourcePlan(manifest: DeployManifest): DeployResour
   }
   for (const bindingName of manifest.bindings.artifacts ?? []) {
     resources.push({ type: 'artifacts', bindingName });
+  }
+  if (manifest.bindings.aiSearch) {
+    resources.push({ type: 'ai-search', bindingName: manifest.bindings.aiSearch });
   }
 
   if (isWorkerManifestWithFlags(manifest)) {

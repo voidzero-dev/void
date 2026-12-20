@@ -51,6 +51,7 @@ import { cloudflareAssetIgnore } from '../shared/cloudflare-asset-ignore.ts';
 import { workerAssetFiles } from '../shared/worker-assets.ts';
 import type { CfBuildOutput } from './cf-build-output.ts';
 import { safePositional } from './cf-command-values.ts';
+import { ensureAiSearchNamespaces, unreadableAiSearchError } from './cloudflare-ai-search.ts';
 import {
   isUnsafeBuildOutputBinding,
   knownUploadBinding,
@@ -857,7 +858,14 @@ export async function uploadBuildOutputAssets(
       const bytes = readFileSync(path);
       return new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength).slice();
     },
-    contentType: (path) => mime.getType(path) ?? CLOUDFLARE_UNKNOWN_ASSET_TYPE,
+    contentType: (path) => {
+      const type = mime.getType(path);
+      if (type === null) {
+        return CLOUDFLARE_UNKNOWN_ASSET_TYPE;
+      }
+      // Cloudflare serves the uploaded type as is, so label text as UTF-8 like Wrangler does.
+      return type.startsWith('text/') ? `${type}; charset=utf-8` : type;
+    },
   });
 }
 
@@ -1253,6 +1261,7 @@ export async function uploadCloudflareWorkerVersion(
     upload.containerImages,
     upload.signal,
   );
+  const unreadableAiSearch = await ensureAiSearchNamespaces(api, accountId, worker.bindings);
   const jwt = await uploadBuildOutputAssets(api, accountId, output, workerName);
   const body = await encodeWorkerVersionBody({
     mainModule: worker.mainModule,
@@ -1309,7 +1318,11 @@ export async function uploadCloudflareWorkerVersion(
         { cause },
       );
     }
-    throw missingSecretsError(cause, worker.secretNames) ?? cause;
+    throw (
+      missingSecretsError(cause, worker.secretNames) ??
+      unreadableAiSearchError(cause, unreadableAiSearch) ??
+      cause
+    );
   }
   const versionId = uploaded.id;
   if (!VERSION_ID.test(versionId)) {

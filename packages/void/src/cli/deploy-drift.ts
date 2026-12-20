@@ -115,7 +115,7 @@ function hasSqliteTriggerDrift(root: string): boolean {
   } finally {
     db.close();
   }
-  const plan = planSqliteTriggerChanges({ stored, declared, tableSql: '' });
+  const plan = planSqliteTriggerChanges({ stored, declared, tableSql: '', setAside: [] });
   return plan.drops.length > 0 || plan.creates.length > 0;
 }
 

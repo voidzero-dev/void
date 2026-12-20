@@ -345,6 +345,58 @@ export async function deleteR2Bucket(
   });
 }
 
+/** Cloudflare's code for deleting a bucket that holds objects or unfinished multipart uploads. */
+const R2_BUCKET_NOT_EMPTY = 10_008;
+/** Objects one Cloudflare call lists or deletes at most. */
+const R2_OBJECTS_PER_CALL = 1000;
+/** Lists and deletes one step makes, so a large bucket leaves API calls and time for other work. */
+const R2_PAGES_PER_STEP = 20;
+
+/**
+ * Deletes a project's files, then its bucket, in steps. Deleted files leave the list, so every
+ * step reads the first page and also finds files written since the last one. Returns `wait` when
+ * the list is empty but Cloudflare still refuses: the bucket holds an unfinished multipart upload.
+ * The REST API can't list or abort those; every bucket starts with a rule that aborts them after
+ * seven days.
+ */
+export async function deleteR2BucketStep(
+  accountId: string,
+  apiToken: string,
+  bucketName: string,
+): Promise<'done' | 'continue' | 'wait'> {
+  const objectsUrl = `${CF_API_BASE}/${accountId}/r2/buckets/${bucketName}/objects`;
+  for (let page = 0; page < R2_PAGES_PER_STEP; page++) {
+    let objects: ReadonlyArray<{ key: string }>;
+    try {
+      objects = await cfFetch<ReadonlyArray<{ key: string }>>(
+        `${objectsUrl}?per_page=${R2_OBJECTS_PER_CALL}`,
+        apiToken,
+      );
+    } catch (error) {
+      if (isCloudflareNotFound(error)) {
+        return 'done';
+      }
+      throw error;
+    }
+    if (objects.length === 0) {
+      try {
+        await deleteR2Bucket(accountId, apiToken, bucketName);
+      } catch (error) {
+        if (error instanceof CloudflareApiError && error.code === R2_BUCKET_NOT_EMPTY) {
+          return 'wait';
+        }
+        throw error;
+      }
+      return 'done';
+    }
+    await cfFetch<unknown>(objectsUrl, apiToken, {
+      method: 'DELETE',
+      body: JSON.stringify(objects.map(({ key }) => key)),
+    });
+  }
+  return 'continue';
+}
+
 // --- Queues ---
 
 export type QueueInfo = Readonly<{
@@ -916,22 +968,22 @@ export async function ignoreMissingCloudflareObject(operation: () => Promise<voi
 }
 
 /**
- * Cloudflare calls one step of an Artifacts cleanup job makes at most. Every call uses the
+ * Cloudflare calls one step of a namespace cleanup job makes at most. Every call uses the
  * runtime token's 1,200 calls per 5 minutes, which deploys share, so a namespace with thousands
  * of repositories is worked through over many scheduled runs instead of in one burst.
  */
-export const ARTIFACTS_CALLS_PER_STEP = 100;
+export const CLEANUP_CALLS_PER_STEP = 100;
 
 /** Repositories one revocation step lists at a time; each costs at least one token list. */
 const ARTIFACTS_REPOS_PER_TOKEN_PASS = 20;
 const ARTIFACTS_TOKENS_PER_PAGE = 100;
 
-/** How far one Artifacts cleanup step got. */
-export type ArtifactsCleanupStep =
+/** How far one step of emptying a namespace got. */
+export type NamespaceCleanupStep =
   | Readonly<{ state: 'done' }>
-  /** Resume from this repository list cursor; `''` starts the list again. */
+  /** Resume from this list cursor; `''` starts the list again. */
   | Readonly<{ state: 'continue'; cursor: string }>
-  /** Cloudflare is still deleting the namespace's repositories, so it cannot go yet. */
+  /** Cloudflare is still deleting what the namespace holds, so it cannot go yet. */
   | Readonly<{ state: 'wait' }>;
 
 function artifactsNamespaceUrl(accountId: string, namespace: string): string {
@@ -977,7 +1029,7 @@ export async function deleteArtifactsNamespaceStep(
   apiToken: string,
   namespace: string,
   cursor: string,
-): Promise<ArtifactsCleanupStep> {
+): Promise<NamespaceCleanupStep> {
   const base = artifactsNamespaceUrl(accountId, namespace);
   let calls = 0;
   let next = cursor;
@@ -988,7 +1040,7 @@ export async function deleteArtifactsNamespaceStep(
       apiToken,
       namespace,
       next,
-      ARTIFACTS_CALLS_PER_STEP - calls - 2,
+      CLEANUP_CALLS_PER_STEP - calls - 2,
     );
     calls += 1;
     if (!page) {
@@ -1005,7 +1057,7 @@ export async function deleteArtifactsNamespaceStep(
     if (page.cursor) {
       next = page.cursor;
       // The next page needs a list call, a delete and the namespace delete.
-      if (calls + 3 > ARTIFACTS_CALLS_PER_STEP) {
+      if (calls + 3 > CLEANUP_CALLS_PER_STEP) {
         return { state: 'continue', cursor: next };
       }
       continue;
@@ -1044,11 +1096,11 @@ export async function revokeArtifactsTokensStep(
   apiToken: string,
   namespace: string,
   cursor: string,
-): Promise<ArtifactsCleanupStep> {
+): Promise<NamespaceCleanupStep> {
   const base = artifactsNamespaceUrl(accountId, namespace);
   let calls = 0;
   let next = cursor;
-  while (calls + 1 + ARTIFACTS_REPOS_PER_TOKEN_PASS < ARTIFACTS_CALLS_PER_STEP) {
+  while (calls + 1 + ARTIFACTS_REPOS_PER_TOKEN_PASS < CLEANUP_CALLS_PER_STEP) {
     const page = await listArtifactsRepoPage(
       accountId,
       apiToken,
@@ -1068,7 +1120,7 @@ export async function revokeArtifactsTokensStep(
       })}`;
       let active: ReadonlyArray<{ id: string }>;
       do {
-        if (calls >= ARTIFACTS_CALLS_PER_STEP) {
+        if (calls >= CLEANUP_CALLS_PER_STEP) {
           // List this page again; repositories already done cost one call each.
           return { state: 'continue', cursor: next };
         }
@@ -1083,7 +1135,7 @@ export async function revokeArtifactsTokensStep(
           throw error;
         }
         for (const token of active) {
-          if (calls >= ARTIFACTS_CALLS_PER_STEP) {
+          if (calls >= CLEANUP_CALLS_PER_STEP) {
             return { state: 'continue', cursor: next };
           }
           await ignoreMissingCloudflareObject(async () => {
@@ -1101,4 +1153,111 @@ export async function revokeArtifactsTokensStep(
     next = page.cursor;
   }
   return { state: 'continue', cursor: next };
+}
+
+// --- AI Search ---
+
+/** Cloudflare's code for an account that already has its 100 AI Search namespaces. */
+const AI_SEARCH_NAMESPACE_LIMIT = 7062;
+/** Cloudflare's code for deleting an AI Search namespace that still holds an instance. */
+const AI_SEARCH_NAMESPACE_NOT_EMPTY = 7066;
+
+function aiSearchNamespacesUrl(accountId: string): string {
+  return `${CF_API_BASE}/${accountId}/ai-search/namespaces`;
+}
+
+/** A previous create may have taken the account's last slot before its reply was lost. */
+export async function aiSearchNamespaceExists(
+  accountId: string,
+  apiToken: string,
+  name: string,
+): Promise<boolean> {
+  try {
+    await cfFetch(`${aiSearchNamespacesUrl(accountId)}/${name}`, apiToken);
+    return true;
+  } catch (error) {
+    if (isCloudflareNotFound(error)) {
+      return false;
+    }
+    throw error;
+  }
+}
+
+/** Creates a project's namespace, adopting an earlier deploy's namespace by name. */
+export async function createAiSearchNamespace(
+  accountId: string,
+  apiToken: string,
+  name: string,
+  projectId: string,
+): Promise<void> {
+  try {
+    await cfFetch<unknown>(aiSearchNamespacesUrl(accountId), apiToken, {
+      method: 'POST',
+      body: JSON.stringify({ name, description: `Void project ${projectId}` }),
+    });
+  } catch (error) {
+    if (isCloudflareAlreadyExists(error)) {
+      return;
+    }
+    if (error instanceof CloudflareApiError && error.code === AI_SEARCH_NAMESPACE_LIMIT) {
+      throw new Error(
+        'This Void platform cannot give another project AI Search. Each project that uses it takes one of the 100 AI Search namespaces in the platform’s Cloudflare account, and all of them are in use. Ask the platform’s administrator to delete a project that no longer needs it, or to request a higher limit from Cloudflare.',
+        { cause: error },
+      );
+    }
+    throw error;
+  }
+}
+
+/** Deletes an empty namespace. */
+async function deleteAiSearchNamespace(
+  accountId: string,
+  apiToken: string,
+  namespace: string,
+): Promise<void> {
+  await cfFetch<unknown>(`${aiSearchNamespacesUrl(accountId)}/${namespace}`, apiToken, {
+    method: 'DELETE',
+  });
+}
+
+/**
+ * Deletes a project's search instances, then its namespace, in steps. Each instance takes its
+ * items and index with it. A deleted instance leaves the list, so every step reads the first page.
+ */
+export async function deleteAiSearchNamespaceStep(
+  accountId: string,
+  apiToken: string,
+  namespace: string,
+): Promise<NamespaceCleanupStep> {
+  const instancesUrl = `${aiSearchNamespacesUrl(accountId)}/${namespace}/instances`;
+  // One call lists the page and one deletes the namespace.
+  const pageSize = CLEANUP_CALLS_PER_STEP - 2;
+  let instances: ReadonlyArray<{ id: string }>;
+  try {
+    instances = await cfFetch<ReadonlyArray<{ id: string }>>(
+      `${instancesUrl}?per_page=${pageSize}`,
+      apiToken,
+    );
+  } catch (error) {
+    if (isCloudflareNotFound(error)) {
+      return { state: 'done' };
+    }
+    throw error;
+  }
+  for (const { id } of instances) {
+    await ignoreMissingCloudflareObject(async () => {
+      await cfFetch<unknown>(`${instancesUrl}/${id}`, apiToken, { method: 'DELETE' });
+    });
+  }
+  try {
+    await ignoreMissingCloudflareObject(() =>
+      deleteAiSearchNamespace(accountId, apiToken, namespace),
+    );
+  } catch (error) {
+    if (error instanceof CloudflareApiError && error.code === AI_SEARCH_NAMESPACE_NOT_EMPTY) {
+      return instances.length === pageSize ? { state: 'continue', cursor: '' } : { state: 'wait' };
+    }
+    throw error;
+  }
+  return { state: 'done' };
 }
