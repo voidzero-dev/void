@@ -23,7 +23,7 @@ import type {
 } from '../security/public-gate.ts';
 import type { Project, ProjectZeroTrust } from '../types.ts';
 import type { ZeroTrustCloudflareClient } from './cloudflare.ts';
-import { bypassPolicy, reusablePolicyReferences } from './cloudflare.ts';
+import { bypassPolicy, MAX_ACCESS_DESTINATIONS, reusablePolicyReferences } from './cloudflare.ts';
 import { readZeroTrustConfigurationStrict } from './configuration.ts';
 import type { ManagedAccessApplication, ZeroTrustConfiguration } from './configuration.ts';
 import { ZeroTrustUnavailableError } from './errors.ts';
@@ -220,6 +220,15 @@ async function checkpointProjectReconciliation(
       options?.verifiedDomainId,
     );
     const managedOAuth = options?.managedOAuth ?? existing?.managed_oauth ?? false;
+    if (
+      desired &&
+      managedOAuth &&
+      destinations.platform.length + destinations.custom.length > MAX_ACCESS_DESTINATIONS
+    ) {
+      throw new ZeroTrustUnavailableError(
+        `Managed OAuth supports at most ${MAX_ACCESS_DESTINATIONS - destinations.platform.length} custom domains on this project.`,
+      );
+    }
     const values: Partial<typeof projectZeroTrust.$inferInsert> = {
       desired_protected: desired,
       managed_oauth: managedOAuth,
@@ -283,6 +292,18 @@ async function reconcilePublicProjectLocked(
 ): Promise<ProjectZeroTrust> {
   if (!current.bypass_application_name) {
     throw new Error('The project public application checkpoint is missing.');
+  }
+  if (current.protected_application_platform_hostnames?.length) {
+    // The bypass needs the platform hostnames the Managed OAuth application holds.
+    await client.deleteApplication(
+      current.protected_application_id,
+      current.protected_application_name,
+    );
+    await updateProjectState(lockedDb, project.id, {
+      protected_application_id: null,
+      protected_application_audience: null,
+      protected_application_platform_hostnames: null,
+    });
   }
   const bypass = await client.ensureApplication(
     {
@@ -396,6 +417,17 @@ async function reconcileProjectZeroTrustLocked(
     // Managed OAuth is set per Access application, so the project leaves the shared wildcard
     // for an application of its own that also covers its platform hostnames.
     const platformHostnames = row.managed_oauth ? destinations.platform : [];
+    if (
+      platformHostnames.length > 0 &&
+      (row.bypass_application_id || row.bypass_application_name)
+    ) {
+      // The bypass holds the platform hostnames; without it the shared application protects them.
+      await client.deleteApplication(row.bypass_application_id, row.bypass_application_name);
+      await updateProjectState(lockedDb, projectId, {
+        bypass_application_id: null,
+        bypass_application_name: null,
+      });
+    }
     if (destinations.custom.length > 0 || platformHostnames.length > 0) {
       if (!row.protected_application_name) {
         throw new Error('The project protected application checkpoint is missing.');
