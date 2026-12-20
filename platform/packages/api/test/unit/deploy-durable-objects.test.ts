@@ -13,333 +13,65 @@ import {
 import type { DeployManifest } from '../../src/types.ts';
 
 describe('enrichWebSocketManifest', () => {
-  it('reuses previous websocket migrations when class sets are unchanged', () => {
-    const previousManifest: DeployManifest = {
-      version: 3,
-      bindings: {},
-      websocket: {
-        routes: [
-          {
-            pattern: '/chat/:room',
-            filePath: 'chat/[room].ws.ts',
-            className: 'ChatRoom',
-            mode: 'room',
-            hasAuthGate: true,
-          },
-        ],
-        classes: ['ChatRoom'],
-        migrations: [{ tag: 'ws-v1', newClasses: ['ChatRoom'] }],
-      },
+  it('creates only the classes this deployment exports', () => {
+    const websocket = {
+      routes: [{ className: 'PresenceRoom' }, { className: 'ChatRoom' }],
+      classes: ['PresenceRoom', 'ChatRoom', 'PresenceRoom'],
+      migrations: [{ tag: 'ws-v3', newClasses: ['Stale'] }],
     };
-
-    const result = enrichWebSocketManifest(
-      {
-        version: 3,
-        bindings: {},
-        websocket: {
-          routes: [
-            {
-              pattern: '/chat/:room',
-              filePath: 'chat/[room].ws.ts',
-              className: 'ChatRoom',
-              mode: 'room',
-              hasAuthGate: true,
-            },
-          ],
-          classes: ['ChatRoom', 'ChatRoom'],
-          migrations: [],
-        },
-      },
-      previousManifest,
-      1,
-    );
-
-    expect(result.changed).toBe(false);
-    expect(result.nextVersion).toBe(1);
-    expect(result.manifest.websocket?.classes).toEqual(['ChatRoom']);
-    expect(result.manifest.websocket?.migrations).toEqual(previousManifest.websocket?.migrations);
-  });
-
-  it('appends migration when a genuinely new class is added', () => {
-    const previousManifest: DeployManifest = {
-      version: 3,
-      bindings: {},
-      websocket: {
-        routes: [],
-        classes: ['ChatRoom'],
-        migrations: [{ tag: 'ws-v1', newClasses: ['ChatRoom'] }],
-      },
-    };
-
-    const result = enrichWebSocketManifest(
-      {
-        version: 3,
-        bindings: {},
-        websocket: {
-          routes: [],
-          classes: ['ChatRoom', 'PresenceRoom'],
-          migrations: [],
-        },
-      },
-      previousManifest,
-      1,
-    );
-
-    expect(result.changed).toBe(true);
-    expect(result.nextVersion).toBe(2);
-    expect(result.manifest.websocket?.classes).toEqual(['ChatRoom', 'PresenceRoom']);
-    expect(result.manifest.websocket?.migrations).toEqual([
-      { tag: 'ws-v1', newClasses: ['ChatRoom'] },
-      { tag: 'ws-v2', newSqliteClasses: ['PresenceRoom'] },
-    ]);
-  });
-
-  it('does not emit deletedClasses when classes are removed', () => {
-    const previousManifest: DeployManifest = {
-      version: 3,
-      bindings: {},
-      websocket: {
-        routes: [],
-        classes: ['ChatRoom', 'LegacyRoom'],
-        migrations: [{ tag: 'ws-v1', newClasses: ['ChatRoom', 'LegacyRoom'] }],
-      },
-    };
-
-    const result = enrichWebSocketManifest(
-      {
-        version: 3,
-        bindings: {},
-        websocket: {
-          routes: [],
-          classes: ['ChatRoom'],
-          migrations: [],
-        },
-      },
-      previousManifest,
-      1,
-    );
-
-    expect(result.changed).toBe(true);
-    // No version bump — no migration step needed (no new classes)
-    expect(result.nextVersion).toBe(1);
-    // Class list updated but no new migration appended
-    expect(result.manifest.websocket?.classes).toEqual(['ChatRoom']);
-    expect(result.manifest.websocket?.migrations).toEqual([
-      { tag: 'ws-v1', newClasses: ['ChatRoom', 'LegacyRoom'] },
-    ]);
-  });
-
-  it('does not emit deletedClasses when all classes are removed', () => {
-    const previousManifest: DeployManifest = {
-      version: 3,
-      bindings: {},
-      websocket: {
-        routes: [],
-        classes: ['ChatRoom'],
-        migrations: [{ tag: 'ws-v1', newClasses: ['ChatRoom'] }],
-      },
-    };
-
-    const result = enrichWebSocketManifest({ version: 3, bindings: {} }, previousManifest, 1);
-
-    expect(result.changed).toBe(true);
-    expect(result.nextVersion).toBe(1);
-    // No new migration — nothing for CF to do
-    expect(result.manifest.websocket?.migrations).toEqual([
-      { tag: 'ws-v1', newClasses: ['ChatRoom'] },
-    ]);
-    expect(result.manifest.websocket?.classes).toEqual([]);
-  });
-
-  it('does not re-emit newClasses for a class that was previously created then removed', () => {
-    // Scenario: class created in v1, removed in deploy 2, re-added in deploy 3
-    // The class namespace already exists in CF — must NOT appear in newClasses again
-    const previousManifest: DeployManifest = {
-      version: 3,
-      bindings: {},
-      websocket: {
-        routes: [],
-        classes: [], // was removed in a previous deploy
-        migrations: [{ tag: 'ws-v1', newClasses: ['ChatRoom'] }],
-      },
-    };
-
-    const result = enrichWebSocketManifest(
-      {
-        version: 3,
-        bindings: {},
-        websocket: {
-          routes: [],
-          classes: ['ChatRoom'], // re-added
-          migrations: [],
-        },
-      },
-      previousManifest,
-      1,
-    );
-
-    expect(result.changed).toBe(true);
-    // No version bump — ChatRoom already exists in CF from ws-v1
-    expect(result.nextVersion).toBe(1);
-    expect(result.manifest.websocket?.classes).toEqual(['ChatRoom']);
-    // No new migration step — ChatRoom is not "new"
-    expect(result.manifest.websocket?.migrations).toEqual([
-      { tag: 'ws-v1', newClasses: ['ChatRoom'] },
-    ]);
-  });
-
-  it('only emits newClasses for genuinely new classes when mixed with returning classes', () => {
-    const previousManifest: DeployManifest = {
-      version: 3,
-      bindings: {},
-      websocket: {
-        routes: [],
-        classes: [],
-        migrations: [{ tag: 'ws-v1', newClasses: ['ChatRoom'] }],
-      },
-    };
-
-    const result = enrichWebSocketManifest(
-      {
-        version: 3,
-        bindings: {},
-        websocket: {
-          routes: [],
-          classes: ['ChatRoom', 'PresenceRoom'], // ChatRoom returns, PresenceRoom is new
-          migrations: [],
-        },
-      },
-      previousManifest,
-      1,
-    );
-
-    expect(result.changed).toBe(true);
-    expect(result.nextVersion).toBe(2);
-    expect(result.manifest.websocket?.classes).toEqual(['ChatRoom', 'PresenceRoom']);
-    expect(result.manifest.websocket?.migrations).toEqual([
-      { tag: 'ws-v1', newClasses: ['ChatRoom'] },
-      { tag: 'ws-v2', newSqliteClasses: ['PresenceRoom'] },
-    ]);
-  });
-
-  it('falls back to previousClasses when migration history is absent (legacy projects)', () => {
-    // Legacy project: classes exist in CF but no migration history was recorded
-    const previousManifest: DeployManifest = {
-      version: 3,
-      bindings: {},
-      websocket: {
-        routes: [],
-        classes: ['ChatRoom'],
-        migrations: [], // no history — predates the migration system
-      },
-    };
-
-    const result = enrichWebSocketManifest(
-      {
-        version: 3,
-        bindings: {},
-        websocket: {
-          routes: [],
-          classes: ['ChatRoom', 'PresenceRoom'],
-          migrations: [],
-        },
-      },
-      previousManifest,
-      0,
-    );
-
-    expect(result.changed).toBe(true);
-    expect(result.nextVersion).toBe(1);
-    // Only PresenceRoom is new — ChatRoom already exists (from previousClasses fallback)
-    expect(result.manifest.websocket?.migrations).toEqual([
-      { tag: 'ws-v1', newSqliteClasses: ['PresenceRoom'] },
-    ]);
-  });
-
-  it('re-creates a class that was previously deleted via legacy deletedClasses', () => {
-    // Legacy project had a class created then deleted (old behavior).
-    // The namespace was actually destroyed — must re-create it.
-    const previousManifest: DeployManifest = {
-      version: 3,
-      bindings: {},
-      websocket: {
-        routes: [],
-        classes: [],
-        migrations: [
-          { tag: 'ws-v1', newClasses: ['ChatRoom'] },
-          { tag: 'ws-v2', deletedClasses: ['ChatRoom'] }, // namespace was destroyed
-        ],
-      },
-    };
-
-    const result = enrichWebSocketManifest(
-      {
-        version: 3,
-        bindings: {},
-        websocket: {
-          routes: [],
-          classes: ['ChatRoom'], // re-adding after deletion
-          migrations: [],
-        },
-      },
-      previousManifest,
-      2,
-    );
-
-    expect(result.changed).toBe(true);
-    expect(result.nextVersion).toBe(3);
-    // ChatRoom must appear in newClasses because its namespace was deleted
-    expect(result.manifest.websocket?.migrations).toEqual([
-      { tag: 'ws-v1', newClasses: ['ChatRoom'] },
-      { tag: 'ws-v2', deletedClasses: ['ChatRoom'] },
-      { tag: 'ws-v3', newSqliteClasses: ['ChatRoom'] },
-    ]);
-  });
-
-  it('uses SQLite storage for a fresh hosted WebSocket deployment', () => {
-    const result = enrichWebSocketManifest(
-      {
-        version: 3,
-        bindings: {},
-        websocket: { routes: [], classes: ['ChatRoom'] },
-      },
-      null,
-      0,
-    );
-
-    expect(result.manifest.websocket?.migrations).toEqual([
-      { tag: 'ws-v1', newSqliteClasses: ['ChatRoom'] },
-    ]);
-  });
-});
-
-describe('buildDurableObjectUploadMigrations for WebSocket-only deployments', () => {
-  it('returns Cloudflare upload metadata with new_tag and steps', () => {
-    expect(
-      buildDurableObjectUploadMigrations([
-        { tag: 'ws-v1', newClasses: ['ChatRoom', 'LegacyRoom'] },
-        { tag: 'ws-v2', newClasses: ['PresenceRoom'] },
-      ]),
-    ).toEqual({
-      new_tag: 'ws-v2',
-      steps: [{ new_classes: ['ChatRoom', 'LegacyRoom'] }, { new_classes: ['PresenceRoom'] }],
+    expect(enrichWebSocketManifest({ version: 3, bindings: {}, websocket }).websocket).toEqual({
+      ...websocket,
+      classes: ['ChatRoom', 'PresenceRoom'],
+      migrations: [{ tag: 'ws-v1', newSqliteClasses: ['ChatRoom', 'PresenceRoom'] }],
     });
   });
 
-  it('returns undefined when there are no websocket migrations', () => {
-    expect(buildDurableObjectUploadMigrations([])).toBeUndefined();
-    expect(buildDurableObjectUploadMigrations(undefined)).toBeUndefined();
+  it('creates nothing for an empty class list', () => {
+    const websocket = { routes: [], classes: [] };
+    expect(enrichWebSocketManifest({ version: 3, bindings: {}, websocket }).websocket).toEqual({
+      ...websocket,
+      migrations: [],
+    });
   });
 
-  it('serializes SQLite WebSocket migrations without changing legacy steps', () => {
+  it('leaves a manifest without WebSocket routes alone', () => {
+    const manifest: DeployManifest = { version: 3, bindings: {} };
+    expect(enrichWebSocketManifest(manifest)).toBe(manifest);
+  });
+});
+
+describe('buildDurableObjectUploadMigrations', () => {
+  const websocket = {
+    routes: [],
+    classes: ['ChatRoom'],
+    migrations: [{ tag: 'ws-v1', newSqliteClasses: ['ChatRoom'] }],
+  };
+
+  it('returns undefined when there are no migrations', () => {
+    expect(buildDurableObjectUploadMigrations({})).toBeUndefined();
     expect(
-      buildDurableObjectUploadMigrations([
-        { tag: 'ws-v1', newClasses: ['LegacyRoom'] },
-        { tag: 'ws-v2', newSqliteClasses: ['ChatRoom'] },
-      ]),
+      buildDurableObjectUploadMigrations({ websocket: { ...websocket, migrations: [] } }),
+    ).toBeUndefined();
+  });
+
+  it('creates the WebSocket and live classes in one upload', () => {
+    expect(
+      buildDurableObjectUploadMigrations({
+        websocket,
+        live: {
+          bindingName: 'VOID_LIVE',
+          className: 'VoidLiveStreamDurableObject',
+          storage: 'sqlite',
+          classes: ['VoidLiveStreamDurableObject'],
+          migrations: [{ tag: 'live-v1', newSqliteClasses: ['VoidLiveStreamDurableObject'] }],
+        },
+      }),
     ).toEqual({
-      new_tag: 'ws-v2',
-      steps: [{ new_classes: ['LegacyRoom'] }, { new_sqlite_classes: ['ChatRoom'] }],
+      new_tag: 'live-v1',
+      steps: [
+        { new_sqlite_classes: ['ChatRoom'] },
+        { new_sqlite_classes: ['VoidLiveStreamDurableObject'] },
+      ],
     });
   });
 });
@@ -443,21 +175,6 @@ describe('buildSandboxUploadMetadata', () => {
     ]);
   });
 
-  it('combines live SQLite Durable Object migrations for Worker upload metadata', () => {
-    expect(
-      buildDurableObjectUploadMigrations(
-        [{ tag: 'ws-v1', newClasses: ['ChatRoom'] }],
-        [{ tag: 'live-v2', newSqliteClasses: ['VoidLiveStreamDurableObject'] }],
-      ),
-    ).toEqual({
-      new_tag: 'live-v2',
-      steps: [
-        { new_classes: ['ChatRoom'] },
-        { new_sqlite_classes: ['VoidLiveStreamDurableObject'] },
-      ],
-    });
-  });
-
   it('serializes live Durable Object binding metadata', () => {
     expect(
       buildLiveUploadBindings({
@@ -473,25 +190,6 @@ describe('buildSandboxUploadMetadata', () => {
         class_name: 'VoidLiveStreamDurableObject',
       },
     ]);
-  });
-
-  it('preserves chronological migration tag order across websocket and live migrations', () => {
-    expect(
-      buildDurableObjectUploadMigrations(
-        [
-          { tag: 'ws-v1', newClasses: ['ChatRoom'] },
-          { tag: 'ws-v3', newClasses: ['PresenceRoom'] },
-        ],
-        [{ tag: 'live-v2', newSqliteClasses: ['VoidLiveStreamDurableObject'] }],
-      ),
-    ).toEqual({
-      new_tag: 'ws-v3',
-      steps: [
-        { new_classes: ['ChatRoom'] },
-        { new_sqlite_classes: ['VoidLiveStreamDurableObject'] },
-        { new_classes: ['PresenceRoom'] },
-      ],
-    });
   });
 });
 
