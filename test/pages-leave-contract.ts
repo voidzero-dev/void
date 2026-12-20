@@ -33,7 +33,10 @@ export const action = defineHandler(async (c) => {
   if (cookie.includes('saving=1')) {
     await new Promise((resolve) => setTimeout(resolve, 1000));
   }
-  return cookie.includes('staying=1') ? undefined : c.redirect('/leave/done');
+  if (cookie.includes('staying=1')) {
+    return;
+  }
+  return c.redirect(cookie.includes('back=1') ? '/leave/done?slow' : '/leave/done');
 });
 `;
 
@@ -65,6 +68,7 @@ function formPage(framework: PagesFramework): string {
   const buttons = [
     button('saved', `router.visit('/leave/done', { confirmLeave: false })`),
     button('refresh', 'router.refresh()'),
+    button('replace', `router.visit('/leave/done?slow', { confirmLeave: false, replace: true })`),
     button('restart', `router.visit('/leave', { preserveState: false })`),
     button('duplicate', `router.visit('/leave?duplicate', { method: 'POST' })`),
     button('panel', `router.visit('/leave?panel', { shallow: true })`),
@@ -463,40 +467,86 @@ export function registerConfirmLeaveTests({
       );
     });
 
-    it.each([
+    // One rule: after the answer, where the address bar is now decides how the visit ends.
+    describe.each([
+      ['Back', async () => {}],
       [
-        'a refresh',
-        async (page: Page) => {
-          const answered = page.waitForResponse('**/leave/done?slow');
-          await page.getByTestId('refresh').dispatchEvent('click');
-          await (await answered).finished();
-        },
+        'a refresh of the page Back moved to',
+        async (page: Page) => page.getByTestId('refresh').dispatchEvent('click'),
       ],
-      [
-        'a save that keeps the page',
-        async (page: Page) => {
-          const load = await page.locator('#load').textContent();
-          await setCookie(page, 'staying=1');
-          await page.getByTestId('save').dispatchEvent('click');
-          await waitForNewLoad(page, load);
-        },
-      ],
-    ])('leaves for the right address after %s ran during the question', async (_name, run) => {
-      await withForm(
-        async (page) => {
-          await page.locator('#draft').fill('');
-          await page.goBack();
-          await page.locator('#draft').fill('hello');
-          await page.waitForSelector(question);
-          await run(page);
-          await page.waitForTimeout(300);
-          await page.getByTestId('draft-leave').click();
-          await page.waitForSelector('#done');
-          expect(path(page)).toBe('/leave/done?slow');
-        },
-        { from: '/leave/done?slow' },
-      );
+    ])('when %s asks', (_owner, start) => {
+      it.each([
+        ['nothing moved the address', '/leave', async () => {}],
+        [
+          'a refresh ran meanwhile',
+          '/leave',
+          async (page: Page) => {
+            const answered = page.waitForResponse('**/leave/done?slow');
+            await page.getByTestId('refresh').dispatchEvent('click');
+            await (await answered).finished();
+          },
+        ],
+        [
+          'a save moved the address to the form',
+          '/leave',
+          async (page: Page) => {
+            const load = await page.locator('#load').textContent();
+            await setCookie(page, 'staying=1');
+            await page.getByTestId('save').dispatchEvent('click');
+            await waitForNewLoad(page, load);
+          },
+        ],
+        [
+          'the app added an entry',
+          '/leave?step=2',
+          async (page: Page) => page.evaluate(() => history.pushState(null, '', '/leave?step=2')),
+        ],
+      ])('leaves for the entry Back moved to after %s', async (_name, forward, move) => {
+        await withForm(
+          async (page) => {
+            await page.locator('#draft').fill('');
+            await page.goBack();
+            await page.locator('#draft').fill('hello');
+            await start(page);
+            await page.waitForSelector(question);
+            await move(page);
+            await page.waitForTimeout(300);
+            await page.getByTestId('draft-leave').click();
+            await page.waitForSelector('#done');
+            expect(path(page)).toBe('/leave/done?slow');
+
+            // It went back to that entry, so the one after it is still there.
+            await page.goForward();
+            await page.waitForSelector('#draft');
+            expect(path(page)).toBe(forward);
+          },
+          { from: '/leave/done?slow' },
+        );
+      });
     });
+
+    it.each(['save', 'replace'])(
+      'shows the page Back was loading when a %s during the question leads there',
+      async (id) => {
+        await withForm(
+          async (page, { requests }) => {
+            await page.locator('#draft').fill('');
+            await page.goBack();
+            await page.locator('#draft').fill('hello');
+            await page.waitForSelector(question);
+            await setCookie(page, 'back=1');
+            requests.length = 0;
+            await page.getByTestId(id).dispatchEvent('click');
+            await page.waitForSelector('#done');
+            await page.waitForTimeout(1000);
+            expect(path(page)).toBe('/leave/done?slow');
+            expect(await page.locator('#done').count()).toBe(1);
+            expect(requests).not.toContain('GET /leave');
+          },
+          { from: '/leave/done?slow' },
+        );
+      },
+    );
 
     it.each(['done', 'refresh'])(
       'stays on a history entry the app added when %s asks',
