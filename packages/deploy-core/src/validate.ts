@@ -837,15 +837,6 @@ export function validateManifestShape(manifest: unknown): string | null {
         }
       }
     }
-    if (isRecord(manifest.websocket) && Array.isArray(manifest.websocket.classes)) {
-      const routes = Array.isArray(manifest.websocket.routes) ? manifest.websocket.routes : [];
-      const bound = new Set(routes.map((route) => (isRecord(route) ? route.className : undefined)));
-      for (const className of manifest.websocket.classes) {
-        if (!bound.has(className)) {
-          names.add(className);
-        }
-      }
-    }
     if (names.has(FLAGS_BINDING)) {
       return `invalid manifest shape: ${FLAGS_BINDING} is reserved for feature flags`;
     }
@@ -886,36 +877,66 @@ function isRateLimitManifestBinding(value: unknown): value is RateLimitManifestB
   );
 }
 
-/** Every application binding and var name other than custom Durable Objects. */
+/** The entries of an array field of an unvalidated object, or none. */
+function untrustedEntries(value: unknown, key: string): ReadonlyArray<unknown> {
+  const entries = isRecord(value) ? value[key] : undefined;
+  return Array.isArray(entries) ? entries : [];
+}
+
+/** A string field of an unvalidated object. */
+function untrustedName(value: unknown, key: string): string | undefined {
+  const name = isRecord(value) ? value[key] : undefined;
+  return typeof name === 'string' ? name : undefined;
+}
+
+/**
+ * Every name a manifest binds for its app, from any release: earlier ones list WebSocket and live
+ * classes only on their own. Vars are not included. Reads the `bindings` fields by shape, a name
+ * or an array of names or named objects, so a new kind of binding is included without a change
+ * here. Skips malformed fields, because validation calls it too.
+ */
+export function manifestBindingNames(manifest: unknown): Set<string> {
+  if (!isRecord(manifest)) {
+    return new Set();
+  }
+  const { bindings, websocket, durableObjects } = manifest;
+  const routes = untrustedEntries(websocket, 'routes');
+  const routed = new Set<unknown>(routes.map((route) => untrustedName(route, 'className')));
+  const names = [
+    ...Object.values(isRecord(bindings) ? bindings : {})
+      .flat()
+      .map((entry) => (isRecord(entry) ? entry.name : entry)),
+    ...(isWorkerManifestWithFlags(manifest) ? [FLAGS_BINDING] : []),
+    ...[
+      ...untrustedEntries(manifest, 'queues'),
+      ...untrustedEntries(manifest, 'workflows'),
+      ...untrustedEntries(durableObjects, 'bindings'),
+      manifest.live,
+    ].map((entry) => untrustedName(entry, 'bindingName')),
+    ...routes.map(
+      (route) => untrustedName(route, 'bindingName') ?? untrustedName(route, 'className'),
+    ),
+    // A class listed without its route is bound to its own name.
+    ...untrustedEntries(websocket, 'classes').filter((className) => !routed.has(className)),
+  ];
+  return new Set(names.filter((name) => typeof name === 'string'));
+}
+
+/** Every binding and var name other than Durable Objects, Workflows and feature flags. */
 function otherBindingNames(
   // oxlint-disable-next-line quality/no-unsafe-dictionary-type -- Reads untrusted manifest fields before their shape is validated.
   manifest: Record<string, unknown>,
   // oxlint-disable-next-line quality/no-unsafe-dictionary-type -- Reads untrusted manifest fields before their shape is validated.
   bindings: Record<string, unknown>,
 ): Set<unknown> {
-  const websocket = manifest.websocket;
   return new Set([
-    ...Object.values(bindings)
-      .filter((value): value is Array<unknown> => Array.isArray(value))
-      .flat()
-      .map((entry) => (isRecord(entry) ? entry.name : entry)),
-    ...[
-      bindings.browser,
-      bindings.images,
-      bindings.workersAi,
-      bindings.versionMetadata,
-      bindings.aiSearch,
-    ].filter((name) => typeof name === 'string'),
+    ...manifestBindingNames({
+      ...manifest,
+      bindings: { ...bindings, flagship: undefined },
+      durableObjects: undefined,
+      workflows: undefined,
+    }),
     ...Object.keys(isRecord(manifest.vars) ? manifest.vars : {}),
-    ...(Array.isArray(manifest.queues)
-      ? manifest.queues.map((queue) => (isRecord(queue) ? queue.bindingName : undefined))
-      : []),
-    ...(isRecord(websocket) && Array.isArray(websocket.routes)
-      ? websocket.routes.map((route) =>
-          isRecord(route) ? (route.bindingName ?? route.className) : undefined,
-        )
-      : []),
-    ...(isRecord(manifest.live) ? [manifest.live.bindingName] : []),
   ]);
 }
 

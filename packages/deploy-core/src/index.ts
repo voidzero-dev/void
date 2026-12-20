@@ -454,6 +454,7 @@ export {
   MANIFEST_REDIRECT_RULE_STATUSES,
   MAX_REVALIDATE_QUERY_ALLOWLIST_ENTRIES,
   MAX_ROUTING_RULES,
+  manifestBindingNames,
   validateManifestShape,
 } from './validate.ts';
 export {
