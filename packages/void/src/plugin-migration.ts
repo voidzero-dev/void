@@ -153,6 +153,7 @@ export function migrationPlugin(
             await import('./migrations/runner.ts');
           const { collectMigrations } = await import('./migrations/collect.ts');
           const { validateMigrations } = await import('./migrations/validate.ts');
+          const { assertPendingMigrationsKeepRows } = await import('./migrations/row-loss.ts');
           const dbPath = getMiniflareDatabasePath(persistRoot, databaseId);
 
           const allMigrations = collectMigrations(migrationsDir);
@@ -162,6 +163,13 @@ export function migrationPlugin(
           if (pending.length > 0) {
             try {
               validateMigrations(pending, dialect);
+              assertPendingMigrationsKeepRows({
+                migrations: allMigrations,
+                applied: appliedSet,
+                migrationsDir,
+                directory: paths.sourceRelative('db/migrations'),
+                localDatabase: dbPath,
+              });
             } catch (err) {
               refuse(err);
               return;
