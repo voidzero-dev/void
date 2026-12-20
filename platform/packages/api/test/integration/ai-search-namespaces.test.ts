@@ -9,6 +9,8 @@ import {
   it,
   vi,
 } from 'vite-plus/test';
+// oxlint-disable-next-line import/no-namespace -- Simulate a lost reply after the real insert.
+import * as db from '../../src/db.ts';
 import app, { FAST_CRON, scheduled } from '../../src/index.ts';
 import { resources } from '../../src/schema.ts';
 import {
@@ -68,7 +70,7 @@ function withAiSearch(aiSearch: boolean): TestEnv {
  * the ones Cloudflare returns: 409 for a taken name, 400 with code 7066 for a namespace that still
  * holds an instance. With `slow`, a deleted instance stays in its namespace until `settle()`.
  */
-function fakeAiSearchApi({ limit = 100, slow = false } = {}) {
+function fakeAiSearchApi({ limit = 100, slow = false, loseCreateReply = false } = {}) {
   const namespaces = new Map<string, Map<string, { deleting: boolean }>>();
   const calls: Array<string> = [];
   const json = (result: unknown) =>
@@ -88,11 +90,18 @@ function fakeAiSearchApi({ limit = 100, slow = false } = {}) {
         return failure(403, 7062, 'max_namespaces_reached');
       }
       namespaces.set(created, new Map());
+      if (loseCreateReply) {
+        loseCreateReply = false;
+        throw new Error('Lost AI Search create reply');
+      }
       return json({ name: created });
     }
     const instances = namespaces.get(name);
     if (!instances) {
       return failure(404, 7063, 'namespace_not_found');
+    }
+    if (method === 'GET' && path === `namespaces/${name}`) {
+      return json({ name });
     }
     if (instance !== undefined) {
       const found = instances.get(instance);
@@ -297,6 +306,55 @@ describe('AI Search namespaces in managed deployments', () => {
     ]);
   });
 
+  it('reclaims a namespace when the create reply was lost and the project is deleted', async () => {
+    const user = await createTestUser(env.db);
+    const project = await createTestProject(env.db, user.id, 'chat-interrupted');
+    const aiSearch = fakeAiSearchApi({ loseCreateReply: true });
+    aiSearch.install();
+
+    const failed = await deploy(project, user, { aiSearch: 'SEARCH' });
+    expect(failed.text).toContain('Lost AI Search create reply');
+    expect(aiSearch.namespaces.has(namespaceOf(project))).toBe(true);
+
+    await removeProject(project.id, user.jwt);
+    await runScheduledCleanup();
+    expect(aiSearch.namespaces.size).toBe(0);
+    expect(await pendingJobs(project.id)).toEqual([]);
+  });
+
+  it('recovers when the resource insert commits but its reply is lost', async () => {
+    const user = await createTestUser(env.db);
+    const project = await createTestProject(env.db, user.id, 'chat-insert');
+    const aiSearch = fakeAiSearchApi();
+    aiSearch.install();
+    const insert = db.createResource;
+    vi.spyOn(db, 'createResource').mockImplementationOnce(async (...args) => {
+      await insert(...args);
+      throw new Error('Lost resource insert reply');
+    });
+
+    const failed = await deploy(project, user, { aiSearch: 'SEARCH' });
+    expect(failed.text).toContain('Lost resource insert reply');
+    expect(await resourceRows(project.id)).toHaveLength(1);
+    expect(aiSearch.calls).toEqual([]);
+
+    expect((await deploy(project, user, { aiSearch: 'SEARCH' })).deployment).toBeDefined();
+    expect(aiSearch.namespaces.has(namespaceOf(project))).toBe(true);
+    expect(aiSearch.calls).toEqual([`GET namespaces/${namespaceOf(project)}`, 'POST namespaces']);
+  });
+
+  it('finds the last namespace after losing the create reply without creating it again', async () => {
+    const user = await createTestUser(env.db);
+    const project = await createTestProject(env.db, user.id, 'chat-last');
+    const aiSearch = fakeAiSearchApi({ limit: 1, loseCreateReply: true });
+    aiSearch.install();
+
+    expect((await deploy(project, user, { aiSearch: 'SEARCH' })).deployment).toBeUndefined();
+    expect((await deploy(project, user, { aiSearch: 'RENAMED' })).deployment).toBeDefined();
+    expect((await deploy(project, user, { aiSearch: 'RENAMED' })).deployment).toBeDefined();
+    expect(aiSearch.calls).toEqual(['POST namespaces', `GET namespaces/${namespaceOf(project)}`]);
+  });
+
   it('says why a deploy fails when the account has no namespace left', async () => {
     const user = await createTestUser(env.db);
     const project = await createTestProject(env.db, user.id, 'chat-full');
@@ -349,6 +407,17 @@ describe('AI Search namespaces in managed deployments', () => {
   });
 });
 
+async function removeProject(projectId: string, jwt: string) {
+  const response = await app.fetch(
+    new Request(`http://localhost/projects/${projectId}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${jwt}` },
+    }),
+    env,
+  );
+  expect(response.status, await response.text()).toBe(200);
+}
+
 async function deletedProject(slug: string, aiSearch: ReturnType<typeof fakeAiSearchApi>) {
   const user = await createTestUser(env.db);
   const project = await createTestProject(env.db, user.id, slug);
@@ -360,17 +429,7 @@ async function deletedProject(slug: string, aiSearch: ReturnType<typeof fakeAiSe
     binding_name: 'ai-search',
   });
   aiSearch.install();
-  const remove = async () => {
-    const response = await app.fetch(
-      new Request(`http://localhost/projects/${project.id}`, {
-        method: 'DELETE',
-        headers: { Authorization: `Bearer ${user.jwt}` },
-      }),
-      env,
-    );
-    expect(response.status, await response.text()).toBe(200);
-  };
-  return { project, remove };
+  return { project, remove: () => removeProject(project.id, user.jwt) };
 }
 
 async function runScheduledCleanup() {

@@ -96,6 +96,8 @@ function deleteCloudflareResource(
   const resourceType = resource.type;
 
   switch (resourceType) {
+    case 'ai-search':
+      throw new Error('AI Search namespaces are deleted by ai-search-namespace cleanup jobs.');
     case 'hyperdrive':
       return deleteHyperdrive(accountId, apiToken, resource.cf_id);
     case 'workflow':
