@@ -203,7 +203,7 @@ export class PlatformApiError extends Error {
 export type DurableObjectClassResponse = {
   className: string;
   inUse: boolean;
-  /** Null for a class that only a failed deploy created. */
+  /** Null when every deploy with the class failed. */
   lastDeployedAt: string | null;
   /** Older deployments that can't be rolled back to once the class is deleted, newest first. */
   rollbackDeployments: Array<{ id: string; deployedAt: string | null }>;

@@ -507,36 +507,81 @@ describe('deleting a Durable Object class', () => {
   });
 });
 
-describe('a class whose script a failed deploy never created', () => {
-  it('shows as unused, and deleting it frees its place', async () => {
-    const { project, deploy, publish, list, remove, storage } = await createRoomProject();
-    await publish('ChatWs');
-    const script = await durableObjectWorkerName(project.id, 'LobbyWs');
+describe('a class that a failed deploy recorded but did not finish creating', () => {
+  /** Fail the upload that creates a class's script, before or after Cloudflare saves it. */
+  async function deployFailing(
+    { project, deploy }: Awaited<ReturnType<typeof createRoomProject>>,
+    className: string,
+    { saved, others = ['ChatWs'] }: { saved: boolean; others?: Array<string> },
+  ): Promise<void> {
+    const script = await durableObjectWorkerName(project.id, className);
     const provider = globalThis.fetch;
     let failing = true;
-    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) =>
-      failing && init?.method === 'PUT' && String(input).endsWith(`/scripts/${script}`)
-        ? cfError('Internal error', 500)
-        : provider(input, init),
-    );
-    expect(await deploy(['ChatWs', 'LobbyWs'])).toContainEqual(
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (failing && init?.method === 'PUT' && String(input).endsWith(`/scripts/${script}`)) {
+        if (saved) {
+          await provider(input, init);
+        }
+        throw new Error('connection lost');
+      }
+      return provider(input, init);
+    });
+    expect(await deploy([...others, className])).toContainEqual(
       expect.objectContaining({ event: 'error' }),
     );
     failing = false;
+  }
 
-    expect((await list()).classes[1]).toEqual({
-      className: 'LobbyWs',
-      inUse: false,
-      lastDeployedAt: null,
-      rollbackDeployments: [],
-    });
-    const response = await remove('LobbyWs');
-    expect(await response.json()).toMatchObject({ ok: true, storageDeleted: true, remaining: 1 });
+  it('is not listed or counted, and deleting it leaves nothing behind', async () => {
+    const roomProject = await createRoomProject();
+    const { project, publish, list, remove, storage } = roomProject;
+    await publish('ChatWs');
+    await deployFailing(roomProject, 'FailedWs', { saved: false });
+    await deployFailing(roomProject, 'LobbyWs', { saved: false });
     expect((await list()).classes.map(({ className }) => className)).toEqual(['ChatWs']);
+
+    const response = await remove('LobbyWs');
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      storageDeleted: true,
+      retiredDeployments: [],
+      remaining: 1,
+    });
+    const rows = await env.db.select().from(resources).where(eq(resources.project_id, project.id));
+    expect(rows.map(({ binding_name }) => binding_name).sort()).toEqual(['ChatWs', 'FailedWs']);
+    expect(await env.db.select().from(projectCleanupJobs)).toEqual([]);
 
     await publish('ChatWs', 'LobbyWs');
     expect(await storage('LobbyWs')).toEqual(expect.any(String));
   });
+
+  it('has its script deleted when the upload reached Cloudflare', async () => {
+    const roomProject = await createRoomProject();
+    const { publish, list, remove, storage } = roomProject;
+    await publish('ChatWs');
+    await deployFailing(roomProject, 'LobbyWs', { saved: true });
+    expect(await storage('LobbyWs')).toEqual(expect.any(String));
+    expect((await list()).classes.map(({ className }) => className)).toEqual(['ChatWs']);
+
+    expect((await remove('LobbyWs')).status).toBe(200);
+    expect(await storage('LobbyWs')).toBeUndefined();
+  });
+
+  it('is not named as a class to delete when the project is full', async () => {
+    const roomProject = await createRoomProject();
+    const { deploy, publish, list } = roomProject;
+    await deployFailing(roomProject, 'FailedWs', { saved: false, others: [] });
+    const rooms = Array.from({ length: 31 }, (_, index) => `Room${index}Ws`);
+    await publish(...rooms, 'LobbyWs');
+    await publish(...rooms);
+    expect((await list()).classes).toHaveLength(32);
+    expect(await deploy([...rooms, 'NewWs'])).toContainEqual(
+      expect.objectContaining({
+        event: 'error',
+        message: expect.stringContaining('These are unused: LobbyWs. To delete one'),
+      }),
+    );
+  }, 60_000);
 });
 
 describe('when Cloudflare fails to delete the storage', () => {
@@ -602,7 +647,7 @@ describe('when Cloudflare fails to delete the storage', () => {
     expect(await storage('LobbyWs')).toEqual(expect.any(String));
   });
 
-  it('can delete the class again after a deploy failed to add it back', async () => {
+  it('still finishes after a deploy failed to add the class back', async () => {
     const { deploy, publish, rollback, remove, list, storage, runCleanup } =
       await createRoomProject();
     await publish('LobbyWs');
@@ -613,12 +658,11 @@ describe('when Cloudflare fails to delete the storage', () => {
     expect(await deploy(['ChatWs', 'LobbyWs'])).toContainEqual(
       expect.objectContaining({ event: 'error' }),
     );
-    // The half-added class stops neither a rollback nor a deploy.
+    // The deploy stopped before it recorded the class, so nothing holds up a rollback or a deploy.
     expect((await rollback(before)).status).toBe(200);
     await publish('ChatWs');
-
-    expect(await (await remove('LobbyWs')).json()).toMatchObject({ storageDeleted: false });
     expect((await list()).classes.map(({ className }) => className)).toEqual(['ChatWs']);
+    expect((await remove('LobbyWs')).status).toBe(404);
     provider.restore();
     await runCleanup();
     expect(await storage('LobbyWs')).toBeUndefined();

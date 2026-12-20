@@ -168,8 +168,9 @@ export async function runProjectDurableObjectsCommand(
   if (!args.yes) {
     const { classes } = await client.listDurableObjectClasses(projectId);
     const entry = classes.find((candidate) => candidate.className === className);
-    // Never send an unconfirmed delete for a class the platform has: a deploy that stops using it
-    // could go live first, and the platform would then delete it.
+    // Never send an unconfirmed delete for a class the platform lists: a deploy that stops using it
+    // could go live first, and the platform would then delete it. One it doesn't list holds no
+    // data, so there is nothing to confirm.
     if (entry?.inUse) {
       throw new CliCommandError(
         `project: ${className} is used by the live deployment. Remove it from the app and deploy, then delete it.`,

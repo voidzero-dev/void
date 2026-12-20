@@ -313,6 +313,14 @@ async function upload(
 export const MAX_PROJECT_CLASSES = 32;
 
 /**
+ * Whether a class was created. Its namespace is recorded once its Worker exists, so a row without
+ * one is left by a deploy that failed first: it holds no data and takes no place in the limit.
+ */
+export function isCreatedDurableObjectClass(resource: Pick<Resource, 'metadata'>): boolean {
+  return resource.metadata.namespaceId !== undefined;
+}
+
+/**
  * Every class a deployment names. A deployment from before rooms and `void/live` had lasting
  * storage lists theirs only under `websocket` and `live`.
  */
@@ -412,7 +420,7 @@ export async function prepareManagedDurableObjects(
       (value) => value.type === 'durable-object',
     );
     const stored = new Set(
-      rows.flatMap((row) => (row.metadata.namespaceId === undefined ? [] : [row.binding_name])),
+      rows.filter(isCreatedDurableObjectClass).map(({ binding_name }) => binding_name),
     );
     const added = classes.filter(({ className }) => !stored.has(className));
     if (added.length > 0 && stored.size + added.length > MAX_PROJECT_CLASSES) {
@@ -1624,7 +1632,7 @@ export async function finishDurableObjectDeletion(
       (resource) =>
         resource.type === 'durable-object' &&
         resource.cf_id === worker &&
-        resource.metadata.namespaceId !== undefined,
+        isCreatedDurableObjectClass(resource),
     );
     if (adopted) {
       return;

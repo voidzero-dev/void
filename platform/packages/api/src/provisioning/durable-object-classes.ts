@@ -15,6 +15,7 @@ import type { DeployManifest, Deployment, Project, Resource } from '../types.ts'
 import { pinnedWorkflowDeployments } from '../workflow-retention.ts';
 import {
   durableObjectDeletionJob,
+  isCreatedDurableObjectClass,
   MAX_PROJECT_CLASSES,
   manifestDurableObjectClasses,
 } from './durable-objects.ts';
@@ -23,7 +24,7 @@ type DurableObjectClassStatus = Readonly<{
   className: string;
   /** Whether the live deployment names the class. */
   inUse: boolean;
-  /** When a deployment with the class last went live; null for one only a failed deploy made. */
+  /** When a deployment with the class last went live; null when every deploy with it failed. */
   lastDeployedAt: string | null;
   /** Older deployments that need its storage, newest first. Deleting it gives up rollback to them. */
   rollbackDeployments: ReadonlyArray<Readonly<{ id: string; deployedAt: string | null }>>;
@@ -57,7 +58,7 @@ async function classResources(db: Db, projectId: string): Promise<Array<Resource
   return (await getProjectResources(db, projectId)).filter(({ type }) => type === 'durable-object');
 }
 
-/** A project's Durable Object classes, those the live deployment uses first. */
+/** The Durable Object classes a project stores, those the live deployment uses first. */
 export async function listDurableObjectClasses(
   db: Db,
   project: Project,
@@ -81,15 +82,17 @@ export async function listDurableObjectClasses(
       .groupBy(className),
   ]);
   const deployedAt = new Map(deployed.map((row) => [row.className, row.at]));
-  const classes = hosts.map(({ binding_name: name }): DurableObjectClassStatus => ({
-    className: name,
-    inUse: live.has(name),
-    lastDeployedAt: deployedAt.get(name) ?? null,
-    rollbackDeployments: boundTo(name, retained).map(({ id, deployed_at }) => ({
-      id,
-      deployedAt: deployed_at,
-    })),
-  }));
+  const classes = hosts
+    .filter(isCreatedDurableObjectClass)
+    .map(({ binding_name: name }): DurableObjectClassStatus => ({
+      className: name,
+      inUse: live.has(name),
+      lastDeployedAt: deployedAt.get(name) ?? null,
+      rollbackDeployments: boundTo(name, retained).map(({ id, deployed_at }) => ({
+        id,
+        deployedAt: deployed_at,
+      })),
+    }));
   classes.sort(
     (a, b) => Number(b.inUse) - Number(a.inUse) || a.className.localeCompare(b.className),
   );
@@ -103,13 +106,15 @@ type RecordedClassDeletion =
       status: 'recorded';
       worker: string;
       retiredDeployments: Array<string>;
-      /** Classes the project has left. */
+      /** Classes that still count toward the limit. */
       remaining: number;
     };
 
 /**
  * Commit the deletion of a class the live deployment does not use: free its slot, retire the
- * deployments bound to its storage and queue the storage's deletion. Call it under the project
+ * deployments bound to its storage and queue the storage's deletion. A class that was never
+ * created is not listed, but can be deleted too: its upload may have reached Cloudflare before it
+ * failed, and the queued deletion removes a Worker it left. Call it under the project
  * lock with no deployment running, then run `finishDurableObjectDeletion` once this has committed.
  *
  * The database goes first. Deleting the storage first and then failing to commit would leave a
@@ -157,6 +162,7 @@ export async function recordDurableObjectClassDeletion(
     status: 'recorded',
     worker: resource.cf_id,
     retiredDeployments,
-    remaining: hosts.length - 1,
+    remaining: hosts.filter((host) => host !== resource && isCreatedDurableObjectClass(host))
+      .length,
   };
 }

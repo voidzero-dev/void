@@ -196,6 +196,14 @@ describe('void project durable-objects delete', () => {
     expect(deletions()).toEqual([]);
   });
 
+  it('has nothing to confirm for a class that is not listed, because it holds no data', async () => {
+    const confirmName = vi.fn();
+    await run(['delete', 'FailedWs'], { interactive: true, confirmName });
+    expect(confirmName).not.toHaveBeenCalled();
+    expect(output()).not.toContain('will permanently remove');
+    expect(deletions()).toHaveLength(1);
+  });
+
   it('passes on why the platform refuses', async () => {
     api.mockResolvedValue(
       Response.json(
