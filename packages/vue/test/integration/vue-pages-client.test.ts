@@ -365,7 +365,7 @@ function registerClientTests(getBase: () => string, coverage: 'smoke' | 'full') 
     return;
   }
   registerPageIdentityTests({ getBase, newPage, waitForHydration });
-  registerConfirmLeaveTests({ getBase, newPage, waitForHydration });
+  registerConfirmLeaveTests({ framework: 'vue', getBase, newPage, waitForHydration });
 
   let BASE: string;
   beforeAll(() => {

@@ -241,15 +241,133 @@ function plainPage(framework: PagesFramework, id: string): string {
   return `import { Link } from '@void/${framework}';\n\nexport default function LeaveTarget() {\n  return ${markup};\n}\n`;
 }
 
+declare global {
+  interface Window {
+    /** While set, `/held/next` waits for it before it can show. */
+    __nextGate?: Promise<void> | undefined;
+    __openNextGate?: () => void;
+    /** `/held/next` started to render. */
+    __nextStarted?: boolean;
+  }
+}
+
+/**
+ * Pages for the time between a page's data arriving and the page replacing the one on screen.
+ * `/held/next` waits while it renders, which the layout's Suspense shows in each framework's way.
+ */
+function heldPages(framework: PagesFramework, asyncMode: boolean): Record<string, string> {
+  const dialog = (stay: string, leave: string) =>
+    `<div id="question"><button type="button" data-testid="stay" ${stay}>stay</button><button type="button" data-testid="leave" ${leave}>leave</button></div>`;
+  const links = `<Link href="/held/next" data-testid="next">next</Link> <Link href="/held/next" ${framework === 'vue' ? ':view-transition="true"' : 'viewTransition'} data-testid="animated">animated</Link>`;
+  switch (framework) {
+    case 'react':
+      return {
+        'layout.tsx': `export default function HeldLayout({ children }: { children: React.ReactNode }) {\n  return <section>{children}</section>;\n}\n`,
+        'index.tsx': `import { Link, useConfirmLeave } from '@void/react';
+import { useState } from 'react';
+export default function HeldForm() {
+  const [draft, setDraft] = useState('');
+  const leaving = useConfirmLeave(draft !== '');
+  return <main id="form"><input id="draft" value={draft} onChange={(e) => setDraft(e.target.value)} />${links}
+    {leaving.asking && ${dialog('onClick={leaving.stay}', 'onClick={leaving.leave}')}}</main>;
+}\n`,
+        'next.tsx': `import { Link } from '@void/react';
+import { use } from 'react';
+export default function HeldNext() {
+  if (typeof window !== 'undefined') {
+    window.__nextStarted = true;
+    if (window.__nextGate) use(window.__nextGate);
+  }
+  return <main id="next"><Link href="/held" data-testid="form">form</Link></main>;
+}\n`,
+      };
+    case 'vue':
+      return {
+        'layout.vue': `<script setup lang="ts">
+import { useRouter } from '@void/vue';
+const router = useRouter();
+</script>
+<template><Suspense><section :key="router.path"><slot /></section></Suspense></template>\n`,
+        'index.vue': `<script setup lang="ts">
+import { Link, useConfirmLeave } from '@void/vue';
+import { ref } from 'vue';
+const draft = ref('');
+const leaving = useConfirmLeave(() => draft.value !== '');
+</script>
+<template><main id="form"><input id="draft" v-model="draft" />${links}
+  <template v-if="leaving.asking">${dialog('@click="leaving.stay"', '@click="leaving.leave"')}</template></main></template>\n`,
+        'next.vue': `<script setup lang="ts">
+import { Link } from '@void/vue';
+if (typeof window !== 'undefined') window.__nextStarted = true;
+await (typeof window === 'undefined' ? undefined : window.__nextGate);
+</script>
+<template><main id="next"><Link href="/held" data-testid="form">form</Link></main></template>\n`,
+      };
+    case 'svelte':
+      return {
+        'layout.svelte': `<script lang="ts">\n  let { children } = $props();\n</script>\n<section>{@render children()}</section>\n`,
+        'index.svelte': `<script lang="ts">
+  import { Link, useConfirmLeave } from '@void/svelte';
+  let draft = $state('');
+  const leaving = useConfirmLeave(() => draft !== '');
+</script>
+<main id="form"><input id="draft" bind:value={draft} />${links}
+  {#if leaving.asking}${dialog('onclick={leaving.stay}', 'onclick={leaving.leave}')}{/if}</main>\n`,
+        'next.svelte': `<script lang="ts">
+  import { Link } from '@void/svelte';
+  const gate = typeof window === 'undefined' ? undefined : window.__nextGate;
+  if (typeof window !== 'undefined') window.__nextStarted = true;
+</script>
+${
+  asyncMode
+    ? '{await gate}<main id="next"><Link href="/held" data-testid="form">form</Link></main>'
+    : '{#await gate}<p>loading</p>{:then}<main id="next"><Link href="/held" data-testid="form">form</Link></main>{/await}'
+}\n`,
+      };
+    case 'solid':
+      return {
+        'layout.tsx': `import { Suspense } from 'solid-js';
+import type { JSX } from 'solid-js';
+export default function HeldLayout(props: { children: JSX.Element }) {
+  return <Suspense fallback={<p>loading</p>}>{props.children}</Suspense>;
+}\n`,
+        'index.tsx': `import { Link, useConfirmLeave } from '@void/solid';
+import { Show, createSignal } from 'solid-js';
+export default function HeldForm() {
+  const [draft, setDraft] = createSignal('');
+  const leaving = useConfirmLeave(() => draft() !== '');
+  return <main id="form"><input id="draft" value={draft()} onInput={(e) => setDraft(e.target.value)} />${links}
+    <Show when={leaving.asking}>${dialog('onClick={leaving.stay}', 'onClick={leaving.leave}')}</Show></main>;
+}\n`,
+        'next.tsx': `import { Link } from '@void/solid';
+import { createResource } from 'solid-js';
+export default function HeldNext() {
+  if (typeof window !== 'undefined') window.__nextStarted = true;
+  const [ready] = createResource(async () => {
+    if (typeof window !== 'undefined') await window.__nextGate;
+    return 'next';
+  });
+  return <main id={ready()}><Link href="/held" data-testid="form">form</Link></main>;
+}\n`,
+      };
+  }
+}
+
 /** Write the pages {@link registerConfirmLeaveTests} navigates. */
 export async function writeConfirmLeaveFixture(
   root: string,
   framework: PagesFramework,
+  { svelteAsyncMode = false }: { svelteAsyncMode?: boolean } = {},
 ): Promise<void> {
   const dir = join(root, 'pages/leave');
   const extension = framework === 'react' || framework === 'solid' ? 'tsx' : framework;
+  const heldDir = join(root, 'pages/held');
   await mkdir(dir, { recursive: true });
+  await mkdir(heldDir, { recursive: true });
   await Promise.all([
+    ...Object.entries(heldPages(framework, svelteAsyncMode)).map(([name, source]) =>
+      writeFile(join(heldDir, name), source),
+    ),
     writeFile(join(dir, 'index.server.ts'), FORM_SERVER),
     writeFile(join(dir, `index.${extension}`), formPage(framework)),
     writeFile(join(dir, `_Panel.${extension}`), panelComponent(framework)),
@@ -265,10 +383,12 @@ export async function writeConfirmLeaveFixture(
  * leaving completes the visit that was stopped.
  */
 export function registerConfirmLeaveTests({
+  framework,
   getBase,
   newPage,
   waitForHydration,
 }: {
+  framework: PagesFramework;
   getBase: () => string;
   newPage: () => Promise<Page>;
   waitForHydration: (page: Page) => Promise<void>;
@@ -836,6 +956,31 @@ export function registerConfirmLeaveTests({
       });
     });
 
+    registerPageReplacementTests({
+      // React transitions and Vue's Suspense keep the page on screen while the next one waits.
+      keepsPage: framework === 'react' || framework === 'vue',
+      getBase,
+      newPage,
+      waitForHydration,
+    });
+
+    it.each([
+      ['a Link', 'site'],
+      ['router.visit()', 'visit-site'],
+    ])('drops a confirmed visit that was loading when %s asks again', async (_name, id) => {
+      await withForm(async (page) => {
+        await page.getByTestId('slow').click();
+        await page.getByTestId('draft-leave').click();
+        await page.locator('#draft').fill('a new draft');
+        await page.getByTestId(id).click();
+        await page.waitForSelector(question);
+        await page.getByTestId('draft-stay').click();
+        await page.waitForTimeout(3000);
+        expect(path(page)).toBe('/leave');
+        expect(await page.locator('#draft').inputValue()).toBe('a new draft');
+      });
+    });
+
     it.each([
       ['a Link', 'site'],
       ['router.visit()', 'visit-site'],
@@ -848,6 +993,139 @@ export function registerConfirmLeaveTests({
         await page.waitForSelector('#site');
         expect(dialogs).toEqual([]);
       });
+    });
+  });
+}
+
+/**
+ * The page on screen asks about anything typed until the next page replaces it, also when that
+ * page's data has arrived and it is only waiting to render.
+ */
+export function registerPageReplacementTests({
+  keepsPage,
+  getBase,
+  newPage,
+  waitForHydration,
+}: {
+  /** Whether the framework keeps the page on screen while the next one waits to render. */
+  keepsPage: boolean;
+  getBase: () => string;
+  newPage: () => Promise<Page>;
+  waitForHydration: (page: Page) => Promise<void>;
+}): void {
+  describe('until the next page replaces it', () => {
+    let BASE: string;
+    beforeAll(() => {
+      BASE = getBase();
+    });
+    const question = '#question';
+    const path = (page: Page) => page.url().slice(BASE.length);
+
+    async function onHeldForm(
+      run: (page: Page) => Promise<void>,
+      { fromNext = false, script }: { fromNext?: boolean; script?: () => void } = {},
+    ): Promise<void> {
+      const page = await newPage();
+      try {
+        if (script) {
+          await page.addInitScript(script);
+        }
+        await page.goto(BASE + '/held');
+        await waitForHydration(page);
+        if (fromNext) {
+          await page.getByTestId('next').click();
+          await page.getByTestId('form').click();
+        }
+        await page.waitForSelector('#form');
+        await page.evaluate(() => {
+          window.__nextStarted = false;
+          window.__nextGate = new Promise((resolve) => {
+            window.__openNextGate = resolve;
+          });
+        });
+        await run(page);
+      } finally {
+        await page.context().close();
+      }
+    }
+
+    it.each([
+      ['a Link', false, (page: Page) => page.getByTestId('next').click()],
+      ['Back', true, (page: Page) => page.goBack()],
+    ])('asks about text typed while the page from %s waits', async (_name, fromNext, go) => {
+      await onHeldForm(
+        async (page) => {
+          await go(page);
+          await page.waitForFunction(() => window.__nextStarted);
+          if (!keepsPage) {
+            // The form is gone as soon as the next page starts, so nothing more can be typed.
+            await page.waitForSelector('#form', { state: 'detached' });
+            return;
+          }
+          await page.locator('#draft').fill('hello');
+          await page.waitForSelector(question);
+          await page.getByTestId('stay').click();
+          await page.waitForSelector(question, { state: 'detached' });
+          await page.evaluate(() => window.__openNextGate?.());
+          await page.waitForTimeout(500);
+          expect(path(page)).toBe('/held');
+          expect(await page.locator('#draft').inputValue()).toBe('hello');
+
+          await page.getByTestId('next').click();
+          await page.getByTestId('leave').click();
+          await page.waitForSelector('#next');
+          expect(path(page)).toBe('/held/next');
+        },
+        { fromNext },
+      );
+    });
+
+    it('leaves for a page that was waiting when they typed', async () => {
+      if (!keepsPage) {
+        return;
+      }
+      await onHeldForm(async (page) => {
+        await page.getByTestId('next').click();
+        await page.waitForFunction(() => window.__nextStarted);
+        await page.locator('#draft').fill('hello');
+        await page.getByTestId('leave').click();
+        await page.evaluate(() => window.__openNextGate?.());
+        await page.waitForSelector('#next');
+        expect(path(page)).toBe('/held/next');
+      });
+    });
+
+    it('asks about text typed before a view transition updates the page', async () => {
+      await onHeldForm(
+        async (page) => {
+          await page.evaluate(() => window.__openNextGate?.());
+          await page.getByTestId('animated').click();
+          await page.waitForFunction(() => document.body.dataset.capturing === 'true');
+          await page.locator('#draft').fill('hello');
+          await page.waitForSelector(question);
+          await page.getByTestId('stay').click();
+          await page.waitForTimeout(1000);
+          expect(path(page)).toBe('/held');
+          expect(await page.locator('#draft').inputValue()).toBe('hello');
+        },
+        {
+          // A slow capture: the browser runs the update some frames after it was asked to.
+          script: () => {
+            const start = document.startViewTransition.bind(document);
+            document.startViewTransition = ((update: () => Promise<void>) => {
+              document.body.dataset.capturing = 'true';
+              let settle!: () => void;
+              const updateCallbackDone = new Promise<void>((resolve) => {
+                settle = resolve;
+              });
+              setTimeout(() => {
+                void start(update).updateCallbackDone.then(settle);
+              }, 800);
+              return { updateCallbackDone, skipTransition() {} };
+            }) as unknown as typeof document.startViewTransition;
+          },
+        },
+      );
     });
   });
 }
