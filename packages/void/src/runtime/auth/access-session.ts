@@ -294,7 +294,8 @@ type AccessAccount = { user: User; sessionsEnded: boolean };
  * has one, and saves a query: an account with nothing to change costs none.
  *
  * - An existing user whose email isn't verified is taken over (see `adoptUnverifiedUser`), which
- *   ends its sessions. `guardTakeover` adds the platform's guard.
+ *   ends its sessions, when Access verified the identity. `takeOver` is `null` for the dev user,
+ *   whose email nobody proved, so that account stays as it is. `guard` adds the platform's guard.
  * - A user still named after their email takes the token's name. Void names a user that way only
  *   when Access gave no name; any other name is one the person chose, and stays.
  *
@@ -304,7 +305,7 @@ async function accessAccount(
   ctx: AuthMiddlewareContext,
   identity: CloudflareAccessIdentity,
   sessionUser: User | null,
-  guardTakeover: boolean,
+  takeOver: { guard: boolean } | null,
 ): Promise<AccessAccount | null> {
   const adapter = ctx.context.internalAdapter;
   const fallbackName = emailLocalPart(identity.email);
@@ -327,9 +328,9 @@ async function accessAccount(
   let sessionsEnded = false;
   // Access verified the email, so app calls may match this account from now on, and nothing a
   // stranger could have added before then may still get into it.
-  if (!user.emailVerified) {
+  if (takeOver && !user.emailVerified) {
     try {
-      const adopted = await adoptUnverifiedUser(ctx, user, guardTakeover);
+      const adopted = await adoptUnverifiedUser(ctx, user, takeOver.guard);
       // While another request holds Better Auth's cleanup lock, it returns the user as it finds
       // it after a wait, which can still be unverified, or verified for an email changed meanwhile.
       if (!adopted?.emailVerified || adopted.email.toLowerCase() !== identity.email) {
@@ -366,7 +367,7 @@ async function appCallUser(
   const { email, name } = access.identity;
   const adapter = ctx.context.internalAdapter;
   const existing = (await adapter.findUserByEmail(email))?.user ?? null;
-  if (existing || appCallUsers === 'existing') {
+  if (existing || appCallUsers !== 'create') {
     return existing?.emailVerified ? existing : null;
   }
   try {
@@ -479,7 +480,7 @@ export function accessSessionPlugin(options: {
                     ctx,
                     identity,
                     current?.user.email.toLowerCase() === identity.email ? current.user : null,
-                    guardTakeover,
+                    access.status === 'verified' ? { guard: guardTakeover } : null,
                   );
             const action = decideSession({ access, identity, account, session: current, start });
             if (action.kind === 'keep') {

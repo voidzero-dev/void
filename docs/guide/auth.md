@@ -411,9 +411,9 @@ On each request, Void verifies the signed token that Access adds in the `Cf-Acce
 - A WebSocket upgrade without a session takes the user from the Access token for that connection and saves no session. A browser page's WebSocket uses the session from its page, and a client that keeps no cookies, such as a Node script, connects without leaving sessions behind.
   - That connection's `getSession()` has an ID that matches no stored session. To [close connections](./websockets.md#server-side-actions) when access is revoked, key them by user ID.
   - `databaseHooks.session.create` doesn't run for it, so fields those hooks add are missing.
-- `devUser` signs in on `void dev` when a request has no Access token. Production builds ignore it.
+- `devUser` signs in on `void dev` when a request has no Access token. It never changes an existing account's logins or marks its email verified. Production builds ignore it.
 - An existing account whose email was never verified loses its logins and sessions on its first Access sign-in. See [Accounts with an unverified email](#access-unverified-accounts).
-- `appCallUsers` decides whether a [call from another app](./calling-another-app.md#local-users-in-the-called-app) gets a local user: omitted, `getUser()` is `null` on app calls; `'existing'` matches a user with that verified email; `'create'` also creates one.
+- `appCallUsers` decides whether a [call from another app](./calling-another-app.md#local-users-in-the-called-app) gets a local user: omitted, `getUser()` is `null` on app calls; `'existing'` matches a user with that verified email; `'create'` also creates one. Any other value is an error.
 
 This works the same whether you deploy directly to Cloudflare or to a Void platform. No extra bindings or paid features are required. To read the visitor's identity on a Void platform without Void auth, use [`getAccessIdentity()`](./platform/administration/zero-trust.md#what-your-app-receives).
 

@@ -18,6 +18,7 @@ const packageRoot = join(import.meta.dirname, '../..');
 const vp = join(packageRoot, 'node_modules/vite-plus/bin/vp');
 const CALLER_DEV_EMAIL = 'dashboard-dev@example.test';
 const CALLEE_DEV_EMAIL = 'inbox-dev@example.test';
+const DEV_USER_EMAIL = 'dev-user@example.test';
 
 const roots: Array<string> = [];
 const servers: Array<StartedServer> = [];
@@ -97,12 +98,35 @@ export default defineAuth(({ defaults }) => ({
     cloudflareAccess({
       teamDomain: 'https://inbox.cloudflareaccess.example',
       audience: 'inbox-aud',
+      devUser: { email: ${JSON.stringify(DEV_USER_EMAIL)} },
       appCallUsers: 'create',
     }),
   ],
 }));
 `,
     'routes/api/notifications.ts': `export const allowApps = ['dashboard'];\n${report}`,
+    // The dev user's account: POST makes it one with a password and an email nobody verified, and
+    // GET reports it, after the session lookup that every request makes.
+    'routes/api/dev-account.ts': `import { defineHandler } from 'void';
+import { getAuth, getUser } from 'void/auth';
+const EMAIL = ${JSON.stringify(DEV_USER_EMAIL)};
+export const POST = defineHandler(async (c) => {
+  const { internalAdapter } = await getAuth(c).$context;
+  const { user } = await internalAdapter.findUserByEmail(EMAIL);
+  await internalAdapter.linkAccount({ userId: user.id, providerId: 'credential', accountId: user.id, password: 'hash' });
+  await internalAdapter.updateUser(user.id, { emailVerified: false });
+  return c.body(null, 204);
+});
+export const GET = defineHandler(async (c) => {
+  const { internalAdapter } = await getAuth(c).$context;
+  const found = await internalAdapter.findUserByEmail(EMAIL, { includeAccounts: true });
+  return c.json({
+    signedInAs: getUser()?.email ?? null,
+    emailVerified: found.user.emailVerified,
+    logins: found.accounts.map((account) => account.providerId),
+  });
+});
+`,
     'routes/api/private.ts': report,
     // Redirects the calling app to `?to=`.
     'routes/api/moved.ts': `import { defineHandler } from 'void';
@@ -130,7 +154,11 @@ export const GET = defineHandler((c) =>
   const dashboardRoot = await fixture('dashboard', {
     'void.config.ts': `export default {
       cloudflare: { compatibility_date: '2026-03-24' },
-      apps: { inbox: { project: 'inbox-prod' }, archive: { project: 'archive-prod' } },
+      apps: {
+        inbox: { project: 'inbox-prod' },
+        archive: { project: 'archive-prod' },
+        offline: { project: 'offline-prod' },
+      },
     };`,
     // Reports what callApp() got: the callee's status and body, or the AppCallError code.
     'routes/call.ts': `import { defineHandler } from 'void';
@@ -153,6 +181,8 @@ export const GET = defineHandler(async (c) => {
   inbox = await dev(inboxRoot, { VOID_DEV_ACCESS_EMAIL: CALLEE_DEV_EMAIL });
   dashboard = await dev(dashboardRoot, {
     VOID_APP_INBOX_URL: inbox.base,
+    // Nothing listens there.
+    VOID_APP_OFFLINE_URL: 'http://127.0.0.1:9',
     VOID_PROJECT: 'dashboard-dev',
     VOID_DEV_ACCESS_EMAIL: CALLER_DEV_EMAIL,
   });
@@ -223,6 +253,22 @@ describe('app calls between two void dev servers', () => {
 
   it('throws not_configured for an app without a dev URL', async () => {
     expect(await call('/api/notifications', 'archive')).toEqual({ error: 'not_configured' });
+  });
+
+  it("throws unavailable when the other app's dev server isn't running", async () => {
+    expect(await call('/api/notifications', 'offline')).toEqual({ error: 'unavailable' });
+  });
+
+  it("signs the dev user in without changing the account's logins or verifying its email", async () => {
+    const account = `${inbox.base}/api/dev-account`;
+    expect(await (await fetch(account)).json()).toMatchObject({ signedInAs: DEV_USER_EMAIL });
+    expect((await fetch(account, { method: 'POST' })).status).toBe(204);
+    const response = await fetch(account);
+    expect(await response.json()).toEqual({
+      signedInAs: DEV_USER_EMAIL,
+      emailVerified: false,
+      logins: ['credential'],
+    });
   });
 
   it('gives the callee no cookie, Access header or client address the caller set', async () => {
