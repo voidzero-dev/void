@@ -29,10 +29,11 @@ export const loader = defineHandler<Props>(async (c) => {
 });
 
 export const action = defineHandler(async (c) => {
-  if (c.req.header('cookie')?.includes('saving=1')) {
+  const cookie = c.req.header('cookie') ?? '';
+  if (cookie.includes('saving=1')) {
     await new Promise((resolve) => setTimeout(resolve, 1000));
   }
-  return c.redirect('/leave/done');
+  return cookie.includes('staying=1') ? undefined : c.redirect('/leave/done');
 });
 `;
 
@@ -461,6 +462,62 @@ export function registerConfirmLeaveTests({
         { from: '/leave/done?slow' },
       );
     });
+
+    it.each([
+      [
+        'a refresh',
+        async (page: Page) => {
+          const answered = page.waitForResponse('**/leave/done?slow');
+          await page.getByTestId('refresh').dispatchEvent('click');
+          await (await answered).finished();
+        },
+      ],
+      [
+        'a save that keeps the page',
+        async (page: Page) => {
+          const load = await page.locator('#load').textContent();
+          await setCookie(page, 'staying=1');
+          await page.getByTestId('save').dispatchEvent('click');
+          await waitForNewLoad(page, load);
+        },
+      ],
+    ])('leaves for the right address after %s ran during the question', async (_name, run) => {
+      await withForm(
+        async (page) => {
+          await page.locator('#draft').fill('');
+          await page.goBack();
+          await page.locator('#draft').fill('hello');
+          await page.waitForSelector(question);
+          await run(page);
+          await page.waitForTimeout(300);
+          await page.getByTestId('draft-leave').click();
+          await page.waitForSelector('#done');
+          expect(path(page)).toBe('/leave/done?slow');
+        },
+        { from: '/leave/done?slow' },
+      );
+    });
+
+    it.each(['done', 'refresh'])(
+      'stays on a history entry the app added when %s asks',
+      async (id) => {
+        await withForm(async (page) => {
+          await page.evaluate(() => {
+            history.pushState(null, '', '/leave?step=2');
+            document.cookie = 'expired=1';
+            window.addEventListener('popstate', () => {
+              document.body.dataset.popped = 'true';
+            });
+          });
+          await page.getByTestId(id).click();
+          await page.waitForSelector(question);
+          await page.getByTestId('draft-stay').click();
+          await page.waitForTimeout(300);
+          await expectUntouched(page, '/leave?step=2');
+          expect(await page.locator('body').getAttribute('data-popped')).toBeNull();
+        });
+      },
+    );
 
     it('returns focus to the field they moved to while Back loaded', async () => {
       await withForm(
