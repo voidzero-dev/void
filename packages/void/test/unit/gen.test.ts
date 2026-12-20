@@ -758,7 +758,7 @@ describe('gen model', () => {
     expect(index).not.toContain('zod');
     expect(index).not.toContain('arktype');
     expect(index).not.toContain('withValidator');
-    expect(index).toContain('c.req.json()');
+    expect(index).toContain('c.req.json<typeof modelTable.$inferInsert>()');
     expect(index).toContain('db.insert(modelTable).values(');
 
     const idRoute = await read('routes/api/posts/[id].ts');

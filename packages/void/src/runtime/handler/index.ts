@@ -2,6 +2,7 @@ import type {
   Context,
   ContextVariableMap,
   Env,
+  ErrorHandler,
   HonoRequest,
   Input,
   MiddlewareHandler,
@@ -173,6 +174,19 @@ declare module 'hono' {
   }
 }
 
+// Hono 5 adds `errorHandler` to `Context`: a function that takes the context. With
+// `Context<CloudEnv>` as its parameter, a validator from `validator()` is not a subtype of a
+// CloudContext middleware, and `defineHandler()` skips the overload that keeps a
+// `withValidator` leaf's types (see `CloudEnv`). Its parameters are `any` here. Hono 4's
+// `Context` has no such member, and an interface cannot declare one for Hono 5 only, so the
+// type that CloudContext extends adds it.
+type ContextErrorHandler = 'errorHandler' extends keyof Context
+  ? // oxlint-disable-next-line typescript/no-explicit-any -- Accepts every Hono context.
+    { readonly errorHandler: ((error: any, c: any) => ReturnType<ErrorHandler>) | undefined }
+  : unknown;
+// oxlint-disable-next-line typescript/no-explicit-any -- The path type of `Context<CloudEnv>`.
+type HonoContext<I extends Input> = Context<CloudEnv, any, I> & ContextErrorHandler;
+
 /**
  * Hono {@link Context} pre-typed with {@link CloudEnv}.
  *
@@ -197,8 +211,7 @@ declare module 'hono' {
 // `(location: string | URL)` signature callable.
 // Keep method variance on both overloads so an unchecked Hono context is
 // assignable back to CloudContext, including in raw Hono middleware.
-// oxlint-disable-next-line typescript/no-explicit-any -- The path type of `Context<CloudEnv>`.
-export interface CloudContext<I extends Input = BlankInput> extends Context<CloudEnv, any, I> {
+export interface CloudContext<I extends Input = BlankInput> extends HonoContext<I> {
   redirect<T extends RedirectStatusCode = 302>(
     this: never,
     location: string | URL,
