@@ -7,8 +7,12 @@ on:
         required: true
       CF_ACCESS_CLIENT_SECRET_STAGING:
         required: true
-      VOID_TOKEN_STAGING:
+      VOID_KITCHEN_SINK_TOKEN_STAGING:
         required: true
+      # Only scheduled and manual security audits read this from Staging.
+      # The staging rollout never passes an administrator session.
+      VOID_TOKEN_STAGING:
+        required: false
   schedule:
     - cron: '0 0 * * *' # daily at 8am SGT (midnight UTC)
   workflow_dispatch:
@@ -36,7 +40,7 @@ jobs:
     # Configure all three credentials in Staging. Reusable callers must declare
     # these secret names explicitly for GitHub to resolve the environment values.
     environment: Staging
-    # Serialize fixture initialization and resets across scheduled/reusable runs.
+    # Serialize deployments and fixture resets across scheduled and reusable runs.
     concurrency:
       group: staging-kitchen-sink-smoke
       cancel-in-progress: false
@@ -49,14 +53,18 @@ jobs:
         env:
           CF_ACCESS_CLIENT_ID_STAGING: ${{ secrets.CF_ACCESS_CLIENT_ID_STAGING }}
           CF_ACCESS_CLIENT_SECRET_STAGING: ${{ secrets.CF_ACCESS_CLIENT_SECRET_STAGING }}
-          VOID_TOKEN_STAGING: ${{ secrets.VOID_TOKEN_STAGING }}
+          VOID_KITCHEN_SINK_TOKEN_STAGING: ${{ secrets.VOID_KITCHEN_SINK_TOKEN_STAGING }}
         run: |
-          for name in CF_ACCESS_CLIENT_ID_STAGING CF_ACCESS_CLIENT_SECRET_STAGING VOID_TOKEN_STAGING; do
+          for name in CF_ACCESS_CLIENT_ID_STAGING CF_ACCESS_CLIENT_SECRET_STAGING; do
             if [[ -z "${!name}" ]]; then
               echo "::error::Missing $name. Configure it in the Staging environment."
               exit 1
             fi
           done
+          if [[ "$VOID_KITCHEN_SINK_TOKEN_STAGING" != void_p_?* ]]; then
+            echo "::error::Set VOID_KITCHEN_SINK_TOKEN_STAGING in Staging to a kitchen-sink project deploy token. See platform/scripts/kitchen-sink-smoke-test.md."
+            exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -65,17 +73,10 @@ jobs:
           cache: true
           node-version-file: .node-version
       - run: vp run build
-      - name: Initialize missing kitchen-sink fixture secrets
-        run: node platform/scripts/kitchen-sink-staging-env.ts
-        env:
-          VOID_TOKEN: ${{ secrets.VOID_TOKEN_STAGING }}
-          VOID_API_URL: https://api.staging.void.cloud
-          VOID_ACCESS_ORIGIN: https://api.staging.void.cloud
-          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID_STAGING }}
-          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET_STAGING }}
       - name: Prepare the hosted kitchen-sink fixture
         id: fixture
         run: node platform/scripts/kitchen-sink-platform-fixture.ts
+      # The deploy checks env.ts against stored names. Set up missing values outside CI.
       - name: Deploy kitchen-sink
         timeout-minutes: 32
         working-directory: ${{ steps.fixture.outputs.path }}
@@ -83,7 +84,7 @@ jobs:
           node "$GITHUB_WORKSPACE/packages/void/dist/cli/cli.mjs" connect "$VOID_API_URL" --no-login
           node "$GITHUB_WORKSPACE/packages/void/dist/cli/cli.mjs" deploy --project kitchen-sink
         env:
-          VOID_TOKEN: ${{ secrets.VOID_TOKEN_STAGING }}
+          VOID_TOKEN: ${{ secrets.VOID_KITCHEN_SINK_TOKEN_STAGING }}
           VOID_API_URL: https://api.staging.void.cloud
           STAGING: '1'
           VOID_ACCESS_ORIGIN: https://api.staging.void.cloud

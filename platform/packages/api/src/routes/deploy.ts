@@ -445,7 +445,7 @@ app.post('/:id/deploy/asset-segment-urls', projectAccess('deploy'), async (conte
               secretAccessKey: context.env.R2_SECRET_ACCESS_KEY,
               bucket: context.env.R2_STATIC_ASSETS_BUCKET,
               key: segment.key,
-              md5: segment.md5,
+              // R2 refuses a PUT with two checksums, and the SHA-256 also names the key.
               sha256: segment.sha256,
               contentType: 'application/octet-stream',
               ttlSeconds,

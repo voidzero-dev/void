@@ -1,7 +1,40 @@
+import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vite-plus/test';
 import { spawnAsync } from '../../../../test/child-process.ts';
 import { initializeStagingEnv } from '../../../scripts/kitchen-sink-staging-env-setup.ts';
+
+it.skipIf(process.platform === 'win32')(
+  'keeps the admin login out of the kitchen-sink deploy',
+  async () => {
+    const workflow = await readFile(
+      new URL('../../../../.github/workflows/platform-smoke-test.yml', import.meta.url),
+      'utf8',
+    );
+    const [deploy, audit] = workflow.split('\n  smoke-test:\n')[1].split('\n  security-audits:\n');
+    expect(deploy).not.toContain('VOID_TOKEN_STAGING');
+    expect(deploy).not.toContain('kitchen-sink-staging-env.ts');
+    expect(deploy).toContain('VOID_TOKEN: ${{ secrets.VOID_KITCHEN_SINK_TOKEN_STAGING }}');
+    expect(audit).toContain('VOID_TOKEN: ${{ secrets.VOID_TOKEN_STAGING }}');
+
+    // Exercise the runner's actual preflight, including a misplaced login in the new secret.
+    const check = deploy
+      .split('      - name: Verify staging smoke-test credentials')[1]
+      .split('        run: |\n')[1]
+      .split('\n      - ')[0];
+    for (const token of ['', 'void_s_login', 'void_p_project']) {
+      const result = await spawnAsync('bash', ['--norc', '-e', '-c', check], {
+        encoding: 'utf8',
+        env: {
+          CF_ACCESS_CLIENT_ID_STAGING: 'fixture',
+          CF_ACCESS_CLIENT_SECRET_STAGING: 'fixture',
+          VOID_KITCHEN_SINK_TOKEN_STAGING: token,
+        },
+      });
+      expect(result.status).toBe(token === 'void_p_project' ? 0 : 1);
+    }
+  },
+);
 
 function apiError(status: number, body: unknown) {
   return Object.assign(new Error('Failed to set secret'), {

@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } 
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
+import { isClientManifest } from '@void/edge';
 import { basename, dirname, join, relative } from 'pathslash';
 import pc from 'picocolors';
 import {
@@ -15,7 +16,11 @@ import type { ApplicationAnalysis } from './application-analysis.ts';
 import { completeApplicationAnalysis } from './application-routing.ts';
 import { hasApiRoutes, hasDocumentRoutes, resolveAssetRoutingPolicy } from './asset-routing.ts';
 import type { AssetRoutingPolicy } from './asset-routing.ts';
-import { isGeneratedAssetHeaders, resolveAssetWorkerBypass } from './asset-worker-bypass.ts';
+import {
+  isGeneratedAssetHeaders,
+  normalizeAssetsDir,
+  resolveAssetWorkerBypass,
+} from './asset-worker-bypass.ts';
 import {
   AUTH_CONFIG_ENVIRONMENT,
   loadVoidAuthConfig,
@@ -65,6 +70,7 @@ import { collectFiles } from './shared/collect-files.ts';
 import { DIRECTORY_MIDDLEWARE_FILES } from './shared/convention-files.ts';
 import { CLOUDFLARE_DEPLOY_BUILD_ENV, loadLocalEnv } from './shared/env.ts';
 import { invalidateSourceAnalysis } from './shared/source-analysis-cache.ts';
+import { workerAssetFiles } from './shared/worker-assets.ts';
 import {
   validateSsrEntries,
   SSR_SERVER_ENTRY_RELATIVE_PATHS,
@@ -631,6 +637,7 @@ export function routingPlugin(
 
   // Immutable files stamped into the current client build's manifest.
   let clientAssets: Array<ClientAsset> = [];
+  let clientManifestPath: string | undefined;
   let emittedFiles: Set<string> | undefined;
 
   // A negative rule also bypasses the Worker on a miss. Only include files
@@ -654,6 +661,40 @@ export function routingPlugin(
       ) {
         yield file;
       }
+    }
+  }
+
+  function* deployableNonChunks(clientDir: string, assetsDir: string) {
+    const dir = normalizeAssetsDir(assetsDir);
+    if (dir === null || !clientManifestPath) {
+      return;
+    }
+    const candidates = clientAssets
+      .filter(({ file, chunk }) => !chunk && file.startsWith(dir + '/'))
+      .map(({ file }) => file);
+    if (candidates.length === 0 || existsSync(join(clientDir, '_redirects'))) {
+      return;
+    }
+    // A writeBundle hook can change the manifest or the files after stamping.
+    try {
+      const manifest: unknown = JSON.parse(
+        readFileSync(join(clientDir, clientManifestPath), 'utf8'),
+      );
+      if (
+        !isClientManifest(manifest) ||
+        cloudflareAssetIgnore(clientDir, { keepRoutingFiles: true }).ignores('_headers')
+      ) {
+        return;
+      }
+      const immutable = new Set(
+        Object.values(manifest).flatMap((entry) => entry.immutableFiles ?? []),
+      );
+      const outputFiles = new Set(
+        Array.from(workerAssetFiles(clientDir), (file) => relative(clientDir, file)),
+      );
+      yield* candidates.filter((file) => immutable.has(file) && outputFiles.has(file));
+    } catch {
+      return;
     }
   }
 
@@ -688,6 +729,7 @@ export function routingPlugin(
       page.serverPath !== null || !page.shouldPrerender || page.params.length > 0 || page.catchAll;
     const revalidate = options.routing?.revalidate;
     const plan = resolveAssetWorkerBypass({
+      deployableNonChunks: deployableNonChunks(clientDir, assetsDir),
       runWorkerFirst: assets.run_worker_first,
       notFoundHandling: assets.not_found_handling,
       base: resolvedConfig.base,
@@ -972,12 +1014,9 @@ export function routingPlugin(
             !compileOptions.managedDispatch
               ? new Set(Object.keys(bundle))
               : undefined;
-          clientAssets = manifest
-            ? stampClientAssetCachePolicy(
-                bundle,
-                typeof manifest === 'string' ? manifest : '.vite/manifest.json',
-                cacheControlPatterns,
-              )
+          clientManifestPath = manifest === true ? '.vite/manifest.json' : manifest || undefined;
+          clientAssets = clientManifestPath
+            ? stampClientAssetCachePolicy(bundle, clientManifestPath, cacheControlPatterns)
             : [];
         }
       },

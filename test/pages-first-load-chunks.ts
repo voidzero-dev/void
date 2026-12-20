@@ -111,10 +111,10 @@ export function definePagesFirstLoadChunksTest(app: PagesFirstLoadApp): void {
 
   // Void's styles group keeps the authored order both ways: the app's color beats the package's,
   // and the package's background beats the reset's. With the app's own groups, Void neither groups
-  // nor reorders, so the page links stylesheets as main does. This app moves the package into a
-  // chunk of its own that only the layout imports, and main links a chunk's own stylesheets before
-  // those of the chunks it imports, so the package's rules land last. Apps that split their own
-  // chunks keep stylesheets together themselves, as the Pages routing guide says.
+  // nor reorders. This app moves the package into a chunk of its own, which links before the
+  // layout's file. That file holds both the reset and the app's color, so both beat the package.
+  // Apps that split their own chunks keep stylesheets together themselves, as the Pages routing
+  // guide says.
   const stylesheetCases = [
     {
       splitting: "Void's groups",
@@ -124,7 +124,7 @@ export function definePagesFirstLoadChunksTest(app: PagesFirstLoadApp): void {
     {
       splitting: "the app's own groups",
       extraConfig: `build: { rolldownOptions: { output: { codeSplitting: { groups: [{ name: 'ui', test: /node_modules[\\\\/]fake-ui[\\\\/]/ }] } } } }`,
-      expected: { color: 'rgb(255, 0, 0)', background: 'rgb(255, 0, 0)' },
+      expected: { color: 'rgb(0, 0, 255)', background: 'rgb(128, 128, 128)' },
     },
   ];
   it.each(stylesheetCases)(
@@ -238,15 +238,14 @@ export function definePagesFirstLoadChunksTest(app: PagesFirstLoadApp): void {
       expect(home.styles).toEqual(layoutStyles);
 
       // Pages outside load what they import, and nothing else of the layout's. Shared stylesheets
-      // apply in the page's own import order, after those that only the page or its layout imports,
-      // which every page links first.
+      // apply in the page's own import order, then those that only the page or its layout imports.
       const login = await load(out, 'login');
-      expect(login.styles).toEqual(['bare', 'app', 'login', 'button', 'field']);
+      expect(login.styles).toEqual(['app', 'bare', 'button', 'field', 'login']);
       expect(login.code).toContain('button-marker');
       expect(login.code).not.toMatch(/(nav|menu|m7)-marker/);
       // Not `kit-two`, which the package's index also exports, nor the lazy `menu-lazy`.
       const signup = await load(out, 'signup');
-      expect(signup.styles).toEqual(['kit-one', 'brand', 'button', 'badge', 'field', 'theme']);
+      expect(signup.styles).toEqual(['brand', 'button', 'badge', 'field', 'theme', 'kit-one']);
       const landing = await load(out, 'landing');
       expect(landing.styles).toEqual(['badge']);
       expect(landing.code).toContain('badge-marker');
@@ -317,6 +316,48 @@ globalThis.openLater = [
       // The layout still applies all of them in its own order.
       const home = await out.page('index');
       expect(await styles(home.styles)).toEqual(['common', 'overlay', 'dialog', 'chip']);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 240_000);
+
+  // The pages share a component and a stylesheet the root layout doesn't use, so each gets a file
+  // of its own. A page imports its own stylesheet last to override them.
+  it("links a page's own styles after the shared ones it imports", async () => {
+    const root = await createFixture(app);
+    try {
+      const marker = (name: string) => `.${name} { --order-${name}: 1; }\n`;
+      const page = (name: string, layout?: string) => ({
+        [`pages/${name}.css`]: marker(name),
+        [`pages/${name}.${app.extension}`]: app.component(
+          `import '../src/theme.css';
+import { card } from '../src/card';
+import './${name}.css';
+const text = card();`,
+          layout,
+        ),
+      });
+      await writeFiles(root, {
+        'src/theme.css': marker('theme'),
+        'src/card.css': marker('card'),
+        'src/card.ts': "import './card.css';\nexport const card = () => 'card';\n",
+        'pages/_layouts/plain.css': marker('plain'),
+        [`pages/_layouts/plain.${app.extension}`]: app.component(
+          "import './plain.css';\nconst text = 'plain';",
+        ),
+        ...page('inside'),
+        ...page('named', "'plain'"),
+        ...page('alone', 'false'),
+      });
+      const out = await build(root);
+      const order = async (name: string) => {
+        const { styles } = await out.page(name);
+        const css = (await Promise.all(styles.map(out.text))).join('\n');
+        return [...css.matchAll(/--order-(\w+)/g)].map((match) => match[1]);
+      };
+      expect(await order('inside')).toEqual(['theme', 'card', 'inside']);
+      expect(await order('named')).toEqual(['plain', 'theme', 'card', 'named']);
+      expect(await order('alone')).toEqual(['theme', 'card', 'alone']);
     } finally {
       await rm(root, { recursive: true, force: true });
     }

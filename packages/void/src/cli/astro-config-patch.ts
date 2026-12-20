@@ -18,7 +18,7 @@ export default defineConfig({
 `;
 
 /** The values of an object literal by key, or `undefined` unless each entry is a plain `key: value`. The last one of a key counts. */
-function entries(object: Node | undefined): Map<string, Node> | undefined {
+export function entries(object: Node | undefined): Map<string, Node> | undefined {
   const values = new Map<string, Node>();
   for (const property of object?.properties ?? []) {
     const name = propertyName(property);
@@ -33,7 +33,7 @@ function entries(object: Node | undefined): Map<string, Node> | undefined {
 }
 
 /** Whether the module has an identifier of this name, which an added import could collide with. */
-function usesName(node: unknown, name: string): boolean {
+export function usesName(node: unknown, name: string): boolean {
   if (node === null || typeof node !== 'object') {
     return false;
   }
@@ -45,12 +45,17 @@ function usesName(node: unknown, name: string): boolean {
 }
 
 /** Whether `node` calls the function that the module imports as `name`. */
-function calls(node: Node | undefined, name: string | undefined): boolean {
+export function calls(node: Node | undefined, name: string | undefined): boolean {
   return name !== undefined && node?.type === 'CallExpression' && node.callee?.name === name;
 }
 
 /** Add entries to the front of an object or array literal, in the layout of the entries that it has. */
-function prepend(ms: MagicString, code: string, container: Node, added: Array<string>): void {
+export function prepend(
+  ms: MagicString,
+  code: string,
+  container: Node,
+  added: Array<string>,
+): void {
   const array = container.type === 'ArrayExpression';
   const inside = container.start + 1;
   const first = (array ? container.elements : container.properties)?.[0];

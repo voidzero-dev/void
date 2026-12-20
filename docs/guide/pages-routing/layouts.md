@@ -147,6 +147,8 @@ When a page renders, the layout wraps it. The page component is injected as the 
 
 <img src="./layout-nesting.svg" alt="Layout nesting diagram: pages/layout wraps pages/users/layout wraps pages/users/[id] page component" style="max-width: 520px; width: 100%;" />
 
+Stylesheets load in the same order, from the outermost layout to the page. When a layout and its page set the same property with equal specificity, the page's rule wins, both on a full page load and after client navigation. Client navigation keeps stylesheets that are already loaded, so one that an earlier page also imports stays ahead of a layout that loads later.
+
 ## Named Layouts
 
 Named layouts let individual pages opt into a different layout without changing the URL structure. Define them in `_layouts/` directories within `pages/`:
