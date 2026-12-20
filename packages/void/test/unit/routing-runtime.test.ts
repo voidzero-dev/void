@@ -2360,7 +2360,7 @@ describe('typed client asset tags', () => {
     );
     const tags = await pages(request, env, 'example');
     expect(tags.css).toBe(
-      ['base.css', 'shared.css', 'layout.css', 'component.css']
+      ['shared.css', 'base.css', 'layout.css', 'component.css']
         .map((file) => `<link rel="stylesheet" href="/${file}">`)
         .join('\n'),
     );
@@ -2423,6 +2423,27 @@ describe('typed client asset tags', () => {
     expect(islands.preloads).toBe('<link rel="modulepreload" href="/shared.js">');
   });
 
+  it("links a chunk's stylesheets after those of its imports for every kind of page", async () => {
+    const manifest = {
+      entry: { file: 'entry.js', imports: ['reset', 'ui'], css: ['entry.css'] },
+      reset: { file: 'reset.js', css: ['reset.css'] },
+      ui: { file: 'ui.js', imports: ['reset'], css: ['ui.css'] },
+      extra: { file: 'extra.js', imports: ['prose'], css: ['extra.css'] },
+      prose: { file: 'prose.js', css: ['prose.css'] },
+    };
+    const styles = async (kind: 'ssr' | 'pages' | 'islands', extraEntryId?: string) => {
+      const tags = await createClientAssetTags(
+        { entryId: 'entry', entryUrl: '/entry', kind, extraEntryId },
+        async () => manifest,
+      )(new Request('https://app.test/'), {});
+      return [...tags.css.matchAll(/href="\/([^"]+)"/g)].map((match) => match[1]);
+    };
+    const entryStyles = ['reset.css', 'ui.css', 'entry.css'];
+    expect(await styles('ssr')).toEqual(entryStyles);
+    expect(await styles('pages')).toEqual(entryStyles);
+    expect(await styles('islands', 'extra')).toEqual([...entryStyles, 'prose.css', 'extra.css']);
+  });
+
   it('links the CSS of the lazy chunks a render imported, once each', async () => {
     const manifest = {
       entry: { file: 'entry.js', dynamicImports: ['page'] },
@@ -2439,7 +2460,7 @@ describe('typed client asset tags', () => {
     expect(tags.css).toBe('<link rel="stylesheet" href="/shared.css">');
     // The page can import `map` too, but the render only imported `chart`.
     expect(await tags.importedCss?.(['chart'])).toEqual({
-      css: ['chart.css', 'axis.css']
+      css: ['axis.css', 'chart.css']
         .map((file) => `<link rel="stylesheet" href="/${file}">`)
         .join('\n'),
     });

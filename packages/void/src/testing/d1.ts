@@ -4,8 +4,9 @@
  * original database by deleting rows and keeping the migrated schema.
  */
 import type { VoidAuthMigrationSchema } from '../auth/drizzle.ts';
+import { classifyMigration } from '../migrations/plan.ts';
 import { applySqliteAuthMigrations } from '../runtime/auth/migrations.ts';
-import { runD1LegacyMigrations } from '../runtime/db/migrations/d1-handler.ts';
+import { applyMigrationPlans } from '../runtime/db/migrations/d1-handler.ts';
 import type { MigrationEntry } from '../runtime/db/migrations/d1-handler.ts';
 
 const quote = (name: string) => `"${name.replaceAll('"', '""')}"`;
@@ -153,10 +154,12 @@ export async function migrate(
   migrations: Array<MigrationEntry>,
   authSchema: VoidAuthMigrationSchema | undefined,
 ): Promise<void> {
-  const result = await runD1LegacyMigrations(database, migrations);
-  if (!result.ok) {
-    const failed = result.migrations.find((migration) => migration.error);
-    throw new Error(`testing: ${result.error}${failed ? `: ${failed.error}` : ''}`);
+  try {
+    await applyMigrationPlans(database, migrations, migrations.map(classifyMigration));
+  } catch (error) {
+    throw new Error(`testing: ${error instanceof Error ? error.message : String(error)}`, {
+      cause: error,
+    });
   }
   if (authSchema) {
     await applySqliteAuthMigrations(

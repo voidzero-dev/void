@@ -375,7 +375,10 @@ describe('uploads', () => {
           types.set(hash, (file as File).type);
         }
       }
-      expect(types.get(manifest['/style.css'].hash)).toBe('text/css');
+      expect(types.get(manifest['/index.html'].hash)).toBe('text/html; charset=utf-8');
+      expect(types.get(manifest['/style.css'].hash)).toBe('text/css; charset=utf-8');
+      expect(types.get(manifest['/module.js'].hash)).toBe('text/javascript; charset=utf-8');
+      expect(types.get(manifest['/image.png'].hash)).toBe('image/png');
       expect(types.get(manifest['/opaque.unknown'].hash)).toBe('application/null');
     } finally {
       await prepared.dispose();

@@ -10,7 +10,9 @@ import {
   isNull,
   lte,
   ne,
+  not,
   notInArray,
+  or,
 } from 'drizzle-orm';
 import { Context } from 'hono';
 import { aiLoggingKey } from '../ai-logging-policy.ts';
@@ -70,6 +72,7 @@ import {
   deleteArtifactsNamespaceStep,
   deleteCustomHostname,
   deleteHyperdrive,
+  deleteR2BucketStep,
   ignoreMissingCloudflareObject,
   revokeArtifactsTokensStep,
 } from './cloudflare-api.ts';
@@ -163,6 +166,17 @@ const STEPPED_CLEANUP_JOB_KINDS = [
 ] as const satisfies ReadonlyArray<ProjectCleanupJobInput['kind']>;
 const steppedCleanupJobKinds: ReadonlySet<string> = new Set(STEPPED_CLEANUP_JOB_KINDS);
 
+/**
+ * An R2 bucket is emptied in steps too. It keeps the `cf-resource` kind, so jobs that earlier
+ * versions queued, and could never finish, are the same jobs.
+ */
+const isR2BucketJob = (job: ProjectCleanupJobInput) =>
+  job.kind === 'cf-resource' && job.payload.type === 'r2';
+const r2BucketJobFilter = drizzleSql`(${projectCleanupJobs.kind} = 'cf-resource' AND ${projectCleanupJobs.payload}->>'type' = 'r2')`;
+
+/** Seconds between attempts to delete a bucket that waits for an unfinished multipart upload. */
+const R2_UNFINISHED_UPLOAD_RETRY_SECONDS = 60 * 60;
+
 /** A stepped job that is not finished: its next payload and when to run the next step. */
 type UnfinishedCleanupJob = Readonly<{ payload: Record<string, string>; retryInSeconds: number }>;
 
@@ -198,6 +212,19 @@ async function executeCleanupJob(
           metadata: JSON.parse(jobValue(job, 'metadata')) as Record<string, unknown>,
         });
         return;
+      }
+      if (isR2BucketJob(job)) {
+        const step = await deleteR2BucketStep(
+          env.CF_ACCOUNT_ID,
+          env.CF_API_TOKEN,
+          jobValue(job, 'cfId'),
+        );
+        return step === 'done'
+          ? undefined
+          : {
+              payload: job.payload,
+              retryInSeconds: step === 'continue' ? 0 : R2_UNFINISHED_UPLOAD_RETRY_SECONDS,
+            };
       }
       await ignoreMissingCloudflareObject(() =>
         deleteCloudflareResource(env.CF_ACCOUNT_ID, env.CF_API_TOKEN, {
@@ -297,7 +324,7 @@ async function runCleanupBatch(
     jobs,
     async (job) => {
       // Left for the scheduled runner, which the caller's job record hands it to.
-      if (steppedCleanupJobKinds.has(job.kind)) {
+      if (steppedCleanupJobKinds.has(job.kind) || isR2BucketJob(job)) {
         failed.push(job);
         return;
       }
@@ -647,7 +674,7 @@ async function cleanupBestEffortResources(
     }
     cleanedCfIds.add(resource.cf_id);
     cleanup.push(
-      // Queue routing keys are removed below; a namespace job is queued, not run.
+      // Queue routing keys are removed below; R2 bucket and namespace jobs are queued, not run.
       ...cleanupJobsForResource(projectId, resource).filter((job) => job.kind !== 'routing-key'),
     );
   }
@@ -983,8 +1010,8 @@ async function cleanupRaceWindowResourceOrphans(
 
 /**
  * Retries due cleanup jobs and runs one step of a stepped job. Returns whether that step made
- * progress and left more to do, so the caller keeps the two-minute tier running for it. Waits
- * and failures keep their own delays.
+ * progress and there are more steps to run, so the caller keeps the two-minute tier running for
+ * them. Waits and failures keep their own delays.
  */
 export async function reconcileProjectCleanupJobs(
   db: Db,
@@ -997,6 +1024,7 @@ export async function reconcileProjectCleanupJobs(
       and(
         lte(projectCleanupJobs.next_attempt_at, drizzleSql`now()`),
         inArray(projectCleanupJobs.kind, [...RETRYABLE_CLEANUP_JOB_KINDS]),
+        not(r2BucketJobFilter),
       ),
     )
     .orderBy(asc(projectCleanupJobs.created_at), asc(projectCleanupJobs.target))
@@ -1009,12 +1037,15 @@ export async function reconcileProjectCleanupJobs(
     .where(
       and(
         lte(projectCleanupJobs.next_attempt_at, drizzleSql`now()`),
-        inArray(projectCleanupJobs.kind, [...STEPPED_CLEANUP_JOB_KINDS]),
+        or(inArray(projectCleanupJobs.kind, [...STEPPED_CLEANUP_JOB_KINDS]), r2BucketJobFilter),
       ),
     )
     .orderBy(asc(projectCleanupJobs.next_attempt_at), asc(projectCleanupJobs.target))
-    .limit(1);
-  due.push(...steps);
+    .limit(2);
+  const [steppedJob, nextSteppedJob] = steps;
+  if (steppedJob) {
+    due.push(steppedJob);
+  }
   let continues = false;
   await mapPool(
     due,
@@ -1053,6 +1084,7 @@ export async function reconcileProjectCleanupJobs(
           return;
         }
         await db.delete(projectCleanupJobs).where(eq(projectCleanupJobs.target, job.target));
+        continues ||= job === steppedJob && nextSteppedJob !== undefined;
       } catch (error) {
         const message = (error instanceof Error ? error.message : String(error))
           .replaceAll(env.CF_API_TOKEN, '[redacted]')

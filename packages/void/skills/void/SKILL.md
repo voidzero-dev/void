@@ -39,6 +39,10 @@ Choose the relevant page under that docs root.
   target and in tests. See `guide/server-routing.md#background-work`.
 - For a Content Security Policy, set `csp` in `void.config.ts` and pass `useNonce()` to inline
   `<style>` or `<script>` tags in components. See `guide/pages-routing/content-security-policy.md`.
+- Before changing a column on a D1 table that other tables reference, read "Table rebuilds on D1" in
+  `reference/cli/database.md`. Generate the migration with `void db generate`. Don't write the
+  rebuild yourself: dropping a referenced table on D1 deletes rows in the tables below it. When Void
+  refuses a pending migration for this, don't delete the file until you know no database applied it.
 - To defer updates to active Durable Objects on direct Cloudflare deployments, see `guide/durable-state.md` for `cloudflare.durable_objects.code_update_strategy`.
 - Find the command group in `reference/cli.md` and read its page for syntax and target.
   Use the Void CLI for Cloudflare operations. See `guide/deployment.md` for app deploys.

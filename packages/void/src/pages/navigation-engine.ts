@@ -61,6 +61,12 @@ type PageComponentModule<Component = unknown> = {
   clientProps?: unknown;
 };
 
+/** A page whose code is loading: its module, and what renders once its layouts load too. */
+type LoadingPage<Component> = {
+  module: Promise<PageComponentModule<Component>>;
+  rendered: Promise<[component: Component, layouts: Array<Component>]>;
+};
+
 /** A page and the params its URL pattern captured. */
 type PageRouteMatch = { id: string; params: Record<string, string> };
 
@@ -739,17 +745,40 @@ export async function createPageNavigationEngine<Component>(
     return config.hotPageModule?.(id) ?? loaded;
   }
 
-  async function resolveComponent(id: string): Promise<Component> {
+  async function loadModule(id: string): Promise<PageComponentModule<Component>> {
     const loader = components[id];
     if (!loader) {
       throw new Error(`pages: Unknown page component '${id}'.`);
     }
-    return (await loader()).default;
+    return loader();
   }
 
-  async function resolveLayouts(componentId: string): Promise<Array<Component>> {
-    const ids = layoutTree[componentId] || [];
-    return Promise.all(ids.map(async (id: string) => (await components[id]()).default));
+  /**
+   * Loads a page and its layouts, adding their stylesheets to the document in the order the
+   * page HTML has them: the outermost layout first and the page last, so a page can override its
+   * layouts. In a build, starting an import adds its stylesheets, so the imports start in that
+   * order and load side by side. The dev server adds a module's styles as the module runs, so
+   * there each import waits for the one before it.
+   */
+  function loadPage(id: string): LoadingPage<Component> {
+    let previous: Promise<unknown> | undefined;
+    const load = (moduleId: string): Promise<PageComponentModule<Component>> => {
+      const loading =
+        config.dev && previous ? previous.then(() => loadModule(moduleId)) : loadModule(moduleId);
+      previous = loading;
+      return loading;
+    };
+    const layouts = (layoutTree[id] || []).map((layoutId) => load(layoutId));
+    const module = load(id);
+    const rendered = Promise.all([module, Promise.all(layouts)]).then(
+      ([page, chain]): [Component, Array<Component>] => [
+        page.default,
+        chain.map((layout) => layout.default),
+      ],
+    );
+    // A page can load before anything needs it. A failure only matters to a caller that awaits it.
+    rendered.catch(() => {});
+    return { module, rendered };
   }
 
   function loadPagePrefetchContext(): Promise<PagePrefetchContext> {
@@ -937,10 +966,7 @@ export async function createPageNavigationEngine<Component>(
         errors: null,
       };
       try {
-        const [component, layouts] = await Promise.all([
-          resolveComponent(boundary.id),
-          resolveLayouts(boundary.id),
-        ]);
+        const [component, layouts] = await loadPage(boundary.id).rendered;
         return { pageData, component, layouts };
       } catch {
         /* A failed fallback import or layout tries its parent. */
@@ -1425,8 +1451,7 @@ export async function createPageNavigationEngine<Component>(
   async function loadClientPropsShell(
     match: PageRouteMatch,
     fetchUrl: string,
-    pageModule: Promise<PageComponentModule<Component>>,
-    componentPromise: Promise<[Component, Array<Component>]>,
+    loading: LoadingPage<Component>,
     signal: AbortSignal,
     deferredRegistry: DeferredRegistry,
   ): Promise<PageNavigationResult<Component> | null> {
@@ -1435,7 +1460,7 @@ export async function createPageNavigationEngine<Component>(
     let layouts: Array<Component>;
     try {
       [module, [component, layouts]] = await Promise.race([
-        Promise.all([pageModule, componentPromise]),
+        Promise.all([loading.module, loading.rendered]),
         abortSignalPromise(signal),
       ]);
     } catch (error) {
@@ -1529,30 +1554,20 @@ export async function createPageNavigationEngine<Component>(
     // the rendered component, since middleware may rewrite or redirect the URL.
     const matchedPage = method === 'GET' ? matchRouteParams(fetchUrl) : null;
     const matchedComponentId = matchedPage?.id ?? null;
-    const preloadModule =
+    const preload =
       matchedComponentId && !routeMeta[matchedComponentId]?.island && components[matchedComponentId]
-        ? components[matchedComponentId]()
+        ? loadPage(matchedComponentId)
         : null;
-    const preloadComponentPromise =
-      matchedComponentId && preloadModule
-        ? Promise.all([
-            preloadModule.then((module) => module.default),
-            resolveLayouts(matchedComponentId),
-          ])
-        : null;
-    // A speculative failure only belongs to this visit if the response selects
-    // that component. Handle it while data is pending, even if the visit aborts.
-    preloadComponentPromise?.catch(() => {});
     // Start the page's own requests with the visit, unless a recent prefetch already did.
     // A refresh reloads them, as it does the page data. `clientProps` runs once the layouts
     // load too, after this has called `prefetch`.
     let prefetch: PagePrefetchEntry | undefined;
-    if (matchedPage && preloadModule) {
+    if (matchedPage && preload) {
       prefetch = runPagePrefetch(
         matchedPage,
         fetchUrl,
         prefetchTtl(options._prefetchCacheFor),
-        preloadModule,
+        preload.module,
         options._refresh ? 'refresh' : 'visit',
         signal,
       );
@@ -1577,8 +1592,7 @@ export async function createPageNavigationEngine<Component>(
     // still asks the server, so middleware and the loader run again.
     if (
       matchedPage &&
-      preloadModule &&
-      preloadComponentPromise &&
+      preload &&
       routeMeta[matchedPage.id]?.clientProps &&
       !options._refresh &&
       _committedSession === _sessionChanges
@@ -1586,8 +1600,7 @@ export async function createPageNavigationEngine<Component>(
       const instant = await loadClientPropsShell(
         matchedPage,
         fetchUrl,
-        preloadModule,
-        preloadComponentPromise,
+        preload,
         signal,
         deferredRegistry,
       );
@@ -1918,9 +1931,10 @@ export async function createPageNavigationEngine<Component>(
     let layouts: Array<Component>;
     try {
       [component, layouts] = await Promise.race([
-        matchedComponentId === pageData.component && preloadComponentPromise
-          ? preloadComponentPromise
-          : Promise.all([resolveComponent(pageData.component), resolveLayouts(pageData.component)]),
+        (matchedComponentId === pageData.component && preload
+          ? preload
+          : loadPage(pageData.component)
+        ).rendered,
         abortSignalPromise(signal),
       ]);
     } catch (error) {
@@ -2084,10 +2098,7 @@ export async function createPageNavigationEngine<Component>(
   let initialComponent: Component;
   let initialLayouts: Array<Component>;
   try {
-    [initialComponent, initialLayouts] = await Promise.all([
-      resolveComponent(initialPageData.component),
-      resolveLayouts(initialPageData.component),
-    ]);
+    [initialComponent, initialLayouts] = await loadPage(initialPageData.component).rendered;
   } catch (error) {
     // As on a navigation: one new document load, then the nearest boundary or the fallback.
     if (claimDocumentReload(window.location.href, { startup: true })) {
@@ -2360,14 +2371,7 @@ export async function createPageNavigationEngine<Component>(
         return Promise.resolve(undefined);
       }
 
-      const pageModule = components[id]?.();
-      pageModule?.catch(() => {});
-      const layoutIds = layoutTree[id] || [];
-      for (const lid of layoutIds) {
-        if (components[lid]) {
-          void components[lid]();
-        }
-      }
+      const pageModule = components[id] ? loadPage(id).module : undefined;
 
       const hashIdx = url.indexOf('#');
       const prefetchUrl = hashIdx !== -1 ? url.slice(0, hashIdx) : url;
