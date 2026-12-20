@@ -1780,24 +1780,80 @@ describe('createVoidRouter', () => {
   });
 
   it('matches a dynamic destination against the rendered path for a query updater', async () => {
-    stubClientGlobals();
-    window.location.pathname = '/typed-router/1';
-    const fetchMock = vi.fn(async () =>
-      pageJson({ component: 'home', props: {}, url: '/typed-router/1?tab=activity' }),
-    );
-    vi.stubGlobal('fetch', fetchMock);
-    const { router } = await createTestRouter();
+    try {
+      stubClientGlobals();
+      window.location.pathname = '/typed-router/1';
+      const fetchMock = vi.fn(async () =>
+        pageJson({ component: 'home', props: {}, url: '/typed-router/1?tab=activity' }),
+      );
+      vi.stubGlobal('fetch', fetchMock);
+      vi.stubGlobal(Symbol.for('void.pages.matcher'), undefined);
+      registerPageMatcher(
+        (path) =>
+          path === '/typed-router/1'
+            ? { id: 'home', pattern: '/typed-router/[id]', captures: ['1'] }
+            : null,
+        [],
+      );
+      const { router } = await createTestRouter();
 
-    await router.visit({
-      pathname: '/typed-router/:id',
-      params: { id: '1' },
-      query: (previous: Record<string, string | Array<string>>) => ({
-        ...previous,
-        tab: 'activity',
-      }),
-    });
+      await router.visit({
+        pathname: '/typed-router/:id',
+        params: { id: '1' },
+        query: (previous: Record<string, string | Array<string>>) => ({
+          ...previous,
+          tab: 'activity',
+        }),
+      });
 
-    expect(fetchMock).toHaveBeenLastCalledWith('/typed-router/1?tab=activity', expect.anything());
+      expect(fetchMock).toHaveBeenLastCalledWith('/typed-router/1?tab=activity', expect.anything());
+    } finally {
+      registerPageMatcher(() => null, []);
+    }
+  });
+
+  it('rejects a query updater for another page pattern with the same pathname', async () => {
+    try {
+      stubClientGlobals();
+      window.location.pathname = '/typed-router/new';
+      const fetchMock = vi.fn(async () => pageJson({ component: 'home', props: {} }));
+      vi.stubGlobal('fetch', fetchMock);
+      vi.stubGlobal(Symbol.for('void.pages.matcher'), undefined);
+      registerPageMatcher(
+        (path) =>
+          path === '/typed-router/new'
+            ? { id: 'home', pattern: '/typed-router/new', captures: [] }
+            : null,
+        [],
+      );
+      const { router } = await createTestRouter();
+      const facade = createRouterFacade(
+        router,
+        () => '/typed-router/new',
+        () => ({}),
+        () => ({}),
+      );
+      let called = false;
+      const destination = {
+        pathname: '/typed-router/:id' as const,
+        params: { id: 'new' },
+        query: () => {
+          called = true;
+          return {};
+        },
+      };
+
+      expect(() => router.visit(destination)).toThrow(
+        'Query updater in router.visit() can only update the current page.',
+      );
+      expect(() => facade.visit(destination)).toThrow(
+        'Query updater in router.visit() can only update the current page.',
+      );
+      expect(called).toBe(false);
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      registerPageMatcher(() => null, []);
+    }
   });
 
   it('rejects a query updater for another page before calling it', async () => {

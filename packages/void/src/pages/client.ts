@@ -13,6 +13,7 @@ import type {
 } from 'void/routes';
 import { toUrlString } from '../runtime/routing/route-url.ts';
 import { interpolateRouteParams } from '../runtime/routing/route-url.ts';
+import { publicRoutePattern } from '../shared/route-segment.ts';
 import { withoutUnsetOptions } from '../shared/unset-options.ts';
 import { withPageQuery } from './action-key.ts';
 import {
@@ -160,9 +161,12 @@ type VisitQueryOptions<Options, Previous> = Options extends { query: infer Query
   ? { query: Query | QueryUpdater<Previous, Query> }
   : Options extends { query?: infer Query }
     ? {
-        query?: Exclude<Query, undefined> | QueryUpdater<Previous, Exclude<Query, undefined>>;
+        query?:
+          | Exclude<Query, undefined>
+          | QueryUpdater<Previous, Exclude<Query, undefined>>
+          | undefined;
       }
-    : { query?: never };
+    : { query?: undefined };
 
 type RouteVisitDestination<P extends RoutePath = RoutePath> = P extends RoutePath
   ? RouteOptions<P> extends infer Options
@@ -334,6 +338,7 @@ function resolveVisitInput<P extends RoutePath>(
   value: RouteVisitInput<P>,
   currentQuery: Record<string, unknown>,
   currentUrl: URL,
+  currentPagePattern: string | undefined,
 ): RouteUrlInput {
   if (!hasQueryUpdater(value)) {
     return value as RouteUrlInput;
@@ -341,7 +346,11 @@ function resolveVisitInput<P extends RoutePath>(
   const { pathname, params, queryDefaults, hash, query } = value;
   const destination = { pathname, params, queryDefaults, hash } as RouteUrlInput;
   const target = new URL(toUrlString(destination), currentUrl);
-  if (target.pathname !== currentUrl.pathname) {
+  if (
+    target.pathname !== currentUrl.pathname ||
+    (currentPagePattern !== undefined &&
+      publicRoutePattern(pathname) !== publicRoutePattern(currentPagePattern))
+  ) {
     throw new TypeError('Query updater in router.visit() can only update the current page.');
   }
   const next = query(currentQuery);
@@ -429,6 +438,16 @@ export function createRouterFacade(
 ): VoidRouter {
   const readPage = createRouterPageReader();
   const resolveHref = createHrefCache();
+  const pageForUrl = (url: URL): RouterPage | null => {
+    const current = router.url;
+    // A facade can show a separate page during a transition. For the same
+    // page, retain the underlying router's match across query and hash updates.
+    return url.protocol === current.protocol &&
+      url.host === current.host &&
+      url.pathname === current.pathname
+      ? router.page
+      : readPage(url);
+  };
   return {
     prefetchScope: router.prefetchScope,
     get prefetchSignal() {
@@ -467,20 +486,13 @@ export function createRouterFacade(
     },
 
     get page() {
-      const url = this.url;
-      const current = router.url;
-      // A facade can show a separate page during a transition. For the same
-      // page, retain the underlying router's match across query and hash updates.
-      return url.protocol === current.protocol &&
-        url.host === current.host &&
-        url.pathname === current.pathname
-        ? router.page
-        : readPage(url);
+      return pageForUrl(this.url);
     },
 
     visit<P extends RoutePath = RoutePath>(url: RouteVisitInput<P>, options: VisitOptions = {}) {
+      const currentUrl = new URL(getCurrentUrl() || '/', router.url);
       return router.visit(
-        resolveVisitInput(url, getCurrentQuery(), new URL(getCurrentUrl() || '/', router.url)),
+        resolveVisitInput(url, getCurrentQuery(), currentUrl, pageForUrl(currentUrl)?.pattern),
         options,
       );
     },
@@ -1030,7 +1042,7 @@ export async function createVoidRouter<Component = unknown>(
         return Promise.reject(terminal.error);
       }
       const resource = engine.prepareVisit(
-        normalizeUrl(resolveVisitInput(url, routeQuery, router.url)),
+        normalizeUrl(resolveVisitInput(url, routeQuery, router.url, router.page?.pattern)),
         options,
       );
       if (resource.immediate) {
