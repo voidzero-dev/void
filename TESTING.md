@@ -75,7 +75,7 @@ vp test run --project unit --project unit-pglite --project cli-unit --sinceLastR
 
 It follows modules a test imports, not files a test reads or subprocesses it starts. Integration
 tests build and serve apps through subprocesses, so the flag does not notice a rebuilt package
-there. Use `vp run test` for integration coverage and before handing off.
+there. Use `vp run test` for integration coverage.
 
 Integration tests never build, serve, or write files inside `playground/<name>`. Copy the app with
 `createIsolatedPlayground()` and run `vp` from the copy, for example through `spawnFixtureServer()`.
@@ -98,7 +98,9 @@ vp test related --run packages/void/src/runtime/sse/index.ts --project unit --pr
 vp test list packages/void/test/unit/plugin-routing.test.ts --filesOnly
 ```
 
-Agents should run a focused regression first, then `vp run test` and `vp check` after a batch.
+Agents should run a focused regression first. Before pushing, run `vp check`,
+`vp run check:types`, `vp run test:unit` and the shortcut below for the area they touched.
+CI runs the full matrix.
 For interactive development, `vp test watch <test-file>` keeps the transform graph in memory
 between edits.
 
@@ -113,7 +115,7 @@ vp run test:pages:svelte-solid
 vp run test:platform
 ```
 
-Run the complete SDK and platform verification before handing off a finished change:
+To run the complete SDK and platform verification locally, for example before a release:
 
 ```sh
 vpr test:all
