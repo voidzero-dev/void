@@ -152,12 +152,12 @@ routeUrl('/users/[id]', {
 // /users/42?tab=activity#details
 ```
 
-| Option          | Type                         | Description                                                                                  |
-| --------------- | ---------------------------- | -------------------------------------------------------------------------------------------- |
-| `params`        | Route-specific               | Required for dynamic routes. Each parameter accepts a `string` or `number`.                  |
-| `query`         | `PageQueryInput<P>`          | Query parameters. Arrays become repeated keys; `null` and `undefined` are omitted.           |
-| `queryDefaults` | `Partial<PageQueryInput<P>>` | Keys whose value equals the given default stay out of the URL. Pass the defaults explicitly. |
-| `hash`          | `string`                     | URL fragment, such as `'details'` or `'#details'`.                                           |
+| Option          | Type                              | Description                                                                                                           |
+| --------------- | --------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `params`        | Route-specific                    | Required for dynamic routes. Each parameter accepts a `string` or `number`.                                           |
+| `query`         | `PageQueryInput<P>`               | Query parameters. Arrays become repeated keys; `null` and `undefined` are omitted.                                    |
+| `queryDefaults` | Optional `PageQueryInput<P>` keys | Keys the schema lets you omit. A value equal to its given default stays out of the URL. Pass the defaults explicitly. |
+| `hash`          | `string`                          | URL fragment, such as `'details'` or `'#details'`.                                                                    |
 
 Static routes accept optional `query` and `hash` options. Pass raw parameter values for URL encoding. Catch-all parameters preserve `/` separators between segments. Invalid or missing path parameters throw a `TypeError`.
 

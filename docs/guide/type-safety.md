@@ -304,7 +304,7 @@ routeUrl('/admin/payments', {
 // /admin/payments?status=paid
 ```
 
-Pass the defaults explicitly. Void does not run the query schema in the browser. Defaults compare with the strings written to the URL, so `queryDefaults: { page: '2' }` also matches `page: 2`, and array values match in order. `routeUrl()` takes a query object, not a function, and `Link` takes the built URL as `href`. Use `router.visit()` for a functional update.
+Pass the defaults explicitly. Void does not run the query schema in the browser. Only keys the schema lets you omit can have a default. Defaults compare with the strings written to the URL, so `queryDefaults: { page: '2' }` also matches `page: 2`, and array values match in order. `routeUrl()` takes a query object, not a function, and `Link` takes the built URL as `href`. Use `router.visit()` for a functional update.
 
 For `?status=paid`, `query.page` is the number `1` from the schema. Without `exposeQuery`, or if the schema doesn't return a plain object, the page sees the raw URL values instead.
 

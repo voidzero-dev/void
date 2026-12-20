@@ -761,6 +761,10 @@ it('types functional query updates and explicit query defaults', async () => {
       "routeUrl('/orders', { query: { status: 'open' }, queryDefaults: { statsu: 'newest' } });",
       '// @ts-expect-error query defaults check schema values',
       "router.visit({ pathname: '/orders', query: { status: 'open' }, queryDefaults: { page: '1' } });",
+      '// @ts-expect-error query defaults cannot remove a required key',
+      "routeUrl('/orders', { query: { status: 'open' }, queryDefaults: { status: 'open' } });",
+      '// @ts-expect-error query defaults cannot remove a required key',
+      "router.visit({ pathname: '/orders', query: { status: 'open' }, queryDefaults: { status: 'open' } });",
       '// @ts-expect-error routeUrl does not accept a query updater',
       "routeUrl('/orders', { query: (previous: { status: 'open' }) => previous });",
     ].join('\n'),
@@ -778,6 +782,23 @@ it('rejects a query updater for destinations with different schemas', async () =
       "declare const path: '/a' | '/b';",
       '// @ts-expect-error narrow the destination before passing a query updater',
       "router.visit({ pathname: path, query: (previous: { q: string }) => ({ ...previous, debug: '1' }) });",
+    ].join('\n'),
+  });
+  expectClean(result, result);
+});
+
+it('rejects query defaults when the schema has no optional keys', async () => {
+  const result = await typecheck([page('/required', 'required.server.ts')], {
+    'pages/required.server.ts': `${pageWithSchema('{ status: string }', '{ status: string }')}export const exposeQuery = true;\n`,
+    'check.ts': [
+      "import { routeUrl } from 'void/routes';",
+      "import type { VoidRouter } from 'void/pages-client';",
+      'declare const router: VoidRouter;',
+      "routeUrl('/required', { query: { status: 'paid' } });",
+      '// @ts-expect-error schema has no optional query keys',
+      "routeUrl('/required', { query: { status: 'paid' }, queryDefaults: { status: 'paid' } });",
+      '// @ts-expect-error schema has no optional query keys',
+      "router.visit({ pathname: '/required', query: { status: 'paid' }, queryDefaults: { status: 'paid' } });",
     ].join('\n'),
   });
   expectClean(result, result);

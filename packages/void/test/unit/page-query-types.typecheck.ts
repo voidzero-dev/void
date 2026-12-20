@@ -70,9 +70,20 @@ export function checkDestinationQuery(router: VoidRouter): void {
     query: { status: 'paid' },
     queryDefaults: { page: '1' },
   });
+  void router.visit({
+    pathname: '/typed-query-payments',
+    query: { status: 'paid' },
+    // @ts-expect-error query defaults cannot remove a required key
+    queryDefaults: { status: 'paid' },
+  });
   routeUrl('/typed-query-payments', {
     query: { status: 'paid' },
     queryDefaults: { page: 1 },
+  });
+  routeUrl('/typed-query-payments', {
+    query: { status: 'paid' },
+    // @ts-expect-error query defaults cannot remove a required key
+    queryDefaults: { status: 'paid' },
   });
   routeUrl('/typed-query-payments', {
     // @ts-expect-error routeUrl keeps accepting only query objects

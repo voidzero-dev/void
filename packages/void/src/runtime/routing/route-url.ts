@@ -186,11 +186,19 @@ type RouteQueryOptions<P, Options = RouteQueryOptionsForPath<P>> = [
     ? { query?: undefined }
     : { query: never };
 
+type RequiredQueryKeys<T> = {
+  [K in keyof T]-?: Record<never, never> extends Pick<T, K> ? never : K;
+}[keyof T];
+type OptionalQueryKeys<T> = Exclude<keyof T, RequiredQueryKeys<T>>;
+type QueryDefaultsOf<T> = [OptionalQueryKeys<T>] extends [never]
+  ? undefined
+  : Partial<Pick<T, OptionalQueryKeys<T>>>;
+
 export type RouteOptions<P extends RoutePath> = {
   hash?: string | undefined;
   query?: RouteQueryOptionsForPath<P>['query'] | undefined;
-  /** Keys whose value equals the given default stay out of the URL. */
-  queryDefaults?: Partial<PageQueryInput<P>> | undefined;
+  /** Keys the schema lets you omit, whose value equals the given default and stays out of the URL. */
+  queryDefaults?: QueryDefaultsOf<PageQueryInput<P>> | undefined;
 } & RouteQueryOptions<P> &
   ([RoutePathMap[P]] extends [never]
     ? { params?: undefined }
