@@ -9,6 +9,18 @@ Use Void with [Nuxt](https://nuxt.com/) for resource detection, typed database q
 
 ## Setup
 
+In an existing Nuxt 4 app, [`void init`](../../reference/cli/setup.md#void-init) does steps 2 to 4 for you. Of step 3, it leaves the `@schema` alias and the `externals` entry for Nuxt 4.6.0 to you, and names the alias as a next step when the app has a schema. It edits a Nuxt config in the standard form: `export default defineNuxtConfig({ ... })` with Nuxt’s own helper, where `nitro` and `vite` are unset or objects, `nitro.preset` is unset or `cloudflare-module`, and `nitro.modules` and `vite.plugins` are unset or arrays.
+
+For any other config, and for an app without a config file, init prints the config for you to apply. It does the same when it cannot tell that this config alone sets the app up for Cloudflare:
+
+- The config has overrides such as `$production`, layers (`extends`, `theme`, or a folder in `layers/`), another root (`rootDir`, `workspaceDir`), or another bundler or server builder (`builder`, `server`).
+- A `compatibilityDate`, for Nuxt or in `nitro`, is before `2025-07-15` or in another form than `YYYY-MM-DD` or `latest`, or `nitro` sets `static`, `rootDir` or `output`.
+- A script passes Nuxt a directory, `--cwd`, `--target`, `--preset`, `--extends`, `NITRO_PRESET`, `SERVER_PRESET` or `COMPATIBILITY_DATE`, or the `build` script writes a static site with `nuxt generate` or `--prerender`.
+- The app depends on `nitro`, or a folder above it depends on `nitro` and the app does not declare `nitropack` itself. Nuxt then builds with Nitro 3.
+- The Nuxt release is not Nuxt 4, or the app’s Wrangler is not Wrangler 4. Init reads a version or a caret range in package.json, and prints the step for another range, a tag such as `latest` or a catalog entry.
+
+Init does not evaluate your Nuxt config or load settings from `.nuxtrc`, environment files or Nuxt modules. Check that these do not override the Cloudflare setup, and that your app gets `voidPlugin()` once.
+
 ### 1. Create a new project
 
 ```bash
@@ -19,8 +31,10 @@ cd my-app
 ### 2. Install dependencies
 
 ```bash
-npm install -D void
+npm install -D void wrangler
 ```
+
+Nuxt loads `wrangler` to give `nuxt dev` your Cloudflare bindings.
 
 ### 3. Configure `nuxt.config.ts`
 
@@ -30,7 +44,7 @@ import { voidPlugin } from 'void';
 
 export default defineNuxtConfig({
   alias: {
-    '@schema': resolve(import.meta.dirname, 'db/schema.ts'),
+    '@schema': resolve(import.meta.dirname, 'db/schema'),
   },
   nitro: {
     preset: 'cloudflare-module',
