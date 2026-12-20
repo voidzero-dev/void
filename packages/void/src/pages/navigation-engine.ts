@@ -21,8 +21,8 @@ import { createActionErrorFromResponse, isAbortError } from './action-result.ts'
 import { pageBoundarySlots, reportPageError, showTerminalPageError } from './boundary-client.ts';
 import type { BoundaryManifest } from './boundary-plans.ts';
 import { initClientHead, applyClientHead } from './head-client.ts';
-import { createHistoryTraversalGuard } from './history-entry.ts';
-import type { HistoryTraversalGuard } from './history-entry.ts';
+import { createHistoryTraversalGuard, currentHistoryEntry, isSameEntry } from './history-entry.ts';
+import type { HistoryEntryPosition, HistoryTraversalGuard } from './history-entry.ts';
 import { allowUnload, confirmLeave } from './leave-confirmation.ts';
 import { isRecoverableHttpException } from './http-exception.ts';
 import { matchRouterPage } from './match.ts';
@@ -238,6 +238,11 @@ export type PageNavigationResource<Component = unknown> = {
   options: VisitOptions;
   immediate: boolean;
   /**
+   * The history entry Back or Forward moved to, for a visit that renders in it: the traversal
+   * itself, or a refresh while its page loads. Other visits write an entry when they commit.
+   */
+  entry?: HistoryEntryPosition;
+  /**
    * The URL a visit wrote without rendering, such as a same-page hash or shallow visit.
    * Route state follows it even though no page data arrives for it.
    */
@@ -280,10 +285,12 @@ export type PageNavigationEngine<Component = unknown> = {
   matchPage(url: string): PageRouteMatch | null;
   setPopStateHandler(handler: (url: string, options: VisitOptions) => void): void;
   setTraversalGuard(guard: PageTraversalGuard): void;
-  /** Whether Back or Forward has moved the address bar ahead of the page on screen. */
-  readonly addressIsAhead: boolean;
-  /** Returns the address bar to the page on screen, if it is ahead. */
+  /** Returns the address bar to the page on screen, if Back or Forward moved it ahead. */
   returnToShownEntry(): Promise<void>;
+  /** Whether the address bar is on the entry a visit renders in, or it writes its own. */
+  isOnEntry(resource: PageNavigationResource<Component>): boolean;
+  /** Moves the address bar to that entry, whose page then loads without asking again. */
+  moveToEntry(resource: PageNavigationResource<Component>): void;
   start(this: void): void;
   /** Called after the adapter commits the initial page DOM. */
   commitInitialRender(this: void): void;
@@ -800,6 +807,9 @@ export async function createPageNavigationEngine<Component>(
     },
     visit: (url) => popStateHandler?.(url, { _leaveConfirmed: true }),
   });
+  function addressIsAhead(): boolean {
+    return scrollRestoration.incomingKey !== null;
+  }
   function writeEntry(url: string, replace: boolean): void {
     scrollRestoration.writeHistory(url, replace);
     if (!replace) {
@@ -2530,6 +2540,9 @@ export async function createPageNavigationEngine<Component>(
         method,
         options,
         immediate: false,
+        ...((options._popstate || options._refresh) && addressIsAhead()
+          ? { entry: currentHistoryEntry() }
+          : {}),
         shell,
         abort: stop,
         commit() {
@@ -2651,14 +2664,20 @@ export async function createPageNavigationEngine<Component>(
       pageTraversalGuard = guard;
     },
 
-    get addressIsAhead() {
-      return scrollRestoration.incomingKey !== null;
-    },
-
     async returnToShownEntry() {
       // Otherwise the entry in the address bar is this page's, even one the app added itself.
-      if (engine.addressIsAhead) {
+      if (addressIsAhead()) {
         await traversalGuard.returnToShownEntry();
+      }
+    },
+
+    isOnEntry({ entry }) {
+      return !entry || isSameEntry(currentHistoryEntry(), entry);
+    },
+
+    moveToEntry({ entry, url }) {
+      if (entry) {
+        traversalGuard.leaveFor(entry, url);
       }
     },
 

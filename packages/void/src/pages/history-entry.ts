@@ -1,5 +1,7 @@
 /// <reference lib="dom" />
 
+import type { LeaveAnswer } from './leave-confirmation.ts';
+
 /**
  * Where a history entry sits, so the router can return to it after the browser has moved
  * away. The Navigation API names every entry. Browsers without it use the index the router
@@ -26,7 +28,7 @@ export function currentHistoryEntry(): HistoryEntryPosition {
   };
 }
 
-function isSameEntry(a: HistoryEntryPosition, b: HistoryEntryPosition): boolean {
+export function isSameEntry(a: HistoryEntryPosition, b: HistoryEntryPosition): boolean {
   return a.key === null || b.key === null
     ? a.index !== null && a.index === b.index
     : a.key === b.key;
@@ -67,6 +69,8 @@ export type HistoryTraversalGuard = {
   arrive(url: string): HistoryArrival;
   /** Returns the address bar to the page on screen, for a traversal that is not completed. */
   returnToShownEntry(): Promise<void>;
+  /** Moves to the entry they chose to leave for, or visits `url` when that entry is gone. */
+  leaveFor(entry: HistoryEntryPosition, url: string): void;
   /** A new history entry cancels a move the browser has not finished, without a `popstate`. */
   interrupted(): void;
 };
@@ -79,7 +83,7 @@ export type HistoryTraversalGuard = {
 export function createHistoryTraversalGuard(options: {
   shownEntry(this: void): HistoryEntryPosition;
   mustAsk(this: void, url: string): boolean;
-  confirmLeave(this: void): Promise<boolean>;
+  confirmLeave(this: void): Promise<LeaveAnswer>;
   /** Called when a traversal is stopped, before the browser is back. */
   onHeld(this: void): void;
   /** Called when the browser is back at the page on screen. */
@@ -121,14 +125,17 @@ export function createHistoryTraversalGuard(options: {
     }
   }
 
-  async function ask(target: HistoryEntryPosition, url: string): Promise<void> {
-    if (!(await options.confirmLeave())) {
-      return;
-    }
-    if (moveToHistoryEntry(target)) {
-      leavingFor = target;
+  function leaveFor(entry: HistoryEntryPosition, url: string): void {
+    if (moveToHistoryEntry(entry)) {
+      leavingFor = entry;
     } else {
       options.visit(url);
+    }
+  }
+
+  async function ask(target: HistoryEntryPosition, url: string): Promise<void> {
+    if ((await options.confirmLeave()) === 'leave') {
+      leaveFor(target, url);
     }
   }
 
@@ -166,6 +173,7 @@ export function createHistoryTraversalGuard(options: {
       focusedBeforeMove = null;
       return arrival;
     },
+    leaveFor,
     interrupted() {
       leavingFor = null;
       endReturn();

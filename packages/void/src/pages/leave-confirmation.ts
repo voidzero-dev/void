@@ -20,6 +20,12 @@ export type LeaveGuard = {
   unmount(this: void): void;
 } & Pick<LeaveConfirmation, 'leave' | 'stay'>;
 
+/**
+ * How a visit's question ended. 'dropped' is no answer: a newer visit took the question over,
+ * or the component that asked is gone, usually because another visit replaced its page.
+ */
+export type LeaveAnswer = 'leave' | 'stay' | 'dropped';
+
 type MountedGuard = { hasChanges(this: void): boolean; setAsking(asking: boolean): void };
 
 // One page is on screen per document, so its guards live here, where the router, `Link` and
@@ -30,7 +36,7 @@ let asked: MountedGuard | null = null;
 /** Guards that already said to leave for the open question. */
 const agreed = new Set<MountedGuard>();
 /** Answers the visit that waits. The latest visit replaces an earlier one. */
-let answer: ((leave: boolean) => void) | null = null;
+let answer: ((answer: LeaveAnswer) => void) | null = null;
 
 export function hasUnsavedChanges(): boolean {
   for (const guard of mounted) {
@@ -45,12 +51,9 @@ export function isConfirmingLeave(): boolean {
   return answer !== null;
 }
 
-/**
- * Asks each guard with unsaved changes in turn. Resolves true once all agree to leave, and
- * false when one stays or a later call takes over the open question.
- */
-export function confirmLeave(): Promise<boolean> {
-  answer?.(false);
+/** Asks each guard with unsaved changes in turn. All must agree to leave. */
+export function confirmLeave(): Promise<LeaveAnswer> {
+  answer?.('dropped');
   return new Promise((resolve) => {
     answer = resolve;
     if (!asked) {
@@ -73,15 +76,15 @@ function askNext(): void {
       return;
     }
   }
-  finish(true);
+  finish('leave');
 }
 
-function finish(leave: boolean): void {
+function finish(result: LeaveAnswer): void {
   const resolve = answer;
   answer = null;
   agreed.clear();
   show(null);
-  resolve?.(leave);
+  resolve?.(result);
 }
 
 export function createLeaveGuard(hasChanges: () => boolean): LeaveGuard {
@@ -113,9 +116,8 @@ export function createLeaveGuard(hasChanges: () => boolean): LeaveGuard {
         return;
       }
       syncUnloadPrompt();
-      // Nothing can answer the question now, so the visit it stopped ends.
       if (asked === guard) {
-        finish(false);
+        finish('dropped');
       }
     },
     leave() {
@@ -126,7 +128,7 @@ export function createLeaveGuard(hasChanges: () => boolean): LeaveGuard {
     },
     stay() {
       if (asked === guard) {
-        finish(false);
+        finish('stay');
       }
     },
   };

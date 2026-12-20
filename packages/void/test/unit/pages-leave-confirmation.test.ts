@@ -61,12 +61,12 @@ describe('leave confirmation', () => {
     expect(browserAsks()).toBe(true);
   });
 
-  it('ends the visit when the component that asks goes away', async () => {
+  it('drops the visit, without calling it a stay, when the component that asks goes away', async () => {
     const guard = mountGuard({ changed: true });
     const left = confirmLeave();
     expect(guard.isAsking()).toBe(true);
     guard.unmount();
-    await expect(left).resolves.toBe(false);
+    await expect(left).resolves.toBe('dropped');
     expect(guard.isAsking()).toBe(false);
   });
 
@@ -74,7 +74,7 @@ describe('leave confirmation', () => {
     const state = { changed: true };
     const guard = mountGuard(state);
     state.changed = false;
-    await expect(confirmLeave()).resolves.toBe(true);
+    await expect(confirmLeave()).resolves.toBe('leave');
     expect(guard.isAsking()).toBe(false);
   });
 
@@ -85,7 +85,7 @@ describe('leave confirmation', () => {
     const left = confirmLeave();
     expect(guard.isAsking()).toBe(true);
     guard.stay();
-    await expect(left).resolves.toBe(false);
+    await expect(left).resolves.toBe('stay');
   });
 
   it.each([

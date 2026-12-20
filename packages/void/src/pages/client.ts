@@ -909,13 +909,13 @@ export async function createVoidRouter<Component = unknown>(
     }
   }
 
-  /** Asks, and puts the address back when they stay. A newer visit's question takes over. */
+  /** Asks, and puts the address back when they stay. */
   async function askToLeave(): Promise<boolean> {
-    const leave = await confirmLeave();
-    if (!leave && !isConfirmingLeave()) {
+    const answer = await confirmLeave();
+    if (answer === 'stay') {
       await engine.returnToShownEntry();
     }
-    return leave;
+    return answer === 'leave';
   }
 
   async function askBeforeVisit(): Promise<boolean> {
@@ -972,17 +972,19 @@ export async function createVoidRouter<Component = unknown>(
           resource.dispose();
           return undefined;
         }
+        // Other visits and the app can move the address bar while the question is open, so
+        // where it is now decides how this one ends.
+        if (!engine.isOnEntry(resource)) {
+          resource.dispose();
+          engine.moveToEntry(resource);
+          return undefined;
+        }
         if (activeNavigation !== resource) {
           // A visit that kept the page, such as a background refresh, ended this one meanwhile.
           // Load the page it led to. Its own request may have been a POST, which must not repeat.
           const { fetchUrl, hash } = resource.destination;
           const { method: _method, data: _data, ...options } = resource.options;
-          await router.visit(fetchUrl + hash, {
-            ...options,
-            // It writes its own entry if the other visit moved the address bar off this one's.
-            _popstate: options._popstate && engine.addressIsAhead,
-            _leaveConfirmed: true,
-          });
+          await router.visit(fetchUrl + hash, { ...options, _leaveConfirmed: true });
           return undefined;
         }
       }

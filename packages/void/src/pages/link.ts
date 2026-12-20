@@ -548,8 +548,8 @@ function confirmDocumentLink(event: LinkClickEvent, url: URL): void {
   // A copy keeps the link's `rel` and `referrerpolicy` without its click handlers.
   const link = (event.currentTarget as HTMLElement).cloneNode() as HTMLElement;
   event.preventDefault();
-  void confirmLeave().then((leave) => {
-    if (leave) {
+  void confirmLeave().then((answer) => {
+    if (answer === 'leave') {
       allowUnload();
       link.click();
     }
