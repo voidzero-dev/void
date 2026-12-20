@@ -4,7 +4,6 @@ import {
   mkdir,
   mkdtemp,
   readFile,
-  readdir,
   realpath,
   rm,
   symlink,
@@ -18,6 +17,7 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from 'vite-plus/t
 import {
   createPackageFixtureDir,
   killChild,
+  linkFixtureDependencies,
   spawnFixtureServer,
   startServer,
 } from '../../../../test/integration-helpers.ts';
@@ -167,16 +167,8 @@ describe('void dev better-auth module', () => {
         // Void and the app resolve the hoisted package inside the project path.
         await cp(betterAuth, join(appModules, 'better-auth'), { recursive: true });
         await mkdir(installedModules);
-        for (const [from, to] of [
-          [sdkModules, installedModules],
-          [dirname(betterAuth), appModules],
-        ]) {
-          for (const dependency of await readdir(from)) {
-            if (dependency !== 'better-auth' && !dependency.startsWith('.')) {
-              await symlink(join(from, dependency), join(to, dependency), directoryLink);
-            }
-          }
-        }
+        await linkFixtureDependencies(sdkModules, installedModules, ['better-auth', '.bin']);
+        await linkFixtureDependencies(dirname(betterAuth), appModules, ['better-auth', '.bin']);
       } else {
         // The app links to Void's Better Auth installation.
         await symlink(sdkModules, installedModules, directoryLink);
