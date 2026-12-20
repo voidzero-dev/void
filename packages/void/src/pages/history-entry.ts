@@ -1,7 +1,5 @@
 /// <reference lib="dom" />
 
-import type { LeaveAnswer } from './leave-confirmation.ts';
-
 /**
  * Where a history entry sits, so the router can return to it after the browser has moved
  * away. The Navigation API names every entry. Browsers without it use the index the router
@@ -83,7 +81,7 @@ export type HistoryTraversalGuard = {
 export function createHistoryTraversalGuard(options: {
   shownEntry(this: void): HistoryEntryPosition;
   mustAsk(this: void, url: string): boolean;
-  confirmLeave(this: void): Promise<LeaveAnswer>;
+  askToLeave(this: void): Promise<boolean>;
   /** Called when a traversal is stopped, before the browser is back. */
   onHeld(this: void): void;
   /** Called when the browser is back at the page on screen. */
@@ -134,7 +132,7 @@ export function createHistoryTraversalGuard(options: {
   }
 
   async function ask(target: HistoryEntryPosition, url: string): Promise<void> {
-    if ((await options.confirmLeave()) === 'leave') {
+    if (await options.askToLeave()) {
       leaveFor(target, url);
     }
   }

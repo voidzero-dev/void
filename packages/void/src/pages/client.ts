@@ -23,7 +23,14 @@ import {
   isVoidActionError,
 } from './action-result.ts';
 import type { ActionResult } from './action-result.ts';
-import { confirmLeave, hasUnsavedChanges, isConfirmingLeave } from './leave-confirmation.ts';
+import {
+  allowUnload,
+  confirmLeave,
+  hasLeaveGuards,
+  hasUnsavedChanges,
+  isConfirmingLeave,
+  onUnsavedChanges,
+} from './leave-confirmation.ts';
 import { createRouterPageReader, matchRouterPage } from './match.ts';
 import type { RouterPage } from './match.ts';
 import { createPageNavigationEngine, mayLeaveWithoutAsking } from './navigation-engine.ts';
@@ -247,11 +254,17 @@ export type PageUpdateOptions = {
   prefetchSignal: AbortSignal | undefined;
   /**
    * Aborts when a newer visit starts before this render settles, including a visit that never
-   * renders a page, such as an action answered with errors. An adapter that still shows the
-   * previous page (React, while the transition is pending) drops this one and resolves
-   * `false`. Once the page has replaced the previous one, it may ignore the signal.
+   * renders a page, such as an action answered with errors, or when the previous page gets
+   * unsaved changes. An adapter that still shows the previous page (React, while the transition
+   * is pending) drops this one and resolves `false`. Once the page has replaced the previous
+   * one, it may ignore the signal.
    */
   superseded: AbortSignal;
+  /**
+   * The previous page can have unsaved changes. Resolve only once it is gone, even if a Suspense
+   * keeps it on screen, so that `superseded` can still drop this page until then.
+   */
+  untilPreviousGone: boolean;
 };
 
 export type VoidRouterAdapter<Component = unknown> = PageNavigationAdapter & {
@@ -802,12 +815,15 @@ export async function createVoidRouter<Component = unknown>(
     controller: AbortController;
     resource: PageNavigationResource<Component> | undefined;
   } | null = null;
+  // The route state of the page on screen, while the next page renders with its own.
+  let settledRouteUrl = routeUrl;
   const setRouteState = (
     url: string,
     params: Record<string, string> = routeParams,
     query: Record<string, unknown> = routeQuery,
   ) => {
     routeUrl = url;
+    settledRouteUrl = url;
     routeParams = params;
     routeQuery = query;
     config.onRouteChange?.(url);
@@ -841,6 +857,7 @@ export async function createVoidRouter<Component = unknown>(
         discardPageData,
         prefetchSignal: page.prefetchSignal,
         superseded: render.controller.signal,
+        untilPreviousGone: hasLeaveGuards(),
       });
     } catch (error) {
       discardPageData();
@@ -877,11 +894,11 @@ export async function createVoidRouter<Component = unknown>(
       return false;
     }
     const url = toUrl(target);
-    if (!isSameOrigin(url, getUrlOrigin())) {
+    if (options._openDocument || !isSameOrigin(url, getUrlOrigin())) {
       return true;
     }
     // Middleware can serve a page the browser can't match, so the page's own path counts too.
-    const ownPath = url.pathname === router.url.pathname;
+    const ownPath = url.pathname === toUrl(settledRouteUrl).pathname;
     if (options.preserveState !== false && ownPath) {
       return false;
     }
@@ -909,7 +926,10 @@ export async function createVoidRouter<Component = unknown>(
     }
   }
 
-  /** Asks, and puts the address back when the page stays. */
+  /**
+   * The one place anything asks before the page goes away: visits, Back and Forward, refreshes
+   * and links the browser follows itself. Puts the address back when the page stays.
+   */
   async function askToLeave(resource?: PageNavigationResource<Component>): Promise<boolean> {
     const answer = await confirmLeave();
     // Without an answer, another visit that is running settles the address. If none is, only
@@ -921,14 +941,43 @@ export async function createVoidRouter<Component = unknown>(
     return answer === 'leave';
   }
 
+  /** Asks before a visit starts, or before the browser follows a link. */
   async function askBeforeVisit(): Promise<boolean> {
     // The page may stay, so let its own refresh finish.
     const loading = activeNavigation;
-    if (!loading?.options._refresh || toUrl(loading.fetchUrl).pathname !== router.url.pathname) {
+    if (
+      !loading?.options._refresh ||
+      toUrl(loading.fetchUrl).pathname !== toUrl(settledRouteUrl).pathname
+    ) {
       dropLoadingVisit();
     }
     await engine.returnToShownEntry();
     return askToLeave();
+  }
+
+  /** Asks before a loaded page replaces the one on screen. Resolves false if it must not. */
+  async function askBeforeReplacing(resource: PageNavigationResource<Component>): Promise<boolean> {
+    // An open question belongs to another visit, which also settles the address.
+    if (isConfirmingLeave() || !(await askToLeave(resource))) {
+      resource.dispose();
+      return false;
+    }
+    // Other visits and the app can move the address bar while the question is open, so
+    // where it is now decides how this one ends.
+    const { entry } = resource;
+    if (entry && engine.moveToEntry(entry, resource.url)) {
+      resource.dispose();
+      return false;
+    }
+    if (activeNavigation !== resource) {
+      // A visit that kept the page, such as a background refresh, ended this one meanwhile.
+      // Load the page it led to. Its own request may have been a POST, which must not repeat.
+      const { fetchUrl, hash } = resource.destination;
+      const { method: _method, data: _data, ...options } = resource.options;
+      await router.visit(fetchUrl + hash, { ...options, _leaveConfirmed: true });
+      return false;
+    }
+    return true;
   }
 
   async function applyNavigationResource(
@@ -963,34 +1012,6 @@ export async function createVoidRouter<Component = unknown>(
 
       const { pageData } = result;
       const preserveState = resource.options.preserveState;
-      // The page can still be replaced without a question so far: a refresh redirected to
-      // sign-in, or text typed while this page was loading.
-      if (
-        !mayLeaveWithoutAsking(resource.options) &&
-        !keepsPageInstance(shownPage.pageData, pageData, preserveState) &&
-        hasUnsavedChanges()
-      ) {
-        // An open question belongs to another visit, which also settles the address.
-        if (isConfirmingLeave() || !(await askToLeave(resource))) {
-          resource.dispose();
-          return undefined;
-        }
-        // Other visits and the app can move the address bar while the question is open, so
-        // where it is now decides how this one ends.
-        const { entry } = resource;
-        if (entry && engine.moveToEntry(entry, resource.url)) {
-          resource.dispose();
-          return undefined;
-        }
-        if (activeNavigation !== resource) {
-          // A visit that kept the page, such as a background refresh, ended this one meanwhile.
-          // Load the page it led to. Its own request may have been a POST, which must not repeat.
-          const { fetchUrl, hash } = resource.destination;
-          const { method: _method, data: _data, ...options } = resource.options;
-          await router.visit(fetchUrl + hash, { ...options, _leaveConfirmed: true });
-          return undefined;
-        }
-      }
       // A retained form handles its own validation. A replacement page needs the
       // response errors because the submitting form unmounts.
       const page =
@@ -1000,11 +1021,17 @@ export async function createVoidRouter<Component = unknown>(
           ? { ...result, pageData: { ...pageData, errors: null } }
           : result;
       const url = pageRouteUrl(pageData.url, resource.destination);
-      routeUrl = url;
-      routeParams = pageData.params ?? {};
-      routeQuery = pageData.query ?? {};
+      let mayLeave = mayLeaveWithoutAsking(resource.options);
+      const mustAsk = () =>
+        !mayLeave &&
+        !keepsPageInstance(shownPage.pageData, pageData, preserveState) &&
+        hasUnsavedChanges();
+      let interrupted = false;
 
       const renderAndCommit = async (): Promise<boolean> => {
+        routeUrl = url;
+        routeParams = pageData.params ?? {};
+        routeQuery = pageData.query ?? {};
         if (!(await renderPage(page, url, preserveState, resource))) {
           return false;
         }
@@ -1019,22 +1046,51 @@ export async function createVoidRouter<Component = unknown>(
         }
       };
 
-      let committed: boolean;
-      const useTransition = resource.options.viewTransition ?? config.viewTransitions;
-      if (useTransition && document.startViewTransition) {
+      const showPage = async (): Promise<boolean> => {
+        const useTransition = resource.options.viewTransition ?? config.viewTransitions;
+        if (!useTransition || !document.startViewTransition) {
+          return renderAndCommit();
+        }
         // The callback runs on a later frame. A newer visit started by then renders instead.
         // The new state is captured once the visit has committed its head and scroll.
         let transitionCommitted = false;
         const transition = document.startViewTransition(async () => {
-          if (activeNavigation === resource) {
+          if (activeNavigation === resource && !interrupted) {
             transitionCommitted = await renderAndCommit();
           }
         });
         await transition.updateCallbackDone;
-        committed = transitionCommitted;
-      } else {
-        committed = await renderAndCommit();
-      }
+        return transitionCommitted;
+      };
+
+      // The page on screen stays editable until the next one replaces it: a view transition
+      // starts on a later frame, and a Suspense can keep it while the next page waits. An edit
+      // until then takes the next page back, and it renders again once they choose to leave.
+      let committed = false;
+      do {
+        if (mustAsk()) {
+          if (!(await askBeforeReplacing(resource))) {
+            return undefined;
+          }
+          mayLeave = true;
+        }
+        interrupted = false;
+        const stopWatching = onUnsavedChanges(() => {
+          if (mustAsk()) {
+            interrupted = true;
+            rendering?.abort();
+          }
+        });
+        try {
+          committed = await showPage();
+        } finally {
+          stopWatching();
+        }
+        if (!committed && interrupted) {
+          const { params, query } = shownPage.pageData;
+          setRouteState(settledRouteUrl, params ?? {}, query ?? {});
+        }
+      } while (!committed && interrupted && activeNavigation === resource);
 
       // A newer visit can commit while this page is being applied; its URL stays.
       if (!committed) {
@@ -1167,6 +1223,11 @@ export async function createVoidRouter<Component = unknown>(
           leave ? router.visit(target, { ...options, _leaveConfirmed: true }) : undefined,
         );
       }
+      if (options._openDocument) {
+        allowUnload();
+        options._openDocument();
+        return Promise.resolve(undefined);
+      }
       const resource = engine.prepareVisit(target, options);
       if (resource.immediate) {
         return applyImmediateResource(resource);
@@ -1212,7 +1273,8 @@ export async function createVoidRouter<Component = unknown>(
   });
   engine.setTraversalGuard({
     mustAsk: (url) => mustAskBefore(url, {}),
-    onHeld: () => void dropLoadingVisit(),
+    askToLeave: () => askToLeave(),
+    onHeld: dropLoadingVisit,
     onReturned() {
       // A visit dropped on the way back settled while the address bar showed its destination.
       const { url, params, query } = committedPage.pageData;

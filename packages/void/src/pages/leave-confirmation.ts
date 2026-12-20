@@ -38,6 +38,19 @@ const agreed = new Set<MountedGuard>();
 /** Answers the visit that waits. The latest visit replaces an earlier one. */
 let answer: ((answer: LeaveAnswer) => void) | null = null;
 
+const changeListeners = new Set<() => void>();
+
+/** Whether the page on screen can have unsaved changes at all. */
+export function hasLeaveGuards(): boolean {
+  return mounted.size > 0;
+}
+
+/** Calls `listener` when the page has unsaved changes after an edit, until the returned stop. */
+export function onUnsavedChanges(listener: () => void): () => void {
+  changeListeners.add(listener);
+  return () => changeListeners.delete(listener);
+}
+
 export function hasUnsavedChanges(): boolean {
   for (const guard of mounted) {
     if (guard.hasChanges()) {
@@ -87,6 +100,15 @@ function finish(result: LeaveAnswer): void {
   resolve?.(result);
 }
 
+function changesUpdated(): void {
+  syncUnloadPrompt();
+  if (hasUnsavedChanges()) {
+    for (const listener of changeListeners) {
+      listener();
+    }
+  }
+}
+
 export function createLeaveGuard(hasChanges: () => boolean): LeaveGuard {
   const listeners = new Set<() => void>();
   let asking = false;
@@ -107,9 +129,9 @@ export function createLeaveGuard(hasChanges: () => boolean): LeaveGuard {
     },
     mount() {
       mounted.add(guard);
-      syncUnloadPrompt();
+      changesUpdated();
     },
-    update: syncUnloadPrompt,
+    update: changesUpdated,
     unmount() {
       // Solid also cleans up on the server, where the guard never mounted.
       if (!mounted.delete(guard)) {

@@ -23,8 +23,8 @@ import type { BoundaryManifest } from './boundary-plans.ts';
 import { initClientHead, applyClientHead } from './head-client.ts';
 import { createHistoryTraversalGuard, currentHistoryEntry, isSameEntry } from './history-entry.ts';
 import type { HistoryEntryPosition, HistoryTraversalGuard } from './history-entry.ts';
-import { allowUnload, confirmLeave } from './leave-confirmation.ts';
 import { isRecoverableHttpException } from './http-exception.ts';
+import { allowUnload } from './leave-confirmation.ts';
 import { matchRouterPage } from './match.ts';
 import type { AutomaticPrefetch } from './prefetch-scheduler.ts';
 import { PrefetchCache, parseCacheFor } from './prefetch.ts';
@@ -139,6 +139,8 @@ export type VisitOptions = {
   confirmLeave?: boolean | undefined;
   /** @internal The visitor already chose to leave the page for this visit. */
   _leaveConfirmed?: boolean | undefined;
+  /** @internal Has the browser follow a link itself, once the visitor chose to leave. */
+  _openDocument?: (() => void) | undefined;
   /** @internal Used by actions: the page query they added to the URL, which redirects leave out */
   _preservedQuery?: string | undefined;
   /** @internal Receives an action result without changing the visit return value. */
@@ -258,6 +260,8 @@ export type PageNavigationResource<Component = unknown> = {
 export type PageTraversalGuard = {
   /** Whether a traversal to `url` needs the visitor's answer first. */
   mustAsk(this: void, url: string): boolean;
+  /** Resolves true when they choose to leave. */
+  askToLeave(this: void): Promise<boolean>;
   /** The traversal is stopped, and the browser is on its way back. */
   onHeld(this: void): void;
   /** The browser is back at the page on screen. */
@@ -800,7 +804,7 @@ export async function createPageNavigationEngine<Component>(
   const traversalGuard: HistoryTraversalGuard = createHistoryTraversalGuard({
     shownEntry: () => scrollRestoration.shownEntry,
     mustAsk: (url) => pageTraversalGuard?.mustAsk(url) ?? false,
-    confirmLeave,
+    askToLeave: async () => (await pageTraversalGuard?.askToLeave()) ?? true,
     onHeld: () => pageTraversalGuard?.onHeld(),
     onReturned() {
       scrollRestoration.returned();

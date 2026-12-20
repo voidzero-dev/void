@@ -2,7 +2,7 @@
 import type { Href } from 'void/routes';
 import { isModifiedEvent, mergeDataIntoHref } from './adapter-helpers.ts';
 import type { NavigationMethod, NavigationState, VoidRouter } from './client.ts';
-import { allowUnload, confirmLeave, hasUnsavedChanges } from './leave-confirmation.ts';
+import { hasUnsavedChanges } from './leave-confirmation.ts';
 import type { PrefetchOptions } from './navigation-engine.ts';
 import { isConstrainedConnection } from './prefetch-scheduler.ts';
 import type { PrefetchPriority } from './prefetch-scheduler.ts';
@@ -536,8 +536,8 @@ export function setupLinkPrefetch({
   };
 }
 
-/** Asks before a link the browser follows itself loads another document in this tab. */
-function confirmDocumentLink(event: LinkClickEvent, url: URL): void {
+/** Has the router ask before a link the browser follows itself loads another document. */
+function confirmDocumentLink(event: LinkClickEvent, router: VoidRouter, url: URL): void {
   const current = new URL(window.location.href);
   const scrollsOnly =
     url.hash !== '' && url.href.split('#', 1)[0] === current.href.split('#', 1)[0];
@@ -548,12 +548,7 @@ function confirmDocumentLink(event: LinkClickEvent, url: URL): void {
   // A copy keeps the link's `rel` and `referrerpolicy` without its click handlers.
   const link = (event.currentTarget as HTMLElement).cloneNode() as HTMLElement;
   event.preventDefault();
-  void confirmLeave().then((answer) => {
-    if (answer === 'leave') {
-      allowUnload();
-      link.click();
-    }
-  });
+  void router.visit(url.href, { _openDocument: () => link.click() });
 }
 
 /**
@@ -579,7 +574,7 @@ export function handleLinkClick(
   const url = new URL(link.href, window.location.href);
   if (props.reloadDocument || url.origin !== window.location.origin) {
     if (link.isGet) {
-      confirmDocumentLink(event, url);
+      confirmDocumentLink(event, router, url);
     }
     return;
   }
