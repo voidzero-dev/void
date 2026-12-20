@@ -18,6 +18,7 @@ import { R2_CALLS_AWAITING_HEADERS } from '../../src/concurrency.ts';
 import {
   cancelDeployment,
   countUserDeploymentsToday,
+  deleteProjectCascade,
   failStaleDeployments,
   getDeployment,
   getProject,
@@ -1243,6 +1244,77 @@ describe('durable execution claim and revocation', () => {
       workers: 1,
     });
     expect(await env.STATIC_ASSETS_R2.get(moduleKey)).toBeNull();
+  });
+
+  describe('with apps and callers', () => {
+    type AppCallUpload = { bindings: Array<{ name: string; props?: unknown }> };
+    const uploads: Array<AppCallUpload> = [];
+
+    async function admitAppCalls(): Promise<string> {
+      uploads.length = 0;
+      queuedEnv.DISPATCH = {
+        get: () => ({ fetch: async () => Response.json({ ready: true }) }),
+      } as unknown as DispatchNamespace;
+      mockCfApi({
+        uploadWorker: async (_url, init) => {
+          const metadata = (init!.body as FormData).get('metadata') as Blob;
+          uploads.push(JSON.parse(await metadata.text()) as AppCallUpload);
+          return cfSuccess({});
+        },
+      });
+      const response = await post(crypto.randomUUID(), {
+        ...payload(),
+        manifest: {
+          version: 12,
+          assetManifestVersion: 2,
+          bindings: {},
+          type: 'void',
+          apps: { inbox: { project: 'inbox-prod' } },
+          callers: { inbox: { project: 'inbox-prod' } },
+          appCallRoutes: [{ pattern: '/api/items', apps: ['inbox'] }],
+        },
+        workerFiles: { 'index.js': btoa('export default { fetch() { return new Response(); } }') },
+      });
+      expect(response.status).toBe(200);
+      return response.headers.get('x-void-deployment-id')!;
+    }
+
+    const routing = () => env.ROUTING.get<Record<string, unknown>>(`slug:${project.slug}`, 'json');
+
+    it('binds and allows the projects it was accepted with', async () => {
+      const inbox = await createTestProject(env.db, user.id, 'inbox-prod');
+      await run(await admitAppCalls());
+      expect(uploads[0]?.bindings.find(({ name }) => name === '__VOID_APP_INBOX')?.props).toEqual({
+        caller: project.id,
+        target: { projectId: inbox.id, slug: 'inbox-prod' },
+      });
+    });
+
+    it('fails when a project it names was replaced before the queue ran it', async () => {
+      const inbox = await createTestProject(env.db, user.id, 'inbox-prod');
+      const id = await admitAppCalls();
+      await deleteProjectCascade(env.db, inbox.id);
+      const replacement = await createTestProject(env.db, user.id, 'inbox-prod');
+      expect(replacement.id).not.toBe(inbox.id);
+      const message = await run(id);
+      expect(message.ack).toHaveBeenCalledOnce();
+      expect(uploads).toEqual([]);
+      expect(await routing()).toBeNull();
+      expect(await env.db.select().from(deployments)).toMatchObject([{ id, status: 'failed' }]);
+      const events = (await getDeploymentOperation(env.db, id))?.events.map(({ event }) => event);
+      expect(JSON.stringify(events)).toContain('was deleted or replaced after this deploy');
+    });
+
+    it('fails when a project it names was deleted before the queue ran it', async () => {
+      const inbox = await createTestProject(env.db, user.id, 'inbox-prod');
+      const id = await admitAppCalls();
+      await deleteProjectCascade(env.db, inbox.id);
+      await run(id);
+      expect(uploads).toEqual([]);
+      expect(await env.db.select().from(deployments)).toMatchObject([{ id, status: 'failed' }]);
+      const events = (await getDeploymentOperation(env.db, id))?.events.map(({ event }) => event);
+      expect(JSON.stringify(events)).toContain('was deleted or replaced after this deploy');
+    });
   });
 
   it('does not upload corrupt staged modules or acknowledge an unknown execution outcome', async () => {

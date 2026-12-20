@@ -12,7 +12,7 @@ import type { Context } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { apiError, apiErrorSentence } from '../api-error.ts';
 import type { ApiErrorCode } from '../api-error.ts';
-import { AppCallProjectError, withAppCallProjects } from '../app-calls.ts';
+import { appCallProjectIds, AppCallProjectError, withAppCallProjects } from '../app-calls.ts';
 import { bindDeploymentSegments, findAssetLocations } from '../asset-segments/store.ts';
 import { paginatedR2Delete } from '../assets.ts';
 import type { AssetManifestEntry } from '../assets.ts';
@@ -972,6 +972,8 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
           tx,
           lockedProject,
           incomingManifest,
+          // Every platform that accepts a manifest with `apps` or `callers` stores these.
+          execution && (execution.operation.payload.appCallProjects ?? {}),
         );
       } catch (error) {
         if (error instanceof AppCallProjectError) {
@@ -1440,7 +1442,12 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
           idempotency_key: idempotencyKey,
           input_digest: stagedInput.digest,
           input_prefix: stagedInput.prefix,
-          payload: stagedInput.input,
+          payload: {
+            ...stagedInput.input,
+            ...((incomingManifest.apps || incomingManifest.callers) && {
+              appCallProjects: appCallProjectIds(manifestWithAppCallProjects),
+            }),
+          },
         });
       }
       if (workerInput && storeInput) {

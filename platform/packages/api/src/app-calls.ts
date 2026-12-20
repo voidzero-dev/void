@@ -98,6 +98,10 @@ async function deployedProjectIds(
  * for a production deployment to store. A slug that resolves to a different project than it was
  * last deployed with fails the deploy, unless that project has the deploying project's owner, who
  * recreated it: another account may have taken the name after it was deleted.
+ *
+ * A queued deploy resolves twice: when it's accepted, and when the queue runs it, with the
+ * `accepted` IDs. A slug that no longer has its accepted project then fails the deploy, whoever
+ * owns the name now.
  */
 export async function withAppCallProjects<
   Manifest extends Pick<DeployManifest, 'apps' | 'callers'>,
@@ -105,6 +109,7 @@ export async function withAppCallProjects<
   db: Db,
   project: Pick<Project, 'user_id' | 'preview_client_id' | 'active_deployment_id'>,
   manifest: Manifest,
+  accepted?: Readonly<Record<string, string>>,
 ): Promise<Manifest> {
   if (!isProduction(project) || (!manifest.apps && !manifest.callers)) {
     return manifest;
@@ -127,6 +132,12 @@ export async function withAppCallProjects<
     const resolved: Record<string, DeployedAppCallProject> = {};
     for (const [name, { project: slug }] of Object.entries(entries)) {
       const named = await getProjectBySlug(db, slug);
+      if (accepted && (named?.id !== accepted[slug] || named?.status === 'deleting')) {
+        throw new AppCallProjectError(
+          'app_call_project_changed',
+          `${field}.${name} names the project "${slug}", which was deleted or replaced after this deploy was accepted. Deploy again to use the project that has the name now.`,
+        );
+      }
       if (!named || named.status === 'deleting' || named.preview_client_id) {
         throw new AppCallProjectError(
           'app_call_project_not_found',
@@ -162,6 +173,18 @@ export async function withAppCallProjects<
     callerNames.set(projectId, name);
   }
   return { ...manifest, ...(apps && { apps }), ...(callers && { callers }) };
+}
+
+/** The project ID of each slug that `withAppCallProjects` resolved in `manifest`. */
+export function appCallProjectIds(
+  manifest: Pick<DeployManifest, 'apps' | 'callers'>,
+): Record<string, string> {
+  const { apps, callers } = deployedAppCalls(manifest);
+  return Object.fromEntries(
+    [...Object.values(apps ?? {}), ...Object.values(callers ?? {})].map(
+      ({ project, projectId }) => [project, projectId],
+    ),
+  );
 }
 
 /**
