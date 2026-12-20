@@ -858,7 +858,14 @@ export async function uploadBuildOutputAssets(
       const bytes = readFileSync(path);
       return new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength).slice();
     },
-    contentType: (path) => mime.getType(path) ?? CLOUDFLARE_UNKNOWN_ASSET_TYPE,
+    contentType: (path) => {
+      const type = mime.getType(path);
+      if (type === null) {
+        return CLOUDFLARE_UNKNOWN_ASSET_TYPE;
+      }
+      // Cloudflare serves the uploaded type as is, so label text as UTF-8 like Wrangler does.
+      return type.startsWith('text/') ? `${type}; charset=utf-8` : type;
+    },
   });
 }
 

@@ -51,6 +51,8 @@ Both deploy workflows serialize deployments without cancelling an active rollout
 
 Staging CI can run while a previous rollout finishes. Once a run acquires the staging lock, it compares its commit to the latest staging run on `main`. Superseded commits skip deployment and smoke testing, so they cannot qualify for release. The lock stays held through the smoke test.
 
+The Staging environment uses two separate Void credentials. The release smoke test uses [a project deploy token for kitchen-sink](../scripts/kitchen-sink-smoke-test.md#hosted-staging) in `VOID_KITCHEN_SINK_TOKEN_STAGING`. Only the scheduled or manually dispatched security audit uses `VOID_TOKEN_STAGING`, which needs administrator access.
+
 #### Prepare a stable release
 
 Use the repository Node version, Vite+ and an authenticated GitHub CLI. Start from a clean, current `main`. The dry run reads the local release history and npm, then prints the planned files without committing or publishing anything.

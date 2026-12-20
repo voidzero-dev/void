@@ -24,6 +24,13 @@ type PagesFirstLoadApp = {
    * adapter's `src/Counter.*` as an island.
    */
   files: Record<string, string>;
+  /** The file extension of the adapter's components, e.g. `tsx`. */
+  extension: string;
+  /**
+   * The source of a page or layout that runs `code` as it loads, renders the `text` it declares
+   * and its children, and exports `layout` when given.
+   */
+  component: (code: string, layout?: string) => string;
 };
 
 /**
@@ -104,10 +111,10 @@ export function definePagesFirstLoadChunksTest(app: PagesFirstLoadApp): void {
 
   // Void's styles group keeps the authored order both ways: the app's color beats the package's,
   // and the package's background beats the reset's. With the app's own groups, Void neither groups
-  // nor reorders, so the page links stylesheets as main does. This app moves the package into a
-  // chunk of its own that only the layout imports, and main links a chunk's own stylesheets before
-  // those of the chunks it imports, so the package's rules land last. Apps that split their own
-  // chunks keep stylesheets together themselves, as the Pages routing guide says.
+  // nor reorders. This app moves the package into a chunk of its own, which links before the
+  // layout's file. That file holds both the reset and the app's color, so both beat the package.
+  // Apps that split their own chunks keep stylesheets together themselves, as the Pages routing
+  // guide says.
   const stylesheetCases = [
     {
       splitting: "Void's groups",
@@ -117,7 +124,7 @@ export function definePagesFirstLoadChunksTest(app: PagesFirstLoadApp): void {
     {
       splitting: "the app's own groups",
       extraConfig: `build: { rolldownOptions: { output: { codeSplitting: { groups: [{ name: 'ui', test: /node_modules[\\\\/]fake-ui[\\\\/]/ }] } } } }`,
-      expected: { color: 'rgb(255, 0, 0)', background: 'rgb(255, 0, 0)' },
+      expected: { color: 'rgb(0, 0, 255)', background: 'rgb(128, 128, 128)' },
     },
   ];
   it.each(stylesheetCases)(
@@ -190,6 +197,48 @@ export function definePagesFirstLoadChunksTest(app: PagesFirstLoadApp): void {
     240_000,
   );
 
+  // The pages share a component and a stylesheet the root layout doesn't use, so each gets a file
+  // of its own. A page imports its own stylesheet last to override them.
+  it("links a page's own styles after the shared ones it imports", async () => {
+    const root = await createFixture(app);
+    try {
+      const marker = (name: string) => `.${name} { --order-${name}: 1; }\n`;
+      const page = (name: string, layout?: string) => ({
+        [`pages/${name}.css`]: marker(name),
+        [`pages/${name}.${app.extension}`]: app.component(
+          `import '../src/theme.css';
+import { card } from '../src/card';
+import './${name}.css';
+const text = card();`,
+          layout,
+        ),
+      });
+      await writeFiles(root, {
+        'src/theme.css': marker('theme'),
+        'src/card.css': marker('card'),
+        'src/card.ts': "import './card.css';\nexport const card = () => 'card';\n",
+        'pages/_layouts/plain.css': marker('plain'),
+        [`pages/_layouts/plain.${app.extension}`]: app.component(
+          "import './plain.css';\nconst text = 'plain';",
+        ),
+        ...page('inside'),
+        ...page('named', "'plain'"),
+        ...page('alone', 'false'),
+      });
+      const out = await build(root);
+      const order = async (name: string) => {
+        const { styles } = await out.page(name);
+        const css = (await Promise.all(styles.map(out.text))).join('\n');
+        return [...css.matchAll(/--order-(\w+)/g)].map((match) => match[1]);
+      };
+      expect(await order('inside')).toEqual(['theme', 'card', 'inside']);
+      expect(await order('named')).toEqual(['plain', 'theme', 'card', 'named']);
+      expect(await order('alone')).toEqual(['theme', 'card', 'alone']);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 240_000);
+
   it('leaves the output to the app when it sets codeSplitting', async () => {
     const root = await createFixture(
       app,
@@ -246,13 +295,17 @@ export const shellName = 'shell';
     'pages/layout.css': '.root-layout { --root-layout: 1; } button { color: red; }\n',
     ...app.files,
   };
+  await writeFiles(root, files);
+  return root;
+}
+
+async function writeFiles(root: string, files: Record<string, string>): Promise<void> {
   await Promise.all(
     Object.entries(files).map(async ([file, content]) => {
       await mkdir(dirname(join(root, file)), { recursive: true });
       await writeFile(join(root, file), content);
     }),
   );
-  return root;
 }
 
 type ViteManifestChunk = {

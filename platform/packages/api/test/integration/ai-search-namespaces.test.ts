@@ -12,6 +12,8 @@ import {
 import app, { FAST_CRON, scheduled } from '../../src/index.ts';
 import { resources } from '../../src/schema.ts';
 import {
+  cfError,
+  cfSuccess,
   clearTables,
   createMockExecutionContext,
   createTestProject,
@@ -373,6 +375,11 @@ async function deletedProject(slug: string, aiSearch: ReturnType<typeof fakeAiSe
 
 async function runScheduledCleanup() {
   await env.db.execute(sql`UPDATE project_cleanup_jobs SET next_attempt_at = now()`);
+  await tick();
+}
+
+/** A scheduled run that keeps each job's own time for its next attempt. */
+async function tick() {
   await scheduled(
     { cron: FAST_CRON, scheduledTime: Date.now() } as ScheduledController,
     env as unknown as Parameters<typeof scheduled>[1],
@@ -423,6 +430,47 @@ describe('AI Search namespaces when a project is deleted', () => {
     await runScheduledCleanup();
     expect(await pendingJobs(project.id)).toEqual([]);
     expect(aiSearch.namespaces.size).toBe(0);
+  });
+
+  it.each([
+    ['its stored files', '/r2/buckets/', 'ai-search-namespace'],
+    ['its search indexes', '/ai-search/', 'cf-resource'],
+  ])('deletes the rest while Cloudflare refuses to delete %s', async (_case, refused, deleted) => {
+    const aiSearch = fakeAiSearchApi();
+    const { project, remove } = await deletedProject('search-and-files', aiSearch);
+    aiSearch.seed(namespaceOf(project), 'messages');
+    await env.db.insert(resources).values({
+      id: 'res_storage',
+      project_id: project.id,
+      type: 'r2',
+      cf_id: `${namespaceOf(project)}-storage`,
+      binding_name: 'STORAGE',
+    });
+    const forward = globalThis.fetch;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const { pathname } = new URL(input instanceof Request ? input.url : String(input));
+        if (pathname.includes(refused)) {
+          return cfError('Internal error', 500);
+        }
+        // An empty bucket, which Cloudflare deletes at once.
+        return pathname.includes('/r2/buckets/')
+          ? cfSuccess(pathname.endsWith('/objects') ? [] : {})
+          : forward(input, init);
+      }),
+    );
+
+    await remove();
+    expect(await pendingJobs(project.id)).toHaveLength(2);
+    // One step runs at a time. A refused one waits, so it can't keep the other from its turn.
+    await runScheduledCleanup();
+    await tick();
+
+    const left = await pendingJobs(project.id);
+    expect(left).toHaveLength(1);
+    expect(left[0].kind).not.toBe(deleted);
+    expect(left[0].last_error).toContain('Internal error');
   });
 
   it('treats a namespace that is already gone as deleted', async () => {
