@@ -51,9 +51,9 @@ This is optional if you already completed auth during `void connect` or the inte
 
 #### When a platform refuses the login {#refused-login}
 
-If a platform refuses you after you sign in with GitHub or another provider, the browser and the terminal both show the reason, and the command exits with an error. For example, `This identity is not approved to join the platform.` means an administrator must [give your account access](/guide/platform/administration/access#giving-people-access) before you run the command again. This applies to every command that signs in through the browser, including `void connect` and `void deploy`.
+If a platform refuses your login or can't complete it, the browser and the terminal both show the reason, and the command exits with an error. For example, `This identity is not approved to join the platform.` means an administrator must [give your account access](/guide/platform/administration/access#giving-people-access) before you run the command again. This applies to every command that signs in through the browser, including `void connect` and `void deploy`.
 
-The command can keep waiting while only the browser shows the reason. This happens when the login fails before it reaches the provider, or when the CLI or the platform is an older version. Press Ctrl+C to stop it, or it times out after five minutes.
+With an older version of the CLI or the platform, the command can keep waiting while only the browser shows the reason. Press Ctrl+C to stop it, or it times out after five minutes.
 
 #### When the keychain is locked or missing {#locked-keychain}
 
