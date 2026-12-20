@@ -70,6 +70,7 @@ type PageComponentModule<Component = unknown> = {
 
 /** A page whose code is loading: its module, and what renders once its layouts load too. */
 type LoadingPage<Component> = {
+  layouts: Array<Promise<PageComponentModule<Component>>>;
   module: Promise<PageComponentModule<Component>>;
   rendered: Promise<[component: Component, layouts: Array<Component>]>;
 };
@@ -804,7 +805,7 @@ export async function createPageNavigationEngine<Component>(
     );
     // A page can load before anything needs it. A failure only matters to a caller that awaits it.
     rendered.catch(() => {});
-    return { module, rendered };
+    return { layouts, module, rendered };
   }
 
   function loadPagePrefetchContext(): Promise<PagePrefetchContext> {
@@ -2535,7 +2536,7 @@ export async function createPageNavigationEngine<Component>(
             )
           : loadData();
       return automatic
-        ? Promise.allSettled([data, loading?.rendered, automatic.hook])
+        ? Promise.allSettled([data, pageModule, ...(loading?.layouts ?? []), automatic.hook])
         : Promise.resolve(data);
     },
 

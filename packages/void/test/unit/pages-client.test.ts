@@ -223,6 +223,31 @@ describe('automatic Pages prefetch', () => {
     };
   }
 
+  it('waits for pending layouts when a page import fails during automatic prefetch', async () => {
+    const layout = controlledPromise<Awaited<ReturnType<typeof loadComponent>>>();
+    const { requests, prefetch, reply } = await setup({
+      components: {
+        home: loadComponent,
+        product: async () => {
+          throw new Error('offline');
+        },
+        layout: () => layout.promise,
+      },
+      layoutTree: { product: ['layout'] },
+      matchRoute: (path) => (path === '/product' ? 'product' : 'home'),
+    });
+    prefetch('/product');
+    prefetch('/next');
+    await setImmediate();
+    reply('/product');
+    await setImmediate();
+    expect(requests).toEqual(['/product']);
+    layout.resolve({ default: {} });
+    await setImmediate();
+    expect(requests).toEqual(['/product', '/next']);
+    reply('/next');
+  });
+
   it('reserves a slot for intent and resumes prefetching after the new page renders', async () => {
     const render = controlledPromise<void>();
     const applyUpdate = vi.fn(() => render.promise);
