@@ -20,7 +20,7 @@ export function replaceContextMethod<
     if (previous) {
       Object.defineProperty(c, name, previous);
     } else {
-      Reflect.deleteProperty(c, name);
+      delete c[name];
     }
   };
 }
