@@ -494,6 +494,10 @@ describe('managed `void deploy` with cloudflare settings it cannot honor', () =>
       },
       'cloudflare.artifacts binding ARTIFACTS, cloudflare.artifacts binding TEMPLATES',
     ],
+    [
+      { ai_search_namespaces: [{ binding: 'SEARCH', namespace: 'chat' }] },
+      'cloudflare.ai_search_namespaces binding SEARCH',
+    ],
     [{ browser: { binding: 'BROWSER' } }, 'cloudflare.browser binding BROWSER'],
     [{ ai: { binding: 'AI' } }, 'cloudflare.ai binding AI'],
     [{ version_metadata: { binding: 'VERSION' } }, 'cloudflare.version_metadata binding VERSION'],

@@ -9,7 +9,7 @@
  *   project secrets         fake values; text vars whose name looks secret too
  *   other text vars         kept
  *   hyperdrive, artifacts,  left out (named in `dropped`)
- *   sandbox,
+ *   AI Search, sandbox,
  *   assets, cron, consumers
  */
 import { createDeployIntent, FLAGS_BINDING, isWorkerManifestWithFlags } from '@void/deploy-core';
@@ -124,6 +124,10 @@ export function planSecurityRuntimeCopy(
       // A scan copy must never reach the project's real repositories.
       case 'artifacts':
         dropped.push(`${resource.bindingName} (artifacts)`);
+        break;
+      // Nor its real search indexes.
+      case 'ai-search':
+        dropped.push(`${resource.bindingName} (AI Search)`);
         break;
     }
   }

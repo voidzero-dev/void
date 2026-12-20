@@ -2469,6 +2469,7 @@ void platform install [options]
 | `--security-audits`                       | Allow security audits. Needs Cloudflare Containers and Workers AI; it turns nothing on until an administrator sets a scan mode |
 | `--images`                                | Let projects bind Cloudflare Images, metered by plan                                                                           |
 | `--artifacts`                             | Give each project its own Cloudflare Artifacts namespace. Needs Account → Artifacts → Write on the runtime token               |
+| `--ai-search`                             | Let up to 100 projects bind Cloudflare AI Search, unmetered. Needs Account → AI Search → Write on the runtime token            |
 | `--control-plane-domain <domain>`         | Optional API hostname                                                                                                          |
 | `--no-control-plane-domain`               | Use the default workers.dev API hostname                                                                                       |
 | `--dashboard-url <origin>`                | HTTPS origin of a separately deployed dashboard                                                                                |
@@ -2496,6 +2497,7 @@ void platform upgrade [id] [options]
 | `--security-audits`                    | Allow security audits (needs Containers and Workers AI); omission keeps the saved setting                                                   |
 | `--images`                             | Let projects bind Cloudflare Images; omission keeps the saved setting                                                                       |
 | `--artifacts`                          | Give each project its own Cloudflare Artifacts namespace; omission keeps the saved setting                                                  |
+| `--ai-search`                          | Let up to 100 projects bind Cloudflare AI Search, unmetered; omission keeps the saved setting                                               |
 | `--control-plane-domain <hostname>`    | Use the first Custom Domain attached to the API Worker as its login and API origin                                                          |
 | `--runtime-logs <full\|minimal>`       | minimal keeps request URLs, console and exception messages out of runtime logs; omission keeps the saved setting                            |
 | `--outbound <on\|off>`                 | Send project fetch() subrequests through the outbound network policy and turn off Sandbox internet access; omission keeps the saved setting |
@@ -2526,17 +2528,18 @@ Reconcile drift using the installation ownership manifest, or change the login s
 void platform repair [id] [options]
 ```
 
-| Option                     | Description                                                                                  |
-| -------------------------- | -------------------------------------------------------------------------------------------- |
-| `--plan`                   | Print the exact plan without making changes                                                  |
-| `--runtime <path>`         | Deploy an integrity-checked runtime directory instead of the package                         |
-| `--dashboard-url <origin>` | Configure a separately deployed dashboard; omission keeps its saved origin                   |
-| `--custom-domains`         | Turn on project custom domains; omission keeps the saved setting                             |
-| `--security-audits`        | Allow security audits (needs Containers and Workers AI); omission keeps the saved setting    |
-| `--images`                 | Let projects bind Cloudflare Images; omission keeps the saved setting                        |
-| `--artifacts`              | Give each project its own Cloudflare Artifacts namespace; omission keeps the saved setting   |
-| `--auth-config <path>`     | While first administrator setup is pending, replace its login settings (install file format) |
-| `--yes`                    | Acknowledge non-interactive Cloudflare changes                                               |
+| Option                     | Description                                                                                   |
+| -------------------------- | --------------------------------------------------------------------------------------------- |
+| `--plan`                   | Print the exact plan without making changes                                                   |
+| `--runtime <path>`         | Deploy an integrity-checked runtime directory instead of the package                          |
+| `--dashboard-url <origin>` | Configure a separately deployed dashboard; omission keeps its saved origin                    |
+| `--custom-domains`         | Turn on project custom domains; omission keeps the saved setting                              |
+| `--security-audits`        | Allow security audits (needs Containers and Workers AI); omission keeps the saved setting     |
+| `--images`                 | Let projects bind Cloudflare Images; omission keeps the saved setting                         |
+| `--artifacts`              | Give each project its own Cloudflare Artifacts namespace; omission keeps the saved setting    |
+| `--ai-search`              | Let up to 100 projects bind Cloudflare AI Search, unmetered; omission keeps the saved setting |
+| `--auth-config <path>`     | While first administrator setup is pending, replace its login settings (install file format)  |
+| `--yes`                    | Acknowledge non-interactive Cloudflare changes                                                |
 
 #### `void platform disable` {#void-platform-disable}
 

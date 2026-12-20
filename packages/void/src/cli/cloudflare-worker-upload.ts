@@ -51,6 +51,7 @@ import { cloudflareAssetIgnore } from '../shared/cloudflare-asset-ignore.ts';
 import { workerAssetFiles } from '../shared/worker-assets.ts';
 import type { CfBuildOutput } from './cf-build-output.ts';
 import { safePositional } from './cf-command-values.ts';
+import { ensureAiSearchNamespaces, unreadableAiSearchError } from './cloudflare-ai-search.ts';
 import {
   isUnsafeBuildOutputBinding,
   knownUploadBinding,
@@ -1260,6 +1261,7 @@ export async function uploadCloudflareWorkerVersion(
     upload.containerImages,
     upload.signal,
   );
+  const unreadableAiSearch = await ensureAiSearchNamespaces(api, accountId, worker.bindings);
   const jwt = await uploadBuildOutputAssets(api, accountId, output, workerName);
   const body = await encodeWorkerVersionBody({
     mainModule: worker.mainModule,
@@ -1316,7 +1318,11 @@ export async function uploadCloudflareWorkerVersion(
         { cause },
       );
     }
-    throw missingSecretsError(cause, worker.secretNames) ?? cause;
+    throw (
+      missingSecretsError(cause, worker.secretNames) ??
+      unreadableAiSearchError(cause, unreadableAiSearch) ??
+      cause
+    );
   }
   const versionId = uploaded.id;
   if (!VERSION_ID.test(versionId)) {
