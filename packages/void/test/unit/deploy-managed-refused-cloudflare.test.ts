@@ -9,7 +9,7 @@ vi.mock('../../src/cli/void-home.ts', () => import('../helpers/temp-void-home.ts
 isolateVoidHome();
 
 // A managed deploy cannot honor most of `void.config.ts` `cloudflare`. It must refuse and name
-// each key, rather than leave e.g. an Analytics Engine binding undefined in production.
+// each key, rather than leave e.g. an mTLS certificate binding undefined in production.
 
 const {
   mockCreateProject,

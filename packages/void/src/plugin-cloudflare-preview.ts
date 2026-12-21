@@ -23,6 +23,7 @@ export function withLocalPreviewBindings(
   plugins: Array<Plugin>,
   root: string,
   d1BindingName: string,
+  shouldBindAuthSecret: () => boolean,
   localQueueProducers?: LocalQueueProducers,
   readBuildOutputCopy?: (directory: string) => Promise<void>,
 ): Array<Plugin> {
@@ -80,6 +81,13 @@ export function withLocalPreviewBindings(
         if (!binding || inlineBindingTypes.has(binding.type)) {
           worker.env[name] = { type: 'secret' };
         }
+      }
+      if (
+        shouldBindAuthSecret() &&
+        process.env.BETTER_AUTH_SECRET &&
+        worker.env.BETTER_AUTH_SECRET === undefined
+      ) {
+        worker.env.BETTER_AUTH_SECRET = { type: 'secret' };
       }
       restoreLocalD1Binding(worker, d1BindingName);
       addLocalQueueProducers(worker, localQueueProducers);

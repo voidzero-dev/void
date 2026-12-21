@@ -852,6 +852,7 @@ export function voidPlugin(options?: {
     d1BindingName: localD1.bindingName,
     auxiliaryWorkers: options?.auxiliaryWorkers,
     remoteBindings: options?.remoteBindings,
+    previewAuthEnabled: () => authEnabled,
     viteEnvironment: { name: DEFAULT_WORKER_ENVIRONMENT_NAME },
     config: mergeBindings,
   };

@@ -51,7 +51,7 @@ One request can write 250 events. Cloudflare keeps them for three months.
 
 ## Read events {#read}
 
-On your own Cloudflare account, query them with the [SQL API](https://developers.cloudflare.com/analytics/analytics-engine/sql-api/) and a token with **Account → Account Analytics → Read**. In dev and tests, writes are accepted and dropped.
+On your own Cloudflare account, query them with the [SQL API](https://developers.cloudflare.com/analytics/analytics-engine/sql-api/) and a token with **Account → Account Analytics → Read**. In dev, in tests and while [prerendering pages](./edge/prerendering.md), writes are accepted and dropped.
 
 ## Void platform {#void-platform}
 

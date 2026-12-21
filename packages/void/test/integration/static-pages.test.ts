@@ -87,6 +87,42 @@ export default defineMiddleware(async (c, next) => {
   expect(await pathExists(join(root, '.void/v3/ratelimit'))).toBe(false);
 });
 
+it('prerenders a page when its middleware and loader record events', async () => {
+  const { root, cleanup } = await createIsolatedPlayground(ROOT, PLAYGROUND);
+  onTestFinished(cleanup);
+  await removeWranglerConfig(root);
+  await writeFile(
+    join(root, 'void.config.ts'),
+    renderVoidConfig({
+      ...readConfig(root),
+      cloudflare: { analytics_engine_datasets: [{ binding: 'EXPORTS', dataset: 'exports' }] },
+    }),
+  );
+  await mkdir(join(root, 'middleware'), { recursive: true });
+  await writeFile(
+    join(root, 'middleware/01.events.ts'),
+    `import { defineMiddleware } from 'void';
+export default defineMiddleware(async (c, next) => {
+  c.env.EXPORTS.writeDataPoint({ blobs: [c.req.path] });
+  await next();
+});
+`,
+  );
+  await writeFile(
+    join(root, 'pages/about.server.ts'),
+    `import { defineHandler } from 'void';
+export const loader = defineHandler((c) => {
+  c.env.EXPORTS.writeDataPoint({ doubles: [1], indexes: ['about'] });
+  return { content: 'Recorded' };
+});
+`,
+  );
+
+  await execFileAsync('vp', ['build'], { cwd: root, stdio: 'pipe' });
+
+  expect(await readFile(join(root, 'dist/client/about.html'), 'utf8')).toContain('Recorded');
+});
+
 it('deploys prerendered flag fallbacks as a static site when feature flags are available', async () => {
   const { root, cleanup } = await createIsolatedPlayground(ROOT, PLAYGROUND);
   onTestFinished(cleanup);

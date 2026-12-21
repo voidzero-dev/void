@@ -114,6 +114,13 @@ Before advertising AI Search on a release that changes it, verify on a disposabl
 
 With the outbound network policy on, deploy a project that loads a Dynamic Worker without `globalOutbound`. Confirm its `fetch()` to a denied host gets a `403`. Cloudflare doesn't document that an outbound Worker covers loaded code, so check it again on each release that changes either.
 
+## Analytics Engine
+
+Before advertising Analytics Engine on a release that changes it, verify on a disposable platform with `void platform upgrade --analytics-engine`:
+
+- Deploy an app whose `dataset` is 64 characters long, the most Void accepts. With the project's ID in front, the name on Cloudflare has 82. Cloudflare documents no limit, so confirm that the deploy succeeds.
+- Write an event and find it with the SQL API under that full name. Cloudflare can't delete a dataset, so its events stay for three months.
+
 ## AI Gateway logging
 
 On a disposable gateway with logging enabled, send identifiable test requests through a linked project after its logging policy has propagated.
