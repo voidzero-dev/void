@@ -21,6 +21,7 @@ import { createActionErrorFromResponse, isAbortError } from './action-result.ts'
 import { pageBoundarySlots, reportPageError, showTerminalPageError } from './boundary-client.ts';
 import type { BoundaryManifest } from './boundary-plans.ts';
 import { initClientHead, applyClientHead } from './head-client.ts';
+import { isRecoverableHttpException } from './http-exception.ts';
 import { matchRouterPage } from './match.ts';
 import type { AutomaticPrefetch } from './prefetch-scheduler.ts';
 import { PrefetchCache, parseCacheFor } from './prefetch.ts';
@@ -82,8 +83,10 @@ export type PageData = PageObject;
 
 type DeferredWindow = Window & {
   __resolveDeferred?: (group: string, data: unknown, serialized?: boolean) => void;
-  __rejectDeferred?: (group: string, error: unknown) => void;
-  __deferredQueue?: Array<[string, unknown] | [string, 0, unknown] | [string, unknown, 0, true]>;
+  __rejectDeferred?: (group: string, error: unknown, status?: number) => void;
+  __deferredQueue?: Array<
+    [string, unknown] | [string, unknown, 0, true] | [string, 0, unknown, number | undefined]
+  >;
 };
 
 type PageFetchOptions = PagesFetchOptions;
@@ -142,7 +145,8 @@ export type PrefetchOptions = {
 export type VoidRouterAdapter = {
   createDeferred(): unknown;
   resolveDeferred(ref: unknown, value: unknown): unknown;
-  rejectDeferred(ref: unknown, error: string): unknown;
+  /** `status` is set when an error component may show the message. See `deferredPropError`. */
+  rejectDeferred(ref: unknown, error: string, status?: number): unknown;
   isLoading(ref: unknown): boolean;
   onDeferredUpdate?: VoidRouterAdapterMethods['onDeferredUpdate'] | undefined;
 };
@@ -1007,6 +1011,7 @@ export async function createPageNavigationEngine<Component>(
         deferred: undefined,
         deferredKeys: undefined,
         deferredErrors: undefined,
+        deferredErrorStatuses: undefined,
         errors: null,
       };
       try {
@@ -1083,7 +1088,7 @@ export async function createPageNavigationEngine<Component>(
           value =
             error === undefined
               ? adapter.resolveDeferred(value, pageData.props[key])
-              : adapter.rejectDeferred(value, error);
+              : adapter.rejectDeferred(value, error, pageData.deferredErrorStatuses?.[group]);
         }
         this.keyRefs[key] = value;
         this.props[key] = value;
@@ -1126,14 +1131,17 @@ export async function createPageNavigationEngine<Component>(
     }
 
     /** Settle one group with a value, even `undefined`, or an error. */
-    resolve(group: string, outcome: { value: unknown } | { error: unknown }): void {
+    resolve(
+      group: string,
+      outcome: { value: unknown } | { error: unknown; status?: number | undefined },
+    ): void {
       if (!this.active) {
         return;
       }
       if ('value' in outcome) {
         this.resolveGroup(group, outcome.value);
       } else {
-        this.rejectGroup(group, String(outcome.error));
+        this.rejectGroup(group, String(outcome.error), outcome.status);
       }
       this.notify();
     }
@@ -1205,12 +1213,12 @@ export async function createPageNavigationEngine<Component>(
       this.props[key] = updated;
     }
 
-    private rejectGroup(group: string, error: string): void {
+    private rejectGroup(group: string, error: string, status?: number): void {
       const keys = this.groups[group] ?? Object.keys(this.keyRefs);
       for (const key of keys) {
         const ref = this.keyRefs[key];
         if (ref && adapter.isLoading(ref)) {
-          const updated = adapter.rejectDeferred(ref, error);
+          const updated = adapter.rejectDeferred(ref, error, status);
           this.keyRefs[key] = updated;
           this.props[key] = updated;
         }
@@ -1397,8 +1405,8 @@ export async function createPageNavigationEngine<Component>(
   const deferredWindow = window as DeferredWindow;
   deferredWindow.__resolveDeferred = (group: string, data: unknown, serialized?: boolean) =>
     _htmlDeferredRegistry?.resolve(group, { value: serialized ? decodePageData(data) : data });
-  deferredWindow.__rejectDeferred = (group: string, error: unknown) =>
-    _htmlDeferredRegistry?.resolve(group, { error });
+  deferredWindow.__rejectDeferred = (group: string, error: unknown, status?: number) =>
+    _htmlDeferredRegistry?.resolve(group, { error, status });
 
   function commitHashNavigation(
     effectiveFetchUrl: string,
@@ -1639,7 +1647,10 @@ export async function createPageNavigationEngine<Component>(
       Promise.resolve(value).then(
         (resolved) => deferredRegistry.resolve(key, { value: resolved }),
         (error: unknown) =>
-          deferredRegistry.resolve(key, { error: error instanceof Error ? error.message : error }),
+          deferredRegistry.resolve(key, {
+            error: error instanceof Error ? error.message : error,
+            status: isRecoverableHttpException(error) ? error.status : undefined,
+          }),
       );
     }
     return { pageData, component, layouts };
@@ -1984,11 +1995,14 @@ export async function createPageNavigationEngine<Component>(
                 __deferred?: string;
                 data?: unknown;
                 error?: unknown;
+                status?: number;
               }>(line);
               if (msg.__deferred) {
                 deferredRegistry.resolve(
                   msg.__deferred,
-                  msg.error === undefined ? { value: msg.data } : { error: msg.error },
+                  msg.error === undefined
+                    ? { value: msg.data }
+                    : { error: msg.error, status: msg.status },
                 );
               }
             }
@@ -2599,12 +2613,12 @@ export async function createPageNavigationEngine<Component>(
 
       if (deferredWindow.__deferredQueue) {
         for (const entry of deferredWindow.__deferredQueue) {
-          if (entry.length === 3) {
-            _htmlDeferredRegistry?.resolve(entry[0], { error: entry[2] });
+          if (entry.length === 2) {
+            _htmlDeferredRegistry?.resolve(entry[0], { value: entry[1] });
+          } else if (entry[3] === true) {
+            _htmlDeferredRegistry?.resolve(entry[0], { value: decodePageData(entry[1]) });
           } else {
-            _htmlDeferredRegistry?.resolve(entry[0], {
-              value: entry.length === 4 ? decodePageData(entry[1]) : entry[1],
-            });
+            _htmlDeferredRegistry?.resolve(entry[0], { error: entry[2], status: entry[3] });
           }
         }
         delete deferredWindow.__deferredQueue;

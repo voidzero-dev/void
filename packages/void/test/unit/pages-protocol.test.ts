@@ -2009,6 +2009,7 @@ describe('handlePageGet with deferred props', () => {
       ).toEqual({
         __deferred: 'usage',
         error: 'Upgrade required',
+        status: 403,
       });
       expect(consoleError).not.toHaveBeenCalled();
     } finally {

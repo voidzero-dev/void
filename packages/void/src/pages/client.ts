@@ -1240,6 +1240,7 @@ export {
   type ClientPageBoundary,
 } from './boundary-client.ts';
 export type { BoundaryManifest } from './boundary-plans.ts';
+export { deferredPropError } from './http-exception.ts';
 export {
   addClientHead,
   clientHeadOrder,
