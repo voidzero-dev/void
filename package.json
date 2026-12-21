@@ -42,5 +42,5 @@
     "vite-plus": "catalog:",
     "vue": "catalog:"
   },
-  "packageManager": "pnpm@12.29.0"
+  "packageManager": "pnpm@12.30.1"
 }
