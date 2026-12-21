@@ -1,5 +1,14 @@
 import { eq } from 'drizzle-orm';
-import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vite-plus/test';
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vite-plus/test';
 import app, { scheduled } from '../../src/index.ts';
 import { resources } from '../../src/schema.ts';
 import {
@@ -60,7 +69,11 @@ type SinkConfig = { bucket: string; path: string; credentials: Record<string, st
  * Cloudflare's Pipelines REST API for the routes the platform calls, as measured: a sink's key is
  * checked against its bucket at once, and parts can only be deleted pipeline first, stream last.
  */
-function fakePipelinesApi({ goodKeys = [] as Array<string>, limit = 20 } = {}) {
+function fakePipelinesApi({
+  goodKeys = [] as Array<string>,
+  limit = 20,
+  loseCreateReply = undefined as string | undefined,
+} = {}) {
   const store = { streams: [], sinks: [], pipelines: [] } as Record<string, Array<FakeObject>>;
   const calls: Array<string> = [];
   const json = (result: unknown) =>
@@ -91,6 +104,10 @@ function fakePipelinesApi({ goodKeys = [] as Array<string>, limit = 20 } = {}) {
       }
       const created = { id: `${kind}-${next++}`, name: String(input.name), body: input };
       objects.push(created);
+      if (loseCreateReply === kind) {
+        loseCreateReply = undefined;
+        throw new Error(`Lost ${kind} create reply`);
+      }
       return json(created);
     }
     const index = objects.findIndex((object) => object.id === id);
@@ -229,6 +246,23 @@ it('sends each project’s events to its own bucket', async () => {
   );
 });
 
+it('writes to the bucket an existing project already has', async () => {
+  const user = await createTestUser(env.db);
+  const project = await createTestProject(env.db, user.id, 'shop');
+  await env.db.insert(resources).values({
+    id: 'res_storage',
+    project_id: project.id,
+    type: 'r2',
+    cf_id: 'bucket-from-before',
+    binding_name: 'STORAGE',
+  });
+  const { sinkConfig } = fakePipelinesApi();
+
+  expect(await deploy(project, user)).toMatchObject({ done: true });
+
+  expect(sinkConfig().bucket).toBe('bucket-from-before');
+});
+
 it('keeps the pipeline when the binding is renamed', async () => {
   const user = await createTestUser(env.db);
   const project = await createTestProject(env.db, user.id, 'shop');
@@ -243,10 +277,10 @@ it('keeps the pipeline when the binding is renamed', async () => {
   expect(after).toEqual({ ...before, name: 'CLICKS' });
 });
 
-it('leaves nothing behind when Cloudflare refuses the platform’s R2 key', async () => {
+it('says which R2 key to replace, and finishes the pipeline once it is', async () => {
   const user = await createTestUser(env.db);
   const project = await createTestProject(env.db, user.id, 'shop');
-  const { names } = fakePipelinesApi({ goodKeys: ['another-key'] });
+  const { cloudflare, store } = fakePipelinesApi({ goodKeys: ['another-key'] });
 
   const failed = await deploy(project, user);
 
@@ -256,9 +290,55 @@ it('leaves nothing behind when Cloudflare refuses the platform’s R2 key', asyn
   expect(failed.text).toContain('needs an R2 key that opens every bucket');
   expect(failed.text).toContain('#r2-upload-credentials');
   expect(failed.text).not.toContain('can have 20 of each');
-  expect(names()).toEqual([]);
-  expect(await pipelineRows(project.id)).toEqual([]);
+
+  const replaced = platform({ R2_ACCESS_KEY_ID: 'another-key' });
+  expect(await deploy(project, user, 'EVENTS', replaced)).toMatchObject({ done: true });
+  expect(Object.values(store).map((objects) => objects.length)).toEqual([1, 1, 1]);
+  expect(await uploadedPipelines(cloudflare)).toEqual([
+    { type: 'pipelines', name: 'EVENTS', stream: store.streams[0].id },
+  ]);
 });
+
+it('deletes the stream of a deploy that failed halfway with the project', async () => {
+  const user = await createTestUser(env.db);
+  const project = await createTestProject(env.db, user.id, 'shop');
+  const { names } = fakePipelinesApi({ goodKeys: ['another-key'] });
+  expect(await deploy(project, user)).toMatchObject({ done: false });
+
+  await deleteProject(project, user);
+
+  expect(names()).toEqual([]);
+});
+
+describe.each(['streams', 'sinks', 'pipelines'])(
+  'when the reply to creating %s is lost',
+  (kind) => {
+    it('deletes every part with the project', async () => {
+      const user = await createTestUser(env.db);
+      const project = await createTestProject(env.db, user.id, 'shop');
+      const { names } = fakePipelinesApi({ loseCreateReply: kind });
+      expect((await deploy(project, user)).text).toContain(`Lost ${kind} create reply`);
+
+      await deleteProject(project, user);
+
+      expect(names()).toEqual([]);
+    });
+
+    it('finishes on the next deploy, even with the account’s last slot', async () => {
+      const user = await createTestUser(env.db);
+      const project = await createTestProject(env.db, user.id, 'shop');
+      const { cloudflare, store } = fakePipelinesApi({ limit: 1, loseCreateReply: kind });
+      expect(await deploy(project, user)).toMatchObject({ done: false });
+
+      expect(await deploy(project, user)).toMatchObject({ done: true });
+
+      expect(Object.values(store).map((objects) => objects.length)).toEqual([1, 1, 1]);
+      expect(await uploadedPipelines(cloudflare)).toEqual([
+        { type: 'pipelines', name: 'EVENTS', stream: store.streams[0].id },
+      ]);
+    });
+  },
+);
 
 it('says how many projects can have a pipeline when no more fit', async () => {
   const user = await createTestUser(env.db);
@@ -267,6 +347,7 @@ it('says how many projects can have a pipeline when no more fit', async () => {
   const failed = await deploy(project, user);
   expect(failed.text).toContain('limit reached. Each project');
   expect(failed.text).toContain('can have 20 of each');
+  expect(await pipelineRows(project.id)).toEqual([]);
 });
 
 it('refuses a pipeline until the platform enables it', async () => {
@@ -295,7 +376,7 @@ it('deletes all three parts with the project, and only its own', async () => {
 it('gives every sink a replaced R2 key, once', async () => {
   const user = await createTestUser(env.db);
   const project = await createTestProject(env.db, user.id, 'shop');
-  const { calls, sinkConfig } = fakePipelinesApi();
+  const { calls, cloudflare, sinkConfig } = fakePipelinesApi();
   await deploy(project, user);
   const hourly = async (target: TestEnv) => {
     calls.length = 0;
@@ -315,4 +396,9 @@ it('gives every sink a replaced R2 key, once', async () => {
     credentials: { secret_access_key: 'rolled-secret' },
   });
   expect(await hourly(rolled)).toEqual([]);
+
+  // The refresh must not lose which stream the Worker binds.
+  expect(await deploy(project, user, 'EVENTS', rolled)).toMatchObject({ done: true });
+  const [before, after] = await uploadedPipelines(cloudflare);
+  expect(after).toEqual(before);
 });

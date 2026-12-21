@@ -26,7 +26,8 @@ import {
   getQueueByName,
   setD1ReadReplication,
 } from './cloudflare-api.ts';
-import { deleteProjectPipeline, ensureProjectPipeline } from './pipelines.ts';
+import { createPipelineStream, finishProjectPipeline, pipelineStreamExists } from './pipelines.ts';
+import type { PipelineStorage } from './pipelines.ts';
 import type { WorkerBinding } from './provision.ts';
 
 /**
@@ -36,7 +37,7 @@ import type { WorkerBinding } from './provision.ts';
  */
 export type EnsuredResourceKind = Extract<
   Resource['type'],
-  'd1' | 'kv' | 'r2' | 'queue' | 'flagship' | 'artifacts' | 'pipeline'
+  'd1' | 'kv' | 'r2' | 'queue' | 'flagship' | 'artifacts'
 >;
 
 export type EnsuredDeployResources = {
@@ -47,7 +48,10 @@ export type EnsuredDeployResources = {
  * Resource kinds whose Cloudflare name follows from the project. A deploy saves the row before it
  * creates the object, so the next deploy or a project deletion finds one whose create reply was lost.
  */
-export type ReservedResourceKind = Extract<Resource['type'], 'ai-search' | 'vectorize'>;
+export type ReservedResourceKind = Extract<
+  Resource['type'],
+  'ai-search' | 'vectorize' | 'pipeline'
+>;
 
 export type ReservedDeployResources = {
   [Kind in ReservedResourceKind]: Extract<DeployResource, { type: Kind }>;
@@ -62,7 +66,7 @@ export type ResourceProvisioning = CloudflareAccount &
     /** The deployment's validated R2 location hint. */
     locationHint: R2LocationHint | undefined;
     /** Where the project's pipeline writes its files. Set only for a pipeline. */
-    pipelineStorage?: Parameters<typeof ensureProjectPipeline>[2];
+    pipelineStorage?: PipelineStorage;
   }>;
 
 type ResourceDriver<Kind extends EnsuredResourceKind> = Readonly<{
@@ -109,6 +113,14 @@ type ReservedResourceDriver<Kind extends ReservedResourceKind> = Readonly<{
     cloudflareName: string,
     resource: ReservedDeployResources[Kind],
   ): Promise<void>;
+  /**
+   * Creates the other objects this one needs, while the project can't be deleted. Runs again until it
+   * succeeds. The row's metadata keeps what it returns.
+   */
+  finish?: (
+    provisioning: ResourceProvisioning,
+    cloudflareName: string,
+  ) => Promise<Readonly<Record<string, string>>>;
   /** Brings the object in line with the plan, on its first deploy and every later one. */
   reconcile?: (
     provisioning: ResourceProvisioning,
@@ -240,24 +252,6 @@ export const RESOURCE_DRIVERS: ResourceDriverTable = {
       namespace: row.cf_id,
     }),
   },
-  pipeline: {
-    // One per project, whatever the app calls its binding. An account has only 20.
-    rowName: () => 'pipeline',
-    create({ pipelineStorage, projectId, ...account }) {
-      if (!pipelineStorage) {
-        throw new Error('A pipeline needs the project’s R2 bucket.');
-      }
-      return ensureProjectPipeline(account, projectId, pipelineStorage);
-    },
-    // Finds its parts by the project's name, so there is nothing to look up.
-    lookup: null,
-    delete: deleteProjectPipeline,
-    binding: (row, { bindingName }) => ({
-      type: 'pipelines',
-      name: bindingName,
-      stream: row.cf_id,
-    }),
-  },
 };
 
 /** How a deploy names, creates and binds each reserved resource kind. */
@@ -275,6 +269,24 @@ export const RESERVED_RESOURCE_DRIVERS: ReservedResourceDriverTable = {
       type: 'ai_search_namespace',
       name: bindingName,
       namespace: row.cf_id,
+    }),
+  },
+  pipeline: {
+    // One per project, whatever the app calls its binding. An account has only 20.
+    rowName: () => 'pipeline',
+    cloudflareName: (projectId) => projectId,
+    exists: pipelineStreamExists,
+    create: createPipelineStream,
+    finish(provisioning, project) {
+      if (!provisioning.pipelineStorage) {
+        throw new Error('A pipeline needs the project’s R2 bucket.');
+      }
+      return finishProjectPipeline(provisioning, project, provisioning.pipelineStorage);
+    },
+    binding: (row, { bindingName }) => ({
+      type: 'pipelines',
+      name: bindingName,
+      stream: String(row.metadata.stream),
     }),
   },
   vectorize: {

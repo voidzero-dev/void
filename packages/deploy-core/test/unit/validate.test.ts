@@ -462,6 +462,7 @@ describe('Names shared by bindings', () => {
       'Vectorize',
       { vectorize: [{ name: 'TAKEN', indexName: 'products', dimensions: 768, metric: 'cosine' }] },
     ],
+    ['Basin Pipelines', { r2: ['STORAGE'], pipeline: 'TAKEN' }],
   ])('keeps other bindings from taking the name of %s', (_kind, bindings) => {
     expect(
       validateManifestShape({

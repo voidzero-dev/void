@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { apiPath, CloudflareApiError, isCloudflareNotFound } from '@void/deploy-cloudflare/api';
+import { apiPath, CloudflareApiError } from '@void/deploy-cloudflare/api';
 import type { CloudflareApi } from '@void/deploy-cloudflare/api';
 import { eq, sql } from 'drizzle-orm';
 import { platformCloudflareApi } from '../cloudflare-client.ts';
@@ -19,10 +19,13 @@ const PIPELINE_FILES_BY_DAY = '%Y/%m/%d';
 /** The platform's R2 key. Cloudflare needs one to write a sink's files, and never returns it. */
 export type PipelineStorageKey = Readonly<{ accessKeyId: string; secretAccessKey: string }>;
 
+/** Where a project's pipeline writes its files, and the key Cloudflare writes them with. */
+export type PipelineStorage = PipelineStorageKey & Readonly<{ bucket: string }>;
+
+type CloudflareAccount = Readonly<{ accountId: string; apiToken: string }>;
 type PipelineObjectKind = 'streams' | 'sinks' | 'pipelines';
 type NamedPipelineObject = Readonly<{ id: string; name: string }>;
 
-const STREAM_SUFFIX = '_stream';
 const objectName = (project: string, kind: PipelineObjectKind) => `${project}_${kind.slice(0, -1)}`;
 
 function objectsPath(accountId: string, kind: PipelineObjectKind): string {
@@ -57,53 +60,18 @@ function isRefusedStorageKey(error: CloudflareApiError): boolean {
   return error.code === 1012 && error.message.includes('could not authenticate');
 }
 
-/** Creates what the project's pipeline lacks. Returns the ID of the stream a Worker binds. */
-export async function ensureProjectPipeline(
-  { accountId, apiToken }: Readonly<{ accountId: string; apiToken: string }>,
+async function createPipelineObject(
+  api: CloudflareApi,
+  accountId: string,
   project: string,
-  storage: PipelineStorageKey & Readonly<{ bucket: string }>,
-): Promise<Readonly<{ id: string; created: boolean }>> {
-  const api = platformCloudflareApi(apiToken);
-  const ensure = async (kind: PipelineObjectKind, body: Record<string, unknown>) => {
-    const id = await findPipelineObject(api, accountId, project, kind);
-    if (id !== undefined) {
-      return { id, created: false };
-    }
-    const created = await api.request<NamedPipelineObject>('POST', objectsPath(accountId, kind), {
+  kind: PipelineObjectKind,
+  body: Record<string, unknown>,
+): Promise<void> {
+  try {
+    await api.request('POST', objectsPath(accountId, kind), {
       json: { name: objectName(project, kind), ...body },
     });
-    return { id: created.id, created: true };
-  };
-  // An app sends whatever records it likes, so both ends take any JSON.
-  const format = { type: 'json', unstructured: true };
-  let stream: Readonly<{ id: string; created: boolean }> | undefined;
-  try {
-    stream = await ensure('streams', {
-      format,
-      http: { enabled: false, authentication: false },
-      worker_binding: { enabled: true },
-    });
-    await ensure('sinks', {
-      type: 'r2',
-      format,
-      schema: { fields: [{ name: 'value', type: 'json', required: true }] },
-      config: {
-        account_id: accountId,
-        bucket: storage.bucket,
-        path: PIPELINE_FILES_PATH,
-        partitioning: { time_pattern: PIPELINE_FILES_BY_DAY },
-        credentials: sinkCredentials(storage),
-      },
-    });
-    await ensure('pipelines', {
-      sql: `INSERT INTO ${objectName(project, 'sinks')} SELECT * FROM ${objectName(project, 'streams')}`,
-    });
-    return stream;
   } catch (error) {
-    // No row records the stream yet, so nothing else would delete what this deploy created.
-    if (stream?.created) {
-      await deleteProjectPipeline({ accountId, apiToken }, stream.id).catch(() => {});
-    }
     if (!(error instanceof CloudflareApiError)) {
       throw error;
     }
@@ -121,31 +89,74 @@ export async function ensureProjectPipeline(
   }
 }
 
+/** An app sends whatever records it likes, so both ends take any JSON. */
+const RECORD_FORMAT = { type: 'json', unstructured: true };
+
+export async function pipelineStreamExists(
+  { accountId, apiToken }: CloudflareAccount,
+  project: string,
+): Promise<boolean> {
+  const api = platformCloudflareApi(apiToken);
+  return (await findPipelineObject(api, accountId, project, 'streams')) !== undefined;
+}
+
+export function createPipelineStream(
+  { accountId, apiToken }: CloudflareAccount,
+  project: string,
+): Promise<void> {
+  return createPipelineObject(platformCloudflareApi(apiToken), accountId, project, 'streams', {
+    format: RECORD_FORMAT,
+    http: { enabled: false, authentication: false },
+    worker_binding: { enabled: true },
+  });
+}
+
+/** Creates the sink and pipeline a stream lacks. Returns the ID of the stream, which a Worker binds. */
+export async function finishProjectPipeline(
+  { accountId, apiToken }: CloudflareAccount,
+  project: string,
+  storage: PipelineStorage,
+): Promise<Readonly<{ stream: string }>> {
+  const api = platformCloudflareApi(apiToken);
+  if ((await findPipelineObject(api, accountId, project, 'sinks')) === undefined) {
+    await createPipelineObject(api, accountId, project, 'sinks', {
+      type: 'r2',
+      format: RECORD_FORMAT,
+      schema: { fields: [{ name: 'value', type: 'json', required: true }] },
+      config: {
+        account_id: accountId,
+        bucket: storage.bucket,
+        path: PIPELINE_FILES_PATH,
+        partitioning: { time_pattern: PIPELINE_FILES_BY_DAY },
+        credentials: sinkCredentials(storage),
+      },
+    });
+  }
+  if ((await findPipelineObject(api, accountId, project, 'pipelines')) === undefined) {
+    await createPipelineObject(api, accountId, project, 'pipelines', {
+      sql: `INSERT INTO ${objectName(project, 'sinks')} SELECT * FROM ${objectName(project, 'streams')}`,
+    });
+  }
+  // Looked up last: Cloudflare has now accepted a pipeline that reads it, so it can be found.
+  const stream = await findPipelineObject(api, accountId, project, 'streams');
+  if (stream === undefined) {
+    throw new Error('Cloudflare did not list the project’s pipeline stream. Deploy again.');
+  }
+  return { stream };
+}
+
 /** Deletes a project's pipeline, sink and stream, in the only order Cloudflare allows. */
 export async function deleteProjectPipeline(
-  { accountId, apiToken }: Readonly<{ accountId: string; apiToken: string }>,
-  streamId: string,
+  { accountId, apiToken }: CloudflareAccount,
+  project: string,
 ): Promise<void> {
   const api = platformCloudflareApi(apiToken);
-  const streamPath = objectPath(accountId, 'streams', streamId);
-  let stream: NamedPipelineObject;
-  try {
-    stream = await api.request<NamedPipelineObject>('GET', streamPath);
-  } catch (error) {
-    // The stream goes last, so without it nothing is left.
-    if (isCloudflareNotFound(error)) {
-      return;
-    }
-    throw error;
-  }
-  const project = stream.name.slice(0, -STREAM_SUFFIX.length);
-  for (const kind of ['pipelines', 'sinks'] as const) {
+  for (const kind of ['pipelines', 'sinks', 'streams'] as const) {
     const id = await findPipelineObject(api, accountId, project, kind);
     if (id !== undefined) {
       await api.request('DELETE', objectPath(accountId, kind, id));
     }
   }
-  await api.request('DELETE', streamPath);
 }
 
 /**
@@ -184,7 +195,10 @@ export async function refreshPipelineStorageKeys(
           json: { config: { credentials: sinkCredentials(key) } },
         });
       }
-      await db.update(resources).set({ metadata: { storageKey } }).where(eq(resources.id, id));
+      await db
+        .update(resources)
+        .set({ metadata: sql`${resources.metadata} || ${JSON.stringify({ storageKey })}::jsonb` })
+        .where(eq(resources.id, id));
     } catch (error) {
       // The next run tries again, and one project must not hold up the others.
       console.error('[scheduled] pipeline storage key refresh failed:', {

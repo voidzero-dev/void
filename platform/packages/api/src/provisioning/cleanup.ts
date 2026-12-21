@@ -85,6 +85,7 @@ import {
 } from './containers.ts';
 import { deleteManagedDurableObject } from './durable-objects.ts';
 import { runEmailDestinationCleanup } from './email-destination-cleanup.ts';
+import { deleteProjectPipeline } from './pipelines.ts';
 import { RESOURCE_DRIVERS } from './resource-drivers.ts';
 import { deleteSandboxController, isManagedSandbox } from './sandbox-controller.ts';
 import { deleteManagedWorkflow } from './workflows.ts';
@@ -101,6 +102,8 @@ function deleteCloudflareResource(
       throw new Error('AI Search namespaces are deleted by ai-search-namespace cleanup jobs.');
     case 'vectorize':
       return deleteVectorizeIndex(platformCloudflareApi(apiToken), accountId, resource.cf_id);
+    case 'pipeline':
+      return deleteProjectPipeline({ accountId, apiToken }, resource.cf_id);
     case 'hyperdrive':
       return deleteHyperdrive(accountId, apiToken, resource.cf_id);
     case 'workflow':

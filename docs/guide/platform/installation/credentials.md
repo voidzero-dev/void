@@ -188,6 +188,8 @@ VOID_PLATFORM_RUNTIME_CLOUDFLARE_API_TOKEN=your-runtime-token \
 void platform upgrade your-installation-id --pipelines
 ```
 
+The command stops if the token can't reach Pipelines. It can't tell Read from Write, so make sure the token has Write.
+
 Cloudflare needs an R2 key to write each project's files. The platform gives it the [R2 upload credentials](#r2-upload-credentials) below, which must open **every bucket in the account**. A key limited to the assets bucket is enough for uploads, but deploys with a pipeline fail with it. Projects never see the key and can't change where their files go.
 
 If you replace that key, the platform updates each pipeline within about an hour. Keep the old key active until then, or files can stop until the update.

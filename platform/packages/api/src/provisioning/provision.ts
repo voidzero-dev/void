@@ -145,7 +145,7 @@ export async function provisionBindings(
           if (!storage?.bucket_name || !platform.storageKey) {
             throw new Error('A pipeline needs the project’s R2 bucket.');
           }
-          return ensureResource(
+          return ensureReservedResource(
             db,
             {
               ...provisioning,
@@ -266,7 +266,7 @@ async function ensureReservedResource<Kind extends ReservedResourceKind>(
   const { projectId } = provisioning;
   const rowName = driver.rowName(resource);
   const found = existing.find((row) => row.type === kind && row.binding_name === rowName);
-  const row =
+  let row =
     found ??
     (await createResource(
       db,
@@ -305,10 +305,12 @@ async function ensureReservedResource<Kind extends ReservedResourceKind>(
           throw error;
         }
       }
-      await tx
+      const details = await driver.finish?.(provisioning, row.cf_id);
+      [row] = await tx
         .update(resources)
-        .set({ metadata: { ...row.metadata, ready: true } })
-        .where(eq(resources.id, row.id));
+        .set({ metadata: { ...row.metadata, ...details, ready: true } })
+        .where(eq(resources.id, row.id))
+        .returning();
     });
     if (refusal) {
       throw refusal;
