@@ -74,6 +74,26 @@ export function forgetLoadedVoidConfigs(): void {
   loadedConfigs.clear();
 }
 
+/** The local files the project's config was loaded from, with the content it was loaded with. */
+export function loadedVoidConfigFiles(root: string): Map<string, string | undefined> {
+  return new Map(loadedConfigs.get(toSlash(resolve(root)))?.inputs.files);
+}
+
+/** Whether the project has a config file now. */
+export function hasVoidConfig(root: string): boolean {
+  return [...readVoidConfigFiles(root).values()].some((content) => content !== undefined);
+}
+
+/** The current content of `void.config.ts` and `void.json`. */
+export function readVoidConfigFiles(root: string): Map<string, string | undefined> {
+  return new Map(
+    [TYPED_CONFIG_FILE, LEGACY_CONFIG_FILE].map((name) => {
+      const path = join(toSlash(resolve(root)), name);
+      return [path, readInput(path)];
+    }),
+  );
+}
+
 let importResolver: Jiti | undefined;
 
 /** The file jiti loads for a relative import, resolved the way it resolves it. */
@@ -83,7 +103,7 @@ function resolveImport(specifier: string, parentURL: string): string | undefined
   return url === undefined ? undefined : toSlash(fileURLToPath(url));
 }
 
-function readInput(path: string): string | undefined {
+export function readInput(path: string): string | undefined {
   return statSync(path, { throwIfNoEntry: false })?.isFile()
     ? readFileSync(path, 'utf8')
     : undefined;

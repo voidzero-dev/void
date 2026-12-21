@@ -1,6 +1,12 @@
+import { EventEmitter } from 'node:events';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { normalizePath } from 'vite';
 import type { Plugin } from 'vite';
-import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vite-plus/test';
 import {
+  configRestartPlugin,
   isRestartTokenValid,
   renderRestartingPage,
   restartPlugin,
@@ -104,6 +110,189 @@ function targetOf(html: string): string {
   }
   return JSON.parse(match[1]) as string;
 }
+
+describe('configRestartPlugin', () => {
+  const CONFIG = "import { dir } from './shared.ts';\nexport default { sourceDir: dir };\n";
+
+  async function startDev(files: Record<string, string>, hmr?: false, viteRoot = '.') {
+    const root = normalizePath(await mkdtemp(join(tmpdir(), 'void-config-restart-')));
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
+    const write = (file: string, content: string) => writeFile(join(root, file), content);
+    for (const [file, content] of Object.entries(files)) {
+      await write(file, content);
+    }
+    const plugin = configRestartPlugin(root);
+    const serve = () => {
+      (plugin.config as () => void)();
+      const watcher = Object.assign(new EventEmitter(), { add: vi.fn(), close: vi.fn() });
+      const restart = vi.fn();
+      const server = {
+        watcher,
+        restart,
+        config: {
+          root: join(root, viteRoot),
+          server: { watch: null, hmr },
+          configFileDependencies: [join(root, 'vite-shared.ts')],
+          logger: { info: vi.fn(), error: vi.fn() },
+        },
+      };
+      const configureServer = plugin.configureServer as (server: unknown) => () => void;
+      return {
+        watched: watcher.add,
+        restart,
+        started: configureServer(server),
+        emit: async (event: 'add' | 'change' | 'unlink', file: string) => {
+          for (const listener of watcher.listeners(event)) {
+            await (listener as (path: string) => Promise<void>)(`${root}/${file}`);
+          }
+        },
+      };
+    };
+    return { root, write, serve, ...serve() };
+  }
+
+  it('restarts for new content in the config or a file it imports, not for every save', async () => {
+    const dev = await startDev({
+      'shared.ts': "export const dir = 'app';\n",
+      'void.config.ts': CONFIG,
+    });
+    dev.started();
+
+    await dev.emit('change', 'void.config.ts');
+    await dev.write('other.ts', '');
+    await dev.emit('add', 'other.ts');
+    expect(dev.restart).not.toHaveBeenCalled();
+
+    await dev.write('shared.ts', "export const dir = 'src';\n");
+    await dev.emit('change', 'shared.ts');
+    expect(dev.restart).toHaveBeenCalledTimes(1);
+  });
+
+  it('adds only config files outside the Vite root to the watcher', async () => {
+    const outside = normalizePath(await mkdtemp(join(tmpdir(), 'void-config-shared-')));
+    onTestFinished(() => rm(outside, { recursive: true, force: true }));
+    await writeFile(join(outside, 'dir.ts'), "export const dir = 'app';\n");
+    const dev = await startDev({
+      'shared.ts': "export const dir = 'app';\n",
+      'void.config.ts': `import '${outside}/dir.ts';\n${CONFIG}`,
+    });
+    expect(dev.watched).toHaveBeenCalledWith([`${outside}/dir.ts`]);
+
+    const nested = await startDev({ 'void.json': '{}' }, undefined, 'web');
+    expect(nested.watched.mock.lastCall?.[0]).toContain(`${nested.root}/void.json`);
+  });
+
+  it('tries again on every save after a restart failed', async () => {
+    const dev = await startDev({ 'void.json': '{}' });
+    dev.started();
+    await dev.write('void.json', '{');
+    await dev.emit('change', 'void.json');
+    await dev.write('void.json', '{}');
+    await dev.emit('change', 'void.json');
+    expect(dev.restart).toHaveBeenCalledTimes(2);
+  });
+
+  it('restarts when env.ts is created or deleted, once a new one has a schema', async () => {
+    const dev = await startDev({ 'void.json': '{}' });
+    dev.started();
+    await dev.write('env.ts', '');
+    await dev.emit('add', 'env.ts');
+    expect(dev.restart).not.toHaveBeenCalled();
+    await dev.write('env.ts', 'export const env = {};\n');
+    await dev.emit('change', 'env.ts');
+    expect(dev.restart).toHaveBeenCalledTimes(1);
+
+    const withSchema = await startDev({ 'void.json': '{}', 'env.ts': 'export default {};\n' });
+    withSchema.started();
+    await withSchema.emit('change', 'env.ts');
+    expect(withSchema.restart).not.toHaveBeenCalled();
+    await rm(join(withSchema.root, 'env.ts'));
+    await withSchema.emit('unlink', 'env.ts');
+    expect(withSchema.restart).toHaveBeenCalledTimes(1);
+  });
+
+  it('restarts for new content in an env.ts that the config imports', async () => {
+    const dev = await startDev({
+      'env.ts': "export const dir = 'app';\nexport default {};\n",
+      'void.config.ts': "import { dir } from './env.ts';\nexport default { sourceDir: dir };\n",
+    });
+    dev.started();
+    await dev.write('env.ts', "export const dir = 'src';\nexport default {};\n");
+    await dev.emit('change', 'env.ts');
+    expect(dev.restart).toHaveBeenCalledTimes(1);
+  });
+
+  it('compares with what the current server loaded when a restart keeps the plugin', async () => {
+    const dev = await startDev({
+      'shared.ts': "export const dir = 'app';\n",
+      'void.config.ts': CONFIG,
+    });
+    dev.started();
+    await dev.write('shared.ts', "export const dir = 'src';\n");
+    await mkdir(join(dev.root, 'src'));
+    await dev.write('src/env.ts', 'export default {};\n');
+
+    const next = dev.serve();
+    next.started();
+    await dev.write('shared.ts', "export const dir = 'app';\n");
+    await next.emit('change', 'shared.ts');
+    expect(next.restart).toHaveBeenCalledTimes(1);
+    await rm(join(dev.root, 'src/env.ts'));
+    await next.emit('unlink', 'src/env.ts');
+    expect(next.restart).toHaveBeenCalledTimes(2);
+  });
+
+  it('ignores what Void writes to the config as the server starts', async () => {
+    const dev = await startDev({ 'void.json': '{}' });
+    await dev.write('void.json', '{"worker":{"compatibility_date":"2026-12-01"}}');
+    dev.started();
+    await dev.emit('change', 'void.json');
+    expect(dev.restart).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { hmr: undefined, restarts: 0 },
+    { hmr: false as const, restarts: 1 },
+  ])(
+    'restarts $restarts times for a file vite.config.ts imports too with hmr: $hmr',
+    async ({ hmr, restarts }) => {
+      const dev = await startDev(
+        {
+          'vite-shared.ts': "export const dir = 'app';\n",
+          'void.config.ts': CONFIG.replace('./shared.ts', './vite-shared.ts'),
+        },
+        hmr,
+      );
+      dev.started();
+      await dev.write('vite-shared.ts', "export const dir = 'src';\n");
+      await dev.emit('change', 'vite-shared.ts');
+      expect(dev.restart).toHaveBeenCalledTimes(restarts);
+    },
+  );
+
+  it('restarts for an import saved after the config was loaded and before the server is ready', async () => {
+    const dev = await startDev({
+      'shared.ts': "export const dir = 'app';\n",
+      'void.config.ts': CONFIG,
+    });
+    await dev.write('shared.ts', "export const dir = 'src';\n");
+    dev.started();
+    await dev.emit('change', 'shared.ts');
+    expect(dev.restart).toHaveBeenCalledTimes(1);
+  });
+
+  it('waits for a deleted config to come back', async () => {
+    const dev = await startDev({ 'void.json': '{}' });
+    dev.started();
+    await rm(join(dev.root, 'void.json'));
+    await dev.emit('unlink', 'void.json');
+    expect(dev.restart).not.toHaveBeenCalled();
+
+    await dev.write('void.config.ts', 'export default {};\n');
+    await dev.emit('add', 'void.config.ts');
+    expect(dev.restart).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe('sanitizeReturnPath', () => {
   it.each([

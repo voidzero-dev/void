@@ -29,6 +29,16 @@ async function hello(): Promise<string> {
   return response.text();
 }
 
+/** Vite restarts on its own; wait for the restarted server to answer from the new directory. */
+async function helloAfterRestart(expected: string): Promise<string> {
+  let body = '';
+  for (let attempt = 0; attempt < 60 && !body.includes(expected); attempt++) {
+    await delay(500);
+    body = await hello().catch(() => '');
+  }
+  return body;
+}
+
 beforeAll(async () => {
   fixture = await createIsolatedPlayground(ROOT, 'playground/node-app');
   // Two source directories: the playground's own, and a copy whose route answers differently.
@@ -74,11 +84,18 @@ it('evaluates the config again when an env file change restarts the dev server',
   expect(await hello()).toContain('Hello from Node.js!');
 
   await writeFile(join(fixture.root, '.env'), 'SOURCE_DIR=two\n');
-  // Vite restarts on its own; wait for the restarted server to answer from the new directory.
-  let body = '';
-  for (let attempt = 0; attempt < 60 && !body.includes('Hello from two/'); attempt++) {
-    await delay(500);
-    body = await hello().catch(() => '');
-  }
-  expect(body, output()).toContain('Hello from two/');
+  expect(await helloAfterRestart('Hello from two/'), output()).toContain('Hello from two/');
+}, 60_000);
+
+it('restarts the dev server when void.config.ts changes', async () => {
+  await cp(join(fixture.root, 'one'), join(fixture.root, 'three'), { recursive: true });
+  await writeFile(
+    join(fixture.root, 'three', 'routes', 'api', 'hello.ts'),
+    "import { defineHandler } from 'void';\n\nexport const GET = defineHandler((c) => c.json({ message: 'Hello from three/' }));\n",
+  );
+  await writeFile(
+    join(fixture.root, 'void.config.ts'),
+    "import { defineConfig } from 'void/config';\n\nexport default defineConfig({ target: 'node', sourceDir: 'three' });\n",
+  );
+  expect(await helloAfterRestart('Hello from three/'), output()).toContain('Hello from three/');
 }, 60_000);

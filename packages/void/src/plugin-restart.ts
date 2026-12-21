@@ -1,11 +1,29 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import type { TLSSocket } from 'node:tls';
+import { isDeepStrictEqual } from 'node:util';
+import { relative } from 'pathslash';
+import { normalizePath } from 'vite';
 import type { Plugin } from 'vite';
 import { Buffer } from './cli/node-buffer.ts';
-import { forgetLoadedVoidConfigs } from './config-loader.ts';
+import { findEnvFileForPaths } from './codegen/env-types.ts';
+import {
+  forgetLoadedVoidConfigs,
+  hasVoidConfig,
+  loadedVoidConfigFiles,
+  loadVoidConfig,
+  readInput,
+  readVoidConfigFiles,
+} from './config-loader.ts';
 import { PAGE_FALLBACK_ATTRIBUTE } from './pages/page-fallback/index.ts';
 import { safeJsonStringify } from './pages/protocol.ts';
+import { isPathInside } from './path-inside.ts';
+import { readProjectPaths } from './project-paths.ts';
+import { onProjectChange } from './project/index.ts';
+import { readModuleExports } from './shared/module-exports.ts';
+
+/** What `env.ts` can export its schema as. */
+const ENV_SCHEMA_EXPORTS = new Set(['default', 'env']);
 
 const BINDING_HINT_VIRTUAL = 'virtual:void/binding-hint';
 const BINDING_HINT_RESOLVED = '\0' + BINDING_HINT_VIRTUAL;
@@ -164,6 +182,74 @@ const clientModule = (token: string): string => `if (import.meta.hot) {
     }));
   });
 }`;
+
+/**
+ * Restart the dev server when the Void config or a local file it imports has new content, or when
+ * `env.ts` is created or deleted. Vite's own `configFileDependencies` would restart on every
+ * write, including the compatibility date Void adds to the config as the server starts.
+ */
+export function configRestartPlugin(root: string): Plugin {
+  let loaded = new Map<string, string | undefined>();
+  return {
+    name: 'void:config-restart',
+    apply: 'serve',
+    config() {
+      // Not at creation: Astro keeps this plugin when its dev server restarts.
+      loadVoidConfig(root);
+      loaded = loadedVoidConfigFiles(root);
+    },
+    configureServer(server) {
+      const paths = readProjectPaths(root);
+      const envFiles = new Set(paths.envFileCandidates.map((file) => normalizePath(file)));
+      const startedEnvFile = findEnvFileForPaths(root, paths);
+      let started: Map<string, string | undefined> | undefined;
+      let restartFailed = false;
+      const restart = async (path: string) => {
+        server.config.logger.info(`${relative(root, path)} changed, restarting server...`, {
+          clear: true,
+          timestamp: true,
+        });
+        await server.restart();
+        // A successful restart closes this server. After a failed one, every save tries again.
+        restartFailed = true;
+      };
+      // Vite watches its own root. Adding a file from it can stop Vite from seeing new files next
+      // to that file.
+      const viteRoot = server.config.root;
+      server.watcher.add([...loaded.keys()].filter((file) => !isPathInside(viteRoot, file)));
+      onProjectChange(server, async ({ path }) => {
+        if (envFiles.has(path)) {
+          const envFile = findEnvFileForPaths(root, paths);
+          // An editor can create the file empty.
+          const ready =
+            !envFile ||
+            readModuleExports(envFile).exports.some(({ name }) => ENV_SCHEMA_EXPORTS.has(name));
+          if (ready && (restartFailed || envFile !== startedEnvFile)) {
+            await restart(path);
+            return;
+          }
+        }
+        // Vite restarts itself for a file that vite.config.ts imports too, unless HMR is off.
+        const watchedByVite =
+          server.config.server.hmr !== false && server.config.configFileDependencies.includes(path);
+        // An editor can delete the config before it writes the new one.
+        if (!started?.has(path) || watchedByVite || !hasVoidConfig(root)) {
+          return;
+        }
+        const current = new Map([...started.keys()].map((file) => [file, readInput(file)]));
+        if (!restartFailed && isDeepStrictEqual(current, started)) {
+          return;
+        }
+        started = current;
+        await restart(path);
+      });
+      return () => {
+        // Void can have added the compatibility date to the config since it was loaded.
+        started = new Map([...loaded, ...readVoidConfigFiles(root)]);
+      };
+    },
+  };
+}
 
 /**
  * Vite plugin that provides controlled dev-server restart via the browser.
