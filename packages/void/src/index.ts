@@ -1188,6 +1188,11 @@ export function voidPlugin(options?: {
   let devSourceExclusions: Array<string> | undefined;
 
   function resolveDevSourceExclusions(): Array<string> {
+    // Global middleware and custom SSR can answer any path, including one under a
+    // source directory. Their handled paths cannot be inferred from filenames.
+    if (application.middleware.length > 0 || ssrEntry) {
+      return [];
+    }
     const claims = [
       ...application.routes.map((route) => route.pattern),
       ...application.allWebsockets.map((route) => route.pattern),
