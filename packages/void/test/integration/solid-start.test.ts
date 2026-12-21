@@ -56,6 +56,7 @@ describe('playground/solid-start dev', () => {
       'd1-user': 'Alice',
       'kv-value': 'ok',
       runtime: 'Cloudflare-Workers',
+      'schema-default': '48213',
     });
   });
 });
@@ -115,6 +116,7 @@ describe('playground/solid-start build', () => {
       'd1-user': 'Alice',
       'kv-value': 'ok',
       runtime: 'Cloudflare-Workers',
+      'schema-default': '48213',
     });
   });
 });

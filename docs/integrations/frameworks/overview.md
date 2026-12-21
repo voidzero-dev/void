@@ -33,7 +33,7 @@ In vinext apps, `middleware.ts` and `proxy.ts` also apply to files in `public/`.
 - **Typed database:** query types come from your Drizzle schema.
 - **Migrations:** local D1 is updated on dev startup, and migrations are validated and deployed with `void deploy`.
 - **Runtime helpers:** [`void/db`](../../guide/database.md), [`void/kv`](../../guide/kv.md), [`void/storage`](../../guide/storage.md), and [`void/ai`](../../guide/ai.md) give you typed access to Cloudflare bindings in dev and production.
-- **Environment variables:** TanStack Start, React Router, and vinext support validated values from [`void/env`](#environment-variables).
+- **Environment variables:** TanStack Start, React Router, vinext, and [Solid start mode](./solid-start.md) support validated values from [`void/env`](#environment-variables).
 - **Auth:** Use Better Auth’s integration for your framework.
 - **[Cron jobs](../../guide/jobs.md):** scheduled handlers via the `crons/` directory.
 - **[Queue consumers](../../guide/queues.md):** define typed consumers in `queues/`. To run one locally, [send a batch to the dev server](../../guide/queues.md#local-development).
@@ -47,7 +47,7 @@ Frameworks can also access bindings directly via the framework's own mechanisms 
 
 ### Environment variables
 
-In TanStack Start, React Router, and vinext, import `env` from `void/env` to read values validated by your [`env.ts`](../../guide/env-vars.md) schema. Defaults, type conversions, and async validators work in both development and production.
+In TanStack Start, React Router, vinext, and Solid start mode, import `env` from `void/env` to read values validated by your [`env.ts`](../../guide/env-vars.md) schema. Defaults, type conversions, and async validators work in both development and production.
 
 Reading a missing or invalid value throws an error. Requests that do not read that value can still run. For other frameworks, use the framework's environment API.
 

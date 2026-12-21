@@ -69,6 +69,10 @@ export const getSmokeData = async () => {
 
 Local D1 is migrated when the dev server starts. Before `vite preview`, run `void db migrate`.
 
+### Environment variables
+
+`@solidjs/vite-plugin` reads its own schema from `env.ts`. To use Void's [`env.ts`](../../guide/env-vars.md) and `env` from `void/env` instead, turn Solid's off with `solid({ start: true, ssr: true, env: false })`.
+
 See [supported resources and background jobs](./overview.md#feature-support) for storage, AI, cron jobs, and queues.
 
 ## Limitations

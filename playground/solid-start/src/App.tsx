@@ -16,6 +16,9 @@ const App = () => {
       <p>
         Runtime: <span data-testid="runtime">{smoke().runtime}</span>
       </p>
+      <p>
+        Env default: <span data-testid="schema-default">{String(smoke().schemaDefault)}</span>
+      </p>
       <button id="increment" type="button" onClick={() => setCount((value) => value + 1)}>
         clicked {count()}
       </button>
