@@ -9,6 +9,8 @@ Use your framework’s routes and rendering with Void’s [database](../../guide
 
 Add `voidPlugin()` to the framework’s Vite config. TanStack Start and React Router use the Cloudflare plugin included with Void. SvelteKit, Nuxt, Analog, and Astro use their own Cloudflare integrations.
 
+In an existing Astro, Nuxt or Analog app, [`void init`](../../reference/cli/setup.md#void-init) adds the plugin and the framework’s Cloudflare integration to a config in the standard form. Each guide describes the configs that it edits.
+
 ![void relationships with meta frameworks and deployment targets](./void-relationships.svg)
 
 ## Supported Frameworks
@@ -19,7 +21,7 @@ Add `voidPlugin()` to the framework’s Vite config. TanStack Start and React Ro
 | [React Router v7](./react-router.md)  | `@react-router/dev`                                | Vite plugin composition. Setup matches TanStack Start.                       |
 | [SvelteKit](./sveltekit.md)           | `@sveltejs/kit`                                    | Vite-based, uses its own Cloudflare adapter                                  |
 | [Nuxt](./nuxt.md)                     | `nuxt`                                             | Own CLI and build toolchain                                                  |
-| [Analog](./analog.md)                 | `@analogjs/platform`                               | Vite-based, uses Nitro with Cloudflare preset                                |
+| [Analog **v2**](./analog.md)          | `@analogjs/platform`                               | Vite-based, uses Nitro with Cloudflare preset (v2.4 or a later v2)           |
 | [Astro **v7+**](./astro.md)           | `astro`                                            | Own CLI and Cloudflare adapter (v7 required)                                 |
 
 Detection is automatic. The CLI reads your `package.json` dependencies.

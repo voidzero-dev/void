@@ -50,13 +50,15 @@ import {
   workspaceFilePackageManager,
 } from '../shared/package-managers.ts';
 import type { PackageManager } from '../shared/package-managers.ts';
-import { findViteConfig } from '../shared/vite-config.ts';
+import { findViteConfig, VITE_CONFIG_FILES } from '../shared/vite-config.ts';
 import {
   detectAgents,
   getOwnVersion,
   getPackageDir,
   getVoidPeerDependencyRange,
 } from './agents.ts';
+import { ANALOG_CONFIG, patchAnalogConfig } from './analog-config-patch.ts';
+import { runsOnRootViteConfig } from './analog-setup.ts';
 import { ASTRO_CONFIG, patchAstroConfig } from './astro-config-patch.ts';
 import type { CliInput } from './cli-command.ts';
 import { connectCloudflare } from './cloudflare-connect.ts';
@@ -2455,41 +2457,18 @@ function noteManualFrameworkConfigSetup(framework: DetectedFramework, root: stri
 
   if (framework.name === 'analog') {
     note(
-      `Detected Analog. Void init does not patch vite.config.* automatically.\n\n` +
-        `Install \`nitro-cloudflare-dev\` and \`wrangler\` as dev dependencies. Add \`voidPlugin()\` to the Vite plugins, and the Cloudflare preset, \`void/nitro\` and the generated Cloudflare config to Analog's Nitro options:\n\n` +
-        `import analog from "@analogjs/platform";\n` +
-        `import { voidPlugin } from "void";\n\n` +
-        `export default defineConfig({\n` +
-        `  plugins: [\n` +
-        `    analog({\n` +
-        `      ssr: true,\n` +
-        `      nitro: {\n` +
-        `        preset: "cloudflare-module",\n` +
-        `        modules: ["nitro-cloudflare-dev", "void/nitro"],\n` +
-        `        cloudflareDev: { configPath: "./.void-wrangler.jsonc" },\n` +
-        `      },\n` +
-        `    }),\n` +
-        `    voidPlugin(),\n` +
-        `  ],\n` +
-        `});`,
+      `Void init could not finish the Analog setup, so complete it by hand.\n\n` +
+        `Void works with Analog ${ANALOG_RANGE}. For the Cloudflare bindings of the dev\n` +
+        `server, install \`nitro-cloudflare-dev\` and \`wrangler@${WRANGLER_MAJOR}\` as dev\n` +
+        `dependencies. Then add \`voidPlugin()\` and the Nitro options to the\n` +
+        `config that your app loads:\n\n` +
+        ANALOG_CONFIG.trimEnd(),
       'Manual Analog config step',
     );
-    return;
   }
-
-  noteManualViteConfigSetup();
 }
 
-function ensureExistingProjectViteConfig(
-  root: string,
-  report: InitReport,
-  framework?: DetectedFramework,
-): void {
-  if (framework?.class === 'c') {
-    noteManualFrameworkConfigSetup(framework, root);
-    return;
-  }
-
+function ensureExistingProjectViteConfig(root: string, report: InitReport): void {
   const fullPath = findViteConfig(root);
   if (!fullPath) {
     const pkg = readPackageJson(root);
@@ -2592,6 +2571,30 @@ function canSetUpNuxt(root: string): boolean {
   );
 }
 
+/**
+ * Analog 2 passes the Nitro options of `analog()` on to Nitro, from the release that runs on the
+ * Vite that Void needs. Analog 3 takes them in a plugin of its own.
+ */
+const ANALOG_RANGE = '^2.4.0';
+/** The Nitro module that gives the dev server the Cloudflare bindings, and the Wrangler that it loads. */
+const ANALOG_DEPENDENCIES = {
+  'nitro-cloudflare-dev': '^0.2.2',
+  wrangler: `^${wrangler.version}`,
+};
+/**
+ * Whether init can tell that the app runs on the Vite config in its root, on the Analog and
+ * Wrangler that the setup works with.
+ */
+function canSetUpAnalog(root: string): boolean {
+  const declared = getPackageDependencies(readPackageJson(root) ?? {}, DEPENDENCY_FIELDS);
+  const fits = (name: string, range: string) => releaseFits(root, name, range, declared[name]);
+  return (
+    runsOnRootViteConfig(root) &&
+    fits('@analogjs/platform', ANALOG_RANGE) &&
+    (!('wrangler' in declared) || fits('wrangler', `^${WRANGLER_MAJOR}.0.0`))
+  );
+}
+
 /** What init needs to set up a framework that keeps its Cloudflare integration in its own config. */
 type FrameworkConfigSetup = {
   /** The framework loads the first of these that the project root holds. */
@@ -2607,7 +2610,7 @@ type FrameworkConfigSetup = {
 };
 
 /**
- * Add the Cloudflare integration and `voidPlugin()` to an Astro or Nuxt app. A part of the setup
+ * Add the Cloudflare integration and `voidPlugin()` to an Astro, Nuxt or Analog app. A part of the setup
  * fails the app's requests, so init writes the whole setup or prints the manual step.
  * Returns whether the project needs an install: for an added dependency, or for a package of the
  * setup when an earlier run left it out.
@@ -2679,10 +2682,17 @@ function setupExistingProject(
     }
     return needsInstall;
   }
-  const dependencyAdded = ensureExistingProjectPackage(root, report, packageManager, {
-    viteSetup: framework?.class !== 'c',
-  });
-  ensureExistingProjectViteConfig(root, report, framework);
+  if (framework?.name === 'analog') {
+    return setupExistingFrameworkConfig(root, report, packageManager, framework, {
+      files: [...VITE_CONFIG_FILES],
+      patch: patchAnalogConfig,
+      supported: canSetUpAnalog(root),
+      devDependencies: ANALOG_DEPENDENCIES,
+      summary: 'set up the Cloudflare preset, the Nitro modules and voidPlugin()',
+    });
+  }
+  const dependencyAdded = ensureExistingProjectPackage(root, report, packageManager);
+  ensureExistingProjectViteConfig(root, report);
   return dependencyAdded;
 }
 
@@ -3066,10 +3076,9 @@ async function runInitSteps(root: string, report: InitReport, initArgs?: InitArg
   if (framework) {
     setupWranglerConfig(root, framework, report);
   }
-  // The Astro or Nuxt setup above has written the path of the generated config, or has printed
-  // the manual step for a config that init does not edit.
-  const frameworkConfigHandled =
-    !targeted && !didScaffoldStarter && (framework?.name === 'astro' || framework?.name === 'nuxt');
+  // The Astro, Nuxt or Analog setup above has written the path of the generated config, or has
+  // printed the manual step for a config that init does not edit.
+  const frameworkConfigHandled = !targeted && !didScaffoldStarter && framework?.class === 'c';
   if (!hadTypedConfig && !frameworkConfigHandled) {
     migrateFrameworkAdapterPaths(root);
   }

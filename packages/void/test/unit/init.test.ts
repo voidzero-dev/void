@@ -21,6 +21,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 import wrangler from 'wrangler/package.json' with { type: 'json' };
 import { parse as parseYaml } from 'yaml';
 import { pathExists } from '../../../../test/path-exists.ts';
+import { ANALOG_CONFIG } from '../../src/cli/analog-config-patch.ts';
 import { ASTRO_CONFIG } from '../../src/cli/astro-config-patch.ts';
 import { InitReport } from '../../src/cli/init-report.ts';
 import {
@@ -1745,8 +1746,51 @@ const SUPPORTED_NUXT = '4.0.0';
 /** The config of the manual Nuxt step, for an app with its schema in the default place. */
 const NUXT_CONFIG = nuxtConfig('db/schema');
 
-/** A framework with the oldest release that init sets up, and the config file of a new app. */
-type AppFramework = { name: string; version: string; file: string; config: string };
+/** The config of a new Analog app. */
+const STANDARD_ANALOG_CONFIG = `/// <reference types="vitest" />
+
+import { defineConfig } from 'vite';
+import analog from '@analogjs/platform';
+
+// https://vitejs.dev/config/
+export default defineConfig(({ mode }) => ({
+  resolve: {
+    mainFields: ['module'],
+  },
+  plugins: [
+    analog(),
+  ],
+}));
+`;
+const ANALOG_PLATFORM = '@analogjs/platform';
+/** The oldest Analog that init sets up. */
+const SUPPORTED_ANALOG = '2.4.0';
+/** The packages that init adds to an Analog app. */
+const ANALOG_DEPENDENCIES = {
+  'nitro-cloudflare-dev': '^0.2.2',
+  wrangler: `^${wrangler.version}`,
+};
+
+/**
+ * A framework with the oldest release that init sets up, and the config file of a new app. Its
+ * package and the CLI of its build script have its name, unless it names others.
+ */
+type AppFramework = {
+  name: string;
+  package?: string;
+  cli?: string;
+  version: string;
+  file: string;
+  config: string;
+};
+const ANALOG: AppFramework = {
+  name: 'analog',
+  package: ANALOG_PLATFORM,
+  cli: 'vite',
+  version: SUPPORTED_ANALOG,
+  file: 'vite.config.ts',
+  config: STANDARD_ANALOG_CONFIG,
+};
 const ASTRO: AppFramework = {
   name: 'astro',
   version: SUPPORTED_ASTRO,
@@ -1778,16 +1822,17 @@ async function writeFrameworkApp(
   framework: AppFramework,
   app: FrameworkApp,
 ): Promise<void> {
+  const dependency = framework.package ?? framework.name;
   const manifest = {
     name: `${framework.name}-app`,
     private: true,
-    scripts: { build: app.build ?? `${framework.name} build`, ...app.scripts },
-    dependencies: { [framework.name]: app.range ?? `^${framework.version}` },
+    scripts: { build: app.build ?? `${framework.cli ?? framework.name} build`, ...app.scripts },
+    dependencies: { [dependency]: app.range ?? `^${framework.version}` },
     devDependencies: app.devDependencies,
   };
   await writeFile(join(root, 'package.json'), JSON.stringify(manifest, null, 2) + '\n');
   await Promise.all(
-    Object.entries(app.installed ?? { [framework.name]: framework.version }).map(
+    Object.entries(app.installed ?? { [dependency]: framework.version }).map(
       async ([name, version]) => {
         await mkdir(join(root, 'node_modules', name), { recursive: true });
         await writeFile(
@@ -3995,38 +4040,172 @@ jobs:
     },
   );
 
-  it('prints an Analog-specific manual config step with the Nitro module', async () => {
+  it('sets up the config of an Analog app, with the packages for the bindings of its dev server', async () => {
     const root = await mkdtemp(join(tmpdir(), 'void-init-'));
     try {
-      await writeFile(
-        join(root, 'package.json'),
-        JSON.stringify(
-          {
-            name: 'existing-analog-app',
-            private: true,
-            devDependencies: { '@analogjs/platform': '^2.8.0' },
-          },
-          null,
-          2,
-        ) + '\n',
-      );
+      // The value of an option, a second command and the Angular CLI are no other config or
+      // root, and another command of Vite+ does not start the app.
+      await writeFrameworkApp(root, ANALOG, {
+        build:
+          'vite build --mode production --target es2022 --outDir dist/client --assetsDir static ' +
+          '--assetsInlineLimit 0 --ssr src/main.server.ts --sourcemap inline --minify oxc ' +
+          '--manifest manifest.json --ssrManifest ssr.json --base /app/ --logLevel warn ' +
+          '--configLoader runner --debug vite:config --filter config --profile build && vp check',
+        scripts: {
+          dev: 'vite dev --host 0.0.0.0 --port 4200 --open /admin -m staging -l info -d hmr -f hmr',
+          'dev:force': 'vite --force --no-clearScreen',
+          optimize: 'vite optimize --force',
+          preview: 'vite preview --outDir=dist/analog/public --strictPort',
+          serve: 'vite serve',
+          start: 'ng serve',
+          test: 'vp test run src',
+          watch: 'vite build --watch',
+        },
+      });
       mockSelect.mockResolvedValueOnce('none');
       mockConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
 
       await runInitCommand(root);
 
-      expect(await pathExists(join(root, 'vite.config.ts'))).toBe(false);
-      const analogNote = mockNote.mock.calls.find(
-        ([, title]) => title === 'Manual Analog config step',
+      const written = await readFile(join(root, 'vite.config.ts'), 'utf8');
+      expect(written).toContain(
+        "preset: 'cloudflare-module',\n        modules: ['nitro-cloudflare-dev', 'void/nitro'],",
       );
-      for (const line of [
-        'Install `nitro-cloudflare-dev` and `wrangler` as dev dependencies.',
-        'preset: "cloudflare-module",',
-        'modules: ["nitro-cloudflare-dev", "void/nitro"],',
-        'cloudflareDev: { configPath: "./.void-wrangler.jsonc" },',
-      ]) {
-        expect(analogNote?.[0]).toContain(line);
-      }
+      expect(written).toContain("cloudflareDev: { configPath: './.void-wrangler.jsonc' }");
+      expect(written).toContain('    voidPlugin(),\n    analog({');
+      expect(
+        JSON.parse(await readFile(join(root, 'package.json'), 'utf8')).devDependencies,
+      ).toEqual({ void: expect.any(String), ...ANALOG_DEPENDENCIES });
+      expect(mockNote).not.toHaveBeenCalledWith(expect.anything(), 'Manual Analog config step');
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it.each<[string, FrameworkApp]>([
+    [
+      'its Analog is older than the setup works with',
+      { installed: { [ANALOG_PLATFORM]: '2.3.9' }, range: '^2.3.0' },
+    ],
+    [
+      'its Analog takes the Nitro options in another plugin',
+      { installed: { [ANALOG_PLATFORM]: '3.0.0' }, range: '^3.0.0' },
+    ],
+    ['package.json asks for a tag of Analog', { range: 'latest' }],
+    ['a script passes another config to Vite', { build: 'vite build --config vite.site.ts' }],
+    ['a script passes another config in the same word', { build: 'vite build -c=site.ts' }],
+    ['a script passes a directory to Vite', { build: 'vite build site' }],
+    ['a script passes a directory to the dev server', { scripts: { dev: 'vite site' } }],
+    ['a script passes a directory with the name of a command', { build: 'vite build preview' }],
+    ['a script passes a directory to Vite+', { build: 'vp build site' }],
+    [
+      'a script runs the CLI by its path, in quotes',
+      { build: '"./node_modules/.bin/vite" build site' },
+    ],
+    ['a script runs a release of the CLI', { build: 'npx vite@latest build site' }],
+    [
+      'a script runs the CLI as a module',
+      { build: 'node node_modules/vite/bin/vite.js build site' },
+    ],
+    ['a directory follows the value of an option', { build: 'vite build --mode staging site' }],
+    ['a directory follows an option without a value', { build: 'vite build --watch site' }],
+    [
+      'a directory follows an option that has its value',
+      { build: 'vite build --mode=staging site' },
+    ],
+    [
+      'a directory follows an option that is turned off',
+      { build: 'vite build --no-emptyOutDir site' },
+    ],
+    ['an option without a value has a directory', { build: 'vite build --watch=site' }],
+    // Vite reads the word after an option without a value as a directory, unless the command
+    // that the word names has the option.
+    ['a command follows an option without a value', { scripts: { dev: 'vite --force build' } }],
+    ['a script sets another preset for Analog', { build: 'BUILD_PRESET=vercel vite build' }],
+    ['a script sets another preset for Nitro', { build: 'NITRO_PRESET=vercel ng build' }],
+    ['a script sets another preset for the server', { build: 'SERVER_PRESET=bun vite build' }],
+    [
+      'its Wrangler is older than the setup works with',
+      {
+        installed: { [ANALOG_PLATFORM]: SUPPORTED_ANALOG, wrangler: '2.9.0' },
+        devDependencies: { wrangler: '2.9.0' },
+      },
+    ],
+    ['it has no config file', { config: '' }],
+    [
+      'its config builds a static site',
+      { config: STANDARD_ANALOG_CONFIG.replace('analog()', 'analog({ static: true })') },
+    ],
+    [
+      // The adapter-path step at the end of init stops at this config.
+      'its config loads nitro-cloudflare-dev for another preset',
+      {
+        config: STANDARD_ANALOG_CONFIG.replace(
+          'analog()',
+          "analog({ nitro: { preset: 'vercel', modules: ['nitro-cloudflare-dev'] } })",
+        ),
+      },
+    ],
+  ])('prints the manual Analog step and leaves the config of an app when %s', async (_, app) => {
+    const root = await mkdtemp(join(tmpdir(), 'void-init-'));
+    const configPath = join(root, 'vite.config.ts');
+    try {
+      await writeFrameworkApp(root, ANALOG, app);
+      const config = (await pathExists(configPath))
+        ? await readFile(configPath, 'utf8')
+        : undefined;
+      mockSelect.mockResolvedValueOnce('none');
+      mockConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
+
+      await runInitCommand(root);
+
+      expect((await pathExists(configPath)) ? await readFile(configPath, 'utf8') : undefined).toBe(
+        config,
+      );
+      expect(
+        JSON.parse(await readFile(join(root, 'package.json'), 'utf8')).devDependencies,
+      ).toEqual({
+        ...app.devDependencies,
+        void: expect.any(String),
+      });
+      // Without the module or Wrangler, the dev server has no bindings.
+      expect(mockNote).toHaveBeenCalledWith(
+        expect.stringContaining(
+          `install \`nitro-cloudflare-dev\` and \`wrangler@${wrangler.version.split('.')[0]}\` as dev\n`,
+        ),
+        'Manual Analog config step',
+      );
+      expect(mockNote).toHaveBeenCalledWith(
+        expect.stringContaining(ANALOG_CONFIG.trimEnd()),
+        'Manual Analog config step',
+      );
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('installs the packages of an Analog app that has the setup, and adds nothing', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-init-'));
+    try {
+      // An earlier run added the module and Wrangler without an install.
+      const devDependencies = { ...ANALOG_DEPENDENCIES, void: '*' };
+      await writeFrameworkApp(root, ANALOG, {
+        installed: { [ANALOG_PLATFORM]: SUPPORTED_ANALOG, void: '1.0.0' },
+        devDependencies,
+        config: '',
+      });
+      await writeFile(join(root, 'vite.config.mts'), ANALOG_CONFIG);
+      mockSelect.mockResolvedValueOnce('none');
+      mockConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
+
+      await runInitCommand(root);
+
+      expect(await readFile(join(root, 'vite.config.mts'), 'utf8')).toBe(ANALOG_CONFIG);
+      expect(
+        JSON.parse(await readFile(join(root, 'package.json'), 'utf8')).devDependencies,
+      ).toEqual(devDependencies);
+      expect(mockSpawnSync).toHaveBeenCalledWith('npm', ['install'], expect.anything());
+      expect(mockNote).not.toHaveBeenCalledWith(expect.anything(), 'Manual Analog config step');
     } finally {
       await rm(root, { recursive: true, force: true });
     }

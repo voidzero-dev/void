@@ -3,6 +3,7 @@ import { readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { parse } from 'jsonc-parser';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
+import { execFileAsync } from '../../../../test/child-process.ts';
 import {
   createIsolatedPlayground,
   killChild,
@@ -18,6 +19,67 @@ async function removeWranglerConfig(root: string) {
   await rm(join(root, 'wrangler.jsonc'), { force: true });
   await rm(join(root, 'wrangler.json'), { force: true });
 }
+
+it('builds the Analog Worker from the config that void init sets up', async () => {
+  const playground = await createIsolatedPlayground(ROOT, 'playground/analog');
+  const { root } = playground;
+  const init = async () => {
+    const cli = join(ROOT, 'packages/void/dist/cli/cli.mjs');
+    await execFileAsync(process.execPath, [cli, 'init', '--deploy', 'none', '--no-install'], {
+      cwd: root,
+      stdio: 'pipe',
+    });
+    return await Promise.all(
+      ['vite.config.ts', 'package.json'].map((file) => readFile(join(root, file), 'utf8')),
+    );
+  };
+  try {
+    // The config of a new app, which asks for Analog with a caret range and has neither the
+    // Nitro module for the bindings nor Wrangler yet.
+    await writeFile(
+      join(root, 'vite.config.ts'),
+      "import { defineConfig } from 'vite';\nimport analog from '@analogjs/platform';\n\n" +
+        'export default defineConfig(({ mode }) => ({\n  plugins: [\n    analog(),\n  ],\n}));\n',
+    );
+    const read = async (file: string) =>
+      JSON.parse(await readFile(join(root, file), 'utf8')) as Record<string, unknown>;
+    const manifest = await read('package.json');
+    const analog = String((await read('node_modules/@analogjs/platform/package.json')).version);
+    const devDependencies = Object.fromEntries(
+      Object.entries(manifest.devDependencies as object).filter(
+        ([name]) => name !== 'nitro-cloudflare-dev' && name !== 'wrangler',
+      ),
+    );
+    await writeFile(
+      join(root, 'package.json'),
+      JSON.stringify(
+        {
+          ...manifest,
+          devDependencies: { ...devDependencies, '@analogjs/platform': `^${analog}` },
+        },
+        null,
+        2,
+      ),
+    );
+    const setup = await init();
+    expect(setup[0].match(/voidPlugin\(\)/g)).toHaveLength(1);
+    expect(setup[1]).toContain('"nitro-cloudflare-dev": "^');
+    expect(setup[1]).toContain('"wrangler": "^');
+    expect(await init()).toEqual(setup);
+    // Analog builds for its tests under these variables, without the server.
+    await execFileAsync('vp', ['build'], {
+      cwd: root,
+      stdio: 'pipe',
+      env: { ...process.env, VITEST: undefined, NODE_ENV: undefined, VOID_INSPECTOR_PORT: 'false' },
+    });
+    // Nitro resolves the `@schema` of the server routes only with `void/nitro`, and writes a
+    // Worker only with the Cloudflare preset.
+    expect((await read('dist/analog/nitro.json')).preset).toBe('cloudflare-module');
+    expect(await pathExists(join(root, 'dist/analog/server/index.mjs'))).toBe(true);
+  } finally {
+    await playground.cleanup();
+  }
+});
 
 describe('playground/analog dev', () => {
   let fixture: IsolatedPlayground;

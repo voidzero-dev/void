@@ -7,7 +7,19 @@ outline: deep
 
 Use Void with [Analog](https://analogjs.org/) for resource detection, typed database queries, and migrations.
 
+Use Analog 2.4 or a later 2.x release. The setup below configures Nitro through `analog()`, which Analog 3 replaces with a plugin of its own.
+
 ## Setup
+
+In an existing Analog app, [`void init`](../../reference/cli/setup.md#void-init) does steps 2 to 4 for you. It edits a Vite config in the standard form: `export default defineConfig(...)` with the helper of Vite, Vite+ or Vitest, around the config object or an arrow function that returns it, as in a new Analog app. Its `plugins` is an array with one `analog()` call, where the options and `nitro` are unset or objects, `nitro.preset` is unset or `cloudflare-module`, and `nitro.modules` is unset or an array.
+
+For any other config, and for an app without a config file, init prints the config of step 3 for you to apply. It does the same when it cannot tell that this config alone sets the app up for Cloudflare:
+
+- The config has another root (`root`, or `workspaceRoot` in `analog()`), or builds no server or builds it elsewhere (`static` in `analog()`, or `static`, `rootDir` or `output` in `nitro`).
+- A script passes Vite a directory or `--config`, or sets `BUILD_PRESET`, `NITRO_PRESET` or `SERVER_PRESET`.
+- The Analog release is not 2.4 or a later 2.x, or the app’s Wrangler is not Wrangler 4. Init reads a version or a caret range in package.json, and prints the step for another range, a tag such as `latest` or a catalog entry.
+
+Init does not evaluate your Vite config, and does not read `angular.json` or `project.json`, where the Angular CLI and Nx can name another config or root. Check that they name the config that init edits, and that your app gets `voidPlugin()` once.
 
 ### 1. Create a new project
 
@@ -26,30 +38,29 @@ npm install -D void wrangler nitro-cloudflare-dev
 
 ### 3. Configure `vite.config.ts`
 
+Add `voidPlugin()` to the plugins and the Nitro options to `analog()`, next to the options that your config has:
+
 ```ts
 import analog from '@analogjs/platform';
+import type {} from 'nitro-cloudflare-dev';
 import { defineConfig } from 'vite';
 import { voidPlugin } from 'void';
 
 export default defineConfig({
-  resolve: {
-    mainFields: ['module'],
-  },
   plugins: [
+    voidPlugin(),
     analog({
-      ssr: true,
       nitro: {
         preset: 'cloudflare-module',
-        cloudflareDev: { configPath: './.void-wrangler.jsonc' },
         modules: ['nitro-cloudflare-dev', 'void/nitro'],
+        cloudflareDev: { configPath: './.void-wrangler.jsonc' },
       },
     }),
-    voidPlugin(),
   ],
 });
 ```
 
-The `void/nitro` module gives Analog API routes and page server loads your app's `void/db` and `@schema`.
+The `void/nitro` module gives Analog API routes and page server loads your app's `void/db` and `@schema`. The type import adds `cloudflareDev` to the Nitro options that TypeScript knows.
 
 ### 4. Create `void.config.ts`
 
