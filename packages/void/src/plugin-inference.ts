@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join, relative, toSlash } from 'pathslash';
 import { applyBindingOverrides } from './application-features.ts';
-import { loadVoidConfig } from './config-loader.ts';
+import { readConfig } from './config.ts';
 import { inferBindingsFromSource, mergeBindings } from './inference/walk.ts';
 import type { InferredBindings } from './inference/walk.ts';
 import { pageFileEnvironment } from './pages/scan.ts';
@@ -119,16 +119,10 @@ function findFrameworkPackage(root: string): [string, DetectedFramework] | undef
   return Object.entries(FRAMEWORK_PACKAGES).find(([pkgName]) => pkgName in deps);
 }
 
-function configuredFramework(root: string): DetectedFramework | undefined {
-  const config = loadVoidConfig(root)?.value;
-  const inference = (config as { inference?: { framework?: unknown } } | undefined)?.inference;
-  return inference?.framework === 'solid-start' ? { name: 'solid-start', class: 'a' } : undefined;
-}
-
 export function detectFramework(root: string): DetectedFramework | undefined {
-  const configured = configuredFramework(root);
+  const configured = readConfig(root).inference?.framework;
   if (configured) {
-    return configured;
+    return { name: configured, class: 'a' };
   }
   const framework = findFrameworkPackage(root)?.[1];
   // vinext has two modes: App Router (app/ exists) vs Pages Router
