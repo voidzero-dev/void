@@ -820,7 +820,8 @@ ${httpExceptionImport}export const loader = defineHandler(() => ({ usage: defer(
             }
             void page.evaluate(`window.testRouter.visit('${path}')`).catch(() => {});
           }
-          await expect.poll(() => page.locator('h1').textContent()).toBe('Error page');
+          // Not expect.poll(): React can take more than its one second to replace a hydrating page.
+          await page.getByRole('heading', { name: 'Error page' }).waitFor();
           expect(await page.locator('#error-status').textContent()).toBe(status);
           expect(await page.locator('h1 + p').textContent()).toBe(message);
           expect(await page.locator('body').textContent()).not.toContain('SECRET_');
