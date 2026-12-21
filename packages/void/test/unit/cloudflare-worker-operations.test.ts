@@ -703,18 +703,6 @@ describe('uploads', () => {
       ]);
     });
 
-    it('accepts a metadata index that another deploy added meanwhile', async () => {
-      const sent = await upload(settings, ({ method, path }) =>
-        path.endsWith('/list')
-          ? { metadataIndexes: [] }
-          : method === 'GET'
-            ? { name: 'products', config: { dimensions: 768, metric: 'cosine' } }
-            : cloudflareApiFailure(409, 3999, 'vectorize.metadata_index.conflict'),
-      );
-      expect(sent).toMatchObject({ status: 0 });
-      expect(sent.asked.at(-1)?.[1]).toBe('/products/metadata_index/create');
-    });
-
     it('stops when the index was created with other dimensions', async () => {
       const sent = await upload(settings, () => ({
         name: 'products',

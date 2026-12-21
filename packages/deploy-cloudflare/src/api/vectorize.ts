@@ -65,16 +65,9 @@ export async function updateVectorizeIndex(
   for (const [propertyName, indexType] of wanted) {
     const current = existing.get(propertyName);
     if (current === undefined) {
-      try {
-        await api.request('POST', `${path}/metadata_index/create`, {
-          json: { propertyName, indexType },
-        });
-      } catch (error) {
-        // Another deploy added it after the list was read.
-        if (!isCloudflareAlreadyExists(error)) {
-          throw error;
-        }
-      }
+      await api.request('POST', `${path}/metadata_index/create`, {
+        json: { propertyName, indexType },
+      });
     } else if (current !== indexType) {
       throw new Error(
         `The Vectorize index "${configuredName}" already indexes the metadata property "${propertyName}" as a ${current}, but void.config.ts asks for a ${indexType}. Delete that metadata index first, or restore the old type.`,
