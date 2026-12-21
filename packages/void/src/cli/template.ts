@@ -27,7 +27,7 @@ export type ScaffoldFramework = 'react' | 'vue' | 'svelte' | 'solid';
 export type ScaffoldStarterMode = 'sqlite' | 'postgresql' | 'mysql' | 'static';
 
 const SCAFFOLD_BASE_DEPENDENCIES = {
-  hono: '^4.11.9',
+  hono: '^5.0.3',
 } as const;
 
 const SCAFFOLD_BASE_DEV_DEPENDENCIES = {

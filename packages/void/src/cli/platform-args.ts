@@ -43,6 +43,7 @@ export type PlatformArgs =
       securityAudits?: true;
       images?: true;
       artifacts?: true;
+      aiSearch?: true;
       account: string;
       applicationDomain: string;
       controlPlaneDomain: string;
@@ -70,6 +71,7 @@ export type PlatformArgs =
       securityAudits?: true;
       images?: true;
       artifacts?: true;
+      aiSearch?: true;
       /** upgrade only: omitted keeps the recorded value; `full` clears it. */
       runtimeLogs?: PlatformRuntimeLogsChoice;
       /** upgrade only: omitted keeps the recorded outbound network policy. */
@@ -223,6 +225,7 @@ function toInstalledLifecycleArgs(
     ...(flag('security-audits') ? { securityAudits: true as const } : {}),
     ...(flag('images') ? { images: true as const } : {}),
     ...(flag('artifacts') ? { artifacts: true as const } : {}),
+    ...(flag('ai-search') ? { aiSearch: true as const } : {}),
     ...(runtimeLogs !== undefined ? { runtimeLogs } : {}),
     ...(outbound !== undefined ? { outbound } : {}),
     ...(outboundDeny !== undefined ? { outboundDeny } : {}),
@@ -302,6 +305,7 @@ function toPlatformInstallArgs(input: CliInput): Extract<PlatformArgs, { subcomm
     ...(flag('security-audits') ? { securityAudits: true as const } : {}),
     ...(flag('images') ? { images: true as const } : {}),
     ...(flag('artifacts') ? { artifacts: true as const } : {}),
+    ...(flag('ai-search') ? { aiSearch: true as const } : {}),
     ...(hyperdrive !== undefined ? { hyperdrive } : {}),
     ...(loginMethods
       ? { loginMethods: [...new Set(loginMethods)] as Array<PlatformLoginKind> }

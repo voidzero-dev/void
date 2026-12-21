@@ -287,10 +287,13 @@ export function firstLoadChunkGroups(graph: ClientEntryGraph): Rolldown.CodeSpli
   return {
     groups: audiences.flatMap((audience, index) => {
       const group = (
-        name: (id: string) => string,
+        groupName: string,
         test: (id: string) => boolean,
         priority: number,
+        name = (_id: string) => groupName,
       ): Rolldown.CodeSplittingGroup => ({
+        // `name` is a function, so Rolldown needs `debugName` to label this group in its timing report.
+        debugName: groupName + audience,
         name: (id) => name(id) + suffix(id),
         tags: ['$initial'],
         test: (id) =>
@@ -300,41 +303,21 @@ export function firstLoadChunkGroups(graph: ClientEntryGraph): Rolldown.CodeSpli
       return [
         // Preserve import order within each set of consumers. Merging unrelated styles would
         // apply the root layout's rules to an island that opted out, or island rules to Pages.
-        group(
-          (id) => {
-            if (!graph.otherEntriesLoad.has(id)) {
-              return 'styles';
-            }
-            return graph.pagesLoad.has(id) ? 'styles-common' : 'styles-other';
-          },
-          isStylesheet,
-          5,
-        ),
+        group('styles', isStylesheet, 5, (id) => {
+          if (!graph.otherEntriesLoad.has(id)) {
+            return 'styles';
+          }
+          return graph.pagesLoad.has(id) ? 'styles-common' : 'styles-other';
+        }),
         // What the islands runtime also loads. Without this the shell would take these modules
         // and island pages would load it. Claim them before vendor and shell can.
-        group(
-          () => 'common',
-          (id) => !isEntry(id) && graph.otherEntriesLoad.has(id),
-          4,
-        ),
-        group(
-          () => 'shared-lazy',
-          (id) => !isEntry(id) && graph.otherEntriesLazy.has(id),
-          3,
-        ),
+        group('common', (id) => !isEntry(id) && graph.otherEntriesLoad.has(id), 4),
+        group('shared-lazy', (id) => !isEntry(id) && graph.otherEntriesLazy.has(id), 3),
         // Packages change when dependencies do, not on every deploy, so returning visitors keep
         // this file cached.
-        group(
-          () => 'vendor',
-          (id) => NODE_MODULES.test(id),
-          2,
-        ),
+        group('vendor', (id) => NODE_MODULES.test(id), 2),
         // The app's own modules that the entry and the root layout import.
-        group(
-          () => 'shell',
-          (id) => !isEntry(id),
-          1,
-        ),
+        group('shell', (id) => !isEntry(id), 1),
       ];
     }),
   };

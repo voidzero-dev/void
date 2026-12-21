@@ -9,11 +9,13 @@ export {
 } from './storage.ts';
 
 export {
+  AI_SEARCH_MANIFEST_VERSION,
   ARTIFACTS_MANIFEST_VERSION,
   BROWSER_MANIFEST_VERSION,
   DURABLE_OBJECTS_MANIFEST_VERSION,
   FLAGS_MANIFEST_VERSION,
   IMAGES_MANIFEST_VERSION,
+  RATE_LIMITS_MANIFEST_VERSION,
   STORAGE_MANIFEST_VERSION,
   WORKER_SETTINGS_MANIFEST_VERSION,
   WORKFLOWS_MANIFEST_VERSION,
@@ -102,6 +104,7 @@ export type DurableObjectMigrationStep = {
   transferred_classes?: ReadonlyArray<{ from: string; from_script: string; to: string }>;
 };
 
+/** @deprecated Only {@link planWebSocketMigrations} returns this. */
 export type PlannedWebSocketMigrations = {
   classes: ReadonlyArray<string>;
   migrations: ReadonlyArray<WebSocketMigrationMeta>;
@@ -112,6 +115,10 @@ export type PlannedWebSocketMigrations = {
 /**
  * Preserve an existing WebSocket class history while assigning every genuinely
  * new class to SQLite-backed Durable Object storage.
+ *
+ * @deprecated Nothing in Void plans from a WebSocket history any more. A managed deployment
+ * uploads a new script, which has none, and direct Cloudflare deploys use
+ * {@link appendSqliteClassMigration}.
  */
 export function planWebSocketMigrations(input: {
   nextClasses: ReadonlyArray<string> | undefined;
@@ -291,6 +298,16 @@ export type DurableObjectManifestMeta = {
   runtime?: { protocol: 1; namespaces: Record<string, string> };
 };
 
+/** A rate limiter binding, as `cloudflare.ratelimits` declares it. */
+export type RateLimitManifestBinding = {
+  name: string;
+  /** The app's own ID. Bindings with the same one share their counts. */
+  namespace_id: string;
+  simple: { limit: number; period: 10 | 60 };
+  /** Count requests across all of Cloudflare's locations, not in each one. */
+  scope?: 'global';
+};
+
 export type DeployManifest = {
   version: number;
   /** D1 provisioning preferences. Omitted preserves existing replication; false disables it. */
@@ -324,6 +341,17 @@ export type DeployManifest = {
      * Requires manifest version 11 or later.
      */
     artifacts?: Array<string>;
+    /**
+     * AI Search namespace binding name, bound to the project's own namespace. Requires manifest
+     * version 12 or later.
+     */
+    aiSearch?: string;
+    /**
+     * Rate limiter bindings, each in Wrangler's shape. The platform binds an ID of its own in place
+     * of `namespace_id`, because Cloudflare shares IDs across an account. Requires manifest version
+     * 13 or later.
+     */
+    rateLimits?: Array<RateLimitManifestBinding>;
   };
   migrations?: {
     dialect: 'sqlite' | 'postgresql' | 'mysql';

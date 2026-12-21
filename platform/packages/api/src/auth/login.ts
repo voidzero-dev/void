@@ -111,8 +111,12 @@ function checkLoginRedirect(
       400,
     );
   }
+  // A locally hosted platform's OAuth callback belongs to the browser flow.
   const url = new URL(redirect);
-  return isLocalhostRedirect(url) ? { url, returnErrors } : undefined;
+  return isLocalhostRedirect(url) &&
+    !isAuthorizationRedirect(redirect, context.env.AUTH_REDIRECT_URI)
+    ? { url, returnErrors }
+    : undefined;
 }
 
 /** Send a failure to the CLI that started the login, if one did and it understands the code. */

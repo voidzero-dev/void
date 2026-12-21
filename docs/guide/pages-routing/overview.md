@@ -361,6 +361,19 @@ router.visit('/logout', { method: 'POST' }); // non-GET navigation
 
 You can also pass URL strings or `URL` instances to these router methods. See [Typed URLs and Navigation](../type-safety.md#typed-urls-and-navigation) for query values, fragments, and catch-all routes.
 
+`visit()` can update the current page's query with a function. `previous` is the query `usePageQuery()` returns, and the result is checked against the page's schema input:
+
+```ts
+await router.visit({
+  pathname: '/orders',
+  query: (previous) => ({ ...previous, status: 'open', page: 1 }),
+  queryDefaults: { page: 1 },
+});
+// /orders?status=open
+```
+
+A query updater can only target the page on screen. See [Page query](../type-safety.md#page-query) for `queryDefaults` and the schema types.
+
 `router.visit()` updates the page in place for same-origin URLs. `http(s)` URLs on another origin get a full page load, and other schemes such as `javascript:` are rejected.
 
 #### Shallow URL updates
@@ -633,7 +646,9 @@ Add `prefetch` to a `Link` to load its page before the user clicks. This markup 
 
 The page loads on hover, press, keyboard focus, or touch. The next visit can use the cached data. Use `cacheFor` to choose how long to reuse it. If the page keeps its data in a client-side store, export a [client `prefetch`](./loaders.md#prefetching-client-data) to start those requests too.
 
-For an app-wide default, set `prefetch.defaultStrategy` in your [adapter plugin](../../reference/api/pages.md#prefetching). A link's own `prefetch` value overrides it. Prefer `'hover'` or `'click'`; `'mount'` and `'visible'` can load many pages in a long list.
+For an app-wide default, set `prefetch.defaultStrategy` in your adapter plugin. A link's own `prefetch` value overrides it.
+
+On a long list, Pages prefetches links using `'visible'` or `'mount'` one at a time. Combine `'visible'` with `'hover'` to give a link priority when someone hovers over it, focuses it, or presses it. Following a link starts navigation without waiting for other prefetches to finish.
 
 `Link` skips prefetching when the browser reports data saver or a 2G connection. Only Chromium-based browsers report these settings. See [Prefetching](../../reference/api/pages.md#prefetching) for all strategies and cache options.
 

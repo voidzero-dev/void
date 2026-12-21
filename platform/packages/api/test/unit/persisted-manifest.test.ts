@@ -2,21 +2,16 @@ import { describe, expect, it } from 'vite-plus/test';
 import { readPreviousDeployManifest } from '../../src/deploy/persisted-manifest.ts';
 
 describe('readPreviousDeployManifest', () => {
-  it('preserves historical WebSocket migrations and minimal binding metadata', () => {
-    const websocket = {
-      routes: [{ className: 'Room' }],
-      classes: ['Room'],
-      migrations: [{ tag: 'ws-v1', newClasses: ['Room'] }],
-    };
+  it('reads the queues of a manifest and nothing else', () => {
     const queues = [{ name: 'jobs', bindingName: 'JOBS', maxRetries: null }];
+    const websocket = { routes: [], classes: [], migrations: [null] };
     expect(readPreviousDeployManifest(JSON.stringify({ version: 1, websocket, queues }))).toEqual({
       queues,
-      websocket,
     });
   });
 
-  it('rejects invalid migration history instead of treating it as empty', () => {
-    const raw = JSON.stringify({ websocket: { routes: [], classes: [], migrations: [null] } });
+  it('rejects invalid queue history instead of treating it as empty', () => {
+    const raw = JSON.stringify({ queues: [null] });
     expect(() => readPreviousDeployManifest(raw)).toThrow('Invalid persisted deployment history');
   });
 });

@@ -367,6 +367,113 @@ describe.each(['void', 'framework'] as const)('managed %s deployment with Artifa
   });
 });
 
+// AI Search requires manifest v12, so platforms without per-project namespaces refuse the app.
+describe.each(['void', 'framework'] as const)('managed %s deployment with AI Search', (kind) => {
+  const searchConfig: VoidConfig = {
+    cloudflare: { ai_search_namespaces: [{ binding: 'SEARCH', namespace: 'chat' }] },
+  };
+
+  it('sends the binding name, never the namespace, in manifest v12', async () => {
+    const manifest = await deployedManifest(kind, searchConfig);
+    expect(manifest).toMatchObject({ version: 12, bindings: { aiSearch: 'SEARCH' } });
+    expect(JSON.stringify(manifest)).not.toContain('chat');
+    expect(validateManifestShape(manifest)).toBeNull();
+    expect(requireCapability).toHaveBeenCalledExactlyOnceWith('aiSearch', expect.any(String));
+  });
+
+  it.each([
+    [
+      'the platform does not enable AI Search',
+      searchConfig,
+      true,
+      'void platform upgrade --ai-search',
+    ],
+    [
+      'the app declares two namespaces',
+      {
+        cloudflare: {
+          ai_search_namespaces: [
+            { binding: 'BLOG', namespace: 'blog' },
+            { binding: 'SUPPORT', namespace: 'support' },
+          ],
+        },
+      },
+      false,
+      'can have only one entry',
+    ],
+  ] satisfies ReadonlyArray<[string, VoidConfig, boolean, string]>)(
+    'stops before building when %s',
+    async (_case, config, lacking, message) => {
+      if (lacking) {
+        lackCapability('aiSearch');
+      }
+      await expect(
+        deployedManifest(kind, { ...config, inference: { build: buildMarker } }, undefined, false),
+      ).rejects.toThrow(message);
+      expect(await pathExists(join(root, 'built'))).toBe(false);
+      expect(upload).not.toHaveBeenCalled();
+    },
+  );
+
+  it('does not ask the platform about AI Search for an app without the binding', async () => {
+    const manifest = await deployedManifest(kind, browserConfig);
+    expect(manifest.bindings).not.toHaveProperty('aiSearch');
+    expect(manifest.version).toBeLessThan(12);
+    expect(requireCapability).not.toHaveBeenCalledWith('aiSearch', expect.anything());
+  });
+});
+
+// Rate limiters require manifest v13, so platforms that would share their IDs refuse the app.
+describe.each(['void', 'framework'] as const)(
+  'managed %s deployment with rate limiters',
+  (kind) => {
+    const limiterConfig: VoidConfig = {
+      cloudflare: {
+        ratelimits: [
+          { name: 'LIMITER', namespace_id: '1001', simple: { limit: 10, period: 60 } },
+          {
+            name: 'SIGNUP_LIMITER',
+            namespace_id: '1002',
+            simple: { limit: 3, period: 10 },
+            scope: 'global',
+          },
+        ],
+      },
+    };
+
+    it('sends each limiter in manifest v13', async () => {
+      const manifest = await deployedManifest(kind, limiterConfig);
+      expect(manifest).toMatchObject({
+        version: 13,
+        bindings: { rateLimits: limiterConfig.cloudflare?.ratelimits },
+      });
+      expect(validateManifestShape(manifest)).toBeNull();
+      expect(requireCapability).toHaveBeenCalledExactlyOnceWith('rateLimits', expect.any(String));
+    });
+
+    it('stops before building when the platform is too old', async () => {
+      lackCapability('rateLimits');
+      await expect(
+        deployedManifest(
+          kind,
+          { ...limiterConfig, inference: { build: buildMarker } },
+          undefined,
+          false,
+        ),
+      ).rejects.toThrow('void platform upgrade');
+      expect(await pathExists(join(root, 'built'))).toBe(false);
+      expect(upload).not.toHaveBeenCalled();
+    });
+
+    it('still deploys an app without a limiter to an older platform', async () => {
+      const manifest = await deployedManifest(kind, browserConfig);
+      expect(manifest.bindings).not.toHaveProperty('rateLimits');
+      expect(manifest.version).toBeLessThan(13);
+      expect(requireCapability).not.toHaveBeenCalledWith('rateLimits', expect.anything());
+    });
+  },
+);
+
 // The build already put its live class in the Worker, so the manifest can't take another one from
 // the platform.
 it('names the live class the build exported, not the active deployment’s', async () => {

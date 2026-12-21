@@ -1,7 +1,9 @@
 import {
+  AI_SEARCH_MANIFEST_VERSION,
   ARTIFACTS_MANIFEST_VERSION,
   BROWSER_MANIFEST_VERSION,
   IMAGES_MANIFEST_VERSION,
+  RATE_LIMITS_MANIFEST_VERSION,
   WORKER_SETTINGS_MANIFEST_VERSION,
   isRecord,
 } from '@void/deploy-core';
@@ -98,6 +100,14 @@ function configuredBinding(config: VoidConfig, key: string): string | undefined 
   return isRecord(value) && typeof value.binding === 'string' ? value.binding : undefined;
 }
 
+/** The `binding` name of each entry in a key's list. */
+function configuredBindings(config: VoidConfig, key: string): Array<string> {
+  const entries: unknown = config.cloudflare?.[key];
+  return (Array.isArray(entries) ? entries : []).flatMap((entry: unknown) =>
+    isRecord(entry) && typeof entry.binding === 'string' ? [entry.binding] : [],
+  );
+}
+
 const VOID_BUILD_OWNS = {
   status: 'refused',
   note: 'Void builds the Worker itself, so this has no effect on any deploy.',
@@ -128,8 +138,29 @@ const SUPPORT = {
       },
     },
   },
-  ai_search: { status: 'refused' },
-  ai_search_namespaces: { status: 'refused' },
+  ai_search: {
+    status: 'refused',
+    note: 'It binds an index that must already exist. Use `ai_search_namespaces` instead.',
+  },
+  ai_search_namespaces: {
+    status: 'per-project',
+    note: 'One binding, to the project’s own namespace, when the platform enables AI Search. The platform ignores `namespace`. See [AI Search](../guide/ai-search.md#void-platform).',
+    platform: {
+      capability: 'aiSearch',
+      unavailable:
+        'deploy: This Void platform does not enable AI Search, which `cloudflare.ai_search_namespaces` in void.config.ts binds. Ask its administrator to run `void platform upgrade --ai-search`, or deploy with `void deploy --platform cloudflare`.',
+      manifestVersion: AI_SEARCH_MANIFEST_VERSION,
+      resolve(config) {
+        const [name, ...others] = configuredBindings(config, 'ai_search_namespaces');
+        if (others.length > 0) {
+          throw new Error(
+            'deploy: A Void platform gives each project one AI Search namespace, so `cloudflare.ai_search_namespaces` in void.config.ts can have only one entry. Keep separate indexes in it instead, such as `blog` and `support`.',
+          );
+        }
+        return name === undefined ? undefined : { bindings: { aiSearch: name } };
+      },
+    },
+  },
   alias: VOID_BUILD_OWNS,
   analytics: { status: 'refused' },
   analytics_engine_datasets: { status: 'refused' },
@@ -142,10 +173,7 @@ const SUPPORT = {
         'deploy: This Void platform does not enable Cloudflare Artifacts, which `cloudflare.artifacts` in void.config.ts binds. Ask its administrator to run `void platform upgrade --artifacts`, or deploy with `void deploy --platform cloudflare`.',
       manifestVersion: ARTIFACTS_MANIFEST_VERSION,
       resolve(config) {
-        const entries: unknown = config.cloudflare?.artifacts;
-        const artifacts = (Array.isArray(entries) ? entries : []).flatMap((entry: unknown) =>
-          isRecord(entry) && typeof entry.binding === 'string' ? [entry.binding] : [],
-        );
+        const artifacts = configuredBindings(config, 'artifacts');
         return artifacts.length ? { bindings: { artifacts } } : undefined;
       },
     },
@@ -300,7 +328,22 @@ const SUPPORT = {
     status: 'per-project',
     note: 'Only the R2 binding Void infers: `STORAGE`, or the name in [`inference.bindings`](./config.md#inference-bindings).',
   },
-  ratelimits: { status: 'refused' },
+  ratelimits: {
+    status: 'supported',
+    note: 'The platform keeps each project’s counts apart, so `namespace_id` is private to your project. See [Rate Limiting](../guide/rate-limiting.md#void-platform).',
+    platform: {
+      capability: 'rateLimits',
+      unavailable:
+        'deploy: This Void platform cannot apply cloudflare.ratelimits from void.config.ts. Ask its administrator to upgrade with `void platform upgrade`.',
+      manifestVersion: RATE_LIMITS_MANIFEST_VERSION,
+      resolve(config) {
+        const rateLimits: unknown = config.cloudflare?.ratelimits;
+        return Array.isArray(rateLimits) && rateLimits.length
+          ? { bindings: { rateLimits } }
+          : undefined;
+      },
+    },
+  },
   realtimekit: { status: 'refused' },
   route: { status: 'native-only', note: 'Add domains with `void domain add`.' },
   routes: { status: 'native-only', note: 'Add domains with `void domain add`.' },

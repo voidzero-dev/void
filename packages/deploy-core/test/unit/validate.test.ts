@@ -287,6 +287,85 @@ describe('Images binding', () => {
   });
 });
 
+// Rate limiters require manifest v13, so platforms that would drop them refuse the app.
+describe('Rate limiter bindings', () => {
+  const limiter = { name: 'LIMITER', namespace_id: '1001', simple: { limit: 10, period: 60 } };
+
+  it.each([3, 12])('requires manifest v13 instead of v%i', (version) => {
+    expect(validateManifestShape({ version, bindings: { rateLimits: [limiter] } })).toContain(
+      'version 13',
+    );
+  });
+  it('accepts limiters that share an ID, beside other bindings', () => {
+    const rateLimits = [limiter, { ...limiter, name: 'GLOBAL_LIMITER', scope: 'global' }];
+    expect(validateManifestShape({ version: 13, bindings: { d1: ['DB'], rateLimits } })).toBeNull();
+  });
+  it.each([
+    ['no limiters', []],
+    ['a reserved name', [{ ...limiter, name: '__VOID_PROXY' }]],
+    ['a numeric ID', [{ ...limiter, namespace_id: 1001 }]],
+    ['a limit of 0', [{ ...limiter, simple: { limit: 0, period: 60 } }]],
+    ['another period', [{ ...limiter, simple: { limit: 10, period: 30 } }]],
+    ['another scope', [{ ...limiter, scope: 'region' }]],
+    ['an unknown option', [{ ...limiter, simple: { ...limiter.simple, mitigation_timeout: 60 } }]],
+  ])('rejects %s', (_case, rateLimits) => {
+    expect(validateManifestShape({ version: 13, bindings: { rateLimits } })).toContain(
+      'bindings.rateLimits must be',
+    );
+  });
+  it.each([
+    ['another limiter', { bindings: { rateLimits: [limiter, limiter] } }],
+    ['a KV binding', { bindings: { kv: ['LIMITER'], rateLimits: [limiter] } }],
+    ['a var', { bindings: { rateLimits: [limiter] }, vars: { LIMITER: 'x' } }],
+  ])('rejects a name also used by %s', (_owner, fields) => {
+    expect(validateManifestShape({ version: 13, ...fields })).toContain('must be unique');
+  });
+  it('keeps other bindings from taking a limiter name', () => {
+    expect(
+      validateManifestShape({
+        version: 13,
+        bindings: { images: 'LIMITER', rateLimits: [limiter] },
+      }),
+    ).toContain('bindings.images must be unique');
+  });
+});
+
+// An AI Search binding requires manifest v12, so platforms that would drop it refuse the app.
+describe('AI Search binding', () => {
+  it.each([3, 11])('requires manifest v12 instead of v%i', (version) => {
+    expect(validateManifestShape({ version, bindings: { aiSearch: 'SEARCH' } })).toContain(
+      'version 12',
+    );
+  });
+  it('accepts one binding name beside other bindings', () => {
+    expect(
+      validateManifestShape({ version: 12, bindings: { d1: ['DB'], aiSearch: 'SEARCH' } }),
+    ).toBeNull();
+  });
+  it.each([[['SEARCH']], ['__VOID_PROXY'], [{ binding: 'SEARCH', namespace: 'other' }]])(
+    'rejects %j',
+    (aiSearch) => {
+      expect(validateManifestShape({ version: 12, bindings: { aiSearch } })).toContain(
+        'bindings.aiSearch must be a valid binding name',
+      );
+    },
+  );
+  it.each([
+    ['a KV binding', { bindings: { kv: ['SEARCH'], aiSearch: 'SEARCH' } }, 'unique'],
+    ['the feature flags binding', { bindings: { flagship: true, aiSearch: 'FLAGS' } }, 'reserved'],
+    [
+      'a Workflow',
+      {
+        bindings: { aiSearch: 'WORKFLOW_ORDERS' },
+        workflows: [{ bindingName: 'WORKFLOW_ORDERS', className: 'Orders' }],
+      },
+      'unique local Workflow bindings',
+    ],
+  ])('rejects a name also used by %s', (_owner, fields, reason) => {
+    expect(validateManifestShape({ version: 12, type: 'void', ...fields })).toContain(reason);
+  });
+});
+
 // Artifacts requires manifest v11 so platforms that predate per-project namespaces refuse the app.
 describe('Artifacts bindings', () => {
   it.each([3, 9, 10])('requires manifest v11 instead of v%i', (version) => {

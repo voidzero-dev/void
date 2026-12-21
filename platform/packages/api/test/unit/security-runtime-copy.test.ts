@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from 'vite-plus/test';
 import type { Db } from '../../src/db.ts';
+import { rateLimitUploadBindings } from '../../src/deploy/rate-limits.ts';
 import { runtimeCopyPrefix, runtimeCopyScriptName } from '../../src/security/runtime-copy-names.ts';
 import {
   planSecurityRuntimeCopy,
@@ -77,12 +78,47 @@ it('binds new copy stores, the stub sandbox and fake secret values only', () => 
   expect(JSON.stringify(metadata)).not.toContain(LIVE_SECRET);
 });
 
+it('gives a scan copy the same rate limits with counts of its own', () => {
+  const limiter = { name: 'LIMITER', namespace_id: '1001', simple: { limit: 10, period: 60 } };
+  const limiters = [SCRIPT, runtimeCopyScriptName(PREFIX, 'scan_02', 1)].map((script) => {
+    const made = planSecurityRuntimeCopy(
+      {
+        version: 13,
+        workerMain: 'index.js',
+        bindings: { rateLimits: [limiter] },
+      } as Partial<DeployManifest> as DeployManifest,
+      { engine: 'void_loop', script, secretNames: [] },
+    );
+    if (made.kind !== 'copy') {
+      throw new Error(`expected a copy plan, got ${made.reason}`);
+    }
+    const { bindings } = securityRuntimeCopyMetadata(
+      made,
+      { sandbox: TARGET.sandbox },
+      { ids: new Map(), fakes: new Map(), projectId: 'proj_1', projectSlug: 'app' },
+    );
+    return bindings.find(({ name }) => name === 'LIMITER');
+  });
+  for (const copied of limiters) {
+    expect(copied).toEqual({
+      ...limiter,
+      type: 'ratelimit',
+      namespace_id: expect.stringMatching(/^\d+$/),
+    });
+  }
+  const ids = [
+    ...limiters,
+    ...rateLimitUploadBindings('proj_1', [{ ...limiter, simple: { limit: 10, period: 60 } }]),
+  ];
+  expect(new Set(ids.map((binding) => JSON.stringify(binding))).size).toBe(3);
+});
+
 it('leaves Artifacts out so a scan copy cannot reach the project repositories', () => {
   const made = planSecurityRuntimeCopy(
     {
       version: 11,
       workerMain: 'index.js',
-      bindings: { artifacts: ['REPOS'] },
+      bindings: { artifacts: ['REPOS'], aiSearch: 'SEARCH' },
     } as Partial<DeployManifest> as DeployManifest,
     { engine: 'void_loop', script: SCRIPT, secretNames: [] },
   );
@@ -90,6 +126,7 @@ it('leaves Artifacts out so a scan copy cannot reach the project repositories', 
     throw new Error(`expected a copy plan, got ${made.reason}`);
   }
   expect(made.dropped).toContain('REPOS (artifacts)');
+  expect(made.dropped).toContain('SEARCH (AI Search)');
   const { bindings } = securityRuntimeCopyMetadata(
     made,
     { sandbox: TARGET.sandbox },

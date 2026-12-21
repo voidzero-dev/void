@@ -11,7 +11,7 @@ Void handlers run on [Hono](https://hono.dev). Add `hono` to your app’s depend
 npm install hono
 ```
 
-Void already exports [HTML templates](../reference/api/html.md) from `void/html` and [JSX for route handlers](../guide/server-routing.md#jsx-handlers) from `void/jsx`. You only need to install Hono for direct `hono/*` imports.
+Void already exports [HTML templates](../reference/api/html.md) from `void/html` and [JSX for route handlers](../guide/server-routing.md#jsx-handlers) from `void/jsx`. You only need to install Hono for direct `hono/*` imports. Void works with [Hono 4 and Hono 5](#hono-4-and-hono-5).
 
 ## Built-in Middleware
 
@@ -109,7 +109,7 @@ import { defineMiddleware } from 'void';
 export default defineMiddleware(uaBlocker({ blocklist: aiBots }));
 ```
 
-Workers do not allow timers, random values, or I/O at the top level of a file. A package that uses them when you create its middleware, such as `hono-rate-limiter` with its default store, works in dev but fails in preview and production. To rate-limit requests, keep the count in [Durable State](../guide/durable-state.md) or, on direct Cloudflare deployments, use a [Workers Rate Limiting binding](../guide/type-safety.md#custom-binding-types).
+Workers do not allow timers, random values, or I/O at the top level of a file. A package that uses them when you create its middleware, such as `hono-rate-limiter` with its default store, works in dev but fails in preview and production. To rate-limit requests, use a [rate limiter](../guide/rate-limiting.md), or keep an exact count in [Durable State](../guide/durable-state.md).
 
 ## Validate a query
 
@@ -165,3 +165,64 @@ export function requirePageUser(c: CloudContext) {
 This works in loaders, actions, and middleware, including client-side page navigation. For a redirect after a mutation, use `new HTTPException(303, { res: c.redirect('/login', 303) })` so the next request is a GET.
 
 For a sign-in check like this one, [`requireAuth(c, { throwRedirect: '/login' })`](../reference/api/auth.md#requireauth-c) provides the same guard and selects the redirect status for you.
+
+## Hono 4 and Hono 5
+
+Void works with Hono 4, from 4.13.26, and with Hono 5, from 5.0.3. Void uses the copy of Hono your app installs, so the `c` in a Void handler is the context that `hono/*` helpers expect.
+
+If TypeScript rejects a call such as `getCookie(c)` with an error that names both `CloudContext` and `Context`, your app has two copies of Hono. On Cloudflare, a helper such as `routePath(c)` also throws at run time. List the copies:
+
+```bash
+npm ls hono
+```
+
+Install a Hono release from the ranges above so that one copy remains. pnpm and Yarn report a release outside those ranges as an unmet peer dependency of `void`.
+
+A second copy stays in two cases:
+
+- npm and Bun install Void once for a workspace, and that copy uses one Hono. Keep the workspace's Void apps on the same Hono major. pnpm and Yarn give each app's Void that app's Hono.
+- Bun keeps Void on Hono 5 after `bun add hono@4` in an app that had no `hono` dependency. Delete `bun.lock` and `node_modules`, then run `bun install`.
+
+### Move an app to Hono 5
+
+Update Void before installing Hono 5. Older releases of Void depend on Hono 4 and would install a second copy.
+
+Your Pages adapter and `void` must have the same version. Update them together to avoid npm's `ERESOLVE` error. If you use `@void/md`, add `@void/md@latest` to the same command.
+
+::: code-group
+
+```bash [React]
+npm install void@latest @void/react@latest
+```
+
+```bash [Vue]
+npm install void@latest @void/vue@latest
+```
+
+```bash [Svelte]
+npm install void@latest @void/svelte@latest
+```
+
+```bash [Solid]
+npm install void@latest @void/solid@latest
+```
+
+```bash [Without Pages]
+npm install void@latest
+```
+
+:::
+
+Then install Hono 5.
+
+```bash
+npm install hono@5
+```
+
+Hono's [migration guide](https://github.com/honojs/hono/blob/main/docs/MIGRATION.md) lists what changed. In a Void app, check these first:
+
+- `c.req.json()` returns `unknown`. Pass the type, as in `c.req.json<{ name: string }>()`, or validate the body with [`defineHandler.withValidator()`](../guide/server-routing.md#validation).
+- In [global middleware](../guide/server-routing.md#global-middleware), `c.req.param()` no longer returns the route's params after `await next()`. Read them in the handler or in [directory middleware](../guide/server-routing.md#directory-middleware).
+- Signed cookies that your app set under Hono 4 fail verification. `getSignedCookie()` returns `false` for one until your app sets it again.
+
+Hono 5 has a `defineHandler()` of its own in `hono/handler`. Keep importing `defineHandler` and `defineMiddleware` from `void`: the [typed fetch client](../guide/typed-fetch.md) and page props take their types from Void's.

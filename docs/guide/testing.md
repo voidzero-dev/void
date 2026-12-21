@@ -89,7 +89,7 @@ If a request returns `500`, check `app.logs` for runtime messages and uncaught e
 - Use a local queue producer such as `app.env.QUEUE_INBOX` for `queues/inbox.ts`. As in preview, Void skips names reserved by your env schema.
 - Use `app.env` to seed or inspect bindings and `app.url` to connect a browser or WebSocket client. Read both inside the test. After use, `app.reset()` starts a fresh Worker, replaces the bindings, reapplies migrations and clears the logs. The URL can change. The first reset does nothing if you haven't used `fetch`, `env` or `url`.
 - Only the app's default Worker runs. Calls to other Workers through service bindings fail, including auxiliary Workers. Sandboxes aren't available, so `getSandbox()` fails with a missing binding error.
-- Bindings run locally where possible. Calls to remote-only bindings such as Workers AI fail with a stub error. The Worker runs outside Node.js, so `vi.mock()` cannot replace its imports. To intercept the Worker's outbound HTTP requests, mock `globalThis.fetch` in Node.js with `vi.spyOn(globalThis, 'fetch')` or MSW.
+- Bindings run locally where possible. An [AI Search](./ai-search.md#development) namespace uses a local keyword index. Calls to remote-only bindings such as Workers AI fail with a stub error. The Worker runs outside Node.js, so `vi.mock()` cannot replace its imports. To intercept the Worker's outbound HTTP requests, mock `globalThis.fetch` in Node.js with `vi.spyOn(globalThis, 'fetch')` or MSW.
 
 ## Bindings {#bindings}
 

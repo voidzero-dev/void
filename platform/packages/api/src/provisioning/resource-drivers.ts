@@ -20,9 +20,8 @@ import {
 import type { WorkerBinding } from './provision.ts';
 
 /**
- * Resource kinds a deploy ensures from the manifest: it adopts the project's row, or creates the
- * Cloudflare object and records it. Hyperdrive, containers, Durable Objects and Workflows have
- * their own provisioners.
+ * These drivers adopt the project's row or create the Cloudflare object and then record it.
+ * AI Search, Hyperdrive, containers, Durable Objects and Workflows have their own provisioners.
  */
 export type EnsuredResourceKind = Extract<
   Resource['type'],

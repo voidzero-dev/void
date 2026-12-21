@@ -12,6 +12,7 @@ import { dirname, isAbsolute, join, relative, resolve } from 'pathslash';
 import type { BuildEnvironment, Plugin } from 'vite';
 import { isDockerReachable } from './cli/container-image.ts';
 import { readGeneratedWranglerConfigFile } from './cli/generated-wrangler-config.ts';
+import { bindLocalAiSearch, localAiSearchEntry, localAiSearchWorker } from './local-ai-search.ts';
 import { configuredD1Databases } from './local-d1.ts';
 import { voidWarn } from './log.ts';
 import { assertAssetSymlinksInside, isPathInside, realPathThroughMissing } from './path-inside.ts';
@@ -185,6 +186,7 @@ export function cloudflare(options: {
   d1BindingName?: string;
   persistState?: PluginConfig['persistState'];
   remoteBindings?: boolean;
+  previewAuthEnabled?: () => boolean;
   viteEnvironment: NonNullable<PluginConfig['viteEnvironment']>;
   localQueueProducers?: LocalQueueProducers;
   /** The Sandbox Durable Object class, when the app uses `void/sandbox`. */
@@ -203,6 +205,7 @@ export function cloudflare(options: {
   let localQueueBindings: Array<string> | undefined;
   let localQueueWarnings: Array<string> | undefined;
   let sandboxWarning: string | undefined;
+  let usesLocalAiSearch = false;
   const previewIdsByWorker = new Map<string, D1PreviewIds>();
   let serving = false;
   let remoteBindings: boolean | undefined;
@@ -264,6 +267,7 @@ export function cloudflare(options: {
       localQueueBindings = undefined;
       localQueueWarnings = undefined;
       sandboxWarning = undefined;
+      usesLocalAiSearch = false;
       if (environment.isPreview) {
         return;
       }
@@ -320,6 +324,7 @@ export function cloudflare(options: {
           sandboxWarning =
             "Docker isn't running, so sandboxes are unavailable. Start Docker and restart the dev server to use them.";
         }
+        usesLocalAiSearch = bindLocalAiSearch((pluginNative.worker.env ??= {}));
         restoreLocalD1Binding(pluginNative.worker, d1BindingName);
         localQueueBindings = addLocalQueueProducers(
           pluginNative.worker,
@@ -562,6 +567,26 @@ export function cloudflare(options: {
       },
     },
   };
+  const configuredAuxiliaryWorkers = nativeAuxiliaryWorkers(
+    options.auxiliaryWorkers,
+    root,
+    () => localQueueBindings,
+    {
+      configure: configureD1,
+      restoreEntryPreviewIds(entryConfig) {
+        // Auxiliary callbacks may forward the entry's D1 declaration. Keep
+        // both IDs without replacing unrelated bindings' local defaults.
+        for (const [name, id] of previewIdsByWorker.get(native.worker.name) ?? []) {
+          const entry = entryConfig.d1_databases?.find((db) => db.binding === name);
+          const deployed = native.worker.env?.[name];
+          if (entry && deployed?.type === 'd1') {
+            entry.database_id = deployed.id;
+            entry.preview_database_id = id;
+          }
+        }
+      },
+    },
+  );
   return skipOnVitestServer([
     bridge,
     directories,
@@ -574,26 +599,17 @@ export function cloudflare(options: {
             return remoteBindings;
           },
           viteEnvironment: options.viteEnvironment,
-          auxiliaryWorkers: nativeAuxiliaryWorkers(
-            options.auxiliaryWorkers,
-            root,
-            () => localQueueBindings,
-            {
-              configure: configureD1,
-              restoreEntryPreviewIds(entryConfig) {
-                // Auxiliary callbacks may forward the entry's D1 declaration. Keep
-                // both IDs without replacing unrelated bindings' local defaults.
-                for (const [name, id] of previewIdsByWorker.get(native.worker.name) ?? []) {
-                  const entry = entryConfig.d1_databases?.find((db) => db.binding === name);
-                  const deployed = native.worker.env?.[name];
-                  if (entry && deployed?.type === 'd1') {
-                    entry.database_id = deployed.id;
-                    entry.preview_database_id = id;
-                  }
-                }
-              },
-            },
-          ),
+          get auxiliaryWorkers() {
+            return usesLocalAiSearch
+              ? [
+                  ...(configuredAuxiliaryWorkers ?? []),
+                  {
+                    config: () => ({ ...localAiSearchWorker, entrypoint: localAiSearchEntry() }),
+                    devOnly: true,
+                  },
+                ]
+              : configuredAuxiliaryWorkers;
+          },
           types: { generate: false },
           config() {
             // Replace the complete parsed configuration, including account settings
@@ -604,6 +620,7 @@ export function cloudflare(options: {
       ),
       root,
       d1BindingName,
+      () => buildRoot.getStore() !== root && options.previewAuthEnabled?.() === true,
       options.localQueueProducers,
       warnLocalRemoteBindings,
     ),

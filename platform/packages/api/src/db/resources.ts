@@ -112,6 +112,16 @@ export function cleanupJobsForResource(
       },
     ];
   }
+  if (resource.type === 'ai-search') {
+    return [
+      {
+        target: `ai-search-namespace:${projectId}:${resource.cf_id}`,
+        project_id: projectId,
+        kind: 'ai-search-namespace',
+        payload: { namespace: resource.cf_id },
+      },
+    ];
+  }
   const jobs: Array<ProjectCleanupJobInput> = [
     {
       target: `cf-resource:${projectId}:${resource.type}:${resource.cf_id}`,

@@ -122,6 +122,12 @@ describe('firstLoadChunkGroups', () => {
       expect(group.tags).toEqual(['$initial']);
     }
   });
+
+  it('labels every group for the bundler timing report', () => {
+    for (const group of firstLoadChunkGroups(graph).groups!) {
+      expect(group.debugName ?? group.name).toEqual(expect.any(String));
+    }
+  });
 });
 
 describe('firstLoadChunkGroups when pages leave the root layout out', () => {

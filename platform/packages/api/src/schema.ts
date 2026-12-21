@@ -430,6 +430,7 @@ export const projects = pgTable(
     // The deployment whose Sandbox controller Worker serves every deployment of
     // this project. Set once, by the first Sandbox deploy, until project deletion.
     sandbox_controller_deployment_id: text('sandbox_controller_deployment_id'),
+    // Unused. Earlier platform releases read it, and rollback can return to one.
     websocket_version: integer('websocket_version').notNull().default(0),
     // Highest proxy token generation issued for this project. 0 = legacy token.
     proxy_token_gen: integer('proxy_token_gen').notNull().default(0),
@@ -1007,6 +1008,7 @@ export const projectCleanupJobs = pgTable(
         | 'proxy-token-rotation'
         | 'artifacts-namespace'
         | 'artifacts-tokens'
+        | 'ai-search-namespace'
       >(),
     payload: jsonb('payload').notNull().$type<Record<string, string>>(),
     attempts: integer('attempts').notNull().default(0),
@@ -1088,6 +1090,7 @@ export const resources = pgTable(
         | 'workflow'
         | 'flagship'
         | 'artifacts'
+        | 'ai-search'
       >(),
     cf_id: text('cf_id').notNull(),
     binding_name: text('binding_name').notNull(),

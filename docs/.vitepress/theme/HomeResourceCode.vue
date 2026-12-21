@@ -33,7 +33,7 @@ export default function Blog({ posts }: Props) {
 import { ai } from 'void/ai';
 
 export const POST = defineHandler(async (c) => {
-  const { question } = await c.req.json();
+  const { question } = await c.req.json<{ question: string }>();
   return ai
     .run('@cf/cloudflare/clef', {
       model: 'clef',

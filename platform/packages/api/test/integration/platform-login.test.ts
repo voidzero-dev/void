@@ -128,7 +128,7 @@ beforeEach(async () => {
         expect(await createCodeChallenge(body.get('code_verifier')!)).toBe(
           authorization.searchParams.get('code_challenge'),
         );
-        expect(body.get('redirect_uri')).toBe(`${origin}/auth/callback`);
+        expect(body.get('redirect_uri')).toBe(env.AUTH_REDIRECT_URI ?? `${origin}/auth/callback`);
         const idToken = await new SignJWT({
           nonce: authorization.searchParams.get('nonce'),
           ...(oidcEmail === undefined ? {} : { email: oidcEmail }),
@@ -156,14 +156,20 @@ beforeEach(async () => {
   );
 });
 
-/** Start a CLI login. A CLI that shows every failure in the terminal also sends `return_errors`. */
-async function start(provider = 'company', options: { returnErrors?: boolean } = {}) {
+/** Start a login with a CLI callback by default. */
+async function start(
+  provider = 'company',
+  options: { redirect?: string; returnErrors?: boolean } = {},
+) {
   const url = new URL('/auth/login', origin);
   url.searchParams.set('provider', provider);
   if (options.returnErrors) {
     url.searchParams.set('return_errors', '1');
   }
-  url.searchParams.set('redirect', 'http://localhost:3456/callback?state=cli-state');
+  url.searchParams.set(
+    'redirect',
+    options.redirect ?? 'http://localhost:3456/callback?state=cli-state',
+  );
   url.searchParams.set('code_challenge', await createCodeChallenge(verifier));
   url.searchParams.set('code_challenge_method', 'S256');
   const response = await app.fetch(new Request(url), env);
@@ -1311,7 +1317,7 @@ describe('configured platform login routes', () => {
     expect(callbackCount).toBe(1);
   });
 
-  describe('a failed login the CLI started', () => {
+  describe('where to show a login failure', () => {
     it('returns a restricted signup to the CLI with its state and the reason', async () => {
       await env.db.update(platformAuthSettings).set({ admission: { mode: 'restricted' } });
 
@@ -1384,6 +1390,24 @@ describe('configured platform login routes', () => {
         state: 'cli-state',
         error: 'signup_restricted',
       });
+    });
+
+    it('shows the signup error in the browser for a local OAuth login', async () => {
+      const previous = env.AUTH_REDIRECT_URI;
+      env.AUTH_REDIRECT_URI = 'http://localhost:8787/auth/callback';
+      try {
+        await env.db.update(platformAuthSettings).set({ admission: { mode: 'restricted' } });
+        const flow = await start('company', {
+          redirect: 'http://localhost:8787/oauth/login/callback?state=oauth-state',
+        });
+        const response = await callback(flow, 'text/html');
+        expect(response.status).toBe(403);
+        expect(await response.text()).toContain(
+          'This identity is not approved to join the platform.',
+        );
+      } finally {
+        env.AUTH_REDIRECT_URI = previous;
+      }
     });
 
     it('keeps the page for a dashboard login', async () => {

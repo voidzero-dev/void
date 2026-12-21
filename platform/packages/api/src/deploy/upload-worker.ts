@@ -96,6 +96,7 @@ import {
 } from './durable-bindings.ts';
 import { assertDeploymentCanProceed } from './guards.ts';
 import { isCfAssetPlainText } from './migrations.ts';
+import { rateLimitUploadBindings } from './rate-limits.ts';
 import {
   DEFAULT_TAIL_SERVICE_NAME,
   CF_RETRY,
@@ -229,6 +230,8 @@ function uploadBinding(binding: WorkerBinding): CloudflareWorkerBinding {
       return { type: 'flagship', name, app_id: field(binding.app_id) };
     case 'artifacts':
       return { type: 'artifacts', name, namespace: field(binding.namespace) };
+    case 'ai_search_namespace':
+      return { type: 'ai_search_namespace', name, namespace: field(binding.namespace) };
     case 'plain_text':
       return { type: 'plain_text', name, text: field(binding.text) };
     case 'service':
@@ -559,6 +562,7 @@ export async function uploadDeploymentWorker(input: {
     ...workerBindings.map((binding) => binding.name),
     ...(manifest.workflows ?? []).map((binding) => binding.bindingName),
     ...(manifest.bindings.versionMetadata ? [manifest.bindings.versionMetadata] : []),
+    ...(manifest.bindings.rateLimits ?? []).map((binding) => binding.name),
   ];
   const shadowedBindings = applicationBindings.filter((name) => secretNames.has(name));
   if (shadowedBindings.length > 0) {
@@ -661,16 +665,14 @@ export async function uploadDeploymentWorker(input: {
     ...(manifest.bindings.versionMetadata
       ? [{ name: manifest.bindings.versionMetadata, type: 'version_metadata' as const }]
       : []),
+    ...rateLimitUploadBindings(projectId, manifest.bindings.rateLimits),
   ];
 
   if (!manifest.compatibilityDate) {
     logger.warn('worker_upload', 'missing_compatibility_date');
   }
   const assetConfig = manifest.assetConfig ?? { not_found_handling: 'none' };
-  const durableObjectMigrations = buildDurableObjectUploadMigrations(
-    manifest.websocket?.migrations,
-    manifest.live?.migrations,
-  );
+  const durableObjectMigrations = buildDurableObjectUploadMigrations(manifest);
   const tailServiceName = context.env.TAIL_SERVICE_NAME ?? DEFAULT_TAIL_SERVICE_NAME;
   const script: CloudflareWorkerScript = {
     mainModule: manifest.workerMain ?? DEFAULT_WORKER_MAIN_MODULE,
