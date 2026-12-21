@@ -149,7 +149,7 @@ function recordLayoutGroups(
   const layoutLoads = [...graph.pagesLoad].filter((id) => !everyPageLoads.has(id));
   // What else loads each module. The browser imports pages outside the layout, their layouts and
   // error pages one by one, and what those import lazily when they ask for it. Each import counts
-  // on its own, so a page doesn't load what it only opens later.
+  // on its own, so a page doesn't load the styles of what it only opens later.
   const loadedBy = new Map(layoutLoads.map((id): [string, Array<number>] => [id, []]));
   const outside = (context.getModuleInfo(client)?.dynamicallyImportedIds ?? []).filter(
     (id) => !insideRootLayout.has(id),
@@ -171,7 +171,8 @@ function recordLayoutGroups(
   // A script brings along the stylesheets it imports. Those scripts only share a file with
   // scripts that the same imports load, so no page gets a stylesheet it doesn't import. The rest
   // go in one file, or two with those no page needs right away: keeping each combination of pages
-  // apart would bring back the many small files.
+  // apart would bring back the many small files. So a page can download a script early that it only
+  // opens later, when another page needs it right away. It doesn't run until something imports it.
   const bringsStyles = new Set<string>();
   const importers = layoutLoads.filter((id) => isStylesheet(id) && loadersOf(id).length > 0);
   for (const id of importers) {
@@ -194,10 +195,9 @@ function recordLayoutGroups(
 
   // Stylesheets apply in the order their files load. A file only holds stylesheets that follow one
   // another in the layout and everywhere outside it that loads them, so each keeps its own order.
-  const followers = [...graph.styleOrders.values()].map((styles) => {
-    const shared = styles.filter((id) => loadedBy.has(id));
-    return new Map(shared.map((id, index) => [id, shared[index + 1]]));
-  });
+  const followers = [...graph.styleOrders.values()].map(
+    (styles) => new Map(styles.map((id, index) => [id, styles[index + 1]])),
+  );
   let styleFile = 0;
   let previous = '';
   for (const id of layoutLoads) {

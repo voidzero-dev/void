@@ -321,6 +321,40 @@ globalThis.openLater = [
     }
   }, 240_000);
 
+  // The layout imports `first` and `third` next to each other, but `account` has `second` between
+  // them, which the layout doesn't use.
+  it('keeps the order of a stylesheet that only pages outside the root layout share', async () => {
+    const root = await createFixture(app);
+    try {
+      const page = (names: Array<string>, layout?: string) =>
+        app.component(
+          `${names.map((name) => `import '../src/${name}.css';`).join('\n')}\nconst text = 'page';`,
+          layout,
+        );
+      await writeFiles(root, {
+        ...Object.fromEntries(
+          ['first', 'second', 'third'].map((name) => [
+            `src/${name}.css`,
+            `.card { --marker-${name}: 1; }\n`,
+          ]),
+        ),
+        [`pages/layout.${app.extension}`]: page(['first', 'third']),
+        [`pages/account.${app.extension}`]: page(['first', 'second', 'third'], 'false'),
+        [`pages/signup.${app.extension}`]: page(['second'], 'false'),
+      });
+      const out = await build(root);
+      const order = async (name: string) => {
+        const { styles } = await out.page(name);
+        return styleMarkers((await Promise.all(styles.map(out.text))).join('\n'));
+      };
+      expect(await order('account')).toEqual(['first', 'second', 'third']);
+      expect(await order('signup')).toEqual(['second']);
+      expect(await order('index')).toEqual(['first', 'third']);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 240_000);
+
   // The pages share a component and a stylesheet the root layout doesn't use, so each gets a file
   // of its own. A page imports its own stylesheet last to override them.
   it("links a page's own styles after the shared ones it imports", async () => {
