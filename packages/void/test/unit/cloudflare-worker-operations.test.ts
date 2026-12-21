@@ -375,7 +375,10 @@ describe('uploads', () => {
           types.set(hash, (file as File).type);
         }
       }
-      expect(types.get(manifest['/style.css'].hash)).toBe('text/css');
+      expect(types.get(manifest['/index.html'].hash)).toBe('text/html; charset=utf-8');
+      expect(types.get(manifest['/style.css'].hash)).toBe('text/css; charset=utf-8');
+      expect(types.get(manifest['/module.js'].hash)).toBe('text/javascript; charset=utf-8');
+      expect(types.get(manifest['/image.png'].hash)).toBe('image/png');
       expect(types.get(manifest['/opaque.unknown'].hash)).toBe('application/null');
     } finally {
       await prepared.dispose();
@@ -685,14 +688,19 @@ describe('uploads', () => {
     }
 
     it('creates a missing index and its metadata indexes before the upload', async () => {
-      const sent = await upload(settings, ({ method }) =>
-        method === 'GET'
-          ? cloudflareApiFailure(404, 3000, 'vectorize.index.not_found')
-          : { mutationId: 'm' },
-      );
+      let created: unknown;
+      const sent = await upload(settings, ({ method, path, json }) => {
+        if (method === 'POST') {
+          created ??= json;
+          return { mutationId: 'm' };
+        }
+        if (path.endsWith('/list')) {
+          return { metadataIndexes: [] };
+        }
+        return created ?? cloudflareApiFailure(404, 3000, 'vectorize.index.not_found');
+      });
       expect(sent).toMatchObject({ status: 0 });
-      expect(sent.asked).toEqual([
-        ['GET', '/products', undefined],
+      expect(sent.asked.filter(([method]) => method === 'POST')).toEqual([
         ['POST', '', { name: 'products', config: { dimensions: 768, metric: 'cosine' } }],
         [
           'POST',

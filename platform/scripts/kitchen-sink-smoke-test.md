@@ -22,7 +22,20 @@ SMOKE_URL=https://kitchen-sink.apps.example.com oxnode platform/scripts/kitchen-
 
 Use an app whose data can be deleted. The script has no default destination. If Cloudflare Access protects the app, supply that application's `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET` from your secret manager.
 
-The hosted staging CI workflow initializes missing server values before deploying its existing `kitchen-sink` project at `https://api.staging.void.cloud`. This is CI fixture setup: it sets `APP_NAME` to `Kitchen Sink`, `API_URL` to `https://api.example.com`, and generates a random `SECRET_KEY` only when absent. It validates new values against `env.ts`, preserves configured secrets, and uses the workflow's existing staging credentials. It never reads a local `.env` or prints values. Smoke jobs are serialized; avoid editing these fixture secrets manually during setup because the secret API uses an upsert after listing names.
+## Hosted staging
+
+As the owner of the staging `kitchen-sink` project, run these commands in a fresh directory with `VOID_TOKEN` and `VOID_API_URL` unset.
+
+```sh
+void connect api.staging.void.cloud
+void project token create --project kitchen-sink --name staging-smoke --expires-in 90
+```
+
+Save only the printed `VOID_TOKEN` value as `VOID_KITCHEN_SINK_TOKEN_STAGING` in GitHub’s **Staging** environment. Replace it before the 90-day expiry. To rotate without interrupting CI, create a replacement, update the secret, verify the smoke test and revoke the old credential. Leave `VOID_TOKEN_STAGING` for the separate security audit.
+
+The deploy checks `env.ts` against the names of stored secrets. The project token cannot write them. If any are missing, use `void secret put <NAME> --project kitchen-sink` while signed in to staging. Set `APP_NAME` to `Kitchen Sink`, `API_URL` to `https://api.example.com` and `SECRET_KEY` to a fresh random value. Preserve any existing values.
+
+For bulk setup, run `node platform/scripts/kitchen-sink-staging-env.ts` from the repository root with `VOID_API_URL` and `VOID_ACCESS_ORIGIN` set to `https://api.staging.void.cloud`, a staging login with permission to configure the project in `VOID_TOKEN`, and the staging Access credentials in `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET`. The script validates and sets only missing values. Avoid concurrent edits during setup.
 
 Setup failures report the operation and HTTP status when available, without printing API response bodies or secret values.
 If the API confirms a value was stored but updating the old worker failed, setup verifies the stored name and continues without retrying the write. The following deployment applies all stored values and must pass the smoke tests. Other errors, or a missing stored name, still fail setup.

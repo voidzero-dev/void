@@ -95,7 +95,7 @@ Removing an entry from `void.config.ts` doesn't delete its index.
 
 ## Development {#development}
 
-Cloudflare has no local version. The dev server connects to the index in your own Cloudflare account, so it needs a login and an index that exists. In [tests](./testing.md), calling the binding throws.
+Cloudflare has no local version. The dev server connects to the index in your own Cloudflare account, so it needs a login and an index that exists. In [tests](./testing.md) and while [prerendering pages](./edge/prerendering.md), calling the binding throws. Query it in a route or in a page that isn't prerendered.
 
 ## Deployment {#deployment}
 

@@ -1,5 +1,6 @@
 import type {
   EncodedRoutePathMap,
+  PageQueryInput,
   PageQueryMap,
   RewriteSourceUrlMap,
   RoutePathMap,
@@ -185,9 +186,20 @@ type RouteQueryOptions<P, Options = RouteQueryOptionsForPath<P>> = [
     ? { query?: undefined }
     : { query: never };
 
+type RequiredQueryKeys<T> = {
+  [K in keyof T]-?: Record<never, never> extends Pick<T, K> ? never : K;
+}[keyof T];
+// Keep required keys as never so a variable or spread cannot supply them as defaults.
+type OptionalQueryKeys<T> = Exclude<keyof T, RequiredQueryKeys<T>>;
+type QueryDefaultsOf<T> = [OptionalQueryKeys<T>] extends [never]
+  ? undefined
+  : { [K in keyof T]?: Record<never, never> extends Pick<T, K> ? T[K] : never };
+
 export type RouteOptions<P extends RoutePath> = {
   hash?: string | undefined;
   query?: RouteQueryOptionsForPath<P>['query'] | undefined;
+  /** Keys the schema lets you omit, whose value equals the given default and stays out of the URL. */
+  queryDefaults?: QueryDefaultsOf<PageQueryInput<P>> | undefined;
 } & RouteQueryOptions<P> &
   ([RoutePathMap[P]] extends [never]
     ? { params?: undefined }
@@ -211,6 +223,7 @@ export type RouteUrlInput = Href | URL | RouteDestination;
 type UrlOptions = {
   params?: Record<string, string | number>;
   query?: RouteQuery;
+  queryDefaults?: RouteQuery;
   hash?: string;
 };
 
@@ -234,6 +247,28 @@ export function toUrlString(value: string | URL | ({ pathname: string } & UrlOpt
   return buildRouteUrl(value.pathname, value);
 }
 
+function serializedQueryValues(value: RouteQueryValue | ReadonlyArray<RouteQueryValue>) {
+  const values = Array.isArray(value) ? value : [value];
+  const serialized: Array<string> = [];
+  for (const item of values) {
+    if (item !== null && item !== undefined) {
+      serialized.push(String(item));
+    }
+  }
+  return serialized;
+}
+
+function matchesQueryDefault(
+  value: RouteQueryValue | ReadonlyArray<RouteQueryValue>,
+  defaultValue: RouteQueryValue | ReadonlyArray<RouteQueryValue>,
+): boolean {
+  const values = serializedQueryValues(value);
+  const defaults = serializedQueryValues(defaultValue);
+  return (
+    values.length === defaults.length && values.every((item, index) => item === defaults[index])
+  );
+}
+
 function buildRouteUrl(path: string, options?: UrlOptions): BuiltRouteUrl {
   const params = Object.fromEntries(
     Object.entries(options?.params ?? {}).map(([name, value]) => {
@@ -249,12 +284,22 @@ function buildRouteUrl(path: string, options?: UrlOptions): BuiltRouteUrl {
   const url = new URL('https://void.invalid');
   url.pathname = interpolateRouteParams(path, params, true);
 
-  for (const [key, value] of Object.entries(options?.query ?? {})) {
-    const values = Array.isArray(value) ? value : [value];
-    for (const item of values) {
-      if (item !== null && item !== undefined) {
-        url.searchParams.append(key, String(item));
-      }
+  const query = options?.query as unknown;
+  if (typeof query === 'function') {
+    throw new TypeError(
+      'Query updater functions are only supported by router.visit() destinations.',
+    );
+  }
+  for (const [key, value] of Object.entries((query ?? {}) as RouteQuery)) {
+    if (
+      options?.queryDefaults &&
+      Object.hasOwn(options.queryDefaults, key) &&
+      matchesQueryDefault(value, options.queryDefaults[key])
+    ) {
+      continue;
+    }
+    for (const item of serializedQueryValues(value)) {
+      url.searchParams.append(key, item);
     }
   }
   if (options?.hash) {

@@ -1392,7 +1392,7 @@ describe('routingPlugin native asset Worker bypass', () => {
     return root;
   }
 
-  function clientBundle(): Record<string, unknown> {
+  function clientBundle() {
     return {
       [CHUNK]: { type: 'chunk', fileName: CHUNK, immutable: true },
       '.vite/manifest.json': {
@@ -1430,11 +1430,16 @@ describe('routingPlugin native asset Worker bypass', () => {
         build: { manifest: true, outDir: 'dist/client', assetsDir: 'assets', copyPublicDir },
       },
     };
+    const bundle = clientBundle();
     (getHookHandler(plugin.generateBundle) as (...args: Array<unknown>) => void).call(
       { environment },
       {},
-      clientBundle(),
+      bundle,
     );
+    const dir = join(root, 'dist/client');
+    await mkdir(join(dir, '.vite'), { recursive: true });
+    await writeFile(join(dir, '.vite/manifest.json'), bundle['.vite/manifest.json'].source);
+    await writeFile(join(dir, CHUNK), 'export {};');
     const assets = { run_worker_first: ['/**'], not_found_handling: 'none' as const };
     plugin.api.finalizeCloudflareAssets(normalizePath(join(root, 'dist/client')), 'assets', assets);
     return assets.run_worker_first;
@@ -1449,6 +1454,16 @@ describe('routingPlugin native asset Worker bypass', () => {
     expect(headers.split('\n')[0]).toBe(GENERATED_ASSET_HEADERS_MARKER);
     expect(headers).toContain(`/${CHUNK}\n  Cache-Control: public, max-age=31536000, immutable\n`);
   });
+
+  it.each(['/_headers', '/assets/*.js'])(
+    'keeps chunks on the Worker when .assetsignore excludes %s',
+    async (pattern) => {
+      const root = await createBuildRoot();
+      await writeFile(join(root, 'dist/client/.assetsignore'), pattern);
+      expect(await runClientBuild(root)).toEqual(['/**']);
+      expect(await pathExists(headersPath(root))).toBe(false);
+    },
+  );
 
   it('only bypasses public files copied in the current build', async () => {
     const root = await createBuildRoot();
@@ -1587,6 +1602,12 @@ describe('routingPlugin native asset Worker bypass', () => {
       async (root) => {
         await mkdir(join(root, 'public'));
         await writeFile(join(root, 'public', '_redirects'), '');
+      },
+    ],
+    [
+      'a _redirects file added during the build',
+      async (root) => {
+        await writeFile(join(root, 'dist/client/_redirects'), '/assets/* /new/:splat 302');
       },
     ],
     [

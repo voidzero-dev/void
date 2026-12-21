@@ -152,11 +152,12 @@ routeUrl('/users/[id]', {
 // /users/42?tab=activity#details
 ```
 
-| Option   | Type                | Description                                                                        |
-| -------- | ------------------- | ---------------------------------------------------------------------------------- |
-| `params` | Route-specific      | Required for dynamic routes. Each parameter accepts a `string` or `number`.        |
-| `query`  | `PageQueryInput<P>` | Query parameters. Arrays become repeated keys; `null` and `undefined` are omitted. |
-| `hash`   | `string`            | URL fragment, such as `'details'` or `'#details'`.                                 |
+| Option          | Type                              | Description                                                                                                           |
+| --------------- | --------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `params`        | Route-specific                    | Required for dynamic routes. Each parameter accepts a `string` or `number`.                                           |
+| `query`         | `PageQueryInput<P>`               | Query parameters. Arrays become repeated keys; `null` and `undefined` are omitted.                                    |
+| `queryDefaults` | Optional `PageQueryInput<P>` keys | Keys the schema lets you omit. A value equal to its given default stays out of the URL. Pass the defaults explicitly. |
+| `hash`          | `string`                          | URL fragment, such as `'details'` or `'#details'`.                                                                    |
 
 Static routes accept optional `query` and `hash` options. Pass raw parameter values for URL encoding. Catch-all parameters preserve `/` separators between segments. Invalid or missing path parameters throw a `TypeError`.
 
@@ -168,24 +169,24 @@ Use the returned [`RouteUrl`](#route-types) with `Link`, `<a>`, and `c.redirect(
 
 Import these types from `void/routes`:
 
-| Type                  | Description                                                                                       |
-| --------------------- | ------------------------------------------------------------------------------------------------- |
-| `RoutePathMap`        | Generated map of page, HTTP, and WebSocket route patterns to their parameter names.               |
-| `RoutePath`           | Union of the known route patterns in `RoutePathMap`.                                              |
-| `MiddlewarePaths`     | Nonempty array of [path patterns for global middleware](#middlewarepaths).                        |
-| `PagePathMap`         | Generated map of page patterns to their parameter names.                                          |
-| `PagePath`            | Union of the page patterns in `PagePathMap`; accepted by `useParams()`.                           |
-| `PageParams<P>`       | The params page `P` receives, such as `{ id: string }` for `/users/[id]`.                         |
-| `PageQueryMap`        | Generated map of page patterns to a loader's query schema input and output types.                 |
-| `PageQueryInput<P>`   | Query values a link to page `P` accepts; `RouteQuery` when the page has no query schema.          |
-| `PageQuery<P>`        | Query values page `P` reads: validated ones when it sets `exposeQuery`, else the query strings.   |
-| `RouteOptions<P>`     | Options for a route pattern `P`, including its required `params`, optional `query`, and `hash`.   |
-| `RouteDestination<P>` | `{ pathname: P }` with `RouteOptions<P>`. Defaults to all known routes when `P` is omitted.       |
-| `RouteUrl`            | The URL of one of your routes, returned by `routeUrl()`. `string` unless `typedRoutes` is on.     |
-| `Href`                | A `RouteUrl`, a same-page query or hash, or an external URL. `string` unless `typedRoutes` is on. |
-| `RouteUrlInput`       | `Href`, `URL`, or `RouteDestination`; accepted by router navigation methods and `c.redirect()`.   |
-| `RouteQuery`          | Query keys mapped to `RouteQueryValue` or readonly arrays of those values.                        |
-| `RouteQueryValue`     | `string`, `number`, `boolean`, `null`, or `undefined`.                                            |
+| Type                  | Description                                                                                                      |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `RoutePathMap`        | Generated map of page, HTTP, and WebSocket route patterns to their parameter names.                              |
+| `RoutePath`           | Union of the known route patterns in `RoutePathMap`.                                                             |
+| `MiddlewarePaths`     | Nonempty array of [path patterns for global middleware](#middlewarepaths).                                       |
+| `PagePathMap`         | Generated map of page patterns to their parameter names.                                                         |
+| `PagePath`            | Union of the page patterns in `PagePathMap`; accepted by `useParams()`.                                          |
+| `PageParams<P>`       | The params page `P` receives, such as `{ id: string }` for `/users/[id]`.                                        |
+| `PageQueryMap`        | Generated map of page patterns to a loader's query schema input and output types.                                |
+| `PageQueryInput<P>`   | Query values a link to page `P` accepts; `RouteQuery` when the page has no query schema.                         |
+| `PageQuery<P>`        | Query values page `P` reads: validated ones when it sets `exposeQuery`, else the query strings.                  |
+| `RouteOptions<P>`     | Options for a route pattern `P`, including its required `params`, optional `query`, `queryDefaults`, and `hash`. |
+| `RouteDestination<P>` | `{ pathname: P }` with `RouteOptions<P>`. Defaults to all known routes when `P` is omitted.                      |
+| `RouteUrl`            | The URL of one of your routes, returned by `routeUrl()`. `string` unless `typedRoutes` is on.                    |
+| `Href`                | A `RouteUrl`, a same-page query or hash, or an external URL. `string` unless `typedRoutes` is on.                |
+| `RouteUrlInput`       | `Href`, `URL`, or `RouteDestination`; accepted by router navigation methods and `c.redirect()`.                  |
+| `RouteQuery`          | Query keys mapped to `RouteQueryValue` or readonly arrays of those values.                                       |
+| `RouteQueryValue`     | `string`, `number`, `boolean`, `null`, or `undefined`.                                                           |
 
 Annotate a dynamic page's `getPrerenderPaths()` as `Promise<PageParams<P>[]>` so TypeScript checks those param names. See [Prerender paths](../../guide/type-safety.md#prerender-paths).
 

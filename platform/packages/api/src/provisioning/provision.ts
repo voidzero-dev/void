@@ -1,16 +1,27 @@
-import { isCloudflareAlreadyExists } from '@void/deploy-cloudflare/api';
+import {
+  isCloudflareAlreadyExists,
+  isDefinitiveCloudflareRefusal,
+} from '@void/deploy-cloudflare/api';
 import { createDeployIntent, isR2LocationHint } from '@void/deploy-core';
 import { ACCESS_IDENTITY_BINDING } from '@void/edge';
 import { ACCESS_IDENTITY_DISPATCH_STRIPS } from '@void/edge/void-header-strip';
+import { eq } from 'drizzle-orm';
 import { getProjectResources, createResource } from '../db.ts';
 import type { Db } from '../db.ts';
+import { projects, resources } from '../schema.ts';
 import type { DeployManifest, Resource } from '../types.ts';
 import { ensureHyperdriveCachingDisabled } from './cloudflare-api.ts';
 import type { PipelineStorageKey } from './pipelines.ts';
-import { RESOURCE_DRIVERS } from './resource-drivers.ts';
+import {
+  projectResourceName,
+  RESERVED_RESOURCE_DRIVERS,
+  RESOURCE_DRIVERS,
+} from './resource-drivers.ts';
 import type {
   EnsuredDeployResources,
   EnsuredResourceKind,
+  ReservedDeployResources,
+  ReservedResourceKind,
   ResourceProvisioning,
 } from './resource-drivers.ts';
 
@@ -101,6 +112,10 @@ export async function provisionBindings(
   let bucket: Promise<WorkerBinding> | undefined;
 
   for (const resource of plan.resources) {
+    if (resource.type === 'ai-search' || resource.type === 'vectorize') {
+      tasks.push(ensureReservedResource(db, provisioning, existing, resource.type, resource));
+      continue;
+    }
     // The database endpoint provisions Hyperdrive (`void db set-url`); a deploy only binds it.
     if (resource.type === 'hyperdrive') {
       const found = existing.find(
@@ -236,6 +251,73 @@ export async function provisionBindings(
   return bindings;
 }
 
+/**
+ * Saves the row of a resource named after the project before Cloudflare can create it. Teardown and
+ * the next deploy can then find it even if the create reply never arrives.
+ */
+async function ensureReservedResource<Kind extends ReservedResourceKind>(
+  db: Db,
+  provisioning: ResourceProvisioning,
+  existing: ReadonlyArray<Resource>,
+  kind: Kind,
+  resource: ReservedDeployResources[Kind],
+): Promise<WorkerBinding> {
+  const driver = RESERVED_RESOURCE_DRIVERS[kind];
+  const { projectId } = provisioning;
+  const rowName = driver.rowName(resource);
+  const found = existing.find((row) => row.type === kind && row.binding_name === rowName);
+  const row =
+    found ??
+    (await createResource(
+      db,
+      projectId,
+      kind,
+      driver.cloudflareName(projectId, resource),
+      rowName,
+    ));
+
+  if (row.metadata.ready !== true) {
+    // Serialize the first create with project deletion. A lost commit leaves either a ready
+    // row or a reservation that the next deploy checks before trying to create again.
+    const refusal = await db.transaction(async (tx) => {
+      const [project] = await tx
+        .select({ status: projects.status })
+        .from(projects)
+        .where(eq(projects.id, projectId))
+        .for('share');
+      if (project?.status !== 'active') {
+        throw new Error('Deployment canceled.');
+      }
+      // The lost create may have taken the account's last slot, so look before trying again.
+      if (!found || !(await driver.exists(provisioning, row.cf_id))) {
+        try {
+          await driver.create(provisioning, row.cf_id, resource);
+        } catch (error) {
+          // Only a definitive refusal of the first attempt proves there is nothing to clean up.
+          if (
+            !found &&
+            error instanceof Error &&
+            (isDefinitiveCloudflareRefusal(error) || isDefinitiveCloudflareRefusal(error.cause))
+          ) {
+            await tx.delete(resources).where(eq(resources.id, row.id));
+            return error;
+          }
+          throw error;
+        }
+      }
+      await tx
+        .update(resources)
+        .set({ metadata: { ...row.metadata, ready: true } })
+        .where(eq(resources.id, row.id));
+    });
+    if (refusal) {
+      throw refusal;
+    }
+  }
+  await driver.reconcile?.(provisioning, row.cf_id, resource);
+  return driver.binding(row, resource);
+}
+
 async function ensureResource<Kind extends EnsuredResourceKind>(
   db: Db,
   provisioning: ResourceProvisioning,
@@ -246,8 +328,7 @@ async function ensureResource<Kind extends EnsuredResourceKind>(
   const driver = RESOURCE_DRIVERS[kind];
   const { projectId } = provisioning;
   const bindingName = driver.rowName(resource);
-  // Normalize: R2 bucket names only allow lowercase alphanumeric + hyphens
-  const resourceName = `${projectId}-${bindingName}`.toLowerCase().replaceAll('_', '-');
+  const resourceName = projectResourceName(projectId, bindingName);
 
   const found = existing.find((r) => r.type === kind && r.binding_name === bindingName);
   if (found) {

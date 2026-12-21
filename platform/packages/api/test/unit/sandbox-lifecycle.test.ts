@@ -492,6 +492,15 @@ export function stubbed(Base, envFor = (env) => env) {
       return snapshot;
     }
     async check() { await this.alarm(); return this.invoke('running', []); }
+    async checkAt(time) {
+      const now = Date.now;
+      try {
+        Date.now = () => time;
+        return await this.check();
+      } finally {
+        Date.now = now;
+      }
+    }
     async idle() {
       // The alarm stops a sandbox only once its inactivity timeout has passed,
       // and the Workers clock only moves across I/O: let that time pass first.
@@ -563,12 +572,15 @@ export async function handle(request, env) {
     const exit = process.exitCode.catch(() => {});
     // The wait holds the sandbox past its timeout, across an alarm.
     await wait(150);
-    await probe.check();
+    // A slow Durable Object restart can itself take longer than the idle timeout.
+    // Run the second alarm just after the first, before a new idle period can expire.
+    const heartbeat = Date.now();
+    await probe.checkAt(heartbeat);
     await probe.restart().catch(() => {});
     void exit;
     // A native stub that saw the restart is broken; a new one reaches the new object.
     const after = env.__VOID_SANDBOX ? probe : env.SANDBOX.getByName(id);
-    return Response.json(await after.check());
+    return Response.json(await after.checkAt(heartbeat + 1));
   }
   if (route === 'waiting') {
     const sandbox = await getSandbox(id, { inactivityTimeoutMs: 50 });
@@ -753,6 +765,7 @@ export class Managed extends stubbed(SandboxController, (env) => ({
 export class SandboxService extends Service {
   constructor(ctx, env) { super(ctx, { ...env, __VOID_SANDBOX_CONTROL: control }); }
   check(id) { return this.env.SANDBOX.getByName(id).check(); }
+  checkAt(id, time) { return this.env.SANDBOX.getByName(id).checkAt(time); }
   idle(id) { return this.env.SANDBOX.getByName(id).idle(); }
   record(id) { return this.env.SANDBOX.getByName(id).record(); }
   counts(id) { return this.env.SANDBOX.getByName(id).counts(); }

@@ -170,7 +170,14 @@ export function buildPrerenderBindings(input: PrerenderBindingsInput): Prerender
 
 type PrerenderMiniflareOptions = Pick<
   V4WorkerOptionsShape,
-  'd1Databases' | 'kvNamespaces' | 'r2Buckets' | 'browserRendering' | 'unsafeBindings'
+  | 'd1Databases'
+  | 'kvNamespaces'
+  | 'r2Buckets'
+  | 'browserRendering'
+  | 'analyticsEngineDatasets'
+  | 'workerLoaders'
+  | 'vectorize'
+  | 'unsafeBindings'
 > & {
   modules: Array<PrerenderWorkerModule>;
   modulesRoot: string;
@@ -205,6 +212,9 @@ async function createCloudflarePrerenderRunner(options: {
     r2_buckets?: Array<{ binding: string; bucket_name: string }>;
     browser?: { binding?: string };
     ratelimits?: Array<{ name: string }>;
+    analytics_engine_datasets?: Array<{ binding: string; dataset?: string }>;
+    worker_loaders?: Array<{ binding: string }>;
+    vectorize?: Array<{ binding: string; index_name: string }>;
   };
   const wranglerCompat = ensureWranglerCompat(root, readConfig(root), workerDir);
   const workerMain = wranglerConfig.main ?? 'index.js';
@@ -316,6 +326,27 @@ async function createCloudflarePrerenderRunner(options: {
     const plugin = { name: prerenderRateLimitPlugin, package: fileURLToPath(prerenderRenderUrl) };
     const bindingOptions = { type: prerenderRateLimitPlugin, plugin, options: {} };
     mfOptions.unsafeBindings = rateLimits.map(({ name }) => ({ name, ...bindingOptions }));
+  }
+
+  // Accepts writes and drops them, as in `vp dev`.
+  const datasets = wranglerConfig.analytics_engine_datasets;
+  if (Array.isArray(datasets) && datasets.length > 0) {
+    mfOptions.analyticsEngineDatasets = Object.fromEntries(
+      datasets.map(({ binding, dataset = binding }) => [binding, { dataset }]),
+    );
+  }
+
+  const workerLoaders = wranglerConfig.worker_loaders;
+  if (Array.isArray(workerLoaders) && workerLoaders.length > 0) {
+    mfOptions.workerLoaders = Object.fromEntries(workerLoaders.map(({ binding }) => [binding, {}]));
+  }
+
+  // Has no local version. Calling it throws an error that names the binding.
+  const indexes = wranglerConfig.vectorize;
+  if (Array.isArray(indexes) && indexes.length > 0) {
+    mfOptions.vectorize = Object.fromEntries(
+      indexes.map(({ binding, index_name }) => [binding, { index_name }]),
+    );
   }
 
   // Local Chromium, as in `vp dev` and `vp preview`, so pages can render images.

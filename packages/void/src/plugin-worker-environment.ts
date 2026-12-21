@@ -8,12 +8,15 @@ import { ensureWranglerCompat } from './cli/wrangler.ts';
 import type { WranglerCompat } from './cli/wrangler.ts';
 import { isNodeTarget } from './config.ts';
 import type { DatabaseDialect, readConfig } from './config.ts';
+import { VIRTUAL_DB_ID, VIRTUAL_SCHEMA_DB_ID } from './plugin-drizzle.ts';
 
 const CLOUDFLARE_BUILTIN_IMPORT = /^cloudflare:/;
 
 const SANDBOX_SDK_IMPORT = '@cloudflare/sandbox';
 
 const SANDBOX_SDK_IMPORT_FILTER = /^@cloudflare\/sandbox$/;
+
+const HONO_COMPRESSION_PLUGIN_NAME = 'void:hono-compression';
 
 export const DEFAULT_WORKER_ENVIRONMENT_NAME = 'void_worker';
 
@@ -83,7 +86,7 @@ export function createBareVoidRedirectPlugin(): Plugin {
 export function createHonoCompressionPlugin(): Plugin {
   const prefix = '\0void:hono-compress:';
   const redirect = {
-    name: 'void:hono-compression',
+    name: HONO_COMPRESSION_PLUGIN_NAME,
     resolveId: {
       order: 'pre',
       filter: { id: /^hono\/compress$/ },
@@ -405,8 +408,38 @@ const DATABASE_SCHEMA_DEPS: Record<DatabaseDialect, Array<string>> = {
   mysql: ['void > drizzle-orm/mysql-core'],
 };
 
+const D1_CLIENT_DEPS = ['void > drizzle-orm', 'void > drizzle-orm/d1'];
+
+// Optimizing the Drizzle validator keeps its optional Zod peer off the first request's source path.
+function canPrebundleDrizzleZod(): boolean {
+  try {
+    import.meta.resolve('zod');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// Void's auth runtime and the generated `.void/better-auth-db.ts`.
+const AUTH_DEPS = [
+  'void > better-auth',
+  'void > better-auth/api',
+  'void > better-auth/adapters/drizzle',
+  'void > better-auth/cookies',
+  'void > better-auth/db',
+  // This entry shares OAuth state with better-auth/api. A package-relative include keeps
+  // filesystem paths with glob characters out of Vite's include list.
+  'void > better-auth > ./dist/api/state/oauth.mjs',
+];
+
+const BETTER_AUTH_IMPORT = /^better-auth(?:$|\/)/;
+const BETTER_AUTH_FILE = /[\\/]node_modules[\\/]better-auth[\\/]/i;
+const DRIZZLE_FILE = /[\\/]node_modules[\\/]drizzle-orm[\\/]/i;
+
 /** The parts of Void's runtime that an app loads beyond the routing runtime. */
 export type WorkerRuntimeFeatures = {
+  /** Void-managed Better Auth. */
+  auth: boolean;
   /** Auth, void/live or a WebSocket route. */
   authContext: boolean;
   database: boolean;
@@ -449,18 +482,22 @@ export function createServerRuntimeOptimizerPlugin(
   readCompat: () => WranglerCompat,
   ssrEntry: string | null = null,
   nativeWorker?: { root: string; scan: () => Promise<Array<string>> },
-  readFeatures: () => WorkerRuntimeFeatures = () => ({ authContext: false, database: false }),
+  readFeatures: () => WorkerRuntimeFeatures = () => ({
+    auth: false,
+    authContext: false,
+    database: false,
+  }),
 ): Plugin {
   let workerdNodeBuiltins: Promise<Set<string>> | undefined;
-  let scanNativeWorker = false;
+  let isDev = false;
   let hasExplicitWorkerEntries = false;
   const serverRuntimeOptimizerPlugin: Plugin = {
     name: 'void:server-runtime-optimizer',
     config: {
       order: 'pre',
       handler(config, { command, isPreview }) {
-        scanNativeWorker = nativeWorker !== undefined && command === 'serve' && !isPreview;
-        if (!scanNativeWorker) {
+        isDev = command === 'serve' && !isPreview;
+        if (!isDev || !nativeWorker) {
           return;
         }
         const optimizer = config.environments?.[DEFAULT_WORKER_ENVIRONMENT_NAME]?.optimizeDeps;
@@ -483,7 +520,7 @@ export function createServerRuntimeOptimizerPlugin(
         return { optimizeDeps: { exclude: ['void'] } };
       }
       const entries = ssrEntry ? [ssrEntry] : [];
-      if (name === DEFAULT_WORKER_ENVIRONMENT_NAME && scanNativeWorker && nativeWorker) {
+      if (name === DEFAULT_WORKER_ENVIRONMENT_NAME && isDev && nativeWorker) {
         const optimizer = (environment.optimizeDeps ??= {});
         const generatedEntry = join(nativeWorker.root, '.void/entry.ts');
         const configured = optimizer.entries ?? generatedEntry;
@@ -497,11 +534,8 @@ export function createServerRuntimeOptimizerPlugin(
       const features = readFeatures();
       return {
         optimizeDeps: {
-          // `better-auth` keeps OAuth request state on a module-local ref. Prebundling an app
-          // import of `better-auth/api` while this excluded package loads `better-auth` from
-          // source gives the dev worker two copies, so `getOAuthState()` misses the state the
-          // runtime set. A production build already bundles one copy.
-          exclude: ['void', 'better-auth'],
+          exclude:
+            isDev && name === DEFAULT_WORKER_ENVIRONMENT_NAME ? ['void'] : ['void', 'better-auth'],
           // The Worker reaches the SSR entry through generated modules, which the dependency
           // scan cannot follow. Unscanned, the entry's dependencies are found during the first
           // request, and the Worker reloads once they are prebundled.
@@ -523,6 +557,69 @@ export function createServerRuntimeOptimizerPlugin(
         },
       };
     },
+    applyToEnvironment({ name, config }) {
+      if (
+        !isDev ||
+        name !== DEFAULT_WORKER_ENVIRONMENT_NAME ||
+        config.consumer === 'client' ||
+        !config.resolve.conditions.includes('workerd')
+      ) {
+        return true;
+      }
+      // Vite creates the optimizer after applying environment plugins, so this reads the final exclusions.
+      const features = readFeatures();
+      const optimizer = config.optimizeDeps;
+      const { external, plugins } = optimizer.rolldownOptions ?? {};
+      const hasCustomOptimizer =
+        (Array.isArray(external) ? external.length > 0 : external !== undefined) ||
+        [plugins]
+          .flat()
+          .some(
+            (plugin) =>
+              plugin &&
+              !(
+                'name' in plugin &&
+                (plugin.name === 'builtin:esm-external-require' ||
+                  plugin.name === HONO_COMPRESSION_PLUGIN_NAME)
+              ),
+          );
+      const includes = (optimizer.include ??= []);
+      if (
+        features.database &&
+        dialect === 'sqlite' &&
+        !hasCustomOptimizer &&
+        !optimizer.exclude?.some((id) => id === 'drizzle-orm' || id.startsWith('drizzle-orm/'))
+      ) {
+        includes.push(...D1_CLIENT_DEPS);
+      }
+      // Void and app imports share Better Auth's module-local OAuth state. Optimized chunks
+      // resolve external imports from Vite's cache directory. The source fallback resolves
+      // them from Better Auth's installation.
+      if (
+        !features.auth ||
+        optimizer.noDiscovery ||
+        config.resolve.preserveSymlinks ||
+        hasCustomOptimizer ||
+        optimizer.exclude?.some(
+          (id) =>
+            id !== 'void' &&
+            !id.startsWith('void/') &&
+            !id.startsWith('@void/') &&
+            !NODE_BUILTIN.test(id) &&
+            // Cloudflare also excludes Node's legacy stream internals.
+            !/^_stream_(?:duplex|passthrough|readable|transform|wrap|writable)$/.test(id) &&
+            !PROTOCOL_IMPORT.test(id),
+        )
+      ) {
+        (optimizer.exclude ??= []).push('better-auth');
+        return true;
+      }
+      includes.push(...AUTH_DEPS);
+      if (canPrebundleDrizzleZod()) {
+        includes.push('void > drizzle-zod');
+      }
+      return true;
+    },
     // A build bundles void/db's driver, which is CommonJS. The Cloudflare plugin turns its requires
     // of Node built-ins that workerd provides into imports with rolldown's esmExternalRequirePlugin,
     // but rolldown skips that plugin unless the Vite copy running the build made it. pnpm installs
@@ -530,10 +627,66 @@ export function createServerRuntimeOptimizerPlugin(
     // imports, and each require then throws in workerd. Serve those built-ins from an import here.
     // A require of any other built-in stays as it is and throws only if it runs.
     resolveId: {
-      // Before Vite's resolver, which makes a required built-in external.
+      // Before Vite's resolver, which makes a required built-in external and serves file imports
+      // from source.
       order: 'pre',
-      filter: { id: NODE_BUILTIN },
-      async handler(id, _importer, options) {
+      filter: { id: [NODE_BUILTIN, BETTER_AUTH_IMPORT, BETTER_AUTH_FILE, DRIZZLE_FILE] },
+      async handler(id, importer, options) {
+        if (!NODE_BUILTIN.test(id)) {
+          if (
+            this.environment?.mode !== 'dev' ||
+            this.environment.name !== DEFAULT_WORKER_ENVIRONMENT_NAME ||
+            this.environment.config.consumer === 'client' ||
+            !this.environment.config.resolve.conditions.includes('workerd') ||
+            (options as { scan?: boolean }).scan
+          ) {
+            return;
+          }
+          const optimizer = this.environment.depsOptimizer;
+          if (!optimizer || id.includes('?')) {
+            return;
+          }
+          const bareAuth = BETTER_AUTH_IMPORT.test(id);
+          const useAuthPrebundle =
+            (bareAuth || BETTER_AUTH_FILE.test(id)) &&
+            optimizer.options.include?.includes('void > better-auth') &&
+            !optimizer.options.exclude?.includes('better-auth');
+          const generatedD1Import =
+            dialect === 'sqlite' &&
+            (importer === VIRTUAL_DB_ID || importer === VIRTUAL_SCHEMA_DB_ID) &&
+            DRIZZLE_FILE.test(id) &&
+            optimizer.options.include?.includes('void > drizzle-orm');
+          if (!useAuthPrebundle && !generatedD1Import) {
+            return;
+          }
+          // A bare optimizer key can belong to a nested installation. The importer identifies
+          // which source file to use.
+          const scanOptions = { ...options, scan: true };
+          const resolved = bareAuth
+            ? await this.environment.pluginContainer.resolveId(id, importer, scanOptions)
+            : await this.resolve(id, importer, { ...options, skipSelf: true });
+          if (!resolved || resolved.external) {
+            return resolved;
+          }
+          await optimizer.scanProcessing;
+          const source = resolved.id.replace(/\?v=[a-f0-9]+$/, '');
+          const deps = optimizer.metadata.depInfoList;
+          const dep = deps.find(({ src }) => src === source);
+          if (dep) {
+            return optimizer.getOptimizedDepId(dep);
+          }
+          if (!bareAuth) {
+            return resolved;
+          }
+          // Vite discovers new bare imports. An occupied key resolves through its importer's source file.
+          if (deps.some((entry) => entry.id === id)) {
+            return (
+              (await this.resolve(resolved.id, importer, { ...options, skipSelf: true })) ??
+              resolved
+            );
+          }
+          return;
+        }
         if (
           dialect === 'sqlite' ||
           options.kind !== 'require-call' ||

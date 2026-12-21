@@ -451,6 +451,27 @@ describe('Basin Pipelines binding', () => {
   });
 });
 
+// Every binding's name has to be known to the others, or a second one could silently replace it.
+describe('Names shared by bindings', () => {
+  it.each([
+    ['AI Search', { aiSearch: 'TAKEN' }],
+    ['Analytics Engine', { analyticsEngine: [{ name: 'TAKEN', dataset: 'events' }] }],
+    ['Media', { media: 'TAKEN' }],
+    ['Dynamic Workers', { workerLoaders: [{ name: 'TAKEN' }] }],
+    [
+      'Vectorize',
+      { vectorize: [{ name: 'TAKEN', indexName: 'products', dimensions: 768, metric: 'cosine' }] },
+    ],
+  ])('keeps other bindings from taking the name of %s', (_kind, bindings) => {
+    expect(
+      validateManifestShape({
+        version: Math.max(...SUPPORTED_MANIFEST_VERSIONS),
+        bindings: { ...bindings, images: 'TAKEN' },
+      }),
+    ).toContain('bindings.images must be unique');
+  });
+});
+
 // An AI Search binding requires manifest v12, so platforms that would drop it refuse the app.
 describe('AI Search binding', () => {
   it.each([3, 11])('requires manifest v12 instead of v%i', (version) => {
