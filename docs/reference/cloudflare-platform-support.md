@@ -25,7 +25,7 @@ export default defineConfig({
 `void deploy` to a Void platform stops with:
 
 ```txt
-Void platforms don't support cloudflare.mtls_certificates, cloudflare.placement.region in void.config.ts. These settings work with `void deploy --platform cloudflare`. Remove them to deploy to a Void platform.
+Void platforms don't support cloudflare.mtls_certificates, cloudflare.placement.region, cloudflare.placement without mode in void.config.ts. These settings work with `void deploy --platform cloudflare`. Remove them to deploy to a Void platform.
 See https://void.cloud/reference/cloudflare-platform-support for each key.
 ```
 
