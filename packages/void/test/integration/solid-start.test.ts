@@ -1,5 +1,5 @@
 import type { ChildProcess } from 'node:child_process';
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import { execFileAsync, spawnAsync } from '../../../../test/child-process.ts';
@@ -116,5 +116,30 @@ describe('playground/solid-start build', () => {
       'kv-value': 'ok',
       runtime: 'Cloudflare-Workers',
     });
+  });
+});
+
+describe('playground/solid-start in client start mode', () => {
+  let fixture: IsolatedPlayground;
+
+  beforeAll(async () => {
+    fixture = await createIsolatedPlayground(ROOT, PLAYGROUND);
+    const viteConfig = join(fixture.root, 'vite.config.ts');
+    await writeFile(
+      viteConfig,
+      (await readFile(viteConfig, 'utf8')).replace(/solid\(\{[^)]*\}\)/, 'solid({ start: true })'),
+    );
+  });
+
+  afterAll(async () => {
+    await fixture?.cleanup();
+  });
+
+  it('names inference.framework when the build would fail', async () => {
+    const build = await spawnAsync('vp', ['build'], { cwd: fixture.root, encoding: 'utf8' });
+    expect(build.status).not.toBe(0);
+    expect(build.stdout + build.stderr).toContain(
+      'inference.framework "solid-start" needs solid({ start: true, ssr: true })',
+    );
   });
 });

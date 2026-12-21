@@ -59,6 +59,7 @@ import { envSchemaPlugin } from './plugin-env-schema.ts';
 import type { EnvSchemaFacts } from './plugin-env-schema.ts';
 import {
   findTanStackStartPackage,
+  hasSolidSsrStartMode,
   getFrameworkEntry,
   generateClassATriggerWrapper,
   hasVinextMiddleware,
@@ -891,6 +892,13 @@ export function voidPlugin(options?: {
     let notFoundIgnoredWarned = false;
     const frameworkBuildWrapperPlugin: Plugin = {
       name: 'void:framework-build-wrapper',
+      config(userConfig) {
+        if (framework === 'solid-start' && !hasSolidSsrStartMode(userConfig.plugins)) {
+          throw new Error(
+            'config: inference.framework "solid-start" needs solid({ start: true, ssr: true }). Remove it from void.config.ts for client start mode or a SPA.',
+          );
+        }
+      },
       configResolved(resolved) {
         // package.json can list a TanStack Start package that the app no longer uses, such as
         // React's in an app moved to Solid. The loaded Vite plugin names the one in use.
