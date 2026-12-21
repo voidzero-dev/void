@@ -1,7 +1,16 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
+import { isClientManifest } from '@void/edge';
 import { basename, dirname, join, relative } from 'pathslash';
 import pc from 'picocolors';
 import {
@@ -631,30 +640,47 @@ export function routingPlugin(
 
   // Immutable files stamped into the current client build's manifest.
   let clientAssets: Array<ClientAsset> = [];
+  let clientManifestPath: string | undefined;
   let emittedFiles: Set<string> | undefined;
 
   // A negative rule also bypasses the Worker on a miss. Only include files
   // present in both the current public directory and the deployable output.
-  function* copiedPublicFiles(clientDir: string) {
+  function* copiedPublicFiles(isDeployed: (file: string) => boolean) {
     const dir = publicDir;
     if (!emittedFiles || !dir || !existsSync(dir)) {
       return;
     }
-    const ignored = cloudflareAssetIgnore(clientDir);
     // Give root files like favicon.ico priority over large nested directories.
     const files = collectFiles(dir).map((source) => relative(dir, source));
     files.sort(
       (a, b) => Number(a.includes('/')) - Number(b.includes('/')) || (a < b ? -1 : a > b ? 1 : 0),
     );
     for (const file of files) {
-      if (
-        !emittedFiles.has(file) &&
-        !ignored.ignores(file) &&
-        statSync(join(clientDir, file), { throwIfNoEntry: false })?.isFile()
-      ) {
+      if (!emittedFiles.has(file) && isDeployed(file)) {
         yield file;
       }
     }
+  }
+
+  // A writeBundle hook can remove files or change the manifest after stamping.
+  // Only the intersection of the original and final immutable files is safe.
+  function deployableClientAssets(clientDir: string, isDeployed: (file: string) => boolean) {
+    if (!clientManifestPath || clientAssets.length === 0) {
+      return [];
+    }
+    let manifest: unknown;
+    try {
+      manifest = JSON.parse(readFileSync(join(clientDir, clientManifestPath), 'utf8'));
+    } catch {
+      return [];
+    }
+    if (!isClientManifest(manifest)) {
+      return [];
+    }
+    const immutable = new Set(
+      Object.values(manifest).flatMap((entry) => entry.immutableFiles ?? []),
+    );
+    return clientAssets.filter(({ file }) => immutable.has(file) && isDeployed(file));
   }
 
   // The bridge passes a fresh asset policy before it writes either Cloudflare output.
@@ -687,6 +713,11 @@ export function routingPlugin(
     const needsWorker = (page: (typeof pages)[number]) =>
       page.serverPath !== null || !page.shouldPrerender || page.params.length > 0 || page.catchAll;
     const revalidate = options.routing?.revalidate;
+    const ignored = cloudflareAssetIgnore(clientDir, { keepRoutingFiles: true });
+    const isDeployed = (file: string) =>
+      !ignored.ignores(file) &&
+      lstatSync(join(clientDir, file), { throwIfNoEntry: false })?.isFile() === true;
+    const canSetHeaders = !ignored.ignores('_headers');
     const plan = resolveAssetWorkerBypass({
       runWorkerFirst: assets.run_worker_first,
       notFoundHandling: assets.not_found_handling,
@@ -699,8 +730,9 @@ export function routingPlugin(
       redirectRuleCount: compileOptions.redirectRules?.length ?? 0,
       fallbackRuleCount: compileOptions.fallbackRules?.length ?? 0,
       publicEdgeFiles:
-        publicDir !== null &&
-        (existsSync(join(publicDir, '_headers')) || existsSync(join(publicDir, '_redirects'))),
+        existsSync(join(clientDir, '_redirects')) ||
+        (publicDir !== null &&
+          (existsSync(join(publicDir, '_headers')) || existsSync(join(publicDir, '_redirects')))),
       patterns: [
         ...routePatterns,
         ...middleware.flatMap((file) => file.paths ?? []),
@@ -709,14 +741,14 @@ export function routingPlugin(
         ...(revalidate && typeof revalidate === 'object' ? Object.keys(revalidate) : []),
       ],
       assetsDir,
-      clientAssets,
+      clientAssets: canSetHeaders ? deployableClientAssets(clientDir, isDeployed) : [],
       // With global middleware, the Worker handles copied public files and prerendered HTML.
       publicFiles:
         hasMiddleware || (typeof revalidate === 'number' && revalidate > 0)
           ? undefined
-          : copiedPublicFiles(clientDir),
+          : copiedPublicFiles(isDeployed),
       serverPatterns:
-        !hasMiddleware && output === 'static' && pages.length > 0 && !ssr
+        canSetHeaders && !hasMiddleware && output === 'static' && pages.length > 0 && !ssr
           ? [...routePatterns, ...pages.filter(needsWorker).map((page) => page.pattern)]
           : undefined,
     });
@@ -972,12 +1004,9 @@ export function routingPlugin(
             !compileOptions.managedDispatch
               ? new Set(Object.keys(bundle))
               : undefined;
-          clientAssets = manifest
-            ? stampClientAssetCachePolicy(
-                bundle,
-                typeof manifest === 'string' ? manifest : '.vite/manifest.json',
-                cacheControlPatterns,
-              )
+          clientManifestPath = manifest === true ? '.vite/manifest.json' : manifest || undefined;
+          clientAssets = clientManifestPath
+            ? stampClientAssetCachePolicy(bundle, clientManifestPath, cacheControlPatterns)
             : [];
         }
       },

@@ -318,6 +318,7 @@ export function voidPlugin(options?: {
       ? undefined
       : { root, scan: () => getNativeWorkerSourceFiles(application) },
     () => ({
+      auth: authEnabled,
       authContext: authEnabled || bindings.needsLive === true || application.websockets.length > 0,
       database: application.needsDatabase,
     }),
@@ -851,6 +852,7 @@ export function voidPlugin(options?: {
     d1BindingName: localD1.bindingName,
     auxiliaryWorkers: options?.auxiliaryWorkers,
     remoteBindings: options?.remoteBindings,
+    previewAuthEnabled: () => authEnabled,
     viteEnvironment: { name: DEFAULT_WORKER_ENVIRONMENT_NAME },
     config: mergeBindings,
   };

@@ -2,40 +2,32 @@
 
 ## From app source to a Worker
 
-- Share [application analysis](./src/application-analysis.ts) and [route analysis](./src/application-routing.ts)
-  between the Vite plugin, type generation and deploy targets. Use the existing
-  [AST helpers](./src/shared/ast.ts) for JS/TS analysis and the [filename parser](./src/router/parse-filename.ts)
-  for route conventions. A fix to discovery should agree across dev, build and generated types.
-- The [routing compiler](./src/router/compile.ts) emits imports, metadata and calls to the
-  [runtime](./src/runtime/routing/index.ts). Put request handling in the runtime so tests
-  exercise the same code that ships. Preserve the plugin's redirect from bare `void` to
-  `void/handler` in app code. Worker and browser imports must stay free of Vite, CLI and
-  Node-only dependencies. Resolve ESM-only subpaths with `import.meta.resolve()`.
-  Set response headers with `c.header()`. Don't read `c.res` in middleware before the handler
-  returns: Hono then creates the response early, and middleware headers override the handler's.
-- Keep the plugin entry cheap to import. Load optional integrations where they are used.
-  For changes to exports, dependencies or module identity, verify the built package in
-  a [packed consumer](../../TESTING.md#prepublish-test). In `package.json`,
-  `inlinedDependencies` lists code shipped in the bundle, including transitives.
-  `manifestOnlyDependencies` lists packages used only for their manifest. Run `vp pack`
-  from `packages/void` and resolve missing or unused `deps.onlyBundle` entries.
+- The Vite plugin, type generation and deploy targets share [application analysis](./src/application-analysis.ts)
+  and [route analysis](./src/application-routing.ts). Fix discovery there so dev, build and types
+  agree. Use the [AST helpers](./src/shared/ast.ts) and [filename parser](./src/router/parse-filename.ts).
+- The [routing compiler](./src/router/compile.ts) emits imports, metadata and calls. Request
+  handling belongs in the [runtime](./src/runtime/routing/index.ts), where tests run the code that ships.
+- Worker and browser code must not import Vite, the CLI or Node-only modules. Keep the plugin's
+  redirect from bare `void` to `void/handler`. Resolve ESM-only subpaths with `import.meta.resolve()`.
+- Set response headers with `c.header()`. Reading `c.res` before the handler returns makes Hono
+  create the response early, and middleware headers then override the handler's.
+- Load optional integrations where they are used, so the plugin entry stays cheap to import.
+- After changing exports, dependencies or module identity, test a
+  [packed consumer](../../TESTING.md#prepublish-test). List bundled code, including transitives, in
+  `inlinedDependencies`, and packages used only for their manifest in `manifestOnlyDependencies`.
+  Run `vp pack` here and resolve missing or unused `deps.onlyBundle` entries.
 
 ## Configuration and CLI
 
-- Keep authored settings in `void.config.ts` and generated resource state in `void.lock.json`.
-  Preserve existing resource IDs, instance keys and migration history when inferring, adopting
-  or renaming resources. A one-off deploy target must preserve the app's saved destination.
-- For a public config change, update the types, validation, [JSON schema](./schema.json)
-  and [config reference](../../docs/reference/config.md) together. Define a CLI command once,
-  in the [command table](./src/cli/commands.ts): parsing, help, the interactive menu, JSON errors
-  and the generated block of the [CLI reference](../../docs/reference/cli.md) come from it.
-  Keep the table files free of runtime imports; each `run` loads its implementation.
-- Guide users through Cloudflare with the Void CLI. Mention Wrangler when users need to recognize
-  a literal file or variable. Use the [shared output helpers](./src/cli/output.ts) for completed
-  actions (`printSuccess`), progress (`log.step`), and human-readable links. Keep JSON output
-  and copyable commands free of terminal formatting.
-- Keep `create-void` and `void init` starters aligned. Check generated projects with their
-  declared dependencies. Keep the [agent template](./AGENTS_TEMPLATE.md) to a brief description
-  of Void and a pointer to the installed docs. Preserve surrounding instructions in existing projects,
-  and retain their noninteractive behavior.
-- **Git setup in `void init`** — match `vp create`'s Yes-default prompt, `--git` / `--no-git`, CI/non-TTY opt-in, plain `git init`, nonfatal failures, and optional initial-commit hint. Preserve existing and parent repositories; skip workspace members and reject explicit Git flags there. Git flags alone keep the full wizard; targeted setup skips Git unless explicitly requested. Never stage or commit automatically.
+- Authored settings live in `void.config.ts`, generated resource state in `void.lock.json`. Keep
+  resource IDs, instance keys and migration history when inferring, adopting or renaming.
+  A one-off deploy target must not change the saved destination.
+- Change a config option's types, validation, [JSON schema](./schema.json) and
+  [reference](../../docs/reference/config.md) together.
+- Define a command once, in the [command table](./src/cli/commands.ts). Parsing, help, the menu, JSON
+  errors and the [CLI reference](../../docs/reference/cli.md) come from it. Table files have no
+  runtime imports; `run` loads the implementation.
+- Print with the [output helpers](./src/cli/output.ts). Keep JSON and copyable commands free of
+  formatting. Guide users with Void commands, and name Wrangler only for a literal file or variable.
+- Keep `create-void` and `void init` starters aligned, and check them with their declared
+  dependencies. `void init` preserves existing agent instructions and Git repositories.

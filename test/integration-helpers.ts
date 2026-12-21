@@ -69,6 +69,46 @@ function shouldCopyPlaygroundPath(sourceRoot: string, path: string): boolean {
   return relativePath === '' || !GENERATED_PLAYGROUND_ENTRIES.has(topLevelEntry);
 }
 
+export async function linkFixtureDependencies(
+  sourceNodeModules: string,
+  fixtureNodeModules: string,
+  exclude: ReadonlyArray<string>,
+): Promise<void> {
+  const linkDependency = async (source: string, destination: string) =>
+    await symlink(
+      await realpath(source),
+      destination,
+      process.platform === 'win32' ? 'junction' : 'dir',
+    );
+  // Linking the whole directory leaves pnpm's relative package links behind
+  // a Windows junction at a different depth. Pin each package's real target.
+  await Promise.all(
+    (await readdir(sourceNodeModules, { withFileTypes: true })).map(async (entry) => {
+      if (exclude.includes(entry.name)) {
+        return;
+      }
+      if (!entry.isDirectory() && !entry.isSymbolicLink()) {
+        return;
+      }
+      if (entry.name.startsWith('.') && entry.name !== '.bin') {
+        return;
+      }
+      const source = join(sourceNodeModules, entry.name);
+      const destination = join(fixtureNodeModules, entry.name);
+      if (entry.name.startsWith('@')) {
+        await mkdir(destination);
+        await Promise.all(
+          (await readdir(source)).map((name) =>
+            linkDependency(join(source, name), join(destination, name)),
+          ),
+        );
+      } else {
+        await linkDependency(source, destination);
+      }
+    }),
+  );
+}
+
 /**
  * Copies a playground outside the workspace package globs so concurrent task-graph scans never
  * discover a manifest while the fixture is created or removed. Run Vite+ directly from the copy.
@@ -97,40 +137,8 @@ export async function createIsolatedPlayground(
   if (await pathExists(sourceNodeModules)) {
     const fixtureNodeModules = join(root, 'node_modules');
     await mkdir(fixtureNodeModules);
-    const linkDependency = async (source: string, destination: string) =>
-      await symlink(
-        await realpath(source),
-        destination,
-        process.platform === 'win32' ? 'junction' : 'dir',
-      );
-    // Linking the whole directory leaves pnpm's relative package links behind
-    // a Windows junction at a different depth. Pin each package's real target.
-    await Promise.all(
-      (await readdir(sourceNodeModules, { withFileTypes: true })).map(async (entry) => {
-        // Kit 3 writes project-specific generated configs here, not package dependencies.
-        if (entry.name === '$app') {
-          return;
-        }
-        if (!entry.isDirectory() && !entry.isSymbolicLink()) {
-          return;
-        }
-        if (entry.name.startsWith('.') && entry.name !== '.bin') {
-          return;
-        }
-        const source = join(sourceNodeModules, entry.name);
-        const destination = join(fixtureNodeModules, entry.name);
-        if (entry.name.startsWith('@')) {
-          await mkdir(destination);
-          await Promise.all(
-            (await readdir(source)).map((name) =>
-              linkDependency(join(source, name), join(destination, name)),
-            ),
-          );
-        } else {
-          await linkDependency(source, destination);
-        }
-      }),
-    );
+    // Kit 3 writes project-specific generated configs in $app.
+    await linkFixtureDependencies(sourceNodeModules, fixtureNodeModules, ['$app']);
   }
 
   // Avoid duplicate workspace package names when multiple copies exist concurrently.

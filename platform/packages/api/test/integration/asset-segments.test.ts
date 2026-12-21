@@ -819,6 +819,10 @@ describe('asset segment uploads', () => {
     expect(response.status).toBe(200);
     const [upload] = (await response.json<{ uploads: Array<PresignedUpload> }>()).uploads;
 
+    // R2 refuses a PUT with two checksums, so the MD5 is not signed.
+    expect(Object.keys(upload.headers).map((name) => name.toLowerCase())).not.toContain(
+      'content-md5',
+    );
     expect(new URL(upload.url).searchParams.get('X-Amz-SignedHeaders')).toContain(
       'x-amz-checksum-sha256',
     );

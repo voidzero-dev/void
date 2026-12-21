@@ -177,7 +177,7 @@ describe('resolveAssetWorkerBypass', () => {
         clientAssets: clientAssets(['api/auth/a-12345678.js']),
       },
     ],
-    ['no hash-substituted chunks', { clientAssets: clientAssets([], svgFiles) }],
+    ['no fingerprinted files', { clientAssets: [] }],
     ['100 chunks', { clientAssets: clientAssets(files(100)) }],
     ['a chunk name with a placeholder', { clientAssets: clientAssets(['assets/a:b-12345678.js']) }],
     [
@@ -197,14 +197,43 @@ describe('resolveAssetWorkerBypass', () => {
     expect(bypass?.headers?.split('\n').filter((line) => line.startsWith('/'))).toHaveLength(99);
   });
 
-  it('keeps exactly the chunk negatives when the manifest stamps other assets', () => {
-    const chunks = files(3);
+  it('keeps fingerprinted .shtml files on the Worker', () => {
+    expect(
+      resolveAssetWorkerBypass(
+        facts({ clientAssets: clientAssets([], ['assets/embed-abcdefgh.shtml']) }),
+      ),
+    ).toBeNull();
+  });
+
+  it.each([
+    [95, 3],
+    [93, 5],
+  ])('prioritizes CSS, fonts and then images after %i chunks', (chunkCount, assetCount) => {
+    const chunks = files(chunkCount);
+    const priorityFiles = [
+      'assets/y.css',
+      'assets/z.css',
+      'assets/a.ttf',
+      'assets/z.woff2',
+      'assets/a.svg',
+    ];
+    const selected = priorityFiles.slice(0, assetCount);
     const bypass = resolveAssetWorkerBypass(
-      facts({ clientAssets: clientAssets([...chunks].reverse(), [...svgFiles].reverse()) }),
+      facts({
+        clientAssets: clientAssets([...chunks].reverse(), [...priorityFiles].reverse()),
+        publicFiles: ['favicon.ico'],
+      }),
     );
-    expect(bypass?.runWorkerFirst).toEqual(['/**', ...chunks.map((file) => '!/' + file)]);
+    expect
+      .soft(bypass?.runWorkerFirst)
+      .toEqual([
+        '/**',
+        ...chunks.map((file) => '!/' + file),
+        '!/favicon.ico',
+        ...selected.map((file) => '!/' + file),
+      ]);
     expect(bypass?.headers?.split('\n').filter((line) => line.startsWith('/'))).toEqual(
-      chunks.map((file) => '/' + file),
+      [...chunks, ...selected].map((file) => '/' + file),
     );
   });
 });

@@ -376,7 +376,7 @@ This command is hosted-only. Direct Cloudflare deploys are local operations and 
 
 ## `void project delete [name]` {#void-project-delete-name}
 
-Permanently delete a hosted Void project and all its resources (databases, KV namespaces, R2 buckets, deployments). Requires typing the project slug to confirm; `--force` (`-f`) skips the prompt.
+Permanently delete a hosted Void project and all its resources (databases, KV namespaces, R2 buckets and [the files in them](../../guide/storage.md#deleting-a-project), deployments). Requires typing the project slug to confirm; `--force` (`-f`) skips the prompt.
 
 After deletion, the slug and any email alias are [held for 30 days](../../guide/platform/administration/projects.md#deleted-project-names): only you or a platform administrator can reuse them.
 

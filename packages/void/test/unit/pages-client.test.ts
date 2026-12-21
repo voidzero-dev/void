@@ -1,10 +1,11 @@
 import { once } from 'node:events';
 import { createServer } from 'node:http';
+import { setImmediate } from 'node:timers/promises';
 import { Hono } from 'hono';
 import { matchedRoutes } from 'hono/route';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import type { Mock } from 'vite-plus/test';
-import type { RouteDestination } from 'void/routes';
+import type { PageQuery, RouteDestination } from 'void/routes';
 import { applyHeaderRules } from '../../../edge/src/headers.ts';
 import { PAGES_PROTOCOL_VERSION } from '../../../edge/src/pages-protocol.ts';
 import { mergeRoutingRules } from '../../src/cli/headers.ts';
@@ -17,6 +18,7 @@ import {
   currentRouterUrl,
   initIslands,
   mergeDataIntoHref,
+  prefetchLink,
   readPageQuery,
   registerPageMatcher,
   ssrProxy,
@@ -53,8 +55,15 @@ declare module 'void/routes' {
       actions: { save: { body: Record<string, unknown>; result: number } };
     };
   }
+  interface PageQueryMap {
+    '/typed-query-orders': {
+      input: { status: 'all' | 'open' | 'shipped'; sort?: 'newest' | 'oldest'; page?: number };
+      output: { status: 'all' | 'open' | 'shipped'; sort: 'newest' | 'oldest'; page: number };
+    };
+  }
   interface RoutePathMap {
     '/typed-router/:id': 'id';
+    '/typed-query-orders': never;
   }
 }
 
@@ -109,6 +118,7 @@ function stubClientGlobals(origin = 'http://localhost') {
     },
     body: { replaceChildren: vi.fn() },
     querySelector: vi.fn(stubPageBuildMeta),
+    querySelectorAll: vi.fn((): Array<HTMLLinkElement> => []),
   };
 
   vi.stubGlobal('document', documentStub);
@@ -189,6 +199,672 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   stubbedPageBuild = null;
+});
+
+describe('automatic Pages prefetch', () => {
+  async function setup(config?: TestRouterConfig) {
+    const dom = stubClientGlobals();
+    window.location.href = window.location.origin + '/';
+    const requests: Array<string> = [];
+    const responses = new Map<string, ReturnType<typeof controlledPromise<Response>>>();
+    vi.stubGlobal('fetch', (url: string, init?: RequestInit) => {
+      requests.push(url);
+      const response = controlledPromise<Response>();
+      responses.set(url, response);
+      const signal = init?.signal;
+      const abort = () => response.reject(signal?.reason);
+      signal?.addEventListener('abort', abort, { once: true });
+      return response.promise.finally(() => signal?.removeEventListener('abort', abort));
+    });
+    const { router } = await createTestRouter(config);
+    const facade = createRouterFacade(router, () => '/');
+    return {
+      dom,
+      router,
+      requests,
+      prefetch: (url: string, priority: 'background' | 'intent' = 'background') =>
+        prefetchLink(facade, url, undefined, priority),
+      reply(url: string, response = pageJson({ component: 'home', props: {}, url })) {
+        responses.get(url)!.resolve(response);
+      },
+    };
+  }
+
+  it('waits for pending layouts when a page import fails during automatic prefetch', async () => {
+    const layout = controlledPromise<Awaited<ReturnType<typeof loadComponent>>>();
+    const { requests, prefetch, reply } = await setup({
+      components: {
+        home: loadComponent,
+        product: async () => {
+          throw new Error('offline');
+        },
+        layout: () => layout.promise,
+      },
+      layoutTree: { product: ['layout'] },
+      matchRoute: (path) => (path === '/product' ? 'product' : 'home'),
+    });
+    prefetch('/product');
+    prefetch('/next');
+    await setImmediate();
+    reply('/product');
+    await setImmediate();
+    expect(requests).toEqual(['/product']);
+    layout.resolve({ default: {} });
+    await setImmediate();
+    expect(requests).toEqual(['/product', '/next']);
+    reply('/next');
+  });
+
+  it('reserves a slot for intent and resumes prefetching after the new page renders', async () => {
+    const render = controlledPromise<void>();
+    const applyUpdate = vi.fn(() => render.promise);
+    const { router, requests, prefetch, reply } = await setup({ adapter: { applyUpdate } });
+    const products = Array.from({ length: 24 }, (_, index) => '/products/' + index);
+    const cancel = products.map((url) => prefetch(url));
+    await setImmediate();
+    expect(requests).toEqual([products[0]]);
+    prefetch(products[0], 'intent');
+    prefetch('/hovered', 'intent');
+    const stopQueuedIntent = prefetch('/queued-intent', 'intent');
+    const started = [products[0], '/hovered'];
+    await setImmediate();
+    expect(requests).toEqual(started);
+    stopQueuedIntent?.();
+
+    const visit = router.visit('/dashboard');
+    await vi.waitFor(() => expect(requests).toEqual([...started, '/dashboard']));
+    reply(products[0]);
+    // A completed product must not refill its slot while Dashboard is loading.
+    await setImmediate();
+    expect(requests).toEqual([...started, '/dashboard']);
+
+    reply('/dashboard');
+    try {
+      await vi.waitFor(() => expect(applyUpdate).toHaveBeenCalledOnce());
+      expect(requests).toEqual([...started, '/dashboard']);
+      // The outgoing page unmounts its queued link before the render completes.
+      cancel[1]?.();
+    } finally {
+      render.resolve();
+    }
+    await visit;
+    await vi.waitFor(() => expect(requests).toEqual([...started, '/dashboard', products[2]]));
+    cancel.forEach((stop) => stop?.());
+    reply('/hovered');
+    reply(products[2]);
+  });
+
+  it('promotes intent and removes only the queued work with no remaining links', async () => {
+    const { requests, prefetch, reply } = await setup();
+    prefetch('/first', 'intent');
+    prefetch('/second', 'intent');
+    prefetch('/duplicate#one')?.();
+    prefetch('/duplicate#two');
+    const duplicate = prefetch('/duplicate#three');
+    duplicate?.();
+    prefetch('/offscreen')?.();
+    const visible = prefetch('/promoted');
+    const hover = prefetch('/promoted#details', 'intent');
+    prefetch('/promoted#focus', 'intent');
+    visible?.();
+    hover?.();
+    await vi.waitFor(() => expect(requests).toEqual(['/first', '/second']));
+
+    reply('/first', new Response('Invalid JSON', { headers: { 'X-VoidPages': 'true' } }));
+    await vi.waitFor(() => expect(requests).toEqual(['/first', '/second', '/promoted']));
+    reply('/second');
+    await vi.waitFor(() =>
+      expect(requests).toEqual(['/first', '/second', '/promoted', '/duplicate']),
+    );
+    reply('/promoted');
+    reply('/duplicate');
+    prefetch('/first', 'intent');
+    await vi.waitFor(() =>
+      expect(requests).toEqual(['/first', '/second', '/promoted', '/duplicate', '/first']),
+    );
+    reply('/first');
+  });
+
+  it('keeps prefetch paused through an earlier render and rollback when a newer visit fails', async () => {
+    const historyError = new DOMException('History blocked', 'SecurityError');
+    const render = controlledPromise<void>();
+    const rollback = controlledPromise<void>();
+    const applyUpdate = vi.fn();
+    const { router, requests, prefetch, reply } = await setup({ adapter: { applyUpdate } });
+    vi.mocked(history.pushState).mockImplementationOnce(() => {
+      throw historyError;
+    });
+    let removeLink: (() => void) | undefined;
+    applyUpdate
+      .mockImplementationOnce(() => {
+        removeLink = prefetch('/discarded');
+        prefetch('/persistent');
+        return render.promise;
+      })
+      .mockImplementationOnce(async () => {
+        // A restored page resolves relative links against the unchanged address bar.
+        prefetch('?restored');
+        await rollback.promise;
+        removeLink?.();
+      });
+
+    const earlier = router.visit('/dashboard').catch((error: unknown) => error);
+    reply('/dashboard');
+    try {
+      await vi.waitFor(() => expect(applyUpdate).toHaveBeenCalledOnce());
+      const newer = router.visit('/broken');
+      reply('/broken', new Response('Invalid JSON', { headers: { 'X-VoidPages': 'true' } }));
+      await expect(newer).rejects.toBeInstanceOf(SyntaxError);
+      await setImmediate();
+      expect(requests).toEqual(['/dashboard', '/broken']);
+
+      render.resolve();
+      await vi.waitFor(() => expect(applyUpdate).toHaveBeenCalledTimes(2));
+      expect(requests).toEqual(['/dashboard', '/broken']);
+    } finally {
+      render.resolve();
+      rollback.resolve();
+      await expect(earlier).resolves.toBe(historyError);
+      if (requests.includes('/discarded')) {
+        reply('/discarded');
+      }
+      await vi.waitFor(() => expect(requests).toContain('/persistent'));
+      reply('/persistent');
+    }
+    await setImmediate();
+    expect(requests).toEqual(['/dashboard', '/broken', '/persistent', '/?restored']);
+    reply('/?restored');
+  });
+
+  it('aborts stalled automatic page data and lets queued links and retries run', async () => {
+    vi.useFakeTimers();
+    try {
+      const { requests, prefetch, reply } = await setup();
+      prefetch('/stalled');
+      prefetch('/next');
+      await vi.advanceTimersByTimeAsync(4999);
+      expect(requests).toEqual(['/stalled']);
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(requests).toEqual(['/stalled', '/next']);
+      reply('/next');
+      prefetch('/stalled', 'intent');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(requests).toEqual(['/stalled', '/next', '/stalled']);
+      reply('/stalled');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('checks data saver again before a queued link starts', async () => {
+    const connection = { saveData: false };
+    vi.stubGlobal('navigator', { connection });
+    const { router, requests, prefetch, reply } = await setup();
+    prefetch('/first');
+    const started = vi.fn();
+    prefetchLink(router, '/queued', undefined, 'background', started);
+    await setImmediate();
+    expect(requests).toEqual(['/first']);
+
+    connection.saveData = true;
+    reply('/first');
+    await setImmediate();
+    expect(requests).toEqual(['/first']);
+    expect(started).toHaveBeenCalledExactlyOnceWith(false);
+
+    const explicit = router.prefetch('/queued');
+    await setImmediate();
+    expect(requests).toEqual(['/first', '/queued']);
+    reply('/queued');
+    await expect(explicit).resolves.toMatchObject({ url: '/queued' });
+  });
+
+  it.each([false, true])(
+    'holds the slot until the page hook settles (clientProps=%s)',
+    async (clientProps) => {
+      const held = controlledPromise<void>();
+      const hook = vi.fn(() => held.promise);
+      const { router, prefetch, requests, reply } = await setup({
+        components: {
+          home: async () => ({ default: {}, prefetch: hook, clientProps: () => ({}) }),
+        },
+        routeMeta: { home: { clientProps } },
+      });
+      prefetch('/products?id=1');
+      prefetch('/products?id=2');
+      await setImmediate();
+      if (!clientProps) {
+        reply('/products?id=1');
+        await setImmediate();
+      }
+      expect(hook).toHaveBeenCalledOnce();
+      held.reject(new Error('offline'));
+      await setImmediate();
+      expect(hook).toHaveBeenCalledTimes(2);
+      if (clientProps) {
+        expect(requests).toEqual([]);
+      } else {
+        reply('/products?id=2');
+      }
+      router.flushAll();
+    },
+  );
+
+  it('retries a failed page import on hover without restarting its pending loader', async () => {
+    const hook = vi.fn();
+    const product = vi
+      .fn(async () => ({ default: {}, prefetch: hook }))
+      .mockRejectedValueOnce(new Error('offline'));
+    const { router, requests, prefetch, reply } = await setup({
+      components: { home: loadComponent, product },
+      matchRoute: (path) => (path === '/' ? 'home' : 'product'),
+    });
+    prefetch('/product');
+    await setImmediate();
+    prefetch('/product', 'intent');
+    await setImmediate();
+    reply('/product');
+    expect(hook).toHaveBeenCalledOnce();
+    expect(requests).toEqual(['/product']);
+    router.flushAll();
+  });
+
+  it('retries a flushed clientProps page while its original import is pending', async () => {
+    const page = { default: {}, prefetch: vi.fn(), clientProps: () => ({}) };
+    const held = controlledPromise<typeof page>();
+    const product = vi.fn(async () => page).mockReturnValueOnce(held.promise);
+    const { router, requests, prefetch } = await setup({
+      components: { home: loadComponent, product },
+      matchRoute: (path) => (path === '/' ? 'home' : 'product'),
+      routeMeta: { product: { clientProps: true } },
+    });
+    prefetch('/product');
+    router.flush('/product');
+    prefetch('/product', 'intent');
+    await setImmediate();
+    held.resolve(page);
+    expect(page.prefetch).toHaveBeenCalledOnce();
+    await setImmediate();
+    expect(page.prefetch).toHaveBeenCalledOnce();
+    expect(requests).toEqual([]);
+    router.flushAll();
+  });
+
+  it.each(['rejection', 'flush'] as const)(
+    'retries a client hook on hover after %s while its loader is pending',
+    async (reason) => {
+      const hook = vi.fn(async () => {});
+      const { router, prefetch, requests } = await setup({
+        components: { home: async () => ({ default: {}, prefetch: hook }) },
+      });
+      const url = '/products?id=5';
+      const loader = controlledPromise<void>();
+      vi.stubGlobal('fetch', async (path: string) => {
+        requests.push(path);
+        await loader.promise;
+        return pageJson({ component: 'home', props: {}, url: path });
+      });
+      if (reason === 'rejection') {
+        hook.mockRejectedValueOnce(new Error('offline'));
+      }
+      try {
+        prefetch(url);
+        await setImmediate();
+        if (reason === 'flush') {
+          router.flush(url);
+        }
+        prefetch(url, 'intent');
+        await setImmediate();
+        expect(hook).toHaveBeenCalledTimes(2);
+        expect(requests).toEqual(reason === 'flush' ? [url, url] : [url]);
+        prefetch('/other', 'intent');
+        await setImmediate();
+        // A shared loader occupies one slot. Two independent loaders occupy both.
+        expect(requests).toEqual(reason === 'flush' ? [url, url] : [url, '/other']);
+      } finally {
+        loader.resolve();
+        await setImmediate();
+        router.flushAll();
+      }
+    },
+  );
+
+  it('retries failed page data without occupying two slots for the pending hook', async () => {
+    const held = controlledPromise<void>();
+    const hook = vi.fn(() => held.promise);
+    const { router, prefetch, reply, requests } = await setup({
+      components: { home: async () => ({ default: {}, prefetch: hook }) },
+    });
+    const url = '/products?id=5';
+    try {
+      prefetch(url);
+      await setImmediate();
+      reply(url, new Response(null, { status: 503 }));
+      await setImmediate();
+      prefetch(url, 'intent');
+      await setImmediate();
+      expect(requests).toEqual([url, url]);
+      expect(hook).toHaveBeenCalledOnce();
+      reply(url);
+      prefetch('/other', 'intent');
+      await setImmediate();
+      expect(requests).toEqual([url, url, '/other']);
+      reply('/other');
+    } finally {
+      held.resolve();
+      router.flushAll();
+    }
+  });
+
+  it('reuses a completed client hook when the loader times out', async () => {
+    vi.useFakeTimers();
+    try {
+      const hook = vi.fn(async () => {});
+      const { router, prefetch, requests, reply } = await setup({
+        components: { home: async () => ({ default: {}, prefetch: hook }) },
+      });
+      const url = '/products?id=5';
+      prefetch(url);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(router.isPrefetched(url)).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(5000);
+      const visit = router.visit(url);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(requests).toEqual([url, url]);
+      reply(url);
+      await visit;
+      expect(hook).toHaveBeenCalledOnce();
+      router.flushAll();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('times out only the hook that a visit has not adopted', async () => {
+    vi.useFakeTimers();
+    const held = controlledPromise<void>();
+    try {
+      const signals = new Map<string, AbortSignal>();
+      const hook = ({ url, signal }: { url: URL; signal: AbortSignal }) => {
+        signals.set(url.pathname + url.search, signal);
+        return held.promise;
+      };
+      const { router, prefetch } = await setup({
+        components: {
+          home: async () => ({ default: {}, prefetch: hook, clientProps: () => ({}) }),
+        },
+        routeMeta: { home: { clientProps: true } },
+      });
+      prefetch('/products?id=idle');
+      prefetch('/products?id=clicked', 'intent');
+      prefetch('/products?id=queued');
+      await vi.advanceTimersByTimeAsync(0);
+      const clicked = signals.get('/products?id=clicked');
+      await router.visit('/products?id=clicked');
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(signals.get('/products?id=idle')?.aborted).toBe(true);
+      expect(clicked?.aborted).toBe(false);
+      expect(signals.has('/products?id=queued')).toBe(true);
+      router.flushAll();
+    } finally {
+      held.resolve();
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the rendered origin across SSR, refresh, shallow visits and Back', async () => {
+    stubClientGlobals();
+    const pathname = '//catalog/items';
+    const href = window.location.origin + pathname;
+    window.location.pathname = pathname;
+    window.location.href = href;
+    const fetchPage = vi.fn(async (url: string) =>
+      pageJson({ component: 'home', props: {}, url: url === href ? pathname : url }),
+    );
+    vi.stubGlobal('fetch', fetchPage);
+    const { router, start, commitInitialRender } = await createTestRouter();
+    start();
+    commitInitialRender();
+    expect(createSsrRouter(pathname, {}, href).url.href).toBe(href);
+    await expect(router.refresh()).resolves.toMatchObject({ url: pathname });
+    await router.visit('?page=2', { shallow: true });
+    expect(history.pushState).toHaveBeenLastCalledWith(expect.anything(), '', href + '?page=2');
+    await router.visit('/later');
+    const back = vi
+      .mocked(window.addEventListener)
+      .mock.calls.find(([name]) => String(name) === 'popstate')?.[1] as unknown as (event: {
+      state: null;
+    }) => void;
+    back({ state: null });
+    await setImmediate();
+    expect(fetchPage.mock.calls.map(([url]) => url)).toEqual([href, '/later', href]);
+  });
+
+  it('retries in-app after a prefetch redirect ends in a temporary HTML error', async () => {
+    stubClientGlobals();
+    const fetchPage = vi
+      .fn(async () => pageJson({ component: 'home', props: {}, url: '/products' }))
+      .mockResolvedValueOnce(
+        new Response(null, {
+          headers: { 'X-VoidPages-Redirect': '302', Location: '/unavailable' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response('offline', { status: 503, headers: { 'Content-Type': 'text/html' } }),
+      );
+    vi.stubGlobal('fetch', fetchPage);
+    const { router } = await createTestRouter();
+    await router.prefetch('/products');
+    await expect(router.visit('/products')).resolves.toMatchObject({ url: '/products' });
+    expect(fetchPage).toHaveBeenCalledTimes(3);
+  });
+
+  it('prefetches and visits relative links on a double-slash pathname', async () => {
+    const pathname = '//catalog/items';
+    const { router, requests, reply } = await setup({
+      matchRoute: (path) => (path === pathname || path === '/' ? 'home' : null),
+    });
+    const origin = window.location.origin;
+    window.location.pathname = pathname;
+    window.location.href = origin + pathname;
+    const facade = createRouterFacade(router, () => pathname);
+    const prefetchedUrl = `${origin}${pathname}?page=2`;
+    const freshUrl = `${origin}${pathname}?page=3`;
+
+    prefetchLink(facade, '?page=2', undefined, 'intent');
+    await setImmediate();
+    expect(requests).toEqual([prefetchedUrl]);
+    reply(prefetchedUrl, pageJson({ component: 'home', props: {}, url: pathname + '?page=2' }));
+    await router.prefetch(prefetchedUrl);
+    await expect(router.visit('?page=2')).resolves.toMatchObject({ url: pathname + '?page=2' });
+    expect(requests).toEqual([prefetchedUrl]);
+    expect(history.pushState).toHaveBeenLastCalledWith(expect.anything(), '', prefetchedUrl);
+
+    const visit = router.visit('?page=3');
+    await vi.waitFor(() => expect(requests).toEqual([prefetchedUrl, freshUrl]));
+    reply(freshUrl, pageJson({ component: 'home', props: {}, url: pathname + '?page=3' }));
+    await expect(visit).resolves.toMatchObject({ url: pathname + '?page=3' });
+    expect(history.pushState).toHaveBeenLastCalledWith(expect.anything(), '', freshUrl);
+    router.flushAll();
+  });
+
+  it('cancels a failed prefetch body before starting queued work and retries on visit', async () => {
+    const { router, requests, prefetch, reply } = await setup();
+    const cancelled = controlledPromise<void>();
+    const cancel = vi.fn(() => cancelled.promise);
+    prefetch('/first');
+    prefetch('/queued');
+    await setImmediate();
+    expect(requests).toEqual(['/first']);
+    reply(
+      '/first',
+      new Response(new ReadableStream({ cancel }), {
+        status: 503,
+        headers: { 'Content-Type': 'text/html' },
+      }),
+    );
+    await vi.waitFor(() => expect(cancel).toHaveBeenCalledOnce());
+    expect(requests).toEqual(['/first']);
+    cancelled.resolve();
+    await vi.waitFor(() => expect(requests).toEqual(['/first', '/queued']));
+
+    const visit = router.visit('/first');
+    await vi.waitFor(() => expect(requests).toEqual(['/first', '/queued', '/first']));
+    reply('/first');
+    await expect(visit).resolves.toMatchObject({ url: '/first' });
+    reply('/queued');
+    router.flushAll();
+  });
+
+  it('retries page data on navigation after a prefetch transport failure', async () => {
+    stubClientGlobals();
+    const fetchPage = vi
+      .fn(async () => pageJson({ component: 'home', props: {}, url: '/products' }))
+      .mockRejectedValueOnce(new TypeError('Connection lost'));
+    vi.stubGlobal('fetch', fetchPage);
+    const { router } = await createTestRouter();
+
+    await router.prefetch('/products');
+    await expect(router.visit('/products')).resolves.toMatchObject({ url: '/products' });
+    expect(fetchPage).toHaveBeenCalledTimes(2);
+    router.flushAll();
+  });
+
+  it('lets an explicit prefetch finish after its shared automatic slot expires', async () => {
+    vi.useFakeTimers();
+    try {
+      const { router, requests, prefetch, reply } = await setup();
+      prefetch('/slow');
+      prefetch('/next');
+      const explicit = router.prefetch('/slow');
+      const result = expect(explicit).resolves.toMatchObject({ url: '/slow' });
+      // Keep a rejection observed while the fake clock reaches the deadline.
+      void result.catch(() => {});
+
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(requests).toEqual(['/slow', '/next']);
+      reply('/next');
+      reply('/slow');
+      await result;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps prefetch paused when a same-page hash visit settles during a page render', async () => {
+    const render = controlledPromise<void>();
+    const applyUpdate = vi.fn(() => render.promise);
+    const { router, requests, prefetch, reply } = await setup({ adapter: { applyUpdate } });
+
+    const visit = router.visit('/dashboard');
+    await vi.waitFor(() => expect(requests).toEqual(['/dashboard']));
+    reply('/dashboard');
+    try {
+      await vi.waitFor(() => expect(applyUpdate).toHaveBeenCalledOnce());
+      prefetch('/queued');
+      await router.visit('#details');
+      await setImmediate();
+      expect(requests).toEqual(['/dashboard']);
+      render.resolve();
+      await expect(visit).resolves.toMatchObject({ url: '/dashboard' });
+      await vi.waitFor(() => expect(requests).toEqual(['/dashboard', '/queued']));
+    } finally {
+      render.resolve();
+      await visit;
+      if (requests.includes('/queued')) {
+        reply('/queued');
+      }
+    }
+  });
+
+  it.each([
+    ['/reports', '?page=2', '/reports?page=2'],
+    ['/reports/', 'details', '/reports/details'],
+    ['/reports/index.html', '?page=2', '/reports/index.html?page=2'],
+  ] as const)('resolves relative Links before history commits %s', async (path, href, target) => {
+    let routeUrl = '/';
+    const { router, requests, reply } = await setup({
+      adapter: {
+        applyUpdate(_page, _component, _layouts, { url }) {
+          routeUrl = url;
+          prefetchLink(facade, href, undefined, 'background');
+        },
+      },
+    });
+    const facade = createRouterFacade(router, () => routeUrl);
+
+    const visit = router.visit(path);
+    await vi.waitFor(() => expect(requests).toEqual([path]));
+    reply(path, pageJson({ component: 'home', props: {}, url: '/reports' }));
+    await visit;
+    await setImmediate();
+    expect(requests).toEqual([path, target]);
+    reply(target);
+    router.flushAll();
+  });
+
+  it('keeps completed page data when a stalled import releases its automatic slot', async () => {
+    vi.useFakeTimers();
+    const module = controlledPromise<{ default: object }>();
+    try {
+      const { router, requests, prefetch, reply } = await setup({
+        components: { home: loadComponent, slow: () => module.promise },
+        matchRoute: (url) => (url === '/slow' ? 'slow' : 'home'),
+      });
+      prefetch('/slow');
+      prefetch('/next');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(requests).toEqual(['/slow']);
+      reply('/slow', pageJson({ component: 'slow', props: {}, url: '/slow' }));
+
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(requests).toEqual(['/slow', '/next']);
+      reply('/next');
+
+      const explicit = router.prefetch('/slow');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(requests).toEqual(['/slow', '/next']);
+      await expect(explicit).resolves.toMatchObject({ component: 'slow', url: '/slow' });
+    } finally {
+      module.resolve({ default: {} });
+      vi.useRealTimers();
+    }
+  });
+
+  it('releases an island prefetch slot if the document hint never completes', async () => {
+    vi.useFakeTimers();
+    try {
+      const { dom, requests, prefetch, reply } = await setup({
+        routeMeta: { island: { island: true } },
+        matchRoute: (url) => (url === '/island' ? 'island' : 'home'),
+      });
+      const hint = {
+        ...dom.createElement('link'),
+        appendChild: vi.fn(),
+        style: {},
+        relList: { supports: () => true },
+        remove: vi.fn(),
+      };
+      dom.createElement.mockReturnValue(hint);
+      prefetch('/island', 'intent');
+      prefetch('/first', 'intent');
+      prefetch('/next', 'intent');
+      await vi.advanceTimersByTimeAsync(4999);
+      expect(dom.head.appendChild).toHaveBeenCalledWith(hint);
+      expect(requests).toEqual(['/first']);
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(hint.remove).toHaveBeenCalledOnce();
+      expect(requests).toEqual(['/first', '/next']);
+      reply('/first');
+      reply('/next');
+      await vi.advanceTimersByTimeAsync(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('Pages build recovery', () => {
@@ -1698,6 +2374,195 @@ describe('createVoidRouter', () => {
     expect(facade._pageQuery).toEqual({ page: 3 });
   });
 
+  it('resolves a functional query update in router.visit from the current page query', async () => {
+    const doc = stubClientGlobals();
+    window.location.pathname = '/typed-query-orders';
+    window.location.search = '?status=all&sort=newest&page=1';
+    const page = {
+      component: 'home',
+      props: {},
+      url: '/typed-query-orders?status=all&sort=newest&page=1',
+      query: { status: 'all', sort: 'newest', page: 1 },
+    };
+    const originalGet = doc.getElementById.getMockImplementation()!;
+    doc.getElementById.mockImplementation((id) =>
+      id === '__VOID_PAGE_DATA__' ? { textContent: serializePageData(page) } : originalGet(id),
+    );
+    const fetchMock = vi.fn(async () =>
+      pageJson({
+        component: 'home',
+        props: {},
+        url: '/typed-query-orders?status=open',
+        query: { status: 'open', sort: 'newest', page: 1 },
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const { router } = await createTestRouter();
+    let previousSeen: unknown;
+
+    await router.visit({
+      pathname: '/typed-query-orders',
+      query: (previous: PageQuery<'/typed-query-orders'>) => {
+        previousSeen = previous;
+        return { ...previous, status: 'open', page: 1 };
+      },
+      queryDefaults: { sort: 'newest', page: 1 },
+    });
+
+    expect(previousSeen).toEqual({ status: 'all', sort: 'newest', page: 1 });
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      '/typed-query-orders?status=open',
+      expect.anything(),
+    );
+  });
+
+  it('resolves a facade query updater from the facade current query and URL', async () => {
+    stubClientGlobals();
+    window.location.pathname = '/typed-query-orders';
+    const fetchMock = vi.fn(async () =>
+      pageJson({ component: 'home', props: {}, url: '/typed-query-orders?status=open' }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const { router } = await createTestRouter();
+    const facade = createRouterFacade(
+      router,
+      () => '/typed-query-orders',
+      () => ({}),
+      () => ({ status: 'all', sort: 'newest', page: 2 }),
+    );
+    let previousSeen: unknown;
+
+    await facade.visit({
+      pathname: '/typed-query-orders',
+      query: (previous: PageQuery<'/typed-query-orders'>) => {
+        previousSeen = previous;
+        return { ...previous, status: 'open', page: 1 };
+      },
+      queryDefaults: { sort: 'newest', page: 1 },
+    });
+
+    expect(previousSeen).toEqual({ status: 'all', sort: 'newest', page: 2 });
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      '/typed-query-orders?status=open',
+      expect.anything(),
+    );
+  });
+
+  it('matches a dynamic destination against the rendered path for a query updater', async () => {
+    try {
+      stubClientGlobals();
+      window.location.pathname = '/typed-router/1';
+      const fetchMock = vi.fn(async () =>
+        pageJson({ component: 'home', props: {}, url: '/typed-router/1?tab=activity' }),
+      );
+      vi.stubGlobal('fetch', fetchMock);
+      vi.stubGlobal(Symbol.for('void.pages.matcher'), undefined);
+      registerPageMatcher(
+        (path) =>
+          path === '/typed-router/1'
+            ? { id: 'home', pattern: '/typed-router/[id]', captures: ['1'] }
+            : null,
+        [],
+      );
+      const { router } = await createTestRouter();
+
+      await router.visit({
+        pathname: '/typed-router/:id',
+        params: { id: '1' },
+        query: (previous: Record<string, string | Array<string>>) => ({
+          ...previous,
+          tab: 'activity',
+        }),
+      });
+
+      expect(fetchMock).toHaveBeenLastCalledWith('/typed-router/1?tab=activity', expect.anything());
+    } finally {
+      registerPageMatcher(() => null, []);
+    }
+  });
+
+  it('rejects a query updater for another page pattern with the same pathname', async () => {
+    try {
+      stubClientGlobals();
+      window.location.pathname = '/typed-router/new';
+      const fetchMock = vi.fn(async () => pageJson({ component: 'home', props: {} }));
+      vi.stubGlobal('fetch', fetchMock);
+      vi.stubGlobal(Symbol.for('void.pages.matcher'), undefined);
+      registerPageMatcher(
+        (path) =>
+          path === '/typed-router/new'
+            ? { id: 'home', pattern: '/typed-router/new', captures: [] }
+            : null,
+        [],
+      );
+      const { router } = await createTestRouter();
+      const facade = createRouterFacade(
+        router,
+        () => '/typed-router/new',
+        () => ({}),
+        () => ({}),
+      );
+      let called = false;
+      const destination = {
+        pathname: '/typed-router/:id' as const,
+        params: { id: 'new' },
+        query: () => {
+          called = true;
+          return {};
+        },
+      };
+
+      expect(() => router.visit(destination)).toThrow(
+        'Query updater in router.visit() can only update the current page.',
+      );
+      expect(() => facade.visit(destination)).toThrow(
+        'Query updater in router.visit() can only update the current page.',
+      );
+      expect(called).toBe(false);
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      registerPageMatcher(() => null, []);
+    }
+  });
+
+  it('rejects a query updater for another page before calling it', async () => {
+    stubClientGlobals();
+    window.location.pathname = '/typed-query-orders';
+    const fetchMock = vi.fn(async () => pageJson({ component: 'home', props: {} }));
+    vi.stubGlobal('fetch', fetchMock);
+    const { router } = await createTestRouter();
+    let called = false;
+
+    expect(() =>
+      router.visit({
+        pathname: '/typed-router/:id',
+        params: { id: '1' },
+        query: () => {
+          called = true;
+          return {};
+        },
+      }),
+    ).toThrow('Query updater in router.visit() can only update the current page.');
+    expect(called).toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('rejects a query updater that returns a non-object', async () => {
+    stubClientGlobals();
+    window.location.pathname = '/typed-query-orders';
+    const fetchMock = vi.fn(async () => pageJson({ component: 'home', props: {} }));
+    vi.stubGlobal('fetch', fetchMock);
+    const { router } = await createTestRouter();
+
+    expect(() =>
+      router.visit({
+        pathname: '/typed-query-orders',
+        query: () => null as never,
+      }),
+    ).toThrow('Query updater in router.visit() must return an object.');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it('passes raw query values to adapters when the payload only carries the page URL', async () => {
     stubClientGlobals();
     window.location.search = '?tab=api&tab=usage';
@@ -2246,7 +3111,7 @@ describe('createVoidRouter', () => {
     }
 
     describe('when the Void auth client changes the session', () => {
-      async function setup() {
+      async function setup(stored = new Map<string, string>(), signOutBeforeMount = false) {
         stubClientGlobals();
         const events = new EventTarget();
         Object.assign(window, {
@@ -2254,13 +3119,26 @@ describe('createVoidRouter', () => {
           removeEventListener: events.removeEventListener.bind(events),
           dispatchEvent: events.dispatchEvent.bind(events),
         });
+        const reload = vi.fn();
+        window.location.reload = reload;
+        Object.assign(window, {
+          localStorage: {
+            getItem: (key: string) => stored.get(key) ?? null,
+            setItem: (key: string, value: string) => stored.set(key, value),
+          },
+        });
         const pageRequests: Array<string> = [];
         vi.stubGlobal(
           'fetch',
           vi.fn(async (input: RequestInfo | URL) => {
             const url = new URL(input instanceof Request ? input.url : input, 'http://localhost');
             if (url.pathname.startsWith('/api/auth/')) {
-              return Response.json(url.pathname === '/api/auth/get-session' ? null : {});
+              if (url.pathname === '/api/auth/sign-in/email') {
+                return Response.json({ token: 'test-token', user: { id: 'other-user' } });
+              }
+              return Response.json(
+                url.pathname === '/api/auth/get-session' ? null : { success: true },
+              );
             }
             pageRequests.push(url.pathname);
             return noStorePageJson({ component: 'account', props: {} });
@@ -2268,13 +3146,95 @@ describe('createVoidRouter', () => {
         );
         const { createAuthClient } = await import('../../src/runtime/auth/client.ts');
         const auth = createAuthClient({ baseURL: 'http://localhost/api/auth' });
+        if (signOutBeforeMount) {
+          await auth.signOut();
+        }
         const { router } = await createTestRouter({
           components: { home: loadComponent, account: loadComponent },
           matchRoute: () => 'account',
           cacheVisitedPageData: true,
         });
-        return { auth, router, pageRequests };
+        return { auth, router, pageRequests, reload, stored, events };
       }
+
+      it.each(['sign-in', 'sign-out', 'revoke-sessions'])(
+        'signals %s without reloading the initiating tab',
+        async (action) => {
+          const tab = await setup();
+          if (action === 'sign-out') {
+            await tab.auth.signOut();
+          } else if (action === 'revoke-sessions') {
+            await tab.auth.revokeSessions();
+          } else {
+            await tab.auth.signIn.email({ email: 'b@example.com', password: 'password' });
+          }
+          const key = 'void:session-change';
+          const marker = tab.stored.get(key);
+          expect(marker).toBeTruthy();
+          expect(marker).not.toContain('test-token');
+          expect(marker).not.toContain('other-user');
+          tab.events.dispatchEvent(new Event('pageshow'));
+          expect(tab.reload).not.toHaveBeenCalled();
+        },
+      );
+
+      it('clears the cache and reloads once when another tab changes the session', async () => {
+        const { router, events, stored, reload, pageRequests } = await setup();
+        await router.prefetch('/account');
+        const key = 'void:session-change';
+        stored.set(key, 'next');
+        events.dispatchEvent(Object.assign(new Event('storage'), { key }));
+        expect(reload).toHaveBeenCalledOnce();
+        events.dispatchEvent(new Event('pageshow'));
+        expect(reload).toHaveBeenCalledOnce();
+        await router.visit('/account');
+        expect(pageRequests).toEqual(['/account', '/account']);
+      });
+
+      it('keeps the initiating tab when signing out before the router mounts', async () => {
+        const { reload, events } = await setup(new Map(), true);
+        events.dispatchEvent(new Event('pageshow'));
+        expect(reload).not.toHaveBeenCalled();
+      });
+
+      it('reloads if the session changed while loading the initial page', async () => {
+        const { reload } = await setup(new Map([['void:session-change', Date.now() + ':abc']]));
+        expect(reload).toHaveBeenCalledOnce();
+      });
+
+      it.each(['pageshow', 'visibilitychange'])(
+        'catches up once on %s after missing the storage event',
+        async (event) => {
+          const stored = new Map([['void:session-change', 'first']]);
+          const { events, reload } = await setup(stored);
+          events.dispatchEvent(new Event(event));
+          expect(reload).not.toHaveBeenCalled();
+          stored.set('void:session-change', 'next');
+          events.dispatchEvent(new Event(event));
+          events.dispatchEvent(new Event(event));
+          expect(reload).toHaveBeenCalledOnce();
+        },
+      );
+
+      it('does not reload other tabs on a session read or profile update', async () => {
+        const { auth, stored } = await setup();
+        await auth.getSession();
+        await auth.updateUser({ name: 'Changed' });
+        expect(stored.has('void:session-change')).toBe(false);
+      });
+
+      it('keeps same-tab invalidation working when storage is blocked', async () => {
+        const { auth, router, pageRequests } = await setup();
+        Object.defineProperty(window, 'localStorage', {
+          get() {
+            throw new Error('Blocked');
+          },
+        });
+        await router.prefetch('/account');
+        await auth.signOut();
+        await router.visit('/account');
+        expect(pageRequests).toEqual(['/account', '/account']);
+      });
 
       it('refetches a prefetched page after sign-out', async () => {
         const { auth, router, pageRequests } = await setup();

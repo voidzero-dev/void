@@ -106,7 +106,9 @@ Before advertising AI Search on a release that changes it, verify on a disposabl
 - From one project, call `create({ type: 'r2', source: '<a bucket in the account>' })` and confirm Cloudflare refuses it.
 - Deploy again, rename the binding and roll back. Confirm the items are still found.
 - Delete a project. Confirm its indexes and namespace are gone.
-- Confirm an app without AI Search gets no binding, that a runtime token without AI Search Write fails the upgrade preflight with the permission named, and that the upgrade refuses an account with a service token.
+- Confirm an app without AI Search gets no binding.
+- With a runtime token that has no AI Search access, confirm the upgrade preflight stops and names **Account → AI Search → Write**. The preflight only lists namespaces and service tokens, so a read-only token can pass. Verify Write access by deploying a new project and deleting it.
+- Confirm the upgrade refuses an account with an AI Search service token.
 
 ## Vectorize
 
@@ -120,6 +122,13 @@ Before advertising Vectorize on a release that changes it, verify on a disposabl
 ## Dynamic Workers
 
 With the outbound network policy on, deploy a project that loads a Dynamic Worker without `globalOutbound`. Confirm its `fetch()` to a denied host gets a `403`. Cloudflare doesn't document that an outbound Worker covers loaded code, so check it again on each release that changes either.
+
+## Analytics Engine
+
+Before advertising Analytics Engine on a release that changes it, verify on a disposable platform with `void platform upgrade --analytics-engine`:
+
+- Deploy an app whose `dataset` is 64 characters long, the most Void accepts. With the project's ID in front, the name on Cloudflare has 82. Cloudflare documents no limit, so confirm that the deploy succeeds.
+- Write an event and find it with the SQL API under that full name. Cloudflare can't delete a dataset, so its events stay for three months.
 
 ## AI Gateway logging
 

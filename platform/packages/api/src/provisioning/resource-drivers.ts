@@ -4,12 +4,10 @@ import { platformCloudflareApi } from '../cloudflare-client.ts';
 import { getProjectQueueName } from '../naming.ts';
 import type { Resource } from '../types.ts';
 import {
-  createAiSearchNamespace,
   createD1Database,
   createKVNamespace,
   createQueue,
   createR2Bucket,
-  deleteAiSearchNamespace,
   deleteD1Database,
   deleteFlagshipApp,
   deleteKVNamespace,
@@ -24,13 +22,12 @@ import {
 import type { WorkerBinding } from './provision.ts';
 
 /**
- * Resource kinds a deploy ensures from the manifest: it adopts the project's row, or creates the
- * Cloudflare object and records it. Hyperdrive, containers, Durable Objects and Workflows have
- * their own provisioners.
+ * These drivers adopt the project's row or create the Cloudflare object and then record it.
+ * AI Search, Hyperdrive, containers, Durable Objects and Workflows have their own provisioners.
  */
 export type EnsuredResourceKind = Extract<
   Resource['type'],
-  'd1' | 'kv' | 'r2' | 'queue' | 'flagship' | 'artifacts' | 'ai-search' | 'vectorize'
+  'd1' | 'kv' | 'r2' | 'queue' | 'flagship' | 'artifacts' | 'vectorize'
 >;
 
 export type EnsuredDeployResources = {
@@ -77,13 +74,6 @@ type ResourceDriver<Kind extends EnsuredResourceKind> = Readonly<{
 }>;
 
 type ResourceDriverTable = { readonly [Kind in EnsuredResourceKind]: ResourceDriver<Kind> };
-
-const AI_SEARCH_RESOURCE = 'ai-search';
-
-/** `proj-a1b2c3d4e5f6`: Cloudflare allows 28 lowercase letters, digits and hyphens. */
-function aiSearchNamespaceName(projectId: string): string {
-  return projectId.replace('_', '-');
-}
 
 function ensureProjectVectorizeIndex(
   { accountId, apiToken }: CloudflareAccount,
@@ -195,25 +185,6 @@ export const RESOURCE_DRIVERS: ResourceDriverTable = {
     },
     binding: (row, { bindingName }) => ({
       type: 'artifacts',
-      name: bindingName,
-      namespace: row.cf_id,
-    }),
-  },
-  'ai-search': {
-    // One namespace per project, whatever the app calls its binding, so renaming the binding keeps
-    // the project's indexes. An account has only 100 namespaces.
-    rowName: () => AI_SEARCH_RESOURCE,
-    async create({ accountId, apiToken, projectId }) {
-      const namespace = aiSearchNamespaceName(projectId);
-      await createAiSearchNamespace(accountId, apiToken, namespace, projectId);
-      return { id: namespace, created: true };
-    },
-    lookup: ({ projectId }) => Promise.resolve(aiSearchNamespaceName(projectId)),
-    // Rolls back a namespace this deploy just created, so it is still empty. Teardown empties a
-    // used one with ai-search-namespace cleanup jobs.
-    delete: ({ accountId, apiToken }, cfId) => deleteAiSearchNamespace(accountId, apiToken, cfId),
-    binding: (row, { bindingName }) => ({
-      type: 'ai_search_namespace',
       name: bindingName,
       namespace: row.cf_id,
     }),
