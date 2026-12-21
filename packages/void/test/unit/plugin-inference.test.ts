@@ -676,14 +676,14 @@ describe('detectFramework', () => {
     expect(detectFramework(root)).toEqual({ name: 'solid-start', class: 'a' });
   });
 
-  it('falls back to package.json when void.config.ts fails to load', async () => {
+  it('reports a void.config.ts that fails to load', async () => {
     const root = await createTempRoot();
     await writeFile(
       join(root, 'package.json'),
       JSON.stringify({ dependencies: { '@react-router/dev': '^7.0.0' } }),
     );
     await writeFile(join(root, 'void.config.ts'), 'export default {\n');
-    expect(detectFramework(root)).toEqual({ name: 'react-router', class: 'a' });
+    expect(() => detectFramework(root)).toThrow();
   });
 
   it('lets framework-mode configResolved run without touching websocket TDZ state', async () => {

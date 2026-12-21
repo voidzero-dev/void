@@ -120,13 +120,8 @@ function findFrameworkPackage(root: string): [string, DetectedFramework] | undef
 }
 
 function configuredFramework(root: string): DetectedFramework | undefined {
-  let config: unknown;
-  try {
-    config = loadVoidConfig(root)?.value;
-  } catch {
-    return undefined;
-  }
-  const inference = (config as { inference?: { framework?: unknown } } | null)?.inference;
+  const config = loadVoidConfig(root)?.value;
+  const inference = (config as { inference?: { framework?: unknown } } | undefined)?.inference;
   return inference?.framework === 'solid-start' ? { name: 'solid-start', class: 'a' } : undefined;
 }
 

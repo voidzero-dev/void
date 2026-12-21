@@ -41,6 +41,7 @@ import { SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES } from '../../src/cli/template.ts';
 import { extractPnpmWorkspacePackages } from '../../src/cli/workspace.ts';
 import { LATEST_KNOWN_COMPAT_DATE } from '../../src/cli/wrangler.ts';
 import { buildDrizzleKitSpawnEnv } from '../../src/cli/yarn-pnp.ts';
+import { renderVoidConfig } from '../../src/config-write.ts';
 import { readConfig } from '../../src/config.ts';
 import { parseInitArgs } from '../helpers/cli-args.ts';
 
@@ -1087,6 +1088,25 @@ describe('init summary', () => {
         VITE_PLUS_HINT,
       ]);
       expect(mockLogStep).not.toHaveBeenCalledWith(expect.stringContaining('Migrated'));
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('finishes a migration that left void.json beside void.config.ts without a terminal', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-init-summary-migration-resume-'));
+    try {
+      await writeExistingViteApp(root);
+      await writeFile(join(root, 'void.json'), '{ "routing": { "prerender": ["/"] } }\n');
+      await writeFile(
+        join(root, 'void.config.ts'),
+        renderVoidConfig({ routing: { prerender: ['/'] } }),
+      );
+      Object.defineProperty(process.stdin, 'isTTY', { configurable: true, get: () => false });
+
+      await runInitCommand(root, parseInitArgs(['--deploy', 'none', '--no-git']));
+
+      expect(await pathExists(join(root, 'void.json'))).toBe(false);
     } finally {
       await rm(root, { recursive: true, force: true });
     }
