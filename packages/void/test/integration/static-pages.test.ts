@@ -123,6 +123,40 @@ export const loader = defineHandler((c) => {
   expect(await readFile(join(root, 'dist/client/about.html'), 'utf8')).toContain('Recorded');
 });
 
+/** Builds an app whose About page runs `loader` with the given bindings while it is prerendered. */
+async function prerenderAboutPage(cloudflare: Record<string, unknown>, loader: string) {
+  const { root, cleanup } = await createIsolatedPlayground(ROOT, PLAYGROUND);
+  onTestFinished(cleanup);
+  await removeWranglerConfig(root);
+  await writeFile(
+    join(root, 'void.config.ts'),
+    renderVoidConfig({ ...readConfig(root), cloudflare }),
+  );
+  await writeFile(
+    join(root, 'pages/about.server.ts'),
+    `import { defineHandler } from 'void';\nexport const loader = defineHandler(${loader});\n`,
+  );
+  await execFileAsync('vp', ['build'], { cwd: root, stdio: 'pipe' });
+  return readFile(join(root, 'dist/client/about.html'), 'utf8');
+}
+
+it('runs a Dynamic Worker while prerendering', async () => {
+  const page = await prerenderAboutPage(
+    { worker_loaders: [{ binding: 'LOADER' }] },
+    `async (c) => {
+  const worker = c.env.LOADER.load({
+    compatibilityDate: '2026-03-24',
+    mainModule: 'main.js',
+    modules: { 'main.js': 'export default { fetch: () => new Response("Made at " + "build time") }' },
+    globalOutbound: null,
+  });
+  const response = await worker.getEntrypoint().fetch('https://worker/');
+  return { content: await response.text() };
+}`,
+  );
+  expect(page).toContain('Made at build time');
+});
+
 it('deploys prerendered flag fallbacks as a static site when feature flags are available', async () => {
   const { root, cleanup } = await createIsolatedPlayground(ROOT, PLAYGROUND);
   onTestFinished(cleanup);
