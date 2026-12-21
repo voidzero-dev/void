@@ -165,6 +165,9 @@ export async function startVuePages(config: VuePagesConfig): Promise<{ router: V
   const createVoidApp = appEl.getAttribute('data-void-ssr') === 'false' ? createApp : createSSRApp;
   const app = createVoidApp({
     setup() {
+      // Vue 3.5.48+ skips callbacks queued before mount. Sync after hydration
+      // and before the child pages' mounted hooks read the visitor's URL.
+      queuePostFlushCb(syncInitialUrl);
       provide('__void_shared', shared);
       provide('__void_params', params);
       provide('__void_errors', pageErrors);
@@ -250,8 +253,6 @@ export async function startVuePages(config: VuePagesConfig): Promise<{ router: V
     }
   };
 
-  // Queue before Vue registers the page's mounted hooks.
-  queuePostFlushCb(syncInitialUrl);
   app.mount(appEl);
   appEl.setAttribute('data-hydrated', 'true');
   start();
