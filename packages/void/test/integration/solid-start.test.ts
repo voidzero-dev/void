@@ -123,6 +123,7 @@ describe('playground/solid-start build', () => {
 
 describe.each([
   ['client start mode', 'solid({ start: true })'],
+  ['client start mode in a Promise', 'Promise.resolve(solid({ start: true }))'],
   ['SSR without start mode', 'solid({ ssr: true })'],
 ])('playground/solid-start in %s', (_, plugin) => {
   let fixture: IsolatedPlayground;
@@ -147,4 +148,19 @@ describe.each([
       'inference.framework "solid-start" needs solid({ start: true, ssr: true })',
     );
   });
+
+  it.runIf(plugin.includes('start: true'))(
+    'names inference.framework when dev starts',
+    async () => {
+      const dev = await spawnAsync('vp', ['dev'], {
+        cwd: fixture.root,
+        encoding: 'utf8',
+        timeout: 30_000,
+      });
+      expect(dev.status).not.toBe(0);
+      expect(dev.stdout + dev.stderr).toContain(
+        'inference.framework "solid-start" needs solid({ start: true, ssr: true })',
+      );
+    },
+  );
 });
