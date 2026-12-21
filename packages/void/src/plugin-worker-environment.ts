@@ -34,10 +34,21 @@ export const DEV_ASSET_ROUTING_EXCLUSIONS: Array<string> = [
 
 const PLAIN_PATH_SEGMENT = /^[\w.~-]+$/;
 
+// Extensions of the source modules the browser imports in dev. `.js`, `.css`, `.json` and `.md` are
+// left out: an app can answer those as real URLs. `.ts` alone can be a video segment, so each
+// extension is paired with a project directory.
+const SOURCE_MODULE_EXTENSIONS = ['ts', 'tsx', 'jsx', 'vue', 'svelte'];
+
 /**
- * Dev exclusions that let the app's own modules skip the Worker, one per top-level project
- * directory: `!/src/*`, `!/pages/*`. The browser fetches each module of a page with its own
- * request, and through the Worker each one runs every app middleware before Vite serves it.
+ * Dev exclusions that let the browser fetch the app's source modules straight from Vite, one per
+ * top-level project directory and source extension: `!/src/*.tsx`, `!/pages/*.ts`. A page load
+ * fetches each module with its own request, and through the Worker each one runs every app
+ * middleware before the Worker hands it to Vite.
+ *
+ * Every other path still reaches the Worker first. Middleware that answers `/src/protected` or
+ * `/docs/guide.md` keeps doing so, and a custom SSR entry never renders a path with an extension.
+ * Middleware never guarded the source files themselves: Vite serves them through `/@fs/`, which
+ * skips the Worker already.
  *
  * An excluded path never reaches the Worker: a miss in Vite goes to the asset Worker and 404s.
  * So a directory stays on the Worker when the first segment of a path the Worker answers names
@@ -73,7 +84,7 @@ export function resolveDevSourceRoutingExclusions(
         !claimed.has(name),
     )
     .sort()
-    .map((name) => `!/${name}/*`);
+    .flatMap((name) => SOURCE_MODULE_EXTENSIONS.map((extension) => `!/${name}/*.${extension}`));
 }
 
 function resolveSandboxSdkEntry(): string {

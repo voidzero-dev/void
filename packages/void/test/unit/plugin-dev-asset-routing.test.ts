@@ -227,6 +227,12 @@ const viteInternals = [
   '!/__uno.css',
 ];
 
+/** The dev exclusions that let a directory's source modules skip the Worker. */
+const sourceModules = (...directories: Array<string>) =>
+  directories.flatMap((name) =>
+    ['ts', 'tsx', 'jsx', 'vue', 'svelte'].map((extension) => `!/${name}/*.${extension}`),
+  );
+
 describe('voidPlugin dev asset routing', () => {
   async function runEnvConfig(root: string): Promise<void> {
     vi.spyOn(process, 'cwd').mockReturnValue(root);
@@ -396,11 +402,11 @@ describe('voidPlugin dev asset routing', () => {
     const root = await createPagesProjectRoot();
     const assets = await resolveVoidPluginAssets(root);
 
-    expect(assets?.run_worker_first).toEqual([...viteInternals, '!/pages/*', '/**']);
+    expect(assets?.run_worker_first).toEqual([...viteInternals, ...sourceModules('pages'), '/**']);
     expect(assets?.not_found_handling).toBe('none');
   });
 
-  it('lets each top-level directory bypass the worker unless the app answers paths under it', async () => {
+  it('lets source modules in each top-level directory bypass the worker unless the app answers paths under it', async () => {
     const root = await createPagesProjectRoot();
     await writeFile(
       join(root, 'void.json'),
@@ -433,9 +439,7 @@ describe('voidPlugin dev asset routing', () => {
 
     expect(assets?.run_worker_first).toEqual([
       ...viteInternals,
-      '!/pages/*',
-      '!/routes/*',
-      '!/src/*',
+      ...sourceModules('pages', 'routes', 'src'),
       '/**',
     ]);
   });
@@ -448,7 +452,11 @@ describe('voidPlugin dev asset routing', () => {
     await mkdir(join(root, 'src'));
     const assets = await resolveVoidPluginAssets(root);
 
-    expect(assets?.run_worker_first).toEqual([...viteInternals, '!/pages/*', '!/src/*', '/**']);
+    expect(assets?.run_worker_first).toEqual([
+      ...viteInternals,
+      ...sourceModules('pages', 'src'),
+      '/**',
+    ]);
   });
 
   it.each([
@@ -469,7 +477,9 @@ describe('voidPlugin dev asset routing', () => {
     expect(assets?.run_worker_first).toEqual([...viteInternals, '/**']);
   });
 
-  it('keeps source paths on the worker when global middleware can answer them', async () => {
+  // Middleware runs for every path the worker sees, so only source module URLs skip it: the
+  // middleware still answers `/src/protected`.
+  it('lets source modules bypass the worker when global middleware runs', async () => {
     const root = await createPagesProjectRoot();
     await mkdir(join(root, 'src'));
     await mkdir(join(root, 'middleware'));
@@ -479,10 +489,15 @@ describe('voidPlugin dev asset routing', () => {
     );
 
     const assets = await resolveVoidPluginAssets(root);
-    expect(assets?.run_worker_first).toEqual([...viteInternals, '/**']);
+    expect(assets?.run_worker_first).toEqual([
+      ...viteInternals,
+      ...sourceModules('middleware', 'pages', 'src'),
+      '/**',
+    ]);
   });
 
-  it('keeps source paths on the worker when a custom SSR entry can answer them', async () => {
+  // A custom SSR entry sends a path with an extension to the assets binding and never renders it.
+  it('lets source modules bypass the worker with a custom SSR entry', async () => {
     const root = await createProjectRoot();
     await mkdir(join(root, 'src'));
     await writeFile(
@@ -492,7 +507,7 @@ describe('voidPlugin dev asset routing', () => {
     await writeFile(join(root, 'src/main.client.tsx'), 'export {};');
 
     const assets = await resolveVoidPluginAssets(root);
-    expect(assets?.run_worker_first).toEqual([...viteInternals, '/**']);
+    expect(assets?.run_worker_first).toEqual([...viteInternals, ...sourceModules('src'), '/**']);
   });
 
   it('leaves the build alone', async () => {
@@ -856,7 +871,7 @@ describe('voidPlugin dev asset routing', () => {
     const assets = await resolveVoidPluginAssets(root);
 
     expect(assets?.not_found_handling).toBe('none');
-    expect(assets?.run_worker_first).toEqual([...viteInternals, '!/routes/*', '/**']);
+    expect(assets?.run_worker_first).toEqual([...viteInternals, ...sourceModules('routes'), '/**']);
   });
 });
 
@@ -867,7 +882,39 @@ describe('resolveDevSourceRoutingExclusions', () => {
         ['src', 'docs', 'lib'],
         ['/', '/docs/:slug', '/src.json', '/lib-old/*'],
       ),
-    ).toEqual(['!/lib/*', '!/src/*']);
+    ).toEqual(sourceModules('lib', 'src'));
+  });
+
+  it('pairs each source extension with a directory and leaves other paths on the worker', () => {
+    // The Cloudflare plugin's dev matcher: `*` matches anything, the rest literally.
+    const rules = resolveDevSourceRoutingExclusions(['src'], []).map(
+      (rule) =>
+        new RegExp(
+          '^' +
+            rule
+              .slice(1)
+              .split('*')
+              .map((part) => part.replaceAll('.', String.raw`\.`))
+              .join('.*') +
+            '$',
+        ),
+    );
+    const skipsWorker = (path: string) => rules.some((rule) => rule.test(path));
+
+    for (const path of ['/src/main.tsx', '/src/lib/util.ts', '/src/App.vue', '/src/Card.svelte']) {
+      expect(skipsWorker(path), path).toBe(true);
+    }
+    for (const path of [
+      '/src/protected',
+      '/src/data.json',
+      '/src/styles.css',
+      '/src/legacy.js',
+      '/src/guide.md',
+      '/video/segment.ts',
+      '/main.tsx',
+    ]) {
+      expect(skipsWorker(path), path).toBe(false);
+    }
   });
 
   it.each(['/:slug', '/*', '/:path{.+}', '/[id].json', '/~[user]', 'docs'])(

@@ -18,8 +18,11 @@ afterEach(async () => {
   );
 });
 
-/** An app whose middleware records the path of each request it sees. */
-async function createApp(withMiddleware = true): Promise<string> {
+/**
+ * An app whose middleware records the path of each request it sees and answers
+ * `/src/protected` itself.
+ */
+async function createApp(): Promise<string> {
   const root = await createPackageFixtureDir(packageRoot, 'void-dev-source-modules-');
   roots.push(root);
   await writeFile(join(root, 'package.json'), JSON.stringify({ type: 'module' }));
@@ -27,22 +30,20 @@ async function createApp(withMiddleware = true): Promise<string> {
     join(root, 'void.json'),
     JSON.stringify({ worker: { compatibility_date: '2026-02-24' } }),
   );
-  if (withMiddleware) {
-    await mkdir(join(root, 'middleware'));
-    await writeFile(
-      join(root, 'middleware', 'record.ts'),
-      [
-        "import { defineMiddleware } from 'void';",
-        '',
-        'export default defineMiddleware((c, next) => {',
-        '  ((globalThis as { seen?: Array<string> }).seen ??= []).push(c.req.path);',
-        "  if (c.req.path === '/src/protected') return c.text('blocked', 403);",
-        '  return next();',
-        '});',
-        '',
-      ].join('\n'),
-    );
-  }
+  await mkdir(join(root, 'middleware'));
+  await writeFile(
+    join(root, 'middleware', 'record.ts'),
+    [
+      "import { defineMiddleware } from 'void';",
+      '',
+      'export default defineMiddleware((c, next) => {',
+      '  ((globalThis as { seen?: Array<string> }).seen ??= []).push(c.req.path);',
+      "  if (c.req.path === '/src/protected') return c.text('blocked', 403);",
+      '  return next();',
+      '});',
+      '',
+    ].join('\n'),
+  );
   await mkdir(join(root, 'routes', 'api'), { recursive: true });
   await writeFile(join(root, 'routes', 'index.ts'), "export const GET = () => 'home';\n");
   await writeFile(
@@ -81,7 +82,7 @@ async function statusOf(server: ViteDevServer, path: string): Promise<number> {
 }
 
 describe('app modules in dev', () => {
-  it('keeps source requests on the Worker when global middleware can answer them', async () => {
+  it('serves them from Vite while middleware keeps every other path', async () => {
     const server = await startDevServer(await createApp());
     try {
       const base = server.resolvedUrls!.local[0];
@@ -92,27 +93,29 @@ describe('app modules in dev', () => {
       const response = await fetch(new URL('/api/seen', base));
       const { seen } = await response.json<{ seen: Array<string> }>();
       expect(seen).toContain('/api/seen');
-      expect(seen).toContain('/src/greeting.ts');
+      expect(seen).not.toContain('/src/greeting.ts');
+
       const protectedResponse = await fetch(new URL('/src/protected', base));
       expect(protectedResponse.status).toBe(403);
+      expect(await protectedResponse.text()).toBe('blocked');
     } finally {
       await server.close();
     }
   });
 
-  it('sends paths under their directory to the Worker once a route claims it', async () => {
-    const root = await createApp(false);
+  it('sends module paths under a directory to the Worker once a route claims it', async () => {
+    const root = await createApp();
     const server = await startDevServer(root);
     try {
-      expect(await statusOf(server, '/src/status')).toBe(404);
+      expect(await statusOf(server, '/src/status.ts')).toBe(404);
 
       await mkdir(join(root, 'routes', 'src'));
       await writeFile(
-        join(root, 'routes', 'src', 'status.ts'),
+        join(root, 'routes', 'src', '[name].ts'),
         'export const GET = () => ({ ok: true });\n',
       );
 
-      await expect.poll(() => statusOf(server, '/src/status'), { timeout: 30_000 }).toBe(200);
+      await expect.poll(() => statusOf(server, '/src/status.ts'), { timeout: 30_000 }).toBe(200);
     } finally {
       await server.close();
     }
