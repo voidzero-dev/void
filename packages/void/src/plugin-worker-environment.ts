@@ -32,6 +32,50 @@ export const DEV_ASSET_ROUTING_EXCLUSIONS: Array<string> = [
   '!/__uno.css',
 ];
 
+const PLAIN_PATH_SEGMENT = /^[\w.~-]+$/;
+
+/**
+ * Dev exclusions that let the app's own modules skip the Worker, one per top-level project
+ * directory: `!/src/*`, `!/pages/*`. The browser fetches each module of a page with its own
+ * request, and through the Worker each one runs every app middleware before Vite serves it.
+ *
+ * An excluded path never reaches the Worker: a miss in Vite goes to the asset Worker and 404s.
+ * So a directory stays on the Worker when the first segment of a path the Worker answers names
+ * it, and every directory does when that segment is dynamic. `claims` are those paths: route and
+ * page patterns and redirect, rewrite and fallback sources.
+ */
+export function resolveDevSourceRoutingExclusions(
+  directories: Iterable<string>,
+  claims: Iterable<string>,
+): Array<string> {
+  const claimed = new Set<string>();
+  for (const claim of claims) {
+    if (!claim.startsWith('/')) {
+      return [];
+    }
+    const segment = claim.slice(1).split('/', 1)[0];
+    if (segment === '') {
+      continue;
+    }
+    if (!PLAIN_PATH_SEGMENT.test(segment)) {
+      return [];
+    }
+    claimed.add(segment);
+  }
+  return [...directories]
+    .filter(
+      (name) =>
+        PLAIN_PATH_SEGMENT.test(name) &&
+        // Void's own endpoints live under `/__void/`, and dot-directories hold caches.
+        !name.startsWith('.') &&
+        !name.startsWith('_') &&
+        name !== 'node_modules' &&
+        !claimed.has(name),
+    )
+    .sort()
+    .map((name) => `!/${name}/*`);
+}
+
 function resolveSandboxSdkEntry(): string {
   return fileURLToPath(import.meta.resolve(SANDBOX_SDK_IMPORT));
 }

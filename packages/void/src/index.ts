@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { join, resolve } from 'pathslash';
 import pc from 'picocolors';
 import type { BuildEnvironmentOptions, Plugin, Rolldown } from 'vite';
@@ -36,6 +36,7 @@ import { resolveLocalD1Target, writeLocalD1PersistState } from './local-d1.ts';
 import { voidLog, voidWarn } from './log.ts';
 import { pagesDevCssAssetsPlugin } from './pages/dev-css-assets.ts';
 import { pagesRenderImportsPlugin } from './pages/render-imports-plugin.ts';
+import { listPagePatternsSync } from './pages/scan.ts';
 import { readVoidDevCredentials, runAiSetupPrompt } from './plugin-ai-setup.ts';
 import { bindingRuntimePlugin } from './plugin-binding-runtime.ts';
 import { createClientStubsPlugin } from './plugin-client-stubs.ts';
@@ -84,6 +85,7 @@ import {
   createBareVoidRedirectPlugin,
   createServerRuntimeOptimizerPlugin,
   DEV_ASSET_ROUTING_EXCLUSIONS,
+  resolveDevSourceRoutingExclusions,
   createCloudflareBuiltinsExternalPlugin,
   createWorkerEnvironmentSanitizerPlugin,
   createWranglerCompatPersistPlugin,
@@ -634,9 +636,12 @@ export function voidPlugin(options?: {
       //
       // Vite's own module URLs still need to bypass the worker so HMR,
       // virtual modules, and dev CSS are served by Vite middleware directly.
+      // So do the app's own modules, unless the app answers paths under their
+      // directory (see `resolveDevSourceRoutingExclusions`).
       const assets = workerConfig.assets as { run_worker_first?: Array<string> } | undefined;
       if (command === 'serve' && !isPreview && assets?.run_worker_first?.includes('/**')) {
-        assets.run_worker_first = [...DEV_ASSET_ROUTING_EXCLUSIONS, '/**'];
+        devSourceExclusions = resolveDevSourceExclusions();
+        assets.run_worker_first = [...DEV_ASSET_ROUTING_EXCLUSIONS, ...devSourceExclusions, '/**'];
       }
 
       // A Void app answers CORS, preflights included, from its own middleware.
@@ -1177,6 +1182,29 @@ export function voidPlugin(options?: {
   const hasPages = existsSync(paths.pagesDir);
   let assetRoutingPublicDir: string | null = join(root, 'public');
   let managedCloudflareBuild = false;
+  // Sources of the redirect, rewrite and fallback rules the Worker applies.
+  let routingRuleSources: Array<string> = [];
+  // Set by a dev server whose Worker runs first for every path.
+  let devSourceExclusions: Array<string> | undefined;
+
+  function resolveDevSourceExclusions(): Array<string> {
+    const claims = [
+      ...application.routes.map((route) => route.pattern),
+      ...application.allWebsockets.map((route) => route.pattern),
+      ...routingRuleSources,
+      ...(authEnabled ? ['/api/auth'] : []),
+    ];
+    try {
+      claims.push(...listPagePatternsSync(paths.pagesDir));
+    } catch {
+      // A page name the router rejects fails the page scan, which reports it.
+      return [];
+    }
+    const directories = readdirSync(root, { withFileTypes: true }).flatMap((entry) =>
+      entry.isDirectory() && join(root, entry.name) !== assetRoutingPublicDir ? [entry.name] : [],
+    );
+    return resolveDevSourceRoutingExclusions(directories, claims);
+  }
 
   function resolveConfiguredAssetRoutingPolicy(): AssetRoutingPolicy {
     const routePatterns = application.routes;
@@ -1198,6 +1226,9 @@ export function voidPlugin(options?: {
       notFound: config.routing?.notFound,
     });
     const rules = mergeRoutingRules({ dir: assetRoutingPublicDir, routing: config.routing });
+    routingRuleSources = [...rules.redirectRules, ...(rules.fallbackRules ?? [])].map(
+      (rule) => rule.source,
+    );
     const nativeOwnsEdgeRouting =
       !managedCloudflareBuild &&
       edgeRulesNeedWorker({ ...rules, alwaysUseHttps: config.routing?.alwaysUseHttps });
@@ -1245,7 +1276,10 @@ export function voidPlugin(options?: {
       previous.apiWorkerFirst !== next.apiWorkerFirst ||
       previous.assetConfig.not_found_handling !== next.assetConfig.not_found_handling ||
       JSON.stringify(previous.assetConfig.run_worker_first) !==
-        JSON.stringify(next.assetConfig.run_worker_first);
+        JSON.stringify(next.assetConfig.run_worker_first) ||
+      // A page or route added under an excluded directory must reach the Worker.
+      (devSourceExclusions !== undefined &&
+        resolveDevSourceExclusions().join() !== devSourceExclusions.join());
     assetRouting = next;
     if (requiresRestart) {
       applyAssetRoutingPolicy(next);
