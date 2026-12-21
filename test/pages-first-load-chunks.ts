@@ -321,35 +321,80 @@ globalThis.openLater = [
     }
   }, 240_000);
 
-  // The layout imports `first` and `third` next to each other, but `account` has `second` between
-  // them, which the layout doesn't use.
-  it('keeps the order of a stylesheet that only pages outside the root layout share', async () => {
+  // Each page applies its stylesheets in the order it imports them, whoever else loads them.
+  it('keeps the import order of stylesheets pages share when some leave the root layout out', async () => {
     const root = await createFixture(app);
     try {
+      // `PartA` is a script that imports `part-a.css`; the other names are stylesheets.
+      const load = (names: Array<string>, src: string) =>
+        names
+          .map((name) =>
+            name.startsWith('Part')
+              ? `import { ${name} } from '${src}/${name}';\nglobalThis.${name} = ${name};`
+              : `import '${src}/${name}.css';`,
+          )
+          .join('\n');
       const page = (names: Array<string>, layout?: string) =>
-        app.component(
-          `${names.map((name) => `import '../src/${name}.css';`).join('\n')}\nconst text = 'page';`,
-          layout,
-        );
+        app.component(`${load(names, '../src')}\nconst text = 'page';`, layout);
+      const part = (name: string, names: Array<string>) =>
+        `${load(names, '.')}\nexport const ${name} = '${name}';\n`;
+      const layout = ['first', 'third', 'PartB', 'PartA'];
+      const outside: Record<string, Array<string>> = {
+        // The layout doesn't load `second`, which goes between two it imports next to each other.
+        account: ['first', 'second', 'third'],
+        signup: ['second'],
+        // Only these two share `left` and `right`, and one has another stylesheet between them.
+        billing: ['left', 'first', 'right'],
+        plans: ['right', 'left'],
+        // `PartC` imports `PartA`, which shares a script file with `PartB`.
+        team: ['PartA', 'PartB'],
+        invite: ['PartC', 'PartB'],
+        // The pages inside below load only one of these, or both the other way around.
+        help: ['quote', 'note'],
+      };
+      const inside: Record<string, Array<string>> = {
+        members: ['PartC'],
+        support: ['quote'],
+        contact: ['note', 'quote'],
+      };
+      const sheets = ['first', 'second', 'third', 'left', 'right', 'quote', 'note'];
+      const pages = [
+        ...Object.entries(outside).map(([name, names]) => [name, page(names, 'false')]),
+        ...Object.entries({ ...inside, layout }).map(([name, names]) => [name, page(names)]),
+      ];
       await writeFiles(root, {
         ...Object.fromEntries(
-          ['first', 'second', 'third'].map((name) => [
+          [...sheets, 'part-a', 'part-b', 'part-c'].map((name) => [
             `src/${name}.css`,
             `.card { --marker-${name}: 1; }\n`,
           ]),
         ),
-        [`pages/layout.${app.extension}`]: page(['first', 'third']),
-        [`pages/account.${app.extension}`]: page(['first', 'second', 'third'], 'false'),
-        [`pages/signup.${app.extension}`]: page(['second'], 'false'),
+        'src/PartA.ts': part('PartA', ['part-a']),
+        'src/PartB.ts': part('PartB', ['part-b']),
+        'src/PartC.ts': part('PartC', ['part-c', 'PartA']),
+        ...Object.fromEntries(
+          pages.map(([name, source]) => [`pages/${name}.${app.extension}`, source]),
+        ),
       });
       const out = await build(root);
-      const order = async (name: string) => {
+      const applied: Record<string, Array<string>> = {};
+      for (const name of [...Object.keys(outside), ...Object.keys(inside)]) {
         const { styles } = await out.page(name);
-        return styleMarkers((await Promise.all(styles.map(out.text))).join('\n'));
-      };
-      expect(await order('account')).toEqual(['first', 'second', 'third']);
-      expect(await order('signup')).toEqual(['second']);
-      expect(await order('index')).toEqual(['first', 'third']);
+        applied[name] = styleMarkers((await Promise.all(styles.map(out.text))).join('\n'));
+      }
+      const layoutStyles = ['first', 'third', 'part-b', 'part-a'];
+      expect(applied).toEqual({
+        account: ['first', 'second', 'third'],
+        signup: ['second'],
+        billing: ['left', 'first', 'right'],
+        plans: ['right', 'left'],
+        team: ['part-a', 'part-b'],
+        invite: ['part-c', 'part-a', 'part-b'],
+        help: ['quote', 'note'],
+        members: [...layoutStyles, 'part-c'],
+        support: [...layoutStyles, 'quote'],
+        contact: [...layoutStyles, 'note', 'quote'],
+      });
     } finally {
       await rm(root, { recursive: true, force: true });
     }

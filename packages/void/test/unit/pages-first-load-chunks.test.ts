@@ -118,9 +118,12 @@ describe('firstLoadChunkGroups', () => {
   });
 
   it('only groups what the first page loads', () => {
-    for (const group of firstLoadChunkGroups(graph).groups!) {
-      expect(group.tags).toEqual(['$initial']);
-    }
+    const groups = firstLoadChunkGroups(graph).groups!;
+    // The one group without the tag takes nothing when every page is inside the root layout.
+    expect(groups.filter((group) => !group.tags).map((group) => group.debugName)).toEqual([
+      'styles-pages',
+    ]);
+    expect(graph.layoutGroups.size).toBe(0);
   });
 
   it('labels every group for the bundler timing report', () => {
@@ -169,12 +172,20 @@ describe('firstLoadChunkGroups when pages leave the root layout out', () => {
         '/app/src/editor.ts': { importedIds: ['/app/src/cn.ts'] },
         '/nm/node_modules/menu/index.js': { importedIds: [] },
         '/nm/node_modules/react/index.js': { importedIds: [] },
-        '/app/pages/index.tsx': { importedIds: ['/app/src/Nav.tsx', '/app/src/Badge.tsx'] },
+        '/app/pages/index.tsx': {
+          importedIds: ['/app/src/Nav.tsx', '/app/src/Badge.tsx', '/app/src/quote.css'],
+        },
         '/app/pages/login.tsx': {
-          importedIds: ['/app/src/Button.tsx', '/app/src/cn.ts'],
+          importedIds: [
+            '/app/src/Button.tsx',
+            '/app/src/cn.ts',
+            '/app/src/quote.css',
+            '/app/src/note.css',
+            '/app/src/login.css',
+          ],
         },
         '/app/pages/help.tsx': {
-          importedIds: ['/app/src/focus.ts'],
+          importedIds: ['/app/src/focus.ts', '/app/src/note.css'],
           dynamicallyImportedIds: ['/app/src/Badge.tsx', '/app/src/editor.ts'],
         },
       },
@@ -216,5 +227,13 @@ describe('firstLoadChunkGroups when pages leave the root layout out', () => {
       'styles-shared-4',
       'styles-layout-5',
     ]);
+  });
+
+  it('groups the stylesheets pages share that the layout does not load', () => {
+    // login loads both, index only quote.css and help only note.css.
+    expect(groupOf('/app/src/quote.css')).toBe('styles-pages-6');
+    expect(groupOf('/app/src/note.css')).toBe('styles-pages-7');
+    // Only login loads this one. Just the `$initial` group matches, which skips what no entry loads.
+    expect(groupOf('/app/src/login.css')).toBe('styles');
   });
 });

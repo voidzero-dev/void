@@ -38,12 +38,13 @@ export type ClientEntryGraph = {
   /**
    * When some pages leave the root layout out, what the layout loads that not every page does,
    * with the suffix of the group each module goes in: `-shared` when a page outside the layout
-   * loads the module too, now or later, `-layout` when none does. Otherwise empty.
+   * loads the module too, now or later, `-layout` when none does. Also has the stylesheets that
+   * pages share and the layout doesn't load, as `-pages`. Otherwise empty.
    */
   layoutGroups: Map<string, string>;
   /**
-   * The stylesheets of the root layout, and of everything the browser imports outside it, in the
-   * order they apply. Recorded with `layoutGroups`.
+   * The stylesheets of the root layout, and of everything else the browser imports, in the order
+   * they apply. Without the layout's, for what loads after it. Recorded with `layoutGroups`.
    */
   styleOrders: Map<string, Array<string>>;
 };
@@ -107,10 +108,11 @@ export function recordClientEntryGraph(
     }
   }
   const lazy: Array<string> = [];
-  visitStaticImports(context, [pages.client], graph.pagesLoad);
+  const pagesLazy: Array<string> = [];
+  visitStaticImports(context, [pages.client], graph.pagesLoad, pagesLazy);
   const everyPageLoads = new Set(graph.pagesLoad);
   if (pages.rootLayout) {
-    visitStaticImports(context, [pages.rootLayout], graph.pagesLoad);
+    visitStaticImports(context, [pages.rootLayout], graph.pagesLoad, pagesLazy);
   }
   visitStaticImports(
     context,
@@ -126,7 +128,10 @@ export function recordClientEntryGraph(
   }
   if (pages.rootLayout && pages.insideRootLayout) {
     graph.styleOrders.set(pages.rootLayout, [...graph.pagesLoad].filter(isStylesheet));
-    recordLayoutGroups(context, pages.client, pages.insideRootLayout, everyPageLoads, graph);
+    const outside = (context.getModuleInfo(pages.client)?.dynamicallyImportedIds ?? []).filter(
+      (id) => !pages.insideRootLayout?.has(id),
+    );
+    recordLayoutGroups(context, outside, [...pagesLazy, ...lazy], everyPageLoads, graph);
   }
 }
 
@@ -141,8 +146,8 @@ export function recordClientEntryGraph(
  */
 function recordLayoutGroups(
   context: ModuleGraphContext,
-  client: string,
-  insideRootLayout: ReadonlySet<string>,
+  outside: ReadonlyArray<string>,
+  inside: ReadonlyArray<string>,
   everyPageLoads: ReadonlySet<string>,
   graph: ClientEntryGraph,
 ): void {
@@ -151,21 +156,29 @@ function recordLayoutGroups(
   // error pages one by one, and what those import lazily when they ask for it. Each import counts
   // on its own, so a page doesn't load the styles of what it only opens later.
   const loadedBy = new Map(layoutLoads.map((id): [string, Array<number>] => [id, []]));
-  const outside = (context.getModuleInfo(client)?.dynamicallyImportedIds ?? []).filter(
-    (id) => !insideRootLayout.has(id),
-  );
-  const imports = [...outside];
-  for (const [index, root] of imports.entries()) {
-    if (graph.styleOrders.has(root)) {
-      continue;
+  let loader = 0;
+  const recordImports = (roots: Array<string>, isAfterLayout: boolean) => {
+    for (const root of roots) {
+      if (graph.styleOrders.has(root)) {
+        continue;
+      }
+      const visited = new Set<string>();
+      visitStaticImports(context, [root], visited, roots);
+      const loads = [...visited].filter((id) => !isAfterLayout || !graph.pagesLoad.has(id));
+      const styles = loads.filter(isStylesheet);
+      for (const id of styles) {
+        loadedBy.set(id, loadedBy.get(id) ?? []);
+      }
+      for (const id of loads) {
+        loadedBy.get(id)?.push(loader);
+      }
+      graph.styleOrders.set(root, styles);
+      loader++;
     }
-    const loads = new Set<string>();
-    visitStaticImports(context, [root], loads, imports);
-    for (const id of loads) {
-      loadedBy.get(id)?.push(index);
-    }
-    graph.styleOrders.set(root, [...loads].filter(isStylesheet));
-  }
+  };
+  recordImports([...outside], false);
+  // Pages inside, and what they and the layout open later, share stylesheets with pages outside.
+  recordImports([...inside], true);
   const loadersOf = (id: string) => loadedBy.get(id) ?? [];
 
   // A script brings along the stylesheets it imports. Those scripts only share a file with
@@ -194,39 +207,45 @@ function recordLayoutGroups(
   );
 
   // Stylesheets apply in the order their files load. A file only holds stylesheets that follow one
-  // another in the layout and everywhere outside it that loads them, so each keeps its own order.
+  // another wherever either of them loads, so everything that loads the file keeps its own order.
   const followers = [...graph.styleOrders.values()].map(
     (styles) => new Map(styles.map((id, index) => [id, styles[index + 1]])),
   );
   let styleFile = 0;
   let previous = '';
-  for (const id of layoutLoads) {
-    const loaders = String(loadersOf(id));
-    const isShared = loaders !== '';
+  for (const [id, loaders] of loadedBy) {
+    const isLayouts = graph.pagesLoad.has(id);
+    const isShared = loaders.length > 0;
     if (isStylesheet(id)) {
+      // One that a single import loads is in that import's own file. Islands keep their grouping.
+      if (!isLayouts && (loaders.length === 1 || graph.otherEntriesLoad.has(id))) {
+        continue;
+      }
       const joinsPrevious =
-        String(loadersOf(previous)) === loaders &&
         graph.otherEntriesLoad.has(previous) === graph.otherEntriesLoad.has(id) &&
-        followers.every((next) => !next.has(id) || next.get(previous) === id);
+        followers.every(
+          (next) => next.get(previous) === id || !(next.has(previous) || next.has(id)),
+        );
       if (!joinsPrevious) {
         styleFile++;
       }
       previous = id;
-      graph.layoutGroups.set(id, `${isShared ? '-shared' : '-layout'}-${styleFile}`);
+      const suffix = isLayouts ? (isShared ? '-shared' : '-layout') : '-pages';
+      graph.layoutGroups.set(id, `${suffix}-${styleFile}`);
     } else if (!isShared) {
       graph.layoutGroups.set(id, '-layout');
     } else if (bringsStyles.has(id)) {
-      graph.layoutGroups.set(id, `-shared-styled-${loaderSetNumbers.get(loaders)}`);
+      graph.layoutGroups.set(id, `-shared-styled-${loaderSetNumbers.get(String(loaders))}`);
     } else {
-      const isNeededNow = loadersOf(id).some((index) => index < outside.length);
+      const isNeededNow = loaders.some((index) => index < outside.length);
       graph.layoutGroups.set(id, isNeededNow ? '-shared' : '-shared-lazy');
     }
   }
 }
 
 /**
- * Lists the files that hold stylesheets first among the imports of the root layout, and of each
- * page and layout outside it, in the order they apply. The page's HTML and Vite's preload both
+ * Lists the files that hold stylesheets first among the imports of the root layout and everything
+ * else the browser imports, in the order they apply. The page's HTML and Vite's preload both
  * link stylesheets in the order they meet them on a walk of these imports, and a script file can
  * bring in a later one early.
  */
@@ -284,41 +303,47 @@ export function firstLoadChunkGroups(graph: ClientEntryGraph): Rolldown.CodeSpli
   // Rolldown pulls a grouped module's dependencies into its group, so what more pages load is
   // claimed first. `-shared` and `-layout` stay empty unless a page leaves the root layout out.
   const audiences = ['', '-shared', '-layout'];
-  return {
-    groups: audiences.flatMap((audience, index) => {
-      const group = (
-        groupName: string,
-        test: (id: string) => boolean,
-        priority: number,
-        name = (_id: string) => groupName,
-      ): Rolldown.CodeSplittingGroup => ({
-        // `name` is a function, so Rolldown needs `debugName` to label this group in its timing report.
-        debugName: groupName + audience,
-        name: (id) => name(id) + suffix(id),
-        tags: ['$initial'],
-        test: (id) =>
-          test(id) && (audience === '' ? suffix(id) === '' : suffix(id).startsWith(audience)),
-        priority: priority + 5 * (audiences.length - 1 - index),
-      });
-      return [
-        // Preserve import order within each set of consumers. Merging unrelated styles would
-        // apply the root layout's rules to an island that opted out, or island rules to Pages.
-        group('styles', isStylesheet, 5, (id) => {
-          if (!graph.otherEntriesLoad.has(id)) {
-            return 'styles';
-          }
-          return graph.pagesLoad.has(id) ? 'styles-common' : 'styles-other';
-        }),
-        // What the islands runtime also loads. Without this the shell would take these modules
-        // and island pages would load it. Claim them before vendor and shell can.
-        group('common', (id) => !isEntry(id) && graph.otherEntriesLoad.has(id), 4),
-        group('shared-lazy', (id) => !isEntry(id) && graph.otherEntriesLazy.has(id), 3),
-        // Packages change when dependencies do, not on every deploy, so returning visitors keep
-        // this file cached.
-        group('vendor', (id) => NODE_MODULES.test(id), 2),
-        // The app's own modules that the entry and the root layout import.
-        group('shell', (id) => !isEntry(id), 1),
-      ];
-    }),
-  };
+  const groups = audiences.flatMap((audience, index) => {
+    const group = (
+      groupName: string,
+      test: (id: string) => boolean,
+      priority: number,
+      name = (_id: string) => groupName,
+    ): Rolldown.CodeSplittingGroup => ({
+      // `name` is a function, so Rolldown needs `debugName` to label this group in its timing report.
+      debugName: groupName + audience,
+      name: (id) => name(id) + suffix(id),
+      tags: ['$initial'],
+      test: (id) =>
+        test(id) && (audience === '' ? suffix(id) === '' : suffix(id).startsWith(audience)),
+      priority: priority + 5 * (audiences.length - 1 - index),
+    });
+    return [
+      // Preserve import order within each set of consumers. Merging unrelated styles would
+      // apply the root layout's rules to an island that opted out, or island rules to Pages.
+      group('styles', isStylesheet, 5, (id) => {
+        if (!graph.otherEntriesLoad.has(id)) {
+          return 'styles';
+        }
+        return graph.pagesLoad.has(id) ? 'styles-common' : 'styles-other';
+      }),
+      // What the islands runtime also loads. Without this the shell would take these modules
+      // and island pages would load it. Claim them before vendor and shell can.
+      group('common', (id) => !isEntry(id) && graph.otherEntriesLoad.has(id), 4),
+      group('shared-lazy', (id) => !isEntry(id) && graph.otherEntriesLazy.has(id), 3),
+      // Packages change when dependencies do, not on every deploy, so returning visitors keep
+      // this file cached.
+      group('vendor', (id) => NODE_MODULES.test(id), 2),
+      // The app's own modules that the entry and the root layout import.
+      group('shell', (id) => !isEntry(id), 1),
+    ];
+  });
+  // Stylesheets that pages share and the layout doesn't load. No entry loads them, so they aren't
+  // `$initial`.
+  groups.push({
+    debugName: 'styles-pages',
+    name: (id) => 'styles' + suffix(id),
+    test: (id) => suffix(id).startsWith('-pages'),
+  });
+  return { groups };
 }
