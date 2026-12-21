@@ -114,12 +114,10 @@ export function recordClientEntryGraph(
   if (pages.rootLayout) {
     visitStaticImports(context, [pages.rootLayout], graph.pagesLoad, pagesLazy);
   }
-  visitStaticImports(
-    context,
-    [...graph.entries].filter((id) => id !== pages.client && id !== pages.rootLayout),
-    graph.otherEntriesLoad,
-    lazy,
+  const otherEntries = [...graph.entries].filter(
+    (id) => id !== pages.client && id !== pages.rootLayout,
   );
+  visitStaticImports(context, otherEntries, graph.otherEntriesLoad, lazy);
   // A component loaded on visibility can share dependencies with the shell. Keep those
   // separate from both the layout's CSS and the code every island downloads immediately.
   // The walk adds the dynamic imports it finds to `lazy`, so it covers those too.
@@ -131,7 +129,7 @@ export function recordClientEntryGraph(
     const outside = (context.getModuleInfo(pages.client)?.dynamicallyImportedIds ?? []).filter(
       (id) => !pages.insideRootLayout?.has(id),
     );
-    recordLayoutGroups(context, outside, [...pagesLazy, ...lazy], everyPageLoads, graph);
+    recordLayoutGroups(context, outside, otherEntries, pagesLazy, everyPageLoads, graph);
   }
 }
 
@@ -147,6 +145,7 @@ export function recordClientEntryGraph(
 function recordLayoutGroups(
   context: ModuleGraphContext,
   outside: ReadonlyArray<string>,
+  otherEntries: ReadonlyArray<string>,
   inside: ReadonlyArray<string>,
   everyPageLoads: ReadonlySet<string>,
   graph: ClientEntryGraph,
@@ -177,6 +176,8 @@ function recordLayoutGroups(
     }
   };
   recordImports([...outside], false);
+  // The islands runtime and an app's own entries load without the layout too, each on its own.
+  recordImports([...otherEntries], false);
   // Pages inside, and what they and the layout open later, share stylesheets with pages outside.
   recordImports([...inside], true);
   const loadersOf = (id: string) => loadedBy.get(id) ?? [];
@@ -217,15 +218,13 @@ function recordLayoutGroups(
     const isLayouts = graph.pagesLoad.has(id);
     const isShared = loaders.length > 0;
     if (isStylesheet(id)) {
-      // One that a single import loads is in that import's own file. Islands keep their grouping.
-      if (!isLayouts && (loaders.length === 1 || graph.otherEntriesLoad.has(id))) {
+      // One that a single import loads is in that import's own file.
+      if (!isLayouts && loaders.length === 1) {
         continue;
       }
-      const joinsPrevious =
-        graph.otherEntriesLoad.has(previous) === graph.otherEntriesLoad.has(id) &&
-        followers.every(
-          (next) => next.get(previous) === id || !(next.has(previous) || next.has(id)),
-        );
+      const joinsPrevious = followers.every(
+        (next) => next.get(previous) === id || !(next.has(previous) || next.has(id)),
+      );
       if (!joinsPrevious) {
         styleFile++;
       }

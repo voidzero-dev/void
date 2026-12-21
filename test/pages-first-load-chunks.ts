@@ -400,6 +400,42 @@ globalThis.openLater = [
     }
   }, 240_000);
 
+  // The island page has a stylesheet of its own between two it shares with other pages.
+  it('keeps the import order on an island page when a page leaves the root layout out', async () => {
+    const root = await createFixture(app);
+    try {
+      const page = (names: Array<string>, layout?: string) =>
+        app.component(
+          `${names.map((name) => `import '../src/${name}.css';`).join('\n')}\nconst text = 'page';`,
+          layout,
+        );
+      await writeFiles(root, {
+        ...Object.fromEntries(
+          ['first', 'only', 'second'].map((name) => [
+            `src/${name}.css`,
+            `.card { --marker-${name}: 1; }\n`,
+          ]),
+        ),
+        'pages/counter.css': '.card { --marker-counter: 1; }\n',
+        // The island component imports this.
+        'src/counter-state.ts':
+          "import './first.css';\nimport './only.css';\nimport './second.css';\n",
+        [`pages/layout.${app.extension}`]: page(['second', 'first']),
+        [`pages/account.${app.extension}`]: page(['first'], 'false'),
+      });
+      const out = await build(root);
+      const order = async (name: string) => {
+        const { styles } = await out.page(name);
+        return styleMarkers((await Promise.all(styles.map(out.text))).join('\n'));
+      };
+      expect(await order('counter')).toEqual(['counter', 'first', 'only', 'second']);
+      expect(await order('account')).toEqual(['first']);
+      expect(await order('index')).toEqual(['second', 'first']);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 240_000);
+
   // The pages share a component and a stylesheet the root layout doesn't use, so each gets a file
   // of its own. A page imports its own stylesheet last to override them.
   it("links a page's own styles after the shared ones it imports", async () => {
