@@ -23,7 +23,7 @@ export default defineConfig({
 });
 ```
 
-Run `void prepare` or start the dev server to generate the type for `c.env.LOADER`. The dev server and [tests](./testing.md) run Dynamic Workers locally.
+Run `void prepare` or start the dev server to generate the type for `c.env.LOADER`. The dev server, [tests](./testing.md) and [prerendered pages](./edge/prerendering.md) run Dynamic Workers locally.
 
 ## Run someone's code {#run}
 

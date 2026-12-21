@@ -175,6 +175,7 @@ type PrerenderMiniflareOptions = Pick<
   | 'r2Buckets'
   | 'browserRendering'
   | 'analyticsEngineDatasets'
+  | 'workerLoaders'
   | 'unsafeBindings'
 > & {
   modules: Array<PrerenderWorkerModule>;
@@ -211,6 +212,7 @@ async function createCloudflarePrerenderRunner(options: {
     browser?: { binding?: string };
     ratelimits?: Array<{ name: string }>;
     analytics_engine_datasets?: Array<{ binding: string; dataset?: string }>;
+    worker_loaders?: Array<{ binding: string }>;
   };
   const wranglerCompat = ensureWranglerCompat(root, readConfig(root), workerDir);
   const workerMain = wranglerConfig.main ?? 'index.js';
@@ -330,6 +332,11 @@ async function createCloudflarePrerenderRunner(options: {
     mfOptions.analyticsEngineDatasets = Object.fromEntries(
       datasets.map(({ binding, dataset = binding }) => [binding, { dataset }]),
     );
+  }
+
+  const workerLoaders = wranglerConfig.worker_loaders;
+  if (Array.isArray(workerLoaders) && workerLoaders.length > 0) {
+    mfOptions.workerLoaders = Object.fromEntries(workerLoaders.map(({ binding }) => [binding, {}]));
   }
 
   // Local Chromium, as in `vp dev` and `vp preview`, so pages can render images.
