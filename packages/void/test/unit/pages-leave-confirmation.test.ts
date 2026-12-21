@@ -74,7 +74,7 @@ describe('leave confirmation', () => {
     const state = { changed: true };
     const guard = mountGuard(state);
     state.changed = false;
-    await expect(confirmLeave()).resolves.toBe('leave');
+    await expect(confirmLeave()).resolves.toEqual(new Set());
     expect(guard.isAsking()).toBe(false);
   });
 

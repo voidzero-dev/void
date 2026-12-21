@@ -21,20 +21,33 @@ export type LeaveGuard = {
 } & Pick<LeaveConfirmation, 'leave' | 'stay'>;
 
 /**
- * How a visit's question ended. 'dropped' is no answer: a newer visit took the question over,
+ * The changes someone chose to leave behind. More edits to them are covered. Changes made in
+ * another form are not, nor changes to one that was saved or cleared in between.
+ */
+export type LeaveConsent = ReadonlySet<UnsavedChanges>;
+
+/** One guard's changes, from when it gets them until it has none. */
+type UnsavedChanges = object;
+
+/**
+ * How a visit's question ended: with consent to leave, or 'stay'. 'dropped' is no answer: a newer visit took the question over,
  * or the component that asked is gone, with its page or without it.
  */
-export type LeaveAnswer = 'leave' | 'stay' | 'dropped';
+export type LeaveAnswer = LeaveConsent | 'stay' | 'dropped';
 
-type MountedGuard = { hasChanges(this: void): boolean; setAsking(asking: boolean): void };
+type MountedGuard = {
+  hasChanges(this: void): boolean;
+  changes: UnsavedChanges;
+  setAsking(asking: boolean): void;
+};
 
 // One page is on screen per document, so its guards live here, where the router, `Link` and
 // island forms can all reach them.
 const mounted = new Set<MountedGuard>();
 /** The guard whose question is open. */
 let asked: MountedGuard | null = null;
-/** Guards that already said to leave for the open question. */
-const agreed = new Set<MountedGuard>();
+/** What the open question's visit may already leave behind. */
+let agreed = new Set<UnsavedChanges>();
 /** Answers the visit that waits. The latest visit replaces an earlier one. */
 let answer: ((answer: LeaveAnswer) => void) | null = null;
 
@@ -51,24 +64,32 @@ export function onUnsavedChanges(listener: () => void): () => void {
   return () => changeListeners.delete(listener);
 }
 
-export function hasUnsavedChanges(): boolean {
+function nextToAsk(consent?: LeaveConsent): MountedGuard | undefined {
   for (const guard of mounted) {
-    if (guard.hasChanges()) {
-      return true;
+    if (guard.hasChanges() && !consent?.has(guard.changes)) {
+      return guard;
     }
   }
-  return false;
+  return undefined;
+}
+
+/** Whether the page has unsaved changes that `consent` doesn't cover. */
+export function hasUnsavedChanges(consent?: LeaveConsent): boolean {
+  return nextToAsk(consent) !== undefined;
 }
 
 export function isConfirmingLeave(): boolean {
   return answer !== null;
 }
 
-/** Asks each guard with unsaved changes in turn. All must agree to leave. */
-export function confirmLeave(): Promise<LeaveAnswer> {
+/** Asks about all changes `consent` doesn't cover, one guard at a time. All must agree. */
+export function confirmLeave(consent?: LeaveConsent): Promise<LeaveAnswer> {
   answer?.('dropped');
   return new Promise((resolve) => {
     answer = resolve;
+    for (const changes of consent ?? []) {
+      agreed.add(changes);
+    }
     if (!asked) {
       askNext();
     }
@@ -83,19 +104,18 @@ function show(guard: MountedGuard | null): void {
 }
 
 function askNext(): void {
-  for (const guard of mounted) {
-    if (!agreed.has(guard) && guard.hasChanges()) {
-      show(guard);
-      return;
-    }
+  const guard = nextToAsk(agreed);
+  if (guard) {
+    show(guard);
+  } else {
+    finish(agreed);
   }
-  finish('leave');
 }
 
 function finish(result: LeaveAnswer): void {
   const resolve = answer;
   answer = null;
-  agreed.clear();
+  agreed = new Set();
   show(null);
   resolve?.(result);
 }
@@ -114,6 +134,7 @@ export function createLeaveGuard(hasChanges: () => boolean): LeaveGuard {
   let asking = false;
   const guard: MountedGuard = {
     hasChanges,
+    changes: {},
     setAsking(next) {
       asking = next;
       for (const listener of listeners) {
@@ -131,12 +152,18 @@ export function createLeaveGuard(hasChanges: () => boolean): LeaveGuard {
       mounted.add(guard);
       changesUpdated();
     },
-    update: changesUpdated,
+    update() {
+      if (!hasChanges()) {
+        guard.changes = {};
+      }
+      changesUpdated();
+    },
     unmount() {
       // Solid also cleans up on the server, where the guard never mounted.
       if (!mounted.delete(guard)) {
         return;
       }
+      guard.changes = {};
       syncUnloadPrompt();
       if (asked === guard) {
         finish('dropped');
@@ -144,7 +171,7 @@ export function createLeaveGuard(hasChanges: () => boolean): LeaveGuard {
     },
     leave() {
       if (asked === guard) {
-        agreed.add(guard);
+        agreed.add(guard.changes);
         askNext();
       }
     },

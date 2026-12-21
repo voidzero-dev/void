@@ -24,7 +24,8 @@ import { initClientHead, applyClientHead } from './head-client.ts';
 import { createHistoryTraversalGuard, currentHistoryEntry, isSameEntry } from './history-entry.ts';
 import type { HistoryEntryPosition, HistoryTraversalGuard } from './history-entry.ts';
 import { isRecoverableHttpException } from './http-exception.ts';
-import { allowUnload } from './leave-confirmation.ts';
+import { allowUnload, hasUnsavedChanges } from './leave-confirmation.ts';
+import type { LeaveConsent } from './leave-confirmation.ts';
 import { matchRouterPage } from './match.ts';
 import type { AutomaticPrefetch } from './prefetch-scheduler.ts';
 import { PrefetchCache, parseCacheFor } from './prefetch.ts';
@@ -137,8 +138,8 @@ export type VisitOptions = {
    * Pass `false` for a visit the app starts itself after saving.
    */
   confirmLeave?: boolean | undefined;
-  /** @internal The visitor already chose to leave the page for this visit. */
-  _leaveConfirmed?: boolean | undefined;
+  /** @internal The unsaved changes the visitor already chose to leave behind for this visit. */
+  _leaveConsent?: LeaveConsent | undefined;
   /** @internal Has the browser follow a link itself, once the visitor chose to leave. */
   _openDocument?: (() => void) | undefined;
   /** @internal Used by actions: the page query they added to the URL, which redirects leave out */
@@ -150,13 +151,12 @@ export type VisitOptions = {
 };
 
 /**
- * Whether a visit may replace the page without asking. A form submission or action saves
- * what is on the page, so neither it nor its redirect asks.
+ * Whether a visit may replace the page whatever is unsaved. A form submission or action saves
+ * what is on the page, so neither it nor its redirect asks. The router can't tell which form
+ * one saves, so this covers them all.
  */
 export function mayLeaveWithoutAsking(options: VisitOptions): boolean {
-  return Boolean(
-    options.confirmLeave === false || options._leaveConfirmed || options._onActionResult,
-  );
+  return Boolean(options.confirmLeave === false || options._onActionResult);
 }
 
 export type PrefetchOptions = {
@@ -260,8 +260,8 @@ export type PageNavigationResource<Component = unknown> = {
 export type PageTraversalGuard = {
   /** Whether a traversal to `url` needs the visitor's answer first. */
   mustAsk(this: void, url: string): boolean;
-  /** Resolves true when they choose to leave. */
-  askToLeave(this: void): Promise<boolean>;
+  /** Resolves with their consent to leave, or null. */
+  askToLeave(this: void): Promise<LeaveConsent | null>;
   /** The traversal is stopped, and the browser is on its way back. */
   onHeld(this: void): void;
   /** The browser is back at the page on screen. */
@@ -295,7 +295,7 @@ export type PageNavigationEngine<Component = unknown> = {
    * Moves the address bar to a visit's `entry`, whose page then loads without asking again, or
    * visits `url` when the entry is gone. Returns false when the address bar is already there.
    */
-  moveToEntry(entry: HistoryEntryPosition, url: string): boolean;
+  moveToEntry(entry: HistoryEntryPosition, url: string, consent: LeaveConsent): boolean;
   start(this: void): void;
   /** Called after the adapter commits the initial page DOM. */
   commitInitialRender(this: void): void;
@@ -804,19 +804,19 @@ export async function createPageNavigationEngine<Component>(
   const traversalGuard: HistoryTraversalGuard = createHistoryTraversalGuard({
     shownEntry: () => scrollRestoration.shownEntry,
     mustAsk: (url) => pageTraversalGuard?.mustAsk(url) ?? false,
-    askToLeave: async () => (await pageTraversalGuard?.askToLeave()) ?? true,
+    askToLeave: async () => (await pageTraversalGuard?.askToLeave()) ?? null,
     onHeld: () => pageTraversalGuard?.onHeld(),
     onReturned() {
       scrollRestoration.returned();
       pageTraversalGuard?.onReturned();
     },
-    visit: (url) => popStateHandler?.(url, { _leaveConfirmed: true }),
+    visit: (url, consent) => popStateHandler?.(url, { _leaveConsent: consent }),
   });
   function addressIsAhead(): boolean {
     return scrollRestoration.incomingKey !== null;
   }
   function writeEntry(url: string, replace: boolean): void {
-    scrollRestoration.writeHistory(url, replace);
+    scrollRestoration.writeHistory(pageRequestUrl(url), replace);
     if (!replace) {
       traversalGuard.interrupted();
     }
@@ -1738,7 +1738,7 @@ export async function createPageNavigationEngine<Component>(
   ): Promise<PageNavigationResult<Component> | undefined> {
     /** A document load that needs no question must not raise the browser's own. */
     const openDocument = (href: string) => {
-      if (mayLeaveWithoutAsking(options)) {
+      if (mayLeaveWithoutAsking(options) || !hasUnsavedChanges(options._leaveConsent)) {
         allowUnload();
       }
       loadDocument(href);
@@ -2676,11 +2676,11 @@ export async function createPageNavigationEngine<Component>(
       }
     },
 
-    moveToEntry(entry, url) {
+    moveToEntry(entry, url, consent) {
       if (isSameEntry(currentHistoryEntry(), entry)) {
         return false;
       }
-      traversalGuard.leaveFor(entry, url);
+      traversalGuard.leaveFor(entry, url, consent);
       return true;
     },
 
@@ -2753,7 +2753,7 @@ export async function createPageNavigationEngine<Component>(
         const options = {
           _scrollPosition: saved === 'reset' ? null : saved,
           _popstate: true,
-          _leaveConfirmed: arrival === 'confirmed',
+          _leaveConsent: arrival === 'unguarded' ? undefined : arrival,
         };
         if (popStateHandler) {
           popStateHandler(url, options);

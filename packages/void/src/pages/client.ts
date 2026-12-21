@@ -31,6 +31,7 @@ import {
   isConfirmingLeave,
   onUnsavedChanges,
 } from './leave-confirmation.ts';
+import type { LeaveConsent } from './leave-confirmation.ts';
 import { createRouterPageReader, matchRouterPage } from './match.ts';
 import type { RouterPage } from './match.ts';
 import { createPageNavigationEngine, mayLeaveWithoutAsking } from './navigation-engine.ts';
@@ -817,6 +818,7 @@ export async function createVoidRouter<Component = unknown>(
   } | null = null;
   // The route state of the page on screen, while the next page renders with its own.
   let settledRouteUrl = routeUrl;
+  const settledPath = () => resolveRenderedPageUrl(settledRouteUrl, getUrlBase()).pathname;
   const setRouteState = (
     url: string,
     params: Record<string, string> = routeParams,
@@ -890,15 +892,19 @@ export async function createVoidRouter<Component = unknown>(
    * answer with another page, so the visit checks again before it renders.
    */
   function mustAskBefore(target: string, options: VisitOptions): boolean {
-    if (options.shallow || mayLeaveWithoutAsking(options) || !hasUnsavedChanges()) {
+    if (
+      options.shallow ||
+      mayLeaveWithoutAsking(options) ||
+      !hasUnsavedChanges(options._leaveConsent)
+    ) {
       return false;
     }
-    const url = toUrl(target);
+    const url = resolveRenderedPageUrl(target, getUrlBase());
     if (options._openDocument || !isSameOrigin(url, getUrlOrigin())) {
       return true;
     }
     // Middleware can serve a page the browser can't match, so the page's own path counts too.
-    const ownPath = url.pathname === toUrl(settledRouteUrl).pathname;
+    const ownPath = url.pathname === settledPath();
     if (options.preserveState !== false && ownPath) {
       return false;
     }
@@ -921,63 +927,74 @@ export async function createVoidRouter<Component = unknown>(
   /** The latest way out replaces a visit that is still loading, but never a save. */
   function dropLoadingVisit(): void {
     if (activeNavigation && !activeNavigation.options._onActionResult) {
-      rendering?.abort();
+      rendering?.controller.abort();
       activeNavigation.abort();
     }
   }
 
   /**
    * The one place anything asks before the page goes away: visits, Back and Forward, refreshes
-   * and links the browser follows itself. Puts the address back when the page stays.
+   * and links the browser follows itself. Asks about what `consent` doesn't cover, and resolves
+   * with consent for everything. Puts the address back when the page stays.
    */
-  async function askToLeave(resource?: PageNavigationResource<Component>): Promise<boolean> {
-    const answer = await confirmLeave();
+  async function askToLeave(
+    consent?: LeaveConsent,
+    resource?: PageNavigationResource<Component>,
+  ): Promise<LeaveConsent | null> {
+    const answer = await confirmLeave(consent);
+    if (typeof answer !== 'string') {
+      return answer;
+    }
     // Without an answer, another visit that is running settles the address. If none is, only
     // the component that asked went away.
     const replaced = activeNavigation !== null && activeNavigation !== resource;
-    if (answer === 'stay' || (answer === 'dropped' && !replaced)) {
+    if (answer === 'stay' || !replaced) {
       await engine.returnToShownEntry();
     }
-    return answer === 'leave';
+    return null;
   }
 
   /** Asks before a visit starts, or before the browser follows a link. */
-  async function askBeforeVisit(): Promise<boolean> {
+  async function askBeforeVisit(consent?: LeaveConsent): Promise<LeaveConsent | null> {
     // The page may stay, so let its own refresh finish.
     const loading = activeNavigation;
     if (
       !loading?.options._refresh ||
-      toUrl(loading.fetchUrl).pathname !== toUrl(settledRouteUrl).pathname
+      resolveRenderedPageUrl(loading.fetchUrl, getUrlBase()).pathname !== settledPath()
     ) {
       dropLoadingVisit();
     }
     await engine.returnToShownEntry();
-    return askToLeave();
+    return askToLeave(consent);
   }
 
-  /** Asks before a loaded page replaces the one on screen. Resolves false if it must not. */
-  async function askBeforeReplacing(resource: PageNavigationResource<Component>): Promise<boolean> {
+  /** Asks before a loaded page replaces the one on screen. Resolves null if it must not. */
+  async function askBeforeReplacing(
+    resource: PageNavigationResource<Component>,
+    given: LeaveConsent | undefined,
+  ): Promise<LeaveConsent | null> {
     // An open question belongs to another visit, which also settles the address.
-    if (isConfirmingLeave() || !(await askToLeave(resource))) {
+    const consent = isConfirmingLeave() ? null : await askToLeave(given, resource);
+    if (!consent) {
       resource.dispose();
-      return false;
+      return null;
     }
     // Other visits and the app can move the address bar while the question is open, so
     // where it is now decides how this one ends.
     const { entry } = resource;
-    if (entry && engine.moveToEntry(entry, resource.url)) {
+    if (entry && engine.moveToEntry(entry, resource.url, consent)) {
       resource.dispose();
-      return false;
+      return null;
     }
     if (activeNavigation !== resource) {
       // A visit that kept the page, such as a background refresh, ended this one meanwhile.
       // Load the page it led to. Its own request may have been a POST, which must not repeat.
       const { fetchUrl, hash } = resource.destination;
       const { method: _method, data: _data, ...options } = resource.options;
-      await router.visit(fetchUrl + hash, { ...options, _leaveConfirmed: true });
-      return false;
+      await router.visit(pageRequestUrl(fetchUrl + hash), { ...options, _leaveConsent: consent });
+      return null;
     }
-    return true;
+    return consent;
   }
 
   async function applyNavigationResource(
@@ -1021,11 +1038,11 @@ export async function createVoidRouter<Component = unknown>(
           ? { ...result, pageData: { ...pageData, errors: null } }
           : result;
       const url = pageRouteUrl(pageData.url, resource.destination);
-      let mayLeave = mayLeaveWithoutAsking(resource.options);
+      let consent = resource.options._leaveConsent;
       const mustAsk = () =>
-        !mayLeave &&
+        !mayLeaveWithoutAsking(resource.options) &&
         !keepsPageInstance(shownPage.pageData, pageData, preserveState) &&
-        hasUnsavedChanges();
+        hasUnsavedChanges(consent);
       let interrupted = false;
 
       const renderAndCommit = async (): Promise<boolean> => {
@@ -1069,16 +1086,17 @@ export async function createVoidRouter<Component = unknown>(
       let committed = false;
       do {
         if (mustAsk()) {
-          if (!(await askBeforeReplacing(resource))) {
+          const given = await askBeforeReplacing(resource, consent);
+          if (!given) {
             return undefined;
           }
-          mayLeave = true;
+          consent = given;
         }
         interrupted = false;
         const stopWatching = onUnsavedChanges(() => {
           if (mustAsk()) {
             interrupted = true;
-            rendering?.abort();
+            rendering?.controller.abort();
           }
         });
         try {
@@ -1217,10 +1235,14 @@ export async function createVoidRouter<Component = unknown>(
       if (terminal) {
         return Promise.reject(terminal.error);
       }
-      const target = normalizeUrl(resolveVisitInput(url, routeQuery, router.url, router.page?.pattern));
+      const target = normalizeUrl(
+        resolveVisitInput(url, routeQuery, router.url, router.page?.pattern),
+      );
       if (mustAskBefore(target, options)) {
-        return askBeforeVisit().then((leave) =>
-          leave ? router.visit(target, { ...options, _leaveConfirmed: true }) : undefined,
+        return askBeforeVisit(options._leaveConsent).then((consent) =>
+          consent
+            ? router.visit(pageRequestUrl(target), { ...options, _leaveConsent: consent })
+            : undefined,
         );
       }
       if (options._openDocument) {

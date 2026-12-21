@@ -103,7 +103,7 @@ export async function startSveltePages(config: SveltePagesConfig): Promise<{ rou
         error: deferredPropError(error, status),
       }),
       isLoading: (deferred: DeferredValue) => deferred.loading,
-      applyUpdate(pageData, component, layouts, options) {
+      async applyUpdate(pageData, component, layouts, options) {
         const previous = shownView;
         const { pageKey: key, url, prefetchSignal, superseded } = options;
         // Svelte's async mode keeps the previous page on screen while the next one awaits.
@@ -124,6 +124,7 @@ export async function startSveltePages(config: SveltePagesConfig): Promise<{ rou
             : true;
         boundaryGenerationStore.update((n) => n + 1);
         showPage({ pageData, component, layouts, key, url, prefetchSignal });
+        await tick();
         return replaced;
       },
       onDeferredUpdate(props) {
