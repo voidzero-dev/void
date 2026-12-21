@@ -469,6 +469,32 @@ describe('voidPlugin dev asset routing', () => {
     expect(assets?.run_worker_first).toEqual([...viteInternals, '/**']);
   });
 
+  it('keeps source paths on the worker when global middleware can answer them', async () => {
+    const root = await createPagesProjectRoot();
+    await mkdir(join(root, 'src'));
+    await mkdir(join(root, 'middleware'));
+    await writeFile(
+      join(root, 'middleware/auth.ts'),
+      "import { defineMiddleware } from 'void'; export default defineMiddleware((c) => c.text('blocked', 403));",
+    );
+
+    const assets = await resolveVoidPluginAssets(root);
+    expect(assets?.run_worker_first).toEqual([...viteInternals, '/**']);
+  });
+
+  it('keeps source paths on the worker when a custom SSR entry can answer them', async () => {
+    const root = await createProjectRoot();
+    await mkdir(join(root, 'src'));
+    await writeFile(
+      join(root, 'src/main.ssr.tsx'),
+      'export function render() { return new Response(null); }',
+    );
+    await writeFile(join(root, 'src/main.client.tsx'), 'export {};');
+
+    const assets = await resolveVoidPluginAssets(root);
+    expect(assets?.run_worker_first).toEqual([...viteInternals, '/**']);
+  });
+
   it('leaves the build alone', async () => {
     const root = await createPagesProjectRoot();
     await mkdir(join(root, 'src'));
