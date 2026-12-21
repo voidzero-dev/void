@@ -98,6 +98,8 @@ export function firstLoadChunkGroups(graph: ClientEntryGraph): Rolldown.CodeSpli
       // Preserve import order within each set of consumers. Merging unrelated styles would
       // apply the root layout's rules to an island that opted out, or island rules to Pages.
       {
+        // `name` is a function, so Rolldown needs `debugName` to label this group in its timing report.
+        debugName: 'styles',
         name: (id) => {
           if (!graph.otherEntriesLoad.has(id)) {
             return 'styles';

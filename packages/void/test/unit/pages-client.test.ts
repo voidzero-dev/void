@@ -5,7 +5,7 @@ import { Hono } from 'hono';
 import { matchedRoutes } from 'hono/route';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import type { Mock } from 'vite-plus/test';
-import type { RouteDestination } from 'void/routes';
+import type { PageQuery, RouteDestination } from 'void/routes';
 import { applyHeaderRules } from '../../../edge/src/headers.ts';
 import { PAGES_PROTOCOL_VERSION } from '../../../edge/src/pages-protocol.ts';
 import { mergeRoutingRules } from '../../src/cli/headers.ts';
@@ -55,8 +55,15 @@ declare module 'void/routes' {
       actions: { save: { body: Record<string, unknown>; result: number } };
     };
   }
+  interface PageQueryMap {
+    '/typed-query-orders': {
+      input: { status: 'all' | 'open' | 'shipped'; sort?: 'newest' | 'oldest'; page?: number };
+      output: { status: 'all' | 'open' | 'shipped'; sort: 'newest' | 'oldest'; page: number };
+    };
+  }
   interface RoutePathMap {
     '/typed-router/:id': 'id';
+    '/typed-query-orders': never;
   }
 }
 
@@ -2367,6 +2374,195 @@ describe('createVoidRouter', () => {
     expect(facade._pageQuery).toEqual({ page: 3 });
   });
 
+  it('resolves a functional query update in router.visit from the current page query', async () => {
+    const doc = stubClientGlobals();
+    window.location.pathname = '/typed-query-orders';
+    window.location.search = '?status=all&sort=newest&page=1';
+    const page = {
+      component: 'home',
+      props: {},
+      url: '/typed-query-orders?status=all&sort=newest&page=1',
+      query: { status: 'all', sort: 'newest', page: 1 },
+    };
+    const originalGet = doc.getElementById.getMockImplementation()!;
+    doc.getElementById.mockImplementation((id) =>
+      id === '__VOID_PAGE_DATA__' ? { textContent: serializePageData(page) } : originalGet(id),
+    );
+    const fetchMock = vi.fn(async () =>
+      pageJson({
+        component: 'home',
+        props: {},
+        url: '/typed-query-orders?status=open',
+        query: { status: 'open', sort: 'newest', page: 1 },
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const { router } = await createTestRouter();
+    let previousSeen: unknown;
+
+    await router.visit({
+      pathname: '/typed-query-orders',
+      query: (previous: PageQuery<'/typed-query-orders'>) => {
+        previousSeen = previous;
+        return { ...previous, status: 'open', page: 1 };
+      },
+      queryDefaults: { sort: 'newest', page: 1 },
+    });
+
+    expect(previousSeen).toEqual({ status: 'all', sort: 'newest', page: 1 });
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      '/typed-query-orders?status=open',
+      expect.anything(),
+    );
+  });
+
+  it('resolves a facade query updater from the facade current query and URL', async () => {
+    stubClientGlobals();
+    window.location.pathname = '/typed-query-orders';
+    const fetchMock = vi.fn(async () =>
+      pageJson({ component: 'home', props: {}, url: '/typed-query-orders?status=open' }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const { router } = await createTestRouter();
+    const facade = createRouterFacade(
+      router,
+      () => '/typed-query-orders',
+      () => ({}),
+      () => ({ status: 'all', sort: 'newest', page: 2 }),
+    );
+    let previousSeen: unknown;
+
+    await facade.visit({
+      pathname: '/typed-query-orders',
+      query: (previous: PageQuery<'/typed-query-orders'>) => {
+        previousSeen = previous;
+        return { ...previous, status: 'open', page: 1 };
+      },
+      queryDefaults: { sort: 'newest', page: 1 },
+    });
+
+    expect(previousSeen).toEqual({ status: 'all', sort: 'newest', page: 2 });
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      '/typed-query-orders?status=open',
+      expect.anything(),
+    );
+  });
+
+  it('matches a dynamic destination against the rendered path for a query updater', async () => {
+    try {
+      stubClientGlobals();
+      window.location.pathname = '/typed-router/1';
+      const fetchMock = vi.fn(async () =>
+        pageJson({ component: 'home', props: {}, url: '/typed-router/1?tab=activity' }),
+      );
+      vi.stubGlobal('fetch', fetchMock);
+      vi.stubGlobal(Symbol.for('void.pages.matcher'), undefined);
+      registerPageMatcher(
+        (path) =>
+          path === '/typed-router/1'
+            ? { id: 'home', pattern: '/typed-router/[id]', captures: ['1'] }
+            : null,
+        [],
+      );
+      const { router } = await createTestRouter();
+
+      await router.visit({
+        pathname: '/typed-router/:id',
+        params: { id: '1' },
+        query: (previous: Record<string, string | Array<string>>) => ({
+          ...previous,
+          tab: 'activity',
+        }),
+      });
+
+      expect(fetchMock).toHaveBeenLastCalledWith('/typed-router/1?tab=activity', expect.anything());
+    } finally {
+      registerPageMatcher(() => null, []);
+    }
+  });
+
+  it('rejects a query updater for another page pattern with the same pathname', async () => {
+    try {
+      stubClientGlobals();
+      window.location.pathname = '/typed-router/new';
+      const fetchMock = vi.fn(async () => pageJson({ component: 'home', props: {} }));
+      vi.stubGlobal('fetch', fetchMock);
+      vi.stubGlobal(Symbol.for('void.pages.matcher'), undefined);
+      registerPageMatcher(
+        (path) =>
+          path === '/typed-router/new'
+            ? { id: 'home', pattern: '/typed-router/new', captures: [] }
+            : null,
+        [],
+      );
+      const { router } = await createTestRouter();
+      const facade = createRouterFacade(
+        router,
+        () => '/typed-router/new',
+        () => ({}),
+        () => ({}),
+      );
+      let called = false;
+      const destination = {
+        pathname: '/typed-router/:id' as const,
+        params: { id: 'new' },
+        query: () => {
+          called = true;
+          return {};
+        },
+      };
+
+      expect(() => router.visit(destination)).toThrow(
+        'Query updater in router.visit() can only update the current page.',
+      );
+      expect(() => facade.visit(destination)).toThrow(
+        'Query updater in router.visit() can only update the current page.',
+      );
+      expect(called).toBe(false);
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      registerPageMatcher(() => null, []);
+    }
+  });
+
+  it('rejects a query updater for another page before calling it', async () => {
+    stubClientGlobals();
+    window.location.pathname = '/typed-query-orders';
+    const fetchMock = vi.fn(async () => pageJson({ component: 'home', props: {} }));
+    vi.stubGlobal('fetch', fetchMock);
+    const { router } = await createTestRouter();
+    let called = false;
+
+    expect(() =>
+      router.visit({
+        pathname: '/typed-router/:id',
+        params: { id: '1' },
+        query: () => {
+          called = true;
+          return {};
+        },
+      }),
+    ).toThrow('Query updater in router.visit() can only update the current page.');
+    expect(called).toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('rejects a query updater that returns a non-object', async () => {
+    stubClientGlobals();
+    window.location.pathname = '/typed-query-orders';
+    const fetchMock = vi.fn(async () => pageJson({ component: 'home', props: {} }));
+    vi.stubGlobal('fetch', fetchMock);
+    const { router } = await createTestRouter();
+
+    expect(() =>
+      router.visit({
+        pathname: '/typed-query-orders',
+        query: () => null as never,
+      }),
+    ).toThrow('Query updater in router.visit() must return an object.');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it('passes raw query values to adapters when the payload only carries the page URL', async () => {
     stubClientGlobals();
     window.location.search = '?tab=api&tab=usage';
@@ -2915,7 +3111,7 @@ describe('createVoidRouter', () => {
     }
 
     describe('when the Void auth client changes the session', () => {
-      async function setup() {
+      async function setup(stored = new Map<string, string>(), signOutBeforeMount = false) {
         stubClientGlobals();
         const events = new EventTarget();
         Object.assign(window, {
@@ -2923,13 +3119,26 @@ describe('createVoidRouter', () => {
           removeEventListener: events.removeEventListener.bind(events),
           dispatchEvent: events.dispatchEvent.bind(events),
         });
+        const reload = vi.fn();
+        window.location.reload = reload;
+        Object.assign(window, {
+          localStorage: {
+            getItem: (key: string) => stored.get(key) ?? null,
+            setItem: (key: string, value: string) => stored.set(key, value),
+          },
+        });
         const pageRequests: Array<string> = [];
         vi.stubGlobal(
           'fetch',
           vi.fn(async (input: RequestInfo | URL) => {
             const url = new URL(input instanceof Request ? input.url : input, 'http://localhost');
             if (url.pathname.startsWith('/api/auth/')) {
-              return Response.json(url.pathname === '/api/auth/get-session' ? null : {});
+              if (url.pathname === '/api/auth/sign-in/email') {
+                return Response.json({ token: 'test-token', user: { id: 'other-user' } });
+              }
+              return Response.json(
+                url.pathname === '/api/auth/get-session' ? null : { success: true },
+              );
             }
             pageRequests.push(url.pathname);
             return noStorePageJson({ component: 'account', props: {} });
@@ -2937,13 +3146,95 @@ describe('createVoidRouter', () => {
         );
         const { createAuthClient } = await import('../../src/runtime/auth/client.ts');
         const auth = createAuthClient({ baseURL: 'http://localhost/api/auth' });
+        if (signOutBeforeMount) {
+          await auth.signOut();
+        }
         const { router } = await createTestRouter({
           components: { home: loadComponent, account: loadComponent },
           matchRoute: () => 'account',
           cacheVisitedPageData: true,
         });
-        return { auth, router, pageRequests };
+        return { auth, router, pageRequests, reload, stored, events };
       }
+
+      it.each(['sign-in', 'sign-out', 'revoke-sessions'])(
+        'signals %s without reloading the initiating tab',
+        async (action) => {
+          const tab = await setup();
+          if (action === 'sign-out') {
+            await tab.auth.signOut();
+          } else if (action === 'revoke-sessions') {
+            await tab.auth.revokeSessions();
+          } else {
+            await tab.auth.signIn.email({ email: 'b@example.com', password: 'password' });
+          }
+          const key = 'void:session-change';
+          const marker = tab.stored.get(key);
+          expect(marker).toBeTruthy();
+          expect(marker).not.toContain('test-token');
+          expect(marker).not.toContain('other-user');
+          tab.events.dispatchEvent(new Event('pageshow'));
+          expect(tab.reload).not.toHaveBeenCalled();
+        },
+      );
+
+      it('clears the cache and reloads once when another tab changes the session', async () => {
+        const { router, events, stored, reload, pageRequests } = await setup();
+        await router.prefetch('/account');
+        const key = 'void:session-change';
+        stored.set(key, 'next');
+        events.dispatchEvent(Object.assign(new Event('storage'), { key }));
+        expect(reload).toHaveBeenCalledOnce();
+        events.dispatchEvent(new Event('pageshow'));
+        expect(reload).toHaveBeenCalledOnce();
+        await router.visit('/account');
+        expect(pageRequests).toEqual(['/account', '/account']);
+      });
+
+      it('keeps the initiating tab when signing out before the router mounts', async () => {
+        const { reload, events } = await setup(new Map(), true);
+        events.dispatchEvent(new Event('pageshow'));
+        expect(reload).not.toHaveBeenCalled();
+      });
+
+      it('reloads if the session changed while loading the initial page', async () => {
+        const { reload } = await setup(new Map([['void:session-change', Date.now() + ':abc']]));
+        expect(reload).toHaveBeenCalledOnce();
+      });
+
+      it.each(['pageshow', 'visibilitychange'])(
+        'catches up once on %s after missing the storage event',
+        async (event) => {
+          const stored = new Map([['void:session-change', 'first']]);
+          const { events, reload } = await setup(stored);
+          events.dispatchEvent(new Event(event));
+          expect(reload).not.toHaveBeenCalled();
+          stored.set('void:session-change', 'next');
+          events.dispatchEvent(new Event(event));
+          events.dispatchEvent(new Event(event));
+          expect(reload).toHaveBeenCalledOnce();
+        },
+      );
+
+      it('does not reload other tabs on a session read or profile update', async () => {
+        const { auth, stored } = await setup();
+        await auth.getSession();
+        await auth.updateUser({ name: 'Changed' });
+        expect(stored.has('void:session-change')).toBe(false);
+      });
+
+      it('keeps same-tab invalidation working when storage is blocked', async () => {
+        const { auth, router, pageRequests } = await setup();
+        Object.defineProperty(window, 'localStorage', {
+          get() {
+            throw new Error('Blocked');
+          },
+        });
+        await router.prefetch('/account');
+        await auth.signOut();
+        await router.visit('/account');
+        expect(pageRequests).toEqual(['/account', '/account']);
+      });
 
       it('refetches a prefetched page after sign-out', async () => {
         const { auth, router, pageRequests } = await setup();
