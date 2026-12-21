@@ -198,7 +198,7 @@ describe('Class A framework custom entry', () => {
     expect(getOriginalFrameworkEntry('solid-start', root)).toBe('virtual:solid-ssr-handler');
     await writeFile(join(root, 'worker.ts'), 'export default {};\n');
     expect(getOriginalFrameworkEntry('solid-start', root, './worker.ts')).toBe(
-      join(root, 'worker.ts'),
+      toSlash(join(root, 'worker.ts')),
     );
   });
 
