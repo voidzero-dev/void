@@ -7,8 +7,10 @@ import type { AdminFateClient, AdminDeploymentDetail } from '../../src/admin/fat
 import {
   DeploymentLogSettingsView,
   healthRequest,
+  loadSuggestions,
   pageMode,
   usersPageRequest,
+  UsersPageView,
   UserSuggestionsView,
 } from '../../src/admin/fate/views.ts';
 import { prefetchAdminData } from '../../src/admin/react/prefetch.ts';
@@ -18,8 +20,8 @@ function write(client: AdminFateClient, type: string, data: Record<string, unkno
   client.write(type, data, new Set(Object.keys(data)));
 }
 
-it('reuses fresh directory reads per URL and session and refreshes stale data', async () => {
-  const fetch = vi.fn<typeof globalThis.fetch>(async (_input, init) => {
+function directoryFetch() {
+  return vi.fn<typeof globalThis.fetch>(async (_input, init) => {
     const { operations } = JSON.parse(String(init?.body)) as {
       operations: Array<{ id: string; args: { path: string } }>;
     };
@@ -28,10 +30,21 @@ it('reuses fresh directory reads per URL and session and refreshes stale data', 
       results: operations.map(({ id, args }) => ({
         id,
         ok: true,
-        data: { id: args.path, users: [], search: '', page: 1, totalPages: 1, tz: 'UTC' },
+        data: {
+          id: args.path,
+          users: [{ id: 'u1', login: 'test' }],
+          search: '',
+          page: 1,
+          totalPages: 1,
+          tz: 'UTC',
+        },
       })),
     });
   });
+}
+
+it('reuses fresh directory reads per URL and session and refreshes stale data', async () => {
+  const fetch = directoryFetch();
   const create = () =>
     createAdminFateClient({
       url: 'http://localhost/admin/fate',
@@ -57,6 +70,25 @@ it('reuses fresh directory reads per URL and session and refreshes stale data', 
   } finally {
     clock.mockRestore();
   }
+});
+
+it('releases typeahead results without displacing a recently visited page', async () => {
+  const client = createAdminFateClient({
+    url: 'http://localhost/admin/fate',
+    fetch: directoryFetch(),
+  });
+  const page = usersPageRequest('/admin/users');
+  const visit = client.retain(page);
+  const { usersPage } = await client.request(page);
+  visit.dispose();
+
+  for (let i = 0; i < 12; ++i) {
+    const suggestions = await loadSuggestions(client, 'users', '/admin/users?search=user' + i);
+    expect(suggestions[0]?.label).toBe('test');
+  }
+  const first = client.ref('AdminUsersPage', '/admin/users?search=user0', UserSuggestionsView);
+  expect(client.peekView(UserSuggestionsView, first)).toBeUndefined();
+  expect(client.peekView(UsersPageView, usersPage!)?.data.suggestions[0]?.label).toBe('test');
 });
 
 it('skips admin actions and settings during prefetch', () => {
@@ -118,6 +150,9 @@ it('keeps log controls per deployment through server writes and hydration, withi
     logLimit: 100,
     logFilter: '',
   });
+  await expect(async () =>
+    client.mutations.deploymentLogs.configure({ input: { id, logLimit: 501 } }),
+  ).rejects.toThrow('Invalid runtime log settings.');
   await client.mutations.deploymentLogs.configure({
     input: { id, logRange: '24h', logLimit: 200, logFilter: 'error' },
   });
