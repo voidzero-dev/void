@@ -660,14 +660,19 @@ describe('uploads', () => {
     }
 
     it('creates a missing index and its metadata indexes before the upload', async () => {
-      const sent = await upload(settings, ({ method }) =>
-        method === 'GET'
-          ? cloudflareApiFailure(404, 3000, 'vectorize.index.not_found')
-          : { mutationId: 'm' },
-      );
+      let created: unknown;
+      const sent = await upload(settings, ({ method, path, json }) => {
+        if (method === 'POST') {
+          created ??= json;
+          return { mutationId: 'm' };
+        }
+        if (path.endsWith('/list')) {
+          return { metadataIndexes: [] };
+        }
+        return created ?? cloudflareApiFailure(404, 3000, 'vectorize.index.not_found');
+      });
       expect(sent).toMatchObject({ status: 0 });
-      expect(sent.asked).toEqual([
-        ['GET', '/products', undefined],
+      expect(sent.asked.filter(([method]) => method === 'POST')).toEqual([
         ['POST', '', { name: 'products', config: { dimensions: 768, metric: 'cosine' } }],
         [
           'POST',
@@ -696,6 +701,18 @@ describe('uploads', () => {
       expect(sent.asked.filter(([method]) => method === 'POST')).toEqual([
         ['POST', '/products/metadata_index/create', { propertyName: 'price', indexType: 'number' }],
       ]);
+    });
+
+    it('accepts a metadata index that another deploy added meanwhile', async () => {
+      const sent = await upload(settings, ({ method, path }) =>
+        path.endsWith('/list')
+          ? { metadataIndexes: [] }
+          : method === 'GET'
+            ? { name: 'products', config: { dimensions: 768, metric: 'cosine' } }
+            : cloudflareApiFailure(409, 3999, 'vectorize.metadata_index.conflict'),
+      );
+      expect(sent).toMatchObject({ status: 0 });
+      expect(sent.asked.at(-1)?.[1]).toBe('/products/metadata_index/create');
     });
 
     it('stops when the index was created with other dimensions', async () => {

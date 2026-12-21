@@ -1,3 +1,4 @@
+import { deleteVectorizeIndex } from '@void/deploy-cloudflare/api';
 import { mapPool, sleep } from '@void/deploy-core/async';
 import {
   sql as drizzleSql,
@@ -98,6 +99,8 @@ function deleteCloudflareResource(
   switch (resourceType) {
     case 'ai-search':
       throw new Error('AI Search namespaces are deleted by ai-search-namespace cleanup jobs.');
+    case 'vectorize':
+      return deleteVectorizeIndex(platformCloudflareApi(apiToken), accountId, resource.cf_id);
     case 'hyperdrive':
       return deleteHyperdrive(accountId, apiToken, resource.cf_id);
     case 'workflow':

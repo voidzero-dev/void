@@ -443,6 +443,10 @@ describe('Names shared by bindings', () => {
     ['Analytics Engine', { analyticsEngine: [{ name: 'TAKEN', dataset: 'events' }] }],
     ['Media', { media: 'TAKEN' }],
     ['Dynamic Workers', { workerLoaders: [{ name: 'TAKEN' }] }],
+    [
+      'Vectorize',
+      { vectorize: [{ name: 'TAKEN', indexName: 'products', dimensions: 768, metric: 'cosine' }] },
+    ],
   ])('keeps other bindings from taking the name of %s', (_kind, bindings) => {
     expect(
       validateManifestShape({

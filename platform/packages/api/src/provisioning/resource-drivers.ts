@@ -1,9 +1,16 @@
-import { apiPath, ensureVectorizeIndex } from '@void/deploy-cloudflare/api';
+import {
+  createVectorizeIndex,
+  isCloudflareNotFound,
+  updateVectorizeIndex,
+  vectorizeIndexExists,
+} from '@void/deploy-cloudflare/api';
 import type { DeployResource, R2LocationHint } from '@void/deploy-core';
 import { platformCloudflareApi } from '../cloudflare-client.ts';
 import { getProjectQueueName } from '../naming.ts';
 import type { Resource } from '../types.ts';
 import {
+  aiSearchNamespaceExists,
+  createAiSearchNamespace,
   createD1Database,
   createKVNamespace,
   createQueue,
@@ -23,15 +30,26 @@ import type { WorkerBinding } from './provision.ts';
 
 /**
  * These drivers adopt the project's row or create the Cloudflare object and then record it.
- * AI Search, Hyperdrive, containers, Durable Objects and Workflows have their own provisioners.
+ * Kinds named after the project use `RESERVED_RESOURCE_DRIVERS`. Hyperdrive, containers, Durable
+ * Objects and Workflows have their own provisioners.
  */
 export type EnsuredResourceKind = Extract<
   Resource['type'],
-  'd1' | 'kv' | 'r2' | 'queue' | 'flagship' | 'artifacts' | 'vectorize'
+  'd1' | 'kv' | 'r2' | 'queue' | 'flagship' | 'artifacts'
 >;
 
 export type EnsuredDeployResources = {
   [Kind in EnsuredResourceKind]: Extract<DeployResource, { type: Kind }>;
+};
+
+/**
+ * Resource kinds whose Cloudflare name follows from the project. A deploy saves the row before it
+ * creates the object, so the next deploy or a project deletion finds one whose create reply was lost.
+ */
+export type ReservedResourceKind = Extract<Resource['type'], 'ai-search' | 'vectorize'>;
+
+export type ReservedDeployResources = {
+  [Kind in ReservedResourceKind]: Extract<DeployResource, { type: Kind }>;
 };
 
 type CloudflareAccount = Readonly<{ accountId: string; apiToken: string }>;
@@ -75,23 +93,53 @@ type ResourceDriver<Kind extends EnsuredResourceKind> = Readonly<{
 
 type ResourceDriverTable = { readonly [Kind in EnsuredResourceKind]: ResourceDriver<Kind> };
 
-function ensureProjectVectorizeIndex(
-  { accountId, apiToken }: CloudflareAccount,
+type ReservedResourceDriver<Kind extends ReservedResourceKind> = Readonly<{
+  /** The `binding_name` of the kind's `resources` row. */
+  rowName(resource: ReservedDeployResources[Kind]): string;
+  /** The row's `cf_id`, and the object's name on Cloudflare. */
+  cloudflareName(projectId: string, resource: ReservedDeployResources[Kind]): string;
+  /** Looks for what an earlier create may have left. */
+  exists(account: CloudflareAccount, cloudflareName: string): Promise<boolean>;
+  /** Creates the object and nothing else, so a refusal means that nothing exists. */
+  create(
+    provisioning: ResourceProvisioning,
+    cloudflareName: string,
+    resource: ReservedDeployResources[Kind],
+  ): Promise<void>;
+  /** Brings the object in line with the plan, on its first deploy and every later one. */
+  reconcile?: (
+    provisioning: ResourceProvisioning,
+    cloudflareName: string,
+    resource: ReservedDeployResources[Kind],
+  ) => Promise<void>;
+  binding(row: Resource, resource: ReservedDeployResources[Kind]): WorkerBinding;
+}>;
+
+type ReservedResourceDriverTable = {
+  readonly [Kind in ReservedResourceKind]: ReservedResourceDriver<Kind>;
+};
+
+/** R2 bucket names only allow lowercase letters, digits and hyphens, so every kind's do. */
+export function projectResourceName(projectId: string, rowName: string): string {
+  return `${projectId}-${rowName}`.toLowerCase().replaceAll('_', '-');
+}
+
+function requiredVectorizeIndex(
   indexName: string,
   {
     indexName: configuredName,
     dimensions,
     metric,
     metadataIndexes,
-  }: EnsuredDeployResources['vectorize'],
+  }: ReservedDeployResources['vectorize'],
 ) {
-  return ensureVectorizeIndex(platformCloudflareApi(apiToken), accountId, {
+  return {
     indexName,
     configuredName,
     dimensions,
     metric,
     ...(metadataIndexes ? { metadataIndexes } : {}),
-  });
+  };
 }
 
 const byBindingName = (resource: { bindingName: string }) => resource.bindingName;
@@ -189,23 +237,55 @@ export const RESOURCE_DRIVERS: ResourceDriverTable = {
       namespace: row.cf_id,
     }),
   },
+};
+
+/** How a deploy names, creates and binds each reserved resource kind. */
+export const RESERVED_RESOURCE_DRIVERS: ReservedResourceDriverTable = {
+  'ai-search': {
+    // One namespace per project, whatever the app calls its binding, so renaming the binding keeps
+    // the project's indexes. An account has only 100 namespaces.
+    rowName: () => 'ai-search',
+    // `proj-a1b2c3d4e5f6`: Cloudflare allows 28 lowercase letters, digits and hyphens.
+    cloudflareName: (projectId) => projectId.replace('_', '-'),
+    exists: ({ accountId, apiToken }, name) => aiSearchNamespaceExists(accountId, apiToken, name),
+    create: ({ accountId, apiToken, projectId }, name) =>
+      createAiSearchNamespace(accountId, apiToken, name, projectId),
+    binding: (row, { bindingName }) => ({
+      type: 'ai_search_namespace',
+      name: bindingName,
+      namespace: row.cf_id,
+    }),
+  },
   vectorize: {
     // Keyed by the app's index name, so renaming the binding keeps the vectors.
     rowName: (resource) => resource.indexName,
-    async create(provisioning, resourceName, resource) {
-      const { created } = await ensureProjectVectorizeIndex(provisioning, resourceName, resource);
-      return { id: resourceName, created };
-    },
-    lookup: null,
-    // Adds metadata indexes, and refuses new dimensions or another metric.
-    async reconcile(provisioning, cfId, resource) {
-      await ensureProjectVectorizeIndex(provisioning, cfId, resource);
-    },
-    async delete({ accountId, apiToken }, cfId) {
-      await platformCloudflareApi(apiToken).request(
-        'DELETE',
-        apiPath`/accounts/${accountId}/vectorize/v2/indexes/${cfId}`,
-      );
+    cloudflareName: (projectId, resource) => projectResourceName(projectId, resource.indexName),
+    exists: ({ accountId, apiToken }, name) =>
+      vectorizeIndexExists(platformCloudflareApi(apiToken), accountId, name),
+    create: ({ accountId, apiToken }, name, resource) =>
+      createVectorizeIndex(
+        platformCloudflareApi(apiToken),
+        accountId,
+        requiredVectorizeIndex(name, resource),
+      ),
+    // Adds metadata indexes, and refuses new dimensions or another metric. Never creates the index:
+    // the project may have been deleted since.
+    async reconcile({ accountId, apiToken }, name, resource) {
+      try {
+        await updateVectorizeIndex(
+          platformCloudflareApi(apiToken),
+          accountId,
+          requiredVectorizeIndex(name, resource),
+        );
+      } catch (error) {
+        if (isCloudflareNotFound(error)) {
+          throw new Error(
+            `The Vectorize index "${resource.indexName}" was deleted from the platform’s Cloudflare account. Set a new \`index_name\` in void.config.ts to start an empty index.`,
+            { cause: error },
+          );
+        }
+        throw error;
+      }
     },
     binding: (row, { bindingName }) => ({
       type: 'vectorize',
