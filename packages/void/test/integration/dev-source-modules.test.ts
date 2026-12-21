@@ -19,7 +19,7 @@ afterEach(async () => {
 });
 
 /** An app whose middleware records the path of each request it sees. */
-async function createApp(): Promise<string> {
+async function createApp(withMiddleware = true): Promise<string> {
   const root = await createPackageFixtureDir(packageRoot, 'void-dev-source-modules-');
   roots.push(root);
   await writeFile(join(root, 'package.json'), JSON.stringify({ type: 'module' }));
@@ -27,19 +27,22 @@ async function createApp(): Promise<string> {
     join(root, 'void.json'),
     JSON.stringify({ worker: { compatibility_date: '2026-02-24' } }),
   );
-  await mkdir(join(root, 'middleware'));
-  await writeFile(
-    join(root, 'middleware', 'record.ts'),
-    [
-      "import { defineMiddleware } from 'void';",
-      '',
-      'export default defineMiddleware((c, next) => {',
-      '  ((globalThis as { seen?: Array<string> }).seen ??= []).push(c.req.path);',
-      '  return next();',
-      '});',
-      '',
-    ].join('\n'),
-  );
+  if (withMiddleware) {
+    await mkdir(join(root, 'middleware'));
+    await writeFile(
+      join(root, 'middleware', 'record.ts'),
+      [
+        "import { defineMiddleware } from 'void';",
+        '',
+        'export default defineMiddleware((c, next) => {',
+        '  ((globalThis as { seen?: Array<string> }).seen ??= []).push(c.req.path);',
+        "  if (c.req.path === '/src/protected') return c.text('blocked', 403);",
+        '  return next();',
+        '});',
+        '',
+      ].join('\n'),
+    );
+  }
   await mkdir(join(root, 'routes', 'api'), { recursive: true });
   await writeFile(join(root, 'routes', 'index.ts'), "export const GET = () => 'home';\n");
   await writeFile(
@@ -78,7 +81,7 @@ async function statusOf(server: ViteDevServer, path: string): Promise<number> {
 }
 
 describe('app modules in dev', () => {
-  it('serves them from Vite without running app middleware', async () => {
+  it('keeps source requests on the Worker when global middleware can answer them', async () => {
     const server = await startDevServer(await createApp());
     try {
       const base = server.resolvedUrls!.local[0];
@@ -89,14 +92,16 @@ describe('app modules in dev', () => {
       const response = await fetch(new URL('/api/seen', base));
       const { seen } = await response.json<{ seen: Array<string> }>();
       expect(seen).toContain('/api/seen');
-      expect(seen).not.toContain('/src/greeting.ts');
+      expect(seen).toContain('/src/greeting.ts');
+      const protectedResponse = await fetch(new URL('/src/protected', base));
+      expect(protectedResponse.status).toBe(403);
     } finally {
       await server.close();
     }
   });
 
   it('sends paths under their directory to the Worker once a route claims it', async () => {
-    const root = await createApp();
+    const root = await createApp(false);
     const server = await startDevServer(root);
     try {
       expect(await statusOf(server, '/src/status')).toBe(404);
