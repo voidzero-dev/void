@@ -635,6 +635,71 @@ describe('runMigrations with dev-created Better Auth objects', () => {
     ]);
   });
 
+  it.each([
+    ['an inline UNIQUE', USER_TABLE_SQL.replace(');', ', UNIQUE(`name`));')],
+    [
+      'a generated column',
+      USER_TABLE_SQL.replace(
+        ');',
+        ', `lowerName` text GENERATED ALWAYS AS (lower(`name`)) STORED);',
+      ),
+    ],
+    ['a CHECK', USER_TABLE_SQL.replace(');', ', CHECK(length(`name`) > 0));')],
+    ['a COLLATE', USER_TABLE_SQL.replace('`name` text', '`name` text COLLATE NOCASE')],
+  ])('leaves a migration pending when it adds %s to a recorded Auth table', async (_, userSql) => {
+    const { root, migDir, dbPath, seedDevAuth } = await createDevAuthCase();
+    await writeMigration(migDir, '001_messages.sql', MESSAGES_SQL);
+    await runMigrations(migDir, dbPath);
+    await seedDevAuth();
+    await writeMigration(migDir, '002_auth.sql', DRIZZLE_AUTH_SQL.replace(USER_TABLE_SQL, userSql));
+
+    await expect(runDbCommand(root, { action: 'migrate' })).rejects.toThrow(
+      'migration 002_auth.sql failed: table `user` already exists',
+    );
+    expect((await getAppliedMigrations(dbPath)).map((row) => row.name)).toEqual([
+      '001_messages.sql',
+    ]);
+  });
+
+  it.each([
+    ['a CHECK', "text CHECK(`role` <> '')"],
+    ['a generated column', 'text GENERATED ALWAYS AS (lower(`name`)) VIRTUAL'],
+  ])('leaves a migration pending when it adds a recorded Auth column with %s', async (_, type) => {
+    const { root, migDir, dbPath, seedDevAuth } = await createDevAuthCase();
+    await writeMigration(migDir, '001_auth.sql', DRIZZLE_AUTH_SQL);
+    await runMigrations(migDir, dbPath);
+    await seedDevAuth(({ defaults }: { defaults: Record<string, unknown> }) => ({
+      ...defaults,
+      user: { additionalFields: { role: { type: 'string', required: false } } },
+    }));
+    await writeMigration(migDir, '002_role.sql', `ALTER TABLE \`user\` ADD \`role\` ${type};`);
+
+    await expect(runDbCommand(root, { action: 'migrate' })).rejects.toThrow(
+      'migration 002_role.sql failed: duplicate column name: role',
+    );
+  });
+
+  it('leaves a CREATE TABLE pending when another migration added a CHECK to the recorded Auth table', async () => {
+    const { migDir, dbPath, seedDevAuth } = await createDevAuthCase();
+    await writeMigration(migDir, '001_messages.sql', MESSAGES_SQL);
+    await runMigrations(migDir, dbPath);
+    await seedDevAuth();
+    await writeMigration(
+      migDir,
+      '002_role.sql',
+      "ALTER TABLE `user` ADD `role` text CHECK(`role` <> '');",
+    );
+    await writeMigration(
+      migDir,
+      '003_auth.sql',
+      DRIZZLE_AUTH_SQL.replace(USER_TABLE_SQL, USER_TABLE_SQL.replace(');', ', `role` text);')),
+    );
+
+    await expect(runMigrations(migDir, dbPath)).rejects.toThrow(
+      'migration 003_auth.sql failed: table `user` already exists',
+    );
+  });
+
   it('fails when ALTER TABLE ADD of a recorded Auth column has a syntax error', async () => {
     const { root, migDir, dbPath, seedDevAuth } = await createDevAuthCase();
     await writeMigration(migDir, '001_auth.sql', DRIZZLE_AUTH_SQL);
@@ -699,13 +764,17 @@ describe('runMigrations with dev-created Better Auth objects', () => {
         additionalFields: {
           plan: { type: 'string', required: true, defaultValue: 'free' },
           lang: { type: 'string', defaultValue: 'en' },
+          rate: { type: 'number', required: true, defaultValue: 1e-7 },
         },
       },
     }));
 
     const wrongDefault = DRIZZLE_AUTH_SQL.replace(
       USER_TABLE_SQL,
-      USER_TABLE_SQL.replace(');', ", `plan` text DEFAULT 'pro' NOT NULL, `lang` text NOT NULL);"),
+      USER_TABLE_SQL.replace(
+        ');',
+        ", `plan` text DEFAULT 'pro' NOT NULL, `lang` text NOT NULL, `rate` integer NOT NULL);",
+      ),
     );
     await writeMigration(migDir, '002_auth.sql', wrongDefault);
     await expect(runMigrations(migDir, dbPath)).rejects.toThrow(
@@ -714,7 +783,10 @@ describe('runMigrations with dev-created Better Auth objects', () => {
 
     const authWithFields = DRIZZLE_AUTH_SQL.replace(
       USER_TABLE_SQL,
-      USER_TABLE_SQL.replace(');', ', `plan` text NOT NULL, `lang` text NOT NULL);'),
+      USER_TABLE_SQL.replace(
+        ');',
+        ', `plan` text NOT NULL, `lang` text NOT NULL, `rate` integer NOT NULL);',
+      ),
     );
     await writeMigration(
       migDir,

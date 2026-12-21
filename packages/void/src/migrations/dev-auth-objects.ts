@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { tokenizeSql } from '@void/deploy-core';
 import Database from 'better-sqlite3';
 import { IDENTIFIER, identifierName, parseCreateIndex } from '../drizzle/sqlite-triggers.ts';
 import { DEV_TABLE } from './runner.ts';
@@ -13,12 +14,32 @@ const TABLE_DDL = re(`^CREATE\\s+TABLE\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?${IDENTIFI
 const COL_DDL = re(
   `^ALTER\\s+TABLE\\s+${IDENTIFIER}\\s+ADD\\s+(?:COLUMN\\s+)?${IDENTIFIER}(?=[ \\t\\n\\f\\r;]|$)`,
 );
-const COL_SQL =
-  'SELECT lower(name), json_array(lower(name), upper(type), "notnull", pk), dflt_value, "notnull" FROM pragma_table_info(?) WHERE ? IS NULL OR lower(name)=? ORDER BY lower(name)';
+const COL_SQL = `SELECT lower(name), json_array(name, upper(type), "notnull", pk, pk AND EXISTS (SELECT 1 FROM pragma_index_list(arg) WHERE origin = 'pk')), dflt_value, "notnull"
+  FROM pragma_table_info(?) WHERE ? IS NULL OR lower(name)=? ORDER BY lower(name)`;
 const FK_SQL = `SELECT json_array(lower("table"), upper(on_update), upper(on_delete), json_group_array(json_array(lower("from"), lower(coalesce("to", ''))) ORDER BY seq))
   FROM pragma_foreign_key_list(?) GROUP BY id HAVING ? IS NULL OR max(lower("from") = ?) ORDER BY 1`;
 const IDX_SQL = `SELECT json_array("unique", partial, (SELECT json_group_array(json_array(lower(name), desc, upper(coll)) ORDER BY seqno) FROM pragma_index_xinfo(il.name) WHERE key = 1))
-  FROM pragma_index_list(?) AS il WHERE lower(il.name) = ?`;
+  FROM pragma_index_list(?) AS il WHERE lower(il.name) = ? AND NOT EXISTS (SELECT 1 FROM pragma_index_xinfo(il.name) WHERE cid = -2)`;
+
+// The pragmas above leave out parts of a definition, such as a generated column, an inline UNIQUE,
+// a CHECK or a COLLATE, so only definitions made of these words are compared.
+const INDEX_WORDS = new Set('create unique index if not exists on asc desc'.split(' '));
+const TABLE_WORDS = new Set(
+  (
+    'create table if not exists alter add column integer text primary key null default true false ' +
+    'foreign references on update delete no action cascade restrict set'
+  ).split(' '),
+);
+
+function usesOnly(words: Set<string>, sql: string): boolean {
+  let text = '';
+  for (const { kind, start, end } of tokenizeSql(sql)) {
+    text += kind === 'sql' ? sql.slice(start, end).toLowerCase() : ' ';
+  }
+  return text
+    .split(/[\s(),;]+/)
+    .every((word) => word === '' || /^[-+]?[\d.]+(?:e[-+]?\d+)?$/.test(word) || words.has(word));
+}
 
 function parseTrackedDdl(sql: string): TrackedDdl | undefined {
   const head = sql.replace(LEADING_SQL_COMMENTS, '');
@@ -52,6 +73,13 @@ function devObjectMatchesStatement(
   const tblQ = "SELECT name, sql FROM sqlite_master WHERE type='table' AND lower(name)=?";
   const row = db.prepare<[string, string]>(tblQ).raw().get(tbl);
   if (!row?.[1]) {
+    return false;
+  }
+  if (
+    kind === 'index'
+      ? !usesOnly(INDEX_WORDS, sql)
+      : !usesOnly(TABLE_WORDS, sql) || !usesOnly(TABLE_WORDS, row[1])
+  ) {
     return false;
   }
   const mem: SqliteDatabase = new Database(':memory:');
