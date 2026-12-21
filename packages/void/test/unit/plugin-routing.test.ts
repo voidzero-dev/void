@@ -235,6 +235,20 @@ describe('routingPlugin', () => {
     await expect(runBuildStart(plugin)).rejects.toThrow('Void already exports ChatWs');
   });
 
+  it('lets a Worker export replace the tombstone of a removed Durable Object class', async () => {
+    const root = await createTempRoot();
+    await writeFile(join(root, 'worker.exports.ts'), 'export class RoomDurableObject {}');
+    const plugin = createRoutingPlugin(root, {
+      isAuthEnabled: () => false,
+      durableObjectTombstones: ['CartDurableObject', 'RoomDurableObject'],
+    });
+    resolveConfig(plugin, 'build');
+    await runBuildStart(plugin);
+    const entry = await readFile(join(root, '.void', 'entry.ts'), 'utf8');
+    expect(entry).toContain('export { CartDurableObject };');
+    expect(entry).not.toContain('export { RoomDurableObject };');
+  });
+
   it('preserves an entry another process scans during initial config resolution', async () => {
     const root = await createTempRoot();
     await writeFile(join(root, 'routes', 'chat.ws.ts'), 'export default {};');

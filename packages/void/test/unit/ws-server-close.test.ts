@@ -3,7 +3,7 @@ import { defineRoom, defineWebSocket } from '../../src/runtime/ws/index.ts';
 import type { WebSocketBaseContext } from '../../src/runtime/ws/index.ts';
 import {
   createWebSocketDurableObject,
-  createWebSocketTombstoneDurableObject,
+  createTombstoneDurableObject,
 } from '../../src/runtime/ws/server.ts';
 import type { StandardSchemaV1 } from '../../src/standard-schema.ts';
 import { fakeWebSocketState } from '../helpers/websocket-state.ts';
@@ -117,7 +117,7 @@ it('does not close an already closed socket again and still invokes its hook', a
 
 it('also completes close handshakes for removed WebSocket routes', async () => {
   const { webSocket, close } = socket();
-  const DurableObject = createWebSocketTombstoneDurableObject('RemovedWs');
+  const DurableObject = createTombstoneDurableObject('RemovedWs');
   await new DurableObject(state, {}).webSocketClose(webSocket, 1000, 'done', true);
   expect(close).toHaveBeenCalledWith(1000, 'done');
 });

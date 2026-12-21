@@ -561,22 +561,20 @@ export function createWebSocketDurableObject(
   return VoidWebSocketDurableObject;
 }
 
-/** Keep a removed WebSocket Durable Object class deployable without deleting its storage. */
-export function createWebSocketTombstoneDurableObject(
-  className: string,
-): WebSocketDurableObjectClass {
-  return class VoidWebSocketTombstoneDurableObject implements WebSocketDurableObjectInstance {
+/** Keep a removed Durable Object class deployable without deleting its storage. */
+export function createTombstoneDurableObject(className: string): WebSocketDurableObjectClass {
+  return class VoidTombstoneDurableObject implements WebSocketDurableObjectInstance {
     constructor(
       public readonly state: DurableObjectState,
       public readonly env: Record<string, unknown>,
     ) {}
 
     async fetch(): Promise<Response> {
-      return new Response(`WebSocket route ${className} has been removed.`, { status: 410 });
+      return new Response(`${className} has been removed.`, { status: 410 });
     }
 
     async webSocketMessage(webSocket: WebSocket): Promise<void> {
-      webSocket.close(1012, 'WebSocket route removed');
+      webSocket.close(1012, 'Durable Object class removed');
     }
 
     async webSocketClose(webSocket: WebSocket, code: number, reason: string): Promise<void> {
