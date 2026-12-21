@@ -119,26 +119,17 @@ function findFrameworkPackage(root: string): [string, DetectedFramework] | undef
   return Object.entries(FRAMEWORK_PACKAGES).find(([pkgName]) => pkgName in deps);
 }
 
-/**
- * The framework that `inference.framework` in void.config.ts names. Solid's start mode has no
- * package of its own: `@solidjs/vite-plugin` also builds SPAs and client-only start mode.
- */
 function configuredFramework(root: string): DetectedFramework | undefined {
   let config: unknown;
   try {
     config = loadVoidConfig(root)?.value;
   } catch {
-    // Every command that reads the config reports the load error itself.
     return undefined;
   }
   const inference = (config as { inference?: { framework?: unknown } } | null)?.inference;
   return inference?.framework === 'solid-start' ? { name: 'solid-start', class: 'a' } : undefined;
 }
 
-/**
- * Detect a meta-framework from `inference.framework` in void.config.ts, then from package.json
- * dependencies. Returns the detected framework with class info, or `undefined`.
- */
 export function detectFramework(root: string): DetectedFramework | undefined {
   const configured = configuredFramework(root);
   if (configured) {

@@ -1,6 +1,6 @@
 # Solid Start Mode Playground
 
-Solid 2's SSR start mode (`solid({ start: true, ssr: true, serverFunctions: true })` from `@solidjs/vite-plugin`) on Void. `void.config.ts` sets `inference.framework: 'solid-start'`, because `@solidjs/vite-plugin` also builds SPAs and Void can't tell the modes apart from `package.json`.
+Solid 2's SSR start mode on Void. See [Solid Start Mode](../../docs/integrations/frameworks/solid-start.md) for the setup.
 
 ## Structure
 

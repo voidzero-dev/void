@@ -7009,7 +7009,6 @@ describe('runCloudflareDeploy — full Void app queues', () => {
       expect.arrayContaining(['queues', 'info', 'solid-app-jobs']),
     );
     expect(trace).toContain('upload');
-    // The framework path wraps the preset's Worker entry; a plain Void deploy writes neither file.
     expect(await readFile(join(root, 'dist/server/server.js'), 'utf8')).toContain(
       'queue: handleQueue',
     );

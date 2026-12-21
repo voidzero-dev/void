@@ -17,7 +17,6 @@ const ROOT = join(import.meta.dirname, '..', '..', '..', '..');
 const PLAYGROUND = 'playground/solid-start';
 const VOID_CLI = join(import.meta.dirname, '..', '..', 'dist/cli/cli.mjs');
 
-/** The values the SSR page renders from a server function that reads D1 and KV. */
 async function renderedSmoke(base: string): Promise<Record<string, string>> {
   const response = await fetch(`${base}/`);
   expect(response.status).toBe(200);
@@ -96,7 +95,6 @@ describe('playground/solid-start build', () => {
   });
 
   it('serves the built Worker in preview after void db migrate', async () => {
-    // Only the dev server applies migrations; the CLI must find the same local D1 as dev.
     const migrate = await spawnAsync(process.execPath, [VOID_CLI, 'db', 'migrate'], {
       cwd: fixture.root,
       encoding: 'utf8',

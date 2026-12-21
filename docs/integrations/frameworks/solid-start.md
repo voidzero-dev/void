@@ -53,12 +53,11 @@ void deploy
 
 ## Using Void Features
 
-Call Void resources from a server function. This one reads the first user from D1 and a value from KV:
+Call Void resources from a server function. This one, in `src/smoke.server.ts`, reads the first user from D1 and a value from KV:
 
 ```ts
 import { db } from 'void/db';
 import { kv } from 'void/kv';
-// src/smoke.server.ts
 import { users } from '../db/schema.ts';
 
 export const getSmokeData = async () => {

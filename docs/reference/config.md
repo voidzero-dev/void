@@ -721,12 +721,8 @@ App type. If omitted, auto-detected on first deploy. See [Supported App Types](.
 
 Name a framework that Void can't detect from `package.json`. The only value is `"solid-start"`, for Solid 2's SSR start mode. The Vite plugin and every CLI command then treat the app as that framework, and the setting wins over a framework package in `package.json`. `inference.appType` must be `"framework"` or unset. See [Solid start mode](../integrations/frameworks/solid-start.md).
 
-```ts
-{
-  inference: {
-    framework: 'solid-start';
-  }
-}
+```json
+{ "inference": { "framework": "solid-start" } }
 ```
 
 #### `inference.outputDir`
