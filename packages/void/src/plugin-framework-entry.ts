@@ -84,16 +84,6 @@ function getTanStackServerEntry(
   return `${startPackage ?? detectFrameworkPackage(root) ?? '@tanstack/react-start'}/server-entry`;
 }
 
-/** Whether `plugins`, as written in the Vite config, hold Solid's SSR start mode. */
-export function hasSolidSsrStartMode(plugins: ReadonlyArray<unknown> | undefined): boolean {
-  return (plugins ?? []).some((plugin) =>
-    Array.isArray(plugin)
-      ? hasSolidSsrStartMode(plugin)
-      : // Only `solid({ ssr: true })` adds it, and start mode is what Void runs.
-        (plugin as { name?: unknown } | null)?.name === 'solid:client-build-first',
-  );
-}
-
 /** Include proxy.ts and custom page extensions; vinext selects the actual convention file. */
 export function hasVinextMiddleware(root: string): boolean {
   // Convention lookup also succeeds with different casing on macOS and Windows.

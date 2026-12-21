@@ -119,7 +119,10 @@ describe('playground/solid-start build', () => {
   });
 });
 
-describe('playground/solid-start in client start mode', () => {
+describe.each([
+  ['client start mode', 'solid({ start: true })'],
+  ['SSR without start mode', 'solid({ ssr: true })'],
+])('playground/solid-start in %s', (_, plugin) => {
   let fixture: IsolatedPlayground;
 
   beforeAll(async () => {
@@ -127,7 +130,7 @@ describe('playground/solid-start in client start mode', () => {
     const viteConfig = join(fixture.root, 'vite.config.ts');
     await writeFile(
       viteConfig,
-      (await readFile(viteConfig, 'utf8')).replace(/solid\(\{[^)]*\}\)/, 'solid({ start: true })'),
+      (await readFile(viteConfig, 'utf8')).replace(/solid\(\{[^)]*\}\)/, plugin),
     );
   });
 
@@ -135,7 +138,7 @@ describe('playground/solid-start in client start mode', () => {
     await fixture?.cleanup();
   });
 
-  it('names inference.framework when the build would fail', async () => {
+  it('names inference.framework when the build fails', async () => {
     const build = await spawnAsync('vp', ['build'], { cwd: fixture.root, encoding: 'utf8' });
     expect(build.status).not.toBe(0);
     expect(build.stdout + build.stderr).toContain(
