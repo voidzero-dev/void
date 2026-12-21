@@ -415,7 +415,9 @@ export class ZeroTrustCloudflareClient {
         ? { oauth_configuration: MANAGED_OAUTH_CONFIGURATION }
         : spec.managedOAuth === false && managedOAuthEnabled(current)
           ? { oauth_configuration: { enabled: false } }
-          : {}),
+          : spec.managedOAuth === undefined && current?.oauth_configuration
+            ? { oauth_configuration: current.oauth_configuration }
+            : {}),
       policies: [...spec.policies],
     };
   }

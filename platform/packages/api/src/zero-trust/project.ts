@@ -293,10 +293,7 @@ async function reconcilePublicProjectLocked(
   if (!current.bypass_application_name) {
     throw new Error('The project public application checkpoint is missing.');
   }
-  if (
-    (current.managed_oauth && current.effective_protected) ||
-    current.protected_application_platform_hostnames?.length
-  ) {
+  if (current.managed_oauth || current.protected_application_platform_hostnames?.length) {
     // The bypass needs the platform hostnames the Managed OAuth application holds. Its
     // saved name finds it even when the create response was lost.
     await client.deleteApplication(

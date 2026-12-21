@@ -346,7 +346,7 @@ describe('ZeroTrustCloudflareClient', () => {
         drifted: false,
       });
       await client.ensureApplication(spec, created);
-      expect(lastBody(fetcher)).not.toHaveProperty('oauth_configuration');
+      expect(applications.get(created.id)?.oauth_configuration).toEqual({ enabled: true });
     });
   });
 

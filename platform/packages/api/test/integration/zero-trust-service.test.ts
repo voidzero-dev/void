@@ -464,6 +464,37 @@ describe('project Zero Trust reconciliation', () => {
     ]);
   });
 
+  it('goes public again after protecting a Managed OAuth project lost its create response', async () => {
+    const owner = await createTestUser(env.db, 'zero-trust-oauth-lost-protect-owner');
+    const cloudflare = accessApi();
+    const hostname = 'zero-trust-oauth-lost-protect.apps.example.com';
+    let dropResponse = false;
+    vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
+      const response = await cloudflare.fetcher(input, init);
+      if (dropResponse && init?.method === 'POST' && String(init.body).includes(hostname)) {
+        dropResponse = false;
+        throw new Error('connection reset');
+      }
+      return response;
+    });
+    const bindings = platformBindings();
+    await configurePlatformZeroTrust(bindings, env.db, PROTECTED_CONFIGURATION);
+    const project = await createTestProject(env.db, owner.id, 'zero-trust-oauth-lost-protect');
+    await initializeNewProjectZeroTrust(bindings, env.db, project.id);
+    await setProjectZeroTrustProtection(bindings, env.db, project.id, false);
+    await setProjectZeroTrustManagedOAuth(bindings, env.db, project.id, true);
+    dropResponse = true;
+    await expect(
+      setProjectZeroTrustProtection(bindings, env.db, project.id, true),
+    ).rejects.toThrow();
+
+    const madePublic = await setProjectZeroTrustProtection(bindings, env.db, project.id, false);
+    expect(madePublic.row).toMatchObject({ effective_protected: false, status: 'ready' });
+    expect([...cloudflare.applications.values()].filter((app) => app.domain === hostname)).toEqual([
+      expect.objectContaining({ id: madePublic.row.bypass_application_id }),
+    ]);
+  });
+
   it('refuses Managed OAuth before saving it when the destinations exceed the Access limit', async () => {
     const owner = await createTestUser(env.db, 'zero-trust-oauth-limit-owner');
     const cloudflare = accessApi();
