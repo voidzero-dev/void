@@ -438,6 +438,12 @@ async function reconcileProjectZeroTrustLocked(
       if (!row.protected_application_name) {
         throw new Error('The project protected application checkpoint is missing.');
       }
+      if (platformHostnames.length > 0) {
+        // Saved before the write so going public can release them after a lost response.
+        await updateProjectState(lockedDb, projectId, {
+          protected_application_platform_hostnames: [...platformHostnames],
+        });
+      }
       protectedApplication = await client.ensureApplication(
         {
           name: row.protected_application_name,

@@ -28,6 +28,7 @@ import {
 import {
   cleanupProjectZeroTrust,
   initializeNewProjectZeroTrust,
+  reconcileProjectZeroTrustDomains,
   setProjectZeroTrustManagedOAuth,
   setProjectZeroTrustProtection,
 } from '../../src/zero-trust/project.ts';
@@ -450,7 +451,6 @@ describe('project Zero Trust reconciliation', () => {
     ).rejects.toThrow();
     expect(await getProjectZeroTrustState(env.db, project.id)).toMatchObject({
       protected_application_id: null,
-      protected_application_platform_hostnames: null,
     });
 
     const madePublic = await setProjectZeroTrustProtection(bindings, env.db, project.id, false);
@@ -459,6 +459,45 @@ describe('project Zero Trust reconciliation', () => {
       effective_protected: false,
       status: 'ready',
     });
+    expect([...cloudflare.applications.values()].filter((app) => app.domain === hostname)).toEqual([
+      expect.objectContaining({ id: madePublic.row.bypass_application_id }),
+    ]);
+  });
+
+  it('goes public after the PUT that adds the platform hostname lost its response', async () => {
+    const owner = await createTestUser(env.db, 'zero-trust-oauth-lost-put-owner');
+    const cloudflare = accessApi();
+    const hostname = 'zero-trust-oauth-lost-put.apps.example.com';
+    let dropResponse = false;
+    vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
+      const response = await cloudflare.fetcher(input, init);
+      if (dropResponse && init?.method === 'PUT' && String(init.body).includes(hostname)) {
+        dropResponse = false;
+        throw new Error('connection reset');
+      }
+      return response;
+    });
+    const bindings = platformBindings();
+    await configurePlatformZeroTrust(bindings, env.db, PROTECTED_CONFIGURATION);
+    const project = await createTestProject(env.db, owner.id, 'zero-trust-oauth-lost-put');
+    await initializeNewProjectZeroTrust(bindings, env.db, project.id);
+    await env.db.insert(domains).values({
+      id: 'domain-oauth-lost-put',
+      project_id: project.id,
+      hostname: 'lost-put.example.com',
+      cf_hostname_id: 'cf-domain-oauth-lost-put',
+      status: 'active',
+    });
+    await env.ROUTING.put(project.slug, JSON.stringify({ worker: 'test' }));
+    await env.ROUTING.put('domain:lost-put.example.com', JSON.stringify({ worker: 'test' }));
+    await reconcileProjectZeroTrustDomains(bindings, env.db, project.id);
+    dropResponse = true;
+    await expect(
+      setProjectZeroTrustManagedOAuth(bindings, env.db, project.id, true),
+    ).rejects.toThrow();
+
+    const madePublic = await setProjectZeroTrustProtection(bindings, env.db, project.id, false);
+    expect(madePublic.row).toMatchObject({ effective_protected: false, status: 'ready' });
     expect([...cloudflare.applications.values()].filter((app) => app.domain === hostname)).toEqual([
       expect.objectContaining({ id: madePublic.row.bypass_application_id }),
     ]);
