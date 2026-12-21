@@ -7,6 +7,7 @@ const { action } = createActionClient();
 
 expectTypeOf(action('/__action-test/static')).toEqualTypeOf<Promise<ActionResult>>();
 void action('/__action-test/static', { data: { name: 'Alice' }, method: 'DELETE' });
+void action('/__action-test/static', { navigate: false });
 void action('/__action-test/users/:id?save', { params: { id: '1' }, data: { name: 'Alice' } });
 void action('/__action-test/users/:id?save&tab=profile&page=2', {
   params: { id: '1' },
