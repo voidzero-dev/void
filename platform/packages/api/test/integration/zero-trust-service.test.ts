@@ -427,6 +427,43 @@ describe('project Zero Trust reconciliation', () => {
     ).toHaveLength(1);
   });
 
+  it('makes a project public after the Managed OAuth create response was lost', async () => {
+    const owner = await createTestUser(env.db, 'zero-trust-oauth-lost-owner');
+    const cloudflare = accessApi();
+    const hostname = 'zero-trust-oauth-lost.apps.example.com';
+    let dropResponse = false;
+    vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
+      const response = await cloudflare.fetcher(input, init);
+      if (dropResponse && init?.method === 'POST' && String(init.body).includes(hostname)) {
+        dropResponse = false;
+        throw new Error('connection reset');
+      }
+      return response;
+    });
+    const bindings = platformBindings();
+    await configurePlatformZeroTrust(bindings, env.db, PROTECTED_CONFIGURATION);
+    const project = await createTestProject(env.db, owner.id, 'zero-trust-oauth-lost');
+    await initializeNewProjectZeroTrust(bindings, env.db, project.id);
+    dropResponse = true;
+    await expect(
+      setProjectZeroTrustManagedOAuth(bindings, env.db, project.id, true),
+    ).rejects.toThrow();
+    expect(await getProjectZeroTrustState(env.db, project.id)).toMatchObject({
+      protected_application_id: null,
+      protected_application_platform_hostnames: null,
+    });
+
+    const madePublic = await setProjectZeroTrustProtection(bindings, env.db, project.id, false);
+    expect(madePublic.row).toMatchObject({
+      desired_protected: false,
+      effective_protected: false,
+      status: 'ready',
+    });
+    expect([...cloudflare.applications.values()].filter((app) => app.domain === hostname)).toEqual([
+      expect.objectContaining({ id: madePublic.row.bypass_application_id }),
+    ]);
+  });
+
   it('refuses Managed OAuth before saving it when the destinations exceed the Access limit', async () => {
     const owner = await createTestUser(env.db, 'zero-trust-oauth-limit-owner');
     const cloudflare = accessApi();

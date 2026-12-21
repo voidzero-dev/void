@@ -289,6 +289,64 @@ describe('POST /projects/:id/domains', () => {
     ).toHaveLength(1);
   });
 
+  it('counts the platform hostname toward the limit of a Managed OAuth project', async () => {
+    const user = await createTestUser(env.db, 'domain-oauth-limit-owner');
+    const project = await createTestProject(env.db, user.id, 'domain-oauth-limit');
+    await env.db.insert(projectZeroTrust).values({
+      project_id: project.id,
+      desired_protected: true,
+      effective_protected: true,
+      managed_oauth: true,
+      status: 'ready',
+    });
+    await env.db.insert(domains).values(
+      Array.from({ length: 98 }, (_, index) => ({
+        id: `dom_oauth_limit_${index}`,
+        project_id: project.id,
+        hostname: `oauth-limit-${index}.example.com`,
+        cf_hostname_id: `ch-oauth-limit-${index}`,
+        status: 'active' as const,
+      })),
+    );
+    const create = (hostname: string) =>
+      app.fetch(
+        new Request(`http://localhost/projects/${project.id}/domains`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${user.jwt}` },
+          body: JSON.stringify({ hostname }),
+        }),
+        env,
+      );
+    // The first check passes at 98; the recheck under the lock sees the 99th.
+    mockCfApi({
+      createCustomHostname: async () => {
+        await env.db.insert(domains).values({
+          id: 'dom_oauth_limit_winner',
+          project_id: project.id,
+          hostname: 'oauth-limit-winner.example.com',
+          cf_hostname_id: 'ch-oauth-limit-winner',
+          status: 'active',
+        });
+        return cfSuccess({
+          id: 'ch-oauth-limit-loser',
+          hostname: 'oauth-limit-loser.example.com',
+          status: 'pending',
+          ssl: { status: 'pending_validation', method: 'http', type: 'dv' },
+        });
+      },
+    });
+    const raced = await create('oauth-limit-loser.example.com');
+    expect(raced.status).toBe(409);
+    expect(await raced.json()).toEqual({
+      error: 'domain_limit_reached',
+      message: 'Protected projects support at most 99 custom domains.',
+    });
+    const refused = await create('oauth-limit-late.example.com');
+    expect(refused.status).toBe(409);
+    expect(
+      await env.db.select().from(domains).where(eq(domains.project_id, project.id)),
+    ).toHaveLength(99);
+  });
   it('returns 404 for non-existent project', async () => {
     const user = await createTestUser(env.db);
     mockCfApi();

@@ -29,6 +29,8 @@ import type { CustomHostnameInfo } from '../provisioning/cloudflare-api.ts';
 import { PublicDnsError } from '../public-dns.ts';
 import { domainRouteKey } from '../routing.ts';
 import type { DomainVerificationData } from '../schema.ts';
+import type { Project } from '../types.ts';
+import { MAX_ACCESS_DESTINATIONS } from '../zero-trust/cloudflare.ts';
 import { ZeroTrustUnavailableError } from '../zero-trust/errors.ts';
 import { lockZeroTrustConfiguration } from '../zero-trust/lock.ts';
 import { reconcileProjectZeroTrustDomains } from '../zero-trust/project.ts';
@@ -36,11 +38,11 @@ import {
   getProjectZeroTrustState,
   markProjectCustomDomainsChanged,
   MAX_ZERO_TRUST_CUSTOM_DOMAINS_PER_PROJECT,
+  projectPlatformHostnames,
 } from '../zero-trust/state.ts';
 import { projectDeleting, requireProjectRouteCapability } from './project-access.ts';
 
 const ORPHAN_ADOPTION_MIN_AGE_MS = 60_000;
-const DOMAIN_LIMIT_MESSAGE = `Protected projects support at most ${MAX_ZERO_TRUST_CUSTOM_DOMAINS_PER_PROJECT} custom domains.`;
 
 // Whitelist of CF status codes the create-hostname route surfaces to the
 // caller. See the catch block on `createCustomHostname` for the full
@@ -73,8 +75,13 @@ function hostnameInUse(context: Context) {
   );
 }
 
-function domainLimitReached(context: Context) {
-  return apiError(context, 409, 'domain_limit_reached', DOMAIN_LIMIT_MESSAGE);
+function domainLimitReached(context: Context, limit: number) {
+  return apiError(
+    context,
+    409,
+    'domain_limit_reached',
+    `Protected projects support at most ${limit} custom domains.`,
+  );
 }
 
 function domainNotFound(context: Context) {
@@ -95,14 +102,24 @@ function customHostnameRejected(
   return apiError(context, status, 'custom_hostname_create_failed', error.message);
 }
 
-async function protectedProjectReachedDomainLimit(db: Db, projectId: string): Promise<boolean> {
-  const zeroTrust = await getProjectZeroTrustState(db, projectId);
+/** The custom domain limit a protected project has reached, or `null`. */
+async function protectedProjectReachedDomainLimit(
+  env: ApiEnv['Bindings'],
+  db: Db,
+  project: Pick<Project, 'id' | 'slug'>,
+): Promise<number | null> {
+  const zeroTrust = await getProjectZeroTrustState(db, project.id);
   if (!zeroTrust?.desired_protected) {
-    return false;
+    return null;
   }
-  return (
-    (await getDomainsByProjectId(db, projectId)).length >= MAX_ZERO_TRUST_CUSTOM_DOMAINS_PER_PROJECT
-  );
+  // A Managed OAuth application also holds the platform hostnames.
+  const limit = zeroTrust.managed_oauth
+    ? Math.min(
+        MAX_ZERO_TRUST_CUSTOM_DOMAINS_PER_PROJECT,
+        MAX_ACCESS_DESTINATIONS - (await projectPlatformHostnames(env, db, project)).length,
+      )
+    : MAX_ZERO_TRUST_CUSTOM_DOMAINS_PER_PROJECT;
+  return (await getDomainsByProjectId(db, project.id)).length >= limit ? limit : null;
 }
 
 const app = new Hono<ApiEnv>()
@@ -139,8 +156,13 @@ const app = new Hono<ApiEnv>()
     if (existing) {
       return hostnameInUse(context);
     }
-    if (await protectedProjectReachedDomainLimit(context.get('db'), projectId)) {
-      return domainLimitReached(context);
+    const limit = await protectedProjectReachedDomainLimit(
+      context.env,
+      context.get('db'),
+      context.get('projectAccess').project,
+    );
+    if (limit !== null) {
+      return domainLimitReached(context, limit);
     }
 
     // In a verified zone, ownership is proven before Cloudflare sees the hostname.
@@ -284,8 +306,13 @@ const app = new Hono<ApiEnv>()
         if (lockedExisting) {
           return hostnameInUse(context);
         }
-        if (await protectedProjectReachedDomainLimit(tx, projectId)) {
-          return domainLimitReached(context);
+        const lockedLimit = await protectedProjectReachedDomainLimit(
+          context.env,
+          tx,
+          lockedAccess.project,
+        );
+        if (lockedLimit !== null) {
+          return domainLimitReached(context, lockedLimit);
         }
 
         // Under HTTP-DCV the certificate is validated at CF's edge once the
