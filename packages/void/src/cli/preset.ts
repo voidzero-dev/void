@@ -86,7 +86,7 @@ export type FrameworkPreset = {
  * Known output conventions for meta-frameworks.
  * Keyed by the framework name from `detectFramework()`.
  *
- * Class A frameworks (tanstack-start, react-router, vinext) use the project's
+ * Class A frameworks (tanstack-start, react-router, vinext, solid-start) use the project's
  * Vite-compatible build command (`vite build` or `vp build`) and have their
  * output structure determined by the framework's Vite plugin.
  *
@@ -124,6 +124,14 @@ export const FRAMEWORK_PRESETS: Record<
     buildCommand: 'vite build',
     workerDir: 'dist/ssr',
     workerMain: 'index.js',
+    assetsDir: 'dist/client',
+  },
+  // `@solidjs/vite-plugin` names its server entry `server`.
+  'solid-start': {
+    cloudflareArtifact: 'vite-plugin',
+    buildCommand: 'vite build',
+    workerDir: 'dist/server',
+    workerMain: 'server.js',
     assetsDir: 'dist/client',
   },
   // Class B/C

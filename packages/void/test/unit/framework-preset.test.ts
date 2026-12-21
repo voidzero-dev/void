@@ -49,4 +49,12 @@ describe('FRAMEWORK_PRESETS', () => {
     expect(preset.workerDir).toBe(workerDir);
     expect(preset.workerMain).toBe('index.js');
   });
+
+  it('matches the Worker that Solid start mode builds', () => {
+    const preset = FRAMEWORK_PRESETS['solid-start'];
+    expect(preset.cloudflareArtifact).toBe('vite-plugin');
+    expect(preset.workerDir).toBe('dist/server');
+    expect(preset.workerMain).toBe('server.js');
+    expect(preset.assetsDir).toBe('dist/client');
+  });
 });

@@ -717,6 +717,18 @@ App type. If omitted, auto-detected on first deploy. See [Supported App Types](.
 - `"static"`: fully rendered HTML files from VitePress, plain HTML, or external tools. Non-matching paths return `404.html` or a 404 response.
 - `"spa"`: static output with SPA fallback. Non-file paths fall back to `index.html` with a `200` status so client-side routing works out of the box.
 
+#### `inference.framework`
+
+Name a framework that Void can't detect from `package.json`. The only value is `"solid-start"`, for Solid 2's SSR start mode. The Vite plugin and every CLI command then treat the app as that framework, and the setting wins over a framework package in `package.json`. `inference.appType` must be `"framework"` or unset. See [Solid start mode](../integrations/frameworks/solid-start.md).
+
+```ts
+{
+  inference: {
+    framework: 'solid-start';
+  }
+}
+```
+
 #### `inference.outputDir`
 
 Set this to the directory your build writes, relative to the project root, when `inference.appType` is `"spa"` or `"static"`. The default is `dist`. In an app that depends on `void`, the default is `dist/client`, where `voidPlugin()` builds the browser files.

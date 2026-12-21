@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join, relative, toSlash } from 'pathslash';
 import { applyBindingOverrides } from './application-features.ts';
+import { loadVoidConfig } from './config-loader.ts';
 import { inferBindingsFromSource, mergeBindings } from './inference/walk.ts';
 import type { InferredBindings } from './inference/walk.ts';
 import { pageFileEnvironment } from './pages/scan.ts';
@@ -49,7 +50,12 @@ export type DetectedFramework = {
 };
 
 /** Class A framework names (used for entry point lookup). */
-export type Framework = 'tanstack-start' | 'react-router' | 'vinext-app' | 'vinext-pages';
+export type Framework =
+  | 'tanstack-start'
+  | 'react-router'
+  | 'vinext-app'
+  | 'vinext-pages'
+  | 'solid-start';
 
 /** Directories to scan for binding inference in framework mode. */
 export const FRAMEWORK_SCAN_DIRS = [
@@ -114,10 +120,30 @@ function findFrameworkPackage(root: string): [string, DetectedFramework] | undef
 }
 
 /**
- * Detect a meta-framework by checking package.json dependencies.
- * Returns the detected framework with class info, or `undefined`.
+ * The framework that `inference.framework` in void.config.ts names. Solid's start mode has no
+ * package of its own: `@solidjs/vite-plugin` also builds SPAs and client-only start mode.
+ */
+function configuredFramework(root: string): DetectedFramework | undefined {
+  let config: unknown;
+  try {
+    config = loadVoidConfig(root)?.value;
+  } catch {
+    // Every command that reads the config reports the load error itself.
+    return undefined;
+  }
+  const inference = (config as { inference?: { framework?: unknown } } | null)?.inference;
+  return inference?.framework === 'solid-start' ? { name: 'solid-start', class: 'a' } : undefined;
+}
+
+/**
+ * Detect a meta-framework from `inference.framework` in void.config.ts, then from package.json
+ * dependencies. Returns the detected framework with class info, or `undefined`.
  */
 export function detectFramework(root: string): DetectedFramework | undefined {
+  const configured = configuredFramework(root);
+  if (configured) {
+    return configured;
+  }
   const framework = findFrameworkPackage(root)?.[1];
   // vinext has two modes: App Router (app/ exists) vs Pages Router
   if (framework?.name === 'vinext-pages' && existsSync(join(root, 'app'))) {

@@ -16,13 +16,14 @@ Add `voidPlugin()` to the framework’s Vite config. TanStack Start and React Ro
 | Framework                             | Package                                            | Integration                                                                  |
 | ------------------------------------- | -------------------------------------------------- | ---------------------------------------------------------------------------- |
 | [TanStack Start](./tanstack-start.md) | `@tanstack/react-start` or `@tanstack/solid-start` | Vite plugin composition. `voidPlugin()` runs alongside the framework plugin. |
+| [Solid start mode](./solid-start.md)  | `@solidjs/vite-plugin` with `inference.framework`  | Vite plugin composition. Setup matches TanStack Start.                       |
 | [React Router v7](./react-router.md)  | `@react-router/dev`                                | Vite plugin composition. Setup matches TanStack Start.                       |
 | [SvelteKit](./sveltekit.md)           | `@sveltejs/kit`                                    | Vite-based, uses its own Cloudflare adapter                                  |
 | [Nuxt](./nuxt.md)                     | `nuxt`                                             | Own CLI and build toolchain                                                  |
 | [Analog](./analog.md)                 | `@analogjs/platform`                               | Vite-based, uses Nitro with Cloudflare preset                                |
 | [Astro **v7+**](./astro.md)           | `astro`                                            | Own CLI and Cloudflare adapter (v7 required)                                 |
 
-Detection is automatic. The CLI reads your `package.json` dependencies.
+Detection is automatic. The CLI reads your `package.json` dependencies. Solid start mode is the exception: set `inference.framework` to `"solid-start"` in `void.config.ts`.
 
 In vinext apps, `middleware.ts` and `proxy.ts` also apply to files in `public/`. When either file is present, static requests go through the Worker and count toward its request usage. Apps without middleware keep static asset delivery.
 
