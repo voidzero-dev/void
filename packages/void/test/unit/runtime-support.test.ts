@@ -25,9 +25,12 @@ describe('runtime support check', () => {
       const message = unsupportedRuntimeMessage({ node }, EXEC_PATH);
       expect(message).toBe(
         `void: Node.js 24.22+ or 26.12+ is required. Found Node.js v${node} (${EXEC_PATH}).\n` +
-          'bunx, npx and package scripts use the `node` on PATH; vp/vpx use .node-version.\n' +
-          'Update .node-version or the node on PATH. In GitHub Actions add actions/setup-node\n' +
-          'with `node-version: lts/*` and `check-latest: true` before this step.',
+          'With Vite+, run `vp env current` to check the Node.js source. If it says\n' +
+          '`default`, use `vp env use lts` for this shell or `vp env default lts` globally.\n' +
+          'If a project file like .node-version sets the version, update that file.\n' +
+          'For bunx, npx and package scripts, update the `node` on PATH.\n' +
+          'In GitHub Actions, add actions/setup-node before this step\n' +
+          'with `node-version: lts/*` and `check-latest: true`.',
       );
     },
   );

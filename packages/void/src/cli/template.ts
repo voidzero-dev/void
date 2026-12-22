@@ -27,11 +27,11 @@ export type ScaffoldFramework = 'react' | 'vue' | 'svelte' | 'solid';
 export type ScaffoldStarterMode = 'sqlite' | 'postgresql' | 'mysql' | 'static';
 
 const SCAFFOLD_BASE_DEPENDENCIES = {
-  hono: '^5.0.3',
+  hono: '^5.0.4',
 } as const;
 
 const SCAFFOLD_BASE_DEV_DEPENDENCIES = {
-  typescript: '^7.0.2',
+  typescript: '^7.1.2',
 } as const;
 
 // Bundle the tested release's metadata into the CLI: Vite+ and its core must
@@ -88,13 +88,13 @@ export const SCAFFOLD_FRAMEWORKS: Record<ScaffoldFramework, ScaffoldFrameworkCon
     adapterPlugin: '@void/react/plugin',
     pageExtension: 'tsx',
     dependencies: {
-      react: '^19.2.4',
-      'react-dom': '^19.2.4',
+      react: '^19.3.1',
+      'react-dom': '^19.3.1',
     },
     devDependencies: {
       ...REACT_SCAFFOLD_COMPILER_DEV_DEPENDENCIES,
-      '@types/react': '^19.2.14',
-      '@types/react-dom': '^19.2.3',
+      '@types/react': '^19.3.4',
+      '@types/react-dom': '^19.3.0',
     },
     tsconfigCompilerOptions: {
       jsx: 'react-jsx',
@@ -108,7 +108,7 @@ export const SCAFFOLD_FRAMEWORKS: Record<ScaffoldFramework, ScaffoldFrameworkCon
     adapterPlugin: '@void/vue/plugin',
     pageExtension: 'vue',
     dependencies: {
-      vue: '^3.5.30',
+      vue: '^3.5.48',
     },
     devDependencies: {
       typescript: '^6.0.3',
@@ -125,7 +125,7 @@ export const SCAFFOLD_FRAMEWORKS: Record<ScaffoldFramework, ScaffoldFrameworkCon
     adapterPlugin: '@void/svelte/plugin',
     pageExtension: 'svelte',
     dependencies: {
-      svelte: '^5.53.9',
+      svelte: '^5.62.0',
     },
     devDependencies: {},
     tsconfigCompilerOptions: {},
@@ -138,7 +138,7 @@ export const SCAFFOLD_FRAMEWORKS: Record<ScaffoldFramework, ScaffoldFrameworkCon
     adapterPlugin: '@void/solid/plugin',
     pageExtension: 'tsx',
     dependencies: {
-      'solid-js': '^1.9.11',
+      'solid-js': '^1.9.21',
     },
     devDependencies: {},
     tsconfigCompilerOptions: {

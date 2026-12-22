@@ -454,8 +454,8 @@ export type DeployEvent =
   | { event: 'migration_warning'; message: string }
   | { event: 'worker_upload'; modules: number }
   /**
-   * Saving the release snapshot of a Worker with custom Durable Objects, before
-   * its upload. Older CLIs ignore it.
+   * Saving the release snapshot of a Worker with Durable Objects, before its
+   * upload. Older CLIs ignore it.
    */
   | { event: 'snapshot'; modules: number }
   | { event: 'snapshot_done' }
@@ -487,6 +487,7 @@ export {
   MANIFEST_REDIRECT_RULE_STATUSES,
   MAX_REVALIDATE_QUERY_ALLOWLIST_ENTRIES,
   MAX_ROUTING_RULES,
+  manifestBindingNames,
   validateManifestShape,
 } from './validate.ts';
 export {

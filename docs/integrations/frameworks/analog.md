@@ -12,17 +12,17 @@ Use Void with [Analog](https://analogjs.org/) for resource detection, typed data
 ### 1. Create a new project
 
 ```bash
-npx create-analog@latest my-app
+npx create-analog@2 my-app
 cd my-app
 ```
 
 ### 2. Install dependencies
 
 ```bash
-npm install -D void nitro-cloudflare-dev
+npm install -D void wrangler nitro-cloudflare-dev
 ```
 
-Use `nitro-cloudflare-dev` for local Cloudflare bindings.
+`nitro-cloudflare-dev` loads `wrangler` to give `npm run dev` your Cloudflare bindings.
 
 ### 3. Configure `vite.config.ts`
 
@@ -105,15 +105,15 @@ Declare variables in `env.ts` and read them with `import { env } from "void/env"
 
 ## Accessing Bindings Directly
 
-You can also access raw Cloudflare bindings via the H3 event context or the `cloudflare:workers` module:
+You can also access raw Cloudflare bindings via the H3 event context:
 
 ```ts
 // src/server/routes/api/users.ts
-import { env } from 'cloudflare:workers';
 import { eventHandler } from 'h3';
 
-export default eventHandler(async () => {
-  const { results } = await env.DB.prepare('SELECT * FROM users').all();
+export default eventHandler(async (event) => {
+  const { DB } = event.context.cloudflare.env;
+  const { results } = await DB.prepare('SELECT * FROM users').all();
   return results;
 });
 ```

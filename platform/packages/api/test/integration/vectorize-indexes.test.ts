@@ -137,13 +137,14 @@ async function deploy(
   user: { jwt: string },
   vectorize: unknown,
   enabled = true,
+  fields: Record<string, unknown> = {},
 ) {
   const response = await app.fetch(
     new Request(`http://localhost/projects/${project.id}/deploy`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${user.jwt}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        manifest: { assetManifestVersion: 2, version: 16, bindings: { vectorize } },
+        manifest: { assetManifestVersion: 2, version: 16, bindings: { vectorize }, ...fields },
         assetManifest: {},
         source: null,
         commit: null,
@@ -219,6 +220,25 @@ it('gives two projects that use the same name an index each', async () => {
     { type: 'vectorize', name: 'PRODUCTS', index_name: cloudflareName(first) },
     { type: 'vectorize', name: 'PRODUCTS', index_name: cloudflareName(second) },
   ]);
+});
+
+it('binds the index in the script of void/live as well as the app', async () => {
+  const user = await createTestUser(env.db);
+  const project = await createTestProject(env.db, user.id, 'shop');
+  const { cloudflare } = fakeVectorizeApi();
+
+  const result = await deploy(project, user, [products], true, {
+    live: {
+      bindingName: 'VOID_LIVE',
+      className: 'VoidLiveStreamDurableObject',
+      storage: 'sqlite',
+      classes: ['VoidLiveStreamDurableObject'],
+    },
+  });
+
+  expect(result).toMatchObject({ done: true });
+  const index = { type: 'vectorize', name: 'PRODUCTS', index_name: cloudflareName(project) };
+  expect(await uploadedIndexes(cloudflare)).toEqual([index, index]);
 });
 
 it('keeps the index when the binding is renamed, and adds new metadata indexes', async () => {

@@ -26,6 +26,8 @@ Value input modes:
 - prompt (TTY): `void secret put API_KEY` (masked input)
 - stdin: `echo -n "abcd" | void secret put API_KEY`
 
+On a Void platform, a name the live app already uses for a binding, such as `DB`, is refused.
+
 On a direct Cloudflare target, the value is stored as an encrypted Worker secret.
 
 ## `void secret sync` {#void-secret-sync}

@@ -103,15 +103,13 @@ function req(
   init?: RequestInit,
   overrides?: Partial<ApiEnv['Bindings']>,
 ): Response | Promise<Response> {
-  const headers: Record<string, string> = {
-    ...(init?.headers as Record<string, string>),
-  };
+  const headers = new Headers(init?.headers);
   const method = init?.method?.toUpperCase() ?? 'GET';
-  if (!['GET', 'HEAD', 'OPTIONS'].includes(method) && headers.Origin === undefined) {
-    headers.Origin = 'http://localhost';
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(method) && !headers.has('Origin')) {
+    headers.set('Origin', 'http://localhost');
   }
   if (cookie) {
-    headers.Cookie = `admin_token=${cookie}`;
+    headers.set('Cookie', `admin_token=${cookie}`);
   }
   return app.fetch(
     new Request(`http://localhost${path}`, { ...init, headers, redirect: 'manual' }),
@@ -141,6 +139,61 @@ function fateQuery(name: string, path: string, select: Array<string>): RequestIn
 }
 
 describe('auth middleware', () => {
+  test('requires JSON and validates each admin Fate read independently', async () => {
+    const admin = await createTestUser(env.db, 'args-admin', 'github', undefined, 'free', 'admin');
+    const query = {
+      method: 'POST',
+      body: JSON.stringify({
+        version: 4,
+        operations: [
+          { id: 'path', kind: 'query', name: 'usersPage', args: { path: 42 }, select: ['id'] },
+          {
+            id: 'cursor',
+            kind: 'query',
+            name: 'buildLogs',
+            args: { id: 'build', since: -1 },
+            select: ['id'],
+          },
+          {
+            id: 'limit',
+            kind: 'query',
+            name: 'deploymentLogs',
+            args: { id: 'deployment', since: '1h', limit: 501 },
+            select: ['id'],
+          },
+          {
+            id: 'key',
+            kind: 'byId',
+            type: 'AdminBuildLogs',
+            ids: ['["build",-1]'],
+            select: ['id'],
+          },
+          {
+            id: 'valid',
+            kind: 'query',
+            name: 'usersPage',
+            args: { path: '/admin/users' },
+            select: ['id'],
+          },
+        ],
+      }),
+    };
+    const response = await req('/admin/fate', admin.adminJwt, {
+      ...query,
+      headers: { 'content-type': 'application/json' },
+    });
+    expect(await response.json()).toMatchObject({
+      results: [
+        { id: 'path', ok: false, error: { code: 'VALIDATION_ERROR' } },
+        { id: 'cursor', ok: false, error: { code: 'VALIDATION_ERROR' } },
+        { id: 'limit', ok: false, error: { code: 'VALIDATION_ERROR' } },
+        { id: 'key', ok: false, error: { code: 'BAD_REQUEST' } },
+        { id: 'valid', ok: true, data: { id: '/admin/users' } },
+      ],
+    });
+    expect((await req('/admin/fate', admin.adminJwt, query)).status).toBe(415);
+  });
+
   test('limits both batched operations and the cost of a single admin Fate read', async () => {
     const admin = await createTestUser(env.db, 'batch-admin', 'github', undefined, 'free', 'admin');
     const read = (count: number, ids: Array<string>) =>
@@ -161,6 +214,8 @@ describe('auth middleware', () => {
 
     expect((await read(2, ['overview'])).status).toBe(200);
     expect((await read(33, ['overview'])).status).toBe(413);
+    // The transport checks the shared ID budget before per-read complexity.
+    expect((await read(2, Array<string>(501).fill('overview'))).status).toBe(413);
     const costly = await read(
       1,
       Array.from({ length: 600 }, (_, i) => String(i)),
@@ -493,6 +548,7 @@ describe('auth middleware', () => {
   });
 
   test('keeps the project usable if only its security section fails', async () => {
+    const report = vi.spyOn(console, 'error').mockImplementation(() => {});
     const admin = await createTestUser(
       env.db,
       'project-admin',
@@ -512,6 +568,11 @@ describe('auth middleware', () => {
     expect(visibleMarkup(html)).toContain(project.slug);
     expect(visibleMarkup(html)).toContain('Security details are unavailable.');
     expect(html).not.toContain('internal failure');
+    expect(report).toHaveBeenCalledWith(
+      '[admin] Fate request failed',
+      expect.objectContaining({ name: 'projectDetail', field: 'security' }),
+    );
+    expect(JSON.stringify(report.mock.calls)).not.toContain('internal failure');
     expect(security).toHaveBeenCalledTimes(1);
     await req('/admin/fate', admin.adminJwt, fateQuery('projectDetail', path, ['id', 'project']));
     expect(security).toHaveBeenCalledTimes(1);

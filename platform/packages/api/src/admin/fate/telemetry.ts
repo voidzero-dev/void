@@ -1,6 +1,21 @@
 import { dataView, FateRequestError, resolveSourceById } from '@nkzw/fate/server';
 import type { Entity, SourceDefinition, SourceInput, SourceRegistry } from '@nkzw/fate/server';
 import type { Context } from 'hono';
+import {
+  is,
+  maxLength,
+  maxValue,
+  minValue,
+  nonEmpty,
+  number,
+  object,
+  parse,
+  pipe,
+  safeInteger,
+  string,
+  tuple,
+} from 'valibot';
+import type { GenericSchema, InferOutput } from 'valibot';
 import { isTerminalBuildStatus } from '../../build-status.ts';
 import { getBuild } from '../../db.ts';
 import type { ApiEnv } from '../../env.ts';
@@ -46,27 +61,27 @@ const deploymentLogSource: SourceDefinition<DeploymentLogRecord> = {
   view: deploymentLogsDataView,
 };
 
-function args(input: { args?: Record<string, unknown> }) {
-  return input.args ?? {};
-}
+const resourceId = pipe(string(), nonEmpty(), maxLength(256));
+const cursor = pipe(number(), safeInteger(), minValue(0));
+const logLimit = pipe(number(), safeInteger(), minValue(1), maxValue(500));
+const buildLogsArgs = object({ id: resourceId, since: cursor });
+const buildStatusArgs = object({ id: resourceId });
+const deploymentLogsArgs = object({ id: resourceId, since: string(), limit: logLimit });
 
-function requiredId(value: unknown): string {
-  if (typeof value !== 'string' || !value || value.length > 256) {
-    throw new FateRequestError('BAD_REQUEST', 'A valid admin resource ID is required.');
-  }
-  return value;
-}
+type Query<Schema extends GenericSchema> = {
+  ctx: AdminContext;
+  input: SourceInput & { args: InferOutput<Schema> };
+};
 
-function decodeKey(id: string): Array<unknown> {
+// Direct by-ID reads bypass the query's args schema. Validate the stored key shape too.
+const buildKey = tuple([resourceId, cursor]);
+const deploymentKey = tuple([resourceId, string(), logLimit]);
+function decodeKey<Schema extends GenericSchema>(id: string, schema: Schema): InferOutput<Schema> {
   try {
-    const value: unknown = JSON.parse(id);
-    if (Array.isArray(value)) {
-      return value;
-    }
+    return parse(schema, JSON.parse(id));
   } catch {
-    // Invalid client arguments are reported below.
+    throw new FateRequestError('BAD_REQUEST', 'Invalid admin log request.');
   }
-  throw new FateRequestError('BAD_REQUEST', 'Invalid admin log request.');
 }
 
 function translateOperatorError(error: unknown): never {
@@ -83,13 +98,9 @@ telemetryRegistry.set(buildLogSource, {
   byIds: async ({ ctx, ids }) =>
     Promise.all(
       ids.map(async (key) => {
-        const [rawId, rawSince] = decodeKey(key);
-        const id = requiredId(rawId);
-        if (!Number.isSafeInteger(rawSince) || (rawSince as number) < 0) {
-          throw new FateRequestError('BAD_REQUEST', 'Invalid build log cursor.');
-        }
+        const [id, since] = decodeKey(key, buildKey);
         try {
-          return { id: key, ...(await buildLogs(ctx.get('db'), ctx.env, id, rawSince as number)) };
+          return { id: key, ...(await buildLogs(ctx.get('db'), ctx.env, id, since)) };
         } catch (error) {
           translateOperatorError(error);
         }
@@ -100,7 +111,9 @@ telemetryRegistry.set(buildStatusSource, {
   byIds: async ({ ctx, ids }) =>
     Promise.all(
       ids.map(async (id) => {
-        requiredId(id);
+        if (!is(resourceId, id)) {
+          throw new FateRequestError('BAD_REQUEST', 'A valid admin resource ID is required.');
+        }
         const build = await getBuild(ctx.get('db'), id);
         if (!build) {
           throw new FateRequestError('NOT_FOUND', 'Build not found.');
@@ -113,17 +126,13 @@ telemetryRegistry.set(deploymentLogSource, {
   byIds: async ({ ctx, ids }) =>
     Promise.all(
       ids.map(async (key) => {
-        const [rawId, rawSince, rawLimit] = decodeKey(key);
-        const id = requiredId(rawId);
-        if (typeof rawSince !== 'string' || !Number.isSafeInteger(rawLimit)) {
-          throw new FateRequestError('BAD_REQUEST', 'Invalid deployment log request.');
-        }
+        const [id, since, limit] = decodeKey(key, deploymentKey);
         try {
           return {
             id: key,
             ...(await deploymentLogs(ctx.get('db'), ctx.env, id, {
-              since: rawSince,
-              limit: rawLimit as number,
+              since,
+              limit,
               order: 'newest-first',
             })),
           };
@@ -148,30 +157,33 @@ export const telemetryRoot = {
 
 export const telemetryQueries = {
   buildLogs: {
-    resolve: ({ ctx, input }: { ctx: AdminContext; input: SourceInput }) =>
+    args: buildLogsArgs,
+    resolve: ({ ctx, input }: Query<typeof buildLogsArgs>) =>
       resolveSourceById({
         ctx,
-        id: JSON.stringify([requiredId(args(input).id), args(input).since]),
+        id: JSON.stringify([input.args.id, input.args.since]),
         input,
         registry: telemetryRegistry,
         source: buildLogSource,
       }),
   },
   buildStatus: {
-    resolve: ({ ctx, input }: { ctx: AdminContext; input: SourceInput }) =>
+    args: buildStatusArgs,
+    resolve: ({ ctx, input }: Query<typeof buildStatusArgs>) =>
       resolveSourceById({
         ctx,
-        id: requiredId(args(input).id),
+        id: input.args.id,
         input,
         registry: telemetryRegistry,
         source: buildStatusSource,
       }),
   },
   deploymentLogs: {
-    resolve: ({ ctx, input }: { ctx: AdminContext; input: SourceInput }) =>
+    args: deploymentLogsArgs,
+    resolve: ({ ctx, input }: Query<typeof deploymentLogsArgs>) =>
       resolveSourceById({
         ctx,
-        id: JSON.stringify([requiredId(args(input).id), args(input).since, args(input).limit]),
+        id: JSON.stringify([input.args.id, input.args.since, input.args.limit]),
         input,
         registry: telemetryRegistry,
         source: deploymentLogSource,
