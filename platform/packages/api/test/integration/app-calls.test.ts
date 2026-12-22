@@ -138,6 +138,29 @@ describe('app-to-app calls on the platform', () => {
     expect(await env.ROUTING.get(PERSON_GRANT_KEY_KV_KEY)).toEqual(expect.any(String));
   });
 
+  it.each([
+    ['var', { vars: { __VOID_APP_INBOX: 'mine' } }],
+    ['D1 database', { bindings: { d1: ['__VOID_APP_INBOX'] } }],
+    ['KV namespace', { bindings: { kv: ['__VOID_APP_INBOX'] } }],
+    ['queue', { queues: [{ name: 'mail', bindingName: '__VOID_APP_INBOX' }] }],
+  ])('refuses a %s with the name of a declared app binding', async (_kind, fields) => {
+    const user = await createTestUser(env.db);
+    await createTestProject(env.db, user.id, 'inbox-prod');
+    const dashboard = await createTestProject(env.db, user.id, 'dashboard-prod');
+
+    const result = await deploy(dashboard, user.jwt, {
+      version: 14,
+      apps: { inbox: { project: 'inbox-prod' } },
+      ...fields,
+    });
+
+    expect(result.uploads).toEqual([]);
+    expect(result.status).toBe(400);
+    expect(result.body).toContain(
+      'apps.inbox needs the binding name __VOID_APP_INBOX, which a var or another binding has',
+    );
+  });
+
   it('writes the callers it lists into the routing entry by project ID at cutover', async () => {
     const user = await createTestUser(env.db);
     const dashboard = await createTestProject(env.db, user.id, 'dashboard-prod');

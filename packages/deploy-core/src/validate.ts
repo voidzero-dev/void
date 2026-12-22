@@ -507,7 +507,7 @@ export function validateManifestShape(manifest: unknown): string | null {
     }
   }
 
-  const appCallsError = validateAppCalls(manifest, version);
+  const appCallsError = validateAppCalls(manifest, version, otherBindingNames(manifest, bindings));
   if (appCallsError) {
     return appCallsError;
   }
@@ -876,11 +876,6 @@ export function validateManifestShape(manifest: unknown): string | null {
   return null;
 }
 
-/** The platform writes these names into the script that hosts each class. */
-function isClassName(value: unknown): value is string {
-  return typeof value === 'string' && /^[A-Za-z_$][\w$]*$/.test(value);
-}
-
 // One entry per route file, plus the auth routes in front of them.
 const MAX_APP_CALL_ROUTES = MAX_PAGES + 3;
 const MAX_APP_CALL_NAMES = 100;
@@ -897,6 +892,7 @@ const APP_CALL_METHODS: ReadonlySet<unknown> = new Set([
 function validateAppCalls(
   manifest: Readonly<{ apps?: unknown; callers?: unknown; appCallRoutes?: unknown }>,
   version: number,
+  boundNames: ReadonlySet<unknown>,
 ): string | null {
   for (const key of ['apps', 'callers', 'appCallRoutes'] as const) {
     if (manifest[key] !== undefined && version < APP_CALLS_MANIFEST_VERSION) {
@@ -919,6 +915,9 @@ function validateAppCalls(
       const binding = appCallBindingName(name);
       if (bindings.has(binding)) {
         return `invalid manifest shape: ${key} names must differ by more than case and "-" versus "_"`;
+      }
+      if (key === 'apps' && boundNames.has(binding)) {
+        return `invalid manifest shape: apps.${name} needs the binding name ${binding}, which a var or another binding has`;
       }
       bindings.add(binding);
       if (
@@ -957,6 +956,11 @@ function validateAppCalls(
     }
   }
   return null;
+}
+
+/** The platform writes these names into the script that hosts each class. */
+function isClassName(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Za-z_$][\w$]*$/.test(value);
 }
 
 /** A binding name the application may own: not reserved for the platform. */
