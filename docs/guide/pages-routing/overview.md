@@ -257,7 +257,7 @@ import { Link } from '@void/react';
 <Link
   href="/settings"
   onNavigate={(event) => {
-    if (!confirm('Leave this page?')) {
+    if (!navigator.onLine) {
       event.preventDefault();
     }
   }}
@@ -271,7 +271,7 @@ import { Link } from '@void/react';
 import { Link } from '@void/vue';
 
 function onNavigate(event: { preventDefault(): void }) {
-  if (!confirm('Leave this page?')) {
+  if (!navigator.onLine) {
     event.preventDefault();
   }
 }
@@ -299,7 +299,7 @@ function onNavigate(event: { preventDefault(): void }) {
 <Link
   href="/settings"
   onNavigate={(event) => {
-    if (!confirm('Leave this page?')) {
+    if (!navigator.onLine) {
       event.preventDefault();
     }
   }}
@@ -326,7 +326,7 @@ import { Link } from '@void/solid';
 <Link
   href="/settings"
   onNavigate={(event) => {
-    if (!confirm('Leave this page?')) {
+    if (!navigator.onLine) {
       event.preventDefault();
     }
   }}
@@ -336,6 +336,8 @@ import { Link } from '@void/solid';
 ```
 
 :::
+
+To ask before leaving a page with unsaved changes, use [`useConfirmLeave()`](./actions-and-forms.md#confirm-leave). It covers every link on the page, Back, and Forward.
 
 `prefetch` and `reloadDocument` work only with GET links. GET `data` becomes query parameters; use scalar values or arrays.
 

@@ -9,12 +9,24 @@ import {
   showTerminalPageError,
 } from 'void/pages-client';
 import type { PagesClientConfig, VoidRouter } from 'void/pages-client';
+import type { PageObject } from 'void/pages-protocol';
 import { setActionRouter } from './action.ts';
 import App from './App.svelte';
 
 type DeferredValue = { value: unknown; loading: boolean; error: Error | null };
 
 export type SveltePagesConfig = PagesClientConfig<Component>;
+
+/** A page and what its component, layouts and hooks read. */
+type SveltePageView = Readonly<{
+  pageData: PageObject;
+  component: Component;
+  layouts: Array<Component>;
+  /** Keys the page component; a new key mounts a new instance. */
+  key: string;
+  url: string;
+  prefetchSignal: AbortSignal | undefined;
+}>;
 
 /** Start the client router and hydrate the Svelte app the server rendered. */
 export async function startSveltePages(config: SveltePagesConfig): Promise<{ router: VoidRouter }> {
@@ -36,6 +48,35 @@ export async function startSveltePages(config: SveltePagesConfig): Promise<{ rou
   let routeQuery: Record<string, unknown> = {};
   const routeStore = writable(routeUrl);
   const navigationStore = writable(idleNavigationState());
+  let shownView: SveltePageView | null = null;
+  // The page being replaced, until it leaves the screen.
+  let leavingPage: { key: string; onGone: () => void } | null = null;
+  const onPageGone = (key: string) => {
+    if (leavingPage?.key === key) {
+      const { onGone } = leavingPage;
+      leavingPage = null;
+      onGone();
+    }
+  };
+
+  function showPage(view: SveltePageView): void {
+    const { pageData } = view;
+    shownView = view;
+    pageIdStore.set(pageData.component);
+    pageKeyStore.set(view.key);
+    routeUrl = view.url;
+    prefetchSignal = view.prefetchSignal;
+    routeStore.set(routeUrl);
+    propsStore.set(pageData.props);
+    sharedStore.set(pageData.shared ?? {});
+    routeParams = pageData.params ?? {};
+    paramsStore.set(routeParams);
+    errorsStore.set(pageData.errors ?? {});
+    routeQuery = pageData.query ?? {};
+    queryStore.set(routeQuery);
+    layoutsStore.set(view.layouts);
+    pageStore.set(view.component);
+  }
 
   const {
     router,
@@ -62,23 +103,29 @@ export async function startSveltePages(config: SveltePagesConfig): Promise<{ rou
         error: deferredPropError(error, status),
       }),
       isLoading: (deferred: DeferredValue) => deferred.loading,
-      applyUpdate(pageData, component, layouts, options) {
+      async applyUpdate(pageData, component, layouts, options) {
+        const previous = shownView;
+        const { pageKey: key, url, prefetchSignal, superseded } = options;
+        // Svelte's async mode keeps the previous page on screen while the next one awaits.
+        const replaced =
+          options.untilPreviousGone && previous && previous.key !== key
+            ? new Promise<boolean>((resolve) => {
+                leavingPage = { key: previous.key, onGone: () => resolve(true) };
+                const putBack = () => {
+                  if (leavingPage?.key === previous.key) {
+                    leavingPage = null;
+                    boundaryGenerationStore.update((n) => n + 1);
+                    showPage(previous);
+                    resolve(false);
+                  }
+                };
+                superseded.addEventListener('abort', putBack, { once: true });
+              })
+            : true;
         boundaryGenerationStore.update((n) => n + 1);
-        pageIdStore.set(pageData.component);
-        pageKeyStore.set(options.pageKey);
-        routeUrl = options.url;
-        prefetchSignal = options.prefetchSignal;
-        routeStore.set(routeUrl);
-        propsStore.set(pageData.props);
-        sharedStore.set(pageData.shared ?? {});
-        routeParams = pageData.params ?? {};
-        paramsStore.set(routeParams);
-        errorsStore.set(pageData.errors ?? {});
-        routeQuery = pageData.query ?? {};
-        queryStore.set(routeQuery);
-        layoutsStore.set(layouts);
-        pageStore.set(component);
-        return tick();
+        showPage({ pageData, component, layouts, key, url, prefetchSignal });
+        await tick();
+        return replaced;
       },
       onDeferredUpdate(props) {
         propsStore.set({ ...props });
@@ -87,6 +134,9 @@ export async function startSveltePages(config: SveltePagesConfig): Promise<{ rou
     onRouteChange(url) {
       routeUrl = url;
       routeStore.set(url);
+      if (shownView) {
+        shownView = { ...shownView, url };
+      }
     },
     onNavigationChange(navigation) {
       navigationStore.set(navigation);
@@ -105,19 +155,14 @@ export async function startSveltePages(config: SveltePagesConfig): Promise<{ rou
   );
   setActionRouter(router);
 
-  pageIdStore.set(initialPageData.component);
-  pageKeyStore.set(initialPageKey);
-  routeUrl = initialRouteUrl;
-  routeStore.set(routeUrl);
-  pageStore.set(initialComponent);
-  propsStore.set(initialPageData.props);
-  layoutsStore.set(initialLayouts);
-  sharedStore.set(initialPageData.shared ?? {});
-  routeParams = initialPageData.params ?? {};
-  paramsStore.set(routeParams);
-  errorsStore.set(initialPageData.errors ?? {});
-  routeQuery = initialPageData.query ?? {};
-  queryStore.set(routeQuery);
+  showPage({
+    pageData: initialPageData,
+    component: initialComponent,
+    layouts: initialLayouts,
+    key: initialPageKey,
+    url: initialRouteUrl,
+    prefetchSignal: undefined,
+  });
 
   const appEl = document.getElementById('app');
   if (!appEl) {
@@ -142,6 +187,7 @@ export async function startSveltePages(config: SveltePagesConfig): Promise<{ rou
       router: reactiveRouter,
       routeUrl,
       navigation: idleNavigationState(),
+      onPageGone,
       stores: {
         page: pageStore,
         pageId: pageIdStore,
