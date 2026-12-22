@@ -790,6 +790,10 @@ export const projectZeroTrust = pgTable(
     protected_application_platform_hostnames: jsonb(
       'protected_application_platform_hostnames',
     ).$type<Array<string>>(),
+    // An Access write that adds the platform hostnames has started but is not confirmed.
+    protected_application_platform_pending: boolean('protected_application_platform_pending')
+      .notNull()
+      .default(false),
     // Last custom hostname whose routing protection was cleared. Public
     // projects can have more domains than fit in one reconciliation run.
     routing_cursor: text('routing_cursor'),

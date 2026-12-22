@@ -491,10 +491,13 @@ describe('project Zero Trust reconciliation', () => {
     await env.ROUTING.put(project.slug, JSON.stringify({ worker: 'test' }));
     await env.ROUTING.put('domain:lost-put.example.com', JSON.stringify({ worker: 'test' }));
     await reconcileProjectZeroTrustDomains(bindings, env.db, project.id);
+    const confirmed = await resolveProjectZeroTrustRouting(env.db, project.id);
     dropResponse = true;
     await expect(
       setProjectZeroTrustManagedOAuth(bindings, env.db, project.id, true),
     ).rejects.toThrow();
+    // A deploy now must publish the last confirmed audiences, not the unconfirmed write.
+    await expect(resolveProjectZeroTrustRouting(env.db, project.id)).resolves.toEqual(confirmed);
 
     const madePublic = await setProjectZeroTrustProtection(bindings, env.db, project.id, false);
     expect(madePublic.row).toMatchObject({ effective_protected: false, status: 'ready' });

@@ -1,5 +1,5 @@
 {
-  "id": "4de920dd-026d-4556-8494-ae2510675642",
+  "id": "3bba675a-d27f-40e9-8255-058b63c591a3",
   "prevId": "f19f2aa1-b5d0-418b-b6dd-dd0fb6b49a13",
   "version": "7",
   "dialect": "postgresql",
@@ -5681,6 +5681,13 @@
           "type": "jsonb",
           "primaryKey": false,
           "notNull": false
+        },
+        "protected_application_platform_pending": {
+          "name": "protected_application_platform_pending",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
         },
         "routing_cursor": {
           "name": "routing_cursor",

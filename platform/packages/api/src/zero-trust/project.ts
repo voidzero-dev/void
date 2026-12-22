@@ -295,12 +295,13 @@ async function reconcilePublicProjectLocked(
   }
   if (
     current.protected_application_platform_hostnames?.length ||
+    current.protected_application_platform_pending ||
     (current.managed_oauth &&
       current.protected_application_name &&
       !current.protected_application_id)
   ) {
-    // The bypass needs the platform hostnames the Managed OAuth application holds. A name
-    // without an id is an interrupted create, found by that name.
+    // The bypass needs the platform hostnames the Managed OAuth application may hold: confirmed,
+    // pending after a lost response, or an interrupted create (a name without an id).
     await client.deleteApplication(
       current.protected_application_id,
       current.protected_application_name,
@@ -309,6 +310,7 @@ async function reconcilePublicProjectLocked(
       protected_application_id: null,
       protected_application_audience: null,
       protected_application_platform_hostnames: null,
+      protected_application_platform_pending: false,
     });
   }
   const bypass = await client.ensureApplication(
@@ -362,6 +364,7 @@ async function reconcilePublicProjectLocked(
     protected_application_name: publicCustom?.name ?? null,
     protected_application_audience: publicCustom?.audience ?? null,
     protected_application_platform_hostnames: null,
+    protected_application_platform_pending: false,
     last_error: null,
   });
 }
@@ -439,9 +442,9 @@ async function reconcileProjectZeroTrustLocked(
         throw new Error('The project protected application checkpoint is missing.');
       }
       if (platformHostnames.length > 0) {
-        // Saved before the write so going public can release them after a lost response.
+        // Lets going public release the hostnames after a lost response; routing ignores it.
         await updateProjectState(lockedDb, projectId, {
-          protected_application_platform_hostnames: [...platformHostnames],
+          protected_application_platform_pending: true,
         });
       }
       protectedApplication = await client.ensureApplication(
@@ -461,6 +464,7 @@ async function reconcileProjectZeroTrustLocked(
         protected_application_platform_hostnames: platformHostnames.length
           ? [...platformHostnames]
           : null,
+        protected_application_platform_pending: false,
       });
     } else if (row.protected_application_id || row.protected_application_name) {
       await client.deleteApplication(row.protected_application_id, row.protected_application_name);
@@ -469,6 +473,7 @@ async function reconcileProjectZeroTrustLocked(
         protected_application_name: null,
         protected_application_audience: null,
         protected_application_platform_hostnames: null,
+        protected_application_platform_pending: false,
       });
     }
     if (

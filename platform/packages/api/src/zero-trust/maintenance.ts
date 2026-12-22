@@ -64,6 +64,7 @@ async function retireDisabledProjectZeroTrust(
         protected_application_name: null,
         protected_application_audience: null,
         protected_application_platform_hostnames: null,
+        protected_application_platform_pending: false,
         bypass_application_id: null,
         bypass_application_name: null,
         last_error: null,
