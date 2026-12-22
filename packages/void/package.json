@@ -80,6 +80,11 @@
       "import": "./dist/runtime/handler/index.mjs",
       "require": "./dist/runtime/handler/index.mjs"
     },
+    "./apps": {
+      "types": "./dist/runtime/app-call/apps.d.mts",
+      "import": "./dist/runtime/app-call/apps.mjs",
+      "require": "./dist/runtime/app-call/apps.mjs"
+    },
     "./response": {
       "types": "./dist/runtime/handler/response.d.mts",
       "import": "./dist/runtime/handler/response.mjs",

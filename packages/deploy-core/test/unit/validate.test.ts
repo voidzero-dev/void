@@ -395,20 +395,21 @@ describe('Worker Loader bindings', () => {
   });
 });
 
-// Vectorize indexes require manifest v16, so platforms that wouldn't create them refuse the app.
+// Vectorize indexes require manifest v17, so platforms that wouldn't create them refuse the app.
 describe('Vectorize bindings', () => {
   const products = { name: 'PRODUCTS', indexName: 'products', dimensions: 768, metric: 'cosine' };
 
-  it('requires manifest v16', () => {
+  it('requires manifest v17', () => {
     const bindings = {
       vectorize: [{ ...products, metadataIndexes: { category: 'string', price: 'number' } }],
     };
-    expect(validateManifestShape({ version: 15, bindings })).toContain('version 16');
-    expect(validateManifestShape({ version: 16, bindings })).toBeNull();
+    expect(validateManifestShape({ version: 16, bindings })).toContain('version 17');
+    expect(validateManifestShape({ version: 17, bindings })).toBeNull();
   });
   it.each([
     ['no indexes', []],
     ['a reserved name', [{ ...products, name: '__VOID_PROXY' }]],
+    ['the name of an app-to-app call', [{ ...products, name: '__VOID_APP_INBOX' }]],
     // With the project's ID in front, Cloudflare's 64 characters leave 46.
     ['an index name that is too long', [{ ...products, indexName: 'a'.repeat(47) }]],
     ['an index name with capitals', [{ ...products, indexName: 'Products' }]],
@@ -424,14 +425,14 @@ describe('Vectorize bindings', () => {
     ['an unnamed metadata property', [{ ...products, metadataIndexes: { '': 'string' } }]],
     ['an unknown option', [{ ...products, preset: 'x' }]],
   ])('rejects %s', (_case, vectorize) => {
-    expect(validateManifestShape({ version: 16, bindings: { vectorize } })).toContain(
+    expect(validateManifestShape({ version: 17, bindings: { vectorize } })).toContain(
       'bindings.vectorize must be',
     );
   });
   it('binds each index once, under a name of its own', () => {
     const bind = (other: object) =>
       validateManifestShape({
-        version: 16,
+        version: 17,
         bindings: { vectorize: [products, { ...products, ...other }] },
       });
     expect(bind({ name: 'AGAIN' })).toContain('each index once');
@@ -440,18 +441,25 @@ describe('Vectorize bindings', () => {
   });
 });
 
-// A pipeline requires manifest v17, so platforms that wouldn't create one refuse the app.
+// A pipeline requires manifest v18, so platforms that wouldn't create one refuse the app.
 describe('Basin Pipelines binding', () => {
-  it('requires manifest v17 and a bucket for its files', () => {
+  it('requires manifest v18 and a bucket for its files', () => {
     const bindings = { r2: ['STORAGE'], pipeline: 'EVENTS' };
-    expect(validateManifestShape({ version: 16, bindings })).toContain('version 17');
-    expect(validateManifestShape({ version: 17, bindings })).toBeNull();
-    expect(validateManifestShape({ version: 17, bindings: { pipeline: 'EVENTS' } })).toContain(
+    expect(validateManifestShape({ version: 17, bindings })).toContain('version 18');
+    expect(validateManifestShape({ version: 18, bindings })).toBeNull();
+    expect(validateManifestShape({ version: 18, bindings: { pipeline: 'EVENTS' } })).toContain(
       'requires an R2 binding',
     );
     expect(
-      validateManifestShape({ version: 17, bindings: { r2: ['EVENTS'], pipeline: 'EVENTS' } }),
+      validateManifestShape({ version: 18, bindings: { r2: ['EVENTS'], pipeline: 'EVENTS' } }),
     ).toContain('must be unique');
+    // App-to-app calls bind names like this one.
+    expect(
+      validateManifestShape({
+        version: 18,
+        bindings: { r2: ['STORAGE'], pipeline: '__VOID_APP_INBOX' },
+      }),
+    ).toContain('bindings.pipeline must be');
   });
 });
 
@@ -807,5 +815,59 @@ describe('worker readiness capability', () => {
     expect(validateManifestShape({ version: 3, bindings: {}, workerReadiness: 'true' })).toContain(
       'workerReadiness',
     );
+  });
+});
+
+describe('app-to-app calls', () => {
+  it('accepts apps and callers on version 16', () => {
+    expect(
+      validateManifestShape({
+        version: 16,
+        bindings: {},
+        apps: { inbox: { project: 'inbox-prod' } },
+        callers: { dashboard: { project: 'dashboard-prod' } },
+        appCallRoutes: [
+          { pattern: '/api/items/secret', methods: ['GET'], apps: [] },
+          { pattern: '/api/items/:id', methods: ['GET', 'POST'], apps: ['dashboard'] },
+          { pattern: '/files/:path{.+}', apps: ['dashboard'] },
+        ],
+      }),
+    ).toBeNull();
+  });
+
+  it('needs version 16, so an older platform refuses the deploy instead of dropping the calls', () => {
+    expect(
+      validateManifestShape({ version: 15, bindings: {}, apps: { inbox: { project: 'inbox' } } }),
+    ).toContain('apps requires manifest version 16');
+    expect(
+      validateManifestShape({
+        version: 15,
+        bindings: {},
+        callers: { dashboard: { project: 'dashboard' } },
+      }),
+    ).toContain('callers requires manifest version 16');
+    expect(validateManifestShape({ version: 15, bindings: {}, appCallRoutes: [] })).toContain(
+      'appCallRoutes requires manifest version 16',
+    );
+  });
+
+  it.each<[Record<string, unknown>, string]>([
+    [{ apps: { '1inbox': { project: 'inbox' } } }, 'apps name "1inbox"'],
+    [{ apps: { inbox: { project: 'Inbox Prod' } } }, 'apps.inbox.project'],
+    [{ apps: { inbox: { project: 'inbox', routes: [] } } }, 'apps.inbox.project'],
+    [{ apps: { 'feed-app': { project: 'a' }, feed_app: { project: 'b' } } }, 'differ by more'],
+    [{ callers: { dashboard: { project: 'dashboard', routes: [] } } }, 'callers.dashboard.project'],
+    [{ appCallRoutes: [] }, 'appCallRoutes requires callers'],
+    ...[
+      { pattern: 'api', apps: [] },
+      { pattern: '/api', apps: ['stranger'] },
+      { pattern: '/api', methods: ['HEAD'], apps: [] },
+      { pattern: '/api' },
+    ].map((route): [Record<string, unknown>, string] => [
+      { callers: { dashboard: { project: 'dashboard' } }, appCallRoutes: [route] },
+      'appCallRoutes entries',
+    ]),
+  ])('rejects %j', (fields, message) => {
+    expect(validateManifestShape({ version: 16, bindings: {}, ...fields })).toContain(message);
   });
 });

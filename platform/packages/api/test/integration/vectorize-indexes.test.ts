@@ -144,7 +144,7 @@ async function deploy(
       method: 'POST',
       headers: { Authorization: `Bearer ${user.jwt}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        manifest: { assetManifestVersion: 2, version: 16, bindings: { vectorize }, ...fields },
+        manifest: { assetManifestVersion: 2, version: 17, bindings: { vectorize }, ...fields },
         assetManifest: {},
         source: null,
         commit: null,

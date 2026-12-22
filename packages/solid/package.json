@@ -34,6 +34,10 @@
       "types": "./dist/runtime/pages-client.d.mts",
       "default": "./src/runtime/pages-client.ts"
     },
+    "./pages-server": {
+      "types": "./dist/runtime/pages-server.d.mts",
+      "import": "./dist/runtime/pages-server.mjs"
+    },
     "./pages-render": {
       "types": "./dist/runtime/lazy-render.d.mts",
       "import": "./dist/runtime/lazy-render.mjs"

@@ -20,6 +20,7 @@ import { resolveBindingNames } from '../config.ts';
 import type { VoidConfig } from '../config.ts';
 import type { detectFramework } from '../plugin-inference.ts';
 import { cloudflareQueueName } from '../queues/cloudflare-names.ts';
+import { appCallServiceBindings } from '../router/app-callers.ts';
 import { assertSandboxNamespaceConfig, resolveSandboxConfig } from '../sandbox/config.ts';
 import { planWorkflows } from '../workflows/config.ts';
 import { requestedWorkflowLimits, workflowSettingsFit } from '../workflows/limits.ts';
@@ -76,7 +77,11 @@ import type { CliLogger } from './log-file.ts';
 import { getErrorMessage } from './output.ts';
 import { checkCloudflareProvisionDrift, provisionCloudflareResources } from './provision.ts';
 import type { ProvisionDriftEntry } from './provision.ts';
-import { sameMigrationsDir, writeProvisionedWranglerConfig } from './wrangler.ts';
+import {
+  bindingEntriesForField,
+  sameMigrationsDir,
+  writeProvisionedWranglerConfig,
+} from './wrangler.ts';
 
 /** Validate source-level native deploy inputs before account operations or project code. */
 export async function prepareCloudflareDeploySource(
@@ -786,6 +791,12 @@ export async function preflightCloudflareWorker(input: {
       passthroughIdentitySnapshot: snapshotPassthroughIdentities({
         ...preBuildRootConfig,
         workflows: expectedWorkflows,
+        services: [
+          ...bindingEntriesForField('services', preBuildRootConfig.services).map(
+            ({ entry }) => entry,
+          ),
+          ...appCallServiceBindings(voidConfig, workerName),
+        ],
       }),
       passthroughRawFields: snapshotPassthroughRawFields(preBuildRootConfig),
     },

@@ -222,6 +222,32 @@ describe('buildVoidManifest', () => {
       }).version,
     ).toBe(6);
   });
+  it('declares apps and callers at version 16 only when the app has them', () => {
+    for (const absent of [{}, { apps: {} }]) {
+      const manifest = buildVoidManifest({ bindings: makeBindings(), ...absent });
+      expect(manifest.version).toBe(3);
+      expect(manifest).not.toHaveProperty('apps');
+      expect(manifest).not.toHaveProperty('callers');
+    }
+    const caller = buildVoidManifest({
+      bindings: makeBindings(),
+      apps: { inbox: { project: 'inbox-prod' } },
+    });
+    expect(caller).toMatchObject({ version: 16, apps: { inbox: { project: 'inbox-prod' } } });
+    expect(caller).not.toHaveProperty('callers');
+    const callers = { dashboard: { project: 'dashboard-prod' } };
+    const appCallRoutes = [
+      { pattern: '/api/notifications/secret', methods: ['GET'], apps: [] },
+      { pattern: '/api/notifications/:id', apps: ['dashboard'] },
+    ];
+    const callee = buildVoidManifest({
+      bindings: makeBindings(),
+      appCallGate: { callers, appCallRoutes },
+    });
+    expect(callee).toMatchObject({ version: 16, callers, appCallRoutes });
+    expect(callee).not.toHaveProperty('apps');
+    expect(validateManifestShape(callee)).toBeNull();
+  });
   it('advertises authenticated email protocol only for a managed inbound handler', () => {
     expect(
       buildVoidManifest({ bindings: makeBindings(), hasEmailHandlers: true }).emailProtocolVersion,

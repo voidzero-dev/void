@@ -21,6 +21,7 @@ import { defaultCloudflareWorkerName } from './plugin-cloudflare-config.ts';
 import type { WorkerConfig, WorkerConfigFields } from './plugin-cloudflare-config.ts';
 import type { EnvSchemaFacts } from './plugin-env-schema.ts';
 import { cloudflareQueueName, readDeployBuildQueueNames } from './queues/cloudflare-names.ts';
+import { appCallServiceBindings } from './router/app-callers.ts';
 import { isRouteEnabledForEnvironment } from './router/parse-filename.ts';
 import type { RouteEnvironment } from './router/parse-filename.ts';
 import { DEV_INBOX_ENV_VAR, DEV_INBOX_TOKEN_ENV_VAR } from './runtime/email/dev-inbox.ts';
@@ -434,6 +435,19 @@ export function mergeWorkerBindings(
     // The provider appends the patch to the authored bindings.
     if (additions.length) {
       result.workflows = additions;
+    }
+  }
+
+  // `callApp()` on a native deploy. Dev calls go over HTTP instead, and a platform deploy gets its
+  // bindings from the API.
+  if (viteCommand === 'build' && process.env[CLOUDFLARE_DEPLOY_BUILD_ENV] === '1') {
+    const services = appCallServiceBindings(
+      config,
+      process.env[CLOUDFLARE_WORKER_NAME_BUILD_ENV] ||
+        (resolved.name ?? defaultCloudflareWorkerName(root)),
+    );
+    if (services.length > 0) {
+      result.services = services;
     }
   }
 

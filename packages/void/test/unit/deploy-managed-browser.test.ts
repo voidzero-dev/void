@@ -534,7 +534,7 @@ describe.each(['void', 'framework'] as const)('managed %s deployment', (kind) =>
         ],
       },
       'void platform upgrade --vectorize',
-      16,
+      17,
     ],
   ] satisfies ReadonlyArray<
     [string, PlatformCapability, VoidConfig['cloudflare'], object, string, number]
@@ -567,7 +567,7 @@ describe.each(['void', 'framework'] as const)('managed %s deployment with a pipe
       { cloudflare: { pipelines: [events] } },
       storageRoute,
     );
-    expect(manifest).toMatchObject({ version: 17, bindings: { pipeline: 'EVENTS' } });
+    expect(manifest).toMatchObject({ version: 18, bindings: { pipeline: 'EVENTS' } });
     expect(JSON.stringify(manifest)).not.toContain('a-stream-of-my-own');
     expect(validateManifestShape(manifest)).toBeNull();
     expect(requireCapability).toHaveBeenCalledExactlyOnceWith('pipelines', expect.any(String));

@@ -73,6 +73,7 @@ export default defineConfig({
       'src/edge.ts',
       'src/runtime/handler/index.ts',
       'src/runtime/handler/response.ts',
+      'src/runtime/app-call/apps.ts',
       'src/runtime/routing/index.ts',
       'src/runtime/csp/middleware.ts',
       'src/runtime/handler/validator.ts',

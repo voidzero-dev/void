@@ -185,7 +185,7 @@ async function deploy(
       body: JSON.stringify({
         manifest: {
           assetManifestVersion: 2,
-          version: 17,
+          version: 18,
           bindings: { r2: ['STORAGE'], pipeline },
           ...fields,
         },
