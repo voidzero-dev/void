@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 const vp = fileURLToPath(new URL('../node_modules/vite-plus/bin/vp', import.meta.url));
 const result = spawnSync(
   process.execPath,
-  [vp, 'dlx', '--', 'void@1.18.1', ...process.argv.slice(2)],
+  [vp, 'dlx', '--', 'void@1.19.0', ...process.argv.slice(2)],
   { stdio: 'inherit' },
 );
 if (result.error) {
