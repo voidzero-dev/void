@@ -1,6 +1,6 @@
 {
   "name": "@void/edge",
-  "version": "1.18.1",
+  "version": "1.19.0",
   "description": "Routing, headers, and static asset helpers for Void runtimes.",
   "homepage": "https://void.cloud",
   "bugs": {
@@ -32,6 +32,10 @@
     "./void-header-strip": {
       "types": "./dist/void-header-strip.d.mts",
       "import": "./dist/void-header-strip.mjs"
+    },
+    "./app-call": {
+      "types": "./dist/app-call.d.mts",
+      "import": "./dist/app-call.mjs"
     }
   },
   "publishConfig": {

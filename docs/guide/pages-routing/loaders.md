@@ -184,6 +184,8 @@ adapter export is typed as `Promise<T>`.
 In production, an unexpected error in a deferred prop reaches the page as
 `Internal Server Error`; throw an
 [`HTTPException`](../../integrations/hono.md#utilities) to show your own message.
+If the page throws that error, [`_error`](./errors.md#http-exceptions) shows its
+status and message.
 
 In Vue, Svelte, and Solid, `Deferred<T>` behaves as a [discriminated union](https://www.typescriptlang.org/docs/handbook/2/narrowing.html#discriminated-unions) with three states:
 

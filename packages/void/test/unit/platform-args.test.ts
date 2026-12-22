@@ -177,6 +177,21 @@ describe('platform args', () => {
       expect(() => parsePlatformArgs([command, '--artifacts'])).toThrow();
     }
   });
+  it.each([
+    ['--analytics-engine', 'analyticsEngine'],
+    ['--media', 'media'],
+    ['--web-search', 'webSearch'],
+    ['--dynamic-workers', 'dynamicWorkers'],
+  ])('turns on a feature with %s only in install, upgrade, and repair', (flag, feature) => {
+    for (const command of ['install', 'upgrade', 'repair']) {
+      expect(parsePlatformArgs([command, flag])).toMatchObject({ [feature]: true });
+      expect(parsePlatformArgs([command])).not.toHaveProperty(feature);
+    }
+    for (const command of ['enable', 'disable', 'rollback', 'uninstall']) {
+      expect(() => parsePlatformArgs([command, flag])).toThrow();
+    }
+  });
+
   it('turns on AI Search only in install, upgrade, and repair', () => {
     for (const command of ['install', 'upgrade', 'repair']) {
       expect(parsePlatformArgs([command, '--ai-search'])).toMatchObject({ aiSearch: true });

@@ -1,60 +1,53 @@
 import type { DeployManifest } from '../types.ts';
 import { sortUnique } from './serving-assets.ts';
 
-/** The migrations of a new script, from a manifest whose migrations were set for this deployment. */
-export function buildDurableObjectUploadMigrations(
-  manifest: Pick<DeployManifest, 'websocket' | 'live'>,
-):
-  | {
-      new_tag: string;
-      steps: ReadonlyArray<{ new_sqlite_classes: ReadonlyArray<string> }>;
-    }
-  | undefined {
-  const migrations = [
-    ...(manifest.websocket?.migrations ?? []),
-    ...(manifest.live?.migrations ?? []),
+/**
+ * Lists the app's WebSocket and `void/live` classes among its Durable Objects, so that each runs
+ * in its class's own lasting script. A class the application script held itself would start empty
+ * on every deployment, because each one uploads a new script.
+ */
+export function hostRoomAndLiveClasses(manifest: DeployManifest): DeployManifest {
+  const { websocket, live } = manifest;
+  if (!websocket && !live) {
+    return manifest;
+  }
+  const routes = websocket?.routes ?? [];
+  const routed = new Set(routes.map(({ className }) => className));
+  const classes = sortUnique(websocket?.classes ?? []);
+  const bindings = [
+    ...(manifest.durableObjects?.bindings ?? []),
+    ...routes.map(({ bindingName, className }) => ({
+      bindingName: bindingName ?? className,
+      className,
+      storage: 'sqlite' as const,
+    })),
+    ...classes
+      .filter((className) => !routed.has(className))
+      .map((className) => ({ bindingName: className, className, storage: 'sqlite' as const })),
+    ...(live
+      ? [{ bindingName: live.bindingName, className: live.className, storage: 'sqlite' as const }]
+      : []),
   ];
-  const last = migrations.at(-1);
-  return (
-    last && {
-      new_tag: last.tag,
-      steps: migrations.map(({ newSqliteClasses = [] }) => ({
-        new_sqlite_classes: newSqliteClasses,
-      })),
-    }
-  );
-}
-
-export function buildWebSocketUploadBindings(
-  websocket: DeployManifest['websocket'] | undefined,
-): ReadonlyArray<{
-  type: 'durable_object_namespace';
-  name: string;
-  class_name: string;
-}> {
-  if (!websocket) {
-    return [];
-  }
-
-  const bindings = new Map<string, string>();
-
-  for (const route of websocket.routes) {
-    const bindingName = route.bindingName ?? route.className;
-    bindings.set(bindingName, route.className);
-  }
-
-  const boundClasses = new Set(bindings.values());
-  for (const className of sortUnique(websocket.classes)) {
-    if (!boundClasses.has(className)) {
-      bindings.set(className, className);
-    }
-  }
-
-  return Array.from(bindings, ([name, class_name]) => ({
-    type: 'durable_object_namespace',
-    name,
-    class_name,
-  }));
+  return {
+    ...manifest,
+    ...(bindings.length > 0 && { durableObjects: { bindings } }),
+    // Nothing here reads the migrations. A platform rolled back to a release that uploads these
+    // classes with each application script plans the next deployment's migrations from them.
+    ...(websocket && {
+      websocket: {
+        ...websocket,
+        classes,
+        migrations: classes.length > 0 ? [{ tag: 'ws-v1', newSqliteClasses: classes }] : [],
+      },
+    }),
+    ...(live && {
+      live: {
+        ...live,
+        classes: [live.className],
+        migrations: [{ tag: 'live-v1', newSqliteClasses: [live.className] }],
+      },
+    }),
+  };
 }
 
 /**
@@ -84,57 +77,4 @@ export function buildSandboxUploadBindings(
       entrypoint: 'SandboxService',
     },
   ];
-}
-
-export function buildLiveUploadBindings(live: DeployManifest['live'] | undefined): ReadonlyArray<{
-  type: 'durable_object_namespace';
-  name: string;
-  class_name: string;
-}> {
-  if (!live) {
-    return [];
-  }
-  return [
-    {
-      type: 'durable_object_namespace',
-      name: live.bindingName,
-      class_name: live.className,
-    },
-  ];
-}
-
-/*
- * Each deployment uploads a new script with its own Durable Object namespaces, so its migrations
- * create only the classes this build exports, whatever earlier deployments used. They are stored
- * in the manifest because a platform rolled back to an earlier release plans from them.
- */
-
-export function enrichWebSocketManifest(manifest: DeployManifest): DeployManifest {
-  if (!manifest.websocket) {
-    return manifest;
-  }
-  const classes = sortUnique(manifest.websocket.classes);
-  return {
-    ...manifest,
-    websocket: {
-      ...manifest.websocket,
-      classes,
-      migrations: classes.length > 0 ? [{ tag: 'ws-v1', newSqliteClasses: classes }] : [],
-    },
-  };
-}
-
-export function enrichLiveManifest(manifest: DeployManifest): DeployManifest {
-  if (!manifest.live) {
-    return manifest;
-  }
-  const { className } = manifest.live;
-  return {
-    ...manifest,
-    live: {
-      ...manifest.live,
-      classes: [className],
-      migrations: [{ tag: 'live-v1', newSqliteClasses: [className] }],
-    },
-  };
 }

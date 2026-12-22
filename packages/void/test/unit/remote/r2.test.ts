@@ -144,6 +144,44 @@ describe('ProxyR2Bucket', () => {
       expect(obj).toBeNull();
     });
 
+    it.each([
+      ['JSON null', 'application/json', 'null'],
+      ['an empty JSON file', 'application/json', ''],
+      ['JSON Lines', 'application/jsonl', '{"a":1}\n{"a":2}\n'],
+    ])(
+      'returns an object that holds %s through the binding handler',
+      async (_name, contentType, body) => {
+        const r2 = connectBucket({
+          get: async () => ({
+            ...stored,
+            size: body.length,
+            httpMetadata: { contentType },
+            body: new Response(body).body,
+          }),
+        });
+
+        const obj = await r2.get('a.json');
+
+        expect(obj).not.toBeNull();
+        expect(obj!.httpMetadata?.contentType).toBe(contentType);
+        expect(await obj!.text()).toBe(body);
+      },
+    );
+
+    it('returns an object that holds JSON null from a handler that sends only an etag', async () => {
+      globalThis.fetch = vi.fn(
+        async () =>
+          new Response('null', {
+            headers: { 'content-type': 'application/json', 'content-length': '4', etag: '"abc"' },
+          }),
+      );
+
+      const obj = await new ProxyR2Bucket(createClient(), 'STORAGE').get('a.json');
+
+      expect(obj).toMatchObject({ size: 4, etag: 'abc' });
+      expect(await obj!.text()).toBe('null');
+    });
+
     it('returns object metadata and writes HTTP metadata through the binding handler', async () => {
       const body = '0123456789';
       const r2 = connectBucket({

@@ -38,6 +38,14 @@ export type PlatformCapabilities = Readonly<{
   artifacts?: boolean;
   /** Missing means off. Gives each project that binds AI Search its own namespace. */
   aiSearch?: boolean;
+  /** Missing means off. Lets projects write to Analytics Engine datasets of their own. */
+  analyticsEngine?: boolean;
+  /** Missing means off. Lets projects bind Media Transformations. */
+  media?: boolean;
+  /** Missing means off. Adds `websearch()` to the Workers AI binding. */
+  webSearch?: boolean;
+  /** Missing means off. Lets projects load code as Workers at run time. */
+  dynamicWorkers?: boolean;
 }>;
 
 export type PlatformControlPlane = Readonly<{

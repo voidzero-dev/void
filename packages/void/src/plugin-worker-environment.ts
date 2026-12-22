@@ -32,6 +32,61 @@ export const DEV_ASSET_ROUTING_EXCLUSIONS: Array<string> = [
   '!/__uno.css',
 ];
 
+const PLAIN_PATH_SEGMENT = /^[\w.~-]+$/;
+
+// Extensions of the source modules the browser imports in dev. `.js`, `.css`, `.json` and `.md` are
+// left out: an app can answer those as real URLs. `.ts` alone can be a video segment, so each
+// extension is paired with a project directory.
+const SOURCE_MODULE_EXTENSIONS = ['ts', 'tsx', 'jsx', 'vue', 'svelte'];
+
+/**
+ * Dev exclusions that let the browser fetch the app's source modules straight from Vite, one per
+ * top-level project directory and source extension: `!/src/*.tsx`, `!/pages/*.ts`. A page load
+ * fetches each module with its own request, and through the Worker each one runs every app
+ * middleware before the Worker hands it to Vite.
+ *
+ * Every other path still reaches the Worker first. Middleware that answers `/src/protected` or
+ * `/docs/guide.md` keeps doing so, and a custom SSR entry never renders a path with an extension.
+ * Middleware never guarded the source files themselves: Vite serves them through `/@fs/`, which
+ * skips the Worker already.
+ *
+ * An excluded path never reaches the Worker: a miss in Vite goes to the asset Worker and 404s.
+ * So a directory stays on the Worker when the first segment of a path the Worker answers names
+ * it, and every directory does when that segment is dynamic. `claims` are those paths: route and
+ * page patterns and redirect, rewrite and fallback sources.
+ */
+export function resolveDevSourceRoutingExclusions(
+  directories: Iterable<string>,
+  claims: Iterable<string>,
+): Array<string> {
+  const claimed = new Set<string>();
+  for (const claim of claims) {
+    if (!claim.startsWith('/')) {
+      return [];
+    }
+    const segment = claim.slice(1).split('/', 1)[0];
+    if (segment === '') {
+      continue;
+    }
+    if (!PLAIN_PATH_SEGMENT.test(segment)) {
+      return [];
+    }
+    claimed.add(segment);
+  }
+  return [...directories]
+    .filter(
+      (name) =>
+        PLAIN_PATH_SEGMENT.test(name) &&
+        // Void's own endpoints live under `/__void/`, and dot-directories hold caches.
+        !name.startsWith('.') &&
+        !name.startsWith('_') &&
+        name !== 'node_modules' &&
+        !claimed.has(name),
+    )
+    .sort()
+    .flatMap((name) => SOURCE_MODULE_EXTENSIONS.map((extension) => `!/${name}/*.${extension}`));
+}
+
 function resolveSandboxSdkEntry(): string {
   return fileURLToPath(import.meta.resolve(SANDBOX_SDK_IMPORT));
 }

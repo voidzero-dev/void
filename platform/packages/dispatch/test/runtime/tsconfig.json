@@ -1,5 +1,5 @@
 {
   "extends": "../../tsconfig.test.json",
   "include": ["."],
-  "exclude": []
+  "exclude": ["fixtures"]
 }

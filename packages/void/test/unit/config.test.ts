@@ -819,6 +819,27 @@ describe('readConfig', () => {
   });
 });
 
+describe('inference.framework', () => {
+  it('accepts solid-start', () => {
+    expect(validateConfig({ inference: { framework: 'solid-start' } })).toMatchObject({
+      inference: { framework: 'solid-start' },
+    });
+    expect(
+      validateConfig({ inference: { framework: 'solid-start', appType: 'framework' } }),
+    ).toMatchObject({ inference: { framework: 'solid-start' } });
+  });
+
+  it.each(['solid', 'tanstack-start', 1])('rejects %s', (framework) => {
+    expect(() => validateConfig({ inference: { framework } })).toThrow('must be "solid-start".');
+  });
+
+  it.each(['spa', 'static', 'void'])('rejects it with appType %s', (appType) => {
+    expect(() => validateConfig({ inference: { framework: 'solid-start', appType } })).toThrow(
+      'needs "inference.appType" to be "framework" or unset',
+    );
+  });
+});
+
 describe('top-level ai config validation', () => {
   it('accepts an ai.gateway string', async () => {
     await setup(JSON.stringify({ ai: { gateway: 'my-gateway' } }));
@@ -1923,5 +1944,64 @@ describe('top-level email config validation', () => {
     expect(config.email?.from).toBe('noreply@mail.acme.com');
     expect(config.inference?.bindings?.email).toBe(true);
     await cleanup();
+  });
+});
+
+describe('apps and callers', () => {
+  it('accepts names with project slugs, and unset targets', () => {
+    const config = validateConfig(
+      {
+        apps: { inbox: { project: 'inbox-prod' }, feeds: { project: undefined } },
+        callers: { dashboard: 'dashboard-prod', staging: undefined },
+      },
+      'void.config.ts',
+    );
+    expect(config.apps).toEqual({
+      inbox: { project: 'inbox-prod' },
+      feeds: { project: undefined },
+    });
+    expect(config.callers).toEqual({ dashboard: 'dashboard-prod', staging: undefined });
+  });
+
+  it.each([
+    [{ apps: [] }, '"apps" in void.config.ts must be an object.'],
+    [{ callers: 'dashboard-prod' }, '"callers" in void.config.ts must be an object.'],
+    [
+      { apps: { '1inbox': { project: 'inbox' } } },
+      `"apps" name '1inbox' in void.config.ts must start with a letter`,
+    ],
+    [{ callers: { 'dash.board': 'dashboard' } }, `"callers" name 'dash.board'`],
+    [{ apps: { inbox: 'inbox-prod' } }, '"apps.inbox" in void.config.ts must be an object'],
+    [
+      { apps: { inbox: { project: 'inbox', url: 'x' } } },
+      `Unknown key 'apps.inbox.url' in void.config.ts. Valid: project.`,
+    ],
+    [
+      { apps: { inbox: { project: 'Inbox_Prod' } } },
+      '"apps.inbox.project" in void.config.ts must be a project slug',
+    ],
+    [
+      { callers: { dashboard: 42 } },
+      '"callers.dashboard" in void.config.ts must be a project slug',
+    ],
+    [
+      { apps: { 'my-inbox': { project: 'a' }, MY_INBOX: { project: 'b' } } },
+      `"apps" names 'my-inbox' and 'MY_INBOX' in void.config.ts differ only by case`,
+    ],
+    [
+      { callers: { dashboard: 'dashboard-prod', board: 'dashboard-prod' } },
+      `"callers.dashboard" and "callers.board" in void.config.ts both name project 'dashboard-prod'`,
+    ],
+  ])('rejects %j', (config, message) => {
+    expect(() => validateConfig(config, 'void.config.ts')).toThrow(message);
+  });
+
+  it('lets two apps reach one project, and unset callers repeat', () => {
+    expect(() =>
+      validateConfig({
+        apps: { inbox: { project: 'inbox-prod' }, mail: { project: 'inbox-prod' } },
+        callers: { dashboard: undefined, board: undefined },
+      }),
+    ).not.toThrow();
   });
 });

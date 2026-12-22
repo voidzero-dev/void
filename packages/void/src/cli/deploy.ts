@@ -4,6 +4,7 @@ import { stashCloudflareDeployPointer } from '../cloudflare-config.ts';
 import { readConfig } from '../config.ts';
 import type { VoidConfig } from '../config.ts';
 import { detectFramework } from '../plugin-inference.ts';
+import { frameworkAppCallsRefusal } from '../router/app-callers.ts';
 import { hasOwnKey } from '../shared/has-own-key.ts';
 import { buildEnv } from '../shared/untrusted-env.ts';
 import { FRAMEWORK_WORKFLOWS_ERROR } from '../workflows/platform.ts';
@@ -227,9 +228,10 @@ async function runManagedDeploy(
       cliLog.info('managed_cloudflare_settings_refused', { settings: refused.join(', ') });
       throw refusal;
     }
-    const runWorkerFirstRefusal = managedRunWorkerFirstRefusal(config);
-    if (runWorkerFirstRefusal) {
-      throw runWorkerFirstRefusal;
+    const unsupported =
+      managedRunWorkerFirstRefusal(config) ?? frameworkAppCallsRefusal(root, config);
+    if (unsupported) {
+      throw unsupported;
     }
     for (const note of managedCloudflareSkipNotes(config)) {
       log.info(note);

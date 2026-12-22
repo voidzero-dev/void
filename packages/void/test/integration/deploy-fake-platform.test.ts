@@ -206,6 +206,43 @@ it.each<[string, FakePlatformScenario]>([
   expect(fake.deployRequests).toEqual([]);
 });
 
+// The frameworks take two paths: TanStack Start deploys like a Void app, Astro through its own build.
+// `dir` is a third, publishing a folder of either as a static site.
+it.each(
+  ['@tanstack/react-start', 'astro'].flatMap((dependency) =>
+    [{ apps: { inbox: { project: 'inbox-prod' } } }, { callers: { inbox: 'inbox-prod' } }].flatMap(
+      (config) =>
+        [{}, { skipBuild: true }, { dir: 'site' }, { projectSlug: 'new-app' }].map(
+          (options) => [dependency, config, options] as const,
+        ),
+    ),
+  ),
+)('refuses %s with %j on a deploy with %j', async (dependency, config, options) => {
+  const { fake } = await linkFakePlatform(successScenario());
+  // An earlier build, for `skipBuild` to upload.
+  await mkdir(join(root, 'dist', 'server'), { recursive: true });
+  await mkdir(join(root, 'dist', 'client'));
+  await writeFile(
+    join(root, 'dist', 'server', 'entry.mjs'),
+    'export default { fetch: () => new Response("built") };',
+  );
+  await writeFile(join(root, 'dist', 'client', 'index.html'), '<h1>Built</h1>');
+  await writeFile(
+    join(root, 'package.json'),
+    JSON.stringify({ name: 'fwapp', dependencies: { [dependency]: '1.0.0' } }),
+  );
+  await writeFile(
+    join(root, 'void.json'),
+    JSON.stringify({ ...config, inference: { build: 'node -e ""' } }),
+  );
+
+  await expect(runDeploy(root, options)).rejects.toThrow(
+    'apps and callers are currently supported in Void apps only',
+  );
+  // Reads only: no project created, nothing provisioned or uploaded.
+  expect(fake.requests.filter((request) => !request.startsWith('GET '))).toEqual([]);
+});
+
 it('uploads more assets than the platform presigns in one request', async () => {
   const { fake, site } = await linkFakePlatform({
     ...successScenario(),

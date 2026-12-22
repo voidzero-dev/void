@@ -76,6 +76,27 @@ Set `ai.gateway` to the Cloudflare AI Gateway used by `ai.provider().fetch()` on
 
 See [AI on your Cloudflare account](../integrations/cloudflare.md#ai-self-host).
 
+### `apps`
+
+The other apps this app calls with `callApp()` from `void/apps`. Each key is the name your code passes to `callApp()`. `project` is the project slug on a Void platform, or the other Worker's name on [native Cloudflare](../guide/deployment.md).
+
+```ts
+// dashboard/void.config.ts
+import { defineConfig } from 'void/config';
+
+export default defineConfig({
+  apps: { inbox: { project: process.env.INBOX_PROJECT } },
+});
+```
+
+| Field     | Type                  | Description                                                              |
+| --------- | --------------------- | ------------------------------------------------------------------------ |
+| `project` | `string \| undefined` | Project slug: lowercase letters, digits and `-`. Unset leaves no target. |
+
+When `project` is unset, as when `INBOX_PROJECT` isn't set, the app still builds and `callApp('inbox', ...)` throws `AppCallError` with code `not_configured`. Names start with a letter and use letters, digits, `_` and `-`. Two names that differ only by case or `-` versus `_` are an error. `void prepare` and the dev server generate the `AppName` type from these keys, so `callApp()` rejects a name you haven't declared. `apps` and `callers` work in Void apps: deploying a framework app that sets either, such as Astro, TanStack Start or SvelteKit, fails.
+
+See [Calling Another App](../guide/calling-another-app.md) for both sides of a call, dev and tests.
+
 ### `auth`
 
 High-level Better Auth configuration.
@@ -129,6 +150,37 @@ Supported values for `auth.providers`:
 - `vercel`
 - `vk`
 - `zoom`
+
+### `callers`
+
+The projects allowed to call this app, and the names its route files use for them. Each value is a project slug on a Void platform, or the calling Worker's name on native Cloudflare.
+
+```ts
+// inbox/void.config.ts
+import { defineConfig } from 'void/config';
+
+export default defineConfig({
+  callers: { dashboard: 'dashboard-prod' },
+});
+```
+
+A route file accepts calls from a caller by listing its name in `allowApps`. It covers every method the file exports:
+
+```ts
+// inbox/routes/api/notifications.ts
+import { defineHandler } from 'void';
+import type { AllowApps } from 'void';
+
+export const allowApps: AllowApps = ['dashboard'];
+
+export const GET = defineHandler((c) => c.json({ unread: 3 }));
+```
+
+Without `callers`, or in a route file without `allowApps`, the app accepts no calls from other apps. A call is checked against the route file the app's own router matches for its path and method, before any middleware or handler runs, so `allowApps` in a dynamic route such as `routes/api/items/[id].ts` doesn't open a static route beside it, such as `routes/api/items/archived.ts`. `allowApps` must be an array of string literals declared with `export const` in the route file; Void reads it at build time. It applies to route files under `routes/`, not to pages.
+
+To revoke a project, remove it from `callers` and deploy. Route files that still name it don't need to change: the build ignores a name that isn't in `callers` and warns about each file that lists it. Annotating `allowApps` with `AllowApps` makes such a name a type error too, since `void prepare` and the dev server generate `CallerName` from the keys of `callers`. A value left unset, such as `process.env.DASHBOARD_PROJECT` when the variable isn't set, grants nothing, and the build treats that name as removed. Two names can't list the same project.
+
+See [Calling Another App](../guide/calling-another-app.md) for what a route receives on a call, and `appCallUsers` for local accounts.
 
 ### `database`
 
@@ -439,11 +491,12 @@ A Void platform honors only some of these keys. [Cloudflare Keys on a Void Platf
 
 - When the app uses D1, KV, or R2, the platform binds each resource as `DB`, `KV`, or `STORAGE`, respectively, or uses the name in [`inference.bindings`](#inference-bindings). PostgreSQL and MySQL apps use `HYPERDRIVE`. Other binding names in `d1_databases`, `kv_namespaces`, `r2_buckets`, or `hyperdrive` stop the deploy.
 - `browser` and `images` bind the platform's [Browser Run](../guide/image-generation.md) and [Images](../guide/images.md#void-platform) proxies when the platform enables them.
+- [`analytics_engine_datasets`](../guide/analytics-engine.md#void-platform) and [`media`](../guide/video.md#void-platform) work when the platform enables them. Each project gets datasets of its own.
 - [`void/ai`](../guide/ai.md) and a named [`ai` binding](../guide/ai.md#calling-the-binding-directly) both reach Workers AI through the platform proxy.
 - `vars` merge with [`worker.vars`](#worker), and `limits.cpu_ms` works like `worker.limits.cpu_ms`. `limits.subrequests`, Smart Placement (`placement`) and `version_metadata` apply as written, within the platform plan's limits. The platform serves assets itself, so it skips `assets` and refuses `assets.run_worker_first`.
 - The platform provides the Durable Objects defined in `durable-objects/`, WebSocket routes, live updates, and the sandbox, with their migrations and the sandbox's container. Other `durable_objects` bindings and `containers` stop the deploy.
 
-Keys such as `analytics_engine_datasets` or `services` work only with `void deploy --platform cloudflare`. A platform deploy skips keys that don't change what your code receives, such as `account_id`, `routes` and `observability`, and prints the platform's equivalent.
+Keys such as `mtls_certificates` or `services` work only with `void deploy --platform cloudflare`. A platform deploy skips keys that don't change what your code receives, such as `account_id`, `routes` and `observability`, and prints the platform's equivalent.
 
 Bindings declared here are typed on `c.env` after `void prepare` or starting a dev server or build. See [Custom Binding Types](../guide/type-safety.md#custom-binding-types) for an example and RPC type overrides.
 
@@ -716,6 +769,14 @@ App type. If omitted, auto-detected on first deploy. See [Supported App Types](.
 - `"framework"`: a meta-framework app such as TanStack Start, React Router, SvelteKit, Nuxt, or Astro
 - `"static"`: fully rendered HTML files from VitePress, plain HTML, or external tools. Non-matching paths return `404.html` or a 404 response.
 - `"spa"`: static output with SPA fallback. Non-file paths fall back to `index.html` with a `200` status so client-side routing works out of the box.
+
+#### `inference.framework`
+
+Name a framework that Void can't detect from `package.json`. The only value is `"solid-start"`, for Solid 2's SSR start mode. The Vite plugin and every CLI command then treat the app as that framework, and the setting wins over a framework package in `package.json`. `inference.appType` must be `"framework"` or unset. See [Solid start mode](../integrations/frameworks/solid-start.md).
+
+```json
+{ "inference": { "framework": "solid-start" } }
+```
 
 #### `inference.outputDir`
 

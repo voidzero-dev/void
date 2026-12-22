@@ -839,12 +839,12 @@ export function syncWranglerWebSockets(
 }
 
 /**
- * Registered WebSocket classes without a source route. They stay exported while their
- * bindings remain; only classes created by Void's WebSocket migration tag count.
+ * Registered WebSocket and `durable-objects/` classes without a source file. They stay exported
+ * while their bindings remain; only classes created by Void's own migration tags count.
  */
-export function readWranglerWebSocketTombstones(
+export function readWranglerDurableObjectTombstones(
   root: string,
-  websockets: Array<WebSocketRouteDefinition>,
+  current: ReadonlyArray<{ className: string }>,
 ): Array<string> {
   const configPath = projectWranglerPaths(root).find((path) => existsSync(path));
   if (!configPath) {
@@ -856,12 +856,12 @@ export function readWranglerWebSocketTombstones(
     : [];
   const historicalClasses = new Set(
     migrations.flatMap((migration) =>
-      /^void-ws-v1(?:-\d+)?$/.test(migration.tag ?? '')
+      /^void-(?:ws|durable-.+)-v1(?:-\d+)?$/.test(migration.tag ?? '')
         ? [...(migration.new_classes ?? []), ...(migration.new_sqlite_classes ?? [])]
         : [],
     ),
   );
-  const currentClasses = new Set(websockets.map((route) => route.className));
+  const currentClasses = new Set(current.map(({ className }) => className));
   const bindings = (
     parsed.durable_objects as { bindings?: Array<{ class_name?: unknown }> } | undefined
   )?.bindings;

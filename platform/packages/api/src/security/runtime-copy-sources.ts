@@ -143,6 +143,11 @@ export class QueueStub extends WorkerEntrypoint {
   async sendBatch() {}
 }
 
+/** An Analytics Engine binding of a copy: data points are accepted and dropped. */
+export class AnalyticsEngineStub extends WorkerEntrypoint {
+  writeDataPoint() {}
+}
+
 export default {
   async fetch() {
     return blocked();

@@ -12,6 +12,7 @@ import {
 import { getProjectSecrets } from '../../src/db.ts';
 import app from '../../src/index.ts';
 import { deployments, projects } from '../../src/schema.ts';
+import type { DeployManifest } from '../../src/types.ts';
 import {
   setupEnv,
   teardownEnv,
@@ -205,6 +206,112 @@ describe('project secrets API', () => {
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual([{ name: 'API_KEY' }, { name: 'BETTER_AUTH_SECRET' }]);
   });
+
+  it.each([
+    'DB',
+    'CACHE',
+    'QUEUE_MAIL',
+    'MODELS',
+    'VERSION',
+    'WORKFLOW_SYNC',
+    'COUNTER',
+    'SEARCH',
+    'LIMITER',
+    'EVENTS',
+    'MEDIA',
+    'LOADER',
+    'FLAGS',
+  ])('refuses %s, which the live app uses as a binding', async (name) => {
+    const user = await createTestUser(env.db);
+    const project = await createTestProject(env.db, user.id, 'secret-binding-app');
+    const deployment = await createTestDeployment(env.db, project.id, 'live');
+    const manifest: DeployManifest = {
+      version: 15,
+      type: 'void',
+      bindings: {
+        d1: ['DB'],
+        kv: ['CACHE'],
+        workersAi: 'MODELS',
+        versionMetadata: 'VERSION',
+        aiSearch: 'SEARCH',
+        rateLimits: [{ name: 'LIMITER', namespace_id: '1001', simple: { limit: 10, period: 60 } }],
+        analyticsEngine: [{ name: 'EVENTS', dataset: 'signups' }],
+        media: 'MEDIA',
+        workerLoaders: [{ name: 'LOADER' }],
+        flagship: true,
+      },
+      queues: [{ name: 'mail', bindingName: 'QUEUE_MAIL' }],
+      workflows: [{ bindingName: 'WORKFLOW_SYNC', className: 'Sync' }],
+      durableObjects: {
+        bindings: [{ bindingName: 'COUNTER', className: 'Counter', storage: 'sqlite' }],
+      },
+    };
+    await env.db
+      .update(deployments)
+      .set({ manifest: JSON.stringify(manifest) })
+      .where(eq(deployments.id, deployment.id));
+    const fetchMock = mockCfApi();
+
+    const response = await app.fetch(
+      new Request(`http://localhost/projects/${project.id}/secrets/${name}`, {
+        method: 'PUT',
+        headers: { Authorization: `Bearer ${user.jwt}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ value: 'secret' }),
+      }),
+      env,
+    );
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({
+      error: 'reserved_binding_name',
+      message: expect.stringContaining(name),
+    });
+    expect(await getProjectSecrets(env.db, project.id)).toEqual([]);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it.each(['VOID_LIVE', 'CHAT_ROOM'])(
+    'refuses %s for an app deployed before its classes had their own scripts',
+    async (name) => {
+      const user = await createTestUser(env.db);
+      const project = await createTestProject(env.db, user.id, 'secret-earlier-app');
+      const deployment = await createTestDeployment(env.db, project.id, 'live');
+      // An earlier platform release stored rooms and live without `durableObjects`.
+      const manifest: DeployManifest = {
+        version: 3,
+        type: 'void',
+        bindings: {},
+        websocket: {
+          routes: [{ className: 'ChatWs', bindingName: 'CHAT_ROOM' }],
+          classes: ['ChatWs'],
+        },
+        live: {
+          bindingName: 'VOID_LIVE',
+          className: 'VoidLiveStreamDurableObject',
+          storage: 'sqlite',
+          classes: ['VoidLiveStreamDurableObject'],
+        },
+      };
+      await env.db
+        .update(deployments)
+        .set({ manifest: JSON.stringify(manifest) })
+        .where(eq(deployments.id, deployment.id));
+      mockCfApi();
+
+      const response = await app.fetch(
+        new Request(`http://localhost/projects/${project.id}/secrets/${name}`, {
+          method: 'PUT',
+          headers: { Authorization: `Bearer ${user.jwt}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ value: 'secret' }),
+        }),
+        env,
+      );
+
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({ error: 'reserved_binding_name' });
+      expect(await getProjectSecrets(env.db, project.id)).toEqual([]);
+    },
+  );
 
   it('propagates secret updates to the active versioned worker', async () => {
     const user = await createTestUser(env.db);

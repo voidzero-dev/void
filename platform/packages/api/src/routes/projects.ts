@@ -10,6 +10,7 @@ import {
   publishProjectAiLogging,
 } from '../ai-logging.ts';
 import { apiError, apiErrorSentence } from '../api-error.ts';
+import { publishAppCallRouting } from '../app-calls.ts';
 import { deployTokenTtlSecondsForBuildMinutes } from '../auth/deploy-token.ts';
 import { issueProjectCredential } from '../auth/project-credentials.ts';
 import { buildManagerNamespace } from '../build-namespace.ts';
@@ -1068,7 +1069,7 @@ const app = new Hono<ApiEnv>()
         if (!leaseId) {
           throw new Error('Rollback publication requires an owned lease.');
         }
-        // Moving a custom Durable Object host replays every module of the
+        // Moving a Durable Object host replays every module of the
         // target onto it, which takes minutes for a large app: longer than a
         // transaction holding the project lock keeps its connection. Move the
         // hosts first, under the rollback lease. The reconcile under the lock
@@ -1288,6 +1289,7 @@ const app = new Hono<ApiEnv>()
               assetManifestId: targetHasAssets ? target.id : undefined,
               assetConfig: targetHasAssets ? manifest?.assetConfig : undefined,
               zeroTrust,
+              appCalls: await publishAppCallRouting(context.env, project, manifest),
             });
           }
 

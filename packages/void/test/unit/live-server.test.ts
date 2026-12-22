@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vite-plus/test';
+import { describe, expect, it, onTestFinished, vi } from 'vite-plus/test';
 import type { CloudContext } from '../../src/runtime/handler/index.ts';
 import { __setLiveDev, defineLiveStream } from '../../src/runtime/live/index.ts';
 import type { LiveControlOperationResult, LiveLimits } from '../../src/runtime/live/index.ts';
@@ -117,6 +117,80 @@ describe('live Durable Object runtime', () => {
       ],
     });
     await reader.cancel();
+  });
+
+  it('relays the topics that match a relay pattern, and only those', async () => {
+    const relayed = new Map<string, unknown>();
+    const harness = createHarness({
+      fetch(name, request) {
+        if (!name.includes(':topic:') || new URL(request.url).pathname !== '/register') {
+          return undefined;
+        }
+        return request.json<{ topic: string; relay?: unknown }>().then((body) => {
+          relayed.set(body.topic, body.relay ?? null);
+          return Response.json({ ok: true, part: 0, count: 1, cursor: 'test:0' });
+        });
+      },
+    });
+    const stream = defineLiveStream({
+      id: `relay-${crypto.randomUUID()}`,
+      allowAnonymousControl: true,
+      relay: { dashboard: { path: '/live', topics: ['presence', 'changed:*:count', 'Person:*'] } },
+    });
+    const connectionId = 'connection-relay-1';
+    const reader = (
+      await stream.connect(
+        liveContext(harness.env, `https://void.live/live?connectionId=${connectionId}`),
+      )
+    ).body!.getReader();
+    await readConnected(reader);
+    const topics = [
+      'dashboard:presence',
+      'dashboard:changed:a:count',
+      'dashboard:changed:a:b:count',
+      'dashboard:Person:1',
+      'dashboard:Person:org:1',
+      'dashboard:Person',
+      'dashboard:presence:extra',
+      'inbox:presence',
+      'presence',
+    ];
+    await stream.control(
+      liveContext(harness.env, 'https://void.live/live', {
+        connectionId,
+        operations: topics.map((topic, index) => ({ kind: 'subscribe', id: `s${index}`, topic })),
+      }),
+    );
+    const via = (topic: string) => ({ app: 'dashboard', path: '/live', topic });
+    expect(Object.fromEntries(relayed)).toEqual({
+      'dashboard:presence': via('presence'),
+      'dashboard:changed:a:count': via('changed:a:count'),
+      'dashboard:changed:a:b:count': null,
+      'dashboard:Person:1': via('Person:1'),
+      'dashboard:Person:org:1': via('Person:org:1'),
+      'dashboard:Person': null,
+      'dashboard:presence:extra': null,
+      'inbox:presence': null,
+      presence: null,
+    });
+    await reader.cancel();
+  });
+
+  it('rejects a relay pattern with a partial wildcard or an empty segment', () => {
+    const define =
+      (topics: Array<string>, path = '/live') =>
+      () =>
+        defineLiveStream({
+          id: `relay-invalid-${crypto.randomUUID()}`,
+          relay: { dashboard: { path, topics } },
+        });
+    expect(define(['Person*'])).toThrow(
+      'live: relay.dashboard.topics has "Person*". Each segment between colons is a name or a whole "*".',
+    );
+    expect(define(['Person::1'])).toThrow('Each segment between colons is a name or a whole "*"');
+    expect(define(['presence'], 'live')).toThrow(
+      'live: relay.dashboard.path must be a route path starting with "/".',
+    );
   });
 
   it('prunes stale topic rows before enforcing the topic cap', async () => {
@@ -1158,6 +1232,134 @@ describe('live Durable Object runtime', () => {
       error: { code: 'BAD_REQUEST', message: 'live: control request body must be JSON.' },
     });
   });
+  it('frees the connection slot of an app connection whose object restarted without closing', async () => {
+    const harness = createHarness();
+    const connect = (connectionId: string) =>
+      harness.stub(`live:app:connection:${connectionId}`).fetch(
+        jsonRequest('/connect', {
+          streamId: 'app',
+          connectionId,
+          owner: 'app:inbox',
+          limits: LIMITS,
+          appCall: { caller: 'inbox', lifetimeMs: 60_000, maxSubscriptions: 10, maxConnections: 1 },
+        }),
+      );
+    const lost = await connect('connection-lost');
+    await readConnected(lost.body!.getReader());
+    const refused = await connect('connection-next');
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toEqual({
+      accepted: false,
+      error: {
+        code: 'SUBSCRIPTION_LIMIT',
+        message:
+          'live: app "inbox" already holds 1 open connections to this stream, the most one calling app may hold.',
+      },
+    });
+
+    // The object loses its memory, so its stream never runs the cleanup that gives the slot back.
+    harness.restart('live:app:connection:connection-lost');
+    // The refusal above checked the connections, and that answer stands for five seconds.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    expect((await connect('connection-next')).status).toBe(409);
+    vi.setSystemTime(Date.now() + 5000);
+    const next = await connect('connection-next');
+    expect(next.status).toBe(200);
+    await readConnected(next.body!.getReader());
+  });
+
+  it('gives a connection slot back when its stream closes on time, without asking around', async () => {
+    const checks: Array<string> = [];
+    const harness = createHarness({ fetch: countChecks(checks) });
+    const terms = { ...APP_CALL_TERMS, lifetimeMs: 50, maxConnections: 1 };
+    const first = await openAppConnection(harness, 'connection-timed', terms);
+    // The stream ends after its lifetime.
+    while (!(await first.reader.read()).done) {
+      // Nothing else is sent on it.
+    }
+    await flushMicrotasks();
+    await openAppConnection(harness, 'connection-next', terms);
+    expect(checks).toEqual([]);
+  });
+
+  it("asks a calling app's connections once for a burst of connects at its limit", async () => {
+    const checks: Array<string> = [];
+    const harness = createHarness({ fetch: countChecks(checks) });
+    const terms = { ...APP_CALL_TERMS, maxConnections: 1 };
+    await openAppConnection(harness, 'connection-held', terms);
+    const connect = (connectionId: string) =>
+      harness
+        .stub(`live:app:connection:${connectionId}`)
+        .fetch(jsonRequest('/connect', appCallMessage(connectionId, terms)));
+    const burst = await Promise.all([1, 2, 3, 4, 5].map((n) => connect(`connection-burst-${n}`)));
+    expect(burst.map((response) => response.status)).toEqual([409, 409, 409, 409, 409]);
+    // One more right after finds the answer still fresh.
+    expect((await connect('connection-late')).status).toBe(409);
+    expect(checks).toEqual(['live:app:connection:connection-held']);
+  });
+
+  it('keeps the slot of a connection that reconnects while its old stream is being checked', async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let answered!: () => void;
+    const checked = new Promise<void>((resolve) => {
+      answered = resolve;
+    });
+    let hold = true;
+    const lost = 'live:app:connection:connection-lost';
+    const harness = createHarness({
+      fetch(name, request) {
+        if (!hold || name !== lost || new URL(request.url).pathname !== '/check') {
+          return undefined;
+        }
+        hold = false;
+        return (async () => {
+          const response = await harness.stub(name).fetch(request);
+          expect(response.status).toBe(410);
+          answered();
+          await held;
+          return response;
+        })();
+      },
+    });
+    const terms = { ...APP_CALL_TERMS, maxConnections: 2 };
+    const connect = (connectionId: string) =>
+      harness
+        .stub(`live:app:connection:${connectionId}`)
+        .fetch(jsonRequest('/connect', appCallMessage(connectionId, terms)));
+    await openAppConnection(harness, 'connection-lost', terms);
+    await openAppConnection(harness, 'connection-open', terms);
+    // The object loses its memory and stream, so a check on the old stream answers that it's gone.
+    harness.restart(lost);
+    const third = connect('connection-third');
+    await checked;
+    // The same connection comes back before that answer arrives, and takes over its slot.
+    await openAppConnection(harness, 'connection-lost', terms);
+    release();
+    expect((await third).status).toBe(409);
+    // The slot is still in storage too, for when the counting object restarts.
+    harness.restart('live:app:caller:inbox');
+    expect((await connect('connection-third')).status).toBe(409);
+  });
+
+  it("asks a calling app's connections once for a burst of subscribes at its limit", async () => {
+    const checks: Array<string> = [];
+    const harness = createHarness({ fetch: countChecks(checks) });
+    const terms = { ...APP_CALL_TERMS, maxSubscriptions: 1 };
+    const held = await openAppConnection(harness, 'connection-held', terms);
+    expect((await held.control([subscribe('post:1')]))[0].ok).toBe(true);
+    const others = await Promise.all(
+      [1, 2, 3, 4, 5].map((n) => openAppConnection(harness, `connection-burst-${n}`, terms)),
+    );
+    const results = await Promise.all(others.map((other) => other.control([subscribe('post:2')])));
+    expect(results.map(([result]) => result.ok)).toEqual([false, false, false, false, false]);
+    expect(checks).toEqual(['live:app:connection:connection-held']);
+  });
 });
 
 function createHarness(options?: {
@@ -2019,6 +2221,50 @@ async function openConnection(
       );
       return (await result.json<{ results: Array<LiveControlOperationResult> }>()).results;
     },
+  };
+}
+
+const APP_CALL_TERMS = {
+  caller: 'inbox',
+  lifetimeMs: 60_000,
+  maxSubscriptions: 10,
+  maxConnections: 10,
+};
+
+function appCallMessage(connectionId: string, appCall: typeof APP_CALL_TERMS) {
+  return { streamId: 'app', connectionId, owner: 'app:inbox', limits: LIMITS, appCall };
+}
+
+/** A connection from another app, as a relay opens it. */
+async function openAppConnection(
+  harness: ReturnType<typeof createHarness>,
+  connectionId: string,
+  appCall: typeof APP_CALL_TERMS,
+) {
+  const connection = harness.stub(`live:app:connection:${connectionId}`);
+  const message = appCallMessage(connectionId, appCall);
+  const response = await connection.fetch(jsonRequest('/connect', message));
+  expect(response.status).toBe(200);
+  const reader = response.body!.getReader();
+  await readConnected(reader);
+  return {
+    reader,
+    async control(operations: Array<Record<string, unknown>>) {
+      const result = await connection.fetch(
+        jsonRequest('/control', { ...message, operations, authorizedAt: Date.now() }),
+      );
+      return (await result.json<{ results: Array<LiveControlOperationResult> }>()).results;
+    },
+  };
+}
+
+/** Records the connection each stale check goes to, and lets it through. */
+function countChecks(checks: Array<string>) {
+  return (name: string, request: Request) => {
+    if (new URL(request.url).pathname === '/check') {
+      checks.push(name);
+    }
+    return undefined;
   };
 }
 

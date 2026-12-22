@@ -9,7 +9,7 @@ definePagesLazyCssContract({
   return <main>index</main>;
 }
 `,
-    // renderToStringAsync waits for lazy components inside a Suspense boundary.
+    // The server render waits for lazy components inside a Suspense boundary.
     'pages/lazy.tsx': `import { lazy, Suspense } from 'solid-js';
 
 const components = {

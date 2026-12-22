@@ -144,6 +144,10 @@ export function getOriginalFrameworkEntry(
       return 'vinext/server/app-router-entry';
     case 'vinext-pages':
       return 'vinext/server/pages-router-entry';
+    case 'solid-start':
+      return configuredMain === undefined
+        ? 'virtual:solid-ssr-handler'
+        : resolveCustomWorkerEntry(framework, root, configuredMain);
   }
 }
 

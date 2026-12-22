@@ -16,6 +16,11 @@ export type RouteDefinition = {
   env: RouteEnvironment | null;
   /** Original relative file path */
   filePath: string;
+  /**
+   * The `callers` names the file's `export const allowApps` lists, for every method it exports.
+   * Unset when the file has no `allowApps`, so it takes no app calls.
+   */
+  allowApps?: ReadonlyArray<string>;
 };
 
 const ENV_SUFFIXES: Array<RouteEnvironment> = ['dev', 'prod'];
