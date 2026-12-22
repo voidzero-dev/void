@@ -147,13 +147,13 @@ it('refuses cloudflare settings a managed deployment cannot honor', async () => 
     `export default ${JSON.stringify({
       cloudflare: {
         name: 'my-app',
-        analytics_engine_datasets: [{ binding: 'TELEMETRY', dataset: 'my_app' }],
+        mtls_certificates: [{ binding: 'PARTNER', certificate_id: 'cert-1' }],
         r2_buckets: [{ binding: 'UPLOADS', bucket_name: 'uploads' }],
       },
     })};`,
   );
   await expect(prepareDeployArtifact(root)).rejects.toThrow(
-    "Void platforms don't support cloudflare.analytics_engine_datasets in void.config.ts.",
+    "Void platforms don't support cloudflare.mtls_certificates in void.config.ts.",
   );
 });
 it('refuses only bindings missing from the packaged Worker', async () => {

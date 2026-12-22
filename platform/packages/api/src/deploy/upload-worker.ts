@@ -649,6 +649,15 @@ export async function uploadDeploymentWorker(input: {
       ? [{ name: manifest.bindings.versionMetadata, type: 'version_metadata' as const }]
       : []),
     ...rateLimitUploadBindings(projectId, manifest.bindings.rateLimits),
+    // Cloudflare creates a dataset on its first write and can't delete one, so nothing is stored
+    // or cleaned up. The project's ID keeps it apart from other projects' and the platform's own.
+    ...(manifest.bindings.analyticsEngine ?? []).map(({ name, dataset }) => ({
+      type: 'analytics_engine' as const,
+      name,
+      dataset: `${projectId}_${dataset}`,
+    })),
+    // Takes only the video the app sends and stores nothing, so projects can share the binding.
+    ...(manifest.bindings.media ? [{ type: 'media' as const, name: manifest.bindings.media }] : []),
   ];
 
   if (!manifest.compatibilityDate) {

@@ -61,6 +61,9 @@ export type PlatformRuntimeProtocol =
   | 'outboundPolicy'
   | 'cloudflareArtifacts'
   | 'aiSearch'
+  | 'analyticsEngine'
+  | 'media'
+  | 'webSearch'
   | 'deploymentExecution'
   | 'privatePreviews'
   | 'emailProtocolVersion';
@@ -92,6 +95,12 @@ export const PLATFORM_RUNTIME_PROTOCOLS: Readonly<
   cloudflareArtifacts: { label: 'Cloudflare Artifacts protocol' },
   /** The API provisions and deletes per-project AI Search namespaces. */
   aiSearch: { label: 'AI Search protocol' },
+  /** The API binds a dataset of its own to each project. */
+  analyticsEngine: { label: 'Analytics Engine protocol' },
+  /** The API binds Media Transformations to projects. */
+  media: { label: 'Media Transformations protocol' },
+  /** The proxy's Workers AI entrypoint has `websearch()`. */
+  webSearch: { label: 'Web Search protocol' },
   /** Durable deployment Queue payload and PostgreSQL operation journal contract. */
   deploymentExecution: { label: 'deployment execution protocol' },
   privatePreviews: { label: 'private preview protocol' },

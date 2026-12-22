@@ -3,6 +3,7 @@ import type { RateLimitManifestBinding } from './index.ts';
 import { isRecord } from './is-record.ts';
 import {
   AI_SEARCH_MANIFEST_VERSION,
+  ANALYTICS_AND_MEDIA_MANIFEST_VERSION,
   ARTIFACTS_MANIFEST_VERSION,
   BROWSER_MANIFEST_VERSION,
   DURABLE_OBJECTS_MANIFEST_VERSION,
@@ -220,6 +221,7 @@ export function validateManifestShape(manifest: unknown): string | null {
     ['workersAi', WORKER_SETTINGS_MANIFEST_VERSION],
     ['versionMetadata', WORKER_SETTINGS_MANIFEST_VERSION],
     ['aiSearch', AI_SEARCH_MANIFEST_VERSION],
+    ['media', ANALYTICS_AND_MEDIA_MANIFEST_VERSION],
   ] as const) {
     const name = bindings[key];
     if (name === undefined) {
@@ -274,26 +276,42 @@ export function validateManifestShape(manifest: unknown): string | null {
     }
   }
 
-  if (bindings.rateLimits !== undefined) {
-    const limiters = bindings.rateLimits;
-    if (version < RATE_LIMITS_MANIFEST_VERSION) {
-      return `invalid manifest shape: bindings.rateLimits requires manifest version ${RATE_LIMITS_MANIFEST_VERSION} or later`;
+  for (const [key, minimum, isEntry, shape] of [
+    [
+      'rateLimits',
+      RATE_LIMITS_MANIFEST_VERSION,
+      isRateLimitManifestBinding,
+      '{ name, namespace_id, simple: { limit, period }, scope }, with a valid binding name, a whole limit above 0, a period of 10 or 60, and "global" as the only scope',
+    ],
+    [
+      'analyticsEngine',
+      ANALYTICS_AND_MEDIA_MANIFEST_VERSION,
+      isAnalyticsEngineManifestBinding,
+      '{ name, dataset }, with a valid binding name and a dataset of up to 64 letters, digits, "_" and "-"',
+    ],
+  ] as const) {
+    const entries = bindings[key];
+    if (entries === undefined) {
+      continue;
+    }
+    if (version < minimum) {
+      return `invalid manifest shape: bindings.${key} requires manifest version ${minimum} or later`;
     }
     if (
-      !Array.isArray(limiters) ||
-      limiters.length === 0 ||
-      !limiters.every(isRateLimitManifestBinding)
+      !Array.isArray(entries) ||
+      entries.length === 0 ||
+      !entries.every((entry): entry is { name: string } => isEntry(entry))
     ) {
-      return 'invalid manifest shape: bindings.rateLimits must be a non-empty array of { name, namespace_id, simple: { limit, period }, scope }, with a valid binding name, a whole limit above 0, a period of 10 or 60, and "global" as the only scope';
+      return `invalid manifest shape: bindings.${key} must be a non-empty array of ${shape}`;
     }
-    const names = limiters.map(({ name }) => name);
-    const others = otherBindingNames(manifest, { ...bindings, rateLimits: undefined });
+    const names = entries.map(({ name }) => name);
+    const others = otherBindingNames(manifest, { ...bindings, [key]: undefined });
     const durable = isRecord(manifest.durableObjects) ? manifest.durableObjects.bindings : [];
     for (const binding of Array.isArray(durable) ? durable : []) {
       others.add(isRecord(binding) ? binding.bindingName : undefined);
     }
     if (new Set(names).size !== names.length || names.some((name) => others.has(name))) {
-      return 'invalid manifest shape: bindings.rateLimits names must be unique among bindings and vars';
+      return `invalid manifest shape: bindings.${key} names must be unique among bindings and vars`;
     }
   }
 
@@ -874,6 +892,19 @@ function isRateLimitManifestBinding(value: unknown): value is RateLimitManifestB
     Number(value.simple.limit) > 0 &&
     (value.simple.period === 10 || value.simple.period === 60) &&
     (value.scope === undefined || value.scope === 'global')
+  );
+}
+
+function isAnalyticsEngineManifestBinding(
+  value: unknown,
+): value is { name: string; dataset: string } {
+  return (
+    isRecord(value) &&
+    Object.keys(value).every((key) => key === 'name' || key === 'dataset') &&
+    typeof value.name === 'string' &&
+    isApplicationBindingName(value.name) &&
+    typeof value.dataset === 'string' &&
+    /^[\w-]{1,64}$/.test(value.dataset)
   );
 }
 

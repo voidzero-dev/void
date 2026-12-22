@@ -10,9 +10,19 @@ import type {
   PlatformFeatureCommand,
 } from '@void/platform';
 import type { PlatformRuntimeProtocol } from '@void/platform/installer';
+import type { CliInput } from './cli-command.ts';
 
 /** Capabilities the operator asked to turn on with their CLI flags. Omitted keeps the saved value. */
 export type PlatformFeatureRequests = Readonly<Partial<Record<PlatformCapabilityName, true>>>;
+
+/** The features whose flags are set on a `void platform` command. */
+export function platformFeatureArgs({ values }: Pick<CliInput, 'values'>): PlatformFeatureRequests {
+  return Object.fromEntries(
+    PLATFORM_FLAG_FEATURES.filter(({ flag }) => values[flag.name.slice(2)] === true).map(
+      ({ capability }) => [capability, true],
+    ),
+  );
+}
 
 /** The feature flags set on parsed arguments, read through `PLATFORM_FEATURES`. */
 export function requestedPlatformFeatures(

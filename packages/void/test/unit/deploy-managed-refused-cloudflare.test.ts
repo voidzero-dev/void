@@ -9,7 +9,7 @@ vi.mock('../../src/cli/void-home.ts', () => import('../helpers/temp-void-home.ts
 isolateVoidHome();
 
 // A managed deploy cannot honor most of `void.config.ts` `cloudflare`. It must refuse and name
-// each key, rather than leave e.g. an Analytics Engine binding undefined in production.
+// each key, rather than leave e.g. an mTLS certificate binding undefined in production.
 
 const {
   mockCreateProject,
@@ -185,7 +185,7 @@ describe('managed `void deploy` with cloudflare settings it cannot honor', () =>
       {
         cloudflare: {
           name: 'myapp',
-          analytics_engine_datasets: [{ binding: 'TELEMETRY', dataset: 'myapp_telemetry' }],
+          mtls_certificates: [{ binding: 'PARTNER', certificate_id: 'cert-1' }],
           services: [{ binding: 'API', service: 'api' }],
           // Read as worker.vars.
           vars: { PUBLIC_API_BASE: 'https://api.example.com' },
@@ -197,7 +197,7 @@ describe('managed `void deploy` with cloudflare settings it cannot honor', () =>
       { skipBuild: false },
     );
     expect(refusal).toContain(
-      "Void platforms don't support cloudflare.analytics_engine_datasets, cloudflare.services in void.config.ts.",
+      "Void platforms don't support cloudflare.mtls_certificates, cloudflare.services in void.config.ts.",
     );
     expect(refusal).toContain('work with `void deploy --platform cloudflare`');
     expect(refusal).not.toContain('cloudflare.vars');
@@ -249,10 +249,10 @@ describe('managed `void deploy` with cloudflare settings it cannot honor', () =>
 
   it('words the refusal for keys Void builds itself on every target', async () => {
     const refusal = await deployToManagedPlatform({
-      cloudflare: { build: { command: 'make' }, rules: [], analytics_engine_datasets: [] },
+      cloudflare: { build: { command: 'make' }, rules: [], mtls_certificates: [] },
     });
     expect(refusal).toContain(
-      "Void platforms don't support cloudflare.analytics_engine_datasets in void.config.ts. These settings work with `void deploy --platform cloudflare`.",
+      "Void platforms don't support cloudflare.mtls_certificates in void.config.ts. These settings work with `void deploy --platform cloudflare`.",
     );
     expect(refusal).toContain(
       'Void builds the Worker itself and ignores cloudflare.build, cloudflare.rules in void.config.ts on every deploy.',
@@ -335,9 +335,9 @@ describe('managed `void deploy` with cloudflare settings it cannot honor', () =>
   it('refuses before creating the project for a new --project slug', async () => {
     mockNewProject.current = true;
     const refusal = await deployToManagedPlatform({
-      cloudflare: { analytics_engine_datasets: [{ binding: 'EVENTS', dataset: 'events' }] },
+      cloudflare: { mtls_certificates: [{ binding: 'PARTNER', certificate_id: 'cert-1' }] },
     });
-    expect(refusal).toContain('cloudflare.analytics_engine_datasets');
+    expect(refusal).toContain('cloudflare.mtls_certificates');
     expect(mockCreateProject).not.toHaveBeenCalled();
   });
 
@@ -504,6 +504,11 @@ describe('managed `void deploy` with cloudflare settings it cannot honor', () =>
       },
       'cloudflare.ratelimits binding LIMITER',
     ],
+    [
+      { analytics_engine_datasets: [{ binding: 'EVENTS', dataset: 'events' }] },
+      'cloudflare.analytics_engine_datasets binding EVENTS',
+    ],
+    [{ media: { binding: 'MEDIA' } }, 'cloudflare.media binding MEDIA'],
     [{ browser: { binding: 'BROWSER' } }, 'cloudflare.browser binding BROWSER'],
     [{ ai: { binding: 'AI' } }, 'cloudflare.ai binding AI'],
     [{ version_metadata: { binding: 'VERSION' } }, 'cloudflare.version_metadata binding VERSION'],
@@ -518,7 +523,7 @@ describe('managed `void deploy` with cloudflare settings it cannot honor', () =>
   it('leaves direct Cloudflare deploys alone', async () => {
     const root = await makeProject({
       cloudflare: {
-        analytics_engine_datasets: [{ binding: 'TELEMETRY', dataset: 'myapp_telemetry' }],
+        mtls_certificates: [{ binding: 'PARTNER', certificate_id: 'cert-1' }],
       },
     });
     await runDeploy(root, { platform: 'cloudflare' });

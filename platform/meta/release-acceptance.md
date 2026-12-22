@@ -110,6 +110,13 @@ Before advertising AI Search on a release that changes it, verify on a disposabl
 - With a runtime token that has no AI Search access, confirm the upgrade preflight stops and names **Account → AI Search → Write**. The preflight only lists namespaces and service tokens, so a read-only token can pass. Verify Write access by deploying a new project and deleting it.
 - Confirm the upgrade refuses an account with an AI Search service token.
 
+## Analytics Engine
+
+Before advertising Analytics Engine on a release that changes it, verify on a disposable platform with `void platform upgrade --analytics-engine`:
+
+- Deploy an app whose `dataset` is 64 characters long, the most Void accepts. With the project's ID in front, the name on Cloudflare has 82. Cloudflare documents no limit, so confirm that the deploy succeeds.
+- Write an event and find it with the SQL API under that full name. Cloudflare can't delete a dataset, so its events stay for three months.
+
 ## AI Gateway logging
 
 On a disposable gateway with logging enabled, send identifiable test requests through a linked project after its logging policy has propagated.

@@ -355,6 +355,7 @@ export default extendConfig(
               { text: 'Image Generation', link: '/guide/image-generation' },
               { text: 'Open Graph Images', link: '/guide/og-images' },
               { text: 'Image Transformations', link: '/guide/images' },
+              { text: 'Video Transformations', link: '/guide/video' },
             ],
           },
           {
@@ -390,6 +391,7 @@ export default extendConfig(
               { text: 'AI', link: '/guide/ai' },
               { text: 'AI Search', link: '/guide/ai-search' },
               { text: 'Rate Limiting', link: '/guide/rate-limiting' },
+              { text: 'Analytics Engine', link: '/guide/analytics-engine' },
               {
                 text: 'Email',
                 link: '/guide/email',

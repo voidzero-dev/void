@@ -6,6 +6,7 @@ import {
   isSandboxRegistryImage,
   isWorkerManifestWithFlags,
 } from '@void/deploy-core';
+import type { PlatformCapabilityName } from '@void/platform';
 import { and, eq, sql as drizzleSql } from 'drizzle-orm';
 import type { Context } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
@@ -188,6 +189,18 @@ type AdmissionTakeover = Readonly<{
   /** The intent marker the claiming admission wrote, which later ones reuse. */
   marker: CutoverMarker;
 }>;
+
+/** Manifest bindings that a platform must enable, with the capability that does. */
+const BINDING_CAPABILITIES = [
+  ['images', 'images'],
+  ['artifacts', 'artifacts'],
+  ['aiSearch', 'aiSearch'],
+  ['workersAi', 'ai'],
+  ['analyticsEngine', 'analyticsEngine'],
+  ['media', 'media'],
+] as const satisfies ReadonlyArray<
+  readonly [keyof DeployManifest['bindings'], PlatformCapabilityName]
+>;
 
 /**
  * JSON-mode (manifest-only) deploy handler — direct-to-R2 asset upload flow.
@@ -743,29 +756,13 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
       return capabilityUnavailable(context, 'flagship');
     }
   }
-  if (
-    incomingManifest.bindings.images !== undefined &&
-    !getPlatformCapabilities(context.env).images
-  ) {
-    return capabilityUnavailable(context, 'images');
-  }
-  if (
-    incomingManifest.bindings.artifacts !== undefined &&
-    !getPlatformCapabilities(context.env).artifacts
-  ) {
-    return capabilityUnavailable(context, 'artifacts');
-  }
-  if (
-    incomingManifest.bindings.aiSearch !== undefined &&
-    !getPlatformCapabilities(context.env).aiSearch
-  ) {
-    return capabilityUnavailable(context, 'aiSearch');
-  }
-  if (
-    incomingManifest.bindings.workersAi !== undefined &&
-    !getPlatformCapabilities(context.env).ai
-  ) {
-    return capabilityUnavailable(context, 'ai');
+  for (const [binding, capability] of BINDING_CAPABILITIES) {
+    if (
+      incomingManifest.bindings[binding] !== undefined &&
+      !getPlatformCapabilities(context.env)[capability]
+    ) {
+      return capabilityUnavailable(context, capability);
+    }
   }
 
   // Reject worker files for static manifest types. Without this check a
