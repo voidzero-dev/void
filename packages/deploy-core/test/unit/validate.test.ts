@@ -372,12 +372,36 @@ describe('Analytics Engine and Media bindings', () => {
   });
 });
 
+// Worker Loaders require manifest v15, so platforms that would drop them refuse the app.
+describe('Worker Loader bindings', () => {
+  it('requires manifest v15', () => {
+    const bindings = { workerLoaders: [{ name: 'LOADER' }] };
+    expect(validateManifestShape({ version: 14, bindings })).toContain('version 15');
+    expect(validateManifestShape({ version: 15, bindings })).toBeNull();
+  });
+  it.each([[[]], [['LOADER']], [[{ name: '__VOID_PROXY' }]], [[{ name: 'LOADER', id: 'x' }]]])(
+    'rejects %j',
+    (workerLoaders) => {
+      expect(validateManifestShape({ version: 15, bindings: { workerLoaders } })).toContain(
+        'bindings.workerLoaders must be',
+      );
+    },
+  );
+  it('keeps their names unique', () => {
+    const workerLoaders = [{ name: 'LOADER' }];
+    expect(
+      validateManifestShape({ version: 15, bindings: { r2: ['LOADER'], workerLoaders } }),
+    ).toContain('must be unique');
+  });
+});
+
 // Every binding's name has to be known to the others, or a second one could silently replace it.
 describe('Names shared by bindings', () => {
   it.each([
     ['AI Search', { aiSearch: 'TAKEN' }],
     ['Analytics Engine', { analyticsEngine: [{ name: 'TAKEN', dataset: 'events' }] }],
     ['Media', { media: 'TAKEN' }],
+    ['Dynamic Workers', { workerLoaders: [{ name: 'TAKEN' }] }],
   ])('keeps other bindings from taking the name of %s', (_kind, bindings) => {
     expect(
       validateManifestShape({

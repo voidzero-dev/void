@@ -10,6 +10,7 @@ import {
   FLAGS_MANIFEST_VERSION,
   IMAGES_MANIFEST_VERSION,
   RATE_LIMITS_MANIFEST_VERSION,
+  WORKER_LOADERS_MANIFEST_VERSION,
   WORKER_SETTINGS_MANIFEST_VERSION,
   WORKFLOWS_MANIFEST_VERSION,
   STORAGE_MANIFEST_VERSION,
@@ -288,6 +289,12 @@ export function validateManifestShape(manifest: unknown): string | null {
       ANALYTICS_AND_MEDIA_MANIFEST_VERSION,
       isAnalyticsEngineManifestBinding,
       '{ name, dataset }, with a valid binding name and a dataset of up to 64 letters, digits, "_" and "-"',
+    ],
+    [
+      'workerLoaders',
+      WORKER_LOADERS_MANIFEST_VERSION,
+      isWorkerLoaderManifestBinding,
+      '{ name }, with a valid binding name',
     ],
   ] as const) {
     const entries = bindings[key];
@@ -905,6 +912,15 @@ function isAnalyticsEngineManifestBinding(
     isApplicationBindingName(value.name) &&
     typeof value.dataset === 'string' &&
     /^[\w-]{1,64}$/.test(value.dataset)
+  );
+}
+
+function isWorkerLoaderManifestBinding(value: unknown): value is { name: string } {
+  return (
+    isRecord(value) &&
+    Object.keys(value).every((key) => key === 'name') &&
+    typeof value.name === 'string' &&
+    isApplicationBindingName(value.name)
   );
 }
 

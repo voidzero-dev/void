@@ -11,7 +11,8 @@
  *   other text vars         kept
  *   rate limiters           the same limits, with counts of their own
  *   hyperdrive, artifacts,  left out (named in `dropped`)
- *   AI Search, media, sandbox,
+ *   AI Search, media,
+ *   Worker Loaders, sandbox,
  *   assets, cron, consumers
  */
 import type { CloudflareWorkerBinding } from '@void/deploy-cloudflare/api';
@@ -157,6 +158,10 @@ export function planSecurityRuntimeCopy(
   // A scan must not run up the platform's bill.
   if (manifest.bindings?.media) {
     dropped.push(`${manifest.bindings.media} (media)`);
+  }
+  // Loaded code would start without the copy's network guard.
+  for (const { name } of manifest.bindings?.workerLoaders ?? []) {
+    dropped.push(`${name} (Worker Loader)`);
   }
   if (manifest.sandbox) {
     dropped.push(`${manifest.sandbox.bindingName} (sandbox)`);

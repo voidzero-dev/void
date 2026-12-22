@@ -64,6 +64,7 @@ export type PlatformRuntimeProtocol =
   | 'analyticsEngine'
   | 'media'
   | 'webSearch'
+  | 'dynamicWorkers'
   | 'deploymentExecution'
   | 'privatePreviews'
   | 'emailProtocolVersion';
@@ -101,6 +102,8 @@ export const PLATFORM_RUNTIME_PROTOCOLS: Readonly<
   media: { label: 'Media Transformations protocol' },
   /** The proxy's Workers AI entrypoint has `websearch()`. */
   webSearch: { label: 'Web Search protocol' },
+  /** The API binds the Worker Loader to projects. */
+  dynamicWorkers: { label: 'Dynamic Workers protocol' },
   /** Durable deployment Queue payload and PostgreSQL operation journal contract. */
   deploymentExecution: { label: 'deployment execution protocol' },
   privatePreviews: { label: 'private preview protocol' },

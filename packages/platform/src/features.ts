@@ -19,6 +19,7 @@ export type PlatformDeployCapability =
   | 'flagship'
   | 'images'
   | 'media'
+  | 'dynamicWorkers'
   | 'workersAi';
 
 /** A permission group on the token-creation page, by its key in Cloudflare's dashboard. */
@@ -64,7 +65,8 @@ export type PlatformDeploymentSchemaVersion =
   | 12
   | 13
   | 14
-  | 15;
+  | 15
+  | 16;
 
 /** An installation capability: a `capabilities.<name>` boolean in the deployment manifest. */
 export type PlatformFeature = PlatformDeploymentEntry &
@@ -289,6 +291,21 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
       name: '--web-search',
       commands: ['install', 'upgrade', 'repair'],
     },
+  },
+  dynamicWorkers: {
+    label: 'Dynamic Workers',
+    default: false,
+    hosted: false,
+    schemaVersion: 16,
+    runtime: {
+      protocol: 'dynamicWorkers',
+      unsupported: 'Dynamic Workers are enabled. Choose a runtime that supports them.',
+    },
+    flag: {
+      name: '--dynamic-workers',
+      commands: ['install', 'upgrade', 'repair'],
+    },
+    deployCapability: 'dynamicWorkers',
   },
 };
 

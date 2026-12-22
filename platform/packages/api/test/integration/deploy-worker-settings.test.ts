@@ -162,23 +162,37 @@ describe('cloudflare Worker settings in managed deployments', () => {
     }
   });
 
+  it('binds each Worker Loader', async () => {
+    const result = await deploy(
+      { version: 15, bindings: { workerLoaders: [{ name: 'LOADER' }] } },
+      enabled({ dynamicWorkers: true }),
+    );
+    expect(result.status, result.body).toBe(200);
+    expect(result.uploads).not.toHaveLength(0);
+    for (const metadata of result.uploads) {
+      expect(metadata.bindings).toContainEqual({ type: 'worker_loader', name: 'LOADER' });
+    }
+  });
+
   it.each([
+    ['dynamicWorkers', { workerLoaders: [{ name: 'LOADER' }] }],
     ['media', { media: 'MEDIA' }],
     ['analyticsEngine', { analyticsEngine: [{ name: 'EVENTS', dataset: 'signups' }] }],
   ])('refuses %s until the platform enables it', async (capability, bindings) => {
-    const result = await deploy({ version: 14, bindings }, enabled({}));
+    const result = await deploy({ version: 15, bindings }, enabled({}));
     expect(result.status).toBe(501);
     expect(JSON.parse(result.body)).toMatchObject({ capability });
     expect(result.uploads).toEqual([]);
   });
 
   it.each([
+    ['LOADER', { workerLoaders: [{ name: 'LOADER' }] }],
     ['MEDIA', { media: 'MEDIA' }],
     ['EVENTS', { analyticsEngine: [{ name: 'EVENTS', dataset: 'signups' }] }],
   ])('refuses a project secret that would shadow %s', async (secret, bindings) => {
     const result = await deploy(
-      { version: 14, bindings },
-      enabled({ media: true, analyticsEngine: true }),
+      { version: 15, bindings },
+      enabled({ media: true, analyticsEngine: true, dynamicWorkers: true }),
       { secret },
     );
     expect(result.body).toContain(`project secrets use binding names: ${secret}`);
@@ -192,10 +206,11 @@ describe('cloudflare Worker settings in managed deployments', () => {
       workersAi: 'MODELS',
       media: 'MEDIA',
       analyticsEngine: [{ name: 'EVENTS', dataset: 'signups' }],
+      workerLoaders: [{ name: 'LOADER' }],
     };
     const { body, project, uploads } = await deploy(
       {
-        version: 14,
+        version: 15,
         type: 'void',
         bindings,
         websocket: {
@@ -209,11 +224,11 @@ describe('cloudflare Worker settings in managed deployments', () => {
           classes: ['VoidLiveStreamDurableObject'],
         },
       },
-      enabled({ media: true, analyticsEngine: true }),
+      enabled({ media: true, analyticsEngine: true, dynamicWorkers: true }),
     );
     expect(body).toContain('"event":"done"');
 
-    const names = ['MODELS', 'MEDIA', 'EVENTS'];
+    const names = ['MODELS', 'MEDIA', 'EVENTS', 'LOADER'];
     // The last upload of a script is the code it runs.
     const boundIn = (script: string) =>
       uploads
