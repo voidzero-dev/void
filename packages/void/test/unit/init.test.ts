@@ -1815,6 +1815,8 @@ type FrameworkApp = {
   scripts?: Record<string, string>;
   /** The content of the config file, or an empty string for an app without one. */
   config?: string;
+  /** Further files of the app, which are empty. */
+  files?: Array<string>;
 };
 
 async function writeFrameworkApp(
@@ -1844,6 +1846,10 @@ async function writeFrameworkApp(
   );
   if (app.config !== '') {
     await writeFile(join(root, framework.file), app.config ?? framework.config);
+  }
+  for (const file of app.files ?? []) {
+    await mkdir(join(root, file, '..'), { recursive: true });
+    await writeFile(join(root, file), '');
   }
 }
 
@@ -4059,8 +4065,17 @@ jobs:
           serve: 'vite serve',
           start: 'ng serve',
           test: 'vp test run src',
+          'test:watch': 'VP test src',
           watch: 'vite build --watch',
         },
+        // Nitro reads none of these as a config of its own.
+        files: [
+          'nitro.ts',
+          'nitro.configs.ts',
+          '.nitrorc.json',
+          '.config/nitropack.ts',
+          'docs/nitro.config.ts',
+        ],
       });
       mockSelect.mockResolvedValueOnce('none');
       mockConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
@@ -4131,6 +4146,54 @@ jobs:
         devDependencies: { wrangler: '2.9.0' },
       },
     ],
+    [
+      'its nitro-cloudflare-dev is older than the setup works with',
+      {
+        installed: { [ANALOG_PLATFORM]: SUPPORTED_ANALOG, 'nitro-cloudflare-dev': '0.1.6' },
+        devDependencies: { 'nitro-cloudflare-dev': '^0.1.6' },
+      },
+    ],
+    // An install brings a release in the range of package.json, and npm keeps the minor of a
+    // caret range below 1.0.0, and the patch of one below 0.1.0.
+    [
+      'package.json asks for an older nitro-cloudflare-dev than the app has',
+      {
+        installed: { [ANALOG_PLATFORM]: SUPPORTED_ANALOG, 'nitro-cloudflare-dev': '0.2.2' },
+        devDependencies: { 'nitro-cloudflare-dev': '^0.1.0' },
+      },
+    ],
+    [
+      'package.json asks for one patch of nitro-cloudflare-dev, and the app has another',
+      {
+        installed: { [ANALOG_PLATFORM]: SUPPORTED_ANALOG, 'nitro-cloudflare-dev': '0.2.2' },
+        devDependencies: { 'nitro-cloudflare-dev': '^0.0.6' },
+      },
+    ],
+    [
+      'its nitro-cloudflare-dev is newer than the setup works with',
+      {
+        installed: { [ANALOG_PLATFORM]: SUPPORTED_ANALOG, 'nitro-cloudflare-dev': '0.3.0' },
+        devDependencies: { 'nitro-cloudflare-dev': '^0.2.2' },
+      },
+    ],
+    [
+      'package.json asks for a newer nitro-cloudflare-dev than the setup works with',
+      { devDependencies: { 'nitro-cloudflare-dev': '0.3.0' } },
+    ],
+    // Nitro merges the options of these files into the ones of the Vite config.
+    ['it has a config file for Nitro', { files: ['nitro.config.ts'] }],
+    ['it has a config for Nitro in another format', { files: ['nitro.config.yaml'] }],
+    ['it has a folder as its config for Nitro', { files: ['nitro.config/index.ts'] }],
+    ['it has an rc file for Nitro', { files: ['.nitrorc'] }],
+    ['its config folder has a config for Nitro', { files: ['.config/nitro.ts'] }],
+    ['its config folder has a folder for Nitro', { files: ['.config/nitro/index.ts'] }],
+    // macOS and Windows find a file, and run a command, under a name in another case. Windows
+    // also reads a variable under one.
+    ['it has a config file for Nitro in another case', { files: ['Nitro.config.ts'] }],
+    ['it has an rc file for Nitro in another case', { files: ['.NitroRC'] }],
+    ['its config folder has a config for Nitro in another case', { files: ['.config/NITRO.ts'] }],
+    ['a script runs the CLI in another case', { build: 'Vite build site' }],
+    ['a script sets a preset in another case', { build: 'build_preset=vercel vite build' }],
     ['it has no config file', { config: '' }],
     [
       'its config builds a static site',
@@ -4171,8 +4234,13 @@ jobs:
       // Without the module or Wrangler, the dev server has no bindings.
       expect(mockNote).toHaveBeenCalledWith(
         expect.stringContaining(
-          `install \`nitro-cloudflare-dev\` and \`wrangler@${wrangler.version.split('.')[0]}\` as dev\n`,
+          `install \`nitro-cloudflare-dev@0.2\` and \`wrangler@${wrangler.version.split('.')[0]}\` as dev\n`,
         ),
+        'Manual Analog config step',
+      );
+      // A JavaScript config cannot have the line that types the options of the module.
+      expect(mockNote).toHaveBeenCalledWith(
+        expect.stringContaining('The `import type` line is for a\nTypeScript config'),
         'Manual Analog config step',
       );
       expect(mockNote).toHaveBeenCalledWith(
@@ -4205,6 +4273,36 @@ jobs:
         JSON.parse(await readFile(join(root, 'package.json'), 'utf8')).devDependencies,
       ).toEqual(devDependencies);
       expect(mockSpawnSync).toHaveBeenCalledWith('npm', ['install'], expect.anything());
+      expect(mockNote).not.toHaveBeenCalledWith(expect.anything(), 'Manual Analog config step');
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('sets up an Analog app on the oldest nitro-cloudflare-dev that the setup works with', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-init-'));
+    try {
+      const devDependencies = { 'nitro-cloudflare-dev': '^0.2.0' };
+      await writeFrameworkApp(root, ANALOG, {
+        installed: { [ANALOG_PLATFORM]: SUPPORTED_ANALOG, 'nitro-cloudflare-dev': '0.2.0' },
+        devDependencies,
+      });
+      mockSelect.mockResolvedValueOnce('none');
+      mockConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
+
+      await runInitCommand(root);
+
+      expect(await readFile(join(root, 'vite.config.ts'), 'utf8')).toContain(
+        "cloudflareDev: { configPath: './.void-wrangler.jsonc' }",
+      );
+      // Init keeps the range of the app for the module.
+      expect(
+        JSON.parse(await readFile(join(root, 'package.json'), 'utf8')).devDependencies,
+      ).toEqual({
+        ...devDependencies,
+        void: expect.any(String),
+        wrangler: ANALOG_DEPENDENCIES.wrangler,
+      });
       expect(mockNote).not.toHaveBeenCalledWith(expect.anything(), 'Manual Analog config step');
     } finally {
       await rm(root, { recursive: true, force: true });

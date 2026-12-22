@@ -15,9 +15,11 @@ In an existing Analog app, [`void init`](../../reference/cli/setup.md#void-init)
 
 For any other config, and for an app without a config file, init prints the config of step 3 for you to apply. It does the same when it cannot tell that this config alone sets the app up for Cloudflare:
 
-- The config has another root (`root`, or `workspaceRoot` in `analog()`), or builds no server or builds it elsewhere (`static` in `analog()`, or `static`, `rootDir` or `output` in `nitro`).
+- The config has another root (`root`, or `workspaceRoot` in `analog()`), or builds no server or builds it elsewhere: `static` in `analog()`, `static`, `rootDir`, `output`, `entry` or `extends` in `nitro`, or `input` or `output` in `nitro.rollupConfig`.
+- The config asks for `i18n.workers`, which Analog builds for a Node.js server only.
+- Nitro has options outside the Vite config: `nitro.config.*` or `.nitrorc` in the project root, or `nitro.*` in its `.config` folder.
 - A script passes Vite a directory or `--config`, or sets `BUILD_PRESET`, `NITRO_PRESET` or `SERVER_PRESET`.
-- The Analog release is not 2.4 or a later 2.x, or the app’s Wrangler is not Wrangler 4. Init reads a version or a caret range in package.json, and prints the step for another range, a tag such as `latest` or a catalog entry.
+- The Analog release is not 2.4 or a later 2.x, the app’s Wrangler is not Wrangler 4, or its `nitro-cloudflare-dev` is not a 0.2.x release. Init reads a version or a caret range in package.json, and prints the step for another range, a tag such as `latest` or a catalog entry.
 
 Init does not evaluate your Vite config, and does not read `angular.json` or `project.json`, where the Angular CLI and Nx can name another config or root. Check that they name the config that init edits, and that your app gets `voidPlugin()` once.
 
@@ -60,7 +62,9 @@ export default defineConfig({
 });
 ```
 
-The `void/nitro` module gives Analog API routes and page server loads your app's `void/db` and `@schema`. The type import adds `cloudflareDev` to the Nitro options that TypeScript knows.
+The `void/nitro` module gives Analog API routes and page server loads your app's `void/db` and `@schema`. The type import adds `cloudflareDev` to the Nitro options that TypeScript knows. Leave it out of a JavaScript config.
+
+With this preset, the build has a Worker in place of the Node.js server. The `preview` script of a new Analog app, `node dist/analog/server/index.mjs`, then exits without starting a server. Run the app with `npm run dev`.
 
 ### 4. Create `void.config.ts`
 

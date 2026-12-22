@@ -2459,9 +2459,10 @@ function noteManualFrameworkConfigSetup(framework: DetectedFramework, root: stri
     note(
       `Void init could not finish the Analog setup, so complete it by hand.\n\n` +
         `Void works with Analog ${ANALOG_RANGE}. For the Cloudflare bindings of the dev\n` +
-        `server, install \`nitro-cloudflare-dev\` and \`wrangler@${WRANGLER_MAJOR}\` as dev\n` +
+        `server, install \`nitro-cloudflare-dev@${CLOUDFLARE_DEV_LINE}\` and \`wrangler@${WRANGLER_MAJOR}\` as dev\n` +
         `dependencies. Then add \`voidPlugin()\` and the Nitro options to the\n` +
-        `config that your app loads:\n\n` +
+        `config that your app loads. The \`import type\` line is for a\n` +
+        `TypeScript config, where it types \`cloudflareDev\`:\n\n` +
         ANALOG_CONFIG.trimEnd(),
       'Manual Analog config step',
     );
@@ -2582,16 +2583,23 @@ const ANALOG_DEPENDENCIES = {
   wrangler: `^${wrangler.version}`,
 };
 /**
- * Whether init can tell that the app runs on the Vite config in its root, on the Analog and
- * Wrangler that the setup works with.
+ * Init sets up an app that has the module in this release line, which the setup is tested with.
+ * Before 0.1.2 the module reads no `cloudflareDev.configPath`, and looks for a `wrangler.toml`.
+ */
+const CLOUDFLARE_DEV_LINE = '0.2';
+/**
+ * Whether init can tell that the app runs on the Vite config in its root, on the Analog, Wrangler
+ * and Nitro module that the setup works with.
  */
 function canSetUpAnalog(root: string): boolean {
   const declared = getPackageDependencies(readPackageJson(root) ?? {}, DEPENDENCY_FIELDS);
   const fits = (name: string, range: string) => releaseFits(root, name, range, declared[name]);
+  const devModule = 'nitro-cloudflare-dev';
   return (
     runsOnRootViteConfig(root) &&
     fits('@analogjs/platform', ANALOG_RANGE) &&
-    (!('wrangler' in declared) || fits('wrangler', `^${WRANGLER_MAJOR}.0.0`))
+    (!('wrangler' in declared) || fits('wrangler', `^${WRANGLER_MAJOR}.0.0`)) &&
+    (!(devModule in declared) || fits(devModule, `^${CLOUDFLARE_DEV_LINE}.0`))
   );
 }
 

@@ -5,6 +5,7 @@ import {
   BUN_MINIMUM,
   NODE_ENGINES,
   parseVersion,
+  satisfiesRange,
   unsupportedRuntimeMessage,
 } from '../../src/cli/runtime-support.ts';
 
@@ -73,6 +74,27 @@ describe('runtime support check', () => {
     expect(parseVersion('24.22.x')).toBeNull();
     expect(parseVersion('')).toBeNull();
     expect(parseVersion(BUN_MINIMUM)).toEqual([1, 4, 0]);
+  });
+
+  // npm keeps the leftmost part of a caret range that is not zero.
+  it.each<[string, [number, number, number], boolean]>([
+    ['^1.2.3', [1, 9, 0], true],
+    ['^1.2.3', [1, 2, 2], false],
+    ['^1.2.3', [2, 0, 0], false],
+    ['^0.2.1', [0, 2, 9], true],
+    ['^0.2.1', [0, 2, 0], false],
+    ['^0.2.1', [0, 3, 0], false],
+    ['^0.2.1', [1, 2, 1], false],
+    ['^0.0.3', [0, 0, 3], true],
+    ['^0.0.3', [0, 0, 4], false],
+    ['^0.0.3', [0, 1, 3], false],
+    ['^0.0.0', [0, 0, 0], true],
+    ['^0.0.0', [0, 0, 1], false],
+    ['>=0.2.1', [1, 0, 0], true],
+    ['^0.2.1 || ^2.0.0', [2, 4, 0], true],
+    ['^0.2.1 || ^2.0.0', [1, 0, 0], false],
+  ])('reads the range %s as npm does for %j', (range, version, expected) => {
+    expect(satisfiesRange(version, range)).toBe(expected);
   });
 
   it('keeps NODE_ENGINES equal to engines.node of void and create-void', async () => {

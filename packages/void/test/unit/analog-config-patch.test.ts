@@ -135,6 +135,8 @@ it.each([
   ['a module list without the modules', "analog({ nitro: { modules: ['a'] } })"],
   ['a module list with void/nitro', "analog({ nitro: { modules: ['void/nitro'] } })"],
   ['a plugin list with voidPlugin()', 'voidPlugin(), analog()'],
+  ['bundler options for the server', 'analog({ nitro: { rollupConfig: { plugins: [] } } })'],
+  ['locales without workers', "analog({ i18n: { locales: ['en', 'fr'], workers: false } })"],
 ])('completes %s into a config that needs no further edit', (_, plugins) => {
   const before = plugins.includes('voidPlugin') ? PLUGIN : '';
   const patched = patch(config(plugins, '', before)) ?? '';
@@ -213,6 +215,26 @@ it.each([
   ['a static site for Nitro', config('analog({ nitro: { static: true } })')],
   ['a root for Nitro', config("analog({ nitro: { rootDir: './backend' } })")],
   ['another output folder', config("analog({ nitro: { output: { dir: './out' } } })")],
+  ['another server entry', config("analog({ nitro: { entry: './server.ts' } })")],
+  ['a Nitro config to extend', config("analog({ nitro: { extends: './base' } })")],
+  [
+    'another file name for the server entry',
+    config("analog({ nitro: { rollupConfig: { output: { entryFileNames: 'worker.mjs' } } } })"),
+  ],
+  [
+    'another input for the bundler',
+    config("analog({ nitro: { rollupConfig: { input: './server.ts' } } })"),
+  ],
+  [
+    'bundler options in a variable',
+    config('analog({ nitro: { rollupConfig } })', '', 'const rollupConfig = {};\n'),
+  ],
+  ['locale workers', config("analog({ i18n: { locales: ['en', 'fr'], workers: true } })")],
+  [
+    'locale workers from the environment',
+    config('analog({ i18n: { workers: process.env.WORKERS !== undefined } })'),
+  ],
+  ['locale options in a variable', config('analog({ i18n })', '', 'const i18n = {};\n')],
   ['another preset', config("analog({ nitro: { preset: 'vercel' } })")],
   ['a preset from the environment', config('analog({ nitro: { preset: process.env.PRESET } })')],
   [

@@ -40,15 +40,25 @@ function returned(arrow: Node): Node | undefined {
 }
 
 /**
+ * The values of an option by key: none for an option that is absent, and `undefined` unless it is
+ * an object literal with plain keys.
+ */
+function keysOf(option: Node | undefined): Map<string, Node> | undefined {
+  return option ? entries(option) : new Map<string, Node>();
+}
+
+/**
  * Add `voidPlugin()` to a Vite config, and the Cloudflare preset, `nitro-cloudflare-dev`,
  * `void/nitro` and the generated Cloudflare config to the Nitro options of its `analog()`. A
  * TypeScript config also gets the import that types `cloudflareDev`. The config is in the
  * standard form: `export default defineConfig(...)` with Vite's own helper, around an object with
  * plain keys or, as in a new Analog app, an arrow function that returns one. `plugins` is an array
- * with one `analog()` call, whose options, `nitro` and `nitro.cloudflareDev` are absent or object
- * literals. `nitro.modules` is absent or an array, and the preset is unset or the Cloudflare
- * module one. The server is built into `dist/analog` of the folder of the config, where Void
- * deploys it from: no key gives the app another root, and none turns the server off.
+ * with one `analog()` call, whose options, `i18n`, `nitro`, `nitro.rollupConfig` and
+ * `nitro.cloudflareDev` are absent or object literals. `nitro.modules` is absent or an array, and
+ * the preset is unset or the Cloudflare module one. The server is built into
+ * `dist/analog/server/index.mjs` of the folder of the config, where Void deploys it from: no key
+ * gives the app another root, another server entry or another Nitro config, and none turns the
+ * server off or asks for workers that only a Node.js server runs.
  *
  * Returns the code as it is when all of them are set up. Returns `undefined` for every other
  * form, where init cannot tell which preset, bindings or plugins the app runs with, so the caller
@@ -94,11 +104,13 @@ export function patchAnalogConfig(filePath: string, code: string): string | unde
     .map((element) => unwrap(element))
     .filter((element) => calls(element, platform));
   const options = unwrap(analog?.arguments?.[0]);
-  const optionKeys = options ? entries(options) : new Map<string, Node>();
+  const optionKeys = keysOf(options);
+  const i18nKeys = keysOf(optionKeys?.get('i18n'));
   const nitro = optionKeys?.get('nitro');
-  const nitroKeys = nitro ? entries(nitro) : new Map<string, Node>();
+  const nitroKeys = keysOf(nitro);
+  const bundlerKeys = keysOf(nitroKeys?.get('rollupConfig'));
   const dev = nitroKeys?.get('cloudflareDev');
-  const devKeys = dev ? entries(dev) : new Map<string, Node>();
+  const devKeys = keysOf(dev);
   const preset = nitroKeys?.get('preset')?.value;
   const modules = nitroKeys?.get('modules');
   const path = devKeys?.get('configPath');
@@ -106,11 +118,17 @@ export function patchAnalogConfig(filePath: string, code: string): string | unde
     !analog ||
     others.length > 0 ||
     !optionKeys ||
+    !i18nKeys ||
     !nitroKeys ||
+    !bundlerKeys ||
     !devKeys ||
-    // Void deploys the Worker from `dist/analog` in this folder, and a static site has none.
+    // Void deploys `dist/analog/server/index.mjs` of this folder. These keys move the server,
+    // replace or rename its entry, load Nitro options from another config, or build no server.
     ['static', 'workspaceRoot'].some((key) => optionKeys.has(key)) ||
-    ['static', 'rootDir', 'output'].some((key) => nitroKeys.has(key)) ||
+    ['static', 'rootDir', 'output', 'entry', 'extends'].some((key) => nitroKeys.has(key)) ||
+    ['input', 'output'].some((key) => bundlerKeys.has(key)) ||
+    // Analog builds the locale workers that this key asks for into a Node.js server only.
+    (i18nKeys.has('workers') && i18nKeys.get('workers')?.value !== false) ||
     // Nitro reads `cloudflare_module`, the spelling of its own docs, as the same preset.
     (nitroKeys.has('preset') && preset !== 'cloudflare-module' && preset !== 'cloudflare_module') ||
     (modules && modules.type !== 'ArrayExpression') ||
