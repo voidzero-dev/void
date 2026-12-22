@@ -1,0 +1,21 @@
+{
+  "name": "playground-solid-start",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "vp build",
+    "dev": "vp dev",
+    "preview": "vp preview"
+  },
+  "dependencies": {
+    "@solidjs/web": "catalog:solid2",
+    "solid-js": "catalog:solid2"
+  },
+  "devDependencies": {
+    "@solidjs/vite-plugin": "catalog:solid2",
+    "typescript": "catalog:",
+    "vite": "catalog:",
+    "vite-plus": "catalog:",
+    "void": "workspace:*"
+  }
+}

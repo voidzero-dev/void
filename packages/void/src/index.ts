@@ -155,6 +155,9 @@ function withFrameworkNameDefaults(output: Rolldown.OutputOptions = {}): Rolldow
   return configured;
 }
 
+const SOLID_START_MODE_ERROR =
+  'config: inference.framework "solid-start" needs solid({ start: true, ssr: true }). Remove it from void.config.ts for client start mode or a SPA.';
+
 /** Returns the Vite plugins that build and serve a Void app for its configured target. */
 export function voidPlugin(options?: {
   persistTo?: string | undefined;
@@ -906,6 +909,31 @@ export function voidPlugin(options?: {
     let notFoundIgnoredWarned = false;
     const frameworkBuildWrapperPlugin: Plugin = {
       name: 'void:framework-build-wrapper',
+      resolveId: {
+        // Reached only when no plugin resolved it: Solid registers it in start mode alone.
+        order: 'post',
+        handler(id) {
+          if (framework === 'solid-start' && id === 'virtual:solid-ssr-handler') {
+            this.error(SOLID_START_MODE_ERROR);
+          }
+        },
+      },
+      async config(userConfig) {
+        // Client start mode registers the handler too, then prerenders the Worker bundle in Node.
+        // If Solid renames this plugin, the build fails as before instead of rejecting valid apps.
+        if (framework !== 'solid-start') {
+          return;
+        }
+        const pending: Array<unknown> = [...(userConfig.plugins ?? [])];
+        while (pending.length > 0) {
+          const plugin: unknown = await pending.pop();
+          if (Array.isArray(plugin)) {
+            pending.push(...(plugin as Array<unknown>));
+          } else if ((plugin as { name?: unknown } | null)?.name === 'solid:start/prerender') {
+            throw new Error(SOLID_START_MODE_ERROR);
+          }
+        }
+      },
       configResolved(resolved) {
         // package.json can list a TanStack Start package that the app no longer uses, such as
         // React's in an app moved to Solid. The loaded Vite plugin names the one in use.

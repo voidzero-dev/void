@@ -294,7 +294,7 @@
     },
     "inference": {
       "type": "object",
-      "description": "Inference configuration — bindings, scanDirs, build, outputDir, appType.",
+      "description": "Inference configuration — bindings, scanDirs, build, outputDir, appType, framework.",
       "properties": {
         "bindings": {
           "type": "object",
@@ -344,6 +344,11 @@
           "type": "string",
           "enum": ["spa", "static", "void", "framework"],
           "description": "App type. If omitted, auto-detected on first deploy."
+        },
+        "framework": {
+          "type": "string",
+          "enum": ["solid-start"],
+          "description": "A framework that Void cannot detect from package.json. \"solid-start\" is Solid 2 SSR start mode: solid({ start: true, ssr: true }) from @solidjs/vite-plugin."
         }
       },
       "additionalProperties": false

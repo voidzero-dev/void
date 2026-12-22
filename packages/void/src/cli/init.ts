@@ -2895,7 +2895,7 @@ async function runInitSteps(root: string, report: InitReport, initArgs?: InitArg
   let deploymentPlatform: DeploymentPlatform | null = null;
   let voidPlatformDiscovery: PlatformDiscoveryDocument | null = null;
   if (!targeted && !interactive) {
-    if (!detectFramework(root) && isScaffoldableEmptyProject(root)) {
+    if (isScaffoldableEmptyProject(root) && !detectFramework(root)) {
       await promptScaffoldFramework(detectPagesFramework(root) ?? initArgs?.framework);
       await promptStarterMode(initArgs?.starter);
     }
