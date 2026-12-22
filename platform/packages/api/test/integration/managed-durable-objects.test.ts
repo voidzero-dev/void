@@ -118,7 +118,7 @@ let user: Awaited<ReturnType<typeof createTestUser>>;
 let project: Awaited<ReturnType<typeof createTestProject>>;
 let provider: MockCfApiHandle;
 let failPublication = false;
-// Take the body of a custom Durable Object upload, then never answer it.
+// Take the body of a Durable Object upload, then never answer it.
 let stallPublication = false;
 let stalled = false;
 const runtimeFetch = globalThis.fetch;
@@ -1214,7 +1214,7 @@ describe('managed native Durable Objects', () => {
       return writes.filter((write) => write.name === worker).at(-1)!.modules;
     };
 
-    it('stores the release modules in one pack when a deploy has custom Durable Objects', async () => {
+    it('stores the release modules in one pack when a deploy has Durable Objects', async () => {
       const result = await deploy('one', [binding], {}, {}, chunks(3));
       expect(result.id).toBeDefined();
       const pack = await env.STATIC_ASSETS_R2.get(packKey(result.id!));
@@ -2401,7 +2401,7 @@ describe('managed native Durable Objects', () => {
     expect(result.events).toContainEqual(
       expect.objectContaining({
         event: 'error',
-        message: 'Custom Durable Object was not visible after provisioning.',
+        message: 'Durable Object was not visible after provisioning.',
       }),
     );
   });
@@ -2418,7 +2418,7 @@ describe('managed native Durable Objects', () => {
         first.id!,
         await stored(first.id!),
       ),
-    ).rejects.toThrow('Custom Durable Object publication could not be verified.');
+    ).rejects.toThrow('Durable Object publication could not be verified.');
   });
 
   it('runs the published class through real RPC and retains data after upgrade, rollback, and restart', async () => {
@@ -3025,7 +3025,7 @@ describe('managed native Durable Objects', () => {
       await vi.advanceTimersByTimeAsync(100_000);
       await vi.waitFor(() => expect(outcome).not.toBe('pending'));
       expect(outcome).toMatchObject({
-        message: 'The deployment reached its time limit during the custom Durable Object upload.',
+        message: 'The deployment reached its time limit during the Durable Object upload.',
       });
       await settled;
     } finally {
@@ -3105,7 +3105,7 @@ describe('managed native Durable Objects', () => {
     };
   }
 
-  it('releases the custom Durable Object host after an application upload that used most of the run', async () => {
+  it('releases the Durable Object host after an application upload that used most of the run', async () => {
     // A large application upload ended 30 seconds before the run's upload
     // deadline. The host move needs one upload attempt and the time to undo
     // it, so it used to fail before sending anything, and so did every retry.
@@ -3129,7 +3129,7 @@ describe('managed native Durable Objects', () => {
     expect(currentRelease(worker)).not.toBe(first.id);
   });
 
-  it('releases every custom Durable Object host after an application upload that used most of the run', async () => {
+  it('releases every Durable Object host after an application upload that used most of the run', async () => {
     // Each class has its own host. One after another, the second host had to
     // keep time to move the first back as well as its own, so it ran out of
     // time once the first took 100 seconds. Hosts now move at once.
@@ -3315,6 +3315,113 @@ describe('managed native Durable Objects', () => {
       expect(currentRelease(worker)).toBe(first.id);
     },
   );
+
+  it('finishes a secret change on every class host when it is sent again', async () => {
+    const counter = { ...binding, bindingName: 'COUNTER', className: 'CounterDurableObject' };
+    await deploy('one', [binding, counter]);
+    const hosts = await Promise.all(
+      [binding, counter].map(({ className }) => durableObjectWorkerName(project.id, className)),
+    );
+    const updated = new Set<string>();
+    let failed = false;
+    const stubbed = globalThis.fetch;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = input instanceof Request ? input.url : String(input);
+      const host = hosts.find((name) => url.endsWith(`/scripts/${name}/secrets`));
+      if (host === hosts[1] && !failed) {
+        failed = true;
+        return Response.json({ success: false, errors: [] }, { status: 500 });
+      }
+      const response = await stubbed(input, init);
+      if (host && response.ok) {
+        updated.add(host);
+      }
+      return response;
+    });
+    const change = () =>
+      app.fetch(
+        new Request(`http://localhost/projects/${project.id}/secrets/API_KEY`, {
+          method: 'PUT',
+          headers: { Authorization: `Bearer ${user.jwt}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ value: 'changed' }),
+        }),
+        env,
+      );
+
+    const first = await change();
+    expect(first.status).toBe(502);
+    expect(await first.json()).toMatchObject({ error: 'secret_propagation_failed' });
+    expect((await change()).status).toBe(200);
+    expect([...updated].sort()).toEqual([...hosts].sort());
+  });
+
+  it('stops when a class host that held storage is gone', async () => {
+    const first = await deploy();
+    provider.state.hostScripts.delete(await durableObjectWorkerName(project.id, binding.className));
+    const next = await deploy('removed', []);
+    expect(next.id).toBeUndefined();
+    expect((await getDeployment(env.db, first.id!))?.status).toBe('live');
+  });
+
+  it('gives class hosts a changed secret, and keeps it when a failed deploy moves them back', async () => {
+    const first = await deploy();
+    const worker = await durableObjectWorkerName(project.id, binding.className);
+    const change = (name: string, method: 'PUT' | 'DELETE', value?: string) =>
+      app.fetch(
+        new Request(`http://localhost/projects/${project.id}/secrets/${name}`, {
+          method,
+          headers: { Authorization: `Bearer ${user.jwt}`, 'Content-Type': 'application/json' },
+          ...(value !== undefined && { body: JSON.stringify({ value }) }),
+        }),
+        env,
+      );
+    const secret = async (method: 'PUT' | 'DELETE', value?: string) => {
+      const response = await change('API_KEY', method, value);
+      expect(response.status, await response.clone().text()).toBe(200);
+    };
+    const secretCalls = () =>
+      provider.mock.calls.flatMap(([url, init]) =>
+        String(url).includes(`/scripts/${worker}/secrets`)
+          ? [[init?.method, typeof init?.body === 'string' ? JSON.parse(init.body) : undefined]]
+          : [],
+      );
+    const restoredSecrets = async () => {
+      failPublication = true;
+      const failed = await deploy('two');
+      expect(failed.events.some((event) => event.event === 'error')).toBe(true);
+      expect(currentRelease(worker)).toBe(first.id);
+      return provider.state.hostScripts
+        .get(worker)!
+        .bindings.filter(({ name }) => name === 'API_KEY');
+    };
+
+    // One failed R2 write must not leave the classes on the old value.
+    const put = env.STATIC_ASSETS_R2.put.bind(env.STATIC_ASSETS_R2);
+    let failedWrites = 0;
+    vi.spyOn(env.STATIC_ASSETS_R2, 'put').mockImplementation(async (key, value, options) => {
+      if (key.endsWith(`${first.id}/durable/snapshot.json`) && failedWrites++ === 0) {
+        throw new Error('put: internal error (10001)');
+      }
+      return put(key, value, options);
+    });
+    await secret('PUT', 'changed');
+    expect(failedWrites).toBe(2);
+    expect(secretCalls()).toEqual([
+      ['PUT', { name: 'API_KEY', text: 'changed', type: 'secret_text' }],
+    ]);
+    expect(await restoredSecrets()).toEqual([
+      { type: 'secret_text', name: 'API_KEY', text: 'changed' },
+    ]);
+
+    await secret('DELETE');
+    expect(secretCalls().at(-1)).toEqual(['DELETE', undefined]);
+    expect(await restoredSecrets()).toEqual([]);
+
+    // A secret with a binding's name would take its place in the release snapshot.
+    const refused = await change(binding.bindingName, 'PUT', 'value');
+    expect(refused.status).toBe(400);
+    expect(await refused.json()).toMatchObject({ error: 'reserved_binding_name' });
+  });
 
   it('adds another class without migrating or replacing the existing namespace', async () => {
     const first = await deploy();
@@ -3795,7 +3902,7 @@ describe('managed native Durable Objects', () => {
         .filter((value): value is Error => value instanceof Error)
         .map((value) => value.message);
       expect(reported).toContain(
-        'Custom Durable Object hosts could not be restored: WorkspaceDurableObject.',
+        'Durable Object hosts could not be restored: WorkspaceDurableObject.',
       );
     },
   );
@@ -4146,8 +4253,7 @@ describe('managed native Durable Objects', () => {
       await vi.advanceTimersByTimeAsync(WORKER_UPLOAD_BUDGET_MS / 2);
       await vi.waitFor(() => expect(outcome).not.toBe('pending'));
       expect(outcome).toMatchObject({
-        message:
-          'The deployment reached its time limit while reading custom Durable Object assets.',
+        message: 'The deployment reached its time limit while reading Durable Object assets.',
       });
     } finally {
       vi.useRealTimers();
@@ -5152,7 +5258,7 @@ describe('managed native Durable Objects', () => {
         '[deploy-recovery] durable object host restore failed',
         expect.objectContaining({
           deploymentId: abandonedId,
-          err: `Custom Durable Object hosts could not be restored: ${binding.className}.`,
+          err: `Durable Object hosts could not be restored: ${binding.className}.`,
         }),
       );
       // Each move failed, so the locked finish found the host still on the

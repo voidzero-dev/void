@@ -1,7 +1,7 @@
 /**
  * Release module packs (design doc 0098).
  *
- * A deployment with custom Durable Objects keeps its modules, in upload
+ * A deployment with Durable Objects keeps its modules, in upload
  * order, in one R2 object beside its release snapshot. Each host replay then
  * takes one read instead of one per module, and the next upload reads the
  * modules it keeps from the live release's pack. The snapshot lists the module
