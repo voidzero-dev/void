@@ -1439,6 +1439,23 @@ export function routingPlugin(
             return;
           }
           reloadFileRules();
+          // A rule under a directory whose source modules skip the Worker needs new
+          // asset routing, which only a restart applies.
+          if (
+            scan &&
+            options.onDevAssetRoutingPolicyChange?.(resolveCurrentAssetRoutingPolicy()) === true
+          ) {
+            devServer.restart().catch((error: unknown) => {
+              devServer.config.logger.error(
+                error instanceof Error ? error.message : String(error),
+                {
+                  error: error instanceof Error ? error : undefined,
+                  timestamp: true,
+                },
+              );
+            });
+            return;
+          }
           for (const env of Object.values(devServer.environments)) {
             invalidateRouteModule(env);
           }
