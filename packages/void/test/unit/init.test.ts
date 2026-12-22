@@ -37,6 +37,7 @@ import {
 import { NUXT_BINDINGS_DATE, nuxtConfig } from '../../src/cli/nuxt-config-patch.ts';
 import { savePlatformConnection } from '../../src/cli/platform-registry.ts';
 import { readDeploymentPlatform } from '../../src/cli/project.ts';
+import { NODE_ENGINES } from '../../src/cli/runtime-support.ts';
 import { SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES } from '../../src/cli/template.ts';
 import { extractPnpmWorkspacePackages } from '../../src/cli/workspace.ts';
 import { LATEST_KNOWN_COMPAT_DATE } from '../../src/cli/wrangler.ts';
@@ -2954,7 +2955,8 @@ describe('isScaffoldableEmptyProject', () => {
       );
       expect(pkg.devDependencies.vite).toBe(SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES.vite);
       expect(pkg.packageManager).toBeUndefined();
-      expect(pkg.devEngines.packageManager).toEqual({ name: 'pnpm', onFail: 'download' });
+      expect(pkg.engines).toEqual({ node: NODE_ENGINES });
+      expect(pkg.devEngines).toEqual({ packageManager: { name: 'pnpm', onFail: 'download' } });
       await expectPnpmAllowBuilds(root);
       expect(detectProjectState(root).packageManager).toBe('pnpm');
       expect(installCalls()[0][0]).toBe('vp');
@@ -3013,6 +3015,26 @@ describe('isScaffoldableEmptyProject', () => {
       const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
       expect(pkg.devEngines.packageManager).toEqual(packageManager);
       expect(installCalls()[0][0]).toBe('vp');
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  // Vite+ ranks `engines.node` above `.nvmrc`, so a new range would replace that version.
+  it.each([
+    ['package.json', JSON.stringify({ engines: { node: '>=26.12.0' } }), { node: '>=26.12.0' }],
+    ['.nvmrc', '24.22.1\n', undefined],
+  ])('keeps the Node.js version that %s selects', async (file, content, engines) => {
+    const root = await mkdtemp(join(tmpdir(), 'void-init-node-version-'));
+    try {
+      await writeFile(join(root, file), content);
+      await runInitCommand(
+        root,
+        parseInitArgs(['--framework', 'react', '--starter', 'static', '--deploy', 'none']),
+      );
+
+      const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
+      expect(pkg.engines).toEqual(engines);
     } finally {
       await rm(root, { recursive: true, force: true });
     }
@@ -5798,9 +5820,9 @@ export default config;
         expect(await readFile(join(wsroot, 'pnpm-workspace.yaml'), 'utf8')).toContain(
           '"vite@*": "npm:@voidzero-dev/vite-plus-core@1.6.0"',
         );
-        expect(
-          JSON.parse(await readFile(join(member, 'package.json'), 'utf8')).devEngines,
-        ).toBeUndefined();
+        const pkg = JSON.parse(await readFile(join(member, 'package.json'), 'utf8'));
+        expect(pkg).not.toHaveProperty('devEngines');
+        expect(pkg).not.toHaveProperty('engines');
         expect(installCalls()).toHaveLength(0);
       } finally {
         await rm(wsroot, { recursive: true, force: true });

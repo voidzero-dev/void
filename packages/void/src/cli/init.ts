@@ -80,7 +80,7 @@ import { discoverPlatform, saveDiscoveredPlatform } from './platform-cmd.ts';
 import { formatProjectCommand } from './preset.ts';
 import { readDeploymentPlatform, readProjectConfig, writeDeploymentPlatform } from './project.ts';
 import type { DeploymentPlatform } from './project.ts';
-import { parseVersion, satisfiesRange } from './runtime-support.ts';
+import { NODE_ENGINES, parseVersion, satisfiesRange } from './runtime-support.ts';
 import { runBehindSpinner } from './subprocess.ts';
 import {
   createPagesStarterTemplate,
@@ -2102,7 +2102,7 @@ function scaffoldPagesApp(
   framework: ScaffoldFramework,
   starterMode: ScaffoldStarterMode,
   report: InitReport,
-  writeDevEnginesPackageManager: boolean,
+  writeEngines: boolean,
 ): boolean {
   const packageJsonPath = join(root, 'package.json');
   const packageJsonExisted = existsSync(packageJsonPath);
@@ -2209,7 +2209,14 @@ function scaffoldPagesApp(
     configureVitePlusToolchain(root, pkg, packageManager, report);
   }
 
-  if (writeDevEnginesPackageManager) {
+  // A workspace member uses the versions of its workspace.
+  if (writeEngines) {
+    // With this range, Vite+ does not run the app on a global default that Void rejects.
+    // The range ranks above `.nvmrc`, so leave it out when that file selects a version.
+    if (!existsSync(join(root, '.nvmrc'))) {
+      pkg.engines = { node: NODE_ENGINES, ...asRecord(pkg.engines) };
+    }
+
     const devEngines = asRecord(pkg.devEngines) ?? {};
     devEngines.packageManager ??= { name: packageManager, onFail: 'download' };
     pkg.devEngines = devEngines;
