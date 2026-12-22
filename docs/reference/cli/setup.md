@@ -37,11 +37,11 @@ Run `void init` in an empty directory to choose your framework, starter, and dep
 
 Pass your choices as flags to scaffold from a script or coding agent:
 
-| Flag          | Values                                    |
-| ------------- | ----------------------------------------- |
-| `--framework` | `react`, `vue`, `svelte`, `solid`         |
-| `--starter`   | `sqlite`, `postgresql`, `mysql`, `static` |
-| `--deploy`    | `cloudflare`, `void`, `none`              |
+| Flag          | Values                                      |
+| ------------- | ------------------------------------------- |
+| `--framework` | `react`, `vue`, `svelte`, `solid`, `vinext` |
+| `--starter`   | `sqlite`, `postgresql`, `mysql`, `static`   |
+| `--deploy`    | `cloudflare`, `void`, `none`                |
 
 ```sh
 void init --framework react --starter sqlite --deploy none
@@ -81,6 +81,18 @@ still runs. Add `--git` if you also want Git initialization.
 For Cloudflare workflows, add a `CLOUDFLARE_API_TOKEN` repository secret. PostgreSQL and MySQL apps also need `DATABASE_URL`.
 
 Void platforms with GitHub Actions support use short-lived OIDC credentials. Authorize the repository with `void github connect <project> --repo <owner/repo> --executor github_actions`. Core self-hosted platforms do not support that integration. See [Deployment](../../guide/deployment.md#github).
+
+### vinext starter {#vinext-starter}
+
+Choose vinext to build with the Next.js App Router API on Vite. vinext support is experimental. The starter uses vinext's `app/` routes in place of Void Pages, server routes and typed routes, and adds `voidPlugin()` before `vinext()` in `vite.config.ts`:
+
+```sh
+npm create void@latest my-app -- --framework vinext --starter sqlite --deploy none
+```
+
+With `--starter sqlite`, `app/page.tsx` is a server component that reads messages from D1 with `void/db`. Its form calls the server action in `app/actions.ts`. The starter also includes `app/api/hello/route.ts`, `db/schema.ts`, a seed file and the first migration. Run `npm run dev`, add a message, and see it listed from the database.
+
+With `--starter static`, you get one App Router page without a database. The vinext starter doesn’t offer PostgreSQL or MySQL. See [Meta-Frameworks](../../integrations/frameworks/overview.md) for the Void features that work in vinext apps.
 
 ## `void prepare` {#void-prepare}
 

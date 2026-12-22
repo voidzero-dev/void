@@ -255,8 +255,6 @@ export function createPagesStarterTemplate(options: {
 }
 
 function getViteConfig(framework: ScaffoldFramework, config: ScaffoldFrameworkConfig): string {
-  const imports = `import cloudflare from "@cloudflare/oxlint-config/vite-plus";
-import { defineConfig } from "vite-plus";`;
   const frameworkLintOverrides = {
     react: [],
     vue: [{ files: ['**/*.vue'], rules: { 'no-undef': 'off' } }],
@@ -273,10 +271,40 @@ import { defineConfig } from "vite-plus";`;
       },
     ],
   }[framework];
-  const overrides = frameworkLintOverrides.length
-    ? `    overrides: ${indent(JSON.stringify(frameworkLintOverrides, null, 2), 4).trimStart()},\n`
+  const imports = `import { voidPlugin } from "void";
+import { ${config.adapterImport} } from "${config.adapterPlugin}";`;
+  if (framework === 'react') {
+    return renderStarterViteConfig({
+      imports,
+      plugins: `[
+    voidPlugin(),
+    ${config.adapterImport}({ react: { compiler: true } }),
+  ]`,
+    });
+  }
+  return renderStarterViteConfig({
+    imports,
+    plugins: `[voidPlugin(), ${config.adapterImport}()]`,
+    lintOverrides: frameworkLintOverrides,
+  });
+}
+
+/** A starter's Vite+ config: Cloudflare's lint rules, formatter ignores, and `plugins`. */
+export function renderStarterViteConfig(options: {
+  imports: string;
+  plugins: string;
+  lintOverrides?: Array<unknown>;
+}): string {
+  const { imports, plugins, lintOverrides = [] } = options;
+  const overrides = lintOverrides.length
+    ? `    overrides: ${indent(JSON.stringify(lintOverrides, null, 2), 4).trimStart()},\n`
     : '';
-  const lint = `  lint: {
+  return `import cloudflare from "@cloudflare/oxlint-config/vite-plus";
+import { defineConfig } from "vite-plus";
+${imports}
+
+export default defineConfig({
+  lint: {
     options: { typeAware: true, typeCheck: true },
     extends: [cloudflare],
     env: cloudflare.env,
@@ -291,27 +319,7 @@ ${overrides}  },
   fmt: {
     ignorePatterns: ["db/migrations/meta/**"],
   },
-`;
-  if (framework === 'react') {
-    return `${imports}
-import { voidPlugin } from "void";
-import { ${config.adapterImport} } from "${config.adapterPlugin}";
-
-export default defineConfig({
-${lint}  plugins: [
-    voidPlugin(),
-    ${config.adapterImport}({ react: { compiler: true } }),
-  ],
-});
-`;
-  }
-
-  return `${imports}
-import { voidPlugin } from "void";
-import { ${config.adapterImport} } from "${config.adapterPlugin}";
-
-export default defineConfig({
-${lint}  plugins: [voidPlugin(), ${config.adapterImport}()],
+  plugins: ${plugins},
 });
 `;
 }

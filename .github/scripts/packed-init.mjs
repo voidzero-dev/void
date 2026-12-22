@@ -147,7 +147,7 @@ async function initializePackedProject(directory, framework, manager, version) {
     prompts: [
       { text: 'Initialize a git repository?', response: '\r' },
       {
-        text: 'Choose a Pages framework to scaffold:',
+        text: 'Choose a framework to scaffold:',
         response: '\u001b[B'.repeat(frameworks.indexOf(framework)) + '\r',
       },
       { text: 'Choose a Pages starter:', response: '\r' },
