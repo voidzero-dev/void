@@ -1,5 +1,6 @@
 import { defer, errorBoundary, view } from 'react-fate';
 import type {
+  AdminFateClient,
   AdminUsersPage,
   AdminProjectsPage,
   AdminDeploymentsPage,
@@ -380,3 +381,33 @@ export const projectSuggestionsRequest = (path: string) =>
   ({ projectsPage: { view: ProjectSuggestionsView, args: { path } } }) as const;
 export const deploymentSuggestionsRequest = (path: string) =>
   ({ deploymentsPage: { view: DeploymentSuggestionsView, args: { path } } }) as const;
+
+export async function loadSuggestions(
+  fate: Pick<AdminFateClient, 'retain' | 'request' | 'readView'>,
+  kind: 'users' | 'projects' | 'deployments',
+  path: string,
+) {
+  const request = {
+    users: userSuggestionsRequest,
+    projects: projectSuggestionsRequest,
+    deployments: deploymentSuggestionsRequest,
+  }[kind](path);
+  // A new query per keystroke should never crowd recent pages out of the navigation cache.
+  const retained = fate.retain(request, { retention: 'mounted' });
+  try {
+    const result = await fate.request(request, { mode: 'network-only' });
+    if ('usersPage' in result && result.usersPage) {
+      return (await fate.readView(UserSuggestionsView, result.usersPage)).data.suggestions;
+    }
+    if ('projectsPage' in result && result.projectsPage) {
+      return (await fate.readView(ProjectSuggestionsView, result.projectsPage)).data.suggestions;
+    }
+    if ('deploymentsPage' in result && result.deploymentsPage) {
+      return (await fate.readView(DeploymentSuggestionsView, result.deploymentsPage)).data
+        .suggestions;
+    }
+    return [];
+  } finally {
+    retained.dispose();
+  }
+}

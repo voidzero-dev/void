@@ -787,7 +787,7 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
       context,
       400,
       'worker_required',
-      'Custom Durable Objects require a Worker deployment.',
+      'Durable Objects require a Worker deployment.',
     );
   }
   const workerFilesProblem = workerFilesError(
@@ -910,8 +910,8 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
   let recoveredSecurityScan: SecurityScanEnqueued | null = null;
   let recoveredDeploymentId: string | null = null;
   let replacedDeploymentId: string | null = null;
-  // A takeover of an abandoned cutover in a project with custom Durable
-  // Objects is claimed in one admission transaction, its hosts move outside
+  // A takeover of an abandoned cutover in a project with Durable Objects
+  // is claimed in one admission transaction, its hosts move outside
   // the lock, and the next transaction finishes it.
   let takeover: AdmissionTakeover | undefined;
   // Whether this admission is the takeover's last try to find its hosts in

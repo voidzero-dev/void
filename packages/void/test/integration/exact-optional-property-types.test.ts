@@ -3,8 +3,8 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { toSlash } from 'pathslash';
-import { API, SignatureKind, SymbolFlags, TypeFlags } from 'typescript/unstable/sync';
-import type { Checker, Type } from 'typescript/unstable/sync';
+import { API, SignatureKind, SymbolFlags, TypeFlags } from 'typescript/sync';
+import type { Checker, Type } from 'typescript/sync';
 import { expect, it } from 'vite-plus/test';
 import { spawnAsync } from '../../../../test/child-process.ts';
 import { generateRouteTypes } from '../../src/codegen/route-types.ts';
@@ -293,7 +293,7 @@ async function walkPublicInputs(
   const api = new API({ cwd: root });
   try {
     const project = api
-      .updateSnapshot({ openProject: join(root, 'tsconfig.json') })
+      .createSnapshot({ openProjects: [join(root, 'tsconfig.json')] })
       .getProjects()[0];
     if (!project) {
       throw new Error('The TypeScript API opened no project.');

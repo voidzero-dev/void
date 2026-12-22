@@ -6,6 +6,7 @@ const { effects, states, fate } = vi.hoisted(() => ({
   effects: [] as Array<() => (() => void) | void>,
   states: [] as Array<{ value: unknown }>,
   fate: {
+    retain: vi.fn(() => ({ dispose: vi.fn() })),
     request: vi.fn<(request: { id: string; since: number }) => Promise<unknown>>(),
     readView: vi.fn(),
   },
@@ -42,6 +43,7 @@ beforeEach(() => {
   vi.setSystemTime(0);
   effects.length = 0;
   states.length = 0;
+  fate.retain.mockClear();
   fate.request.mockReset().mockResolvedValue({ buildLogs: {} });
   fate.readView.mockReset();
 });
@@ -72,6 +74,10 @@ it('follows an initially terminal build until its delayed final tail is captured
   await vi.advanceTimersByTimeAsync(2000);
 
   expect(fate.request.mock.calls.map(([request]) => request.since)).toEqual([0, 2]);
+  expect(fate.retain).toHaveBeenCalledTimes(2);
+  for (const handle of fate.retain.mock.results) {
+    expect(handle.value.dispose).toHaveBeenCalledOnce();
+  }
   expect(states[0]?.value).toEqual([{ seq: 3, line: 'final tail', stream: 'stdout' }]);
   expect(states[1]?.value).toBeNull();
   await vi.advanceTimersByTimeAsync(6000);

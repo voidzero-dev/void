@@ -61,7 +61,7 @@ import {
 } from '../zero-trust/routing.ts';
 import { approvedSegmentContentCheck, verifyApprovedAssets } from './approved-assets.ts';
 import { recoverFailedDeployment } from './compensate.ts';
-import { enrichWebSocketManifest, enrichLiveManifest } from './durable-bindings.ts';
+import { hostRoomAndLiveClasses } from './durable-bindings.ts';
 import {
   PROJECT_DELETING_ERROR_MESSAGE,
   SUPERSEDED_BUILD_ERROR_MESSAGE,
@@ -565,7 +565,7 @@ export async function runDeploymentPipeline(input: {
       markPhase('manifest_validate');
 
       const previousManifest = readPreviousDeployManifest(currentLiveDeployment?.manifest);
-      manifest = enrichLiveManifest(enrichWebSocketManifest(incomingManifest));
+      manifest = hostRoomAndLiveClasses(incomingManifest);
       if (manifest.sandbox) {
         manifest = { ...manifest, sandbox: { ...manifest.sandbox, runtime: { protocol: 2 } } };
       }

@@ -1,3 +1,4 @@
+import { manifestBindingNames } from '@void/deploy-core';
 import { describe, it, expect } from 'vite-plus/test';
 import type { Db } from '../../src/db.ts';
 import { provisionBindings } from '../../src/provisioning/provision.ts';
@@ -138,4 +139,25 @@ it('pins managed email to its deployment identity and reserves that binding', as
       { projectSlug: 'my-app', proxyToken: 'test-proxy-token' },
     ),
   ).rejects.toThrow('deployment identity');
+});
+
+it('lists every application binding a deploy provisions', async () => {
+  const manifest: DeployManifest = {
+    version: 10,
+    bindings: { browser: 'BROWSER', images: 'IMAGES', workersAi: 'MODELS' },
+  };
+  const provisioned = await provisionBindings(
+    stubDb,
+    'test-account',
+    'test-token',
+    'proj_abc123',
+    manifest,
+    'void-proxy',
+    { projectSlug: 'my-app', proxyToken: 'test-proxy-token' },
+  );
+  const names = manifestBindingNames(manifest);
+  expect(
+    provisioned.filter(({ name }) => !names.has(name) && !isReservedBindingName(name)),
+  ).toEqual([]);
+  expect([...names].sort()).toEqual(['BROWSER', 'IMAGES', 'MODELS']);
 });
