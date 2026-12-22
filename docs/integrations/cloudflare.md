@@ -108,7 +108,9 @@ export default defineConfig({
 });
 ```
 
-Copy your existing Worker settings into `cloudflare`, including bindings, routes, schedules and the full Durable Object migration history. For an existing Worker, explicitly set `routes`, `workers_dev` and `preview_urls` to their current values so Void can preserve traffic on the first deploy. Use `routes: []` if the Worker has no routes. Keep a single source of configuration. If you deploy containers, keep the step that supplies the image digest before deploying.
+Copy your existing Worker settings into `cloudflare`, including bindings, routes, schedules and the full Durable Object migration history. For an existing Worker, explicitly set `routes`, `workers_dev` and `preview_urls` to their current values so Void can preserve traffic on the first deploy. Use `routes: []` if the Worker has no routes. Keep a single source of configuration.
+
+If you supply a container image, keep the step that supplies its digest before deploying. If your own SQLite Durable Object starts a sandbox with Cloudflare's managed image, omit `images` from its `cloudflare.containers` entry. Set `scheduling_policy: 'durable_object'` and link the container through either `class_name` or the Durable Object's `exports` entry. Void includes the link in the build output without running Docker. Run `cf deploy --prebuilt` after building to provision a new sandbox before uploading individual versions.
 
 ```ts
 // vite.worker.ts

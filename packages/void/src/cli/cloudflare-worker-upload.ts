@@ -494,6 +494,7 @@ async function preflightContainerApplications(
   plans: ReadonlyArray<ContainerPlan>,
   liveBindings: ReadonlyArray<CloudflareBindingReply>,
   workerName: string,
+  deploy: boolean,
 ): Promise<void> {
   for (const plan of plans) {
     const namespaces = new Set<string>();
@@ -506,32 +507,28 @@ async function preflightContainerApplications(
       throw new Error(`Cloudflare Container ${plan.name} active namespace was ambiguous.`);
     }
     const [namespace] = namespaces;
-    if (namespace === undefined) {
-      if (Object.keys(plan.images).length === 0) {
-        throw new Error(
-          `Cloudflare Container ${plan.name} has no images and no verified existing namespace application.`,
+    if (namespace !== undefined) {
+      if (!/^[a-f0-9]{32}$/.test(namespace)) {
+        throw new Error('The active Container namespace ID was invalid.');
+      }
+      try {
+        const application = await api.request<CloudflareContainerApplicationReply>(
+          'GET',
+          containerApplicationPath(accountId, namespace),
         );
+        assertContainerApplicationIdentity(application, plan, namespace);
+        assertContainerApplicationSettings(application, plan);
+        continue;
+      } catch (cause) {
+        if (!(cause instanceof CloudflareApiError) || cause.status !== 404) {
+          throw cause;
+        }
       }
-      continue;
     }
-    if (!/^[a-f0-9]{32}$/.test(namespace)) {
-      throw new Error('The active Container namespace ID was invalid.');
-    }
-    try {
-      const application = await api.request<CloudflareContainerApplicationReply>(
-        'GET',
-        containerApplicationPath(accountId, namespace),
+    if (!deploy && Object.keys(plan.images).length === 0) {
+      throw new Error(
+        `Cloudflare Container ${plan.name} has no named images. Run \`cf deploy --prebuilt\` to provision it before uploading versions.`,
       );
-      assertContainerApplicationIdentity(application, plan, namespace);
-      assertContainerApplicationSettings(application, plan);
-    } catch (cause) {
-      if (
-        !(cause instanceof CloudflareApiError) ||
-        cause.status !== 404 ||
-        Object.keys(plan.images).length === 0
-      ) {
-        throw cause;
-      }
     }
   }
 }
@@ -1253,7 +1250,7 @@ export async function uploadCloudflareWorkerVersion(
     ...worker.unsafeBindings,
   ]);
   await preflightWorkflowExports(api, accountId, workerName, worker.exports);
-  await preflightContainerApplications(api, accountId, plans, inherited.source, workerName);
+  await preflightContainerApplications(api, accountId, plans, inherited.source, workerName, deploy);
   const containers = await prepareContainerMetadata(
     api,
     accountId,

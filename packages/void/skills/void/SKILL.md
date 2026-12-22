@@ -24,6 +24,7 @@ Choose the relevant page under that docs root.
   polling or copying them. For a separate upstream stream per viewer with their own credentials,
   see `forwardLiveStream` in `guide/live.md`.
 - To keep an existing module Worker and its router on direct Cloudflare deploys, use `cloudflare.main` with no framework or Void backend. See `integrations/cloudflare.md`.
+  For a custom Durable Object using Cloudflare's managed sandbox image, keep its container link and omit `images`.
 - For named RPC entrypoints in a Void Worker, use `worker.exports.ts` as described in `integrations/cloudflare.md`.
 - For static files and Worker routing on Cloudflare, see `guide/edge/static-assets.md`.
   Void can serve copied public files directly. Use middleware or a route when server code must run.

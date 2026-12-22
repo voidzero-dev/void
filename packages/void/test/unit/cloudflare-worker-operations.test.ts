@@ -833,6 +833,60 @@ it.each([
   expect(cloudflareContainerRegistry(apiBaseUrl, env)).toBe(registry);
 });
 
+it('provisions a sandbox without named images only on a full deploy', async () => {
+  const container = { name: 'sandbox', class_name: 'Sandbox' };
+  const binding = { name: 'SANDBOX', class_name: 'Sandbox' };
+  const prepared = await output({
+    durable_objects: { bindings: [binding] },
+    migrations: [{ tag: 'v1', new_sqlite_classes: ['Sandbox'] }],
+    containers: [{ ...container, scheduling_policy: 'durable_object' }],
+  });
+  try {
+    const candidate = run(uploadRoute(), { type: 'versions.upload', ...target }, prepared);
+    expect((await candidate.result).stderr).toContain('cf deploy --prebuilt');
+    expect(candidate.requests.some(({ method }) => method === 'POST')).toBe(false);
+    const namespace = 'c'.repeat(32);
+    const bindings = [{ ...binding, type: 'durable_object_namespace', namespace_id: namespace }];
+    let application: Record<string, unknown> | undefined;
+    const route = (request: FakeCloudflareRequest) => {
+      const { method, path, json } = request;
+      if (path === `${SCRIPTS}/versions/${UPLOADED}`) {
+        return {
+          id: UPLOADED,
+          resources: {
+            bindings,
+            script_runtime: { containers: [container] },
+          },
+        };
+      }
+      if (path.endsWith(`/containers/applications/${namespace}`)) {
+        return application ?? cloudflareApiFailure(404, 1000, 'not found');
+      }
+      if (method === 'POST' && path.endsWith('/containers/applications')) {
+        application = { ...(json as object), id: namespace };
+        return application;
+      }
+      return uploadRoute({ settings: bindings })(request);
+    };
+    const { result, requests } = run(route, { type: 'worker.deploy', ...target }, prepared);
+    expect(await result).toMatchObject({ status: 0, stderr: '' });
+    expect(uploadBody(requests).body.containers).toEqual([container]);
+    expect(application).toEqual({
+      id: namespace,
+      name: 'sandbox',
+      scheduling_policy: 'durable_object',
+      durable_objects: { namespace_id: namespace },
+    });
+    const next = run(route, { type: 'versions.upload', ...target }, prepared);
+    expect(await next.result).toMatchObject({ status: 0, stderr: '' });
+    expect(next.requests.filter(({ method }) => method === 'POST').map(({ path }) => path)).toEqual(
+      [`${WORKERS}/versions`],
+    );
+  } finally {
+    await prepared.dispose();
+  }
+});
+
 // The Docker stand-in is an executable script, which Windows does not launch by path.
 describe.skipIf(process.platform === 'win32')('Containers', () => {
   it('pushes a local image with docker push to the account registry, then prepares it', async () => {
