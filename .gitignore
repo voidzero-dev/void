@@ -6,6 +6,9 @@ dist
 .DS_Store
 .wrangler
 .cloudflare
+!/.cloudflare/
+/.cloudflare/*
+!/.cloudflare/ci/
 .void-wrangler.jsonc
 .env
 .claude
