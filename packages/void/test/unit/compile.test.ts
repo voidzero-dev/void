@@ -214,14 +214,14 @@ describe('compileRouteTable', () => {
     );
   });
 
-  it('exports tombstones for removed websocket Durable Object classes', () => {
-    const code = compile({ webSocketTombstones: ['RemovedChatWs'] });
+  it('exports tombstones for removed Durable Object classes', () => {
+    const code = compile({ durableObjectTombstones: ['RemovedChatWs'] });
 
-    expect(code).toContain('createWebSocketTombstoneDurableObject');
+    expect(code).toContain('createTombstoneDurableObject');
     expect(code).toContain(
-      'export const RemovedChatWs = __createWebSocketTombstoneDurableObject("RemovedChatWs")',
+      'export const RemovedChatWs = __createTombstoneDurableObject("RemovedChatWs")',
     );
-    expect(compileWorkerEntry({ webSocketClasses: ['RemovedChatWs'] })).toContain(
+    expect(compileWorkerEntry({ durableObjectTombstones: ['RemovedChatWs'] })).toContain(
       'export { RemovedChatWs };',
     );
   });

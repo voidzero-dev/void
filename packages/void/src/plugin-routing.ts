@@ -132,8 +132,8 @@ type RoutingPluginOptions = {
     name?: string;
   }>;
   workflows?: ApplicationAnalysis['workflows'];
-  /** Data-preserving exports for removed WebSocket Durable Object routes. */
-  websocketTombstones?: Array<string>;
+  /** Data-preserving exports for removed WebSocket routes and `durable-objects/` definitions. */
+  durableObjectTombstones?: Array<string>;
   onDevAssetRoutingPolicyChange?: (policy: AssetRoutingPolicy) => boolean;
 };
 
@@ -354,7 +354,7 @@ export function routingPlugin(
     webSocketRuntimePath: resolveFile('#self/runtime/ws-server'),
     liveRuntimePath: resolveFile('#self/runtime/live-server'),
     hasLive: options.live !== undefined,
-    webSocketTombstones: options.websocketTombstones,
+    durableObjectTombstones: options.durableObjectTombstones,
     reactRefresh: false,
     dev: false,
     devTriggerToken: options.devTriggerToken,
@@ -800,10 +800,8 @@ export function routingPlugin(
         workerExports: paths.workerExports,
         remote,
         assetsDir: resolvedConfig?.build.assetsDir,
-        webSocketClasses: [
-          ...websockets.map((route) => route.className),
-          ...(options.websocketTombstones ?? []),
-        ],
+        webSocketClasses: websockets.map((route) => route.className),
+        durableObjectTombstones: options.durableObjectTombstones,
         runtimeEnvPath: compileOptions.runtimeEnvPath,
         runtimeEmailPath,
         envSchemaModule: getEnvSchemaModule(),
@@ -840,7 +838,7 @@ export function routingPlugin(
     const initialEntry = compileWorkerEntry({
       versionMetadataBinding: options.getVersionMetadataBinding?.(),
       remote,
-      webSocketClasses: options.websocketTombstones,
+      durableObjectTombstones: options.durableObjectTombstones,
       workerExports: paths.workerExports,
       runtimeEnvPath: compileOptions.runtimeEnvPath,
       runtimeEmailPath,

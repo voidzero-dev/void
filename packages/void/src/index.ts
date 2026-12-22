@@ -16,9 +16,10 @@ import { mergeRoutingRules } from './cli/headers.ts';
 import { usesWorkerEntry } from './cli/preset.ts';
 import { readDeploymentPlatform } from './cli/project.ts';
 import {
+  DEFAULT_LIVE_CLASS,
   normalizeWranglerCompatibilityFlags,
   readWranglerCompat,
-  readWranglerWebSocketTombstones,
+  readWranglerDurableObjectTombstones,
   readExistingLiveBindingConfig,
   resolveAppLiveBindingConfig,
   syncWranglerDurableObjects,
@@ -368,14 +369,12 @@ export function voidPlugin(options?: {
     }
     reservedResources.push({ bindingName, className, source: `'${filePath}'` });
   }
-  let websocketTombstones: Array<string> = [];
+  const productionWebSocketRoutes = websocketRoutes.filter((route) =>
+    isRouteEnabledForEnvironment(route, 'prod'),
+  );
   if (!isNodeTarget(config.target)) {
     syncWranglerDurableObjects(root, durableObjects);
-    const productionWebSocketRoutes = websocketRoutes.filter((route) =>
-      isRouteEnabledForEnvironment(route, 'prod'),
-    );
     syncWranglerWebSockets(root, productionWebSocketRoutes);
-    websocketTombstones = readWranglerWebSocketTombstones(root, productionWebSocketRoutes);
   }
   const existingLiveConfig = !isNodeTarget(config.target)
     ? readExistingLiveBindingConfig(root)
@@ -390,6 +389,15 @@ export function voidPlugin(options?: {
       : existingLiveConfig
     : undefined;
   const shouldEmitLive = () => bindings.needsLive || existingLiveConfig !== undefined;
+  const durableObjectTombstones = isNodeTarget(config.target)
+    ? []
+    : readWranglerDurableObjectTombstones(root, [
+        ...productionWebSocketRoutes,
+        ...durableObjects,
+        ...(sandboxConfig ? [sandboxConfig] : []),
+        // The route module always exports the live class under its default name.
+        ...(liveConfig ? [liveConfig, { className: DEFAULT_LIVE_CLASS }] : []),
+      ]);
 
   // Class B/C: the framework's own adapter handles the CF worker build and dev
   // server. Void adds only its supporting plugins (see `createFrameworkPlugins`).
@@ -1278,7 +1286,7 @@ export function voidPlugin(options?: {
     },
     durableObjects,
     workflows,
-    websocketTombstones,
+    durableObjectTombstones,
     onDevAssetRoutingPolicyChange: updateDevAssetRoutingPolicy,
   });
 

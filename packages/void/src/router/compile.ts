@@ -160,8 +160,8 @@ export type CompileOptions = {
   liveRuntimePath?: string;
   /** Whether the app uses void/live. */
   hasLive?: boolean;
-  /** Removed WebSocket classes retained to preserve Durable Object storage. */
-  webSocketTombstones?: Array<string>;
+  /** Removed WebSocket and `durable-objects/` classes retained to preserve their storage. */
+  durableObjectTombstones?: Array<string>;
   /** Cloudflare queue names chosen by `void deploy --platform cloudflare`. */
   cloudflareQueueNames?: CloudflareQueueNames;
   /** `csp` from void.config.ts. Unset mounts no CSP step, report route or nonce. */
@@ -317,11 +317,11 @@ export function compileRouteTable(
     }
   }
   if (
-    (webSockets.length > 0 || options.webSocketTombstones?.length) &&
+    (webSockets.length > 0 || options.durableObjectTombstones?.length) &&
     options.webSocketRuntimePath
   ) {
     lines.push(
-      `import { createWebSocketDurableObject as __createWebSocketDurableObject, createWebSocketTombstoneDurableObject as __createWebSocketTombstoneDurableObject, forwardWebSocketRequest as __forwardWebSocketRequest, __registerWebSocketRoutes } from ${JSON.stringify(options.webSocketRuntimePath)};`,
+      `import { createWebSocketDurableObject as __createWebSocketDurableObject, createTombstoneDurableObject as __createTombstoneDurableObject, forwardWebSocketRequest as __forwardWebSocketRequest, __registerWebSocketRoutes } from ${JSON.stringify(options.webSocketRuntimePath)};`,
     );
   }
   if (options.hasLive && options.liveRuntimePath) {
@@ -585,12 +585,12 @@ export function compileRouteTable(
     // Register after `key` is attached so getRoom() shares the client's addressing.
     lines.push('__registerWebSocketRoutes(__voidWebSocketRoutes);');
   }
-  for (const className of options.webSocketTombstones ?? []) {
+  for (const className of options.durableObjectTombstones ?? []) {
     lines.push(
-      `export const ${className} = __createWebSocketTombstoneDurableObject(${JSON.stringify(className)});`,
+      `export const ${className} = __createTombstoneDurableObject(${JSON.stringify(className)});`,
     );
   }
-  if (options.webSocketTombstones?.length) {
+  if (options.durableObjectTombstones?.length) {
     lines.push('');
   }
 
@@ -1385,6 +1385,8 @@ export interface WorkerEntryOptions {
   };
   assetsDir?: string;
   webSocketClasses?: Array<string>;
+  /** Removed Durable Object classes, exported unless `worker.exports.ts` provides them. */
+  durableObjectTombstones?: Array<string>;
   runtimeEnvPath?: string;
   /** Path to the `void/email` runtime used by the generated email handlers. */
   runtimeEmailPath?: string;
@@ -1467,6 +1469,7 @@ export function compileWorkerEntry(options: WorkerEntryOptions = {}): string {
     remote,
     assetsDir = 'assets',
     webSocketClasses = [],
+    durableObjectTombstones = [],
     runtimeEnvPath = 'void/_env',
     runtimeEmailPath = 'void/email',
     envSchemaModule,
@@ -1525,6 +1528,7 @@ export function compileWorkerEntry(options: WorkerEntryOptions = {}): string {
   // An explicit export shadows a star re-export in ESM. Reject collisions before
   // a user-supplied class silently disappears from the Worker.
   const file = options.workerExports;
+  const workerExportNames = new Set<string>();
   if (file) {
     const reserved = new Set([
       ...webSocketClasses,
@@ -1556,9 +1560,14 @@ export function compileWorkerEntry(options: WorkerEntryOptions = {}): string {
               '. Use a different name.',
           );
         }
+        workerExportNames.add(exportName.name);
       }
     }
   }
+  const routeClasses = [
+    ...webSocketClasses,
+    ...durableObjectTombstones.filter((className) => !workerExportNames.has(className)),
+  ];
   const workflowOptions = [
     isr && 'isrDeploymentId: __voidIsrDeploymentId',
     envSchemaModule && 'validateEnv: _validateEnvOnce',
@@ -1743,13 +1752,13 @@ ${envValidateCall}${remoteEnvSwap}${isrDeploymentStamp}  const userEnv = __filte
 
 `
     : '';
-  return `${sandboxImport}${entryImport}${liveRuntimeImport}import app, { scheduled, __voidCollectPrerenderPaths, __voidRenderStaticNotFound, __voidHandleInternalRoute, __voidDevAuth, __withRawEnv${queueImport}${emailImport}${webSocketClasses.length > 0 ? `, ${webSocketClasses.join(', ')}` : ''}${liveRouteImport} } from 'virtual:void-routes';
+  return `${sandboxImport}${entryImport}${liveRuntimeImport}import app, { scheduled, __voidCollectPrerenderPaths, __voidRenderStaticNotFound, __voidHandleInternalRoute, __voidDevAuth, __withRawEnv${queueImport}${emailImport}${routeClasses.length > 0 ? `, ${routeClasses.join(', ')}` : ''}${liveRouteImport} } from 'virtual:void-routes';
 ${workflowEntryImport}${runtimeEnvImport}${emailProxyImport}${envSchemaImport}${remoteImport}${isrImport}${filterBindingsHelper}${assetHelper}
 ${fetchDeclaration}
 ${scheduledHandler}
 ${emailHandler}
 ${emailReceiptHandler}
-${queueFunction}${webSocketClasses.map((name) => `export { ${name} };`).join('\n')}
+${queueFunction}${routeClasses.map((name) => `export { ${name} };`).join('\n')}
 ${liveExport}
 ${sandboxExport}
 ${resourceExports(durableObjects, 'durable-objects')}
