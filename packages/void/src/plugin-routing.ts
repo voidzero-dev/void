@@ -171,13 +171,18 @@ function isInDirectory(path: string, directory: string): boolean {
   return path === directory || path.startsWith(directory + '/');
 }
 
-function invalidateRouteModule(environment: DevEnvironment, structural: boolean): void {
+/**
+ * Makes the next request load the route table again.
+ *
+ * This also invalidates the Worker entry, which imports the table and which every request asks
+ * for. Don't send the Worker a `full-reload`: it evaluates every module again, dependencies
+ * included, while requests are still running. A page render that then imports its layout gets a
+ * second React, and fails with "Cannot read properties of null (reading 'useContext')".
+ */
+function invalidateRouteModule(environment: DevEnvironment): void {
   const module = environment.moduleGraph.getModuleById(VIRTUAL_ROUTES_ID);
   if (module) {
     environment.moduleGraph.invalidateModule(module);
-    if (structural) {
-      environment.hot.send({ type: 'full-reload' });
-    }
   }
 }
 
@@ -1316,7 +1321,7 @@ export function routingPlugin(
               !isDeepStrictEqual(previousDirectoryMiddleware, directoryMiddleware)
             ) {
               for (const environment of Object.values(devServer.environments)) {
-                invalidateRouteModule(environment, event !== 'change');
+                invalidateRouteModule(environment);
               }
             }
             // Keep the last good route table; the next change rescans.
@@ -1373,17 +1378,9 @@ export function routingPlugin(
             }
           }
 
-          // For structural changes (file add/remove), send full-reload to trigger
-          // a program reload so the workerd picks up new/removed routes.
-          // For content-only changes, module invalidation alone is sufficient —
-          // the workerd re-evaluates stale modules on the next request. Sending
-          // full-reload for content changes triggers an unnecessary program reload
-          // that can break React SSR (dual module instances).
-          const structural = event !== 'change';
-
           const pageManifestChanged =
             isInDirectory(normalizedPath, normalizedPagesDir) &&
-            (structural || normalizedPath.endsWith('.md'));
+            (event !== 'change' || normalizedPath.endsWith('.md'));
           for (const env of Object.values(devServer.environments)) {
             if (pageManifestChanged) {
               for (const id of PAGE_VIRTUAL_MODULE_IDS) {
@@ -1394,7 +1391,7 @@ export function routingPlugin(
               }
             }
             if (routeInputsChanged) {
-              invalidateRouteModule(env, structural);
+              invalidateRouteModule(env);
             }
           }
 
@@ -1443,11 +1440,7 @@ export function routingPlugin(
           }
           reloadFileRules();
           for (const env of Object.values(devServer.environments)) {
-            const mod = env.moduleGraph.getModuleById(VIRTUAL_ROUTES_ID);
-            if (mod) {
-              env.moduleGraph.invalidateModule(mod);
-              env.hot.send({ type: 'full-reload' });
-            }
+            invalidateRouteModule(env);
           }
         });
       }
