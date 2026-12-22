@@ -1,3 +1,6 @@
+import type { Context } from 'hono';
+import { contextResponseInit } from './context-response.ts';
+
 /**
  * Tracks responses created by convertReturnValue (as opposed to responses
  * explicitly constructed by user code). Used by handlePageGet to decide
@@ -17,8 +20,11 @@ export function isConvertedResponse(value: unknown): boolean {
  * - null/undefined → 204 No Content
  * - string → text/html
  * - object/array → JSON
+ *
+ * With `c`, a status and headers set with `c.status()` and `c.header()` apply, as they
+ * do to `c.json()`. null/undefined stay 204.
  */
-export function convertReturnValue(value: unknown): Response {
+export function convertReturnValue(value: unknown, c?: Context): Response {
   if (value instanceof Response) {
     return value;
   }
@@ -33,6 +39,14 @@ export function convertReturnValue(value: unknown): Response {
   } else {
     // object, array, number, boolean → JSON
     response = Response.json(value);
+  }
+  if (c) {
+    const { status, headers } = contextResponseInit(c);
+    response.headers.forEach((headerValue, name) => headers.set(name, headerValue));
+    response = new Response(response.body, {
+      status: response.status === 204 ? 204 : status,
+      headers,
+    });
   }
   convertedResponses.add(response);
   return response;
