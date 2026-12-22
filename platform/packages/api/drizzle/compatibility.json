@@ -201,6 +201,10 @@
     {
       "platformVersion": "1.18.0",
       "schemaDigest": "4dad066449d8998a69e8342b37dbda71c68513b2cda0eab3c2b5cd90ddbff648"
+    },
+    {
+      "platformVersion": "1.18.1",
+      "schemaDigest": "4dad066449d8998a69e8342b37dbda71c68513b2cda0eab3c2b5cd90ddbff648"
     }
   ]
 }
