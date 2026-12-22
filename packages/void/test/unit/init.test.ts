@@ -3020,6 +3020,25 @@ describe('isScaffoldableEmptyProject', () => {
     }
   });
 
+  it('writes the Node.js range next to a selection of another runtime', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-init-node-version-'));
+    try {
+      await writeFile(
+        join(root, 'package.json'),
+        JSON.stringify({ devEngines: { runtime: [{ name: 'bun', version: '^1.4.0' }] } }),
+      );
+      await runInitCommand(
+        root,
+        parseInitArgs(['--framework', 'react', '--starter', 'static', '--deploy', 'none']),
+      );
+
+      const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
+      expect(pkg.engines).toEqual({ node: NODE_ENGINES });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   // Vite+ uses the nearest folder that selects a version, so a new range in the app would replace it.
   it.each([
     ['app/package.json', JSON.stringify({ engines: { node: '>=26.12.0' } }), { node: '>=26.12.0' }],
@@ -3029,6 +3048,11 @@ describe('isScaffoldableEmptyProject', () => {
     [
       'package.json',
       JSON.stringify({ devEngines: { runtime: { name: 'node', version: '24.22.1' } } }),
+      undefined,
+    ],
+    [
+      'package.json',
+      JSON.stringify({ devEngines: { runtime: [{ name: 'node', version: '24.22.1' }] } }),
       undefined,
     ],
   ])('keeps the Node.js version that %s selects', async (file, content, engines) => {

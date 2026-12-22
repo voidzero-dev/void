@@ -2103,10 +2103,12 @@ export async function generateStarterMigration(
 function selectsNodeVersion(root: string): boolean {
   for (let dir = root; ; dir = dirname(dir)) {
     const pkg = readPackageJson(dir);
+    // The field also declares Bun or Deno, as one runtime or as a list.
+    const runtimes = [asRecord(pkg?.devEngines)?.runtime].flat().map(asRecord);
     if (
       existsSync(join(dir, '.node-version')) ||
       existsSync(join(dir, '.nvmrc')) ||
-      asRecord(pkg?.devEngines)?.runtime ||
+      runtimes.some((runtime) => runtime?.name === 'node' && runtime.version) ||
       asRecord(pkg?.engines)?.node
     ) {
       return true;
