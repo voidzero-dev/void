@@ -8,8 +8,8 @@ const PLATFORM = '@analogjs/platform';
 /** The Nitro module that gives the dev server the Cloudflare bindings, and types `cloudflareDev`. */
 const DEV_MODULE = 'nitro-cloudflare-dev';
 const CONFIG_PATH = './.void-wrangler.jsonc';
-/** Vite's `defineConfig`, and the ones of Vite+ and Vitest, which pass the app's options on. */
-const HELPERS = ['vite', 'vite-plus', 'vitest/config'];
+/** Vite's `defineConfig`, and the one of Vitest, which passes the app's options on. */
+const HELPERS = ['vite', 'vitest/config'];
 
 /** The config of the Analog guide, which the manual step shows. */
 export const ANALOG_CONFIG: string = `import analog from '${PLATFORM}';
@@ -31,38 +31,20 @@ export default defineConfig({
 });
 `;
 
-/** What an arrow function returns without a block of statements. */
-function returned(arrow: Node): Node | undefined {
-  const { body }: { body?: unknown } = arrow;
-  return body !== null && typeof body === 'object' && 'type' in body
-    ? unwrap(body as Node)
-    : undefined;
-}
-
-/**
- * The values of an option by key: none for an option that is absent, and `undefined` unless it is
- * an object literal with plain keys.
- */
+/** The values of an option by key, as `entries()` reads them: none for an option that is absent. */
 function keysOf(option: Node | undefined): Map<string, Node> | undefined {
   return option ? entries(option) : new Map<string, Node>();
 }
 
 /**
  * Add `voidPlugin()` to a Vite config, and the Cloudflare preset, `nitro-cloudflare-dev`,
- * `void/nitro` and the generated Cloudflare config to the Nitro options of its `analog()`. A
- * TypeScript config also gets the import that types `cloudflareDev`. The config is in the
- * standard form: `export default defineConfig(...)` with Vite's own helper, around an object with
- * plain keys or, as in a new Analog app, an arrow function that returns one. `plugins` is an array
- * with one `analog()` call, whose options, `i18n`, `nitro`, `nitro.rollupConfig` and
- * `nitro.cloudflareDev` are absent or object literals. `nitro.modules` is absent or an array, and
- * the preset is unset or the Cloudflare module one. The server is built into
- * `dist/analog/server/index.mjs` of the folder of the config, where Void deploys it from: no key
- * gives the app another root, another server entry or another Nitro config, and none turns the
- * server off or has Analog run a worker for each language, which only a Node.js server does.
+ * `void/nitro` and the generated Cloudflare config to the Nitro options of its `analog()`. The
+ * config is in the standard form: `export default defineConfig(...)` with Vite's own helper, around
+ * an object with plain keys or an arrow function that returns one. `plugins` is an array with one
+ * `analog()` call, and the options that init reads are absent or literals.
  *
- * Returns the code as it is when all of them are set up. Returns `undefined` for every other
- * form, where init cannot tell which preset, bindings or plugins the app runs with, so the caller
- * prints the manual step.
+ * Returns the code as it is when all of them are set up. Returns `undefined` for every other form,
+ * and for a server that Void does not deploy, so the caller prints the manual step.
  */
 export function patchAnalogConfig(filePath: string, code: string): string | undefined {
   const parsed = parseSync(filePath, code);
@@ -85,11 +67,10 @@ export function patchAnalogConfig(filePath: string, code: string): string | unde
   );
   const argument = unwrap(exported?.arguments?.[0]);
   // A new Analog app returns its config from a function: `defineConfig(({ mode }) => ({ ... }))`.
-  const config = argument?.type === 'ArrowFunctionExpression' ? returned(argument) : argument;
-  const keys = entries(config);
+  const arrow = argument?.type === 'ArrowFunctionExpression';
+  const keys = entries(arrow ? unwrap(argument.body as Node | undefined) : argument);
   const plugins = keys?.get('plugins');
   if (
-    !config ||
     !keys ||
     // Another module's `defineConfig` can change the config that it gets.
     !HELPERS.some((source) => calls(exported, local(source, 'defineConfig'))) ||
@@ -177,19 +158,17 @@ export function patchAnalogConfig(filePath: string, code: string): string | unde
     prepend(ms, code, nitro, addedOptions);
   } else if (addedOptions.length > 0) {
     // The new block has a line for each option, indented as the config indents its keys.
-    const firstKey = config.properties?.[0];
-    const unit =
-      firstKey && /[\r\n]/.test(code[config.start + 1]) ? lineIndent(code, firstKey.start) : '  ';
-    const block = (indent: string) =>
-      `nitro: {\n${addedOptions.map((entry) => `${indent}${unit}${entry},\n`).join('')}${indent}}`;
-    const indent = lineIndent(code, analog.start);
-    const first = options?.properties?.[0];
-    if (!options) {
-      ms.appendLeft(analog.end - 1, `{\n${indent}${unit}${block(indent + unit)},\n${indent}}`);
-    } else if (first && /[\r\n]/.test(code[options.start + 1])) {
-      prepend(ms, code, options, [block(lineIndent(code, first.start))]);
+    const unit = lineIndent(code, plugins.start) || '  ';
+    const block = (lines: Array<string>, indent: string) =>
+      `{\n${lines.map((line) => `${indent}${unit}${line},\n`).join('')}${indent}}`;
+    const indent = lineIndent(code, (options?.properties?.[0] ?? analog).start);
+    if (options) {
+      prepend(ms, code, options, [`nitro: ${block(addedOptions, indent)}`]);
     } else {
-      prepend(ms, code, options, [block(indent)]);
+      ms.appendLeft(
+        analog.end - 1,
+        block([`nitro: ${block(addedOptions, indent + unit)}`], indent),
+      );
     }
   }
 

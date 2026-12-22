@@ -11,17 +11,17 @@ Use Analog 2.4 or a later 2.x release with Vite 8.4.2 or a later 8.x release. Th
 
 ## Setup
 
-In an existing Analog app, [`void init`](../../reference/cli/setup.md#void-init) does steps 2 to 4 for you. It edits a Vite config in the standard form: `export default defineConfig(...)` with the helper of Vite, Vite+ or Vitest, around the config object or an arrow function that returns it, as in a new Analog app. Its `plugins` is an array with one `analog()` call, where the options and `nitro` are unset or objects, `nitro.preset` is unset or `cloudflare-module`, and `nitro.modules` is unset or an array.
+In an existing Analog app, [`void init`](../../reference/cli/setup.md#void-init) does steps 2 to 4 for you. It edits a Vite config in the standard form: `export default defineConfig(...)` with the helper of Vite or Vitest, around the config object or an arrow function that returns it, as in a new Analog app. Its `plugins` is an array with one `analog()` call, where the options and `nitro` are unset or objects, `nitro.preset` is unset or `cloudflare-module`, and `nitro.modules` is unset or an array.
 
 For any other config, and for an app without a config file, init prints the config of step 3 for you to apply. It does the same when it cannot tell that this config alone sets the app up for Cloudflare:
 
 - The config has another root (`root`, or `workspaceRoot` in `analog()`), or builds no server or builds it elsewhere: `static` in `analog()`, `static`, `rootDir`, `output`, `entry` or `extends` in `nitro`, or `input` or `output` in `nitro.rollupConfig`.
 - The config sets `i18n.loader` or `i18n.workers`, and `workers` is not `false`. Analog then keeps the languages of your visitors apart in workers, which it builds for a Node.js server only.
-- Nitro has options outside the Vite config: `nitro.config.*` or `.nitrorc` in the project root, or `nitro.*` in its `.config` folder.
-- A script passes Vite a directory or `--config`, or sets `BUILD_PRESET`, `NITRO_PRESET` or `SERVER_PRESET`.
-- The Analog release is not 2.4 or a later 2.x, the app’s Vite is neither the one of Vite+ nor a Vite 8 release that Void supports, its Wrangler is not Wrangler 4, or its `nitro-cloudflare-dev` is not a 0.2.x release. Init reads a version or a caret range in package.json, and prints the step for another range, a tag such as `latest` or a catalog entry. It also checks the packages that you have installed, so run your install first if you have changed package.json.
+- Nitro has options in a file of its own, `nitro.config.*` or `.nitrorc`.
+- A script passes `--config` to Vite, directly or through `vp`, or sets a variable that builds the app for another platform: `BUILD_PRESET`, `NITRO_PRESET`, `SERVER_PRESET`, `VERCEL`, `NETLIFY`, `CF_PAGES` or `NG_BUILD_LOGS_JSON`.
+- The Analog release is not 2.4 or a later 2.x, or the app’s Vite is not Vite 8, its Wrangler not Wrangler 4, or its `nitro-cloudflare-dev` not a 0.2.x release. If package.json asks for an exact Vite, it has to be 8.4.2 or later, because npm does not install Void next to an older one. Init reads a version or a caret range in package.json, and prints the step for another range, a tag such as `latest`, a catalog entry or an alias such as the one of Vite+. It also checks the releases that you have installed, so run your install first if you have changed package.json.
 
-Init does not evaluate your Vite config, and does not read `angular.json` or `project.json`, where the Angular CLI and Nx can name another config or root. Check that they name the config that init edits, and that your app gets `voidPlugin()` once.
+Init does not evaluate your Vite config, and does not follow a directory that a script passes to Vite. It also does not read `angular.json` and `project.json`, which can name another config or root, Nitro options in the `.config` folder, or `overrides` and `resolutions`. Check that these do not override the Cloudflare setup, and that your app gets `voidPlugin()` once. If you override one of the packages above, ask for the same release in package.json: npm stops with `EOVERRIDE` if the two differ.
 
 ### 1. Create a new project
 

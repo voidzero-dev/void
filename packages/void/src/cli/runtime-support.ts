@@ -80,19 +80,10 @@ function parseRange(range: string): Array<Clause> {
   });
 }
 
-/**
- * Whether `version` is before the end of a caret range from `floor`, as npm reads one: the
- * leftmost part of `floor` that is not zero stays, so `^0.2.1` ends before 0.3.0.
- */
-function withinCaret(version: Version, floor: Version): boolean {
-  const kept = floor[0] > 0 ? 1 : floor[1] > 0 ? 2 : 3;
-  return version.slice(0, kept).every((part, index) => part === floor[index]);
-}
-
 export function satisfiesRange(version: Version, range: string): boolean {
   return parseRange(range).some(
     ({ caret, version: floor }) =>
-      compareVersions(version, floor) >= 0 && (!caret || withinCaret(version, floor)),
+      compareVersions(version, floor) >= 0 && (!caret || version[0] === floor[0]),
   );
 }
 

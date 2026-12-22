@@ -34,8 +34,8 @@ it('builds the Analog Worker from the config that void init sets up', async () =
     );
   };
   try {
-    // The config of a new app, which asks for Analog with a caret range and has neither the
-    // Nitro module for the bindings nor Wrangler yet.
+    // The config of a new app, which asks for Analog and Vite with a caret range and has neither
+    // the Nitro module for the bindings nor Wrangler yet.
     await writeFile(
       join(root, 'vite.config.ts'),
       "import { defineConfig } from 'vite';\nimport analog from '@analogjs/platform';\n\n" +
@@ -43,24 +43,16 @@ it('builds the Analog Worker from the config that void init sets up', async () =
     );
     const read = async (file: string) =>
       JSON.parse(await readFile(join(root, file), 'utf8')) as Record<string, unknown>;
+    const range = async (name: string) =>
+      `^${String((await read(`node_modules/${name}/package.json`)).version)}`;
     const manifest = await read('package.json');
-    const analog = String((await read('node_modules/@analogjs/platform/package.json')).version);
-    const devDependencies = Object.fromEntries(
-      Object.entries(manifest.devDependencies as object).filter(
-        ([name]) => name !== 'nitro-cloudflare-dev' && name !== 'wrangler',
-      ),
-    );
-    await writeFile(
-      join(root, 'package.json'),
-      JSON.stringify(
-        {
-          ...manifest,
-          devDependencies: { ...devDependencies, '@analogjs/platform': `^${analog}` },
-        },
-        null,
-        2,
-      ),
-    );
+    Object.assign(manifest.devDependencies as object, {
+      '@analogjs/platform': await range('@analogjs/platform'),
+      vite: await range('vite'),
+      'nitro-cloudflare-dev': undefined,
+      wrangler: undefined,
+    });
+    await writeFile(join(root, 'package.json'), JSON.stringify(manifest, null, 2));
     const setup = await init();
     expect(setup[0].match(/voidPlugin\(\)/g)).toHaveLength(1);
     expect(setup[1]).toContain('"nitro-cloudflare-dev": "^');

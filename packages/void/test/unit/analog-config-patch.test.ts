@@ -162,12 +162,7 @@ it('leaves the config of the guide as it is', () => {
 });
 
 it.each([
-  ['the helper of Vite+', config('analog()').replace("'vite'", "'vite-plus'")],
   ['the helper of Vitest', config('analog()').replace("'vite'", "'vitest/config'")],
-  [
-    'an async function',
-    config('analog()').replace('({ plugins', '(async () => ({ plugins').replace(' });', ' }));'),
-  ],
   ['a type cast on the plugin', config('analog() as Plugin')],
   ['a type cast on voidPlugin()', config('voidPlugin() as Plugin, analog()', '', PLUGIN)],
   [
@@ -237,10 +232,6 @@ it.each([
   [
     'a loader, which turns on locale workers',
     config("analog({ i18n: { locales: ['en', 'fr'], loader: './src/i18n.ts' } })"),
-  ],
-  [
-    'locale workers from the environment',
-    config('analog({ i18n: { workers: process.env.WORKERS !== undefined } })'),
   ],
   ['locale options in a variable', config('analog({ i18n })', '', 'const i18n = {};\n')],
   ['another preset', config("analog({ nitro: { preset: 'vercel' } })")],
