@@ -6365,6 +6365,33 @@ describe('action() with navigate: false', () => {
     fetch.mockResolvedValueOnce(pageJson({ component: 'home', props: {}, errors: null, url: '/' }));
     expect(await save()).toEqual({ ok: true, pageData: undefined });
   });
+
+  it.each([303, 307, 308])('does not follow a %i redirect', async (status) => {
+    const { fetch, save } = await setup();
+    fetch.mockResolvedValueOnce(
+      new Response(null, {
+        headers: { 'X-VoidPages-Redirect': String(status), Location: '/items/1' },
+      }),
+    );
+    fetch.mockResolvedValue(new Response('Down', { status: 503 }));
+
+    expect(await save({ names: 'Ada' })).toEqual({ ok: true, pageData: undefined });
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  it('does not let the browser follow a plain HTTP redirect', async () => {
+    const { fetch, save } = await setup();
+    const redirect = Object.defineProperties(new Response(null), {
+      type: { value: 'opaqueredirect' },
+      status: { value: 0 },
+      ok: { value: false },
+    });
+    fetch.mockResolvedValueOnce(redirect);
+
+    expect(await save({ names: 'Ada' })).toEqual({ ok: true, pageData: undefined });
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(fetch.mock.calls[0][1].redirect).toBe('manual');
+  });
 });
 
 /** The people page's response for `url`, with the params the server matched. */

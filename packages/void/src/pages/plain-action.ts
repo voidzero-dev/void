@@ -1,6 +1,11 @@
 /// <reference lib="dom" />
 
-import { isPageActionResult, PAGE_ACTION_RESULT_HEADER, PAGES_PROTOCOL_VERSION } from '@void/edge';
+import {
+  isPageActionResult,
+  PAGE_ACTION_RESULT_HEADER,
+  PAGES_PROTOCOL_VERSION,
+  VoidHeader,
+} from '@void/edge';
 import { parse } from 'devalue';
 import { isPlainObject } from '../shared/plain-object.ts';
 import { pageActionTargetId, PRESERVED_QUERY_HEADER, withPageQuery } from './action-key.ts';
@@ -21,7 +26,8 @@ import { decodePageData } from './serialize.ts';
  * and the URL, history, scroll position and rendered page stay as they are. The reply is
  * read like the router reads it, so a `reload: false` action gives its `result` and
  * validation errors come back as an error. A page, a redirect or a stream the action
- * answers with is dropped: the caller asked not to navigate.
+ * answers with is dropped: the caller asked not to navigate. A redirect is never followed,
+ * because a 307 or 308 would send the mutation again.
  */
 export async function submitPlainAction<TResult = unknown>(
   url: string,
@@ -30,15 +36,15 @@ export async function submitPlainAction<TResult = unknown>(
   const page = withPageQuery(url, window.location);
   const target = new URL(page.url, window.location.origin);
   const headers: PagesFetchOptions['headers'] = {
-    'X-VoidPages': 'true',
-    'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
+    [VoidHeader.Pages.name]: 'true',
+    [VoidHeader.PagesVersion.name]: PAGES_PROTOCOL_VERSION,
     Accept: 'application/json',
     [PAGE_ACTION_RESULT_HEADER]: pageActionTargetId(target),
   };
   if (page.preserved) {
     headers[PRESERVED_QUERY_HEADER] = page.preserved;
   }
-  const init: PagesFetchOptions = { method: options.method, headers };
+  const init: PagesFetchOptions = { method: options.method, headers, redirect: 'manual' };
   if (options.data) {
     if (hasFiles(options.data)) {
       init.body = objectToFormData(options.data as Record<string, unknown>);
@@ -49,8 +55,9 @@ export async function submitPlainAction<TResult = unknown>(
   }
 
   try {
-    const { response, redirectedTo } = await fetchPages(page.url, init, false);
-    if (redirectedTo) {
+    const { response, redirectedTo } = await fetchPages(page.url, init, 'none');
+    // The browser hides a plain HTTP redirect, one the server did not negotiate, as `opaqueredirect`.
+    if (redirectedTo || response.type === 'opaqueredirect') {
       void response.body?.cancel();
       return { ok: true, pageData: undefined };
     }

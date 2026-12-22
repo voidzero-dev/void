@@ -390,7 +390,7 @@ const replies = await Promise.all(
 );
 ```
 
-If the action answers with a page or a redirect instead of a result, a `navigate: false` call drops it and returns `{ ok: true, pageData: undefined }`.
+If the action answers with a page or a redirect instead of a result, a `navigate: false` call drops it and returns `{ ok: true, pageData: undefined }`. It never follows the redirect, so a `307` or `308` doesn't send the request again.
 
 To refresh the page after a mutation, await the action before calling `router.refresh()`. A refresh can still serve a cached page from public ISR.
 

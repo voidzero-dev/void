@@ -21,7 +21,7 @@ export async function submitIslandAction(
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(data),
     },
-    false,
+    'mutations',
   );
 
   if (redirectedTo) {
