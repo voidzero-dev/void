@@ -3020,14 +3020,23 @@ describe('isScaffoldableEmptyProject', () => {
     }
   });
 
-  // Vite+ ranks `engines.node` above `.nvmrc`, so a new range would replace that version.
+  // Vite+ uses the nearest folder that selects a version, so a new range in the app would replace it.
   it.each([
-    ['package.json', JSON.stringify({ engines: { node: '>=26.12.0' } }), { node: '>=26.12.0' }],
-    ['.nvmrc', '24.22.1\n', undefined],
+    ['app/package.json', JSON.stringify({ engines: { node: '>=26.12.0' } }), { node: '>=26.12.0' }],
+    ['app/.node-version', '24.22.1\n', undefined],
+    ['app/.nvmrc', '24.22.1\n', undefined],
+    ['.node-version', '24.22.1\n', undefined],
+    [
+      'package.json',
+      JSON.stringify({ devEngines: { runtime: { name: 'node', version: '24.22.1' } } }),
+      undefined,
+    ],
   ])('keeps the Node.js version that %s selects', async (file, content, engines) => {
-    const root = await mkdtemp(join(tmpdir(), 'void-init-node-version-'));
+    const repository = await mkdtemp(join(tmpdir(), 'void-init-node-version-'));
+    const root = join(repository, 'app');
     try {
-      await writeFile(join(root, file), content);
+      await mkdir(root);
+      await writeFile(join(repository, file), content);
       await runInitCommand(
         root,
         parseInitArgs(['--framework', 'react', '--starter', 'static', '--deploy', 'none']),
@@ -3035,8 +3044,9 @@ describe('isScaffoldableEmptyProject', () => {
 
       const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
       expect(pkg.engines).toEqual(engines);
+      expect(pkg.devEngines.packageManager).toBeDefined();
     } finally {
-      await rm(root, { recursive: true, force: true });
+      await rm(repository, { recursive: true, force: true });
     }
   });
 

@@ -2096,6 +2096,27 @@ export async function generateStarterMigration(
   }
 }
 
+/**
+ * Whether the app or a folder above it selects a Node.js version. Vite+ uses the nearest folder
+ * that does, so a range in the app would replace the version of the repository around it.
+ */
+function selectsNodeVersion(root: string): boolean {
+  for (let dir = root; ; dir = dirname(dir)) {
+    const pkg = readPackageJson(dir);
+    if (
+      existsSync(join(dir, '.node-version')) ||
+      existsSync(join(dir, '.nvmrc')) ||
+      asRecord(pkg?.devEngines)?.runtime ||
+      asRecord(pkg?.engines)?.node
+    ) {
+      return true;
+    }
+    if (dirname(dir) === dir) {
+      return false;
+    }
+  }
+}
+
 function scaffoldPagesApp(
   root: string,
   packageManager: PackageManager,
@@ -2212,9 +2233,8 @@ function scaffoldPagesApp(
   // A workspace member uses the versions of its workspace.
   if (writeEngines) {
     // With this range, Vite+ does not run the app on a global default that Void rejects.
-    // The range ranks above `.nvmrc`, so leave it out when that file selects a version.
-    if (!existsSync(join(root, '.nvmrc'))) {
-      pkg.engines = { node: NODE_ENGINES, ...asRecord(pkg.engines) };
+    if (!selectsNodeVersion(root)) {
+      pkg.engines = { ...asRecord(pkg.engines), node: NODE_ENGINES };
     }
 
     const devEngines = asRecord(pkg.devEngines) ?? {};
