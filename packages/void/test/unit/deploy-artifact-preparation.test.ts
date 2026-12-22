@@ -449,7 +449,7 @@ it('declares apps, callers, and the routes in router order with the callers each
 
   const { manifest } = (await prepareDeployArtifact(root)).artifact;
 
-  expect(manifest.version).toBe(14);
+  expect(manifest.version).toBe(16);
   expect(manifest.apps).toEqual({ inbox: { project: 'inbox-prod' } });
   expect(manifest.callers).toEqual({
     dashboard: { project: 'dashboard-prod' },

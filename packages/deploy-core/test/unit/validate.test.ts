@@ -746,10 +746,10 @@ describe('worker readiness capability', () => {
 });
 
 describe('app-to-app calls', () => {
-  it('accepts apps and callers on version 14', () => {
+  it('accepts apps and callers on version 16', () => {
     expect(
       validateManifestShape({
-        version: 14,
+        version: 16,
         bindings: {},
         apps: { inbox: { project: 'inbox-prod' } },
         callers: { dashboard: { project: 'dashboard-prod' } },
@@ -762,19 +762,19 @@ describe('app-to-app calls', () => {
     ).toBeNull();
   });
 
-  it('needs version 14, so an older platform refuses the deploy instead of dropping the calls', () => {
+  it('needs version 16, so an older platform refuses the deploy instead of dropping the calls', () => {
     expect(
-      validateManifestShape({ version: 13, bindings: {}, apps: { inbox: { project: 'inbox' } } }),
-    ).toContain('apps requires manifest version 14');
+      validateManifestShape({ version: 15, bindings: {}, apps: { inbox: { project: 'inbox' } } }),
+    ).toContain('apps requires manifest version 16');
     expect(
       validateManifestShape({
-        version: 13,
+        version: 15,
         bindings: {},
         callers: { dashboard: { project: 'dashboard' } },
       }),
-    ).toContain('callers requires manifest version 14');
-    expect(validateManifestShape({ version: 13, bindings: {}, appCallRoutes: [] })).toContain(
-      'appCallRoutes requires manifest version 14',
+    ).toContain('callers requires manifest version 16');
+    expect(validateManifestShape({ version: 15, bindings: {}, appCallRoutes: [] })).toContain(
+      'appCallRoutes requires manifest version 16',
     );
   });
 
@@ -795,6 +795,6 @@ describe('app-to-app calls', () => {
       'appCallRoutes entries',
     ]),
   ])('rejects %j', (fields, message) => {
-    expect(validateManifestShape({ version: 14, bindings: {}, ...fields })).toContain(message);
+    expect(validateManifestShape({ version: 16, bindings: {}, ...fields })).toContain(message);
   });
 });

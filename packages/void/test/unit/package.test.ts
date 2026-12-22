@@ -219,7 +219,7 @@ describe('buildVoidManifest', () => {
       }).version,
     ).toBe(6);
   });
-  it('declares apps and callers at version 14 only when the app has them', () => {
+  it('declares apps and callers at version 16 only when the app has them', () => {
     for (const absent of [{}, { apps: {} }]) {
       const manifest = buildVoidManifest({ bindings: makeBindings(), ...absent });
       expect(manifest.version).toBe(3);
@@ -230,7 +230,7 @@ describe('buildVoidManifest', () => {
       bindings: makeBindings(),
       apps: { inbox: { project: 'inbox-prod' } },
     });
-    expect(caller).toMatchObject({ version: 14, apps: { inbox: { project: 'inbox-prod' } } });
+    expect(caller).toMatchObject({ version: 16, apps: { inbox: { project: 'inbox-prod' } } });
     expect(caller).not.toHaveProperty('callers');
     const callers = { dashboard: { project: 'dashboard-prod' } };
     const appCallRoutes = [
@@ -241,7 +241,7 @@ describe('buildVoidManifest', () => {
       bindings: makeBindings(),
       appCallGate: { callers, appCallRoutes },
     });
-    expect(callee).toMatchObject({ version: 14, callers, appCallRoutes });
+    expect(callee).toMatchObject({ version: 16, callers, appCallRoutes });
     expect(callee).not.toHaveProperty('apps');
     expect(validateManifestShape(callee)).toBeNull();
   });

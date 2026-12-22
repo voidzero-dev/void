@@ -418,18 +418,18 @@ export type DeployManifest = {
   workflows?: Array<WorkflowDefinition>;
   /**
    * The apps this Worker calls with `callApp()`, by the name its code uses, each with the platform
-   * project it calls. Requires manifest version 14 or later.
+   * project it calls. Requires manifest version 16 or later.
    */
   apps?: Record<string, AppCallTarget>;
   /**
    * The projects that may call this Worker, by the name its route files use in `allowApps`.
-   * Requires manifest version 14 or later, and comes with `appCallRoutes`.
+   * Requires manifest version 16 or later, and comes with `appCallRoutes`.
    */
   callers?: Record<string, CallerProject>;
   /**
    * The Worker's routes in the order its router tries them, each with the `callers` names it
    * grants, so a call is checked against the route that would run it. Routes past the last one
-   * that grants a name are left off: they can only refuse. Requires manifest version 14 or later.
+   * that grants a name are left off: they can only refuse. Requires manifest version 16 or later.
    */
   appCallRoutes?: Array<AppCallRoute>;
 };

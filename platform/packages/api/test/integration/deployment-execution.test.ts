@@ -1265,7 +1265,7 @@ describe('durable execution claim and revocation', () => {
       const response = await post(key, {
         ...payload(),
         manifest: {
-          version: 14,
+          version: 16,
           assetManifestVersion: 2,
           bindings: {},
           type: 'void',
