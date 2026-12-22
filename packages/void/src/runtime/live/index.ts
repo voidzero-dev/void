@@ -657,7 +657,7 @@ export async function forwardLiveStream(
     fetch: (request: Request) => Promise<Response>;
     /** A previously decoded control body, for hosts with their own request limits. */
     body?: unknown;
-    maxOperationsPerControlRequest?: number;
+    maxOperationsPerControlRequest?: number | undefined;
   },
 ): Promise<Response> {
   try {
