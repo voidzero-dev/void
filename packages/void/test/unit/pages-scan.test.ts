@@ -1870,44 +1870,62 @@ describe('clientEntryRootLayout', () => {
   });
 
   it.each([
-    { name: 'every page renders it', files: {}, entry: true },
+    {
+      name: 'every page renders it',
+      files: {},
+      entry: { optedOut: false, inside: ['index.tsx', 'layout.tsx'] },
+    },
     {
       name: 'a nested layout sits inside it',
       files: { 'docs/layout.tsx': '', 'docs/intro.tsx': '' },
-      entry: true,
+      entry: {
+        optedOut: false,
+        inside: ['docs/intro.tsx', 'docs/layout.tsx', 'index.tsx', 'layout.tsx'],
+      },
     },
     {
       name: 'only an island page skips it',
       files: { 'plain.island.tsx': 'export const layout = false;' },
-      entry: true,
+      entry: { optedOut: false, inside: ['index.tsx', 'layout.tsx'] },
     },
     {
       name: 'a page sets layout = false',
       files: { 'bare.tsx': 'export const layout = false;' },
-      entry: false,
+      entry: { optedOut: true, inside: ['index.tsx', 'layout.tsx'] },
     },
     {
       name: 'a root page swaps it for a named layout',
       files: { '_layouts/home.tsx': '', 'home.tsx': "export const layout = 'home';" },
-      entry: false,
+      entry: { optedOut: true, inside: ['index.tsx', 'layout.tsx'] },
     },
     {
-      name: 'a nested page uses an exclusive named layout',
-      files: { '_layouts/home.tsx': '', 'docs/home.tsx': "export const layout = '!home';" },
-      entry: false,
+      name: 'a named layout wraps pages inside and outside it',
+      files: {
+        '_layouts/home.tsx': '',
+        'docs/layout.tsx': '',
+        'docs/home.tsx': "export const layout = '!home';",
+        'docs/intro.tsx': "export const layout = 'home';",
+      },
+      entry: { optedOut: true, inside: ['docs/intro.tsx', 'index.tsx', 'layout.tsx'] },
+    },
+    {
+      name: 'no page renders it',
+      index: 'index.island.tsx',
+      files: { 'bare.tsx': 'export const layout = false;' },
+      entry: undefined,
     },
     {
       name: 'the root layout is an island layout',
       layout: 'layout.island.tsx',
       index: 'index.island.tsx',
       files: {},
-      entry: false,
+      entry: undefined,
     },
     {
       name: 'there is no root layout, only a nested one',
       layout: null,
       files: { 'docs/layout.tsx': 'export default () => null;', 'docs/intro.tsx': '' },
-      entry: false,
+      entry: undefined,
     },
   ])('$name', async ({ layout = 'layout.tsx', index = 'index.tsx', files, entry }) => {
     if (layout) {
@@ -1918,7 +1936,9 @@ describe('clientEntryRootLayout', () => {
       await writeFile(file, content);
     }
     const scan = await scanPages(TMP);
-    expect(clientEntryRootLayout(scan)?.filePath).toBe(entry ? layout : undefined);
+    const root = clientEntryRootLayout(scan);
+    expect(root && { optedOut: root.optedOut, inside: [...root.inside].sort() }).toEqual(entry);
+    expect(root?.layout.filePath).toBe(entry && layout);
     // The client entry always imports layouts lazily, so a failing one reaches error recovery.
     if (layout) {
       expect(generateComponentManifest(scan, '/p')).toContain(
