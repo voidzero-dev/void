@@ -231,8 +231,8 @@ function assertLocalMigrationState(
  * Apply pending SQL migrations and record them in `_void_migrations`.
  * SQLite parses the whole file on the first attempt. A duplicate table, index, or column error
  * in a database that records dev-created Auth objects reruns the file statement by statement
- * in a new transaction. Statements that recreate a recorded object unchanged are skipped
- * (`dev-auth-objects.ts`).
+ * in a new transaction, if the file only creates tables and indexes and adds columns. A statement
+ * that creates a recorded object replaces it and keeps its rows (`dev-auth-objects.ts`).
  * `sourceRelative` (`ProjectPaths.sourceRelative`) adds the configured `sourceDir` to the
  * migrations folder that errors name.
  */
@@ -313,9 +313,17 @@ export async function runMigrations(
             import('../cli/db-execute-results.ts'),
             import('./dev-auth-objects.ts'),
           ]);
-          runSql = () =>
-            dev.execStatementsSkippingDevObjects(db, splitSqliteStatements(migration.sql));
-          applied = tx.immediate();
+          const statements = splitSqliteStatements(migration.sql);
+          if (!dev.onlyAddsObjects(statements)) {
+            throw error;
+          }
+          runSql = () => dev.execReplacingDevObjects(db, statements);
+          db.exec('PRAGMA foreign_keys = OFF');
+          try {
+            applied = tx.immediate();
+          } finally {
+            db.exec('PRAGMA foreign_keys = ON');
+          }
         }
       } catch (err) {
         throw new Error(

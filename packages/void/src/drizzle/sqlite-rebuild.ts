@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { classifySqlMigration } from '@void/deploy-core';
 import { readStoredColumns, readTableNames } from '../migrations/sqlite-tables.ts';
+import type { AnySqliteDatabase } from '../migrations/sqlite-tables.ts';
 import {
   openMigrationValidationDatabase,
   SqliteMigrationError,
@@ -51,11 +52,19 @@ function unusedName(base: string, taken: Array<string>): string {
   return name;
 }
 
+export type RowsAside = {
+  copy: string;
+  restore: string;
+  /** Selects each row that `target` does not hold unchanged. */
+  changed: string;
+  drop: string;
+};
+
 /**
  * Copy a table's rows aside, and put them back into `target`. The rowid is kept too, because a
  * full-text index may refer to it, unless the table has none or its own columns hide every alias.
  */
-function setRowsAside(db: DatabaseSync, table: string, target: string) {
+export function setRowsAside(db: AnySqliteDatabase, table: string, target: string): RowsAside {
   const columns = readStoredColumns(db, table).map((column) => column.name);
   const { withoutRowid } = db
     .prepare("SELECT wr AS withoutRowid FROM pragma_table_list WHERE schema = 'main' AND name = ?")
@@ -69,12 +78,13 @@ function setRowsAside(db: DatabaseSync, table: string, target: string) {
   const selected = rowid
     ? `${rowid} AS ${quoteSqliteIdentifier(unusedName('__rowid', columns))}, ${list}`
     : list;
+  const stored = rowid ? `${rowid}, ${list}` : list;
+  const into = quoteSqliteIdentifier(target);
   return {
     copy: `CREATE TABLE ${aside} AS SELECT ${selected} FROM ${quoteSqliteIdentifier(table)};`,
-    restore: [
-      `INSERT INTO ${quoteSqliteIdentifier(target)}(${rowid ? `${rowid}, ` : ''}${list}) SELECT * FROM ${aside};`,
-      `DROP TABLE ${aside};`,
-    ],
+    restore: `INSERT INTO ${into}(${stored}) SELECT * FROM ${aside};`,
+    changed: `SELECT * FROM ${aside} EXCEPT SELECT ${stored} FROM ${into}`,
+    drop: `DROP TABLE ${aside};`,
   };
 }
 
@@ -158,7 +168,7 @@ export function keepRowsThroughRebuilds(
         setAside.set(target, setAside.get(target) ?? parent);
         const rows = setRowsAside(db, name, target);
         run(rows.copy);
-        restore.push(...rows.restore);
+        restore.push(rows.restore, rows.drop);
       }
       // Rows may reference a unique column, which needs its index back before they do.
       const indexes = generated
