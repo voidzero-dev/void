@@ -427,6 +427,10 @@ range from five seconds for build and deployment data to a minute for the plan
 catalog and CLI versions. A visit after that window shows cached data while
 Fate refreshes it. Form submissions reload the page with a fresh cache.
 
+Typeahead searches and log polls use `retention: 'mounted'`. Hold each request
+through `readView` and release it in `finally` so old search terms and log
+cursors can be collected without evicting recently visited pages.
+
 Hovering or focusing a link can fetch its shell and data before navigation.
 Only add read-only destinations to `src/admin/react/prefetch.ts`. Some GETs
 start operations or run external checks. Traffic analytics stay deferred until
@@ -439,11 +443,15 @@ The Fate schema and loaders live in `src/admin/fate/`. The generated client is
 loaders restricted to their matching `/admin/*` paths. Pass the full Fate
 resolver input to sources to preserve request limits and field errors.
 
-Fate 3 uses native HTTP protocol 4. Deploy the API Worker and its bundled admin
-assets together. When changing protocol versions, update the `?fate=4` cache
-key on the client script and the hand-written request fixtures. Refresh open
-admin tabs after an upgrade or rollback. The dashboard keeps its cache in
-memory and has no offline write queue to migrate.
+Fate 3 uses native HTTP protocol 4. Send `Content-Type: application/json` on
+POST requests. Define query arguments with Valibot in `args` and validate
+direct reads by ID in the source, since they bypass the query schema.
+
+Deploy the API Worker and its bundled admin assets together. When changing
+protocol versions, update the `?fate=4` cache key on the client script and the
+hand-written request fixtures. Refresh open admin tabs after an upgrade or
+rollback. The dashboard keeps its cache in memory and has no offline write
+queue to migrate.
 
 `src/admin/fate/client.ts` registers the client schema before requests or
 hydration, in both server rendering and the browser. It owns deployment-log

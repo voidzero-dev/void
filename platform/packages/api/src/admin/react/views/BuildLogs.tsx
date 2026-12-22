@@ -39,9 +39,11 @@ export function BuildLogs({ build, path }: { build: Build; path: string }) {
       if (polling) {
         return;
       }
+      const request = buildLogsRequest(build.id, cursor);
+      const retained = fate.retain(request, { retention: 'mounted' });
       polling = true;
       try {
-        const { buildLogs: ref } = await fate.request(buildLogsRequest(build.id, cursor), {
+        const { buildLogs: ref } = await fate.request(request, {
           mode: 'network-only',
           signal: controller.signal,
         });
@@ -59,6 +61,7 @@ export function BuildLogs({ build, path }: { build: Build; path: string }) {
       } catch {
         // A later poll can recover from a transient log request failure.
       } finally {
+        retained.dispose();
         polling = false;
       }
     };

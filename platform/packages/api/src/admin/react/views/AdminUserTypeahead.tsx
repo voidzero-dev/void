@@ -4,7 +4,7 @@ import { Typeahead, TypeaheadItem } from '@astryxdesign/core/Typeahead';
 import type { SearchSource, SearchableItem } from '@astryxdesign/core/Typeahead';
 import { useMemo } from 'react';
 import { useFateClient } from 'react-fate';
-import { UserSuggestionsView, userSuggestionsRequest } from '../../fate/views.ts';
+import { loadSuggestions } from '../../fate/views.ts';
 
 export type AdminUserSuggestion = SearchableItem<{ description: string }>;
 
@@ -26,15 +26,12 @@ export function AdminUserTypeahead({
     () => ({
       bootstrap: () => [],
       search: async (query: string) => {
-        const { usersPage: ref } = await fate.request(
-          userSuggestionsRequest(`/admin/users?search=${encodeURIComponent(query)}`),
-          { mode: 'network-only' },
+        const suggestions = await loadSuggestions(
+          fate,
+          'users',
+          `/admin/users?search=${encodeURIComponent(query)}`,
         );
-        if (!ref) {
-          return [];
-        }
-        const { data } = await fate.readView(UserSuggestionsView, ref);
-        return data.suggestions
+        return suggestions
           .filter((user) => !excludedUserIds.has(user.id))
           .map((user) => ({
             id: user.id,

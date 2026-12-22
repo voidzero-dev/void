@@ -1,6 +1,8 @@
 import { dataView, FateRequestError, resolver, resolveSourceById } from '@nkzw/fate/server';
 import type { Entity, SourceDefinition, SourceInput, SourceRegistry } from '@nkzw/fate/server';
 import type { Context } from 'hono';
+import { object, string } from 'valibot';
+import type { InferOutput } from 'valibot';
 import type { ApiEnv } from '../../env.ts';
 import { OperatorError } from '../../operator/common.ts';
 import {
@@ -382,14 +384,6 @@ registerPage(emailProjectSource, loadEmailProjectPage);
 registerPage(zeroTrustSource, loadZeroTrustPage);
 registerPage(securitySource, loadSecurityPage);
 
-function pagePath(input: { args?: Record<string, unknown> }) {
-  const path = input.args?.path;
-  if (typeof path !== 'string') {
-    throw new Error('Admin page path is required.');
-  }
-  return path;
-}
-
 export const PageRoot = {
   plans: plansDataView,
   usersPage: usersPageDataView,
@@ -411,12 +405,16 @@ export const PageRoot = {
   security: securityDataView,
 };
 
+const pageArgs = object({ path: string() });
+type PageInput = SourceInput & { args: InferOutput<typeof pageArgs> };
+
 function pageQuery(source: SourceDefinition) {
   return {
-    resolve: ({ ctx, input }: { ctx: AdminContext; input: SourceInput }) =>
+    args: pageArgs,
+    resolve: ({ ctx, input }: { ctx: AdminContext; input: PageInput }) =>
       resolveSourceById({
         ctx,
-        id: pagePath(input),
+        id: input.args.path,
         input,
         registry: pageRegistry,
         source,
