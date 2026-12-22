@@ -1,5 +1,6 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
+import { setTimeout as delay } from 'node:timers/promises';
 import type { TLSSocket } from 'node:tls';
 import { isDeepStrictEqual } from 'node:util';
 import { relative } from 'pathslash';
@@ -216,7 +217,8 @@ export function configRestartPlugin(root: string): Plugin {
       // Vite watches its own root. Adding a file from it can stop Vite from seeing new files next
       // to that file.
       const viteRoot = server.config.root;
-      server.watcher.add([...loaded.keys()].filter((file) => !isPathInside(viteRoot, file)));
+      const { watcher } = server;
+      watcher.add([...loaded.keys()].filter((file) => !isPathInside(viteRoot, file)));
       onProjectChange(server, async ({ path }) => {
         if (envFiles.has(path)) {
           const envFile = findEnvFileForPaths(root, paths);
@@ -232,9 +234,16 @@ export function configRestartPlugin(root: string): Plugin {
         // Vite restarts itself for a file that vite.config.ts imports too, unless HMR is off.
         const watchedByVite =
           server.config.server.hmr !== false && server.config.configFileDependencies.includes(path);
-        // An editor can delete the config before it writes the new one.
-        if (!started?.has(path) || watchedByVite || !hasVoidConfig(root)) {
+        if (!started?.has(path) || watchedByVite) {
           return;
+        }
+        if (!hasVoidConfig(root)) {
+          // An editor can delete the config before it writes the new one, which has its own event.
+          await delay(300);
+          // A closed server's watcher has no listeners.
+          if (hasVoidConfig(root) || watcher.listenerCount('unlink') === 0) {
+            return;
+          }
         }
         const current = new Map([...started.keys()].map((file) => [file, readInput(file)]));
         if (!restartFailed && isDeepStrictEqual(current, started)) {

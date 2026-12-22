@@ -140,6 +140,7 @@ describe('configRestartPlugin', () => {
       return {
         watched: watcher.add,
         restart,
+        close: () => watcher.removeAllListeners(),
         started: configureServer(server),
         emit: async (event: 'add' | 'change' | 'unlink', file: string) => {
           for (const listener of watcher.listeners(event)) {
@@ -281,16 +282,40 @@ describe('configRestartPlugin', () => {
     expect(dev.restart).toHaveBeenCalledTimes(1);
   });
 
-  it('waits for a deleted config to come back', async () => {
+  it('restarts once when the only config is deleted', async () => {
     const dev = await startDev({ 'void.json': '{}' });
     dev.started();
     await rm(join(dev.root, 'void.json'));
     await dev.emit('unlink', 'void.json');
-    expect(dev.restart).not.toHaveBeenCalled();
-
-    await dev.write('void.config.ts', 'export default {};\n');
-    await dev.emit('add', 'void.config.ts');
     expect(dev.restart).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { rewritten: 'the same config', file: 'void.json', content: '{}', restarts: 0 },
+    { rewritten: 'a new config', file: 'void.json', content: '{"target":"node"}', restarts: 1 },
+    { rewritten: 'void.config.ts', file: 'void.config.ts', content: CONFIG, restarts: 1 },
+  ])(
+    'restarts $restarts times when a save deletes the config, then writes $rewritten',
+    async ({ file, content, restarts }) => {
+      const dev = await startDev({ 'void.json': '{}' });
+      dev.started();
+      await rm(join(dev.root, 'void.json'));
+      const deleted = dev.emit('unlink', 'void.json');
+      await dev.write(file, content);
+      await dev.emit('add', file);
+      await deleted;
+      expect(dev.restart).toHaveBeenCalledTimes(restarts);
+    },
+  );
+
+  it('does not restart a server that closes after its config is deleted', async () => {
+    const dev = await startDev({ 'void.json': '{}' });
+    dev.started();
+    await rm(join(dev.root, 'void.json'));
+    const deleted = dev.emit('unlink', 'void.json');
+    dev.close();
+    await deleted;
+    expect(dev.restart).not.toHaveBeenCalled();
   });
 });
 
