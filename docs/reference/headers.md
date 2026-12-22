@@ -40,6 +40,19 @@ On a Void platform, dispatch verifies the visitor's Cloudflare Access token and 
 | `Void-Access-Project`  | The ID of the project Void verified the token for                   |
 | `Void-Access-Audience` | The AUD tag of the Void-managed application that verified it        |
 
+When [another app calls yours](../guide/calling-another-app.md), dispatch passes the caller in these headers instead. [`getCaller()`](../guide/calling-another-app.md#which-app-called) and `getAccessIdentity()` read them for you.
+
+| Header               | Value                                                                                   |
+| -------------------- | --------------------------------------------------------------------------------------- |
+| `Void-Caller-Target` | Your project's ID. Void ignores the other `Void-Caller-` headers when it isn't          |
+| `Void-Caller-App`    | The caller's name in your `callers`                                                     |
+| `Void-Caller-Depth`  | How many app calls deep this one is, starting at 1                                      |
+| `Void-Caller-Email`  | On a call for a person, the email address Void verified on the caller's request         |
+| `Void-Caller-Sub`    | On a call for a person, their Access user ID                                            |
+| `Void-Caller-Name`   | On a call for a person, their name, percent-encoded. Absent when the token carried none |
+
+On a response to `callApp()`, `Void-App-Error` names the error when dispatch refused the call or couldn't deliver it: `refused` or `unavailable`. Dispatch deletes any copy the called app sets.
+
 ## Headers Void Sends
 
 | Header             | Where                                           | Meaning                                                                                                                       |
@@ -65,6 +78,7 @@ These headers carry a secret under their current names. Void checks the value wh
 | `x-void-internal`                 | The project token a Void platform gives your app                                                   | Your app's `/__void/` routes, from the platform: binding calls, queue relays, scheduled jobs and migrations at deploy                                                                                                                            |
 | `x-void-dev-trigger`              | The dev server's token, stored in `.void/dev-trigger-token` and included in the commands it prints | The dev server, to trigger [jobs](../guide/jobs.md#local-development) and [queue consumers](../guide/queues.md#local-development) or open the [local email inbox](../guide/email/sending.md#local-development). Requests without it return `401` |
 | `x-void-restart`                  | The dev server's restart token                                                                     | The dev server, from its own page when you restart it                                                                                                                                                                                            |
+| `X-Void-Auth-Person`              | A short-lived grant naming the person on the current request                                       | Your app, from a Void platform, when your app [calls other apps](../guide/calling-another-app.md). `callApp()` hands it back to the platform                                                                                                     |
 | `x-void-proxy-internal`           | A Void platform's internal signature                                                               | The platform's API, from its binding proxy                                                                                                                                                                                                       |
 | `X-Void-Platform-Probe`           | A Void platform's health probe token                                                               | The platform, from its installer                                                                                                                                                                                                                 |
 | `X-Void-Auth-Setup`               | A Void platform's setup token                                                                      | The platform's API, while you set it up                                                                                                                                                                                                          |

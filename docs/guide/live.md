@@ -105,13 +105,13 @@ An open stream can have a topic that's still retrying or was refused. Use the su
 
 A subscription is always in one of five states. Pass `onStatus` to show it, and `signal` to clean it up:
 
-| State        | When                                                                                                                               |
-| ------------ | ---------------------------------------------------------------------------------------------------------------------------------- |
-| `connecting` | The subscribe request is on its way.                                                                                               |
-| `live`       | The server accepted it. `missed` is `true` when events were published while it wasn't live.                                        |
-| `retrying`   | A temporary refusal or a lost connection. It tries again at `retryAt`.                                                             |
-| `paused`     | The tab is hidden. It released its connection after `releaseHiddenAfter` (a minute by default), or a retry is waiting for the tab. |
-| `refused`    | A permanent refusal. `error.code` says why. It doesn't retry.                                                                      |
+| State        | When                                                                                                                                                    |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `connecting` | The subscribe request is on its way.                                                                                                                    |
+| `live`       | The server accepted it. `missed` is `true` when events were published while it wasn't live, or a [relay](#relay-topics-from-another-app) couldn't tell. |
+| `retrying`   | A temporary refusal or a lost connection. It tries again at `retryAt`.                                                                                  |
+| `paused`     | The tab is hidden. It released its connection after `releaseHiddenAfter` (a minute by default), or a retry is waiting for the tab.                      |
+| `refused`    | A permanent refusal. `error.code` says why. It doesn't retry.                                                                                           |
 
 `subscribe()` resolves when the subscription is `live`, stays pending while it's `retrying`, and rejects with a `LiveSubscriptionError` when it's `refused`. Aborting the `signal` removes the subscription, even while it retries, and rejects with `signal.reason`.
 
@@ -448,10 +448,28 @@ export const live = defineLiveStream({
 
 A tab that closes without unsubscribing keeps its place until Void notices it's gone. A publish notices, and so does a check each topic runs every minute. Before a full topic refuses a subscriber, it also checks the 256 subscribers in its first Durable Object.
 
+## Relay Topics From Another App
+
+When another Void app owns live data, such as who's online, relay its topics into your stream instead of publishing copies. Name the app from `apps` in `void.config.ts`, the route that serves its stream, and the topics to relay:
+
+```ts
+// src/live.ts
+import { defineLiveStream } from 'void/live';
+
+export const live = defineLiveStream({
+  id: 'app',
+  relay: { dashboard: { path: '/live', topics: ['presence', 'Person:*'] } },
+});
+```
+
+Your tabs subscribe to `dashboard:presence` or `dashboard:Person:1` like any topic, and `onSubscribe` still decides who may. A `*` segment matches one segment, and a `*` at the end matches the rest of the topic. Each relayed topic holds one subscription to the other app while any tab is subscribed, always as your app alone, and reconnects and resumes on its own. When it can't tell what it missed, its subscriptions report `live` with `missed: true` again. That includes the moment it first opens, so the first tab on a topic refetches once.
+
+The other app has to allow it. [Live subscriptions](./calling-another-app.md#live-subscriptions) covers both sides, who a subscription is for, its limits and its cost.
+
 ## Delivery Semantics
 
 Events are ordered within a topic and delivered at most once. That holds for large topics too: Void sends each event to every part before it sends the next, so subscribers in different parts may receive an event a few milliseconds apart, each in publish order. Deploys, rollbacks, restarts, and reconnects can drop live state, so clients may miss events. A connection or part of a large topic that doesn't answer in time misses that event, and `publish()` still resolves: retrying would deliver it twice to everyone else. `revoke()` rejects instead when a part doesn't answer, because a revoke must hold, so call it again. Raw HTTP clients must resubscribe after reconnecting.
 
-Each event carries a `cursor`. A raw HTTP client can resubscribe with `resume` set to the last cursor it saw. The result then has `missed: true` when the topic published since, or when Void can't tell, for example after the topic restarted. When `revoke()` removes a subscription, its connection receives a `revoked` event whose data is `{ subscriptionId, topic, code: 'REVOKED' }`. Each stream starts with a `ready` event whose data is `{ maxOperationsPerControlRequest, generation }`, so a client can size its control requests to the stream's limit. Send `generation` back in each control request body, next to `connectionId` and `operations`. A request for a stream that has since closed or reconnected is then refused with `CONNECTION_CLOSED` before it changes any subscription, so a slow request can't undo what the client subscribed to on the new stream. Without `generation`, the server applies the request to whichever stream is open when it arrives, so wait for its answer before you send requests on a new stream.
+Each event carries a `cursor`. A raw HTTP client can resubscribe with `resume` set to the last cursor it saw. The result then has `missed: true` when the topic published since, or when Void can't tell, for example after the topic restarted. When `revoke()` removes a subscription, its connection receives a `revoked` event whose data is `{ subscriptionId, topic, code: 'REVOKED' }`. When a relayed topic can't tell what it missed, each of its subscriptions receives a `missed` event whose data is `{ subscriptionId, topic }`. Each stream starts with a `ready` event whose data is `{ maxOperationsPerControlRequest, generation }`, so a client can size its control requests to the stream's limit. Send `generation` back in each control request body, next to `connectionId` and `operations`. A request for a stream that has since closed or reconnected is then refused with `CONNECTION_CLOSED` before it changes any subscription, so a slow request can't undo what the client subscribed to on the new stream. Without `generation`, the server applies the request to whichever stream is open when it arrives, so wait for its answer before you send requests on a new stream.
 
 For replay, store events in your application and use `eventId` and `lastEventId` to resume. Void does not store events or manage client state.

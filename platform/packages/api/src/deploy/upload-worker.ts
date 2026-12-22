@@ -12,6 +12,7 @@ import { manifestBindingNames } from '@void/deploy-core';
 import { deadline } from '@void/deploy-core/async';
 import { eq } from 'drizzle-orm';
 import type { Context } from 'hono';
+import { appCallBindings } from '../app-calls.ts';
 import {
   buildDeploymentAssetIndex,
   isDeployLocalAsset,
@@ -360,7 +361,9 @@ export async function uploadDeploymentWorker(input: {
   if (manifest.bindings.browser) {
     await ensureProjectUsagePolicy(context.env.USAGE_COUNTER, project, owner);
   }
-  const workerBindings = await provisionBindings(
+  // From the project IDs admission stored in the manifest (record 0105).
+  const appBindings = appCallBindings(project, manifest, context.env.DISPATCH_WORKER_NAME);
+  const provisioned = await provisionBindings(
     context.get('db'),
     context.env.CF_ACCOUNT_ID,
     context.env.CF_API_TOKEN,
@@ -375,6 +378,7 @@ export async function uploadDeploymentWorker(input: {
       deploymentId: deployment.id,
     },
   );
+  const workerBindings = [...provisioned, ...appBindings];
   await assertDeploymentCanProceed(context.get('db'), deployment.id, projectId);
 
   if (bindingLabels.length > 0) {

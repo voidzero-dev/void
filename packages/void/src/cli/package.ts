@@ -1,12 +1,13 @@
 import { createHash } from 'node:crypto';
 import { closeSync, existsSync, openSync, readFileSync, readSync, readdirSync } from 'node:fs';
 import {
+  APP_CALLS_MANIFEST_VERSION,
   FLAGS_MANIFEST_VERSION,
   DURABLE_OBJECTS_MANIFEST_VERSION,
   WORKFLOWS_MANIFEST_VERSION,
   STORAGE_MANIFEST_VERSION,
 } from '@void/deploy-core';
-import type { StorageConfig, WorkflowDefinition } from '@void/deploy-core';
+import type { AppCallGate, StorageConfig, WorkflowDefinition } from '@void/deploy-core';
 import { hash as blake3hash, createHasher } from 'blake3-jit';
 import { extname, join, relative } from 'pathslash';
 import { needsApplicationDatabase } from '../application-features.ts';
@@ -515,6 +516,10 @@ export function buildVoidManifest(opts: {
   durableObjects?: ReadonlyArray<{ bindingName: string; className: string }>;
   /** The platform-applied `cloudflare` keys, from `resolveManagedCloudflareSettings`. */
   cloudflareSettings?: ReadonlyArray<ResolvedManagedCloudflareSetting>;
+  /** The apps this Worker calls, from `appCallTargets`. */
+  apps?: DeployManifest['apps'];
+  /** The projects allowed to call this Worker and its routes in router order, from `appCallGate`. */
+  appCallGate?: AppCallGate | undefined;
 }): DeployManifest {
   const {
     bindings,
@@ -559,6 +564,15 @@ export function buildVoidManifest(opts: {
   }
   if (opts.hasEmailHandlers) {
     manifest.emailProtocolVersion = 1;
+  }
+  if (opts.apps && Object.keys(opts.apps).length > 0) {
+    requireManifestVersion(manifest, APP_CALLS_MANIFEST_VERSION);
+    manifest.apps = opts.apps;
+  }
+  if (opts.appCallGate) {
+    requireManifestVersion(manifest, APP_CALLS_MANIFEST_VERSION);
+    manifest.callers = opts.appCallGate.callers;
+    manifest.appCallRoutes = opts.appCallGate.appCallRoutes;
   }
   if (bindings.needsAuth) {
     manifest.auth = true;

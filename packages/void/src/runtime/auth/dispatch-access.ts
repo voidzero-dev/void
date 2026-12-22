@@ -13,6 +13,7 @@ import {
   ACCESS_PROJECT_HEADER,
   ACCESS_SUB_HEADER,
 } from '@void/edge';
+import { readAppCallScope } from '../app-call/state.ts';
 import { readRuntimeEnv } from '../env/current.ts';
 import type { RuntimeEnv } from '../env/current.ts';
 
@@ -102,8 +103,15 @@ export function readDispatchAccess(headers: Headers): DispatchAccess | undefined
  * a host whose Access application the platform doesn't manage, outside the Void platform, and for
  * anything else, so callers fail closed. On Void's dev server, in apps that use Void's routes,
  * `VOID_DEV_ACCESS_EMAIL` supplies the identity instead.
+ *
+ * On a call from another app (`callApp()`), it returns the person that call is for, as Void verified
+ * them on the caller's request, and `null` on a call as the app alone.
  */
 export function getAccessIdentity(request: Pick<Request, 'headers'>): AccessIdentity | null {
+  const appCall = readAppCallScope()?.incoming;
+  if (appCall) {
+    return appCall.person;
+  }
   const dispatched = readDispatchAccess(request.headers);
   if (dispatched !== undefined) {
     return dispatched.identity;
