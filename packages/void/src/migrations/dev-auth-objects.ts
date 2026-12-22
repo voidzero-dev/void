@@ -15,7 +15,7 @@ const COL_DDL = re(
   `^ALTER\\s+TABLE\\s+${IDENTIFIER}\\s+ADD\\s+(?:COLUMN\\s+)?${IDENTIFIER}(?=[ \\t\\n\\f\\r;]|$)`,
 );
 const COL_SQL = `SELECT lower(name), json_array(name, upper(type), "notnull", pk, pk AND EXISTS (SELECT 1 FROM pragma_index_list(arg) WHERE origin = 'pk')), dflt_value, "notnull"
-  FROM pragma_table_info(?) WHERE ? IS NULL OR lower(name)=? ORDER BY lower(name)`;
+  FROM pragma_table_info(?) ORDER BY cid`;
 const FK_SQL = `SELECT json_array(lower("table"), upper(on_update), upper(on_delete), json_group_array(json_array(lower("from"), lower(coalesce("to", ''))) ORDER BY seq))
   FROM pragma_foreign_key_list(?) GROUP BY id HAVING ? IS NULL OR max(lower("from") = ?) ORDER BY 1`;
 const IDX_SQL = `SELECT json_array("unique", partial, (SELECT json_group_array(json_array(lower(name), desc, upper(coll)) ORDER BY seqno) FROM pragma_index_xinfo(il.name) WHERE key = 1))
@@ -90,13 +90,20 @@ function devObjectMatchesStatement(
         mem.exec(`CREATE TABLE "${row[0].replaceAll('"', '""')}" (${name === '_' ? '__' : '_'})`);
       }
       mem.exec(sql);
-      const cols = (d: SqliteDatabase) => d.prepare<SqliteCol>(COL_SQL).raw().all(tbl, col, col);
+      const cols = (d: SqliteDatabase) => d.prepare<SqliteCol>(COL_SQL).raw().all(tbl);
       const fks = (d: SqliteDatabase) => JSON.stringify(d.prepare(FK_SQL).raw().all(tbl, col, col));
       const devColQ = `SELECT name FROM ${DEV_TABLE} WHERE kind='column' AND tbl=?`;
-      const devCols = new Set(
-        col !== null ? [col] : db.prepare<[string]>(devColQ).raw().all(tbl).flat(),
-      );
-      const [cur, next] = [cols(db), cols(mem)];
+      const devCols = new Set(db.prepare<[string]>(devColQ).raw().all(tbl).flat());
+      let [cur, next] = [cols(db), cols(mem)];
+      if (col !== null) {
+        // The statement adds the column last, so only columns that no migration has added yet may follow it.
+        const at = cur.findIndex(([c]) => c === col);
+        if (cur.some(([c], i) => i !== at && devCols.has(c) !== i > at)) {
+          return false;
+        }
+        [cur, next] = [cur.slice(at, at + 1), next.slice(-1)];
+        devCols.add(col);
+      }
       // Dev fills existing rows of a required column it adds with a default; Drizzle's SQL has none.
       const eq = ([c, s, d, n]: SqliteCol, i: number) =>
         s === next[i][1] &&

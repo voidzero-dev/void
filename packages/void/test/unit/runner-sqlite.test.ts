@@ -646,7 +646,14 @@ describe('runMigrations with dev-created Better Auth objects', () => {
     ],
     ['a CHECK', USER_TABLE_SQL.replace(');', ', CHECK(length(`name`) > 0));')],
     ['a COLLATE', USER_TABLE_SQL.replace('`name` text', '`name` text COLLATE NOCASE')],
-  ])('leaves a migration pending when it adds %s to a recorded Auth table', async (_, userSql) => {
+    [
+      'another column order',
+      USER_TABLE_SQL.replace(
+        '`name` text NOT NULL, `email` text NOT NULL',
+        '`email` text NOT NULL, `name` text NOT NULL',
+      ),
+    ],
+  ])('leaves a migration pending when it gives a recorded Auth table %s', async (_, userSql) => {
     const { root, migDir, dbPath, seedDevAuth } = await createDevAuthCase();
     await writeMigration(migDir, '001_messages.sql', MESSAGES_SQL);
     await runMigrations(migDir, dbPath);
@@ -677,6 +684,51 @@ describe('runMigrations with dev-created Better Auth objects', () => {
     await expect(runDbCommand(root, { action: 'migrate' })).rejects.toThrow(
       'migration 002_role.sql failed: duplicate column name: role',
     );
+  });
+
+  it('skips dev-added Auth columns only in the order in which dev added them', async () => {
+    const { root, migDir, dbPath, seedDevAuth } = await createDevAuthCase();
+    await writeMigration(migDir, '001_auth.sql', DRIZZLE_AUTH_SQL);
+    await runMigrations(migDir, dbPath);
+    await seedDevAuth(({ defaults }: { defaults: Record<string, unknown> }) => ({
+      ...defaults,
+      user: {
+        additionalFields: {
+          role: { type: 'string', required: false },
+          team: { type: 'string', required: false },
+        },
+      },
+    }));
+
+    await writeMigration(migDir, '002_team.sql', 'ALTER TABLE `user` ADD `team` text;');
+    await expect(runDbCommand(root, { action: 'migrate' })).rejects.toThrow(
+      'migration 002_team.sql failed: duplicate column name: team',
+    );
+
+    await rm(join(migDir, '002_team.sql'));
+    await writeMigration(migDir, '002_role.sql', 'ALTER TABLE `user` ADD `role` text;');
+    await writeMigration(migDir, '003_team.sql', 'ALTER TABLE `user` ADD `team` text;');
+    expect(await runMigrations(migDir, dbPath)).toEqual(['002_role.sql', '003_team.sql']);
+  });
+
+  it('leaves an ADD COLUMN pending when another migration added a column after the recorded one', async () => {
+    const { root, migDir, dbPath, seedDevAuth } = await createDevAuthCase();
+    await writeMigration(migDir, '001_auth.sql', DRIZZLE_AUTH_SQL);
+    await runMigrations(migDir, dbPath);
+    await seedDevAuth(({ defaults }: { defaults: Record<string, unknown> }) => ({
+      ...defaults,
+      user: { additionalFields: { role: { type: 'string', required: false } } },
+    }));
+    await writeMigration(migDir, '002_team.sql', 'ALTER TABLE `user` ADD `team` text;');
+    await writeMigration(migDir, '003_role.sql', 'ALTER TABLE `user` ADD `role` text;');
+
+    await expect(runDbCommand(root, { action: 'migrate' })).rejects.toThrow(
+      'migration 003_role.sql failed: duplicate column name: role',
+    );
+    expect((await getAppliedMigrations(dbPath)).map((row) => row.name)).toEqual([
+      '001_auth.sql',
+      '002_team.sql',
+    ]);
   });
 
   it('leaves a CREATE TABLE pending when another migration added a CHECK to the recorded Auth table', async () => {
