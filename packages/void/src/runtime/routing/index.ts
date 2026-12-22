@@ -32,6 +32,7 @@ import {
   requestSessionCookies,
   withSessionCookie,
 } from '../auth/response.ts';
+import { contextResponseInit } from '../handler/context-response.ts';
 import { VoidAssetRewriteError } from '../handler/index.ts';
 import type { CloudContext } from '../handler/index.ts';
 import { convertReturnValue } from '../handler/response.ts';
@@ -907,9 +908,8 @@ export function createHttpRouteHandler(
 ): (c: Context) => Promise<Response> {
   return markRouteHandler(async (c: Context) => {
     // Hono merges a Cache-Control that middleware set before `next()` into the
-    // handler's response, so it isn't the handler's own. Reading `c.res` here
-    // would create Hono's response early and let middleware headers win.
-    const inherited = c.newResponse(null).headers.has('cache-control');
+    // handler's response, so it isn't the handler's own.
+    const inherited = contextResponseInit(c).headers.has('cache-control');
     const response = convertReturnValue(await (await load())[method](c as CloudContext));
     return markRouteResponse(c, response, inherited);
   });
