@@ -910,7 +910,7 @@ export function createHttpRouteHandler(
     // Hono merges a Cache-Control that middleware set before `next()` into the
     // handler's response, so it isn't the handler's own.
     const inherited = contextResponseInit(c).headers.has('cache-control');
-    const response = convertReturnValue(await (await load())[method](c as CloudContext));
+    const response = convertReturnValue(await (await load())[method](c as CloudContext), c);
     return markRouteResponse(c, response, inherited);
   });
 }

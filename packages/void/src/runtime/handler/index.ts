@@ -477,7 +477,7 @@ export function defineHandler(...args: Array<MiddlewareFn | HandlerFn>): TypedHa
   // Pages read the recorded composition to render inside the same chain.
   const composed = setHandlerComposition(
     async (c: CloudContext) =>
-      executeComposedHandler(c, middlewares, async () => convertReturnValue(await handler(c))),
+      executeComposedHandler(c, middlewares, async () => convertReturnValue(await handler(c), c)),
     middlewares,
     handler,
   );
@@ -529,7 +529,7 @@ export namespace defineHandler {
         return handler(c, result.input);
       };
       return setHandlerComposition(
-        async (c: CloudContext) => convertReturnValue(await leaf(c)),
+        async (c: CloudContext) => convertReturnValue(await leaf(c), c),
         [],
         leaf,
         { withValidation: true },
