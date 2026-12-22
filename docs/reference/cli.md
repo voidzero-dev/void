@@ -97,7 +97,7 @@ For platform administration, see [plans and account limits](../guide/platform/ad
 
 The docs use `void` for brevity. Outside package scripts, run it with your package manager: `npx void`, `pnpm void`, `yarn void`, `bunx void`, or `vpx void`.
 
-The CLI needs Node.js 24.22+ or 26.12+. `npx`, `bunx` and package scripts use the `node` on your `PATH`; `vpx` uses the version in `.node-version`. `void init` writes this range to `engines.node` in the `package.json` of a new app, and Vite+ then selects a matching version. It leaves out the range in a workspace member, and when the app or a folder above it already selects a Node.js version.
+The CLI needs Node.js 24.22+ or 26.12+. `npx`, `bunx` and package scripts use the `node` on your `PATH`; `vpx` uses the version in `.node-version`. `void init` writes this range to `engines.node` in the `package.json` of a new app. It leaves out the range in a workspace member, and when the app or a folder above it already selects a Node.js version.
 
 Alternatively, you can add `./node_modules/.bin` to your `PATH` so that you can invoke `void` directly when you are in the root directory of your app.
 
