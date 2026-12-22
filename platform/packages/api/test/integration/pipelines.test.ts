@@ -176,13 +176,19 @@ async function deploy(
   user: { jwt: string },
   pipeline = 'EVENTS',
   target = platform(),
+  fields: Record<string, unknown> = {},
 ) {
   const response = await app.fetch(
     new Request(`http://localhost/projects/${project.id}/deploy`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${user.jwt}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        manifest: { assetManifestVersion: 2, version: 17, bindings: { r2: ['STORAGE'], pipeline } },
+        manifest: {
+          assetManifestVersion: 2,
+          version: 17,
+          bindings: { r2: ['STORAGE'], pipeline },
+          ...fields,
+        },
         assetManifest: {},
         source: null,
         commit: null,
@@ -261,6 +267,25 @@ it('writes to the bucket an existing project already has', async () => {
   expect(await deploy(project, user)).toMatchObject({ done: true });
 
   expect(sinkConfig().bucket).toBe('bucket-from-before');
+});
+
+it('binds the pipeline in the script of void/live as well as the app', async () => {
+  const user = await createTestUser(env.db);
+  const project = await createTestProject(env.db, user.id, 'shop');
+  const { cloudflare, store } = fakePipelinesApi();
+
+  const result = await deploy(project, user, 'EVENTS', platform(), {
+    live: {
+      bindingName: 'VOID_LIVE',
+      className: 'VoidLiveStreamDurableObject',
+      storage: 'sqlite',
+      classes: ['VoidLiveStreamDurableObject'],
+    },
+  });
+
+  expect(result).toMatchObject({ done: true });
+  const pipeline = { type: 'pipelines', name: 'EVENTS', stream: store.streams[0].id };
+  expect(await uploadedPipelines(cloudflare)).toEqual([pipeline, pipeline]);
 });
 
 it('keeps the pipeline when the binding is renamed', async () => {
