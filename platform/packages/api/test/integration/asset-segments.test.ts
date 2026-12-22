@@ -33,11 +33,13 @@ import {
   ensureAssetLocationsBackfilled,
   revokeUnreferencedSegments,
 } from '../../src/asset-segments/lifecycle.ts';
-import { DEPLOYMENT_SEGMENT_LIMIT } from '../../src/asset-segments/store.ts';
+import { DEPLOYMENT_SEGMENT_LIMIT, legacyAssetKey } from '../../src/asset-segments/store.ts';
 import { computeAssetHash, R2_DELETE_BATCH } from '../../src/assets.ts';
 import { getDeployment } from '../../src/db.ts';
 import app from '../../src/index.ts';
 import { PER_ASSET_UPLOAD_LIMIT } from '../../src/middleware/cli-version.ts';
+import { durableObjectWorkerName } from '../../src/provisioning/durable-objects.ts';
+import type { DeployManifest } from '../../src/types.ts';
 import {
   FAILED_BUNDLE_GRACE_MS,
   sweepEndedDeploymentBundles,
@@ -122,6 +124,8 @@ function cloudflareAssets() {
   const sessions = new Map<string, { script: string; pending: Set<string> }>();
   let next = 0;
   return {
+    /** The asset hashes each script holds. */
+    received,
     assetUploadSession: (url: string, init?: RequestInit): Response => {
       const script = /\/scripts\/([^/]+)\/assets-upload-session/.exec(url)?.[1] ?? '';
       const { manifest } = JSON.parse(init?.body as string) as {
@@ -229,6 +233,7 @@ function deployClient(project: Readonly<{ id: string }>, jwt: string) {
     async deploy(
       list: ReadonlyArray<TestAsset>,
       type: 'void' | 'static' = 'void',
+      features: Partial<DeployManifest> = {},
     ): Promise<string> {
       const pending: Array<Promise<unknown>> = [];
       const ctx = {
@@ -238,7 +243,7 @@ function deployClient(project: Readonly<{ id: string }>, jwt: string) {
       const response = await post(
         '/deploy',
         {
-          manifest: { version: 3, assetManifestVersion: 2, bindings: {}, type },
+          manifest: { version: 3, assetManifestVersion: 2, bindings: {}, type, ...features },
           assetManifest: Object.fromEntries(
             list.map((asset) => [
               asset.path,
@@ -269,6 +274,21 @@ function deployClient(project: Readonly<{ id: string }>, jwt: string) {
         throw new Error(`deploy failed: ${text}`);
       }
       return done.deployment;
+    },
+    async rollback(deploymentId: string): Promise<void> {
+      const response = await post('/rollback', { deploymentId });
+      expect(response.status, await response.clone().text()).toBe(200);
+    },
+    async putSecret(name: string, value: string): Promise<void> {
+      const response = await app.fetch(
+        new Request(`http://localhost/projects/${project.id}/secrets/${name}`, {
+          method: 'PUT',
+          headers: { Authorization: `Bearer ${jwt}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ value }),
+        }),
+        env,
+      );
+      expect(response.status, await response.clone().text()).toBe(200);
     },
     /** Preflight, upload what it asks for one asset at a time, deploy. */
     async deployObjects(list: ReadonlyArray<TestAsset>): Promise<string> {
@@ -306,6 +326,67 @@ async function storedIndexShards(projectId: string): Promise<Array<string>> {
 
 /** A header key, `manifest:{deploymentId}`, as opposed to one of its shards. */
 const INDEX_HEADER = /^manifest:[^:]+$/;
+
+describe('assets of WebSocket and live class scripts', () => {
+  // Neither app has a class of its own in durable-objects/.
+  it.each<[string, string, Partial<DeployManifest>]>([
+    [
+      'WebSocket routes',
+      'ChatWs',
+      { websocket: { routes: [{ className: 'ChatWs' }], classes: ['ChatWs'] } },
+    ],
+    [
+      'a live stream',
+      'VoidLiveStreamDurableObject',
+      {
+        live: {
+          bindingName: 'VOID_LIVE',
+          className: 'VoidLiveStreamDurableObject',
+          storage: 'sqlite',
+          classes: ['VoidLiveStreamDurableObject'],
+        },
+      },
+    ],
+  ])('come from the asset index for an app with only %s', async (_feature, className, features) => {
+    const cloudflare = cloudflareAssets();
+    mockCfApi({
+      assetUploadSession: cloudflare.assetUploadSession,
+      assetUpload: cloudflare.assetUpload,
+    });
+    const user = await createTestUser(env.db, 'class-assets-owner');
+    const project = await createTestProject(env.db, user.id, 'class-assets');
+    const client = deployClient(project, user.jwt);
+    const host = await durableObjectWorkerName(project.id, className);
+    const received = (list: ReadonlyArray<TestAsset>) =>
+      list.filter(({ hash }) => cloudflare.received.get(host)?.has(hash)).length;
+    const older = makeAssets(3, 'older');
+    const newer = makeAssets(2, 'newer');
+    await client.uploadSegment(older);
+    const first = await client.deploy(older, 'void', features);
+    expect(received(older)).toBe(3);
+
+    // The second release reads one asset from the older segment and two from its own.
+    await client.uploadSegment(newer);
+    await client.deploy([older[0], ...newer], 'void', features);
+    expect(received(newer)).toBe(2);
+
+    // Roll back to the first release after its class script lost every asset. Its snapshot was
+    // rewritten by a secret change while it was live, and must still name its index.
+    cloudflare.received.delete(host);
+    await client.rollback(first);
+    expect(received(older)).toBe(3);
+    await client.putSecret('API_KEY', 'changed');
+    await client.deploy([older[0], ...newer], 'void', features);
+    cloudflare.received.delete(host);
+    await client.rollback(first);
+    expect(received(older)).toBe(3);
+
+    // Packed assets have no object of their own to fall back on.
+    for (const { hash } of [...older, ...newer]) {
+      expect(hasObject(legacyAssetKey(project.id, hash))).toBe(false);
+    }
+  });
+});
 
 describe('asset index cleanup', () => {
   // Three shards of 512 files.

@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vite-plus/test';
-import { SUPPORTED_MANIFEST_VERSIONS, validateManifestShape } from '../../src/index.ts';
+import {
+  SUPPORTED_MANIFEST_VERSIONS,
+  manifestBindingNames,
+  validateManifestShape,
+} from '../../src/index.ts';
 import type { DeployManifest } from '../../src/index.ts';
 
 describe('manifest version', () => {
@@ -583,7 +587,92 @@ function manifestWithMigration(migration: unknown): DeployManifest {
   };
 }
 
+describe('manifestBindingNames', () => {
+  const rooms = {
+    websocket: {
+      routes: [{ className: 'ChatWs', bindingName: 'CHAT' }, { className: 'LobbyWs' }],
+      classes: ['ChatWs', 'LobbyWs', 'UnroutedWs'],
+    },
+    live: { bindingName: 'VOID_LIVE', className: 'Live', storage: 'sqlite', classes: ['Live'] },
+  };
+  const roomNames = ['CHAT', 'LobbyWs', 'VOID_LIVE', 'UnroutedWs'];
+
+  it('reads rooms and live from a manifest that lists them only on their own', () => {
+    expect([...manifestBindingNames({ version: 3, bindings: {}, ...rooms })].sort()).toEqual(
+      [...roomNames].sort(),
+    );
+  });
+
+  it('reads every kind of binding from a manifest that also lists them as Durable Objects', () => {
+    const manifest = {
+      version: 13,
+      type: 'void',
+      bindings: {
+        d1: ['DB'],
+        ai: true,
+        workersAi: 'MODELS',
+        aiSearch: 'SEARCH',
+        flagship: true,
+        rateLimits: [{ name: 'LIMITER', namespace_id: '1', simple: { limit: 1, period: 10 } }],
+      },
+      queues: [{ name: 'mail', bindingName: 'QUEUE_MAIL' }],
+      workflows: [{ bindingName: 'WORKFLOW_SYNC', className: 'Sync' }],
+      durableObjects: {
+        bindings: [
+          { bindingName: 'COUNTER', className: 'Counter', storage: 'sqlite' },
+          { bindingName: 'CHAT', className: 'ChatWs', storage: 'sqlite' },
+        ],
+      },
+      vars: { PLAIN: 'value' },
+      // Not binding names: the platform binds these apps under names of its own.
+      apps: { billing: { project: 'billing-app' } },
+      callers: { portal: { project: 'portal-app' } },
+      ...rooms,
+    };
+    expect([...manifestBindingNames(manifest)].sort()).toEqual(
+      [
+        ...roomNames,
+        'DB',
+        'MODELS',
+        'SEARCH',
+        'FLAGS',
+        'LIMITER',
+        'QUEUE_MAIL',
+        'WORKFLOW_SYNC',
+        'COUNTER',
+      ].sort(),
+    );
+  });
+
+  it('skips malformed fields', () => {
+    for (const manifest of [null, {}, { bindings: 1, queues: {}, websocket: [], live: 'x' }]) {
+      expect(manifestBindingNames(manifest)).toEqual(new Set());
+    }
+  });
+});
+
 describe('WebSocket deployment manifest validation', () => {
+  // The platform writes a class name into the script that hosts the class.
+  it.each(['Chat-Room', 'Chat} from "x"; export {y', '1Room', ''])(
+    'rejects %j as a room or live class name',
+    (className) => {
+      const route = {
+        version: 3,
+        bindings: {},
+        websocket: { routes: [{ className }], classes: [] },
+      };
+      const unrouted = { ...route, websocket: { routes: [], classes: [className] } };
+      const live = {
+        version: 3,
+        bindings: {},
+        live: { bindingName: 'VOID_LIVE', className, storage: 'sqlite', classes: [] },
+      };
+      for (const manifest of [route, unrouted, live]) {
+        expect(validateManifestShape(manifest)).toMatch(/class name|non-empty string/);
+      }
+    },
+  );
+
   it('accepts legacy and SQLite Durable Object migration history', () => {
     expect(
       validateManifestShape(manifestWithMigration({ tag: 'ws-v1', newClasses: ['LegacyRoom'] })),

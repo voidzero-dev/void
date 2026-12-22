@@ -93,7 +93,7 @@ const logSettingsInput = {
         (typeof input.logLimit !== 'number' ||
           !Number.isSafeInteger(input.logLimit) ||
           input.logLimit < 1 ||
-          input.logLimit > 1000)) ||
+          input.logLimit > 500)) ||
       (input.logFilter !== undefined && typeof input.logFilter !== 'string')
     ) {
       throw new Error('Invalid runtime log settings.');

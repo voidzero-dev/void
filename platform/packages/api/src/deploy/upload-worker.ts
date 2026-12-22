@@ -8,6 +8,7 @@ import type {
   CloudflareWorkerBinding,
   CloudflareWorkerScript,
 } from '@void/deploy-cloudflare/api';
+import { manifestBindingNames } from '@void/deploy-core';
 import { deadline } from '@void/deploy-core/async';
 import { eq } from 'drizzle-orm';
 import type { Context } from 'hono';
@@ -88,12 +89,7 @@ import type {
   UploadWatchdog,
   WorkerModule,
 } from '../worker-upload.ts';
-import {
-  buildWebSocketUploadBindings,
-  buildSandboxUploadBindings,
-  buildLiveUploadBindings,
-  buildDurableObjectUploadMigrations,
-} from './durable-bindings.ts';
+import { buildSandboxUploadBindings } from './durable-bindings.ts';
 import { assertDeploymentCanProceed } from './guards.ts';
 import { isCfAssetPlainText } from './migrations.ts';
 import { rateLimitUploadBindings } from './rate-limits.ts';
@@ -262,26 +258,21 @@ function savedUploadReplayCode(body: string): number | undefined {
   }
   for (const error of errors) {
     const code = (error as { code?: unknown } | null)?.code;
-    // 100312: the assets completion token was used. 10079: the migration tag moved.
-    if (code === 100_312 || code === 10_079) {
+    // The assets completion token was used.
+    if (code === 100_312) {
       return code;
     }
   }
   return undefined;
 }
 
-/** Whether the dispatch script exists and carries the uploaded migration tag. */
-async function workerScriptSaved(
-  apiToken: string,
-  path: string,
-  migrationTag: string | undefined,
-): Promise<boolean> {
+/** Whether the dispatch script exists. */
+async function workerScriptSaved(apiToken: string, path: string): Promise<boolean> {
   try {
     const saved = await platformCloudflareApi(apiToken, { deadlineMs: 30_000 }).request<{
-      script?: { migration_tag?: unknown } | null;
+      script?: object | null;
     } | null>('GET', path);
-    const script = saved?.script;
-    return !!script && (migrationTag === undefined || script.migration_tag === migrationTag);
+    return !!saved?.script;
   } catch {
     return false;
   }
@@ -560,16 +551,9 @@ export async function uploadDeploymentWorker(input: {
   const secretNames = new Set(userSecretNames);
   // A secret with a resource binding's name (for example `BROWSER`) would be a
   // duplicate binding that Cloudflare rejects with a less actionable error.
-  const applicationBindings = [
-    ...workerBindings.map((binding) => binding.name),
-    ...(manifest.workflows ?? []).map((binding) => binding.bindingName),
-    ...(manifest.bindings.versionMetadata ? [manifest.bindings.versionMetadata] : []),
-    ...(manifest.bindings.rateLimits ?? []).map((binding) => binding.name),
-    ...(manifest.bindings.analyticsEngine ?? []).map((binding) => binding.name),
-    ...(manifest.bindings.media ? [manifest.bindings.media] : []),
-    ...(manifest.bindings.workerLoaders ?? []).map((binding) => binding.name),
-  ];
-  const shadowedBindings = applicationBindings.filter((name) => secretNames.has(name));
+  const shadowedBindings = [...manifestBindingNames(manifest)].filter((name) =>
+    secretNames.has(name),
+  );
   if (shadowedBindings.length > 0) {
     throw new Error(
       `project secrets use binding names: ${shadowedBindings.join(', ')}. Remove or rename these project secrets, then deploy again.`,
@@ -610,7 +594,6 @@ export async function uploadDeploymentWorker(input: {
     input.budget?.endsAt,
   );
   const customDurableBindings = managedDurableObjectBindings(manifest);
-  const websocketBindings = buildWebSocketUploadBindings(manifest.websocket);
   let sandboxControllers: DeploymentSandboxControllers | undefined;
   if (manifest.sandbox) {
     input.currentStep = 'sandbox_container';
@@ -647,7 +630,6 @@ export async function uploadDeploymentWorker(input: {
     manifest.sandbox,
     sandboxControllers && sandboxControllerWorkerName(projectId, sandboxControllers.deployment),
   );
-  const liveBindings = buildLiveUploadBindings(manifest.live);
   // No per-project `send_email` binding is uploaded. The framework's
   // `sendEmail()` POSTs MIME + recipients to `__VOID_PROXY/email/send`;
   // the proxy holds the account-level send_email binding and enforces
@@ -658,14 +640,12 @@ export async function uploadDeploymentWorker(input: {
     ...secretBindings,
     ...workerBindings.map(uploadBinding),
     ...workflowBindings,
-    ...websocketBindings,
     ...customDurableBindings.map((binding) => ({
       type: 'durable_object_namespace' as const,
       name: binding.name,
       namespace_id: String(binding.namespace_id),
     })),
     ...sandboxBindings,
-    ...liveBindings,
     ...(completionJwt ? [{ name: 'ASSETS', type: 'assets' as const }] : []),
     ...(manifest.bindings.versionMetadata
       ? [{ name: manifest.bindings.versionMetadata, type: 'version_metadata' as const }]
@@ -692,14 +672,12 @@ export async function uploadDeploymentWorker(input: {
     logger.warn('worker_upload', 'missing_compatibility_date');
   }
   const assetConfig = manifest.assetConfig ?? { not_found_handling: 'none' };
-  const durableObjectMigrations = buildDurableObjectUploadMigrations(manifest);
   const tailServiceName = context.env.TAIL_SERVICE_NAME ?? DEFAULT_TAIL_SERVICE_NAME;
   const script: CloudflareWorkerScript = {
     mainModule: manifest.workerMain ?? DEFAULT_WORKER_MAIN_MODULE,
     compatibilityDate: manifest.compatibilityDate ?? '2026-02-12',
     compatibilityFlags: manifest.compatibilityFlags ?? ['nodejs_compat'],
     bindings: allBindings,
-    ...(durableObjectMigrations ? { migrations: durableObjectMigrations } : {}),
     ...(completionJwt ? { assets: { jwt: completionJwt, config: assetConfig } } : {}),
     observability: projectObservability(context.env),
     tailConsumers: [{ service: tailServiceName }],
@@ -711,7 +689,7 @@ export async function uploadDeploymentWorker(input: {
     const customNames = new Set(customDurableBindings.map((binding) => binding.name));
     for (const name of customNames) {
       if (allBindings.filter((binding) => binding.name === name).length !== 1) {
-        throw new Error('Custom Durable Object binding collides with another application binding.');
+        throw new Error('Durable Object binding collides with another application binding.');
       }
     }
     // The snapshot copies every module before the upload starts. Without its
@@ -725,7 +703,7 @@ export async function uploadDeploymentWorker(input: {
       deployment.id,
       {
         ...metadata,
-        // Custom Durable Object hosts serve the live app once they move, which
+        // Durable Object hosts serve the live app once they move, which
         // is before cutover rebinds a candidate's Worker to the project's
         // controller, so they bind the project's controller from the start.
         bindings: [
@@ -765,14 +743,10 @@ export async function uploadDeploymentWorker(input: {
   // Set once an attempt fails after Cloudflare may already have saved it.
   let maybeSaved = false;
   // A replay only rewrites this deployment's own script: the name is unique
-  // per deployment. Every attempt sends the same body, so a saved script with
-  // the uploaded migration tag is this upload.
+  // per deployment. Every attempt sends the same body, so a saved script is
+  // this upload.
   const savedDespiteFailure = async (fields: Record<string, unknown>) => {
-    const saved = await workerScriptSaved(
-      context.env.CF_API_TOKEN,
-      workerUploadPath,
-      durableObjectMigrations?.new_tag,
-    );
+    const saved = await workerScriptSaved(context.env.CF_API_TOKEN, workerUploadPath);
     if (saved) {
       logger.warn('worker_upload', 'saved_despite_failure', fields);
     }
@@ -788,7 +762,7 @@ export async function uploadDeploymentWorker(input: {
   // How long an attempt that reads the live release pack may send its body,
   // so that one attempt from the store still fits.
   const baseCutoff = budget.share(budget.remainingMs() - WORKER_UPLOAD_MIN_ATTEMPT_MS);
-  // A release with custom Durable Objects also keeps its modules in one pack,
+  // A release with Durable Objects also keeps its modules in one pack,
   // so each host replay takes one read (design doc 0098). Attempts write it
   // until one stores it. The pack is only a cache: a write that fails or
   // stalls drops it without failing the attempt.
@@ -999,8 +973,8 @@ export async function uploadDeploymentWorker(input: {
         return undefined;
       }
       // A replay of a saved upload fails: the assets completion token is
-      // single-use and the migration tag has already moved. A 5xx here ends
-      // the last attempt, which may itself have been saved.
+      // single-use. A 5xx here ends the last attempt, which may itself have
+      // been saved.
       const code = maybeSaved ? savedUploadReplayCode(cfBody) : undefined;
       if (
         (cfResponse.status >= 500 || code !== undefined) &&
