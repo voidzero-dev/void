@@ -537,9 +537,10 @@ describe('the VoidAppCall entrypoint of a built Worker', () => {
       const call = await app.fetch(path, { caller: dashboard(KNOWN) });
       expect(call.status, path).toBe(404);
       await call.body?.cancel();
-      // A browser request still gets the fallback.
+      // A browser request keeps the route's 404 too.
       const visit = await app.fetch(path);
-      expect(await visit.json()).toEqual({ target: true });
+      expect(visit.status, path).toBe(404);
+      await visit.body?.cancel();
     }
   });
 

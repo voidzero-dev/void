@@ -383,7 +383,8 @@ type UnmatchedAnswer = 'not-found' | 'page-slash' | 'rule' | 'file' | 'slash' | 
 /**
  * The one list of the Pages fallback's answers. The fallback acts on it after
  * its static file check, and the page route marker reads it to tell whether
- * the not-found page answers, so the two can't disagree.
+ * the not-found page answers. The two agree unless a handler calls
+ * `c.notFound()` after the marker, which skips the fallback rules.
  */
 function answerUnmatched(
   c: Context,
@@ -612,7 +613,13 @@ export function createAssetNotFound(options: {
 }): (c: Context) => Promise<Response> {
   const cachePolicy = createAssetCachePolicy(options.assetsDir);
   return async (c) => {
-    if (!options.nodeTarget) {
+    const { method, path } = c.req;
+    // In an SPA, the binding answers a missing path with index.html, which must not replace an
+    // API's own 404. Outside `/api`, a route such as `/[slug]` also matches the app's files.
+    const mayBeFile =
+      !options.routing.isHandlerNotFound(c) ||
+      (!isApiPath(path) && (method === 'GET' || method === 'HEAD'));
+    if (!options.nodeTarget && mayBeFile) {
       const assets = (c.env as RuntimeEnvironment | undefined)?.ASSETS;
       if (assets && typeof assets.fetch === 'function') {
         const response: Response = await fetchStaticAsset(assets, c.req.raw);
