@@ -87,6 +87,7 @@ import {
   createBareVoidRedirectPlugin,
   createServerRuntimeOptimizerPlugin,
   DEV_ASSET_ROUTING_EXCLUSIONS,
+  coversSourceModules,
   resolveDevSourceRoutingExclusions,
   createCloudflareBuiltinsExternalPlugin,
   createWorkerEnvironmentSanitizerPlugin,
@@ -649,8 +650,8 @@ export function voidPlugin(options?: {
       //
       // Vite's own module URLs still need to bypass the worker so HMR,
       // virtual modules, and dev CSS are served by Vite middleware directly.
-      // So do the app's own source modules, unless a route answers paths under
-      // their directory (see `resolveDevSourceRoutingExclusions`).
+      // So do the app's own source modules, unless a route or a routing rule
+      // covers their directory (see `resolveDevSourceRoutingExclusions`).
       const assets = workerConfig.assets as { run_worker_first?: Array<string> } | undefined;
       if (command === 'serve' && !isPreview && assets?.run_worker_first?.includes('/**')) {
         devSourceExclusions = resolveDevSourceExclusions();
@@ -1224,13 +1225,14 @@ export function voidPlugin(options?: {
   let devSourceExclusions: Array<string> | undefined;
 
   function resolveDevSourceExclusions(): Array<string> {
-    // Read the rule files each time: a redirect added to `public/_redirects` while
-    // the server runs can claim a directory.
+    // Read the rule files each time: a rule added to `public/_redirects` or `public/_headers`
+    // while the server runs can claim a directory.
     const rules = mergeRoutingRules({ dir: assetRoutingPublicDir, routing: config.routing });
     const claims = [
       ...application.routes.map((route) => route.pattern),
       ...application.allWebsockets.map((route) => route.pattern),
       ...[...rules.redirectRules, ...(rules.fallbackRules ?? [])].map((rule) => rule.source),
+      ...rules.headerRules.map((rule) => rule.pattern).filter(coversSourceModules),
       ...(authEnabled ? ['/api/auth'] : []),
     ];
     try {
