@@ -48,6 +48,22 @@ const installFeatureOptions = {
     description:
       'Let up to 100 projects bind Cloudflare AI Search, unmetered. Needs Account → AI Search → Write on the runtime token',
   },
+  'analytics-engine': {
+    type: 'boolean',
+    description: 'Let projects write to Analytics Engine datasets of their own, unmetered',
+  },
+  media: {
+    type: 'boolean',
+    description: 'Let projects bind Cloudflare Media Transformations, unmetered',
+  },
+  'web-search': {
+    type: 'boolean',
+    description: 'Let projects search the web through the platform AI Gateway, unmetered',
+  },
+  'dynamic-workers': {
+    type: 'boolean',
+    description: 'Let projects load code as Dynamic Workers, unmetered',
+  },
 } as const satisfies Record<string, CliOption>;
 
 /** Optional platform features, as `upgrade` and `repair` turn them on for an installation. */
@@ -74,6 +90,25 @@ const installedFeatureOptions = {
     type: 'boolean',
     description:
       'Let up to 100 projects bind Cloudflare AI Search, unmetered; omission keeps the saved setting',
+  },
+  'analytics-engine': {
+    type: 'boolean',
+    description:
+      'Let projects write to Analytics Engine datasets of their own; omission keeps the saved setting',
+  },
+  media: {
+    type: 'boolean',
+    description:
+      'Let projects bind Cloudflare Media Transformations; omission keeps the saved setting',
+  },
+  'web-search': {
+    type: 'boolean',
+    description:
+      'Let projects search the web through the platform AI Gateway; omission keeps the saved setting',
+  },
+  'dynamic-workers': {
+    type: 'boolean',
+    description: 'Let projects load code as Dynamic Workers; omission keeps the saved setting',
   },
 } as const satisfies Record<string, CliOption>;
 

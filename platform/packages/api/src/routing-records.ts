@@ -1,6 +1,7 @@
 import { isRecord } from '@void/deploy-core';
 import type { AssetConfig, HeaderRule, RedirectRule } from '@void/deploy-core';
 import type { ProjectZeroTrustRouting } from '@void/edge';
+import type { AppCallRoutes } from '@void/edge/app-call';
 import type { QueryAllowlist } from '@void/isr/core';
 import type { PlatformApplicationProject } from '@void/platform';
 import { getProjectQueueName } from './naming.ts';
@@ -52,6 +53,15 @@ export type RoutingEntry = Readonly<{
   zeroTrust?: ProjectZeroTrustRouting;
   privatePreview?: boolean;
   hasCrons?: boolean;
+  /**
+   * The deployment declares `apps`, so dispatch adds a person grant to its production requests
+   * that Access verified (record 0105).
+   */
+  callsApps?: boolean;
+  /** The projects allowed to call this one, by project ID, with their names in `callers` (record 0105). */
+  appCallers?: Readonly<Record<string, string>>;
+  /** The deployment's routes in router order, with the `callers` names each grants (record 0105). */
+  appCallRoutes?: AppCallRoutes;
 }>;
 
 export type QueueRoutingEntry = Readonly<{
@@ -159,6 +169,8 @@ function isRoutingEntry(value: Record<string, unknown>): value is RoutingEntry {
     queryAllowlist,
     assetConfig,
     zeroTrust,
+    appCallers,
+    appCallRoutes,
   } = value;
   return (
     typeof value.projectId === 'string' &&
@@ -177,7 +189,7 @@ function isRoutingEntry(value: Record<string, unknown>): value is RoutingEntry {
       'staticDeploymentId',
       'assetManifestId',
     ].every((key) => value[key] === undefined || typeof value[key] === 'string') &&
-    ['ssr', 'alwaysUseHttps', 'privatePreview', 'hasCrons'].every(
+    ['ssr', 'alwaysUseHttps', 'privatePreview', 'hasCrons', 'callsApps'].every(
       (key) => value[key] === undefined || typeof value[key] === 'boolean',
     ) &&
     (revalidate === undefined || typeof revalidate === 'number' || isNumberMap(revalidate)) &&
@@ -193,7 +205,21 @@ function isRoutingEntry(value: Record<string, unknown>): value is RoutingEntry {
     (queryAllowlist === undefined ||
       (isRecord(queryAllowlist) && Object.values(queryAllowlist).every(isStringArray))) &&
     (assetConfig === undefined || isAssetConfig(assetConfig)) &&
-    (zeroTrust === undefined || isZeroTrust(zeroTrust))
+    (zeroTrust === undefined || isZeroTrust(zeroTrust)) &&
+    (appCallers === undefined ||
+      (isRecord(appCallers) &&
+        Object.values(appCallers).every((app) => typeof app === 'string'))) &&
+    (appCallRoutes === undefined ||
+      (Array.isArray(appCallRoutes) && appCallRoutes.every(isAppCallRoute)))
+  );
+}
+
+function isAppCallRoute(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    typeof value.pattern === 'string' &&
+    (value.methods === undefined || isStringArray(value.methods)) &&
+    isStringArray(value.apps)
   );
 }
 

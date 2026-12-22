@@ -9,6 +9,7 @@ import type { IsrCacheMetadata } from '@void/isr/core';
 import { platformProjectHostname, readPlatformApplication } from '@void/platform';
 import { sql as drizzleSql } from 'drizzle-orm';
 import type { Context } from 'hono';
+import { publishAppCallRouting } from '../app-calls.ts';
 import { collectProjectAssetSegments } from '../asset-segments/lifecycle.ts';
 import { clearCronScheduler, syncCronScheduler } from '../cron-scheduler-client.ts';
 import {
@@ -506,6 +507,7 @@ export async function publishWorkerDeployment(input: {
       ? (JSON.parse(existingRouting) as { suspended?: string })
       : null;
     const zeroTrust = await resolveProjectZeroTrustRouting(txDb, projectId);
+    const appCalls = await publishAppCallRouting(context.env, project, manifest);
     const routingJson = buildRoutingJson({
       privatePreview: Boolean(project.preview_client_id),
       workerName,
@@ -523,6 +525,7 @@ export async function publishWorkerDeployment(input: {
       assetManifestId: assetCount > 0 ? deployment.id : undefined,
       assetConfig: assetCount > 0 ? assetConfig : undefined,
       zeroTrust,
+      appCalls,
     });
     const cutoverDomains = await getDomainsByProjectId(txDb, projectId);
     await reconcileManagedResources(

@@ -911,6 +911,32 @@ describe('connectLiveStream status, retries and hidden tabs', () => {
     expect(statuses.at(-1)).toEqual({ state: 'live', missed: true });
   });
 
+  it('reports missed when the notice arrives before the subscribe answer', async () => {
+    let answer!: () => void;
+    const answered = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      await answered;
+      return ackAll(init, { cursor: 'abc:1' });
+    });
+    const statuses: Array<LiveSubscriptionStatus> = [];
+    const live = openLive(fetchMock);
+    const pending = live.subscribe({
+      id: 'card',
+      topic: 'inbox:presence',
+      onStatus: (status) => statuses.push(status),
+    });
+    const source = await emitOpen();
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    // The stream and the answer are separate responses, so either can come first.
+    source.emit('missed', JSON.stringify({ subscriptionId: 'card', topic: 'inbox:presence' }));
+    answer();
+    await pending;
+    await flushMicrotasks();
+    expect(statuses).toEqual([{ state: 'connecting' }, { state: 'live', missed: true }]);
+  });
+
   it('keeps a newer cursor from an event that arrived before the subscribe answer', async () => {
     vi.useFakeTimers();
     const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
@@ -1008,6 +1034,33 @@ describe('connectLiveStream status, retries and hidden tabs', () => {
     const after = statuses.at(-1) as Extract<LiveSubscriptionStatus, { state: 'retrying' }>;
     expect(after.retryAt - Date.now()).toBeLessThanOrEqual(1200);
   });
+
+  // A proxy or the app's own middleware answers before the stream route runs. A tab keeps trying,
+  // so it recovers once its person signs in again.
+  it.each([
+    [401, 'Sign in first'],
+    [403, 'Forbidden by policy'],
+    [502, 'Bad gateway'],
+  ])(
+    'retries a control request answered with a plain-text %i, and says what answered',
+    async (status, body) => {
+      const fetchMock = vi.fn(async () => new Response(body, { status }));
+      const statuses: Array<LiveSubscriptionStatus> = [];
+      const live = openLive(fetchMock);
+      void live
+        .subscribe({ id: 'card', topic: 'post:1', onStatus: (next) => statuses.push(next) })
+        .catch(() => {});
+      await emitOpen();
+      await flushMicrotasks(20);
+      expect(statuses.at(-1)).toMatchObject({
+        state: 'retrying',
+        error: {
+          code: 'INTERNAL_ERROR',
+          message: `live: the control request answered ${status}: ${body}`,
+        },
+      });
+    },
+  );
 
   it('restores more subscriptions than one control request may carry', async () => {
     vi.useFakeTimers();

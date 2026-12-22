@@ -137,7 +137,8 @@ export async function scanRoutes(
           `routes: '${route.filePath}' exports HEAD. HEAD requests are answered by the GET handler; remove the HEAD export.`,
         );
       }
-      return { ...route, methods };
+      const allowApps = readAllowApps(join(paths.routesDir, route.filePath), route.filePath);
+      return { ...route, methods, ...(allowApps && { allowApps }) };
     })
     .sort(compareRouteSpecificity);
   let middlewareDiagnostic: string | undefined;
@@ -155,6 +156,35 @@ export async function scanRoutes(
     return Array.isArray(middlewarePaths) ? { ...file, paths: middlewarePaths } : file;
   });
   return { ...inventory, routes, pages, middleware, middlewareDiagnostic };
+}
+
+const ALLOW_APPS: ReadonlySet<string> = new Set(['allowApps']);
+
+/**
+ * A route file's `export const allowApps = ['dashboard']`, read without running it. Void
+ * grants app calls from it, so a value the source doesn't show is a build error rather than a
+ * silent grant or refusal.
+ */
+function readAllowApps(absPath: string, filePath: string): ReadonlyArray<string> | undefined {
+  const exports = staticExports(readModuleExports(absPath), ALLOW_APPS);
+  const initializer = exports.initializers.get('allowApps');
+  if (!initializer && !exports.unreadable.has('allowApps')) {
+    return undefined;
+  }
+  const list = unwrapStaticExpression(initializer);
+  // Spreads, holes and anything but an array literal read as undefined.
+  const names =
+    list?.type === 'ArrayExpression'
+      ? (list.elements as Array<AstNode | null>).map((element) =>
+          staticLiteral(element ?? undefined),
+        )
+      : [undefined];
+  if (!names.every((name): name is string => typeof name === 'string')) {
+    throw new Error(
+      `routes: allowApps in '${filePath}' must be an array of string literals declared in that file, such as \`export const allowApps = ['dashboard']\`.`,
+    );
+  }
+  return names;
 }
 
 export function scanMiddlewareSync(

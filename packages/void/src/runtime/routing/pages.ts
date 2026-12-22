@@ -117,6 +117,21 @@ function isRouteHandler(handler: RouteHandler, c: Context): boolean {
   return matches === true || matches?.(c) === true;
 }
 
+/**
+ * The route handler Hono runs for `c` from the matched handler at `from` on, by default after the
+ * one it is running now, or `undefined` when only middleware and the not-found handler are left.
+ * Read from Hono's own match, so it is the handler that answers unless middleware answers first.
+ */
+export function answeringRouteHandler(
+  matchedRoutes: MatchedRoutes,
+  c: Context,
+  from: number = c.req.routeIndex + 1,
+): RouteHandler | undefined {
+  return matchedRoutes(c)
+    .slice(from)
+    .find((route) => isRouteHandler(route.handler, c))?.handler;
+}
+
 /** Hono catches middleware throws itself, before the page endpoint can run. */
 export function createPageErrorHandler(
   matchedRoutes: MatchedRoutes,
@@ -195,10 +210,7 @@ export function createPageRouteMarker(
     // matched, or a page route passes the request on.
     const answering = (): RouteHandler | null => {
       if (answer === undefined) {
-        const handler =
-          matchedRoutes(c)
-            .slice(from)
-            .find((route) => isRouteHandler(route.handler, c))?.handler ?? null;
+        const handler = answeringRouteHandler(matchedRoutes, c, from) ?? null;
         const pageOptions = handler && pageHandlers.get(handler);
         answer = pageOptions && passesToFallback(c, pageOptions) ? null : handler;
       }

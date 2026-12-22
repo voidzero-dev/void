@@ -1,6 +1,7 @@
 <script>
   import { setContext, onDestroy, onMount, untrack } from "svelte";
   import PageErrorBoundary from "./PageErrorBoundary.svelte";
+  import PageLifetime from "./PageLifetime.svelte";
   import { pageBoundarySlots } from "void/pages-client";
   import { createLivePageQuery, createRouterFacade, idleNavigationState, readPageQuery } from "void/pages-client";
 
@@ -151,6 +152,7 @@
     </Layout>
   {:else}
     {#key pageKey}
+      <PageLifetime {pageKey} onGone={props.onPageGone} />
       <Page {...currentPageProps} />
     {/key}
   {/if}

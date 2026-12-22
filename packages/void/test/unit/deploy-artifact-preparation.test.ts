@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { deployArtifactDigest } from '@void/deploy-core';
+import { deployArtifactDigest, validateManifestShape } from '@void/deploy-core';
 import { beforeEach, afterEach, it, expect, vi } from 'vite-plus/test';
 import { Buffer } from '../../src/cli/node-buffer.ts';
 import { prepareDeployArtifact } from '../../src/deploy.ts';
@@ -34,6 +34,7 @@ beforeEach(async () => {
 afterEach(async () => {
   await rm(root, { recursive: true, force: true });
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 it('packages real Worker and asset bytes without credentials or provider calls', async () => {
   const result = await prepareDeployArtifact(root);
@@ -147,13 +148,13 @@ it('refuses cloudflare settings a managed deployment cannot honor', async () => 
     `export default ${JSON.stringify({
       cloudflare: {
         name: 'my-app',
-        analytics_engine_datasets: [{ binding: 'TELEMETRY', dataset: 'my_app' }],
+        mtls_certificates: [{ binding: 'PARTNER', certificate_id: 'cert-1' }],
         r2_buckets: [{ binding: 'UPLOADS', bucket_name: 'uploads' }],
       },
     })};`,
   );
   await expect(prepareDeployArtifact(root)).rejects.toThrow(
-    "Void platforms don't support cloudflare.analytics_engine_datasets in void.config.ts.",
+    "Void platforms don't support cloudflare.mtls_certificates in void.config.ts.",
   );
 });
 it('refuses only bindings missing from the packaged Worker', async () => {
@@ -424,6 +425,81 @@ it.each([
   await writeConfig(config);
   await expect(prepareDeployArtifact(root)).rejects.toThrow(message);
 });
+
+it('declares apps, callers, and the routes in router order with the callers each grants', async () => {
+  const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+  await writeFile(
+    join(root, 'void.config.ts'),
+    `export default {
+      apps: { inbox: { project: 'inbox-prod' }, archive: { project: undefined } },
+      callers: { dashboard: 'dashboard-prod', feeds: 'feed-importer', staging: undefined },
+    };`,
+  );
+  const route = (allowApps: string) =>
+    `export const allowApps = ${allowApps};\nexport const GET = () => new Response('ok');\nexport const POST = GET;`;
+  await mkdir(join(root, 'routes/api/notifications'), { recursive: true });
+  await writeFile(join(root, 'routes/api/notifications/[id].ts'), route("['dashboard', 'feeds']"));
+  // 'retired' was removed from callers; this file still lists it.
+  await writeFile(join(root, 'routes/api/presence.ts'), route("['dashboard', 'retired']"));
+  await writeFile(join(root, 'routes/api/[...rest].ts'), route("['staging']"));
+  await writeFile(
+    join(root, 'routes/api/private.ts'),
+    "export const GET = () => new Response('private');",
+  );
+
+  const { manifest } = (await prepareDeployArtifact(root)).artifact;
+
+  expect(manifest.version).toBe(16);
+  expect(manifest.apps).toEqual({ inbox: { project: 'inbox-prod' } });
+  expect(manifest.callers).toEqual({
+    dashboard: { project: 'dashboard-prod' },
+    feeds: { project: 'feed-importer' },
+  });
+  // The catch-all grants only an unset caller, so it can only refuse and is left off.
+  expect(manifest.appCallRoutes).toEqual([
+    { pattern: '/api/presence', methods: ['GET', 'POST'], apps: ['dashboard'] },
+    { pattern: '/api/private', methods: ['GET'], apps: [] },
+    {
+      pattern: '/api/notifications/:id',
+      methods: ['GET', 'POST'],
+      apps: ['dashboard', 'feeds'],
+    },
+  ]);
+  expect(validateManifestShape(manifest)).toBeNull();
+  expect(log).toHaveBeenCalledWith(
+    expect.stringContaining(
+      "routes: allowApps in 'api/presence.ts' lists 'retired', which callers in void.config.ts gives no project",
+    ),
+  );
+  // An unset project grants nothing, as if the caller were removed.
+  expect(log).toHaveBeenCalledWith(expect.stringContaining("api/[...rest].ts' lists 'staging'"));
+});
+
+it('declares neither apps nor callers for an app without them', async () => {
+  await mkdir(join(root, 'routes'));
+  await writeFile(
+    join(root, 'routes/ping.ts'),
+    "export const allowApps = ['dashboard-unlisted'];\nexport const GET = () => new Response('ok');",
+  );
+  vi.spyOn(console, 'log').mockImplementation(() => {});
+  const { manifest } = (await prepareDeployArtifact(root)).artifact;
+  expect(manifest.version).toBe(3);
+  expect(manifest).not.toHaveProperty('apps');
+  expect(manifest).not.toHaveProperty('callers');
+});
+it.each([{ apps: { inbox: { project: 'inbox-prod' } } }, { callers: { inbox: 'inbox-prod' } }])(
+  'refuses a framework app with %j',
+  async (config) => {
+    await writeFile(
+      join(root, 'package.json'),
+      JSON.stringify({ name: 'site', dependencies: { astro: '1.0.0' } }),
+    );
+    await writeFile(join(root, 'void.json'), JSON.stringify(config));
+    await expect(prepareDeployArtifact(root)).rejects.toThrow(
+      'apps and callers are currently supported in Void apps only',
+    );
+  },
+);
 
 const LIVE_ROUTE =
   "import { defineLiveStream } from 'void/live'; export const feed = defineLiveStream({ id: 'feed' }); export const GET = () => feed;";

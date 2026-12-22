@@ -14,9 +14,12 @@ export type PlatformFeatureFlag = Readonly<{
 /** A field of the API's deploy `/capabilities` response that reports a capability. */
 export type PlatformDeployCapability =
   | 'aiSearch'
+  | 'analyticsEngine'
   | 'artifacts'
   | 'flagship'
   | 'images'
+  | 'media'
+  | 'dynamicWorkers'
   | 'workersAi';
 
 /** A permission group on the token-creation page, by its key in Cloudflare's dashboard. */
@@ -47,7 +50,23 @@ type PlatformDeploymentEntry = Readonly<{
  * Every deployment schema version this source reads and writes. Versions from 2 each belong to
  * one `PLATFORM_FEATURES` or `PLATFORM_DEPLOYMENT_SETTINGS` entry.
  */
-export type PlatformDeploymentSchemaVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12;
+export type PlatformDeploymentSchemaVersion =
+  | 1
+  | 2
+  | 3
+  | 4
+  | 5
+  | 6
+  | 7
+  | 8
+  | 9
+  | 10
+  | 11
+  | 12
+  | 13
+  | 14
+  | 15
+  | 16;
 
 /** An installation capability: a `capabilities.<name>` boolean in the deployment manifest. */
 export type PlatformFeature = PlatformDeploymentEntry &
@@ -227,6 +246,66 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
     runtimeTokenPermissions: [{ key: '384a77ea7c2e47d898715dc6a064f3f4', type: 'edit' }],
     runtimeTokenCheck: 'Account → AI Search → Write',
     deployCapability: 'aiSearch',
+  },
+  analyticsEngine: {
+    label: 'Analytics Engine',
+    default: false,
+    hosted: false,
+    schemaVersion: 13,
+    runtime: {
+      protocol: 'analyticsEngine',
+      unsupported: 'Analytics Engine is enabled. Choose a runtime that supports it.',
+    },
+    flag: {
+      name: '--analytics-engine',
+      commands: ['install', 'upgrade', 'repair'],
+    },
+    deployCapability: 'analyticsEngine',
+  },
+  media: {
+    label: 'Media Transformations',
+    default: false,
+    hosted: false,
+    schemaVersion: 14,
+    runtime: {
+      protocol: 'media',
+      unsupported: 'Media Transformations is enabled. Choose a runtime that supports it.',
+    },
+    flag: {
+      name: '--media',
+      commands: ['install', 'upgrade', 'repair'],
+    },
+    deployCapability: 'media',
+  },
+  // A method of the Workers AI binding, so no deploy asks for it.
+  webSearch: {
+    label: 'Web Search',
+    default: false,
+    hosted: false,
+    schemaVersion: 15,
+    runtime: {
+      protocol: 'webSearch',
+      unsupported: 'Web Search is enabled. Choose a runtime that supports it.',
+    },
+    flag: {
+      name: '--web-search',
+      commands: ['install', 'upgrade', 'repair'],
+    },
+  },
+  dynamicWorkers: {
+    label: 'Dynamic Workers',
+    default: false,
+    hosted: false,
+    schemaVersion: 16,
+    runtime: {
+      protocol: 'dynamicWorkers',
+      unsupported: 'Dynamic Workers are enabled. Choose a runtime that supports them.',
+    },
+    flag: {
+      name: '--dynamic-workers',
+      commands: ['install', 'upgrade', 'repair'],
+    },
+    deployCapability: 'dynamicWorkers',
   },
 };
 

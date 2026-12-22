@@ -1,3 +1,6 @@
+import { currentHistoryEntry, historyPlaceState, startHistoryRun } from './history-entry.ts';
+import type { HistoryEntryPosition, HistoryPlace } from './history-entry.ts';
+
 type ScrollPosition = { x: number; y: number };
 /**
  * A saved position, or 'reset' when restoration is off and the entry was shown before:
@@ -10,6 +13,8 @@ type ScrollRestoration = {
   readonly ready: boolean;
   /** The scroll key of the history entry the page on screen occupies, once one is written. */
   readonly currentKey: string | null;
+  /** Where that entry sits, to return to it after the browser has moved to another. */
+  readonly shownEntry: HistoryEntryPosition;
   /** The entry the browser moved to on the last pop, until the page for it commits. */
   readonly incomingKey: string | null;
   /** Whether that entry came from a fresh fragment navigation on the visible page. */
@@ -19,6 +24,8 @@ type ScrollRestoration = {
   writeHistory(url: string, replace: boolean): void;
   commit(): void;
   pop(state: unknown): RestoredScroll;
+  /** The browser is back at the page on screen, whose entry app code may have rewritten. */
+  returned(): void;
 };
 
 const STORAGE_PREFIX = 'void:scroll:';
@@ -60,6 +67,11 @@ function currentUrl(): string {
   return window.location.pathname + window.location.search + window.location.hash;
 }
 
+/** Whether the address bar differs from `url` in its fragment alone. */
+function isFragmentOf(url: string): boolean {
+  return currentUrl().split('#', 1)[0] === url.split('#', 1)[0];
+}
+
 /**
  * Positions belong to the rendered entry, even after the browser starts a traversal.
  * With `restore` off, entries keep their keys but no position is saved, and an entry
@@ -68,6 +80,12 @@ function currentUrl(): string {
 export function createScrollRestoration(restore = true): ScrollRestoration {
   const positions = new Map<string, ScrollPosition>();
   let renderedKey: string | null = null;
+  /**
+   * The place of the entry in the address bar, which is ahead of `shownEntry` after a pop. App
+   * code can clear the copy in `history.state`.
+   */
+  let currentPlace = startHistoryRun();
+  let shownEntry: HistoryEntryPosition = { key: null, place: currentPlace };
   let incomingKey: string | null = null;
   let incomingFragment = false;
   let renderedUrl = currentUrl();
@@ -94,6 +112,14 @@ export function createScrollRestoration(restore = true): ScrollRestoration {
     return null;
   }
 
+  function nextPlace(): HistoryPlace {
+    return { ...currentPlace, index: currentPlace.index + 1 };
+  }
+
+  function showCurrentEntry(): void {
+    shownEntry = { ...currentHistoryEntry(), place: currentPlace };
+  }
+
   function save(): void {
     if (!restore || !ready || !renderedKey) {
       return;
@@ -116,6 +142,10 @@ export function createScrollRestoration(restore = true): ScrollRestoration {
       return renderedKey;
     },
 
+    get shownEntry() {
+      return shownEntry;
+    },
+
     get incomingKey() {
       return incomingKey;
     },
@@ -127,13 +157,20 @@ export function createScrollRestoration(restore = true): ScrollRestoration {
     start(): RestoredScroll {
       renderedKey = readKey(history.state);
       const returning = renderedKey !== null;
-      if (!renderedKey) {
-        renderedKey = newKey();
+      const { place } = currentHistoryEntry();
+      currentPlace = place ?? currentPlace;
+      if (!renderedKey || !place) {
+        renderedKey ??= newKey();
         history.replaceState(
-          { ...(history.state as HistoryState), __voidScrollKey: renderedKey },
+          {
+            ...(history.state as HistoryState),
+            __voidScrollKey: renderedKey,
+            ...historyPlaceState(currentPlace),
+          },
           '',
         );
       }
+      showCurrentEntry();
       history.scrollRestoration = 'manual';
       // Do not mutate history here: WebKit can already expose the incoming entry.
       window.addEventListener('pagehide', save);
@@ -148,7 +185,12 @@ export function createScrollRestoration(restore = true): ScrollRestoration {
     writeHistory(url: string, replace: boolean): void {
       // A replaced entry keeps its key: its position is saved again when it is left.
       const key = (replace ? readKey(history.state) : null) ?? newKey();
-      const state = { ...(replace ? (history.state as HistoryState) : {}), __voidScrollKey: key };
+      const place = replace ? currentPlace : nextPlace();
+      const state = {
+        ...(replace ? (history.state as HistoryState) : {}),
+        __voidScrollKey: key,
+        ...historyPlaceState(place),
+      };
       if (replace) {
         history.replaceState(state, '', url);
       } else {
@@ -156,14 +198,34 @@ export function createScrollRestoration(restore = true): ScrollRestoration {
       }
       // Only once the entry exists: if the write throws, positions keep the current entry's key.
       renderedKey = key;
+      currentPlace = place;
+      showCurrentEntry();
     },
 
     commit(): void {
       incomingKey = null;
       incomingFragment = false;
       renderedKey = readKey(history.state) ?? renderedKey;
+      showCurrentEntry();
       renderedUrl = currentUrl();
       ready = true;
+    },
+
+    returned(): void {
+      if (readKey(history.state) !== renderedKey) {
+        history.replaceState(
+          {
+            ...(history.state as HistoryState),
+            __voidScrollKey: renderedKey,
+            ...historyPlaceState(shownEntry.place ?? currentPlace),
+          },
+          '',
+        );
+      }
+      incomingKey = null;
+      incomingFragment = false;
+      currentPlace = shownEntry.place ?? currentPlace;
+      showCurrentEntry();
     },
 
     pop(rawState: unknown): RestoredScroll {
@@ -174,9 +236,21 @@ export function createScrollRestoration(restore = true): ScrollRestoration {
       // A fresh fragment entry can arrive with no state or with the previous entry's
       // copied state. Give it its own identity before the adapter commits it.
       const newFragment = (key === null || key === renderedKey) && currentUrl() !== renderedUrl;
-      if (!key || newFragment) {
-        key = newKey();
-        history.replaceState({ ...state, __voidScrollKey: key }, '');
+      const { place } = currentHistoryEntry();
+      currentPlace =
+        newFragment && isFragmentOf(renderedUrl) ? nextPlace() : (place ?? startHistoryRun());
+      if (!key || !place || newFragment) {
+        if (!key || newFragment) {
+          key = newKey();
+        }
+        history.replaceState(
+          {
+            ...state,
+            __voidScrollKey: key,
+            ...historyPlaceState(currentPlace),
+          },
+          '',
+        );
       }
       // Positions stay with the rendered entry until the page for this one commits.
       incomingKey = key;

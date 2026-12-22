@@ -14,6 +14,7 @@ import {
   createLivePageQuery,
   createRouterFacade,
   createVoidRouter,
+  deferredPropError,
   idleNavigationState,
   pageBoundarySlots,
   showTerminalPageError,
@@ -87,10 +88,10 @@ export async function startSolidPages(config: SolidPagesConfig): Promise<{ route
         loading: false,
         error: null,
       }),
-      rejectDeferred: (_deferred, error): DeferredValue => ({
+      rejectDeferred: (_deferred, error, status): DeferredValue => ({
         value: null,
         loading: false,
-        error: new Error(error),
+        error: deferredPropError(error, status),
       }),
       isLoading: (deferred: DeferredValue) => deferred.loading,
       applyUpdate(pageData, component, layoutComponents, options) {

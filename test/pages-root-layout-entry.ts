@@ -27,14 +27,14 @@ type PagesRootLayoutApp = {
 const LAYOUT_CSS = '.root-layout { --root-layout-marker: 1; }\n';
 
 /**
- * Shared by the four adapters. When every page renders the root layout, the client build adds it
+ * Shared by the four adapters. When a page renders the root layout, the client build adds it
  * as an entry of its own, so Rolldown counts what it imports as loaded up front, and each page
  * preloads its code and styles. The client entry still imports it lazily, so a layout that throws
- * as it loads reaches the error page. One page that skips the layout keeps it an ordinary lazy
- * import, so that page doesn't load the layout's styles.
+ * as it loads reaches the error page. A page that skips the layout loads neither its code nor its
+ * styles.
  */
 export function definePagesRootLayoutEntryTest(app: PagesRootLayoutApp): void {
-  it('builds the root layout as a client entry unless a page skips it', async () => {
+  it('builds the root layout as a client entry, and keeps it off a page that skips it', async () => {
     const root = await createPackageFixtureDir(app.packageDir, '__tmp_root_layout_');
     try {
       const plugin = pathToFileURL(join(app.packageDir, 'dist/plugin.mjs')).href;
@@ -59,10 +59,12 @@ export default defineConfig({ output: 'static', worker: { compatibility_date: '2
 
       await write(root, app.aboutWithoutLayout);
       const optOut = await build(root);
-      expect(optOut.layoutIsEntry).toBe(false);
+      expect(optOut.layoutIsEntry).toBe(true);
       expect(optOut.layoutIsLazy).toBe(true);
       expect(await optOut.layoutCssIn('index')).toBe(true);
       expect(await optOut.layoutCssIn('about')).toBe(false);
+      expect(await optOut.layoutPreloadedIn('index')).toBe(true);
+      expect(await optOut.layoutPreloadedIn('about')).toBe(false);
     } finally {
       await rm(root, { recursive: true, force: true });
     }
@@ -111,69 +113,77 @@ export default defineConfig({ output: 'static', worker: { compatibility_date: '2
     240_000,
   );
 
-  it('shows the error page when the root layout throws as it loads in the browser', async () => {
-    const root = await createPackageFixtureDir(app.packageDir, '__tmp_root_layout_error_');
-    let server: StartedServer | undefined;
-    const browser = await launchPagesBrowser();
-    try {
-      const plugin = pathToFileURL(join(app.packageDir, 'dist/plugin.mjs')).href;
-      await write(root, {
-        'vite.config.mjs': `import { voidPlugin } from 'void';
+  it.each([
+    { when: 'every page renders it', files: {} },
+    { when: 'a page skips it', files: app.aboutWithoutLayout },
+  ])(
+    'shows the error page when the root layout throws in the browser and $when',
+    async ({ files }) => {
+      const root = await createPackageFixtureDir(app.packageDir, '__tmp_root_layout_error_');
+      let server: StartedServer | undefined;
+      const browser = await launchPagesBrowser();
+      try {
+        const plugin = pathToFileURL(join(app.packageDir, 'dist/plugin.mjs')).href;
+        await write(root, {
+          'vite.config.mjs': `import { voidPlugin } from 'void';
 import { ${app.pluginName} } from ${JSON.stringify(plugin)};
 export default { plugins: [voidPlugin(), ${app.pluginName}()] };
 `,
-        'void.config.ts': `import { defineConfig } from 'void/config';
+          'void.config.ts': `import { defineConfig } from 'void/config';
 export default defineConfig({ output: 'static', worker: { compatibility_date: '2026-02-24' } });
 `,
-        'pages/layout.css': LAYOUT_CSS,
-        // A dependency of the root layout that fails as its module initializes, in the browser only.
-        'src/client-throw.ts':
-          "if (typeof document !== 'undefined') throw new Error('root layout dependency failed');\nexport {};\n",
-        ...app.files,
-        ...app.errorPage,
-      });
-      const [layoutFile] = Object.keys(app.files).filter((file) => /^pages\/layout\./.test(file));
-      const layout = await readFile(join(root, layoutFile), 'utf8');
-      await writeFile(
-        join(root, layoutFile),
-        layout.replace(
-          "import './layout.css';",
-          "import './layout.css';\nimport '../src/client-throw';",
-        ),
-      );
-      await execAsync('vp build --configLoader native', { cwd: root, stdio: 'pipe' });
-      server = await startServer(
-        (port) =>
-          spawnTestServer(
-            'vp',
-            [
-              'preview',
-              '--configLoader',
-              'native',
-              '--host',
-              '127.0.0.1',
-              '--port',
-              String(port),
-              '--strictPort',
-            ],
-            { cwd: root },
+          'pages/layout.css': LAYOUT_CSS,
+          // A dependency of the root layout that fails as its module initializes, in the browser only.
+          'src/client-throw.ts':
+            "if (typeof document !== 'undefined') throw new Error('root layout dependency failed');\nexport {};\n",
+          ...app.files,
+          ...app.errorPage,
+          ...files,
+        });
+        const [layoutFile] = Object.keys(app.files).filter((file) => /^pages\/layout\./.test(file));
+        const layout = await readFile(join(root, layoutFile), 'utf8');
+        await writeFile(
+          join(root, layoutFile),
+          layout.replace(
+            "import './layout.css';",
+            "import './layout.css';\nimport '../src/client-throw';",
           ),
-        30_000,
-      );
-      const page = await browser.newPage();
-      await page.goto(server.base + '/');
-      const recovery = page.locator('main[data-void-page-error]');
-      await recovery.waitFor({ timeout: 15_000 });
-      expect(await recovery.getByRole('link', { name: 'Try again' }).count()).toBe(1);
-      expect(await recovery.getByRole('link', { name: 'Go home' }).count()).toBe(1);
-    } finally {
-      await browser.close();
-      if (server) {
-        await killChild(server.child);
+        );
+        await execAsync('vp build --configLoader native', { cwd: root, stdio: 'pipe' });
+        server = await startServer(
+          (port) =>
+            spawnTestServer(
+              'vp',
+              [
+                'preview',
+                '--configLoader',
+                'native',
+                '--host',
+                '127.0.0.1',
+                '--port',
+                String(port),
+                '--strictPort',
+              ],
+              { cwd: root },
+            ),
+          30_000,
+        );
+        const page = await browser.newPage();
+        await page.goto(server.base + '/');
+        const recovery = page.locator('main[data-void-page-error]');
+        await recovery.waitFor({ timeout: 15_000 });
+        expect(await recovery.getByRole('link', { name: 'Try again' }).count()).toBe(1);
+        expect(await recovery.getByRole('link', { name: 'Go home' }).count()).toBe(1);
+      } finally {
+        await browser.close();
+        if (server) {
+          await killChild(server.child);
+        }
+        await rm(root, { recursive: true, force: true });
       }
-      await rm(root, { recursive: true, force: true });
-    }
-  }, 240_000);
+    },
+    240_000,
+  );
 }
 
 async function write(root: string, files: Record<string, string>): Promise<void> {

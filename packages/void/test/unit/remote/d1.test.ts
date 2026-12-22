@@ -1,5 +1,6 @@
-import { integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
-import { describe, it, expect, vi, afterEach } from 'vite-plus/test';
+import { blob, integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
+import { describe, it, expect, vi, afterEach, beforeAll, afterAll } from 'vite-plus/test';
 import { createDb } from '../../../src/runtime/db/index.ts';
 import { createBindingHandler } from '../../../src/runtime/remote/binding-handler.ts';
 import { ProxyClient } from '../../../src/runtime/remote/client.ts';
@@ -234,6 +235,84 @@ describe('ProxyD1Database', () => {
       expect(first._params).toEqual([1]);
       expect(second._params).toEqual([2, 3]);
       expect(unbound._params).toEqual([]);
+    });
+  });
+
+  describe('BLOB params', () => {
+    let miniflare: Miniflare;
+    let native: D1Database;
+
+    beforeAll(async () => {
+      miniflare = new Miniflare(
+        convertV4MiniflareOptions({
+          modules: true,
+          script: 'export default {}',
+          d1Databases: ['DB'],
+        }),
+      );
+      native = await miniflare.getD1Database('DB');
+    });
+
+    afterAll(async () => {
+      await miniflare.dispose();
+    });
+
+    function remoteDb() {
+      const handler = createBindingHandler({ __VOID_PROXY_TOKEN: 'internal', DB: native });
+      globalThis.fetch = vi.fn(async (input, init) =>
+        handler.request(new URL(String(input)).pathname, {
+          ...init,
+          headers: { 'content-type': 'application/json', 'x-void-internal': 'internal' },
+        }),
+      ) as typeof fetch;
+      return new ProxyD1Database(createClient(), 'DB');
+    }
+
+    const bytes = [0, 1, 2, 255];
+
+    it.each([
+      { name: 'Uint8Array', value: () => new Uint8Array(bytes), hex: '000102FF' },
+      { name: 'ArrayBuffer', value: () => new Uint8Array(bytes).buffer, hex: '000102FF' },
+      {
+        name: 'Uint8Array view',
+        value: () => new Uint8Array([9, ...bytes, 9]).subarray(1, 5),
+        hex: '000102FF',
+      },
+      { name: 'Uint16Array', value: () => new Uint16Array([1, 258]), hex: '0102' },
+      { name: 'DataView', value: () => new DataView(new Uint8Array(bytes).buffer), hex: '' },
+    ])('stores a $name as a BLOB, like the native binding', async ({ name, value, hex }) => {
+      const table = `blob_${name.replaceAll(/\W/g, '_')}`;
+      await native.exec(`CREATE TABLE ${table} (via TEXT, data BLOB)`);
+      await native.prepare(`INSERT INTO ${table} VALUES ('native', ?)`).bind(value()).run();
+      const db = remoteDb();
+
+      await db.prepare(`INSERT INTO ${table} VALUES ('run', ?)`).bind(value()).run();
+      await db.batch([
+        db.prepare(`INSERT INTO ${table} VALUES ('batch', ?)`).bind(value()),
+      ] as unknown as Array<D1PreparedStatement>);
+
+      const { results } = await native
+        .prepare(`SELECT via, typeof(data) AS type, hex(data) AS hex FROM ${table}`)
+        .all();
+      expect(results).toEqual(
+        ['native', 'run', 'batch'].map((via) => ({ via, type: 'blob', hex })),
+      );
+    });
+
+    it('inserts into a Drizzle blob column, which binds a Buffer', async () => {
+      const files = sqliteTable('files', {
+        id: text('id').primaryKey(),
+        data: blob('data', { mode: 'json' }),
+      });
+      await native.exec('CREATE TABLE files (id TEXT PRIMARY KEY, data BLOB)');
+      const db = createDb(remoteDb() as unknown as D1Database);
+
+      await db.insert(files).values({ id: 'a', data: { by: '日本' } });
+
+      const { results } = await native
+        .prepare('SELECT typeof(data) AS type, CAST(data AS TEXT) AS text FROM files')
+        .all();
+      expect(results).toEqual([{ type: 'blob', text: '{"by":"日本"}' }]);
     });
   });
 });

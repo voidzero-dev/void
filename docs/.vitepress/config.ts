@@ -355,6 +355,7 @@ export default extendConfig(
               { text: 'Image Generation', link: '/guide/image-generation' },
               { text: 'Open Graph Images', link: '/guide/og-images' },
               { text: 'Image Transformations', link: '/guide/images' },
+              { text: 'Video Transformations', link: '/guide/video' },
             ],
           },
           {
@@ -374,6 +375,7 @@ export default extendConfig(
                 ],
               },
               { text: 'Typed Fetch', link: '/guide/typed-fetch' },
+              { text: 'Calling Another App', link: '/guide/calling-another-app' },
               { text: 'Key-Value Storage', link: '/guide/kv' },
               { text: 'Object Storage', link: '/guide/storage' },
               { text: 'Durable State', link: '/guide/durable-state' },
@@ -390,6 +392,7 @@ export default extendConfig(
               { text: 'AI', link: '/guide/ai' },
               { text: 'AI Search', link: '/guide/ai-search' },
               { text: 'Rate Limiting', link: '/guide/rate-limiting' },
+              { text: 'Analytics Engine', link: '/guide/analytics-engine' },
               {
                 text: 'Email',
                 link: '/guide/email',
@@ -401,6 +404,7 @@ export default extendConfig(
                 ],
               },
               { text: 'Sandboxes', link: '/guide/sandboxes' },
+              { text: 'Dynamic Workers', link: '/guide/dynamic-workers' },
               { text: 'Feature Flags', link: '/guide/flags' },
               { text: 'Cron Jobs', link: '/guide/jobs' },
               { text: 'Queues', link: '/guide/queues' },

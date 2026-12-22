@@ -334,6 +334,84 @@ describe('Rate limiter bindings', () => {
   });
 });
 
+// Both require manifest v14, so platforms that would drop them refuse the app.
+describe('Analytics Engine and Media bindings', () => {
+  const events = { name: 'EVENTS', dataset: 'events' };
+
+  it.each([
+    ['analyticsEngine', { analyticsEngine: [events] }],
+    ['media', { media: 'MEDIA' }],
+  ])('requires manifest v14 for %s', (_key, bindings) => {
+    expect(validateManifestShape({ version: 13, bindings })).toContain('version 14');
+    expect(validateManifestShape({ version: 14, bindings })).toBeNull();
+  });
+  it.each([
+    ['no datasets', []],
+    ['a reserved name', [{ ...events, name: '__VOID_PROXY' }]],
+    ['no dataset name', [{ name: 'EVENTS' }]],
+    ['a dataset name with other characters', [{ ...events, dataset: "a'; SELECT" }]],
+    ['an unknown option', [{ ...events, account: 'other' }]],
+  ])('rejects %s', (_case, analyticsEngine) => {
+    expect(validateManifestShape({ version: 14, bindings: { analyticsEngine } })).toContain(
+      'bindings.analyticsEngine must be',
+    );
+  });
+  it('keeps their names unique', () => {
+    expect(
+      validateManifestShape({
+        version: 14,
+        bindings: { media: 'EVENTS', analyticsEngine: [events] },
+      }),
+    ).toContain('must be unique');
+    expect(
+      validateManifestShape({
+        version: 14,
+        bindings: { kv: ['EVENTS'], analyticsEngine: [events] },
+      }),
+    ).toContain('must be unique');
+  });
+});
+
+// Worker Loaders require manifest v15, so platforms that would drop them refuse the app.
+describe('Worker Loader bindings', () => {
+  it('requires manifest v15', () => {
+    const bindings = { workerLoaders: [{ name: 'LOADER' }] };
+    expect(validateManifestShape({ version: 14, bindings })).toContain('version 15');
+    expect(validateManifestShape({ version: 15, bindings })).toBeNull();
+  });
+  it.each([[[]], [['LOADER']], [[{ name: '__VOID_PROXY' }]], [[{ name: 'LOADER', id: 'x' }]]])(
+    'rejects %j',
+    (workerLoaders) => {
+      expect(validateManifestShape({ version: 15, bindings: { workerLoaders } })).toContain(
+        'bindings.workerLoaders must be',
+      );
+    },
+  );
+  it('keeps their names unique', () => {
+    const workerLoaders = [{ name: 'LOADER' }];
+    expect(
+      validateManifestShape({ version: 15, bindings: { r2: ['LOADER'], workerLoaders } }),
+    ).toContain('must be unique');
+  });
+});
+
+// Every binding's name has to be known to the others, or a second one could silently replace it.
+describe('Names shared by bindings', () => {
+  it.each([
+    ['AI Search', { aiSearch: 'TAKEN' }],
+    ['Analytics Engine', { analyticsEngine: [{ name: 'TAKEN', dataset: 'events' }] }],
+    ['Media', { media: 'TAKEN' }],
+    ['Dynamic Workers', { workerLoaders: [{ name: 'TAKEN' }] }],
+  ])('keeps other bindings from taking the name of %s', (_kind, bindings) => {
+    expect(
+      validateManifestShape({
+        version: Math.max(...SUPPORTED_MANIFEST_VERSIONS),
+        bindings: { ...bindings, images: 'TAKEN' },
+      }),
+    ).toContain('bindings.images must be unique');
+  });
+});
+
 // An AI Search binding requires manifest v12, so platforms that would drop it refuse the app.
 describe('AI Search binding', () => {
   it.each([3, 11])('requires manifest v12 instead of v%i', (version) => {
@@ -664,5 +742,59 @@ describe('worker readiness capability', () => {
     expect(validateManifestShape({ version: 3, bindings: {}, workerReadiness: 'true' })).toContain(
       'workerReadiness',
     );
+  });
+});
+
+describe('app-to-app calls', () => {
+  it('accepts apps and callers on version 16', () => {
+    expect(
+      validateManifestShape({
+        version: 16,
+        bindings: {},
+        apps: { inbox: { project: 'inbox-prod' } },
+        callers: { dashboard: { project: 'dashboard-prod' } },
+        appCallRoutes: [
+          { pattern: '/api/items/secret', methods: ['GET'], apps: [] },
+          { pattern: '/api/items/:id', methods: ['GET', 'POST'], apps: ['dashboard'] },
+          { pattern: '/files/:path{.+}', apps: ['dashboard'] },
+        ],
+      }),
+    ).toBeNull();
+  });
+
+  it('needs version 16, so an older platform refuses the deploy instead of dropping the calls', () => {
+    expect(
+      validateManifestShape({ version: 15, bindings: {}, apps: { inbox: { project: 'inbox' } } }),
+    ).toContain('apps requires manifest version 16');
+    expect(
+      validateManifestShape({
+        version: 15,
+        bindings: {},
+        callers: { dashboard: { project: 'dashboard' } },
+      }),
+    ).toContain('callers requires manifest version 16');
+    expect(validateManifestShape({ version: 15, bindings: {}, appCallRoutes: [] })).toContain(
+      'appCallRoutes requires manifest version 16',
+    );
+  });
+
+  it.each<[Record<string, unknown>, string]>([
+    [{ apps: { '1inbox': { project: 'inbox' } } }, 'apps name "1inbox"'],
+    [{ apps: { inbox: { project: 'Inbox Prod' } } }, 'apps.inbox.project'],
+    [{ apps: { inbox: { project: 'inbox', routes: [] } } }, 'apps.inbox.project'],
+    [{ apps: { 'feed-app': { project: 'a' }, feed_app: { project: 'b' } } }, 'differ by more'],
+    [{ callers: { dashboard: { project: 'dashboard', routes: [] } } }, 'callers.dashboard.project'],
+    [{ appCallRoutes: [] }, 'appCallRoutes requires callers'],
+    ...[
+      { pattern: 'api', apps: [] },
+      { pattern: '/api', apps: ['stranger'] },
+      { pattern: '/api', methods: ['HEAD'], apps: [] },
+      { pattern: '/api' },
+    ].map((route): [Record<string, unknown>, string] => [
+      { callers: { dashboard: { project: 'dashboard' } }, appCallRoutes: [route] },
+      'appCallRoutes entries',
+    ]),
+  ])('rejects %j', (fields, message) => {
+    expect(validateManifestShape({ version: 16, bindings: {}, ...fields })).toContain(message);
   });
 });

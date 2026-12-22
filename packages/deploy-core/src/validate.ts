@@ -1,14 +1,18 @@
+import { APP_NAME_PATTERN, PROJECT_SLUG_PATTERN, appCallBindingName } from './app-calls.ts';
 import { FLAGS_BINDING, isWorkerManifestWithFlags } from './flags.ts';
 import type { RateLimitManifestBinding } from './index.ts';
 import { isRecord } from './is-record.ts';
 import {
   AI_SEARCH_MANIFEST_VERSION,
+  ANALYTICS_AND_MEDIA_MANIFEST_VERSION,
+  APP_CALLS_MANIFEST_VERSION,
   ARTIFACTS_MANIFEST_VERSION,
   BROWSER_MANIFEST_VERSION,
   DURABLE_OBJECTS_MANIFEST_VERSION,
   FLAGS_MANIFEST_VERSION,
   IMAGES_MANIFEST_VERSION,
   RATE_LIMITS_MANIFEST_VERSION,
+  WORKER_LOADERS_MANIFEST_VERSION,
   WORKER_SETTINGS_MANIFEST_VERSION,
   WORKFLOWS_MANIFEST_VERSION,
   STORAGE_MANIFEST_VERSION,
@@ -220,6 +224,7 @@ export function validateManifestShape(manifest: unknown): string | null {
     ['workersAi', WORKER_SETTINGS_MANIFEST_VERSION],
     ['versionMetadata', WORKER_SETTINGS_MANIFEST_VERSION],
     ['aiSearch', AI_SEARCH_MANIFEST_VERSION],
+    ['media', ANALYTICS_AND_MEDIA_MANIFEST_VERSION],
   ] as const) {
     const name = bindings[key];
     if (name === undefined) {
@@ -274,26 +279,48 @@ export function validateManifestShape(manifest: unknown): string | null {
     }
   }
 
-  if (bindings.rateLimits !== undefined) {
-    const limiters = bindings.rateLimits;
-    if (version < RATE_LIMITS_MANIFEST_VERSION) {
-      return `invalid manifest shape: bindings.rateLimits requires manifest version ${RATE_LIMITS_MANIFEST_VERSION} or later`;
+  for (const [key, minimum, isEntry, shape] of [
+    [
+      'rateLimits',
+      RATE_LIMITS_MANIFEST_VERSION,
+      isRateLimitManifestBinding,
+      '{ name, namespace_id, simple: { limit, period }, scope }, with a valid binding name, a whole limit above 0, a period of 10 or 60, and "global" as the only scope',
+    ],
+    [
+      'analyticsEngine',
+      ANALYTICS_AND_MEDIA_MANIFEST_VERSION,
+      isAnalyticsEngineManifestBinding,
+      '{ name, dataset }, with a valid binding name and a dataset of up to 64 letters, digits, "_" and "-"',
+    ],
+    [
+      'workerLoaders',
+      WORKER_LOADERS_MANIFEST_VERSION,
+      isWorkerLoaderManifestBinding,
+      '{ name }, with a valid binding name',
+    ],
+  ] as const) {
+    const entries = bindings[key];
+    if (entries === undefined) {
+      continue;
+    }
+    if (version < minimum) {
+      return `invalid manifest shape: bindings.${key} requires manifest version ${minimum} or later`;
     }
     if (
-      !Array.isArray(limiters) ||
-      limiters.length === 0 ||
-      !limiters.every(isRateLimitManifestBinding)
+      !Array.isArray(entries) ||
+      entries.length === 0 ||
+      !entries.every((entry): entry is { name: string } => isEntry(entry))
     ) {
-      return 'invalid manifest shape: bindings.rateLimits must be a non-empty array of { name, namespace_id, simple: { limit, period }, scope }, with a valid binding name, a whole limit above 0, a period of 10 or 60, and "global" as the only scope';
+      return `invalid manifest shape: bindings.${key} must be a non-empty array of ${shape}`;
     }
-    const names = limiters.map(({ name }) => name);
-    const others = otherBindingNames(manifest, { ...bindings, rateLimits: undefined });
+    const names = entries.map(({ name }) => name);
+    const others = otherBindingNames(manifest, { ...bindings, [key]: undefined });
     const durable = isRecord(manifest.durableObjects) ? manifest.durableObjects.bindings : [];
     for (const binding of Array.isArray(durable) ? durable : []) {
       others.add(isRecord(binding) ? binding.bindingName : undefined);
     }
     if (new Set(names).size !== names.length || names.some((name) => others.has(name))) {
-      return 'invalid manifest shape: bindings.rateLimits names must be unique among bindings and vars';
+      return `invalid manifest shape: bindings.${key} names must be unique among bindings and vars`;
     }
   }
 
@@ -478,6 +505,11 @@ export function validateManifestShape(manifest: unknown): string | null {
         return 'invalid manifest shape: limits.subRequests must be a positive integer';
       }
     }
+  }
+
+  const appCallsError = validateAppCalls(manifest, version, otherBindingNames(manifest, bindings));
+  if (appCallsError) {
+    return appCallsError;
   }
 
   if (manifest.placement !== undefined) {
@@ -844,6 +876,88 @@ export function validateManifestShape(manifest: unknown): string | null {
   return null;
 }
 
+// One entry per route file, plus the auth routes in front of them.
+const MAX_APP_CALL_ROUTES = MAX_PAGES + 3;
+const MAX_APP_CALL_NAMES = 100;
+const APP_CALL_METHODS: ReadonlySet<unknown> = new Set([
+  'GET',
+  'POST',
+  'PUT',
+  'PATCH',
+  'DELETE',
+  'OPTIONS',
+]);
+
+/** `apps`, `callers` and `appCallRoutes` (record 0105): names, project slugs and routes. */
+function validateAppCalls(
+  manifest: Readonly<{ apps?: unknown; callers?: unknown; appCallRoutes?: unknown }>,
+  version: number,
+  boundNames: ReadonlySet<unknown>,
+): string | null {
+  for (const key of ['apps', 'callers', 'appCallRoutes'] as const) {
+    if (manifest[key] !== undefined && version < APP_CALLS_MANIFEST_VERSION) {
+      return `invalid manifest shape: ${key} requires manifest version ${APP_CALLS_MANIFEST_VERSION} or later`;
+    }
+  }
+  for (const key of ['apps', 'callers'] as const) {
+    const declared = manifest[key];
+    if (declared === undefined) {
+      continue;
+    }
+    if (!isRecord(declared) || Object.keys(declared).length > MAX_APP_CALL_NAMES) {
+      return `invalid manifest shape: ${key} must be an object with at most ${MAX_APP_CALL_NAMES} entries`;
+    }
+    const bindings = new Set<string>();
+    for (const [name, entry] of Object.entries(declared)) {
+      if (!APP_NAME_PATTERN.test(name)) {
+        return `invalid manifest shape: ${key} name "${name}" must start with a letter and use only letters, digits, "_" and "-"`;
+      }
+      const binding = appCallBindingName(name);
+      if (bindings.has(binding)) {
+        return `invalid manifest shape: ${key} names must differ by more than case and "-" versus "_"`;
+      }
+      if (key === 'apps' && boundNames.has(binding)) {
+        return `invalid manifest shape: apps.${name} needs the binding name ${binding}, which a var or another binding has`;
+      }
+      bindings.add(binding);
+      if (
+        !isRecord(entry) ||
+        Object.keys(entry).some((field) => field !== 'project') ||
+        typeof entry.project !== 'string' ||
+        !PROJECT_SLUG_PATTERN.test(entry.project)
+      ) {
+        return `invalid manifest shape: ${key}.${name}.project must be a project slug`;
+      }
+    }
+  }
+  const { callers, appCallRoutes } = manifest;
+  if (appCallRoutes === undefined) {
+    return null;
+  }
+  if (!isRecord(callers)) {
+    return 'invalid manifest shape: appCallRoutes requires callers';
+  }
+  if (!Array.isArray(appCallRoutes) || appCallRoutes.length > MAX_APP_CALL_ROUTES) {
+    return `invalid manifest shape: appCallRoutes must be an array of at most ${MAX_APP_CALL_ROUTES} routes`;
+  }
+  for (const route of appCallRoutes) {
+    if (
+      !isRecord(route) ||
+      Object.keys(route).some((field) => !['pattern', 'methods', 'apps'].includes(field)) ||
+      typeof route.pattern !== 'string' ||
+      !route.pattern.startsWith('/') ||
+      (route.methods !== undefined &&
+        (!Array.isArray(route.methods) ||
+          !route.methods.every((method) => APP_CALL_METHODS.has(method)))) ||
+      !Array.isArray(route.apps) ||
+      !route.apps.every((app) => typeof app === 'string' && Object.hasOwn(callers, app))
+    ) {
+      return 'invalid manifest shape: appCallRoutes entries must have a route pattern, HTTP methods, and apps named in callers';
+    }
+  }
+  return null;
+}
+
 /** The platform writes these names into the script that hosts each class. */
 function isClassName(value: unknown): value is string {
   return typeof value === 'string' && /^[A-Za-z_$][\w$]*$/.test(value);
@@ -874,6 +988,28 @@ function isRateLimitManifestBinding(value: unknown): value is RateLimitManifestB
     Number(value.simple.limit) > 0 &&
     (value.simple.period === 10 || value.simple.period === 60) &&
     (value.scope === undefined || value.scope === 'global')
+  );
+}
+
+function isAnalyticsEngineManifestBinding(
+  value: unknown,
+): value is { name: string; dataset: string } {
+  return (
+    isRecord(value) &&
+    Object.keys(value).every((key) => key === 'name' || key === 'dataset') &&
+    typeof value.name === 'string' &&
+    isApplicationBindingName(value.name) &&
+    typeof value.dataset === 'string' &&
+    /^[\w-]{1,64}$/.test(value.dataset)
+  );
+}
+
+function isWorkerLoaderManifestBinding(value: unknown): value is { name: string } {
+  return (
+    isRecord(value) &&
+    Object.keys(value).every((key) => key === 'name') &&
+    typeof value.name === 'string' &&
+    isApplicationBindingName(value.name)
   );
 }
 

@@ -35,6 +35,10 @@ import {
   defineSharedIslandTests,
 } from '../../../../test/pages-island-contract.ts';
 import {
+  registerConfirmLeaveTests,
+  writeConfirmLeaveFixture,
+} from '../../../../test/pages-leave-contract.ts';
+import {
   registerSharedLiveStatusDevTest,
   writeLiveStatusFixture,
 } from '../../../../test/pages-live-contract.ts';
@@ -300,6 +304,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
   );
   await writeHeadOverrideFixture(REACT_PAGES_ROOT, 'react');
   await writePageIdentityFixture(REACT_PAGES_ROOT, 'react');
+  await writeConfirmLeaveFixture(REACT_PAGES_ROOT, 'react');
   await writeFormContractFixtures(REACT_PAGES_ROOT, 'react');
   await writeLiveStatusFixture(REACT_PAGES_ROOT, 'react');
   await writeFile(
@@ -999,6 +1004,7 @@ function registerClientTests(getBase: () => string, coverage: 'smoke' | 'full') 
     return;
   }
   registerPageIdentityTests({ getBase, newPage, waitForHydration });
+  registerConfirmLeaveTests({ framework: 'react', getBase, newPage, waitForHydration });
 
   let BASE: string;
   beforeAll(() => {
