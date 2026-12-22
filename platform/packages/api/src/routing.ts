@@ -1,6 +1,7 @@
 import type { ProjectZeroTrustRouting } from '@void/edge';
 import type { BrowserRequestRate } from '@void/platform/plans';
 import { eq, sql as drizzleSql } from 'drizzle-orm';
+import type { AppCallRouting } from './app-calls.ts';
 import { readProjectBrowserRateOverride, writeProjectBrowserRateOverride } from './browser-rate.ts';
 import { getDomainsByProjectIds, getProject } from './db.ts';
 import type { Db, DbOrTx } from './db.ts';
@@ -478,6 +479,8 @@ export function buildRoutingJson(opts: {
   assetManifestId?: string;
   assetConfig?: AssetConfig;
   zeroTrust?: ProjectZeroTrustRouting | null;
+  /** From `publishAppCallRouting` (record 0105). */
+  appCalls?: AppCallRouting;
 }): string {
   const { manifest } = opts;
   return JSON.stringify({
@@ -507,6 +510,7 @@ export function buildRoutingJson(opts: {
     ...(opts.assetManifestId ? { assetManifestId: opts.assetManifestId } : {}),
     ...(opts.assetConfig ? { assetConfig: opts.assetConfig } : {}),
     ...(opts.zeroTrust ? { zeroTrust: opts.zeroTrust } : {}),
+    ...opts.appCalls,
   } satisfies RoutingEntry);
 }
 

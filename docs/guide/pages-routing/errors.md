@@ -124,7 +124,11 @@ export const loader = defineHandler(() => {
 
 The nearest `_error` receives `{ status: 403, message: 'Your account is suspended' }`, and the response uses HTTP `403`. This works for both document requests and client-side page navigation. Use only messages that are safe to show to visitors.
 
-Use a 4xx or 5xx status; `404` shows `_not-found`. If middleware throws before the loader runs, Void shows the root error component and skips the loader. Without a root error component, Void returns the exception's response.
+A page can also throw an `HTTPException` while it renders, for example to name the service that is down. `_error` shows the same status and message whether the page renders on the server or in the browser. In the browser the response has already been sent, so the exception doesn't change the HTTP status, and `origin` is `'browser'`.
+
+A [deferred prop](./loaders.md#deferred-props) that rejects with an `HTTPException` works the same way when the page throws its error. In React, `use()` throws it for you. In Vue, Svelte and Solid, call a function from your markup that throws the prop's `error`; the props are still loading when the component's setup code runs.
+
+Use a 4xx or 5xx status; `404` shows `_not-found`. A `404` that a page throws while rendering in the browser shows the closest `_error` instead, with status `404` and your message, so check for missing data in the loader. If middleware throws before the loader runs, Void shows the root error component and skips the loader. Without a root error component, Void returns the exception's response.
 
 Error components handle these exceptions on page GET and HEAD requests. API routes and actions keep their own error handling. Return `c.text()` or `c.json()` to send a custom response, or [throw a redirect](../../integrations/hono.md#redirects) to send the visitor elsewhere. Checks that determine the response status must finish before deferred streaming starts.
 

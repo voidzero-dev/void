@@ -17,6 +17,11 @@ Choose the relevant page under that docs root.
   for authored settings. Feature guides live under `guide/`.
 - See `guide/auth.md#4-sign-out` for how the Void auth client clears page data and reloads other Pages tabs after a session change.
 - For live updates, read `guide/live.md`. Use `connectLiveStream()`'s `onStatus` for the shared stream and `subscribe()`'s `onStatus` for one topic.
+- For one Void app calling another, read `guide/calling-another-app.md`. Use `callApp()` from
+  `void/apps` with `apps` and `callers` in `void.config.ts`, not a public endpoint, a shared
+  secret or an Access service token.
+  To show another app's live topics, relay them with `defineLiveStream({ relay })` rather than
+  polling or copying them.
 - To keep an existing module Worker and its router on direct Cloudflare deploys, use `cloudflare.main` with no framework or Void backend. See `integrations/cloudflare.md`.
 - For named RPC entrypoints in a Void Worker, use `worker.exports.ts` as described in `integrations/cloudflare.md`.
 - For static files and Worker routing on Cloudflare, see `guide/edge/static-assets.md`.
@@ -34,6 +39,10 @@ Choose the relevant page under that docs root.
   its keyword matches. Check results against the database before showing private content.
 - To limit how often a user can call a route, read `guide/rate-limiting.md`. Declare
   `cloudflare.ratelimits` and call `limit({ key })`. It works on Cloudflare and Void platforms.
+- To record events, read `guide/analytics-engine.md`. For video thumbnails and clips, read
+  `guide/video.md`. To search the web, read `guide/ai.md#web-search`.
+- To run code a user or a model wrote, read `guide/dynamic-workers.md`. Always set
+  `globalOutbound: null`, and never pass the code your whole `c.env`.
 - For per-request state, read `guide/request-state.md`. Use `requestLocal()` from `void`, not
   `authContext` or a new `AsyncLocalStorage`.
 - Global middleware and routes don't run for cron jobs or queue batches. Put their logging or

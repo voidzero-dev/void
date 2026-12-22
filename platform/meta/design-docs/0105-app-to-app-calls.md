@@ -298,24 +298,28 @@ Worker streams without buffering is [open](#open-questions).
    proxy bindings:
    `{ type: 'service', name: '__VOID_APP_INBOX', service: dispatch, entrypoint: 'AppCallDispatcher', props: { caller: dashboardId, target: { projectId: inboxId, slug: 'inbox-prod' } } }`.
    The deploy resolves `project: 'inbox-prod'` to the project's ID, so a slug that is later deleted
-   and taken by another project fails closed instead of reaching the new owner.
+   and taken by another project fails closed instead of reaching the new owner
+   ([Reused project names](#reused-project-names)).
 4. **Dispatch checks the call** in the same order as public traffic, and answers any failure
    itself, so the inbox Worker never runs:
    - maintenance or platform disabled: `unavailable`;
    - the caller's owner suspended (`project-suspended:<caller>`): `refused`;
    - `ROUTING.get(target.slug)` missing, or its `projectId` not `target.projectId`: `unavailable`;
    - the inbox's `routing.suspended`: `unavailable`;
-   - the caller not in the inbox's `appCallers`, or the path not in a route file whose
-     `allowApps` names it: `refused`;
+   - the caller not in the inbox's `appCallers`, a path under `/__void/` (or the legacy
+     `/__scheduled` and `/__queue`), or a path not in a route file whose `allowApps` names it:
+     `refused`;
    - a grant that fails its MAC, has expired, or names another project: `refused`;
    - depth past the limit: `refused`.
 5. **Dispatch calls the inbox.** It applies the [header rule](#headers-dispatch-owns) to the
-   caller's request, and also drops `Cookie` and `Cf-Access-*`, so nothing the dashboard sends can
-   look like a browser session or an Access login. It sets `Void-Caller-Target` (the inbox's
-   project ID), `Void-Caller-App` (the key from `callers`), `Void-Caller-Depth` and, for a call for a
-   person, `Void-Caller-Email`, `-Sub` and `-Name`. It rewrites the URL to the inbox's own host,
-   then calls `getWorker` with the inbox's routing entry, so the call gets the inbox's current
-   deployment and plan limits.
+   caller's request, and also drops `Cookie`, `Cf-Access-*` and the client address headers
+   (`stripAppCallRequestHeaders`, which the native entrypoint and the dev server use too), so
+   nothing the dashboard sends can look like a browser session, an Access login or its client. It
+   sets `Void-Caller-Target` (the inbox's project ID), `Void-Caller-App` (the key from `callers`),
+   `Void-Caller-Depth` and, for a call for a person, `Void-Caller-Email`, `-Sub` and `-Name`. It
+   changes only the URL's origin to the inbox's own host, keeping the path the router will read,
+   and checks the route on that delivered request, then calls `getWorker` with the inbox's routing
+   entry, so the call gets the inbox's current deployment and plan limits.
 6. **The inbox's runtime** trusts `Void-Caller-*` only on a Worker with the platform binding that
    says dispatch sets them, and only when `Void-Caller-Target` matches `__PROJECT_ID`, as
    `getAccessIdentity()` does for `Void-Access-*`. For a call for a person, `getAccessIdentity()`
@@ -325,8 +329,9 @@ Worker streams without buffering is [open](#open-questions).
    `cloudflareAccess()` already does for WebSocket upgrades. `getCaller()` returns the app.
 7. **The response goes back** through dispatch. Dispatch deletes any `Void-*` header the inbox set,
    including `Void-App-Error`, and any `Set-Cookie`, so the caller can never receive an inbox
-   session. It meters the call. It sets `Void-App-Error` only on answers it produced itself in
-   step 4, or when the inbox Worker threw or exceeded its limits (`unavailable`). The SDK turns a
+   session. It meters the call. It sets `Void-App-Error` on answers it produced itself in step 4,
+   when the inbox Worker threw or exceeded its limits (`unavailable`), and when the inbox's route
+   gate refused a call step 4 let through (`refused`, logged as `callee_route`). The SDK turns a
    response with `Void-App-Error` into an `AppCallError`, and returns every other response,
    whatever its status, as the inbox's own.
 
@@ -417,14 +422,53 @@ chose to accept it:
 
 - **Default: none.** A project with no `callers`, or a route file with no `allowApps`, accepts no
   app calls.
-- **Checked in dispatch, before the callee runs.** The callee's deploy resolves each `callers`
+- **Checked twice: early in dispatch, and for good in the callee.** Dispatch's check is a filter,
+  so a refused call never runs the callee or counts as its request. The callee's own route gate is
+  the authority, because only its router knows which handler runs. The first design checked in
+  dispatch alone, against a model of the router, and three review rounds found the model drifting
+  from Hono: a static route beside a granted dynamic one, then methods, Better Auth and routing
+  rules, then `//host/path` URLs, a `/files/*` catch-all that Hono also runs for `/files`, and
+  Void's own `/__void/*` endpoints. Each fix patched the model, and the next round found another
+  gap. So the model now only filters, and the callee decides on Hono's actual match.
+- **The callee's route gate** is the first middleware of an app with `callers`, before CSP,
+  routing rules, Better Auth and app middleware. On a trusted app call it reads the handlers Hono
+  matched for the request and finds the route handler that will answer. Unless that is a route
+  file whose `allowApps` names the caller, it refuses the call before any handler or Better Auth
+  endpoint runs. Better Auth, pages, `/__void/*`, and a request that only middleware or the
+  not-found handler would answer are refused by default. The Worker entry hands an app call
+  straight to the routed app, so Void's own endpoints, ISR and the HTTPS redirect can't answer it
+  first. The gate covers every hop that delivers calls: dispatch, the native `VoidAppCall`
+  entrypoint and the dev server.
+- **After the gate admits a call**, it records that on the call's request scope, never in a
+  header. A `c.rewrite()` in the admitted handler runs the gate again, which passes it: the
+  destination is the callee's own choice. Routing rules (rewrites, redirects and fallbacks) skip
+  the rest of the request, keyed on the request scope rather than the `Request`, so middleware
+  that replaces `c.req.raw`, or a granted route that answers 404, can't hand the call to another
+  route through a rule, as dispatch applies no rules to app calls either.
+- **One refusal on every host.** The gate records its decision on the call's request scope, and
+  the runtime's entry answers a refusal with `Void-App-Error: refused` after it strips the app's
+  own `Void-*` response headers, so `callApp()` throws `AppCallError('refused')` on a native
+  deploy, on `void dev` and in `createTestApp()` as it does on a platform. On a platform the
+  entry strips nothing (dispatch does), so dispatch takes `refused` from a callee, answers the
+  caller with its own `refused` and logs `callee_route`; the call stays metered, since the callee
+  ran. A callee could set that header itself, which only refuses its own caller, so dispatch takes
+  no other code from a callee.
+- **Dispatch's early filter.** The callee's deploy resolves each `callers`
   value to a project ID. At cutover the API writes the result into the callee's routing entry as a
-  new field, `appCallers: { [projectId]: { app, routes: AppRoute[] } }`, where `routes` are the
-  patterns of the route files whose `allowApps` names that app. Dispatch refuses an unlisted
-  project and an unlisted route. The matcher lives in `packages/edge`, so the native entrypoint and
-  the dev server run the same code.
+  new field, `appCallers: { [projectId]: app }`, beside `appCallRoutes: Array<{ pattern,
+  methods?, apps }>`: the deployment's routes in the order its router tries them (Better Auth's
+  first, then route files by specificity), each with the `callers` names its `allowApps` grants.
+  Dispatch finds the first route that answers the method and path, which is the route that would
+  run, and refuses an unlisted project or a call that route doesn't grant. Checking only the
+  routes that grant a name would let `allowApps` on `[id].ts` open the static `secret.ts` beside
+  it. Pages are registered after every route file and take no calls, so they aren't listed.
+  Dispatch matches the path of the request it delivers, so the two checks read the same path.
+  Where the model and the router still differ, the callee's gate refuses.
 - **Patterns** come from the route files' paths, in Void's route syntax (`:param`, a catch-all),
   matched on the decoded path as dispatch decodes `/__void/` (`dispatch/src/index.ts:828-844`).
+  A trailing `/*` (`files/[...].ts`) also matches the path without it (`/files`), as Hono runs
+  it there. Only the app-call matcher reads it that way: `routing.revalidate` keys and ISR page
+  patterns share `matchSegmentPattern` and keep its stricter meaning.
 - **A deploy whose `callers` names an unknown project fails** and says which project to deploy
   first. Two apps that call each other need one extra deploy of the first.
 
@@ -467,7 +511,7 @@ is off unless it opts in.
 - **`appCallUsers: 'create'`.** As `'existing'`, and when no user has that email, the call creates
   one, as that person's first browser visit with `cloudflareAccess()` would. The privacy cost: the
   callee gets an account and the verified identity of someone who never opened it. That is why it
-  takes an explicit opt-in.
+  takes an explicit opt-in, and any value but these two is an error.
 - **An existing account with an unverified email** (for example, one created with an email and
   password that was never confirmed) is never matched by an app call: `getUser()` is `null`, and
   `'create'` doesn't make a second account for that email. It moves to Access authentication only
@@ -523,13 +567,123 @@ The signal names a person and carries nothing else, which is the stated exceptio
 above. The dashboard pushes it over its own `void/live` stream. Its client then refetches
 `/api/inbox`, a normal request that carries a fresh grant and calls the inbox for the content.
 
-A subscription, where the dashboard holds a connection open to the inbox, is not in v1. It needs
-a long-lived connection between two Workers and a reconnect story. A grant would also expire under
-it, and the change signal covers the need. Cross-project rooms (shared presence) are not in v1
-either, but nothing here rules them out. An app call is a `Request` through a service binding,
+When one app is the source of truth for data another shows live, such as presence or a people
+directory, the other app subscribes instead (see [live subscriptions](#live-subscriptions)).
+Cross-project rooms (shared presence) are not in v1, but nothing here rules them out. An app call is a `Request` through a service binding,
 which can carry a WebSocket upgrade. An upgrade for a person to a callee room would reuse
 `allowApps` and `getAccessIdentity()`, with the person fixed when the connection opens, as rooms already fix
 `onConnect`'s user. v1 refuses upgrades on app calls with `refused`.
+
+### Live subscriptions
+
+Added after review, and approved with decision 10 as revised. The app that owns the data exposes
+a `void/live` stream, and another app subscribes to its topics and relays them to its own tabs.
+
+The dashboard's stream route takes subscriptions from the inbox through the same `allowApps` as
+any route, and `onSubscribe` decides per topic:
+
+```ts
+// dashboard/routes/live.ts
+export const allowApps: AllowApps = ['inbox'];
+export const GET = defineHandler((c) => live.connect(c));
+export const POST = defineHandler((c) => live.control(c));
+
+// dashboard/src/live.ts
+export const live = defineLiveStream({
+  id: 'app',
+  async onSubscribe(ctx) {
+    if (getCaller()) {
+      // Org-wide data, and per-person topics that only say "changed" (decision 5).
+      if (ctx.topic === 'presence' || /^changed:[^:]+$/.test(ctx.topic)) return;
+      return new Response('Forbidden', { status: 403 });
+    }
+    // ...the dashboard's own tabs
+  },
+});
+```
+
+The inbox relays them into its own stream, where its tabs subscribe as to any inbox topic:
+
+```ts
+// inbox/src/live.ts
+export const live = defineLiveStream({
+  id: 'app',
+  // Inbox topics dashboard:presence and dashboard:changed:<email>.
+  relay: { dashboard: { path: '/live', topics: ['presence', 'changed:*'] } },
+  async onSubscribe(ctx) {
+    if (ctx.topic === 'dashboard:presence') return;
+    if (ctx.topic === `dashboard:changed:${ctx.user?.email}`) return;
+    return new Response('Forbidden', { status: 403 });
+  },
+});
+```
+
+- **Topics and path.** The relay can't learn the dashboard's stream route, so `path` names it. In
+  `topics`, a whole `*` segment matches one segment, and a `*` at the end matches the rest of the
+  topic, so `'Person:*'` covers record topics whose ids contain `:`. (Changed in implementation:
+  the approved sketch was `relay: { dashboard: [...] }` with `*` matching one segment only.)
+- **One upstream per topic.** When the first inbox tab subscribes to a relayed topic, that topic's
+  Durable Object opens one subscription to the dashboard: an SSE `callApp()` through
+  `AppCallDispatcher`, with the usual checks. It fans each event out to every inbox tab on the
+  topic, and closes the upstream when the last tab leaves.
+- **The app alone, always.** A subscription outlives any request, and the 60-second grant can't
+  cover it, so it never carries a person. Decision 5 decides what it may carry: org-wide data, and
+  per-person change signals with no content. Per-person content still goes through a call for that
+  person: the tab that receives `changed` refetches through its own request.
+- **Transport.** SSE, the existing `void/live` protocol, as a streamed response. No WebSocket
+  upgrade, so v1's refusal of upgrades stays. The relay doesn't use `callApp()`'s 5-second default
+  timeout.
+- **Reconnects and revocation.** The relay reconnects with `void/live`'s backoff and resumes from
+  its last cursor, passing `missed: true` on when it can't tell what it missed: its tabs get a
+  `missed` event, and the client reports `live` with `missed: true` again. The first open counts
+  too: tabs are live before the relay is, so what the dashboard published in between would
+  otherwise be lost silently. (Added after a run on real Workers, where that took 160 to 320 ms.)
+  Each such gap also moves the topic's cursor, so a tab that was away learns of it when it resumes.
+  Every reconnect is checked again. The dashboard closes app subscriptions after 15 minutes, so removing the inbox from
+  `callers` or `allowApps` takes effect within 15 minutes plus the routing cache. A refusal stops the
+  relay: the gate refusing the call, a 401 or 403 from the dashboard on the stream or a subscribe
+  (its middleware, `onConnect` or `onSubscribe`), or its limits. Each retry would be a
+  request the dashboard pays for, and while a refusal can lift without a deploy (a temporary 403, a
+  slot freed, a lifted suspension), it rarely does within seconds. So the topic stores when it was
+  refused with its relay, and tries again on a subscribe once the refusal is 30 seconds old, and from
+  its prune alarm once it's 15 minutes old, the timed close's period, so a refused relay costs the
+  dashboard no more than an open one and tabs that stayed come back within 15 minutes, told they may
+  have missed events. (Changed in review: a refusal first stopped the relay until any subscribe,
+  which left stayed tabs stale indefinitely and let every page load retry.) The relay backs off only
+  while the dashboard is unavailable or the stream dropped, and stops once its last tab leaves.
+- **What a topic relays is the stream's definition, not what it stored.** The definition reaches a
+  topic with each subscribe, and the newest one wins: without `relay`, or with another `path`, the
+  topic ends the old relay and forgets it. The stored row only lets a restarted topic object open the
+  relay again for tabs that stayed, and remembers a refusal for its 30 seconds even when every tab
+  leaves. A deploy ends every connection, so the alarm opens a relay again only once a connection of
+  one of the topic's subscriptions, those in its parts included, answers that it's open. A check that
+  fails doesn't count: the last tab may have left before a deploy that removed the relay. The alarm
+  clears the row.
+  (Changed in review: a removed relay came back from its stored row, and closing the last tab reset
+  the 30 seconds.)
+- **Limits.** The dashboard's `void/live` limits apply. One stream takes at most 1,000 open app
+  subscriptions and 1,000 open connections from one calling app; past either it refuses with
+  `SUBSCRIPTION_LIMIT`, the connection at connect. A Durable Object per stream and calling app
+  counts both, since they're spread over one connection per relayed topic. (Added in
+  implementation: the connection cap. Without it a listed caller could open connections with no
+  subscriptions, each holding a dashboard Durable Object for 15 minutes. A relay is one connection
+  with one subscription, so the same 1,000 never refuses a relay the subscription cap would allow.
+  A connection gives its slot back when its stream ends, the 15-minute close included, and the
+  counter asks the connections it holds which are gone once the cap is reached, at most once every
+  5 seconds however many calls arrive at the cap.) A topic large
+  enough to have parts keeps its root's prune alarm while it relays, since a part's last
+  unsubscribe doesn't reach the root. Each upstream connection is metered as one `app` request to
+  the dashboard when it opens, and its subscribe, a control request, as another.
+- **Cost.** A relay holds an outgoing stream, so its Durable Object stays in memory while any tab
+  is subscribed: one per relayed topic. The relay and the live client it subscribes through load
+  with a dynamic `import()` when a topic first relays, so a stream without `relay` never loads
+  them. The build still emits them as a separate module.
+- **Tests.** `createTestApp().fetch('/live', { caller })` opens an app subscription through the
+  built Worker. `testLiveApp()` from `void/testing` stands in for the dashboard's stream in
+  `createTestEnv({ apps })`, and its `publish()` sends events to whatever subscribed through
+  `callApp()`. `createTestApp()` takes no stand-in apps yet, so a built relay can't use it there.
+- **Records.** Per-record topics relay as the app alone too. The relaying app checks each tab in its
+  `onSubscribe`, which runs in the tab's request, with a `callApp()` that carries the tab's person.
 
 ### Local dev and tests
 
@@ -539,8 +693,10 @@ which can carry a WebSocket upgrade. An upgrade for a person to a callee room wo
   `undefined` Cloudflare keys already are (`docs/reference/cloudflare-platform-support.md:36-59`).
 - **Pointing at another `void dev`.** `VOID_APP_INBOX_URL=http://localhost:5174` sends calls to the
   inbox's dev server over HTTP, with `Void-Caller-*` headers set by the caller's dev server. The
-  person is the caller's dev identity, `VOID_DEV_ACCESS_EMAIL`. The callee's dev server accepts
-  those headers, then applies the same matcher and local-account rules as production. There is
+  person is the caller's dev identity, `VOID_DEV_ACCESS_EMAIL`. The callee's dev server checks the
+  calling project against its `callers`, strips the call as dispatch does (dev servers on one host
+  share its cookies), then applies the same route gate and local-account rules as production. There
+  is
   no dev credential. The dev person is a free-form variable, so a key would protect nothing. A
   browser can't send these headers cross-origin without a preflight that the dev server doesn't
   answer. As with `VOID_DEV_ACCESS_EMAIL`, this code is only in the dev route module, never in a
@@ -563,7 +719,7 @@ which can carry a WebSocket upgrade. An upgrade for a person to a callee room wo
   ```
 
   `createTestApp` sends the caller through the test Worker's existing test-only channel, so it
-  exercises the real matcher and local-account rules. `createTestEnv().run(fn, { caller })` stubs
+  exercises the real route gate and local-account rules. `createTestEnv().run(fn, { caller })` stubs
   `getCaller()` and `getAccessIdentity()`, beside `run(fn, { user })` for `getUser()`.
 
 ### Native Cloudflare deploys
@@ -574,9 +730,9 @@ which Workers Free includes:
 - The caller's `apps: { inbox }` entry becomes
   `services: [{ binding: '__VOID_APP_INBOX', service: 'inbox-prod', entrypoint: 'VoidAppCall', props: { caller: 'dashboard-prod' } }]`,
   where `inbox-prod` is the other app's Worker name.
-- The callee's `callers` and `allowApps` generate a `VoidAppCall` entrypoint that checks
-  `ctx.props.caller` and the route with the shared matcher, sets the caller and runs the app's
-  `fetch`.
+- The callee's `callers` generate a `VoidAppCall` entrypoint that checks `ctx.props.caller`,
+  the depth and that the call isn't a WebSocket upgrade, sets the caller and runs the app's
+  `fetch`, where the route gate checks `allowApps` as on a platform.
 - There is no dispatch, so no grant. The caller's runtime sends the person it signed in itself
   through `cloudflareAccess()`, which verifies the Access token on native deploys.
 - **On native deploys, requirements 1 and 2 hold only as far as you trust every Worker on the
@@ -587,13 +743,21 @@ which Workers Free includes:
 
 ### Failures and timeouts
 
+- `callApp()` never follows a redirect: the caller gets the 3xx on every host, whatever `redirect`
+  says. On `void dev` a followed redirect sent the person's email to wherever it led, and through a
+  binding one to another site called that site's path on the callee. The caller can't tell which
+  redirects stay within the callee either, since it doesn't know the callee's hostname.
 - Without a `signal`, `callApp()` aborts after 5 seconds with `AppCallError('timeout')`. A `signal`
-  replaces the default. The guide recommends a short `AbortSignal.timeout()` for calls on a page's
-  critical path, such as rendering or a data read, so a slow callee degrades one part of the page
-  instead of the whole request.
+  in `init` replaces the default. A `Request` input's own signal always applies as well, unlike in
+  `fetch`, so work already cancelled never reaches the callee. The guide recommends a short
+  `AbortSignal.timeout()` for calls on a page's critical path, such as rendering or a data read, so
+  a slow callee degrades one part of the page instead of the whole request.
 - Dispatch answers `unavailable` at once when the platform is in maintenance, the target has no
   deployment or is suspended, or its Worker throws or exceeds its limits. It answers `refused`
-  when the caller or route isn't listed.
+  when the caller or route isn't listed, and when the callee's route gate refuses a call dispatch
+  let through.
+- `callApp()` throws `unavailable` for any failure to deliver the call, such as a dev server that
+  isn't running. The caller's own cancellation stays its own error.
 - `not_configured` is thrown without a network call.
 - Calls work from `waitUntil()`. They carry the person within the 60-second grant, and go as the
   app alone after it. Each call is one subrequest for the caller.
@@ -624,6 +788,41 @@ which Workers Free includes:
   only by bypassing the SDK. That protects against accidental loops, not deliberate ones, and
   metering bounds a deliberate loop like any other traffic. Workers' own limit on nested
   subrequests is [open](#open-questions).
+
+### Reused project names
+
+A deleted project's slug can be registered again by another account. If a routine deploy or a
+rollback looked the slug up again, the dashboard would start sending its people's calls to that
+account, or the inbox would start accepting that account's.
+
+- **Stored with the deployment.** A production deploy resolves each slug in `apps` and `callers`
+  once, at admission under the project lock, and stores the project ID beside it in the
+  deployment's manifest. Upload, cutover, rollback and recovery use those IDs and never look a slug
+  up again, so a rollback restores exactly the projects that deployment was deployed with.
+- **Queued deploys.** The queued operation keeps the IDs from admission. When the queue runs it, a
+  slug that no longer has its accepted project fails the deploy with `app_call_project_changed`,
+  whoever owns the name now, since nobody chose the new project for this deploy. A client's retry of
+  a deploy already accepted gets that deploy's receipt before anything is resolved again.
+- **Why the manifest.** The IDs belong to the deployment and travel with it. A column would need a
+  migration for the same result.
+- **On the next deploy.** The deploy fails with `app_call_project_changed` when a slug now names a
+  different project than the one it was last deployed with: the ID stored by the newest deployment
+  that has one, among the live deployment and the deployments newer than it that went live
+  (`deployed_at` set). Only a rollback leaves newer ones, so rolling back to a deployment without
+  the entry doesn't accept the new owner. The exception is a project with the deploying project's
+  owner, who has recreated their own app. The check compares slugs, so renaming an entry or
+  pointing it at another slug still deploys.
+- **Accepting the new project.** Removing the entry, deploying, and adding it back accepts it on
+  purpose: deployments older than the live one don't count, or the name would stay blocked for
+  good. The refusal says so.
+- **Limit: an unset entry.** A deploy with the entry's project unset, such as an empty environment
+  variable, stores the same manifest as one that removed the entry, so the deploy after it accepts
+  whichever project has the name then. The platform can't tell the two apart.
+- **New apps that name each other.** `app_call_project_not_found` says to create the project
+  first with `void project link` (**Create new project**), since neither app can deploy before
+  the other exists.
+- **Clients can't send IDs.** The manifest allows only `project` in these entries, so an upload that
+  carries a `projectId` is refused.
 
 ### Revocation and rotation
 
@@ -693,8 +892,11 @@ what `getUser()` returns on app calls under decision 4.
    `getAccessIdentity()`. No platform ceiling per caller.
 9. **Native deploys** (approved) use a service binding with props. There, requirements 1 and 2 hold
    only as far as you trust every Worker on the account.
-10. **Live updates are change signals in v1** (approved). Subscriptions and cross-project rooms come
-    later, on the same path.
+10. **Live updates are change signals and app-alone subscriptions** (revised after review;
+    approved). Change signals as first approved, plus [live subscriptions](#live-subscriptions):
+    an app relays another app's `void/live` topics, gated by `callers` and `allowApps`, always
+    as the app alone, closed after 15 minutes, at most 1,000 per calling app per stream. This
+    replaces "subscriptions come later". Cross-project rooms still come later.
 
 ## Open questions
 
@@ -732,7 +934,7 @@ real account.
 
 - **Size:** medium. It covers the strip, the `AppCallDispatcher` entrypoint, grants, metering and
   depth in dispatch; binding injection and `appCallers` in the API; collecting `allowApps` in the
-  build; the shared matcher in `packages/edge`; `callApp()`, `getCaller()`, the forwarded identity and
+  build; dispatch's matcher in `packages/edge`; the route gate in the runtime; `callApp()`, `getCaller()`, the forwarded identity and
   `appCallUsers` in the runtime; the native binding and entrypoint; the dev transport; and the test harness options.
 - **Rollout:** one release. Nothing changes for an app without `apps` or `callers`. Dispatch issues
   grants only for production routes of projects that declare `apps`, and delivers app calls only
@@ -740,8 +942,20 @@ real account.
   calls fail with `unavailable` until the platform is upgraded again.
 - **Tests,** through a generated Worker on both sides:
   - refused before the callee runs: a project not in `callers`, a route file without `allowApps`
-    or whose `allowApps` doesn't name the caller, a suspended caller owner, a suspended callee, a
-    forged or another project's grant, and depth past the limit;
+    or whose `allowApps` doesn't name the caller, a `/__void/*` path, a suspended caller owner, a
+    suspended callee, a forged or another project's grant, and depth past the limit;
+  - a granted trailing catch-all takes `/shared` as well as `/shared/a`, and an ungranted one
+    refuses `/files` in dispatch;
+  - refused by the callee's route gate, delivered straight to its Worker past dispatch's check:
+    a route file without `allowApps`, a static route beside a granted dynamic one, a `/files/*`
+    catch-all at `/files` beside a granted root catch-all, Better Auth, `/__void/ready`, and a
+    method the granted route file doesn't answer, each answered with `Void-App-Error: refused`;
+  - a call dispatch lets through on a routing entry out of step with the deploy is refused by the
+    callee's gate, and the caller gets `AppCallError('refused')`, logged as `callee_route` and
+    metered;
+  - a `//host/path` URL is delivered with the path dispatch matched;
+  - a granted handler's `c.rewrite()` runs its destination, while a fallback rule never answers a
+    granted route's 404, also after middleware replaced the request;
   - a call from a request with a verified person gives the callee that person from
     `getAccessIdentity()`; a cron call, and a call after the grant expires, give `null`;
   - without `appCallUsers`, `getUser()` is `null` on an app call even when a local user exists;
@@ -755,7 +969,10 @@ real account.
   - the strip: a request with client-sent `Void-Caller-*`, `Void-App-Error`, `X-Void-Auth-Person`
     or another `X-Void-Auth-*` header reaches no project Worker with them. Covered on the public
     path, through `PreviewDispatcher`, and through the API's preview serving;
-  - a callee that sets `Void-App-Error` doesn't produce an `AppCallError` in the caller;
+  - a caller's `Cookie`, `Cf-Access-*` and client address headers reach no callee, through
+    dispatch, the native entrypoint or `void dev`, while the person still does;
+  - a callee that sets `Void-App-Error` to anything but `refused` doesn't produce an `AppCallError`
+    in the caller, and on a native deploy no route can set it at all;
   - previews: a preview deployment has no `__VOID_APP_*` binding, and a preview route request gets
     no grant;
   - an app call is metered as an `app` request to the callee;
@@ -768,6 +985,15 @@ real account.
   that sends machine callers here instead of a public project.
 
 ## Ideas we're not building
+
+- **Subscriptions for a person.** The person would be fixed when the connection opens, as rooms
+  do, but the caller's server would then hold a channel acting for someone after they leave, which
+  breaks decision 2. Signals plus refetch give the same result.
+- **WebSocket upgrades between apps.** Subscriptions flow one way, and SSE reuses `void/live`'s
+  reconnect, resume and limits.
+- **Tabs subscribing to the other app directly.** Cross-origin to another Access-protected
+  hostname means CORS and a second Access login, which this record avoids.
+- **One upstream per tab.** 500 tabs would be 500 app connections and 500 pinned Durable Objects.
 
 <details>
 <summary>Browser cross-origin calls, edge HTTPS, service tokens, other API shapes, and more</summary>
@@ -817,8 +1043,7 @@ real account.
 - **A five-minute grant.** It was sized for `waitUntil()`, but Workers end that work about 30
   seconds after the response, so a longer grant only widens what a caller can do with it.
 - **Route checks in the callee's runtime only.** That would run the callee's Worker for every
-  refused call. It would also let the callee's own code fake a refusal, so dispatch couldn't own
-  `Void-App-Error`.
+  refused call that dispatch's filter can catch first.
 - **A dev credential between dev servers.** The dev person is a free-form environment variable,
   so a machine key would protect nothing.
 - **The proxy as the hop.** Every Worker already has `__VOID_PROXY`, and its `dispatchToWorker`

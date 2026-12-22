@@ -11,36 +11,40 @@ Use `void platform install` to [install from your terminal](../../guide/platform
 void platform install [options] [--yes]
 ```
 
-| Option                                    | Purpose                                                                                 |
-| ----------------------------------------- | --------------------------------------------------------------------------------------- |
-| `--name <slug>`                           | Installation name used in `void-<name>-<role>` resource names; choose an unused name    |
-| `--display-name <name>`                   | Human-readable platform name                                                            |
-| `--account <id>`                          | Cloudflare account id                                                                   |
-| `--auth-config <path>`                    | Login methods, signup policy, and environment references for provider secrets           |
-| `--login-methods <methods>`               | Comma-separated `github`, `google`, `oidc`, or `cloudflare-access` login methods        |
-| `--access-protection`                     | Protect the platform UI and APIs with Cloudflare Access                                 |
-| `--no-access-protection`                  | Skip Cloudflare Access protection                                                       |
-| `--app-access <public\|platform\|custom>` | Public apps, the platform's Access policy, or separately selected app policies          |
-| `--hyperdrive <create\|id>`               | Create Hyperdrive or use the specified existing configuration                           |
-| `--application-domain <domain>`           | Base domain for deployed apps                                                           |
-| `--workers-dev`                           | Explicit testing mode; add an application domain later                                  |
-| `--zone <domain>`                         | Cloudflare zone containing the application domain                                       |
-| `--dedicated-zone`                        | Add zone-wide catch-all routes; valid only when the app domain is the whole zone        |
-| `--no-dedicated-zone`                     | Skip zone-wide application catch-all routes                                             |
-| `--custom-domains`                        | Let projects add their own domains; needs a dedicated zone                              |
-| `--security-audits`                       | Allow [security audits](./platform-security.md#enable); needs Containers and Workers AI |
-| `--images`                                | Let projects bind [Images](../../guide/images.md#void-platform), metered by plan        |
-| `--artifacts`                             | Give each project [Artifacts](../../guide/artifacts.md#void-platform) namespaces        |
-| `--ai-search`                             | Let up to 100 projects bind [AI Search](../../guide/ai-search.md#void-platform)         |
-| `--runtime-logs <full\|minimal>`          | `minimal` keeps request URLs and log and exception messages out of runtime logs         |
-| `--storage-location <hint\|automatic>`    | Default location hint for new project R2 buckets; `automatic` clears it                 |
-| `--control-plane-domain <domain>`         | Optional API custom hostname; defaults to `workers.dev`                                 |
-| `--no-control-plane-domain`               | Use the default `workers.dev` API hostname                                              |
-| `--dashboard-url <origin>`                | HTTPS origin of an optional dashboard deployed separately                               |
-| `--plan`                                  | Preview Cloudflare changes and save installation choices locally                        |
-| `--resume`                                | Continue the matching checkpointed installation                                         |
-| `--runtime <path>`                        | Deploy a locally built, integrity-checked runtime directory                             |
-| `--yes`                                   | Acknowledge Cloudflare changes in non-interactive use                                   |
+| Option                                    | Purpose                                                                                                       |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `--name <slug>`                           | Installation name used in `void-<name>-<role>` resource names; choose an unused name                          |
+| `--display-name <name>`                   | Human-readable platform name                                                                                  |
+| `--account <id>`                          | Cloudflare account id                                                                                         |
+| `--auth-config <path>`                    | Login methods, signup policy, and environment references for provider secrets                                 |
+| `--login-methods <methods>`               | Comma-separated `github`, `google`, `oidc`, or `cloudflare-access` login methods                              |
+| `--access-protection`                     | Protect the platform UI and APIs with Cloudflare Access                                                       |
+| `--no-access-protection`                  | Skip Cloudflare Access protection                                                                             |
+| `--app-access <public\|platform\|custom>` | Public apps, the platform's Access policy, or separately selected app policies                                |
+| `--hyperdrive <create\|id>`               | Create Hyperdrive or use the specified existing configuration                                                 |
+| `--application-domain <domain>`           | Base domain for deployed apps                                                                                 |
+| `--workers-dev`                           | Explicit testing mode; add an application domain later                                                        |
+| `--zone <domain>`                         | Cloudflare zone containing the application domain                                                             |
+| `--dedicated-zone`                        | Add zone-wide catch-all routes; valid only when the app domain is the whole zone                              |
+| `--no-dedicated-zone`                     | Skip zone-wide application catch-all routes                                                                   |
+| `--custom-domains`                        | Let projects add their own domains; needs a dedicated zone                                                    |
+| `--security-audits`                       | Allow [security audits](./platform-security.md#enable); needs Containers and Workers AI                       |
+| `--images`                                | Let projects bind [Images](../../guide/images.md#void-platform), metered by plan                              |
+| `--artifacts`                             | Give each project [Artifacts](../../guide/artifacts.md#void-platform) namespaces                              |
+| `--ai-search`                             | Let up to 100 projects bind [AI Search](../../guide/ai-search.md#void-platform)                               |
+| `--analytics-engine`                      | Let projects write to [Analytics Engine](../../guide/analytics-engine.md#void-platform) datasets of their own |
+| `--media`                                 | Let projects bind [Media Transformations](../../guide/video.md#void-platform)                                 |
+| `--web-search`                            | Let projects [search the web](../../guide/ai.md#web-search) through the platform's AI Gateway                 |
+| `--dynamic-workers`                       | Let projects load code as [Dynamic Workers](../../guide/dynamic-workers.md#void-platform)                     |
+| `--runtime-logs <full\|minimal>`          | `minimal` keeps request URLs and log and exception messages out of runtime logs                               |
+| `--storage-location <hint\|automatic>`    | Default location hint for new project R2 buckets; `automatic` clears it                                       |
+| `--control-plane-domain <domain>`         | Optional API custom hostname; defaults to `workers.dev`                                                       |
+| `--no-control-plane-domain`               | Use the default `workers.dev` API hostname                                                                    |
+| `--dashboard-url <origin>`                | HTTPS origin of an optional dashboard deployed separately                                                     |
+| `--plan`                                  | Preview Cloudflare changes and save installation choices locally                                              |
+| `--resume`                                | Continue the matching checkpointed installation                                                               |
+| `--runtime <path>`                        | Deploy a locally built, integrity-checked runtime directory                                                   |
+| `--yes`                                   | Acknowledge Cloudflare changes in non-interactive use                                                         |
 
 Use a dedicated empty PostgreSQL database and [choose a login method](../../guide/platform/installation/cli.md#choose-login-methods). Unattended installs default to GitHub.
 
@@ -72,9 +76,9 @@ Use these commands to recover, update, pause, or remove an installation:
 
 ```sh
 void platform discover [--account <id>] [--installation <id-or-name>]
-void platform upgrade [id] [--runtime <path>] [--control-plane-domain <hostname>] [--dashboard-url <origin>] [--custom-domains] [--security-audits] [--images] [--artifacts] [--ai-search] [--runtime-logs <full|minimal>] [--outbound <on|off>] [--outbound-deny <list>] [--storage-location <hint|automatic>] [--plan] [--yes]
+void platform upgrade [id] [--runtime <path>] [--control-plane-domain <hostname>] [--dashboard-url <origin>] [--custom-domains] [--security-audits] [--images] [--artifacts] [--ai-search] [--analytics-engine] [--media] [--web-search] [--dynamic-workers] [--runtime-logs <full|minimal>] [--outbound <on|off>] [--outbound-deny <list>] [--storage-location <hint|automatic>] [--plan] [--yes]
 void platform rollback [id] --runtime <earlier-path> [--from-runtime <current-path>] [--plan] [--yes]
-void platform repair [id] [--runtime <path>] [--dashboard-url <origin>] [--custom-domains] [--security-audits] [--images] [--artifacts] [--ai-search] [--auth-config <path>] [--plan] [--yes]
+void platform repair [id] [--runtime <path>] [--dashboard-url <origin>] [--custom-domains] [--security-audits] [--images] [--artifacts] [--ai-search] [--analytics-engine] [--media] [--web-search] [--dynamic-workers] [--auth-config <path>] [--plan] [--yes]
 void platform disable [id] [--plan] [--yes]
 void platform enable [id] [--runtime <path>] [--plan] [--yes]
 void platform uninstall [id] [--plan] [--purge-data | --purge-resources] [--yes]
@@ -91,6 +95,13 @@ Use the installation slug shown beside its name in `void platform list`. Install
 `upgrade --artifacts` or `repair --artifacts` lets projects bind [Cloudflare Artifacts](../../guide/artifacts.md#void-platform). Each binding gets its own namespace per project, so projects can't see each other's repositories, and the app needs no Cloudflare API token. The runtime token needs **Account → Artifacts → Write**: the platform uses it to delete a project's repositories when the project is deleted and to revoke their tokens when it changes owner. Set `VOID_PLATFORM_RUNTIME_CLOUDFLARE_API_TOKEN` to the runtime token so the command can check first that the token reaches Artifacts. The check can't tell Read from Write, so confirm the token has Write. Repositories use the platform account's allowance, shared by all projects, and plans set no Artifacts limit yet. Workers Free includes only 1,000 operations a day, so turn Artifacts on for a platform on Workers Paid. Once on, Artifacts stays on.
 
 `upgrade --ai-search` or `repair --ai-search` lets projects bind [Cloudflare AI Search](../../guide/ai-search.md#void-platform). Each project that uses it gets its own namespace. A Cloudflare account has 100, so at most 100 projects can use AI Search, fewer if the account uses namespaces for anything else. After that, deploys of further projects that bind it fail. The runtime token needs **Account → AI Search → Write** to create and delete the namespaces; see [Enable AI Search](../../guide/platform/installation/credentials.md#enable-ai-search). Projects share the platform account's allowance, [Cloudflare bills past it](https://developers.cloudflare.com/ai-search/platform/limits-pricing/), and plans set no AI Search limit, so a busy project can run up the bill. They also share the account's limit of 5,000 indexes on Workers Paid, or 100 on Workers Free. A project that binds AI Search can also [use any AI Gateway in the account](../../guide/platform/installation/credentials.md#enable-ai-search), outside its AI limit. Once on, AI Search stays on.
+
+`upgrade` and `repair` also take these. Cloudflare charges the platform's account, plans set no limits, and once on they stay on:
+
+- **`--analytics-engine`** lets projects write to [Analytics Engine](../../guide/analytics-engine.md#void-platform) datasets named after the project's ID. Projects can't read them, because that takes a token for every dataset in the account, including the platform's request data. Deleting a project leaves its events until they expire after three months. Cloudflare [doesn't charge for Analytics Engine yet](https://developers.cloudflare.com/analytics/analytics-engine/pricing/).
+- **`--media`** lets projects bind [Media Transformations](../../guide/video.md#void-platform). It's free while the binding is in beta. After that, it shares the account's Images allowance.
+- **`--web-search`** adds `websearch()` to the [Workers AI binding](../../guide/ai.md#web-search). It needs AI Gateway credits or a search provider's key on the platform's gateway. A thousand searches cost $0.25 to $7, depending on the provider the app picks. Projects can't use another gateway or name a stored key. The gateway doesn't show which project made a search, and searches don't count toward a project's AI limit. Cloudflare always stores the text of a search in the gateway's log, so projects whose [AI logging](../../guide/platform/administration/projects.md#ai-logging) is `off` or `metadata` can't search.
+- **`--dynamic-workers`** lets projects load code as [Dynamic Workers](../../guide/dynamic-workers.md#void-platform). The account's Workers Paid plan includes 1,000 a month, then each costs $0.002 a day. The [outbound network policy](../../guide/platform/administration/operations.md#outbound-network-policy) checks their requests too.
 
 `upgrade --runtime-logs <full|minimal>` changes what runtime logs record; without it, upgrades keep the current setting. See [Choose what runtime logs record](../../guide/platform/installation/cli.md#runtime-logs).
 

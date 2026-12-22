@@ -183,11 +183,11 @@ Typed state works in local development, on Void platforms, and in direct Cloudfl
 
 On a Void platform, each class keeps its storage across deployments and rollbacks. A rollback restores the class code and keeps the current stored data. Removing a definition makes the class inactive; adding it again with the same resource name restores access to its data. Deleting the project deletes its Durable Object storage.
 
-A project supports up to 32 distinct custom classes, including removed classes whose storage is retained. Keep resource names and instance names stable to preserve data. Upgrade an older Void installation before deploying an app that uses custom Durable Objects.
+A project supports up to 32 Durable Object classes. Each [WebSocket route](./websockets.md) counts as one, and so does [`void/live`](./live.md). Removed classes count too, because they keep their storage. Keep resource names and instance names stable to preserve data. Upgrade an older Void installation before deploying an app that uses custom Durable Objects.
 
 Custom Durable Object modules are not supported in meta-frameworks or on Node.js, Bun, and Deno.
 
-This is separate from [typed WebSocket routes](./websockets.md), which also use SQLite-backed Durable Objects and work on both direct Cloudflare and hosted Void deployments.
+This is separate from [typed WebSocket routes](./websockets.md), which also run in SQLite-backed Durable Objects and [keep their storage](./websockets.md#room-storage) across deploys.
 
 ## Native Durable Object classes
 

@@ -37,10 +37,12 @@ import {
 import { NUXT_BINDINGS_DATE, nuxtConfig } from '../../src/cli/nuxt-config-patch.ts';
 import { savePlatformConnection } from '../../src/cli/platform-registry.ts';
 import { readDeploymentPlatform } from '../../src/cli/project.ts';
+import { NODE_ENGINES } from '../../src/cli/runtime-support.ts';
 import { SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES } from '../../src/cli/template.ts';
 import { extractPnpmWorkspacePackages } from '../../src/cli/workspace.ts';
 import { LATEST_KNOWN_COMPAT_DATE } from '../../src/cli/wrangler.ts';
 import { buildDrizzleKitSpawnEnv } from '../../src/cli/yarn-pnp.ts';
+import { renderVoidConfig } from '../../src/config-write.ts';
 import { readConfig } from '../../src/config.ts';
 import { parseInitArgs } from '../helpers/cli-args.ts';
 
@@ -1087,6 +1089,25 @@ describe('init summary', () => {
         VITE_PLUS_HINT,
       ]);
       expect(mockLogStep).not.toHaveBeenCalledWith(expect.stringContaining('Migrated'));
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('finishes a migration that left void.json beside void.config.ts without a terminal', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-init-summary-migration-resume-'));
+    try {
+      await writeExistingViteApp(root);
+      await writeFile(join(root, 'void.json'), '{ "routing": { "prerender": ["/"] } }\n');
+      await writeFile(
+        join(root, 'void.config.ts'),
+        renderVoidConfig({ routing: { prerender: ['/'] } }),
+      );
+      Object.defineProperty(process.stdin, 'isTTY', { configurable: true, get: () => false });
+
+      await runInitCommand(root, parseInitArgs(['--deploy', 'none', '--no-git']));
+
+      expect(await pathExists(join(root, 'void.json'))).toBe(false);
     } finally {
       await rm(root, { recursive: true, force: true });
     }
@@ -2934,7 +2955,8 @@ describe('isScaffoldableEmptyProject', () => {
       );
       expect(pkg.devDependencies.vite).toBe(SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES.vite);
       expect(pkg.packageManager).toBeUndefined();
-      expect(pkg.devEngines.packageManager).toEqual({ name: 'pnpm', onFail: 'download' });
+      expect(pkg.engines).toEqual({ node: NODE_ENGINES });
+      expect(pkg.devEngines).toEqual({ packageManager: { name: 'pnpm', onFail: 'download' } });
       await expectPnpmAllowBuilds(root);
       expect(detectProjectState(root).packageManager).toBe('pnpm');
       expect(installCalls()[0][0]).toBe('vp');
@@ -2995,6 +3017,60 @@ describe('isScaffoldableEmptyProject', () => {
       expect(installCalls()[0][0]).toBe('vp');
     } finally {
       await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('writes the Node.js range next to a selection of another runtime', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-init-node-version-'));
+    try {
+      await writeFile(
+        join(root, 'package.json'),
+        JSON.stringify({ devEngines: { runtime: [{ name: 'bun', version: '^1.4.0' }] } }),
+      );
+      await runInitCommand(
+        root,
+        parseInitArgs(['--framework', 'react', '--starter', 'static', '--deploy', 'none']),
+      );
+
+      const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
+      expect(pkg.engines).toEqual({ node: NODE_ENGINES });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  // Vite+ uses the nearest folder that selects a version, so a new range in the app would replace it.
+  it.each([
+    ['app/package.json', JSON.stringify({ engines: { node: '>=26.12.0' } }), { node: '>=26.12.0' }],
+    ['app/.node-version', '24.22.1\n', undefined],
+    ['app/.nvmrc', '24.22.1\n', undefined],
+    ['.node-version', '24.22.1\n', undefined],
+    [
+      'package.json',
+      JSON.stringify({ devEngines: { runtime: { name: 'node', version: '24.22.1' } } }),
+      undefined,
+    ],
+    [
+      'package.json',
+      JSON.stringify({ devEngines: { runtime: [{ name: 'node', version: '24.22.1' }] } }),
+      undefined,
+    ],
+  ])('keeps the Node.js version that %s selects', async (file, content, engines) => {
+    const repository = await mkdtemp(join(tmpdir(), 'void-init-node-version-'));
+    const root = join(repository, 'app');
+    try {
+      await mkdir(root);
+      await writeFile(join(repository, file), content);
+      await runInitCommand(
+        root,
+        parseInitArgs(['--framework', 'react', '--starter', 'static', '--deploy', 'none']),
+      );
+
+      const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
+      expect(pkg.engines).toEqual(engines);
+      expect(pkg.devEngines.packageManager).toBeDefined();
+    } finally {
+      await rm(repository, { recursive: true, force: true });
     }
   });
 
@@ -5778,9 +5854,9 @@ export default config;
         expect(await readFile(join(wsroot, 'pnpm-workspace.yaml'), 'utf8')).toContain(
           '"vite@*": "npm:@voidzero-dev/vite-plus-core@1.6.0"',
         );
-        expect(
-          JSON.parse(await readFile(join(member, 'package.json'), 'utf8')).devEngines,
-        ).toBeUndefined();
+        const pkg = JSON.parse(await readFile(join(member, 'package.json'), 'utf8'));
+        expect(pkg).not.toHaveProperty('devEngines');
+        expect(pkg).not.toHaveProperty('engines');
         expect(installCalls()).toHaveLength(0);
       } finally {
         await rm(wsroot, { recursive: true, force: true });

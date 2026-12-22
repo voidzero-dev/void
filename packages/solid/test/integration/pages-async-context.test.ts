@@ -17,7 +17,7 @@ export default function LocalePage(props: Props) {
   );
 }
 `,
-    // renderToStringAsync waits for the resource, then renders the boundary's content.
+    // The server render waits for the resource, then renders the boundary's content.
     'pages/suspended.tsx': `import { createResource, Suspense } from 'solid-js';
 import { scope, tick } from '../src/locale.ts';
 

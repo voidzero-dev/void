@@ -1,4 +1,11 @@
-import { isRecord, isR2LocationHint, R2_LOCATION_HINTS } from '@void/deploy-core';
+import {
+  APP_NAME_PATTERN,
+  PROJECT_SLUG_PATTERN,
+  appCallBindingName,
+  isRecord,
+  isR2LocationHint,
+  R2_LOCATION_HINTS,
+} from '@void/deploy-core';
 import type { AssetConfig, StorageConfig } from '@void/deploy-core';
 import type { RewriteDestination } from 'void/routes';
 import { VOID_AUTH_PROVIDERS, isVoidAuthProvider } from './auth/providers.ts';
@@ -102,6 +109,8 @@ export type InferenceConfig = {
   build?: string | undefined;
   outputDir?: string | undefined;
   appType?: 'spa' | 'static' | 'void' | 'framework' | undefined;
+  /** A framework that Void can't detect from package.json. `"solid-start"` is Solid 2's SSR start mode. */
+  framework?: 'solid-start' | undefined;
 };
 
 /** Auth configuration — high-level provider selection for Better Auth defaults. */
@@ -258,6 +267,22 @@ export type VoidConfig = {
   database?: 'pg' | 'mysql' | DatabaseConfig | undefined;
   ai?: AiConfig | undefined;
   email?: EmailConfig | undefined;
+  /**
+   * The apps this app calls with `callApp()`, by the name its code uses. `project` is the
+   * platform project slug, or on native Cloudflare the other Worker's name. An unset
+   * `project` leaves the app without a target, so its calls fail with `not_configured`.
+   */
+  apps?: Record<string, AppCallTargetConfig> | undefined;
+  /**
+   * The projects allowed to call this app, by the name its route files list in `allowApps`.
+   * An unset value grants nothing, as if the name were absent.
+   */
+  callers?: Record<string, string | undefined> | undefined;
+};
+
+/** An entry in `apps`: the project `callApp()` reaches under that name. */
+export type AppCallTargetConfig = {
+  project: string | undefined;
 };
 
 const CONFIG_FILE = 'void.json';
@@ -919,6 +944,17 @@ function validateConfigObject(obj: unknown): VoidConfig {
     if (inf.outputDir !== undefined && typeof inf.outputDir !== 'string') {
       throw new Error(`config: "inference.outputDir" in ${CONFIG_FILE} must be a string.`);
     }
+
+    if (inf.framework !== undefined) {
+      if (inf.framework !== 'solid-start') {
+        throw new Error(`config: "inference.framework" in ${CONFIG_FILE} must be "solid-start".`);
+      }
+      if (inf.appType !== undefined && inf.appType !== 'framework') {
+        throw new Error(
+          `config: "inference.framework" in ${CONFIG_FILE} needs "inference.appType" to be "framework" or unset.`,
+        );
+      }
+    }
   }
 
   if (obj.remote !== undefined && typeof obj.remote !== 'boolean') {
@@ -1146,6 +1182,8 @@ function validateConfigObject(obj: unknown): VoidConfig {
     }
   }
 
+  validateAppCallsConfig(obj.apps, obj.callers);
+
   if (obj.email !== undefined) {
     if (!isRecord(obj.email)) {
       throw new Error(`config: "email" in ${CONFIG_FILE} must be an object.`);
@@ -1171,6 +1209,70 @@ function validateConfigObject(obj: unknown): VoidConfig {
     return resolved;
   }
   return obj;
+}
+
+/** `apps` and `callers`: names a binding can carry, and project slugs, each granted once. */
+function validateAppCallsConfig(apps: unknown, callers: unknown): void {
+  for (const [key, declared] of [
+    ['apps', apps],
+    ['callers', callers],
+  ] as const) {
+    if (declared === undefined) {
+      continue;
+    }
+    if (!isRecord(declared)) {
+      throw new Error(`config: "${key}" in ${CONFIG_FILE} must be an object.`);
+    }
+    const namesByBinding = new Map<string, string>();
+    const namesByProject = new Map<string, string>();
+    for (const [name, entry] of Object.entries(declared)) {
+      if (!APP_NAME_PATTERN.test(name)) {
+        throw new Error(
+          `config: "${key}" name '${name}' in ${CONFIG_FILE} must start with a letter and use only letters, digits, "_" and "-", up to 63 characters.`,
+        );
+      }
+      const binding = appCallBindingName(name);
+      const other = namesByBinding.get(binding);
+      if (other !== undefined) {
+        throw new Error(
+          `config: "${key}" names '${other}' and '${name}' in ${CONFIG_FILE} differ only by case or "-" versus "_". Keep one.`,
+        );
+      }
+      namesByBinding.set(binding, name);
+      let project: unknown = entry;
+      if (key === 'apps') {
+        if (!isRecord(entry)) {
+          throw new Error(
+            `config: "apps.${name}" in ${CONFIG_FILE} must be an object with "project".`,
+          );
+        }
+        for (const field of Object.keys(entry)) {
+          if (field !== 'project') {
+            throw new Error(
+              `config: Unknown key 'apps.${name}.${field}' in ${CONFIG_FILE}. Valid: project.`,
+            );
+          }
+        }
+        project = entry.project;
+      }
+      if (project === undefined) {
+        continue;
+      }
+      const path = key === 'apps' ? `apps.${name}.project` : `callers.${name}`;
+      if (typeof project !== 'string' || !PROJECT_SLUG_PATTERN.test(project)) {
+        throw new Error(
+          `config: "${path}" in ${CONFIG_FILE} must be a project slug: lowercase letters, digits and "-".`,
+        );
+      }
+      const granted = namesByProject.get(project);
+      if (key === 'callers' && granted !== undefined) {
+        throw new Error(
+          `config: "callers.${granted}" and "callers.${name}" in ${CONFIG_FILE} both name project '${project}'. Keep one.`,
+        );
+      }
+      namesByProject.set(project, name);
+    }
+  }
 }
 
 /**

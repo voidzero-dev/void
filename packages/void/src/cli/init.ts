@@ -80,7 +80,7 @@ import { discoverPlatform, saveDiscoveredPlatform } from './platform-cmd.ts';
 import { formatProjectCommand } from './preset.ts';
 import { readDeploymentPlatform, readProjectConfig, writeDeploymentPlatform } from './project.ts';
 import type { DeploymentPlatform } from './project.ts';
-import { parseVersion, satisfiesRange } from './runtime-support.ts';
+import { NODE_ENGINES, parseVersion, satisfiesRange } from './runtime-support.ts';
 import { runBehindSpinner } from './subprocess.ts';
 import {
   createPagesStarterTemplate,
@@ -2096,13 +2096,36 @@ export async function generateStarterMigration(
   }
 }
 
+/**
+ * Whether the app or a folder above it selects a Node.js version. Vite+ uses the nearest folder
+ * that does, so a range in the app would replace the version of the repository around it.
+ */
+function selectsNodeVersion(root: string): boolean {
+  for (let dir = root; ; dir = dirname(dir)) {
+    const pkg = readPackageJson(dir);
+    // The field also declares Bun or Deno, as one runtime or as a list.
+    const runtimes = [asRecord(pkg?.devEngines)?.runtime].flat().map(asRecord);
+    if (
+      existsSync(join(dir, '.node-version')) ||
+      existsSync(join(dir, '.nvmrc')) ||
+      runtimes.some((runtime) => runtime?.name === 'node' && runtime.version) ||
+      asRecord(pkg?.engines)?.node
+    ) {
+      return true;
+    }
+    if (dirname(dir) === dir) {
+      return false;
+    }
+  }
+}
+
 function scaffoldPagesApp(
   root: string,
   packageManager: PackageManager,
   framework: ScaffoldFramework,
   starterMode: ScaffoldStarterMode,
   report: InitReport,
-  writeDevEnginesPackageManager: boolean,
+  writeEngines: boolean,
 ): boolean {
   const packageJsonPath = join(root, 'package.json');
   const packageJsonExisted = existsSync(packageJsonPath);
@@ -2209,7 +2232,13 @@ function scaffoldPagesApp(
     configureVitePlusToolchain(root, pkg, packageManager, report);
   }
 
-  if (writeDevEnginesPackageManager) {
+  // A workspace member uses the versions of its workspace.
+  if (writeEngines) {
+    // With this range, Vite+ does not run the app on a global default that Void rejects.
+    if (!selectsNodeVersion(root)) {
+      pkg.engines = { ...asRecord(pkg.engines), node: NODE_ENGINES };
+    }
+
     const devEngines = asRecord(pkg.devEngines) ?? {};
     devEngines.packageManager ??= { name: packageManager, onFail: 'download' };
     pkg.devEngines = devEngines;
@@ -2895,7 +2924,7 @@ async function runInitSteps(root: string, report: InitReport, initArgs?: InitArg
   let deploymentPlatform: DeploymentPlatform | null = null;
   let voidPlatformDiscovery: PlatformDiscoveryDocument | null = null;
   if (!targeted && !interactive) {
-    if (!detectFramework(root) && isScaffoldableEmptyProject(root)) {
+    if (isScaffoldableEmptyProject(root) && !detectFramework(root)) {
       await promptScaffoldFramework(detectPagesFramework(root) ?? initArgs?.framework);
       await promptStarterMode(initArgs?.starter);
     }

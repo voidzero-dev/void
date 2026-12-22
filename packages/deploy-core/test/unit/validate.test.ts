@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vite-plus/test';
-import { SUPPORTED_MANIFEST_VERSIONS, validateManifestShape } from '../../src/index.ts';
+import {
+  SUPPORTED_MANIFEST_VERSIONS,
+  manifestBindingNames,
+  validateManifestShape,
+} from '../../src/index.ts';
 import type { DeployManifest } from '../../src/index.ts';
 
 describe('manifest version', () => {
@@ -330,6 +334,84 @@ describe('Rate limiter bindings', () => {
   });
 });
 
+// Both require manifest v14, so platforms that would drop them refuse the app.
+describe('Analytics Engine and Media bindings', () => {
+  const events = { name: 'EVENTS', dataset: 'events' };
+
+  it.each([
+    ['analyticsEngine', { analyticsEngine: [events] }],
+    ['media', { media: 'MEDIA' }],
+  ])('requires manifest v14 for %s', (_key, bindings) => {
+    expect(validateManifestShape({ version: 13, bindings })).toContain('version 14');
+    expect(validateManifestShape({ version: 14, bindings })).toBeNull();
+  });
+  it.each([
+    ['no datasets', []],
+    ['a reserved name', [{ ...events, name: '__VOID_PROXY' }]],
+    ['no dataset name', [{ name: 'EVENTS' }]],
+    ['a dataset name with other characters', [{ ...events, dataset: "a'; SELECT" }]],
+    ['an unknown option', [{ ...events, account: 'other' }]],
+  ])('rejects %s', (_case, analyticsEngine) => {
+    expect(validateManifestShape({ version: 14, bindings: { analyticsEngine } })).toContain(
+      'bindings.analyticsEngine must be',
+    );
+  });
+  it('keeps their names unique', () => {
+    expect(
+      validateManifestShape({
+        version: 14,
+        bindings: { media: 'EVENTS', analyticsEngine: [events] },
+      }),
+    ).toContain('must be unique');
+    expect(
+      validateManifestShape({
+        version: 14,
+        bindings: { kv: ['EVENTS'], analyticsEngine: [events] },
+      }),
+    ).toContain('must be unique');
+  });
+});
+
+// Worker Loaders require manifest v15, so platforms that would drop them refuse the app.
+describe('Worker Loader bindings', () => {
+  it('requires manifest v15', () => {
+    const bindings = { workerLoaders: [{ name: 'LOADER' }] };
+    expect(validateManifestShape({ version: 14, bindings })).toContain('version 15');
+    expect(validateManifestShape({ version: 15, bindings })).toBeNull();
+  });
+  it.each([[[]], [['LOADER']], [[{ name: '__VOID_PROXY' }]], [[{ name: 'LOADER', id: 'x' }]]])(
+    'rejects %j',
+    (workerLoaders) => {
+      expect(validateManifestShape({ version: 15, bindings: { workerLoaders } })).toContain(
+        'bindings.workerLoaders must be',
+      );
+    },
+  );
+  it('keeps their names unique', () => {
+    const workerLoaders = [{ name: 'LOADER' }];
+    expect(
+      validateManifestShape({ version: 15, bindings: { r2: ['LOADER'], workerLoaders } }),
+    ).toContain('must be unique');
+  });
+});
+
+// Every binding's name has to be known to the others, or a second one could silently replace it.
+describe('Names shared by bindings', () => {
+  it.each([
+    ['AI Search', { aiSearch: 'TAKEN' }],
+    ['Analytics Engine', { analyticsEngine: [{ name: 'TAKEN', dataset: 'events' }] }],
+    ['Media', { media: 'TAKEN' }],
+    ['Dynamic Workers', { workerLoaders: [{ name: 'TAKEN' }] }],
+  ])('keeps other bindings from taking the name of %s', (_kind, bindings) => {
+    expect(
+      validateManifestShape({
+        version: Math.max(...SUPPORTED_MANIFEST_VERSIONS),
+        bindings: { ...bindings, images: 'TAKEN' },
+      }),
+    ).toContain('bindings.images must be unique');
+  });
+});
+
 // An AI Search binding requires manifest v12, so platforms that would drop it refuse the app.
 describe('AI Search binding', () => {
   it.each([3, 11])('requires manifest v12 instead of v%i', (version) => {
@@ -456,7 +538,92 @@ function manifestWithMigration(migration: unknown): DeployManifest {
   };
 }
 
+describe('manifestBindingNames', () => {
+  const rooms = {
+    websocket: {
+      routes: [{ className: 'ChatWs', bindingName: 'CHAT' }, { className: 'LobbyWs' }],
+      classes: ['ChatWs', 'LobbyWs', 'UnroutedWs'],
+    },
+    live: { bindingName: 'VOID_LIVE', className: 'Live', storage: 'sqlite', classes: ['Live'] },
+  };
+  const roomNames = ['CHAT', 'LobbyWs', 'VOID_LIVE', 'UnroutedWs'];
+
+  it('reads rooms and live from a manifest that lists them only on their own', () => {
+    expect([...manifestBindingNames({ version: 3, bindings: {}, ...rooms })].sort()).toEqual(
+      [...roomNames].sort(),
+    );
+  });
+
+  it('reads every kind of binding from a manifest that also lists them as Durable Objects', () => {
+    const manifest = {
+      version: 13,
+      type: 'void',
+      bindings: {
+        d1: ['DB'],
+        ai: true,
+        workersAi: 'MODELS',
+        aiSearch: 'SEARCH',
+        flagship: true,
+        rateLimits: [{ name: 'LIMITER', namespace_id: '1', simple: { limit: 1, period: 10 } }],
+      },
+      queues: [{ name: 'mail', bindingName: 'QUEUE_MAIL' }],
+      workflows: [{ bindingName: 'WORKFLOW_SYNC', className: 'Sync' }],
+      durableObjects: {
+        bindings: [
+          { bindingName: 'COUNTER', className: 'Counter', storage: 'sqlite' },
+          { bindingName: 'CHAT', className: 'ChatWs', storage: 'sqlite' },
+        ],
+      },
+      vars: { PLAIN: 'value' },
+      // Not binding names: the platform binds these apps under names of its own.
+      apps: { billing: { project: 'billing-app' } },
+      callers: { portal: { project: 'portal-app' } },
+      ...rooms,
+    };
+    expect([...manifestBindingNames(manifest)].sort()).toEqual(
+      [
+        ...roomNames,
+        'DB',
+        'MODELS',
+        'SEARCH',
+        'FLAGS',
+        'LIMITER',
+        'QUEUE_MAIL',
+        'WORKFLOW_SYNC',
+        'COUNTER',
+      ].sort(),
+    );
+  });
+
+  it('skips malformed fields', () => {
+    for (const manifest of [null, {}, { bindings: 1, queues: {}, websocket: [], live: 'x' }]) {
+      expect(manifestBindingNames(manifest)).toEqual(new Set());
+    }
+  });
+});
+
 describe('WebSocket deployment manifest validation', () => {
+  // The platform writes a class name into the script that hosts the class.
+  it.each(['Chat-Room', 'Chat} from "x"; export {y', '1Room', ''])(
+    'rejects %j as a room or live class name',
+    (className) => {
+      const route = {
+        version: 3,
+        bindings: {},
+        websocket: { routes: [{ className }], classes: [] },
+      };
+      const unrouted = { ...route, websocket: { routes: [], classes: [className] } };
+      const live = {
+        version: 3,
+        bindings: {},
+        live: { bindingName: 'VOID_LIVE', className, storage: 'sqlite', classes: [] },
+      };
+      for (const manifest of [route, unrouted, live]) {
+        expect(validateManifestShape(manifest)).toMatch(/class name|non-empty string/);
+      }
+    },
+  );
+
   it('accepts legacy and SQLite Durable Object migration history', () => {
     expect(
       validateManifestShape(manifestWithMigration({ tag: 'ws-v1', newClasses: ['LegacyRoom'] })),
@@ -575,5 +742,59 @@ describe('worker readiness capability', () => {
     expect(validateManifestShape({ version: 3, bindings: {}, workerReadiness: 'true' })).toContain(
       'workerReadiness',
     );
+  });
+});
+
+describe('app-to-app calls', () => {
+  it('accepts apps and callers on version 16', () => {
+    expect(
+      validateManifestShape({
+        version: 16,
+        bindings: {},
+        apps: { inbox: { project: 'inbox-prod' } },
+        callers: { dashboard: { project: 'dashboard-prod' } },
+        appCallRoutes: [
+          { pattern: '/api/items/secret', methods: ['GET'], apps: [] },
+          { pattern: '/api/items/:id', methods: ['GET', 'POST'], apps: ['dashboard'] },
+          { pattern: '/files/:path{.+}', apps: ['dashboard'] },
+        ],
+      }),
+    ).toBeNull();
+  });
+
+  it('needs version 16, so an older platform refuses the deploy instead of dropping the calls', () => {
+    expect(
+      validateManifestShape({ version: 15, bindings: {}, apps: { inbox: { project: 'inbox' } } }),
+    ).toContain('apps requires manifest version 16');
+    expect(
+      validateManifestShape({
+        version: 15,
+        bindings: {},
+        callers: { dashboard: { project: 'dashboard' } },
+      }),
+    ).toContain('callers requires manifest version 16');
+    expect(validateManifestShape({ version: 15, bindings: {}, appCallRoutes: [] })).toContain(
+      'appCallRoutes requires manifest version 16',
+    );
+  });
+
+  it.each<[Record<string, unknown>, string]>([
+    [{ apps: { '1inbox': { project: 'inbox' } } }, 'apps name "1inbox"'],
+    [{ apps: { inbox: { project: 'Inbox Prod' } } }, 'apps.inbox.project'],
+    [{ apps: { inbox: { project: 'inbox', routes: [] } } }, 'apps.inbox.project'],
+    [{ apps: { 'feed-app': { project: 'a' }, feed_app: { project: 'b' } } }, 'differ by more'],
+    [{ callers: { dashboard: { project: 'dashboard', routes: [] } } }, 'callers.dashboard.project'],
+    [{ appCallRoutes: [] }, 'appCallRoutes requires callers'],
+    ...[
+      { pattern: 'api', apps: [] },
+      { pattern: '/api', apps: ['stranger'] },
+      { pattern: '/api', methods: ['HEAD'], apps: [] },
+      { pattern: '/api' },
+    ].map((route): [Record<string, unknown>, string] => [
+      { callers: { dashboard: { project: 'dashboard' } }, appCallRoutes: [route] },
+      'appCallRoutes entries',
+    ]),
+  ])('rejects %j', (fields, message) => {
+    expect(validateManifestShape({ version: 16, bindings: {}, ...fields })).toContain(message);
   });
 });
