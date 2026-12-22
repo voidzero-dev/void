@@ -145,6 +145,20 @@ Return values are automatically converted:
 - **`null`/`undefined`** → `204 No Content`
 - **`Response`** → returned as-is
 
+A status or header you set with `c.status()` or `c.header()` applies to the converted response, as it does to `c.json()`. To answer the `POST` above with `201 Created`:
+
+```ts
+// routes/api/users/index.ts
+export const POST = defineHandler(async (c) => {
+  const body = await c.req.json<{ name: string }>();
+  await db.insert(users).values({ name: body.name });
+  c.status(201);
+  return { created: true };
+});
+```
+
+`null` and `undefined` always answer `204 No Content`.
+
 ## Validation
 
 `defineHandler.withValidator()` adds input validation for `body`, `query`, and `params`. The recommended approach is to derive validators from your [Drizzle schema](./database.md#schema-derived-validators), which keeps validation in sync with the database.
