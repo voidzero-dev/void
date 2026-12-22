@@ -75,7 +75,7 @@ async function statusOf(server: ViteDevServer, path: string): Promise<number> {
     return 0;
   }
   try {
-    return (await fetch(new URL(path, base))).status;
+    return (await fetch(new URL(path, base), { redirect: 'manual' })).status;
   } catch {
     return 0;
   }
@@ -116,6 +116,22 @@ describe('app modules in dev', () => {
       );
 
       await expect.poll(() => statusOf(server, '/src/status.ts'), { timeout: 30_000 }).toBe(200);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('sends module paths under a directory to the Worker once a redirect claims it', async () => {
+    const root = await createApp();
+    await mkdir(join(root, 'public'));
+    await writeFile(join(root, 'public', '_redirects'), '/old / 301\n');
+    const server = await startDevServer(root);
+    try {
+      expect(await statusOf(server, '/src/greeting.ts')).toBe(200);
+
+      await writeFile(join(root, 'public', '_redirects'), '/old / 301\n/src/* /login 302\n');
+
+      await expect.poll(() => statusOf(server, '/src/greeting.ts'), { timeout: 30_000 }).toBe(302);
     } finally {
       await server.close();
     }

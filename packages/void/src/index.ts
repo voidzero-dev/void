@@ -1182,16 +1182,17 @@ export function voidPlugin(options?: {
   const hasPages = existsSync(paths.pagesDir);
   let assetRoutingPublicDir: string | null = join(root, 'public');
   let managedCloudflareBuild = false;
-  // Sources of the redirect, rewrite and fallback rules the Worker applies.
-  let routingRuleSources: Array<string> = [];
   // Set by a dev server whose Worker runs first for every path.
   let devSourceExclusions: Array<string> | undefined;
 
   function resolveDevSourceExclusions(): Array<string> {
+    // Read the rule files each time: a redirect added to `public/_redirects` while
+    // the server runs can claim a directory.
+    const rules = mergeRoutingRules({ dir: assetRoutingPublicDir, routing: config.routing });
     const claims = [
       ...application.routes.map((route) => route.pattern),
       ...application.allWebsockets.map((route) => route.pattern),
-      ...routingRuleSources,
+      ...[...rules.redirectRules, ...(rules.fallbackRules ?? [])].map((rule) => rule.source),
       ...(authEnabled ? ['/api/auth'] : []),
     ];
     try {
@@ -1226,9 +1227,6 @@ export function voidPlugin(options?: {
       notFound: config.routing?.notFound,
     });
     const rules = mergeRoutingRules({ dir: assetRoutingPublicDir, routing: config.routing });
-    routingRuleSources = [...rules.redirectRules, ...(rules.fallbackRules ?? [])].map(
-      (rule) => rule.source,
-    );
     const nativeOwnsEdgeRouting =
       !managedCloudflareBuild &&
       edgeRulesNeedWorker({ ...rules, alwaysUseHttps: config.routing?.alwaysUseHttps });
@@ -1277,7 +1275,7 @@ export function voidPlugin(options?: {
       previous.assetConfig.not_found_handling !== next.assetConfig.not_found_handling ||
       JSON.stringify(previous.assetConfig.run_worker_first) !==
         JSON.stringify(next.assetConfig.run_worker_first) ||
-      // A page or route added under an excluded directory must reach the Worker.
+      // A page, route or routing rule that now claims an excluded directory must reach the Worker.
       (devSourceExclusions !== undefined &&
         resolveDevSourceExclusions().join() !== devSourceExclusions.join());
     assetRouting = next;
