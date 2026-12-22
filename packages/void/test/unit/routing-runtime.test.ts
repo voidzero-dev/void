@@ -103,6 +103,58 @@ describe('typed HTTP execution', () => {
     await expect(response.text()).resolves.toBe('traced');
   });
 
+  describe('applies c.status() and c.header() to a returned value', () => {
+    const maintenance = (c: CloudContext) => {
+      c.status(503);
+      c.header('Retry-After', '120');
+      return { message: 'Down for maintenance' };
+    };
+    it.each([
+      ['a handler', defineHandler(maintenance)],
+      [
+        'a handler after middleware',
+        defineHandler(async (_c, next) => {
+          await next();
+        }, maintenance),
+      ],
+      ['a validated handler', defineHandler.withValidator({})(maintenance)],
+    ])('%s', async (_name, handler) => {
+      const app = new Hono();
+      app.get(
+        '/maintenance',
+        createHttpRouteHandler(async () => ({ GET: handler }), 'GET'),
+      );
+      const response = await app.request('/maintenance');
+      expect(response.status).toBe(503);
+      expect(response.headers.get('retry-after')).toBe('120');
+      expect(response.headers.get('content-type')).toBe('application/json');
+      await expect(response.json()).resolves.toEqual({ message: 'Down for maintenance' });
+    });
+
+    it('keeps 204 for null and text/html for a string', async () => {
+      const app = new Hono();
+      const respond = (value: string | null) =>
+        createHttpRouteHandler(
+          async () => ({
+            GET: defineHandler((c) => {
+              c.header('X-A', 'handler');
+              return value;
+            }),
+          }),
+          'GET',
+        );
+      app.get('/empty', respond(null));
+      app.get('/html', respond('<p>hi</p>'));
+      const empty = await app.request('/empty');
+      expect(empty.status).toBe(204);
+      expect(empty.headers.get('x-a')).toBe('handler');
+      const html = await app.request('/html');
+      expect(html.headers.get('content-type')).toBe('text/html; charset=utf-8');
+      expect(html.headers.get('x-a')).toBe('handler');
+      await expect(html.text()).resolves.toBe('<p>hi</p>');
+    });
+  });
+
   it('keeps directory denials out of the native asset fallback', async () => {
     const app = new Hono();
     const routing = createRoutingRuntime(app);
