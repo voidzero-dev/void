@@ -1192,7 +1192,7 @@ export function registerPageReplacementTests({
           await page.getByTestId('next').click();
           await page.getByTestId('leave').click();
           await page.waitForSelector('#next');
-          expect(path(page)).toBe('/held/next');
+          await page.waitForURL(BASE + '/held/next');
         },
         { fromNext },
       );
@@ -1209,7 +1209,7 @@ export function registerPageReplacementTests({
         await page.getByTestId('leave').click();
         await page.evaluate(() => window.__openNextGate?.());
         await page.waitForSelector('#next');
-        expect(path(page)).toBe('/held/next');
+        await page.waitForURL(BASE + '/held/next');
       });
     });
 
@@ -1332,7 +1332,7 @@ export function registerPageReplacementTests({
           window.__runTransition?.();
         });
         await page.waitForSelector('#next');
-        expect(path(page)).toBe('/held/next');
+        await page.waitForURL(BASE + '/held/next');
       };
 
       it('asks about a second form', async () => {
