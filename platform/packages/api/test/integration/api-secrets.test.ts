@@ -219,13 +219,14 @@ describe('project secrets API', () => {
     'LIMITER',
     'EVENTS',
     'MEDIA',
+    'LOADER',
     'FLAGS',
   ])('refuses %s, which the live app uses as a binding', async (name) => {
     const user = await createTestUser(env.db);
     const project = await createTestProject(env.db, user.id, 'secret-binding-app');
     const deployment = await createTestDeployment(env.db, project.id, 'live');
     const manifest: DeployManifest = {
-      version: 14,
+      version: 15,
       type: 'void',
       bindings: {
         d1: ['DB'],
@@ -236,6 +237,7 @@ describe('project secrets API', () => {
         rateLimits: [{ name: 'LIMITER', namespace_id: '1001', simple: { limit: 10, period: 60 } }],
         analyticsEngine: [{ name: 'EVENTS', dataset: 'signups' }],
         media: 'MEDIA',
+        workerLoaders: [{ name: 'LOADER' }],
         flagship: true,
       },
       queues: [{ name: 'mail', bindingName: 'QUEUE_MAIL' }],

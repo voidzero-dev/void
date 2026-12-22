@@ -206,10 +206,11 @@ describe('cloudflare Worker settings in managed deployments', () => {
       workersAi: 'MODELS',
       media: 'MEDIA',
       analyticsEngine: [{ name: 'EVENTS', dataset: 'signups' }],
+      workerLoaders: [{ name: 'LOADER' }],
     };
     const { body, project, uploads } = await deploy(
       {
-        version: 14,
+        version: 15,
         type: 'void',
         bindings,
         websocket: {
@@ -223,11 +224,11 @@ describe('cloudflare Worker settings in managed deployments', () => {
           classes: ['VoidLiveStreamDurableObject'],
         },
       },
-      enabled({ media: true, analyticsEngine: true }),
+      enabled({ media: true, analyticsEngine: true, dynamicWorkers: true }),
     );
     expect(body).toContain('"event":"done"');
 
-    const names = ['MODELS', 'MEDIA', 'EVENTS'];
+    const names = ['MODELS', 'MEDIA', 'EVENTS', 'LOADER'];
     // The last upload of a script is the code it runs.
     const boundIn = (script: string) =>
       uploads
