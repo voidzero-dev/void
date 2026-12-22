@@ -306,4 +306,44 @@ describe('SPA asset routing policy', () => {
     expect(authenticated.headers.get('content-type')).toContain('text/html');
     expect(await authenticated.text()).toContain('<title>Vite Cloud Playground</title>');
   });
+
+  it('applies header rules to SPA fallback HTML when the app has middleware', async () => {
+    await saveVoidConfig();
+    await writeFile(
+      voidConfig,
+      renderVoidConfig({
+        ...readConfig(playground.root),
+        routing: { headers: { '/nested/*': ['X-Frame-Options: DENY'] } },
+      }),
+    );
+
+    const base = await startSpaDevServer();
+    const response = await fetch(`${base}/nested/spa/path`, { headers: { Accept: 'text/html' } });
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('x-frame-options')).toBe('DENY');
+    expect(await response.text()).toContain('<title>Vite Cloud Playground</title>');
+  });
+
+  it('serves the SPA page for a fallback rule to /index.html', async () => {
+    await saveVoidConfig();
+    await disableMiddlewareDir();
+    await writeFile(
+      voidConfig,
+      renderVoidConfig({
+        ...readConfig(playground.root),
+        routing: { fallbacks: { '/nested/*': '/index.html' } },
+      }),
+    );
+
+    const base = await startSpaDevServer();
+    for (const path of ['/nested/spa/path', '/other/spa/path']) {
+      const response = await fetch(base + path, {
+        headers: { Accept: 'text/html' },
+        redirect: 'manual',
+      });
+      expect(response.status, path).toBe(200);
+      expect(await response.text()).toContain('<title>Vite Cloud Playground</title>');
+    }
+  });
 });

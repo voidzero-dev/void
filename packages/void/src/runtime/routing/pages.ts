@@ -15,6 +15,7 @@ import { handlePageGet, handlePageMutation, recoverPageFailure } from '../../pag
 import { installPageRequestKind, isPageDataRequest } from '../../pages/request-kind.ts';
 import { decodePagePath } from '../../pages/url.ts';
 import type { StandardSchemaV1 } from '../../standard-schema.ts';
+import type { AssetBinding } from '../env/bindings.ts';
 import type { ClientAssetTags } from './assets.ts';
 import { markPageResponse } from './cache-policy-source.ts';
 import type { ErrorRenderer } from './errors.ts';
@@ -459,6 +460,19 @@ async function cacheStaticAsset(
   );
 }
 
+/**
+ * Cloudflare redirects `/index.html` to `/` and `/about.html` to `/about`. A rewrite to such a
+ * file gets the file instead, so the visitor's URL stays.
+ */
+function fetchRequestedAsset(assets: AssetBinding, c: Context): Promise<Response> {
+  const request = c.req.raw;
+  const servesHtmlFile = c.req.path.endsWith('.html') && (c as RoutingContext).isRewritten?.();
+  return fetchStaticAsset(
+    assets,
+    servesHtmlFile ? new Request(request, { redirect: 'follow' }) : request,
+  );
+}
+
 export function createPagesFallback(
   options: PagesFallbackRouting & {
     pageNotFound?: (c: Context) => Promise<Response>;
@@ -483,7 +497,7 @@ export function createPagesFallback(
     const assetResponse: Response = handlesPageLoaderNotFound(c)
       ? new Response('Not Found', { status: 404 })
       : assets && typeof assets.fetch === 'function'
-        ? await fetchStaticAsset(assets, c.req.raw)
+        ? await fetchRequestedAsset(assets, c)
         : options.routing.markNoMatch(c.req.raw, new Response('Not Found', { status: 404 }));
     if (answer === 'page-slash') {
       // Directory indexes may be served without a redirect by the asset binding.
@@ -565,7 +579,7 @@ export function createSsrFallback(options: {
     if (!binding || typeof binding.fetch !== 'function') {
       return options.routing.markNoMatch(c.req.raw, new Response('Not Found', { status: 404 }));
     }
-    const response: Response = await fetchStaticAsset(binding, c.req.raw);
+    const response: Response = await fetchRequestedAsset(binding, c);
     return response.status === 404
       ? options.routing.markNoMatch(c.req.raw, new Response('Not Found', { status: 404 }))
       : cacheStaticAsset(c, response, cachePolicy);
@@ -615,7 +629,7 @@ export function createAssetNotFound(options: {
     if (!options.nodeTarget) {
       const assets = (c.env as RuntimeEnvironment | undefined)?.ASSETS;
       if (assets && typeof assets.fetch === 'function') {
-        const response: Response = await fetchStaticAsset(assets, c.req.raw);
+        const response: Response = await fetchRequestedAsset(assets, c);
         if (response.status !== 404) {
           return cacheStaticAsset(c, response, cachePolicy);
         }
