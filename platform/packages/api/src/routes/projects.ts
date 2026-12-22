@@ -1068,7 +1068,7 @@ const app = new Hono<ApiEnv>()
         if (!leaseId) {
           throw new Error('Rollback publication requires an owned lease.');
         }
-        // Moving a custom Durable Object host replays every module of the
+        // Moving a Durable Object host replays every module of the
         // target onto it, which takes minutes for a large app: longer than a
         // transaction holding the project lock keeps its connection. Move the
         // hosts first, under the rollback lease. The reconcile under the lock

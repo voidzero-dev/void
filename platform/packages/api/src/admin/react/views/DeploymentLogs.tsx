@@ -201,12 +201,18 @@ export function DeploymentLogs({
       if (pending) {
         return;
       }
+      const request = deploymentLogsRequest(
+        deploymentId,
+        tailing ? '1m' : since,
+        tailing ? 50 : count,
+      );
+      const retained = fate.retain(request, { retention: 'mounted' });
       pending = true;
       try {
-        const { deploymentLogs: ref } = await fate.request(
-          deploymentLogsRequest(deploymentId, tailing ? '1m' : since, tailing ? 50 : count),
-          { mode: 'network-only', signal },
-        );
+        const { deploymentLogs: ref } = await fate.request(request, {
+          mode: 'network-only',
+          signal,
+        });
         if (!ref) {
           throw new Error('Deployment logs are unavailable.');
         }
@@ -229,6 +235,7 @@ export function DeploymentLogs({
           setError(cause instanceof Error ? cause.message : String(cause));
         }
       } finally {
+        retained.dispose();
         pending = false;
       }
     };

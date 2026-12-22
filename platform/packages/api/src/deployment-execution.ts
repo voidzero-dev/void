@@ -33,7 +33,7 @@ export const DEPLOYMENT_EXECUTION_LEASE_MS = 18 * 60 * 1000;
 // invocation does: the run's `deadline`. The other 10 minutes cover the
 // 8-minute application upload budget and the steps before it.
 export const DEPLOYMENT_COMPENSATION_RESERVE_MS = 5 * 60 * 1000;
-// Custom Durable Object host moves may run this long past the run's
+// Durable Object host moves may run this long past the run's
 // `deadline`, out of the reserve above, so the application upload can never
 // spend their time. Hosts move four at a time, each replaying the release from
 // its pack (design doc 0098), so a batch takes about as long as one move. Each

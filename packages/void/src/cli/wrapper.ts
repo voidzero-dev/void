@@ -10,7 +10,7 @@ import {
   readdirSync,
 } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
+import { createRequire, isBuiltin } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { mapPool } from '@void/deploy-core/async';
 import { dirname, join, extname, relative, toSlash } from 'pathslash';
@@ -402,6 +402,7 @@ async function bundleMigrationHandler(
         input: handlerPath,
         external: SQL_WORKER_EXTERNAL,
         output: {
+          paths: sqlWorkerImport,
           entryFileNames: '__void_migration_handler.mjs',
           chunkFileNames: '__void_migration_handler-[hash].mjs',
         },
@@ -418,6 +419,12 @@ async function bundleMigrationHandler(
 }
 
 const SQL_WORKER_EXTERNAL = [/^cloudflare:/, /^node:/, /^pgpass$/];
+
+// ESM imports bypass the require shim. Prefix built-ins such as sql-escaper's
+// `buffer` so a second build of the driver keeps workerd's module intact.
+function sqlWorkerImport(id: string): string {
+  return isBuiltin(id) && !id.startsWith('node:') ? `node:${id}` : id;
+}
 
 /** pg's workerd socket and its CommonJS pool, resolved from the pg that `fromPath` loads. */
 function pgWorkerAliases(fromPath: string) {
@@ -468,6 +475,7 @@ export async function bundleWorkerSqlDriver(
         input,
         external: SQL_WORKER_EXTERNAL,
         output: {
+          paths: sqlWorkerImport,
           entryFileNames: '[name].mjs',
           chunkFileNames: `${packageName}-[hash].mjs`,
         },
