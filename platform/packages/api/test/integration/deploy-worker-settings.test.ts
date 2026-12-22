@@ -9,6 +9,7 @@ import {
   vi,
 } from 'vite-plus/test';
 import app from '../../src/index.ts';
+import { durableObjectWorkerName } from '../../src/provisioning/durable-objects.ts';
 import {
   setupEnv,
   teardownEnv,
@@ -61,6 +62,8 @@ function buildDeployRequest(projectId: string, jwt: string, manifest: TestManife
 }
 
 type UploadMetadata = {
+  /** The script the metadata was uploaded to. */
+  script: string;
   bindings?: Array<{ type: string; name: string; entrypoint?: string; props?: unknown }>;
   placement?: unknown;
 };
@@ -87,9 +90,10 @@ async function deploy(
       request?.method === 'PUT' &&
       request.body instanceof FormData
     ) {
-      uploads.push(
-        JSON.parse(await (request.body.get('metadata') as Blob).text()) as UploadMetadata,
-      );
+      uploads.push({
+        ...(JSON.parse(await (request.body.get('metadata') as Blob).text()) as UploadMetadata),
+        script: String(url).split('/scripts/')[1],
+      });
     }
   }
   return { status: res.status, body, project, uploads };
@@ -179,6 +183,49 @@ describe('cloudflare Worker settings in managed deployments', () => {
     );
     expect(result.body).toContain(`project secrets use binding names: ${secret}`);
     expect(result.uploads).toEqual([]);
+  });
+
+  // Rooms and `void/live` run in scripts of their own, where their code uses the app's bindings.
+  it('gives room and live code the same bindings as the app', async () => {
+    const bindings = {
+      // Web Search is a method of this one.
+      workersAi: 'MODELS',
+      media: 'MEDIA',
+      analyticsEngine: [{ name: 'EVENTS', dataset: 'signups' }],
+    };
+    const { body, project, uploads } = await deploy(
+      {
+        version: 14,
+        type: 'void',
+        bindings,
+        websocket: {
+          routes: [{ pattern: '/chat/:room', className: 'ChatWs', mode: 'room' }],
+          classes: ['ChatWs'],
+        },
+        live: {
+          bindingName: 'VOID_LIVE',
+          className: 'VoidLiveStreamDurableObject',
+          storage: 'sqlite',
+          classes: ['VoidLiveStreamDurableObject'],
+        },
+      },
+      enabled({ media: true, analyticsEngine: true }),
+    );
+    expect(body).toContain('"event":"done"');
+
+    const names = ['MODELS', 'MEDIA', 'EVENTS'];
+    // The last upload of a script is the code it runs.
+    const boundIn = (script: string) =>
+      uploads
+        .filter((upload) => upload.script === script)
+        .at(-1)
+        ?.bindings?.filter(({ name }) => names.includes(name));
+    const inApp = boundIn(uploads.find(({ script }) => script.startsWith('user-'))!.script);
+    expect(inApp).toHaveLength(names.length);
+    for (const className of ['ChatWs', 'VoidLiveStreamDurableObject']) {
+      const script = await durableObjectWorkerName(project.id, className);
+      expect(boundIn(script), className).toEqual(inApp);
+    }
   });
 
   it('uploads none of them for an app that sets none', async () => {
