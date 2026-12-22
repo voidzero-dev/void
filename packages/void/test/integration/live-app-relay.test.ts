@@ -844,12 +844,16 @@ describe('live subscriptions between two built apps', () => {
     onTestFinished(() => route('current').then(() => {}));
     const start = (await stats()).attempts;
     const tab = openTab(inboxUrl.href);
-    await tab.subscribe('dashboard:presence');
+    const topic = 'dashboard:presence';
+    const name = await topicObject(topic);
+    await tab.subscribe(topic);
     await waitFor(stats, (s) => s.attempts > start + 1, 'the relay to back off');
     tab.client.close();
-    // The inbox notices the closed stream at its next keep-alive, within 15 seconds, and then
-    // drops the tab and the relay with it.
-    await delay(16_000);
+    // The test server may need more than one keep-alive to detect the disconnect.
+    // Count retries only once the inbox has dropped the relay.
+    await expect
+      .poll(() => liveObject(name, 'relay'), { interval: 500, timeout: 45_000 })
+      .toBe('null');
     const after = (await stats()).attempts;
     // A relay still backing off would try again within its 30-second cap.
     await delay(31_000);
