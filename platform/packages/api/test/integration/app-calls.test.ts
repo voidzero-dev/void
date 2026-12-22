@@ -120,7 +120,7 @@ describe('app-to-app calls on the platform', () => {
     const dashboard = await createTestProject(env.db, user.id, 'dashboard-prod');
 
     const result = await deploy(dashboard, user.jwt, {
-      version: 12,
+      version: 14,
       apps: { inbox: { project: 'inbox-prod' } },
     });
 
@@ -136,6 +136,26 @@ describe('app-to-app calls on the platform', () => {
     const routing = await env.ROUTING.get<Record<string, unknown>>('dashboard-prod', 'json');
     expect(routing?.callsApps).toBe(true);
     expect(await env.ROUTING.get(PERSON_GRANT_KEY_KV_KEY)).toEqual(expect.any(String));
+  });
+
+  // Live topics run in a script of their own, and their relays call the other app from there.
+  it('gives the script that runs live topics the same app binding', async () => {
+    const user = await createTestUser(env.db);
+    await createTestProject(env.db, user.id, 'inbox-prod');
+    const dashboard = await createTestProject(env.db, user.id, 'dashboard-prod');
+    const className = 'VoidLiveStreamDurableObject';
+
+    const { uploads } = await deploy(dashboard, user.jwt, {
+      version: 14,
+      apps: { inbox: { project: 'inbox-prod' } },
+      live: { bindingName: 'VOID_LIVE', className, storage: 'sqlite', classes: [className] },
+    });
+
+    const isLiveScript = ({ bindings }: UploadMetadata) =>
+      bindings?.some(({ name }) => name === '__VOID_DURABLE_OWNER');
+    const app = appBindings(uploads.filter((upload) => !isLiveScript(upload)));
+    expect(app).toHaveLength(1);
+    expect(appBindings(uploads.filter(isLiveScript))).toEqual(app);
   });
 
   it.each([
@@ -170,7 +190,7 @@ describe('app-to-app calls on the platform', () => {
       { id: (await createTestProject(env.db, user.id, 'x')).id },
       user.jwt,
       {
-        version: 12,
+        version: 14,
         callers: { dashboard: { project: 'dashboard-prod' } },
         appCallRoutes,
       },
@@ -191,7 +211,7 @@ describe('app-to-app calls on the platform', () => {
     const user = await createTestUser(env.db);
     const project = await createTestProject(env.db, user.id, 'caller-app');
 
-    const result = await deploy(project, user.jwt, { version: 12, ...fields });
+    const result = await deploy(project, user.jwt, { version: 14, ...fields });
 
     expect(result.status).toBe(409);
     expect(result.body).toContain('"error":"app_call_project_not_found"');
@@ -250,8 +270,8 @@ describe('app calls to a project name taken by another account', () => {
   const routingEntry = async (slug: string) =>
     await env.ROUTING.get<Record<string, unknown>>(slug, 'json');
 
-  const callerManifest = { version: 12, callers: { dashboard: { project: 'dashboard-prod' } } };
-  const appsManifest = { version: 12, apps: { inbox: { project: 'inbox-prod' } } };
+  const callerManifest = { version: 14, callers: { dashboard: { project: 'dashboard-prod' } } };
+  const appsManifest = { version: 14, apps: { inbox: { project: 'inbox-prod' } } };
 
   it('fails the next deploy of a callee whose caller name another account registered', async () => {
     const owner = await createTestUser(env.db, 'owner');
@@ -283,7 +303,7 @@ describe('app calls to a project name taken by another account', () => {
     const cf = mockCfApi();
     const first = await deploy(inbox, owner.jwt, callerManifest, cf);
     expect(first.status, first.body).toBe(200);
-    expect((await deploy(inbox, owner.jwt, { version: 12 }, cf)).status).toBe(200);
+    expect((await deploy(inbox, owner.jwt, { version: 14 }, cf)).status).toBe(200);
 
     const taken = await reRegister(dashboard, newOwner);
     const result = await rollback(inbox, owner.jwt, first.deploymentId!);
@@ -322,7 +342,7 @@ describe('app calls to a project name taken by another account', () => {
     const cf = mockCfApi();
     const first = await deploy(dashboard, owner.jwt, appsManifest, cf);
     expect(first.status, first.body).toBe(200);
-    expect((await deploy(dashboard, owner.jwt, { version: 12 }, cf)).status).toBe(200);
+    expect((await deploy(dashboard, owner.jwt, { version: 14 }, cf)).status).toBe(200);
 
     const taken = await reRegister(inbox, newOwner);
     const uploadsBefore = cf.state.recordedCalls.filter(
@@ -420,7 +440,7 @@ describe('app calls to a project name taken by another account', () => {
     const inbox = await createTestProject(env.db, owner.id, 'inbox-prod');
     await createTestProject(env.db, owner.id, 'dashboard-prod');
     const manifest = JSON.parse(
-      JSON.stringify({ version: 12, ...fields }).replaceAll('PLANTED', planted.id),
+      JSON.stringify({ version: 14, ...fields }).replaceAll('PLANTED', planted.id),
     ) as TestManifest;
 
     const result = await deploy(inbox, owner.jwt, manifest);
@@ -439,7 +459,7 @@ describe('app calls to a project name taken by another account', () => {
     const inbox = await createTestProject(env.db, owner.id, 'inbox-prod');
     const dashboard = await createTestProject(env.db, owner.id, 'dashboard-prod');
     const cf = mockCfApi();
-    const first = await deploy(inbox, owner.jwt, { version: 12 }, cf);
+    const first = await deploy(inbox, owner.jwt, { version: 14 }, cf);
     expect(first.status, first.body).toBe(200);
     expect((await deploy(inbox, owner.jwt, callerManifest, cf)).status).toBe(200);
     expect((await rollback(inbox, owner.jwt, first.deploymentId!)).status).toBe(200);
@@ -461,7 +481,7 @@ describe('app calls to a project name taken by another account', () => {
     expect((await deploy(inbox, owner.jwt, callerManifest, cf)).status).toBe(200);
 
     const taken = await reRegister(dashboard, newOwner);
-    expect((await deploy(inbox, owner.jwt, { version: 12 }, cf)).status).toBe(200);
+    expect((await deploy(inbox, owner.jwt, { version: 14 }, cf)).status).toBe(200);
     const result = await deploy(inbox, owner.jwt, callerManifest, cf);
 
     expect(result.status, result.body).toBe(200);
@@ -476,13 +496,13 @@ describe('app calls to a project name taken by another account', () => {
     const inbox = await createTestProject(env.db, owner.id, 'inbox-prod');
     const dashboard = await createTestProject(env.db, owner.id, 'dashboard-prod');
     const cf = mockCfApi();
-    const first = await deploy(inbox, owner.jwt, { version: 12 }, cf);
+    const first = await deploy(inbox, owner.jwt, { version: 14 }, cf);
     expect(first.status, first.body).toBe(200);
     expect((await deploy(inbox, owner.jwt, callerManifest, cf)).status).toBe(200);
     expect((await rollback(inbox, owner.jwt, first.deploymentId!)).status).toBe(200);
 
     const taken = await reRegister(dashboard, newOwner);
-    expect((await deploy(inbox, owner.jwt, { version: 12 }, cf)).status).toBe(200);
+    expect((await deploy(inbox, owner.jwt, { version: 14 }, cf)).status).toBe(200);
     const result = await deploy(inbox, owner.jwt, callerManifest, cf);
 
     expect(result.status, result.body).toBe(200);
