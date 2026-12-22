@@ -4,6 +4,7 @@ import { writable } from 'svelte/store';
 import {
   createRouterFacade,
   createVoidRouter,
+  deferredPropError,
   idleNavigationState,
   showTerminalPageError,
 } from 'void/pages-client';
@@ -55,10 +56,10 @@ export async function startSveltePages(config: SveltePagesConfig): Promise<{ rou
         loading: false,
         error: null,
       }),
-      rejectDeferred: (_deferred, error): DeferredValue => ({
+      rejectDeferred: (_deferred, error, status): DeferredValue => ({
         value: null,
         loading: false,
-        error: new Error(error),
+        error: deferredPropError(error, status),
       }),
       isLoading: (deferred: DeferredValue) => deferred.loading,
       applyUpdate(pageData, component, layouts, options) {

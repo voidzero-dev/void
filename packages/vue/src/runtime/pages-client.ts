@@ -102,8 +102,8 @@ export async function startVuePages(config: VuePagesConfig): Promise<{ router: V
         resolveDeferred(deferred, value);
         return deferred;
       },
-      rejectDeferred(deferred: DeferredRef, error) {
-        rejectDeferred(deferred, error);
+      rejectDeferred(deferred: DeferredRef, error, status) {
+        rejectDeferred(deferred, error, status);
         return deferred;
       },
       isLoading: (deferred: DeferredRef) => deferred.loading,
