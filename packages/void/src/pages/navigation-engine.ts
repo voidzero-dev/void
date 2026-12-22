@@ -21,6 +21,11 @@ import { createActionErrorFromResponse, isAbortError } from './action-result.ts'
 import { pageBoundarySlots, reportPageError, showTerminalPageError } from './boundary-client.ts';
 import type { BoundaryManifest } from './boundary-plans.ts';
 import { initClientHead, applyClientHead } from './head-client.ts';
+import { createHistoryTraversalGuard, currentHistoryEntry, isSameEntry } from './history-entry.ts';
+import type { HistoryEntryPosition, HistoryTraversalGuard } from './history-entry.ts';
+import { isRecoverableHttpException } from './http-exception.ts';
+import { allowUnload, hasUnsavedChanges } from './leave-confirmation.ts';
+import type { LeaveConsent } from './leave-confirmation.ts';
 import { matchRouterPage } from './match.ts';
 import type { AutomaticPrefetch } from './prefetch-scheduler.ts';
 import { PrefetchCache, parseCacheFor } from './prefetch.ts';
@@ -76,14 +81,16 @@ type LoadingPage<Component> = {
 };
 
 /** A page and the params its URL pattern captured. */
-type PageRouteMatch = { id: string; params: Record<string, string> };
+export type PageRouteMatch = { id: string; params: Record<string, string> };
 
 export type PageData = PageObject;
 
 type DeferredWindow = Window & {
   __resolveDeferred?: (group: string, data: unknown, serialized?: boolean) => void;
-  __rejectDeferred?: (group: string, error: unknown) => void;
-  __deferredQueue?: Array<[string, unknown] | [string, 0, unknown] | [string, unknown, 0, true]>;
+  __rejectDeferred?: (group: string, error: unknown, status?: number) => void;
+  __deferredQueue?: Array<
+    [string, unknown] | [string, unknown, 0, true] | [string, 0, unknown, number | undefined]
+  >;
 };
 
 type PageFetchOptions = PagesFetchOptions;
@@ -126,6 +133,15 @@ export type VisitOptions = {
    * `preserveScroll` is false. Combine with `replace` to reuse the current history entry.
    */
   shallow?: boolean | undefined;
+  /**
+   * Whether `useConfirmLeave()` may ask before this visit replaces the page. Defaults to `true`.
+   * Pass `false` for a visit the app starts itself after saving.
+   */
+  confirmLeave?: boolean | undefined;
+  /** @internal The unsaved changes the visitor already chose to leave behind for this visit. */
+  _leaveConsent?: LeaveConsent | undefined;
+  /** @internal Has the browser follow a link itself, once the visitor chose to leave. */
+  _openDocument?: (() => void) | undefined;
   /** @internal Used by actions: the page query they added to the URL, which redirects leave out */
   _preservedQuery?: string | undefined;
   /** @internal Receives an action result without changing the visit return value. */
@@ -133,6 +149,15 @@ export type VisitOptions = {
   /** @internal The clicked Link's `cacheFor`, for the page prefetch the visit starts. */
   _prefetchCacheFor?: CacheForInput | undefined;
 };
+
+/**
+ * Whether a visit may replace the page whatever is unsaved. A form submission or action saves
+ * what is on the page, so neither it nor its redirect asks. The router can't tell which form
+ * one saves, so this covers them all.
+ */
+export function mayLeaveWithoutAsking(options: VisitOptions): boolean {
+  return Boolean(options.confirmLeave === false || options._onActionResult);
+}
 
 export type PrefetchOptions = {
   method?: string | undefined;
@@ -142,7 +167,8 @@ export type PrefetchOptions = {
 export type VoidRouterAdapter = {
   createDeferred(): unknown;
   resolveDeferred(ref: unknown, value: unknown): unknown;
-  rejectDeferred(ref: unknown, error: string): unknown;
+  /** `status` is set when an error component may show the message. See `deferredPropError`. */
+  rejectDeferred(ref: unknown, error: string, status?: number): unknown;
   isLoading(ref: unknown): boolean;
   onDeferredUpdate?: VoidRouterAdapterMethods['onDeferredUpdate'] | undefined;
 };
@@ -214,6 +240,11 @@ export type PageNavigationResource<Component = unknown> = {
   options: VisitOptions;
   immediate: boolean;
   /**
+   * The history entry Back or Forward moved to, for a visit that renders in it: the traversal
+   * itself, or a refresh while its page loads. Other visits write an entry when they commit.
+   */
+  entry?: HistoryEntryPosition;
+  /**
    * The URL a visit wrote without rendering, such as a same-page hash or shallow visit.
    * Route state follows it even though no page data arrives for it.
    */
@@ -223,6 +254,18 @@ export type PageNavigationResource<Component = unknown> = {
   /** Resolves false when a newer visit has already set the URL, so nothing was committed. */
   commit(): Promise<boolean>;
   dispose(): void;
+};
+
+/** How the router stops Back and Forward while the page has unsaved changes. */
+export type PageTraversalGuard = {
+  /** Whether a traversal to `url` needs the visitor's answer first. */
+  mustAsk(this: void, url: string): boolean;
+  /** Resolves with their consent to leave, or null. */
+  askToLeave(this: void): Promise<LeaveConsent | null>;
+  /** The traversal is stopped, and the browser is on its way back. */
+  onHeld(this: void): void;
+  /** The browser is back at the page on screen. */
+  onReturned(this: void): void;
 };
 
 export type PageNavigationEngine<Component = unknown> = {
@@ -242,7 +285,17 @@ export type PageNavigationEngine<Component = unknown> = {
   flush(url: string, method?: string): void;
   flushAll(): void;
   isPrefetched(url: string): boolean;
+  /** The page a same-origin URL matches in the browser, or null. */
+  matchPage(url: string): PageRouteMatch | null;
   setPopStateHandler(handler: (url: string, options: VisitOptions) => void): void;
+  setTraversalGuard(guard: PageTraversalGuard): void;
+  /** Returns the address bar to the page on screen, if Back or Forward moved it ahead. */
+  returnToShownEntry(): Promise<void>;
+  /**
+   * Moves the address bar to a visit's `entry`, whose page then loads without asking again, or
+   * visits `url` when the entry is gone. Returns false when the address bar is already there.
+   */
+  moveToEntry(entry: HistoryEntryPosition, url: string, consent: LeaveConsent): boolean;
   start(this: void): void;
   /** Called after the adapter commits the initial page DOM. */
   commitInitialRender(this: void): void;
@@ -740,6 +793,7 @@ export async function createPageNavigationEngine<Component>(
   // URL the page data came from.
   let _currentUrl = _currentFetchUrl;
   let popStateHandler: ((url: string, options: VisitOptions) => void) | null = null;
+  let pageTraversalGuard: PageTraversalGuard | null = null;
   let initialScroll: RestoredScroll = null;
   const initialUrl = window.location.pathname + window.location.search + window.location.hash;
   // What a page rendered from `clientProps` gets without a request: the shared data and
@@ -747,6 +801,26 @@ export async function createPageNavigationEngine<Component>(
   let _committedShared: PageData['shared'] = {};
   let _defaultHead: PageData['head'];
   const scrollRestoration = createScrollRestoration(SCROLL_RESTORATION);
+  const traversalGuard: HistoryTraversalGuard = createHistoryTraversalGuard({
+    shownEntry: () => scrollRestoration.shownEntry,
+    mustAsk: (url) => pageTraversalGuard?.mustAsk(url) ?? false,
+    askToLeave: async () => (await pageTraversalGuard?.askToLeave()) ?? null,
+    onHeld: () => pageTraversalGuard?.onHeld(),
+    onReturned() {
+      scrollRestoration.returned();
+      pageTraversalGuard?.onReturned();
+    },
+    visit: (url, consent) => popStateHandler?.(url, { _leaveConsent: consent }),
+  });
+  function addressIsAhead(): boolean {
+    return scrollRestoration.incomingKey !== null;
+  }
+  function writeEntry(url: string, replace: boolean): void {
+    scrollRestoration.writeHistory(pageRequestUrl(url), replace);
+    if (!replace) {
+      traversalGuard.interrupted();
+    }
+  }
   // History entries that belong to the page on screen: the entry it rendered into, plus the
   // entries same-page hash visits and shallow visits wrote. Back and forward between them
   // renders nothing. Keys identify the entries, since two entries can share one URL.
@@ -1007,6 +1081,7 @@ export async function createPageNavigationEngine<Component>(
         deferred: undefined,
         deferredKeys: undefined,
         deferredErrors: undefined,
+        deferredErrorStatuses: undefined,
         errors: null,
       };
       try {
@@ -1083,7 +1158,7 @@ export async function createPageNavigationEngine<Component>(
           value =
             error === undefined
               ? adapter.resolveDeferred(value, pageData.props[key])
-              : adapter.rejectDeferred(value, error);
+              : adapter.rejectDeferred(value, error, pageData.deferredErrorStatuses?.[group]);
         }
         this.keyRefs[key] = value;
         this.props[key] = value;
@@ -1126,14 +1201,17 @@ export async function createPageNavigationEngine<Component>(
     }
 
     /** Settle one group with a value, even `undefined`, or an error. */
-    resolve(group: string, outcome: { value: unknown } | { error: unknown }): void {
+    resolve(
+      group: string,
+      outcome: { value: unknown } | { error: unknown; status?: number | undefined },
+    ): void {
       if (!this.active) {
         return;
       }
       if ('value' in outcome) {
         this.resolveGroup(group, outcome.value);
       } else {
-        this.rejectGroup(group, String(outcome.error));
+        this.rejectGroup(group, String(outcome.error), outcome.status);
       }
       this.notify();
     }
@@ -1205,12 +1283,12 @@ export async function createPageNavigationEngine<Component>(
       this.props[key] = updated;
     }
 
-    private rejectGroup(group: string, error: string): void {
+    private rejectGroup(group: string, error: string, status?: number): void {
       const keys = this.groups[group] ?? Object.keys(this.keyRefs);
       for (const key of keys) {
         const ref = this.keyRefs[key];
         if (ref && adapter.isLoading(ref)) {
-          const updated = adapter.rejectDeferred(ref, error);
+          const updated = adapter.rejectDeferred(ref, error, status);
           this.keyRefs[key] = updated;
           this.props[key] = updated;
         }
@@ -1397,8 +1475,8 @@ export async function createPageNavigationEngine<Component>(
   const deferredWindow = window as DeferredWindow;
   deferredWindow.__resolveDeferred = (group: string, data: unknown, serialized?: boolean) =>
     _htmlDeferredRegistry?.resolve(group, { value: serialized ? decodePageData(data) : data });
-  deferredWindow.__rejectDeferred = (group: string, error: unknown) =>
-    _htmlDeferredRegistry?.resolve(group, { error });
+  deferredWindow.__rejectDeferred = (group: string, error: unknown, status?: number) =>
+    _htmlDeferredRegistry?.resolve(group, { error, status });
 
   function commitHashNavigation(
     effectiveFetchUrl: string,
@@ -1407,7 +1485,7 @@ export async function createPageNavigationEngine<Component>(
     writeHistory: boolean,
   ): void {
     if (writeHistory) {
-      scrollRestoration.writeHistory(pageRequestUrl(effectiveFetchUrl + hash), !!options.replace);
+      writeEntry(effectiveFetchUrl + hash, !!options.replace);
     }
     _currentFetchUrl = effectiveFetchUrl;
     _currentUrl = effectiveFetchUrl;
@@ -1639,7 +1717,10 @@ export async function createPageNavigationEngine<Component>(
       Promise.resolve(value).then(
         (resolved) => deferredRegistry.resolve(key, { value: resolved }),
         (error: unknown) =>
-          deferredRegistry.resolve(key, { error: error instanceof Error ? error.message : error }),
+          deferredRegistry.resolve(key, {
+            error: error instanceof Error ? error.message : error,
+            status: isRecoverableHttpException(error) ? error.status : undefined,
+          }),
       );
     }
     return { pageData, component, layouts };
@@ -1655,6 +1736,13 @@ export async function createPageNavigationEngine<Component>(
     commitTarget: NavigationCommitTarget,
     deferredRegistry: DeferredRegistry,
   ): Promise<PageNavigationResult<Component> | undefined> {
+    /** A document load that needs no question must not raise the browser's own. */
+    const openDocument = (href: string) => {
+      if (mayLeaveWithoutAsking(options) || !hasUnsavedChanges(options._leaveConsent)) {
+        allowUnload();
+      }
+      loadDocument(href);
+    };
     // Page data only comes from this origin. Other http(s) URLs get a full page
     // load. Capacitor's iOS WebView uses capacitor: for local pages.
     // Unsafe schemes (javascript:, data:, ...) must never reach location.href.
@@ -1672,7 +1760,7 @@ export async function createPageNavigationEngine<Component>(
       if (method !== 'GET') {
         throw new Error('Void Router: non-GET visits must target the current origin.');
       }
-      window.location.href = url;
+      openDocument(url);
       return undefined;
     }
 
@@ -1803,7 +1891,7 @@ export async function createPageNavigationEngine<Component>(
           showTerminalPageError(url);
           return undefined;
         }
-        loadDocument(url);
+        openDocument(url);
         return undefined;
       }
       // Deferred initialization and adapters mutate props; retain the cached wire payload.
@@ -1850,14 +1938,14 @@ export async function createPageNavigationEngine<Component>(
       const answeredMethod = fetched?.method ?? method;
 
       if (pageData === undefined && !response) {
-        loadDocument(url);
+        openDocument(url);
         return undefined;
       }
 
       if (fetched?.redirectedTo) {
         const redirectUrl = new URL(fetched.redirectedTo, window.location.origin);
         if (!isSameOrigin(redirectUrl, window.location.origin)) {
-          window.location.href = fetched.redirectedTo;
+          openDocument(fetched.redirectedTo);
           return undefined;
         }
         // The fetch transport followed the redirect: treat the final response as the GET
@@ -1896,7 +1984,7 @@ export async function createPageNavigationEngine<Component>(
       }
 
       if (pageData === undefined && !response) {
-        loadDocument(url);
+        openDocument(url);
         return undefined;
       }
 
@@ -1941,11 +2029,11 @@ export async function createPageNavigationEngine<Component>(
             pageData = staticPageData.pageData;
             deferredRegistry.setup(pageData, staticPageData.resolvedDeferred);
           } else {
-            loadDocument(url);
+            openDocument(url);
             return undefined;
           }
         } else {
-          window.location.href = pageRequestUrl(url);
+          openDocument(url);
           return undefined;
         }
       }
@@ -1955,7 +2043,7 @@ export async function createPageNavigationEngine<Component>(
       if (pageData !== undefined) {
         // Static page-data fallback already loaded the page object.
       } else if (!response) {
-        loadDocument(url);
+        openDocument(url);
         return undefined;
       } else if (contentType.includes('application/x-ndjson')) {
         if (!response.body) {
@@ -1984,11 +2072,14 @@ export async function createPageNavigationEngine<Component>(
                 __deferred?: string;
                 data?: unknown;
                 error?: unknown;
+                status?: number;
               }>(line);
               if (msg.__deferred) {
                 deferredRegistry.resolve(
                   msg.__deferred,
-                  msg.error === undefined ? { value: msg.data } : { error: msg.error },
+                  msg.error === undefined
+                    ? { value: msg.data }
+                    : { error: msg.error, status: msg.status },
                 );
               }
             }
@@ -2055,7 +2146,7 @@ export async function createPageNavigationEngine<Component>(
     // Reuse the preload only if the response selects the matched page; redirects
     // or rewrites may select another. Cancellation stops waiting for the imports.
     if (!components[pageData.component]) {
-      loadDocument(url);
+      openDocument(url);
       return undefined;
     }
     let component: Component;
@@ -2076,7 +2167,7 @@ export async function createPageNavigationEngine<Component>(
       // A deploy can remove chunks this tab still names, and a network failure can pass.
       // Load the page as a new document once before showing an error.
       if (claimDocumentReload(url)) {
-        loadDocument(url);
+        openDocument(url);
         return undefined;
       }
       try {
@@ -2142,7 +2233,7 @@ export async function createPageNavigationEngine<Component>(
           !!options.replace ||
           (resource.method !== 'GET' && historyUrl === currentDocumentUrl + commitTarget.hash);
         try {
-          scrollRestoration.writeHistory(pageRequestUrl(historyUrl), replaceHistory);
+          writeEntry(historyUrl, replaceHistory);
         } catch (error) {
           if (_pendingResource?.id === resourceId) {
             _pendingResource = null;
@@ -2341,10 +2432,7 @@ export async function createPageNavigationEngine<Component>(
           shell = Promise.reject(shallowError);
         } else {
           try {
-            scrollRestoration.writeHistory(
-              pageRequestUrl(effectiveFetchUrl + hash),
-              !!options.replace,
-            );
+            writeEntry(effectiveFetchUrl + hash, !!options.replace);
             _currentUrl = effectiveFetchUrl;
             scrollRestoration.commit();
             addRenderedKey();
@@ -2457,6 +2545,9 @@ export async function createPageNavigationEngine<Component>(
         method,
         options,
         immediate: false,
+        ...((options._popstate || options._refresh) && addressIsAhead()
+          ? { entry: currentHistoryEntry() }
+          : {}),
         shell,
         abort: stop,
         commit() {
@@ -2568,8 +2659,29 @@ export async function createPageNavigationEngine<Component>(
       return !_reroutedPagePrefetches.has(key) && isPagePrefetchCurrent(match, key);
     },
 
+    matchPage: matchRouteParams,
+
     setPopStateHandler(handler) {
       popStateHandler = handler;
+    },
+
+    setTraversalGuard(guard) {
+      pageTraversalGuard = guard;
+    },
+
+    async returnToShownEntry() {
+      // Otherwise the entry in the address bar is this page's, even one the app added itself.
+      if (addressIsAhead()) {
+        await traversalGuard.returnToShownEntry();
+      }
+    },
+
+    moveToEntry(entry, url, consent) {
+      if (isSameEntry(currentHistoryEntry(), entry)) {
+        return false;
+      }
+      traversalGuard.leaveFor(entry, url, consent);
+      return true;
     },
 
     commitInitialRender() {
@@ -2599,12 +2711,12 @@ export async function createPageNavigationEngine<Component>(
 
       if (deferredWindow.__deferredQueue) {
         for (const entry of deferredWindow.__deferredQueue) {
-          if (entry.length === 3) {
-            _htmlDeferredRegistry?.resolve(entry[0], { error: entry[2] });
+          if (entry.length === 2) {
+            _htmlDeferredRegistry?.resolve(entry[0], { value: entry[1] });
+          } else if (entry[3] === true) {
+            _htmlDeferredRegistry?.resolve(entry[0], { value: decodePageData(entry[1]) });
           } else {
-            _htmlDeferredRegistry?.resolve(entry[0], {
-              value: entry.length === 4 ? decodePageData(entry[1]) : entry[1],
-            });
+            _htmlDeferredRegistry?.resolve(entry[0], { error: entry[2], status: entry[3] });
           }
         }
         delete deferredWindow.__deferredQueue;
@@ -2628,6 +2740,10 @@ export async function createPageNavigationEngine<Component>(
 
       window.addEventListener('popstate', (e) => {
         const url = window.location.pathname + window.location.search + window.location.hash;
+        const arrival = traversalGuard.arrive(url);
+        if (arrival === 'held') {
+          return;
+        }
         const saved = scrollRestoration.pop(e.state);
         if (!scrollRestoration.ready && url === initialUrl) {
           // With restoration off, an unkeyed state keeps the reset the document load found.
@@ -2637,6 +2753,7 @@ export async function createPageNavigationEngine<Component>(
         const options = {
           _scrollPosition: saved === 'reset' ? null : saved,
           _popstate: true,
+          _leaveConsent: arrival === 'unguarded' ? undefined : arrival,
         };
         if (popStateHandler) {
           popStateHandler(url, options);

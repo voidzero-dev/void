@@ -49,6 +49,14 @@ import {
   stripUntrustedVoidResponseHeaders,
 } from './void-header-boundary.ts';
 import { intentionalNotFoundRequests } from './worker.ts';
+// Imported only by a worker entry with `callers`: the native `VoidAppCall` entrypoint, and on
+// `void dev` the check of calls from other dev servers.
+export { serveAppCall } from '../app-call/admit.ts';
+export { enterDevAppCall } from '../app-call/dev-entry.ts';
+export { appCallRouteGate, grantAppCalls } from '../app-call/route-gate.ts';
+export { appCallEntry } from '../app-call/entry.ts';
+import type { AppCallEntry, DevAppCallEntry } from '../app-call/entry.ts';
+import { isRoutingRuleExempt } from './rule-exemption.ts';
 export { createErrorRenderer } from './errors.ts';
 
 /**
@@ -64,16 +72,30 @@ export function withNodeRequest<T>(fn: () => T): T {
  * @internal A Node target's request, from the built server or the dev server: the runtime's entry
  * (record 0103), then `app` inside a request scope that records the credentials it proved.
  */
-export function serveNodeRequest(
+export async function serveNodeRequest(
   app: { fetch(request: Request, env: Record<string, unknown>): Response | Promise<Response> },
   request: Request,
   env: Record<string, unknown>,
   devAuth: string | undefined,
+  appCalls?: AppCallEntry,
+  devAppCall?: DevAppCallEntry,
 ): Promise<Response> {
-  const entry = enterVoidRuntime(request, env, { devAuth, stripAsserted: true });
+  const entered = appCalls?.enter(request, env, devAppCall);
+  if (entered instanceof Response) {
+    return entered;
+  }
+  const appCall = entered?.scope ?? null;
+  const entry = enterVoidRuntime(entered?.request ?? request, env, {
+    devAuth,
+    stripAsserted: true,
+  });
   return withNodeRequest(async () => {
     recordRuntimeCredentials(entry.credentials);
-    return stripUntrustedVoidResponseHeaders(await app.fetch(entry.request, env), env);
+    if (appCall) {
+      appCalls?.record(appCall);
+    }
+    const stripped = stripUntrustedVoidResponseHeaders(await app.fetch(entry.request, env), env);
+    return appCalls?.answer(appCall, stripped) ?? stripped;
   });
 }
 // Generated routes take Hono from here. Importing it by file path instead gives a dev Worker a
@@ -687,7 +709,8 @@ export function createRoutingRuntime(
       await (options.nodeTarget ? withNodeRequest(run) : run());
     },
     routingMiddleware: (rules) => async (c, next) => {
-      if (originalUrls.has(c.req.raw)) {
+      // The gate checked the route this path runs; dispatch applies no rules to app calls either.
+      if (originalUrls.has(c.req.raw) || isRoutingRuleExempt()) {
         return next();
       }
       const response = await applyRules(c, rules, false);
@@ -775,9 +798,13 @@ export function createRoutingRuntime(
       }
     },
     applyFallback: (c, rules) =>
-      fallbackHandled.has(c.req.raw) ? Promise.resolve(undefined) : applyRules(c, rules, true),
+      fallbackHandled.has(c.req.raw) || isRoutingRuleExempt()
+        ? Promise.resolve(undefined)
+        : applyRules(c, rules, true),
     answersWithFallback: (c, rules) =>
-      !fallbackHandled.has(c.req.raw) && matchRule(rules, new URL(c.req.url), false) !== undefined,
+      !fallbackHandled.has(c.req.raw) &&
+      !isRoutingRuleExempt() &&
+      matchRule(rules, new URL(c.req.url), false) !== undefined,
     markNoMatch,
   };
 }

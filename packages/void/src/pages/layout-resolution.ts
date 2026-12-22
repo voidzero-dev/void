@@ -148,24 +148,48 @@ export function resolveLayoutIds(
 }
 
 /**
- * The root layout, when every page the Pages client renders is inside it. The client build adds
- * it as an entry of its own, so Rolldown counts what it imports as loaded up front (`$initial`)
- * rather than splitting it by which pages share each module. The client entry still imports it
- * dynamically, so a layout that throws as it loads reaches the adapter's error recovery.
+ * The root layout as the client build sees it. The build adds it as an entry of its own, so
+ * Rolldown counts what it imports as loaded up front (`$initial`) rather than splitting it by
+ * which pages share each module. The client entry still imports it dynamically, so a layout that
+ * throws as it loads reaches the adapter's error recovery.
  *
  * A page with `layout = false`, an exclusive named layout or a named layout that replaces the root
- * doesn't render it, so it stays an ordinary lazy import and its styles stay off that page. An
- * island root layout (`layout.island.*`) only wraps island pages, which don't load the Pages
+ * doesn't render it. `inside` tells the build which files only load together with the root layout,
+ * so what it shares with the rest stays apart and its styles stay off those pages.
+ *
+ * An island root layout (`layout.island.*`) only wraps island pages, which don't load the Pages
  * client.
  */
-export function clientEntryRootLayout(scan: PageScanResult): LayoutDefinition | undefined {
+export function clientEntryRootLayout(scan: PageScanResult):
+  | {
+      layout: LayoutDefinition;
+      /** The files, relative to pages/, that only load with the root layout: itself, and its pages and their layouts. */
+      inside: Set<string>;
+      /** Whether a page the client renders leaves the root layout out. */
+      optedOut: boolean;
+    }
+  | undefined {
   const root = scan.layouts.find((layout) => layout.directory === '');
   if (!root || root.island) {
     return undefined;
   }
-  const rootId = toLayoutId(root);
-  const everyPage = scan.pages.every(
-    (page) => page.island || resolveLayoutIds(page, scan.layouts, scan.namedLayouts)[0] === rootId,
-  );
-  return everyPage ? root : undefined;
+  const inside = new Set<string>();
+  const outside = new Set<string>();
+  let optedOut = false;
+  let rendered = false;
+  for (const page of scan.pages) {
+    const layouts = resolveEffectiveLayoutChain(page, scan.layouts, scan.namedLayouts);
+    const isInside = layouts[0] === root;
+    if (!page.island) {
+      rendered ||= isInside;
+      optedOut ||= !isInside;
+    }
+    for (const file of [page.componentPath, ...layouts.map((layout) => layout.filePath)]) {
+      (isInside ? inside : outside).add(file);
+    }
+  }
+  for (const file of outside) {
+    inside.delete(file);
+  }
+  return rendered ? { layout: root, inside, optedOut } : undefined;
 }

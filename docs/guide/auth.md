@@ -411,7 +411,9 @@ On each request, Void verifies the signed token that Access adds in the `Cf-Acce
 - A WebSocket upgrade without a session takes the user from the Access token for that connection and saves no session. A browser page's WebSocket uses the session from its page, and a client that keeps no cookies, such as a Node script, connects without leaving sessions behind.
   - That connection's `getSession()` has an ID that matches no stored session. To [close connections](./websockets.md#server-side-actions) when access is revoked, key them by user ID.
   - `databaseHooks.session.create` doesn't run for it, so fields those hooks add are missing.
-- `devUser` signs in on `void dev` when a request has no Access token. Production builds ignore it.
+- `devUser` signs in on `void dev` when a request has no Access token. It never changes an existing account's logins or marks its email verified. Production builds ignore it.
+- An existing account whose email was never verified loses its logins and sessions on its first Access sign-in. See [Accounts with an unverified email](#access-unverified-accounts).
+- `appCallUsers` decides whether a [call from another app](./calling-another-app.md#local-users-in-the-called-app) gets a local user: omitted, `getUser()` is `null` on app calls; `'existing'` matches a user with that verified email; `'create'` also creates one. Any other value is an error.
 
 This works the same whether you deploy directly to Cloudflare or to a Void platform. No extra bindings or paid features are required. To read the visitor's identity on a Void platform without Void auth, use [`getAccessIdentity()`](./platform/administration/zero-trust.md#what-your-app-receives).
 
@@ -422,6 +424,20 @@ With [Project Zero Trust](./platform/administration/zero-trust.md#access-applica
 - For managed custom domains, use the project's custom-domain application AUD. One application covers all of that project's managed custom domains.
 - If visitors sign in on both, pass both AUD tags in the `audience` array.
 :::
+
+### Accounts with an unverified email {#access-unverified-accounts}
+
+Anyone could have signed up with an email before its owner proved it, for example with Void's email and password sign-up, which doesn't verify emails. So the first time someone signs in through Access to an account whose email was never verified, Void first:
+
+- deletes the account's password and every linked login, including any provider tokens stored with them;
+- ends all of the account's sessions.
+
+Then it marks the email verified and signs the person in on that same request. The user, its ID and your app's data for it stay. An account whose email is already verified is signed in to unchanged.
+
+If people also sign in to your app without Access, for example after you remove `cloudflareAccess()` or from a form that calls Better Auth's server API, a person whose account went through this has to get a login back:
+
+- **Password.** Send a reset link from `sendResetPassword`, as in [When a project becomes public](#when-a-project-becomes-public). Resetting creates a new password for the same user. Better Auth's server-only `auth.api.setPassword()` does the same for the signed-in person.
+- **Social login.** Signing in with a provider that reports the email as verified links it to the account again, under Better Auth's default [account linking](https://www.better-auth.com/docs/concepts/users-accounts#account-linking). Before the Access sign-in, Better Auth refuses to link a provider to the unverified account.
 
 ## Database and Migrations
 

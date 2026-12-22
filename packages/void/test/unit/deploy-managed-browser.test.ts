@@ -534,7 +534,7 @@ describe.each(['void', 'framework'] as const)('managed %s deployment', (kind) =>
         ],
       },
       'void platform upgrade --vectorize',
-      16,
+      17,
     ],
   ] satisfies ReadonlyArray<
     [string, PlatformCapability, VoidConfig['cloudflare'], object, string, number]

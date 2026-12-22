@@ -19,7 +19,7 @@ import {
   readRootWranglerConfig,
   readWranglerCompat,
   readWranglerManagedQueueCleanupCandidates,
-  readWranglerWebSocketTombstones,
+  readWranglerDurableObjectTombstones,
   resolveLiveBindingConfig,
   syncWranglerBindings,
   syncWranglerDurableObjects,
@@ -630,7 +630,7 @@ describe('syncWranglerBindings', () => {
       { tag: 'void-ws-v1', new_sqlite_classes: ['OldChatWs'] },
       { tag: 'durable-shopping-cart-v1', new_sqlite_classes: ['ShoppingCartDurableObject'] },
     ]);
-    expect(readWranglerWebSocketTombstones(tmpDir, [])).toEqual(['OldChatWs']);
+    expect(readWranglerDurableObjectTombstones(tmpDir, [])).toEqual(['OldChatWs']);
   });
 
   it('keeps a renamed WebSocket binding, appends the new one and reports the old class as a tombstone', async () => {
@@ -666,22 +666,41 @@ describe('syncWranglerBindings', () => {
       { tag: 'void-ws-v1', new_sqlite_classes: ['OldChatWs'] },
       { tag: 'void-ws-v1-2', new_sqlite_classes: ['ChatWs'] },
     ]);
-    expect(
-      readWranglerWebSocketTombstones(tmpDir, [
-        {
-          pattern: '/chat',
-          methods: ['GET'],
-          params: [],
-          catchAll: false,
-          env: null,
-          filePath: 'chat.ws.ts',
-          className: 'ChatWs',
-          bindingName: 'CHAT',
-          mode: 'room',
-          hasAuthGate: false,
-        },
-      ]),
-    ).toEqual(['OldChatWs']);
+    expect(readWranglerDurableObjectTombstones(tmpDir, [{ className: 'ChatWs' }])).toEqual([
+      'OldChatWs',
+    ]);
+  });
+
+  it('reports removed durable-objects/ classes as tombstones while their bindings remain', async () => {
+    await setup('wrangler.jsonc', '{ "name": "test" }');
+    const module = (name: string, className: string) => ({
+      filePath: join(tmpDir, 'durable-objects', `${name}.ts`),
+      bindingName: name.toUpperCase(),
+      className,
+      migrationTag: `void-durable-${name}-v1`,
+    });
+    const counter = module('counter', 'CounterDurableObject');
+    const room = module('room', 'RoomDurableObject');
+    syncWranglerDurableObjects(tmpDir, [counter, room]);
+
+    expect(readWranglerDurableObjectTombstones(tmpDir, [counter, room])).toEqual([]);
+    expect(readWranglerDurableObjectTombstones(tmpDir, [counter])).toEqual(['RoomDurableObject']);
+    expect(readWranglerDurableObjectTombstones(tmpDir, [])).toEqual([
+      'CounterDurableObject',
+      'RoomDurableObject',
+    ]);
+
+    await setup(
+      'wrangler.jsonc',
+      JSON.stringify({
+        durable_objects: { bindings: [{ name: 'COUNTER', class_name: 'CounterDurableObject' }] },
+        migrations: [
+          { tag: 'void-durable-counter-v1', new_sqlite_classes: ['CounterDurableObject'] },
+          { tag: 'void-durable-room-v1', new_sqlite_classes: ['RoomDurableObject'] },
+        ],
+      }),
+    );
+    expect(readWranglerDurableObjectTombstones(tmpDir, [counter])).toEqual([]);
   });
 
   it('appends typed Durable Object migrations when new files sort earlier', async () => {

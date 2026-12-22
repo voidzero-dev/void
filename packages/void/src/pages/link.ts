@@ -2,6 +2,7 @@
 import type { Href } from 'void/routes';
 import { isModifiedEvent, mergeDataIntoHref } from './adapter-helpers.ts';
 import type { NavigationMethod, NavigationState, VoidRouter } from './client.ts';
+import { hasUnsavedChanges } from './leave-confirmation.ts';
 import type { PrefetchOptions } from './navigation-engine.ts';
 import { isConstrainedConnection } from './prefetch-scheduler.ts';
 import type { PrefetchPriority } from './prefetch-scheduler.ts';
@@ -535,9 +536,25 @@ export function setupLinkPrefetch({
   };
 }
 
+/** Has the router ask before a link the browser follows itself loads another document. */
+function confirmDocumentLink(event: LinkClickEvent, router: VoidRouter, url: URL): void {
+  const current = new URL(window.location.href);
+  const scrollsOnly =
+    url.hash !== '' && url.href.split('#', 1)[0] === current.href.split('#', 1)[0];
+  // A `mailto:` or `tel:` link leaves the page where it is.
+  if (scrollsOnly || !['http:', 'https:'].includes(url.protocol) || !hasUnsavedChanges()) {
+    return;
+  }
+  // A copy keeps the link's `rel` and `referrerpolicy` without its click handlers.
+  const link = (event.currentTarget as HTMLElement).cloneNode() as HTMLElement;
+  event.preventDefault();
+  void router.visit(url.href, { _openDocument: () => link.click() });
+}
+
 /**
  * Runs a client-side visit for a plain same-origin click. Modified clicks, downloads,
- * cross-origin destinations and `reloadDocument` links are left to the browser.
+ * cross-origin destinations and `reloadDocument` links are left to the browser, once
+ * `useConfirmLeave()` has asked about unsaved changes.
  * Call it after the user's own click handler so its `preventDefault()` is respected.
  */
 export function handleLinkClick(
@@ -546,7 +563,7 @@ export function handleLinkClick(
   link: ResolvedLink,
   props: LinkClickProps,
 ): void {
-  if (props.reloadDocument || !router || event.defaultPrevented || isModifiedEvent(event)) {
+  if (!router || event.defaultPrevented || isModifiedEvent(event)) {
     return;
   }
 
@@ -555,7 +572,10 @@ export function handleLinkClick(
   }
 
   const url = new URL(link.href, window.location.href);
-  if (url.origin !== window.location.origin) {
+  if (props.reloadDocument || url.origin !== window.location.origin) {
+    if (link.isGet) {
+      confirmDocumentLink(event, router, url);
+    }
     return;
   }
 

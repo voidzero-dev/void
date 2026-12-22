@@ -1,4 +1,5 @@
 import type { BetterAuthPlugin } from 'better-auth';
+import { noteVerifiedAccessPerson } from '../app-call/state.ts';
 import { CLOUDFLARE_ACCESS_PLUGIN_ID, accessSessionPlugin } from './access-session.ts';
 import type { CloudflareAccessIdentity } from './access-session.ts';
 import { nonEmptyString, resolveIdentitySource } from './cloudflare-access-identity.ts';
@@ -22,13 +23,27 @@ export type CloudflareAccessOptions = {
    * token. Ignored in production builds.
    */
   devUser?: { email: string; name?: string | undefined } | undefined;
+  /**
+   * Whether a call from another app (`callApp()`) gets a local user for the person it carries.
+   * `getAccessIdentity()` returns that person either way.
+   *
+   * - omitted: `getUser()` is `null` on every app call;
+   * - `'existing'`: the user whose verified email matches, or `null`;
+   * - `'create'`: the same, and a new user when nobody has that email.
+   *
+   * An app call never saves a session, sets a cookie or changes an account. A user whose email
+   * isn't verified is matched only after their own visit through Access verifies it, which first
+   * deletes the account's logins and sessions, since anyone could have signed up with that email.
+   */
+  appCallUsers?: 'existing' | 'create' | undefined;
 };
 
 function createPlugin(
   source: AccessIdentitySource,
-  devUser: CloudflareAccessOptions['devUser'],
+  options: CloudflareAccessOptions,
   bound: VoidAuthRequest | null,
 ): BetterAuthPlugin {
+  const { devUser } = options;
   // Only Void's dev server sets `dev`; outside a Void request there is none.
   const devEmail = bound?.dev ? nonEmptyString(devUser?.email)?.toLowerCase() : null;
   const devIdentity: CloudflareAccessIdentity | null = devEmail
@@ -39,7 +54,8 @@ function createPlugin(
     source,
     devIdentity,
     bound,
-    takeOver: false,
+    guardTakeover: false,
+    appCallUsers: options.appCallUsers ?? null,
   });
 }
 
@@ -54,8 +70,23 @@ function createPlugin(
  * The app serves only Better Auth's `get-session` and `sign-out` endpoints.
  */
 export function cloudflareAccess(options: CloudflareAccessOptions): BetterAuthPlugin {
-  const source = resolveIdentitySource(options);
-  return withVoidAuthRequest(createPlugin(source, options.devUser, null), (request) =>
-    createPlugin(source, options.devUser, request),
+  const { appCallUsers } = options;
+  // Often from an environment variable, which the type can't check.
+  if (appCallUsers !== undefined && appCallUsers !== 'existing' && appCallUsers !== 'create') {
+    throw new Error(
+      `cloudflareAccess: appCallUsers must be 'existing' or 'create', or left out. It is ${JSON.stringify(appCallUsers)}.`,
+    );
+  }
+  const verify = resolveIdentitySource(options);
+  // The person this app verified itself goes with its own app calls on a native deploy.
+  const source: AccessIdentitySource = async (headers) => {
+    const access = await verify(headers);
+    if (access.status === 'verified') {
+      noteVerifiedAccessPerson({ ...access.identity, sub: null });
+    }
+    return access;
+  };
+  return withVoidAuthRequest(createPlugin(source, options, null), (request) =>
+    createPlugin(source, options, request),
   );
 }

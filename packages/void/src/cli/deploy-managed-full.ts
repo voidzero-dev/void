@@ -18,6 +18,7 @@ import {
   prerenderPages,
   prerenderPagesNode,
 } from '../prerender.ts';
+import { appCallGate, appCallTargets } from '../router/app-callers.ts';
 import { hasEmailHandlers } from '../router/email.ts';
 import { resolveRemoteMode } from '../shared/env.ts';
 import { workerOriginalSourcesPath } from '../shared/original-sources.ts';
@@ -461,6 +462,8 @@ export async function runFullDeploy(
       webSockets,
       durableObjects: analysis.durableObjects,
       workflows: managedWorkflowDefinitions(voidConfig.cloudflare, analysis.workflows),
+      apps: appCallTargets(voidConfig),
+      appCallGate: appCallGate(voidConfig, routeScan.routes, { auth: authEnabled }),
     },
     voidConfig.routing?.revalidate,
     voidConfig.routing?.isr !== false,

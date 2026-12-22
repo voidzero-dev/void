@@ -14,6 +14,7 @@ import { createRoot, hydrateRoot } from 'react-dom/client';
 import {
   createRouterFacade,
   createVoidRouter,
+  deferredPropError,
   idleNavigationState,
   pageBoundarySlots,
   showTerminalPageError,
@@ -104,13 +105,13 @@ function resolveDeferredResource<T>(ref: T, value: unknown): T {
   return ref;
 }
 
-function rejectDeferredResource<T>(ref: T, error: string): T {
+function rejectDeferredResource<T>(ref: T, error: string, status?: number): T {
   if (typeof ref !== 'object' || ref === null) {
     return ref;
   }
   const state = deferredState.get(ref);
   if (state?.status === 'pending') {
-    state.reject(new Error(error));
+    state.reject(deferredPropError(error, status));
     deferredState.set(ref, { status: 'rejected' });
   }
   return ref;

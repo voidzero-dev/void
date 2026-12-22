@@ -227,7 +227,7 @@ describe('project secrets API', () => {
     const project = await createTestProject(env.db, user.id, 'secret-binding-app');
     const deployment = await createTestDeployment(env.db, project.id, 'live');
     const manifest: DeployManifest = {
-      version: 16,
+      version: 17,
       type: 'void',
       bindings: {
         d1: ['DB'],

@@ -17,6 +17,11 @@ Choose the relevant page under that docs root.
   for authored settings. Feature guides live under `guide/`.
 - See `guide/auth.md#4-sign-out` for how the Void auth client clears page data and reloads other Pages tabs after a session change.
 - For live updates, read `guide/live.md`. Use `connectLiveStream()`'s `onStatus` for the shared stream and `subscribe()`'s `onStatus` for one topic.
+- For one Void app calling another, read `guide/calling-another-app.md`. Use `callApp()` from
+  `void/apps` with `apps` and `callers` in `void.config.ts`, not a public endpoint, a shared
+  secret or an Access service token.
+  To show another app's live topics, relay them with `defineLiveStream({ relay })` rather than
+  polling or copying them.
 - To keep an existing module Worker and its router on direct Cloudflare deploys, use `cloudflare.main` with no framework or Void backend. See `integrations/cloudflare.md`.
 - For named RPC entrypoints in a Void Worker, use `worker.exports.ts` as described in `integrations/cloudflare.md`.
 - For static files and Worker routing on Cloudflare, see `guide/edge/static-assets.md`.

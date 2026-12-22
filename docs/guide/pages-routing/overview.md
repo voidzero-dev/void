@@ -257,7 +257,7 @@ import { Link } from '@void/react';
 <Link
   href="/settings"
   onNavigate={(event) => {
-    if (!confirm('Leave this page?')) {
+    if (!navigator.onLine) {
       event.preventDefault();
     }
   }}
@@ -271,7 +271,7 @@ import { Link } from '@void/react';
 import { Link } from '@void/vue';
 
 function onNavigate(event: { preventDefault(): void }) {
-  if (!confirm('Leave this page?')) {
+  if (!navigator.onLine) {
     event.preventDefault();
   }
 }
@@ -299,7 +299,7 @@ function onNavigate(event: { preventDefault(): void }) {
 <Link
   href="/settings"
   onNavigate={(event) => {
-    if (!confirm('Leave this page?')) {
+    if (!navigator.onLine) {
       event.preventDefault();
     }
   }}
@@ -326,7 +326,7 @@ import { Link } from '@void/solid';
 <Link
   href="/settings"
   onNavigate={(event) => {
-    if (!confirm('Leave this page?')) {
+    if (!navigator.onLine) {
       event.preventDefault();
     }
   }}
@@ -336,6 +336,8 @@ import { Link } from '@void/solid';
 ```
 
 :::
+
+To ask before leaving a page with unsaved changes, use [`useConfirmLeave()`](./actions-and-forms.md#confirm-leave). It covers every link on the page, Back, and Forward.
 
 `prefetch` and `reloadDocument` work only with GET links. GET `data` becomes query parameters; use scalar values or arrays.
 
@@ -804,7 +806,7 @@ import './pricing.css'; // overrides card.css
 
 Import a page's own stylesheets last. In a build, they load after shared stylesheets even if you import them first, while the dev server follows your import order.
 
-The groups reach the root layout's imports when the build adds the layout as an entry, which happens when every page that isn't an island renders it. See [How the root layout loads](./layouts.md#how-the-root-layout-loads).
+The groups reach the root layout's imports because the build adds the layout as an entry. See [How the root layout loads](./layouts.md#how-the-root-layout-loads).
 
 A change to a shell module changes the whole shell file, not one small chunk. A deploy that only changes pages leaves the shell alone. If you deploy shell changes many times a day and would rather keep Rolldown's default splitting, set `codeSplitting` yourself. Void leaves the client output alone when your config sets `codeSplitting`, `advancedChunks` or `manualChunks`:
 
@@ -850,6 +852,23 @@ export default defineConfig({
 ```
 
 The dev server serves modules one at a time, as before. See Rolldown's [manual code splitting](https://rolldown.rs/in-depth/manual-code-splitting) guide for the group options.
+
+### Pages outside the root layout
+
+A page with `layout = false` or a `!name` layout doesn't load the root layout. When your app has one, Void splits each group by who loads it, so that page skips what only the layout needs:
+
+| Files                                            | What they hold                                              | Loaded by                           |
+| ------------------------------------------------ | ----------------------------------------------------------- | ----------------------------------- |
+| `vendor`, `shell`                                | What the client entry imports, such as your framework       | Every page                          |
+| `styles-layout`, `vendor-layout`, `shell-layout` | What the root layout imports and no page outside it does    | Pages inside the root layout        |
+| `styles-shared`, `vendor-shared`, `shell-shared` | What both the root layout and a page outside it import      | Pages inside, and pages that use it |
+| `styles-pages`                                   | Stylesheets pages share that the root layout doesn't import | Pages that use it                   |
+
+Every page applies the stylesheets it shares in the order it imports them, and so does an island page. A stylesheet that only one page imports loads after the shared ones, even if you import it first. To keep that order, a file only holds stylesheets that follow one another wherever they load, so Void starts a new one wherever that changes. If you add the first page outside the layout to an existing app, check pages where two stylesheets set the same property: their order can change to match your imports. Pages inside load a few more files in most apps, and many more when most of your components have their own styles and several pages leave the layout out.
+
+A page outside shares one file of scripts with the others outside. Stylesheets, and the scripts that import them, get a numbered file for each set of pages that loads them, so a page outside doesn't pick up a stylesheet from another one. A stylesheet that a page only loads later, with `import()`, stays out of its first load, and so do the scripts that import one. Another shared script can still download early, when a different page outside the layout needs it right away, but it doesn't run until something imports it.
+
+Void follows imports to decide what a page shares with the layout, before unused exports are dropped. If a page outside imports one component from a package's index, such as `import { Button } from 'ui-kit'`, it also gets the other `ui-kit` components your root layout uses, with their styles. To avoid that, import the component from its own path when the package has one, such as `ui-kit/button`.
 
 ### Lazy components
 
