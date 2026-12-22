@@ -2,6 +2,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'pathslash';
 import { isNode, parseDocument } from 'yaml';
 import type { Document } from 'yaml';
+import { findInstalledPackage } from '../installed-packages.ts';
 import { getPackageDependencies, readPackageJson } from '../shared/package-json.ts';
 import { PACKAGE_MANAGERS, VITE_PLUS_CORE } from '../shared/package-managers.ts';
 import type { ConfigEdit, PackageManager } from '../shared/package-managers.ts';
@@ -9,7 +10,26 @@ import { SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES } from './template.ts';
 
 type JsonObject = Record<string, unknown>;
 
-const VITE_PLUS_CORE_PREFIX = 'npm:@voidzero-dev/vite-plus-core@';
+const VITE_PLUS_CORE_NAME = '@voidzero-dev/vite-plus-core';
+const VITE_PLUS_CORE_PREFIX = `npm:${VITE_PLUS_CORE_NAME}@`;
+
+/**
+ * Whether the project has the core of Vite+ as its `vite`, or an install brings it. `spec` is what
+ * package.json asks for. A catalog reference does not name the package, and neither does a project
+ * that leaves Vite to its workspace root. An installed `vite` has to be the core in any case:
+ * package.json can ask for Vite+ before an install replaces the Vite that the project runs on.
+ */
+export function usesVitePlusCore(root: string, spec: string | undefined): boolean {
+  const aliased = spec !== undefined && spec.startsWith(VITE_PLUS_CORE_PREFIX);
+  const directory = findInstalledPackage('vite', root);
+  if (!directory) {
+    return aliased;
+  }
+  return (
+    (aliased || spec === undefined || spec.startsWith('catalog:')) &&
+    readPackageJson(directory)?.name === VITE_PLUS_CORE_NAME
+  );
+}
 
 /**
  * Resolve a project's catalog reference before invoking npx outside its

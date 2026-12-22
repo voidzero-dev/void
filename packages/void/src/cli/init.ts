@@ -72,6 +72,7 @@ import {
   configureVitePlusScaffold,
   readVitePin,
   resolveVitePlusBootstrapSpec,
+  usesVitePlusCore,
 } from './init-vite-plus.ts';
 import { log, confirm, isCancel, cancel, select, text } from './interactive-prompts.ts';
 import { migrateLegacyVoidConfig } from './migrate.ts';
@@ -2358,8 +2359,9 @@ function pickViteDependencies(dependencies: Record<string, string>): Record<stri
  * pins or the range Void supports.
  */
 function missingViteDependencies(root: string, pkg: JsonObject, packageManager: PackageManager) {
-  const pin = readSupportedVitePin(root, pkg, packageManager);
-  if (pin) {
+  const pin = readProjectVitePin(root, pkg, packageManager);
+  // npm rejects a direct dependency with another spec than the pin.
+  if (pin && majorVersion(pin) === majorVersion(getVoidPeerDependencyRange('vite'))) {
     return { vite: pin };
   }
   const workspace = resolveWorkspaceDeferral(root, pkg);
@@ -2378,11 +2380,8 @@ function missingViteDependencies(root: string, pkg: JsonObject, packageManager: 
   return { vite: getVoidPeerDependencyRange('vite') };
 }
 
-/**
- * The plain Vite that the install root pins for every package, when it is the
- * major version Void supports. npm rejects a direct dependency with another spec.
- */
-function readSupportedVitePin(
+/** The plain Vite that the install root pins for every package, whatever each one asks for. */
+function readProjectVitePin(
   root: string,
   pkg: JsonObject,
   packageManager: PackageManager,
@@ -2391,14 +2390,11 @@ function readSupportedVitePin(
     packageManager === 'pnpm'
       ? resolvePnpmConfigRoot(root, pkg)
       : (resolveWorkspaceDeferral(root, pkg)?.workspaceRoot ?? root);
-  const pin = readVitePin(
+  return readVitePin(
     installRoot,
     packageManager,
     installRoot === root ? pkg : (readPackageJson(installRoot) ?? {}),
   );
-  return pin !== undefined && majorVersion(pin) === majorVersion(getVoidPeerDependencyRange('vite'))
-    ? pin
-    : undefined;
 }
 
 function majorVersion(range: string): string | undefined {
@@ -2458,11 +2454,11 @@ function noteManualFrameworkConfigSetup(framework: DetectedFramework, root: stri
   if (framework.name === 'analog') {
     note(
       `Void init could not finish the Analog setup, so complete it by hand.\n\n` +
-        `Void works with Analog ${ANALOG_RANGE}. For the Cloudflare bindings of the dev\n` +
-        `server, install \`nitro-cloudflare-dev@${CLOUDFLARE_DEV_LINE}\` and \`wrangler@${WRANGLER_MAJOR}\` as dev\n` +
-        `dependencies. Then add \`voidPlugin()\` and the Nitro options to the\n` +
-        `config that your app loads. The \`import type\` line is for a\n` +
-        `TypeScript config, where it types \`cloudflareDev\`:\n\n` +
+        `Void works with Analog ${ANALOG_RANGE} and Vite ${getVoidPeerDependencyRange('vite')}. For the Cloudflare\n` +
+        `bindings of the dev server, install \`nitro-cloudflare-dev@${CLOUDFLARE_DEV_LINE}\` and\n` +
+        `\`wrangler@${WRANGLER_MAJOR}\` as dev dependencies. Then add \`voidPlugin()\` and the\n` +
+        `Nitro options to the config that your app loads. The \`import type\`\n` +
+        `line is for a TypeScript config, where it types \`cloudflareDev\`:\n\n` +
         ANALOG_CONFIG.trimEnd(),
       'Manual Analog config step',
     );
@@ -2588,16 +2584,34 @@ const ANALOG_DEPENDENCIES = {
  */
 const CLOUDFLARE_DEV_LINE = '0.2';
 /**
- * Whether init can tell that the app runs on the Vite config in its root, on the Analog, Wrangler
- * and Nitro module that the setup works with.
+ * Whether the app has the Vite that Void needs, or an install can bring it. Void loads the Vite
+ * of the app, and Analog 2 also runs on older ones. For an app that neither asks for Vite nor pins
+ * it, an install follows the range of Void.
  */
-function canSetUpAnalog(root: string): boolean {
-  const declared = getPackageDependencies(readPackageJson(root) ?? {}, DEPENDENCY_FIELDS);
+function viteFits(root: string, spec = getVoidPeerDependencyRange('vite')): boolean {
+  const needed = getVoidPeerDependencyRange('vite');
+  // An install can raise Vite in a caret range, and Void also runs on the early Vite 8 that a
+  // lockfile keeps there. With an exact version, npm can refuse to install Void.
+  const range = spec.startsWith('^') ? `^${majorVersion(needed)}.0.0` : needed;
+  return releaseFits(root, 'vite', range, spec);
+}
+
+/**
+ * Whether init can tell that the app runs on the Vite config in its root, on the Analog, Vite,
+ * Wrangler and Nitro module that the setup works with.
+ */
+function canSetUpAnalog(root: string, packageManager: PackageManager): boolean {
+  const pkg = readPackageJson(root) ?? {};
+  const declared = getPackageDependencies(pkg, DEPENDENCY_FIELDS);
   const fits = (name: string, range: string) => releaseFits(root, name, range, declared[name]);
   const devModule = 'nitro-cloudflare-dev';
+  // An override or a resolution replaces the Vite that the app asks for.
+  const vite = readProjectVitePin(root, pkg, packageManager) ?? declared.vite;
   return (
     runsOnRootViteConfig(root) &&
     fits('@analogjs/platform', ANALOG_RANGE) &&
+    // The core of Vite+ has a Vite that Void runs on, under a version of its own.
+    (usesVitePlusCore(root, vite) || viteFits(root, vite)) &&
     (!('wrangler' in declared) || fits('wrangler', `^${WRANGLER_MAJOR}.0.0`)) &&
     (!(devModule in declared) || fits(devModule, `^${CLOUDFLARE_DEV_LINE}.0`))
   );
@@ -2694,7 +2708,7 @@ function setupExistingProject(
     return setupExistingFrameworkConfig(root, report, packageManager, framework, {
       files: [...VITE_CONFIG_FILES],
       patch: patchAnalogConfig,
-      supported: canSetUpAnalog(root),
+      supported: canSetUpAnalog(root, packageManager),
       devDependencies: ANALOG_DEPENDENCIES,
       summary: 'set up the Cloudflare preset, the Nitro modules and voidPlugin()',
     });

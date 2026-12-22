@@ -136,7 +136,11 @@ it.each([
   ['a module list with void/nitro', "analog({ nitro: { modules: ['void/nitro'] } })"],
   ['a plugin list with voidPlugin()', 'voidPlugin(), analog()'],
   ['bundler options for the server', 'analog({ nitro: { rollupConfig: { plugins: [] } } })'],
-  ['locales without workers', "analog({ i18n: { locales: ['en', 'fr'], workers: false } })"],
+  ['locales without a loader', "analog({ i18n: { locales: ['en', 'fr'] } })"],
+  [
+    'a loader for locales without workers',
+    "analog({ i18n: { locales: ['en', 'fr'], loader: './src/i18n.ts', workers: false } })",
+  ],
 ])('completes %s into a config that needs no further edit', (_, plugins) => {
   const before = plugins.includes('voidPlugin') ? PLUGIN : '';
   const patched = patch(config(plugins, '', before)) ?? '';
@@ -230,6 +234,10 @@ it.each([
     config('analog({ nitro: { rollupConfig } })', '', 'const rollupConfig = {};\n'),
   ],
   ['locale workers', config("analog({ i18n: { locales: ['en', 'fr'], workers: true } })")],
+  [
+    'a loader, which turns on locale workers',
+    config("analog({ i18n: { locales: ['en', 'fr'], loader: './src/i18n.ts' } })"),
+  ],
   [
     'locale workers from the environment',
     config('analog({ i18n: { workers: process.env.WORKERS !== undefined } })'),

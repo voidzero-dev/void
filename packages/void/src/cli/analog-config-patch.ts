@@ -58,7 +58,7 @@ function keysOf(option: Node | undefined): Map<string, Node> | undefined {
  * the preset is unset or the Cloudflare module one. The server is built into
  * `dist/analog/server/index.mjs` of the folder of the config, where Void deploys it from: no key
  * gives the app another root, another server entry or another Nitro config, and none turns the
- * server off or asks for workers that only a Node.js server runs.
+ * server off or has Analog run a worker for each language, which only a Node.js server does.
  *
  * Returns the code as it is when all of them are set up. Returns `undefined` for every other
  * form, where init cannot tell which preset, bindings or plugins the app runs with, so the caller
@@ -127,8 +127,10 @@ export function patchAnalogConfig(filePath: string, code: string): string | unde
     ['static', 'workspaceRoot'].some((key) => optionKeys.has(key)) ||
     ['static', 'rootDir', 'output', 'entry', 'extends'].some((key) => nitroKeys.has(key)) ||
     ['input', 'output'].some((key) => bundlerKeys.has(key)) ||
-    // Analog builds the locale workers that this key asks for into a Node.js server only.
-    (i18nKeys.has('workers') && i18nKeys.get('workers')?.value !== false) ||
+    // With one of these keys, Analog runs a worker for each language, in a Node.js server only.
+    // Without the workers, visitors can get each other's language.
+    (['loader', 'workers'].some((key) => i18nKeys.has(key)) &&
+      i18nKeys.get('workers')?.value !== false) ||
     // Nitro reads `cloudflare_module`, the spelling of its own docs, as the same preset.
     (nitroKeys.has('preset') && preset !== 'cloudflare-module' && preset !== 'cloudflare_module') ||
     (modules && modules.type !== 'ArrayExpression') ||

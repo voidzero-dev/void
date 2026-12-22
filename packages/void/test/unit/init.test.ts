@@ -1765,6 +1765,15 @@ export default defineConfig(({ mode }) => ({
 const ANALOG_PLATFORM = '@analogjs/platform';
 /** The oldest Analog that init sets up. */
 const SUPPORTED_ANALOG = '2.4.0';
+/** The oldest Vite that Void runs on. */
+const SUPPORTED_VITE = voidPackageJson.peerDependencies.vite.slice(1);
+/** A release of the Vite+ core from before its versions followed the ones of Vite. */
+const VITE_PLUS_CORE = { name: '@voidzero-dev/vite-plus-core', version: '1.6.0' };
+/** What the package.json of a Vite+ app asks for. */
+const VITE_PLUS_DEPENDENCIES = {
+  vite: 'npm:@voidzero-dev/vite-plus-core@latest',
+  'vite-plus': 'latest',
+};
 /** The packages that init adds to an Analog app. */
 const ANALOG_DEPENDENCIES = {
   'nitro-cloudflare-dev': '^0.2.2',
@@ -1805,11 +1814,13 @@ const NUXT: AppFramework = {
 };
 
 type FrameworkApp = {
-  /** The packages in `node_modules`, as an install leaves them. */
-  installed?: Record<string, string>;
+  /** The packages in `node_modules`, as an install leaves them. One under an alias has its name. */
+  installed?: Record<string, string | { name: string; version: string }>;
   /** The range of the framework that package.json asks for. */
   range?: string;
   devDependencies?: Record<string, string>;
+  /** The releases that npm installs for every package. */
+  overrides?: Record<string, string>;
   build?: string;
   /** The scripts next to `build`. */
   scripts?: Record<string, string>;
@@ -1831,15 +1842,16 @@ async function writeFrameworkApp(
     scripts: { build: app.build ?? `${framework.cli ?? framework.name} build`, ...app.scripts },
     dependencies: { [dependency]: app.range ?? `^${framework.version}` },
     devDependencies: app.devDependencies,
+    overrides: app.overrides,
   };
   await writeFile(join(root, 'package.json'), JSON.stringify(manifest, null, 2) + '\n');
   await Promise.all(
     Object.entries(app.installed ?? { [dependency]: framework.version }).map(
-      async ([name, version]) => {
+      async ([name, release]) => {
         await mkdir(join(root, 'node_modules', name), { recursive: true });
         await writeFile(
           join(root, 'node_modules', name, 'package.json'),
-          JSON.stringify({ version }),
+          JSON.stringify(typeof release === 'string' ? { version: release } : release),
         );
       },
     ),
@@ -4076,6 +4088,8 @@ jobs:
           '.config/nitropack.ts',
           'docs/nitro.config.ts',
         ],
+        // A new app asks for Vite in this range, and init can run before its first install.
+        devDependencies: { vite: '^8.0.0' },
       });
       mockSelect.mockResolvedValueOnce('none');
       mockConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
@@ -4090,7 +4104,7 @@ jobs:
       expect(written).toContain('    voidPlugin(),\n    analog({');
       expect(
         JSON.parse(await readFile(join(root, 'package.json'), 'utf8')).devDependencies,
-      ).toEqual({ void: expect.any(String), ...ANALOG_DEPENDENCIES });
+      ).toEqual({ vite: '^8.0.0', void: expect.any(String), ...ANALOG_DEPENDENCIES });
       expect(mockNote).not.toHaveBeenCalledWith(expect.anything(), 'Manual Analog config step');
     } finally {
       await rm(root, { recursive: true, force: true });
@@ -4107,6 +4121,70 @@ jobs:
       { installed: { [ANALOG_PLATFORM]: '3.0.0' }, range: '^3.0.0' },
     ],
     ['package.json asks for a tag of Analog', { range: 'latest' }],
+    // Void loads the Vite of the app, and Analog also runs on older ones.
+    [
+      'its Vite is older than Void needs',
+      {
+        installed: { [ANALOG_PLATFORM]: SUPPORTED_ANALOG, vite: '7.3.8' },
+        devDependencies: { vite: '^7.0.0' },
+      },
+    ],
+    [
+      'package.json asks for an older Vite than the app has',
+      {
+        installed: { [ANALOG_PLATFORM]: SUPPORTED_ANALOG, vite: SUPPORTED_VITE },
+        devDependencies: { vite: '^7.0.0' },
+      },
+    ],
+    [
+      'package.json keeps Vite 8 on a release before the one that Void needs',
+      { devDependencies: { vite: '8.0.0' } },
+    ],
+    [
+      'another package brings an older Vite than Void needs',
+      { installed: { [ANALOG_PLATFORM]: SUPPORTED_ANALOG, vite: '7.3.8' } },
+    ],
+    [
+      'an override has an install bring an older Vite than Void needs',
+      { overrides: { vite: '^7.3.0' } },
+    ],
+    [
+      'an override replaces the Vite that package.json asks for',
+      { devDependencies: { vite: '^8.0.0' }, overrides: { vite: '^7.3.0' } },
+    ],
+    // An app can have Vite+ for its other tools, and build with a Vite of its own.
+    [
+      'its Vite is older than Void needs, next to Vite+',
+      {
+        installed: { [ANALOG_PLATFORM]: SUPPORTED_ANALOG, vite: '7.3.8' },
+        devDependencies: { vite: '7.3.8', 'vite-plus': '1.9.0' },
+      },
+    ],
+    [
+      'a catalog brings an older Vite than Void needs, next to Vite+',
+      {
+        installed: {
+          [ANALOG_PLATFORM]: SUPPORTED_ANALOG,
+          vite: { name: 'vite', version: '7.3.8' },
+        },
+        devDependencies: { vite: 'catalog:', 'vite-plus': 'catalog:' },
+      },
+    ],
+    // Init runs no install for an app that has every package of the setup.
+    [
+      'package.json asks for Vite+, and the app still has an older Vite',
+      {
+        installed: { [ANALOG_PLATFORM]: SUPPORTED_ANALOG, vite: '7.3.8' },
+        devDependencies: VITE_PLUS_DEPENDENCIES,
+      },
+    ],
+    [
+      'package.json asks for an older Vite, and the app still has Vite+',
+      {
+        installed: { [ANALOG_PLATFORM]: SUPPORTED_ANALOG, vite: VITE_PLUS_CORE },
+        devDependencies: { vite: '^7.0.0' },
+      },
+    ],
     ['a script passes another config to Vite', { build: 'vite build --config vite.site.ts' }],
     ['a script passes another config in the same word', { build: 'vite build -c=site.ts' }],
     ['a script passes a directory to Vite', { build: 'vite build site' }],
@@ -4231,16 +4309,22 @@ jobs:
         ...app.devDependencies,
         void: expect.any(String),
       });
+      expect(mockNote).toHaveBeenCalledWith(
+        expect.stringContaining(
+          `Void works with Analog ^${SUPPORTED_ANALOG} and Vite ^${SUPPORTED_VITE}.`,
+        ),
+        'Manual Analog config step',
+      );
       // Without the module or Wrangler, the dev server has no bindings.
       expect(mockNote).toHaveBeenCalledWith(
         expect.stringContaining(
-          `install \`nitro-cloudflare-dev@0.2\` and \`wrangler@${wrangler.version.split('.')[0]}\` as dev\n`,
+          `install \`nitro-cloudflare-dev@0.2\` and\n\`wrangler@${wrangler.version.split('.')[0]}\` as dev dependencies`,
         ),
         'Manual Analog config step',
       );
       // A JavaScript config cannot have the line that types the options of the module.
       expect(mockNote).toHaveBeenCalledWith(
-        expect.stringContaining('The `import type` line is for a\nTypeScript config'),
+        expect.stringContaining('The `import type`\nline is for a TypeScript config'),
         'Manual Analog config step',
       );
       expect(mockNote).toHaveBeenCalledWith(
@@ -4279,14 +4363,45 @@ jobs:
     }
   });
 
-  it('sets up an Analog app on the oldest nitro-cloudflare-dev that the setup works with', async () => {
+  it.each<[string, FrameworkApp]>([
+    [
+      'the oldest nitro-cloudflare-dev that the setup works with',
+      {
+        installed: { [ANALOG_PLATFORM]: SUPPORTED_ANALOG, 'nitro-cloudflare-dev': '0.2.0' },
+        devDependencies: { 'nitro-cloudflare-dev': '^0.2.0' },
+      },
+    ],
+    [
+      'an older Vite 8 than Void needs, which an install can raise',
+      {
+        installed: { [ANALOG_PLATFORM]: SUPPORTED_ANALOG, vite: '8.0.0' },
+        devDependencies: { vite: '^8.0.0' },
+      },
+    ],
+    ['the oldest Vite that Void needs', { devDependencies: { vite: SUPPORTED_VITE } }],
+    [
+      'the Vite of Vite+',
+      {
+        installed: { [ANALOG_PLATFORM]: SUPPORTED_ANALOG, vite: VITE_PLUS_CORE },
+        devDependencies: VITE_PLUS_DEPENDENCIES,
+      },
+    ],
+    ['the Vite of Vite+ before an install', { devDependencies: VITE_PLUS_DEPENDENCIES }],
+    [
+      'the Vite of Vite+ from a catalog',
+      {
+        installed: { [ANALOG_PLATFORM]: SUPPORTED_ANALOG, vite: VITE_PLUS_CORE },
+        devDependencies: { vite: 'catalog:', 'vite-plus': 'catalog:' },
+      },
+    ],
+    [
+      'the Vite of Vite+ from the workspace root',
+      { installed: { [ANALOG_PLATFORM]: SUPPORTED_ANALOG, vite: VITE_PLUS_CORE } },
+    ],
+  ])('sets up an Analog app on %s', async (_, app) => {
     const root = await mkdtemp(join(tmpdir(), 'void-init-'));
     try {
-      const devDependencies = { 'nitro-cloudflare-dev': '^0.2.0' };
-      await writeFrameworkApp(root, ANALOG, {
-        installed: { [ANALOG_PLATFORM]: SUPPORTED_ANALOG, 'nitro-cloudflare-dev': '0.2.0' },
-        devDependencies,
-      });
+      await writeFrameworkApp(root, ANALOG, app);
       mockSelect.mockResolvedValueOnce('none');
       mockConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
 
@@ -4295,14 +4410,10 @@ jobs:
       expect(await readFile(join(root, 'vite.config.ts'), 'utf8')).toContain(
         "cloudflareDev: { configPath: './.void-wrangler.jsonc' }",
       );
-      // Init keeps the range of the app for the module.
+      // Init keeps the ranges of the app.
       expect(
         JSON.parse(await readFile(join(root, 'package.json'), 'utf8')).devDependencies,
-      ).toEqual({
-        ...devDependencies,
-        void: expect.any(String),
-        wrangler: ANALOG_DEPENDENCIES.wrangler,
-      });
+      ).toEqual({ ...ANALOG_DEPENDENCIES, void: expect.any(String), ...app.devDependencies });
       expect(mockNote).not.toHaveBeenCalledWith(expect.anything(), 'Manual Analog config step');
     } finally {
       await rm(root, { recursive: true, force: true });
