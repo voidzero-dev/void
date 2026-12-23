@@ -1,9 +1,17 @@
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { applyClientHead } from '../../src/pages/head-client.ts';
 
+/** The line break that the server renders between head tags. */
+class HeadText {
+  nextSibling: HeadNode | null = null;
+}
+
+type HeadNode = HeadElement | HeadText;
+
 class HeadElement {
   readonly tagName: string;
-  nextSibling: HeadElement | null = null;
+  nextSibling: HeadNode | null = null;
+  nextElementSibling: HeadElement | null = null;
   removed = false;
   private readonly attrs = new Map<string, string>();
   private onRemove: ((el: HeadElement) => void) | null = null;
@@ -38,24 +46,30 @@ class HeadElement {
   }
 }
 
-function stubDocumentHead(initialChildren: Array<HeadElement> = []) {
-  const children = [...initialChildren];
+function stubDocumentHead(initialNodes: Array<HeadNode> = []) {
+  const nodes = [...initialNodes];
+  // The elements in `nodes`, like `ParentNode.children`.
+  const children: Array<HeadElement> = [];
   const syncSiblings = () => {
+    children.splice(0, children.length, ...nodes.filter((node) => node instanceof HeadElement));
+    for (let i = 0; i < nodes.length; i++) {
+      nodes[i].nextSibling = nodes[i + 1] ?? null;
+    }
     for (let i = 0; i < children.length; i++) {
-      children[i].nextSibling = children[i + 1] ?? null;
+      children[i].nextElementSibling = children[i + 1] ?? null;
     }
   };
   const removeChild = (el: HeadElement) => {
-    const index = children.indexOf(el);
+    const index = nodes.indexOf(el);
     if (index !== -1) {
-      children.splice(index, 1);
+      nodes.splice(index, 1);
       syncSiblings();
     }
   };
+  syncSiblings();
   for (const child of children) {
     child._setRemoveCallback(removeChild);
   }
-  syncSiblings();
 
   const documentStub = {
     createElement: vi.fn((tag: string) => new HeadElement(tag)),
@@ -63,21 +77,21 @@ function stubDocumentHead(initialChildren: Array<HeadElement> = []) {
       appendChild: vi.fn((el: HeadElement) => {
         removeChild(el);
         el._setRemoveCallback(removeChild);
-        children.push(el);
+        nodes.push(el);
         syncSiblings();
         return el;
       }),
-      insertBefore: vi.fn((el: HeadElement, before: HeadElement | null) => {
+      insertBefore: vi.fn((el: HeadElement, before: HeadNode | null) => {
         if (el === before) {
           return el;
         }
         removeChild(el);
         el._setRemoveCallback(removeChild);
-        const index = before ? children.indexOf(before) : -1;
+        const index = before ? nodes.indexOf(before) : -1;
         if (index === -1) {
-          children.push(el);
+          nodes.push(el);
         } else {
-          children.splice(index, 0, el);
+          nodes.splice(index, 0, el);
         }
         syncSiblings();
         return el;
@@ -164,6 +178,39 @@ describe('head-client', () => {
       '/src/index.css',
       '/fonts/SalesforceSans.woff2',
     ]);
+  });
+
+  it('leaves unchanged tags in place when line breaks separate them', () => {
+    const managed = (tag: string, attrs: Record<string, string>) =>
+      new HeadElement(tag, { 'data-void-head': '', ...attrs });
+    const description = managed('meta', { name: 'description', content: 'App' });
+    const canonical = managed('link', { rel: 'canonical', href: '/one' });
+    const font = managed('link', { rel: 'preload', href: '/body.woff2', as: 'font' });
+    const icon = managed('link', { rel: 'icon', href: '/favicon.ico' });
+    const { children, documentStub } = stubDocumentHead([
+      description,
+      new HeadText(),
+      canonical,
+      new HeadText(),
+      font,
+      new HeadText(),
+      icon,
+    ]);
+
+    applyClientHead({
+      meta: [{ name: 'description', content: 'App' }],
+      link: [
+        { rel: 'canonical', href: '/two' },
+        { rel: 'preload', href: '/body.woff2', as: 'font' },
+        { rel: 'icon', href: '/favicon.ico' },
+      ],
+    });
+
+    // Only the new canonical is inserted: moving the font link would start its preload again.
+    expect(documentStub.head.insertBefore).toHaveBeenCalledTimes(1);
+    expect(canonical.removed).toBe(true);
+    expect(children).toEqual([description, expect.any(HeadElement), font, icon]);
+    expect(children[1].getAttribute('href')).toBe('/two');
   });
 
   it('reorders reused managed tags to match the next head descriptor', () => {

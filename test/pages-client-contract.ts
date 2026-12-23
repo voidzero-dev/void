@@ -1073,6 +1073,45 @@ export function registerSharedClientTests({
     }
   });
 
+  it('leaves unchanged server-rendered head links in place on navigation', async () => {
+    const page = await newPage();
+    const waitForCanonical = (path: string) =>
+      page.waitForSelector(`link[rel="canonical"][href="${path}"]`, { state: 'attached' });
+    try {
+      // No `useHead` here: it would reconcile the server's tags before the navigation.
+      await page.goto(BASE + '/users');
+      await waitForHydration(page);
+      await page.evaluate(() => {
+        // Moving a link removes it first, and re-inserting a preload starts it again.
+        const removed: Array<string | null> = [];
+        (window as unknown as { __removedLinks: Array<string | null> }).__removedLinks = removed;
+        new MutationObserver((records) => {
+          for (const node of records.flatMap((record) => Array.from(record.removedNodes))) {
+            if (node instanceof HTMLLinkElement && node.rel === 'alternate') {
+              removed.push(node.getAttribute('href'));
+            }
+          }
+        }).observe(document.head, { childList: true });
+      });
+
+      await page.click('a[href="/users/1"]');
+      await waitForCanonical('/users/1');
+      await page.click('nav a[href="/users"]');
+      await waitForCanonical('/users');
+
+      const { removed, links } = await page.evaluate(() => ({
+        removed: (window as unknown as { __removedLinks: Array<string | null> }).__removedLinks,
+        links: Array.from(document.head.querySelectorAll('link[rel="alternate"]'), (el) =>
+          el.getAttribute('href'),
+        ),
+      }));
+      expect(removed).toEqual([]);
+      expect(links).toEqual(['/en', '/de', '/fr']);
+    } finally {
+      await page.context().close();
+    }
+  });
+
   it('wraps the page title with a useHead titleTemplate, and leaves a default title unwrapped', async () => {
     // The server renders a default title as written and wraps the page's own.
     const ssrTitle = async (path: string) =>
@@ -2156,6 +2195,23 @@ export default defineMiddleware(async (c, next) => {
 });
 `;
 
+const HEAD_LINKS_MIDDLEWARE = `import { defineMiddleware } from 'void';
+export default defineMiddleware(async (c, next) => {
+  if (c.req.path.startsWith('/users')) {
+    c.set('headDefaults', {
+      ...c.get('headDefaults'),
+      link: [
+        { rel: 'canonical', href: c.req.path },
+        { rel: 'alternate', hreflang: 'en', href: '/en' },
+        { rel: 'alternate', hreflang: 'de', href: '/de' },
+        { rel: 'alternate', hreflang: 'fr', href: '/fr' },
+      ],
+    });
+  }
+  await next();
+});
+`;
+
 const HEAD_PREFIX_LINKS = `<Link href="/head-prefix">Inbox</Link>
   <Link href="/head-prefix/untitled">Untitled</Link>
   <Link href="/head-override/next">Leave</Link>`;
@@ -2262,5 +2318,8 @@ export const head = defineHead(() => ({ title: 'Inbox' }));
 `,
     ...HEAD_PREFIX_PAGES[framework],
   });
-  await write('middleware', { '03.head-prefix.ts': HEAD_PREFIX_MIDDLEWARE });
+  await write('middleware', {
+    '03.head-prefix.ts': HEAD_PREFIX_MIDDLEWARE,
+    '04.head-links.ts': HEAD_LINKS_MIDDLEWARE,
+  });
 }

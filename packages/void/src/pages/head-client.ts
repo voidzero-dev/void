@@ -334,7 +334,7 @@ function reconcileHead(head: HeadDescriptor | undefined): void {
     if (el !== cursor) {
       document.head.insertBefore(el, cursor);
     }
-    cursor = el.nextSibling;
+    cursor = el.nextElementSibling;
   }
 
   document.title = head?.title ?? '';
