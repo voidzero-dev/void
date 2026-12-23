@@ -141,7 +141,7 @@ export default defineConfig({ target: 'node' });
 
     for (const page of ['/', '/about.html']) {
       const html = await (await fetch(base + page)).text();
-      expect(html, page).toContain('vitepress/dist/client/app/index.js');
+      expect(html, page).toContain('/@vite/client');
     }
     const logo = await fetch(`${base}/logo.svg`);
     expect(logo.headers.get('content-type')).toContain('svg');
