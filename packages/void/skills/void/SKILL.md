@@ -60,7 +60,8 @@ Choose the relevant page under that docs root.
   `reference/cli/database.md`. Generate the migration with `void db generate`. Don't write the
   rebuild yourself: dropping a referenced table on D1 deletes rows in the tables below it. When Void
   refuses a pending migration for this, don't delete the file until you know no database applied it.
-- To defer updates to active Durable Objects on direct Cloudflare deployments, see `guide/durable-state.md` for `cloudflare.durable_objects.code_update_strategy`.
+- For a Durable Object class change on Cloudflare, follow `guide/durable-state.md#deploy-a-class-migration`.
+  Leave `cloudflare.durable_objects.code_update_strategy` in place. Void skips it on atomic deploys and applies it again on staged deploys.
 - Find the command group in `reference/cli.md` and read its page for syntax and target.
   Use the Void CLI for Cloudflare operations. See `guide/deployment.md` for app deploys.
   For a team platform, see `guide/self-hosted-platform.md` for the Void browser installer.

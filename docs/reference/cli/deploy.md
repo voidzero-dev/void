@@ -45,7 +45,7 @@ For Drizzle projects, deploy performs a read-only schema drift check. If a new m
 | `--json`                        | With `--preview`, print one JSON object on stdout; everything else goes to stderr                                |
 | `--debug`                       | Show the build's output and mirror the structured deploy log to stderr (both are saved in `~/.void/logs/`)       |
 
-Void stages Cloudflare deployments by default. Use `--atomic` for a single deployment when Cloudflare cannot stage a class change. If this Worker needs an atomic deploy every time, set `deploy: { cloudflare: { mode: 'atomic' } }` in `void.config.ts`.
+Void stages Cloudflare deployments by default. Use `--atomic` for a single deployment when Cloudflare cannot stage a class change. If this Worker needs an atomic deploy every time, set [`deploy.cloudflare.mode`](../config.md#deploy-cloudflare-mode) to `'atomic'` in `void.config.ts`. Atomic deployments use [Cloudflare's default Durable Object update strategy](../../guide/durable-state.md#deploy-a-class-migration).
 
 Use `--skip-migrations` when you run migrations separately or share a database with a preview. The code must work with the database's current schema. The next deploy without this flag applies pending migrations.
 

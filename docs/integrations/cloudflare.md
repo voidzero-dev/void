@@ -352,21 +352,25 @@ Run `void db generate` and commit migrations before deploying schema changes. Th
 
 Set production server values with `void secret put <NAME>`. Void preserves existing remote secrets and creates `BETTER_AUTH_SECRET` when an auth app needs one. Local `.env` values are never deployed.
 
-### Readiness and rollback
+### Atomic deployments
 
-Void checks an uploaded version before sending it traffic. If the Worker has no public URL, because workers.dev is off and no route or Custom Domain is configured, Void activates it without a readiness check.
+If you add, rename, or remove a Workflow or Durable Object class, Void may ask you to deploy the existing Worker atomically. Review the class changes first. The new version receives traffic before Void checks readiness. You cannot roll back across a Durable Object class migration.
 
-If readiness or trigger updates fail, Void restores the previous deployment. If trigger updates fail and the previous triggers can't be restored, such as after another tool's deployment or from an empty draft, the new version stays live. The error names the version serving traffic.
-
-Finish or cancel gradual rollouts in Cloudflare before deploying through Void.
-
-If you add, rename, or remove a Workflow or Durable Object class, Cloudflare may ask you to deploy the existing Worker atomically. Review the class changes, then run the deploy again with `--atomic`.
+If you set [`cloudflare.durable_objects.code_update_strategy`](../guide/durable-state.md#deploy-a-class-migration), Void warns you and uses Cloudflare's default for this deployment. You can leave your config unchanged.
 
 ```sh
 void deploy --platform cloudflare --atomic
 ```
 
-To use this on every deploy, set `deploy: { cloudflare: { mode: 'atomic' } }`. Atomic deployment sends traffic to the new version before its readiness check. Durable Object class migrations cannot be rolled back across their migration boundary.
+Void applies your strategy again on the next staged deploy. To deploy atomically every time, set [`deploy.cloudflare.mode`](../reference/config.md#deploy-cloudflare-mode) to `'atomic'`.
+
+### Readiness and rollback
+
+On a staged deploy, Void checks the uploaded version before sending it traffic. If the Worker has no public URL, because workers.dev is off and no route or Custom Domain is configured, Void activates it without a readiness check.
+
+If readiness or trigger updates fail, Void restores the previous deployment. If trigger updates fail and the previous triggers can't be restored, such as after another tool's deployment or from an empty draft, the new version stays live. The error names the version serving traffic.
+
+Finish or cancel gradual rollouts in Cloudflare before deploying through Void.
 
 Void sends a publish to Cloudflare once. If Cloudflare answers with a server error, times out or drops the connection, the publish may or may not have gone live, so Void stops without retrying it or changing routes and triggers. Check `void project status` to see which version serves traffic, then run the deploy again.
 

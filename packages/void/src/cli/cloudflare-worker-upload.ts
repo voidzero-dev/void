@@ -58,6 +58,7 @@ import {
   unsafeUploadBinding,
 } from './cloudflare-upload-bindings.ts';
 import type { ContainerImagePush } from './container-image.ts';
+import { log } from './output.ts';
 
 type BuildOutput = Awaited<ReturnType<typeof readBuildOutput>>;
 type BuildOutputExports = NonNullable<ParsedBuildOutputWorkerConfig['exports']>;
@@ -1233,6 +1234,12 @@ export async function uploadCloudflareWorkerVersion(
     ? JSON.parse(readFileSync(upload.secretsFilePath, 'utf8'))
     : {};
   if (deploy) {
+    if (output.codeUpdateStrategy) {
+      log.warn(
+        "Cloudflare does not support code_update_strategy on atomic uploads. This deployment uses Cloudflare's default Durable Object update strategy.",
+        { output: process.stderr },
+      );
+    }
     await ensureCloudflareWorker(api, accountId, workerName, config, upload.createOnly === true);
   }
   const inherited = await inheritedBindings({
@@ -1267,9 +1274,6 @@ export async function uploadCloudflareWorkerVersion(
     ...(config.compatibilityFlags ? { compatibilityFlags: config.compatibilityFlags } : {}),
     bindings,
     unsafeBindings: worker.unsafeBindings,
-    ...(deploy && output.codeUpdateStrategy
-      ? { codeUpdateStrategy: output.codeUpdateStrategy }
-      : {}),
     ...(config.limits
       ? { limits: { cpu_ms: config.limits.cpuMs, subrequests: config.limits.subrequests } }
       : {}),
