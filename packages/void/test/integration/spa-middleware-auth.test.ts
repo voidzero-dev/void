@@ -24,6 +24,7 @@ let middlewareDir = '';
 let middlewareBackupDir = '';
 let publicDir = '';
 let protectedAsset = '';
+let protectedPage = '';
 let edgeHeaderAsset = '';
 let edgeRedirectAsset = '';
 let voidConfig = '';
@@ -169,6 +170,7 @@ beforeAll(async () => {
   middlewareBackupDir = join(playground.root, `.middleware.e2e-backup-${process.pid}`);
   publicDir = join(playground.root, 'public');
   protectedAsset = join(publicDir, 'void-basic-auth-regression.txt');
+  protectedPage = join(publicDir, 'protected-page.html');
   edgeHeaderAsset = join(publicDir, 'void-native-header-regression.txt');
   edgeRedirectAsset = join(publicDir, 'void-native-redirect-regression.txt');
   voidConfig = join(playground.root, 'void.config.ts');
@@ -188,6 +190,7 @@ afterEach(async () => {
   await restoreMiddlewareDir();
   await rm(authMiddleware, { force: true });
   await rm(protectedAsset, { force: true });
+  await rm(protectedPage, { force: true });
   await rm(edgeHeaderAsset, { force: true });
   await rm(edgeRedirectAsset, { force: true });
   if (publicDirCreated) {
@@ -210,6 +213,48 @@ describe('SPA asset routing policy', () => {
     expect(assetConfig.not_found_handling).toBe('single-page-application');
     expect(assetConfig.run_worker_first).toEqual(['/api', '/api/*', '/__void', '/__void/*']);
     await expectNoGeneratedAssetHeaders();
+  });
+
+  it.each([
+    ['Cloudflare', undefined],
+    ['a Void platform', 'project'],
+  ])('runs middleware for a page asked at another path on %s', async (_, project) => {
+    await writeProtectedAsset();
+    await writeFile(protectedPage, '<!doctype html><title>Protected page</title>');
+    await writeFile(
+      authMiddleware,
+      `import { defineMiddleware } from 'void';
+
+export default defineMiddleware(async (c, next) => {
+  if (c.req.path === '/protected-page' && !c.req.header('x-user')) {
+    return c.text('denied', 401);
+  }
+  await next();
+});
+`,
+    );
+    await rm(dist, { recursive: true, force: true });
+    await execAsync('vp build', {
+      cwd: playground.root,
+      stdio: 'pipe',
+      env: { ...process.env, VOID_DEPLOY_PROJECT_ID: project },
+    });
+
+    const base = await startSpaPreviewServer();
+    for (const path of [
+      '/protected-page',
+      '/protected-page/',
+      '/protected-page.html',
+      '//protected-page',
+      '/%2Fprotected-page',
+    ]) {
+      const get = (headers: Record<string, string>) =>
+        fetch(`${base}${path}`, { redirect: 'manual', headers });
+      expect((await get({})).status, path).toBe(401);
+      const allowed = await get({ 'x-user': '1' });
+      expect(allowed.status, path).toBe(200);
+      expect(await allowed.text()).toContain('Protected page');
+    }
   });
 
   it('applies native production routing rules before existing static assets', async () => {

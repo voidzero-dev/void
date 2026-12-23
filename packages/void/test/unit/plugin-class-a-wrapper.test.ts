@@ -341,7 +341,7 @@ describe('Class A framework build wrapper', () => {
       });
 
       const code = await readFile(join(root, '.void', 'tanstack-start-trigger-wrapper.ts'), 'utf8');
-      expect(code).toContain('return serveWithAssets(request, env, await original.fetch');
+      expect(code).toContain('serveWithAssets(request, env, await original.fetch');
       expect(code).toContain('import { createAssetFallback as __createAssetFallback }');
       expect(code).toContain(
         `const serveWithAssets = __createAssetFallback({"assetsDir":"static","serveSpaFallback":false,"notFound":"${expected}"});`,
@@ -518,7 +518,9 @@ export default {
   ...original,
   fetch(request, env, ctx) {
     return withFrameworkRequest(env, async () => {
-      return serveWithAssets(request, env, await original.fetch(request, env, ctx));
+      return serveWithAssets(request, env, await original.fetch(request, env, ctx), (page) =>
+        original.fetch(page, env, ctx),
+      );
     }, ctx);
   },
 };
@@ -564,7 +566,9 @@ export default {
   ...original,
   fetch(request, env, ctx) {
     return withFrameworkRequest(env, async () => {
-      return serveWithAssets(request, env, await original.fetch(request, env, ctx));
+      return serveWithAssets(request, env, await original.fetch(request, env, ctx), (page) =>
+        original.fetch(page, env, ctx),
+      );
     }, ctx);
   },
 };
@@ -809,7 +813,9 @@ export default {
   fetch(request, env, ctx) {
     return withFrameworkRequest(env, async () => {
       await _prepareEnv(env);
-      return serveWithAssets(request, env, await original.fetch(request, env, ctx));
+      return serveWithAssets(request, env, await original.fetch(request, env, ctx), (page) =>
+        original.fetch(page, env, ctx),
+      );
     }, ctx);
   },
 };
