@@ -5,10 +5,15 @@ import { apiError } from '../api-error.ts';
 import { AuthenticationConfigurationError } from '../auth/configuration.ts';
 import type { PlatformBusyBody } from '../cloudflare-read-budget.ts';
 import type { ApiEnv } from '../env.ts';
+import {
+  bindingChange,
+  changeProjectBindings,
+  projectBindingSettings,
+} from '../project-bindings.ts';
 import { operatorAudit, operatorAuditRoutes } from './audit.ts';
 import { authenticationConfigRoutes } from './auth-config.ts';
 import { authenticatedSessionRoutes, operatorAuth, operatorSessionRoutes } from './auth.ts';
-import { OperatorError } from './common.ts';
+import { OperatorError, readBody, dryRun, preview } from './common.ts';
 import { customDomainOperatorRoutes } from './custom-domain-routes.ts';
 import { emailOperatorRoutes } from './email-routes.ts';
 import { operationsRoutes } from './operations-routes.ts';
@@ -66,6 +71,18 @@ operatorApi.use('*', operatorAuth);
 operatorApi.route('/', authenticatedSessionRoutes);
 operatorApi.use('*', operatorAudit);
 operatorApi.route('/', operatorAuditRoutes);
+operatorApi.get('/bindings', async (context) =>
+  context.json(await projectBindingSettings(context.get('db'), context.env)),
+);
+operatorApi.post('/bindings/:action', async (context) => {
+  const body = await readBody(context);
+  const change = bindingChange(context.req.param('action'), body);
+  const plan = dryRun(body);
+  const result = await changeProjectBindings(context.get('db'), context.env, change, plan);
+  return context.json(
+    plan ? preview('bindings.' + change.action, change, result) : { ...result, dryRun: false },
+  );
+});
 operatorApi.route('/', tenantRoutes);
 operatorApi.route('/', operationsRoutes);
 operatorApi.route('/', authenticationConfigRoutes);

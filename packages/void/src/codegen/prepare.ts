@@ -13,6 +13,7 @@ import {
 import type { VoidConfig } from '../config.ts';
 import { discoverSchema } from '../drizzle/discover.ts';
 import { loadLocalEnv } from '../shared/env.ts';
+import { generateAppNameTypes } from './app-name-types.ts';
 import { generateAuthTypes, syncAuthTypesFile } from './auth-types.ts';
 import { generateBindingTypes } from './binding-types.ts';
 import { generateDbDts } from './db-types.ts';
@@ -106,6 +107,13 @@ export async function prepareProject(root: string): Promise<PrepareProjectResult
     writeGeneratedFile(outDir, 'bindings.d.ts', bindingTypes, written);
   } else {
     removeGeneratedFile(outDir, 'bindings.d.ts', removed);
+  }
+
+  const appNameTypes = generateAppNameTypes(config);
+  if (appNameTypes) {
+    writeGeneratedFile(outDir, 'app-names.d.ts', appNameTypes, written);
+  } else {
+    removeGeneratedFile(outDir, 'app-names.d.ts', removed);
   }
 
   const envFile = findEnvFileForPaths(root, paths);

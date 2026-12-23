@@ -8,6 +8,8 @@ export type DeploymentInput = {
   originalSources?: { key: string; digest: string; size: number };
   credentialId?: string;
   oauthApproval?: string;
+  /** The project ID each slug in `apps` and `callers` had when the deploy was accepted. */
+  appCallProjects?: Record<string, string>;
 };
 export type DeploymentProgress = { seq: number; event: DeployEvent };
 export type DeploymentOperation = {

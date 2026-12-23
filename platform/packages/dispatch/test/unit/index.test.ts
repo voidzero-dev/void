@@ -8,7 +8,7 @@ import {
   clearAnalyticsSettingCache,
 } from '../../src/analytics-setting.ts';
 import type { Env } from '../../src/env.ts';
-import app, { rebuildRequest } from '../../src/index.ts';
+import app from '../../src/index.ts';
 import {
   SHARED_CACHE_POLICY_HEADER,
   SHARED_CACHE_POLICY_VERSION,
@@ -18,6 +18,7 @@ import {
   unpackIsrValue,
 } from '../../src/isr.ts';
 import { classifyPageView } from '../../src/page-view.ts';
+import { rebuildRequest } from '../../src/user-worker.ts';
 import { DispatchTimeoutError } from '../../src/with-timeout.ts';
 import {
   createMockExecutionContext as createCtx,

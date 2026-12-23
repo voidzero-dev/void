@@ -294,7 +294,7 @@
     },
     "inference": {
       "type": "object",
-      "description": "Inference configuration — bindings, scanDirs, build, outputDir, appType.",
+      "description": "Inference configuration — bindings, scanDirs, build, outputDir, appType, framework.",
       "properties": {
         "bindings": {
           "type": "object",
@@ -344,6 +344,11 @@
           "type": "string",
           "enum": ["spa", "static", "void", "framework"],
           "description": "App type. If omitted, auto-detected on first deploy."
+        },
+        "framework": {
+          "type": "string",
+          "enum": ["solid-start"],
+          "description": "A framework that Void cannot detect from package.json. \"solid-start\" is Solid 2 SSR start mode: solid({ start: true, ssr: true }) from @solidjs/vite-plugin."
         }
       },
       "additionalProperties": false
@@ -520,6 +525,31 @@
         }
       },
       "additionalProperties": false
+    },
+    "apps": {
+      "type": "object",
+      "description": "The apps this app calls with callApp() from void/apps, by the name its code passes. project is the platform project slug, or on native Cloudflare the other Worker's name. Leave project unset to run without a target; calls then fail with not_configured.",
+      "propertyNames": { "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,62}$" },
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "project": {
+            "type": "string",
+            "pattern": "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$",
+            "description": "The project slug to call."
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "callers": {
+      "type": "object",
+      "description": "The projects allowed to call this app, by the name route files list in allowApps. Each value is a platform project slug, or on native Cloudflare the calling Worker's name.",
+      "propertyNames": { "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,62}$" },
+      "additionalProperties": {
+        "type": "string",
+        "pattern": "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$"
+      }
     }
   },
   "additionalProperties": false

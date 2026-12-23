@@ -197,6 +197,245 @@ export function definePagesFirstLoadChunksTest(app: PagesFirstLoadApp): void {
     240_000,
   );
 
+  it('keeps the root layout grouped when some pages leave it out', async () => {
+    const root = await createFixture(app);
+    try {
+      const load = async (out: BuiltApp, page: string) => {
+        const { scripts, styles } = await out.page(page);
+        return {
+          scripts,
+          code: (await Promise.all(scripts.map(out.text))).join('\n'),
+          styles: styleMarkers((await Promise.all(styles.map(out.text))).join('\n')),
+        };
+      };
+      await writeFiles(root, sharedModulesApp(app, false));
+      const everyPageInside = await load(await build(root), 'index');
+      const layoutStyles = [
+        'reset',
+        'nav',
+        'button',
+        'menu',
+        'field',
+        'badge',
+        'app',
+        'last',
+        'theme',
+        'brand',
+      ];
+      expect(everyPageInside.styles).toEqual(layoutStyles);
+
+      await writeFiles(root, sharedModulesApp(app, true));
+      const out = await build(root);
+      const home = await load(out, 'index');
+      // The files hold everything the layout loads. Default splitting makes one per combination
+      // of pages instead, more than 20 here.
+      const own = new Set([out.entryFile, out.layoutEntryFile, ...out.pageChunks('index')]);
+      expect(home.scripts.filter((file) => !own.has(file) && !GROUP_FILE.test(file))).toEqual([]);
+      // Each stylesheet file comes with a small script of its own.
+      const withoutStyles = (files: Array<string>) =>
+        files.filter((file) => !file.startsWith('styles-')).length;
+      expect(withoutStyles(home.scripts)).toBeLessThan(withoutStyles(everyPageInside.scripts) + 8);
+      expect(home.styles).toEqual(layoutStyles);
+
+      // Pages outside load what they import, and nothing else of the layout's. Shared stylesheets
+      // apply in the page's own import order, then those that only the page or its layout imports.
+      const login = await load(out, 'login');
+      expect(login.styles).toEqual(['app', 'bare', 'button', 'field', 'login']);
+      expect(login.code).toContain('button-marker');
+      expect(login.code).not.toMatch(/(nav|menu|m7)-marker/);
+      // Not `kit-two`, which the package's index also exports, nor the lazy `menu-lazy`.
+      const signup = await load(out, 'signup');
+      expect(signup.styles).toEqual(['brand', 'button', 'badge', 'field', 'theme', 'kit-one']);
+      const landing = await load(out, 'landing');
+      expect(landing.styles).toEqual(['badge']);
+      expect(landing.code).toContain('badge-marker');
+      expect(landing.code).not.toMatch(/(nav|menu|button|m7)-marker/);
+
+      // The island page is outside the layout too, and loads only its own styles.
+      const island = await out.page('counter');
+      const islandCss = (await Promise.all(island.styles.map(out.text))).join('\n');
+      expect(islandCss).toContain('--counter');
+      expect(styleMarkers(islandCss)).toEqual([]);
+      expect(island.scripts.filter((file) => /-(layout|shared)-/.test(file))).toEqual([]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 240_000);
+
+  // The root layout imports the overlay and the dialog, which the page outside it only opens later.
+  it('keeps what a page outside the root layout loads later off its first load', async () => {
+    const root = await createFixture(app);
+    try {
+      const styled = (name: string) => ({
+        [`src/${name}.css`]: `.${name} { --marker-${name}: 1; }\n`,
+        [`src/${name}.ts`]: `import './${name}.css';
+export const ${name} = () => '${name}-marker' + globalThis.name;
+`,
+      });
+      const plain = (name: string) => ({
+        [`src/${name}.ts`]: `export const ${name} = () => '${name}-marker' + globalThis.name;\n`,
+      });
+      await writeFiles(root, {
+        'src/common.css': '.common { --marker-common: 1; }\n',
+        ...styled('overlay'),
+        ...styled('dialog'),
+        ...styled('chip'),
+        ...plain('tokens'),
+        ...plain('editor'),
+        [`pages/layout.${app.extension}`]: app.component(`import '../src/common.css';
+import { overlay } from '../src/overlay';
+import { dialog } from '../src/dialog';
+import { chip } from '../src/chip';
+import { tokens } from '../src/tokens';
+import { editor } from '../src/editor';
+const text = overlay() + dialog() + chip() + tokens() + editor();`),
+        [`pages/account.${app.extension}`]: app.component(
+          `import '../src/common.css';
+import { chip } from '../src/chip';
+import { tokens } from '../src/tokens';
+const text = chip() + tokens();
+globalThis.openLater = [
+  () => import('../src/overlay'),
+  () => import('../src/dialog'),
+  () => import('../src/editor'),
+];`,
+          'false',
+        ),
+      });
+      const out = await build(root);
+      const account = await out.page('account');
+      const code = (await Promise.all(account.scripts.map(out.text))).join('\n');
+      const styles = async (files: Array<string>) =>
+        styleMarkers((await Promise.all(files.map(out.text))).join('\n'));
+      expect(await styles(account.styles)).toEqual(['common', 'chip']);
+      expect(code).toMatch(/chip-marker/);
+      expect(code).not.toMatch(/(overlay|dialog|editor)-marker/);
+      // Opening one doesn't bring the other's styles.
+      expect(await styles(out.stylesOf('src/overlay.ts'))).toEqual(['overlay']);
+      expect(await styles(out.stylesOf('src/dialog.ts'))).toEqual(['dialog']);
+      // The layout still applies all of them in its own order.
+      const home = await out.page('index');
+      expect(await styles(home.styles)).toEqual(['common', 'overlay', 'dialog', 'chip']);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 240_000);
+
+  // Each page applies its stylesheets in the order it imports them, whoever else loads them.
+  it('keeps the import order of stylesheets pages share when some leave the root layout out', async () => {
+    const root = await createFixture(app);
+    try {
+      // `PartA` is a script that imports `part-a.css`; the other names are stylesheets.
+      const load = (names: Array<string>, src: string) =>
+        names
+          .map((name) =>
+            name.startsWith('Part')
+              ? `import { ${name} } from '${src}/${name}';\nglobalThis.${name} = ${name};`
+              : `import '${src}/${name}.css';`,
+          )
+          .join('\n');
+      const page = (names: Array<string>, layout?: string) =>
+        app.component(`${load(names, '../src')}\nconst text = 'page';`, layout);
+      const part = (name: string, names: Array<string>) =>
+        `${load(names, '.')}\nexport const ${name} = '${name}';\n`;
+      const layout = ['first', 'third', 'PartB', 'PartA'];
+      const outside: Record<string, Array<string>> = {
+        // The layout doesn't load `second`, which goes between two it imports next to each other.
+        account: ['first', 'second', 'third'],
+        signup: ['second'],
+        // Only these two share `left` and `right`, and one has another stylesheet between them.
+        billing: ['left', 'first', 'right'],
+        plans: ['right', 'left'],
+        // `PartC` imports `PartA`, which shares a script file with `PartB`.
+        team: ['PartA', 'PartB'],
+        invite: ['PartC', 'PartB'],
+        // The pages inside below load only one of these, or both the other way around.
+        help: ['quote', 'note'],
+      };
+      const inside: Record<string, Array<string>> = {
+        members: ['PartC'],
+        support: ['quote'],
+        contact: ['note', 'quote'],
+      };
+      const sheets = ['first', 'second', 'third', 'left', 'right', 'quote', 'note'];
+      const pages = [
+        ...Object.entries(outside).map(([name, names]) => [name, page(names, 'false')]),
+        ...Object.entries({ ...inside, layout }).map(([name, names]) => [name, page(names)]),
+      ];
+      await writeFiles(root, {
+        ...Object.fromEntries(
+          [...sheets, 'part-a', 'part-b', 'part-c'].map((name) => [
+            `src/${name}.css`,
+            `.card { --marker-${name}: 1; }\n`,
+          ]),
+        ),
+        'src/PartA.ts': part('PartA', ['part-a']),
+        'src/PartB.ts': part('PartB', ['part-b']),
+        'src/PartC.ts': part('PartC', ['part-c', 'PartA']),
+        ...Object.fromEntries(
+          pages.map(([name, source]) => [`pages/${name}.${app.extension}`, source]),
+        ),
+      });
+      const out = await build(root);
+      const applied: Record<string, Array<string>> = {};
+      for (const name of [...Object.keys(outside), ...Object.keys(inside)]) {
+        const { styles } = await out.page(name);
+        applied[name] = styleMarkers((await Promise.all(styles.map(out.text))).join('\n'));
+      }
+      const layoutStyles = ['first', 'third', 'part-b', 'part-a'];
+      expect(applied).toEqual({
+        account: ['first', 'second', 'third'],
+        signup: ['second'],
+        billing: ['left', 'first', 'right'],
+        plans: ['right', 'left'],
+        team: ['part-a', 'part-b'],
+        invite: ['part-c', 'part-a', 'part-b'],
+        help: ['quote', 'note'],
+        members: [...layoutStyles, 'part-c'],
+        support: [...layoutStyles, 'quote'],
+        contact: [...layoutStyles, 'note', 'quote'],
+      });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 240_000);
+
+  // The island page has a stylesheet of its own between two it shares with other pages.
+  it('keeps the import order on an island page when a page leaves the root layout out', async () => {
+    const root = await createFixture(app);
+    try {
+      const page = (names: Array<string>, layout?: string) =>
+        app.component(
+          `${names.map((name) => `import '../src/${name}.css';`).join('\n')}\nconst text = 'page';`,
+          layout,
+        );
+      await writeFiles(root, {
+        ...Object.fromEntries(
+          ['first', 'only', 'second'].map((name) => [
+            `src/${name}.css`,
+            `.card { --marker-${name}: 1; }\n`,
+          ]),
+        ),
+        'pages/counter.css': '.card { --marker-counter: 1; }\n',
+        // The island component imports this.
+        'src/counter-state.ts':
+          "import './first.css';\nimport './only.css';\nimport './second.css';\n",
+        [`pages/layout.${app.extension}`]: page(['second', 'first']),
+        [`pages/account.${app.extension}`]: page(['first'], 'false'),
+      });
+      const out = await build(root);
+      const order = async (name: string) => {
+        const { styles } = await out.page(name);
+        return styleMarkers((await Promise.all(styles.map(out.text))).join('\n'));
+      };
+      expect(await order('counter')).toEqual(['counter', 'first', 'only', 'second']);
+      expect(await order('account')).toEqual(['first']);
+      expect(await order('index')).toEqual(['second', 'first']);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 240_000);
+
   // The pages share a component and a stylesheet the root layout doesn't use, so each gets a file
   // of its own. A page imports its own stylesheet last to override them.
   it("links a page's own styles after the shared ones it imports", async () => {
@@ -251,6 +490,104 @@ const text = card();`,
       await rm(root, { recursive: true, force: true });
     }
   }, 240_000);
+}
+
+/** The markers of the stylesheets, in the order they apply. */
+const styleMarkers = (css: string) =>
+  [...css.matchAll(/--marker-([\w-]+)/g)].map(([, name]) => name);
+
+/**
+ * An app whose pages share modules in many combinations, all of them imported by the root layout,
+ * so Rolldown's default splitting makes a chunk for nearly every module. `login`, `signup` and
+ * `landing` render inside the root layout, or outside it when `optOut` is set.
+ */
+function sharedModulesApp(app: PagesFirstLoadApp, optOut: boolean): Record<string, string> {
+  const page = (name: string) => `pages/${name}.${app.extension}`;
+  const css = (name: string) => `.${name} { --marker-${name}: 1; }\n`;
+  const modules = Array.from({ length: 24 }, (_, index) => `m${index}`);
+  const uses = (names: Array<string>) =>
+    `${names.map((name) => `import { ${name} } from '../src/${name}';`).join('\n')}
+const text = [${names.map((name) => `${name}()`).join(', ')}].join(' ');`;
+  const files: Record<string, string> = {
+    'src/reset.css': css('reset'),
+    'src/nav.css': css('nav'),
+    'src/button.css': css('button'),
+    'src/menu.css': css('menu'),
+    'src/field.css': css('field'),
+    'src/badge.css': css('badge'),
+    'src/app.css': css('app'),
+    'src/last.css': css('last'),
+    'src/kit/one.css': css('kit-one'),
+    'src/kit/two.css': css('kit-two'),
+    'src/kit/package.json': JSON.stringify({ sideEffects: ['*.css'] }),
+    'src/kit/one.js':
+      "import './one.css';\nexport const one = () => 'kit-one' + globalThis.name;\n",
+    'src/kit/two.js':
+      "import './two.css';\nexport const two = () => 'kit-two' + globalThis.name;\n",
+    'src/kit/index.js': "export { one } from './one.js';\nexport { two } from './two.js';\n",
+    'src/theme.css': css('theme'),
+    'src/brand.css': css('brand'),
+    'src/icon.ts': "export const icon = () => 'icon-marker' + globalThis.name;\n",
+    'src/nav.ts': `import './nav.css';
+import { icon } from './icon';
+export const nav = () => 'nav-marker' + icon();
+`,
+    'src/button.ts': `import './button.css';
+import { icon } from './icon';
+export const button = () => 'button-marker' + icon();
+`,
+    'src/menu-lazy.ts': "import './menu-lazy.css';\nexport const menuLazy = 'menu-lazy';\n",
+    'src/menu-lazy.css': css('menu-lazy'),
+    'src/menu.ts':
+      "import './menu.css';\nexport const menu = () => 'menu-marker' + globalThis.name;\n",
+    'src/field.ts':
+      "import './field.css';\nexport const field = () => 'field-marker' + globalThis.name;\n",
+    'src/badge.ts':
+      "import './badge.css';\nexport const badge = () => 'badge-marker' + globalThis.name;\n",
+    // The stylesheets only the layout loads and those it shares take turns. `login` loads both
+    // `button` and `field`, which can share a file, and `menu.css` applies between theirs.
+    [page('layout')]: app.component(`import '../src/reset.css';
+import { nav } from '../src/nav';
+import { button } from '../src/button';
+import { menu } from '../src/menu';
+import { field } from '../src/field';
+import { badge } from '../src/badge';
+import '../src/app.css';
+import '../src/last.css';
+import '../src/theme.css';
+import '../src/brand.css';
+${uses(modules)}
+console.log(nav(), button(), menu(), field(), badge());`),
+    'pages/_layouts/bare.css': css('bare'),
+    [page('_layouts/bare')]: app.component(`import './bare.css';
+import '../../src/app.css';
+const text = 'bare';`),
+    'pages/login.css': css('login'),
+    [page('login')]: app.component(
+      `import './login.css';\n${uses(['button', 'field', 'm3'])}`,
+      optOut ? "'!bare'" : undefined,
+    ),
+    // Shares with both other pages outside, and imports two stylesheets in the opposite order.
+    [page('signup')]: app.component(
+      `import '../src/brand.css';
+import { button } from '../src/button';
+import { badge } from '../src/badge';
+import { field } from '../src/field';
+import '../src/theme.css';
+import { one } from '../src/kit/index.js';
+const text = button() + badge() + field() + one();
+globalThis.openMenu = () => import('../src/menu-lazy');`,
+      optOut ? 'false' : undefined,
+    ),
+    [page('landing')]: app.component(uses(['badge', 'm5']), optOut ? 'false' : undefined),
+  };
+  for (const [index, name] of modules.entries()) {
+    files[`src/${name}.ts`] = `export const ${name} = () => '${name}-marker' + globalThis.name;\n`;
+    files[page(index === 0 ? 'index' : `page${index}`)] = app.component(
+      uses(modules.filter((_, other) => (((other + 1) * (index + 1)) % 29) % 3 === 0)),
+    );
+  }
+  return files;
 }
 
 async function createFixture(app: PagesFirstLoadApp, extraConfig = ''): Promise<string> {
@@ -308,14 +645,18 @@ async function writeFiles(root: string, files: Record<string, string>): Promise<
   );
 }
 
+type BuiltApp = Awaited<ReturnType<typeof build>>;
+
 type ViteManifestChunk = {
   file: string;
   isEntry?: boolean;
+  css?: Array<string>;
   imports?: Array<string>;
   dynamicImports?: Array<string>;
 };
 
 async function build(root: string) {
+  await rm(join(root, 'dist'), { recursive: true, force: true });
   // The native loader keeps the config's imports in the adapter package scope.
   await execAsync('vp build --configLoader native', { cwd: root, stdio: 'pipe' });
   const client = join(root, 'dist/client');
@@ -350,6 +691,16 @@ async function build(root: string) {
         }
       }
       return closure;
+    },
+    /** The stylesheets a module brings when the browser imports it, with those of its imports. */
+    stylesOf(key: string): Array<string> {
+      const seen = new Set([key]);
+      for (const next of seen) {
+        for (const imported of manifest[next].imports ?? []) {
+          seen.add(imported);
+        }
+      }
+      return [...seen].flatMap((next) => (manifest[next].css ?? []).map(name));
     },
     /** A page's own chunk and what it imports outside the groups. */
     pageChunks(page: string): Set<string> {

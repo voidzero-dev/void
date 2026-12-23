@@ -1,6 +1,8 @@
 import { redirectToHttps, safeDecodePathname } from '@void/edge';
 import type { ExecutionContext } from 'hono';
 import { getPath } from 'hono/utils/url';
+import type { AppCallEntry, DevAppCallEntry } from '../app-call/entry.ts';
+import type { AppCallScope } from '../app-call/state.ts';
 import type { AssetBinding } from '../env/bindings.ts';
 import type { WaitUntilHost } from '../request-scope.ts';
 import { createManifestLoader } from './assets.ts';
@@ -215,6 +217,10 @@ export type WorkerFetchOptions = {
   validateEnv?: (env: RuntimeEnvironment) => Promise<void>;
   /** The dev server's trigger token, which `/__void/scheduled` and `/__void/queue` accept in dev. */
   devAuth?: string;
+  /** In an app with `apps` or `callers`, how the entry learns a request is an app call (record 0105). */
+  appCalls?: AppCallEntry;
+  /** On the dev server of an app with `callers`, its check of calls from other apps' dev servers. */
+  devAppCall?: DevAppCallEntry;
   /** Native Cloudflare production builds redirect public HTTP requests to HTTPS. */
   alwaysUseHttps?: boolean;
   /** Authored/generated version metadata binding used to prove the served native version. */
@@ -271,6 +277,7 @@ export function createWorkerFetch(
 ): (request: Request, env: RuntimeEnvironment, ctx: ExecutionContext) => Promise<Response> {
   const handle = async (
     { request, credentials }: VoidRuntimeEntry,
+    appCall: AppCallScope | null,
     originalEnv: RuntimeEnvironment,
     ctx: ExecutionContext,
     prerender: boolean,
@@ -297,6 +304,16 @@ export function createWorkerFetch(
         env,
         async () => {
           recordRuntimeCredentials(credentials);
+          if (appCall) {
+            options.appCalls?.record(appCall);
+          }
+          const userEnv = options.filterBindings(env);
+          const render = async (req: Request): Promise<Response> =>
+            options.assets(req, env, await options.app.fetch(req, userEnv, ctx));
+          // An app call reaches only the routed app, whose route gate decides (record 0105).
+          if (appCall?.incoming) {
+            return render(request);
+          }
           if (options.emailReceipt && url.pathname === '/__void/email/receipt/v1') {
             return options.emailReceipt(request, env, ctx);
           }
@@ -322,7 +339,6 @@ export function createWorkerFetch(
           if (discovery) {
             return prerenderPathsResponse(() => options.collectPrerenderPaths(request, env, ctx));
           }
-          const userEnv = options.filterBindings(env);
           if (isVoidInternalPath(getPath(request))) {
             return options.internalRoute(request, url.pathname, userEnv, ctx);
           }
@@ -335,8 +351,6 @@ export function createWorkerFetch(
               return redirect;
             }
           }
-          const render = async (req: Request): Promise<Response> =>
-            options.assets(req, env, await options.app.fetch(req, userEnv, ctx));
           if (
             options.isr &&
             env.ISR_CACHE &&
@@ -356,14 +370,21 @@ export function createWorkerFetch(
   // Deployed Workers never carry the runner's binding. Render code reads the
   // scope through `isPrerender()`, because user-facing `c.env` hides it.
   return async (request, env, ctx) => {
+    // Before the boundary deletes the headers that say so (record 0105).
+    const entered = options.appCalls?.enter(request, env, options.devAppCall);
+    if (entered instanceof Response) {
+      return entered;
+    }
+    const appCall = entered?.scope ?? null;
     // Before app middleware sees the request (record 0103).
-    const entry = enterVoidRuntime(request, env, {
+    const entry = enterVoidRuntime(entered?.request ?? request, env, {
       devAuth: options.devAuth,
       stripAsserted: true,
     });
     const response = await (env.__VOID_PRERENDER === '1'
-      ? withPrerender(() => handle(entry, env, ctx, true))
-      : handle(entry, env, ctx, false));
-    return stripUntrustedVoidResponseHeaders(response, env);
+      ? withPrerender(() => handle(entry, appCall, env, ctx, true))
+      : handle(entry, appCall, env, ctx, false));
+    const stripped = stripUntrustedVoidResponseHeaders(response, env);
+    return options.appCalls?.answer(appCall, stripped) ?? stripped;
   };
 }

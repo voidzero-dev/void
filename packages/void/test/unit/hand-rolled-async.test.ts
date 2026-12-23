@@ -25,6 +25,13 @@ const KEPT: ReadonlyArray<{ file: string; kind: HandRolledKind; count: number; r
       'activation protocol polls: each attempt reads state and returns a result rather than throwing, with an injected sleep for tests',
   },
   {
+    file: 'packages/solid/src/runtime/pages-server.ts',
+    kind: 'timer-race',
+    count: 1,
+    reason:
+      '@void/solid does not depend on @void/deploy-core, and one render limit does not justify a new dependency or a new void entry',
+  },
+  {
     file: 'packages/void/src/cli/client.ts',
     kind: 'byte-loop',
     count: 1,

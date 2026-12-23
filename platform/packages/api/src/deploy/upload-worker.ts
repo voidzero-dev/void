@@ -12,6 +12,7 @@ import { manifestBindingNames } from '@void/deploy-core';
 import { deadline } from '@void/deploy-core/async';
 import { eq } from 'drizzle-orm';
 import type { Context } from 'hono';
+import { appCallBindings } from '../app-calls.ts';
 import {
   buildDeploymentAssetIndex,
   isDeployLocalAsset,
@@ -36,6 +37,7 @@ import type { ApiEnv } from '../env.ts';
 import type { InvocationBudget } from '../invocation-budget.ts';
 import type { DeployLogger } from '../observability/logger.ts';
 import { SYSTEM_ACTOR } from '../project-audit.ts';
+import { projectWorkerBindings } from '../project-bindings.ts';
 import {
   BETTER_AUTH_SECRET_NAME,
   decryptProjectSecret,
@@ -360,7 +362,9 @@ export async function uploadDeploymentWorker(input: {
   if (manifest.bindings.browser) {
     await ensureProjectUsagePolicy(context.env.USAGE_COUNTER, project, owner);
   }
-  const workerBindings = await provisionBindings(
+  // From the project IDs admission stored in the manifest (record 0105).
+  const appBindings = appCallBindings(project, manifest, context.env.DISPATCH_WORKER_NAME);
+  const provisioned = await provisionBindings(
     context.get('db'),
     context.env.CF_ACCOUNT_ID,
     context.env.CF_API_TOKEN,
@@ -375,6 +379,8 @@ export async function uploadDeploymentWorker(input: {
       deploymentId: deployment.id,
     },
   );
+  const grants = await projectWorkerBindings(context.get('db'), context.env, project);
+  const workerBindings = [...provisioned, ...appBindings, ...grants];
   await assertDeploymentCanProceed(context.get('db'), deployment.id, projectId);
 
   if (bindingLabels.length > 0) {
@@ -649,8 +655,30 @@ export async function uploadDeploymentWorker(input: {
       ? [{ name: manifest.bindings.versionMetadata, type: 'version_metadata' as const }]
       : []),
     ...rateLimitUploadBindings(projectId, manifest.bindings.rateLimits),
+    // Cloudflare creates a dataset on its first write and can't delete one, so nothing is stored
+    // or cleaned up. The project's ID keeps it apart from other projects' and the platform's own.
+    ...(manifest.bindings.analyticsEngine ?? []).map(({ name, dataset }) => ({
+      type: 'analytics_engine' as const,
+      name,
+      dataset: `${projectId}_${dataset}`,
+    })),
+    // Takes only the video the app sends and stores nothing, so projects can share the binding.
+    ...(manifest.bindings.media ? [{ type: 'media' as const, name: manifest.bindings.media }] : []),
+    // Cloudflare keeps loaded Workers apart by the script that loads them, so projects that use
+    // the same ID never share one.
+    ...(manifest.bindings.workerLoaders ?? []).map(({ name }) => ({
+      type: 'worker_loader' as const,
+      name,
+    })),
   ];
 
+  for (const { name } of grants) {
+    if (allBindings.filter((binding) => binding.name === name).length !== 1) {
+      throw new Error(
+        `Project binding ${name} conflicts with another app binding. Choose a different name.`,
+      );
+    }
+  }
   if (!manifest.compatibilityDate) {
     logger.warn('worker_upload', 'missing_compatibility_date');
   }

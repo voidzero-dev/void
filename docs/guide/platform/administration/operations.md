@@ -29,6 +29,93 @@ void platform user delete <user-id> --timeout 600 --plan
 
 If a request times out or loses its connection, some work may already have finished. Check the affected objects and `system events` before retrying. Void reports partial results when it can and does not automatically repeat the change.
 
+## Project Bindings
+
+On a self-hosted platform, you can give one production project access to an existing Worker or [Secrets Store entry](https://developers.cloudflare.com/secrets-store/integrations/workers/). Bindings start off. The account operator approves resources, then a platform administrator decides which projects may use each one. Anyone who can deploy production code to a project can use its grants. Previews never receive them.
+
+### Approve a service
+
+Suppose your team has a Worker named `repository-bridge` that lists repositories. Give the Worker only the permissions it needs and have it check the method, path and inputs of every request. The app controls the request. For a service in another account, deploy a bridge in the platform account that already has permission to call it. The bridge can keep credentials private.
+
+On the machine that manages the platform, save the following as `bindings.json`.
+
+```json
+[{ "name": "repositories", "service": "repository-bridge" }]
+```
+
+Review the change and apply it to your installation.
+
+```sh
+void platform upgrade <installation> --bindings bindings.json --plan
+void platform upgrade <installation> --bindings bindings.json
+```
+
+The file replaces the approved list. Omit `--bindings` on later upgrades to keep it. Use `[]` to remove every resource. Changing a name or target gives it a new ID. Remove the old grant before granting the replacement. Revoke grants before reusing a Worker name or secret name for a different purpose.
+
+### Grant access to a project
+
+Open **Project bindings** in the admin dashboard and enable bindings. Search for the project, select **repositories**, enter `REPOSITORIES` as the binding name and choose **Grant access**.
+
+From an [administrator session](../../../reference/cli.md#void-platform-auth-login), use the resource ID from `bindings list` and the project ID from `project list`.
+
+```sh
+void platform bindings enable
+void platform bindings list
+void platform project list
+void platform bindings grant <resourceId> <projectId> REPOSITORIES
+```
+
+Deploy the app again. The binding appears on the next production Worker deployment. Leave `cloudflare.services` out of the app config. Tell TypeScript about the binding in a file included by your tsconfig.
+
+```ts
+// bindings.d.ts
+import type {} from 'void';
+
+declare module 'void' {
+  interface CloudBindings {
+    REPOSITORIES: Pick<Fetcher, 'fetch'>;
+  }
+}
+```
+
+Call the service from a server handler.
+
+```ts
+// api/repositories.ts
+import { defineHandler } from 'void';
+
+export const GET = defineHandler((c) =>
+  c.env.REPOSITORIES.fetch('https://bridge.internal/repositories'),
+);
+```
+
+The platform checks the grant in its database on every call. Services support `fetch()` only. The platform does not forward arbitrary RPC methods or follow redirects on behalf of the app.
+
+### Grant a secret
+
+Only grant a secret if the app may read and copy its value. Otherwise, keep it in the service. To approve a secret alongside the service, replace the example store ID and secret name with the existing Workers-scoped entry in the platform account.
+
+```json
+[
+  { "name": "repositories", "service": "repository-bridge" },
+  { "name": "gateway", "storeId": "0123456789abcdef0123456789abcdef", "secretName": "GATEWAY_KEY" }
+]
+```
+
+Run the upgrade again, grant **gateway** as `GATEWAY` and redeploy. Add `GATEWAY: { get(): Promise<string> }` to `CloudBindings`. Read the value with `await c.env.GATEWAY.get()` on the server. Keep secret values out of the file, logs and responses.
+
+### Revoke access
+
+Choose **Revoke** next to a grant or use the ID from `void platform bindings list`.
+
+```sh
+void platform bindings revoke <grantId>
+```
+
+Revocation blocks the next call on every deployment, including a rollback. It cannot cancel work already admitted or erase a secret the app read. Rotate that secret if needed. Transferring ownership ends access. A new grant requires a new deployment.
+
+`void platform bindings disable` revokes all grants. Enabling bindings again starts with no grants. The platform supports up to 64 approved resources and 512 grants. Remove obsolete grants to free space.
+
 ## Following Logs
 
 To investigate a deployment, find its ID and follow its runtime logs:
@@ -107,6 +194,7 @@ While the policy is on:
 - Projects cannot open TCP sockets with `connect()`, so database drivers that connect directly fail. [Hyperdrive](https://developers.cloudflare.com/hyperdrive/) bindings keep working.
 - Bindings such as KV, R2, D1, Queues and AI are not subrequests, and the policy does not apply to them.
 - `fetch()` calls made inside a project's own Durable Object classes are not checked.
+- `fetch()` calls from [Dynamic Workers](/guide/dynamic-workers) are checked like the project's own.
 - Sandboxes cannot use the internet. See [Sandboxes](#outbound-sandboxes).
 - `void platform rollback` refuses a runtime that does not support the policy. Run `void platform upgrade --outbound off` first.
 

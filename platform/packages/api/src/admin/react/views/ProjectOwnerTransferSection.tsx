@@ -2,12 +2,12 @@
 
 import { Button } from '@astryxdesign/core/Button';
 import { useState } from 'react';
-import { AdminUserTypeahead } from './AdminUserTypeahead.tsx';
-import type { AdminUserSuggestion } from './AdminUserTypeahead.tsx';
+import { AdminEntityTypeahead } from './AdminEntityTypeahead.tsx';
+import type { AdminEntitySuggestion } from './AdminEntityTypeahead.tsx';
 import { SectionStack } from './SectionStack.tsx';
 
 export function ProjectOwnerTransferSection({ projectId }: { projectId: string }) {
-  const [selected, setSelected] = useState<AdminUserSuggestion | null>(null);
+  const [selected, setSelected] = useState<AdminEntitySuggestion | null>(null);
 
   return (
     <SectionStack id="owner-transfer" className="void-admin-owner-transfer">
@@ -22,7 +22,7 @@ export function ProjectOwnerTransferSection({ projectId }: { projectId: string }
         method="post"
         action={`/admin/projects/${projectId}/owner/preview`}
       >
-        <AdminUserTypeahead label="New owner" selected={selected} onChange={setSelected} />
+        <AdminEntityTypeahead label="New owner" selected={selected} onChange={setSelected} />
         <input type="hidden" name="userId" value={selected?.id ?? ''} />
         <Button type="submit" label="Preview Transfer" isDisabled={!selected} />
       </SectionStack>

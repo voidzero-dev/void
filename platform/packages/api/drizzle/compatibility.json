@@ -201,6 +201,14 @@
     {
       "platformVersion": "1.18.0",
       "schemaDigest": "4dad066449d8998a69e8342b37dbda71c68513b2cda0eab3c2b5cd90ddbff648"
+    },
+    {
+      "platformVersion": "1.18.1",
+      "schemaDigest": "4dad066449d8998a69e8342b37dbda71c68513b2cda0eab3c2b5cd90ddbff648"
+    },
+    {
+      "platformVersion": "1.19.0",
+      "schemaDigest": "006d792605b8c564724ff3390710051e3f53de23c5345e405024f4a825058905"
     }
   ]
 }

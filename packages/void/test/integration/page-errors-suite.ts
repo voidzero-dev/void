@@ -238,8 +238,8 @@ export const loader = defineHandler(c => {
       `pages/_error.${extension}`,
       component(
         framework === 'vue'
-          ? `<h1>Error page</h1><p>{{error.message}}</p><p id="error-meta">{{${errorMeta}}}</p>`
-          : `<h1>Error page</h1><p>{error.message}</p><p id="error-meta">{${errorMeta}}</p>`,
+          ? `<h1>Error page</h1><p>{{error.message}}</p><p id="error-meta">{{${errorMeta}}}</p><p id="error-status">{{error.status}}</p>`
+          : `<h1>Error page</h1><p>{error.message}</p><p id="error-meta">{${errorMeta}}</p><p id="error-status">{error.status}</p>`,
         "if(params.kind==='terminal'||shared.brokenError) throw new Error('SECRET_TERMINAL');",
       ),
     );
@@ -328,6 +328,54 @@ export const loader = defineHandler(c => {
         `if(typeof window!=='undefined') throw Object.freeze(new Error('SECRET_FROZEN_MARKER'));`,
       ),
     );
+    // Pages that fail the same way wherever they render, so both kinds of load can be compared.
+    const httpFailure = component(
+      '<h1>HTTP error route</h1>',
+      `if(params.kind==='response') throw new HTTPException(503,{message:'SECRET_RESPONSE_MARKER',res:new Response('Custom response',{status:503})});
+throw new HTTPException(params.kind==='missing'?404:503,params.kind==='unnamed'?{}:{message:params.kind==='missing'?'No such invoice':'Billing is down'});`,
+    );
+    const httpExceptionImport = "import { HTTPException } from 'hono/http-exception';\n";
+    await write(
+      `pages/http-error/[kind].${extension}`,
+      framework === 'vue' || framework === 'svelte'
+        ? httpFailure.replace('import { Link,', () => httpExceptionImport + 'import { Link,')
+        : httpExceptionImport + httpFailure,
+    );
+    await write(
+      'pages/deferred-error/[kind].server.ts',
+      `import { defer, defineHandler } from 'void/handler';
+${httpExceptionImport}export const loader = defineHandler((c) => ({
+  usage: defer(async () => {
+    const kind = c.req.param('kind');
+    if (kind === 'plain') throw new Error('SECRET_DEFERRED_MARKER');
+    if (kind === 'response') throw new HTTPException(503, { message: 'Read the response', res: new Response('Custom response', { status: 503 }) });
+    throw new HTTPException(503, { message: 'Usage is down' });
+  }),
+}));`,
+    );
+    const usage = "usage.loading ? 'Loading' : usage.error ? fail(usage.error) : 'Loaded'";
+    const fail = 'function fail(error){ throw error; }';
+    // Navigations to the second page get the rejected prop from clientProps, not from the loader.
+    await write(
+      'pages/client-props-error.server.ts',
+      `import { defer, defineHandler } from 'void/handler';
+${httpExceptionImport}export const loader = defineHandler(() => ({ usage: defer(async () => { throw new HTTPException(503, { message: 'Usage is down' }); }) }));`,
+    );
+    const clientProps = `${httpExceptionImport}export const clientProps = () => ({ usage: Promise.reject(new HTTPException(503, { message: 'Usage is down' })) });`;
+    for (const [name, exported] of [
+      ['deferred-error/[kind]', ''],
+      ['client-props-error', clientProps],
+    ]) {
+      await write(
+        `pages/${name}.${extension}`,
+        {
+          react: `${exported} import { Suspense, use } from 'react'; function Usage({ usage }) { return <p>{use(usage)}</p>; } export default function DeferredError({ usage }) { return <><h1>Usage route</h1><Suspense fallback={<p>Loading</p>}><Usage usage={usage} /></Suspense></>; }`,
+          vue: `${exported && `<script>${exported}</script>`}<script setup>defineProps(['usage']); ${fail}</script><template><h1>Usage route</h1><p>{{ ${usage} }}</p></template>`,
+          svelte: `${exported && `<script module>${exported}</script>`}<script>let { usage } = $props(); ${fail}</script><h1>Usage route</h1><p>{${usage}}</p>`,
+          solid: `${exported} ${fail} export default function DeferredError(props) { return <><h1>Usage route</h1><p>{${usage.replaceAll('usage.', 'props.usage.')}}</p></>; }`,
+        }[framework],
+      );
+    }
     await write(`pages/nested/other.${extension}`, component('<h1>Other nested page</h1>'));
     await write(`pages/islands/index.island.${extension}`, component('<h1>Island document</h1>'));
     await write('pages/islands/index.server.ts', 'export const loader = c => c.notFound();');
@@ -737,6 +785,75 @@ export const loader = defineHandler(c => {
     }
   });
 
+  /** Opens a path that fails, and checks what `_error` shows and what `reportError()` got. */
+  async function expectErrorPage(
+    load: 'document load' | 'navigation' | 'prefetched navigation',
+    path: string,
+    expected: { status: string; message: string; origin: string },
+  ) {
+    const page = await browser.newPage();
+    page.setDefaultTimeout(8000);
+    const reports = await recordReports(page);
+    try {
+      if (load === 'document load') {
+        await page.goto(base + path);
+      } else {
+        await page.goto(base);
+        await page.waitForSelector('#app[data-hydrated="true"]');
+        if (load === 'prefetched navigation') {
+          await page.evaluate(`window.testRouter.prefetch('${path}')`);
+        }
+        void page.evaluate(`window.testRouter.visit('${path}')`).catch(() => {});
+      }
+      // Not expect.poll(): React can take more than its one second to replace a hydrating page.
+      await page.getByRole('heading', { name: 'Error page' }).waitFor();
+      const meta = (await page.locator('#error-meta').textContent()) ?? '';
+      const [origin, id, stack] = meta.split('|');
+      expect({
+        status: await page.locator('#error-status').textContent(),
+        message: await page.locator('h1 + p').textContent(),
+        origin,
+      }).toEqual(expected);
+      expect(stack).toBe('no-stack');
+      expect(await page.locator('body').textContent()).not.toContain('SECRET_');
+      expect((await reports()).map((report) => report.id)).toEqual(
+        origin === 'browser' ? [id] : [],
+      );
+    } finally {
+      await page.close();
+    }
+  }
+
+  describe.each(['navigation', 'prefetched navigation'] as const)(
+    'an error thrown while rendering, on a %s',
+    (load) => {
+      it.each([
+        ['/http-error/billing', '503', 'Billing is down'],
+        ['/http-error/unnamed', '503', 'HTTP Error'],
+        // The server shows _not-found; the browser can only reach the page's _error.
+        ['/http-error/missing', '404', 'No such invoice'],
+        // An exception with its own response has no message for _error.
+        ['/http-error/response', '500', 'Internal Server Error'],
+      ])('renders _error for %s with status %s and "%s"', async (path, status, message) => {
+        await expectErrorPage(load, path, { status, message, origin: 'browser' });
+      });
+    },
+  );
+
+  describe.each(['document load', 'navigation', 'prefetched navigation'] as const)(
+    'a rejected deferred prop the page throws, on a %s',
+    (load) => {
+      it.each([
+        ['/deferred-error/http', '503', 'Usage is down'],
+        ['/client-props-error', '503', 'Usage is down'],
+        ['/deferred-error/plain', '500', 'Internal Server Error'],
+        ['/deferred-error/response', '500', 'Internal Server Error'],
+      ])('renders _error for %s with status %s and "%s"', async (path, status, message) => {
+        await expectErrorPage(load, path, { status, message, origin: 'browser' });
+      });
+    },
+  );
+
   it('renders _error for a frozen error and reports it wrapped, with the id', async () => {
     const page = await browser.newPage();
     page.setDefaultTimeout(8000);
@@ -1072,6 +1189,15 @@ export const loader = defineHandler(c => {
     } finally {
       await page.close();
     }
+  });
+
+  // Last of the tests that share the built server: Solid's renderToStringAsync() leaves a timer
+  // when a render throws, which stops a Node server 30 seconds later.
+  it.each([
+    ['/http-error/billing', '503', 'Billing is down'],
+    ['/http-error/unnamed', '503', 'HTTP Error'],
+  ])('renders the same _error for %s on a document load', async (path, status, message) => {
+    await expectErrorPage('document load', path, { status, message, origin: 'server' });
   });
 
   it('refreshes boundary metadata when files are added and removed during development', async () => {

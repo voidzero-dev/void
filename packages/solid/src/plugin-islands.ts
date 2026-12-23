@@ -236,7 +236,8 @@ function generateIslandRenderer(
   const needsJSCode = `const __pagesNeedingClientJS = new Set(${JSON.stringify([...pagesNeedingClientJS])});`;
 
   return `
-import { renderToStringAsync, generateHydrationScript } from "solid-js/web";
+import { renderPageHtml } from "@void/solid/pages-server";
+import { generateHydrationScript } from "solid-js/web";
 import { createComponent } from "solid-js";
 import { SharedContext, ErrorsContext, ParamsContext, FrontmatterContext } from "@void/solid";
 import { renderHeadToString, renderHtmlAttrs, renderBodyAttrs } from "void/pages-head";
@@ -292,7 +293,7 @@ export async function renderIslandPage(pageObj, assetTags) {
     });
   }
 
-  const html = await renderToStringAsync(() => createComponent(ServerApp, {}), { nonce: assetTags.nonce });
+  const html = await renderPageHtml(() => createComponent(ServerApp, {}), { nonce: assetTags.nonce });
 
   // Islands hydrate as separate roots. Send the page frontmatter so their
   // useFrontmatter() returns the same value in the browser.

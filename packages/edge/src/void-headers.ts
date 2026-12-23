@@ -84,6 +84,49 @@ export const VoidHeader = {
     direction: 'request',
     public: true,
   },
+  // Asserted: dispatch sets these on an app call it delivers (record 0105). The callee's runtime
+  // reads them for `getCaller()` and `getAccessIdentity()`.
+  /** The callee's project ID, which the runtime compares with its own. */
+  CallerTarget: {
+    name: 'Void-Caller-Target',
+    level: 'asserted',
+    direction: 'request',
+    public: true,
+  },
+  /** The caller's name in the callee's `callers`. */
+  CallerApp: { name: 'Void-Caller-App', level: 'asserted', direction: 'request', public: true },
+  /** How many app calls deep this one is: 1 for a call from a browser request, cron or queue. */
+  CallerDepth: {
+    name: 'Void-Caller-Depth',
+    level: 'asserted',
+    direction: 'request',
+    public: true,
+  },
+  /** The person on a call for a person, as dispatch verified them on the caller's request. */
+  CallerEmail: {
+    name: 'Void-Caller-Email',
+    level: 'asserted',
+    direction: 'request',
+    public: true,
+  },
+  CallerSub: { name: 'Void-Caller-Sub', level: 'asserted', direction: 'request', public: true },
+  /** Percent-encoded, like `Void-Access-Name`. */
+  CallerName: { name: 'Void-Caller-Name', level: 'asserted', direction: 'request', public: true },
+  /**
+   * `void dev` only: the calling dev server's project, which the callee's dev server looks up in its
+   * `callers`. Dispatch strips it like every `Void-*` header and never sets it.
+   */
+  CallerProject: {
+    name: 'Void-Caller-Project',
+    level: 'asserted',
+    direction: 'request',
+    public: false,
+  },
+  /**
+   * An `AppCallError` code: dispatch's answer to an app call it refused or couldn't deliver, or
+   * `refused` from the callee's own route gate.
+   */
+  AppError: { name: 'Void-App-Error', level: 'asserted', direction: 'response', public: true },
   /** Dispatch and the static edge Worker, after a rewrite or fallback: `c.originalUrl()`. */
   OriginalUrl: {
     name: 'X-Void-Original-URL',
@@ -201,6 +244,17 @@ export const VoidHeader = {
     direction: 'request',
     readBy: ['runtime'],
     public: true,
+  },
+  /**
+   * The person grant dispatch adds to a request for a project that calls other apps (record
+   * 0105). The runtime takes it before app code runs, and `callApp()` hands it back to dispatch.
+   */
+  PersonAuth: {
+    name: 'X-Void-Auth-Person',
+    level: 'credential',
+    direction: 'request',
+    readBy: ['runtime', 'dispatch'],
+    public: false,
   },
   /** The dev server's trigger and inbox token. */
   DevAuth: {

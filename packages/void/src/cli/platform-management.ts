@@ -1,5 +1,7 @@
+import { readFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
+  projectBindingCatalog,
   parsePlatformInstallationManifest,
   PLATFORM_DISABLED_KEY,
   PLATFORM_DISABLED_VALUE,
@@ -294,6 +296,9 @@ export function platformLifecycleResumeCommand(
   if ('runtimeLogs' in args && args.runtimeLogs) {
     command.push('--runtime-logs', args.runtimeLogs);
   }
+  if (args.subcommand === 'upgrade' && args.bindings) {
+    command.push('--bindings', commandArgument(args.bindings));
+  }
   if ('outbound' in args && args.outbound) {
     command.push('--outbound', args.outbound);
   }
@@ -519,6 +524,19 @@ export async function runInstalledPlatformCommand(
       ...(args.subcommand === 'upgrade' && args.runtimeLogs !== undefined
         ? { runtimeLogs: args.runtimeLogs }
         : {}),
+      ...(args.subcommand === 'upgrade' && args.bindings !== undefined
+        ? {
+            projectBindings: await readFile(args.bindings, 'utf8').then((source) => {
+              let entries: unknown;
+              try {
+                entries = JSON.parse(source);
+              } catch {
+                throw new Error('Invalid JSON in the project bindings file.');
+              }
+              return projectBindingCatalog(entries, deployment.projectBindings ?? []);
+            }),
+          }
+        : {}),
       ...(args.subcommand === 'upgrade' && args.outbound !== undefined
         ? { outbound: args.outbound }
         : {}),
@@ -538,6 +556,7 @@ export async function runInstalledPlatformCommand(
       deploymentExecution: runtime.manifest.deploymentExecution === 1,
       allowRuntimeLogsChange: args.subcommand === 'upgrade',
       allowStorageLocationChange: args.subcommand === 'upgrade',
+      allowBindingsChange: args.subcommand === 'upgrade',
       allowNetworkChange: args.subcommand === 'upgrade',
       allowFirstApiHostname: args.subcommand === 'upgrade' && !!args.controlPlaneDomain,
     };

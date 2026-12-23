@@ -1,0 +1,94 @@
+/**
+ * How the runtime's entry learns that a request is an app call (record 0105), before the header
+ * boundary deletes the headers that say so. Three hops can deliver one:
+ *
+ * - Void platform dispatch, which checked the caller and route and set `Void-Caller-*`;
+ * - the native `VoidAppCall` entrypoint (and `void/testing`), which checks the call against this
+ *   app's own `callers` (`admit.ts`) and hands it over in-process;
+ * - on `void dev`, another app's dev server, whose call the dev entry checks (`dev-entry.ts`).
+ *
+ * Only the entry of an app with `apps` or `callers` passes `appCallEntry` to the runtime, so
+ * a Worker without them carries none of this code. The checks an app makes itself live in
+ * `admit.ts` and `dev-entry.ts`, which only an app with `callers` imports.
+ */
+import { ACCESS_IDENTITY_BINDING, VoidHeader } from '@void/edge';
+import { appCallErrorResponse, readAppCallHeaders } from '@void/edge/app-call';
+import type { DeliveredAppCall } from '@void/edge/app-call';
+import { recordAppCallScope } from './state.ts';
+import type { AppCallScope } from './state.ts';
+
+/** What the entry found for a request, and the request to hand the app. */
+export type EnteredAppCall = Readonly<{ scope: AppCallScope; request: Request }>;
+
+/** The dev entry's check of a call from another dev server, from `dev-entry.ts`. */
+export type DevAppCallEntry = (request: Request) => EnteredAppCall | Response;
+
+// Every copy of the runtime shares one map, so the entrypoint and the Worker's fetch agree. Made
+// on first use, so a bundle that never calls into this module can drop it.
+const IN_PROCESS_SYMBOL: unique symbol = /* @__PURE__ */ Symbol.for('void.inProcessAppCalls.v1');
+function inProcessCalls(): WeakMap<Request, DeliveredAppCall> {
+  const shared = globalThis as { [IN_PROCESS_SYMBOL]?: WeakMap<Request, DeliveredAppCall> };
+  return (shared[IN_PROCESS_SYMBOL] ??= new WeakMap());
+}
+
+/** Hands `call` to the Worker's fetch with `request`, with no header a client could forge. */
+export function deliverInProcessAppCall(request: Request, call: DeliveredAppCall): Request {
+  const delivered = new Request(request);
+  inProcessCalls().set(delivered, call);
+  return delivered;
+}
+
+/**
+ * What the runtime's entry records for a request. On a platform Worker dispatch has already
+ * deleted every client copy of `Void-*` and `X-Void-Auth-*` (`__VOID_ACCESS_IDENTITY` `'2'` or
+ * later), so the caller headers count when they name this project, and the person grant goes back
+ * to dispatch with this app's own calls. On `void dev`, `enterDev` (`enterDevAppCall`) checks a
+ * call from another dev server, and returns its refusal or the request stripped as dispatch would.
+ */
+export function enterAppCall(
+  request: Request,
+  env: Record<string, unknown>,
+  enterDev: DevAppCallEntry | undefined,
+): EnteredAppCall | Response {
+  const inProcess = inProcessCalls().get(request);
+  if (inProcess) {
+    return { scope: { incoming: inProcess, outgoing: null }, request };
+  }
+  const binding = env[ACCESS_IDENTITY_BINDING];
+  if (binding !== undefined && binding !== '1') {
+    const delivered = readAppCallHeaders(request.headers);
+    const incoming = delivered?.target === env.__PROJECT_ID ? delivered : null;
+    const grant = incoming ? null : request.headers.get(VoidHeader.PersonAuth.name);
+    return { scope: { incoming, outgoing: grant ? { grant } : null }, request };
+  }
+  return enterDev?.(request) ?? { scope: { incoming: null, outgoing: null }, request };
+}
+
+/**
+ * The app's `response`, or the route gate's refusal answered as dispatch answers its own, so
+ * `callApp()` throws `AppCallError('refused')` on every host. Call it after the header boundary
+ * strips the response, so only the gate can set `Void-App-Error` here.
+ */
+export function answerAppCall(scope: AppCallScope | null, response: Response): Response {
+  if (scope?.routeGate !== 'refused') {
+    return response;
+  }
+  void response.body?.cancel();
+  return appCallErrorResponse('refused');
+}
+
+/**
+ * The runtime entry's app-call steps: `enter` before the header boundary, `record` in the scope,
+ * and `answer` once the boundary has stripped the response.
+ */
+export type AppCallEntry = Readonly<{
+  enter: typeof enterAppCall;
+  record: typeof recordAppCallScope;
+  answer: typeof answerAppCall;
+}>;
+
+export const appCallEntry: AppCallEntry = {
+  enter: enterAppCall,
+  record: recordAppCallScope,
+  answer: answerAppCall,
+};

@@ -94,6 +94,7 @@ type PlatformInstallPlanInput = Readonly<{
   installationSlug: string;
   /** `full` clears the setting; omitted keeps the recorded value. */
   runtimeLogs?: 'full' | 'minimal';
+  projectBindings?: PlatformDeploymentManifest['projectBindings'];
   /** Omitted keeps the recorded outbound network policy. */
   outbound?: 'on' | 'off';
   /** Replaces the operator's outbound deny list and turns the policy on. */
@@ -168,6 +169,7 @@ export async function createPlatformInstallPlan(
     allowRuntimeLogsChange?: boolean;
     /** upgrade only: a changed storage default is not drift. */
     allowStorageLocationChange?: boolean;
+    allowBindingsChange?: boolean;
     /** upgrade only: a changed outbound network policy is not drift. */
     allowNetworkChange?: boolean;
     allowFirstApiHostname?: boolean;
@@ -329,6 +331,7 @@ export async function createPlatformInstallPlan(
     ...(normalizedEmailSenderDomain ? { emailSenderDomain: normalizedEmailSenderDomain } : {}),
     installationSlug,
     resources: existing?.deployment.resources ?? createPlatformResourceNames(installationSlug),
+    projectBindings: input.projectBindings ?? existing?.deployment.projectBindings,
     ...(network ? { network } : {}),
     ...(runtimeLogs ? { runtimeLogs } : {}),
     ...(storageLocationHint ? { storageLocationHint } : {}),
@@ -391,6 +394,7 @@ export async function createPlatformInstallPlan(
     if (
       !options?.allowRuntimeLogsChange &&
       !options?.allowStorageLocationChange &&
+      !options?.allowBindingsChange &&
       !options?.allowNetworkChange
     ) {
       return JSON.stringify(value);
@@ -401,6 +405,9 @@ export async function createPlatformInstallPlan(
     }
     if (options?.allowStorageLocationChange) {
       delete comparableValue.storageLocationHint;
+    }
+    if (options?.allowBindingsChange) {
+      delete comparableValue.projectBindings;
     }
     if (options?.allowNetworkChange) {
       delete comparableValue.network;
@@ -1636,6 +1643,11 @@ export function formatPlatformInstallPlan(
       : plan.deployment.runtimeLogs
         ? [`${pc.bold('Runtime logs:')} ${plan.deployment.runtimeLogs}`]
         : []),
+    ...(plan.deployment.projectBindings || previous?.projectBindings
+      ? [
+          `Project bindings: ${plan.deployment.projectBindings?.map((r) => r.name + ' → ' + ('service' in r ? r.service : r.secretName)).join(', ') ?? 'none'}`,
+        ]
+      : []),
     ...(plan.deployment.network || previous?.network
       ? [
           `${pc.bold('Outbound policy:')} ${
