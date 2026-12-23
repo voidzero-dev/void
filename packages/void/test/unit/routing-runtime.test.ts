@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import type { Context, MiddlewareHandler } from 'hono';
+import { setCookie } from 'hono/cookie';
 import { etag } from 'hono/etag';
 import { HTTPException } from 'hono/http-exception';
 import { matchedRoutes } from 'hono/route';
@@ -153,6 +154,53 @@ describe('typed HTTP execution', () => {
       expect(html.headers.get('x-a')).toBe('handler');
       await expect(html.text()).resolves.toBe('<p>hi</p>');
     });
+
+    it('keeps headers and cookies that middleware sets before next()', async () => {
+      const app = new Hono();
+      app.use(async (c, next) => {
+        c.header('X-A', 'middleware');
+        setCookie(c, 'session', 'abc');
+        await next();
+      });
+      app.get(
+        '/value',
+        createHttpRouteHandler(async () => ({ GET: defineHandler(() => ({ ok: true })) }), 'GET'),
+      );
+      const response = await app.request('/value');
+      expect(response.headers.get('x-a')).toBe('middleware');
+      expect(response.headers.get('set-cookie')).toBe('session=abc; Path=/');
+    });
+
+    it.each([204, 304] as const)(
+      'answers a body after c.status(%i) as c.json() does',
+      async (status) => {
+        const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+        try {
+          const app = new Hono();
+          app.get(
+            '/value',
+            createHttpRouteHandler(
+              async () => ({
+                GET: defineHandler((c) => {
+                  c.status(status);
+                  return { ok: true };
+                }),
+              }),
+              'GET',
+            ),
+          );
+          app.get('/json', (c) => {
+            c.status(status);
+            return c.json({ ok: true });
+          });
+          const value = await app.request('/value');
+          expect(value.status).toBe(500);
+          expect(value.status).toBe((await app.request('/json')).status);
+        } finally {
+          log.mockRestore();
+        }
+      },
+    );
   });
 
   it('keeps directory denials out of the native asset fallback', async () => {
