@@ -1,5 +1,8 @@
 # Void CI pilot
 
+The Worker script is `ci-void`. Its Workflow keeps the name `void-ci-pilot` so
+existing runs and caches stay associated with the same Workflow.
+
 The Worker runs the two Linux jobs from [ci.yml](../../.github/workflows/ci.yml) on
 `workflows/node` with four vCPUs. After installation one runner builds the
 workspace and typechecks it in place. A second runner builds core and runs
@@ -59,7 +62,7 @@ GitHub connection, grant and triggers, and for publishing any PR.
    public endpoint, GitHub binding or automatic trigger.
 4. Confirm `GET /workflows/void-ci-pilot` still returns Workflow not found. Send
    `PUT /workflows/void-ci-pilot` with the body from `node registration.mjs | jq .workflow`.
-   Read it back and verify type `ci`, script `void-ci-pilot` and class `CI`. Check
+   Read it back and verify type `ci`, script `ci-void` and class `CI`. Check
    `GET /workflows/void-ci-pilot/versions` for a version before starting a run.
    For later manual-only revisions use `"$wrangler" deploy --config .wrangler/bootstrap.json`.
    This preserves the Workflow type and run history. Leave the SCM binding out
@@ -124,7 +127,7 @@ Verify the cache flags and remote hit counts as well as the check results.
    `GET /connections/github/auth/callback` with the returned code and state.
    Check `GET /connections/github/repos` for this repository, paging as needed.
 2. Read `result.default_environment.script.tag` from
-   `GET /workers/services/void-ci-pilot`. Set `SCRIPT_TAG` to this value and export
+   `GET /workers/services/ci-void`. Set `SCRIPT_TAG` to this value and export
    it locally. Inspect existing grants with
    `GET /connections/github/grants?script_tag=<script-tag>`. A POST replaces the
    existing scopes. Review `node registration.mjs | jq .grant` and verify the tag
@@ -132,9 +135,9 @@ Verify the cache flags and remote hit counts as well as the check results.
    Save the grant ID for rollback. Anonymous public checkout requires no token.
    The binding only writes checks. The grant also allows webhook delivery.
 3. Deploy `"$wrangler" deploy --config wrangler.json`. Recheck Workflow type.
-   Inspect `GET /triggers/void-ci-pilot` before replacing any triggers. Use
+   Inspect `GET /triggers/ci-void` before replacing any triggers. Use
    `node registration.mjs | jq .triggers` as the body for
-   `PUT /triggers/void-ci-pilot`. Read back all four filters. A fork event can start
+   `PUT /triggers/ci-void`. Read back all four filters. A fork event can start
    a Workflow, but it exits before checkout, cache access or check publication.
 
 ## Validate on the service
@@ -162,7 +165,7 @@ Verify the cache flags and remote hit counts as well as the check results.
   Check the failing runner's log tail in the instance details. Deterministic
   command failures have zero retries. A build failure skips typecheck.
 - To stop delivery, inspect and then delete only the pilot trigger set with
-  `DELETE /triggers/void-ci-pilot`. Let active runs finish or terminate them.
+  `DELETE /triggers/ci-void`. Let active runs finish or terminate them.
   Revoke the recorded grant with `DELETE /connections/github/grants/<grant-id>`
   and verify removal. After approval, remove the dedicated Worker and Workflow
   and verify both names are gone. Leave the shared GitHub App, Workers Builds,

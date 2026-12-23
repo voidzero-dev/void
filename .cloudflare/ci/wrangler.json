@@ -1,6 +1,6 @@
 {
   "$schema": "../../packages/void/node_modules/wrangler/config-schema.json",
-  "name": "void-ci-pilot",
+  "name": "ci-void",
   "main": "src/index.ts",
   "compatibility_date": "2026-12-17",
   "workers_dev": false,

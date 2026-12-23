@@ -152,6 +152,13 @@ await test('main uploads only for the current tip and runs both checks in one ru
 
 await test('registration targets the fixed repository and all three PR actions run read-only', async () => {
   assert.equal(registration.workflow.type, 'ci');
+  assert.equal(registration.workflow.script_name, 'ci-void');
+  assert.equal(registration.grant.script_name, 'ci-void');
+  for (const { targets } of registration.triggers) {
+    assert.deepEqual(targets, [
+      { type: 'workflow', script_name: 'ci-void', workflow_name: 'void-ci-pilot' },
+    ]);
+  }
   assert.deepEqual(registration.grant.scopes, ['checks:write', 'webhooks:read']);
   assert.equal(registration.grant.repository, repository);
   const [main, ...prs] = registration.triggers;
