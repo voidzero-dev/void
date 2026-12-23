@@ -384,7 +384,7 @@ type UnmatchedAnswer = 'not-found' | 'page-slash' | 'rule' | 'file' | 'slash' | 
  * The one list of the Pages fallback's answers. The fallback acts on it after
  * its static file check, and the page route marker reads it to tell whether
  * the not-found page answers. The two agree unless a handler calls
- * `c.notFound()` after the marker, which skips the fallback rules.
+ * `c.notFound()` after the marker, which skips the fallback rules and the added slash.
  */
 function answerUnmatched(
   c: Context,
