@@ -164,10 +164,21 @@ export function createAssetFallback(
       const page = new Request(asset.url, request);
       const answer = await runApp(page);
       const missed = answer.status === 404 && !intentionalNotFoundRequests.has(page);
-      const asked = new URL(url);
-      const target = new URL(answer.headers.get('location') ?? '', asset.url);
-      const redirectsBack = target.origin === asked.origin && target.pathname === asked.pathname;
-      if (!missed && !redirectsBack) {
+      const location =
+        [301, 302, 303, 307, 308].includes(answer.status) && answer.headers.get('location');
+      if (location) {
+        const asked = new URL(url);
+        const target = new URL(location, asset.url);
+        if (target.origin !== asked.origin || target.pathname !== asked.pathname) {
+          if (new URL(location, url).href === target.href) {
+            return answer;
+          }
+          // The browser would resolve this relative location against the asked path.
+          const redirect = new Response(answer.body, answer);
+          redirect.headers.set('Location', target.href);
+          return redirect;
+        }
+      } else if (!missed) {
         return answer;
       }
     }

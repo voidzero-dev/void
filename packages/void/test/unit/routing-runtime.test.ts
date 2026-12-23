@@ -711,6 +711,22 @@ describe('static page at a redirected path', () => {
     expect(await get(login, 'https://app.test/login')).toBe('200 page at /login/');
   });
 
+  it.each([
+    ['/admin/', './', '302 https://app.test/'],
+    ['/docs', 'welcome', '302 https://app.test/docs/welcome'],
+    ['/admin/', 'admin/', '200 page at /admin'],
+  ])('resolves a relative redirect from the page: %s to %s', async (path, location, expected) => {
+    const redirect: MiddlewareHandler = async (c, next) =>
+      ['/admin', '/docs/'].includes(c.req.path) ? c.redirect(location) : next();
+    expect(await get(redirect, `https://app.test${path}`)).toBe(expected);
+  });
+
+  it('keeps a response with a location that is not a redirect', async () => {
+    const report: MiddlewareHandler = async (c, next) =>
+      c.req.path === '/admin' ? c.text('pending', 202, { Location: '/admin.html' }) : next();
+    expect(await get(report, 'https://app.test/admin.html')).toBe('202 /admin.html');
+  });
+
   it('keeps an intentional 404 for the page', async () => {
     const hide: MiddlewareHandler = async (c, next) => {
       if (c.req.path !== '/admin') {
