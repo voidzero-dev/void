@@ -2574,6 +2574,11 @@ function canSetUpAstroAdapter(root: string): boolean {
   );
 }
 
+/** Whether Nitro has options in a file of its own, which it merges into the ones of the app's config. */
+function hasNitroConfig(root: string): boolean {
+  return readdirSync(root).some((name) => /^(nitro\.config|\.nitrorc)/i.test(name));
+}
+
 /** Nuxt loads the first of these that the project root holds. */
 const NUXT_CONFIG_FILES = ['js', 'ts', 'mjs', 'cjs', 'mts', 'cts'].map(
   (ext) => `nuxt.config.${ext}`,
@@ -2596,6 +2601,7 @@ function canSetUpNuxt(root: string): boolean {
   const fits = (name: string, range: string) => releaseFits(root, name, range, declared[name]);
   return (
     runsOnRootNuxtConfig(root) &&
+    !hasNitroConfig(root) &&
     fits('nuxt', NUXT_RANGE) &&
     (!('wrangler' in declared) || fits('wrangler', `^${WRANGLER_MAJOR}.0.0`))
   );
@@ -2640,11 +2646,9 @@ function canSetUpAnalog(root: string): boolean {
   const otherSetup = Object.values(asRecord(pkg.scripts) ?? {}).some(
     (script) => typeof script === 'string' && OTHER_ANALOG_SETUP.test(script),
   );
-  // Nitro merges the options of these files into the ones of `analog()`.
-  const nitroConfig = readdirSync(root).some((name) => /^(nitro\.config|\.nitrorc)/i.test(name));
   return (
     !otherSetup &&
-    !nitroConfig &&
+    !hasNitroConfig(root) &&
     fits('@analogjs/platform', ANALOG_RANGE) &&
     // Void loads the Vite of the app, and Analog 2 also runs on older ones. An install updates the
     // Vite of a caret range for Void, and npm refuses to install Void next to an older exact one.

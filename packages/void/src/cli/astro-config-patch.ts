@@ -77,7 +77,8 @@ export function prepend(
  * Add the Cloudflare adapter and `voidPlugin()` to an Astro config in the standard form:
  * `export default defineConfig({ ... })` with Astro's own helper and plain keys. The adapter is
  * absent or a `cloudflare()` call, `vite.plugins` is absent or an array, and the app's root is the
- * folder of the config, where Void writes the file that the adapter reads.
+ * folder of the config, where Void writes the file that the adapter reads. No key moves or renames
+ * the build output that Void deploys.
  *
  * Returns the code as it is when both are set up. Returns `undefined` for every other form, where
  * init cannot tell which adapter or plugins the app runs with, so the caller prints the manual step.
@@ -138,11 +139,20 @@ export function patchAstroConfig(filePath: string, code: string): string | undef
   const vite = keys.get('vite');
   const viteKeys = vite ? entries(vite) : new Map<string, Node>();
   const plugins = viteKeys?.get('plugins');
-  if (!viteKeys || (plugins && plugins.type !== 'ArrayExpression')) {
+  const build = keys.get('build');
+  const buildKeys = build ? entries(build) : new Map<string, Node>();
+  const outDir = keys.get('outDir');
+  if (!viteKeys || !buildKeys || (plugins && plugins.type !== 'ArrayExpression')) {
     return undefined;
   }
   // Void writes the file that the adapter reads next to this config, and not into another root.
-  if (keys.has('root') || viteKeys.has('root')) {
+  // It deploys `dist/server/entry.mjs` and `dist/client` of this folder.
+  if (
+    keys.has('root') ||
+    viteKeys.has('root') ||
+    (outDir && outDir.value !== 'dist' && outDir.value !== './dist') ||
+    ['server', 'client', 'serverEntry'].some((key) => buildKeys.has(key))
+  ) {
     return undefined;
   }
   const voidPlugin = local('void', 'voidPlugin');

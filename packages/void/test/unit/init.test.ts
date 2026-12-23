@@ -3961,6 +3961,11 @@ jobs:
         devDependencies: { wrangler: '2.9.0' },
       },
     ],
+    // Nitro merges the options of these files into the ones of the Nuxt config.
+    ['it has a config file for Nitro', { file: 'nitro.config.ts' }],
+    ['it has an rc file for Nitro', { file: '.nitrorc' }],
+    // macOS and Windows find a file under a name in another case.
+    ['it has a config file for Nitro in another case', { file: 'Nitro.config.ts' }],
     ['it has no config file', { config: '' }],
     [
       'its compatibility date leaves nuxt dev without the bindings',
