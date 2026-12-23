@@ -82,6 +82,7 @@ import { nodeTargetPlugin } from './plugin-node-target.ts';
 import { prerenderPlugin } from './plugin-prerender.ts';
 import { restartPlugin } from './plugin-restart.ts';
 import { routingPlugin } from './plugin-routing.ts';
+import { vitePressGuardPlugin } from './plugin-vitepress-guard.ts';
 import { mergeWorkerBindings } from './plugin-worker-bindings.ts';
 import {
   createBareVoidRedirectPlugin,
@@ -877,6 +878,7 @@ export function voidPlugin(options?: {
 
   if (standalone) {
     return [
+      vitePressGuardPlugin('build', 'serve'),
       createCloudflareBuiltinsExternalPlugin(),
       createDefaultWorkerEnvironmentPlugin(),
       envPlugin,
@@ -1050,6 +1052,7 @@ export function voidPlugin(options?: {
         : undefined;
 
     return [
+      vitePressGuardPlugin('build', 'serve'),
       createCloudflareBuiltinsExternalPlugin(),
       createBareVoidRedirectPlugin(),
       createUnresolvedImportRecoveryPlugin(),
@@ -1175,6 +1178,7 @@ export function voidPlugin(options?: {
     }
 
     return [
+      vitePressGuardPlugin('build'),
       devTriggerSecretGuardPlugin(),
       restartPlugin(),
       envPlugin,
@@ -1354,6 +1358,7 @@ export function voidPlugin(options?: {
   });
 
   return [
+    vitePressGuardPlugin('build', 'serve'),
     createCloudflareBuiltinsExternalPlugin(),
     createDefaultWorkerEnvironmentPlugin(),
     createHonoCompressionPlugin(),

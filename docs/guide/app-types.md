@@ -82,7 +82,24 @@ export default defineConfig({
 
 Add `voidPlugin()` only to the root `vite.config.ts`.
 
-The Worker handles unmatched requests. Set [`routing.notFound`](../reference/config.md#routing-notfound) to serve the generator's `404.html` for those requests:
+If your VitePress site is in the project root, VitePress loads that `vite.config.ts` too, and stops at `voidPlugin()`. Turn this off in your VitePress config, so only the Void build uses the file:
+
+```ts
+// .vitepress/config.ts
+import { defineConfig } from 'vitepress';
+
+export default defineConfig({
+  vite: { configFile: false },
+});
+```
+
+If the site already used a `vite.config.ts`, move its options into this `vite` object.
+
+A site in its own folder, such as `docs/`, doesn't need this setting. Build it with `vitepress build docs && vite build`, and set `publicDir` to `docs/.vitepress/dist`.
+
+`vitepress dev` serves the pages without the API. To try both, run `npx vitepress build && npx vite build`, then `npx vite preview`.
+
+By default, visiting a URL that doesn't exist shows the home page with a 200 status. Set [`routing.notFound`](../reference/config.md#routing-notfound) to show the generator's `404.html` with a 404 status instead:
 
 ```ts
 import { defineConfig } from 'void/config';

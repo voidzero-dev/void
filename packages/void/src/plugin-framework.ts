@@ -34,6 +34,7 @@ import {
   nitroDevTriggerInjectPlugin,
 } from './plugin-framework-triggers.ts';
 import { migrationPlugin } from './plugin-migration.ts';
+import { vitePressGuardPlugin } from './plugin-vitepress-guard.ts';
 import {
   createBareVoidRedirectPlugin,
   createCloudflareBuiltinsExternalPlugin,
@@ -532,6 +533,7 @@ ${wrapped}
       : undefined;
 
   return [
+    vitePressGuardPlugin(),
     devTriggerSecretGuardPlugin(),
     createCloudflareBuiltinsExternalPlugin(),
     wranglerCompatPlugin,
