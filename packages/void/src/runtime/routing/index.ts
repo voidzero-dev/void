@@ -42,7 +42,11 @@ import { markRouteHandler } from './pages.ts';
 import { toUrlString } from './route-url.ts';
 import { stripSegmentParams } from './segment-params.ts';
 import type { SegmentParams } from './segment-params.ts';
-import { isUnchangedStaticAsset, markStaticAsset } from './static-asset-marker.ts';
+import {
+  isUnchangedStaticAsset,
+  keepRewrittenAsset,
+  markStaticAsset,
+} from './static-asset-marker.ts';
 import {
   enterVoidRuntime,
   recordRuntimeCredentials,
@@ -376,6 +380,7 @@ export function createRoutingRuntime(
         : app.fetch(request, c.env, c.executionCtx)),
       trace,
     );
+    keepRewrittenAsset(c, request);
     if (authDependentRequests.has(request)) {
       // The enclosing response may depend on auth even if middleware clones or replaces it.
       authDependentRequests.add(c.req.raw);

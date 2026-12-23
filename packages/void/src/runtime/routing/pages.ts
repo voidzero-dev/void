@@ -638,8 +638,6 @@ export function createAssetNotFound(options: {
     const fallback = options.fallbackRules
       ? await options.routing.applyFallback(c, options.fallbackRules)
       : undefined;
-    return (
-      fallback ?? options.routing.markNoMatch(c.req.raw, new Response('Not Found', { status: 404 }))
-    );
+    return fallback ?? options.routing.markNoMatch(c.req.raw, c.newResponse('Not Found', 404));
   };
 }

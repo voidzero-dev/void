@@ -1,8 +1,12 @@
 import type { Context } from 'hono';
 
 const STATIC_ASSET_KEY = '__voidStaticAsset';
+const REWRITTEN_ASSET_BODY_KEY = '__voidRewrittenAssetBody';
 
 type StaticAssetMark = { policy: string; body: ReadableStream | null };
+
+/** The file body each request got. A rewrite's outer pass only knows the request it sent. */
+const servedBodies = new WeakMap<Request, ReadableStream | null>();
 
 /**
  * Records that the fallback answered with a file from the ASSETS binding: the
@@ -17,7 +21,17 @@ export function markStaticAsset(c: Context, response: Response): Response {
     body: response.body,
   };
   c.set(STATIC_ASSET_KEY, mark);
+  servedBodies.set(c.req.raw, response.body);
   return response;
+}
+
+/** Tells the pass that rewrote a request that the answer is a file, for `sendsStaticAssetBody`. */
+export function keepRewrittenAsset(c: Context, rewritten: Request): void {
+  const body = servedBodies.get(rewritten);
+  if (body !== undefined) {
+    c.set(REWRITTEN_ASSET_BODY_KEY, body);
+    servedBodies.set(c.req.raw, body);
+  }
 }
 
 /**
@@ -27,7 +41,10 @@ export function markStaticAsset(c: Context, response: Response): Response {
  */
 export function sendsStaticAssetBody(c: Context): boolean {
   const mark = c.get(STATIC_ASSET_KEY) as StaticAssetMark | undefined;
-  return mark !== undefined && [200, 206, 304].includes(c.res.status) && c.res.body === mark.body;
+  const body = mark
+    ? mark.body
+    : (c.get(REWRITTEN_ASSET_BODY_KEY) as ReadableStream | null | undefined);
+  return body !== undefined && [200, 206, 304].includes(c.res.status) && c.res.body === body;
 }
 
 /**

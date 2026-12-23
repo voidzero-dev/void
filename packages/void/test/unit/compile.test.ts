@@ -750,6 +750,21 @@ describe('default-target dev parity', () => {
     expect(code).not.toContain('const __fallbackRules =');
   });
 
+  it('keeps a header that middleware set before next() on a miss', async () => {
+    const app = evalCompiledApp(
+      compile({ nodeTarget: false, dev: false, managedDispatch: false, headerRules }),
+    );
+    app.use(async (c, next) => {
+      c.header('X-Request-Id', '1');
+      await next();
+    });
+    const env = { ASSETS: { fetch: async () => new Response(null, { status: 404 }) } };
+    const request = new Request('http://localhost/dashboard');
+    const response = await app.fetch(request, env, {} as ExecutionContext);
+    expect(response.status).toBe(404);
+    expect(response.headers.get('x-request-id')).toBe('1');
+  });
+
   // Only managed dispatch strips client-supplied X-Void-Original-URL on ingress;
   // every other target must not let clients spoof rewrite metadata.
   it('reads inbound X-Void-Original-URL only behind managed dispatch', async () => {
