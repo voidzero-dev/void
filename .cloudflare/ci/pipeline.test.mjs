@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path/posix';
 import { test } from 'node:test';
@@ -26,7 +26,7 @@ function pr(action = 'opened', fork = repository) {
   };
 }
 
-function harness({ tip = sha, fail, timeout } = {}) {
+function harness({ tip = sha, fail, timeout, replaySha, cached = false } = {}) {
   const steps = {};
   const checks = {};
   let disposed = false;
@@ -62,6 +62,7 @@ function harness({ tip = sha, fail, timeout } = {}) {
         await Promise.resolve();
         assert.ok(steps.unit, 'unit started before build finished');
       }
+      const failed = name === fail || (name === 'build' && fail === 'typecheck');
       const outputs = Object.fromEntries(
         Object.entries(options.outputs ?? {}).map(([key, path]) => [
           key,
@@ -73,37 +74,75 @@ function harness({ tip = sha, fail, timeout } = {}) {
           },
         ]),
       );
-      return { exitCode: name === fail ? 1 : 0, outputs };
+      if (name === 'build' && fail === 'build') {
+        outputs.built = null;
+      }
+      return {
+        exitCode: failed ? 1 : 0,
+        outputs,
+        cached: cached && !!options.cache,
+        logs: {
+          data:
+            name === 'unit'
+              ? 'VP_STATS: vp run: 0/8 cache hit (0%), 9/9 successful.'
+              : 'VP_STATS: vp run: 14/48 cache hit (29%, 14 remote), 49/49 successful.',
+        },
+      };
     },
   };
   return {
     steps,
     checks,
     disposed: () => disposed,
-    run: (payload, instanceId = id) => runCI({ instanceId, payload }, step, binding),
+    run: (payload, instanceId = id) => runCI({ instanceId, payload }, step, binding, replaySha),
   };
 }
 
-await test('manual baseline disables both caches and never writes a check', async () => {
+await test('manual runs default to cached reads, with an explicit uncached baseline', async () => {
   const ci = harness();
-  const result = await ci.run({ sha }, 'cf_manual');
+  const result = await ci.run({ sha, cache: false }, 'cf_manual');
   assert.equal(result.mode, 'off');
   assert.equal(ci.steps['fetch dependencies'].cache, false);
+  assert.equal(ci.steps.install.cache, false);
   assert.equal(ci.steps.build.env.VP_REMOTE_CACHE, 'off');
   assert.deepEqual(ci.checks, {});
-  assert.equal((await ci.run({ sha, cache: true }, 'cf_manual')).mode, 'read');
+  assert.equal((await ci.run({ sha }, 'cf_manual')).mode, 'read');
+  assert.equal(ci.steps['fetch dependencies'].cache, 'auto');
+  assert.equal(ci.steps.install.cache, true);
   await assert.rejects(ci.run(push, 'cf_manual'), /manual run/);
 });
 
-await test('main uploads only for the current tip and typecheck consumes the built workspace', async () => {
+await test('only an explicitly approved main replay can seed a manual benchmark', async () => {
+  const request = { sha, replayMain: true };
+  await assert.rejects(harness().run(request, 'cf_manual'), /replay/i);
+  const ci = harness({ replaySha: sha, cached: true });
+  await assert.rejects(ci.run({ ...request, sha: 'b'.repeat(40) }, 'cf_manual'), /replay/i);
+  assert.equal((await ci.run(request, 'cf_manual')).mode, 'read-write');
+  assert.deepEqual(ci.checks, {});
+  const warm = await ci.run({ sha }, 'cf_manual');
+  assert.equal(warm.mode, 'read');
+  assert.equal(warm.installCached, true);
+  assert.equal(warm.dependenciesCached, true);
+  assert.deepEqual(warm.tasks, {
+    build: { hits: 14, eligible: 48, remote: 14 },
+    core: { hits: 0, eligible: 8, remote: 0 },
+  });
+  assert.equal(ci.steps.build.cache, undefined);
+  assert.equal(ci.steps.unit.cache, undefined);
+  assert.equal((await ci.run(pr())).mode, 'read');
+});
+
+await test('main uploads only for the current tip and runs both checks in one runner', async () => {
   const ci = harness();
   await ci.run(push);
   assert.equal(ci.steps.checkout.env.SHA, sha);
   assert.equal(ci.steps['fetch dependencies'].cache, 'auto');
   assert.equal(ci.steps.unit.inputs[0].name, 'install');
   assert.equal(ci.steps.build.inputs[0].name, 'install');
-  assert.equal(ci.steps.typecheck.inputs[0].name, 'build');
-  for (const name of ['build', 'unit', 'typecheck']) {
+  assert.equal(ci.steps.typecheck, undefined);
+  assert.equal(ci.steps.build.outputs.repo, undefined);
+  assert.equal(ci.checks['Cloudflare CI / typecheck'], 'success');
+  for (const name of ['build', 'unit']) {
     assert.equal(ci.steps[name].env.VP_REMOTE_CACHE, 'read-write');
     assert.equal(ci.checks['Cloudflare CI / ' + name], 'success');
   }
@@ -166,11 +205,15 @@ await test('a build timeout skips typecheck, while unit finishes', async () => {
   assert.equal(ci.checks['Cloudflare CI / unit'], 'success');
 });
 
-await test('a bad install or a failed typecheck cannot leave a green workflow', async () => {
-  for (const fail of ['install', 'typecheck']) {
+await test('a combined runner still attributes failures to the correct check', async () => {
+  for (const fail of ['install', 'build', 'typecheck']) {
     const ci = harness({ fail });
     await assert.rejects(ci.run(pr()), /exited 1/);
-    assert.equal(ci.checks['Cloudflare CI / ' + (fail === 'install' ? 'build' : fail)], 'failure');
+    assert.equal(ci.checks['Cloudflare CI / build'], fail === 'typecheck' ? 'success' : 'failure');
+    assert.equal(
+      ci.checks['Cloudflare CI / typecheck'],
+      fail === 'typecheck' ? 'failure' : 'skipped',
+    );
   }
 });
 
@@ -188,6 +231,7 @@ await test(
     const bin = join(cwd, 'tools/node_modules/.bin');
     mkdirSync(bin, { recursive: true });
     mkdirSync(join(cwd, 'repo'));
+    mkdirSync(join(cwd, 'git'));
     const stub = (name, script) => {
       writeFileSync(join(bin, name), '#!/bin/sh\nset -eu\n' + script, { mode: 0o755 });
     };
@@ -204,7 +248,12 @@ REAPER=1 exec "$@"`,
       `
 case "$*" in
   "exec playwright install-deps chromium") touch ../browser-libs;;
-  *build:all) test -f ../browser-libs || exit 3;;
+  *build:all)
+    test -f ../browser-libs && test -d .git || exit 3
+    touch generated
+    echo 'vp run: 14/48 cache hit (29%, 14 remote), 49/49 successful.';;
+  check) test -f generated || exit 4; touch checked;;
+  *check:types) test -f checked && test -f ../built || exit 5; touch types-passed;;
   "test run --project unit --project unit-pglite --project cli-unit")
     test "$REAPER" = 1
     echo "FAIL supervisor.test.ts" >&2
@@ -226,6 +275,10 @@ esac`,
     };
     const build = run(ci.steps.build);
     assert.equal(build.status, 0, build.stderr);
+    assert.ok(existsSync(join(cwd, 'repo/types-passed')));
+    assert.match(build.stdout, /VP_STATS: vp run: 14\/48 cache hit/);
+    mkdirSync(join(cwd, 'git'));
+    rmSync(join(cwd, 'repo/.git'), { recursive: true });
     const unit = run(ci.steps.unit);
     assert.equal(unit.status, 7, unit.stderr);
     assert.match((unit.stdout + unit.stderr).slice(-900), /FAIL supervisor.test.ts/);

@@ -1,8 +1,10 @@
 # Void CI pilot
 
 The Worker runs the two Linux jobs from [ci.yml](../../.github/workflows/ci.yml) on
-`workflows/node` with four vCPUs. Build and unit run in parallel after installation.
-Typecheck consumes the built workspace, including generated playground types.
+`workflows/node` with four vCPUs. After installation one runner builds the
+workspace and typechecks it in place. A second runner builds core and runs
+unit tests in parallel. The first runner records when artifact validation
+passes so a typecheck failure still leaves the build check green.
 GitHub receives three advisory checks when both jobs settle. GitHub Actions still
 owns the required `done` check, Windows, browser integration, PostgreSQL, deployment
 and releases. Keep branch protection unchanged.
@@ -65,37 +67,52 @@ GitHub connection, grant and triggers, and for publishing any PR.
 
 ## Baseline and caching
 
-Before enabling GitHub delivery, trigger a manual run. Use the same full SHA as
-the GitHub Actions run. Set `instance_id` to the ID returned by the trigger.
+Before enabling GitHub delivery, use the same full SHA as a successful main
+push on GitHub Actions. For an uncached baseline, explicitly disable caching.
+Set `instance_id` to the ID returned by the trigger.
 
 ```sh
 sha=86cf879704bdc9248337f1ce1b87820dc01a1f73
-"$wrangler" workflows trigger void-ci-pilot "$(jq -nc --arg sha "$sha" '{sha}')"
+"$wrangler" workflows trigger void-ci-pilot "$(jq -nc --arg sha "$sha" '{sha,cache:false}')"
 "$wrangler" workflows instances describe void-ci-pilot "$instance_id" --json
 ```
 
-Manual runs never post checks. The default disables step caching, remote caching
-and Vite+ task caching. After a passing baseline repeat with
-`jq -nc --arg sha "$sha" '{sha,cache:true}'` as the payload generator. This enables
-`cache: "auto"` on the dependency fetch and read-only remote task caching.
+Manual runs never post checks. Pass just `{ "sha": "<full SHA>" }` for normal
+cached runs. The Workflow reports `dependenciesCached` for the pnpm fetch,
+`installCached` for the frozen install, and Vite+ task counts under `tasks.build`
+and `tasks.core`. A missing task summary is reported as `null`.
 
 - The four fetch inputs pin Node, pnpm and the dependency graph. The job caches
   the Node and pnpm binaries, pnpm store and registry metadata. The frozen offline
   install recreates all workspace links. Only that command uses `GITHUB_ACTIONS=true`
   to skip the root prepare hook's redundant core build. The jobs use the installed
   workspace `vp` and verify its version against the catalog.
-- Only a main push whose SHA still matches the public main tip uses
-  `VP_REMOTE_CACHE=read-write`. Superseded pushes and same-repository PRs use
-  `read`. The main dependency cache has a separate key. Leave `VP_REMOTE_CACHE_URL`
-  unset so the runner can supply the managed endpoint. The mode is a client setting.
-  Keep forks disabled and restrict manual access.
-- Each job gets its own complete workspace snapshot. Saving only root
-  `node_modules` loses package links. Only the dependency fetch is eligible for
-  step replay. Record snapshot transfer time separately when comparing builds.
+- The fetch uses `cache: "auto"`. The install caches the whole workspace, including
+  nested pnpm links, against the full source tree, tools and store. Each job
+  restores the current checkout's Git metadata separately. A source edit
+  invalidates the install but can reuse the dependency fetch.
+- Main, PR and manual dependency caches have separate keys. A main push whose SHA
+  still matches the public main tip uses `VP_REMOTE_CACHE=read-write`. Other runs
+  default to `read`. Leave `VP_REMOTE_CACHE_URL` unset for the managed endpoint.
+  Vite+ caches `build:all` and `build:core`. The two job runners always execute,
+  including artifact checks, typechecking and the unit test suite.
 - The build runner uses Playwright's `install-deps chromium` to install Linux
   libraries for the image playground's prerender. Miniflare downloads Chrome.
   Browser integration tests stay on Actions. Unit runs under `tini -s` so the
   container reaps orphaned processes during server shutdown tests.
+
+### Benchmark without GitHub delivery
+
+For a one-time cache seed, get approval and verify the exact SHA of a trusted
+main push independently. Deploy the manual-only config with a temporary
+`--var MAIN_REPLAY_SHA:"$sha"` and trigger with `{ "sha": "<full SHA>", "replayMain": true }`.
+The Worker rejects an unapproved replay. Immediately after the run, redeploy
+the same config without the variable and confirm it is absent. Never set the
+variable in the checked-in config. Keep forks disabled and API access restricted.
+
+Repeat the SHA with default read-only settings for the warm measurement. Use a
+different commit with the same lockfile and toolchain for the incremental run.
+Verify the cache flags and remote hit counts as well as the check results.
 
 ## Connect GitHub
 
@@ -126,12 +143,9 @@ and Vite+ task caching. After a passing baseline repeat with
   may run on a synthetic PR merge commit. Use main pushes for identical inputs.
   Measure build through typecheck and unit separately. Include shared setup once
   when computing wall time. Record queue time separately.
-- With a fresh Workflow, record the first cached main push, then rerun its SHA
-  manually with `cache: true`. Repeat that manual run to warm its separate
-  dependency cache. Use a small source edit for the incremental run. Record
-  `dependenciesCached`, `mode`, Vite+ hit counts, durations and artifact validation.
-  Confirm remote hits from a fresh workspace and inspect cache diagnostics.
-  A successful build alone does not prove remote caching worked.
+- Run the same SHA in a fresh workspace and check the Vite+ remote hit counts.
+  The main push and manual runs share Vite+ entries but use separate dependency
+  caches. Record shared setup time, both runner durations and cache modes.
 - Use an approved same-repo draft PR to verify all three checks. Add one
   deliberately failing unit assertion on that branch. Expect unit and the
   Workflow to fail, then revert and verify green. Reopen the PR to test delivery.

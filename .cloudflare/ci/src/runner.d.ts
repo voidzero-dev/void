@@ -11,7 +11,8 @@ export interface Options {
   env?: Record<string, string>;
   inputs?: Array<Snapshot>;
   outputs?: Record<string, string>;
-  cache?: 'auto' | false;
+  cache?: 'auto' | boolean;
+  allowFailure?: boolean;
 }
 
 declare module 'cloudflare:workers' {
@@ -23,8 +24,8 @@ declare module 'cloudflare:workers' {
     ): Promise<{
       exitCode: number;
       cached?: true;
-      // With allowFailure omitted, the runner rejects missing outputs.
-      outputs: Record<string, Snapshot>;
+      logs: { data: string; truncated: boolean };
+      outputs: Record<string, Snapshot> & { built?: Snapshot | null };
     }>;
   }
 }

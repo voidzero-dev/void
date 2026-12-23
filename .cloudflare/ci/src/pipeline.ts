@@ -8,7 +8,7 @@ type Delivery = {
   source: { repository: string; branch?: string };
 };
 export type Payload =
-  | { sha: string; cache?: boolean }
+  | { sha: string; cache?: boolean; replayMain?: boolean }
   | (Delivery & {
       type: 'github.repo.push';
       payload: { ref: string; after: string; deleted: boolean };
@@ -40,9 +40,14 @@ export interface Repository {
   >;
 }
 
-function target({ payload: event, instanceId }: WorkflowEvent<Payload>) {
+function target({ payload: event, instanceId }: WorkflowEvent<Payload>, mainReplaySha?: string) {
   if (!('type' in event)) {
-    return { sha: event.sha, cache: event.cache === true, kind: 'manual' };
+    // Only the deployer can pin an approved historical main push for a cache seed.
+    const replay = event.replayMain === true;
+    if (replay && (!mainReplaySha || event.sha !== mainReplaySha || event.cache === false)) {
+      throw new Error('No main replay authorized for this SHA');
+    }
+    return { sha: event.sha, cache: event.cache !== false, kind: 'manual', replay };
   }
   // API callers can supply arbitrary JSON. Restrict API access as well as checking
   // the delivery ID. Only an independently verified main tip can upload results.
@@ -103,6 +108,7 @@ cd repo
 // Runner errors keep only the last ~900 characters. Repeat the diagnostic
 // lines after long stack traces, preserving the original exit code.
 const inJob = `${inRepo}
+mv ../git .git
 export DEBIAN_FRONTEND=noninteractive
 run_check() {
   log=$(mktemp)
@@ -125,8 +131,21 @@ test "$(node -p "require('./node_modules/vite-plus/package.json').version")" = "
 vp --version
 `;
 
-export async function runCI(event: WorkflowEvent<Payload>, step: WorkflowStep, repo: Repository) {
-  const run = target(event);
+// Only retain the numeric Vite+ summary, never arbitrary runner logs.
+function cacheStats(log: string) {
+  const match = /VP_STATS:.*?(\d+)\/(\d+) cache hit \(\d+%(?:, (\d+) remote)?\)/.exec(log);
+  return match
+    ? { hits: Number(match[1]), eligible: Number(match[2]), remote: Number(match[3] ?? 0) }
+    : null;
+}
+
+export async function runCI(
+  event: WorkflowEvent<Payload>,
+  step: WorkflowStep,
+  repo: Repository,
+  mainReplaySha?: string,
+) {
+  const run = target(event, mainReplaySha);
   if (!run) {
     return { skipped: true };
   }
@@ -150,7 +169,15 @@ export async function runCI(event: WorkflowEvent<Payload>, step: WorkflowStep, r
       },
     );
     if (result.exitCode !== 0) {
-      throw new Error(`${name} exited ${result.exitCode}`);
+      // The combined command only creates this marker after artifact validation.
+      const typecheck = name === 'build' && result.outputs.built;
+      if (typecheck) {
+        checks.build = 'success';
+        checks.typecheck = 'failure';
+      }
+      throw new Error(
+        `${typecheck ? 'typecheck' : name} exited ${result.exitCode}\n${result.logs.data.slice(-850)}`,
+      );
     }
     return result;
   }
@@ -169,12 +196,14 @@ cd repo
 git fetch -q --no-tags --depth=1 "$REMOTE" "$SHA"
 git checkout -q --detach FETCH_HEAD
 test "$(git rev-parse HEAD)" = "$SHA"
+mv .git ../git
 ${kind === 'push' ? 'git ls-remote --exit-code "$REMOTE" refs/heads/main > ../main' : ''}`,
       env: { REMOTE: `https://github.com/${repository}.git`, SHA: sha },
-      outputs: kind === 'push' ? { repo: 'repo', main: 'main' } : { repo: 'repo' },
+      outputs: { repo: 'repo', git: 'git', ...(kind === 'push' ? { main: 'main' } : {}) },
     });
     const trusted = kind === 'push' && (await checkout.outputs.main.text()).startsWith(sha + '\t');
-    const mode = !cache ? 'off' : trusted ? 'read-write' : 'read';
+    const mode = !cache ? 'off' : trusted || run.replay ? 'read-write' : 'read';
+    const scope = { CACHE_SCOPE: trusted ? 'main' : kind === 'manual' ? 'manual' : 'pr' };
     const source = checkout.outputs.repo;
     const deps = await runner('fetch dependencies', {
       command: fetchDependencies,
@@ -183,22 +212,30 @@ ${kind === 'push' ? 'git ls-remote --exit-code "$REMOTE" refs/heads/main > ../ma
           source.file(file),
         ),
       ),
-      env: { CACHE_SCOPE: trusted ? 'main' : 'untrusted' },
+      env: scope,
       cache: cache ? 'auto' : false,
       outputs: { tools: 'tools', store: 'store' },
     });
     const { tools, store } = deps.outputs;
     const workspace = await runner('install', {
       command: install,
+      // The output contains source. Reuse it only for identical input trees.
+      cache,
+      env: scope,
       inputs: [source, tools, store],
       outputs: { repo: 'repo' },
     });
 
-    // Keep the entire workspace, including nested pnpm links and generated files.
-    // Only typecheck needs the output of the build. Unit tests use a clean copy.
-    const inputs = [workspace.outputs.repo, tools];
+    // Git's index and reflogs change on every fetch. Restore them after install
+    // so both jobs get the exact revision without invalidating the install cache.
+    const inputs = [workspace.outputs.repo, tools, checkout.outputs.git];
     const env = { VP_REMOTE_CACHE: mode };
+    const buildFlag = cache ? '--cache' : '--no-cache';
     const cacheFlag = cache ? '' : '--no-cache ';
+    const tasks = { build: null, core: null } as Record<
+      'build' | 'core',
+      ReturnType<typeof cacheStats>
+    >;
     async function build() {
       const built = await runner('build', {
         inputs,
@@ -207,24 +244,23 @@ ${kind === 'push' ? 'git ls-remote --exit-code "$REMOTE" refs/heads/main > ../ma
         // Node image also needs Chrome's shared libraries.
         command: `${inJob}
 vp exec playwright install-deps chromium
-run_check vp run ${cache ? '--cache' : '--no-cache'} build:all
+run_check vp run ${buildFlag} build:all
+summary=$(grep 'vp run:' "$log" | tail -1)
 run_check vp run ${cacheFlag}build:docs
-run_check node test/check-playground-build-artifacts.mjs`,
-        outputs: { repo: 'repo' },
-      });
-      checks.build = 'success';
-      checks.typecheck = 'failure';
-      await runner('typecheck', {
-        inputs: [built.outputs.repo, tools],
-        env,
-        command: `${inJob}
+run_check node test/check-playground-build-artifacts.mjs
+echo ok > ../built
 run_check vp check
-run_check vp run ${cacheFlag}check:types`,
+run_check vp run ${cacheFlag}check:types
+echo "VP_STATS: $summary"`,
+        allowFailure: true,
+        outputs: { built: 'built' },
       });
+      tasks.build = cacheStats(built.logs.data);
+      checks.build = 'success';
       checks.typecheck = 'success';
     }
     async function unit() {
-      await runner('unit', {
+      const tested = await runner('unit', {
         inputs,
         env,
         // The server-supervisor tests intentionally orphan child processes.
@@ -232,9 +268,12 @@ run_check vp run ${cacheFlag}check:types`,
         command: `${inJob}
 apt-get update -qq
 apt-get install -y --no-install-recommends tini
-run_check vp run ${cacheFlag}build:core
-run_check tini -s -- vp test run --project unit --project unit-pglite --project cli-unit`,
+run_check vp run ${buildFlag} build:core
+summary=$(grep 'vp run:' "$log" | tail -1)
+run_check tini -s -- vp test run --project unit --project unit-pglite --project cli-unit
+echo "VP_STATS: $summary"`,
       });
+      tasks.core = cacheStats(tested.logs.data);
       checks.unit = 'success';
     }
 
@@ -244,7 +283,14 @@ run_check tini -s -- vp test run --project unit --project unit-pglite --project 
         throw result.reason;
       }
     }
-    return { sha, mode, dependenciesCached: deps.cached === true, checks };
+    return {
+      sha,
+      mode,
+      dependenciesCached: deps.cached === true,
+      installCached: workspace.cached === true,
+      tasks,
+      checks,
+    };
   } finally {
     if (kind !== 'manual') {
       await step.do('report checks', async () => {
