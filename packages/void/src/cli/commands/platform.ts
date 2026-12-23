@@ -138,6 +138,12 @@ const upgradeOptions = {
     description:
       'minimal keeps request URLs, console and exception messages out of runtime logs; omission keeps the saved setting',
   },
+  bindings: {
+    type: 'string',
+    value: '<file>',
+    description:
+      'Replace the approved project binding catalog from a JSON file. Use [] to remove all resources.',
+  },
   outbound: {
     type: 'string',
     choices: ['on', 'off'],

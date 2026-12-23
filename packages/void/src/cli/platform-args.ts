@@ -66,6 +66,8 @@ export type PlatformArgs =
       dashboardUrl?: string;
       /** upgrade only: omitted keeps the recorded value; `full` clears it. */
       runtimeLogs?: PlatformRuntimeLogsChoice;
+      /** Upgrade only. Omit the file to retain the approved binding targets. */
+      bindings?: string;
       /** upgrade only: omitted keeps the recorded outbound network policy. */
       outbound?: 'on' | 'off';
       /** upgrade only: replaces the operator's outbound deny list and turns the policy on. */
@@ -187,6 +189,7 @@ function toInstalledLifecycleArgs(
   const string = (name: string) => input.values[name] as string | undefined;
   const flag = (name: string) => input.values[name] === true;
   const selector = (input.args.id as string | undefined) ?? '';
+  const bindings = string('bindings');
   const outbound = string('outbound') as 'on' | 'off' | undefined;
   const outboundDenyInput = string('outbound-deny');
   // An empty list clears the operator's entries; the platform's own hostnames stay denied.
@@ -215,6 +218,7 @@ function toInstalledLifecycleArgs(
       : {}),
     ...platformFeatureArgs(input),
     ...(runtimeLogs !== undefined ? { runtimeLogs } : {}),
+    ...(bindings !== undefined ? { bindings } : {}),
     ...(outbound !== undefined ? { outbound } : {}),
     ...(outboundDeny !== undefined ? { outboundDeny } : {}),
     ...(storageLocation !== undefined

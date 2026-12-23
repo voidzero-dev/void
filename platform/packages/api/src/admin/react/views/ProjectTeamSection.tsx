@@ -11,8 +11,8 @@ import {
 } from '@astryxdesign/core/Table';
 import { useMemo, useState } from 'react';
 import type { ProjectMemberRole } from '../../../types.ts';
-import { AdminUserTypeahead } from './AdminUserTypeahead.tsx';
-import type { AdminUserSuggestion } from './AdminUserTypeahead.tsx';
+import { AdminEntityTypeahead } from './AdminEntityTypeahead.tsx';
+import type { AdminEntitySuggestion } from './AdminEntityTypeahead.tsx';
 import { formatDateTime } from './format.ts';
 import { FormSelector } from './FormControls.tsx';
 import { PageStack } from './PageStack.tsx';
@@ -49,7 +49,7 @@ export function ProjectTeamSection({
   invitations: ReadonlyArray<PendingInvitation>;
   tz?: string;
 }) {
-  const [selected, setSelected] = useState<AdminUserSuggestion | null>(null);
+  const [selected, setSelected] = useState<AdminEntitySuggestion | null>(null);
   const excluded = useMemo(
     () => new Set([...(owner ? [owner.id] : []), ...members.map(({ user }) => user.id)]),
     [owner, members],
@@ -141,11 +141,11 @@ export function ProjectTeamSection({
           method="post"
           action={`/admin/projects/${projectId}/team/add`}
         >
-          <AdminUserTypeahead
+          <AdminEntityTypeahead
             label="Search registered users"
             selected={selected}
             onChange={setSelected}
-            excludedUserIds={excluded}
+            excludedIds={excluded}
           />
           <input type="hidden" name="userId" value={selected?.id ?? ''} />
           <FormSelector
