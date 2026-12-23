@@ -232,6 +232,10 @@ async function checkpointProjectReconciliation(
     const values: Partial<typeof projectZeroTrust.$inferInsert> = {
       desired_protected: desired,
       managed_oauth: managedOAuth,
+      // Committed before any Access write; cleared once the project application is confirmed.
+      ...(desired && (managedOAuth || existing?.protected_application_platform_hostnames?.length)
+        ? { protected_application_platform_pending: true }
+        : {}),
       status: 'reconciling',
       last_error: null,
       ...(existing?.desired_protected !== desired ? { routing_cursor: null } : {}),
@@ -295,13 +299,9 @@ async function reconcilePublicProjectLocked(
   }
   if (
     current.protected_application_platform_hostnames?.length ||
-    current.protected_application_platform_pending ||
-    (current.managed_oauth &&
-      current.protected_application_name &&
-      !current.protected_application_id)
+    current.protected_application_platform_pending
   ) {
-    // The bypass needs the platform hostnames the Managed OAuth application may hold: confirmed,
-    // pending after a lost response, or an interrupted create (a name without an id).
+    // The bypass needs the platform hostnames the Managed OAuth application holds or may hold.
     await client.deleteApplication(
       current.protected_application_id,
       current.protected_application_name,
@@ -440,12 +440,6 @@ async function reconcileProjectZeroTrustLocked(
     if (destinations.custom.length > 0 || platformHostnames.length > 0) {
       if (!row.protected_application_name) {
         throw new Error('The project protected application checkpoint is missing.');
-      }
-      if (platformHostnames.length > 0) {
-        // Lets going public release the hostnames after a lost response; routing ignores it.
-        await updateProjectState(lockedDb, projectId, {
-          protected_application_platform_pending: true,
-        });
       }
       protectedApplication = await client.ensureApplication(
         {

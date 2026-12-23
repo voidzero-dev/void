@@ -496,14 +496,94 @@ describe('project Zero Trust reconciliation', () => {
     await expect(
       setProjectZeroTrustManagedOAuth(bindings, env.db, project.id, true),
     ).rejects.toThrow();
-    // A deploy now must publish the last confirmed audiences, not the unconfirmed write.
-    await expect(resolveProjectZeroTrustRouting(env.db, project.id)).resolves.toEqual(confirmed);
+    expect(confirmed).not.toBeNull();
+    // Cloudflare may already require the new audience, so a deploy must wait.
+    await expect(resolveProjectZeroTrustRouting(env.db, project.id)).rejects.toThrow(
+      'still reconciling',
+    );
 
     const madePublic = await setProjectZeroTrustProtection(bindings, env.db, project.id, false);
     expect(madePublic.row).toMatchObject({ effective_protected: false, status: 'ready' });
     expect([...cloudflare.applications.values()].filter((app) => app.domain === hostname)).toEqual([
       expect.objectContaining({ id: madePublic.row.bypass_application_id }),
     ]);
+  });
+
+  it('blocks routing after disabling Managed OAuth lost its response', async () => {
+    const owner = await createTestUser(env.db, 'zero-trust-oauth-lost-disable-owner');
+    const cloudflare = accessApi();
+    let dropResponse = false;
+    vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
+      const response = await cloudflare.fetcher(input, init);
+      if (dropResponse && init?.method === 'DELETE') {
+        dropResponse = false;
+        throw new Error('connection reset');
+      }
+      return response;
+    });
+    const bindings = platformBindings();
+    await configurePlatformZeroTrust(bindings, env.db, PROTECTED_CONFIGURATION);
+    const project = await createTestProject(env.db, owner.id, 'zero-trust-oauth-lost-disable');
+    await initializeNewProjectZeroTrust(bindings, env.db, project.id);
+    await setProjectZeroTrustManagedOAuth(bindings, env.db, project.id, true);
+    dropResponse = true;
+    await expect(
+      setProjectZeroTrustManagedOAuth(bindings, env.db, project.id, false),
+    ).rejects.toThrow();
+    await expect(resolveProjectZeroTrustRouting(env.db, project.id)).rejects.toThrow(
+      'still reconciling',
+    );
+    await expect(
+      setProjectZeroTrustManagedOAuth(bindings, env.db, project.id, false),
+    ).resolves.toMatchObject({ status: 'ready', protected_application_platform_pending: false });
+    const routing = await resolveProjectZeroTrustRouting(env.db, project.id);
+    expect(routing?.audiences.map((entry) => entry.hostname)).toEqual(['*.apps.example.com']);
+  });
+
+  it('recovers a public custom-domain bypass whose create response was lost without deleting it', async () => {
+    const owner = await createTestUser(env.db, 'zero-trust-oauth-public-lost-owner');
+    const cloudflare = accessApi();
+    let dropResponse = false;
+    vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
+      const response = await cloudflare.fetcher(input, init);
+      if (
+        dropResponse &&
+        init?.method === 'POST' &&
+        String(init.body).includes('public-lost.example.com')
+      ) {
+        dropResponse = false;
+        throw new Error('connection reset');
+      }
+      return response;
+    });
+    const bindings = platformBindings();
+    await configurePlatformZeroTrust(bindings, env.db, {
+      ...PROTECTED_CONFIGURATION,
+      managePublicCustomDomains: true,
+    });
+    const project = await createTestProject(env.db, owner.id, 'zero-trust-oauth-public-lost');
+    await initializeNewProjectZeroTrust(bindings, env.db, project.id);
+    await setProjectZeroTrustProtection(bindings, env.db, project.id, false);
+    await setProjectZeroTrustManagedOAuth(bindings, env.db, project.id, true);
+    await env.db.insert(domains).values({
+      id: 'domain-oauth-public-lost',
+      project_id: project.id,
+      hostname: 'public-lost.example.com',
+      cf_hostname_id: 'cf-domain-oauth-public-lost',
+      status: 'active',
+    });
+    await env.ROUTING.put('domain:public-lost.example.com', JSON.stringify({ worker: 'test' }));
+    dropResponse = true;
+    await expect(reconcileProjectZeroTrustDomains(bindings, env.db, project.id)).rejects.toThrow();
+    const [created] = [...cloudflare.applications.values()].filter(
+      (app) => app.domain === 'public-lost.example.com',
+    );
+    expect(created).toBeDefined();
+
+    cloudflare.fetcher.mockClear();
+    const recovered = await reconcileProjectZeroTrustDomains(bindings, env.db, project.id);
+    expect(recovered).toMatchObject({ status: 'ready', protected_application_id: created.id });
+    expect(cloudflare.fetcher.mock.calls.some(([, init]) => init?.method === 'DELETE')).toBe(false);
   });
 
   it('goes public again after protecting a Managed OAuth project lost its create response', async () => {
