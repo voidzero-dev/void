@@ -21,6 +21,8 @@ wrangler=../../packages/void/node_modules/.bin/wrangler
 node registration.mjs
 mkdir -p .wrangler
 jq 'del(.unsafe, ."$schema") | .main = "../src/index.ts"' wrangler.json > .wrangler/bootstrap.json
+jq 'del(.workflows)' .wrangler/bootstrap.json > .wrangler/script-only.json
+"$wrangler" deploy --dry-run --config .wrangler/script-only.json
 "$wrangler" deploy --dry-run --config .wrangler/bootstrap.json
 "$wrangler" deploy --dry-run --config wrangler.json
 ```
@@ -37,8 +39,10 @@ CI team has approved this repository and verified **both** `managed-ci` and
 approval for the pilot costs and deployment. Obtain separate approval for the
 GitHub connection, grant and triggers, and for publishing any PR.
 
-1. Run `"$wrangler" whoami` and sign in with `"$wrangler" login` if needed. Select
-   the approved account with `CLOUDFLARE_ACCOUNT_ID`. Use an operator with Workers
+1. Select the approved account with `CLOUDFLARE_ACCOUNT_ID`. For a separate login,
+   run `"$wrangler" auth create void-ci-pilot` once, then
+   `export CLOUDFLARE_AUTH_PROFILE=void-ci-pilot` in the operator shell. Check
+   `"$wrangler" whoami --account "$CLOUDFLARE_ACCOUNT_ID"`. Use an operator with Workers
    edit and Workflow management access. Only trusted operators should be able to
    create Workflow instances. API callers control their payloads and can choose
    instance IDs. The Workflow cannot inspect the authoritative trigger inside `run`.
@@ -47,15 +51,17 @@ GitHub connection, grant and triggers, and for publishing any PR.
    Keep credentials, OAuth codes and state out of the checkout, runner variables,
    command history and logs. Verify that the Worker and Workflow names are unused.
    Stop on any collision.
-3. Deploy the bootstrap configuration with `"$wrangler" deploy --config .wrangler/bootstrap.json`.
-   This creates the script without the SCM binding so a grant can reference it.
-4. Wrangler initially creates an ordinary Workflow. Its type is immutable. Inspect
-   `GET /workflows/void-ci-pilot` and verify it is the new, unused Workflow for this
-   script. If already type `ci`, skip replacement. Otherwise, with explicit approval
-   to replace **only that empty Workflow**, send `DELETE /workflows/void-ci-pilot`
-   followed by `PUT /workflows/void-ci-pilot` with the body from
-   `node registration.mjs | jq .workflow`. Verify type `ci` and wait about a minute.
-   Subsequent deploys preserve the type. Never repeat the deletion on upgrades.
+3. Upload the script with `"$wrangler" deploy --config .wrangler/script-only.json`.
+   Omitting the Workflow binding on this first upload prevents Wrangler from
+   creating an ordinary Workflow with an immutable type. The script has no
+   public endpoint, GitHub binding or automatic trigger.
+4. Confirm `GET /workflows/void-ci-pilot` still returns Workflow not found. Send
+   `PUT /workflows/void-ci-pilot` with the body from `node registration.mjs | jq .workflow`.
+   Read it back and verify type `ci`, script `void-ci-pilot` and class `CI`. Check
+   `GET /workflows/void-ci-pilot/versions` for a version before starting a run.
+   For later manual-only revisions use `"$wrangler" deploy --config .wrangler/bootstrap.json`.
+   This preserves the Workflow type and run history. Leave the SCM binding out
+   until the repository grant is approved.
 
 ## Baseline and caching
 
@@ -63,7 +69,7 @@ Before enabling GitHub delivery, trigger a manual run. Use the same full SHA as
 the GitHub Actions run. Set `instance_id` to the ID returned by the trigger.
 
 ```sh
-sha=5c22df77e7a4965e4e0f8c71d8e43647d78a852c
+sha=86cf879704bdc9248337f1ce1b87820dc01a1f73
 "$wrangler" workflows trigger void-ci-pilot "$(jq -nc --arg sha "$sha" '{sha}')"
 "$wrangler" workflows instances describe void-ci-pilot "$instance_id" --json
 ```
@@ -86,6 +92,10 @@ and Vite+ task caching. After a passing baseline repeat with
 - Each job gets its own complete workspace snapshot. Saving only root
   `node_modules` loses package links. Only the dependency fetch is eligible for
   step replay. Record snapshot transfer time separately when comparing builds.
+- The build runner uses Playwright's `install-deps chromium` to install Linux
+  libraries for the image playground's prerender. Miniflare downloads Chrome.
+  Browser integration tests stay on Actions. Unit runs under `tini -s` so the
+  container reaps orphaned processes during server shutdown tests.
 
 ## Connect GitHub
 

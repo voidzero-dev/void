@@ -1,4 +1,8 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path/posix';
 import { test } from 'node:test';
 import { registration } from './registration.mjs';
 import { runCI } from './src/pipeline.ts';
@@ -169,3 +173,61 @@ await test('a bad install or a failed typecheck cannot leave a green workflow', 
     assert.equal(ci.checks['Cloudflare CI / ' + (fail === 'install' ? 'build' : fail)], 'failure');
   }
 });
+
+// Exercise the actual runner shell, without installing packages on the host.
+await test(
+  'Linux jobs prepare Chromium and reap orphan processes before running checks',
+  {
+    skip: process.platform === 'win32',
+  },
+  async (t) => {
+    const cwd = mkdtempSync(join(tmpdir(), 'void-ci-runner-'));
+    t.after(() => {
+      rmSync(cwd, { recursive: true, force: true });
+    });
+    const bin = join(cwd, 'tools/node_modules/.bin');
+    mkdirSync(bin, { recursive: true });
+    mkdirSync(join(cwd, 'repo'));
+    const stub = (name, script) => {
+      writeFileSync(join(bin, name), '#!/bin/sh\nset -eu\n' + script, { mode: 0o755 });
+    };
+    stub('apt-get', 'case "$*" in *install*tini*) touch ../has-tini;; esac');
+    stub(
+      'tini',
+      `
+test -f ../has-tini && test "$1" = -s && test "$2" = -- || exit 2
+shift 2
+REAPER=1 exec "$@"`,
+    );
+    stub(
+      'vp',
+      `
+case "$*" in
+  "exec playwright install-deps chromium") touch ../browser-libs;;
+  *build:all) test -f ../browser-libs || exit 3;;
+  "test run --project unit --project unit-pglite --project cli-unit")
+    test "$REAPER" = 1
+    echo "FAIL supervisor.test.ts" >&2
+    printf '%1500s\\n' 'stack trace' >&2
+    exit 7;;
+esac`,
+    );
+    stub('node', 'test "$1" = test/check-playground-build-artifacts.mjs');
+
+    const ci = harness();
+    await ci.run(push);
+    const run = (job) => {
+      const { status, stdout, stderr } = spawnSync('/bin/sh', ['-c', job.command], {
+        cwd,
+        env: { ...job.env, PATH: '/usr/bin:/bin' },
+        encoding: 'utf8',
+      });
+      return { status, stdout, stderr };
+    };
+    const build = run(ci.steps.build);
+    assert.equal(build.status, 0, build.stderr);
+    const unit = run(ci.steps.unit);
+    assert.equal(unit.status, 7, unit.stderr);
+    assert.match((unit.stdout + unit.stderr).slice(-900), /FAIL supervisor.test.ts/);
+  },
+);

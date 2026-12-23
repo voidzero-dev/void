@@ -100,6 +100,22 @@ export PATH="$PWD/tools/node_modules/.bin:$PWD/repo/node_modules/.bin:$PATH"
 cd repo
 `;
 
+// Runner errors keep only the last ~900 characters. Repeat the diagnostic
+// lines after long stack traces, preserving the original exit code.
+const inJob = `${inRepo}
+export DEBIAN_FRONTEND=noninteractive
+run_check() {
+  log=$(mktemp)
+  code=0
+  "$@" >"$log" 2>&1 || code=$?
+  cat "$log"
+  if [ "$code" -ne 0 ]; then
+    grep -iE 'FAIL |error:|failed to |prerender .*failed|not found|cannot ' "$log" | cut -c1-260 | tail -c 850
+    exit "$code"
+  fi
+}
+`;
+
 // The root prepare hook otherwise builds core before the explicit CI builds.
 // Scope the existing CI switch to installation only.
 const install = `${inRepo}
@@ -187,10 +203,13 @@ ${kind === 'push' ? 'git ls-remote --exit-code "$REMOTE" refs/heads/main > ../ma
       const built = await runner('build', {
         inputs,
         env,
-        command: `${inRepo}
-vp run ${cache ? '--cache' : '--no-cache'} build:all
-vp run ${cacheFlag}build:docs
-node test/check-playground-build-artifacts.mjs`,
+        // Miniflare downloads Chrome for the image-gen prerender. The managed
+        // Node image also needs Chrome's shared libraries.
+        command: `${inJob}
+vp exec playwright install-deps chromium
+run_check vp run ${cache ? '--cache' : '--no-cache'} build:all
+run_check vp run ${cacheFlag}build:docs
+run_check node test/check-playground-build-artifacts.mjs`,
         outputs: { repo: 'repo' },
       });
       checks.build = 'success';
@@ -198,9 +217,9 @@ node test/check-playground-build-artifacts.mjs`,
       await runner('typecheck', {
         inputs: [built.outputs.repo, tools],
         env,
-        command: `${inRepo}
-vp check
-vp run ${cacheFlag}check:types`,
+        command: `${inJob}
+run_check vp check
+run_check vp run ${cacheFlag}check:types`,
       });
       checks.typecheck = 'success';
     }
@@ -208,9 +227,13 @@ vp run ${cacheFlag}check:types`,
       await runner('unit', {
         inputs,
         env,
-        command: `${inRepo}
-vp run ${cacheFlag}build:core
-vp test run --project unit --project unit-pglite --project cli-unit`,
+        // The server-supervisor tests intentionally orphan child processes.
+        // Register tini as their subreaper even when it isn't PID 1.
+        command: `${inJob}
+apt-get update -qq
+apt-get install -y --no-install-recommends tini
+run_check vp run ${cacheFlag}build:core
+run_check tini -s -- vp test run --project unit --project unit-pglite --project cli-unit`,
       });
       checks.unit = 'success';
     }
