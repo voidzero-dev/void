@@ -7,7 +7,16 @@ import type { ResolvedConfig } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { voidPlugin } from '../../src/index.ts';
 
-vi.mock('../../src/plugin-cloudflare.ts', () => import('../helpers/cloudflare-vite-plugin.ts'));
+// Like the Cloudflare plugin, this sends the client files to a folder of its own.
+vi.mock('../../src/plugin-cloudflare.ts', () => ({
+  cloudflare: () => [
+    {
+      name: 'mock:cloudflare',
+      configEnvironment: (name: string) =>
+        name === 'client' ? { build: { outDir: 'dist/client' } } : undefined,
+    },
+  ],
+}));
 
 const MESSAGE = 'set `vite: { configFile: false }` in your VitePress config';
 const roots: Array<string> = [];
@@ -28,13 +37,15 @@ type Site = {
   /** Set in the VitePress config, as `outDir` and `vite.publicDir`. */
   outDir?: string;
   sitePublicDir?: string;
+  /** Whether this is the build of the server files, the only one in MPA mode. */
+  ssr?: boolean;
 };
 
 /** Resolves a project's Vite config as VitePress 2 does: its plugin adds the site's config. */
 async function resolveInVitePress(
   command: 'build' | 'serve',
   config: Record<string, unknown>,
-  { dependencies = {}, publicDir, outDir = '.vitepress/dist', sitePublicDir }: Site = {},
+  { dependencies = {}, publicDir, outDir = '.vitepress/dist', sitePublicDir, ssr }: Site = {},
 ): Promise<ResolvedConfig> {
   const root = await mkdtemp(join(tmpdir(), 'void-vitepress-guard-'));
   roots.push(root);
@@ -49,64 +60,88 @@ async function resolveInVitePress(
     await writeFile(join(root, name), content);
   }
   vi.spyOn(process, 'cwd').mockReturnValue(root);
-  const siteConfig = {
-    vitepress: { srcDir: root, outDir: join(root, outDir) },
-    ...(sitePublicDir && { publicDir: sitePublicDir }),
+  const vitepress = {
+    srcDir: root,
+    outDir: join(root, outDir),
+    tempDir: join(root, '.vitepress/.temp'),
   };
+  const siteConfig = { vitepress, ...(sitePublicDir && { publicDir: sitePublicDir }) };
   return resolveConfig(
     {
       root,
       configFile: false,
       logLevel: 'silent',
       publicDir,
+      ...(command === 'build' && {
+        build: { ssr, outDir: ssr ? vitepress.tempDir : vitepress.outDir },
+      }),
       plugins: [voidPlugin(), { name: 'vitepress', config: () => siteConfig }],
     },
     command,
   );
 }
 
-const worksInDev: Array<[string, Record<string, unknown>, Record<string, string>]> = [
-  ['an app with a Node target', { target: 'node' }, {}],
-  ['a framework with its own adapter', {}, { astro: '*' }],
-];
+/** Runs the check as VitePress 1 does. Its Vite 5 leaves `environments` as the plugins wrote it. */
+async function checkInVitePress1(...args: Parameters<typeof resolveInVitePress>): Promise<void> {
+  const resolved = await resolveInVitePress(...args);
+  const guard = resolved.plugins.find(({ name }) => name === 'void:vitepress-guard')!;
+  const { handler } = guard.configResolved as { handler: (config: unknown) => void };
+  handler({ ...resolved, environments: { client: {}, ssr: {} } });
+}
+
+const APP = {};
+const EXISTING_WORKER = { cloudflare: { main: 'worker.ts' } };
+const NODE = { target: 'node' };
+const ASTRO = { dependencies: { astro: '*' } };
 
 describe('voidPlugin() inside VitePress', () => {
   it.each([
-    ['a Void app', {}, {}],
-    ['an existing Worker', { cloudflare: { main: 'worker.ts' } }, {}],
-    ['a framework that Void builds', {}, { vinext: '^0.0.5', react: '^19.0.0' }],
+    ['a Void app', APP, {}],
+    ['an existing Worker', EXISTING_WORKER, {}],
+    ['a framework that Void builds', APP, { vinext: '^0.0.5', react: '^19.0.0' }],
   ])('stops the build and the dev server for %s', async (_, config, dependencies) => {
     await expect(resolveInVitePress('build', config, { dependencies })).rejects.toThrow(MESSAGE);
     await expect(resolveInVitePress('serve', config, { dependencies })).rejects.toThrow(MESSAGE);
   });
 
+  it.each([
+    ['a Void app', APP],
+    ['an existing Worker', EXISTING_WORKER],
+  ])("lets VitePress 2's MPA mode build for %s", async (_, config) => {
+    await expect(resolveInVitePress('build', config, { ssr: true })).resolves.toBeDefined();
+    await expect(checkInVitePress1('build', config, { ssr: true })).rejects.toThrow(MESSAGE);
+  });
+
   it('stops only the build for an app with a Node target', async () => {
-    await expect(resolveInVitePress('build', { target: 'node' })).rejects.toThrow(MESSAGE);
-    await expect(resolveInVitePress('serve', { target: 'node' })).resolves.toBeDefined();
+    await expect(resolveInVitePress('build', NODE)).rejects.toThrow(MESSAGE);
+    await expect(resolveInVitePress('build', NODE, { ssr: true })).rejects.toThrow(MESSAGE);
+    await expect(resolveInVitePress('serve', NODE)).resolves.toBeDefined();
   });
 
   it.each(['@sveltejs/kit', 'nuxt', '@analogjs/platform', 'astro'])(
     'stops nothing for %s, which has its own adapter',
     async (framework) => {
-      const dependencies = { [framework]: '*' };
-      await expect(resolveInVitePress('build', {}, { dependencies })).resolves.toBeDefined();
-      await expect(resolveInVitePress('serve', {}, { dependencies })).resolves.toBeDefined();
+      const site = { dependencies: { [framework]: '*' } };
+      await expect(resolveInVitePress('build', APP, site)).resolves.toBeDefined();
+      await expect(resolveInVitePress('serve', APP, site)).resolves.toBeDefined();
     },
   );
 
-  it.each(worksInDev)("stops VitePress 1's dev server for %s", async (_, config, dependencies) => {
-    const resolved = await resolveInVitePress('serve', config, { dependencies });
-    const guard = resolved.plugins.find(({ name }) => name === 'void:vitepress-guard')!;
-    const { handler } = guard.configResolved as { handler: (config: ResolvedConfig) => void };
-    // VitePress 1 runs Vite 5, which has no client environment.
-    expect(() => handler({ ...resolved, environments: {} })).toThrow(MESSAGE);
+  it("stops VitePress 1, except for a framework's build", async () => {
+    await expect(checkInVitePress1('build', NODE)).rejects.toThrow(MESSAGE);
+    await expect(checkInVitePress1('serve', NODE)).rejects.toThrow(MESSAGE);
+    await expect(checkInVitePress1('build', APP, ASTRO)).resolves.toBeUndefined();
+    await expect(checkInVitePress1('serve', APP, ASTRO)).rejects.toThrow(MESSAGE);
   });
 
-  it.each(worksInDev)(
+  it.each([
+    ['an app with a Node target', NODE, {}],
+    ['a framework with its own adapter', APP, ASTRO],
+  ])(
     "keeps the site's public files for %s when publicDir is VitePress's output",
-    async (_, config, dependencies) => {
+    async (_, config, framework) => {
       const publicDir = async (site: Site) => {
-        const resolved = await resolveInVitePress('serve', config, { dependencies, ...site });
+        const resolved = await resolveInVitePress('serve', config, { ...framework, ...site });
         return resolved.publicDir && toSlash(relative(resolved.root, resolved.publicDir));
       };
 

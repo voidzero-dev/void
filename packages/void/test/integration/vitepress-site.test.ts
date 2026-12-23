@@ -128,7 +128,7 @@ export default defineConfig({
     expect(await missing.text()).toContain('<title>404 | VitePress</title>');
   });
 
-  // The next two load the guide's `publicDir` into VitePress, where Void's plugins do no harm.
+  // The next three load the guide's `publicDir` into VitePress, where Void's plugins do no harm.
   it("keeps the site's files in VitePress's dev server with a Node target", async () => {
     const root = await siteFixture({
       '.vitepress/dist/about.html': 'A page from the last build',
@@ -148,10 +148,19 @@ export default defineConfig({ target: 'node' });
     expect(await (await fetch(`${base}/api/hello`)).json()).toEqual({ message: 'Hello from Void' });
   });
 
-  it("keeps the site's files in the build beside a framework with its own adapter", async () => {
-    const root = await siteFixture({
-      'package.json': JSON.stringify({ type: 'module', dependencies: { astro: '*' } }),
-    });
+  it.each([
+    [
+      'the build beside a framework with its own adapter',
+      { 'package.json': JSON.stringify({ type: 'module', dependencies: { astro: '*' } }) },
+      [expect.stringMatching(/^assets\/app\..+\.js$/)],
+    ],
+    [
+      "a build in VitePress's MPA mode",
+      { '.vitepress/config.ts': 'export default { mpa: true };' },
+      [],
+    ],
+  ])("keeps the site's files in %s", async (_, project, scripts) => {
+    const root = await siteFixture(project);
     await execFileAsync(process.execPath, [VITEPRESS, 'build'], { cwd: root, stdio: 'pipe' });
 
     const files = await readdir(join(root, '.vitepress/dist'), { recursive: true });
@@ -159,8 +168,8 @@ export default defineConfig({ target: 'node' });
       expect.arrayContaining([
         'about.html',
         'logo.svg',
-        expect.stringMatching(/^assets\/app\..+\.js$/),
         expect.stringMatching(/^assets\/style\..+\.css$/),
+        ...scripts,
       ]),
     );
   });

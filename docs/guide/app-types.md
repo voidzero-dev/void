@@ -99,7 +99,7 @@ A site in its own folder, such as `docs/`, doesn't need this setting. Build it w
 
 `vitepress dev` serves the pages without the API. To try both, run `npx vitepress build && npx vite build`, then `npx vite preview`.
 
-By default, visiting a URL that doesn't exist shows the home page with a 200 status. Set [`routing.notFound`](../reference/config.md#routing-notfound) to show the generator's `404.html` with a 404 status instead:
+By default, Void serves `index.html` with a 200 status for a URL that doesn't exist. Set [`routing.notFound`](../reference/config.md#routing-notfound) to serve the generator's `404.html` with a 404 status instead:
 
 ```ts
 import { defineConfig } from 'void/config';

@@ -878,7 +878,7 @@ export function voidPlugin(options?: {
 
   if (standalone) {
     return [
-      vitePressGuardPlugin('build', 'serve'),
+      vitePressGuardPlugin('worker'),
       createCloudflareBuiltinsExternalPlugin(),
       createDefaultWorkerEnvironmentPlugin(),
       envPlugin,
@@ -1052,7 +1052,7 @@ export function voidPlugin(options?: {
         : undefined;
 
     return [
-      vitePressGuardPlugin('build', 'serve'),
+      vitePressGuardPlugin('worker'),
       createCloudflareBuiltinsExternalPlugin(),
       createBareVoidRedirectPlugin(),
       createUnresolvedImportRecoveryPlugin(),
@@ -1178,7 +1178,7 @@ export function voidPlugin(options?: {
     }
 
     return [
-      vitePressGuardPlugin('build'),
+      vitePressGuardPlugin('node'),
       devTriggerSecretGuardPlugin(),
       restartPlugin(),
       envPlugin,
@@ -1358,7 +1358,7 @@ export function voidPlugin(options?: {
   });
 
   return [
-    vitePressGuardPlugin('build', 'serve'),
+    vitePressGuardPlugin('worker'),
     createCloudflareBuiltinsExternalPlugin(),
     createDefaultWorkerEnvironmentPlugin(),
     createHonoCompressionPlugin(),

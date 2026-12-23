@@ -533,7 +533,7 @@ ${wrapped}
       : undefined;
 
   return [
-    vitePressGuardPlugin(),
+    vitePressGuardPlugin('framework'),
     devTriggerSecretGuardPlugin(),
     createCloudflareBuiltinsExternalPlugin(),
     wranglerCompatPlugin,
