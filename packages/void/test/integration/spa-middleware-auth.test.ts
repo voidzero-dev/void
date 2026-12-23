@@ -185,6 +185,7 @@ afterEach(async () => {
     child = undefined;
   }
   await rm(documentRoute, { force: true });
+  await rm(join(playground.root, 'routes/api/missing.ts'), { force: true });
   await restoreMiddlewareDir();
   await rm(authMiddleware, { force: true });
   await rm(protectedAsset, { force: true });
@@ -210,6 +211,59 @@ describe('SPA asset routing policy', () => {
     expect(assetConfig.not_found_handling).toBe('single-page-application');
     expect(assetConfig.run_worker_first).toEqual(['/api', '/api/*', '/__void', '/__void/*']);
     await expectNoGeneratedAssetHeaders();
+  });
+
+  it("keeps an API route's 404 in a build for a Void platform", async () => {
+    await disableMiddlewareDir();
+    await writeFile(
+      join(playground.root, 'routes/api/missing.ts'),
+      "export const GET = () => Response.json({ error: 'missing' }, { status: 404 });\n",
+    );
+    await rm(dist, { recursive: true, force: true });
+    await execAsync('vp build', {
+      cwd: playground.root,
+      stdio: 'pipe',
+      env: { ...process.env, VOID_DEPLOY_PROJECT_ID: 'project' },
+    });
+
+    const base = await startSpaPreviewServer();
+    const missing = await fetch(`${base}/api/missing`);
+    expect(missing.status).toBe(404);
+    expect(await missing.json()).toEqual({ error: 'missing' });
+    expect((await fetch(`${base}/client/route`)).status).toBe(200);
+  });
+
+  it('keeps the SPA fallback after custom fallback rules in a build for a Void platform', async () => {
+    await saveVoidConfig();
+    await disableMiddlewareDir();
+    await writeFile(
+      voidConfig,
+      renderVoidConfig({
+        ...readConfig(playground.root),
+        routing: { fallbacks: { '/old/*': '/api/hello' } },
+      }),
+    );
+    await rm(dist, { recursive: true, force: true });
+    await execAsync('vp build', {
+      cwd: playground.root,
+      stdio: 'pipe',
+      env: { ...process.env, VOID_DEPLOY_PROJECT_ID: 'project' },
+    });
+    // The asset setting that the platform applies to an SPA with fallback rules.
+    const workerConfigPath = join(
+      playground.root,
+      '.cloudflare/output/v1/workers/default/worker.config.json',
+    );
+    const workerConfig = JSON.parse(await readFile(workerConfigPath, 'utf8')) as {
+      assets: { notFoundHandling: string };
+    };
+    workerConfig.assets.notFoundHandling = 'none';
+    await writeFile(workerConfigPath, JSON.stringify(workerConfig));
+
+    const base = await startSpaPreviewServer();
+    const page = await fetch(`${base}/client/route`);
+    expect(page.status).toBe(200);
+    expect(await page.text()).toContain('<title>Vite Cloud Playground</title>');
   });
 
   it('applies native production routing rules before existing static assets', async () => {

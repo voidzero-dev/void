@@ -160,8 +160,9 @@ export type CompileOptions = {
   /**
    * Post-asset fallback rules (plain `_redirects` 200 + `routing.fallbacks`).
    * Only fire when no route/SSR handler matched — emitted inside Hono's
-   * `notFound` hook on runtimes without managed dispatch. Empty/undefined
-   * skips the fallback middleware entirely.
+   * `notFound` hook on runtimes without managed dispatch. Managed SPA builds
+   * pass them to the routing runtime instead. Empty/undefined skips the
+   * fallback middleware entirely.
    */
   fallbackRules?: Array<DevRedirectRule>;
   /** Resolved Vite build directory for hashed client assets. */
@@ -428,8 +429,17 @@ export function compileRouteTable(
     }
   }
   const blockedExts = ASSET_EXTENSIONS.filter((e) => !usedExts.has(e));
+  const managedSpaRules =
+    managedDispatch && !pages && !ssr && options.fallbackRules?.length
+      ? {
+          rewrites: stripOriginForProd(
+            (options.redirectRules ?? []).filter((rule) => rule.status === 200),
+          ),
+          fallbacks: stripOriginForProd(options.fallbackRules),
+        }
+      : undefined;
   lines.push(
-    `const __routingRuntime = __createRoutingRuntime(app, ${JSON.stringify({ dev: options.dev === true, nodeTarget: options.nodeTarget === true, managedDispatch, blockedAssetExtensions: blockedExts, middlewareDiagnostic, ...(Object.keys(segmentParams).length > 0 && { segmentParams }) })});`,
+    `const __routingRuntime = __createRoutingRuntime(app, ${JSON.stringify({ dev: options.dev === true, nodeTarget: options.nodeTarget === true, managedDispatch, managedSpaRules, blockedAssetExtensions: blockedExts, middlewareDiagnostic, ...(Object.keys(segmentParams).length > 0 && { segmentParams }) })});`,
     'export const requestContext = __routingRuntime.requestContext;',
     'app.use(__routingRuntime.contextMiddleware);',
     'app.use(__routingRuntime.requestMiddleware);',
@@ -457,7 +467,8 @@ export function compileRouteTable(
 
   // Edge routing middleware. Every target without managed platform dispatch
   // owns routing end-to-end, including native Cloudflare production builds.
-  // Managed bundles omit it because dispatch applies the same rules first.
+  // Managed bundles omit it because dispatch applies the same rules first. An
+  // SPA still gets its fallback rules, to know what dispatch does with a 404.
   const emitEdgeRules = !managedDispatch;
   const fallbackRulesJson = JSON.stringify(
     emitEdgeRules && options.fallbackRules?.length

@@ -131,6 +131,213 @@ describe('typed HTTP execution', () => {
     expect(await (await read('/missing', 'GET')).text()).toBe('same-path asset');
   });
 
+  it("keeps an API route's 404 in a managed SPA, unless a file is at the path", async () => {
+    const app = new Hono();
+    const routing = createRoutingRuntime(app, { managedDispatch: true });
+    const route = (path: string, GET: (c: CloudContext) => unknown) =>
+      app.get(
+        path,
+        createHttpRouteHandler(async () => ({ GET }), 'GET'),
+      );
+    app.use(routing.contextMiddleware);
+    app.use('/api/replaced', async (c, next) => {
+      c.req.raw = new Request(c.req.raw);
+      await next();
+    });
+    app.use('/api/v1/*', async (c, next) => {
+      const { rewrite } = c as unknown as RoutingContext;
+      const response = await rewrite(c.req.path.replace('/v1/', '/'));
+      if (c.req.query('page') === undefined) {
+        return response;
+      }
+      await next();
+    });
+    route('/api/replaced', (c) => c.text('replaced', 404));
+    route('/api/json', (c) => c.json({ error: 'missing' }, 404));
+    route('/api/not-found', (c) => c.notFound());
+    route('/api/thrown', () => {
+      throw new HTTPException(404, { message: 'thrown' });
+    });
+    route('/api/files/:name', (c) => c.text('no file', 404));
+    route('/api/page', (c) => (c as unknown as RoutingContext).rewrite('/'));
+    route('/:slug', (c) => c.notFound());
+    const assets = createAssetFallback({ notFound: 'single-page-application' });
+    const env = {
+      ASSETS: {
+        // Like Cloudflare in SPA mode: a path without a file gets the page and its ETag.
+        fetch: async (request: Request) => {
+          const file = new URL(request.url).pathname === '/api/files/a.html' ? 'file' : 'page';
+          const cached = request.headers.get('if-none-match') === file;
+          return new Response(cached ? null : file, {
+            status: cached ? 304 : 200,
+            headers: { etag: file },
+          });
+        },
+      },
+    };
+    const read = async (path: string, method = 'GET', headers?: HeadersInit) => {
+      const request = new Request(`https://app.test${path}`, { method, headers });
+      const response = await assets(request, env, await app.fetch(request, env, context));
+      return [response.status, await response.text()];
+    };
+    expect(await read('/api/json')).toEqual([404, '{"error":"missing"}']);
+    expect(await read('/api/json', 'HEAD')).toEqual([404, '']);
+    expect(await read('/api/not-found')).toEqual([404, '404 Not Found']);
+    expect(await read('/api/thrown')).toEqual([404, 'thrown']);
+    expect(await read('/api/replaced')).toEqual([404, 'replaced']);
+    expect(await read('/api/v1/json')).toEqual([404, '{"error":"missing"}']);
+    // A browser can still have the page from an earlier version in its cache.
+    expect(await read('/api/json', 'GET', { 'if-none-match': 'page' })).toEqual([
+      404,
+      '{"error":"missing"}',
+    ]);
+    expect(await read('/api/files/b.html')).toEqual([404, 'no file']);
+    expect(await read('/api/files/a.html')).toEqual([200, 'file']);
+    for (const path of ['/api/page', '/api/v1/json?page', '/api/unknown', '/dashboard', '/a/b']) {
+      expect(await read(path), path).toEqual([200, 'page']);
+    }
+  });
+
+  it('applies fallback rules in a managed SPA only to paths that nothing answers', async () => {
+    const app = new Hono();
+    const routing = createRoutingRuntime(app, {
+      managedDispatch: true,
+      managedSpaRules: {
+        rewrites: [
+          { source: '/v1/*', destination: '/fr/:splat', status: 200 },
+          { source: '/start', destination: '/old/path', status: 200 },
+        ],
+        fallbacks: [
+          { source: '/dashboard', destination: '/api/old', status: 200, host: 'other.test' },
+          { source: '/host/*', destination: '/api/old', status: 200, host: 'app.test' },
+          { source: '/old/*', destination: '/api/old', status: 200 },
+          { source: '/fr/*', destination: '/:splat', status: 200 },
+          { source: '/start', destination: '/old/path', status: 200 },
+          { source: '/cafe/*', destination: '/docs/é', status: 200 },
+          { source: '/docs/*', destination: '/docs', status: 200 },
+          { source: '/home/*', destination: '/', status: 200 },
+        ],
+      },
+    });
+    app.use(routing.contextMiddleware);
+    app.use('/raw', async (c, next) => {
+      c.req.raw = new Request(c.req.raw);
+      await next();
+    });
+    app.use('/denied', async (c) => c.notFound());
+    app.use('/replaced', async (c, next) => {
+      await next();
+      c.res = new Response('404 Not Found', c.res);
+    });
+    app.use('/en/*', (c) => (c as unknown as RoutingContext).rewrite(c.req.path.slice(3)));
+    app.use('/edited', async (c, next) => {
+      await next();
+      c.header('X-Edited', '1');
+    });
+    for (const path of ['/', '/api/old']) {
+      app.get(
+        path,
+        createHttpRouteHandler(async () => ({ GET: () => 'route' }), 'GET'),
+      );
+    }
+    app.get(
+      '/item',
+      createHttpRouteHandler(async () => ({ GET: (c: CloudContext) => c.notFound() }), 'GET'),
+    );
+    const assets = createAssetFallback({ notFound: 'single-page-application' });
+    const files = new Map([
+      ['/index.html', 'page'],
+      ['/', 'page'],
+      ['/docs', 'docs'],
+      ['/old/file.txt', 'file'],
+    ]);
+    const env = {
+      ASSETS: {
+        fetch: async (request: Request) => {
+          const { pathname } = new URL(request.url);
+          const file = files.get(pathname);
+          return new Response(file, {
+            status: file ? 200 : 404,
+            headers: { etag: String(file) },
+          });
+        },
+      },
+    };
+    const read = async (path: string, original?: string, fallback = assets) => {
+      const request = new Request(`https://app.test${path}`, { headers: { accept: 'text/html' } });
+      if (original) {
+        request.headers.set('X-Void-Original-URL', `https://app.test${original}`);
+      }
+      const response = await fallback(request, env, await app.fetch(request, env, context));
+      // Dispatch applies the rules to a marked 404.
+      const forDispatch =
+        response.status === 404 && response.headers.get('X-Void-No-Match') === '1';
+      return [response.status, await response.text(), forDispatch];
+    };
+    expect(await read('/dashboard')).toEqual([200, 'page', false]);
+    expect(await read('/edited')).toEqual([200, 'page', false]);
+    expect(await read('/raw')).toEqual([200, 'page', false]);
+    // The rule for `/old/*` is not one for this path.
+    expect(await read('/en/old/path')).toEqual([200, 'page', false]);
+    expect(await read('/old/file.txt')).toEqual([200, 'file', false]);
+    // The Worker can't answer for `/docs`: middleware may protect it.
+    for (const path of ['/old/path', '/host/path', '/fr/old/path', '/docs/start', '/home/path']) {
+      expect(await read(path), path).toEqual([404, '404 Not Found', true]);
+    }
+    // A rewrite led here, and no fallback rule yet.
+    expect(await read('/fr/old/path', '/v1/old/path')).toEqual([404, '404 Not Found', true]);
+    expect(await read('/old/path', '/start')).toEqual([404, '404 Not Found', true]);
+    const withMiddleware = createAssetFallback({ serveSpaFallback: true, notFound: 'none' });
+    expect(await read('/old/path', undefined, withMiddleware)).toEqual([
+      404,
+      '404 Not Found',
+      true,
+    ]);
+    // A fallback rule led here, and dispatch doesn't apply a second one.
+    expect(await read('/old/path', '/fr/old/path')).toEqual([200, 'page', false]);
+    expect(await read('/old/path', '/v1/old/path')).toEqual([200, 'page', false]);
+    expect(await read('/docs/%C3%A9', '/cafe/path')).toEqual([200, 'page', false]);
+    for (const path of ['/item', '/denied', '/replaced', '/api/unknown']) {
+      expect(await read(path), path).toEqual([404, '404 Not Found', false]);
+    }
+  });
+
+  it('serves the page of a managed SPA for a fallback rule without running middleware again', async () => {
+    const app = new Hono();
+    const routing = createRoutingRuntime(app, {
+      managedDispatch: true,
+      managedSpaRules: {
+        rewrites: [],
+        fallbacks: [
+          { source: '/home/*', destination: '/', status: 200 },
+          { source: '/shop/*', destination: '/index.html', status: 200 },
+        ],
+      },
+    });
+    app.use(routing.contextMiddleware);
+    app.get(
+      '/:slug',
+      createHttpRouteHandler(async () => ({ GET: () => 'route' }), 'GET'),
+    );
+    const assets = createAssetFallback({ notFound: '404-page' });
+    const env = {
+      ASSETS: {
+        fetch: async (request: Request) => {
+          const isPage = new URL(request.url).pathname === '/index.html';
+          return new Response(isPage ? 'page' : null, { status: isPage ? 200 : 404 });
+        },
+      },
+    };
+    const read = async (path: string) => {
+      const request = new Request(`https://app.test${path}`);
+      const response = await assets(request, env, await app.fetch(request, env, context));
+      return [response.status, await response.text()];
+    };
+    expect(await read('/home/path')).toEqual([200, 'page']);
+    expect(await read('/shop/path')).toEqual([200, 'page']);
+    expect(await read('/other/path')).toEqual([404, '404 Not Found']);
+  });
+
   it('keeps a reused bodyless denial from accumulating clone wrappers', async () => {
     const app = new Hono();
     const routing = createRoutingRuntime(app);

@@ -1563,6 +1563,38 @@ describe('typed runtime metadata wiring', () => {
     const managed = compile({ managedDispatch: true, redirectRules: rules, fallbackRules: rules });
     expect(managed).not.toContain('const __routingRules');
     expect(managed).not.toContain('app.notFound');
+    expect(managed).not.toContain('"origin":"config"');
+  });
+  it('gives a managed SPA the rewrites and fallback rules that dispatch applies', () => {
+    const redirect = { source: '/old', destination: '/new', status: 301 };
+    const rewrite = { source: '/en/*', destination: '/:splat', status: 200 };
+    const rules = {
+      managedDispatch: true,
+      redirectRules: [redirect, { ...rewrite, force: true }],
+      fallbackRules: [rewrite],
+    };
+    expect(compile(rules)).toContain(
+      `"managedSpaRules":${JSON.stringify({ rewrites: [{ ...rewrite, force: true }], fallbacks: [rewrite] })}`,
+    );
+    expect(compile({ ...rules, fallbackRules: [] })).not.toContain('managedSpaRules');
+    expect(compile({ ...rules, managedDispatch: false })).not.toContain('managedSpaRules');
+    const ssr = {
+      serverEntryPath: '/src/main.ssr.ts',
+      clientEntryRelativePath: 'src/main.client.ts',
+    };
+    const options = { ...testOptions, ...rules };
+    expect(
+      compileRouteTable(emptyScan, '/routes', '/middleware', '/crons', '/queues', ssr, options),
+    ).not.toContain('managedSpaRules');
+    const pages = {
+      pagesDir: '/pages',
+      pagesDirRelative: 'pages',
+      clientEntryId: 'virtual:void-pages-client',
+    };
+    const dirs = ['/routes', '/middleware', '/crons', '/queues'] as const;
+    expect(compileRouteTable(emptyScan, ...dirs, null, options, pages)).not.toContain(
+      'managedSpaRules',
+    );
   });
   it('looks rewrite destinations up in static assets', () => {
     const rewrite = [{ source: '/', destination: '/index.html', status: 200, force: true }];

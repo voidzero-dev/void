@@ -1,5 +1,5 @@
 import { Context } from 'hono';
-import type { MiddlewareHandler } from 'hono';
+import type { Hono, MiddlewareHandler } from 'hono';
 import type { matchedRoutes as honoMatchedRoutes } from 'hono/route';
 import {
   PRESERVED_QUERY_HEADER,
@@ -130,6 +130,11 @@ export function answeringRouteHandler(
   return matchedRoutes(c)
     .slice(from)
     .find((route) => isRouteHandler(route.handler, c))?.handler;
+}
+
+/** Whether a route, not only middleware, answers a `GET` to `path`. */
+export function hasRouteAt(app: Hono, path: string, c: Context): boolean {
+  return app.router.match('GET', path)[0].some(([[, route]]) => isRouteHandler(route.handler, c));
 }
 
 /** Hono catches middleware throws itself, before the page endpoint can run. */
@@ -351,7 +356,7 @@ export function createPageMutationHandler(
   return markRouteHandler(mutationHandler);
 }
 
-const isApiPath = (path: string) => path === '/api' || path.startsWith('/api/');
+export const isApiPath = (path: string): boolean => path === '/api' || path.startsWith('/api/');
 const isFilePath = (path: string) =>
   path.includes('/.') || path.slice(path.lastIndexOf('/') + 1).includes('.');
 

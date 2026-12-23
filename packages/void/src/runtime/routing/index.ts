@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import {
+  applyRoutingRules,
   compilePattern,
   hasProtectedPageActionContentType,
   matchPattern,
@@ -8,9 +9,12 @@ import {
   mergeQueryIntoLocation,
   protectPageActionResultCache,
   substituteParams,
+  VoidHeader,
 } from '@void/edge';
+import type { RedirectRule } from '@void/edge';
 import type { Context, ErrorHandler, Hono, MiddlewareHandler, Next, NotFoundHandler } from 'hono';
 import type { TypedResponse } from 'hono';
+import { matchedRoutes } from 'hono/route';
 import type { RedirectStatusCode } from 'hono/utils/http-status';
 import type { RouteDestination, RouteUrlInput } from 'void/routes';
 import {
@@ -38,7 +42,7 @@ import { convertReturnValue } from '../handler/response.ts';
 import { getRequestScope, openRequest } from '../request-scope.ts';
 import { ASSET_EXTENSIONS } from './assets.ts';
 import { markRouteResponse, markRuleCachePolicy } from './cache-policy-source.ts';
-import { markRouteHandler } from './pages.ts';
+import { answeringRouteHandler, hasRouteAt, isApiPath, markRouteHandler } from './pages.ts';
 import { toUrlString } from './route-url.ts';
 import { stripSegmentParams } from './segment-params.ts';
 import type { SegmentParams } from './segment-params.ts';
@@ -48,7 +52,7 @@ import {
   recordRuntimeCredentials,
   stripUntrustedVoidResponseHeaders,
 } from './void-header-boundary.ts';
-import { intentionalNotFoundRequests } from './worker.ts';
+import { intentionalNotFoundRequests, managedSpaNotFound } from './worker.ts';
 // Imported only by a worker entry with `callers`: the native `VoidAppCall` entrypoint, and on
 // `void dev` the check of calls from other dev servers.
 export { serveAppCall } from '../app-call/admit.ts';
@@ -167,7 +171,7 @@ export type RoutingRuntime = {
 const directoryDenials = new WeakSet<Request>();
 export const isDirectoryDenial = (request: Request): boolean => directoryDenials.has(request);
 
-type NotFoundOrigin = 'miss' | 'rewritten-miss' | 'guard' | 'endpoint';
+type NotFoundOrigin = 'miss' | 'rewritten-miss' | 'guard' | 'endpoint' | 'api';
 
 // Match Hono's default response for apps that do not install a Pages error handler.
 const defaultDirectoryError: ErrorHandler = (error, c) => {
@@ -186,6 +190,8 @@ export function createRoutingRuntime(
     dev?: boolean;
     nodeTarget?: boolean;
     managedDispatch?: boolean;
+    /** The rewrites and fallback rules that dispatch applies to an app without Pages or SSR. */
+    managedSpaRules?: Record<'rewrites' | 'fallbacks', ReadonlyArray<RedirectRule>>;
     blockedAssetExtensions?: Array<string>;
     middlewareDiagnostic?: string;
     /** Fixed text around params in segments such as `~[username]`, by Hono path. */
@@ -201,6 +207,17 @@ export function createRoutingRuntime(
   // past it, such as notFound, leaves the context out.
   const headerApplied = new WeakSet<Context>();
   const explicitNotFound = new WeakSet<Context>();
+  const { managedSpaRules } = options;
+  if (managedSpaRules) {
+    app.notFound((c) => {
+      const response = c.text('404 Not Found', 404);
+      const miss = explicitNotFound.has(c) ? response : markNoMatch(c.req.raw, response);
+      if (miss !== response) {
+        markOrigin(c, miss, 'miss');
+      }
+      return miss;
+    });
+  }
   let trackAssetMisses = false;
   let trackDirectoryDenials = false;
   let middlewareDiagnostic = options.middlewareDiagnostic;
@@ -380,7 +397,10 @@ export function createRoutingRuntime(
       // The enclosing response may depend on auth even if middleware clones or replaces it.
       authDependentRequests.add(c.req.raw);
     }
-    if (response.status === 404 && (trackAssetMisses || trackDirectoryDenials)) {
+    if (
+      response.status === 404 &&
+      (trackAssetMisses || trackDirectoryDenials || options.managedDispatch)
+    ) {
       if (isDirectoryDenial(request)) {
         markOrigin(c, response, 'guard');
         intentionalResponses.add(response);
@@ -389,6 +409,8 @@ export function createRoutingRuntime(
         if (trackDirectoryDenials) {
           markOrigin(c, response, 'endpoint');
         }
+      } else if (managedSpaNotFound.get(request) === 'api') {
+        markOrigin(c, response, 'api');
       } else {
         markOrigin(c, response, 'rewritten-miss');
       }
@@ -470,8 +492,33 @@ export function createRoutingRuntime(
       );
     }
   };
+  /** What to do about a `404` for a path without a route, given the rules that dispatch applies. */
+  const managedSpaMiss = (
+    { rewrites, fallbacks }: NonNullable<typeof managedSpaRules>,
+    request: Request,
+    c: Context,
+  ) => {
+    const { pathname, hostname } = new URL(request.url);
+    const apply = (rules: ReadonlyArray<RedirectRule>, path: string) => {
+      const rule = applyRoutingRules(path, rules, hostname);
+      return rule && Object.assign(new URL(request.url), { pathname: rule.destination }).pathname;
+    };
+    const destination = apply(fallbacks, pathname);
+    // If dispatch requested the app's own page, middleware would run for that path too, and a login
+    // guard could redirect `/login` to itself.
+    if (destination === '/index.html' || (destination === '/' && !hasRouteAt(app, '/', c))) {
+      return 'page';
+    }
+    // Dispatch applies one rewrite and one fallback rule per request.
+    const original = originalUrls.get(request)?.pathname;
+    const applied =
+      original && apply(fallbacks, apply(rewrites, original) ?? original) === pathname;
+    return destination && !applied ? 'dispatch' : 'miss';
+  };
   const contextMiddleware: MiddlewareHandler = async (context, next) => {
     const c = context as RoutingContext;
+    // Middleware can replace `c.req.raw`. The asset fallback gets this one.
+    const received = c.req.raw;
     if (options.segmentParams) {
       stripSegmentParams(c, options.segmentParams);
     }
@@ -480,6 +527,8 @@ export function createRoutingRuntime(
     }
     if (trackAssetMisses) {
       intentionalNotFoundRequests.delete(c.req.raw);
+    }
+    if (trackAssetMisses || managedSpaRules) {
       const notFound = c.notFound.bind(c);
       // Hono calls its fallback directly when the router runs out of handlers.
       replaceContextMethod(c, 'notFound', () => {
@@ -562,6 +611,23 @@ export function createRoutingRuntime(
       }
       if (trackAssetMisses && origin !== 'miss' && origin !== 'rewritten-miss') {
         intentionalNotFoundRequests.add(c.req.raw);
+      }
+      if (
+        options.managedDispatch &&
+        !trackAssetMisses &&
+        (origin === 'api' ||
+          (origin !== 'rewritten-miss' &&
+            isApiPath(c.req.path) &&
+            answeringRouteHandler(matchedRoutes, c, 0)))
+      ) {
+        managedSpaNotFound.set(received, 'api');
+      } else if (managedSpaRules && c.res.headers.has(VoidHeader.NoMatch.name)) {
+        if (origin === 'miss' || origin === 'rewritten-miss') {
+          managedSpaNotFound.set(received, managedSpaMiss(managedSpaRules, received, c));
+        } else {
+          // Middleware replaced the response and copied its headers.
+          c.header(VoidHeader.NoMatch.name, undefined);
+        }
       }
     }
   };
