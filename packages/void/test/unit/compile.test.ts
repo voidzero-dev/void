@@ -387,6 +387,52 @@ it('keeps a c.notFound() 404 in Pages and SSR apps with a fallback rule', async 
   }
 });
 
+it("keeps an SSR route's c.notFound() after the route has read the body", async () => {
+  const app = new Hono();
+  const routing = createRoutingRuntime(app);
+  app.use(routing.contextMiddleware);
+  app.post('/api/orders', async (c) => {
+    await c.req.text();
+    return c.notFound();
+  });
+  app.notFound(
+    routing.trackNotFound(
+      createSsrFallback({
+        routing,
+        load: async () => ({ render: () => new Response('document') }),
+        assets: async () => ({ css: '', body: '', preloads: '' }),
+      }),
+    ),
+  );
+  const env = { ASSETS: { fetch: async () => new Response(null, { status: 405 }) } };
+  const request = new Request('https://app.test/api/orders', { method: 'POST', body: 'order' });
+
+  expect((await app.fetch(request, env, {} as ExecutionContext)).status).toBe(404);
+});
+
+it("doesn't redirect a route's c.notFound() to the slash URL in Pages", async () => {
+  const app = new Hono();
+  const routing = createRoutingRuntime(app);
+  app.use(routing.contextMiddleware);
+  app.get('/status', (c) => c.notFound());
+  app.notFound(
+    routing.trackNotFound(
+      createPagesFallback({
+        routing,
+        trailingSlash: true,
+        fallbackRules: [{ source: '/status/', destination: '/home', status: 200 }],
+        errors: createErrorRenderer({ projectRoot: '/app', homeDir: '/home' }),
+      }),
+    ),
+  );
+  const env = { ASSETS: { fetch: async () => new Response(null, { status: 404 }) } };
+  const status = async (path: string) =>
+    (await app.fetch(new Request('https://app.test' + path), env, {} as ExecutionContext)).status;
+
+  expect(await status('/status')).toBe(404);
+  expect(await status('/missing')).toBe(301);
+});
+
 describe('c.redirect runtime wrapper', () => {
   it.each([
     ['/new', '/new'],

@@ -79,10 +79,11 @@ beforeAll(async () => {
           '/api/items/rewritten': '/api/rewrite-target',
           '/api/swapped/rewritten': '/api/rewrite-target',
         },
-        // Would answer a granted route's 404 from a route without allowApps.
+        // Would answer an app call from a route without allowApps.
         fallbacks: {
           '/api/gone': '/api/rewrite-target',
           '/api/swapped/gone': '/api/rewrite-target',
+          '/api/missing': '/api/rewrite-target',
         },
       },
     };`,
@@ -235,6 +236,7 @@ export const GET = defineHandler((c) => c.rewrite('/api/private'));
     'routes/api/gone.ts': `import { defineHandler } from 'void';
 export const allowApps = ['dashboard'];
 export const GET = defineHandler((c) => c.notFound());
+export const DELETE = defineHandler((c) => c.rewrite('/api/missing'));
 `,
     // Middleware that replaces the request before the granted routes below run.
     'routes/api/swapped/_middleware.ts': `export default async (c, next) => {
@@ -245,10 +247,12 @@ export const GET = defineHandler((c) => c.notFound());
     'routes/api/swapped/gone.ts': `import { defineHandler } from 'void';
 export const allowApps = ['dashboard'];
 export const GET = defineHandler((c) => c.notFound());
+export const DELETE = defineHandler((c) => c.rewrite('/api/missing'));
 `,
     'routes/api/swapped/[id].ts': `export const allowApps = ['dashboard'];\n${report}`,
     'routes/api/rewrite-target.ts': `import { defineHandler } from 'void';
 export const GET = defineHandler((c) => c.json({ target: true }));
+export const DELETE = GET;
 `,
   };
   await Promise.all(
@@ -541,6 +545,12 @@ describe('the VoidAppCall entrypoint of a built Worker', () => {
       const visit = await app.fetch(path);
       expect(visit.status, path).toBe(404);
       await visit.body?.cancel();
+      // DELETE rewrites to a path no route answers, where only a browser request gets the fallback.
+      const missed = await app.fetch(path, { method: 'DELETE', caller: dashboard(KNOWN) });
+      expect(missed.status, path).toBe(404);
+      await missed.body?.cancel();
+      const fallback = await app.fetch(path, { method: 'DELETE' });
+      expect(await fallback.json()).toEqual({ target: true });
     }
   });
 

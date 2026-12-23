@@ -409,7 +409,12 @@ function answerUnmatched(
   if (isFilePath(path)) {
     return 'file';
   }
-  if (path !== '/' && (fallback.trailingSlash ? !path.endsWith('/') : path.endsWith('/'))) {
+  // With `trailingSlash`, a page would have answered 'page-slash' above. The slash URL of a
+  // route's own 404 is then only a miss, which a fallback rule could answer.
+  const redirects = fallback.trailingSlash
+    ? !path.endsWith('/') && !fallback.routing.isHandlerNotFound(c)
+    : path.endsWith('/');
+  if (path !== '/' && redirects) {
     return 'slash';
   }
   return notFoundPage && isPageDocumentRequest(c) ? 'page' : 'custom';
@@ -563,7 +568,11 @@ export function createSsrFallback(options: {
   const cachePolicy = createAssetCachePolicy(options.assetsDir);
   const fetchAssets = async (c: Context): Promise<Response> => {
     const binding = (c.env as RuntimeEnvironment | undefined)?.ASSETS;
-    if (!binding || typeof binding.fetch !== 'function') {
+    const { method } = c.req;
+    // Files answer only GET and HEAD, and the route may have read the body of other requests.
+    const ownNotFound =
+      options.routing.isHandlerNotFound(c) && method !== 'GET' && method !== 'HEAD';
+    if (!binding || typeof binding.fetch !== 'function' || ownNotFound) {
       return options.routing.markNoMatch(c.req.raw, new Response('Not Found', { status: 404 }));
     }
     const response: Response = await fetchStaticAsset(binding, c.req.raw);
