@@ -1,12 +1,12 @@
 <script lang="ts">
-  import { Link, Form, useForm } from "@void/svelte";
-  import type { Props } from "./index.server.ts";
+  import { Link, Form, useForm } from '@void/svelte';
+  import type { Props } from './index.server.ts';
 
   let { users }: Props = $props();
 
-  const form = useForm("/users", {
-    name: "",
-    email: "",
+  const form = useForm('/users', {
+    name: '',
+    email: '',
   });
 
   function handleSubmit(e) {
@@ -20,9 +20,7 @@
 
   <ul>
     {#each users as user (user.id)}
-      <li>
-        <Link href={`/users/${user.id}`} prefetch="visible">{user.name}</Link> ({user.email})
-      </li>
+      <li><Link href={`/users/${user.id}`} prefetch="visible">{user.name}</Link> ({user.email})</li>
     {/each}
   </ul>
   <p><Link href="/~1" prefetch="hover">Alice's profile</Link></p>
@@ -43,7 +41,7 @@
       {/if}
     </div>
     <button type="submit" disabled={form.pending}>
-      {form.pending ? "Saving..." : "Add User"}
+      {form.pending ? 'Saving...' : 'Add User'}
     </button>
   </Form>
 </div>

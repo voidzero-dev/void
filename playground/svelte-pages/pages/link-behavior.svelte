@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { Link, useLinkStatus, useRouter } from "@void/svelte";
-  import type { Props } from "./link-behavior.server.ts";
+  import { Link, useLinkStatus, useRouter } from '@void/svelte';
+  import type { Props } from './link-behavior.server.ts';
 
   type LinkBehaviorWindow = Window & {
     __linkOnClick?: boolean;
@@ -10,7 +10,7 @@
 
   let { title, absoluteUrl, protocolRelativeUrl }: Props = $props();
   const router = useRouter();
-  const postStatus = useLinkStatus("/link-behavior", { method: "post" });
+  const postStatus = useLinkStatus('/link-behavior', { method: 'post' });
 
   function setClicked() {
     (window as LinkBehaviorWindow).__linkOnClick = true;
@@ -30,13 +30,8 @@
 <div>
   <h1>{title}</h1>
   <p>
-    <Link href={absoluteUrl} data-testid="absolute-current-link">
-      Current page (absolute)
-    </Link>
-    <Link
-      href={protocolRelativeUrl}
-      data-testid="protocol-relative-current-link"
-    >
+    <Link href={absoluteUrl} data-testid="absolute-current-link">Current page (absolute)</Link>
+    <Link href={protocolRelativeUrl} data-testid="protocol-relative-current-link">
       Current page (protocol-relative)
     </Link>
     <Link href="http://localhost/link-behavior" data-testid="external-localhost-link">
@@ -46,7 +41,9 @@
   <p>
     <button
       data-testid="typed-visit"
-      onclick={() => router.visit({ pathname: "/users/:id", params: { id: "2" }, query: { tab: "visit" } })}
+      onclick={() =>
+        router.visit({ pathname: '/users/:id', params: { id: '2' }, query: { tab: 'visit' } })
+      }
     >
       Typed visit
     </button>
@@ -57,9 +54,7 @@
   </p>
 
   <p>
-    <Link href="/users" data-testid="onclick-link" onclick={setClicked}>
-      User handler then SPA
-    </Link>
+    <Link href="/users" data-testid="onclick-link" onclick={setClicked}>User handler then SPA</Link>
   </p>
 
   <p>
@@ -81,7 +76,7 @@
   <p aria-busy={postStatus.pending}>
     <Link href="/link-behavior" method="post" data-testid="post-link">
       {#snippet children({ pending })}
-        {pending ? "Submitting…" : "Post to this page"}
+        {pending ? 'Submitting…' : 'Post to this page'}
       {/snippet}
     </Link>
   </p>
@@ -91,22 +86,18 @@
   </p>
 
   <p>
-    <Link href="/users" data-testid="blank-link" target="_blank">
-      Open users in a new tab
-    </Link>
+    <Link href="/users" data-testid="blank-link" target="_blank">Open users in a new tab</Link>
   </p>
 
   <p>
-    <Link href="/users" data-testid="download-link" download="users.html">
-      Download users
-    </Link>
+    <Link href="/users" data-testid="download-link" download="users.html">Download users</Link>
   </p>
 
   <p>
     <Link
       href="/link-behavior"
       data={{
-        tag: ["a", "b"],
+        tag: ['a', 'b'],
         page: 2,
         active: true,
         skip: null,
