@@ -152,7 +152,8 @@ type DirectoryGuard = (c: Context, next: Next) => Response | void | Promise<Resp
 export type RoutingRuntime = {
   requestContext: AsyncLocalStorage<RequestContextStore>;
   contextMiddleware: MiddlewareHandler;
-  trackNotFound: (handler?: NotFoundHandler) => NotFoundHandler;
+  /** `keepsNotFound`: whether the asset fallback leaves the app's intentional 404s alone. */
+  trackNotFound: (handler?: NotFoundHandler, keepsNotFound?: boolean) => NotFoundHandler;
   preserveNotFound: (response: Response) => Response;
   /** Whether a route, loader or middleware called `c.notFound()` for this request. */
   isHandlerNotFound: (context: Context) => boolean;
@@ -583,8 +584,8 @@ export function createRoutingRuntime(
   return {
     requestContext,
     contextMiddleware,
-    trackNotFound: (handler = (c) => c.text('404 Not Found', 404)) => {
-      trackAssetMisses = true;
+    trackNotFound: (handler = (c) => c.text('404 Not Found', 404), keepsNotFound = true) => {
+      trackAssetMisses ||= keepsNotFound;
       return (c) => {
         const explicit = explicitNotFound.has(c);
         const response = handler(c);
