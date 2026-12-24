@@ -693,6 +693,9 @@ export function compileRouteTable(
   };
   if (trackAssetMisses) {
     lines.push('app.notFound(__routingRuntime.trackNotFound());');
+  } else if (managedDispatch) {
+    // Dispatch can then find the file in another deployment. The SPA shell still replaces any 404.
+    lines.push('app.notFound(__routingRuntime.trackNotFound(undefined, false));');
   }
   if (
     pages &&

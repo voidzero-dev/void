@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs';
+import { setsOwnCacheControl } from '@void/edge';
 import { join } from 'pathslash';
 import { isGeneratedAssetHeaders } from '../asset-worker-bypass.ts';
 import {
@@ -295,7 +296,7 @@ export function mergeRoutingRules(opts: {
   // Header rules are last-match-wins, so config rules go last to override `_headers`.
   const headerRules: Array<HeaderRule> = [...(fileHeaders ?? []), ...(cfgHeaders ?? [])];
   for (const rule of headerRules) {
-    if (rule.headers.some(([name]) => name.toLowerCase() === 'cache-control')) {
+    if (setsOwnCacheControl(rule)) {
       cacheControlPatterns.add(rule.pattern);
     }
   }

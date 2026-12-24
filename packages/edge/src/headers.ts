@@ -134,6 +134,20 @@ export function sanitizeClearSiteData(value: string): string | null {
  * All matching rules merge; last match wins for same header name.
  * Returns the original response unchanged when no rules or no matches.
  */
+const directives = (policy: string) => (policy.toLowerCase().match(/[^\s,]+/g) ?? []).sort().join();
+
+/**
+ * Whether a header rule gives files a `Cache-Control` of its own. One that repeats the default for
+ * fingerprinted files, as the docs suggest, doesn't.
+ */
+export function setsOwnCacheControl(rule: HeaderRule): boolean {
+  return rule.headers.some(
+    ([name, value]) =>
+      name.toLowerCase() === 'cache-control' &&
+      directives(value) !== directives('public, max-age=31536000, immutable'),
+  );
+}
+
 export function applyHeaderRules(
   response: Response,
   pathname: string,

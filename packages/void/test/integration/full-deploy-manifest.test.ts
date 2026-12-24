@@ -3,6 +3,7 @@ import { copyFile, cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, relative } from 'node:path';
 import { matchLiteralPattern } from '@void/edge';
 import spawn from 'cross-spawn';
+import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
 import { toSlash } from 'pathslash';
 import {
   afterAll,
@@ -387,6 +388,91 @@ export default {
     const { excluded, skipsApp } = await deployFiles(root);
     expect(excluded).toContainEqual(expect.stringMatching(/^\/assets\/index-/));
     expect(skipsApp(path)).toBe(false);
+  });
+
+  it('treats the immutable rule from the docs like the default it repeats', async () => {
+    const root = await createFilesApp('documented-rule-app', {
+      'vite.config.ts':
+        "import { voidPlugin } from 'void';\nexport default { plugins: [voidPlugin()] };",
+      'void.config.ts': `export default {
+  inference: { build: 'vp build' },
+  routing: {
+    notFound: 'none',
+    headers: { '/assets/*': ['Cache-Control: public, max-age=31536000, immutable'] },
+  },
+};`,
+    });
+    const { skipsApp } = await deployFiles(root);
+    expect(skipsApp('/assets/from-an-earlier-version.js')).toBe(true);
+    // Only a file listed here can be found in another deployment.
+    const manifest = await readFile(join(root, 'dist/client/.vite/manifest.json'), 'utf8');
+    expect(manifest).toMatch(/"immutableFiles": \[\s*"assets\/index-/);
+  });
+
+  it('marks a missing asset of an SPA with server routes, and changes nothing else', async () => {
+    const root = await createFilesApp('spa-miss-app', {
+      'vite.config.ts':
+        "import { voidPlugin } from 'void';\nexport default { plugins: [voidPlugin()] };",
+      'void.config.ts': "export default { inference: { build: 'vp build' } };",
+      'routes/api/gone.ts': 'export const GET = c => c.notFound();',
+      'routes/item/[id].ts': 'export const GET = c => c.text("no item", 404);',
+    });
+    const captured = installPlatformMocks('owner', { buildFiles: true });
+    await runDeploy(root, { platform: 'void' });
+    const ssr = join(root, 'dist/ssr');
+    const { manifest } = captured.finalizeBody!;
+    const modules = ['index.js'];
+    for (const path of collectFiles(ssr)) {
+      const file = toSlash(relative(ssr, path));
+      if (file.endsWith('.js') && file !== 'index.js') {
+        modules.push(file);
+      }
+    }
+    const runtime = new Miniflare(
+      convertV4MiniflareOptions({
+        modulesRoot: ssr,
+        modules: await Promise.all(
+          modules.map(async (file) => ({
+            type: 'ESModule' as const,
+            path: join(ssr, file),
+            contents: await readFile(join(ssr, file), 'utf8'),
+          })),
+        ),
+        compatibilityDate: '2026-02-24',
+        compatibilityFlags: ['nodejs_als'],
+        // A Worker behind a platform's router tells it about a miss.
+        bindings: { __VOID_ACCESS_IDENTITY: '2' },
+        assets: {
+          directory: join(root, 'dist/client'),
+          binding: 'ASSETS',
+          run_worker_first: manifest?.assetConfig?.run_worker_first,
+          routerConfig: { has_user_worker: true },
+          assetConfig: { not_found_handling: 'none' },
+        },
+      }),
+    );
+    try {
+      const ask = async (path: string, accept: string) => {
+        const response = await runtime.dispatchFetch(`https://app.test${path}`, {
+          headers: { accept },
+        });
+        return {
+          status: response.status,
+          missing: response.headers.get('X-Void-Asset-Miss'),
+          shell: (await response.text()).includes('<script type="module"'),
+        };
+      };
+      const script = await ask('/assets/earlier-abcdefgh.js', '*/*');
+      expect(script).toEqual({ status: 404, missing: '1', shell: false });
+      for (const path of ['/assets/customer.js', '/deep/link', '/api/gone', '/item/1.js']) {
+        expect(await ask(path, 'text/html'), path).toMatchObject({ status: 200, shell: true });
+      }
+      for (const path of ['/api/gone', '/item/1.js']) {
+        expect(await ask(path, '*/*'), path).toEqual({ status: 404, missing: null, shell: false });
+      }
+    } finally {
+      await runtime.dispose();
+    }
   });
 
   it('decides from the files it uploads, after every build step and header rule', async () => {
