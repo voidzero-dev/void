@@ -72,3 +72,13 @@ it('ignores malformed members in untyped runtime log payloads', () => {
   expect(markup).toContain('valid message');
   expect(markup).toContain('TypeError: valid exception');
 });
+
+it.each([
+  ['ok', '#16a34a'],
+  ['canceled', '#6b7280'],
+  ['responseStreamDisconnected', '#6b7280'],
+  ['exceededCpu', '#dc2626'],
+])('shows the outcome %s in %s', (outcome, color) => {
+  const markup = renderToStaticMarkup(createElement(LogRow, { entry: { timestamp: 0, outcome } }));
+  expect(markup).toContain(`<span style="color:${color}">${outcome}</span>`);
+});

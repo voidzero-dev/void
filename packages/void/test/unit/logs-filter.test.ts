@@ -38,7 +38,7 @@ const E_EXCEPTION = entry({
   exceptions: [{ name: 'TypeError', message: 'x is undefined', timestamp: 0 }],
   logs: [],
 });
-const E_NON_OK = entry({ outcome: 'canceled' });
+const E_NON_OK = entry({ outcome: 'exceededCpu' });
 const E_MIXED = entry({
   logs: [
     { level: 'error', message: ['websocket failed'], timestamp: 0 },
@@ -64,6 +64,29 @@ describe('filterLogEntries', () => {
       '',
     );
     expect(result).toEqual([E_ERROR_LOG, E_EXCEPTION, E_NON_OK]);
+  });
+
+  it.each(['canceled', 'responseStreamDisconnected'])(
+    '--level error keeps a %s entry only when something else went wrong',
+    (outcome) => {
+      const failed = [
+        entry({ outcome, status: '', logs: E_ERROR_LOG.logs }),
+        entry({ outcome, status: '', exceptions: E_EXCEPTION.exceptions }),
+        entry({ outcome, status: '503' }),
+      ];
+      expect(
+        filterLogEntries(
+          [entry({ outcome, status: '' }), entry({ outcome, status: '101' }), ...failed],
+          'error',
+          '',
+        ),
+      ).toEqual(failed);
+    },
+  );
+
+  it('--level error keeps outcomes this version does not know', () => {
+    const unknown = entry({ outcome: 'somethingNew', status: '' });
+    expect(filterLogEntries([unknown], 'error', '')).toEqual([unknown]);
   });
 
   it('--level error excludes ok-outcome entries with only non-error logs', () => {

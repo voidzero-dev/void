@@ -72,7 +72,7 @@ afterEach(() => {
 });
 
 /** Runs `void logs` with a stdout of the given width and returns the printed lines. */
-async function printLogs(columns: number): Promise<Array<string>> {
+async function printLogs(columns: number, level?: string): Promise<Array<string>> {
   const output = Object.assign(
     new Writable({
       write(_chunk, _encoding, callback) {
@@ -83,7 +83,7 @@ async function printLogs(columns: number): Promise<Array<string>> {
   );
   vi.spyOn(process, 'stdout', 'get').mockReturnValue(output as typeof process.stdout);
   const print = vi.spyOn(console, 'log').mockImplementation(() => {});
-  await runLogsCommand('/fixture', '', '1h');
+  await runLogsCommand('/fixture', '', '1h', undefined, level);
   return print.mock.calls.map((args) => String(args[0] ?? ''));
 }
 
@@ -367,4 +367,26 @@ it('notes minimal runtime logs even when there are no entries', async () => {
 it('prints no note for full runtime logs', async () => {
   const lines = await printLogs(120);
   expect(lines.join('\n')).not.toContain('not recorded on this platform');
+});
+
+// An older platform still returns requests whose visitor left under `--level error`.
+it('leaves out requests that ended because the visitor left, and names an outcome without a status', async () => {
+  const request = { timestamp: 0, method: 'GET', status: '', logs: [], exceptions: [] };
+  logsFixture.entries = [
+    { ...request, url: '/ws/closed', outcome: 'responseStreamDisconnected' },
+    { ...request, url: '/left', outcome: 'canceled' },
+    { ...request, url: '/busy', outcome: 'exceededCpu' },
+  ];
+  const requestLines = async (level?: string) =>
+    (await printLogs(120, level))
+      .map((line) => stripVTControlCharacters(line).split(' ').slice(1).join(' '))
+      .filter(Boolean);
+
+  expect(await requestLines('error')).toEqual(['GET /busy exceededCpu']);
+  vi.restoreAllMocks();
+  expect(await requestLines()).toEqual([
+    'GET /ws/closed responseStreamDisconnected',
+    'GET /left canceled',
+    'GET /busy exceededCpu',
+  ]);
 });
