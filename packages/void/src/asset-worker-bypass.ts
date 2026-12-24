@@ -27,11 +27,12 @@
  * see `resolvePlatformAssetExclusions`.
  */
 
-import { matchSegmentPattern } from '@void/edge';
+import { matchPattern, matchSegmentPattern } from '@void/edge';
+import type { HeaderRule } from '@void/edge';
 import { extname } from 'pathslash';
 import { VOID_INTERNAL_WORKER_FIRST } from './asset-routing.ts';
 import type { AssetConfig } from './cli/types.ts';
-import { cacheControlMatcher, headerRulePath } from './client-asset-manifest.ts';
+import { hasOwnCachePolicy, headerRulePath, ruledCacheControl } from './client-asset-manifest.ts';
 import type { ClientAsset } from './client-asset-manifest.ts';
 import type { RoutingConfig } from './config.ts';
 import type { ScanResult } from './router/scan.ts';
@@ -222,8 +223,8 @@ export type PlatformAssetExclusionFacts = Pick<
   files: ReadonlyArray<string>;
   /** The client manifest's `immutableFiles`. */
   immutableFiles: ReadonlySet<string>;
-  /** Paths whose `Cache-Control` a header rule sets or removes. */
-  cacheControlPatterns: Array<string>;
+  /** The header rules that can decide a file's `Cache-Control`, in the order they apply. */
+  cacheRules: ReadonlyArray<HeaderRule>;
   /** Whether the app answers a missing file, with a fallback rule or as an SPA with its shell. */
   answersMissingFiles: boolean;
   /** Whether middleware or a site-wide `revalidate` may apply to files outside the prefix. */
@@ -241,7 +242,7 @@ export type PlatformAssetExclusionFacts = Pick<
  * deployment has then skips the Worker too, and the router can find it there
  * and cache it. Such a rule also decides about URLs this deploy has no file for,
  * so each fingerprinted file gets its own rule when the app answers those, or
- * when a `Cache-Control` rule may name one an earlier deployment has.
+ * when a header rule may give one an earlier deployment has another policy.
  */
 export function resolvePlatformAssetExclusions(facts: PlatformAssetExclusionFacts): Array<string> {
   const { assetConfig, hashedAssetsPrefix: prefix } = facts;
@@ -255,14 +256,13 @@ export function resolvePlatformAssetExclusions(facts: PlatformAssetExclusionFact
     return [];
   }
   const patterns = workerPatterns(facts);
-  const hasCacheControlRule = cacheControlMatcher(facts.cacheControlPatterns);
   const hashed: Array<string> = [];
   const mutable: Array<string> = [];
   const others: Array<string> = [];
   for (const file of facts.files) {
     if (!file.startsWith(prefix + '/')) {
       others.push(file);
-    } else if (facts.immutableFiles.has(file) && !hasCacheControlRule(file)) {
+    } else if (facts.immutableFiles.has(file) && !hasOwnCachePolicy(facts.cacheRules, file)) {
       hashed.push(file);
     } else {
       mutable.push(file);
@@ -270,18 +270,15 @@ export function resolvePlatformAssetExclusions(facts: PlatformAssetExclusionFact
   }
   const rules = new Set<string>();
   if (isPlainPath(prefix) && !patterns.some((pattern) => patternCanReachUnder(pattern, prefix))) {
-    const namesEachFile =
-      facts.answersMissingFiles ||
-      facts.cacheControlPatterns.some((pattern) =>
-        patternCanReachUnder(headerRulePath(pattern), prefix),
-      );
     for (const file of hashed.sort(byFilePriority)) {
       const extension = extname(file);
       if (extension === '' || !isPlainPath(file)) {
         continue;
       }
       rules.add(
-        namesEachFile || mutable.some((other) => other.endsWith(extension))
+        facts.answersMissingFiles ||
+          mutable.some((other) => other.endsWith(extension)) ||
+          mayHaveOwnCachePolicy(facts.cacheRules, prefix, extension)
           ? '!/' + file
           : `!/${prefix}/*${extension}`,
       );
@@ -294,7 +291,7 @@ export function resolvePlatformAssetExclusions(facts: PlatformAssetExclusionFact
         // Build metadata, and the data files Pages reads for its pages.
         !/^_void\/|(?:^|\/)\./.test(file) &&
         !facts.immutableFiles.has(file) &&
-        !hasCacheControlRule(file)
+        ruledCacheControl(facts.cacheRules, file) === undefined
       ) {
         rules.add('!/' + file);
       }
@@ -303,6 +300,31 @@ export function resolvePlatformAssetExclusions(facts: PlatformAssetExclusionFact
   return [...rules]
     .filter((rule) => rule.length <= MAX_RUN_WORKER_FIRST_RULE_LENGTH)
     .slice(0, MAX_RUN_WORKER_FIRST_RULES - 1);
+}
+
+/** Whether header rules can give any file with this extension under `prefix` a policy of its own. */
+function mayHaveOwnCachePolicy(
+  rules: ReadonlyArray<HeaderRule>,
+  prefix: string,
+  extension: string,
+): boolean {
+  // No pattern spells out these names, so what matches them matches every such file.
+  const anyFile = `${prefix}/\0${extension}`;
+  const anyNestedFile = `${prefix}/\0/\0${extension}`;
+  return (
+    hasOwnCachePolicy(rules, anyFile) ||
+    hasOwnCachePolicy(rules, anyNestedFile) ||
+    rules.some((rule) => {
+      const path = headerRulePath(rule.pattern);
+      const type = extname(path);
+      return (
+        !matchPattern(path, '/' + anyFile) &&
+        (type === '' || type === extension || /[*:{]/.test(type)) &&
+        patternCanReachUnder(path, prefix) &&
+        hasOwnCachePolicy([{ ...rule, pattern: '/*' }], anyFile)
+      );
+    })
+  );
 }
 
 function isScript(file: string): boolean {

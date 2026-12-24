@@ -1,4 +1,5 @@
-import { compilePattern, isClientManifest, matchPattern, safeDecodePathname } from '@void/edge';
+import { isClientManifest, matchPattern, safeDecodePathname } from '@void/edge';
+import type { HeaderRule } from '@void/edge';
 import type { Rolldown } from 'vite';
 
 export type ClientAsset = {
@@ -14,13 +15,44 @@ export function headerRulePath(pattern: string): string {
   return safeDecodePathname(pattern.replace(/^https:\/\/[^/]*/i, '') || '/');
 }
 
-/** Whether a `Cache-Control` header rule applies to a file, given as its path in the client output. */
-export function cacheControlMatcher(patterns: Array<string>): (file: string) => boolean {
-  const paths = patterns.map(headerRulePath);
-  for (const path of paths) {
-    compilePattern(path);
+const directives = (policy: string) => (policy.toLowerCase().match(/[^\s,]+/g) ?? []).sort().join();
+
+function isImmutablePolicy(policy: string): boolean {
+  return directives(policy) === directives('public, max-age=31536000, immutable');
+}
+
+/**
+ * The `Cache-Control` that header rules leave on a file, given as its path in the client output: the
+ * last matching rule's value, null when `! Cache-Control` removes it, undefined when none sets it.
+ * One host's rule for the immutable policy doesn't replace what other hosts get.
+ */
+export function ruledCacheControl(
+  rules: ReadonlyArray<HeaderRule>,
+  file: string,
+): string | null | undefined {
+  let policy: string | null | undefined;
+  for (const { pattern, headers } of rules) {
+    if (!matchPattern(headerRulePath(pattern), '/' + file)) {
+      continue;
+    }
+    for (const [name, value] of headers) {
+      if (/^! *cache-control$/i.test(name)) {
+        policy = null;
+      } else if (
+        name.toLowerCase() === 'cache-control' &&
+        (policy === undefined || pattern.startsWith('/') || !isImmutablePolicy(value))
+      ) {
+        policy = value;
+      }
+    }
   }
-  return (file) => paths.some((path) => matchPattern(path, '/' + file));
+  return policy;
+}
+
+/** Whether header rules give a fingerprinted file another policy than the immutable default. */
+export function hasOwnCachePolicy(rules: ReadonlyArray<HeaderRule>, file: string): boolean {
+  const policy = ruledCacheControl(rules, file);
+  return policy === null || (policy !== undefined && !isImmutablePolicy(policy));
 }
 
 /**
@@ -30,7 +62,7 @@ export function cacheControlMatcher(patterns: Array<string>): (file: string) => 
 export function stampClientAssetCachePolicy(
   bundle: Rolldown.OutputBundle,
   manifestPath: string,
-  cacheControlPatterns: Array<string> = [],
+  cacheRules: ReadonlyArray<HeaderRule> = [],
 ): Array<ClientAsset> {
   const asset = bundle[manifestPath];
   if (asset?.type !== 'asset') {
@@ -44,7 +76,6 @@ export function stampClientAssetCachePolicy(
   }
   const entries = Object.values(manifest);
   const manifestFiles = new Set(entries.map((entry) => entry.file));
-  const hasCacheControlRule = cacheControlMatcher(cacheControlPatterns);
   const files = new Map<string, ClientAsset>();
   for (const entry of entries) {
     const assets: Array<unknown> =
@@ -57,7 +88,7 @@ export function stampClientAssetCachePolicy(
       const item = bundle[file];
       const fingerprinted =
         item.immutable === true && !(item.type === 'asset' && /\.html?$/i.test(file));
-      if (!fingerprinted || hasCacheControlRule(file)) {
+      if (!fingerprinted || hasOwnCachePolicy(cacheRules, file)) {
         continue;
       }
       files.set(file, { file, chunk: item.type === 'chunk' && manifestFiles.has(file) });

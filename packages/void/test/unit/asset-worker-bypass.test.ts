@@ -1,3 +1,4 @@
+import type { HeaderRule } from '@void/edge';
 import { describe, expect, it } from 'vite-plus/test';
 import {
   GENERATED_ASSET_HEADERS_MARKER,
@@ -240,6 +241,13 @@ describe('resolveAssetWorkerBypass', () => {
 });
 
 describe('resolvePlatformAssetExclusions', () => {
+  const cacheRule = (pattern: string, value: string | null = 'no-cache'): HeaderRule => ({
+    pattern,
+    headers: [value === null ? ['! Cache-Control', ''] : ['Cache-Control', value]],
+  });
+  const DEFAULT = cacheRule('/assets/*', 'immutable,max-age=31536000, Public');
+  const ONE_HOST = { ...DEFAULT, pattern: 'https://app.test/assets/*' };
+
   const exclusions = (
     overrides: Partial<Parameters<typeof resolvePlatformAssetExclusions>[0]> = {},
   ): Array<string> => {
@@ -249,7 +257,7 @@ describe('resolvePlatformAssetExclusions', () => {
       hashedAssetsPrefix: 'assets',
       files: hashed,
       immutableFiles: new Set(overrides.files ?? hashed),
-      cacheControlPatterns: [],
+      cacheRules: [],
       patterns: ['/', '/api/users/:id', '/blog/:slug'],
       hasUnscopedMiddleware: false,
       authEnabled: false,
@@ -286,19 +294,28 @@ describe('resolvePlatformAssetExclusions', () => {
       exclusions({
         files: [...hashed, 'favicon.svg', 'robots.txt'],
         immutableFiles: new Set(hashed),
-        cacheControlPatterns: ['/favicon.svg', '/assets/*.css'],
+        cacheRules: [cacheRule('/favicon.svg'), cacheRule('/assets/*.css')],
       }),
-    ).toEqual(['!/assets/a-abcdefgh.js', '!/robots.txt']);
+    ).toEqual(['!/assets/*.js', '!/robots.txt']);
   });
 
-  it.each([
-    ['/favicon.svg', '!/assets/*.js'],
-    ['/assets', '!/assets/*.js'],
-    ['/assets/old-*', '!/assets/main-abcdefgh.js'],
-    ['https://app.test/assets/old.js', '!/assets/main-abcdefgh.js'],
-    ['/:folder/old.js', '!/assets/main-abcdefgh.js'],
-  ])('with a Cache-Control rule for %s, excludes %s', (pattern, rule) => {
-    expect(exclusions({ cacheControlPatterns: [pattern] })).toEqual([rule]);
+  const NAMED = '!/assets/main-abcdefgh.js';
+  const ANY = '!/assets/*.js';
+  it.each<[string, Array<HeaderRule>, string | undefined]>([
+    ['a file outside the folder', [cacheRule('/favicon.svg')], ANY],
+    ['the folder itself', [cacheRule('/assets')], ANY],
+    ['another file type', [cacheRule('/*.html')], ANY],
+    ['some files of the type', [cacheRule('/assets/old-*')], NAMED],
+    ['one file, on one host', [cacheRule('https://app.test/assets/old.js')], NAMED],
+    ['files directly in the folder', [cacheRule('/:folder/old.js')], NAMED],
+    ['every file', [cacheRule('/*')], undefined],
+    ['every file, until a later rule repeats the default', [cacheRule('/*'), DEFAULT], ANY],
+    ['the default, until a later rule changes it', [DEFAULT, cacheRule('/*')], undefined],
+    ['the default, until it is removed', [DEFAULT, cacheRule('/assets/*', null)], undefined],
+    ['every file but on one host', [cacheRule('/*'), ONE_HOST], undefined],
+    ['one host, with the default', [ONE_HOST], ANY],
+  ])('with a rule for %s', (_name, cacheRules, rule) => {
+    expect(exclusions({ cacheRules })).toEqual(rule === undefined ? [] : [rule]);
   });
 
   it('names each file for an app that answers missing ones, within the rule limit', () => {
@@ -323,7 +340,7 @@ describe('resolvePlatformAssetExclusions', () => {
     { assetConfig: { not_found_handling: 'single-page-application' as const } },
     { patterns: ['/:path{.+}'] },
     { patterns: ['/assets/**'] },
-    { cacheControlPatterns: ['/*'] },
+    { cacheRules: [cacheRule('/*')] },
     { files: [] },
   ])('changes nothing with %j', (overrides) => {
     expect(exclusions(overrides)).toEqual([]);

@@ -1,5 +1,4 @@
 import { existsSync, readFileSync } from 'node:fs';
-import { setsOwnCacheControl } from '@void/edge';
 import { join } from 'pathslash';
 import { isGeneratedAssetHeaders } from '../asset-worker-bypass.ts';
 import {
@@ -45,7 +44,7 @@ export type ParsedRedirects = {
  */
 export function parseHeadersFile(
   dir: string,
-  cacheControlUnsets?: Set<string>,
+  cacheControlUnsets?: Array<HeaderRule>,
 ): Array<HeaderRule> | undefined {
   const filePath = join(dir, '_headers');
   if (!existsSync(filePath)) {
@@ -71,7 +70,7 @@ export function parseHeadersFile(
       const stripped = trimmed.trimStart();
       if (stripped.startsWith('!')) {
         if (stripped.slice(1).trim().toLowerCase() === 'cache-control') {
-          cacheControlUnsets?.add(current.pattern);
+          cacheControlUnsets?.push({ pattern: current.pattern, headers: [[stripped, '']] });
         }
         continue;
       }
@@ -261,7 +260,8 @@ export function splitRedirectRulesByForce(
 
 type MergedRoutingRules = {
   headerRules: Array<HeaderRule>;
-  cacheControlPatterns: Array<string>;
+  /** `headerRules`, and the `! Cache-Control` lines of `_headers`, which win over any of them. */
+  cacheRules: Array<HeaderRule>;
   redirectRules: Array<DevRedirectRule>;
   fallbackRules: Array<DevRedirectRule> | undefined;
   redundantForceOn3xx: number;
@@ -280,9 +280,8 @@ export function mergeRoutingRules(opts: {
   // file-based rule reads but still merge config-based rules below.
   const fileDir = dir !== null && existsSync(dir) ? dir : null;
 
-  const cacheControlPatterns = new Set<string>();
-  const fileHeaders =
-    fileDir !== null ? parseHeadersFile(fileDir, cacheControlPatterns) : undefined;
+  const cacheControlUnsets: Array<HeaderRule> = [];
+  const fileHeaders = fileDir !== null ? parseHeadersFile(fileDir, cacheControlUnsets) : undefined;
   const fileParsed = fileDir !== null ? parseRedirectsFile(fileDir) : undefined;
   const { always: fileAlways, fallbacks: fileFallbacks } = splitRedirectRulesByForce(
     fileParsed?.rules,
@@ -295,11 +294,6 @@ export function mergeRoutingRules(opts: {
 
   // Header rules are last-match-wins, so config rules go last to override `_headers`.
   const headerRules: Array<HeaderRule> = [...(fileHeaders ?? []), ...(cfgHeaders ?? [])];
-  for (const rule of headerRules) {
-    if (setsOwnCacheControl(rule)) {
-      cacheControlPatterns.add(rule.pattern);
-    }
-  }
   // Routing rules are first-match-wins, so config rules go first to override
   // `_redirects`.
   const redirectRules: Array<DevRedirectRule> = [
@@ -312,7 +306,7 @@ export function mergeRoutingRules(opts: {
 
   return {
     headerRules,
-    cacheControlPatterns: [...cacheControlPatterns],
+    cacheRules: [...headerRules, ...cacheControlUnsets],
     redirectRules,
     fallbackRules,
     redundantForceOn3xx: fileParsed?.redundantForceOn3xx ?? 0,
