@@ -347,6 +347,68 @@ it('keeps an existing index when a new metadata index is refused', async () => {
   expect(indexes.get(cloudflareName(project))?.deleted).toBe(false);
 });
 
+it('creates nothing when any index or property conflicts, so a corrected deploy works', async () => {
+  const user = await createTestUser(env.db);
+  const project = await createTestProject(env.db, user.id, 'shop');
+  const { calls, indexes } = fakeVectorizeApi();
+  const reviews = { ...products, name: 'REVIEWS', indexName: 'reviews' };
+  await deploy(project, user, [{ ...products, metadataIndexes: { category: 'string' } }]);
+  calls.length = 0;
+
+  const refused = await deploy(project, user, [
+    reviews,
+    { ...products, metadataIndexes: { price: 'string', category: 'number' } },
+  ]);
+
+  expect(refused.text).toContain('as a string, but void.config.ts asks for a number');
+  expect(calls.filter((call) => call.startsWith('POST'))).toEqual([]);
+  expect(await rows(project.id)).toHaveLength(1);
+  const corrected = await deploy(project, user, [
+    { ...reviews, dimensions: 1024 },
+    { ...products, metadataIndexes: { price: 'number', category: 'string' } },
+  ]);
+  expect(corrected).toMatchObject({ done: true });
+  expect(indexes.get(cloudflareName(project))?.metadata.get('price')).toBe('number');
+});
+
+it('adds no metadata index when they would not all fit', async () => {
+  const user = await createTestUser(env.db);
+  const project = await createTestProject(env.db, user.id, 'shop');
+  const { indexes } = fakeVectorizeApi();
+  const named = (prefix: string, count: number) =>
+    Object.fromEntries(Array.from({ length: count }, (_, index) => [prefix + index, 'string']));
+  await deploy(project, user, [{ ...products, metadataIndexes: named('old', 9) }]);
+
+  const over = await deploy(project, user, [{ ...products, metadataIndexes: named('new', 2) }]);
+
+  expect(over.text).toContain('would have 11 metadata indexes, and Cloudflare allows 10');
+  expect(indexes.get(cloudflareName(project))?.metadata.size).toBe(9);
+  expect(
+    await deploy(project, user, [{ ...products, metadataIndexes: named('new', 1) }]),
+  ).toMatchObject({ done: true });
+});
+
+it('does not bring back an index deleted before its first deploy finished', async () => {
+  const user = await createTestUser(env.db);
+  const project = await createTestProject(env.db, user.id, 'shop');
+  const { calls, indexes } = fakeVectorizeApi({ loseCreateReply: true });
+  expect(await deploy(project, user, [products])).toMatchObject({ done: false });
+  const index = indexes.get(cloudflareName(project));
+  if (index) {
+    index.deleted = true;
+  }
+  calls.length = 0;
+
+  const retried = await deploy(project, user, [products]);
+
+  expect(retried.done).toBe(false);
+  expect(retried.text).toContain('Set a new `index_name`');
+  expect(calls).not.toContain('POST ');
+  expect(await deploy(project, user, [{ ...products, indexName: 'products-2' }])).toMatchObject({
+    done: true,
+  });
+});
+
 it('does not bring back an index that was deleted', async () => {
   const user = await createTestUser(env.db);
   const project = await createTestProject(env.db, user.id, 'shop');

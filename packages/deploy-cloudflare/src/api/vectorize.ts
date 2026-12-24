@@ -1,3 +1,4 @@
+import { MAX_VECTORIZE_METADATA_INDEXES } from '@void/deploy-core';
 import type { VectorizeIndexSettings } from '@void/deploy-core';
 import { apiPath } from './client.ts';
 import type { CloudflareApi } from './client.ts';
@@ -18,94 +19,100 @@ const describe = (dimensions: number, metric: string) =>
 const indexPath = (accountId: string, indexName: string) =>
   apiPath`/accounts/${accountId}/vectorize/v2/indexes/${indexName}`;
 
-/** Creates an empty index. One that another deploy created meanwhile will do as well. */
-export async function createVectorizeIndex(
-  api: CloudflareApi,
-  accountId: string,
-  { indexName, dimensions, metric }: RequiredVectorizeIndex,
-): Promise<void> {
-  try {
-    await api.request('POST', apiPath`/accounts/${accountId}/vectorize/v2/indexes`, {
-      json: { name: indexName, config: { dimensions, metric } },
-    });
-  } catch (error) {
-    if (!isCloudflareAlreadyExists(error)) {
-      throw error;
-    }
-  }
-}
+type MetadataIndexes = NonNullable<VectorizeIndexSettings['metadataIndexes']>;
 
 /**
- * Adds the metadata indexes an existing index lacks. Queries only filter by a property indexed
- * before its vectors were added. An index whose fixed settings differ is an error.
+ * An index as Cloudflare has it. A `deleted` one existed under this name. Cloudflare doesn't say how
+ * long it answers so before the name reads as `missing`, and it lets the name be used again.
  */
-export async function updateVectorizeIndex(
+export type InspectedVectorizeIndex =
+  | Readonly<{ state: 'missing' | 'deleted' }>
+  | Readonly<{ state: 'active'; missingMetadata: MetadataIndexes }>;
+
+/**
+ * Reads an index and works out which metadata indexes it lacks. Changes nothing, and throws when the
+ * config asks for something Cloudflare can't change, so callers can check every index first.
+ */
+export async function inspectVectorizeIndex(
   api: CloudflareApi,
   accountId: string,
   { indexName, configuredName, dimensions, metric, metadataIndexes = {} }: RequiredVectorizeIndex,
-): Promise<void> {
+): Promise<InspectedVectorizeIndex> {
   const path = indexPath(accountId, indexName);
-  const { config } = await api.request<StoredVectorizeIndex>('GET', path);
+  let config: StoredVectorizeIndex['config'];
+  try {
+    ({ config } = await api.request<StoredVectorizeIndex>('GET', path));
+  } catch (error) {
+    if (!isCloudflareNotFound(error)) {
+      throw error;
+    }
+    return { state: error.status === 410 ? 'deleted' : 'missing' };
+  }
   if (config.dimensions !== dimensions || config.metric !== metric) {
     throw new Error(
       `The Vectorize index "${configuredName}" was created with ${describe(config.dimensions, config.metric)}, but void.config.ts asks for ${describe(dimensions, metric)}. Cloudflare can't change them. Set a new \`index_name\` to start an empty index, or restore the old settings.`,
     );
   }
-  const wanted = Object.entries(metadataIndexes);
-  if (wanted.length === 0) {
-    return;
+  const missingMetadata: MetadataIndexes = { ...metadataIndexes };
+  if (Object.keys(metadataIndexes).length === 0) {
+    return { state: 'active', missingMetadata };
   }
   const list = await api.request<StoredMetadataIndexes>('GET', `${path}/metadata_index/list`);
-  const existing = new Map(
-    list.metadataIndexes.map(({ propertyName, indexType }) => [
-      propertyName,
-      indexType.toLowerCase(),
-    ]),
-  );
-  for (const [propertyName, indexType] of wanted) {
-    const current = existing.get(propertyName);
-    if (current === undefined) {
-      await api.request('POST', `${path}/metadata_index/create`, {
-        json: { propertyName, indexType },
-      });
-    } else if (current !== indexType) {
+  for (const { propertyName, indexType } of list.metadataIndexes) {
+    const current = indexType.toLowerCase();
+    const wanted = missingMetadata[propertyName];
+    if (wanted !== undefined && wanted !== current) {
       throw new Error(
-        `The Vectorize index "${configuredName}" already indexes the metadata property "${propertyName}" as a ${current}, but void.config.ts asks for a ${indexType}. Delete that metadata index first, or restore the old type.`,
+        `The Vectorize index "${configuredName}" already indexes the metadata property "${propertyName}" as a ${current}, but void.config.ts asks for a ${wanted}. Delete that metadata index first, or restore the old type.`,
       );
     }
+    delete missingMetadata[propertyName];
   }
+  const total = list.metadataIndexes.length + Object.keys(missingMetadata).length;
+  if (total > MAX_VECTORIZE_METADATA_INDEXES) {
+    throw new Error(
+      `The Vectorize index "${configuredName}" would have ${total} metadata indexes, and Cloudflare allows ${MAX_VECTORIZE_METADATA_INDEXES}. Removing a property from void.config.ts doesn't delete its index. Delete one you no longer filter by first.`,
+    );
+  }
+  return { state: 'active', missingMetadata };
 }
 
-export async function vectorizeIndexExists(
-  api: CloudflareApi,
-  accountId: string,
-  indexName: string,
-): Promise<boolean> {
-  try {
-    await api.request('GET', indexPath(accountId, indexName));
-    return true;
-  } catch (error) {
-    if (isCloudflareNotFound(error)) {
-      return false;
-    }
-    throw error;
-  }
-}
-
-/** Creates a Vectorize index and its metadata indexes where they don't exist yet. */
-export async function ensureVectorizeIndex(
+/** Creates an empty index. Returns the metadata indexes it still lacks. */
+export async function createVectorizeIndex(
   api: CloudflareApi,
   accountId: string,
   index: RequiredVectorizeIndex,
-): Promise<void> {
+): Promise<MetadataIndexes> {
+  const { indexName, dimensions, metric, metadataIndexes = {} } = index;
   try {
-    await updateVectorizeIndex(api, accountId, index);
+    await api.request('POST', apiPath`/accounts/${accountId}/vectorize/v2/indexes`, {
+      json: { name: indexName, config: { dimensions, metric } },
+    });
+    return metadataIndexes;
   } catch (error) {
-    if (!isCloudflareNotFound(error)) {
+    if (!isCloudflareAlreadyExists(error)) {
       throw error;
     }
-    await createVectorizeIndex(api, accountId, index);
-    await updateVectorizeIndex(api, accountId, index);
+    // Another deploy created it meanwhile, maybe with other settings.
+    const found = await inspectVectorizeIndex(api, accountId, index);
+    if (found.state !== 'active') {
+      throw error;
+    }
+    return found.missingMetadata;
+  }
+}
+
+/** Queries only filter by a property that was indexed before its vectors were added. */
+export async function addVectorizeMetadataIndexes(
+  api: CloudflareApi,
+  accountId: string,
+  indexName: string,
+  metadataIndexes: MetadataIndexes,
+): Promise<void> {
+  for (const [propertyName, indexType] of Object.entries(metadataIndexes)) {
+    await api.request('POST', `${indexPath(accountId, indexName)}/metadata_index/create`, {
+      json: { propertyName, indexType },
+    });
   }
 }
 

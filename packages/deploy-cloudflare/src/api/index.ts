@@ -42,11 +42,10 @@ export {
 export type { CloudflareApiResult } from './schema.ts';
 export { runCloudflareUploads } from './upload-pool.ts';
 export {
+  addVectorizeMetadataIndexes,
   createVectorizeIndex,
   deleteVectorizeIndex,
-  ensureVectorizeIndex,
-  updateVectorizeIndex,
-  vectorizeIndexExists,
+  inspectVectorizeIndex,
   type RequiredVectorizeIndex,
 } from './vectorize.ts';
 export {

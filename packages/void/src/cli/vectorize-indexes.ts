@@ -1,4 +1,9 @@
-import { CloudflareApiError, ensureVectorizeIndex } from '@void/deploy-cloudflare/api';
+import {
+  addVectorizeMetadataIndexes,
+  CloudflareApiError,
+  createVectorizeIndex,
+  inspectVectorizeIndex,
+} from '@void/deploy-cloudflare/api';
 import type { CloudflareApi, RequiredVectorizeIndex } from '@void/deploy-cloudflare/api';
 import { isRecord, vectorizeSettingsProblem } from '@void/deploy-core';
 import type { VectorizeIndexSettings } from '@void/deploy-core';
@@ -19,18 +24,25 @@ export type ConfiguredVectorizeIndex = Readonly<{
 export function configuredVectorizeIndexes(
   config: WranglerSettings,
 ): ReadonlyArray<ConfiguredVectorizeIndex> {
-  const entries: unknown = config.vectorize;
-  return (Array.isArray(entries) ? entries : []).flatMap((entry: unknown) => {
-    if (
-      !isRecord(entry) ||
-      typeof entry.binding !== 'string' ||
-      typeof entry.index_name !== 'string'
-    ) {
-      return [];
+  const entries: unknown = config.vectorize ?? [];
+  if (!Array.isArray(entries)) {
+    throw new Error('deploy: cloudflare.vectorize in void.config.ts must be an array.');
+  }
+  // A skipped entry would leave the app's binding undefined in production.
+  return entries.map((entry: unknown, position) => {
+    if (!isRecord(entry) || typeof entry.binding !== 'string' || !entry.binding) {
+      throw new Error(
+        `deploy: In cloudflare.vectorize in void.config.ts, entry ${position + 1} needs a \`binding\`, the name your code reads it by.`,
+      );
+    }
+    if (typeof entry.index_name !== 'string' || !entry.index_name) {
+      throw new Error(
+        `deploy: In cloudflare.vectorize in void.config.ts, "${entry.binding}" needs an \`index_name\`. If it comes from an environment variable, check that it's set.`,
+      );
     }
     const index = { binding: entry.binding, indexName: entry.index_name };
     if (INDEX_FIELDS.every((field) => entry[field] === undefined)) {
-      return [index];
+      return index;
     }
     const settings = {
       dimensions: entry.dimensions,
@@ -44,7 +56,7 @@ export function configuredVectorizeIndexes(
       );
     }
     // Checked by vectorizeSettingsProblem().
-    return [{ ...index, settings: settings as VectorizeIndexSettings }];
+    return { ...index, settings: settings as VectorizeIndexSettings };
   });
 }
 
@@ -65,27 +77,46 @@ export function withoutVectorizeSettings<Config extends WranglerSettings>(config
   };
 }
 
-/** Creates the indexes a direct deploy's config describes. Without settings, nothing is asked. */
+/**
+ * Creates the indexes a direct deploy's config describes. Without settings, nothing is asked. Every
+ * index is checked before the first change, so a refused deploy leaves nothing behind.
+ */
 export async function ensureConfiguredVectorizeIndexes(
   api: CloudflareApi,
   accountId: string,
   indexes: ReadonlyArray<ConfiguredVectorizeIndex>,
 ): Promise<void> {
+  const checked = [];
   for (const { indexName, settings } of indexes) {
-    if (!settings) {
-      continue;
+    if (settings) {
+      const index: RequiredVectorizeIndex = { ...settings, indexName, configuredName: indexName };
+      const found = await withVectorizePermission(indexName, () =>
+        inspectVectorizeIndex(api, accountId, index),
+      );
+      checked.push({ index, found });
     }
-    const index: RequiredVectorizeIndex = { ...settings, indexName, configuredName: indexName };
-    try {
-      await ensureVectorizeIndex(api, accountId, index);
-    } catch (error) {
-      if (error instanceof CloudflareApiError && (error.status === 401 || error.status === 403)) {
-        throw new Error(
-          `deploy: This Cloudflare credential could not check or create the Vectorize index "${indexName}". Grant it Account → Vectorize → Write, then deploy again. To create the index yourself, leave \`dimensions\`, \`metric\` and \`metadata_indexes\` out of void.config.ts.\n${error.message}`,
-          { cause: error },
-        );
-      }
-      throw error;
+  }
+  for (const { index, found } of checked) {
+    await withVectorizePermission(index.indexName, async () => {
+      const missing =
+        found.state === 'active'
+          ? found.missingMetadata
+          : await createVectorizeIndex(api, accountId, index);
+      await addVectorizeMetadataIndexes(api, accountId, index.indexName, missing);
+    });
+  }
+}
+
+async function withVectorizePermission<T>(indexName: string, ask: () => Promise<T>): Promise<T> {
+  try {
+    return await ask();
+  } catch (error) {
+    if (error instanceof CloudflareApiError && (error.status === 401 || error.status === 403)) {
+      throw new Error(
+        `deploy: This Cloudflare credential could not check or create the Vectorize index "${indexName}". Grant it Account → Vectorize → Write, then deploy again. To create the index yourself, leave \`dimensions\`, \`metric\` and \`metadata_indexes\` out of void.config.ts.\n${error.message}`,
+        { cause: error },
+      );
     }
+    throw error;
   }
 }

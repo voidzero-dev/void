@@ -37,7 +37,11 @@ export {
   SUPPORTED_MANIFEST_VERSIONS,
 } from './manifest-version.ts';
 
-export { type VectorizeIndexSettings, vectorizeSettingsProblem } from './vectorize.ts';
+export {
+  MAX_VECTORIZE_METADATA_INDEXES,
+  type VectorizeIndexSettings,
+  vectorizeSettingsProblem,
+} from './vectorize.ts';
 
 export {
   FLAGS_BINDING,
@@ -566,6 +570,7 @@ export { deployArtifactDigest } from './artifact-digest.ts';
 export { hex, sha256Hex } from './digest.ts';
 export { errorMessage } from './error-message.ts';
 export { isRecord } from './is-record.ts';
+export { DISCONNECTED_REQUEST_OUTCOMES, NON_ERROR_REQUEST_OUTCOMES } from './request-outcome.ts';
 export { isDestructiveSql } from './destructive-sql.ts';
 export type { DestructiveSqlDialect } from './destructive-sql.ts';
 export { tokenizeSql, type SqlSegment } from './sql-tokenize.ts';

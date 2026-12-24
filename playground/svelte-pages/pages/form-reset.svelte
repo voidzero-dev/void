@@ -3,9 +3,13 @@
 
   const forms = [false, true].map((automatic) => ({
     id: automatic ? 'automatic-form' : 'manual-form',
-    form: useForm('/form-reset', { profile: { name: '' }, tags: [] }, {
-      resetOnSuccess: automatic,
-    }),
+    form: useForm(
+      '/form-reset',
+      { profile: { name: '' }, tags: [] },
+      {
+        resetOnSuccess: automatic,
+      },
+    ),
   }));
 
   function edit(form: (typeof forms)[number]['form']) {
@@ -23,7 +27,9 @@
       <button type="button" onclick={() => edit(form)}>Edit</button>
       <button type="button" onclick={() => form.reset({})}>Reset current</button>
       <button type="button" onclick={() => form.reset({ initial: true })}>Reset initial</button>
-      <button type="button" onclick={() => form.reset({ initial: true }, 'profile')}>Reset profile</button>
+      <button type="button" onclick={() => form.reset({ initial: true }, 'profile')}>
+        Reset profile
+      </button>
       <button type="submit" disabled={form.pending}>Save</button>
     </Form>
   </section>

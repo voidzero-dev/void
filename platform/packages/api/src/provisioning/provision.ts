@@ -3,6 +3,7 @@ import {
   isDefinitiveCloudflareRefusal,
 } from '@void/deploy-cloudflare/api';
 import { createDeployIntent, isR2LocationHint } from '@void/deploy-core';
+import type { DeployResource } from '@void/deploy-core';
 import { ACCESS_IDENTITY_BINDING } from '@void/edge';
 import type { AppCallBindingProps } from '@void/edge/app-call';
 import { ACCESS_IDENTITY_DISPATCH_STRIPS } from '@void/edge/void-header-strip';
@@ -22,6 +23,7 @@ import {
 import type {
   EnsuredDeployResources,
   EnsuredResourceKind,
+  FinishReservedResource,
   ReservedDeployResources,
   ReservedResourceKind,
   ResourceProvisioning,
@@ -122,9 +124,12 @@ export async function provisionBindings(
       )
     : undefined;
 
+  // Check every saved one before anything is created, so a refused deploy leaves nothing behind.
+  const saved = await inspectReservedResources(provisioning, existing, plan.resources);
+
   for (const resource of plan.resources) {
     if (resource.type === 'ai-search' || resource.type === 'vectorize') {
-      tasks.push(ensureReservedResource(db, provisioning, existing, resource.type, resource));
+      tasks.push(ensureReservedResource(db, provisioning, saved, resource.type, resource));
       continue;
     }
     // The database endpoint provisions Hyperdrive (`void db set-url`); a deploy only binds it.
@@ -162,7 +167,7 @@ export async function provisionBindings(
               ...provisioning,
               pipelineStorage: { ...platform.storageKey, bucket: storage.bucket_name },
             },
-            existing,
+            saved,
             resource.type,
             resource,
           );
@@ -262,6 +267,36 @@ export async function provisionBindings(
   return bindings;
 }
 
+type SavedReservedResource = Readonly<{
+  row: Resource;
+  /** Undefined when an earlier deploy saved the row but never created the object. */
+  finish: FinishReservedResource | undefined;
+}>;
+
+async function inspectReservedResources(
+  provisioning: ResourceProvisioning,
+  existing: ReadonlyArray<Resource>,
+  planned: ReadonlyArray<DeployResource>,
+): Promise<ReadonlyArray<SavedReservedResource>> {
+  const inspect = async <Kind extends ReservedResourceKind>(
+    kind: Kind,
+    resource: ReservedDeployResources[Kind],
+  ) => {
+    const driver = RESERVED_RESOURCE_DRIVERS[kind];
+    const rowName = driver.rowName(resource);
+    const row = existing.find((entry) => entry.type === kind && entry.binding_name === rowName);
+    return row ? [{ row, finish: await driver.inspect(provisioning, row, resource) }] : [];
+  };
+  const found = await Promise.all(
+    planned.map((resource) =>
+      resource.type === 'ai-search' || resource.type === 'vectorize' || resource.type === 'pipeline'
+        ? inspect(resource.type, resource)
+        : [],
+    ),
+  );
+  return found.flat();
+}
+
 /**
  * Saves the row of a resource named after the project before Cloudflare can create it. Teardown and
  * the next deploy can then find it even if the create reply never arrives.
@@ -269,16 +304,17 @@ export async function provisionBindings(
 async function ensureReservedResource<Kind extends ReservedResourceKind>(
   db: Db,
   provisioning: ResourceProvisioning,
-  existing: ReadonlyArray<Resource>,
+  saved: ReadonlyArray<SavedReservedResource>,
   kind: Kind,
   resource: ReservedDeployResources[Kind],
 ): Promise<WorkerBinding> {
   const driver = RESERVED_RESOURCE_DRIVERS[kind];
   const { projectId } = provisioning;
   const rowName = driver.rowName(resource);
-  const found = existing.find((row) => row.type === kind && row.binding_name === rowName);
+  const found = saved.find(({ row }) => row.type === kind && row.binding_name === rowName);
+  let finish = found?.finish;
   let row =
-    found ??
+    found?.row ??
     (await createResource(
       db,
       projectId,
@@ -289,7 +325,7 @@ async function ensureReservedResource<Kind extends ReservedResourceKind>(
 
   if (row.metadata.ready !== true) {
     // Serialize the first create with project deletion. A lost commit leaves either a ready
-    // row or a reservation that the next deploy checks before trying to create again.
+    // row or a reservation that the next deploy inspects before trying to create again.
     const refusal = await db.transaction(async (tx) => {
       const [project] = await tx
         .select({ status: projects.status })
@@ -299,10 +335,9 @@ async function ensureReservedResource<Kind extends ReservedResourceKind>(
       if (project?.status !== 'active') {
         throw new Error('Deployment canceled.');
       }
-      // The lost create may have taken the account's last slot, so look before trying again.
-      if (!found || !(await driver.exists(provisioning, row.cf_id))) {
+      if (!finish) {
         try {
-          await driver.create(provisioning, row.cf_id, resource);
+          finish = await driver.create(provisioning, row.cf_id, resource);
         } catch (error) {
           // Only a definitive refusal of the first attempt proves there is nothing to clean up.
           if (
@@ -316,7 +351,7 @@ async function ensureReservedResource<Kind extends ReservedResourceKind>(
           throw error;
         }
       }
-      const details = await driver.finish?.(provisioning, row.cf_id);
+      const details = await driver.createParts?.(provisioning, row.cf_id);
       [row] = await tx
         .update(resources)
         .set({ metadata: { ...row.metadata, ...details, ready: true } })
@@ -327,7 +362,7 @@ async function ensureReservedResource<Kind extends ReservedResourceKind>(
       throw refusal;
     }
   }
-  await driver.reconcile?.(provisioning, row.cf_id, resource);
+  await finish?.();
   return driver.binding(row, resource);
 }
 
