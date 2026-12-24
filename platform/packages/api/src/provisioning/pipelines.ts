@@ -6,6 +6,7 @@ import { platformCloudflareApi } from '../cloudflare-client.ts';
 import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { resources } from '../schema.ts';
+import type { Resource } from '../types.ts';
 
 /**
  * A project's pipeline is three Cloudflare objects: the Worker sends events to the stream, and the
@@ -24,7 +25,8 @@ export type PipelineStorage = PipelineStorageKey & Readonly<{ bucket: string }>;
 
 type CloudflareAccount = Readonly<{ accountId: string; apiToken: string }>;
 type PipelineObjectKind = 'streams' | 'sinks' | 'pipelines';
-type NamedPipelineObject = Readonly<{ id: string; name: string }>;
+/** Only a sink has a `config`. */
+type NamedPipelineObject = Readonly<{ id: string; name: string; config?: { bucket?: string } }>;
 
 const objectName = (project: string, kind: PipelineObjectKind) => `${project}_${kind.slice(0, -1)}`;
 
@@ -41,18 +43,26 @@ async function findPipelineObject(
   accountId: string,
   project: string,
   kind: PipelineObjectKind,
-): Promise<string | undefined> {
+): Promise<NamedPipelineObject | undefined> {
   const name = objectName(project, kind);
   const found = await api.request<ReadonlyArray<NamedPipelineObject>>(
     'GET',
     objectsPath(accountId, kind),
     { query: { name } },
   );
-  return found.find((object) => object.name === name)?.id;
+  return found.find((object) => object.name === name);
 }
 
 function sinkCredentials({ accessKeyId, secretAccessKey }: PipelineStorageKey) {
   return { access_key_id: accessKeyId, secret_access_key: secretAccessKey };
+}
+
+/** Tells keys apart without storing one. Rolling a key keeps its ID, so the secret has to count. */
+function storageKeyHash({ accessKeyId, secretAccessKey }: PipelineStorageKey): string {
+  return createHash('sha256')
+    .update(`${accessKeyId}:${secretAccessKey}`)
+    .digest('hex')
+    .slice(0, 16);
 }
 
 /** Cloudflare tries a sink's key on its bucket at once. The code covers any invalid sink. */
@@ -111,14 +121,43 @@ export function createPipelineStream(
   });
 }
 
-/** Creates the sink and pipeline a stream lacks. Returns the ID of the stream, which a Worker binds. */
+/**
+ * The storage binding whose bucket the project's pipeline writes to. Cloudflare can't move a sink to
+ * another bucket. Recreating it could lose events it has read but not written, and would move the
+ * files away from the live app before this deploy replaces it, so another bucket stops the deploy.
+ */
+export function pipelineStorageBinding(
+  existing: ReadonlyArray<Resource>,
+  storageBindings: ReadonlyArray<string>,
+): string | undefined {
+  const bucket = existing.find((row) => row.type === 'pipeline')?.metadata.bucket;
+  if (bucket === undefined) {
+    return storageBindings[0];
+  }
+  const current = existing.find((row) => row.type === 'r2' && row.cf_id === bucket)?.binding_name;
+  const kept = storageBindings.find((name) => name === current);
+  if (kept === undefined) {
+    throw new Error(
+      `This project’s pipeline writes its files to the storage bound as ${current}, and this app binds ${storageBindings.join(', ')} instead, which is separate storage. Cloudflare can’t move a pipeline. Set \`inference.bindings.storage\` back to '${current}' in void.config.ts, or remove the pipeline from this app.`,
+    );
+  }
+  return kept;
+}
+
+/** Creates the sink and pipeline a stream lacks. Returns what the project's row has to remember. */
 export async function finishProjectPipeline(
   { accountId, apiToken }: CloudflareAccount,
   project: string,
   storage: PipelineStorage,
-): Promise<Readonly<{ stream: string }>> {
+): Promise<Readonly<Record<string, string>>> {
   const api = platformCloudflareApi(apiToken);
-  if ((await findPipelineObject(api, accountId, project, 'sinks')) === undefined) {
+  let sink = await findPipelineObject(api, accountId, project, 'sinks');
+  if (sink && sink.config?.bucket !== storage.bucket) {
+    // Left by a first deploy that failed, so no app has sent events yet.
+    await deletePipelineObjects(api, accountId, project, ['pipelines', 'sinks']);
+    sink = undefined;
+  }
+  if (!sink) {
     await createPipelineObject(api, accountId, project, 'sinks', {
       type: 'r2',
       format: RECORD_FORMAT,
@@ -139,10 +178,29 @@ export async function finishProjectPipeline(
   }
   // Looked up last: Cloudflare has now accepted a pipeline that reads it, so it can be found.
   const stream = await findPipelineObject(api, accountId, project, 'streams');
-  if (stream === undefined) {
+  if (!stream) {
     throw new Error('Cloudflare did not list the project’s pipeline stream. Deploy again.');
   }
-  return { stream };
+  return {
+    stream: stream.id,
+    bucket: storage.bucket,
+    // An earlier deploy may have created the sink with another key. The hourly run replaces it.
+    ...(sink ? {} : { storageKey: storageKeyHash(storage) }),
+  };
+}
+
+async function deletePipelineObjects(
+  api: CloudflareApi,
+  accountId: string,
+  project: string,
+  kinds: ReadonlyArray<PipelineObjectKind>,
+): Promise<void> {
+  for (const kind of kinds) {
+    const object = await findPipelineObject(api, accountId, project, kind);
+    if (object) {
+      await api.request('DELETE', objectPath(accountId, kind, object.id));
+    }
+  }
 }
 
 /** Deletes a project's pipeline, sink and stream, in the only order Cloudflare allows. */
@@ -150,18 +208,17 @@ export async function deleteProjectPipeline(
   { accountId, apiToken }: CloudflareAccount,
   project: string,
 ): Promise<void> {
-  const api = platformCloudflareApi(apiToken);
-  for (const kind of ['pipelines', 'sinks', 'streams'] as const) {
-    const id = await findPipelineObject(api, accountId, project, kind);
-    if (id !== undefined) {
-      await api.request('DELETE', objectPath(accountId, kind, id));
-    }
-  }
+  await deletePipelineObjects(platformCloudflareApi(apiToken), accountId, project, [
+    'pipelines',
+    'sinks',
+    'streams',
+  ]);
 }
 
 /**
  * Gives every project's sink the platform's current R2 key. A sink keeps the key it was created
- * with, so files would stop when an administrator replaces it. Each row remembers which key its
+ * with, and a pipeline keeps using its sink as it was until it's told to update, so files would stop
+ * when an administrator replaces the key. Each row remembers which key its
  * sink has, by a hash, so a run with nothing to do only reads the database.
  */
 export async function refreshPipelineStorageKeys(
@@ -175,11 +232,7 @@ export async function refreshPipelineStorageKeys(
     accessKeyId: env.R2_ACCESS_KEY_ID,
     secretAccessKey: env.R2_SECRET_ACCESS_KEY,
   };
-  // Cloudflare keeps the ID when a key is rolled, so the secret has to count.
-  const storageKey = createHash('sha256')
-    .update(`${key.accessKeyId}:${key.secretAccessKey}`)
-    .digest('hex')
-    .slice(0, 16);
+  const storageKey = storageKeyHash(key);
   const stale = await db
     .select({ id: resources.id, projectId: resources.project_id })
     .from(resources)
@@ -190,10 +243,17 @@ export async function refreshPipelineStorageKeys(
   for (const { id, projectId } of stale) {
     try {
       const sink = await findPipelineObject(api, env.CF_ACCOUNT_ID, projectId, 'sinks');
-      if (sink !== undefined) {
-        await api.request('PATCH', objectPath(env.CF_ACCOUNT_ID, 'sinks', sink), {
+      if (sink) {
+        await api.request('PATCH', objectPath(env.CF_ACCOUNT_ID, 'sinks', sink.id), {
           json: { config: { credentials: sinkCredentials(key) } },
         });
+      }
+      const pipeline = await findPipelineObject(api, env.CF_ACCOUNT_ID, projectId, 'pipelines');
+      if (pipeline) {
+        await api.request(
+          'POST',
+          `${objectPath(env.CF_ACCOUNT_ID, 'pipelines', pipeline.id)}/update_tables`,
+        );
       }
       await db
         .update(resources)

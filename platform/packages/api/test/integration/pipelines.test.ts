@@ -67,12 +67,14 @@ type SinkConfig = { bucket: string; path: string; credentials: Record<string, st
 
 /**
  * Cloudflare's Pipelines REST API for the routes the platform calls, as measured: a sink's key is
- * checked against its bucket at once, and parts can only be deleted pipeline first, stream last.
+ * checked against its bucket at once, and parts can only be deleted pipeline first, stream last. As
+ * documented, a pipeline keeps using its sink as it was until `update_tables`.
  */
 function fakePipelinesApi({
   goodKeys = [] as Array<string>,
   limit = 20,
   loseCreateReply = undefined as string | undefined,
+  failedUpdates = 0,
 } = {}) {
   const store = { streams: [], sinks: [], pipelines: [] } as Record<string, Array<FakeObject>>;
   const calls: Array<string> = [];
@@ -85,15 +87,20 @@ function fakePipelinesApi({
       ? failure(422, 1012, 'could not authenticate against the bucket')
       : undefined;
   let next = 0;
+  /** The sink settings a running pipeline writes with. */
+  let writesWith: SinkConfig | undefined;
   const handle = (url: URL, method: string, body: unknown): Response => {
     const [, path] = url.pathname.split('/pipelines/v1/');
-    const [kind, id] = path.split('/');
+    const [kind, id, action] = path.split('/');
     const input = body ? (JSON.parse(String(body)) as Record<string, unknown>) : {};
     const objects = store[kind];
-    calls.push(`${method} ${kind}`);
+    calls.push([method, kind, action].filter(Boolean).join(' '));
     if (id === undefined) {
       if (method === 'GET') {
-        return json(objects.filter(({ name }) => name === url.searchParams.get('name')));
+        const named = objects.filter(({ name }) => name === url.searchParams.get('name'));
+        return json(
+          named.map(({ id: found, name, body: { config } }) => ({ id: found, name, config })),
+        );
       }
       const refused = kind === 'sinks' ? refusedKey(input.config as SinkConfig) : undefined;
       if (refused) {
@@ -104,6 +111,9 @@ function fakePipelinesApi({
       }
       const created = { id: `${kind}-${next++}`, name: String(input.name), body: input };
       objects.push(created);
+      if (kind === 'pipelines') {
+        writesWith = structuredClone(sinkConfig());
+      }
       if (loseCreateReply === kind) {
         loseCreateReply = undefined;
         throw new Error(`Lost ${kind} create reply`);
@@ -113,6 +123,13 @@ function fakePipelinesApi({
     const index = objects.findIndex((object) => object.id === id);
     if (index < 0) {
       return failure(404, 1016, 'does not exist');
+    }
+    if (action === 'update_tables') {
+      if (failedUpdates-- > 0) {
+        return failure(500, 500, 'Internal Server Error');
+      }
+      writesWith = structuredClone(sinkConfig());
+      return json(objects[index]);
     }
     if (method === 'PATCH') {
       const refused = refusedKey(input.config as SinkConfig);
@@ -150,7 +167,7 @@ function fakePipelinesApi({
       .flat()
       .map(({ name }) => name);
   const sinkConfig = () => store.sinks[0]?.body.config as SinkConfig;
-  return { calls, cloudflare, names, sinkConfig, store };
+  return { calls, cloudflare, names, sinkConfig, store, writesWith: () => writesWith };
 }
 
 async function uploadedPipelines(cloudflare: ReturnType<typeof mockCfApi>) {
@@ -267,6 +284,46 @@ it('writes to the bucket an existing project already has', async () => {
   expect(await deploy(project, user)).toMatchObject({ done: true });
 
   expect(sinkConfig().bucket).toBe('bucket-from-before');
+});
+
+const withStorage = (...r2: Array<string>) => ({ bindings: { r2, pipeline: 'EVENTS' } });
+
+it('stops a deploy whose storage is not the one the pipeline writes to', async () => {
+  const user = await createTestUser(env.db);
+  const project = await createTestProject(env.db, user.id, 'shop');
+  const { cloudflare, sinkConfig } = fakePipelinesApi();
+  expect(await deploy(project, user)).toMatchObject({ done: true });
+  const { bucket } = sinkConfig();
+  const saved = await env.db.select().from(resources).where(eq(resources.project_id, project.id));
+
+  const renamed = await deploy(project, user, 'EVENTS', platform(), withStorage('DATA'));
+
+  expect(renamed.done).toBe(false);
+  expect(renamed.text).toContain('storage bound as STORAGE, and this app binds DATA');
+  // The live app still reads the old bucket, so nothing may change.
+  expect(sinkConfig().bucket).toBe(bucket);
+  expect(await uploadedPipelines(cloudflare)).toHaveLength(1);
+  expect(await env.db.select().from(resources).where(eq(resources.project_id, project.id))).toEqual(
+    saved,
+  );
+
+  const both = await deploy(project, user, 'EVENTS', platform(), withStorage('DATA', 'STORAGE'));
+  expect(both).toMatchObject({ done: true });
+  expect(sinkConfig().bucket).toBe(bucket);
+});
+
+it('writes to the new storage when the first deploy failed before the app could send', async () => {
+  const user = await createTestUser(env.db);
+  const project = await createTestProject(env.db, user.id, 'shop');
+  const { sinkConfig, store, writesWith } = fakePipelinesApi({ loseCreateReply: 'pipelines' });
+  expect(await deploy(project, user)).toMatchObject({ done: false });
+
+  const renamed = await deploy(project, user, 'EVENTS', platform(), withStorage('DATA'));
+
+  expect(renamed).toMatchObject({ done: true });
+  expect(sinkConfig().bucket).toMatch(/-data$/);
+  expect(writesWith()?.bucket).toBe(sinkConfig().bucket);
+  expect(Object.values(store).map((objects) => objects.length)).toEqual([1, 1, 1]);
 });
 
 it('binds the pipeline in the script of void/live as well as the app', async () => {
@@ -401,7 +458,7 @@ it('deletes all three parts with the project, and only its own', async () => {
 it('gives every sink a replaced R2 key, once', async () => {
   const user = await createTestUser(env.db);
   const project = await createTestProject(env.db, user.id, 'shop');
-  const { calls, cloudflare, sinkConfig } = fakePipelinesApi();
+  const { calls, cloudflare, sinkConfig, writesWith } = fakePipelinesApi({ failedUpdates: 1 });
   await deploy(project, user);
   const hourly = async (target: TestEnv) => {
     calls.length = 0;
@@ -413,6 +470,9 @@ it('gives every sink a replaced R2 key, once', async () => {
     return calls;
   };
 
+  // The sink was just created with this key.
+  expect(await hourly(platform())).toEqual([]);
+
   // A rolled key keeps its ID.
   const rolled = platform({ R2_SECRET_ACCESS_KEY: 'rolled-secret' });
   expect(await hourly(rolled)).toContain('PATCH sinks');
@@ -420,6 +480,9 @@ it('gives every sink a replaced R2 key, once', async () => {
     path: 'pipelines',
     credentials: { secret_access_key: 'rolled-secret' },
   });
+  // Updating the pipeline failed, so the next run tries again.
+  await hourly(rolled);
+  expect(writesWith()?.credentials.secret_access_key).toBe('rolled-secret');
   expect(await hourly(rolled)).toEqual([]);
 
   // The refresh must not lose which stream the Worker binds.

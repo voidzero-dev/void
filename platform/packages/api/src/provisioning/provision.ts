@@ -12,6 +12,7 @@ import type { Db } from '../db.ts';
 import { projects, resources } from '../schema.ts';
 import type { DeployManifest, Resource } from '../types.ts';
 import { ensureHyperdriveCachingDisabled } from './cloudflare-api.ts';
+import { pipelineStorageBinding } from './pipelines.ts';
 import type { PipelineStorageKey } from './pipelines.ts';
 import {
   projectResourceName,
@@ -111,6 +112,15 @@ export async function provisionBindings(
   const provisioning: ResourceProvisioning = { accountId, apiToken, projectId, locationHint };
   const tasks: Array<Promise<WorkerBinding>> = [];
   let bucket: Promise<WorkerBinding> | undefined;
+  // Checked before anything is created.
+  const pipelineStorage = plan.resources.some((resource) => resource.type === 'pipeline')
+    ? pipelineStorageBinding(
+        existing,
+        plan.resources.flatMap((resource) =>
+          resource.type === 'r2' ? [resource.bindingName] : [],
+        ),
+      )
+    : undefined;
 
   for (const resource of plan.resources) {
     if (resource.type === 'ai-search' || resource.type === 'vectorize') {
@@ -161,8 +171,8 @@ export async function provisionBindings(
       continue;
     }
     const task = ensureResource(db, provisioning, existing, resource.type, resource);
-    if (resource.type === 'r2') {
-      bucket ??= task;
+    if (resource.type === 'r2' && resource.bindingName === pipelineStorage) {
+      bucket = task;
     }
     tasks.push(task);
   }

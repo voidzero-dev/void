@@ -116,7 +116,7 @@ Before advertising Pipelines on a release that changes it, verify on a disposabl
 
 - Deploy a new project that uses `void/storage` and binds a pipeline. Its first deploy creates the bucket and the sink together, which was only tested against a fake API. Confirm Cloudflare accepts the key for a bucket that new.
 - Send events and confirm a file appears under `pipelines/` in that project's bucket, and in no other.
-- Replace the R2 key with an upgrade. Confirm the next hourly run updates the sink and that new files still appear.
+- Replace the R2 key with an upgrade, wait for the next hourly run, then revoke the old key. Confirm that the pipeline is still running and new files appear. Cloudflare documents that a pipeline keeps its sink's old key until it's updated, and this was only tested against a fake API.
 - Delete the project while it still sends events. Confirm its stream, sink and pipeline are gone, then its bucket and every file in it once the background cleanup has run.
 
 ## Vectorize
