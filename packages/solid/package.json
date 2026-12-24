@@ -1,6 +1,6 @@
 {
   "name": "@void/solid",
-  "version": "1.18.1",
+  "version": "1.20.0",
   "description": "SolidJS pages, server rendering, forms, and navigation for Void.",
   "homepage": "https://void.cloud",
   "bugs": {
@@ -33,6 +33,10 @@
     "./pages-client": {
       "types": "./dist/runtime/pages-client.d.mts",
       "default": "./src/runtime/pages-client.ts"
+    },
+    "./pages-server": {
+      "types": "./dist/runtime/pages-server.d.mts",
+      "import": "./dist/runtime/pages-server.mjs"
     },
     "./pages-render": {
       "types": "./dist/runtime/lazy-render.d.mts",

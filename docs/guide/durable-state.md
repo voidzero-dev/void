@@ -116,13 +116,27 @@ export const Counter = defineDurableState({
 export default Counter;
 ```
 
-State migrations update your saved values. Void manages Cloudflare’s separate class migrations in `void.lock.json`.
+State migrations update the values stored in each object. Adding, renaming, or removing a Durable Object class requires a separate Cloudflare migration.
 
-For direct Cloudflare deployments, do not delete or reorder generated Durable Object migrations in `void.lock.json` after deployment. For a class addition, rename, or removal on an existing Worker, review the migration and run `void deploy --platform cloudflare --atomic`. If this Worker needs atomic publication on every deploy, set `deploy: { cloudflare: { mode: 'atomic' } }` in `void.config.ts`. Cloudflare applies class lifecycle changes in one deployment. The Worker receives traffic before Void checks readiness, and you cannot roll back across that migration boundary. Staged deploys keep pre-traffic readiness verification.
+## Deploy a class migration
+
+When you deploy directly to Cloudflare, Void records generated class migrations in `void.lock.json`. Keep deployed migrations in their original order. Deleting a class permanently deletes its stored data.
+
+If Void asks for an atomic deployment on an existing Worker, review the pending migration. The new version will receive traffic before Void checks readiness, and you cannot roll back across the migration.
+
+Leave `cloudflare.durable_objects.code_update_strategy` in your config. If you set it, Void warns you and uses [Cloudflare's default](https://developers.cloudflare.com/durable-objects/deployments/durable-objects-code-updates/) for the atomic deployment. Active objects can keep running the previous code for up to five minutes.
+
+Run the migration with a one-time atomic deploy.
+
+```sh
+void deploy --platform cloudflare --atomic
+```
+
+Omit `--atomic` on your next staged deploy. Void applies your configured strategy again.
 
 ## Deploy updates to active objects
 
-When you deploy directly to Cloudflare, you can give active objects time to finish work before they switch to the new code. For example, a room hosting a call can keep running for up to an hour.
+For staged deployments directly to Cloudflare, you can give active objects time to finish work before they switch to the new code. For example, a room hosting a call can keep running for up to an hour.
 
 ```ts
 // void.config.ts
@@ -138,7 +152,9 @@ export default defineConfig({
 });
 ```
 
-Keep any existing bindings in the array. Void adds inferred bindings. The strategy applies to all Durable Objects in the Worker when the deployment switches traffic. Use `mode: 'immediate'` to reset active objects right away. Omit the strategy to keep Cloudflare's default. Void platforms do not support this setting.
+Keep any existing bindings in the array. Void adds inferred bindings. The strategy applies to all Durable Objects in the Worker when the deployment switches traffic. Use `mode: 'immediate'` to reset active objects right away. Omit the strategy to keep Cloudflare's default.
+
+Cloudflare accepts the strategy on a separate deployment request. When Void publishes a version in the upload request, including [atomic deployments](#deploy-a-class-migration) and some first deployments, it skips the setting and warns you. Void platforms do not support this setting.
 
 ## Rename a file while keeping its state
 
@@ -183,11 +199,11 @@ Typed state works in local development, on Void platforms, and in direct Cloudfl
 
 On a Void platform, each class keeps its storage across deployments and rollbacks. A rollback restores the class code and keeps the current stored data. Removing a definition makes the class inactive; adding it again with the same resource name restores access to its data. Deleting the project deletes its Durable Object storage.
 
-A project supports up to 32 distinct custom classes, including removed classes whose storage is retained. Keep resource names and instance names stable to preserve data. Upgrade an older Void installation before deploying an app that uses custom Durable Objects.
+A project supports up to 32 Durable Object classes. Each [WebSocket route](./websockets.md) counts as one, and so does [`void/live`](./live.md). Removed classes count too, because they keep their storage. Keep resource names and instance names stable to preserve data. Upgrade an older Void installation before deploying an app that uses custom Durable Objects.
 
 Custom Durable Object modules are not supported in meta-frameworks or on Node.js, Bun, and Deno.
 
-This is separate from [typed WebSocket routes](./websockets.md), which also use SQLite-backed Durable Objects and work on both direct Cloudflare and hosted Void deployments.
+This is separate from [typed WebSocket routes](./websockets.md), which also run in SQLite-backed Durable Objects and [keep their storage](./websockets.md#room-storage) across deploys.
 
 ## Native Durable Object classes
 

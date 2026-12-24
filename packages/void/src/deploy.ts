@@ -34,6 +34,7 @@ import { findStaticOutputProblem } from './cli/static-output.ts';
 import { resolveAppLiveBindingConfig } from './cli/wrangler.ts';
 import { readConfig, isNodeTarget } from './config.ts';
 import { collectRevalidate } from './isr-config.ts';
+import { appCallGate, appCallTargets, frameworkAppCallsRefusal } from './router/app-callers.ts';
 import { hasEmailHandlers } from './router/email.ts';
 import { hasWorkerReadiness } from './shared/worker-readiness.ts';
 import { validateSsrEntry } from './ssr/entry.ts';
@@ -106,7 +107,8 @@ export async function prepareDeployArtifact(
   }
   const refusal =
     managedCloudflareRefusal(findRefusedManagedCloudflareKeys(authoredConfig)) ??
-    managedRunWorkerFirstRefusal(authoredConfig);
+    managedRunWorkerFirstRefusal(authoredConfig) ??
+    frameworkAppCallsRefusal(root, authoredConfig);
   if (refusal) {
     throw refusal;
   }
@@ -227,6 +229,8 @@ export async function prepareDeployArtifact(
       webSockets: websockets,
       durableObjects: analysis.durableObjects,
       workflows: managedWorkflowDefinitions(config.cloudflare, analysis.workflows),
+      apps: appCallTargets(config),
+      appCallGate: appCallGate(config, scan.routes, { auth: authEnabled }),
       ssr:
         ssr ||
         scan.routes.length > 0 ||

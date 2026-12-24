@@ -110,7 +110,7 @@ export default defineConfig({
 });
 ```
 
-Then `c.env.AI.run()` works on a direct deployment and on a team platform. On a team platform, the binding goes through the platform, like `void/ai`: `run()`, `models()` and `toMarkdown()` work and share the same allowance and gateway, while `gateway()` and `autorag()` throw. Over the allowance, a call rejects with the error `AI usage limit exceeded`. The platform must enable AI, or `void deploy` stops before building.
+Then `c.env.AI.run()` works on a direct deployment and on a team platform. On a team platform, the binding goes through the platform, like `void/ai`: `run()`, `models()` and `toMarkdown()` work and share the same allowance and gateway, while `gateway()` and `autorag()` throw. [`websearch()`](#web-search) needs its own switch. Over the allowance, a call rejects with the error `AI usage limit exceeded`. The platform must enable AI, or `void deploy` stops before building.
 
 ## Usage Limits
 
@@ -167,6 +167,32 @@ Pass AI Gateway options as the third argument: `ai.run(model, inputs, { gateway:
 On a team platform, Void selects the gateway and request metadata, and administrators control the [logging policy](./platform/administration/projects.md#ai-logging). Apps can still set cache options such as `skipCache` and `cacheTtl`. The same logging policy applies during `void dev` for a linked project. An unlinked project uses your own Cloudflare account and gateway settings.
 
 For provider-native requests on a direct deployment, configure [`ai.gateway`](../integrations/cloudflare.md#ai-self-host).
+
+## Web Search {#web-search}
+
+Search the web from your app, or give a model search results to answer with. `websearch()` is a method of the binding, so [name it in `cloudflare.ai`](#calling-the-binding-directly) first:
+
+```ts
+// routes/api/search.ts
+import { defineHandler } from 'void';
+
+export const GET = defineHandler(async (c) => {
+  const response = await c.env.AI.websearch({
+    gatewayId: 'default',
+    query: c.req.query('q') ?? 'Cloudflare Birthday Week',
+    provider: 'ceramic',
+    limit: 5,
+  });
+  if (!response.ok) {
+    return c.json({ error: 'Search failed.' }, 502);
+  }
+  return await response.json();
+});
+```
+
+Each result in `items` has a `url`, `title` and `description`. A search returns at most 10. It's paid from your [AI Gateway credits](https://developers.cloudflare.com/ai-gateway/features/unified-billing/) or with your own key for the [provider](https://developers.cloudflare.com/web-search/providers/). Results are text from other sites, so don't let a model treat them as instructions.
+
+A Void platform supports it once its administrator [turns Web Search on](/reference/cli/platform-installation#lifecycle-commands). Until then, `websearch()` throws. The platform uses its own gateway and pays for the searches, so it ignores `gatewayId` and `byokAlias`. Cloudflare logs the text of each search, so it also throws if an administrator has set the project's [AI logging](./platform/administration/projects.md#ai-logging) to `off` or `metadata`.
 
 ## Provider-Native Requests
 

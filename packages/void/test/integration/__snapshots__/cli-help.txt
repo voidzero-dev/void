@@ -83,6 +83,8 @@
 │  void platform security <command>   Administer platform security             │
 │  void platform deployment <command> Administer platform deployment           │
 │  void platform build <command>      Administer platform build                │
+│  void platform bindings <command>   Manage approved service and Secrets      │
+│  Store bindings for production projects                                      │
 │  void platform signup <command>     Administer platform signup               │
 │  void platform invitation <command> Administer platform invitation           │
 │  void platform system <command>     Administer platform system               │
@@ -551,6 +553,8 @@ https://void.cloud
 │  security <command>                 Administer platform security             │
 │  deployment <command>               Administer platform deployment           │
 │  build <command>                    Administer platform build                │
+│  bindings <command>                 Manage approved service and Secrets      │
+│  Store bindings for production projects                                      │
 │  signup <command>                   Administer platform signup               │
 │  invitation <command>               Administer platform invitation           │
 │  system <command>                   Administer platform system               │
@@ -2229,6 +2233,145 @@ https://void.cloud
 │  --since <value>                    Last received sequence number            │
 │  --follow                           Poll new logs until interrupted or the   │
 │  build ends                                                                  │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+
+=== void help platform bindings (exit 0)
+--- stdout
+╭─void platform bindings───────────────────────────────────────────────────────╮
+│                                                                              │
+│  Manage approved service and Secrets Store bindings for production           │
+│  projects.                                                                   │
+│                                                                              │
+│  Usage                                                                       │
+│    void platform bindings <command>                                          │
+│                                                                              │
+│  Commands                                                                    │
+│  list                               Show approved resources and grant IDs    │
+│  enable                             Allow admins to grant approved           │
+│  resources                                                                   │
+│  disable                            Disable bindings and revoke all grants   │
+│  grant <resourceId> <projectId> <alias> Bind an approved resource on the     │
+│  next production deploy                                                      │
+│  revoke <grantId>                   Stop future calls through a grant on     │
+│  all deployments                                                             │
+│                                                                              │
+│  Options                                                                     │
+│  --connection <slug-or-url>         Choose a registered connection;          │
+│  otherwise use VOID_API_URL or the active connection                         │
+│  --json                             Write structured JSON to stdout (JSON    │
+│  Lines while following logs)                                                 │
+│                                                                              │
+│  Run `void help platform bindings <command>` for command-specific help.      │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+
+=== void help platform bindings list (exit 0)
+--- stdout
+╭─void platform bindings list──────────────────────────────────────────────────╮
+│                                                                              │
+│  Show approved resources and grant IDs.                                      │
+│                                                                              │
+│  Usage                                                                       │
+│    void platform bindings list [--connection <slug-or-url>] [--json]         │
+│                                                                              │
+│  Options                                                                     │
+│  --connection <slug-or-url>         Choose a registered connection;          │
+│  otherwise use VOID_API_URL or the active connection                         │
+│  --json                             Write structured JSON to stdout (JSON    │
+│  Lines while following logs)                                                 │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+
+=== void help platform bindings enable (exit 0)
+--- stdout
+╭─void platform bindings enable────────────────────────────────────────────────╮
+│                                                                              │
+│  Allow admins to grant approved resources.                                   │
+│                                                                              │
+│  Usage                                                                       │
+│    void platform bindings enable [options]                                   │
+│                                                                              │
+│  Options                                                                     │
+│  --connection <slug-or-url>         Choose a registered connection;          │
+│  otherwise use VOID_API_URL or the active connection                         │
+│  --json                             Write structured JSON to stdout (JSON    │
+│  Lines while following logs)                                                 │
+│  --plan                             Validate and preview without changing    │
+│  anything                                                                    │
+│  --yes                              Apply after preview without prompting;   │
+│  required in unattended scripts                                              │
+│  --timeout <seconds>                Mutation deadline (default 300 seconds;  │
+│   maximum 3600 seconds)                                                      │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+
+=== void help platform bindings disable (exit 0)
+--- stdout
+╭─void platform bindings disable───────────────────────────────────────────────╮
+│                                                                              │
+│  Disable bindings and revoke all grants.                                     │
+│                                                                              │
+│  Usage                                                                       │
+│    void platform bindings disable [options]                                  │
+│                                                                              │
+│  Options                                                                     │
+│  --connection <slug-or-url>         Choose a registered connection;          │
+│  otherwise use VOID_API_URL or the active connection                         │
+│  --json                             Write structured JSON to stdout (JSON    │
+│  Lines while following logs)                                                 │
+│  --plan                             Validate and preview without changing    │
+│  anything                                                                    │
+│  --yes                              Apply after preview without prompting;   │
+│  required in unattended scripts                                              │
+│  --timeout <seconds>                Mutation deadline (default 300 seconds;  │
+│   maximum 3600 seconds)                                                      │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+
+=== void help platform bindings grant (exit 0)
+--- stdout
+╭─void platform bindings grant─────────────────────────────────────────────────╮
+│                                                                              │
+│  Bind an approved resource on the next production deploy.                    │
+│                                                                              │
+│  Usage                                                                       │
+│    void platform bindings grant <resourceId> <projectId> <alias> [options]   │
+│                                                                              │
+│  Options                                                                     │
+│  --connection <slug-or-url>         Choose a registered connection;          │
+│  otherwise use VOID_API_URL or the active connection                         │
+│  --json                             Write structured JSON to stdout (JSON    │
+│  Lines while following logs)                                                 │
+│  --plan                             Validate and preview without changing    │
+│  anything                                                                    │
+│  --yes                              Apply after preview without prompting;   │
+│  required in unattended scripts                                              │
+│  --timeout <seconds>                Mutation deadline (default 300 seconds;  │
+│   maximum 3600 seconds)                                                      │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+
+=== void help platform bindings revoke (exit 0)
+--- stdout
+╭─void platform bindings revoke────────────────────────────────────────────────╮
+│                                                                              │
+│  Stop future calls through a grant on all deployments.                       │
+│                                                                              │
+│  Usage                                                                       │
+│    void platform bindings revoke <grantId> [options]                         │
+│                                                                              │
+│  Options                                                                     │
+│  --connection <slug-or-url>         Choose a registered connection;          │
+│  otherwise use VOID_API_URL or the active connection                         │
+│  --json                             Write structured JSON to stdout (JSON    │
+│  Lines while following logs)                                                 │
+│  --plan                             Validate and preview without changing    │
+│  anything                                                                    │
+│  --yes                              Apply after preview without prompting;   │
+│  required in unattended scripts                                              │
+│  --timeout <seconds>                Mutation deadline (default 300 seconds;  │
+│   maximum 3600 seconds)                                                      │
 │                                                                              │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 
@@ -4134,6 +4277,14 @@ https://void.cloud
 │  --ai-search                        Let up to 100 projects bind Cloudflare   │
 │  AI Search, unmetered. Needs Account → AI Search → Write on the runtime      │
 │  token                                                                       │
+│  --analytics-engine                 Let projects write to Analytics Engine   │
+│  datasets of their own, unmetered                                            │
+│  --media                            Let projects bind Cloudflare Media       │
+│  Transformations, unmetered                                                  │
+│  --web-search                       Let projects search the web through the  │
+│   platform AI Gateway, unmetered                                             │
+│  --dynamic-workers                  Let projects load code as Dynamic        │
+│  Workers, unmetered                                                          │
 │  --control-plane-domain <domain>    Optional API hostname                    │
 │  --no-control-plane-domain          Use the default workers.dev API          │
 │  hostname                                                                    │
@@ -4179,10 +4330,20 @@ https://void.cloud
 │  Artifacts namespace; omission keeps the saved setting                       │
 │  --ai-search                        Let up to 100 projects bind Cloudflare   │
 │  AI Search, unmetered; omission keeps the saved setting                      │
+│  --analytics-engine                 Let projects write to Analytics Engine   │
+│  datasets of their own; omission keeps the saved setting                     │
+│  --media                            Let projects bind Cloudflare Media       │
+│  Transformations; omission keeps the saved setting                           │
+│  --web-search                       Let projects search the web through the  │
+│   platform AI Gateway; omission keeps the saved setting                      │
+│  --dynamic-workers                  Let projects load code as Dynamic        │
+│  Workers; omission keeps the saved setting                                   │
 │  --control-plane-domain <hostname>  Use the first Custom Domain attached to  │
 │   the API Worker as its login and API origin                                 │
 │  --runtime-logs <full|minimal>      minimal keeps request URLs, console and  │
 │   exception messages out of runtime logs; omission keeps the saved setting   │
+│  --bindings <file>                  Replace the approved project binding     │
+│  catalog from a JSON file. Use [] to remove all resources.                   │
 │  --outbound <on|off>                Send project fetch() subrequests         │
 │  through the outbound network policy and turn off Sandbox internet access;   │
 │  omission keeps the saved setting                                            │
@@ -4244,6 +4405,14 @@ https://void.cloud
 │  Artifacts namespace; omission keeps the saved setting                       │
 │  --ai-search                        Let up to 100 projects bind Cloudflare   │
 │  AI Search, unmetered; omission keeps the saved setting                      │
+│  --analytics-engine                 Let projects write to Analytics Engine   │
+│  datasets of their own; omission keeps the saved setting                     │
+│  --media                            Let projects bind Cloudflare Media       │
+│  Transformations; omission keeps the saved setting                           │
+│  --web-search                       Let projects search the web through the  │
+│   platform AI Gateway; omission keeps the saved setting                      │
+│  --dynamic-workers                  Let projects load code as Dynamic        │
+│  Workers; omission keeps the saved setting                                   │
 │  --auth-config <path>               While first administrator setup is       │
 │  pending, replace its login settings (install file format)                   │
 │  --yes                              Acknowledge non-interactive Cloudflare   │

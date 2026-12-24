@@ -6,11 +6,13 @@ import {
   isSandboxRegistryImage,
   isWorkerManifestWithFlags,
 } from '@void/deploy-core';
+import type { PlatformCapabilityName } from '@void/platform';
 import { and, eq, sql as drizzleSql } from 'drizzle-orm';
 import type { Context } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { apiError, apiErrorSentence } from '../api-error.ts';
 import type { ApiErrorCode } from '../api-error.ts';
+import { appCallProjectIds, AppCallProjectError, withAppCallProjects } from '../app-calls.ts';
 import { bindDeploymentSegments, findAssetLocations } from '../asset-segments/store.ts';
 import { paginatedR2Delete } from '../assets.ts';
 import type { AssetManifestEntry } from '../assets.ts';
@@ -188,6 +190,19 @@ type AdmissionTakeover = Readonly<{
   /** The intent marker the claiming admission wrote, which later ones reuse. */
   marker: CutoverMarker;
 }>;
+
+/** Manifest bindings that a platform must enable, with the capability that does. */
+const BINDING_CAPABILITIES = [
+  ['images', 'images'],
+  ['artifacts', 'artifacts'],
+  ['aiSearch', 'aiSearch'],
+  ['workersAi', 'ai'],
+  ['analyticsEngine', 'analyticsEngine'],
+  ['media', 'media'],
+  ['workerLoaders', 'dynamicWorkers'],
+] as const satisfies ReadonlyArray<
+  readonly [keyof DeployManifest['bindings'], PlatformCapabilityName]
+>;
 
 /**
  * JSON-mode (manifest-only) deploy handler — direct-to-R2 asset upload flow.
@@ -743,29 +758,13 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
       return capabilityUnavailable(context, 'flagship');
     }
   }
-  if (
-    incomingManifest.bindings.images !== undefined &&
-    !getPlatformCapabilities(context.env).images
-  ) {
-    return capabilityUnavailable(context, 'images');
-  }
-  if (
-    incomingManifest.bindings.artifacts !== undefined &&
-    !getPlatformCapabilities(context.env).artifacts
-  ) {
-    return capabilityUnavailable(context, 'artifacts');
-  }
-  if (
-    incomingManifest.bindings.aiSearch !== undefined &&
-    !getPlatformCapabilities(context.env).aiSearch
-  ) {
-    return capabilityUnavailable(context, 'aiSearch');
-  }
-  if (
-    incomingManifest.bindings.workersAi !== undefined &&
-    !getPlatformCapabilities(context.env).ai
-  ) {
-    return capabilityUnavailable(context, 'ai');
+  for (const [binding, capability] of BINDING_CAPABILITIES) {
+    if (
+      incomingManifest.bindings[binding] !== undefined &&
+      !getPlatformCapabilities(context.env)[capability]
+    ) {
+      return capabilityUnavailable(context, capability);
+    }
   }
 
   // Reject worker files for static manifest types. Without this check a
@@ -789,7 +788,7 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
       context,
       400,
       'worker_required',
-      'Custom Durable Objects require a Worker deployment.',
+      'Durable Objects require a Worker deployment.',
     );
   }
   const workerFilesProblem = workerFilesError(
@@ -907,13 +906,17 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
         }>;
       }
     | { resourceLimit: string }
+    | { appCallProject: AppCallProjectError }
     | { missingWorkerModules: ReadonlyArray<string> };
+  // The manifest with the project IDs its `apps` and `callers` name, resolved once under the
+  // project lock; the deployment stores it, and nothing looks the slugs up again (record 0105).
+  let manifestWithAppCallProjects = incomingManifest;
   // Set only inside the admission transaction; read only after it commits.
   let recoveredSecurityScan: SecurityScanEnqueued | null = null;
   let recoveredDeploymentId: string | null = null;
   let replacedDeploymentId: string | null = null;
-  // A takeover of an abandoned cutover in a project with custom Durable
-  // Objects is claimed in one admission transaction, its hosts move outside
+  // A takeover of an abandoned cutover in a project with Durable Objects
+  // is claimed in one admission transaction, its hosts move outside
   // the lock, and the next transaction finishes it.
   let takeover: AdmissionTakeover | undefined;
   // Whether this admission is the takeover's last try to find its hosts in
@@ -936,6 +939,20 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
         throw new Error(PROJECT_DELETING_ERROR_MESSAGE);
       }
       const lockedAccess = await requireActiveDeployAccess(tx, projectId, actor.id);
+      // Before anything that may have changed since the deploy was accepted, such as its limits or
+      // the projects it names: a retry gets the receipt of the deploy it already made.
+      if (stagedInput) {
+        const existing = await findDeploymentOperation(tx, projectId, actor.id, idempotencyKey);
+        if (existing) {
+          if (
+            existing.input_digest !== stagedInput.digest ||
+            existing.build_id !== (deployBuild ?? null)
+          ) {
+            throw new Error('deployment idempotency key was reused for different input');
+          }
+          return { receipt: existing.id } as const;
+        }
+      }
       if (usesFlags) {
         const secrets = await listProjectSecretNames(tx, projectId);
         const collision = secrets.find(({ name }) => name === FLAGS_BINDING);
@@ -964,6 +981,20 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
       if (resourceLimit) {
         return { resourceLimit } as const;
       }
+      try {
+        manifestWithAppCallProjects = await withAppCallProjects(
+          tx,
+          lockedProject,
+          incomingManifest,
+          // Every platform that accepts a manifest with `apps` or `callers` stores these.
+          execution && (execution.operation.payload.appCallProjects ?? {}),
+        );
+      } catch (error) {
+        if (error instanceof AppCallProjectError) {
+          return { appCallProject: error } as const;
+        }
+        throw error;
+      }
       await requireNormalizedProject(tx, lockedProject);
       if (execution) {
         await assertDeploymentExecutionAuthority(tx, execution.operation);
@@ -987,33 +1018,21 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
           owner: lockedAccess.owner,
         } as const;
       }
-      if (stagedInput) {
-        const existing = await findDeploymentOperation(tx, projectId, actor.id, idempotencyKey);
-        if (existing) {
-          if (
-            existing.input_digest !== stagedInput.digest ||
-            existing.build_id !== (deployBuild ?? null)
-          ) {
-            throw new Error('deployment idempotency key was reused for different input');
-          }
-          return { receipt: existing.id } as const;
-        }
-        if (workerInput) {
-          // One operation owns an uploaded prefix, and its input cleanup
-          // deletes it. A retry of the same deploy matched the key above.
-          const [claimed] = await tx
-            .select({ id: deploymentOperations.id })
-            .from(deploymentOperations)
-            .where(
-              and(
-                eq(deploymentOperations.project_id, projectId),
-                eq(deploymentOperations.input_prefix, stagedInput.prefix),
-              ),
-            )
-            .limit(1);
-          if (claimed) {
-            throw new Error(WORKER_UPLOAD_CLAIMED_MESSAGE);
-          }
+      if (stagedInput && workerInput) {
+        // One operation owns an uploaded prefix, and its input cleanup
+        // deletes it. A retry of the same deploy matched the key above.
+        const [claimed] = await tx
+          .select({ id: deploymentOperations.id })
+          .from(deploymentOperations)
+          .where(
+            and(
+              eq(deploymentOperations.project_id, projectId),
+              eq(deploymentOperations.input_prefix, stagedInput.prefix),
+            ),
+          )
+          .limit(1);
+        if (claimed) {
+          throw new Error(WORKER_UPLOAD_CLAIMED_MESSAGE);
         }
       }
       const [unfinishedOperation] = await tx
@@ -1425,7 +1444,12 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
           idempotency_key: idempotencyKey,
           input_digest: stagedInput.digest,
           input_prefix: stagedInput.prefix,
-          payload: stagedInput.input,
+          payload: {
+            ...stagedInput.input,
+            ...((incomingManifest.apps || incomingManifest.callers) && {
+              appCallProjects: appCallProjectIds(manifestWithAppCallProjects),
+            }),
+          },
         });
       }
       if (workerInput && storeInput) {
@@ -1599,6 +1623,10 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
       `The requested ${field} of ${requested} exceeds your plan maximum of ${maximum}.`,
     );
   }
+  if ('appCallProject' in precheckResult) {
+    const { code, message } = precheckResult.appCallProject;
+    return deployRejected(context, 409, code, message);
+  }
   if ('resourceLimit' in precheckResult) {
     return deployRejected(
       context,
@@ -1664,7 +1692,7 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
     project,
     incomingAssetManifest,
     currentLiveDeployment,
-    incomingManifest,
+    incomingManifest: manifestWithAppCallProjects,
     hasWorkerFiles,
     source,
     commit,

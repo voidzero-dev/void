@@ -129,7 +129,7 @@ it('adds a user', async () => {
 });
 ```
 
-`createTestEnv()` provides the app’s D1, KV and R2 bindings under their configured names, including bindings declared in Wrangler config. It applies `db/migrations/*.sql` and creates Better Auth tables when auth is enabled. Each test file gets its own in-memory resources.
+`createTestEnv()` provides the app’s D1, KV and R2 bindings under their configured names, including bindings declared in Wrangler config. It applies `db/migrations/*.sql` and creates Better Auth tables when auth is enabled. Each test file gets its own in-memory resources. As in `vp dev`, [`email.from`](../reference/config.md#email) is the default sender for `sendEmail()`.
 
 Call `t.reset()` between tests to clear KV and R2 and restore D1 to its state just after migrations, including seed rows and AUTOINCREMENT counters. The bindings in `t.env` keep their identity. Await pending writes and multipart uploads before resetting so they finish in the test that started them.
 
@@ -248,6 +248,17 @@ it('records an audit event for each update', async () => {
   await t.dispose();
 });
 ```
+
+## Calls between apps {#app-calls}
+
+For an app that [calls another app](./calling-another-app.md) or is called by one:
+
+- `createTestApp().fetch(path, { caller: { app, person } })` sends a call from another app through the built Worker, which checks `callers` and `allowApps`.
+- `createTestEnv({ apps: { inbox: (request) => Response.json(...) } })` stands in for the apps `callApp()` reaches. As with a real app, a call that times out or is aborted fails even when the stand-in never answers.
+- `run(fn, { caller })` runs `fn` as a call from another app, for code that reads `getCaller()` or `getAccessIdentity()`.
+- `testLiveApp()` stands in for another app's `void/live` stream in `apps`, and its `publish(topic, data)` reaches every subscription to that topic.
+
+See [Testing](./calling-another-app.md#testing) in that guide for examples.
 
 ## Rooms {#rooms}
 

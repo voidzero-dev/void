@@ -1,7 +1,9 @@
 <script lang="ts">
   let { initial = 0, createdAt }: { initial?: number; createdAt?: Date } = $props();
   let count = $state(0);
-  $effect(() => { count = initial; });
+  $effect(() => {
+    count = initial;
+  });
 </script>
 
 <div>

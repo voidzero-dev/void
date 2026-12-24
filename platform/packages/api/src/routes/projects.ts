@@ -1,4 +1,4 @@
-import { isDestructiveSql, tokenizeSql } from '@void/deploy-core';
+import { isDestructiveSql, NON_ERROR_REQUEST_OUTCOMES, tokenizeSql } from '@void/deploy-core';
 import { readTextPrefix, retry, sleep } from '@void/deploy-core/async';
 import type { ProjectZeroTrustRouting } from '@void/edge';
 import { sql as drizzleSql } from 'drizzle-orm';
@@ -10,6 +10,7 @@ import {
   publishProjectAiLogging,
 } from '../ai-logging.ts';
 import { apiError, apiErrorSentence } from '../api-error.ts';
+import { publishAppCallRouting } from '../app-calls.ts';
 import { deployTokenTtlSecondsForBuildMinutes } from '../auth/deploy-token.ts';
 import { issueProjectCredential } from '../auth/project-credentials.ts';
 import { buildManagerNamespace } from '../build-namespace.ts';
@@ -1068,7 +1069,7 @@ const app = new Hono<ApiEnv>()
         if (!leaseId) {
           throw new Error('Rollback publication requires an owned lease.');
         }
-        // Moving a custom Durable Object host replays every module of the
+        // Moving a Durable Object host replays every module of the
         // target onto it, which takes minutes for a large app: longer than a
         // transaction holding the project lock keeps its connection. Move the
         // hosts first, under the rollback lease. The reconcile under the lock
@@ -1288,6 +1289,7 @@ const app = new Hono<ApiEnv>()
               assetManifestId: targetHasAssets ? target.id : undefined,
               assetConfig: targetHasAssets ? manifest?.assetConfig : undefined,
               zeroTrust,
+              appCalls: await publishAppCallRouting(context.env, project, manifest),
             });
           }
 
@@ -2618,10 +2620,13 @@ const app = new Hono<ApiEnv>()
     const deployFilter = deploymentId ? `\n        AND blob7 = '${deploymentId}'` : '';
     let levelFilter = '';
     if (level === 'error') {
-      // Catch non-ok outcomes (blob1), captured exceptions (blob3 non-empty
+      // Catch outcomes that are errors by themselves (blob1), captured exceptions (blob3 non-empty
       // array), console.error logs (blob2 has level:"error"), and 5xx responses
       // (blob6 statusCode) even when the worker neither threw nor logged.
-      levelFilter = `\n        AND (blob1 != 'ok' OR blob3 != '[]' OR blob2 LIKE '%"level":"error"%' OR blob6 LIKE '5%')`;
+      const nonErrorOutcomes = NON_ERROR_REQUEST_OUTCOMES.map((outcome) => `'${outcome}'`).join(
+        ', ',
+      );
+      levelFilter = `\n        AND (blob1 NOT IN (${nonErrorOutcomes}) OR blob3 != '[]' OR blob2 LIKE '%"level":"error"%' OR blob6 LIKE '5%')`;
     } else if (level !== null) {
       levelFilter = `\n        AND blob2 LIKE '%"level":"${level}"%'`;
     }

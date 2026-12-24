@@ -17,6 +17,10 @@ describe('platform capabilities', () => {
       images: false,
       artifacts: false,
       aiSearch: false,
+      analyticsEngine: false,
+      media: false,
+      webSearch: false,
+      dynamicWorkers: false,
     });
   });
 

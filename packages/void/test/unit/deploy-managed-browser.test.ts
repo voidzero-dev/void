@@ -474,6 +474,64 @@ describe.each(['void', 'framework'] as const)(
   },
 );
 
+// Each requires a newer manifest version and a platform that enables it.
+describe.each(['void', 'framework'] as const)('managed %s deployment', (kind) => {
+  it.each([
+    [
+      'Analytics Engine',
+      'analyticsEngine',
+      {
+        analytics_engine_datasets: [{ binding: 'EVENTS', dataset: 'signups' }, { binding: 'LOG' }],
+      },
+      {
+        analyticsEngine: [
+          { name: 'EVENTS', dataset: 'signups' },
+          { name: 'LOG', dataset: 'LOG' },
+        ],
+      },
+      'void platform upgrade --analytics-engine',
+      14,
+    ],
+    [
+      'Media Transformations',
+      'media',
+      { media: { binding: 'MEDIA' } },
+      { media: 'MEDIA' },
+      'void platform upgrade --media',
+      14,
+    ],
+    [
+      'Dynamic Workers',
+      'dynamicWorkers',
+      { worker_loaders: [{ binding: 'LOADER' }, { binding: 'TOOLS' }] },
+      { workerLoaders: [{ name: 'LOADER' }, { name: 'TOOLS' }] },
+      'void platform upgrade --dynamic-workers',
+      15,
+    ],
+  ] as const)(
+    'sends %s only to a platform that enables it',
+    async (_label, capability, cloudflare, bindings, upgrade, version) => {
+      const manifest = await deployedManifest(kind, { cloudflare: structuredClone(cloudflare) });
+      expect(manifest).toMatchObject({ version, bindings });
+      expect(validateManifestShape(manifest)).toBeNull();
+      expect(requireCapability).toHaveBeenCalledExactlyOnceWith(capability, expect.any(String));
+
+      upload.mockClear();
+      lackCapability(capability);
+      await expect(
+        deployedManifest(
+          kind,
+          { cloudflare: structuredClone(cloudflare), inference: { build: buildMarker } },
+          undefined,
+          false,
+        ),
+      ).rejects.toThrow(upgrade);
+      expect(await pathExists(join(root, 'built'))).toBe(false);
+      expect(upload).not.toHaveBeenCalled();
+    },
+  );
+});
+
 // The build already put its live class in the Worker, so the manifest can't take another one from
 // the platform.
 it('names the live class the build exported, not the active deployment’s', async () => {

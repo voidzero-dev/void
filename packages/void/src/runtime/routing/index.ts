@@ -42,13 +42,26 @@ import { markRouteHandler } from './pages.ts';
 import { toUrlString } from './route-url.ts';
 import { stripSegmentParams } from './segment-params.ts';
 import type { SegmentParams } from './segment-params.ts';
-import { isUnchangedStaticAsset, markStaticAsset } from './static-asset-marker.ts';
+import {
+  isUnchangedStaticAsset,
+  keepRewrittenAsset,
+  markStaticAsset,
+} from './static-asset-marker.ts';
 import {
   enterVoidRuntime,
+  readDispatchOriginalUrl,
   recordRuntimeCredentials,
   stripUntrustedVoidResponseHeaders,
 } from './void-header-boundary.ts';
 import { intentionalNotFoundRequests } from './worker.ts';
+// Imported only by a worker entry with `callers`: the native `VoidAppCall` entrypoint, and on
+// `void dev` the check of calls from other dev servers.
+export { serveAppCall } from '../app-call/admit.ts';
+export { enterDevAppCall } from '../app-call/dev-entry.ts';
+export { appCallRouteGate, grantAppCalls } from '../app-call/route-gate.ts';
+export { appCallEntry } from '../app-call/entry.ts';
+import type { AppCallEntry, DevAppCallEntry } from '../app-call/entry.ts';
+import { isRoutingRuleExempt } from './rule-exemption.ts';
 export { createErrorRenderer } from './errors.ts';
 
 /**
@@ -64,16 +77,30 @@ export function withNodeRequest<T>(fn: () => T): T {
  * @internal A Node target's request, from the built server or the dev server: the runtime's entry
  * (record 0103), then `app` inside a request scope that records the credentials it proved.
  */
-export function serveNodeRequest(
+export async function serveNodeRequest(
   app: { fetch(request: Request, env: Record<string, unknown>): Response | Promise<Response> },
   request: Request,
   env: Record<string, unknown>,
   devAuth: string | undefined,
+  appCalls?: AppCallEntry,
+  devAppCall?: DevAppCallEntry,
 ): Promise<Response> {
-  const entry = enterVoidRuntime(request, env, { devAuth, stripAsserted: true });
+  const entered = appCalls?.enter(request, env, devAppCall);
+  if (entered instanceof Response) {
+    return entered;
+  }
+  const appCall = entered?.scope ?? null;
+  const entry = enterVoidRuntime(entered?.request ?? request, env, {
+    devAuth,
+    stripAsserted: true,
+  });
   return withNodeRequest(async () => {
     recordRuntimeCredentials(entry.credentials);
-    return stripUntrustedVoidResponseHeaders(await app.fetch(entry.request, env), env);
+    if (appCall) {
+      appCalls?.record(appCall);
+    }
+    const stripped = stripUntrustedVoidResponseHeaders(await app.fetch(entry.request, env), env);
+    return appCalls?.answer(appCall, stripped) ?? stripped;
   });
 }
 // Generated routes take Hono from here. Importing it by file path instead gives a dev Worker a
@@ -127,6 +154,10 @@ export type RoutingRuntime = {
   contextMiddleware: MiddlewareHandler;
   trackNotFound: (handler?: NotFoundHandler) => NotFoundHandler;
   preserveNotFound: (response: Response) => Response;
+  /** Whether a route, loader or middleware called `c.notFound()` for this request. */
+  isHandlerNotFound: (context: Context) => boolean;
+  /** Whether a routing rule names this path, instead of taking it from the visitor's URL. */
+  isNamedByRule: (context: Context) => boolean;
   requestMiddleware: MiddlewareHandler;
   routingMiddleware: (rules: Array<RoutingRule>) => MiddlewareHandler;
   headerMiddleware: (rules: Array<RoutingHeaderRule>, phase?: 'auth-error') => MiddlewareHandler;
@@ -179,6 +210,9 @@ export function createRoutingRuntime(
   // past it, such as notFound, leaves the context out.
   const headerApplied = new WeakSet<Context>();
   const explicitNotFound = new WeakSet<Context>();
+  // Requests a handler answered with `c.notFound()`. Fallback rules leave that 404 alone.
+  const handlerNotFound = new WeakSet<Request>();
+  const namedByRule = new WeakSet<Request>();
   let trackAssetMisses = false;
   let trackDirectoryDenials = false;
   let middlewareDiagnostic = options.middlewareDiagnostic;
@@ -354,6 +388,7 @@ export function createRoutingRuntime(
         : app.fetch(request, c.env, c.executionCtx)),
       trace,
     );
+    keepRewrittenAsset(c, request);
     if (authDependentRequests.has(request)) {
       // The enclosing response may depend on auth even if middleware clones or replaces it.
       authDependentRequests.add(c.req.raw);
@@ -430,6 +465,9 @@ export function createRoutingRuntime(
         const request = new Request(rewriteUrl.toString(), c.req.raw);
         rememberOriginal(request, c);
         keepActionQuery(c.req.raw, request, search);
+        if (destination === rule.destination) {
+          namedByRule.add(request);
+        }
         if (fallback) {
           fallbackHandled.add(request);
           fallbackServed.add(c.req.raw);
@@ -458,10 +496,13 @@ export function createRoutingRuntime(
     }
     if (trackAssetMisses) {
       intentionalNotFoundRequests.delete(c.req.raw);
+    }
+    if (trackAssetMisses || options.nodeTarget) {
       const notFound = c.notFound.bind(c);
       // Hono calls its fallback directly when the router runs out of handlers.
       replaceContextMethod(c, 'notFound', () => {
         explicitNotFound.add(c);
+        handlerNotFound.add(c.req.raw);
         try {
           return notFound();
         } finally {
@@ -470,13 +511,9 @@ export function createRoutingRuntime(
       });
     }
     if (options.managedDispatch && !originalUrls.has(c.req.raw)) {
-      const original = c.req.raw.headers.get('X-Void-Original-URL');
-      if (original !== null && original !== undefined) {
-        try {
-          originalUrls.set(c.req.raw, new URL(original));
-        } catch {
-          /* Ignore malformed dispatcher metadata. */
-        }
+      const original = readDispatchOriginalUrl(c.req.raw);
+      if (original) {
+        originalUrls.set(c.req.raw, original);
       }
     }
     c.rewrite = (destination) => {
@@ -568,6 +605,8 @@ export function createRoutingRuntime(
       }
       return response;
     },
+    isHandlerNotFound: (c) => handlerNotFound.has(c.req.raw),
+    isNamedByRule: (c) => namedByRule.has(c.req.raw),
     onError: (handler) => {
       onError = handler;
       app.onError(handler);
@@ -687,7 +726,8 @@ export function createRoutingRuntime(
       await (options.nodeTarget ? withNodeRequest(run) : run());
     },
     routingMiddleware: (rules) => async (c, next) => {
-      if (originalUrls.has(c.req.raw)) {
+      // The gate checked the route this path runs; dispatch applies no rules to app calls either.
+      if (originalUrls.has(c.req.raw) || isRoutingRuleExempt()) {
         return next();
       }
       const response = await applyRules(c, rules, false);
@@ -775,10 +815,16 @@ export function createRoutingRuntime(
       }
     },
     applyFallback: (c, rules) =>
-      fallbackHandled.has(c.req.raw) ? Promise.resolve(undefined) : applyRules(c, rules, true),
+      fallbackHandled.has(c.req.raw) || handlerNotFound.has(c.req.raw) || isRoutingRuleExempt()
+        ? Promise.resolve(undefined)
+        : applyRules(c, rules, true),
     answersWithFallback: (c, rules) =>
-      !fallbackHandled.has(c.req.raw) && matchRule(rules, new URL(c.req.url), false) !== undefined,
-    markNoMatch,
+      !fallbackHandled.has(c.req.raw) &&
+      !handlerNotFound.has(c.req.raw) &&
+      !isRoutingRuleExempt() &&
+      matchRule(rules, new URL(c.req.url), false) !== undefined,
+    markNoMatch: (request, response) =>
+      handlerNotFound.has(request) ? response : markNoMatch(request, response),
   };
 }
 

@@ -1,9 +1,11 @@
 import {
   AI_SEARCH_MANIFEST_VERSION,
+  ANALYTICS_AND_MEDIA_MANIFEST_VERSION,
   ARTIFACTS_MANIFEST_VERSION,
   BROWSER_MANIFEST_VERSION,
   IMAGES_MANIFEST_VERSION,
   RATE_LIMITS_MANIFEST_VERSION,
+  WORKER_LOADERS_MANIFEST_VERSION,
   WORKER_SETTINGS_MANIFEST_VERSION,
   isRecord,
 } from '@void/deploy-core';
@@ -124,7 +126,7 @@ const SUPPORT = {
   agent_memory: { status: 'refused' },
   ai: {
     status: 'proxied',
-    note: 'Bound to the platform’s Workers AI proxy, which shares the [`void/ai`](../guide/ai.md) allowance, when the platform enables AI. `run()`, `models()` and `toMarkdown()` work.',
+    note: 'Bound to the platform’s Workers AI proxy, which shares the [`void/ai`](../guide/ai.md) allowance, when the platform enables AI. `run()`, `models()` and `toMarkdown()` work. `websearch()` works when the platform enables [Web Search](../guide/ai.md#web-search).',
     fields: ['binding', 'remote'],
     // The platform release that reports `workersAi` also applies the other manifest v10 settings.
     platform: {
@@ -163,7 +165,26 @@ const SUPPORT = {
   },
   alias: VOID_BUILD_OWNS,
   analytics: { status: 'refused' },
-  analytics_engine_datasets: { status: 'refused' },
+  analytics_engine_datasets: {
+    status: 'per-project',
+    note: 'Datasets of the project’s own, when the platform enables Analytics Engine. Apps can write but not read. See [Analytics Engine](../guide/analytics-engine.md#void-platform).',
+    platform: {
+      capability: 'analyticsEngine',
+      unavailable:
+        'deploy: This Void platform does not enable Analytics Engine, which `cloudflare.analytics_engine_datasets` in void.config.ts binds. Ask its administrator to run `void platform upgrade --analytics-engine`, or deploy with `void deploy --platform cloudflare`.',
+      manifestVersion: ANALYTICS_AND_MEDIA_MANIFEST_VERSION,
+      resolve(config) {
+        const entries: unknown = config.cloudflare?.analytics_engine_datasets;
+        // Wrangler names the dataset after the binding when it isn't set.
+        const analyticsEngine = (Array.isArray(entries) ? entries : []).flatMap((entry: unknown) =>
+          isRecord(entry) && typeof entry.binding === 'string'
+            ? [{ name: entry.binding, dataset: String(entry.dataset ?? entry.binding) }]
+            : [],
+        );
+        return analyticsEngine.length ? { bindings: { analyticsEngine } } : undefined;
+      },
+    },
+  },
   artifacts: {
     status: 'per-project',
     note: 'Each binding gets its own Artifacts namespace for the project when the platform enables Artifacts, and the platform ignores `namespace`. See [Artifacts](../guide/artifacts.md#void-platform).',
@@ -282,8 +303,18 @@ const SUPPORT = {
   logpush: { status: 'refused' },
   main: { status: 'supported' },
   media: {
-    status: 'refused',
-    note: 'Not supported on a Void platform yet.',
+    status: 'supported',
+    note: 'When the platform enables Media Transformations. See [Video](../guide/video.md#void-platform).',
+    platform: {
+      capability: 'media',
+      unavailable:
+        'deploy: This Void platform does not enable Media Transformations, which `cloudflare.media` in void.config.ts binds. Ask its administrator to run `void platform upgrade --media`, or deploy with `void deploy --platform cloudflare`.',
+      manifestVersion: ANALYTICS_AND_MEDIA_MANIFEST_VERSION,
+      resolve(config) {
+        const media = configuredBinding(config, 'media');
+        return media === undefined ? undefined : { bindings: { media } };
+      },
+    },
   },
   migrations: {
     status: 'per-project',
@@ -318,7 +349,7 @@ const SUPPORT = {
   },
   preserve_file_names: VOID_BUILD_OWNS,
   preview_urls: { status: 'native-only', note: 'The platform gives every project its own URL.' },
-  previews: { status: 'refused' },
+  previews: { status: 'native-only', note: "Void platforms don't create Cloudflare Previews." },
   python_modules: VOID_BUILD_OWNS,
   queues: {
     status: 'refused',
@@ -388,7 +419,22 @@ const SUPPORT = {
   vpc_services: { status: 'refused' },
   wasm_modules: { status: 'refused' },
   websearch: { status: 'refused' },
-  worker_loaders: { status: 'refused' },
+  worker_loaders: {
+    status: 'supported',
+    note: 'When the platform enables Dynamic Workers. See [Dynamic Workers](../guide/dynamic-workers.md#void-platform).',
+    platform: {
+      capability: 'dynamicWorkers',
+      unavailable:
+        'deploy: This Void platform does not enable Dynamic Workers, which `cloudflare.worker_loaders` in void.config.ts binds. Ask its administrator to run `void platform upgrade --dynamic-workers`, or deploy with `void deploy --platform cloudflare`.',
+      manifestVersion: WORKER_LOADERS_MANIFEST_VERSION,
+      resolve(config) {
+        const workerLoaders = configuredBindings(config, 'worker_loaders').map((name) => ({
+          name,
+        }));
+        return workerLoaders.length ? { bindings: { workerLoaders } } : undefined;
+      },
+    },
+  },
   workers_dev: { status: 'native-only', note: 'The platform gives every project its own URL.' },
   workflows: {
     status: 'supported',

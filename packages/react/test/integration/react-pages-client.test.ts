@@ -35,6 +35,10 @@ import {
   defineSharedIslandTests,
 } from '../../../../test/pages-island-contract.ts';
 import {
+  registerConfirmLeaveTests,
+  writeConfirmLeaveFixture,
+} from '../../../../test/pages-leave-contract.ts';
+import {
   registerSharedLiveStatusDevTest,
   writeLiveStatusFixture,
 } from '../../../../test/pages-live-contract.ts';
@@ -300,8 +304,26 @@ export default function Layout({ children }: { children: React.ReactNode }) {
   );
   await writeHeadOverrideFixture(REACT_PAGES_ROOT, 'react');
   await writePageIdentityFixture(REACT_PAGES_ROOT, 'react');
+  await writeConfirmLeaveFixture(REACT_PAGES_ROOT, 'react');
   await writeFormContractFixtures(REACT_PAGES_ROOT, 'react');
   await writeLiveStatusFixture(REACT_PAGES_ROOT, 'react');
+  await mkdir(join(REACT_PAGES_ROOT, 'pages/query-updater'));
+  await writeFile(
+    join(REACT_PAGES_ROOT, 'pages/query-updater/[id].tsx'),
+    `
+import { useRouter } from '@void/react';
+
+export default function QueryUpdaterPage() {
+  const router = useRouter();
+  const route = { pathname: '/query-updater/[id]', params: { id: router.params.id } };
+  async function update() {
+    await router.visit({ ...route, query: (previous) => ({ ...previous, sort: 'newest' }) });
+    await router.visit({ ...route, query: (previous) => ({ ...previous, tag: 'music' }) });
+  }
+  return <button id="update-query" onClick={update}>Update</button>;
+}
+`,
+  );
   await writeFile(
     join(REACT_PAGES_ROOT, 'pages/shallow.server.ts'),
     `
@@ -999,6 +1021,7 @@ function registerClientTests(getBase: () => string, coverage: 'smoke' | 'full') 
     return;
   }
   registerPageIdentityTests({ getBase, newPage, waitForHydration });
+  registerConfirmLeaveTests({ framework: 'react', getBase, newPage, waitForHydration });
 
   let BASE: string;
   beforeAll(() => {
@@ -1159,6 +1182,24 @@ function registerClientTests(getBase: () => string, coverage: 'smoke' | 'full') 
       expect(errors).toEqual([]);
     } finally {
       release();
+      await page.context().close();
+    }
+  });
+
+  it.each([
+    ['a plain path', '/query-updater/alice'],
+    ['an escaped path', '/query-updater/a%5Cb'],
+  ])('starts each query update from the page on screen at %s', async (_name, pathname) => {
+    const page = await newPage();
+    try {
+      await page.goto(BASE + pathname + '?sort=popular&tag=books');
+      await waitForHydration(page);
+
+      await page.click('#update-query');
+      await page.waitForURL((url) => url.searchParams.get('tag') === 'music');
+
+      expect(page.url()).toBe(BASE + pathname + '?sort=newest&tag=music');
+    } finally {
       await page.context().close();
     }
   });

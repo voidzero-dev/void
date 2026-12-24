@@ -168,6 +168,10 @@ If a project must accept such requests:
 - make the project public with `void project zero-trust public` and check callers in your own code, or
 - move the endpoints that machines call into a separate project, and make only that project public.
 
+#### Calls From Other Void Apps
+
+When the caller is another Void app on the same platform, such as a dashboard that reads another project’s data or a cron that posts a change signal, keep both projects protected and use [`callApp()`](../../calling-another-app.md) instead. The call goes from Worker to Worker without passing Access, the called project lists who may call it, and a call made while a person uses the caller carries that person’s verified identity.
+
 ### What Your App Receives
 
 Void verifies the Access token before a protected project's code runs. It then removes the token from the request: the `Cf-Access-Jwt-Assertion` header holds a placeholder instead, and the `CF_Authorization` cookie and `Cf-Access-Token` header are gone. Your app's other cookies are passed on unchanged. The visitor's identity arrives in headers that only Void sets. Void deletes any copies a client sends, on every request to every project, public or protected. Clients that sign in with `cloudflared access` and its `Cf-Access-Token` header get the same identity.

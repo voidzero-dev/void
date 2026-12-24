@@ -24,18 +24,18 @@
 
 === void platform --json (exit 1)
 --- stderr
-{"error":"invalid_command","message":"platform: Usage: void platform <auth|user|project|zero-trust|security|deployment|build|signup|invitation|system|custom-domains|email|worker|config|list|use|status|discover|domain|install|upgrade|rollback|repair|disable|enable|uninstall>."}
+{"error":"invalid_command","message":"platform: Usage: void platform <auth|user|project|zero-trust|security|deployment|build|bindings|signup|invitation|system|custom-domains|email|worker|config|list|use|status|discover|domain|install|upgrade|rollback|repair|disable|enable|uninstall>."}
 
 === void platform bogus-command (exit 1)
 --- stderr
 ■ platform: Usage: void platform 
-  <auth|user|project|zero-trust|security|deployment|build|signup|invitation|syst
-  em|custom-domains|email|worker|config|list|use|status|discover|domain|install|
-  upgrade|rollback|repair|disable|enable|uninstall>.
+  <auth|user|project|zero-trust|security|deployment|build|bindings|signup|invita
+  tion|system|custom-domains|email|worker|config|list|use|status|discover|domain
+  |install|upgrade|rollback|repair|disable|enable|uninstall>.
 
 === void platform bogus-command --json (exit 1)
 --- stderr
-{"error":"invalid_command","message":"platform: Usage: void platform <auth|user|project|zero-trust|security|deployment|build|signup|invitation|system|custom-domains|email|worker|config|list|use|status|discover|domain|install|upgrade|rollback|repair|disable|enable|uninstall>."}
+{"error":"invalid_command","message":"platform: Usage: void platform <auth|user|project|zero-trust|security|deployment|build|bindings|signup|invitation|system|custom-domains|email|worker|config|list|use|status|discover|domain|install|upgrade|rollback|repair|disable|enable|uninstall>."}
 
 === void cloudflare --json (exit 1)
 --- stderr
@@ -482,6 +482,26 @@
 {"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
 
 === void platform build logs --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform bindings list --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform bindings enable --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform bindings disable --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform bindings grant --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform bindings revoke --bogus-option --json (exit 1)
 --- stderr
 {"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
 

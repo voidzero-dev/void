@@ -235,6 +235,20 @@ describe('routingPlugin', () => {
     await expect(runBuildStart(plugin)).rejects.toThrow('Void already exports ChatWs');
   });
 
+  it('lets a Worker export replace the tombstone of a removed Durable Object class', async () => {
+    const root = await createTempRoot();
+    await writeFile(join(root, 'worker.exports.ts'), 'export class RoomDurableObject {}');
+    const plugin = createRoutingPlugin(root, {
+      isAuthEnabled: () => false,
+      durableObjectTombstones: ['CartDurableObject', 'RoomDurableObject'],
+    });
+    resolveConfig(plugin, 'build');
+    await runBuildStart(plugin);
+    const entry = await readFile(join(root, '.void', 'entry.ts'), 'utf8');
+    expect(entry).toContain('export { CartDurableObject };');
+    expect(entry).not.toContain('export { RoomDurableObject };');
+  });
+
   it('preserves an entry another process scans during initial config resolution', async () => {
     const root = await createTempRoot();
     await writeFile(join(root, 'routes', 'chat.ws.ts'), 'export default {};');
@@ -272,6 +286,33 @@ describe('routingPlugin', () => {
     expect(entry).toContain('app, assets: serveWithAssets');
     expect(entry).toContain(
       'const serveWithAssets = __createAssetFallback({"assetsDir":"assets","serveSpaFallback":true,"notFound":"none"});',
+    );
+  });
+
+  it('applies routing rules to the worker entry and the dev asset policy', async () => {
+    const root = await createTempRoot();
+    const onPolicyChange = vi.fn(() => false);
+    const plugin = createRoutingPlugin(root, {
+      isAuthEnabled: () => false,
+      onDevAssetRoutingPolicyChange: onPolicyChange,
+      routing: { fallbacks: { '/legacy/*': '/legacy.html' } },
+    });
+    resolveConfig(plugin, 'serve');
+    await runBuildStart(plugin);
+
+    expect(await readFile(join(root, '.void', 'entry.ts'), 'utf8')).toContain(
+      'const serveWithAssets = __createAssetFallback({"assetsDir":"assets","serveSpaFallback":true,"notFound":"none"});',
+    );
+
+    const { emit } = await startDevServer(plugin);
+    const routePath = join(root, 'routes', 'api', 'hello.ts');
+    await mkdir(join(root, 'routes', 'api'), { recursive: true });
+    await writeFile(routePath, 'export const GET = () => new Response();\n');
+    await emit('add', routePath);
+    expect(onPolicyChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        assetConfig: { not_found_handling: 'none', run_worker_first: ['/**'] },
+      }),
     );
   });
 

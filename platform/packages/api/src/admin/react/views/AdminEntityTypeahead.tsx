@@ -6,33 +6,35 @@ import { useMemo } from 'react';
 import { useFateClient } from 'react-fate';
 import { loadSuggestions } from '../../fate/views.ts';
 
-export type AdminUserSuggestion = SearchableItem<{ description: string }>;
+export type AdminEntitySuggestion = SearchableItem<{ description: string }>;
 
 const noExcludedUsers: ReadonlySet<string> = new Set();
 
-export function AdminUserTypeahead({
+export function AdminEntityTypeahead({
   label,
   selected,
   onChange,
-  excludedUserIds = noExcludedUsers,
+  kind = 'users',
+  excludedIds = noExcludedUsers,
 }: {
   label: string;
-  selected: AdminUserSuggestion | null;
-  onChange: (user: AdminUserSuggestion | null) => void;
-  excludedUserIds?: ReadonlySet<string>;
+  selected: AdminEntitySuggestion | null;
+  onChange: (user: AdminEntitySuggestion | null) => void;
+  kind?: 'users' | 'projects';
+  excludedIds?: ReadonlySet<string>;
 }) {
   const fate = useFateClient();
-  const source = useMemo<SearchSource<AdminUserSuggestion>>(
+  const source = useMemo<SearchSource<AdminEntitySuggestion>>(
     () => ({
       bootstrap: () => [],
       search: async (query: string) => {
         const suggestions = await loadSuggestions(
           fate,
-          'users',
-          `/admin/users?search=${encodeURIComponent(query)}`,
+          kind,
+          `/admin/${kind}?search=${encodeURIComponent(query)}`,
         );
         return suggestions
-          .filter((user) => !excludedUserIds.has(user.id))
+          .filter((user) => !excludedIds.has(user.id))
           .map((user) => ({
             id: user.id,
             label: user.label,
@@ -40,13 +42,15 @@ export function AdminUserTypeahead({
           }));
       },
     }),
-    [fate, excludedUserIds],
+    [fate, excludedIds, kind],
   );
 
   return (
     <Typeahead
       label={label}
-      placeholder="Search by login, email, or ID"
+      placeholder={
+        kind === 'users' ? 'Search by login, email, or ID' : 'Search by project name or ID'
+      }
       searchSource={source}
       value={selected}
       onChange={onChange}
@@ -58,12 +62,12 @@ export function AdminUserTypeahead({
           onChange(null);
         }
       }}
-      renderItem={(item: AdminUserSuggestion) => (
+      renderItem={(item: AdminEntitySuggestion) => (
         <TypeaheadItem item={item} description={item.auxiliaryData?.description} />
       )}
       minQueryLength={2}
       width="min(100%, 320px)"
-      emptySearchText="No eligible users found."
+      emptySearchText={kind === 'users' ? 'No eligible users found.' : 'No projects found.'}
     />
   );
 }

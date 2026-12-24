@@ -6,11 +6,12 @@ import type { Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { projectBindingCatalog } from '@void/platform';
 import { createDefaultPlanCatalog } from '@void/platform/plans';
 import { ProxyKeyring } from '@void/platform/platform-key';
 import { afterAll, beforeAll, beforeEach, expect, onTestFinished, test, vi } from 'vite-plus/test';
 import { aiLoggingKey } from '../../src/ai-logging-policy.ts';
-import { getUser } from '../../src/db.ts';
+import { createProject, getUser } from '../../src/db.ts';
 import type { ApiEnv } from '../../src/env.ts';
 import { app } from '../../src/index.ts';
 import { readPlanCatalog, writePlanCatalog } from '../../src/plans.ts';
@@ -138,6 +139,36 @@ function run(args: Array<string>, input?: string) {
     child.stdin.end(input);
   });
 }
+
+test('built CLI previews, grants and revokes an approved project binding', async () => {
+  const catalog = projectBindingCatalog([{ name: 'repository', service: 'bridge' }], []);
+  const previous = env;
+  env = {
+    ...env,
+    PLATFORM_INSTALLATION_ID: 'example',
+    PLATFORM_PROJECT_BINDINGS: JSON.stringify(catalog),
+    PLATFORM_BINDING_SERVICE: 'api',
+  };
+  onTestFinished(() => {
+    env = previous;
+  });
+  const { id } = await createProject(env.db, (await createTestUser(env.db)).id, 'repository');
+  async function command(...args: Array<string>) {
+    const output = await run(['bindings', ...args, '--json']);
+    expect(output.code, output.stderr + output.stdout).toBe(0);
+    return JSON.parse(output.stdout) as { grants: Array<{ id: string }>; enabled: boolean };
+  }
+  await command('enable', '--yes');
+  const grant = ['grant', catalog[0].id, id, 'REPO'];
+  await command(...grant, '--plan');
+  expect((await command('list')).grants).toHaveLength(0);
+  await command(...grant, '--yes');
+  const status = await command('list');
+  expect(status.grants).toMatchObject([{ projectId: id, alias: 'REPO' }]);
+  await command('revoke', status.grants[0].id, '--yes');
+  expect((await command('list')).grants).toHaveLength(0);
+  expect((await command('disable', '--yes')).enabled).toBe(false);
+});
 
 test('built CLI configures the logging policy enforced by the actual AI proxy', async () => {
   const proxyUrl = new URL('../../../proxy/src/index.ts', import.meta.url).href;

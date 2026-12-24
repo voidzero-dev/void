@@ -34,6 +34,10 @@ import {
   defineSharedIslandTests,
 } from '../../../../test/pages-island-contract.ts';
 import {
+  registerConfirmLeaveTests,
+  writeConfirmLeaveFixture,
+} from '../../../../test/pages-leave-contract.ts';
+import {
   registerSharedLiveStatusDevTest,
   writeLiveStatusFixture,
 } from '../../../../test/pages-live-contract.ts';
@@ -131,6 +135,7 @@ beforeAll(async () => {
   fixture = await createIsolatedPlayground(ROOT, 'playground/solid-pages');
   await writeHeadOverrideFixture(fixture.root, 'solid');
   await writePageIdentityFixture(fixture.root, 'solid');
+  await writeConfirmLeaveFixture(fixture.root, 'solid');
   await writeFormContractFixtures(fixture.root, 'solid');
   await writeLiveStatusFixture(fixture.root, 'solid');
   await writeFormResultFixture(fixture.root);
@@ -154,6 +159,7 @@ function registerClientTests(getBase: () => string, coverage: 'smoke' | 'full') 
     return;
   }
   registerPageIdentityTests({ getBase, newPage, waitForHydration });
+  registerConfirmLeaveTests({ framework: 'solid', getBase, newPage, waitForHydration });
 
   let BASE: string;
   beforeAll(() => {
