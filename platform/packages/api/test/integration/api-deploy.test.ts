@@ -944,6 +944,56 @@ describe('POST /projects/:id/deploy', () => {
     },
   );
 
+  it.each(['static', 'worker'] as const)(
+    'names the replaced deployment for its hashed files before a %s cutover changes routing',
+    async (backend) => {
+      const user = await createTestUser(env.db, 'recent-assets', 'github', undefined, 'solo');
+      const project = await createTestProject(env.db, user.id, 'recent-assets');
+      mockCfApi();
+      const deploy = async (version: string) => {
+        const assets = { 'index.html': `<html>${version}</html>` };
+        const response = await app.fetch(
+          backend === 'static'
+            ? await buildStaticDeployRequest(env, project.id, user.jwt, { type: 'static', assets })
+            : await buildDeployRequest(env, project.id, user.jwt, { assets }),
+          env,
+        );
+        expect(response.status).toBe(200);
+        return requireEvent<DoneEvent>(await readAllEvents(response), 'done').deployment;
+      };
+      const first = await deploy('first');
+      const historyKey = recentAssetDeploymentsKey(project.id);
+
+      // What dispatch can read at the moment each new routing entry lands.
+      const listed: Array<unknown> = [];
+      const put = env.ROUTING.put.bind(env.ROUTING);
+      vi.spyOn(env.ROUTING, 'put').mockImplementation(async (key, value, options) => {
+        if (key === project.slug) {
+          listed.push(await (await env.STATIC_ASSETS_R2.get(historyKey))?.json());
+        }
+        await put(key, value, options);
+      });
+
+      // A platform upgraded since the first deploy, or one whose write failed, has no list.
+      await env.STATIC_ASSETS_R2.delete(historyKey);
+      const second = await deploy('second');
+      expect(listed).toEqual([{ deployments: [second, first] }]);
+
+      listed.length = 0;
+      await env.STATIC_ASSETS_R2.delete(historyKey);
+      const rollback = await app.fetch(
+        new Request(`http://localhost/projects/${project.id}/rollback`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${user.jwt}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ deploymentId: first }),
+        }),
+        env,
+      );
+      expect(rollback.status).toBe(200);
+      expect(listed).toEqual([{ deployments: [first, second] }]);
+    },
+  );
+
   it.each([
     { notFoundHandling: 'single-page-application', framework: undefined, type: 'void' },
     { notFoundHandling: '404-page', framework: undefined, type: 'void' },

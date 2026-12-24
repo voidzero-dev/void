@@ -67,7 +67,7 @@ import {
   getProjectDatabaseUrl,
   tryCreateEmailDestination,
 } from '../db.ts';
-import { databaseTimestampMs, publishRecentAssetDeployments } from '../deploy/recovery.ts';
+import { databaseTimestampMs, recordRecentAssetDeployments } from '../deploy/recovery.ts';
 import { parseAssetManifest } from '../deploy/serving-assets.ts';
 import { isDevBypass } from '../env.ts';
 import type { ApiEnv } from '../env.ts';
@@ -901,7 +901,6 @@ const app = new Hono<ApiEnv>()
     const routingValuesWritten = new Map<string, string | null>();
     let externalCompensated = false;
     let rollbackCommitted = false;
-    let outgoingDeploymentId: string | null = null;
     let adoptedRollbackLease = false;
     let releaseRollbackLease = true;
     let rollbackResultCandidate: { migrationDiff: ReadonlyArray<string> } | undefined;
@@ -1297,7 +1296,7 @@ const app = new Hono<ApiEnv>()
           // yet — the tx rolls back cleanly and the caller can retry.
           await updateProjectType(tx, projectId, targetType);
           await requestRotationIfReplacingUntrustedCode(tx, projectId, target.id);
-          outgoingDeploymentId = lockedProject.active_deployment_id;
+          await recordRecentAssetDeployments(tx, context.env, projectId, target.id);
           await setActiveDeployment(tx, projectId, target.id);
           // An open public request follows the live deployment (spec §5.5, edge #73).
           await retargetOpenPublicRequest(tx, projectId, target.id);
@@ -1352,8 +1351,8 @@ const app = new Hono<ApiEnv>()
           // before the transaction releases the project lock.
           // The controller switch below restarts running Sandboxes on the
           // target's image; a failed rollback puts the outgoing one back.
-          const outgoing = outgoingDeploymentId
-            ? await getDeployment(tx, outgoingDeploymentId)
+          const outgoing = lockedProject.active_deployment_id
+            ? await getDeployment(tx, lockedProject.active_deployment_id)
             : null;
           const restoreSandboxController = await prepareSandboxControllerRestore(
             context.env,
@@ -1892,13 +1891,6 @@ const app = new Hono<ApiEnv>()
     if (!rollbackResult) {
       throw new Error('rollback completed without a result');
     }
-    await publishRecentAssetDeployments(
-      context.get('db'),
-      context.env,
-      projectId,
-      deploymentId,
-      outgoingDeploymentId,
-    );
     // The rolled-back deployment is judged by its own past scan; never fails the rollback.
     await recheckPublicRequestBestEffort(context.env, context.get('db'), projectId, 'a rollback');
     return context.json({
