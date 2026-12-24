@@ -283,6 +283,14 @@ beforeAll(async () => {
   built.v1 = await buildVersion('v1');
   await writeFile(join(playground.root, 'pages/built.css'), styles('blue'));
   await writeFile(layout, pageCode('two'));
+  // v2 also has middleware for one directory of public files.
+  await mkdir(join(playground.root, 'public/files'));
+  await writeFile(join(playground.root, 'public/files/report.js'), 'secret report');
+  await mkdir(join(playground.root, 'middleware'));
+  await writeFile(
+    join(playground.root, 'middleware/01.files.ts'),
+    "export const paths = ['/files/**'];\nexport default async (c) => c.text('denied', 401);\n",
+  );
   built.v2 = await buildVersion('v2');
 
   dispatchCode = await bundleDispatch();
@@ -351,6 +359,28 @@ describe('built files on a platform', () => {
     expect(requests.map(({ status }) => status)).toEqual([200, 200, 200]);
     expect(requests.slice(1).map(({ storageReads }) => storageReads)).toEqual([0, 0]);
     expect(await takeWorkerRuns()).toBe(0);
+  });
+
+  it('runs middleware for a public file requested at any path that reaches it', async () => {
+    await makeLive('v2');
+    expect(built.v2.assetConfig.run_worker_first).toContain('!/assets/*.js');
+    await takeWorkerRuns();
+    const visitors: Array<Record<string, string>> = [{}, { Cookie: 'session=1' }];
+    for (const headers of visitors) {
+      for (const path of ['/files/report.js', '//files/report.js', '/files/%72eport.js']) {
+        const response = await visit(path, headers);
+        expect(response.status, path).toBe(401);
+        expect(await response.text()).toBe('denied');
+      }
+      // These match the rule that skips the Worker, but no file under the assets folder.
+      for (const path of ['/assets/..%2Ffiles%2Freport.js', '/assets//..%2Ffiles/report.js']) {
+        const response = await visit(path, headers);
+        expect(response.status, path).toBe(404);
+        expect(await response.text()).not.toContain('secret');
+      }
+    }
+    // `//files` redirects to `/files`, which runs the app again. The last two paths never run it.
+    expect(await takeWorkerRuns()).toBe(8);
   });
 
   it('still sends a missing page and an unknown path in the assets folder to the app', async () => {

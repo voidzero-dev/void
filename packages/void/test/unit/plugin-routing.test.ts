@@ -1695,6 +1695,20 @@ describe('routingPlugin native asset Worker bypass', () => {
       ).toEqual(['/**', '!/' + CHUNK]);
     });
 
+    it('keeps public files on the Worker when any middleware could protect them', async () => {
+      const root = await createBuildRoot();
+      await writeMiddleware(
+        root,
+        "export const paths = ['/admin'];\nexport default async (_c, next) => next();\n",
+      );
+      await mkdir(join(root, 'public'));
+      for (const dir of ['public', 'dist/client']) {
+        await writeFile(join(root, dir, 'admin.html'), 'admin');
+        await writeFile(join(root, dir, 'favicon.ico'), 'icon');
+      }
+      expect(await runClientBuild(root)).toEqual(['/**', '!/assets/*.js']);
+    });
+
     it('keeps public files under the assets folder on the Worker', async () => {
       const root = await createBuildRoot();
       for (const dir of ['public', 'dist/client']) {
