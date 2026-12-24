@@ -1,11 +1,11 @@
 <script lang="ts">
-  import { Link } from "@void/svelte";
-  import type { RouteUrl } from "void/routes";
-  import type { Props } from "./index.server.ts";
+  import { Link } from '@void/svelte';
+  import type { RouteUrl } from 'void/routes';
+  import type { Props } from './index.server.ts';
 
   let { people }: Props = $props();
 
-  const aliasHref = "/client-props-alias/ada" as RouteUrl;
+  const aliasHref = '/client-props-alias/ada' as RouteUrl;
 </script>
 
 <div>

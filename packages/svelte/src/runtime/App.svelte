@@ -1,9 +1,14 @@
 <script>
-  import { setContext, onDestroy, onMount, untrack } from "svelte";
-  import PageErrorBoundary from "./PageErrorBoundary.svelte";
-  import PageLifetime from "./PageLifetime.svelte";
-  import { pageBoundarySlots } from "void/pages-client";
-  import { createLivePageQuery, createRouterFacade, idleNavigationState, readPageQuery } from "void/pages-client";
+  import { setContext, onDestroy, onMount, untrack } from 'svelte';
+  import { pageBoundarySlots } from 'void/pages-client';
+  import {
+    createLivePageQuery,
+    createRouterFacade,
+    idleNavigationState,
+    readPageQuery,
+  } from 'void/pages-client';
+  import PageErrorBoundary from './PageErrorBoundary.svelte';
+  import PageLifetime from './PageLifetime.svelte';
 
   let props = $props();
 
@@ -34,7 +39,7 @@
   let currentPage = $state(init.page);
   let currentPageId = $state(init.pageId);
   // A new key mounts a new page instance; the router sets it by the page-identity rule.
-  let pageKey = $state(init.pageKey ?? "");
+  let pageKey = $state(init.pageKey ?? '');
   let generation = $state(0);
   let boundaries = $derived(
     pageBoundarySlots(init.boundaryManifest, currentPageId, init.components || {}),
@@ -47,10 +52,15 @@
   let pageErrors = $state.raw(init.errors || {});
   let query = $state.raw(init.query ?? (init.router ? readPageQuery(init.router) : {}));
   const liveQuery = createLivePageQuery(() => query);
-  let routeUrl = $state(init.routeUrl || "/");
+  let routeUrl = $state(init.routeUrl || '/');
   let navigation = $state(init.navigation || idleNavigationState());
   const router = init.router
-    ? createRouterFacade(init.router, () => routeUrl, () => params, () => liveQuery)
+    ? createRouterFacade(
+        init.router,
+        () => routeUrl,
+        () => params,
+        () => liveQuery,
+      )
     : null;
 
   // Pages and layouts keep the objects returned by useShared() and useParams()
@@ -66,55 +76,97 @@
   let Page = $derived(currentPage);
 
   // Provide context for child components (useShared, useRouter, useForm)
-  setContext("__void_shared", {
-    get value() { return shared; },
+  setContext('__void_shared', {
+    get value() {
+      return shared;
+    },
   });
-  setContext("__void_params", {
-    get value() { return params; },
+  setContext('__void_params', {
+    get value() {
+      return params;
+    },
   });
-  setContext("__void_errors", {
-    get value() { return pageErrors; },
+  setContext('__void_errors', {
+    get value() {
+      return pageErrors;
+    },
   });
-  setContext("__void_router", router);
-  setContext("__void_navigation", {
-    get value() { return navigation; },
+  setContext('__void_router', router);
+  setContext('__void_navigation', {
+    get value() {
+      return navigation;
+    },
   });
   // Island pages pass Markdown frontmatter so layouts can read it (useFrontmatter).
   if (init.frontmatter) {
-    setContext("__void_frontmatter", init.frontmatter);
+    setContext('__void_frontmatter', init.frontmatter);
   }
 
   // Subscribe before the page mounts so its onMount can read the visitor's query.
   if (init.stores) {
-    onDestroy(init.stores.route.subscribe((v) => { routeUrl = v; }));
+    onDestroy(
+      init.stores.route.subscribe((v) => {
+        routeUrl = v;
+      }),
+    );
   }
 
   // Client mode: subscribe to stores for live updates after hydration.
   // onMount only runs on the client, not during SSR.
   onMount(() => {
-    if (!init.stores) {return;}
+    if (!init.stores) {
+      return;
+    }
     const unsubs = [
       ...(init.stores.boundaryGeneration
-        ? [init.stores.boundaryGeneration.subscribe((v) => { generation = v; })]
+        ? [
+            init.stores.boundaryGeneration.subscribe((v) => {
+              generation = v;
+            }),
+          ]
         : []),
       ...(init.stores.pageId
-        ? [init.stores.pageId.subscribe((v) => { currentPageId = v; })]
+        ? [
+            init.stores.pageId.subscribe((v) => {
+              currentPageId = v;
+            }),
+          ]
         : []),
       ...(init.stores.pageKey
-        ? [init.stores.pageKey.subscribe((v) => { pageKey = v; })]
+        ? [
+            init.stores.pageKey.subscribe((v) => {
+              pageKey = v;
+            }),
+          ]
         : []),
-      init.stores.page.subscribe((v) => { currentPage = v; }),
-      init.stores.props.subscribe((v) => { currentPageProps = v; }),
-      init.stores.layouts.subscribe((v) => { currentLayouts = v; }),
+      init.stores.page.subscribe((v) => {
+        currentPage = v;
+      }),
+      init.stores.props.subscribe((v) => {
+        currentPageProps = v;
+      }),
+      init.stores.layouts.subscribe((v) => {
+        currentLayouts = v;
+      }),
       init.stores.shared.subscribe((v) => replaceInPlace(shared, v)),
       init.stores.params.subscribe((v) => replaceInPlace(params, v)),
       ...(init.stores.query
-        ? [init.stores.query.subscribe((v) => { query = v || {}; })]
+        ? [
+            init.stores.query.subscribe((v) => {
+              query = v || {};
+            }),
+          ]
         : []),
       ...(init.stores.errors
-        ? [init.stores.errors.subscribe((v) => { pageErrors = v || {}; })]
+        ? [
+            init.stores.errors.subscribe((v) => {
+              pageErrors = v || {};
+            }),
+          ]
         : []),
-      init.stores.navigation.subscribe((v) => { navigation = v; }),
+      init.stores.navigation.subscribe((v) => {
+        navigation = v;
+      }),
     ];
     return () => unsubs.forEach((u) => u());
   });
@@ -128,7 +180,7 @@
 {/if}
 
 {#snippet boundaryChain(depth, offset)}
-  {@const atDepth = boundaries.filter(b => b.depth === depth).toReversed()}
+  {@const atDepth = boundaries.filter((b) => b.depth === depth).toReversed()}
   {#if offset < atDepth.length}
     <PageErrorBoundary
       boundary={atDepth[offset]}
