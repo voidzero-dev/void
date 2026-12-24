@@ -64,6 +64,33 @@ it('translates in process, without a subprocess or a file, and leaves its input 
   expect(fsMkdtempSync).not.toHaveBeenCalled();
 });
 
+it('preserves a sandbox linked by a named environment without mutating its config', () => {
+  const staging = {
+    durable_objects: { bindings: [{ name: 'BOX', class_name: 'Box' }] },
+    exports: { Box: { type: 'durable-object', storage: 'sqlite', container: 'box' } },
+    containers: [{ name: 'box', scheduling_policy: 'durable_object' }],
+  };
+  const raw = {
+    name: 'app',
+    compatibility_date: '2026-09-29',
+    env: { staging, qa: staging },
+  };
+  const original = structuredClone(raw);
+  const config = migrateBuiltWranglerConfig(raw, 'staging');
+  expect(config.worker?.exports).toEqual(staging.exports);
+  expect(config.containers).toEqual([{ name: 'box', schedulingPolicy: 'durable-object' }]);
+  expect(raw).toEqual(original);
+});
+
+it('rejects a container linked through both class_name and exports', () => {
+  expect(() =>
+    migrateBuiltWranglerConfig({
+      exports: { Box: { type: 'durable-object', storage: 'sqlite', container: 'box' } },
+      containers: [{ name: 'box', class_name: 'Box', scheduling_policy: 'durable_object' }],
+    }),
+  ).toThrow('exactly one Durable Object link');
+});
+
 it('returns a configuration that callers can change without affecting the next translation', () => {
   const raw = { name: 'void-migrate-test', compatibility_date: '2026-09-29', vars: { A: '1' } };
   const first = migrateBuiltWranglerConfig(raw);

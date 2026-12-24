@@ -32,7 +32,7 @@ import {
   onUnsavedChanges,
 } from './leave-confirmation.ts';
 import type { LeaveConsent } from './leave-confirmation.ts';
-import { createRouterPageReader, matchRouterPage } from './match.ts';
+import { createRouterPageReader, isSamePagePath, matchRouterPage } from './match.ts';
 import type { RouterPage } from './match.ts';
 import { createPageNavigationEngine, mayLeaveWithoutAsking } from './navigation-engine.ts';
 import type {
@@ -370,10 +370,9 @@ function resolveVisitInput<P extends RoutePath>(
     return value as RouteUrlInput;
   }
   const { pathname, params, queryDefaults, hash, query } = value;
-  const destination = { pathname, params, queryDefaults, hash } as RouteUrlInput;
-  const target = new URL(toUrlString(destination), currentUrl);
+  const target = new URL(toUrlString({ pathname, params } as RouteUrlInput), currentUrl);
   if (
-    target.pathname !== currentUrl.pathname ||
+    !isSamePagePath(target.pathname, currentUrl.pathname) ||
     (currentPagePattern !== undefined &&
       publicRoutePattern(pathname) !== publicRoutePattern(currentPagePattern))
   ) {
@@ -383,13 +382,13 @@ function resolveVisitInput<P extends RoutePath>(
   if (typeof next !== 'object' || next === null || Array.isArray(next)) {
     throw new TypeError('Query updater in router.visit() must return an object.');
   }
-  return {
-    pathname,
-    ...(params === undefined ? {} : { params }),
-    ...(hash === undefined ? {} : { hash }),
-    ...(queryDefaults === undefined ? {} : { queryDefaults }),
-    query: next,
-  } as RouteUrlInput;
+  const url = new URL(
+    toUrlString({ pathname, params, queryDefaults, hash, query: next } as RouteUrlInput),
+    currentUrl,
+  );
+  // Keep the path as it is in the address bar: `/@alice`, not `/%40alice`. Leave out the host,
+  // which is another site's when the address bar's path starts with `//`.
+  return currentUrl.pathname + url.search + url.hash;
 }
 
 function navigationMethod(method: string): NavigationMethod {
@@ -461,6 +460,12 @@ export function createRouterFacade(
   getCurrentParams: () => Record<string, string> = () => router.params,
   getCurrentQuery: () => Record<string, unknown> = () => readPageQuery(router),
   getPrefetchSignal: () => AbortSignal | undefined = () => router.prefetchSignal,
+  // Query updaters start from this page. An event handler can keep the facade of an older
+  // render, whose own URL and query are out of date.
+  getShownPage: () => { url: string; query: Record<string, unknown> } = () => ({
+    url: getCurrentUrl(),
+    query: getCurrentQuery(),
+  }),
 ): VoidRouter {
   const readPage = createRouterPageReader();
   const resolveHref = createHrefCache();
@@ -518,9 +523,10 @@ export function createRouterFacade(
     },
 
     visit<P extends RoutePath = RoutePath>(url: RouteVisitInput<P>, options: VisitOptions = {}) {
-      const currentUrl = new URL(getCurrentUrl() || '/', router.url);
+      const shown = getShownPage();
+      const shownUrl = new URL(shown.url || '/', router.url);
       return router.visit(
-        resolveVisitInput(url, getCurrentQuery(), currentUrl, pageForUrl(currentUrl)?.pattern),
+        resolveVisitInput(url, shown.query, shownUrl, pageForUrl(shownUrl)?.pattern),
         options,
       );
     },

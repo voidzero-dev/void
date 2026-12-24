@@ -78,7 +78,7 @@ Use these commands to recover, update, pause, or remove an installation:
 
 ```sh
 void platform discover [--account <id>] [--installation <id-or-name>]
-void platform upgrade [id] [--runtime <path>] [--control-plane-domain <hostname>] [--dashboard-url <origin>] [--custom-domains] [--security-audits] [--images] [--artifacts] [--ai-search] [--analytics-engine] [--media] [--web-search] [--pipelines] [--vectorize] [--dynamic-workers] [--runtime-logs <full|minimal>] [--outbound <on|off>] [--outbound-deny <list>] [--storage-location <hint|automatic>] [--plan] [--yes]
+void platform upgrade [id] [--runtime <path>] [--control-plane-domain <hostname>] [--dashboard-url <origin>] [--custom-domains] [--security-audits] [--images] [--artifacts] [--ai-search] [--analytics-engine] [--media] [--web-search] [--pipelines] [--vectorize] [--dynamic-workers] [--runtime-logs <full|minimal>] [--bindings <file>] [--outbound <on|off>] [--outbound-deny <list>] [--storage-location <hint|automatic>] [--plan] [--yes]
 void platform rollback [id] --runtime <earlier-path> [--from-runtime <current-path>] [--plan] [--yes]
 void platform repair [id] [--runtime <path>] [--dashboard-url <origin>] [--custom-domains] [--security-audits] [--images] [--artifacts] [--ai-search] [--analytics-engine] [--media] [--web-search] [--pipelines] [--vectorize] [--dynamic-workers] [--auth-config <path>] [--plan] [--yes]
 void platform disable [id] [--plan] [--yes]
@@ -108,6 +108,8 @@ Use the installation slug shown beside its name in `void platform list`. Install
 - **`--pipelines`** gives up to 20 projects a [pipeline](../../guide/pipelines.md#void-platform) that writes their events to their own storage. An account can have 20 streams, 20 sinks and 20 pipelines, and each project takes one of each. The runtime token needs [**Account → Pipelines → Write**](../../guide/platform/installation/credentials.md#enable-pipelines). Workers Paid includes 50 GB a month, then [$0.03 per GB](https://developers.cloudflare.com/basin-pipelines/platform/pricing/).
 
 `upgrade --runtime-logs <full|minimal>` changes what runtime logs record; without it, upgrades keep the current setting. See [Choose what runtime logs record](../../guide/platform/installation/cli.md#runtime-logs).
+
+`upgrade --bindings <file>` replaces the approved list of services and Secrets Store entries for [project bindings](../../guide/platform/administration/operations.md#project-bindings). Omit the flag to keep the list. Use a JSON file containing `[]` to clear it.
 
 `upgrade --outbound <on|off>` turns the outbound network policy on or off, and `upgrade --outbound-deny <list>` replaces its deny list and turns it on. The policy also turns off Sandbox internet access. Without them, upgrades keep the current setting. See [Outbound network policy](../../guide/platform/administration/operations.md#outbound-network-policy).
 

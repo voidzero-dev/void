@@ -109,6 +109,8 @@ export type InferenceConfig = {
   build?: string | undefined;
   outputDir?: string | undefined;
   appType?: 'spa' | 'static' | 'void' | 'framework' | undefined;
+  /** A framework that Void can't detect from package.json. `"solid-start"` is Solid 2's SSR start mode. */
+  framework?: 'solid-start' | undefined;
 };
 
 /** Auth configuration — high-level provider selection for Better Auth defaults. */
@@ -239,17 +241,17 @@ export type CloudflareConfig = Record<string, unknown> & {
     | undefined;
   addresses?: Array<string> | undefined;
   vectorize?:
-    | Array<
-        CloudflareField<{
-          binding: string;
-          index_name: string;
-          /** Values per vector. With `metric`, Void creates the index if it doesn't exist. */
-          dimensions?: number | undefined;
-          metric?: 'cosine' | 'euclidean' | 'dot-product' | undefined;
-          /** Metadata properties to filter by, up to 10. Covers vectors added after the property. */
-          metadata_indexes?: Record<string, 'string' | 'number' | 'boolean'> | undefined;
-        }>
-      >
+    // Only names what Void and Wrangler read, so a shared constant or an interface fits.
+    | ReadonlyArray<{
+        binding: string;
+        index_name: string;
+        remote?: boolean | undefined;
+        /** Values per vector. With `metric`, Void creates the index if it doesn't exist. */
+        dimensions?: number | undefined;
+        metric?: 'cosine' | 'euclidean' | 'dot-product' | undefined;
+        /** Metadata properties to filter by, up to 10. Covers vectors added after the property. */
+        metadata_indexes?: Readonly<Record<string, 'string' | 'number' | 'boolean'>> | undefined;
+      }>
     | undefined;
 };
 
@@ -954,6 +956,17 @@ function validateConfigObject(obj: unknown): VoidConfig {
 
     if (inf.outputDir !== undefined && typeof inf.outputDir !== 'string') {
       throw new Error(`config: "inference.outputDir" in ${CONFIG_FILE} must be a string.`);
+    }
+
+    if (inf.framework !== undefined) {
+      if (inf.framework !== 'solid-start') {
+        throw new Error(`config: "inference.framework" in ${CONFIG_FILE} must be "solid-start".`);
+      }
+      if (inf.appType !== undefined && inf.appType !== 'framework') {
+        throw new Error(
+          `config: "inference.framework" in ${CONFIG_FILE} needs "inference.appType" to be "framework" or unset.`,
+        );
+      }
     }
   }
 

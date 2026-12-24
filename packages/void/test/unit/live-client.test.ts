@@ -1044,6 +1044,7 @@ describe('connectLiveStream status, retries and hidden tabs', () => {
   ])(
     'retries a control request answered with a plain-text %i, and says what answered',
     async (status, body) => {
+      vi.useFakeTimers();
       const fetchMock = vi.fn(async () => new Response(body, { status }));
       const statuses: Array<LiveSubscriptionStatus> = [];
       const live = openLive(fetchMock);
@@ -1059,8 +1060,25 @@ describe('connectLiveStream status, retries and hidden tabs', () => {
           message: `live: the control request answered ${status}: ${body}`,
         },
       });
+      live.close();
     },
   );
+
+  it('resizes a control batch after a proxy returns 413 without reopening the stream', async () => {
+    vi.useFakeTimers();
+    const sizes: Array<number> = [];
+    const live = openLive(async (_url: string, init?: RequestInit) => {
+      const count = controlBody(init).operations.length;
+      sizes.push(count);
+      return count > 1 ? new Response(null, { status: 413 }) : ackAll(init);
+    });
+    const subscribed = ['a', 'b'].map((id) => live.subscribe({ id, topic: 'post:' + id }));
+    await emitOpen();
+    await Promise.all(subscribed);
+    expect(sizes).toEqual([2, 1, 1]);
+    expect(MockEventSource.instances).toHaveLength(1);
+    live.close();
+  });
 
   it('restores more subscriptions than one control request may carry', async () => {
     vi.useFakeTimers();

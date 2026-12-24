@@ -136,6 +136,12 @@ const inputs = [
   },
   {
     ...base,
+    projectBindings: [
+      { name: 'git', id: '00000000-0000-4000-8000-000000000001', service: 'git-bridge' },
+    ],
+  },
+  {
+    ...base,
     ...workersDev,
     capabilities: {
       analyticsEngine: true,
@@ -240,8 +246,8 @@ describe('deployment manifest schema versions', () => {
         schemaVersion: 10,
       }),
     ).toThrow('Deployment schema version 10 requires network.');
-    expect(() => parsePlatformDeploymentManifest({ ...images, schemaVersion: 19 })).toThrow(
-      'Unsupported platform deployment schema version: 19.',
+    expect(() => parsePlatformDeploymentManifest({ ...images, schemaVersion: 20 })).toThrow(
+      'Unsupported platform deployment schema version: 20.',
     );
   });
 });

@@ -109,6 +109,9 @@ export type ApiEnv = Env & {
     VOID_PROXY_SERVICE?: string;
     /** Private readiness checks, attached after the proxy Worker has been provisioned. */
     PLATFORM_PROXY?: Fetcher;
+    PLATFORM_PROJECT_BINDINGS?: string;
+    PLATFORM_BINDING_SERVICE?: string;
+    [resource: `VOID_RESOURCE_${string}`]: Fetcher | SecretsStoreSecret | undefined;
     SANDBOX_CONTROL_SERVICE?: string;
     /** Trusted producer used by the API-owned sandbox lease counter. */
     USAGE_EVENTS_QUEUE?: Queue<unknown>;

@@ -479,7 +479,7 @@ cloudflare: {
 
 To [keep an existing Worker entrypoint](../integrations/cloudflare.md#keep-your-worker-entrypoint), set `cloudflare.main` to your module path. A detected framework or Void backend takes precedence.
 
-On direct Cloudflare deployments, [`cloudflare.durable_objects.code_update_strategy`](../guide/durable-state.md#deploy-updates-to-active-objects) controls when active objects switch to new code. In deferred mode, `max_delay` accepts 0 to 86400 seconds with millisecond precision.
+On staged deployments directly to Cloudflare, [`cloudflare.durable_objects.code_update_strategy`](../guide/durable-state.md#deploy-updates-to-active-objects) controls when active objects switch to new code. In deferred mode, `max_delay` accepts 0 to 86400 seconds with millisecond precision. Void skips this setting on [atomic deployments](../guide/durable-state.md#deploy-a-class-migration).
 
 On direct Cloudflare deployments, [`void/flags`](../guide/flags.md#deploy-directly-to-cloudflare) reads its Flagship app from `cloudflare.flagship`, as in `flagship: [{ binding: 'FLAGS', app_id: 'your-app-id' }]`. Name the binding `FLAGS` and use an app that already exists, because Void doesn't create one. `void deploy` checks the app, and `void flags set` writes to it. A Void platform provides its own app and refuses this key. To deploy to both, [set the key only for direct deploys](./cloudflare-platform-support.md#deploying-to-both).
 
@@ -525,7 +525,7 @@ Void uses `staged` for direct Cloudflare deploys and checks the new version befo
 deploy: { cloudflare: { mode: 'atomic' } },
 ```
 
-This choice applies to subsequent `void deploy` runs. Atomic deployment sends traffic to the new Worker before Void checks readiness; a Durable Object class migration cannot be rolled back across its migration boundary. Use `--atomic` for a single deployment instead. `deploy` is a Void setting and is not passed to Cloudflare's Worker config.
+This setting applies to every subsequent `void deploy` run. For a single deployment, use `--atomic`. In either case, Void warns if you set `cloudflare.durable_objects.code_update_strategy` and uses [Cloudflare's default](../guide/durable-state.md#deploy-a-class-migration). You cannot roll back across a Durable Object class migration. Void keeps `deploy` out of Cloudflare's Worker config.
 
 ### `routing`
 
@@ -769,6 +769,14 @@ App type. If omitted, auto-detected on first deploy. See [Supported App Types](.
 - `"framework"`: a meta-framework app such as TanStack Start, React Router, SvelteKit, Nuxt, or Astro
 - `"static"`: fully rendered HTML files from VitePress, plain HTML, or external tools. Non-matching paths return `404.html` or a 404 response.
 - `"spa"`: static output with SPA fallback. Non-file paths fall back to `index.html` with a `200` status so client-side routing works out of the box.
+
+#### `inference.framework`
+
+Name a framework that Void can't detect from `package.json`. The only value is `"solid-start"`, for Solid 2's SSR start mode. The Vite plugin and every CLI command then treat the app as that framework, and the setting wins over a framework package in `package.json`. `inference.appType` must be `"framework"` or unset. See [Solid start mode](../integrations/frameworks/solid-start.md).
+
+```json
+{ "inference": { "framework": "solid-start" } }
+```
 
 #### `inference.outputDir`
 

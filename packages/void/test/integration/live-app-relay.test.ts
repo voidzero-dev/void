@@ -844,12 +844,16 @@ describe('live subscriptions between two built apps', () => {
     onTestFinished(() => route('current').then(() => {}));
     const start = (await stats()).attempts;
     const tab = openTab(inboxUrl.href);
-    await tab.subscribe('dashboard:presence');
+    const topic = 'dashboard:presence';
+    const name = await topicObject(topic);
+    await tab.subscribe(topic);
     await waitFor(stats, (s) => s.attempts > start + 1, 'the relay to back off');
     tab.client.close();
-    // The inbox notices the closed stream at its next keep-alive, within 15 seconds, and then
-    // drops the tab and the relay with it.
-    await delay(16_000);
+    // The test server may need more than one keep-alive to detect the disconnect.
+    // Count retries only once the inbox has dropped the relay.
+    await expect
+      .poll(() => liveObject(name, 'relay'), { interval: 500, timeout: 45_000 })
+      .toBe('null');
     const after = (await stats()).attempts;
     // A relay still backing off would try again within its 30-second cap.
     await delay(31_000);
@@ -1306,7 +1310,11 @@ describe('the dashboard taking app subscriptions', () => {
     app.fetch('/api/stats', { method: 'POST', body: JSON.stringify({ limits }) });
 
   /** Connects as the inbox until the dashboard has a connection slot for it. */
-  async function connectWhenFree(path: string, timeoutMs: number): Promise<Response> {
+  async function connectWhenFree(
+    path: string,
+    timeoutMs: number,
+    onFull?: () => Promise<void>,
+  ): Promise<Response> {
     const deadline = Date.now() + timeoutMs;
     while (true) {
       const { response } = await connect(path, { caller: { app: 'inbox' } });
@@ -1315,6 +1323,7 @@ describe('the dashboard taking app subscriptions', () => {
         return response;
       }
       await response.body?.cancel();
+      await onFull?.();
       await delay(100);
     }
   }
@@ -1353,9 +1362,16 @@ describe('the dashboard taking app subscriptions', () => {
     const { response } = await connect('/capped', { caller: { app: 'inbox' } });
     expect(response.status).toBe(409);
     await response.body?.cancel();
+    const subscription = await first.send([{ kind: 'subscribe', id: '1', topic: 'presence' }]);
+    expect(subscription.results).toMatchObject([{ ok: true }]);
     await first.close();
-    // The dashboard notices the closed stream at its next keep-alive, within 15 seconds.
-    expect((await connectWhenFree('/capped', 20_000)).status).toBe(200);
+    // Write to the closed connection so the dashboard can see the disconnect without
+    // waiting for the next keep-alive to make it through the test server.
+    const next = await connectWhenFree('/capped', 20_000, async () => {
+      const published = await app.fetch('/capped?topic=presence', { method: 'PUT', body: '{}' });
+      expect(await published.text()).toBe('published');
+    });
+    expect(next.status).toBe(200);
   }, 40_000);
 
   it('refuses past the open subscriptions one calling app may hold, across connections', async () => {

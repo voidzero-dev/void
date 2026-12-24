@@ -6,6 +6,8 @@ description: 'Which cloudflare keys in void.config.ts work on a Void platform, a
 
 `void deploy --platform cloudflare` passes every [`cloudflare`](./config.md#cloudflare) key in `void.config.ts` to your Worker. A Void platform runs your app as one project among many in its own Cloudflare account, so it honors only the keys below. It skips keys that don't change what your code receives, such as `routes`. When your config sets a key the platform can't honor, `void deploy` stops before building and names the key.
 
+For an existing Worker or Secrets Store entry, a self-hosted platform administrator can [grant a project binding](../guide/platform/administration/operations.md#project-bindings). The app receives the approved name in `c.env`. Keep `services` and `secrets_store_secrets` out of its Cloudflare config.
+
 ## When a Deploy Stops
 
 Say your config shows a client certificate to a partner's API and places the Worker in one region:
@@ -136,7 +138,7 @@ A key not listed here is refused.
 | `placement`                    | Supported          | Smart Placement only: `mode` (`smart` or `off`) and `hint`.                                                                                                                                                                                                         |
 | `preserve_file_names`          | Refused            | Void builds the Worker itself, so this has no effect on any deploy.                                                                                                                                                                                                 |
 | `preview_urls`                 | Native only        | The platform gives every project its own URL.                                                                                                                                                                                                                       |
-| `previews`                     | Refused            |                                                                                                                                                                                                                                                                     |
+| `previews`                     | Native only        | Void platforms don't create Cloudflare Previews.                                                                                                                                                                                                                    |
 | `python_modules`               | Refused            | Void builds the Worker itself, so this has no effect on any deploy.                                                                                                                                                                                                 |
 | `queues`                       | Refused            | Define consumers in [`queues/`](../guide/queues.md).                                                                                                                                                                                                                |
 | `r2_buckets`                   | Per project        | Only the R2 binding Void infers: `STORAGE`, or the name in [`inference.bindings`](./config.md#inference-bindings).                                                                                                                                                  |

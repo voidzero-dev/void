@@ -381,7 +381,7 @@ const SUPPORT = {
   },
   preserve_file_names: VOID_BUILD_OWNS,
   preview_urls: { status: 'native-only', note: 'The platform gives every project its own URL.' },
-  previews: { status: 'refused' },
+  previews: { status: 'native-only', note: "Void platforms don't create Cloudflare Previews." },
   python_modules: VOID_BUILD_OWNS,
   queues: {
     status: 'refused',

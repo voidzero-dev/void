@@ -120,12 +120,13 @@ function normalizeBindings(raw: JsonObject) {
     raw = { ...raw, durable_objects: objects };
   }
   return withPipelineStreams(
-    withoutD1PreviewIds(normalizeQueueConcurrency(withoutVectorizeSettings(raw))),
+    normalizeContainerLinks(
+      withoutD1PreviewIds(normalizeQueueConcurrency(withoutVectorizeSettings(raw))),
+    ),
   );
 }
 
-/** Remove build-only fields and settings translated into cf's typed config below. */
-function migrationInput(raw: JsonObject): JsonObject {
+function normalizeEnvironments(raw: JsonObject) {
   const result = normalizeBindings(raw);
   const environments = record(result.env);
   if (environments) {
@@ -136,6 +137,12 @@ function migrationInput(raw: JsonObject): JsonObject {
       ]),
     );
   }
+  return result;
+}
+
+/** Remove build-only fields and settings translated into cf's typed config below. */
+function migrationInput(raw: JsonObject) {
+  const result = { ...raw };
   if (
     !empty(result.rules) &&
     !isDeepStrictEqual(result.rules, [{ type: 'ESModule', globs: ['**/*.js', '**/*.mjs'] }])
@@ -316,7 +323,8 @@ function assertHandledFollowUps(followUps: Array<MigrationFollowUp>): void {
       (/^d1_databases\.\d+$/.test(path) && /`migrations_(?:dir|table)`/.test(item.message)) ||
       /^durable_objects\.bindings\.\d+$/.test(path) ||
       path === 'migrations' ||
-      path === 'containers';
+      path === 'containers' ||
+      /^env\.[^.]+\.containers$/.test(path);
     if (!handled) {
       throw new Error(`cf cannot migrate Cloudflare setting ${path}: ${item.message}`);
     }
@@ -389,6 +397,32 @@ function durableObjectExports(raw: JsonObject) {
   return exports;
 }
 
+// convertToWranglerConfig puts the link on the export. Normalize it to Wrangler's
+// class_name form before the codemod drops the link and asks for manual migration.
+function normalizeContainerLinks(raw: JsonObject) {
+  const declarations = record(raw.exports);
+  if (!Array.isArray(raw.containers) || !declarations) {
+    return raw;
+  }
+  const containers = (raw.containers as Array<unknown>).slice();
+  const exports = { ...declarations };
+  for (const [className, value] of Object.entries(exports)) {
+    const declaration = record(value);
+    if (declaration?.type !== 'durable-object' || typeof declaration.container !== 'string') {
+      continue;
+    }
+    const { container, ...rest } = declaration;
+    const index = containers.findIndex((entry) => record(entry)?.name === container);
+    const target = record(containers[index]);
+    if (!target || target.class_name !== undefined) {
+      throw new Error(`Container ${container} must have exactly one Durable Object link.`);
+    }
+    containers[index] = { ...target, class_name: className };
+    exports[className] = rest;
+  }
+  return { ...raw, containers, exports };
+}
+
 function containersFromWrangler(raw: JsonObject, exports: JsonObject): Array<JsonObject> {
   const values = raw.containers;
   if (values === undefined) {
@@ -418,9 +452,12 @@ function containersFromWrangler(raw: JsonObject, exports: JsonObject): Array<Jso
     }
     declaration.container = value.name;
     if (managed) {
+      if (value.images === undefined) {
+        return { name: value.name, schedulingPolicy: 'durable-object' };
+      }
       const images = record(value.images);
       if (!images) {
-        throw new Error('A Sandbox requires a named image.');
+        throw new Error('Invalid Sandbox images.');
       }
       return {
         name: value.name,
@@ -542,6 +579,7 @@ export function translateWranglerConfig(raw: JsonObject, mode: string): Wrangler
 type MigratedConfig = ReturnType<typeof CloudflareConfigSchema.parse>;
 
 export function migrateBuiltWranglerConfig(raw: JsonObject, mode = 'production'): MigratedConfig {
+  raw = normalizeEnvironments(raw);
   const environment = record(record(raw.env)?.[mode]);
   const effective = environment ? { ...raw, ...environment } : raw;
   if (environment) {

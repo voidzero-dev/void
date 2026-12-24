@@ -2520,6 +2520,63 @@ describe('createVoidRouter', () => {
     }
   });
 
+  it.each([
+    ['/typed-router/@alice', '@alice'],
+    ['/typed-router/9:30', '9:30'],
+    ['/typed-router/caf%c3%a9', 'café'],
+  ])('updates the query of %s without changing its path', async (pathname, id) => {
+    stubClientGlobals();
+    window.location.pathname = pathname;
+    const fetchMock = vi.fn(async () =>
+      pageJson({ component: 'home', props: {}, url: pathname + '?tab=activity' }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const { router } = await createTestRouter();
+
+    await router.visit({
+      pathname: '/typed-router/:id',
+      params: { id },
+      query: () => ({ tab: 'activity' }),
+    });
+
+    expect(fetchMock).toHaveBeenLastCalledWith(pathname + '?tab=activity', expect.anything());
+  });
+
+  it('keeps a query update on the site when the current path starts with two slashes', async () => {
+    stubClientGlobals();
+    const fetchMock = vi.fn(async () =>
+      pageJson({ component: 'home', props: {}, url: '/typed-router/alice?tab=activity' }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const { router } = await createTestRouter();
+    const facade = createRouterFacade(router, () => '//other.test/typed-router/alice');
+
+    await facade.visit({
+      pathname: '/typed-router/:id',
+      params: { id: 'alice' },
+      query: () => ({ tab: 'activity' }),
+    });
+
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      '/typed-router/alice?tab=activity',
+      expect.anything(),
+    );
+  });
+
+  it('rejects a query updater for a param with an encoded slash on a deeper path', async () => {
+    stubClientGlobals();
+    window.location.pathname = '/typed-router/a/b';
+    const { router } = await createTestRouter();
+
+    expect(() =>
+      router.visit({
+        pathname: '/typed-router/:id',
+        params: { id: 'a/b' },
+        query: () => ({ tab: 'activity' }),
+      }),
+    ).toThrow('Query updater in router.visit() can only update the current page.');
+  });
+
   it('rejects a query updater for another page pattern with the same pathname', async () => {
     try {
       stubClientGlobals();
