@@ -1,17 +1,28 @@
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { applyClientHead } from '../../src/pages/head-client.ts';
 
-/** The line break that the server renders between head tags. */
-class HeadText {
+/** A text node or comment between head tags. */
+class HeadMarker {
   nextSibling: HeadNode | null = null;
+  readonly nodeType: number;
+  readonly nodeValue: string;
+
+  constructor(nodeType: number, nodeValue: string) {
+    this.nodeType = nodeType;
+    this.nodeValue = nodeValue;
+  }
 }
 
-type HeadNode = HeadElement | HeadText;
+const text = (value: string) => new HeadMarker(3, value);
+const comment = (value: string) => new HeadMarker(8, value);
+
+type HeadNode = HeadElement | HeadMarker;
 
 class HeadElement {
+  readonly nodeType = 1;
+  readonly nodeValue = null;
   readonly tagName: string;
   nextSibling: HeadNode | null = null;
-  nextElementSibling: HeadElement | null = null;
   removed = false;
   private readonly attrs = new Map<string, string>();
   private onRemove: ((el: HeadElement) => void) | null = null;
@@ -54,9 +65,6 @@ function stubDocumentHead(initialNodes: Array<HeadNode> = []) {
     children.splice(0, children.length, ...nodes.filter((node) => node instanceof HeadElement));
     for (let i = 0; i < nodes.length; i++) {
       nodes[i].nextSibling = nodes[i + 1] ?? null;
-    }
-    for (let i = 0; i < children.length; i++) {
-      children[i].nextElementSibling = children[i + 1] ?? null;
     }
   };
   const removeChild = (el: HeadElement) => {
@@ -113,7 +121,7 @@ function stubDocumentHead(initialNodes: Array<HeadNode> = []) {
   };
 
   vi.stubGlobal('document', documentStub);
-  return { children, documentStub };
+  return { children, documentStub, nodes };
 }
 
 describe('head-client', () => {
@@ -189,11 +197,11 @@ describe('head-client', () => {
     const icon = managed('link', { rel: 'icon', href: '/favicon.ico' });
     const { children, documentStub } = stubDocumentHead([
       description,
-      new HeadText(),
+      text('\n'),
       canonical,
-      new HeadText(),
+      text('\n'),
       font,
-      new HeadText(),
+      text('\n'),
       icon,
     ]);
 
@@ -211,6 +219,29 @@ describe('head-client', () => {
     expect(canonical.removed).toBe(true);
     expect(children).toEqual([description, expect.any(HeadElement), font, icon]);
     expect(children[1].getAttribute('href')).toBe('/two');
+  });
+
+  it.each([
+    ['a hydration comment', comment('[')],
+    ['an empty text node', text('')],
+  ])('inserts a new tag before %s that opens a framework range', (_name, open) => {
+    const description = new HeadElement('meta', {
+      'data-void-head': '',
+      name: 'description',
+      content: 'App',
+    });
+    const lineBreak = text('\n');
+    const childMeta = new HeadElement('meta', { name: 'child', content: 'shown' });
+    const { nodes } = stubDocumentHead([description, lineBreak, open, childMeta]);
+
+    applyClientHead({
+      meta: [{ name: 'description', content: 'App' }],
+      link: [{ rel: 'stylesheet', href: '/parent.css' }],
+    });
+
+    // Inside the range, the framework would remove the stylesheet along with its own tags.
+    expect(nodes).toEqual([description, lineBreak, expect.any(HeadElement), open, childMeta]);
+    expect((nodes[2] as HeadElement).getAttribute('href')).toBe('/parent.css');
   });
 
   it('reorders reused managed tags to match the next head descriptor', () => {

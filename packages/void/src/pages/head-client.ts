@@ -334,7 +334,12 @@ function reconcileHead(head: HeadDescriptor | undefined): void {
     if (el !== cursor) {
       document.head.insertBefore(el, cursor);
     }
-    cursor = el.nextElementSibling;
+    cursor = el.nextSibling;
+    // Skip the server's line breaks, so an unchanged tag stays in place. Stop at a comment or an
+    // empty text node: it can open a framework's range, which is removed with everything in it.
+    while (cursor?.nodeType === 3 && /^\s+$/.test(cursor.nodeValue ?? '')) {
+      cursor = cursor.nextSibling;
+    }
   }
 
   document.title = head?.title ?? '';

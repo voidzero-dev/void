@@ -1,5 +1,5 @@
 import type { ChildProcess } from 'node:child_process';
-import { writeFile } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Browser, Page } from 'playwright';
 import { describe, expect, it, beforeAll, afterAll } from 'vite-plus/test';
@@ -71,6 +71,7 @@ const router = useRouter();
 <p id="query-keys">{Object.keys(query).join(',')}:{typeof query.hasOwnProperty}:{query.tag}</p>
 <button onclick={() => router.visit('/query-keys?hasOwnProperty=next&tag=new', { preserveState: true })}>Update query</button>`,
   );
+  await writeSvelteHeadFixture(fixture.root);
   browser = await launchPagesBrowser();
 });
 
@@ -78,6 +79,43 @@ afterAll(async () => {
   await browser?.close();
   await fixture?.cleanup();
 });
+
+/** A page whose `useHead` shares the document head with a child's `<svelte:head>`. */
+async function writeSvelteHeadFixture(root: string): Promise<void> {
+  const dir = join(root, 'pages/svelte-head');
+  await mkdir(dir, { recursive: true });
+  await Promise.all([
+    writeFile(
+      join(dir, 'index.server.ts'),
+      `import { defineHead } from 'void';
+export const head = defineHead(() => ({ meta: [{ name: 'description', content: 'Parent' }] }));
+`,
+    ),
+    writeFile(
+      join(dir, '_Child.svelte'),
+      `<script lang="ts">
+  let { author }: { author?: string } = $props();
+</script>
+<svelte:head>
+  {#if author}<meta name="author" content={author} />{/if}
+</svelte:head>
+<h1>Child</h1>
+`,
+    ),
+    writeFile(
+      join(dir, 'index.svelte'),
+      `<script lang="ts">
+  import { useHead } from '@void/svelte';
+  import Child from './_Child.svelte';
+  useHead({ link: [{ rel: 'stylesheet', href: 'data:text/css,' }] });
+  let shown = $state(true);
+</script>
+{#if shown}<Child author="Ada" />{/if}
+<button onclick={() => (shown = !shown)}>{shown ? 'Hide' : 'Show'}</button>
+`,
+    ),
+  ]);
+}
 
 function defineClientTests(getBase: () => string, coverage: 'smoke' | 'full' = 'full') {
   const clientSuite = coverage === 'smoke' ? describe : describe.concurrent;
@@ -114,6 +152,30 @@ function registerClientTests(getBase: () => string, coverage: 'smoke' | 'full') 
       throw error;
     }
   }
+
+  it('keeps useHead tags when a child with <svelte:head> unmounts', async () => {
+    const page = await newPage();
+    const stylesheets = page.locator('head link[rel="stylesheet"][href="data:text/css,"]');
+    const authors = page.locator('head meta[name="author"]');
+
+    try {
+      await page.goto(BASE + '/svelte-head');
+      await waitForHydration(page);
+      await stylesheets.waitFor({ state: 'attached' });
+      expect(await authors.count()).toBe(1);
+
+      await page.getByRole('button', { name: 'Hide', exact: true }).click();
+      await page.getByRole('button', { name: 'Show', exact: true }).waitFor();
+      expect(await authors.count()).toBe(0);
+      expect(await stylesheets.count()).toBe(1);
+
+      await page.getByRole('button', { name: 'Show', exact: true }).click();
+      await authors.waitFor({ state: 'attached' });
+      expect(await stylesheets.count()).toBe(1);
+    } finally {
+      await page.context().close();
+    }
+  });
 
   it('layout persists across navigation', async () => {
     const page = await newPage();
