@@ -7316,6 +7316,16 @@ describe('static asset content-type normalization', () => {
     expect(res.headers.get('Content-Type')).toBe('text/markdown; charset=utf-8');
   });
 
+  it('preserves the charset stored with an existing XML asset', async () => {
+    const contentType = 'application/xml; charset=iso-8859-1';
+    const env = createContentTypeEnv({
+      manifest: { '/feed.xml': '!hash_xml' },
+      r2Assets: { hash_xml: { body: '<feed/>', contentType } },
+    });
+    const res = await app.fetch(new Request('https://test.void.app/feed.xml'), env, createCtx());
+    expect(res.headers.get('Content-Type')).toBe(contentType);
+  });
+
   it('honors an explicit stored content type that is not octet-stream', async () => {
     const env = createContentTypeEnv({
       manifest: { '/guide/page.md': 'hash_md' },

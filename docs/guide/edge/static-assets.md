@@ -69,7 +69,9 @@ Browsers can revalidate a file using its `ETag`. An unchanged file returns `304 
 
 ## Custom headers
 
-On direct Cloudflare deployments, Void serves `.txt` files as `text/plain; charset=utf-8` and `.md` files as `text/markdown; charset=utf-8`. This includes files your build generates, such as `/llms.txt` and `/docs/guide.md`. Set `Content-Type` in `routing.headers` only if you need a different type or encoding.
+On Cloudflare and Void platforms, Void adds `charset=utf-8` to `text/*` types by default. For example, a generated `/llms.txt` gets `text/plain; charset=utf-8` and `/docs/guide.md` gets `text/markdown; charset=utf-8`. You don't need `routing.headers` rules for these files.
+
+Void doesn't add a charset to JSON, source maps, web manifests, XML, or SVG. This lets XML and SVG files declare their own encoding. A Void platform keeps explicit content types stored with existing assets, including any charset.
 
 You can override caching headers or add your own for any static asset path using [Custom Headers](./headers).
 

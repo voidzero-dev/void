@@ -301,6 +301,7 @@ describe('uploads', () => {
       await mkdir(join(assets, 'docs/guides'), { recursive: true });
       await writeFile(join(assets, 'llms.txt'), text);
       await writeFile(join(assets, 'docs/guides/start.md'), text);
+      await writeFile(join(assets, 'sitemap.xml'), '<urlset/>');
       const { result, requests } = run(
         uploadRoute({
           settings: [
@@ -326,7 +327,7 @@ describe('uploads', () => {
       expect(requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
         `GET ${SCRIPTS}/settings`,
         `POST ${SCRIPTS}/assets-upload-session`,
-        ...Array(7).fill(`POST /accounts/${ACCOUNT}/workers/assets/upload`),
+        ...Array(8).fill(`POST /accounts/${ACCOUNT}/workers/assets/upload`),
         `POST ${WORKERS}/versions`,
       ]);
       const { request, body } = uploadBody(requests);
@@ -372,6 +373,7 @@ describe('uploads', () => {
         '/llms.txt',
         '/module.js',
         '/opaque.unknown',
+        '/sitemap.xml',
         '/style.css',
       ]);
       const files = new Map<string, File>();
@@ -394,6 +396,7 @@ describe('uploads', () => {
       expect(files.get(manifest['/index.html'].hash)?.type).toBe('text/html; charset=utf-8');
       expect(files.get(manifest['/style.css'].hash)?.type).toBe('text/css; charset=utf-8');
       expect(files.get(manifest['/module.js'].hash)?.type).toBe('text/javascript; charset=utf-8');
+      expect(files.get(manifest['/sitemap.xml'].hash)?.type).toBe('application/xml');
       expect(files.get(manifest['/image.png'].hash)?.type).toBe('image/png');
       expect(files.get(manifest['/opaque.unknown'].hash)?.type).toBe('application/null');
     } finally {
