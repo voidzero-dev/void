@@ -38,6 +38,7 @@ import {
   hasPrerenderSources,
   resolveDeployWranglerCompat,
   resolveDeployWorkerMain,
+  readBuiltAssetExclusions,
   generateDeployWrapperIfNeeded,
   assertWorkerMainUploaded,
   validateDeployMigrations,
@@ -389,6 +390,13 @@ export async function runFullDeploy(
     liveEnabled: liveConfig !== undefined,
     notFound: voidConfig.routing?.notFound,
   });
+  // A build this deploy did not run may be for Cloudflare directly, with rules meant for its
+  // generated `_headers`. An older platform's router would let browsers keep rewritten URLs.
+  const assetExclusions =
+    skipBuild || isFrameworkMode ? [] : readBuiltAssetExclusions(join(distDir, workerDirName));
+  if (assetExclusions.length > 0 && (await client.servesBuildFiles())) {
+    assetConfig.run_worker_first = ['/**', ...assetExclusions];
+  }
 
   // Preflight: hash assets and check which ones changed. The upload reads
   // the needed ones from `assetPaths` and checks they still match.

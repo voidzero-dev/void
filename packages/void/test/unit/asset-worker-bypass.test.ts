@@ -5,6 +5,7 @@ import {
   normalizeAssetsDir,
   patternCanReachUnder,
   resolveAssetWorkerBypass,
+  resolvePlatformAssetBypass,
 } from '../../src/asset-worker-bypass.ts';
 import type { AssetWorkerBypassFacts } from '../../src/asset-worker-bypass.ts';
 
@@ -235,6 +236,63 @@ describe('resolveAssetWorkerBypass', () => {
     expect(bypass?.headers?.split('\n').filter((line) => line.startsWith('/'))).toEqual(
       [...chunks, ...selected].map((file) => '/' + file),
     );
+  });
+});
+
+describe('resolvePlatformAssetBypass', () => {
+  const platformRules = (
+    overrides: Partial<Parameters<typeof resolvePlatformAssetBypass>[0]> = {},
+  ): Array<string> | null => {
+    const plan = { ...facts(), publicFiles: [], ...overrides };
+    return resolvePlatformAssetBypass({
+      assetsDirFiles: plan.clientAssets.map(({ file }) => file),
+      ...plan,
+    });
+  };
+
+  it('covers any number of files, and files of earlier builds, with one rule per extension', () => {
+    expect(
+      platformRules({
+        clientAssets: clientAssets(files(500), ['assets/main-abcdefgh.css', ...svgFiles]),
+        publicFiles: ['robots.txt'],
+      }),
+    ).toEqual(['/**', '!/assets/*.js', '!/assets/*.svg', '!/assets/*.css', '!/robots.txt']);
+  });
+
+  it('never covers an extension that an unhashed file uses', () => {
+    const hashed = ['assets/a-abcdefgh.js', 'assets/b-abcdefgh.css'];
+    expect(
+      platformRules({
+        clientAssets: clientAssets(hashed),
+        assetsDirFiles: [...hashed, 'assets/worker.js', 'assets/page.html'],
+      }),
+    ).toEqual(['/**', '!/assets/a-abcdefgh.js', '!/assets/*.css']);
+  });
+
+  it('stays within the rule limit when it names files', () => {
+    const plan = platformRules({ clientAssets: clientAssets(files(150)), fallbackRuleCount: 1 });
+    expect(plan).toHaveLength(100);
+  });
+
+  it('skips public files the router would treat as fingerprinted', () => {
+    expect(
+      platformRules({
+        assetsDir: 'static/build',
+        clientAssets: clientAssets(['static/build/a-abcdefgh.js']),
+        publicFiles: ['static/logo.png', 'favicon.ico'],
+      }),
+    ).toEqual(['/**', '!/static/build/*.js', '!/favicon.ico']);
+  });
+
+  it.each([
+    { hasUnscopedMiddleware: true },
+    { base: '/app/' },
+    { notFoundHandling: 'single-page-application' },
+    { runWorkerFirst: ['/__void', '/__void/*'] },
+    { patterns: ['/:path{.+}'] },
+    { clientAssets: [] },
+  ])('changes nothing with %j', (overrides) => {
+    expect(platformRules(overrides)).toBeNull();
   });
 });
 

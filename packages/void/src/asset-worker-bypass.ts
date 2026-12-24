@@ -22,9 +22,14 @@
  * answer. Hashed files listed in the generated `_headers` keep their immutable
  * policy. The asset directory stays Worker-first when `_headers` cannot list
  * all hashed chunks.
+ *
+ * On a Void platform the router applies header and redirect rules and the
+ * immutable policy itself, so `resolvePlatformAssetBypass` needs no `_headers`
+ * and can name fingerprinted files by extension.
  */
 
 import { matchSegmentPattern } from '@void/edge';
+import { extname } from 'pathslash';
 import { VOID_INTERNAL_WORKER_FIRST } from './asset-routing.ts';
 import type { ClientAsset } from './client-asset-manifest.ts';
 import { parseRouteSegment } from './shared/route-segment.ts';
@@ -142,18 +147,135 @@ function fitsHeaderPath(file: string): boolean {
   );
 }
 
+/** Whether every request reaches the Worker only because some path needs it. */
+function canBypassWorker(
+  facts: Pick<
+    AssetWorkerBypassFacts,
+    'runWorkerFirst' | 'notFoundHandling' | 'base' | 'hasUnscopedMiddleware'
+  >,
+): boolean {
+  const { runWorkerFirst } = facts;
+  return (
+    Array.isArray(runWorkerFirst) &&
+    runWorkerFirst.length === 1 &&
+    runWorkerFirst[0] === '/**' &&
+    facts.notFoundHandling === 'none' &&
+    facts.base === '/' &&
+    !facts.hasUnscopedMiddleware
+  );
+}
+
+/** Every pattern whose requests the Worker must see. */
+function workerPatterns(
+  facts: Pick<AssetWorkerBypassFacts, 'patterns' | 'authEnabled'>,
+): Array<string> {
+  return [
+    ...facts.patterns,
+    // Void's own Worker paths. They are not in the route scan.
+    ...VOID_INTERNAL_WORKER_FIRST,
+    ...(facts.authEnabled ? AUTH_PATTERNS : []),
+  ];
+}
+
+/** Whether a copied public file can skip the Worker: a plain, non-HTML path no pattern matches. */
+function isBypassablePublicFile(file: string, patterns: Array<string>): boolean {
+  const path = '/' + file;
+  return (
+    path.length + 1 <= MAX_RUN_WORKER_FIRST_RULE_LENGTH &&
+    isPlainPath(file) &&
+    PATH_WITH_EXTENSION.test(path) &&
+    !/\.html?$/i.test(file) &&
+    !patterns.some(
+      (pattern) =>
+        matchSegmentPattern(pattern, path) ||
+        (pattern.endsWith('/*') && matchSegmentPattern(pattern.slice(0, -2), path)),
+    )
+  );
+}
+
+export type PlatformAssetBypassFacts = Pick<
+  AssetWorkerBypassFacts,
+  | 'runWorkerFirst'
+  | 'notFoundHandling'
+  | 'base'
+  | 'hasUnscopedMiddleware'
+  | 'authEnabled'
+  | 'fallbackRuleCount'
+  | 'patterns'
+  | 'assetsDir'
+  | 'clientAssets'
+> & {
+  /** Every deployable file under `assetsDir`, relative to the client root. */
+  assetsDirFiles: Iterable<string>;
+  /** Copied public files, relative to the client root. */
+  publicFiles: Iterable<string>;
+};
+
+/**
+ * The `run_worker_first` rules a Void platform can use, or null when every file
+ * needs the Worker.
+ *
+ * A rule covers a whole extension under the assets directory when every such
+ * file is fingerprinted. A file only an earlier deployment has then skips the
+ * Worker too, and the router can find it there and cache it. An extension that
+ * a public or unhashed file shares, and an app with fallback rules, which see
+ * missing files, get one rule per fingerprinted file instead.
+ */
+export function resolvePlatformAssetBypass(facts: PlatformAssetBypassFacts): Array<string> | null {
+  if (!canBypassWorker(facts)) {
+    return null;
+  }
+  const patterns = workerPatterns(facts);
+  const assetsDir = normalizeAssetsDir(facts.assetsDir);
+  const rules = new Set(['/**']);
+  if (
+    assetsDir !== null &&
+    isPlainPath(assetsDir) &&
+    !patterns.some((pattern) => patternCanReachUnder(pattern, assetsDir))
+  ) {
+    const fingerprinted = new Set(facts.clientAssets.map(({ file }) => file));
+    const mixed = new Set<string>();
+    for (const file of facts.assetsDirFiles) {
+      if (!fingerprinted.has(file)) {
+        mixed.add(extname(file));
+      }
+    }
+    const files = facts.clientAssets
+      .filter(
+        ({ file }) =>
+          file.startsWith(assetsDir + '/') && isPlainPath(file) && PATH_WITH_EXTENSION.test(file),
+      )
+      .sort((a, b) => Number(b.chunk) - Number(a.chunk) || (a.file < b.file ? -1 : 1));
+    for (const { file } of files) {
+      const extension = extname(file);
+      rules.add(
+        facts.fallbackRuleCount > 0 || mixed.has(extension)
+          ? '!/' + file
+          : `!/${assetsDir}/*${extension}`,
+      );
+    }
+  }
+  // The router treats every file below this directory as fingerprinted.
+  const hashedPrefix = assetsDir === null ? null : assetsDir.split('/')[0] + '/';
+  for (const file of facts.publicFiles) {
+    if (
+      isBypassablePublicFile(file, patterns) &&
+      (hashedPrefix === null || !file.startsWith(hashedPrefix))
+    ) {
+      rules.add('!/' + file);
+    }
+  }
+  return rules.size > 1
+    ? [...rules]
+        .filter((rule) => rule.length <= MAX_RUN_WORKER_FIRST_RULE_LENGTH)
+        .slice(0, MAX_RUN_WORKER_FIRST_RULES)
+    : null;
+}
+
 /** The bypass this build can use, or null when any rule keeps the Worker in front. */
 export function resolveAssetWorkerBypass(facts: AssetWorkerBypassFacts): AssetWorkerBypass | null {
-  const { runWorkerFirst } = facts;
   if (
-    !(
-      Array.isArray(runWorkerFirst) &&
-      runWorkerFirst.length === 1 &&
-      runWorkerFirst[0] === '/**'
-    ) ||
-    facts.notFoundHandling !== 'none' ||
-    facts.base !== '/' ||
-    facts.hasUnscopedMiddleware ||
+    !canBypassWorker(facts) ||
     facts.headerRuleCount > 0 ||
     facts.redirectRuleCount > 0 ||
     facts.fallbackRuleCount > 0 ||
@@ -181,12 +303,7 @@ function resolveFileBypass(
   assetsDir: string | null,
   chunkFiles: Array<string>,
 ): AssetWorkerBypass | null {
-  const patterns = [
-    ...facts.patterns,
-    // Void's own Worker paths. They are not in the route scan.
-    ...VOID_INTERNAL_WORKER_FIRST,
-    ...(facts.authEnabled ? AUTH_PATTERNS : []),
-  ];
+  const patterns = workerPatterns(facts);
   const chunkRules = ['/**', ...chunkFiles.map((file) => '!/' + file)];
   const canBypassFingerprinted =
     assetsDir !== null &&
@@ -199,21 +316,10 @@ function resolveFileBypass(
   const rules = canBypassFingerprinted ? chunkRules : ['/**'];
   if (facts.publicFiles && !facts.alwaysUseHttps && rules.length < MAX_RUN_WORKER_FIRST_RULES) {
     for (const file of facts.publicFiles) {
-      const path = '/' + file;
-      if (
-        path.length + 1 > MAX_RUN_WORKER_FIRST_RULE_LENGTH ||
-        !isPlainPath(file) ||
-        !PATH_WITH_EXTENSION.test(path) ||
-        /\.html?$/i.test(file) ||
-        patterns.some(
-          (pattern) =>
-            matchSegmentPattern(pattern, path) ||
-            (pattern.endsWith('/*') && matchSegmentPattern(pattern.slice(0, -2), path)),
-        )
-      ) {
+      if (!isBypassablePublicFile(file, patterns)) {
         continue;
       }
-      rules.push('!' + path);
+      rules.push('!/' + file);
       if (rules.length === MAX_RUN_WORKER_FIRST_RULES) {
         break;
       }
