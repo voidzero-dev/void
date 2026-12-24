@@ -174,6 +174,36 @@ describe('handlePageGet', () => {
     },
   );
 
+  it.each([null, undefined])(
+    'renders empty props when a loader sets a JSON type and forwards a handler returning %s',
+    async (value) => {
+      for (const lookup of [
+        defineHandler(() => value),
+        defineHandler.withValidator({})(() => value),
+      ]) {
+        const app = new Hono<CloudEnv>();
+        app.get('/users', (c) =>
+          handlePageGet(
+            (ctx) => {
+              ctx.header('Content-Type', 'application/json');
+              return lookup(ctx);
+            },
+            undefined,
+            c,
+            'users',
+            mockRenderFn,
+            mockGetAssetTags,
+          ),
+        );
+        const response = await app.request('/users', {
+          headers: { 'X-VoidPages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+        });
+        expect(response.status).toBe(200);
+        expect((await json<PageResponse>(response)).props).toEqual({});
+      }
+    },
+  );
+
   it('keeps validated API handlers on ordinary JSON', async () => {
     const handler = defineHandler.withValidator({})(() => ({ date: new Date('2026-11-08') }));
     const response = (await handler(await createTestContext('GET', '/api'))) as Response;

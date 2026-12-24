@@ -510,7 +510,8 @@ function assertSerializableQuery(componentId: string, query: Record<string, unkn
 async function extractProps(result: unknown): Promise<Record<string, unknown>> {
   if (result instanceof Response) {
     const contentType = result.headers.get('content-type') || '';
-    if (contentType.includes('application/json')) {
+    // A 204 has no body to parse, but keeps a Content-Type the loader set on `c`.
+    if (result.status !== 204 && contentType.includes('application/json')) {
       return await result.json<Record<string, unknown>>();
     }
     return {};
