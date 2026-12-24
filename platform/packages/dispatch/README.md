@@ -178,27 +178,28 @@ API reports `buildFiles` in `/capabilities`, since an older router marks a rewri
 
 ### Build files
 
-A build file is one that a deployment's `.vite/manifest.json` lists in `immutableFiles`. It has edge
-cache entries of its own, keyed by host, path, project and the routed deployment, or `recent` for a
-file of another deployment. A deployment whose cutover fails takes its entries along. The shared
-hashed asset entries of static, SPA and framework apps span deployments, and can hold what an app
-answered for a path without a file. Dispatch uses build file entries for:
+A build file is a path below `hashedAssetsPrefix` that the deploy excludes from a worker-first app,
+with a rule such as `!/assets/*.js`. The rule is the only proof dispatch uses: the deploy sends it
+only when no app code answers the path and every such file is fingerprinted. Apps without exclusions
+keep the shared hashed asset cache, for requests without credentials.
 
-- **Every request** for a file that a rule excludes from a worker-first app.
+- **The cache** is keyed by host, path, project and the routed deployment, so a deployment whose
+  cutover fails takes its entries along. The shared entries of other apps span deployments.
+- **A signed-in request** (`Cookie`, `Authorization` or an Access identity) shares it. The Access
+  check, suspension and redirect rules have run by then. Dispatch asks Cloudflare's asset layer
+  without the headers that say who the visitor is.
+- **The policy** is the same for `GET`, `HEAD`, partial and `304` answers: immutable at the file's own
+  URL, revalidated at a URL that a rule rewrites to it.
 
-- **A signed-in request** (`Cookie`, `Authorization` or an Access identity) on a path that is not
-  worker-first, once the routed deployment lists the file. The Access check, suspension and
-  redirect rules have run by then. Dispatch then takes the same path as for anyone else, and asks
-  Cloudflare's asset layer without the headers that say who the visitor is.
-- **A conditional request**, which needs the whole file to compare its `ETag`. Dispatch answers
-  with `304` itself, from a cached copy too.
-- **A file from another recent deployment**, except one whose cutover is still in progress. On a worker-first path the app's Worker still runs
-  and marks the miss each time, and the response stays private. Only the lookup is saved.
+On these paths and worker-first ones, a file from another recent deployment is cached as `recent`, unless that deployment's cutover is still
+in progress. On a worker-first path the app's Worker still runs and marks the miss each time, and the
+response stays private. Only the lookup is saved. The lookup has its own time budget, so with
+`DISPATCH_TIMEOUT_MS` the app's fallback still runs.
 
-Dispatch gives a build file one policy for `GET`, `HEAD`, partial and `304` answers: immutable at its
-own URL, revalidated at a URL that a rule rewrites to it, and the app's own when a header rule sets
-another `Cache-Control`. A 404 below `hashedAssetsPrefix` is always `no-store`. A failed edge cache lookup counts as a miss everywhere. The lookup in other
-deployments has its own time budget, so with `DISPATCH_TIMEOUT_MS` the app's fallback still runs.
+A 404 below `hashedAssetsPrefix` is `no-store` when it can only mean that the file doesn't exist: for a
+build file, a static deployment, or a miss that the SDK marked. An app's own 404 keeps its policy.
+Dispatch answers `If-None-Match` for every asset it serves, from a cached copy too. A failed edge
+cache lookup counts as a miss.
 
 Not cached:
 

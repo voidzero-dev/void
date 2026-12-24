@@ -5,7 +5,7 @@
  */
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { cp, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -48,6 +48,7 @@ type DeployedManifest = {
   type?: string;
   ssr?: boolean;
   hashedAssetsPrefix?: string;
+  headerRules?: Array<{ pattern: string; headers: Array<[string, string]> }>;
   assetConfig: { run_worker_first?: Array<string>; not_found_handling?: string };
   compatibilityDate?: string;
   compatibilityFlags?: Array<string>;
@@ -77,6 +78,90 @@ export default class extends app {
     return super.fetch(request);
   }
 }
+`;
+
+const NO_CACHE = 'no-cache';
+const REVALIDATE = 'public, max-age=0, must-revalidate';
+/** Who answers a file, with which policy. `app` counts the runs of the app's Worker. */
+type FileAnswer = { cacheControl: string; app: number };
+/**
+ * Every kind of file against every kind of header rule, each with a file type of its own. `replaced`
+ * is a fingerprinted file only the previous version has, `unknown` a file no version has.
+ */
+const RULE_CASES: Array<{
+  rule: string;
+  type: string;
+  fingerprinted: FileAnswer & { replaced: FileAnswer | 404 };
+  publicFile: FileAnswer;
+  unknown: { app: number };
+}> = [
+  {
+    rule: 'no rule',
+    type: 'png',
+    fingerprinted: {
+      cacheControl: IMMUTABLE,
+      app: 0,
+      replaced: { cacheControl: IMMUTABLE, app: 0 },
+    },
+    publicFile: { cacheControl: REVALIDATE, app: 0 },
+    unknown: { app: 0 },
+  },
+  {
+    rule: 'a rule that repeats the default',
+    type: 'svg',
+    fingerprinted: {
+      cacheControl: IMMUTABLE,
+      app: 0,
+      replaced: { cacheControl: IMMUTABLE, app: 0 },
+    },
+    publicFile: { cacheControl: IMMUTABLE, app: 1 },
+    unknown: { app: 0 },
+  },
+  {
+    rule: 'a different rule',
+    type: 'webp',
+    fingerprinted: { cacheControl: NO_CACHE, app: 1, replaced: 404 },
+    publicFile: { cacheControl: NO_CACHE, app: 1 },
+    unknown: { app: 1 },
+  },
+  {
+    rule: 'a policy that is removed',
+    type: 'gif',
+    fingerprinted: { cacheControl: REVALIDATE, app: 1, replaced: 404 },
+    publicFile: { cacheControl: REVALIDATE, app: 1 },
+    unknown: { app: 1 },
+  },
+  {
+    rule: 'a different rule that a later one overrides with the default',
+    type: 'avif',
+    fingerprinted: {
+      cacheControl: IMMUTABLE,
+      app: 0,
+      replaced: { cacheControl: IMMUTABLE, app: 0 },
+    },
+    publicFile: { cacheControl: IMMUTABLE, app: 1 },
+    unknown: { app: 0 },
+  },
+  {
+    rule: 'a different rule for another host only',
+    type: 'jpg',
+    fingerprinted: { cacheControl: REVALIDATE, app: 1, replaced: 404 },
+    publicFile: { cacheControl: REVALIDATE, app: 1 },
+    unknown: { app: 1 },
+  },
+];
+const HEADER_RULES = `{
+  '/assets/*.svg': ['Cache-Control: ${IMMUTABLE}'],
+  '/files/*.svg': ['Cache-Control: ${IMMUTABLE}'],
+  '/*.webp': ['Cache-Control: ${NO_CACHE}'],
+  '/*.avif': ['Cache-Control: ${NO_CACHE}'],
+  '/assets/*.avif': ['Cache-Control: ${IMMUTABLE}'],
+  '/files/*.avif': ['Cache-Control: ${IMMUTABLE}'],
+}`;
+const HEADERS_FILE = `/*.gif
+  ! Cache-Control
+https://another.void.app/*.jpg
+  Cache-Control: ${NO_CACHE}
 `;
 
 let playground: IsolatedPlayground;
@@ -158,6 +243,8 @@ async function buildVersion(version: Version): Promise<BuiltApp> {
   const dist = join(playground.root, 'deployed', version);
   await cp(join(playground.root, 'dist'), dist, { recursive: true });
   const clientDir = join(dist, 'client');
+  // Miniflare would apply this file. A platform leaves its rules to dispatch.
+  await rm(join(clientDir, '_headers'));
   const modulesRoot = join(dist, 'ssr');
   const files = await Promise.all(
     (await listFiles(clientDir)).map(
@@ -266,6 +353,7 @@ async function makeLive(version: Version): Promise<void> {
       projectId: PROJECT,
       hashedAssetsPrefix: built[version].manifest.hashedAssetsPrefix,
       assetManifestId: version,
+      headerRules: built[version].manifest.headerRules,
       assetConfig: built[version].manifest.assetConfig,
     }),
   );
@@ -320,10 +408,27 @@ beforeAll(async () => {
     join(playground.root, 'public/favicon.svg'),
     '<svg xmlns="http://www.w3.org/2000/svg"/>',
   );
+  await writeFile(join(playground.root, 'public/_headers'), HEADERS_FILE);
+  const config = join(playground.root, 'void.config.ts');
+  await writeFile(
+    config,
+    (await readFile(config, 'utf8')).replace(
+      'routing: {',
+      `routing: {\n headers: ${HEADER_RULES},`,
+    ),
+  );
+  const writeRuleCases = async (version: string) => {
+    for (const directory of ['table', 'public/files']) {
+      await mkdir(join(playground.root, directory), { recursive: true });
+      for (const { type } of RULE_CASES) {
+        await writeFile(join(playground.root, directory, `case.${type}`), `${type} ${version}`);
+      }
+    }
+  };
   const layout = join(playground.root, 'pages/layout.tsx');
   const source = await readFile(layout, 'utf8');
   const pageCode = (version: string) =>
-    `import './built.css';\nglobalThis.__chunks = import.meta.glob('../chunks/*.js');\nglobalThis.__release = '${version}';\n${source}`;
+    `import './built.css';\nglobalThis.__chunks = import.meta.glob('../chunks/*.js');\nglobalThis.__table = import.meta.glob('../table/*', { query: '?url&no-inline', eager: true, import: 'default' });\nglobalThis.__release = '${version}';\n${source}`;
   const writeChunks = async (version: string) => {
     await mkdir(join(playground.root, 'chunks'), { recursive: true });
     for (let i = 0; i < 50; i++) {
@@ -337,12 +442,13 @@ beforeAll(async () => {
   await writeFile(join(playground.root, 'pages/built.css'), styles('red'));
   await writeFile(layout, pageCode('one'));
   await writeChunks('one');
+  await writeRuleCases('one');
   built.v1 = await buildVersion('v1');
   await writeFile(join(playground.root, 'pages/built.css'), styles('blue'));
   await writeFile(layout, pageCode('two'));
   await writeChunks('two');
+  await writeRuleCases('two');
   // v2 also has middleware for one directory of public files.
-  await mkdir(join(playground.root, 'public/files'));
   await writeFile(join(playground.root, 'public/files/report.js'), 'secret report');
   await mkdir(join(playground.root, 'middleware'));
   await writeFile(
@@ -446,6 +552,41 @@ describe('built files on a platform', () => {
     expect(requests.slice(1).map(({ storageReads }) => storageReads)).toEqual([0, 0]);
     expect(await takeWorkerRuns()).toBe(0);
   });
+
+  it.each(RULE_CASES)(
+    'answers every kind of file as the app would with $rule',
+    async ({ type, fingerprinted, publicFile, unknown }) => {
+      const ask = async (path: string) => {
+        await takeWorkerRuns();
+        const { status, headers, body } = await visit(path);
+        const cacheControl = headers.get('Cache-Control') ?? '';
+        return { status, cacheControl, body, app: await takeWorkerRuns() };
+      };
+      const current = [...built.v1.files.keys()].find(
+        (path) => path.startsWith('/assets/case-') && path.endsWith(type),
+      )!;
+      const { replaced, ...served } = fingerprinted;
+      expect(await ask(current)).toEqual({ status: 200, body: `${type} one`, ...served });
+      expect(await ask(`/files/case.${type}`)).toEqual({
+        status: 200,
+        body: `${type} one`,
+        ...publicFile,
+      });
+
+      await makeLive('v2');
+      const earlier = await ask(current);
+      if (replaced === 404) {
+        expect(earlier).toMatchObject({ status: 404, cacheControl: 'no-store', app: 1 });
+      } else {
+        expect(earlier).toEqual({ status: 200, body: `${type} one`, ...replaced });
+      }
+      expect(await ask(`/assets/gone-abcdefgh.${type}`)).toMatchObject({
+        status: 404,
+        cacheControl: 'no-store',
+        ...unknown,
+      });
+    },
+  );
 
   it('runs middleware for a public file requested at any path that reaches it', async () => {
     await makeLive('v2');

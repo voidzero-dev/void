@@ -41,7 +41,6 @@ export {
   type ClearSiteDataMember,
   type HeaderRule,
   type HeaderRulePolicy,
-  setsOwnCacheControl,
 } from './headers.ts';
 export {
   compilePattern,

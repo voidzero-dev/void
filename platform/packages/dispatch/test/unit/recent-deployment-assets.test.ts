@@ -242,36 +242,25 @@ describe('hashed assets of another recent deployment', () => {
   });
 
   it.each<Record<string, string>>([{}, { Cookie: 'session=1' }])(
-    'does not find a failed deployment through what it served while routed, with %j',
-    async (headers) => {
+    'forgets what a failed deployment served while routed, for %j',
+    async (visitor) => {
+      const pages = (id: string) => ({
+        ...workerRouting(id),
+        type: 'void',
+        ssr: true,
+        assetConfig: { run_worker_first: ['/**', '!/assets/*.js'] },
+      });
       const routed = createEnv({
-        routing: workerRouting('new'),
+        routing: pages('new'),
         workerResponse: () => new Response('new asset'),
       });
-      await get(routed.env, NEW_ASSET, { Cookie: 'session=1' });
+      expect((await get(routed.env, NEW_ASSET, visitor)).status).toBe(200);
       expect(edgeCacheStore.size).toBe(1);
 
-      const restored = createEnv({ routing: workerRouting('old'), recentDeployments: ['old'] });
-      expect((await get(restored.env, NEW_ASSET, headers)).status).toBe(404);
+      const restored = createEnv({ routing: pages('old'), recentDeployments: ['old'] });
+      expect((await get(restored.env, NEW_ASSET, visitor)).status).toBe(404);
     },
   );
-
-  it('forgets for visitors too what a failed Pages deployment served while routed', async () => {
-    const pages = (id: string) => ({
-      ...workerRouting(id),
-      type: 'void',
-      ssr: true,
-      assetConfig: { run_worker_first: ['/**', '!/assets/*.js'] },
-    });
-    const routed = createEnv({
-      routing: pages('new'),
-      workerResponse: () => new Response('new asset'),
-    });
-    expect((await get(routed.env, NEW_ASSET)).status).toBe(200);
-
-    const restored = createEnv({ routing: pages('old'), recentDeployments: ['old'] });
-    expect((await get(restored.env, NEW_ASSET)).status).toBe(404);
-  });
 
   it('applies a Cache-Control rule to a signed-in visitor for a recovered file', async () => {
     const headerRules = [{ pattern: '/assets/*', headers: [['Cache-Control', 'no-store']] }];
