@@ -1736,7 +1736,9 @@ describe('typed runtime metadata wiring', () => {
     expect(production).not.toContain('"origin":"config"');
     const managed = compile({ managedDispatch: true, redirectRules: rules, fallbackRules: rules });
     expect(managed).not.toContain('const __routingRules');
-    expect(managed).not.toContain('app.notFound');
+    // It only marks a miss for the router, which applies the rules and serves the files.
+    expect(managed).not.toContain('__createAssetNotFound(');
+    expect(managed).toContain('app.notFound(__routingRuntime.trackNotFound(undefined, false));');
   });
   it('looks rewrite destinations up in static assets', () => {
     const rewrite = [{ source: '/', destination: '/index.html', status: 200, force: true }];
