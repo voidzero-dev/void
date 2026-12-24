@@ -329,6 +329,110 @@ it('marks only genuine managed Pages asset misses after middleware runs', async 
   }
 });
 
+it('lets a managed platform apply fallback rules to misses, not to c.notFound()', async () => {
+  const app = new Hono();
+  const routing = createRoutingRuntime(app, { managedDispatch: true });
+  app.use(routing.contextMiddleware);
+  app.get('/hidden', (c) => c.notFound());
+  app.notFound(
+    routing.trackNotFound(
+      createPagesFallback({
+        routing,
+        errors: createErrorRenderer({ projectRoot: '/app', homeDir: '/home' }),
+      }),
+    ),
+  );
+  const noMatch = async (path: string) => {
+    const env = { ASSETS: { fetch: async () => new Response(null, { status: 404 }) } };
+    const request = new Request('https://app.test' + path);
+    const response = await app.fetch(request, env, {} as ExecutionContext);
+    expect(response.status).toBe(404);
+    return response.headers.get('X-Void-No-Match');
+  };
+
+  expect(await noMatch('/hidden')).toBeNull();
+  expect(await noMatch('/missing')).toBe('1');
+});
+
+it('keeps a c.notFound() 404 in Pages and SSR apps with a fallback rule', async () => {
+  const fallbackRules = [{ source: '/*', destination: '/home', status: 200 }];
+  const env = { ASSETS: { fetch: async () => new Response(null, { status: 404 }) } };
+  const createNotFound = {
+    pages: (routing: RoutingRuntime) =>
+      createPagesFallback({
+        routing,
+        fallbackRules,
+        errors: createErrorRenderer({ projectRoot: '/app', homeDir: '/home' }),
+      }),
+    ssr: (routing: RoutingRuntime) =>
+      createSsrFallback({
+        routing,
+        fallbackRules,
+        load: async () => ({ render: () => new Response('document') }),
+        assets: async () => ({ css: '', body: '', preloads: '' }),
+      }),
+  };
+  for (const [kind, notFound] of Object.entries(createNotFound)) {
+    const app = new Hono();
+    const routing = createRoutingRuntime(app);
+    app.use(routing.contextMiddleware);
+    app.get('/home', (c) => c.text('home'));
+    app.get('/files/hidden.txt', (c) => c.notFound());
+    app.notFound(routing.trackNotFound(notFound(routing)));
+    const get = (path: string) =>
+      app.fetch(new Request('https://app.test' + path), env, {} as ExecutionContext);
+
+    expect((await get('/files/hidden.txt')).status, kind).toBe(404);
+    expect(await (await get('/files/missing.txt')).text(), kind).toBe('home');
+  }
+});
+
+it("keeps an SSR route's c.notFound() after the route has read the body", async () => {
+  const app = new Hono();
+  const routing = createRoutingRuntime(app);
+  app.use(routing.contextMiddleware);
+  app.post('/api/orders', async (c) => {
+    await c.req.text();
+    return c.notFound();
+  });
+  app.notFound(
+    routing.trackNotFound(
+      createSsrFallback({
+        routing,
+        load: async () => ({ render: () => new Response('document') }),
+        assets: async () => ({ css: '', body: '', preloads: '' }),
+      }),
+    ),
+  );
+  const env = { ASSETS: { fetch: async () => new Response(null, { status: 405 }) } };
+  const request = new Request('https://app.test/api/orders', { method: 'POST', body: 'order' });
+
+  expect((await app.fetch(request, env, {} as ExecutionContext)).status).toBe(404);
+});
+
+it("doesn't redirect a route's c.notFound() to the slash URL in Pages", async () => {
+  const app = new Hono();
+  const routing = createRoutingRuntime(app);
+  app.use(routing.contextMiddleware);
+  app.get('/status', (c) => c.notFound());
+  app.notFound(
+    routing.trackNotFound(
+      createPagesFallback({
+        routing,
+        trailingSlash: true,
+        fallbackRules: [{ source: '/status/', destination: '/home', status: 200 }],
+        errors: createErrorRenderer({ projectRoot: '/app', homeDir: '/home' }),
+      }),
+    ),
+  );
+  const env = { ASSETS: { fetch: async () => new Response(null, { status: 404 }) } };
+  const status = async (path: string) =>
+    (await app.fetch(new Request('https://app.test' + path), env, {} as ExecutionContext)).status;
+
+  expect(await status('/status')).toBe(404);
+  expect(await status('/missing')).toBe(301);
+});
+
 describe('c.redirect runtime wrapper', () => {
   it.each([
     ['/new', '/new'],
@@ -743,11 +847,81 @@ describe('default-target dev parity', () => {
     expect(code).not.toContain('const __fallbackRules =');
   });
 
+  const catchAllFallback = [{ ...fallbackRules[0], source: '/*' }];
+  it.each<[string, Partial<CompileOptions>]>([
+    ['a header rule', { headerRules }],
+    ['a rewrite rule', { redirectRules }],
+    ['a fallback rule', { fallbackRules: catchAllFallback }],
+    ['a fallback rule on Node', { fallbackRules: catchAllFallback, nodeTarget: true }],
+  ])("keeps a route's c.notFound() in an app with %s", async (_, options) => {
+    const code = compile({ nodeTarget: false, dev: false, managedDispatch: false, ...options });
+    const app = evalCompiledApp(code);
+    app.get('/api/users/:id', (c) => c.notFound());
+    app.post('/api/users/:id', (c) => c.notFound());
+    app.get('/docs.html', (c) => c.text('fallback'));
+    // An SPA's binding answers every other path with index.html, except with fallback rules.
+    const env = {
+      ASSETS: {
+        fetch: async ({ method }: Request) =>
+          options.fallbackRules
+            ? new Response(null, { status: 404 })
+            : method === 'POST'
+              ? new Response(null, { status: 405 })
+              : new Response('index.html'),
+      },
+    };
+    const ctx = {
+      waitUntil: () => undefined,
+      passThroughOnException: () => undefined,
+      props: {},
+    } as unknown as ExecutionContext;
+
+    for (const method of ['GET', 'POST']) {
+      const request = new Request('http://localhost/api/users/1', { method });
+      expect((await app.fetch(request, env, ctx)).status, method).toBe(404);
+    }
+  });
+
+  it("serves the app's files when a dynamic route matches them and calls c.notFound()", async () => {
+    const app = evalCompiledApp(
+      compile({ nodeTarget: false, dev: false, managedDispatch: false, headerRules }),
+    );
+    app.get('/:slug', (c) => c.notFound());
+    const env = {
+      ASSETS: {
+        fetch: async ({ url }: Request) =>
+          url.endsWith('/robots.txt')
+            ? new Response('robots')
+            : new Response(null, { status: 404 }),
+      },
+    };
+    const get = (path: string) =>
+      app.fetch(new Request('http://localhost' + path), env, {} as ExecutionContext);
+
+    expect(await (await get('/robots.txt')).text()).toBe('robots');
+    expect((await get('/missing')).status).toBe(404);
+  });
+
   it('omits redirect + header + fallback middleware from managed bundles', () => {
     const code = compileWithRules({ nodeTarget: false, dev: false, managedDispatch: true });
     expect(code).not.toContain('const __routingRules =');
     expect(code).not.toContain('const __headerRules =');
     expect(code).not.toContain('const __fallbackRules =');
+  });
+
+  it('keeps a header that middleware set before next() on a miss', async () => {
+    const app = evalCompiledApp(
+      compile({ nodeTarget: false, dev: false, managedDispatch: false, headerRules }),
+    );
+    app.use(async (c, next) => {
+      c.header('X-Request-Id', '1');
+      await next();
+    });
+    const env = { ASSETS: { fetch: async () => new Response(null, { status: 404 }) } };
+    const request = new Request('http://localhost/dashboard');
+    const response = await app.fetch(request, env, {} as ExecutionContext);
+    expect(response.status).toBe(404);
+    expect(response.headers.get('x-request-id')).toBe('1');
   });
 
   // Only managed dispatch strips client-supplied X-Void-Original-URL on ingress;

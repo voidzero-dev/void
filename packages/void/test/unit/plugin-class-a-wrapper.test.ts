@@ -193,6 +193,15 @@ describe('Class A framework custom entry', () => {
     },
   );
 
+  it("uses Solid's SSR handler for solid-start unless main names another entry", async () => {
+    const root = await createTanStackRoot();
+    expect(getOriginalFrameworkEntry('solid-start', root)).toBe('virtual:solid-ssr-handler');
+    await writeFile(join(root, 'worker.ts'), 'export default {};\n');
+    expect(getOriginalFrameworkEntry('solid-start', root, './worker.ts')).toBe(
+      toSlash(join(root, 'worker.ts')),
+    );
+  });
+
   it('takes the server entry from the loaded TanStack Start package when package.json lists both', async () => {
     const root = await createTanStackRoot(
       undefined,
@@ -332,7 +341,7 @@ describe('Class A framework build wrapper', () => {
       });
 
       const code = await readFile(join(root, '.void', 'tanstack-start-trigger-wrapper.ts'), 'utf8');
-      expect(code).toContain('return serveWithAssets(request, env, await original.fetch');
+      expect(code).toContain('serveWithAssets(request, env, await original.fetch');
       expect(code).toContain('import { createAssetFallback as __createAssetFallback }');
       expect(code).toContain(
         `const serveWithAssets = __createAssetFallback({"assetsDir":"static","serveSpaFallback":false,"notFound":"${expected}"});`,
@@ -509,7 +518,9 @@ export default {
   ...original,
   fetch(request, env, ctx) {
     return withFrameworkRequest(env, async () => {
-      return serveWithAssets(request, env, await original.fetch(request, env, ctx));
+      return serveWithAssets(request, env, await original.fetch(request, env, ctx), (page) =>
+        original.fetch(page, env, ctx),
+      );
     }, ctx);
   },
 };
@@ -555,7 +566,9 @@ export default {
   ...original,
   fetch(request, env, ctx) {
     return withFrameworkRequest(env, async () => {
-      return serveWithAssets(request, env, await original.fetch(request, env, ctx));
+      return serveWithAssets(request, env, await original.fetch(request, env, ctx), (page) =>
+        original.fetch(page, env, ctx),
+      );
     }, ctx);
   },
 };
@@ -800,7 +813,9 @@ export default {
   fetch(request, env, ctx) {
     return withFrameworkRequest(env, async () => {
       await _prepareEnv(env);
-      return serveWithAssets(request, env, await original.fetch(request, env, ctx));
+      return serveWithAssets(request, env, await original.fetch(request, env, ctx), (page) =>
+        original.fetch(page, env, ctx),
+      );
     }, ctx);
   },
 };

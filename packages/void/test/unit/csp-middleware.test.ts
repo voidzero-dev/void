@@ -224,6 +224,43 @@ describe('CSP step', () => {
     expect(response.headers.get('content-security-policy')).toBeNull();
   });
 
+  it.each([
+    ['GET', 200],
+    ['HEAD', 200],
+    ['GET', 304],
+  ])(
+    'sends no policy when a rewrite answers with a static file (%s, %i)',
+    async (method, status) => {
+      const app = createApp();
+      app.get('/dashboard', (c) => (c as unknown as RoutingContext).rewrite('/app'));
+      app.get('/app', (c) => (c as unknown as RoutingContext).rewrite('/index.html'));
+      app.get('/index.html', (c) =>
+        markStaticAsset(
+          c,
+          new Response(method === 'GET' && status === 200 ? HTML : null, {
+            status,
+            headers: { 'content-type': 'text/html; charset=utf-8' },
+          }),
+        ),
+      );
+      const response = await request(app, '/dashboard', { method });
+      expect(response.status).toBe(status);
+      expect(response.headers.get('content-security-policy')).toBeNull();
+    },
+  );
+
+  it('sends the policy when middleware answers a rewritten file with its own page', async () => {
+    const app = createApp();
+    app.use(async (c, next) => {
+      await next();
+      c.res = c.html(HTML);
+    });
+    app.get('/dashboard', (c) => (c as unknown as RoutingContext).rewrite('/index.html'));
+    app.get('/index.html', (c) => markStaticAsset(c, new Response(HTML)));
+    const response = await request(app, '/dashboard');
+    expect(nonceOf(response.headers.get('content-security-policy'))).toBeDefined();
+  });
+
   it('allows an app nonce on a path that sends csp: false', async () => {
     const app = createApp({ dev: true });
     app.use(async (c, next) => {

@@ -30,6 +30,7 @@ export async function renderAdminPage(
     params: {},
     shared: {
       platformName,
+      selfHosted: !!context.env?.PLATFORM_INSTALLATION_ID,
       adminPageUrl: pathname + search,
       ...(securityChrome ? { securityChrome } : {}),
       adminFateSession: `${context.get('user')?.id ?? 'guest'}:${context.get('humanSession')?.id ?? 'none'}`,

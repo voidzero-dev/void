@@ -19,6 +19,15 @@ export type AssetRoutingInputs = {
    * changes. `workerSpaFallback` DOES follow it — see below.
    */
   notFound?: NotFoundHandling;
+  /** The rules this Worker applies itself, not those a Void platform applies for it. */
+  edgeRules?: EdgeRules;
+};
+
+type EdgeRules = {
+  alwaysUseHttps?: boolean;
+  headerRules?: ReadonlyArray<unknown>;
+  redirectRules?: ReadonlyArray<unknown>;
+  fallbackRules?: ReadonlyArray<unknown>;
 };
 
 export type AssetRoutingPolicy = {
@@ -60,12 +69,7 @@ export function workerOwnsHtmlRouting(inputs: AssetRoutingInputs): boolean {
  * Static Assets can answer: native builds compile HTTPS redirects and header,
  * redirect, rewrite and fallback rules into the worker.
  */
-export function edgeRulesNeedWorker(rules: {
-  alwaysUseHttps?: boolean;
-  headerRules?: ReadonlyArray<unknown>;
-  redirectRules?: ReadonlyArray<unknown>;
-  fallbackRules?: ReadonlyArray<unknown>;
-}): boolean {
+export function edgeRulesNeedWorker(rules: EdgeRules): boolean {
   return (
     rules.alwaysUseHttps === true ||
     (rules.headerRules?.length ?? 0) > 0 ||
@@ -109,7 +113,7 @@ export function resolveAssetRoutingPolicy(inputs: AssetRoutingInputs): AssetRout
   if (inputs.notFound !== undefined) {
     assetConfig.not_found_handling = inputs.notFound;
   }
-  return {
+  const policy: AssetRoutingPolicy = {
     assetConfig,
     apiWorkerFirst,
     workerFirst,
@@ -125,4 +129,23 @@ export function resolveAssetRoutingPolicy(inputs: AssetRoutingInputs): AssetRout
       !inputs.hasPages &&
       (inputs.notFound === undefined || inputs.notFound === 'single-page-application'),
   };
+  if (inputs.edgeRules && edgeRulesNeedWorker(inputs.edgeRules)) {
+    // Cloudflare otherwise serves an existing asset before the generated
+    // Worker can apply redirects or response headers. Native builds own the
+    // rule pipeline, so send every path through the Worker first. Managed
+    // builds keep their inferred policy because dispatch owns these rules.
+    assetConfig.run_worker_first = ['/**'];
+    // A SPA asset binding resolves its shell before the Worker can observe
+    // an asset miss. Disable that platform fallback when native fallback
+    // rules exist, then restore the SPA shell in serveWithAssets after the
+    // ordered user fallbacks have had their chance.
+    if (
+      inputs.edgeRules.fallbackRules?.length &&
+      assetConfig.not_found_handling === 'single-page-application'
+    ) {
+      assetConfig.not_found_handling = 'none';
+      policy.workerSpaFallback = true;
+    }
+  }
+  return policy;
 }

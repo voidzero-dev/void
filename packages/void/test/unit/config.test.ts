@@ -819,6 +819,27 @@ describe('readConfig', () => {
   });
 });
 
+describe('inference.framework', () => {
+  it('accepts solid-start', () => {
+    expect(validateConfig({ inference: { framework: 'solid-start' } })).toMatchObject({
+      inference: { framework: 'solid-start' },
+    });
+    expect(
+      validateConfig({ inference: { framework: 'solid-start', appType: 'framework' } }),
+    ).toMatchObject({ inference: { framework: 'solid-start' } });
+  });
+
+  it.each(['solid', 'tanstack-start', 1])('rejects %s', (framework) => {
+    expect(() => validateConfig({ inference: { framework } })).toThrow('must be "solid-start".');
+  });
+
+  it.each(['spa', 'static', 'void'])('rejects it with appType %s', (appType) => {
+    expect(() => validateConfig({ inference: { framework: 'solid-start', appType } })).toThrow(
+      'needs "inference.appType" to be "framework" or unset',
+    );
+  });
+});
+
 describe('top-level ai config validation', () => {
   it('accepts an ai.gateway string', async () => {
     await setup(JSON.stringify({ ai: { gateway: 'my-gateway' } }));

@@ -58,6 +58,7 @@ import {
   unsafeUploadBinding,
 } from './cloudflare-upload-bindings.ts';
 import type { ContainerImagePush } from './container-image.ts';
+import { log } from './output.ts';
 
 type BuildOutput = Awaited<ReturnType<typeof readBuildOutput>>;
 type BuildOutputExports = NonNullable<ParsedBuildOutputWorkerConfig['exports']>;
@@ -494,6 +495,7 @@ async function preflightContainerApplications(
   plans: ReadonlyArray<ContainerPlan>,
   liveBindings: ReadonlyArray<CloudflareBindingReply>,
   workerName: string,
+  deploy: boolean,
 ): Promise<void> {
   for (const plan of plans) {
     const namespaces = new Set<string>();
@@ -506,32 +508,28 @@ async function preflightContainerApplications(
       throw new Error(`Cloudflare Container ${plan.name} active namespace was ambiguous.`);
     }
     const [namespace] = namespaces;
-    if (namespace === undefined) {
-      if (Object.keys(plan.images).length === 0) {
-        throw new Error(
-          `Cloudflare Container ${plan.name} has no images and no verified existing namespace application.`,
+    if (namespace !== undefined) {
+      if (!/^[a-f0-9]{32}$/.test(namespace)) {
+        throw new Error('The active Container namespace ID was invalid.');
+      }
+      try {
+        const application = await api.request<CloudflareContainerApplicationReply>(
+          'GET',
+          containerApplicationPath(accountId, namespace),
         );
+        assertContainerApplicationIdentity(application, plan, namespace);
+        assertContainerApplicationSettings(application, plan);
+        continue;
+      } catch (cause) {
+        if (!(cause instanceof CloudflareApiError) || cause.status !== 404) {
+          throw cause;
+        }
       }
-      continue;
     }
-    if (!/^[a-f0-9]{32}$/.test(namespace)) {
-      throw new Error('The active Container namespace ID was invalid.');
-    }
-    try {
-      const application = await api.request<CloudflareContainerApplicationReply>(
-        'GET',
-        containerApplicationPath(accountId, namespace),
+    if (!deploy && Object.keys(plan.images).length === 0) {
+      throw new Error(
+        `Cloudflare Container ${plan.name} has no named images. Run \`cf deploy --prebuilt\` to provision it before uploading versions.`,
       );
-      assertContainerApplicationIdentity(application, plan, namespace);
-      assertContainerApplicationSettings(application, plan);
-    } catch (cause) {
-      if (
-        !(cause instanceof CloudflareApiError) ||
-        cause.status !== 404 ||
-        Object.keys(plan.images).length === 0
-      ) {
-        throw cause;
-      }
     }
   }
 }
@@ -1236,6 +1234,12 @@ export async function uploadCloudflareWorkerVersion(
     ? JSON.parse(readFileSync(upload.secretsFilePath, 'utf8'))
     : {};
   if (deploy) {
+    if (output.codeUpdateStrategy) {
+      log.warn(
+        "Cloudflare does not support code_update_strategy on atomic uploads. This deployment uses Cloudflare's default Durable Object update strategy.",
+        { output: process.stderr },
+      );
+    }
     await ensureCloudflareWorker(api, accountId, workerName, config, upload.createOnly === true);
   }
   const inherited = await inheritedBindings({
@@ -1253,7 +1257,7 @@ export async function uploadCloudflareWorkerVersion(
     ...worker.unsafeBindings,
   ]);
   await preflightWorkflowExports(api, accountId, workerName, worker.exports);
-  await preflightContainerApplications(api, accountId, plans, inherited.source, workerName);
+  await preflightContainerApplications(api, accountId, plans, inherited.source, workerName, deploy);
   const containers = await prepareContainerMetadata(
     api,
     accountId,
@@ -1270,9 +1274,6 @@ export async function uploadCloudflareWorkerVersion(
     ...(config.compatibilityFlags ? { compatibilityFlags: config.compatibilityFlags } : {}),
     bindings,
     unsafeBindings: worker.unsafeBindings,
-    ...(deploy && output.codeUpdateStrategy
-      ? { codeUpdateStrategy: output.codeUpdateStrategy }
-      : {}),
     ...(config.limits
       ? { limits: { cpu_ms: config.limits.cpuMs, subrequests: config.limits.subrequests } }
       : {}),

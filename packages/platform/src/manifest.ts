@@ -14,6 +14,8 @@ import {
 import type { PlatformDeploymentSchemaVersion } from './features.ts';
 import { parsePlatformOutboundDenyEntry } from './network.ts';
 import type { PlatformOutboundPolicy } from './network.ts';
+import { projectBindingCatalog } from './project-bindings.ts';
+import type { ProjectBindingResource } from './project-bindings.ts';
 import { assertRecord, requiredString } from './validate.ts';
 
 export const PLATFORM_DEPLOYMENT_SCHEMA_VERSION = 1 as const;
@@ -115,6 +117,7 @@ export type PlatformDeploymentManifestContent = Readonly<{
   installationSlug: string;
   resources: PlatformResourceNames;
   /** Present when the outbound network policy is on. Requires schema version 10. */
+  projectBindings?: ReadonlyArray<ProjectBindingResource>;
   network?: PlatformNetworkSettings;
   /** Requires schema version 5, so an older CLI refuses the manifest instead of dropping it. */
   runtimeLogs?: PlatformRuntimeLogs;
@@ -145,6 +148,7 @@ export type PlatformDeploymentManifestInput = Readonly<{
   displayName: string;
   installationSlug: string;
   resources?: Partial<PlatformResourceNames>;
+  projectBindings?: ReadonlyArray<ProjectBindingResource>;
   network?: PlatformNetworkSettings;
   runtimeLogs?: PlatformRuntimeLogs;
   storageLocationHint?: R2LocationHint;
@@ -425,6 +429,12 @@ export function createPlatformDeploymentManifest(
     input.controlPlane?.dashboardUrl === undefined
       ? undefined
       : normalizePlatformDashboardUrl(input.controlPlane.dashboardUrl);
+  const projectBindings = input.projectBindings && projectBindingCatalog(input.projectBindings);
+  for (const resource of projectBindings ?? []) {
+    if ('service' in resource && Object.values(resources).includes(resource.service)) {
+      throw new Error('A platform Worker cannot be a project binding target.');
+    }
+  }
   const content: PlatformDeploymentManifestContent = {
     ...(input.appAccess !== undefined ? { appAccess: input.appAccess } : {}),
     application: {
@@ -462,6 +472,7 @@ export function createPlatformDeploymentManifest(
     displayName: requiredString(input.displayName, 'displayName').trim(),
     installationSlug,
     resources,
+    ...(projectBindings?.length ? { projectBindings } : {}),
     ...(input.network
       ? {
           network: {
@@ -628,6 +639,9 @@ export function parsePlatformDeploymentManifest(value: unknown): PlatformDeploym
     displayName: requiredString(value.displayName, 'displayName'),
     installationSlug: requiredString(value.installationSlug, 'installationSlug'),
     resources,
+    ...(value.projectBindings !== undefined
+      ? { projectBindings: projectBindingCatalog(value.projectBindings) }
+      : {}),
     ...(network ? { network } : {}),
     ...(value.runtimeLogs === 'minimal' ? { runtimeLogs: 'minimal' as const } : {}),
     ...(storageLocationHint === undefined ? {} : { storageLocationHint }),

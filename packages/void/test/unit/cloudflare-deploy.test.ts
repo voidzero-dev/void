@@ -7075,6 +7075,34 @@ describe('runCloudflareDeploy — full Void app queues', () => {
     expect(trace).toContain('upload');
   });
 
+  it('deploys a Solid start-mode app that inference.framework names as a framework', async () => {
+    const root = await makeProject({
+      'package.json': JSON.stringify({
+        name: 'solid-app',
+        devDependencies: { '@solidjs/vite-plugin': '3.0.1' },
+      }),
+      'void.json': JSON.stringify({ inference: { framework: 'solid-start' } }),
+      'queues/jobs.ts': `export default {};`,
+      'wrangler.jsonc': JSON.stringify({ account_id: 'acc123', name: 'solid-app' }, null, 2),
+    });
+    const { deps, trace, exitCalls, wranglerArgs } = harness();
+    await runCloudflareDeploy(
+      root,
+      { platform: 'cloudflare', provision: true },
+      silentCliLog,
+      deps,
+    );
+    expect(exitCalls).toEqual([]);
+    expect(wranglerArgs).toContainEqual(
+      expect.arrayContaining(['queues', 'info', 'solid-app-jobs']),
+    );
+    expect(trace).toContain('upload');
+    expect(await readFile(join(root, 'dist/server/server.js'), 'utf8')).toContain(
+      'queue: handleQueue',
+    );
+    expect(await pathExists(join(root, 'dist/server/__void_handlers.mjs'))).toBe(true);
+  });
+
   it('lets a full Void app with a queue proceed (queues wire through the build)', async () => {
     const root = await makeProject({
       'package.json': JSON.stringify({ name: 'qapp' }),

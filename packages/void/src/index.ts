@@ -6,7 +6,6 @@ import { analyzeApplicationSync, getNativeWorkerSourceFiles } from './applicatio
 import type { ApplicationAnalysis } from './application-analysis.ts';
 import { applyBindingOverrides } from './application-features.ts';
 import {
-  edgeRulesNeedWorker,
   hasApiRoutes as routeScanHasApiRoutes,
   hasDocumentRoutes as routeScanHasDocumentRoutes,
   resolveAssetRoutingPolicy,
@@ -87,6 +86,7 @@ import {
   createBareVoidRedirectPlugin,
   createServerRuntimeOptimizerPlugin,
   DEV_ASSET_ROUTING_EXCLUSIONS,
+  coversSourceModules,
   resolveDevSourceRoutingExclusions,
   createCloudflareBuiltinsExternalPlugin,
   createWorkerEnvironmentSanitizerPlugin,
@@ -154,6 +154,9 @@ function withFrameworkNameDefaults(output: Rolldown.OutputOptions = {}): Rolldow
   };
   return configured;
 }
+
+const SOLID_START_MODE_ERROR =
+  'config: inference.framework "solid-start" needs solid({ start: true, ssr: true }). Remove it from void.config.ts for client start mode or a SPA.';
 
 /** Returns the Vite plugins that build and serve a Void app for its configured target. */
 export function voidPlugin(options?: {
@@ -646,8 +649,8 @@ export function voidPlugin(options?: {
       //
       // Vite's own module URLs still need to bypass the worker so HMR,
       // virtual modules, and dev CSS are served by Vite middleware directly.
-      // So do the app's own source modules, unless a route answers paths under
-      // their directory (see `resolveDevSourceRoutingExclusions`).
+      // So do the app's own source modules, unless a route or a routing rule
+      // covers their directory (see `resolveDevSourceRoutingExclusions`).
       const assets = workerConfig.assets as { run_worker_first?: Array<string> } | undefined;
       if (command === 'serve' && !isPreview && assets?.run_worker_first?.includes('/**')) {
         devSourceExclusions = resolveDevSourceExclusions();
@@ -906,6 +909,31 @@ export function voidPlugin(options?: {
     let notFoundIgnoredWarned = false;
     const frameworkBuildWrapperPlugin: Plugin = {
       name: 'void:framework-build-wrapper',
+      resolveId: {
+        // Reached only when no plugin resolved it: Solid registers it in start mode alone.
+        order: 'post',
+        handler(id) {
+          if (framework === 'solid-start' && id === 'virtual:solid-ssr-handler') {
+            this.error(SOLID_START_MODE_ERROR);
+          }
+        },
+      },
+      async config(userConfig) {
+        // Client start mode registers the handler too, then prerenders the Worker bundle in Node.
+        // If Solid renames this plugin, the build fails as before instead of rejecting valid apps.
+        if (framework !== 'solid-start') {
+          return;
+        }
+        const pending: Array<unknown> = [...(userConfig.plugins ?? [])];
+        while (pending.length > 0) {
+          const plugin: unknown = await pending.pop();
+          if (Array.isArray(plugin)) {
+            pending.push(...(plugin as Array<unknown>));
+          } else if ((plugin as { name?: unknown } | null)?.name === 'solid:start/prerender') {
+            throw new Error(SOLID_START_MODE_ERROR);
+          }
+        }
+      },
       configResolved(resolved) {
         // package.json can list a TanStack Start package that the app no longer uses, such as
         // React's in an app moved to Solid. The loaded Vite plugin names the one in use.
@@ -1196,13 +1224,14 @@ export function voidPlugin(options?: {
   let devSourceExclusions: Array<string> | undefined;
 
   function resolveDevSourceExclusions(): Array<string> {
-    // Read the rule files each time: a redirect added to `public/_redirects` while
-    // the server runs can claim a directory.
+    // Read the rule files each time: a rule added to `public/_redirects` or `public/_headers`
+    // while the server runs can claim a directory.
     const rules = mergeRoutingRules({ dir: assetRoutingPublicDir, routing: config.routing });
     const claims = [
       ...application.routes.map((route) => route.pattern),
       ...application.allWebsockets.map((route) => route.pattern),
       ...[...rules.redirectRules, ...(rules.fallbackRules ?? [])].map((rule) => rule.source),
+      ...rules.headerRules.map((rule) => rule.pattern).filter(coversSourceModules),
       ...(authEnabled ? ['/api/auth'] : []),
     ];
     try {
@@ -1222,7 +1251,7 @@ export function voidPlugin(options?: {
     const environmentWebsocketRoutes = websocketRoutes.filter((route) =>
       isRouteEnabledForEnvironment(route, routeEnvironment),
     );
-    const policy = resolveAssetRoutingPolicy({
+    return resolveAssetRoutingPolicy({
       isSsr: Boolean(ssrEntry),
       hasPages,
       hasApiRoutes:
@@ -1235,30 +1264,13 @@ export function voidPlugin(options?: {
       authEnabled,
       liveEnabled: shouldEmitLive() && liveConfig !== undefined,
       notFound: config.routing?.notFound,
+      edgeRules: managedCloudflareBuild
+        ? undefined
+        : {
+            ...mergeRoutingRules({ dir: assetRoutingPublicDir, routing: config.routing }),
+            alwaysUseHttps: config.routing?.alwaysUseHttps,
+          },
     });
-    const rules = mergeRoutingRules({ dir: assetRoutingPublicDir, routing: config.routing });
-    const nativeOwnsEdgeRouting =
-      !managedCloudflareBuild &&
-      edgeRulesNeedWorker({ ...rules, alwaysUseHttps: config.routing?.alwaysUseHttps });
-    if (nativeOwnsEdgeRouting) {
-      // Cloudflare otherwise serves an existing asset before the generated
-      // Worker can apply redirects or response headers. Native builds own the
-      // rule pipeline, so send every path through the Worker first. Managed
-      // builds keep their inferred policy because dispatch owns these rules.
-      policy.assetConfig.run_worker_first = ['/**'];
-      // A SPA asset binding resolves its shell before the Worker can observe
-      // an asset miss. Disable that platform fallback when native fallback
-      // rules exist, then restore the SPA shell in serveWithAssets after the
-      // ordered user fallbacks have had their chance.
-      if (
-        rules.fallbackRules?.length &&
-        policy.assetConfig.not_found_handling === 'single-page-application'
-      ) {
-        policy.assetConfig.not_found_handling = 'none';
-        policy.workerSpaFallback = true;
-      }
-    }
-    return policy;
   }
 
   // Provisional: `routeEnvironment` is still its `prod` default here, because no

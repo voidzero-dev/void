@@ -413,6 +413,34 @@ A subscribe that `onSubscribe` allowed just before the revoke could otherwise la
 
 `void/live/client` reports a revoked subscription as `refused` with `REVOKED` and stops calling its `onEvent`. Clients from earlier versions don't handle the `revoked` event: the subscription stops receiving events without the client reporting it, and when the client reconnects and subscribes again, `onSubscribe` decides.
 
+## Forwarding A Stream
+
+Use a [relay](#relay-topics-from-another-app) when the other app can share a subscription across viewers. If it needs to authorize and revoke each viewer separately, you can forward a stream per viewer using their credentials. Call `forwardLiveStream` from `void/live` for both GET and POST. Authenticate the viewer first. In this example, the app has already obtained a token for that viewer in Directory.
+
+```ts
+import { forwardLiveStream } from 'void/live';
+
+function directoryStream(request: Request, token: string) {
+  return forwardLiveStream(request, {
+    authorize(topic) {
+      if (topic !== 'announcements') {
+        return new Response('Forbidden', { status: 403 });
+      }
+    },
+    fetch(upstream) {
+      const url = new URL('/live', 'https://directory.example');
+      url.search = new URL(upstream.url).search;
+      upstream.headers.set('authorization', 'Bearer ' + token);
+      return fetch(new Request(url, upstream));
+    },
+  });
+}
+```
+
+Keep the destination fixed. The helper builds a fresh request with the connection ID or the approved control operations. It omits the browser's headers and other query parameters. Directory still checks the connection owner and runs its own subscription policy. Revoke active subscriptions in Directory.
+
+When your route has already decoded a control POST, pass the parsed JSON as `body`. Set `maxOperationsPerControlRequest` to match the upstream stream if it allows more than 100 operations.
+
 ## Limits
 
 By default, a stream allows:

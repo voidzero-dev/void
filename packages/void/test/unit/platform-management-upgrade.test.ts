@@ -706,6 +706,38 @@ describe('installed platform upgrade', () => {
     },
   );
 
+  it('passes only validated binding targets to the upgrade plan', async () => {
+    const folder = await mkdtemp(join(tmpdir(), 'void-bindings-'));
+    const bindings = join(folder, 'approved.json');
+    const request = {
+      subcommand: 'upgrade' as const,
+      selector: state.manifest!.id,
+      plan: false,
+      runtime: '',
+      yes: true,
+      bindings,
+    };
+    try {
+      await writeFile(bindings, '[{"name":"repository","service":"bridge","value":"invalid"}]');
+      await expect(runInstalledPlatformCommand(request)).rejects.toThrow(
+        /Never supply secret values/,
+      );
+      expect(installPlatform).not.toHaveBeenCalled();
+      await writeFile(bindings, '[{"name":"repository","service":"bridge"}]');
+      await runInstalledPlatformCommand(request);
+      expect(createPlatformInstallPlan).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          projectBindings: [{ id: expect.any(String), name: 'repository', service: 'bridge' }],
+        }),
+        expect.anything(),
+        expect.objectContaining({ allowBindingsChange: true }),
+      );
+    } finally {
+      await rm(folder, { recursive: true, force: true });
+    }
+  });
+
   it('forwards the storage location setting to the upgrade plan', async () => {
     await runInstalledPlatformCommand({
       subcommand: 'upgrade',

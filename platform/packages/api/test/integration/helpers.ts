@@ -133,6 +133,8 @@ export type TestEnv = {
   PLATFORM_CAPABILITIES?: string;
   PLATFORM_DISPLAY_NAME?: string;
   PLATFORM_BOOTSTRAP_GITHUB_ID?: string;
+  PLATFORM_PROJECT_BINDINGS?: string;
+  PLATFORM_BINDING_SERVICE?: string;
   PLATFORM_INSTALLATION_ID?: string;
   PLATFORM_VERSION?: string;
   USAGE_COUNTER: DurableObjectNamespace;
