@@ -547,6 +547,13 @@
       "when": 1797576806512,
       "tag": "0084_asset_segments",
       "breakpoints": true
+    },
+    {
+      "idx": 85,
+      "version": "7",
+      "when": 1797970015583,
+      "tag": "0085_project_managed_oauth",
+      "breakpoints": true
     }
   ]
 }

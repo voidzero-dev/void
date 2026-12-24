@@ -456,6 +456,8 @@ type ProjectZeroTrustState = {
   project_id: string;
   desired_protected: boolean;
   effective_protected: boolean;
+  /** Missing on platforms without Managed OAuth support. */
+  managed_oauth?: boolean;
   state: 'public' | 'protected' | 'reconciling' | 'error';
   last_error: string | null;
   updated_at: string;
@@ -1265,6 +1267,30 @@ export class PlatformClient {
       'Failed to update project Zero Trust',
       { method: 'PUT', body: { protected: protectedProject }, permission: 'settings' },
     );
+  }
+  async setProjectZeroTrustManagedOAuth(
+    projectId: string,
+    enabled: boolean,
+  ): Promise<ProjectZeroTrustUpdateResponse> {
+    try {
+      return await this.json(
+        `${this.baseUrl}/projects/${projectId}/zero-trust/managed-oauth`,
+        'Failed to update project Managed OAuth',
+        { method: 'PUT', body: { enabled }, permission: 'settings' },
+      );
+    } catch (error) {
+      if (
+        error instanceof PlatformApiError &&
+        error.status === 404 &&
+        parsePlatformErrorBody(error.body) === null
+      ) {
+        throw new Error(
+          'project: This Void platform does not support Managed OAuth yet. Ask its administrator to upgrade with `void platform upgrade`.',
+          { cause: error },
+        );
+      }
+      throw error;
+    }
   }
 
   /** `tooOld`: what a platform without this route cannot do, for a 404 with no JSON body. */

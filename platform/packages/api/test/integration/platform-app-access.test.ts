@@ -30,7 +30,9 @@ import { configurePlatformZeroTrust } from '../../src/zero-trust/installation.ts
 import * as zeroTrustInstallation from '../../src/zero-trust/installation.ts';
 import {
   initializeNewProjectZeroTrust,
+  reconcileProjectZeroTrust,
   reconcileProjectZeroTrustDomains,
+  setProjectZeroTrustManagedOAuth,
   setProjectZeroTrustProtection,
 } from '../../src/zero-trust/project.ts';
 import { getProjectZeroTrustState } from '../../src/zero-trust/state.ts';
@@ -552,6 +554,38 @@ describe('installer app access handoff', () => {
     expect((await readZeroTrustConfigurationStrict(env.db))?.publicAccess).toBe(true);
   });
 
+  it('refuses Managed OAuth on a public project and keeps its custom-domain bypass', async () => {
+    const cf = accessApi();
+    await claim('public');
+    expect((await app.fetch(request(setup('public')), bindings('public'))).status).toBe(200);
+    const owner = await createTestUser(env.db, 'public-oauth-owner');
+    const project = await createTestProject(env.db, owner.id, 'public-oauth-app');
+    await initializeNewProjectZeroTrust(bindings('public'), env.db, project.id);
+    await env.db.insert(domains).values({
+      id: 'custom-oauth',
+      project_id: project.id,
+      hostname: 'oauth.example.test',
+      cf_hostname_id: 'cf-custom-oauth',
+      status: 'active',
+    });
+    await env.ROUTING.put(
+      'domain:oauth.example.test',
+      JSON.stringify({ worker: 'public-oauth-app', projectId: project.id }),
+    );
+    const bypass = await reconcileProjectZeroTrustDomains(bindings('public'), env.db, project.id);
+    await expect(
+      setProjectZeroTrustManagedOAuth(bindings('public'), env.db, project.id, true),
+    ).rejects.toThrow('Protect the project before turning on Managed OAuth.');
+    const again = await reconcileProjectZeroTrust(bindings('public'), env.db, project.id);
+    expect(again).toMatchObject({
+      managed_oauth: false,
+      protected_application_id: bypass?.protected_application_id,
+    });
+    expect(cf.applications.get(again.protected_application_id!)).toMatchObject({
+      domain: 'oauth.example.test',
+      policies: [{ decision: 'bypass', include: [{ everyone: {} }] }],
+    });
+  });
   it('needs no persistent Access token or provider writes for public apps without Default-Deny', async () => {
     const cf = accessApi();
     await claim('public');

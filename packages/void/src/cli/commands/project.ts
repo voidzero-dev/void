@@ -213,6 +213,19 @@ const zeroTrustCommand = refuseRepeatedOptions(
         options: projectJsonOptions,
         run: runProject,
       }),
+      'enable-oauth': defineCommand({
+        description: 'Let MCP and CLI clients sign in with OAuth',
+        summary:
+          'Turn on Cloudflare Access Managed OAuth so MCP servers and CLI clients can sign users in through Access. Only a protected project can turn it on.',
+        options: projectJsonOptions,
+        run: runProject,
+      }),
+      'disable-oauth': defineCommand({
+        description: 'Turn off Managed OAuth',
+        summary: 'Turn off Cloudflare Access Managed OAuth for the project.',
+        options: projectJsonOptions,
+        run: runProject,
+      }),
     },
   }),
 );

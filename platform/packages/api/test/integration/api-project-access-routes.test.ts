@@ -350,6 +350,7 @@ describe('project route membership capabilities', () => {
         project_id: project.id,
         desired_protected: true,
         effective_protected: true,
+        managed_oauth: false,
         state: 'protected',
         last_error: null,
         updated_at: expect.any(String),

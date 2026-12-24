@@ -293,6 +293,63 @@ describe('ZeroTrustCloudflareClient', () => {
     });
   });
 
+  describe('Managed OAuth', () => {
+    const spec = {
+      name: 'void-installation-protected-project',
+      destinations: ['project.apps.example.com'],
+      policies: reusablePolicyReferences(['policy-1']),
+    };
+    const lastBody = (fetcher: ReturnType<typeof applicationFixture>['fetcher']) =>
+      JSON.parse(
+        String(
+          fetcher.mock.calls
+            .filter(([, init]) => init?.method === 'PUT' || init?.method === 'POST')
+            .at(-1)?.[1]?.body,
+        ),
+      ) as Record<string, unknown>;
+
+    it('turns it on, reports a dashboard change as drift, and turns it off', async () => {
+      const { applications, client, fetcher } = applicationFixture();
+      const created = await client.ensureApplication({ ...spec, managedOAuth: true });
+      expect(lastBody(fetcher).oauth_configuration).toMatchObject({
+        enabled: true,
+        dynamic_client_registration: { allow_any_on_localhost: true },
+      });
+      applications.set(created.id, {
+        ...applications.get(created.id),
+        oauth_configuration: { enabled: false },
+      });
+      await expect(
+        client.inspectApplication(created, { ...spec, managedOAuth: true }),
+      ).resolves.toMatchObject({ drifted: true });
+
+      applications.set(created.id, {
+        ...applications.get(created.id),
+        oauth_configuration: { grant: { session_duration: '24h' } },
+      });
+      await client.ensureApplication({ ...spec, managedOAuth: false }, created);
+      expect(lastBody(fetcher).oauth_configuration).toEqual({ enabled: false });
+      await expect(
+        client.inspectApplication(created, { ...spec, managedOAuth: false }),
+      ).resolves.toMatchObject({ drifted: false });
+    });
+
+    it('leaves the setting alone on applications that do not manage it', async () => {
+      const { applications, client, fetcher } = applicationFixture();
+      const created = await client.ensureApplication(spec);
+      expect(lastBody(fetcher)).not.toHaveProperty('oauth_configuration');
+      applications.set(created.id, {
+        ...applications.get(created.id),
+        oauth_configuration: { enabled: true },
+      });
+      await expect(client.inspectApplication(created, spec)).resolves.toMatchObject({
+        drifted: false,
+      });
+      await client.ensureApplication(spec, created);
+      expect(applications.get(created.id)?.oauth_configuration).toEqual({ enabled: true });
+    });
+  });
+
   describe('public path override for /health', () => {
     const spec = {
       name: 'void-installation-project-zero-trust',

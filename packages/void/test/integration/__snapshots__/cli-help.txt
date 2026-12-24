@@ -4880,6 +4880,9 @@ https://void.cloud
 │  request (admin or owner)                                                    │
 │  reconcile                          Repair Cloudflare Access configuration   │
 │  drift                                                                       │
+│  enable-oauth                       Let MCP and CLI clients sign in with     │
+│  OAuth                                                                       │
+│  disable-oauth                      Turn off Managed OAuth                   │
 │                                                                              │
 │  Options                                                                     │
 │  --project <name>                   Project name override                    │
@@ -4971,6 +4974,37 @@ https://void.cloud
 │  --json                             Print machine-readable output  │
 │                                                                    │
 ╰────────────────────────────────────────────────────────────────────╯
+
+=== void help project zero-trust enable-oauth (exit 0)
+--- stdout
+╭─void project zero-trust enable-oauth─────────────────────────────────────────╮
+│                                                                              │
+│  Turn on Cloudflare Access Managed OAuth so MCP servers and CLI clients can  │
+│   sign users in through Access. Only a protected project can turn it on.     │
+│                                                                              │
+│  Usage                                                                       │
+│    void project zero-trust enable-oauth [--project <name>] [--json]          │
+│                                                                              │
+│  Options                                                                     │
+│  --project <name>                   Project name override                    │
+│  --json                             Print machine-readable output            │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+
+=== void help project zero-trust disable-oauth (exit 0)
+--- stdout
+╭─void project zero-trust disable-oauth──────────────────────────────────╮
+│                                                                        │
+│  Turn off Cloudflare Access Managed OAuth for the project.             │
+│                                                                        │
+│  Usage                                                                 │
+│    void project zero-trust disable-oauth [--project <name>] [--json]   │
+│                                                                        │
+│  Options                                                               │
+│  --project <name>                   Project name override              │
+│  --json                             Print machine-readable output      │
+│                                                                        │
+╰────────────────────────────────────────────────────────────────────────╯
 
 === void help project security (exit 0)
 --- stdout

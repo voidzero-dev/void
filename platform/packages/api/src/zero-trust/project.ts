@@ -1,8 +1,14 @@
+import { PLATFORM_HEALTH_HOSTNAME_LABEL } from '@void/platform';
 import type { Db } from '../db.ts';
 import { getProject } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { requireProjectCapability } from '../project-access.ts';
-import { installationAdminActor, userActor } from '../project-audit.ts';
+import {
+  installationAdminActor,
+  recordProjectAuditEvent,
+  SYSTEM_ACTOR,
+  userActor,
+} from '../project-audit.ts';
 import type { ProjectAuditActor } from '../project-audit.ts';
 import type { projectZeroTrust } from '../schema.ts';
 import { pokeSecurityScanScheduler } from '../security/enqueue.ts';
@@ -40,6 +46,7 @@ import {
   clientForConfiguration,
   getProjectZeroTrustState,
   initialProjectProtection,
+  MAX_MANAGED_OAUTH_CUSTOM_DOMAINS,
   projectApplicationReference,
   projectDestinations,
   projectZeroTrustAvailable,
@@ -74,6 +81,8 @@ type ProjectReconciliationOptions = {
   configuration?: ZeroTrustConfiguration;
   client?: ZeroTrustCloudflareClient;
   desiredProtection?: boolean;
+  /** Turn Access Managed OAuth on or off. It takes effect while the project is protected. */
+  managedOAuth?: boolean;
   routingBudget?: RoutingBudget;
   /** Recheck this user's `settings` capability under the project lock. */
   actorUserId?: string;
@@ -217,8 +226,36 @@ async function checkpointProjectReconciliation(
       desired,
       options?.verifiedDomainId,
     );
+    const wasManagedOAuth = existing?.managed_oauth ?? false;
+    if (options?.managedOAuth && !wasManagedOAuth) {
+      if (!desired) {
+        throw new ZeroTrustUnavailableError('Protect the project before turning on Managed OAuth.');
+      }
+      if (project.slug === PLATFORM_HEALTH_HOSTNAME_LABEL) {
+        throw new ZeroTrustUnavailableError(
+          'Managed OAuth is not available on the platform health hostname.',
+        );
+      }
+      if (destinations.custom.length > MAX_MANAGED_OAUTH_CUSTOM_DOMAINS) {
+        throw new ZeroTrustUnavailableError(
+          `Managed OAuth supports at most ${MAX_MANAGED_OAUTH_CUSTOM_DOMAINS} custom domains.`,
+        );
+      }
+    }
+    // Only protected projects keep it, so an approved public transition turns it off.
+    const managedOAuth = desired && (options?.managedOAuth ?? wasManagedOAuth);
+    const platformHostnames = managedOAuth ? [...destinations.platform].sort() : [];
+    const confirmedHostnames = [
+      ...(existing?.protected_application_platform_hostnames ?? []),
+    ].sort();
     const values: Partial<typeof projectZeroTrust.$inferInsert> = {
       desired_protected: desired,
+      managed_oauth: managedOAuth,
+      // The platform hostnames are about to change application. Committed before the Access
+      // write, so routing waits even if its response is lost.
+      ...(desired && platformHostnames.join() !== confirmedHostnames.join()
+        ? { protected_application_platform_pending: true }
+        : {}),
       status: 'reconciling',
       last_error: null,
       ...(existing?.desired_protected !== desired ? { routing_cursor: null } : {}),
@@ -227,26 +264,32 @@ async function checkpointProjectReconciliation(
       values.bypass_application_name = await applicationName(env, `public-${project.id}`);
     }
     if (
-      (desired || configuration.managePublicCustomDomains) &&
-      destinations.custom.length > 0 &&
+      ((desired && managedOAuth) ||
+        ((desired || configuration.managePublicCustomDomains) && destinations.custom.length > 0)) &&
       !existing?.protected_application_name
     ) {
       values.protected_application_name = await applicationName(env, `protected-${project.id}`);
     }
     const row = await putProjectState(lockedDb, projectId, values);
+    const actor = options?.requester
+      ? installationAdminActor(options.requester.userId)
+      : intent?.kind === 'bypass'
+        ? intent.actor
+        : options?.actorUserId
+          ? userActor(options.actorUserId, access?.role ?? null)
+          : null;
     // An asked-for change only: a first reconcile that applies the initial protection is not one.
     if (
       options?.desiredProtection !== undefined &&
       (existing?.desired_protected ?? false) !== options.desiredProtection
     ) {
-      await recordProtectionChange(lockedDb, {
+      await recordProtectionChange(lockedDb, { projectId, protectedNow: desired, actor });
+    }
+    if (managedOAuth !== wasManagedOAuth) {
+      await recordProjectAuditEvent(lockedDb, {
         projectId,
-        protectedNow: desired,
-        actor: options?.requester
-          ? installationAdminActor(options.requester.userId)
-          : options?.actorUserId
-            ? userActor(options.actorUserId, access?.role ?? null)
-            : null,
+        actor: actor ?? SYSTEM_ACTOR,
+        action: managedOAuth ? 'managed_oauth_on' : 'managed_oauth_off',
       });
     }
     // The request closes in the transaction that writes `desired_protected = false`.
@@ -280,6 +323,22 @@ async function reconcilePublicProjectLocked(
   if (!current.bypass_application_name) {
     throw new Error('The project public application checkpoint is missing.');
   }
+  if (
+    current.protected_application_platform_hostnames?.length ||
+    current.protected_application_platform_pending
+  ) {
+    // The bypass needs the platform hostnames the Managed OAuth application holds or may hold.
+    await client.deleteApplication(
+      current.protected_application_id,
+      current.protected_application_name,
+    );
+    await updateProjectState(lockedDb, project.id, {
+      protected_application_id: null,
+      protected_application_audience: null,
+      protected_application_platform_hostnames: null,
+      protected_application_platform_pending: false,
+    });
+  }
   const bypass = await client.ensureApplication(
     {
       name: current.bypass_application_name,
@@ -302,6 +361,7 @@ async function reconcilePublicProjectLocked(
         name: current.protected_application_name,
         destinations: customDestinations,
         policies: bypassPolicy('Void project is public'),
+        managedOAuth: false,
       },
       projectApplicationReference(current, 'protected'),
     );
@@ -329,6 +389,8 @@ async function reconcilePublicProjectLocked(
     protected_application_id: publicCustom?.id ?? null,
     protected_application_name: publicCustom?.name ?? null,
     protected_application_audience: publicCustom?.audience ?? null,
+    protected_application_platform_hostnames: null,
+    protected_application_platform_pending: false,
     last_error: null,
   });
 }
@@ -387,16 +449,31 @@ async function reconcileProjectZeroTrustLocked(
     }
 
     let protectedApplication: ManagedAccessApplication | null = null;
-    if (destinations.custom.length > 0) {
+    // Managed OAuth is set per Access application, so the project leaves the shared wildcard
+    // for an application of its own that also covers its platform hostnames.
+    const platformHostnames = row.managed_oauth ? destinations.platform : [];
+    if (
+      platformHostnames.length > 0 &&
+      (row.bypass_application_id || row.bypass_application_name)
+    ) {
+      // The bypass holds the platform hostnames; without it the shared application protects them.
+      await client.deleteApplication(row.bypass_application_id, row.bypass_application_name);
+      await updateProjectState(lockedDb, projectId, {
+        bypass_application_id: null,
+        bypass_application_name: null,
+      });
+    }
+    if (destinations.custom.length > 0 || platformHostnames.length > 0) {
       if (!row.protected_application_name) {
         throw new Error('The project protected application checkpoint is missing.');
       }
       protectedApplication = await client.ensureApplication(
         {
           name: row.protected_application_name,
-          destinations: destinations.custom,
+          destinations: [...platformHostnames, ...destinations.custom],
           allowedIdentityProviderIds: configuration.identityProviderIds,
           policies: reusablePolicyReferences(configuration.policyIds),
+          managedOAuth: row.managed_oauth,
         },
         projectApplicationReference(row, 'protected'),
       );
@@ -404,6 +481,10 @@ async function reconcileProjectZeroTrustLocked(
         protected_application_id: protectedApplication.id,
         protected_application_name: protectedApplication.name,
         protected_application_audience: protectedApplication.audience,
+        protected_application_platform_hostnames: platformHostnames.length
+          ? [...platformHostnames]
+          : null,
+        protected_application_platform_pending: false,
       });
     } else if (row.protected_application_id || row.protected_application_name) {
       await client.deleteApplication(row.protected_application_id, row.protected_application_name);
@@ -411,6 +492,8 @@ async function reconcileProjectZeroTrustLocked(
         protected_application_id: null,
         protected_application_name: null,
         protected_application_audience: null,
+        protected_application_platform_hostnames: null,
+        protected_application_platform_pending: false,
       });
     }
     if (
@@ -544,6 +627,19 @@ export async function setProjectZeroTrustProtection(
     actorUserId: options?.actorUserId,
     requester: options?.requester,
     ...(protectedProject ? {} : { gate: { kind: 'ask' as const } }),
+  });
+}
+
+export async function setProjectZeroTrustManagedOAuth(
+  env: ApiEnv['Bindings'],
+  db: Db,
+  projectId: string,
+  managedOAuth: boolean,
+  options?: Pick<ProjectReconciliationOptions, 'actorUserId'>,
+): Promise<ProjectZeroTrust> {
+  return reconcileProjectZeroTrust(env, db, projectId, {
+    managedOAuth,
+    actorUserId: options?.actorUserId,
   });
 }
 

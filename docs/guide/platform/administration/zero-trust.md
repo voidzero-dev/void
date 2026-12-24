@@ -74,6 +74,24 @@ Installation administrators can do the same from the project page in the adminis
 
 Deploys and rollbacks wait until a project's protection change is finished. If one is refused, run `void project zero-trust status` to see why; the owner or a project administrator can run `void project zero-trust reconcile` before you try again. A protected project can have up to 100 custom domains.
 
+### Managed OAuth {#managed-oauth}
+
+A browser can follow the Access login redirect, but an MCP client or CLI cannot. To let those clients sign in, the owner or a project administrator turns on Cloudflare Access [Managed OAuth](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/managed-oauth/):
+
+```sh
+void project zero-trust enable-oauth
+void project zero-trust disable-oauth
+```
+
+Only a protected project can turn it on. Making the project public turns it off once the change is approved, and protecting it again leaves it off. Both changes are recorded in the project's audit log.
+
+- The project gets its own Access application, with the platform's identity providers and policies, covering its `<slug>.<your domain>`, `workers.dev` testing URL and managed custom domains. It can have up to 98 custom domains, and the `void-platform-health` project cannot use it.
+- Clients on localhost or loopback redirect URIs can register. Their tokens last 15 minutes and refresh for 14 days.
+- A client without a token gets a 401 that starts the OAuth flow, instead of a sign-in page. Cloudflare Access answers `/.well-known/oauth-authorization-server` on these hostnames, so don't turn it on for an app that serves its own OAuth metadata.
+- The app receives the same identity headers, but `Void-Access-Audience` changes to the project application's AUD. Apps that use the [`cloudflareAccess()` plugin](/guide/auth#cloudflare-access) must set `audience` to it instead of the shared and custom domain AUDs.
+
+Deploys wait while the switch is in progress. Installation administrators have no separate command for it.
+
 ## Approve Public Projects
 
 With public approval set to `admin`, only installation administrators can make a protected project public. When a project owner or project administrator runs `void project zero-trust public`, Void saves a public request and the project stays protected. Use this on installations where anyone in your company can sign in and publish.
@@ -143,7 +161,7 @@ Protection applies to the whole hostname. There are no path exceptions. `/api/*`
 
 #### Webhooks and Other Non-Browser Clients
 
-Project protection requires a person’s identity. Webhooks, CI jobs, uptime checks, and unauthenticated `curl` calls receive the sign-in page or a 403.
+Project protection requires a person’s identity. Webhooks, CI jobs, uptime checks, and unauthenticated `curl` calls receive the sign-in page or a 403, or a 401 with [Managed OAuth](#managed-oauth).
 
 If a project must accept such requests:
 
@@ -197,12 +215,13 @@ An app that verifies `Cf-Access-Jwt-Assertion` itself receives the placeholder, 
 
 Void creates and owns these self-hosted applications in your Zero Trust organization:
 
-| Application                 | Covers                                                                    | Policy                                                                   | Exists                                                   |
-| --------------------------- | ------------------------------------------------------------------------- | ------------------------------------------------------------------------ | -------------------------------------------------------- |
-| Shared project application  | `*.<your domain>` and this installation's `workers.dev` testing URLs      | Your selected policies and identity providers                            | Once for protected-app configurations                    |
-| Public app management check | A reserved, unused dispatch check path                                    | Deny Everyone; verifies management permissions without opening hostnames | Once, instead of the shared wildcard in public-only mode |
-| Public exception            | One public project's `<slug>.<your domain>` and `workers.dev` testing URL | A Bypass policy for Everyone, named `Void project is public`             | One for each public project                              |
-| Custom domain application   | All managed custom domains of one project                                 | Company policies for protected projects; Bypass for public ones          | One for each project with managed custom domains         |
+| Application                 | Covers                                                                    | Policy                                                                   | Exists                                                                             |
+| --------------------------- | ------------------------------------------------------------------------- | ------------------------------------------------------------------------ | ---------------------------------------------------------------------------------- |
+| Shared project application  | `*.<your domain>` and this installation's `workers.dev` testing URLs      | Your selected policies and identity providers                            | Once for protected-app configurations                                              |
+| Public app management check | A reserved, unused dispatch check path                                    | Deny Everyone; verifies management permissions without opening hostnames | Once, instead of the shared wildcard in public-only mode                           |
+| Public exception            | One public project's `<slug>.<your domain>` and `workers.dev` testing URL | A Bypass policy for Everyone, named `Void project is public`             | One for each public project                                                        |
+| Custom domain application   | All managed custom domains of one project                                 | Company policies for protected projects; Bypass for public ones          | One for each project with managed custom domains                                   |
+| Managed OAuth application   | One protected project's hostnames, including its custom domains           | Your selected policies and identity providers, with Managed OAuth        | One for each project with Managed OAuth, in place of its custom domain application |
 
 Installations configured through the installer also manage public custom-domain
 rules. Their custom-domain application changes policy when a project switches
@@ -226,7 +245,7 @@ working after you disable project Zero Trust. Count these applications as well. 
 The number of applications Void needs is:
 
 ```text
-1 + public projects + projects with managed custom domains
+1 + public projects + projects with managed custom domains or Managed OAuth
 ```
 
 The first application is the shared company policy or the public-app management check. For example, 40 projects with 10 public projects and 5 projects with managed custom domains need 1 + 10 + 5 = 16 applications. Void can inspect up to 20,000 Access applications in the account.

@@ -118,13 +118,13 @@ async function readProjectZeroTrustRouting(
   if (!configuration.enabled || !configuration.wildcardApplication) {
     throw new ZeroTrustUnavailableError('Project Zero Trust is still being initialized.');
   }
-  if (!row.effective_protected) {
+  if (!row.effective_protected || row.protected_application_platform_pending) {
     throw new ZeroTrustUnavailableError('Project Zero Trust is still reconciling.');
   }
-  const protectedApplication = managedProtectedApplication(
-    row,
-    (await getDomainsByProjectId(db as Db, projectId)).map((domain) => domain.hostname),
-  );
+  const protectedApplication = managedProtectedApplication(row, [
+    ...(row.protected_application_platform_hostnames ?? []),
+    ...(await getDomainsByProjectId(db as Db, projectId)).map((domain) => domain.hostname),
+  ]);
   return routingProtection(configuration, protectedApplication);
 }
 

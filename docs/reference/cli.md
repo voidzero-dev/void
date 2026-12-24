@@ -2960,6 +2960,32 @@ void project zero-trust reconcile [--project <name>] [--json]
 | `--project <name>` | Project name override         |
 | `--json`           | Print machine-readable output |
 
+#### `void project zero-trust enable-oauth` {#void-project-zero-trust-enable-oauth}
+
+Turn on Cloudflare Access Managed OAuth so MCP servers and CLI clients can sign users in through Access. Only a protected project can turn it on.
+
+```
+void project zero-trust enable-oauth [--project <name>] [--json]
+```
+
+| Option             | Description                   |
+| ------------------ | ----------------------------- |
+| `--project <name>` | Project name override         |
+| `--json`           | Print machine-readable output |
+
+#### `void project zero-trust disable-oauth` {#void-project-zero-trust-disable-oauth}
+
+Turn off Cloudflare Access Managed OAuth for the project.
+
+```
+void project zero-trust disable-oauth [--project <name>] [--json]
+```
+
+| Option             | Description                   |
+| ------------------ | ----------------------------- |
+| `--project <name>` | Project name override         |
+| `--json`           | Print machine-readable output |
+
 #### `void project security status` {#void-project-security-status}
 
 Show urgent findings, policy, model, budget and last scan.
