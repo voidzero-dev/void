@@ -550,23 +550,27 @@ async function readRecentBuildFile(
 }
 
 /**
- * Serve a build file from the edge cache, or load and store it.
- *
- * Only `findBuildFile` results may enter: bytes from platform storage whose build manifest names
- * them immutable, never an app's response. That is what lets a request with credentials share an
- * entry. The key is apart from the uncredentialed asset cache, which also holds Worker responses.
- * Every request resolves routing first, so a suspended, deleted or newly protected project never
- * gets here.
+ * The edge cache key of a file that a build manifest marks immutable. Requests with credentials
+ * share these entries, so only two things may write one: the asset path below, once the routed
+ * deployment lists the file, and `throughBuildFileCache`. The uncredentialed asset cache has keys
+ * of its own, since it also holds what an app answered for a path that had no file.
  */
+function buildFileCacheKey(routing: RoutingEntry, url: URL): URL {
+  const key = new URL(url.pathname, url.origin);
+  // A host can move to another project; immutable entries must not carry over.
+  key.searchParams.set('_p', routing.projectId);
+  key.searchParams.set('_build', '1');
+  return key;
+}
+
+/** Serve another deployment's build file from the edge cache, or load and store it. */
 async function throughBuildFileCache(
   ctx: ExecutionContext,
   routing: RoutingEntry,
   url: URL,
   load: () => Promise<Response | null>,
 ): Promise<Response | null> {
-  const key = new URL(url.pathname, url.origin);
-  key.searchParams.set('_p', routing.projectId);
-  key.searchParams.set('_build', '1');
+  const key = buildFileCacheKey(routing, url);
   const cached = await applicationEdgeCache.match(new Request(key));
   if (cached && isCurrentStaticCacheResponse(cached)) {
     return cached;
@@ -1171,25 +1175,33 @@ const dispatcher = {
       }
       // A rule can map a stable URL such as /logo to a hashed file. The file never changes, but
       // the next deploy can point the URL at another one.
-      return meter(
-        originalUrlHeader && ruled.status === 200 ? clientRevalidateResponse(ruled) : ruled,
-        failureKind,
-      );
+      const response =
+        originalUrlHeader && ruled.status === 200 ? clientRevalidateResponse(ruled) : ruled;
+      return meter(answerIfNoneMatch(request, response), failureKind);
     };
-    // Someone signed in to the app gets the same build file as everyone else. Access has already
-    // let this request in, redirect rules have run, no app code asks to see the path first, and
-    // header rules apply below. The routed deployment must list the file before the cache is read.
-    if (hashedAssetRequest && !workerFirst && isSignedInAssetRequest(request)) {
-      const read = await findRoutedBuildFile();
-      const file =
-        read && (await throughBuildFileCache(ctx, routing, url, () => read().catch(() => null)));
-      if (file) {
-        return finalizeAsset(file);
+    // Someone signed in gets the same build file as everyone else, so ask for it as nobody in
+    // particular. Access has let this request in, redirect rules have run and no app code asks to
+    // see the path first. The routed deployment must list the file before the cache is read.
+    let assetRequest = workerRequest;
+    let sharesBuildFile = false;
+    if (
+      hashedAssetRequest &&
+      !workerFirst &&
+      // A conditional request also takes this way: it needs the whole file to compare its ETag.
+      (request.headers.has('If-None-Match') || !isSharedStaticCacheRequestEligible(request))
+    ) {
+      const anonymousRequest = withoutVisitor(workerRequest);
+      if (
+        isSharedStaticCacheRequestEligible(anonymousRequest) &&
+        (await findRoutedBuildFile()) !== null
+      ) {
+        assetRequest = anonymousRequest;
+        sharesBuildFile = true;
       }
     }
     // Edge-cache hashed static assets (immutable, content-addressed URLs)
     if (hashedAssetRequest && !workerFirst) {
-      if (isSharedStaticCacheRequestEligible(request)) {
+      if (sharesBuildFile || isSharedStaticCacheRequestEligible(request)) {
         // Cache key tracks the post-rewrite (hash-bearing) URL, not the
         // request URL: hashed entries are stored with a 1-year immutable
         // Cache-Control, so a redirect rule that maps a stable path like
@@ -1197,10 +1209,10 @@ const dispatcher = {
         // /logo — a future deploy that points /logo at a different hash
         // would keep serving the stale entry. Strip query: hashed
         // filenames are already content-addressed by their pathname.
-        const cacheUrl = new URL(url.toString());
-        cacheUrl.search = '';
-        // A host can move to another project; immutable entries must not carry over.
-        cacheUrl.searchParams.set('_p', routing.projectId);
+        const cacheUrl = buildFileCacheKey(routing, url);
+        if (!sharesBuildFile) {
+          cacheUrl.searchParams.delete('_build');
+        }
         const cacheKey = new Request(cacheUrl.toString());
 
         const cache = applicationEdgeCache;
@@ -1314,7 +1326,7 @@ const dispatcher = {
           const wfpAssetStartedAt = Date.now();
           let response = await within(
             dispatchDeadline(timeoutMs, 'static-asset', wfpAssetStartedAt),
-            (signal) => worker.fetch(workerRequest, { signal }),
+            (signal) => worker.fetch(assetRequest, { signal }),
           );
           // Safety net for CF asset dedupe poisoning (WC-4511). See
           // meta/design-docs/0066. Detection only triggers on the CF
@@ -2051,13 +2063,13 @@ const dispatcher = {
           return finalizeAsset(recent);
         }
       }
-      // A Range request skips both caches above. Cloudflare's asset layer answers it without the
+      // A Range request skips the asset cache above. Cloudflare's asset layer answers it without the
       // app, whose SDK would have marked a build file immutable.
       if (
         hashedAssetRequest &&
         !workerFirst &&
         !responseFailureKind &&
-        [200, 206].includes(response.status) &&
+        [200, 206, 304].includes(response.status) &&
         (await findRoutedBuildFile())
       ) {
         const asset = new Response(response.body, response);
@@ -2937,22 +2949,37 @@ function isSharedStaticCacheRequestEligible(request: Request): boolean {
   );
 }
 
-/**
- * Whether only the visitor's credentials keep a GET out of the shared static caches. Such a request
- * may still share a build file, see `throughBuildFileCache`.
- */
-function isSignedInAssetRequest(request: Request): boolean {
-  if (isSharedStaticCacheRequestEligible(request)) {
-    return false;
+/** Compression on the way to the browser makes an ETag weak, so compare without that mark. */
+function opaqueEtag(tag: string): string {
+  return tag.trim().replace(/^W\//, '');
+}
+
+/** A 304 when the visitor already has this file, by its `ETag`. */
+function answerIfNoneMatch(request: Request, response: Response): Response {
+  const etag = response.headers.get('ETag');
+  const known = request.headers.get('If-None-Match');
+  if (
+    response.status !== 200 ||
+    !etag ||
+    !known?.split(',').some((tag) => opaqueEtag(tag) === opaqueEtag(etag))
+  ) {
+    return response;
   }
+  const headers = new Headers(response.headers);
+  headers.delete('Content-Length');
+  return new Response(null, { status: 304, headers });
+}
+
+/** The same GET with only the headers that can change which bytes of a file answer it. */
+function withoutVisitor(request: Request): Request {
   const headers = new Headers();
-  for (const name of ['Accept', 'Range', 'X-VoidPages']) {
+  for (const name of ['Accept', 'Accept-Encoding', 'Range', 'X-VoidPages']) {
     const value = request.headers.get(name);
     if (value !== null) {
       headers.set(name, value);
     }
   }
-  return isSharedStaticCacheRequestEligible(new Request(request.url, { headers }));
+  return new Request(request.url, { headers });
 }
 
 /** Shared request-side eligibility for the deploy-versioned static cache. */

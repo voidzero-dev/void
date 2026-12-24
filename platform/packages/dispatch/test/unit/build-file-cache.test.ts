@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 import { projectAccessVerifier } from '../../src/access.ts';
 import type { Env } from '../../src/env.ts';
 import app from '../../src/index.ts';
+import { SHARED_CACHE_POLICY_HEADER, SHARED_CACHE_POLICY_VERSION } from '../../src/isr.ts';
+import { getContentType } from '../../src/static.ts';
 import {
   createMockExecutionContext as createCtx,
   waitForBackgroundTasks,
@@ -13,13 +15,14 @@ const REVALIDATE = 'public, max-age=0, must-revalidate';
 const SCRIPT = '/assets/app-abc123.js';
 const PUBLIC_FILE = '/assets/config.json';
 const PAGE = '/assets/frame.html';
+const CAPTIONS = '/assets/captions-abc123.vtt';
 const SIGNED_IN = { Cookie: 'session=1' };
 
 beforeEach(() => {
   edgeCacheStore.clear();
   vi.stubGlobal('caches', {
     default: {
-      match: async (req: Request) => edgeCacheStore.get(req.url)?.clone(),
+      match: vi.fn(async (req: Request) => edgeCacheStore.get(req.url)?.clone()),
       put: async (req: Request, res: Response) => {
         edgeCacheStore.set(req.url, res.clone());
       },
@@ -40,8 +43,9 @@ function createProject(overrides: Record<string, unknown> = {}) {
     [SCRIPT]: 'script from storage',
     [PUBLIC_FILE]: '{"public":true}',
     [PAGE]: '<!doctype html>',
+    [CAPTIONS]: 'WEBVTT',
     '/.vite/manifest.json': JSON.stringify({
-      main: { file: SCRIPT.slice(1), immutableFiles: [SCRIPT.slice(1)] },
+      main: { file: SCRIPT.slice(1), immutableFiles: [SCRIPT.slice(1), CAPTIONS.slice(1)] },
     }),
   };
   const live: Record<string, unknown> = {
@@ -52,18 +56,28 @@ function createProject(overrides: Record<string, unknown> = {}) {
     ssr: true,
     hashedAssetsPrefix: 'assets',
     assetManifestId: 'live',
-    assetConfig: { not_found_handling: 'none', run_worker_first: ['/**', '!/assets/*.js'] },
+    assetConfig: {
+      not_found_handling: 'none',
+      run_worker_first: ['/**', '!/assets/*.js', '!/assets/*.vtt'],
+    },
     ...overrides,
   };
   const state: { routing: Record<string, unknown> | null } = { routing: live };
   // The dispatch namespace: Cloudflare's asset layer or the app, whichever answers there.
-  const workerFetch = vi.fn(
-    async (request: Request) =>
-      new Response(files[new URL(request.url).pathname] ?? 'missing', {
-        status: Object.hasOwn(files, new URL(request.url).pathname) ? 200 : 404,
-        headers: { 'Cache-Control': REVALIDATE },
-      }),
-  );
+  const workerFetch = vi.fn(async (request: Request) => {
+    const path = new URL(request.url).pathname;
+    if (!Object.hasOwn(files, path)) {
+      return new Response('missing', { status: 404 });
+    }
+    const headers = {
+      'Cache-Control': REVALIDATE,
+      'Content-Type': path === CAPTIONS ? 'text/vtt; charset=utf-8' : getContentType(path),
+      ETag: '"asset-layer"',
+    };
+    return request.headers.get('If-None-Match') === headers.ETag
+      ? new Response(null, { status: 304, headers })
+      : new Response(files[path], { headers });
+  });
   const r2Get = vi.fn(async (key: string) => {
     const path = decodeURIComponent(key.slice(`assets/${projectId}/`.length));
     return Object.hasOwn(files, path)
@@ -112,6 +126,7 @@ describe('build files for signed-in requests', () => {
     expect(await first.text()).toBe('script from storage');
     expect(first.headers.get('Cache-Control')).toBe(IMMUTABLE);
     r2Get.mockClear();
+    workerFetch.mockClear();
 
     const second = await get(SCRIPT, headers);
     expect(await second.text()).toBe('script from storage');
@@ -133,6 +148,7 @@ describe('build files for signed-in requests', () => {
     const { get, state, workerFetch } = createProject();
     await get(SCRIPT, SIGNED_IN);
     expect(edgeCacheStore.size).toBe(1);
+    workerFetch.mockClear();
 
     // The next deploy adds middleware, so its build sends every path to the Worker.
     state.routing = { ...state.routing, assetConfig: { run_worker_first: ['/**'] } };
@@ -177,7 +193,7 @@ describe('build files for signed-in requests', () => {
   });
 
   it('keeps entries apart by project and host', async () => {
-    const { get, state, r2Get } = createProject();
+    const { get, state, r2Get, workerFetch } = createProject();
     await get(SCRIPT, SIGNED_IN);
     r2Get.mockClear();
 
@@ -187,9 +203,9 @@ describe('build files for signed-in requests', () => {
     expect(r2Get.mock.calls.flat().some((key) => key.startsWith('assets/proj-other/'))).toBe(true);
 
     state.routing = { ...state.routing, projectId: 'proj-build-files', assetManifestId: 'live' };
-    r2Get.mockClear();
+    workerFetch.mockClear();
     await get(SCRIPT, SIGNED_IN, 'alias.void.app');
-    expect(r2Get).toHaveBeenCalled();
+    expect(workerFetch).toHaveBeenCalledOnce();
   });
 
   it('applies redirect rules before the cache and header rules after it', async () => {
@@ -209,6 +225,66 @@ describe('build files for signed-in requests', () => {
       redirectRules: [{ source: SCRIPT, destination: '/moved', status: 302 }],
     };
     expect((await get(SCRIPT, SIGNED_IN)).status).toBe(302);
+  });
+});
+
+describe('signed-in requests keep what the asset layer does', () => {
+  it.each<Record<string, string>>([{}, SIGNED_IN])(
+    'answers a conditional request with 304 for %j',
+    async (headers) => {
+      const { get } = createProject();
+      const first = await get(SCRIPT, headers);
+      const etag = first.headers.get('ETag');
+      expect(etag).not.toBeNull();
+      for (let i = 0; i < 2; i++) {
+        const again = await get(SCRIPT, { ...headers, 'If-None-Match': `"other", W/${etag}` });
+        expect(again.status).toBe(304);
+        expect(await again.text()).toBe('');
+        expect(again.headers.get('Cache-Control')).toBe(IMMUTABLE);
+      }
+      const changed = await get(SCRIPT, { ...headers, 'If-None-Match': '"other"' });
+      expect(changed.status).toBe(200);
+      expect(await changed.text()).toBe('script from storage');
+    },
+  );
+
+  it('keeps the content type the platform uploaded', async () => {
+    const { get } = createProject();
+    for (let i = 0; i < 2; i++) {
+      const response = await get(CAPTIONS, SIGNED_IN);
+      expect(response.headers.get('Content-Type')).toContain('text/vtt');
+    }
+  });
+
+  it.each<Record<string, string>>([{}, SIGNED_IN])(
+    'serves the file when the edge cache fails with %j',
+    async (headers) => {
+      const { get } = createProject();
+      vi.mocked(caches.default.match).mockRejectedValue(new Error('cache unavailable'));
+      const response = await get(SCRIPT, headers);
+      expect(response.status).toBe(200);
+      expect(await response.text()).toBe('script from storage');
+    },
+  );
+
+  it('never shows the app who asked, or a visitor what the app answered', async () => {
+    const { get, workerFetch } = createProject();
+    // An earlier request for the same path reached the app, which answered it for everyone.
+    edgeCacheStore.set(
+      `https://app.void.app${SCRIPT}?_p=proj-build-files`,
+      new Response('from the app', {
+        headers: {
+          'Cache-Control': IMMUTABLE,
+          [SHARED_CACHE_POLICY_HEADER]: String(SHARED_CACHE_POLICY_VERSION),
+        },
+      }),
+    );
+    const response = await get(SCRIPT, { ...SIGNED_IN, Authorization: 'Bearer token' });
+    expect(await response.text()).toBe('script from storage');
+    for (const [request] of workerFetch.mock.calls) {
+      expect(request.headers.has('Cookie')).toBe(false);
+      expect(request.headers.has('Authorization')).toBe(false);
+    }
   });
 });
 
