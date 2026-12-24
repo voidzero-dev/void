@@ -276,6 +276,21 @@ function deployClient(project: Readonly<{ id: string }>, jwt: string) {
       }
       return done.deployment;
     },
+    /** Review the deletion of a Durable Object class, then confirm it. */
+    async deleteClass(className: string): Promise<Response> {
+      const send = (path: string, method: string) =>
+        app.fetch(
+          new Request(
+            `http://localhost/projects/${project.id}/durable-objects/${className}${path}`,
+            { method, headers: { Authorization: `Bearer ${jwt}` } },
+          ),
+          env,
+        );
+      const { confirmation } = await (
+        await send('/deletion', 'GET')
+      ).json<{ confirmation: string }>();
+      return send(`?confirmation=${confirmation}`, 'DELETE');
+    },
     async rollback(deploymentId: string): Promise<void> {
       const response = await post('/rollback', { deploymentId });
       expect(response.status, await response.clone().text()).toBe(200);
@@ -544,13 +559,7 @@ describe('asset segment collection', () => {
         // The free plan keeps one deployment besides the active one.
         await client.deploy(shared);
       } else {
-        const response = await app.fetch(
-          new Request(`http://localhost/projects/${project.id}/durable-objects/LobbyWs`, {
-            method: 'DELETE',
-            headers: { Authorization: `Bearer ${user.jwt}` },
-          }),
-          env,
-        );
+        const response = await client.deleteClass('LobbyWs');
         expect(await response.json()).toMatchObject({ retiredDeployments: [retired] });
         // Dispatch may still route to it, so all of it stays until the scheduled cleanup.
         expect(await left(retired)).toEqual(everything);
@@ -600,13 +609,7 @@ describe('asset segment collection', () => {
       const script = `user-${project.slug}-${retired}`;
       const bundle = `worker-bundles/${project.id}/${retired}/`;
       const index = deploymentAssetIndexKey(project.id, retired);
-      const response = await app.fetch(
-        new Request(`http://localhost/projects/${project.id}/durable-objects/LobbyWs`, {
-          method: 'DELETE',
-          headers: { Authorization: `Bearer ${user.jwt}` },
-        }),
-        env,
-      );
+      const response = await client.deleteClass('LobbyWs');
       expect(response.status).toBe(200);
       const runCleanup = async () => {
         await env.db.execute(sql`UPDATE project_cleanup_jobs SET next_attempt_at = now()`);

@@ -37,6 +37,7 @@ const PROJECT_ROUTE_CAPABILITIES: Record<string, PermissionKey | 'unchecked'> = 
   'GET /projects/:id/domains': 'read',
   'GET /projects/:id/domains/:domainId': 'read',
   'GET /projects/:id/durable-objects': 'read',
+  'GET /projects/:id/durable-objects/:className/deletion': 'delete-data',
   'GET /projects/:id/email/destinations': 'settings',
   'GET /projects/:id/email/domains': 'read',
   'GET /projects/:id/email/domains/:domain': 'read',

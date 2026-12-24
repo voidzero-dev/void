@@ -27,12 +27,13 @@ import { platformCloudflareApi } from '../cloudflare-client.ts';
 import { R2_CALLS_AWAITING_HEADERS } from '../concurrency.ts';
 import { DEFAULT_DISPATCH_NAMESPACE } from '../constants.ts';
 import { getDeployment, getProject, getProjectResources } from '../db.ts';
-import type { Db, DbOrTx, ProjectCleanupJobInput } from '../db.ts';
+import type { Db, DbOrTx } from '../db.ts';
 import { assertProjectNotDeleting } from '../deploy/guards.ts';
 import { projectObservability } from '../deploy/shared.ts';
 import type { ApiEnv } from '../env.ts';
 import { generateId } from '../id.ts';
 import type { InvocationBudget } from '../invocation-budget.ts';
+import { recordProjectAuditEvent, SYSTEM_ACTOR } from '../project-audit.ts';
 import {
   decryptPlatformCredential,
   deleteWorkerSecret,
@@ -1585,31 +1586,44 @@ function durableObjectDeletionTarget(projectId: string, worker: string): string 
 }
 
 /**
- * The job that deletes the storage of a class its project removed; `finishDurableObjectDeletion`
- * runs it. It has its own kind so an earlier platform release leaves it alone. That release would
- * run a `cf-resource` job without checking whether a deploy has since taken the storage back.
+ * Queue the deletion of a class's storage; `finishDurableObjectDeletion` runs it. Call it under
+ * the project lock. It replaces a job already queued for the class, which names either the same
+ * storage or storage that went when the class was created again.
+ *
+ * The job has its own kind so an earlier platform release leaves it alone. That release would run
+ * a `cf-resource` job without checking whether a deploy has since taken the storage back.
  */
-export function durableObjectDeletionJob(
+export async function queueDurableObjectDeletion(
+  tx: Db,
   projectId: string,
   resource: Pick<Resource, 'cf_id' | 'binding_name' | 'metadata'>,
-): ProjectCleanupJobInput {
-  return {
-    target: durableObjectDeletionTarget(projectId, resource.cf_id),
-    project_id: projectId,
-    kind: 'durable-object-storage',
-    payload: {
-      cfId: resource.cf_id,
-      className: resource.binding_name,
-      metadata: JSON.stringify(resource.metadata),
-    },
+): Promise<void> {
+  const payload = {
+    cfId: resource.cf_id,
+    className: resource.binding_name,
+    metadata: JSON.stringify(resource.metadata),
   };
+  await tx
+    .insert(projectCleanupJobs)
+    .values({
+      target: durableObjectDeletionTarget(projectId, resource.cf_id),
+      project_id: projectId,
+      kind: 'durable-object-storage',
+      payload,
+    })
+    .onConflictDoUpdate({
+      target: projectCleanupJobs.target,
+      set: { payload, attempts: 0, last_error: null, next_attempt_at: sql`now()` },
+    });
 }
 
 /**
  * Run the recorded deletion of a class's storage, if it is still unfinished. The command that
  * deleted the class, the hourly retry and a deploy that adds the class back all come here. The
  * project lock keeps a retry from deleting the storage a deploy just created under the same name.
- * A failure keeps the job.
+ *
+ * The job goes only once the storage is certainly gone, or belongs to the app again. A failure
+ * keeps it.
  */
 export async function finishDurableObjectDeletion(
   env: Env,
@@ -1626,24 +1640,47 @@ export async function finishDurableObjectDeletion(
     if (!job) {
       return;
     }
-    // A deploy records a class's namespace only after this has finished, so a class that has one
-    // was added back by an earlier platform release, which found the script and kept its data.
-    const adopted = (await getProjectResources(tx, projectId)).some(
+    const { className } = job.payload;
+    const metadata = JSON.parse(job.payload.metadata) as Record<string, unknown>;
+    // A deploy creates a class only after this has finished, so an earlier platform release
+    // deployed this one. It took the storage back, or made new storage after ours was gone.
+    const created = (await getProjectResources(tx, projectId)).find(
       (resource) =>
         resource.type === 'durable-object' &&
         resource.cf_id === worker &&
         isCreatedDurableObjectClass(resource),
     );
-    if (adopted) {
+    if (created) {
+      if (
+        metadata.namespaceId === undefined ||
+        metadata.namespaceId === created.metadata.namespaceId
+      ) {
+        await recordProjectAuditEvent(tx, {
+          projectId,
+          actor: SYSTEM_ACTOR,
+          action: 'durable_object_deletion_canceled',
+          details: { className },
+        });
+      }
+      return;
+    }
+    const held = (await readBindings(env, worker))?.find(
+      (binding) => binding.type === 'durable_object_namespace' && binding.class_name === className,
+    )?.namespace_id;
+    if (held !== undefined && metadata.namespaceId !== undefined && held !== metadata.namespaceId) {
+      // The script was created again, so the storage it held before went with the old one.
       return;
     }
     await deleteManagedDurableObject(env, projectId, {
       cf_id: worker,
-      binding_name: job.payload.className,
-      metadata: JSON.parse(job.payload.metadata) as Record<string, unknown>,
+      binding_name: className,
+      metadata,
     });
-    // A deploy that could still read the deleted script would bind its storage.
-    if ((await readBindingsUntil(env, worker, (bindings) => !bindings?.length))?.length) {
+    // An empty list is no proof: Cloudflare can hide the bindings of a Worker that is still there,
+    // and a deploy would bind its storage once they show again.
+    if (
+      (await readBindingsUntil(env, worker, (bindings) => bindings === undefined)) !== undefined
+    ) {
       throw new Error('Cloudflare is still deleting the Durable Object storage. Try again.');
     }
   });

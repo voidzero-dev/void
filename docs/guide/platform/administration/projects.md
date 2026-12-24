@@ -41,17 +41,18 @@ void platform project audit-log <project-id> --page 2
 
 The audit log stays after the project is deleted, so you can still find out who deleted it and what changed before. Each entry shows the slug the project had at the time and who acted: a user, a platform administrator, or Void itself, such as when previews expire.
 
-| Change                                                          | Recorded                                                            |
-| --------------------------------------------------------------- | ------------------------------------------------------------------- |
-| Invitations, joining, leaving, role changes and member removals | The member and, where it applies, the roles                         |
-| The project transferred to another owner                        | The new and the previous owner                                      |
-| A secret set or deleted                                         | The secret's name                                                   |
-| The database URL set                                            | That it changed                                                     |
-| An unused Durable Object class deleted                          | The class, and the deployments that can no longer be rolled back to |
-| [Zero Trust protection](./zero-trust.md) turned on or off       | Who changed it                                                      |
-| The project's monthly security scan cap changed                 | The old and new cap                                                 |
-| A request to make the project public, and its outcome           | The request and the state it reached                                |
-| The project deleted                                             | Who deleted it                                                      |
+| Change                                                                               | Recorded                                                            |
+| ------------------------------------------------------------------------------------ | ------------------------------------------------------------------- |
+| Invitations, joining, leaving, role changes and member removals                      | The member and, where it applies, the roles                         |
+| The project transferred to another owner                                             | The new and the previous owner                                      |
+| A secret set or deleted                                                              | The secret's name                                                   |
+| The database URL set                                                                 | That it changed                                                     |
+| An unused Durable Object class deleted                                               | The class, and the deployments that can no longer be rolled back to |
+| That deletion canceled, because an earlier platform release deployed the class again | The class                                                           |
+| [Zero Trust protection](./zero-trust.md) turned on or off                            | Who changed it                                                      |
+| The project's monthly security scan cap changed                                      | The old and new cap                                                 |
+| A request to make the project public, and its outcome                                | The request and the state it reached                                |
+| The project deleted                                                                  | Who deleted it                                                      |
 
 Secret values and database URLs are never recorded.
 

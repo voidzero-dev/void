@@ -1,11 +1,12 @@
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
+import type { SQL } from 'drizzle-orm';
 import { deleteDeploymentAssetIndex } from '../asset-segments/deployment-index.ts';
 import { deleteWorkerBundle } from '../assets.ts';
 import { deleteDispatchScript } from '../cf-api.ts';
 import { platformCloudflareApi } from '../cloudflare-client.ts';
 import { DEFAULT_DISPATCH_NAMESPACE } from '../constants.ts';
 import { getDeployment, getProject } from '../db.ts';
-import type { Db, ProjectCleanupJobInput } from '../db.ts';
+import type { Db, DbOrTx } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { createIsrStore } from '../isr-store.ts';
 import { getProjectDeploymentWorkerName } from '../naming.ts';
@@ -15,7 +16,7 @@ import {
   perDeployContainerApplicationName,
 } from '../provisioning/containers.ts';
 import { deleteSandboxController, isManagedSandbox } from '../provisioning/sandbox-controller.ts';
-import { deployments } from '../schema.ts';
+import { deployments, projectCleanupJobs } from '../schema.ts';
 import type { DeployManifest, Deployment, Project } from '../types.ts';
 import { clearIsrCache } from './cache.ts';
 
@@ -96,23 +97,19 @@ export async function removeRetiredDeployment(
 }
 
 /**
- * How long a deployment retired between deploys keeps its Worker. Dispatch caches routing for
- * 60 s, so requests can still reach a deployment that was just replaced.
+ * Stop retaining the deployments `condition` selects, and queue the removal of each. One
+ * statement does each step, because a project can retain every deployment it ever made. The
+ * removal waits: dispatch caches routing for 60 s, so requests can still reach a deployment that
+ * was just replaced. Until its job has run, no other cleanup removes the deployment's Worker.
  */
-const RETIRED_DEPLOYMENT_GRACE_MS = 5 * 60_000;
-
-/** The job that removes a deployment retired between deploys; the scheduled runner picks it up. */
-export function retiredDeploymentCleanupJob(
-  projectId: string,
-  deploymentId: string,
-): ProjectCleanupJobInput {
-  return {
-    target: `retired-deployment:${projectId}:${deploymentId}`,
-    project_id: projectId,
-    kind: 'retired-deployment',
-    payload: { deploymentId },
-    next_attempt_at: new Date(Date.now() + RETIRED_DEPLOYMENT_GRACE_MS).toISOString(),
-  };
+export async function retireDeployments(tx: DbOrTx, condition: SQL): Promise<void> {
+  await tx.execute(sql`
+    INSERT INTO ${projectCleanupJobs} (target, project_id, kind, payload, next_attempt_at)
+    SELECT 'retired-deployment:' || ${deployments.project_id} || ':' || ${deployments.id},
+      ${deployments.project_id}, 'retired-deployment',
+      jsonb_build_object('deploymentId', ${deployments.id}), now() + interval '5 minutes'
+    FROM ${deployments} WHERE ${condition}`);
+  await tx.update(deployments).set({ retained: false }).where(condition);
 }
 
 /**

@@ -23,6 +23,7 @@ const PROJECT_AUDIT_ACTIONS = [
   'database_url_set',
   // Data
   'durable_object_deleted',
+  'durable_object_deletion_canceled',
   // Security
   'cap_changed',
   'public_requested',
@@ -61,8 +62,9 @@ export type ProjectAuditDetails = Readonly<{
   /** For public-request events: the request and the state it moved to. */
   requestId?: string;
   requestState?: SecurityPublicRequestState;
-  /** For `durable_object_deleted`: the class, and the deployments that lost rollback with it. */
+  /** For `durable_object_deleted` and `durable_object_deletion_canceled`: the class. */
   className?: string;
+  /** For `durable_object_deleted`: the deployments that lost rollback with the class. */
   retiredDeployments?: ReadonlyArray<string>;
 }>;
 
