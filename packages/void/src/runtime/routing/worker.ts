@@ -1,4 +1,4 @@
-import { redirectToHttps, safeDecodePathname } from '@void/edge';
+import { redirectToHttps, safeDecodePathname, VoidHeader } from '@void/edge';
 import type { ExecutionContext } from 'hono';
 import { getPath } from 'hono/utils/url';
 import type { AppCallEntry, DevAppCallEntry } from '../app-call/entry.ts';
@@ -164,8 +164,9 @@ export function createAssetFallback(
       const page = new Request(asset.url, request);
       const answer = await runApp(page);
       const missed = answer.status === 404 && !intentionalNotFoundRequests.has(page);
-      const location =
-        [301, 302, 303, 307, 308].includes(answer.status) && answer.headers.get('location');
+      // Pages sends a redirect for its client as a 200 with the redirect's status in a header.
+      const status = Number(answer.headers.get(VoidHeader.PagesRedirect.name) ?? answer.status);
+      const location = [301, 302, 303, 307, 308].includes(status) && answer.headers.get('location');
       if (location) {
         const asked = new URL(url);
         const target = new URL(location, asset.url);

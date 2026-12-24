@@ -682,10 +682,15 @@ describe('static page at a redirected path', () => {
       return response;
     },
   };
-  const get = async (middleware: MiddlewareHandler, url: string): Promise<string> => {
-    const app = new Hono<{ Bindings: RuntimeEnvironment }>();
+  const get = async (
+    middleware: MiddlewareHandler,
+    url: string,
+    headers?: Record<string, string>,
+  ): Promise<string> => {
+    const app = new Hono();
+    app.use(createRoutingRuntime(app).contextMiddleware);
     app.use(middleware);
-    const response = await worker({ app })(new Request(url), { ASSETS }, context);
+    const response = await worker({ app })(new Request(url, { headers }), { ASSETS }, context);
     return `${response.status} ${response.headers.get('location') ?? (await response.text())}`;
   };
 
@@ -719,6 +724,10 @@ describe('static page at a redirected path', () => {
     const redirect: MiddlewareHandler = async (c, next) =>
       ['/admin', '/docs/'].includes(c.req.path) ? c.redirect(location) : next();
     expect(await get(redirect, `https://app.test${path}`)).toBe(expected);
+    // The Pages client gets the same redirect as a 200.
+    expect(
+      await get(redirect, `https://app.test${path}`, { 'X-VoidPages-Redirect': 'manual' }),
+    ).toBe(expected.replace('302', '200'));
   });
 
   it('keeps a response with a location that is not a redirect', async () => {
