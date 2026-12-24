@@ -134,6 +134,33 @@ export async function fetchStaticAsset(assets: AssetBinding, request: Request): 
     : assets.fetch(request);
 }
 
+// These describe the app's own 404 body, not the page that replaces it.
+const BODY_HEADERS = new Set([
+  'content-encoding',
+  'content-length',
+  'content-type',
+  'etag',
+  'last-modified',
+  'transfer-encoding',
+]);
+
+/** Sends an HTML page in place of the app's 404, with the headers that rules and middleware set. */
+function replaceNotFound(notFound: Response, page: Response): Response {
+  const response = new Response(page.body, page);
+  response.headers.set('Cache-Control', 'no-store');
+  for (const [name, value] of notFound.headers) {
+    if (name === 'set-cookie') {
+      // A cookie from `public/_headers` can be on the page already.
+      if (!page.headers.getSetCookie().includes(value)) {
+        response.headers.append(name, value);
+      }
+    } else if (!BODY_HEADERS.has(name)) {
+      response.headers.set(name, value);
+    }
+  }
+  return response;
+}
+
 /**
  * Look for a static file when the app has answered 404. The file can have another path than the asked
  * one. `runApp` runs the app, without this lookup, so that middleware for the file's path decides too.
@@ -191,8 +218,7 @@ export function createAssetFallback(
       const url = new URL('/index.html', request.url);
       const index = await env.ASSETS.fetch(new Request(url, { method: request.method }));
       if (index.status === 200) {
-        const res = new Response(index.body, { status: 200, headers: index.headers });
-        res.headers.set('Cache-Control', 'no-store');
+        const res = replaceNotFound(response, index);
         res.headers.set('Content-Type', 'text/html; charset=utf-8');
         return res;
       }
@@ -202,9 +228,7 @@ export function createAssetFallback(
       accept.includes('text/html') &&
       (asset.headers.get('content-type') ?? '').includes('text/html')
     ) {
-      const res = new Response(asset.body, asset);
-      res.headers.set('Cache-Control', 'no-store');
-      return res;
+      return replaceNotFound(response, asset);
     }
     return response;
   };

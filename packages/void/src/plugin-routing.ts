@@ -674,6 +674,14 @@ export function routingPlugin(
       authEnabled: compileOptions.auth !== null,
       liveEnabled: options.live !== undefined,
       notFound: options.routing?.notFound,
+      edgeRules: compileOptions.managedDispatch
+        ? undefined
+        : {
+            headerRules: compileOptions.headerRules,
+            redirectRules: compileOptions.redirectRules,
+            fallbackRules: compileOptions.fallbackRules,
+            alwaysUseHttps: options.routing?.alwaysUseHttps,
+          },
     });
   }
 
@@ -1498,8 +1506,8 @@ export function routingPlugin(
             return;
           }
           reloadFileRules();
-          // A rule under a directory whose source modules skip the Worker needs new
-          // asset routing, which only a restart applies.
+          // The first rule, and one under a directory whose source modules skip the
+          // Worker, need new asset routing, which only a restart applies.
           if (
             scan &&
             options.onDevAssetRoutingPolicyChange?.(resolveCurrentAssetRoutingPolicy()) === true

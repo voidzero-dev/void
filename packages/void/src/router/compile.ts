@@ -1441,7 +1441,8 @@ export interface WorkerEntryOptions {
    * Emit an SPA-style fallback in the asset-fallthrough path: when
    * `assetConfig.not_found_handling = "none"`, the worker returns
    * `/index.html` for HTML navigations after user routes have run. Pages
-   * and SSR apps leave this disabled so intentional 404s stay 404.
+   * and SSR apps leave this disabled so their 404s stay 404, unless they
+   * set `routing.notFound` to `single-page-application`.
    */
   serveSpaFallback?: boolean;
   /** Emit native email and authenticated receipt handlers. Requires `__emailHandler`. */
