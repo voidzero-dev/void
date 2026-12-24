@@ -226,8 +226,10 @@ export async function runFullDeploy(
   // Merge user/framework `_headers` / `_redirects` in the built client dir with
   // `void.config.ts` routing rules.
   const clientDir = join(distDir, 'client');
-  const { headerRules, redirectRules, fallbackRules, cacheControlPatterns } =
-    mergeAndLintRoutingRules(clientDir, voidConfig.routing);
+  const { headerRules, redirectRules, fallbackRules, cacheRules } = mergeAndLintRoutingRules(
+    clientDir,
+    voidConfig.routing,
+  );
 
   assertDeploySchemaDriftFree(root, dialect);
 
@@ -412,7 +414,7 @@ export async function runFullDeploy(
       patterns: appPathPatterns(routeScan, voidConfig.routing),
       hasUnscopedMiddleware: routeScan.middleware.some((file) => file.paths === undefined),
       authEnabled,
-      cacheControlPatterns,
+      cacheRules,
       answersMissingFiles: workerSpaFallback || (fallbackRules?.length ?? 0) > 0,
       publicFilesNeedWorker:
         hasMiddleware || (typeof siteRevalidate === 'number' && siteRevalidate > 0),

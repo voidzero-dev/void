@@ -390,7 +390,19 @@ export default {
     expect(skipsApp(path)).toBe(false);
   });
 
-  it('treats the immutable rule from the docs like the default it repeats', async () => {
+  it.each([
+    [
+      'the example in the docs',
+      `'/assets/*': ['Cache-Control: public, max-age=31536000, immutable'],
+      '/*': ['X-Frame-Options: DENY', 'X-Content-Type-Options: nosniff'],
+      '/*.html': ['Cache-Control: no-cache'],`,
+    ],
+    [
+      'no-cache for everything before it',
+      `'/*': ['Cache-Control: no-cache'],
+      '/assets/*': ['Cache-Control: public, max-age=31536000, immutable'],`,
+    ],
+  ])('treats an immutable rule like the default it repeats, with %s', async (_name, headers) => {
     const root = await createFilesApp('documented-rule-app', {
       'vite.config.ts':
         "import { voidPlugin } from 'void';\nexport default { plugins: [voidPlugin()] };",
@@ -398,7 +410,7 @@ export default {
   inference: { build: 'vp build' },
   routing: {
     notFound: 'none',
-    headers: { '/assets/*': ['Cache-Control: public, max-age=31536000, immutable'] },
+    headers: { ${headers} },
   },
 };`,
     });
