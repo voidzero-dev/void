@@ -629,7 +629,10 @@ export function createRoutingRuntime(
       ) {
         managedSpaNotFound.set(received, 'api');
       } else if (managedSpaRules && c.res.headers.has(VoidHeader.NoMatch.name)) {
-        if ((origin === 'miss' || origin === 'rewritten-miss') && canUseFallbackRules(received)) {
+        if (
+          (origin === 'miss' || origin === 'rewritten-miss') &&
+          canUseFallbackRules(received, getPath(received))
+        ) {
           managedSpaNotFound.set(received, managedSpaMiss(managedSpaRules, received, c));
         } else {
           // Middleware copied the header to its own response, or `c.rewrite()` led from an API or
@@ -957,18 +960,15 @@ function keepActionQuery(from: Request, to: Request, destinationSearch: string):
   }
 }
 
-/** Whether a `404` for this request may be marked for the fallback rules of a Void platform. */
-function canUseFallbackRules(request: Request): boolean {
-  const path = getPath(request);
+/** Whether a `404` for `path` may be marked for the fallback rules of a Void platform. */
+function canUseFallbackRules({ method }: Request, path: string): boolean {
   return (
-    (request.method === 'GET' || request.method === 'HEAD') &&
-    !isApiPath(path) &&
-    !/\/[^/]+\.[^/]+$/.test(path)
+    (method === 'GET' || method === 'HEAD') && !isApiPath(path) && !/\/[^/]+\.[^/]+$/.test(path)
   );
 }
 
 export function markNoMatch(request: Request, response: Response): Response {
-  if (response.status !== 404 || !canUseFallbackRules(request)) {
+  if (response.status !== 404 || !canUseFallbackRules(request, new URL(request.url).pathname)) {
     return response;
   }
   const headers = new Headers(response.headers);
