@@ -3,6 +3,7 @@ import type { Context, MiddlewareHandler } from 'hono';
 import { etag } from 'hono/etag';
 import { HTTPException } from 'hono/http-exception';
 import { matchedRoutes } from 'hono/route';
+import { appendTrailingSlash, trimTrailingSlash } from 'hono/trailing-slash';
 import { describe, expect, it, vi } from 'vite-plus/test';
 import { routeUrl } from 'void/routes';
 import { PAGES_PROTOCOL_VERSION } from '../../../edge/src/pages-protocol.ts';
@@ -48,6 +49,7 @@ import {
   createAssetFallback,
   createWorkerFetch,
   filterInternalBindings,
+  intentionalNotFoundRequests,
 } from '../../src/runtime/routing/worker.ts';
 import type { RuntimeEnvironment } from '../../src/runtime/routing/worker.ts';
 import type { StandardSchemaV1 } from '../../src/standard-schema.ts';
@@ -664,6 +666,88 @@ function worker(overrides: Partial<Parameters<typeof createWorkerFetch>[0]> = {}
     ...overrides,
   });
 }
+describe('static page at a redirected path', () => {
+  // Like Cloudflare's asset binding: a page has one URL, and other spellings of it redirect there.
+  const ASSETS = {
+    fetch: async (request: Request): Promise<Response> => {
+      const url = new URL(request.url);
+      const clean = url.pathname.replace(/^\/\/+/, '/').replace(/(?:\.html|\/)$/, '');
+      const path = { '/admin': '/admin', '/docs': '/docs/', '/login': '/login/' }[clean];
+      if (path === undefined) {
+        return new Response(null, { status: 404 });
+      }
+      const response = new Response(`page at ${path}`);
+      Object.defineProperty(response, 'redirected', { value: path !== url.pathname });
+      Object.defineProperty(response, 'url', { value: new URL(path + url.search, url).href });
+      return response;
+    },
+  };
+  const get = async (
+    middleware: MiddlewareHandler,
+    url: string,
+    headers?: Record<string, string>,
+  ): Promise<string> => {
+    const app = new Hono();
+    app.use(createRoutingRuntime(app).contextMiddleware);
+    app.use(middleware);
+    const response = await worker({ app })(new Request(url, { headers }), { ASSETS }, context);
+    return `${response.status} ${response.headers.get('location') ?? (await response.text())}`;
+  };
+
+  it.each(['/admin', '/admin/', '/admin.html', '/admin.html?a=1', '//admin'])(
+    'runs middleware for the page at %s',
+    async (path) => {
+      const seen: Array<string> = [];
+      const guard: MiddlewareHandler = async (c, next) => {
+        seen.push(c.req.path);
+        return c.req.path === '/admin' ? c.redirect('/login') : next();
+      };
+      expect(await get(guard, `https://app.test${path}`)).toBe('302 /login');
+      expect(seen.at(-1)).toBe('/admin');
+      expect(await get((_, next) => next(), `https://app.test${path}`)).toBe('200 page at /admin');
+    },
+  );
+
+  it('serves the page when middleware only redirects back', async () => {
+    expect(await get(trimTrailingSlash(), 'https://app.test/docs?a=1')).toBe('200 page at /docs/');
+    expect(await get(appendTrailingSlash(), 'https://app.test/admin/')).toBe('200 page at /admin');
+    const login: MiddlewareHandler = async (c, next) =>
+      c.req.path === '/login' ? next() : c.redirect(`/login?next=${encodeURIComponent(c.req.url)}`);
+    expect(await get(login, 'https://app.test/login')).toBe('200 page at /login/');
+  });
+
+  it.each([
+    ['/admin/', './', '302 https://app.test/'],
+    ['/docs', 'welcome', '302 https://app.test/docs/welcome'],
+    ['/admin/', 'admin/', '200 page at /admin'],
+  ])('resolves a relative redirect from the page: %s to %s', async (path, location, expected) => {
+    const redirect: MiddlewareHandler = async (c, next) =>
+      ['/admin', '/docs/'].includes(c.req.path) ? c.redirect(location) : next();
+    expect(await get(redirect, `https://app.test${path}`)).toBe(expected);
+    // The Pages client gets the same redirect as a 200.
+    expect(
+      await get(redirect, `https://app.test${path}`, { 'X-VoidPages-Redirect': 'manual' }),
+    ).toBe(expected.replace('302', '200'));
+  });
+
+  it('keeps a response with a location that is not a redirect', async () => {
+    const report: MiddlewareHandler = async (c, next) =>
+      c.req.path === '/admin' ? c.text('pending', 202, { Location: '/admin.html' }) : next();
+    expect(await get(report, 'https://app.test/admin.html')).toBe('202 /admin.html');
+  });
+
+  it('keeps an intentional 404 for the page', async () => {
+    const hide: MiddlewareHandler = async (c, next) => {
+      if (c.req.path !== '/admin') {
+        return next();
+      }
+      intentionalNotFoundRequests.add(c.req.raw);
+      return c.text('hidden', 404);
+    };
+    expect(await get(hide, 'https://app.test/admin.html')).toBe('404 hidden');
+  });
+});
+
 describe('Void header boundary', () => {
   const seen = (names: ReadonlyArray<string>) => {
     const app = new Hono<{ Bindings: RuntimeEnvironment }>();

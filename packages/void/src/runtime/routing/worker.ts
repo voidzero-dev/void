@@ -1,4 +1,4 @@
-import { redirectToHttps, safeDecodePathname } from '@void/edge';
+import { redirectToHttps, safeDecodePathname, VoidHeader } from '@void/edge';
 import type { ExecutionContext } from 'hono';
 import { getPath } from 'hono/utils/url';
 import type { AppCallEntry, DevAppCallEntry } from '../app-call/entry.ts';
@@ -161,11 +161,20 @@ function replaceNotFound(notFound: Response, page: Response): Response {
   return response;
 }
 
+/**
+ * Look for a static file when the app has answered 404. The file can have another path than the asked
+ * one. `runApp` runs the app, without this lookup, so that middleware for the file's path decides too.
+ */
 export function createAssetFallback(
   options: AssetFallbackOptions = {},
-): (request: Request, env: RuntimeEnvironment, response: Response) => Promise<Response> {
+): (
+  request: Request,
+  env: RuntimeEnvironment,
+  response: Response,
+  runApp?: (request: Request) => Response | Promise<Response>,
+) => Promise<Response> {
   const cachePolicy = createAssetCachePolicy(options.assetsDir);
-  return async (request, env, response) => {
+  return async (request, env, response, runApp) => {
     if (
       response.status !== 404 ||
       intentionalNotFoundRequests.has(request) ||
@@ -174,10 +183,33 @@ export function createAssetFallback(
     ) {
       return response;
     }
-    const asset = await fetchStaticAsset(
-      env.ASSETS,
-      new Request(request.url, { method: request.method, headers: request.headers }),
-    );
+    const { url, method, headers } = request;
+    const asset = await fetchStaticAsset(env.ASSETS, new Request(url, { method, headers }));
+    if (runApp && asset.redirected && asset.status !== 404) {
+      // The binding followed a redirect, for example from `/admin.html` to `/admin`, so middleware
+      // for that path decides too. A redirect back to the asked path would loop, so it doesn't count.
+      const page = new Request(asset.url, request);
+      const answer = await runApp(page);
+      const missed = answer.status === 404 && !intentionalNotFoundRequests.has(page);
+      // Pages sends a redirect for its client as a 200 with the redirect's status in a header.
+      const status = Number(answer.headers.get(VoidHeader.PagesRedirect.name) ?? answer.status);
+      const location = [301, 302, 303, 307, 308].includes(status) && answer.headers.get('location');
+      if (location) {
+        const asked = new URL(url);
+        const target = new URL(location, asset.url);
+        if (target.origin !== asked.origin || target.pathname !== asked.pathname) {
+          if (new URL(location, url).href === target.href) {
+            return answer;
+          }
+          // The browser would resolve this relative location against the asked path.
+          const redirect = new Response(answer.body, answer);
+          redirect.headers.set('Location', target.href);
+          return redirect;
+        }
+      } else if (!missed) {
+        return answer;
+      }
+    }
     if (asset.status !== 404) {
       return cachePolicy(request, env, asset);
     }
@@ -333,7 +365,9 @@ export function createWorkerFetch(
           }
           const userEnv = options.filterBindings(env);
           const render = async (req: Request): Promise<Response> =>
-            options.assets(req, env, await options.app.fetch(req, userEnv, ctx));
+            options.assets(req, env, await options.app.fetch(req, userEnv, ctx), (page) =>
+              options.app.fetch(page, userEnv, ctx),
+            );
           // An app call reaches only the routed app, whose route gate decides (record 0105).
           if (appCall?.incoming) {
             return render(request);
