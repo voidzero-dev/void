@@ -6,7 +6,6 @@ import { analyzeApplicationSync, getNativeWorkerSourceFiles } from './applicatio
 import type { ApplicationAnalysis } from './application-analysis.ts';
 import { applyBindingOverrides } from './application-features.ts';
 import {
-  edgeRulesNeedWorker,
   hasApiRoutes as routeScanHasApiRoutes,
   hasDocumentRoutes as routeScanHasDocumentRoutes,
   resolveAssetRoutingPolicy,
@@ -1250,7 +1249,7 @@ export function voidPlugin(options?: {
     const environmentWebsocketRoutes = websocketRoutes.filter((route) =>
       isRouteEnabledForEnvironment(route, routeEnvironment),
     );
-    const policy = resolveAssetRoutingPolicy({
+    return resolveAssetRoutingPolicy({
       isSsr: Boolean(ssrEntry),
       hasPages,
       hasApiRoutes:
@@ -1263,30 +1262,13 @@ export function voidPlugin(options?: {
       authEnabled,
       liveEnabled: shouldEmitLive() && liveConfig !== undefined,
       notFound: config.routing?.notFound,
+      edgeRules: managedCloudflareBuild
+        ? undefined
+        : {
+            ...mergeRoutingRules({ dir: assetRoutingPublicDir, routing: config.routing }),
+            alwaysUseHttps: config.routing?.alwaysUseHttps,
+          },
     });
-    const rules = mergeRoutingRules({ dir: assetRoutingPublicDir, routing: config.routing });
-    const nativeOwnsEdgeRouting =
-      !managedCloudflareBuild &&
-      edgeRulesNeedWorker({ ...rules, alwaysUseHttps: config.routing?.alwaysUseHttps });
-    if (nativeOwnsEdgeRouting) {
-      // Cloudflare otherwise serves an existing asset before the generated
-      // Worker can apply redirects or response headers. Native builds own the
-      // rule pipeline, so send every path through the Worker first. Managed
-      // builds keep their inferred policy because dispatch owns these rules.
-      policy.assetConfig.run_worker_first = ['/**'];
-      // A SPA asset binding resolves its shell before the Worker can observe
-      // an asset miss. Disable that platform fallback when native fallback
-      // rules exist, then restore the SPA shell in serveWithAssets after the
-      // ordered user fallbacks have had their chance.
-      if (
-        rules.fallbackRules?.length &&
-        policy.assetConfig.not_found_handling === 'single-page-application'
-      ) {
-        policy.assetConfig.not_found_handling = 'none';
-        policy.workerSpaFallback = true;
-      }
-    }
-    return policy;
   }
 
   // Provisional: `routeEnvironment` is still its `prod` default here, because no
