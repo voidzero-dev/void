@@ -85,7 +85,7 @@ Void platforms do the same for apps with Void routing. One rule covers each file
 - Every file in `build.assetsDir`, when a page, a route or middleware `paths` can match a path in that directory. A catch-all page such as `pages/[...slug].tsx` does.
 - Files copied from `public/` into `build.assetsDir`. Keep them in another directory, such as `public/images/`. A script there also makes each hashed script need a rule of its own, and so does a [fallback rule](./rewrites).
 
-This needs a deploy with a build. `void deploy --skip-build` and platforms older than the CLI keep sending these files through your app.
+This needs a deploy that runs the build. `void deploy --skip-build`, [`prepareDeployArtifact`](/reference/api/deploy) and a platform that hasn't been upgraded keep sending these files through your app.
 
 SPAs serve `index.html` for unmatched HTML navigation so client-side routing works. For a static site with a `404.html` page, set [`routing.notFound`](../../reference/config.md#routing-notfound):
 

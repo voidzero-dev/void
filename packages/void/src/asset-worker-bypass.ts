@@ -255,12 +255,16 @@ export function resolvePlatformAssetBypass(facts: PlatformAssetBypassFacts): Arr
       );
     }
   }
-  // The router treats every file below this directory as fingerprinted.
-  const hashedPrefix = assetsDir === null ? null : assetsDir.split('/')[0] + '/';
+  // The router treats every file below the deploy's `hashedAssetsPrefix` as fingerprinted: the
+  // first directory of `assetsDir`, or `assets` when the build has no file there.
+  const hashedPrefixes = [
+    'assets/',
+    ...(assetsDir === null ? [] : [assetsDir.split('/')[0] + '/']),
+  ];
   for (const file of facts.publicFiles) {
     if (
       isBypassablePublicFile(file, patterns) &&
-      (hashedPrefix === null || !file.startsWith(hashedPrefix))
+      !hashedPrefixes.some((prefix) => file.startsWith(prefix))
     ) {
       rules.add('!/' + file);
     }
