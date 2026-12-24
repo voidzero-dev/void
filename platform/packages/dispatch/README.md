@@ -178,9 +178,13 @@ API reports `buildFiles` in `/capabilities`, since an older router marks a rewri
 
 ### Build files
 
-A build file is one that a deployment's `.vite/manifest.json` lists in `immutableFiles`. It has an
-edge cache entry of its own, keyed by host, path and project. The other hashed asset entries can
-hold what an app answered for a path without a file, so these are kept apart. Dispatch uses them for:
+A build file is one that a deployment's `.vite/manifest.json` lists in `immutableFiles`. It has edge
+cache entries of its own, keyed by host, path, project and the routed deployment, or `recent` for a
+file of another deployment. A deployment whose cutover fails takes its entries along. The shared
+hashed asset entries of static, SPA and framework apps span deployments, and can hold what an app
+answered for a path without a file. Dispatch uses build file entries for:
+
+- **Every request** for a file that a rule excludes from a worker-first app.
 
 - **A signed-in request** (`Cookie`, `Authorization` or an Access identity) on a path that is not
   worker-first, once the routed deployment lists the file. The Access check, suspension and
@@ -191,7 +195,10 @@ hold what an app answered for a path without a file, so these are kept apart. Di
 - **A file from another recent deployment**, except one whose cutover is still in progress. On a worker-first path the app's Worker still runs
   and marks the miss each time, and the response stays private. Only the lookup is saved.
 
-A failed edge cache lookup counts as a miss everywhere.
+Dispatch gives a build file one policy for `GET`, `HEAD`, partial and `304` answers: immutable at its
+own URL, revalidated at a URL that a rule rewrites to it, and the app's own when a header rule sets
+`Cache-Control`. A failed edge cache lookup counts as a miss everywhere. The lookup in other
+deployments has its own time budget, so with `DISPATCH_TIMEOUT_MS` the app's fallback still runs.
 
 Not cached:
 

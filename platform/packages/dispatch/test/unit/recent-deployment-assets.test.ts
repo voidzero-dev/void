@@ -256,6 +256,61 @@ describe('hashed assets of another recent deployment', () => {
     },
   );
 
+  it('forgets for visitors too what a failed Pages deployment served while routed', async () => {
+    const pages = (id: string) => ({
+      ...workerRouting(id),
+      type: 'void',
+      ssr: true,
+      assetConfig: { run_worker_first: ['/**', '!/assets/*.js'] },
+    });
+    const routed = createEnv({
+      routing: pages('new'),
+      workerResponse: () => new Response('new asset'),
+    });
+    expect((await get(routed.env, NEW_ASSET)).status).toBe(200);
+
+    const restored = createEnv({ routing: pages('old'), recentDeployments: ['old'] });
+    expect((await get(restored.env, NEW_ASSET)).status).toBe(404);
+  });
+
+  it('applies a Cache-Control rule to a signed-in visitor for a recovered file', async () => {
+    const headerRules = [{ pattern: '/assets/*', headers: [['Cache-Control', 'no-store']] }];
+    for (const routing of [workerRouting('new'), staticRouting('new')]) {
+      const { env } = createEnv({ routing: { ...routing, headerRules } });
+      const response = await get(env, OLD_ASSET, { Cookie: 'session=1' });
+      expect(await response.text()).toBe('old asset');
+      expect(response.headers.get('Cache-Control')).toBe('no-store');
+    }
+  });
+
+  it('still runs a fallback rule after a lookup that used the whole dispatch timeout', async () => {
+    vi.useFakeTimers();
+    try {
+      const { env, r2Get, workerFetch } = createEnv({
+        routing: {
+          ...workerRouting('new'),
+          type: 'framework',
+          fallbackRules: [{ source: '/*', destination: '/index.html', status: 200 }],
+        },
+      });
+      workerFetch.mockImplementation(async (request: Request) =>
+        new URL(request.url).pathname === '/index.html'
+          ? new Response(SHELL, { headers: { 'Content-Type': 'text/html' } })
+          : new Response('missing', { status: 404 }),
+      );
+      r2Get.mockReturnValue(new Promise<never>(() => {}));
+      const pending = get({ ...env, DISPATCH_TIMEOUT_MS: '3000' }, OLD_ASSET, {
+        Cookie: 'session=1',
+      });
+      await vi.advanceTimersByTimeAsync(10_000);
+      const response = await pending;
+      expect(response.status).toBe(200);
+      expect(await response.text()).toBe(SHELL);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('caches the recovered asset so the next request reads no storage', async () => {
     const { env, workerFetch, r2Get } = createEnv({ routing: workerRouting('new') });
     await get(env, OLD_ASSET);
