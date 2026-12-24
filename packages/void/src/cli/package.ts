@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { closeSync, existsSync, openSync, readFileSync, readSync, readdirSync } from 'node:fs';
+import { Blake3 } from '@lukeed/blake3';
 import {
   APP_CALLS_MANIFEST_VERSION,
   FLAGS_MANIFEST_VERSION,
@@ -8,7 +9,6 @@ import {
   STORAGE_MANIFEST_VERSION,
 } from '@void/deploy-core';
 import type { AppCallGate, StorageConfig, WorkflowDefinition } from '@void/deploy-core';
-import { hash as blake3hash, createHasher } from 'blake3-jit';
 import { extname, join, relative } from 'pathslash';
 import { needsApplicationDatabase } from '../application-features.ts';
 import type { NotFoundHandling } from '../config.ts';
@@ -162,11 +162,11 @@ async function tickProgress(
  * first 32 hex chars. Matches Wrangler's hashFile algorithm exactly.
  * Must match the API's computeAssetHash algorithm exactly.
  */
-export function computeAssetHash(content: Buffer, filePath: string): string {
+export function computeAssetHash(content: Buffer, filePath: string, blake3: Blake3): string {
   const base64 = content.toString('base64');
   const ext = extname(filePath).slice(1);
   const input = textEncoder.encode(base64 + ext);
-  return Buffer.from(blake3hash(input)).toString('hex').slice(0, 32);
+  return Buffer.from(blake3.hash(input, 16)).toString('hex');
 }
 
 /** What `hashAssetFile` learns about one asset file. */
@@ -174,25 +174,25 @@ export type AssetFileDigest = { blake3: string; md5: string; size: number };
 
 /**
  * Bytes `hashAssetFile` reads at once. A multiple of 3, so a full chunk encodes to base64 with no
- * padding and the pieces concatenate to the base64 of the whole file.
+ * padding and the pieces concatenate to the base64 of the whole file. Small enough that the chunk
+ * and its base64 stay in the CPU cache.
  */
-const ASSET_HASH_CHUNK_BYTES = 3 * 512 * 1024;
+const ASSET_HASH_CHUNK_BYTES = 48 * 1024;
 
 /** Reused across files: hashing is synchronous, so only one file uses it at a time. */
 let assetHashChunk: Buffer | undefined;
 
 /**
  * `computeAssetHash`, plus the MD5 and size, of the file at `filePath`, read in chunks so a large
- * build is never held in memory. A file that fits in one chunk, as most assets do, is hashed in
- * one call: a streaming BLAKE3 hasher costs about 50 times more to set up than the hash itself.
+ * build is never held in memory.
  *
  * The MD5 is only an upload-integrity check: R2 enforces the signed `Content-MD5` on each PUT, and
  * BLAKE3 stays the content key, so a collision could only affect the attacker's own project.
  */
-export function hashAssetFile(filePath: string): AssetFileDigest {
+export function hashAssetFile(filePath: string, blake3: Blake3): AssetFileDigest {
   const chunk = (assetHashChunk ??= Buffer.allocUnsafe(ASSET_HASH_CHUNK_BYTES));
   const md5 = createHash('md5');
-  let blake3: ReturnType<typeof createHasher> | undefined;
+  const hasher = blake3.hasher();
   let size = 0;
   let filled = 0;
   const fd = openSync(filePath, 'r');
@@ -206,8 +206,7 @@ export function hashAssetFile(filePath: string): AssetFileDigest {
       size += read;
       filled += read;
       if (filled === chunk.length) {
-        blake3 ??= createHasher();
-        blake3.update(textEncoder.encode(chunk.toString('base64')));
+        hasher.update(textEncoder.encode(chunk.toString('base64')));
         filled = 0;
       }
     }
@@ -215,9 +214,8 @@ export function hashAssetFile(filePath: string): AssetFileDigest {
     closeSync(fd);
   }
   const rest = textEncoder.encode(chunk.toString('base64', 0, filled) + extname(filePath).slice(1));
-  const digest = blake3 ? blake3.update(rest).finalize() : blake3hash(rest);
   return {
-    blake3: Buffer.from(digest).toString('hex').slice(0, 32),
+    blake3: Buffer.from(hasher.update(rest).finish(16)).toString('hex'),
     md5: md5.digest('hex'),
     size,
   };
@@ -280,6 +278,7 @@ export async function collectAndHashAssets(
       opts.ignorePatterns,
     );
     const files = collectAssetFiles(dir, isIgnored);
+    const hasher = await Blake3.init();
     let processed = 0;
     for (const filePath of files) {
       processed++;
@@ -287,7 +286,7 @@ export async function collectAndHashAssets(
       // `collectAssetFiles` already skipped ignored paths.
       const relativePath = '/' + relative(dir, filePath);
       checkWorkerJsAsset(relativePath, assetsIgnoreFilePresent);
-      const { blake3, md5, size } = hashAssetFile(filePath);
+      const { blake3, md5, size } = hashAssetFile(filePath, hasher);
       assetManifest[relativePath] = {
         blake3,
         md5,

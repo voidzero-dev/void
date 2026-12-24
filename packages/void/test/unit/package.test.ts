@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { mkdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { Blake3 } from '@lukeed/blake3';
 import { validateManifestShape } from '@void/deploy-core';
 import { toSlash } from 'pathslash';
 import { afterEach, beforeEach, describe, expect, it } from 'vite-plus/test';
@@ -20,6 +21,7 @@ import {
 } from '../../src/cli/package.ts';
 import type { InferredBindings } from '../../src/inference/walk.ts';
 
+const blake3 = await Blake3.init();
 const TMP = await packageFixturePath(import.meta.dirname, '.tmp-package-test');
 
 function makeBindings(overrides: Partial<InferredBindings> = {}): InferredBindings {
@@ -509,8 +511,8 @@ describe('collectAndHashAssets', () => {
     expect(assetPaths.size).toBe(2);
   });
 
-  // The hasher reads 1.5 MiB at a time and streams only files larger than that.
-  const chunk = 3 * 512 * 1024;
+  // The hasher reads 48 KiB at a time.
+  const chunk = 48 * 1024;
   it.each([0, 1, 2, 3, 4, chunk - 1, chunk, chunk + 1, chunk + 2, 2 * chunk + 1])(
     'streams a %d-byte file to the same hash as computeAssetHash',
     async (size) => {
@@ -518,8 +520,8 @@ describe('collectAndHashAssets', () => {
       const file = join(TMP, 'asset.woff2');
       await writeFile(file, bytes);
 
-      expect(hashAssetFile(file)).toEqual({
-        blake3: computeAssetHash(bytes, file),
+      expect(hashAssetFile(file, blake3)).toEqual({
+        blake3: computeAssetHash(bytes, file, blake3),
         md5: createHash('md5').update(bytes).digest('hex'),
         size,
       });
@@ -540,7 +542,7 @@ describe('collectAndHashAssets', () => {
   });
 
   it("matches Wrangler's hashFile BLAKE3 recipe", () => {
-    expect(computeAssetHash(Buffer.from('const x = 1;\n'), 'foo.js')).toBe(
+    expect(computeAssetHash(Buffer.from('const x = 1;\n'), 'foo.js', blake3)).toBe(
       '3725f96aa779d1959d5942b1b4e04567',
     );
   });

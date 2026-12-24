@@ -8,9 +8,8 @@ import {
   writeContainerConfig,
 } from '@cloudflare/build-output-utils';
 import { BuildOutputContainerConfigSchema } from '@cloudflare/config';
-import { cloudflareAssetHash } from '@void/deploy-cloudflare/api';
+import { Blake3 } from '@lukeed/blake3';
 import type { CloudflareApiRetryPolicy } from '@void/deploy-cloudflare/api';
-import { createHasher } from 'blake3-jit';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { prepareCfStaticBuildOutput } from '../../src/cli/cf-build-output.ts';
 import type { CfBuildOutput } from '../../src/cli/cf-build-output.ts';
@@ -25,6 +24,7 @@ import {
 } from '../../src/cli/cloudflare-worker-upload.ts';
 import { Buffer } from '../../src/cli/node-buffer.ts';
 import { log } from '../../src/cli/output.ts';
+import { computeAssetHash } from '../../src/cli/package.ts';
 import { expectSameJson, output, roots } from '../helpers/cf-version-fixture.ts';
 import { cloudflareApiFailure, fakeCloudflareApi } from '../helpers/cloudflare-api-fake.ts';
 import type { FakeCloudflareRequest } from '../helpers/cloudflare-api-fake.ts';
@@ -357,7 +357,7 @@ describe('uploads', () => {
       const manifest = (session!.json as { manifest: Record<string, { hash: string }> }).manifest;
       const html = Buffer.from('<h1>Public</h1>');
       expect(manifest['/index.html']).toEqual({
-        hash: cloudflareAssetHash(html, '.html', createHasher),
+        hash: computeAssetHash(html, 'index.html', await Blake3.init()),
         size: html.byteLength,
       });
       expect(Object.keys(manifest).sort()).toEqual([

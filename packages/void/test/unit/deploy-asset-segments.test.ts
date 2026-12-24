@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Blake3 } from '@lukeed/blake3';
 import { ASSET_SEGMENT_MAX_ASSETS, ASSET_SEGMENT_TARGET_BYTES } from '@void/deploy-core';
 import { afterEach, beforeEach, describe, expect, it } from 'vite-plus/test';
 import { planAssetSegments, readAssetFile } from '../../src/cli/asset-upload.ts';
@@ -9,6 +10,7 @@ import { Buffer } from '../../src/cli/node-buffer.ts';
 import { hashAssetFile } from '../../src/cli/package.ts';
 
 const MiB = 1024 * 1024;
+const blake3 = await Blake3.init();
 
 function asset(path: string, size: number): NeededAsset {
   return { path, filePath: `/build${path}`, blake3: `hash-${path}`, md5: '', size };
@@ -93,7 +95,7 @@ describe('readAssetFile', () => {
   function hashed(name: string, contents: string): NeededAsset {
     const filePath = join(dir, name);
     writeFileSync(filePath, contents);
-    return { path: `/${name}`, filePath, ...hashAssetFile(filePath) };
+    return { path: `/${name}`, filePath, ...hashAssetFile(filePath, blake3) };
   }
 
   it('reads the bytes that were hashed', async () => {

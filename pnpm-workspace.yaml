@@ -134,6 +134,7 @@ catalog:
   '@vitejs/plugin-vue': ^6.1.2
   better-sqlite3: ^13.2.0
   blake3-jit: ^1.1.1
+  '@lukeed/blake3': ^0.1.0
 
 catalogs:
   angular:

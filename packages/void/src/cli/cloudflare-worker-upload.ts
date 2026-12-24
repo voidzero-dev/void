@@ -21,6 +21,7 @@ import {
 } from '@cloudflare/build-output-utils';
 import { convertToWranglerConfig } from '@cloudflare/config';
 import type { ParsedBuildOutputWorkerConfig } from '@cloudflare/config';
+import { Blake3 } from '@lukeed/blake3';
 import type { CloudflareVersionActivationOptions } from '@void/deploy-cloudflare';
 import {
   CLOUDFLARE_UNKNOWN_ASSET_TYPE,
@@ -36,6 +37,7 @@ import {
 import type {
   CloudflareApi,
   CloudflareAssetManifest,
+  CloudflareBlake3,
   CloudflareUnsafeWorkerBinding,
   CloudflareWorkerBinding,
   CloudflareWorkerContainer,
@@ -44,7 +46,6 @@ import type {
   CloudflareWorkerScript,
 } from '@void/deploy-cloudflare/api';
 import { deadline, sleep } from '@void/deploy-core/async';
-import { createHasher } from 'blake3-jit';
 import mime from 'mime';
 import { extname, join, relative, toSlash } from 'pathslash';
 import { cloudflareAssetIgnore } from '../shared/cloudflare-asset-ignore.ts';
@@ -833,6 +834,14 @@ export async function uploadBuildOutputAssets(
   if (!output.assetsDirectory) {
     return undefined;
   }
+  const blake3 = await Blake3.init();
+  const createHasher: CloudflareBlake3 = () => {
+    const hasher = blake3.hasher();
+    return {
+      update: (input) => void hasher.update(input),
+      finalize: () => hasher.finish(),
+    };
+  };
   const directory = getWorkerAssetsDir(output.directory);
   const manifest: Record<string, { hash: string; size: number }> = {};
   const paths = new Map<string, string>();
