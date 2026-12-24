@@ -383,7 +383,8 @@ type UnmatchedAnswer = 'not-found' | 'page-slash' | 'rule' | 'file' | 'slash' | 
 /**
  * The one list of the Pages fallback's answers. The fallback acts on it after
  * its static file check, and the page route marker reads it to tell whether
- * the not-found page answers, so the two can't disagree.
+ * the not-found page answers. The two agree unless a handler calls
+ * `c.notFound()` after the marker, which skips the fallback rules and the added slash.
  */
 function answerUnmatched(
   c: Context,
@@ -408,7 +409,12 @@ function answerUnmatched(
   if (isFilePath(path)) {
     return 'file';
   }
-  if (path !== '/' && (fallback.trailingSlash ? !path.endsWith('/') : path.endsWith('/'))) {
+  // With `trailingSlash`, a page would have answered 'page-slash' above. The slash URL of a
+  // route's own 404 is then only a miss, which a fallback rule could answer.
+  const redirects = fallback.trailingSlash
+    ? !path.endsWith('/') && !fallback.routing.isHandlerNotFound(c)
+    : path.endsWith('/');
+  if (path !== '/' && redirects) {
     return 'slash';
   }
   return notFoundPage && isPageDocumentRequest(c) ? 'page' : 'custom';
@@ -562,7 +568,11 @@ export function createSsrFallback(options: {
   const cachePolicy = createAssetCachePolicy(options.assetsDir);
   const fetchAssets = async (c: Context): Promise<Response> => {
     const binding = (c.env as RuntimeEnvironment | undefined)?.ASSETS;
-    if (!binding || typeof binding.fetch !== 'function') {
+    const { method } = c.req;
+    // Files answer only GET and HEAD, and the route may have read the body of other requests.
+    const ownNotFound =
+      options.routing.isHandlerNotFound(c) && method !== 'GET' && method !== 'HEAD';
+    if (!binding || typeof binding.fetch !== 'function' || ownNotFound) {
       return options.routing.markNoMatch(c.req.raw, new Response('Not Found', { status: 404 }));
     }
     const response: Response = await fetchStaticAsset(binding, c.req.raw);
@@ -612,7 +622,13 @@ export function createAssetNotFound(options: {
 }): (c: Context) => Promise<Response> {
   const cachePolicy = createAssetCachePolicy(options.assetsDir);
   return async (c) => {
-    if (!options.nodeTarget) {
+    const { method, path } = c.req;
+    // In an SPA, the binding answers a missing path with index.html, which must not replace an
+    // API's own 404. Outside `/api`, a route such as `/[slug]` also matches the app's files.
+    const mayBeFile =
+      !options.routing.isHandlerNotFound(c) ||
+      (!isApiPath(path) && (method === 'GET' || method === 'HEAD'));
+    if (!options.nodeTarget && mayBeFile) {
       const assets = (c.env as RuntimeEnvironment | undefined)?.ASSETS;
       if (assets && typeof assets.fetch === 'function') {
         const response: Response = await fetchStaticAsset(assets, c.req.raw);
