@@ -80,9 +80,9 @@ import {
   commitCutoverLive,
   cutoverIntentKey,
   cutoverReadyKey,
+  ensureLiveDeploymentListed,
   hostRestoreBudget,
   parseCutoverMarker,
-  recordRecentAssetDeployments,
 } from './recovery.ts';
 import type { CutoverMarker, requireActiveDeployAccess } from './recovery.ts';
 import { projectPublicUrls } from './shared.ts';
@@ -553,7 +553,7 @@ export async function publishWorkerDeployment(input: {
       undefined,
       routing?.endsAt,
     );
-    await recordRecentAssetDeployments(txDb, context.env, projectId, deployment.id);
+    await ensureLiveDeploymentListed(txDb, context.env, projectId);
     await putTrackedRouting(projectRouteKey(project), routingJson);
     input.routingSwitched = true;
     input.logger = input.logger.with({ routingSwitched: true });

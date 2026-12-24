@@ -41,6 +41,7 @@ import {
 import { reconcileManagedResources } from '../provisioning/reconcile.ts';
 import { requestRotationIfReplacingUntrustedCode } from '../proxy-token-rotation.ts';
 import {
+  readRecentAssetDeployments,
   recentAssetDeploymentsKey,
   RECENT_ASSET_DEPLOYMENT_LIMIT,
   queueRouteKey,
@@ -97,7 +98,7 @@ export async function commitCutoverLive(
   }>,
 ): Promise<SecurityScanEnqueued | null> {
   const { projectId, deploymentId, cutoverOwnerId } = input;
-  return await db.transaction(async (tx) => {
+  const { scan, outgoingId } = await db.transaction(async (tx) => {
     await tx.execute(drizzleSql`SELECT id FROM projects WHERE id = ${projectId} FOR UPDATE`);
     const lockedProject = await getProject(tx, projectId);
     if (!lockedProject || lockedProject.status === 'deleting') {
@@ -131,64 +132,116 @@ export async function commitCutoverLive(
     await requestRotationIfReplacingUntrustedCode(tx, projectId, deploymentId);
     await setActiveDeployment(tx, projectId, deploymentId);
     await markDeploymentRetained(tx, deploymentId, true);
-    return await enqueueSecurityScanInTx(tx, input.env, {
+    const scan = await enqueueSecurityScanInTx(tx, input.env, {
       projectId,
       deploymentId,
       trigger: 'deploy',
     });
+    return { scan, outgoingId: lockedProject.active_deployment_id };
   });
+
+  await publishRecentAssetDeployments(db, input.env, projectId, deploymentId, outgoingId);
+  return scan;
 }
 
 /**
- * List the deployments dispatch may serve a hashed file from: the one going live, the one it
- * replaces, then the most recent others.
+ * Make sure the list of recent deployments names the live one, before a cutover replaces it.
  *
- * Call it under the project lock, before the first routing write and while the replaced deployment
- * is still active. From the moment routing changes, requests see either deployment and can ask for
- * a file only the other has, so the list must already name both. A listed deployment that never
- * goes live does no harm: dispatch skips one without an asset index, and the next cutover rebuilds
- * the list.
+ * It usually does: every cutover lists its deployment once it commits. A platform upgraded since
+ * the last deploy has no list, though, and that write can fail. From the first request that sees the
+ * new routing, dispatch finds the replaced deployment's files only through the list.
+ *
+ * Call it under the project lock before the first routing write. It records only what is already
+ * committed, so a cutover that fails has nothing to undo.
  */
-export async function recordRecentAssetDeployments(
+export async function ensureLiveDeploymentListed(
   tx: Db,
   env: Pick<ApiEnv['Bindings'], 'STATIC_ASSETS_R2'>,
   projectId: string,
-  deploymentId: string,
 ): Promise<void> {
-  const recent = await tx
+  const [live] = await tx
     .select({ id: deployments.id })
-    .from(deployments)
-    .innerJoin(projects, eq(projects.id, deployments.project_id))
+    .from(projects)
+    .innerJoin(deployments, eq(deployments.id, projects.active_deployment_id))
     .where(
       and(
-        eq(deployments.project_id, projectId),
-        or(
-          eq(deployments.id, deploymentId),
-          and(eq(deployments.retained, true), eq(deployments.status, 'live')),
-        ),
+        eq(projects.id, projectId),
         or(gt(deployments.asset_count, 0), ne(deployments.asset_hashes, '{}')),
       ),
-    )
-    .orderBy(
-      drizzleSql`CASE WHEN ${deployments.id} = ${deploymentId} THEN 0 WHEN ${deployments.id} = ${projects.active_deployment_id} THEN 1 ELSE 2 END`,
-      desc(deployments.created_at),
-      desc(deployments.id),
-    )
-    .limit(RECENT_ASSET_DEPLOYMENT_LIMIT);
+    );
+  if (!live) {
+    return;
+  }
   try {
-    await env.STATIC_ASSETS_R2.put(
-      recentAssetDeploymentsKey(projectId),
-      JSON.stringify({ deployments: recent.map((row) => row.id) }),
-    );
+    const key = recentAssetDeploymentsKey(projectId);
+    const stored = await env.STATIC_ASSETS_R2.get(key);
+    const listed = stored ? readRecentAssetDeployments(await stored.text()) : [];
+    if (!listed.includes(live.id)) {
+      const recent = [live.id, ...listed].slice(0, RECENT_ASSET_DEPLOYMENT_LIMIT);
+      await env.STATIC_ASSETS_R2.put(key, JSON.stringify({ deployments: recent }));
+    }
   } catch (error) {
-    console.warn(
-      JSON.stringify({
-        event: 'recent-asset-deployment-record-failed',
-        projectId,
-        deploymentId,
-        error: error instanceof Error ? error.message : String(error),
-      }),
-    );
+    logRecentAssetDeploymentFailure(projectId, live.id, error);
+  }
+}
+
+function logRecentAssetDeploymentFailure(
+  projectId: string,
+  deploymentId: string,
+  error: unknown,
+): void {
+  console.warn(
+    JSON.stringify({
+      event: 'recent-asset-deployment-record-failed',
+      projectId,
+      deploymentId,
+      error: error instanceof Error ? error.message : String(error),
+    }),
+  );
+}
+
+export async function publishRecentAssetDeployments(
+  db: Db,
+  env: Pick<ApiEnv['Bindings'], 'STATIC_ASSETS_R2'>,
+  projectId: string,
+  deploymentId: string,
+  outgoingId: string | null,
+): Promise<void> {
+  // Publish only committed history. Serialize the snapshot with the next cutover and project deletion.
+  try {
+    await db.transaction(async (tx) => {
+      const [current] = await tx
+        .select({ active: projects.active_deployment_id, status: projects.status })
+        .from(projects)
+        .where(eq(projects.id, projectId))
+        .for('update');
+      if (current?.active !== deploymentId || current.status === 'deleting') {
+        return;
+      }
+      const recent = await tx
+        .select({ id: deployments.id })
+        .from(deployments)
+        .where(
+          and(
+            eq(deployments.project_id, projectId),
+            eq(deployments.retained, true),
+            eq(deployments.status, 'live'),
+            or(gt(deployments.asset_count, 0), ne(deployments.asset_hashes, '{}')),
+          ),
+        )
+        .orderBy(
+          drizzleSql`CASE WHEN ${deployments.id} = ${deploymentId} THEN 0 WHEN ${deployments.id} = ${outgoingId} THEN 1 ELSE 2 END`,
+          desc(deployments.created_at),
+          desc(deployments.id),
+        )
+        .limit(RECENT_ASSET_DEPLOYMENT_LIMIT);
+      await env.STATIC_ASSETS_R2.put(
+        recentAssetDeploymentsKey(projectId),
+        JSON.stringify({ deployments: recent.map((row) => row.id) }),
+      );
+    });
+  } catch (error) {
+    logRecentAssetDeploymentFailure(projectId, deploymentId, error);
   }
 }
 
