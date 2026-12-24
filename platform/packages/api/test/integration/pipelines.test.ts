@@ -75,6 +75,10 @@ function fakePipelinesApi({
   limit = 20,
   loseCreateReply = undefined as string | undefined,
   failedUpdates = 0,
+  /** A call that Cloudflare carries out, but whose reply never arrives. */
+  loseReply = undefined as string | undefined,
+  /** A kind that someone else deletes just before the platform does. */
+  goneBeforeDelete = undefined as string | undefined,
 } = {}) {
   const store = { streams: [], sinks: [], pipelines: [] } as Record<string, Array<FakeObject>>;
   const calls: Array<string> = [];
@@ -93,8 +97,24 @@ function fakePipelinesApi({
     const [, path] = url.pathname.split('/pipelines/v1/');
     const [kind, id, action] = path.split('/');
     const input = body ? (JSON.parse(String(body)) as Record<string, unknown>) : {};
+    const call = [method, kind, action].filter(Boolean).join(' ');
+    calls.push(call);
+    const reply = answer(kind, id, action, url, method, input);
+    if (call === loseReply) {
+      loseReply = undefined;
+      throw new Error(`Lost ${call} reply`);
+    }
+    return reply;
+  };
+  const answer = (
+    kind: string,
+    id: string | undefined,
+    action: string | undefined,
+    url: URL,
+    method: string,
+    input: Record<string, unknown>,
+  ): Response => {
     const objects = store[kind];
-    calls.push([method, kind, action].filter(Boolean).join(' '));
     if (id === undefined) {
       if (method === 'GET') {
         const named = objects.filter(({ name }) => name === url.searchParams.get('name'));
@@ -144,7 +164,7 @@ function fakePipelinesApi({
         return failure(422, 1010, 'still in use and cannot be deleted');
       }
       objects.splice(index, 1);
-      return json({});
+      return goneBeforeDelete === kind ? failure(404, 1000, 'does not exist') : json({});
     }
     return json(objects[index]);
   };
@@ -455,6 +475,36 @@ it('deletes all three parts with the project, and only its own', async () => {
   expect(names()).toEqual([`${other.id}_stream`, `${other.id}_sink`, `${other.id}_pipeline`]);
 });
 
+async function runHourly(target: TestEnv): Promise<void> {
+  await scheduled(
+    { cron: '0 * * * *', scheduledTime: Date.now() } as ScheduledController,
+    target as unknown as Parameters<typeof scheduled>[1],
+    createMockExecutionContext(),
+  );
+}
+
+it.each(['PATCH sinks', 'POST pipelines update_tables'])(
+  'goes back to the old R2 key after the reply to %s was lost',
+  async (loseReply) => {
+    const user = await createTestUser(env.db);
+    const project = await createTestProject(env.db, user.id, 'shop');
+    const { calls, sinkConfig, writesWith } = fakePipelinesApi({ loseReply });
+    await deploy(project, user);
+    const old = sinkConfig().credentials;
+    await runHourly(platform({ R2_SECRET_ACCESS_KEY: 'new-secret' }));
+    expect(sinkConfig().credentials.secret_access_key).toBe('new-secret');
+
+    // The administrator restores the old key and revokes the new one.
+    await runHourly(platform());
+
+    expect(sinkConfig().credentials).toEqual(old);
+    expect(writesWith()?.credentials).toEqual(old);
+    calls.length = 0;
+    await runHourly(platform());
+    expect(calls).toEqual([]);
+  },
+);
+
 it('gives every sink a replaced R2 key, once', async () => {
   const user = await createTestUser(env.db);
   const project = await createTestProject(env.db, user.id, 'shop');
@@ -462,11 +512,7 @@ it('gives every sink a replaced R2 key, once', async () => {
   await deploy(project, user);
   const hourly = async (target: TestEnv) => {
     calls.length = 0;
-    await scheduled(
-      { cron: '0 * * * *', scheduledTime: Date.now() } as ScheduledController,
-      target as unknown as Parameters<typeof scheduled>[1],
-      createMockExecutionContext(),
-    );
+    await runHourly(target);
     return calls;
   };
 

@@ -218,8 +218,9 @@ export async function deleteProjectPipeline(
 /**
  * Gives every project's sink the platform's current R2 key. A sink keeps the key it was created
  * with, and a pipeline keeps using its sink as it was until it's told to update, so files would stop
- * when an administrator replaces the key. Each row remembers which key its
- * sink has, by a hash, so a run with nothing to do only reads the database.
+ * when an administrator replaces the key. Each row holds a hash of the key that both are known to
+ * use, so a run with nothing to do only reads the database. The hash is gone while they change: after
+ * a lost reply nobody knows which key they have, even if the administrator restores the old one.
  */
 export async function refreshPipelineStorageKeys(
   db: Db,
@@ -237,24 +238,27 @@ export async function refreshPipelineStorageKeys(
     .select({ id: resources.id, projectId: resources.project_id })
     .from(resources)
     .where(
-      sql`${resources.type} = 'pipeline' AND ${resources.metadata}->>'storageKey' IS DISTINCT FROM ${storageKey}`,
+      sql`${resources.type} = 'pipeline' AND ${resources.metadata}->>'ready' = 'true' AND ${resources.metadata}->>'storageKey' IS DISTINCT FROM ${storageKey}`,
     );
   const api = platformCloudflareApi(env.CF_API_TOKEN);
   for (const { id, projectId } of stale) {
     try {
       const sink = await findPipelineObject(api, env.CF_ACCOUNT_ID, projectId, 'sinks');
-      if (sink) {
-        await api.request('PATCH', objectPath(env.CF_ACCOUNT_ID, 'sinks', sink.id), {
-          json: { config: { credentials: sinkCredentials(key) } },
-        });
-      }
       const pipeline = await findPipelineObject(api, env.CF_ACCOUNT_ID, projectId, 'pipelines');
-      if (pipeline) {
-        await api.request(
-          'POST',
-          `${objectPath(env.CF_ACCOUNT_ID, 'pipelines', pipeline.id)}/update_tables`,
-        );
+      if (!sink || !pipeline) {
+        throw new Error('Cloudflare no longer has the project’s sink or pipeline.');
       }
+      await db
+        .update(resources)
+        .set({ metadata: sql`${resources.metadata} - 'storageKey'` })
+        .where(eq(resources.id, id));
+      await api.request('PATCH', objectPath(env.CF_ACCOUNT_ID, 'sinks', sink.id), {
+        json: { config: { credentials: sinkCredentials(key) } },
+      });
+      await api.request(
+        'POST',
+        `${objectPath(env.CF_ACCOUNT_ID, 'pipelines', pipeline.id)}/update_tables`,
+      );
       await db
         .update(resources)
         .set({ metadata: sql`${resources.metadata} || ${JSON.stringify({ storageKey })}::jsonb` })
