@@ -34,7 +34,9 @@ Supported meta-frameworks use their own asset directories automatically.
 
 ### Void platform deployments
 
-A tab opened before a deploy may request a JavaScript chunk after the new version goes live. If the current deployment is missing that file, the platform can serve its exact hashed URL from up to five recent deployments of the same project, provided the file was marked immutable and is still retained. A new version can change its bundles without immediately breaking those open tabs.
+A tab opened before a deploy may request a JavaScript chunk after the new version goes live. If the current deployment is missing that file, the platform serves its exact hashed URL from up to five recent deployments of the same project, provided the file was marked immutable and is still retained. The deployment that was just replaced is always one of them. A new version can change its bundles without immediately breaking those open tabs.
+
+The platform serves hashed files without running your app, and its edge cache holds them for everyone, including people signed in to the app or through Access. It checks Access before each request. Your code still sees these requests first when middleware or a route covers the path. See [Navigation and middleware](#navigation-and-middleware).
 
 ### Native Cloudflare deployments
 
@@ -57,7 +59,7 @@ Static asset caching applies to complete `200` responses to `GET` requests:
 - All paths in SPAs and static sites
 - Paths with file extensions such as `.ico`, `.png`, or `.css` in SSR projects
 
-Requests to `/api/*` and requests with `Cookie`, `Authorization`, or `Cf-Access-Jwt-Assertion` bypass the static asset cache. Use [Revalidation](./revalidation) to cache public SSR pages.
+Requests to `/api/*` and requests with `Cookie`, `Authorization`, or `Cf-Access-Jwt-Assertion` bypass this cache. [Hashed assets](#hashed-assets) don't. Use [Revalidation](./revalidation) to cache public SSR pages.
 
 ### Opting out
 
@@ -76,6 +78,14 @@ You can override caching headers or add your own for any static asset path using
 Void serves static files directly unless application code needs to handle the request first. API requests reach your Worker. Apps with middleware, routes outside `/api`, Pages, or SSR run application code before serving fallback HTML.
 
 On direct Cloudflare deployments with Void routing, Cloudflare can serve files like `public/favicon.ico`, `public/robots.txt`, and fingerprinted CSS, fonts, and images without starting your Worker. Void keeps matching routes, middleware, and redirect or header rules in control. Within Cloudflare’s 100 routing rules, fingerprinted chunks come first, then public files, then other fingerprinted files. Public files keep their normal cache policy.
+
+Void platforms do the same for apps with Void routing. One rule covers each file type in `build.assetsDir`, so the number of files doesn't matter. Your app still answers requests for:
+
+- Every file, when the app has middleware without `paths`.
+- Every file in `build.assetsDir`, when a page, a route or middleware `paths` can match a path in that directory. A catch-all page such as `pages/[...slug].tsx` does.
+- Files copied from `public/` into `build.assetsDir`. Keep them in another directory, such as `public/images/`. A script there also makes each hashed script need a rule of its own, and so does a [fallback rule](./rewrites).
+
+This needs a deploy with a build. `void deploy --skip-build` and platforms older than the CLI keep sending these files through your app.
 
 SPAs serve `index.html` for unmatched HTML navigation so client-side routing works. For a static site with a `404.html` page, set [`routing.notFound`](../../reference/config.md#routing-notfound):
 

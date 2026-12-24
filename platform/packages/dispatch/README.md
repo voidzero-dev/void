@@ -8,7 +8,7 @@ Edge router for deployed Void apps. It routes requests to user workers, serves s
 2. Read routing data from `ROUTING` KV.
 3. Reject suspended projects with `429`.
 4. Apply `redirectRules` (pre-asset) before any worker invocation. Redirects short-circuit with a `Location` header; status-200 entries are "force" rewrites that mutate `url.pathname` and continue.
-5. Serve hashed assets from edge cache when possible, honoring worker-first asset routing. A hashed asset the routed deployment does not have is served from another recent deployment of the project; see the [cutover design](../../meta/design-docs/0096-deployment-asset-skew.md).
+5. Serve hashed assets from edge cache when possible, honoring worker-first asset routing. A hashed asset the routed deployment does not have is served from another recent deployment of the project; see the [cutover design](../../meta/design-docs/0096-deployment-asset-skew.md). A signed-in request shares only [build files](#build-files).
 6. For static sites and SPAs, resolve the asset from the serving manifest. New deployments use project-scoped `STATIC_ASSETS_R2` objects. Retained manifests may still point to KV or unscoped R2. Storage reads get one delayed hedge within the existing 10-second request budget.
 7. Apply `fallbackRules` (post-asset) only when static asset resolution misses — instead of returning 404, match the pathname against fallback rules (status=200 only) and rewrite. Intended for SPA shells (`/* → /index.html`) and default-locale catch-alls. On static deployments, a matched fallback serves the resolved asset directly without dispatching to a user worker, so `X-Void-Original-URL` is never set, `c.originalUrl()` is unavailable, and the response is not ISR-cached (see the [fallback tests](./test/unit/fallback-rules.test.ts)).
 8. For `/api/*`, forward to the user worker in the dispatch namespace with plan-specific CPU/subrequest limits. Foreground worker responses, including SSR and ISR cache misses, have no default wall-time deadline while the client remains connected.
@@ -169,17 +169,39 @@ caches, including previously stored entries. Cloudflare-style `!` exclusions tak
 precedence regardless of rule order. Excluded paths and static-only deployments
 retain asset caching. ISR follows its configured revalidation policies separately.
 
+A Void app's build adds the exclusions
+([`resolvePlatformAssetBypass`](../../../packages/void/src/asset-worker-bypass.ts)), such as
+`!/assets/*.js`, when no route, page or middleware can match the path and every file with that
+extension is fingerprinted. The CLI sends them only when the API reports `buildFiles` in
+`/capabilities`, since an older router marks a rewritten URL immutable.
+
+### Build files
+
+A build file is one that a deployment's `.vite/manifest.json` lists in `immutableFiles`, read from
+platform storage. It has an edge cache entry of its own, keyed by host, path and project, which no
+app response can enter. Dispatch uses that entry in two places:
+
+- **A signed-in request** (`Cookie`, `Authorization` or an Access identity) on a path that is not
+  worker-first, once the routed deployment lists the file. The Access check, suspension and
+  redirect rules have run by then, and header rules apply to the answer.
+- **A file from another recent deployment.** On a worker-first path the app's Worker still runs
+  and marks the miss each time, and the response stays private. Only the lookup is saved.
+
 Not cached:
 
 - `/api/*`
 - non-GET requests
-- requests with `Cookie`, `Authorization`, `Range`, Pages protocol, or EventSource semantics
+- requests with `Cookie` or `Authorization`, except for [build files](#build-files)
+- requests with `Range`, Pages protocol, or EventSource semantics
 - private/no-store/no-cache responses
 - SSR pages without ISR
 
 ## Tests
 
 - `test/unit/index.test.ts` — main routing behavior
+- `test/unit/recent-deployment-assets.test.ts` — hashed assets across a cutover
+- `test/unit/build-file-cache.test.ts` — which signed-in requests share a cached build file
+- `test/runtime/built-files.test.ts` — a built Pages app behind dispatch, counting its Worker runs
 - `test/unit/static.test.ts` — static path resolution and serving
 - `test/unit/isr.test.ts` — ISR cache packing and TTL behavior
 - `test/unit/routing-rules.test.ts` — redirect and rewrite rule matching
