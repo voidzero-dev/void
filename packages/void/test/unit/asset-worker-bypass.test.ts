@@ -253,7 +253,7 @@ describe('resolvePlatformAssetExclusions', () => {
       patterns: ['/', '/api/users/:id', '/blog/:slug'],
       hasUnscopedMiddleware: false,
       authEnabled: false,
-      hasFallbackRules: false,
+      answersMissingFiles: false,
       publicFilesNeedWorker: false,
       ...overrides,
     });
@@ -288,11 +288,21 @@ describe('resolvePlatformAssetExclusions', () => {
         immutableFiles: new Set(hashed),
         cacheControlPatterns: ['/favicon.svg', '/assets/*.css'],
       }),
-    ).toEqual(['!/assets/*.js', '!/robots.txt']);
+    ).toEqual(['!/assets/a-abcdefgh.js', '!/robots.txt']);
   });
 
-  it('names each file for an app with fallback rules, within the rule limit', () => {
-    const rules = exclusions({ files: files(150), hasFallbackRules: true });
+  it.each([
+    ['/favicon.svg', '!/assets/*.js'],
+    ['/assets', '!/assets/*.js'],
+    ['/assets/old-*', '!/assets/main-abcdefgh.js'],
+    ['https://app.test/assets/old.js', '!/assets/main-abcdefgh.js'],
+    ['/:folder/old.js', '!/assets/main-abcdefgh.js'],
+  ])('with a Cache-Control rule for %s, excludes %s', (pattern, rule) => {
+    expect(exclusions({ cacheControlPatterns: [pattern] })).toEqual([rule]);
+  });
+
+  it('names each file for an app that answers missing ones, within the rule limit', () => {
+    const rules = exclusions({ files: files(150), answersMissingFiles: true });
     expect(rules).toHaveLength(99);
     expect(rules[0]).toBe('!/' + files(1)[0]);
   });

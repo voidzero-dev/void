@@ -6,14 +6,20 @@ export type ClientAsset = {
   chunk: boolean;
 };
 
+/**
+ * The path of a header rule's pattern, decoded as file names are. The client manifest is shared by
+ * every host, so a rule for one host counts for all of them.
+ */
+export function headerRulePath(pattern: string): string {
+  return safeDecodePathname(pattern.replace(/^https:\/\/[^/]*/i, '') || '/');
+}
+
 /** Whether a `Cache-Control` header rule applies to a file, given as its path in the client output. */
 export function cacheControlMatcher(patterns: Array<string>): (file: string) => boolean {
-  // The manifest is shared by every host and contains decoded filenames.
-  const paths = patterns.map((pattern) => {
-    const path = safeDecodePathname(pattern.replace(/^https:\/\/[^/]*/i, '') || '/');
+  const paths = patterns.map(headerRulePath);
+  for (const path of paths) {
     compilePattern(path);
-    return path;
-  });
+  }
   return (file) => paths.some((path) => matchPattern(path, '/' + file));
 }
 

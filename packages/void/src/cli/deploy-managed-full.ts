@@ -5,7 +5,7 @@ import { analyzeApplication } from '../application-routing.ts';
 import {
   hasApiRoutes as routeScanHasApiRoutes,
   hasDocumentRoutes as routeScanHasDocumentRoutes,
-  resolveAssetConfig,
+  resolveAssetRoutingPolicy,
 } from '../asset-routing.ts';
 import { appPathPatterns, resolvePlatformAssetExclusions } from '../asset-worker-bypass.ts';
 import { isNodeTarget } from '../config.ts';
@@ -68,7 +68,7 @@ import {
 import { formatProjectCommand } from './preset.ts';
 import type { FrameworkPreset } from './preset.ts';
 import type { ProjectConfig } from './project.ts';
-import type { AssetConfig, DeployManifest } from './types.ts';
+import type { DeployManifest } from './types.ts';
 import { resolveAppLiveBindingConfig } from './wrangler.ts';
 import type { WrapperFeatures } from './wrapper.ts';
 import { needsWrapper } from './wrapper.ts';
@@ -383,7 +383,7 @@ export async function runFullDeploy(
   const s = withDeployEstimate(createSpinner(), progress);
   const onProgress = (msg: string) => s.message(msg);
 
-  const assetConfig: AssetConfig = resolveAssetConfig({
+  const { assetConfig, workerSpaFallback } = resolveAssetRoutingPolicy({
     isSsr,
     hasPages,
     hasApiRoutes,
@@ -413,7 +413,7 @@ export async function runFullDeploy(
       hasUnscopedMiddleware: routeScan.middleware.some((file) => file.paths === undefined),
       authEnabled,
       cacheControlPatterns,
-      hasFallbackRules: (fallbackRules?.length ?? 0) > 0,
+      answersMissingFiles: workerSpaFallback || (fallbackRules?.length ?? 0) > 0,
       publicFilesNeedWorker:
         hasMiddleware || (typeof siteRevalidate === 'number' && siteRevalidate > 0),
     });
