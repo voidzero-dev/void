@@ -40,8 +40,17 @@ function isTestHostname(request: RequestInfo | URL): boolean {
 }
 
 export const applicationEdgeCache: Cache = {
+  /** A lookup that fails is a miss: the cache only saves work. */
   async match(request, options) {
-    return isTestHostname(request) ? undefined : caches.default.match(request, options);
+    if (isTestHostname(request)) {
+      return undefined;
+    }
+    try {
+      return await caches.default.match(request, options);
+    } catch (error) {
+      console.warn('[edge-cache] lookup failed', error);
+      return undefined;
+    }
   },
   async put(request, response) {
     if (!isTestHostname(request)) {
