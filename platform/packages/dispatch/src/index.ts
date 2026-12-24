@@ -35,6 +35,7 @@ import {
   domainRouteKey,
   previewRouteKey,
   readQueueRoute,
+  readPendingAssetDeployment,
   readRecentAssetDeployments,
   readRoutingEntry,
   recentAssetDeploymentsKey,
@@ -512,8 +513,14 @@ async function readRecentBuildFile(
         return list && readText(list.body, { limit: RECENT_ASSET_DEPLOYMENTS_READ_LIMIT, signal });
       },
     );
-    // Newest first, one at a time: the first other deployment usually has it.
-    for (const deploymentId of raw ? readRecentAssetDeployments(raw) : []) {
+    if (!raw) {
+      return null;
+    }
+    // A cutover in progress first, then newest first, one at a time: the first other deployment
+    // usually has the file.
+    const pendingId = readPendingAssetDeployment(raw);
+    const listed = readRecentAssetDeployments(raw);
+    for (const deploymentId of pendingId ? [pendingId, ...listed] : listed) {
       if (deploymentId === routedId) {
         continue;
       }
@@ -540,7 +547,13 @@ async function readRecentBuildFile(
             ts: Date.now(),
           }),
         );
-        return file;
+        if (deploymentId !== pendingId) {
+          return file;
+        }
+        // Its cutover can still fail, and then no shared cache may keep serving its files.
+        const response = new Response(file.body, file);
+        response.headers.set('Cache-Control', 'private, max-age=60');
+        return response;
       }
     }
     return null;
@@ -551,15 +564,17 @@ async function readRecentBuildFile(
 
 /**
  * The edge cache key of a file that a build manifest marks immutable. Requests with credentials
- * share these entries, so only two things may write one: the asset path below, once the routed
- * deployment lists the file, and `throughBuildFileCache`. The uncredentialed asset cache has keys
- * of its own, since it also holds what an app answered for a path that had no file.
+ * share these entries, so only two things may write one: the asset path below for a file the
+ * `routed` deployment lists, and `throughBuildFileCache` for one a `recent` deployment has. They are
+ * apart so that what a deployment served while routed doesn't outlast a failed cutover. The
+ * uncredentialed asset cache has keys of its own, since it also holds what an app answered for a
+ * path that had no file.
  */
-function buildFileCacheKey(routing: RoutingEntry, url: URL): URL {
+function buildFileCacheKey(routing: RoutingEntry, url: URL, source: 'routed' | 'recent'): URL {
   const key = new URL(url.pathname, url.origin);
   // A host can move to another project; immutable entries must not carry over.
   key.searchParams.set('_p', routing.projectId);
-  key.searchParams.set('_build', '1');
+  key.searchParams.set('_build', source);
   return key;
 }
 
@@ -570,14 +585,14 @@ async function throughBuildFileCache(
   url: URL,
   load: () => Promise<Response | null>,
 ): Promise<Response | null> {
-  const key = buildFileCacheKey(routing, url);
+  const key = buildFileCacheKey(routing, url, 'recent');
   const cached = await applicationEdgeCache.match(new Request(key));
   if (cached && isCurrentStaticCacheResponse(cached)) {
     return cached;
   }
   const file = await load();
-  if (!file) {
-    return null;
+  if (!file || !isStaticCacheResponseEligible(file)) {
+    return file;
   }
   const response = new Response(file.body, file);
   response.headers.set('Cache-Control', 'public, max-age=31536000, immutable');
@@ -1209,7 +1224,7 @@ const dispatcher = {
         // /logo — a future deploy that points /logo at a different hash
         // would keep serving the stale entry. Strip query: hashed
         // filenames are already content-addressed by their pathname.
-        const cacheUrl = buildFileCacheKey(routing, url);
+        const cacheUrl = buildFileCacheKey(routing, url, 'routed');
         if (!sharesBuildFile) {
           cacheUrl.searchParams.delete('_build');
         }

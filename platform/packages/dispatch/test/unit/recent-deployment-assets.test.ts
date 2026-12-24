@@ -39,6 +39,8 @@ function createEnv(options: {
   /** The worker for the routed deployment; it has none of the other's files. */
   workerResponse?: () => Response;
   recentDeployments?: Array<string> | null;
+  /** The deployment whose cutover is in progress. */
+  pending?: { pending: string; pendingUntil: number };
   publishBuildManifest?: boolean;
   /** How long each KV and R2 read takes. */
   storageDelayMs?: number;
@@ -68,6 +70,7 @@ function createEnv(options: {
   if (options.recentDeployments !== null) {
     objects[recentAssetDeploymentsKey(PROJECT)] = JSON.stringify({
       deployments: options.recentDeployments ?? ['new', 'old'],
+      ...options.pending,
     });
   }
   const manifestReads: Array<{ key: string; cacheTtl?: number }> = [];
@@ -118,7 +121,7 @@ function createEnv(options: {
     ANALYTICS: { writeDataPoint: () => {} },
     LOGS: { writeDataPoint: () => {} },
   } as unknown as Env;
-  return { env, workerFetch, r2Get, manifestReads };
+  return { env, workerFetch, r2Get, manifestReads, objects };
 }
 
 async function get(env: Env, path: string, headers?: Record<string, string>) {
@@ -208,6 +211,48 @@ describe('hashed assets of another recent deployment', () => {
       } finally {
         vi.useRealTimers();
       }
+    },
+  );
+
+  it.each<Record<string, string>>([{}, { Cookie: 'session=1' }])(
+    'serves a deployment whose cutover is in progress, until it fails, with %j',
+    async (headers) => {
+      const { env, objects } = createEnv({
+        routing: workerRouting('old'),
+        recentDeployments: ['old'],
+        pending: { pending: 'new', pendingUntil: Date.now() + 60_000 },
+      });
+      const response = await get(env, NEW_ASSET, headers);
+      expect(await response.text()).toBe('new asset');
+      expect(response.headers.get('Cache-Control')).toBe('private, max-age=60');
+      expect(edgeCacheStore.size).toBe(0);
+
+      objects[recentAssetDeploymentsKey(PROJECT)] = JSON.stringify({ deployments: ['old'] });
+      expect((await get(env, NEW_ASSET, headers)).status).toBe(404);
+    },
+  );
+
+  it('ignores a cutover that never ended', async () => {
+    const { env } = createEnv({
+      routing: workerRouting('old'),
+      recentDeployments: ['old'],
+      pending: { pending: 'new', pendingUntil: Date.now() - 1 },
+    });
+    expect((await get(env, NEW_ASSET)).status).toBe(404);
+  });
+
+  it.each<Record<string, string>>([{}, { Cookie: 'session=1' }])(
+    'does not find a failed deployment through what it served while routed, with %j',
+    async (headers) => {
+      const routed = createEnv({
+        routing: workerRouting('new'),
+        workerResponse: () => new Response('new asset'),
+      });
+      await get(routed.env, NEW_ASSET, { Cookie: 'session=1' });
+      expect(edgeCacheStore.size).toBe(1);
+
+      const restored = createEnv({ routing: workerRouting('old'), recentDeployments: ['old'] });
+      expect((await get(restored.env, NEW_ASSET, headers)).status).toBe(404);
     },
   );
 

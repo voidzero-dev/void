@@ -328,3 +328,36 @@ export function readRecentAssetDeployments(raw: string): Array<string> {
   const value = readRecord(raw);
   return value && isStringArray(value.deployments) ? value.deployments : [];
 }
+
+/**
+ * How long a deployment stays pending if nothing ends its cutover. Dispatch keeps an old routing
+ * record for up to 60 seconds, so after that nobody needs the entry.
+ */
+export const PENDING_ASSET_DEPLOYMENT_MS = 2 * 60 * 1000;
+
+/**
+ * The value at `recentAssetDeploymentsKey`. `pending` is the deployment whose cutover has started
+ * but not committed. It is apart from `deployments` so that a failed cutover never changes those.
+ */
+export function recentAssetDeploymentsRecord(
+  deployments: ReadonlyArray<string>,
+  pendingId?: string,
+): string {
+  return JSON.stringify({
+    deployments,
+    ...(pendingId && {
+      pending: pendingId,
+      pendingUntil: Date.now() + PENDING_ASSET_DEPLOYMENT_MS,
+    }),
+  });
+}
+
+/** The deployment whose cutover is in progress, or null. */
+export function readPendingAssetDeployment(raw: string): string | null {
+  const value = readRecord(raw);
+  return typeof value?.pending === 'string' &&
+    typeof value.pendingUntil === 'number' &&
+    value.pendingUntil > Date.now()
+    ? value.pending
+    : null;
+}

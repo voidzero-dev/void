@@ -9,7 +9,10 @@ import { cp, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { recentAssetDeploymentsKey } from '@voidcloud/api/routing-records';
+import {
+  recentAssetDeploymentsKey,
+  recentAssetDeploymentsRecord,
+} from '@voidcloud/api/routing-records';
 import { rolldown } from 'rolldown';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vite-plus/test';
 import { savePlatformConnection } from '../../../../../packages/void/src/cli/platform-registry.ts';
@@ -305,11 +308,13 @@ async function loadPage(headers: Record<string, string> = {}): Promise<Array<Ans
   return files;
 }
 
-/** The fingerprinted scripts that v2 replaced. */
-const replacedScripts = () =>
-  [...built.v1.files.keys()].filter(
-    (path) => /^\/assets\/.*\.js$/.test(path) && !built.v2.files.has(path),
+/** The fingerprinted scripts that only `version` has. */
+const scriptsOnlyIn = (version: Version) => {
+  const other = built[version === 'v1' ? 'v2' : 'v1'].files;
+  return [...built[version].files.keys()].filter(
+    (path) => /^\/assets\/.*\.js$/.test(path) && !other.has(path),
   );
+};
 
 beforeAll(async () => {
   playground = await createIsolatedPlayground(workspaceRoot, 'playground/named-layouts');
@@ -364,6 +369,18 @@ afterEach(async () => {
   await platform?.dispose();
 });
 
+/** Asks for every script only `version` has at once, at a location with nothing cached. */
+async function expectAllScripts(version: Version, headers: Record<string, string>): Promise<void> {
+  await control('/delay?ms=600');
+  const scripts = scriptsOnlyIn(version);
+  expect(scripts.length).toBeGreaterThanOrEqual(50);
+  const answers = await Promise.all(scripts.map((path) => visit(path, headers)));
+  expect(answers.filter(({ status }) => status !== 200)).toEqual([]);
+  for (const [index, { body }] of answers.entries()) {
+    expect(body).toBe(new TextDecoder().decode(built[version].files.get(scripts[index])));
+  }
+}
+
 describe('built files on a platform', () => {
   it.each([
     ['a visitor', {}],
@@ -390,14 +407,23 @@ describe('built files on a platform', () => {
     async (_who, headers) => {
       // A page that is still loading when the next version goes live.
       await makeLive('v2');
-      await control('/delay?ms=600');
-      const scripts = replacedScripts();
-      expect(scripts.length).toBeGreaterThanOrEqual(50);
-      const answers = await Promise.all(scripts.map((path) => visit(path, headers)));
-      expect(answers.filter(({ status }) => status !== 200)).toEqual([]);
-      for (const [index, { body }] of answers.entries()) {
-        expect(body).toBe(new TextDecoder().decode(built.v1.files.get(scripts[index])));
-      }
+      await expectAllScripts('v1', headers);
+    },
+  );
+
+  it.each([
+    ['a visitor', {}],
+    ['someone signed in', { Cookie: 'session=1' }],
+  ])(
+    'answers a new page whose files are asked of the old version during a cutover, for %s',
+    async (_who, headers) => {
+      // This location still has the old routing record, and the deploy has not committed.
+      const bucket = await platform.getR2Bucket('STATIC_ASSETS_R2', 'dispatch');
+      await bucket.put(
+        recentAssetDeploymentsKey(PROJECT),
+        recentAssetDeploymentsRecord(['v1'], 'v2'),
+      );
+      await expectAllScripts('v2', headers);
     },
   );
 
@@ -406,7 +432,7 @@ describe('built files on a platform', () => {
     ['someone signed in', { Cookie: 'session=1' }],
   ])('finds a replaced file once and then serves it cached to %s', async (_who, headers) => {
     await makeLive('v2');
-    const [script] = replacedScripts();
+    const [script] = scriptsOnlyIn('v1');
     await takeWorkerRuns();
     await control('/reads');
     const requests: Array<{ status: number; storageReads: number }> = [];
