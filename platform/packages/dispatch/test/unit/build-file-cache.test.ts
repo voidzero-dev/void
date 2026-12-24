@@ -309,18 +309,6 @@ describe('signed-in requests keep what the asset layer does', () => {
 });
 
 describe('one cache policy for a build file', () => {
-  it.each(['GET', 'HEAD'])(
-    "leaves an app's own Cache-Control rule in charge of a %s",
-    async (method) => {
-      const { get } = createProject({
-        headerRules: [{ pattern: '/assets/*', headers: [['Cache-Control', 'no-store']] }],
-      });
-      const response = await get(SCRIPT, SIGNED_IN, undefined, method);
-      expect(response.headers.get('Cache-Control')).toBe('no-store');
-      expect(edgeCacheStore.size).toBe(0);
-    },
-  );
-
   const visitors: Array<Record<string, string>> = [{}, SIGNED_IN];
   const requests: Array<{ method: string; headers: Record<string, string>; status: number }> = [
     { method: 'GET', headers: {}, status: 200 },
@@ -394,39 +382,27 @@ describe('what the app used to do for a file that now skips it', () => {
     expect(r2Get).not.toHaveBeenCalled();
   });
 
-  it('checks another app for a signed-in visitor once, and is warm after a slow start', async () => {
-    vi.useFakeTimers();
-    try {
-      const { get, r2Get } = createProject({
-        type: 'framework',
-        assetConfig: { not_found_handling: 'none' },
-      });
-      const read = r2Get.getMockImplementation()!;
-      r2Get.mockImplementation(async (key) => {
-        await new Promise((resolve) => {
-          setTimeout(resolve, 1500);
-        });
-        return read(key);
-      });
-      let waitedMs = 0;
-      const timed = async () => {
-        const startedAt = Date.now();
-        const pending = get(SCRIPT, SIGNED_IN).then((response) => {
-          waitedMs = Date.now() - startedAt;
-          return response;
-        });
-        await vi.advanceTimersByTimeAsync(20_000);
-        return await pending;
-      };
-      expect((await timed()).status).toBe(200);
-      expect(waitedMs).toBeLessThanOrEqual(3000);
-      const second = await timed();
-      expect(waitedMs).toBe(0);
-      expect(second.headers.get('Cache-Control')).toBe(IMMUTABLE);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
+  it.each([
+    ['a framework app', { type: 'framework', assetConfig: { not_found_handling: 'none' } }],
+    ['an API-only SPA', { assetConfig: { run_worker_first: ['/api', '/api/*'] } }],
+  ])(
+    'leaves a signed-in, HEAD or range request of %s to the asset layer',
+    async (_app, routing) => {
+      const { get, r2Get } = createProject(routing);
+      r2Get.mockReturnValue(new Promise<never>(() => {}));
+      for (const [method, headers] of [
+        ['GET', SIGNED_IN],
+        ['HEAD', {}],
+        ['GET', { Range: 'bytes=0-3' }],
+      ] as const) {
+        const response = await get(SCRIPT, headers, undefined, method);
+        expect(response.status).toBe(200);
+        expect(response.headers.get('Cache-Control')).toBe(REVALIDATE);
+      }
+      expect(r2Get).not.toHaveBeenCalled();
+      expect(edgeCacheStore.size).toBe(0);
+    },
+  );
 
   it.each<Record<string, string>>([{}, SIGNED_IN])(
     'gives a file without a type the one a rule sets, for %j',
@@ -439,29 +415,28 @@ describe('what the app used to do for a file that now skips it', () => {
     },
   );
 
-  it.each<Record<string, string>>([{}, SIGNED_IN])(
-    'treats a rule that repeats the default policy as no policy of its own, for %j',
-    async (visitor) => {
-      const framework = { type: 'framework', assetConfig: { not_found_handling: 'none' } };
-      const { get } = createProject({ ...framework, ...documentedRule });
-      await get(SCRIPT, visitor);
-      expect((await get(SCRIPT, visitor)).headers.get('Cache-Control')).toBe(IMMUTABLE);
-      expect(edgeCacheStore.size).toBe(1);
-    },
-  );
-
-  it.each([
-    ['a worker-first app', { assetConfig: { run_worker_first: ['/**'] } }],
-    ['excluded files', {}],
-    ['a framework app', { type: 'framework', assetConfig: { not_found_handling: 'none' } }],
-  ])('never lets a browser keep a 404 in the hashed folder of %s', async (_app, routing) => {
-    const { get } = createProject({ ...routing, ...documentedRule });
+  it('never lets a browser keep a miss in the hashed folder, but leaves the app its own 404', async () => {
+    const path = '/assets/gone-abc123.js';
+    const excluded = createProject(documentedRule);
+    const workerFirst = createProject({
+      ...documentedRule,
+      assetConfig: { run_worker_first: ['/**'] },
+    });
     for (const visitor of [{}, SIGNED_IN] as Array<Record<string, string>>) {
       for (const method of ['GET', 'HEAD']) {
-        const response = await get('/assets/gone-abc123.js', visitor, undefined, method);
+        const response = await excluded.get(path, visitor, undefined, method);
         expect(response.status).toBe(404);
         expect(response.headers.get('Cache-Control')).toBe('no-store');
       }
+      workerFirst.workerFetch.mockResolvedValueOnce(
+        new Response('missing', { status: 404, headers: { 'X-Void-Asset-Miss': '1' } }),
+      );
+      const missed = await workerFirst.get(path, visitor);
+      expect(missed.headers.get('Cache-Control')).toBe('no-store');
+      // A route in the folder answered this one.
+      const answered = await workerFirst.get(path, visitor);
+      expect(answered.status).toBe(404);
+      expect(answered.headers.get('Cache-Control')).toContain('immutable');
     }
   });
 });

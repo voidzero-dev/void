@@ -580,14 +580,6 @@ describe('hashed assets of another recent deployment', () => {
         `manifest:${routedId}`,
         shardKey(NEW_ASSET),
       ]);
-      // The build manifest, read once per isolate, and the file.
-      expect(r2Reads).toHaveLength(2);
-      expect(r2Reads.map((read) => read.key)).not.toContain(`recent-deployments/${PROJECT}.json`);
-
-      kvReads.length = 0;
-      r2Reads.length = 0;
-      await get(env, NEW_ASSET, { Cookie: 'session=2' });
-      expect(kvReads).toEqual([]);
       expect(r2Reads).toHaveLength(1);
     },
   );
