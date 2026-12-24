@@ -1,5 +1,5 @@
 import { errorMessage } from '@void/deploy-core';
-import { isolateCache, readJson, readText, within } from '@void/deploy-core/async';
+import { isolateCache, readJson, readText, sleep, within } from '@void/deploy-core/async';
 import type { IsolateCache } from '@void/deploy-core/async';
 import {
   isClientManifest,
@@ -9,6 +9,7 @@ import {
   PAGES_BUILD_HEADER,
   PAGES_PROTOCOL_VERSION,
   redirectToHttps,
+  setsOwnCacheControl,
   VoidHeader,
 } from '@void/edge';
 import { appCallErrorResponse } from '@void/edge/app-call';
@@ -1040,6 +1041,10 @@ const dispatcher = {
       // writable client response.
       const res = new Response(response.body, response);
       stripAtVoidEdge(res.headers, 'response');
+      // The file may exist a moment later, and a header rule for the folder also matches a 404.
+      if (response.status === 404 && pathname.startsWith(`/${routing.hashedAssetsPrefix}/`)) {
+        res.headers.set('Cache-Control', 'no-store');
+      }
       res.headers.set('X-Hosted-By', 'void.cloud');
       return res;
     };
@@ -1126,28 +1131,38 @@ const dispatcher = {
         return file;
       }));
     const routedDeploymentId = routing.staticDeploymentId ?? routing.assetManifestId;
-    // An app's own Cache-Control rule wins over what the manifest says. Checking the routed
-    // deployment only saves work, so it gets no more time than a hedge.
-    const isRoutedBuildFile = async () =>
-      routedDeploymentId !== undefined &&
-      !setsCacheControl(routing, hashedPathname) &&
-      (await findBuildFile(
+    let routedBuildFile: Promise<boolean> | undefined;
+    const isRoutedBuildFile = () => (routedBuildFile ??= checkRoutedBuildFile());
+    const checkRoutedBuildFile = async () => {
+      // An app's own Cache-Control rule wins over what the manifest says.
+      if (!routedDeploymentId || setsCacheControl(routing, hashedPathname)) {
+        return false;
+      }
+      // A deploy excludes only fingerprinted files from the Worker, so the rule is proof enough.
+      if (excludesFilesFromWorker(routing)) {
+        return true;
+      }
+      // This only saves work, so a request waits no longer than a hedge. The check goes on without
+      // it, and the next request finds it done.
+      const check = findBuildFile(
         env,
         routing.projectId,
         routedDeploymentId,
         hashedPathname,
-        Math.min(timeoutMs, STATIC_ASSET_HEDGE_DELAY_MS),
-      ).catch(() => null)) !== null;
+        timeoutMs,
+      ).catch(() => null);
+      ctx.waitUntil(check);
+      return Boolean(await Promise.race([check, sleep(STATIC_ASSET_HEDGE_DELAY_MS)]));
+    };
+    const revalidated = (response: Response) =>
+      answerIfNoneMatch(request, clientRevalidateResponse(response));
     // A rule can map a stable URL such as /logo to a hashed file. The file never changes, but the
     // next deploy can point the URL at another one, so only the file's own URL is immutable.
     const finishAsset = (response: Response, failureKind?: FailureKind): Response =>
       meter(
-        answerIfNoneMatch(
-          request,
-          originalUrlHeader && FILE_STATUSES.has(response.status)
-            ? clientRevalidateResponse(response)
-            : response,
-        ),
+        originalUrlHeader && FILE_STATUSES.has(response.status)
+          ? revalidated(response)
+          : answerIfNoneMatch(request, response),
         failureKind,
       );
     // Hashed assets are served straight from the immutable edge cache. Apply
@@ -1195,6 +1210,10 @@ const dispatcher = {
       if (ruled !== assetResponse) {
         for (const name of MANAGED_ASSET_HEADERS) {
           const managed = assetResponse.headers.get(name);
+          // The platform has no type for some files. Then a rule can give one.
+          if (name === 'content-type' && (!managed || managed === 'application/octet-stream')) {
+            continue;
+          }
           if (managed === null) {
             ruled.headers.delete(name);
           } else {
@@ -1845,13 +1864,13 @@ const dispatcher = {
                   .delete(candidateCacheKey)
                   .then(() => staticCache.put(candidateCacheKey, repairedForCache)),
               );
-              return meter(clientRevalidateResponse(finalRes));
+              return meter(revalidated(finalRes));
             }
             ctx.waitUntil(staticCache.delete(candidateCacheKey));
             return meter(repairResult.response, repairResult.failureKind);
           }
         }
-        return meter(clientRevalidateResponse(cached));
+        return meter(revalidated(cached));
       }
       if (cached) {
         // Entries written by older dispatch versions may contain an unverified
@@ -1991,7 +2010,7 @@ const dispatcher = {
         ctx.waitUntil(applicationEdgeCache.put(edgeCacheKey, cached.clone()));
       }
 
-      return (await answerAsBuildFile(finalRes)) ?? meter(clientRevalidateResponse(finalRes));
+      return (await answerAsBuildFile(finalRes)) ?? meter(revalidated(finalRes));
     }
 
     // Dispatch to user worker — CF handles static assets transparently
@@ -2193,7 +2212,7 @@ const dispatcher = {
         );
         markSharedCachePolicy(cacheRes.headers);
         ctx.waitUntil(applicationEdgeCache.put(staticCacheKey, cacheRes.clone()));
-        return meter(clientRevalidateResponse(finalRes), responseFailureKind);
+        return meter(revalidated(finalRes), responseFailureKind);
       }
 
       // Classify for metering. A path with a file extension is the app's only when
@@ -3114,8 +3133,7 @@ async function hasHtmlHandlingSource(
 function setsCacheControl(routing: RoutingEntry, pathname: string): boolean {
   return (routing.headerRules ?? []).some(
     ({ pattern, headers }) =>
-      headers.some(([name]) => name.toLowerCase() === 'cache-control') &&
-      matchLiteralPattern(pattern, pathname),
+      setsOwnCacheControl({ pattern, headers }) && matchLiteralPattern(pattern, pathname),
   );
 }
 

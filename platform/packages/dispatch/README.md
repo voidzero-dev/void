@@ -197,7 +197,7 @@ answered for a path without a file. Dispatch uses build file entries for:
 
 Dispatch gives a build file one policy for `GET`, `HEAD`, partial and `304` answers: immutable at its
 own URL, revalidated at a URL that a rule rewrites to it, and the app's own when a header rule sets
-`Cache-Control`. A failed edge cache lookup counts as a miss everywhere. The lookup in other
+another `Cache-Control`. A 404 below `hashedAssetsPrefix` is always `no-store`. A failed edge cache lookup counts as a miss everywhere. The lookup in other
 deployments has its own time budget, so with `DISPATCH_TIMEOUT_MS` the app's fallback still runs.
 
 Not cached:
