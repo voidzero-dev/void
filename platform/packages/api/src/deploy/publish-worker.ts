@@ -77,10 +77,10 @@ import {
 import type { PreviousDeployManifest } from './persisted-manifest.ts';
 import { prerenderTargets, prewarmPages } from './prerender.ts';
 import {
+  announceAssetCutover,
   commitCutoverLive,
   cutoverIntentKey,
   cutoverReadyKey,
-  ensureLiveDeploymentListed,
   hostRestoreBudget,
   parseCutoverMarker,
 } from './recovery.ts';
@@ -553,7 +553,7 @@ export async function publishWorkerDeployment(input: {
       undefined,
       routing?.endsAt,
     );
-    await ensureLiveDeploymentListed(txDb, context.env, projectId);
+    await announceAssetCutover(txDb, context.env, projectId, deployment.id);
     await putTrackedRouting(projectRouteKey(project), routingJson);
     input.routingSwitched = true;
     input.logger = input.logger.with({ routingSwitched: true });

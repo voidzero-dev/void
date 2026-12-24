@@ -46,10 +46,10 @@ import { resolveProjectZeroTrustRouting } from '../zero-trust/routing.ts';
 import { assertDeploymentCanProceed } from './guards.ts';
 import type { PreviousDeployManifest } from './persisted-manifest.ts';
 import {
+  announceAssetCutover,
   commitCutoverLive,
   cutoverIntentKey,
   cutoverReadyKey,
-  ensureLiveDeploymentListed,
 } from './recovery.ts';
 import type { CutoverMarker, requireActiveDeployAccess } from './recovery.ts';
 import { projectPublicUrls } from './shared.ts';
@@ -220,7 +220,7 @@ export async function publishStaticDeployment(input: {
       undefined,
       input.budget?.endsAt,
     );
-    await ensureLiveDeploymentListed(txDb, context.env, projectId);
+    await announceAssetCutover(txDb, context.env, projectId, deployment.id);
     await putTrackedRouting(projectRouteKey(project), routingJson);
     input.routingSwitched = true;
     input.logger = input.logger.with({ routingSwitched: true });

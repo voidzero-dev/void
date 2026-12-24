@@ -986,30 +986,38 @@ describe('POST /projects/:id/deploy', () => {
       await rollBackTo(live[4]);
       const historyKey = recentAssetDeploymentsKey(project.id);
       const history = async () => await (await env.STATIC_ASSETS_R2.get(historyKey))?.json();
-      const before = await history();
+      const before = (await history()) as { deployments: Array<string> };
       expect(before).toEqual({ deployments: [live[4], live[0], live[3], live[2], live[1]] });
 
       const put = env.ROUTING.put.bind(env.ROUTING);
       let failed = false;
+      let pendingAtFailure: unknown;
       vi.spyOn(env.ROUTING, 'put').mockImplementation(async (key, value, options) => {
         if (
           !failed &&
           (failsAt === 'routing write' ? key === project.slug : key.startsWith('cutover-ready:'))
         ) {
           failed = true;
+          pendingAtFailure = await history();
           throw new Error('KV write failed');
         }
         await put(key, value, options);
       });
       expect((await deploy('f')).at(-1)).toMatchObject({ event: 'error' });
       expect(failed).toBe(true);
+      // Until then, a page of the failed deployment could find its files.
+      expect(pendingAtFailure).toEqual({
+        ...before,
+        pending: expect.any(String),
+        pendingUntil: expect.any(Number),
+      });
       expect((await getProject(env.db, project.id))?.active_deployment_id).toBe(live[4]);
       expect(await history()).toEqual(before);
     },
   );
 
   it.each(['static', 'worker'] as const)(
-    'names the replaced deployment for its hashed files before a %s cutover changes routing',
+    'names both deployments for their hashed files before a %s cutover changes routing',
     async (backend) => {
       const user = await createTestUser(env.db, 'recent-assets', 'github', undefined, 'solo');
       const project = await createTestProject(env.db, user.id, 'recent-assets');
@@ -1041,7 +1049,9 @@ describe('POST /projects/:id/deploy', () => {
       // A platform upgraded since the first deploy, or one whose write failed, has no list.
       await env.STATIC_ASSETS_R2.delete(historyKey);
       const second = await deploy('second');
-      expect(listed).toEqual([{ deployments: [first] }]);
+      expect(listed).toEqual([
+        { deployments: [first], pending: second, pendingUntil: expect.any(Number) },
+      ]);
       const history = await env.STATIC_ASSETS_R2.get(historyKey);
       expect(await history?.json()).toEqual({ deployments: [second, first] });
 
@@ -1056,7 +1066,11 @@ describe('POST /projects/:id/deploy', () => {
         env,
       );
       expect(rollback.status).toBe(200);
-      expect(listed).toEqual([{ deployments: [second] }]);
+      expect(listed).toEqual([
+        { deployments: [second], pending: first, pendingUntil: expect.any(Number) },
+      ]);
+      const rolledBack = await env.STATIC_ASSETS_R2.get(historyKey);
+      expect(await rolledBack?.json()).toEqual({ deployments: [first, second] });
     },
   );
 

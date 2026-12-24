@@ -41,8 +41,10 @@ import {
 import { reconcileManagedResources } from '../provisioning/reconcile.ts';
 import { requestRotationIfReplacingUntrustedCode } from '../proxy-token-rotation.ts';
 import {
+  readPendingAssetDeployment,
   readRecentAssetDeployments,
   recentAssetDeploymentsKey,
+  recentAssetDeploymentsRecord,
   RECENT_ASSET_DEPLOYMENT_LIMIT,
   queueRouteKey,
   queueRouteRecord,
@@ -145,43 +147,67 @@ export async function commitCutoverLive(
 }
 
 /**
- * Make sure the list of recent deployments names the live one, before a cutover replaces it.
+ * Let dispatch find the files of both sides of a cutover from the moment routing changes. A request
+ * can see either routing record for a while, and ask for a file only the other deployment has.
  *
- * It usually does: every cutover lists its deployment once it commits. A platform upgraded since
- * the last deploy has no list, though, and that write can fail. From the first request that sees the
- * new routing, dispatch finds the replaced deployment's files only through the list.
+ * The deployment going live becomes `pending`, which its commit or `withdrawPendingAssets` ends.
+ * The live one is usually listed already, but not on the first deploy after a platform upgrade or
+ * after a failed write. A failed cutover leaves the committed list as it was.
  *
- * Call it under the project lock before the first routing write. It records only what is already
- * committed, so a cutover that fails has nothing to undo.
+ * Call it under the project lock, before the first routing write.
  */
-export async function ensureLiveDeploymentListed(
+export async function announceAssetCutover(
   tx: Db,
   env: Pick<ApiEnv['Bindings'], 'STATIC_ASSETS_R2'>,
   projectId: string,
+  deploymentId: string,
 ): Promise<void> {
   const [live] = await tx
-    .select({ id: deployments.id })
+    .select({
+      id: deployments.id,
+      hasAssets: drizzleSql<boolean>`${deployments.asset_count} > 0 OR ${deployments.asset_hashes} <> '{}'`,
+    })
     .from(projects)
     .innerJoin(deployments, eq(deployments.id, projects.active_deployment_id))
-    .where(
-      and(
-        eq(projects.id, projectId),
-        or(gt(deployments.asset_count, 0), ne(deployments.asset_hashes, '{}')),
-      ),
-    );
+    .where(eq(projects.id, projectId));
+  // A project's first deployment replaces nothing.
   if (!live) {
     return;
   }
   try {
     const key = recentAssetDeploymentsKey(projectId);
     const stored = await env.STATIC_ASSETS_R2.get(key);
-    const listed = stored ? readRecentAssetDeployments(await stored.text()) : [];
-    if (!listed.includes(live.id)) {
-      const recent = [live.id, ...listed].slice(0, RECENT_ASSET_DEPLOYMENT_LIMIT);
-      await env.STATIC_ASSETS_R2.put(key, JSON.stringify({ deployments: recent }));
+    let listed = stored ? readRecentAssetDeployments(await stored.text()) : [];
+    if (live.hasAssets && !listed.includes(live.id)) {
+      listed = [live.id, ...listed].slice(0, RECENT_ASSET_DEPLOYMENT_LIMIT);
+    }
+    await env.STATIC_ASSETS_R2.put(key, recentAssetDeploymentsRecord(listed, deploymentId));
+  } catch (error) {
+    logRecentAssetDeploymentFailure(projectId, deploymentId, error);
+  }
+}
+
+/**
+ * Stop dispatch from serving the files of a deployment whose cutover failed. Dispatch reads the list
+ * from R2 on every lookup, so this takes effect at once, unlike deleting the deployment's index,
+ * which KV and dispatch cache. If it fails, the entry expires. Call it under the project lock.
+ */
+export async function withdrawPendingAssets(
+  env: Pick<ApiEnv['Bindings'], 'STATIC_ASSETS_R2'>,
+  projectId: string,
+  deploymentId: string,
+): Promise<void> {
+  try {
+    const key = recentAssetDeploymentsKey(projectId);
+    const stored = await env.STATIC_ASSETS_R2.get(key);
+    const raw = stored && (await stored.text());
+    // A newer cutover may have its own deployment pending.
+    if (raw && readPendingAssetDeployment(raw) === deploymentId) {
+      const record = recentAssetDeploymentsRecord(readRecentAssetDeployments(raw));
+      await env.STATIC_ASSETS_R2.put(key, record);
     }
   } catch (error) {
-    logRecentAssetDeploymentFailure(projectId, live.id, error);
+    logRecentAssetDeploymentFailure(projectId, deploymentId, error);
   }
 }
 
@@ -237,7 +263,7 @@ export async function publishRecentAssetDeployments(
         .limit(RECENT_ASSET_DEPLOYMENT_LIMIT);
       await env.STATIC_ASSETS_R2.put(
         recentAssetDeploymentsKey(projectId),
-        JSON.stringify({ deployments: recent.map((row) => row.id) }),
+        recentAssetDeploymentsRecord(recent.map((row) => row.id)),
       );
     });
   } catch (error) {

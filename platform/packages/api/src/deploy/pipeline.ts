@@ -73,7 +73,12 @@ import { migrateDeploymentWorker } from './migrate-worker.ts';
 import { readPreviousDeployManifest } from './persisted-manifest.ts';
 import { publishStaticDeployment } from './publish-static.ts';
 import { publishWorkerDeployment } from './publish-worker.ts';
-import { requireActiveDeployAccess, cutoverIntentKey, parseCutoverMarker } from './recovery.ts';
+import {
+  requireActiveDeployAccess,
+  cutoverIntentKey,
+  parseCutoverMarker,
+  withdrawPendingAssets,
+} from './recovery.ts';
 import { UPLOAD_URL_TTL_SECONDS, projectPublicUrls } from './shared.ts';
 import { uploadDeploymentWorker } from './upload-worker.ts';
 
@@ -379,6 +384,7 @@ export async function runDeploymentPipeline(input: {
             errors.push(error);
           }
         }
+        await withdrawPendingAssets(context.env, projectId, currentDeploymentId);
         if (errors.length > 0) {
           throw new AggregateError(errors, 'one or more routing entries could not be restored');
         }

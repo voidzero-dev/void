@@ -188,7 +188,7 @@ hold what an app answered for a path without a file, so these are kept apart. Di
   Cloudflare's asset layer without the headers that say who the visitor is.
 - **A conditional request**, which needs the whole file to compare its `ETag`. Dispatch answers
   with `304` itself, from a cached copy too.
-- **A file from another recent deployment.** On a worker-first path the app's Worker still runs
+- **A file from another recent deployment**, except one whose cutover is still in progress. On a worker-first path the app's Worker still runs
   and marks the miss each time, and the response stays private. Only the lookup is saved.
 
 A failed edge cache lookup counts as a miss everywhere.
