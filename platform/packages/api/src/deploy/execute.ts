@@ -104,7 +104,6 @@ import {
   CUTOVER_RECOVERY_STALE_MS,
   hostRestoreBudget,
   replayDeploymentCutover,
-  publishRecentAssetDeployments,
   clearProjectExternalState,
 } from './recovery.ts';
 import type { CutoverMarker } from './recovery.ts';
@@ -913,8 +912,6 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
   let manifestWithAppCallProjects = incomingManifest;
   // Set only inside the admission transaction; read only after it commits.
   let recoveredSecurityScan: SecurityScanEnqueued | null = null;
-  let recoveredDeploymentId: string | null = null;
-  let replacedDeploymentId: string | null = null;
   // A takeover of an abandoned cutover in a project with Durable Objects
   // is claimed in one admission transaction, its hosts move outside
   // the lock, and the next transaction finishes it.
@@ -926,7 +923,6 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
   try {
     const admission = async (tx: Tx) => {
       recoveredSecurityScan = null;
-      recoveredDeploymentId = null;
       if (
         durable &&
         (await installationDeploymentAdmissionClosed(tx, context.env.PLATFORM_INSTALLATION_ID))
@@ -1099,8 +1095,6 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
             trigger: 'recovery',
           });
           recoveredCutover = { ...protectedDeployment, status: 'live', retained: true };
-          recoveredDeploymentId = protectedDeployment.id;
-          replacedDeploymentId = committedActiveDeploymentId;
         };
         const [intentRaw, readyRaw, compensated] = await Promise.all([
           context.env.ROUTING.get(cutoverIntentKey(protectedDeployment.id)),
@@ -1566,15 +1560,6 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
     throw err;
   }
   const transactionEndedAt = Date.now();
-  if (recoveredDeploymentId) {
-    await publishRecentAssetDeployments(
-      context.get('db'),
-      context.env,
-      projectId,
-      recoveredDeploymentId,
-      replacedDeploymentId,
-    );
-  }
   // The admission committed: finish a scan of a cutover it promoted to live.
   await finishSecurityScanEnqueue(context.env, context.get('db'), recoveredSecurityScan);
   await recheckPublicRequestBestEffort(context.env, context.get('db'), projectId, 'a deploy');

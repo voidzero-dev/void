@@ -45,7 +45,12 @@ import { pinnedWorkflowDeployments } from '../workflow-retention.ts';
 import { resolveProjectZeroTrustRouting } from '../zero-trust/routing.ts';
 import { assertDeploymentCanProceed } from './guards.ts';
 import type { PreviousDeployManifest } from './persisted-manifest.ts';
-import { commitCutoverLive, cutoverIntentKey, cutoverReadyKey } from './recovery.ts';
+import {
+  commitCutoverLive,
+  cutoverIntentKey,
+  cutoverReadyKey,
+  recordRecentAssetDeployments,
+} from './recovery.ts';
 import type { CutoverMarker, requireActiveDeployAccess } from './recovery.ts';
 import { projectPublicUrls } from './shared.ts';
 
@@ -215,6 +220,7 @@ export async function publishStaticDeployment(input: {
       undefined,
       input.budget?.endsAt,
     );
+    await recordRecentAssetDeployments(txDb, context.env, projectId, deployment.id);
     await putTrackedRouting(projectRouteKey(project), routingJson);
     input.routingSwitched = true;
     input.logger = input.logger.with({ routingSwitched: true });

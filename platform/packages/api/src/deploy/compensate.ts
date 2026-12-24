@@ -52,7 +52,6 @@ import { clearIsrCache } from './cache.ts';
 import { PROJECT_DELETING_ERROR_MESSAGE, SUPERSEDED_BUILD_ERROR_MESSAGE } from './guards.ts';
 import {
   cutoverIntentKey,
-  publishRecentAssetDeployments,
   cutoverReadyKey,
   cutoverCompensatedKey,
   hostRestoreBudget,
@@ -208,13 +207,6 @@ export async function recoverFailedDeployment(input: {
   // go-live transaction committed, it already wrote the row and this gets it back
   // still `pending_input`; otherwise this short transaction is risk R8.
   const finishRecoveredDeployment = async (): Promise<void> => {
-    await publishRecentAssetDeployments(
-      context.get('db'),
-      context.env,
-      projectId,
-      deployment.id,
-      project.active_deployment_id,
-    );
     const securityScan = await enqueueSecurityScanForLiveDeployment(
       context.get('db'),
       context.env,
