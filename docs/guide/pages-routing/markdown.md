@@ -205,9 +205,9 @@ const fm = useFrontmatter();
 
 ```svelte [Svelte]
 <script>
-import { useFrontmatter } from "@void/md";
+  import { useFrontmatter } from '@void/md';
 
-const fm = useFrontmatter();
+  const fm = useFrontmatter();
 </script>
 
 <h1>{fm.title}</h1>

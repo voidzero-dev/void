@@ -119,10 +119,10 @@ const { posts } = defineProps<{ posts: { slug: string; title: string }[] }>();
 ```svelte [Svelte]
 <!-- pages/blog/index.island.svelte -->
 <script>
-import Counter from "./_Counter.svelte" with { island: "load" };
-import PostForm from "./_PostForm.svelte" with { island: "visible" };
+  import Counter from './_Counter.svelte' with { island: 'load' };
+  import PostForm from './_PostForm.svelte' with { island: 'visible' };
 
-let { posts } = $props();
+  let { posts } = $props();
 </script>
 
 <div>
@@ -281,13 +281,13 @@ function submit() {
 
 ```svelte [Svelte]
 <script>
-import { useIslandForm } from "@void/svelte";
+  import { useIslandForm } from '@void/svelte';
 
-const form = useIslandForm({ title: "", body: "" });
+  const form = useIslandForm({ title: '', body: '' });
 
-function submit() {
-  return form.post("/blog");
-}
+  function submit() {
+    return form.post('/blog');
+  }
 </script>
 
 <form on:submit|preventDefault={submit}>
@@ -300,7 +300,7 @@ function submit() {
   {#if form.errors.body}<span>{form.errors.body}</span>{/if}
 
   <button disabled={form.pending}>
-    {form.pending ? "Saving..." : "Add Post"}
+    {form.pending ? 'Saving...' : 'Add Post'}
   </button>
 </form>
 ```
