@@ -5,6 +5,8 @@ import { afterEach, describe, expect, it } from 'vite-plus/test';
 import { getSession, getUser } from '../../src/runtime/auth/index.ts';
 import type { AuthState } from '../../src/runtime/auth/index.ts';
 import { db, getBookmark, setSession, sql } from '../../src/runtime/db/index.ts';
+import { sendEmail } from '../../src/runtime/email/index.ts';
+import { createEmailTestHarness } from '../../src/runtime/email/testing.ts';
 import { requestLocal } from '../../src/runtime/handler/index.ts';
 import { kv } from '../../src/runtime/kv/index.ts';
 import { storage } from '../../src/runtime/storage/index.ts';
@@ -219,6 +221,27 @@ export const GET = () => Response.json({ db, kv, storage });
 
     expect(Object.keys(t.env).sort()).toEqual(['APP_DB', 'KV']);
     expect(t.env.KV).toBe(fake);
+  });
+
+  it.each([
+    ['sends from email.from in void.config.ts', undefined, 'config@example.com'],
+    ['lets vars replace email.from', { __VOID_EMAIL_FROM: 'vars@example.com' }, 'vars@example.com'],
+  ])('%s', async (_name, vars, sender) => {
+    const t = await start(
+      await project({
+        'void.config.ts': `export default { email: { from: 'config@example.com' } };\n`,
+      }),
+      vars,
+    );
+    const inbox = createEmailTestHarness();
+    try {
+      await expect(
+        t.run(() => sendEmail({ to: 'ada@example.com', subject: 'Hi', text: 'Hi' })),
+      ).resolves.toMatchObject({ ok: true });
+      expect(inbox.messages.map((message) => message.from.email)).toEqual([sender]);
+    } finally {
+      inbox.dispose();
+    }
   });
 
   it('reset() empties every binding in place and applies migrations again', async () => {

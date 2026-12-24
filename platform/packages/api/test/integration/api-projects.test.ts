@@ -1,5 +1,5 @@
 import { ProxyKeyring } from '@void/platform/platform-key';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from 'vite-plus/test';
 import { authenticateBearer } from '../../src/auth/bearer.ts';
 import { importLegacyAuthentication } from '../../src/auth/configuration.ts';
@@ -3779,8 +3779,53 @@ describe('GET /projects/:id/logs', () => {
     // Also catches responses with a 5xx status (blob6) even when the worker
     // neither threw nor logged at error level.
     expect(capturedBody).toContain(
-      `AND (blob1 != 'ok' OR blob3 != '[]' OR blob2 LIKE '%"level":"error"%' OR blob6 LIKE '5%')`,
+      `AND (blob1 NOT IN ('ok', 'canceled', 'responseStreamDisconnected') OR blob3 != '[]' OR blob2 LIKE '%"level":"error"%' OR blob6 LIKE '5%')`,
     );
+  });
+
+  // Runs the condition the route sends, so the rule is checked and not its text.
+  it('level=error leaves out requests that only ended because the visitor left', async () => {
+    const user = await createTestUser(env.db);
+    const project = await createTestProject(env.db, user.id, 'lvl-disconnect');
+
+    let capturedBody = '';
+    mockCfApi({
+      analyticsQuery: (_url, init) => {
+        capturedBody = typeof init?.body === 'string' ? init.body : '';
+        return Response.json({ data: [] });
+      },
+    });
+    const res = await app.fetch(
+      new Request(`http://localhost/projects/${project.id}/logs?level=error`, {
+        headers: { Authorization: `Bearer ${user.jwt}` },
+      }),
+      env,
+    );
+    expect(res.status).toBe(200);
+
+    const condition = /AND (\(blob1 .*\))/.exec(capturedBody)?.[1];
+    expect(condition).toBeDefined();
+    const matched = await env.db.execute<{ label: string }>(
+      sql.raw(`
+        SELECT label FROM (VALUES
+          ('finished', 'ok', '[]', '[]', '200'),
+          ('left', 'canceled', '[]', '[]', ''),
+          ('socket closed', 'responseStreamDisconnected', '[]', '[]', ''),
+          ('left, logged', 'canceled', '[{"message":["x"],"level":"error"}]', '[]', ''),
+          ('left, threw', 'canceled', '[]', '[{"name":"Error"}]', ''),
+          ('socket closed, 5xx', 'responseStreamDisconnected', '[]', '[]', '503'),
+          ('over limit', 'exceededCpu', '[]', '[]', ''),
+          ('new outcome', 'somethingNew', '[]', '[]', '')
+        ) AS log_rows (label, blob1, blob2, blob3, blob6)
+        WHERE ${condition}`),
+    );
+    expect(matched.rows.map((row) => row.label)).toEqual([
+      'left, logged',
+      'left, threw',
+      'socket closed, 5xx',
+      'over limit',
+      'new outcome',
+    ]);
   });
 
   it('appends a warn-level WHERE clause when level=warn', async () => {
@@ -3803,7 +3848,7 @@ describe('GET /projects/:id/logs', () => {
     );
     expect(res.status).toBe(200);
     expect(capturedBody).toContain(`AND blob2 LIKE '%"level":"warn"%'`);
-    expect(capturedBody).not.toContain(`blob1 != 'ok'`);
+    expect(capturedBody).not.toContain('blob1 NOT IN');
   });
 
   it.each(['info', 'log', 'debug'] as const)(
@@ -3828,7 +3873,7 @@ describe('GET /projects/:id/logs', () => {
       );
       expect(res.status).toBe(200);
       expect(capturedBody).toContain(`AND blob2 LIKE '%"level":"${lvl}"%'`);
-      expect(capturedBody).not.toContain(`blob1 != 'ok'`);
+      expect(capturedBody).not.toContain('blob1 NOT IN');
     },
   );
 
@@ -3852,7 +3897,7 @@ describe('GET /projects/:id/logs', () => {
     );
     expect(res.status).toBe(200);
     expect(capturedBody).not.toContain(`"level":`);
-    expect(capturedBody).not.toContain(`blob1 != 'ok'`);
+    expect(capturedBody).not.toContain('blob1 NOT IN');
   });
 
   it('omits the level WHERE clause when level is missing', async () => {
@@ -3875,7 +3920,7 @@ describe('GET /projects/:id/logs', () => {
     );
     expect(res.status).toBe(200);
     expect(capturedBody).not.toContain(`"level":`);
-    expect(capturedBody).not.toContain(`blob1 != 'ok'`);
+    expect(capturedBody).not.toContain('blob1 NOT IN');
   });
 
   it('rejects unknown level values with a 400 and never queries AE', async () => {
@@ -3928,7 +3973,7 @@ describe('GET /projects/:id/logs', () => {
     expect(res.status).toBe(200);
     expect(capturedBody).toContain(`AND blob7 = '${deploymentId}'`);
     expect(capturedBody).toContain(
-      `AND (blob1 != 'ok' OR blob3 != '[]' OR blob2 LIKE '%"level":"error"%' OR blob6 LIKE '5%')`,
+      `AND (blob1 NOT IN ('ok', 'canceled', 'responseStreamDisconnected') OR blob3 != '[]' OR blob2 LIKE '%"level":"error"%' OR blob6 LIKE '5%')`,
     );
   });
 });

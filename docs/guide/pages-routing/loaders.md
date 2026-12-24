@@ -70,7 +70,7 @@ const { users } = defineProps<Props>();
 ```svelte [Svelte]
 <!-- pages/users/index.svelte -->
 <script lang="ts">
-  import type { Props } from "./index.server";
+  import type { Props } from './index.server';
 
   let { users }: Props = $props();
 </script>
@@ -218,7 +218,7 @@ const { projects, usage } = defineProps<Props>();
 
 ```svelte [Svelte]
 <script lang="ts">
-  import type { Props } from "./dashboard.server";
+  import type { Props } from './dashboard.server';
   let { projects, usage }: Props = $props();
 </script>
 

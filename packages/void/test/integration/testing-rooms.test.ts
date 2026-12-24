@@ -21,6 +21,7 @@ declare module 'void/routes' {
       actions: {
         limit: (context: RoomActionContext) => number;
         token: (context: RoomActionContext) => string;
+        send: (context: RoomActionContext) => Promise<string>;
       };
     };
     '/testing-bytes': {
@@ -725,12 +726,18 @@ describe('rooms in an app without auth', () => {
     await symlink(packageRoot, join(plainRoot, 'node_modules/void'), 'junction');
     await writeFile(join(plainRoot, 'package.json'), '{ "name": "fixture", "type": "module" }');
     await writeFile(
+      join(plainRoot, 'void.config.ts'),
+      "export default { email: { from: 'config@example.com' } };\n",
+    );
+    await writeFile(
       join(plainRoot, 'env.ts'),
       "import { defineEnv, number, string } from 'void/env';\nexport default defineEnv({ LIMIT: number().default(10), TOKEN: string() });\n",
     );
     await writeFile(
       join(plainRoot, 'routes/testing-plain.ws.ts'),
       `import { literal, object } from 'valibot';
+import { sendEmail } from 'void/email';
+import { createEmailTestHarness } from 'void/email/testing';
 import { env } from 'void/env';
 import { defineRoom } from 'void/ws';
 
@@ -739,6 +746,15 @@ export default defineRoom({
   actions: {
     limit: () => env.LIMIT,
     token: () => env.TOKEN,
+    async send() {
+      const inbox = createEmailTestHarness();
+      try {
+        const result = await sendEmail({ to: 'ada@example.com', subject: 'Hi', text: 'Hi' });
+        return result.ok ? inbox.messages[0].from.email : result.error.code;
+      } finally {
+        inbox.dispose();
+      }
+    },
   },
 });
 `,
@@ -748,6 +764,10 @@ export default defineRoom({
   afterAll(async () => {
     await plain?.dispose();
     await rm(plainRoot, { recursive: true, force: true });
+  });
+
+  it('sends from email.from in void.config.ts', async () => {
+    expect(await plain.room('/testing-plain').actions.send()).toBe('config@example.com');
   });
 
   it('converts vars through env.ts', async () => {
