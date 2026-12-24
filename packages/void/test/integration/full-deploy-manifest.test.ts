@@ -339,11 +339,12 @@ describe('managed deployment manifests (built Worker)', () => {
     const rules = manifest?.assetConfig?.run_worker_first ?? [];
     const client = join(root, 'dist/client');
     const uploaded = collectFiles(client).map((file) => '/' + toSlash(relative(client, file)));
+    const skipsApp = (path: string) =>
+      rules.some((rule) => rule.startsWith('!') && matchLiteralPattern(rule.slice(1), path));
     return {
       hashedAssetsPrefix: manifest?.hashedAssetsPrefix,
-      excluded: uploaded.filter((path) =>
-        rules.some((rule) => rule.startsWith('!') && matchLiteralPattern(rule.slice(1), path)),
-      ),
+      excluded: uploaded.filter(skipsApp),
+      skipsApp,
     };
   }
 
@@ -362,6 +363,30 @@ export default {
     const { hashedAssetsPrefix, excluded } = await deployFiles(root);
     expect(hashedAssetsPrefix).toBe('js');
     expect(excluded).toEqual([expect.stringMatching(/^\/js\/index-[\w-]+\.js$/), '/robots.txt']);
+  });
+
+  it.each([
+    {
+      app: 'an app whose Worker answers navigations with the SPA shell',
+      name: 'spa-shell-app',
+      routing: '{}',
+      path: '/assets/customer.js',
+    },
+    {
+      app: 'a Cache-Control rule for a file only an earlier version has',
+      name: 'retained-rule-app',
+      routing: "{ notFound: 'none', headers: { '/assets/legacy-*': ['Cache-Control: no-store'] } }",
+      path: '/assets/legacy-abcdefgh.js',
+    },
+  ])('leaves a path without an uploaded file to $app', async ({ name, routing, path }) => {
+    const root = await createFilesApp(name, {
+      'vite.config.ts':
+        "import { voidPlugin } from 'void';\nexport default { plugins: [voidPlugin()] };",
+      'void.config.ts': `export default { inference: { build: 'vp build' }, routing: ${routing} };`,
+    });
+    const { excluded, skipsApp } = await deployFiles(root);
+    expect(excluded).toContainEqual(expect.stringMatching(/^\/assets\/index-/));
+    expect(skipsApp(path)).toBe(false);
   });
 
   it('decides from the files it uploads, after every build step and header rule', async () => {

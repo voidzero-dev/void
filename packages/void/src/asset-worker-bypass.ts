@@ -31,7 +31,7 @@ import { matchSegmentPattern } from '@void/edge';
 import { extname } from 'pathslash';
 import { VOID_INTERNAL_WORKER_FIRST } from './asset-routing.ts';
 import type { AssetConfig } from './cli/types.ts';
-import { cacheControlMatcher } from './client-asset-manifest.ts';
+import { cacheControlMatcher, headerRulePath } from './client-asset-manifest.ts';
 import type { ClientAsset } from './client-asset-manifest.ts';
 import type { RoutingConfig } from './config.ts';
 import type { ScanResult } from './router/scan.ts';
@@ -224,7 +224,8 @@ export type PlatformAssetExclusionFacts = Pick<
   immutableFiles: ReadonlySet<string>;
   /** Paths whose `Cache-Control` a header rule sets or removes. */
   cacheControlPatterns: Array<string>;
-  hasFallbackRules: boolean;
+  /** Whether the app answers a missing file, with a fallback rule or as an SPA with its shell. */
+  answersMissingFiles: boolean;
   /** Whether middleware or a site-wide `revalidate` may apply to files outside the prefix. */
   publicFilesNeedWorker: boolean;
 };
@@ -238,8 +239,9 @@ export type PlatformAssetExclusionFacts = Pick<
  * since the router caches whatever it matches for a year. It covers a whole
  * extension when every such file there is fingerprinted. A file only an earlier
  * deployment has then skips the Worker too, and the router can find it there
- * and cache it. Otherwise, and in an app with fallback rules, which see missing
- * files, each fingerprinted file gets its own rule.
+ * and cache it. Such a rule also decides about URLs this deploy has no file for,
+ * so each fingerprinted file gets its own rule when the app answers those, or
+ * when a `Cache-Control` rule may name one an earlier deployment has.
  */
 export function resolvePlatformAssetExclusions(facts: PlatformAssetExclusionFacts): Array<string> {
   const { assetConfig, hashedAssetsPrefix: prefix } = facts;
@@ -268,13 +270,18 @@ export function resolvePlatformAssetExclusions(facts: PlatformAssetExclusionFact
   }
   const rules = new Set<string>();
   if (isPlainPath(prefix) && !patterns.some((pattern) => patternCanReachUnder(pattern, prefix))) {
+    const namesEachFile =
+      facts.answersMissingFiles ||
+      facts.cacheControlPatterns.some((pattern) =>
+        patternCanReachUnder(headerRulePath(pattern), prefix),
+      );
     for (const file of hashed.sort(byFilePriority)) {
       const extension = extname(file);
       if (extension === '' || !isPlainPath(file)) {
         continue;
       }
       rules.add(
-        facts.hasFallbackRules || mutable.some((other) => other.endsWith(extension))
+        namesEachFile || mutable.some((other) => other.endsWith(extension))
           ? '!/' + file
           : `!/${prefix}/*${extension}`,
       );
