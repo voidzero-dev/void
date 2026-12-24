@@ -1,7 +1,7 @@
 /**
- * How a platform serves an app's built files, end to end: two versions of a real Pages app, built
- * as a platform build, each behind Cloudflare's asset layer with the rules that build produced,
- * and the real dispatch Worker in front. Counts how often the app's Worker runs.
+ * How a platform serves an app's built files, end to end: two versions of a real Pages app, each
+ * deployed by the built CLI and served behind Cloudflare's asset layer with the rules that deploy
+ * sent, and the real dispatch Worker in front. Counts how often the app's Worker runs.
  */
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -12,6 +12,11 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { recentAssetDeploymentsKey } from '@voidcloud/api/routing-records';
 import { rolldown } from 'rolldown';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vite-plus/test';
+import { savePlatformConnection } from '../../../../../packages/void/src/cli/platform-registry.ts';
+import {
+  startFakePlatform,
+  successScenario,
+} from '../../../../../packages/void/test/helpers/fake-platform.ts';
 import { createIsolatedPlayground } from '../../../../../test/integration-helpers.ts';
 import type { IsolatedPlayground } from '../../../../../test/integration-helpers.ts';
 
@@ -39,15 +44,21 @@ type MiniflareModule = {
 };
 type Version = 'v1' | 'v2';
 type WorkerFile = { type: string; path: string; contents: string };
+type DeployedManifest = {
+  type?: string;
+  ssr?: boolean;
+  hashedAssetsPrefix?: string;
+  assetConfig: { run_worker_first?: Array<string>; not_found_handling?: string };
+  compatibilityDate?: string;
+  compatibilityFlags?: Array<string>;
+};
 type BuiltApp = {
   clientDir: string;
   /** Every deployed file, from its URL path to its bytes. */
   files: Map<string, Uint8Array>;
   modulesRoot: string;
   modules: Array<WorkerFile>;
-  assetConfig: { run_worker_first?: Array<string>; not_found_handling?: string };
-  compatibilityDate: string;
-  compatibilityFlags: Array<string>;
+  manifest: DeployedManifest;
 };
 
 /** Counts the requests that reach the app's own Worker, and answers how many did. */
@@ -85,40 +96,69 @@ async function listFiles(dir: string, prefix = ''): Promise<Array<string>> {
   return nested.flat();
 }
 
-function runPlatformBuild(cwd: string): Promise<void> {
-  const vp = join(workspaceRoot, 'node_modules/vite-plus/bin/vp');
-  return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath as string, [vp, 'build'], {
-      cwd,
-      env: {
-        ...process.env,
-        NODE_ENV: 'production',
-        VOID_DEPLOY_PROJECT_ID: PROJECT,
-        VOID_DEPLOY_BUILD: '1',
-      },
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    let output = '';
-    child.stdout.on('data', (chunk: Buffer) => (output += chunk.toString()));
-    child.stderr.on('data', (chunk: Buffer) => (output += chunk.toString()));
-    child.on('error', reject);
-    child.on('close', (code) =>
-      code === 0 ? resolve() : reject(new Error(`vp build exited with ${String(code)}\n${output}`)),
-    );
+/** Deploys the app to a stand-in for the platform's API, and returns the manifest it was sent. */
+async function deployToFakePlatform(cwd: string): Promise<DeployedManifest> {
+  const api = await startFakePlatform({
+    scenario: { ...successScenario(), workerModuleStore: {} },
+    timeScale: 0.001,
   });
+  try {
+    await mkdir(join(cwd, '.void'), { recursive: true });
+    await writeFile(
+      join(cwd, '.void/project.json'),
+      JSON.stringify({ projectId: api.projectId, slug: api.projectSlug, platformUrl: api.url }),
+    );
+    const registry = join(cwd, '.void/registry');
+    savePlatformConnection(
+      {
+        accountId: null,
+        apiUrl: api.url,
+        applicationDomain: 'void.test',
+        displayName: 'Fake platform',
+        installationId: null,
+        kind: 'connected',
+        proxyUrl: api.url,
+      },
+      registry,
+    );
+    await new Promise<void>((resolve, reject) => {
+      const cli = join(workspaceRoot, 'packages/void/dist/cli/cli.mjs');
+      const child = spawn(process.execPath as string, [cli, 'deploy', '--platform', 'void'], {
+        cwd,
+        env: {
+          ...process.env,
+          NODE_ENV: 'production',
+          VOID_API_URL: api.url,
+          VOID_TOKEN: 'fake-token',
+          VOID_PLATFORM_REGISTRY_DIR: registry,
+        },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      let output = '';
+      child.stdout.on('data', (chunk: Buffer) => (output += chunk.toString()));
+      child.stderr.on('data', (chunk: Buffer) => (output += chunk.toString()));
+      child.on('error', reject);
+      child.on('close', (code) => {
+        if (code === 0) {
+          resolve();
+        } else {
+          reject(new Error(`void deploy exited with ${String(code)}\n${output}`));
+        }
+      });
+    });
+    const [request] = api.deployRequests as Array<{ manifest: DeployedManifest }>;
+    return request.manifest;
+  } finally {
+    await api.close();
+  }
 }
 
 async function buildVersion(version: Version): Promise<BuiltApp> {
-  await runPlatformBuild(playground.root);
+  const manifest = await deployToFakePlatform(playground.root);
   const dist = join(playground.root, 'deployed', version);
   await cp(join(playground.root, 'dist'), dist, { recursive: true });
   const clientDir = join(dist, 'client');
   const modulesRoot = join(dist, 'ssr');
-  const config = JSON.parse(await readFile(join(modulesRoot, 'wrangler.json'), 'utf8')) as {
-    assets: BuiltApp['assetConfig'];
-    compatibility_date: string;
-    compatibility_flags?: Array<string>;
-  };
   const files = await Promise.all(
     (await listFiles(clientDir)).map(
       async (file) => ['/' + file, new Uint8Array(await readFile(join(clientDir, file)))] as const,
@@ -141,9 +181,7 @@ async function buildVersion(version: Version): Promise<BuiltApp> {
       { type: 'ESModule', path: join(modulesRoot, 'counted.js'), contents: COUNTED_ENTRY },
       ...modules,
     ],
-    assetConfig: config.assets,
-    compatibilityDate: config.compatibility_date,
-    compatibilityFlags: config.compatibility_flags ?? [],
+    manifest,
   };
 }
 
@@ -179,15 +217,15 @@ async function startPlatform(): Promise<void> {
           name,
           modulesRoot: app.modulesRoot,
           modules: app.modules,
-          compatibilityDate: app.compatibilityDate,
-          compatibilityFlags: app.compatibilityFlags,
+          compatibilityDate: app.manifest.compatibilityDate,
+          compatibilityFlags: app.manifest.compatibilityFlags,
           bindings: { __PROJECT_ID: PROJECT, __VOID_ACCESS_IDENTITY: '2' },
           assets: {
             directory: app.clientDir,
             binding: 'ASSETS',
-            run_worker_first: app.assetConfig.run_worker_first,
+            run_worker_first: app.manifest.assetConfig.run_worker_first,
             routerConfig: { has_user_worker: true },
-            assetConfig: { not_found_handling: app.assetConfig.not_found_handling },
+            assetConfig: { not_found_handling: app.manifest.assetConfig.not_found_handling },
           },
         })),
       ],
@@ -200,11 +238,13 @@ async function startPlatform(): Promise<void> {
   ]);
   for (const [version, { files }] of Object.entries(built)) {
     const manifest: Record<string, string> = {};
-    for (const [path, bytes] of files) {
-      const hash = createHash('sha256').update(bytes).digest('hex');
-      manifest[path] = '!' + hash;
-      await bucket.put(`assets/${PROJECT}/${hash}`, bytes);
-    }
+    await Promise.all(
+      Array.from(files, async ([path, bytes]) => {
+        const hash = createHash('sha256').update(bytes).digest('hex');
+        manifest[path] = '!' + hash;
+        await bucket.put(`assets/${PROJECT}/${hash}`, bytes);
+      }),
+    );
     await routing.put(`manifest:${version}`, JSON.stringify(manifest));
   }
   await bucket.put(
@@ -220,42 +260,47 @@ async function makeLive(version: Version): Promise<void> {
     SLUG,
     JSON.stringify({
       type: 'void',
-      ssr: true,
+      ssr: built[version].manifest.ssr,
       workerName: version,
       version,
       projectId: PROJECT,
-      hashedAssetsPrefix: 'assets',
+      hashedAssetsPrefix: built[version].manifest.hashedAssetsPrefix,
       assetManifestId: version,
-      assetConfig: built[version].assetConfig,
+      assetConfig: built[version].manifest.assetConfig,
     }),
   );
 }
 
-const visit = (path: string, headers: Record<string, string> = {}) =>
-  platform.dispatchFetch(`https://${SLUG}.void.app${path}`, { headers });
+type Answer = { status: number; headers: Headers; body: string };
+
+/** Asks dispatch, and reads the body at once: Miniflare drops one that waits for other requests. */
+async function ask(url: string, headers: Record<string, string> = {}): Promise<Answer> {
+  const response = await platform.dispatchFetch(url, { headers });
+  const body = await response.text();
+  return { status: response.status, headers: response.headers, body };
+}
+
+const visit = (path: string, headers?: Record<string, string>) =>
+  ask(`https://${SLUG}.void.app${path}`, headers);
 
 /** How often the app's Worker ran since the last call. Prerendering aside, only the live one runs. */
 async function takeWorkerRuns(): Promise<number> {
-  const response = await visit('/__runs/take', { 'x-take-runs': '1' });
-  return await response.json<number>();
+  return Number((await visit('/__runs/take', { 'x-take-runs': '1' })).body);
 }
 
-const control = async (path: string) =>
-  await (await platform.dispatchFetch(`https://control.test${path}`)).json<number>();
+const control = async (path: string) => Number((await ask(`https://control.test${path}`)).body);
 
 /** Loads a page the way a browser does: the document, then the files it links. */
-async function loadPage(headers: Record<string, string> = {}): Promise<Array<Response>> {
+async function loadPage(headers: Record<string, string> = {}): Promise<Array<Answer>> {
   const document = await visit('/', { Accept: 'text/html', ...headers });
-  const html = await document.text();
-  expect(document.status, html).toBe(200);
-  const linked = [...html.matchAll(/(?:src|href)="(\/(?:assets\/|favicon)[^"]+)"/g)].map(
+  expect(document.status, document.body).toBe(200);
+  const linked = [...document.body.matchAll(/(?:src|href)="(\/(?:assets\/|favicon)[^"]+)"/g)].map(
     ([, path]) => path,
   );
   expect(linked.length).toBeGreaterThan(3);
   const files = await Promise.all([...new Set(linked)].map((path) => visit(path, headers)));
   for (const file of files) {
     expect(file.status).toBe(200);
-    await file.arrayBuffer();
   }
   return files;
 }
@@ -276,13 +321,24 @@ beforeAll(async () => {
   const layout = join(playground.root, 'pages/layout.tsx');
   const source = await readFile(layout, 'utf8');
   const pageCode = (version: string) =>
-    `import './built.css';\nglobalThis.__release = '${version}';\n${source}`;
+    `import './built.css';\nglobalThis.__chunks = import.meta.glob('../chunks/*.js');\nglobalThis.__release = '${version}';\n${source}`;
+  const writeChunks = async (version: string) => {
+    await mkdir(join(playground.root, 'chunks'), { recursive: true });
+    for (let i = 0; i < 50; i++) {
+      await writeFile(
+        join(playground.root, `chunks/part-${i}.js`),
+        `export default '${version} ${i}';`,
+      );
+    }
+  };
   const styles = (color: string) => `.built { color: ${color}; }\n`;
   await writeFile(join(playground.root, 'pages/built.css'), styles('red'));
   await writeFile(layout, pageCode('one'));
+  await writeChunks('one');
   built.v1 = await buildVersion('v1');
   await writeFile(join(playground.root, 'pages/built.css'), styles('blue'));
   await writeFile(layout, pageCode('two'));
+  await writeChunks('two');
   // v2 also has middleware for one directory of public files.
   await mkdir(join(playground.root, 'public/files'));
   await writeFile(join(playground.root, 'public/files/report.js'), 'secret report');
@@ -326,20 +382,24 @@ describe('built files on a platform', () => {
     expect(await takeWorkerRuns()).toBe(0);
   });
 
-  it('answers every file of the replaced version at a location with nothing cached', async () => {
-    await makeLive('v2');
-    await control('/delay?ms=300');
-    const scripts = replacedScripts();
-    expect(scripts.length).toBeGreaterThan(0);
-    const statuses = await Promise.all(
-      scripts.map(async (path) => {
-        const response = await visit(path);
-        await response.arrayBuffer();
-        return response.status;
-      }),
-    );
-    expect(statuses.filter((status) => status !== 200)).toEqual([]);
-  });
+  it.each([
+    ['a visitor', {}],
+    ['someone signed in', { Cookie: 'session=1' }],
+  ])(
+    'answers many replaced files at once at a location with nothing cached, for %s',
+    async (_who, headers) => {
+      // A page that is still loading when the next version goes live.
+      await makeLive('v2');
+      await control('/delay?ms=600');
+      const scripts = replacedScripts();
+      expect(scripts.length).toBeGreaterThanOrEqual(50);
+      const answers = await Promise.all(scripts.map((path) => visit(path, headers)));
+      expect(answers.filter(({ status }) => status !== 200)).toEqual([]);
+      for (const [index, { body }] of answers.entries()) {
+        expect(body).toBe(new TextDecoder().decode(built.v1.files.get(scripts[index])));
+      }
+    },
+  );
 
   it.each([
     ['a visitor', {}],
@@ -353,7 +413,6 @@ describe('built files on a platform', () => {
     for (let i = 0; i < 3; i++) {
       const response = await visit(script, headers);
       expect(response.headers.get('Cache-Control')).toBe(IMMUTABLE);
-      await response.arrayBuffer();
       requests.push({ status: response.status, storageReads: await control('/reads') });
     }
     expect(requests.map(({ status }) => status)).toEqual([200, 200, 200]);
@@ -363,20 +422,20 @@ describe('built files on a platform', () => {
 
   it('runs middleware for a public file requested at any path that reaches it', async () => {
     await makeLive('v2');
-    expect(built.v2.assetConfig.run_worker_first).toContain('!/assets/*.js');
+    expect(built.v2.manifest.assetConfig.run_worker_first).toContain('!/assets/*.js');
     await takeWorkerRuns();
     const visitors: Array<Record<string, string>> = [{}, { Cookie: 'session=1' }];
     for (const headers of visitors) {
       for (const path of ['/files/report.js', '//files/report.js', '/files/%72eport.js']) {
         const response = await visit(path, headers);
         expect(response.status, path).toBe(401);
-        expect(await response.text()).toBe('denied');
+        expect(response.body).toBe('denied');
       }
       // These match the rule that skips the Worker, but no file under the assets folder.
       for (const path of ['/assets/..%2Ffiles%2Freport.js', '/assets//..%2Ffiles/report.js']) {
         const response = await visit(path, headers);
         expect(response.status, path).toBe(404);
-        expect(await response.text()).not.toContain('secret');
+        expect(response.body).not.toContain('secret');
       }
     }
     // `//files` redirects to `/files`, which runs the app again. The last two paths never run it.
