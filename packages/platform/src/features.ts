@@ -66,7 +66,8 @@ export type PlatformDeploymentSchemaVersion =
   | 13
   | 14
   | 15
-  | 16;
+  | 16
+  | 17;
 
 /** An installation capability: a `capabilities.<name>` boolean in the deployment manifest. */
 export type PlatformFeature = PlatformDeploymentEntry &
@@ -316,6 +317,7 @@ export type PlatformDeploymentSettingName =
   | 'appAccess'
   | 'runtimeLogs'
   | 'storageLocationHint'
+  | 'projectBindings'
   | 'network';
 
 /**
@@ -375,6 +377,16 @@ export const PLATFORM_DEPLOYMENT_SETTINGS: Readonly<
         'This runtime cannot apply the storage location hint. Upgrade Void or use a current platform runtime.',
       rollback:
         'The rollback target cannot apply the storage location hint. Run `void platform upgrade --storage-location automatic` first, then roll back.',
+    },
+  },
+  projectBindings: {
+    field: 'projectBindings',
+    schemaVersion: 17,
+    enabled: (deployment: PlatformDeploymentManifestContent) =>
+      deployment.projectBindings !== undefined,
+    runtime: {
+      protocol: 'projectBindings',
+      unsupported: 'Choose a platform runtime that supports project bindings.',
     },
   },
   network: {

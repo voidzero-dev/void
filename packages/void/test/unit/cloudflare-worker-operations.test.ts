@@ -24,6 +24,7 @@ import {
   exportsFromOutput,
 } from '../../src/cli/cloudflare-worker-upload.ts';
 import { Buffer } from '../../src/cli/node-buffer.ts';
+import { log } from '../../src/cli/output.ts';
 import { expectSameJson, output, roots } from '../helpers/cf-version-fixture.ts';
 import { cloudflareApiFailure, fakeCloudflareApi } from '../helpers/cloudflare-api-fake.ts';
 import type { FakeCloudflareRequest } from '../helpers/cloudflare-api-fake.ts';
@@ -560,9 +561,7 @@ describe('uploads', () => {
   });
 
   it('creates the Worker before deploying a version to all traffic', async () => {
-    const deferred = { mode: 'deferred', max_delay: 30 } as const;
     const prepared = await output({
-      durable_objects: { bindings: [], code_update_strategy: deferred },
       workers_dev: false,
       preview_urls: true,
     });
@@ -585,11 +584,59 @@ describe('uploads', () => {
       });
       const { request, body } = uploadBody(requests);
       expect(request.query.get('deploy')).toBe('true');
-      expect(body.code_update_strategy).toEqual(deferred);
+      expect(body).not.toHaveProperty('code_update_strategy');
     } finally {
       await prepared.dispose();
     }
   });
+
+  it.each([
+    { worker: 'existing', strategy: { mode: 'deferred', max_delay: 30 } },
+    { worker: 'new', strategy: { mode: 'immediate' } },
+  ] as const)(
+    'skips the update strategy only on atomic uploads for a $worker Worker',
+    async ({ worker, strategy }) => {
+      const prepared = await output({
+        durable_objects: { bindings: [], code_update_strategy: strategy },
+      });
+      const warn = vi.spyOn(log, 'warn').mockImplementation(() => {});
+      try {
+        const route = uploadRoute();
+        const { result, requests } = run(
+          (request) =>
+            worker === 'new' && request.path === `/accounts/${ACCOUNT}/workers/workers`
+              ? { name: target.workerName }
+              : route(request),
+          { type: 'worker.deploy', ...target },
+          prepared,
+        );
+        expect((await result).status).toBe(0);
+        const { request, body } = uploadBody(requests);
+        expect(request.query.get('deploy')).toBe('true');
+        expect(body).not.toHaveProperty('code_update_strategy');
+        expect(warn).toHaveBeenCalledWith(
+          expect.stringMatching(/code_update_strategy.*atomic.*default/i),
+          { output: process.stderr },
+        );
+
+        const staged = run(
+          () => ({ id: 'next' }),
+          {
+            type: 'versions.deploy',
+            ...target,
+            versions: [{ versionId: UPLOADED, percentage: 100 }],
+          },
+          prepared,
+        );
+        expect((await staged.result).status).toBe(0);
+        expect(staged.requests[0].json).toMatchObject({ code_update_strategy: strategy });
+        expect(warn).toHaveBeenCalledTimes(1);
+      } finally {
+        warn.mockRestore();
+        await prepared.dispose();
+      }
+    },
+  );
 
   it('uploads the scope of a rate limiter', async () => {
     const limiter = { namespace_id: '1001', simple: { limit: 10, period: 60 } };

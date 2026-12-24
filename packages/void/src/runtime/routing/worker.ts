@@ -1,4 +1,9 @@
-import { redirectToHttps, safeDecodePathname } from '@void/edge';
+import {
+  ACCESS_IDENTITY_BINDING,
+  redirectToHttps,
+  safeDecodePathname,
+  VoidHeader,
+} from '@void/edge';
 import type { ExecutionContext } from 'hono';
 import { getPath } from 'hono/utils/url';
 import type { AppCallEntry, DevAppCallEntry } from '../app-call/entry.ts';
@@ -11,6 +16,7 @@ import { isVoidInternalPath } from './internal-path.ts';
 import { withPrerender } from './prerender-context.ts';
 import {
   enterVoidRuntime,
+  readDispatchOriginalUrl,
   recordRuntimeCredentials,
   stripUntrustedVoidResponseHeaders,
 } from './void-header-boundary.ts';
@@ -134,11 +140,47 @@ export async function fetchStaticAsset(assets: AssetBinding, request: Request): 
     : assets.fetch(request);
 }
 
+// These describe the app's own 404 body, not the page that replaces it.
+const BODY_HEADERS = new Set([
+  'content-encoding',
+  'content-length',
+  'content-type',
+  'etag',
+  'last-modified',
+  'transfer-encoding',
+]);
+
+/** Sends an HTML page in place of the app's 404, with the headers that rules and middleware set. */
+function replaceNotFound(notFound: Response, page: Response): Response {
+  const response = new Response(page.body, page);
+  response.headers.set('Cache-Control', 'no-store');
+  for (const [name, value] of notFound.headers) {
+    if (name === 'set-cookie') {
+      // A cookie from `public/_headers` can be on the page already.
+      if (!page.headers.getSetCookie().includes(value)) {
+        response.headers.append(name, value);
+      }
+    } else if (!BODY_HEADERS.has(name)) {
+      response.headers.set(name, value);
+    }
+  }
+  return response;
+}
+
+/**
+ * Look for a static file when the app has answered 404. The file can have another path than the asked
+ * one. `runApp` runs the app, without this lookup, so that middleware for the file's path decides too.
+ */
 export function createAssetFallback(
   options: AssetFallbackOptions = {},
-): (request: Request, env: RuntimeEnvironment, response: Response) => Promise<Response> {
+): (
+  request: Request,
+  env: RuntimeEnvironment,
+  response: Response,
+  runApp?: (request: Request) => Response | Promise<Response>,
+) => Promise<Response> {
   const cachePolicy = createAssetCachePolicy(options.assetsDir);
-  return async (request, env, response) => {
+  return async (request, env, response, runApp) => {
     if (
       response.status !== 404 ||
       intentionalNotFoundRequests.has(request) ||
@@ -147,10 +189,36 @@ export function createAssetFallback(
     ) {
       return response;
     }
-    const asset = await fetchStaticAsset(
-      env.ASSETS,
-      new Request(request.url, { method: request.method, headers: request.headers }),
-    );
+    const { url, method, headers } = request;
+    const asset = await fetchStaticAsset(env.ASSETS, new Request(url, { method, headers }));
+    if (runApp && asset.redirected && asset.status !== 404) {
+      // The binding followed a redirect, for example from `/admin.html` to `/admin`, so middleware
+      // for that path decides too. A redirect back to the asked path would loop, so it doesn't count.
+      const page = new Request(asset.url, request);
+      const answer = await runApp(page);
+      const missed = answer.status === 404 && !intentionalNotFoundRequests.has(page);
+      // Pages sends a redirect for its client as a 200 with the redirect's status in a header.
+      const status = Number(answer.headers.get(VoidHeader.PagesRedirect.name) ?? answer.status);
+      const location = [301, 302, 303, 307, 308].includes(status) && answer.headers.get('location');
+      if (location) {
+        // Dispatch can rewrite the request before the Worker sees it. The browser still
+        // resolves redirects against the original URL.
+        const original =
+          env[ACCESS_IDENTITY_BINDING] !== undefined ? readDispatchOriginalUrl(request) : null;
+        const asked = original ?? new URL(url);
+        const target = new URL(location, asset.url);
+        if (target.origin !== asked.origin || target.pathname !== asked.pathname) {
+          if (new URL(location, asked).href === target.href) {
+            return answer;
+          }
+          const redirect = new Response(answer.body, answer);
+          redirect.headers.set('Location', target.href);
+          return redirect;
+        }
+      } else if (!missed) {
+        return answer;
+      }
+    }
     if (asset.status !== 404) {
       return cachePolicy(request, env, asset);
     }
@@ -159,8 +227,7 @@ export function createAssetFallback(
       const url = new URL('/index.html', request.url);
       const index = await env.ASSETS.fetch(new Request(url, { method: request.method }));
       if (index.status === 200) {
-        const res = new Response(index.body, { status: 200, headers: index.headers });
-        res.headers.set('Cache-Control', 'no-store');
+        const res = replaceNotFound(response, index);
         res.headers.set('Content-Type', 'text/html; charset=utf-8');
         return res;
       }
@@ -170,9 +237,7 @@ export function createAssetFallback(
       accept.includes('text/html') &&
       (asset.headers.get('content-type') ?? '').includes('text/html')
     ) {
-      const res = new Response(asset.body, asset);
-      res.headers.set('Cache-Control', 'no-store');
-      return res;
+      return replaceNotFound(response, asset);
     }
     return response;
   };
@@ -309,7 +374,9 @@ export function createWorkerFetch(
           }
           const userEnv = options.filterBindings(env);
           const render = async (req: Request): Promise<Response> =>
-            options.assets(req, env, await options.app.fetch(req, userEnv, ctx));
+            options.assets(req, env, await options.app.fetch(req, userEnv, ctx), (page) =>
+              options.app.fetch(page, userEnv, ctx),
+            );
           // An app call reaches only the routed app, whose route gate decides (record 0105).
           if (appCall?.incoming) {
             return render(request);

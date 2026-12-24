@@ -1290,6 +1290,83 @@ void platform build logs <id> [options]
 | `--since <value>`            | Last received sequence number                                                       |
 | `--follow`                   | Poll new logs until interrupted or the build ends                                   |
 
+#### `void platform bindings list` {#void-platform-bindings-list}
+
+Show approved resources and grant IDs.
+
+```
+void platform bindings list [--connection <slug-or-url>] [--json]
+```
+
+| Option                       | Description                                                                         |
+| ---------------------------- | ----------------------------------------------------------------------------------- |
+| `--connection <slug-or-url>` | Choose a registered connection; otherwise use VOID_API_URL or the active connection |
+| `--json`                     | Write structured JSON to stdout (JSON Lines while following logs)                   |
+
+#### `void platform bindings enable` {#void-platform-bindings-enable}
+
+Allow admins to grant approved resources.
+
+```
+void platform bindings enable [options]
+```
+
+| Option                       | Description                                                                         |
+| ---------------------------- | ----------------------------------------------------------------------------------- |
+| `--connection <slug-or-url>` | Choose a registered connection; otherwise use VOID_API_URL or the active connection |
+| `--json`                     | Write structured JSON to stdout (JSON Lines while following logs)                   |
+| `--plan`                     | Validate and preview without changing anything                                      |
+| `--yes`                      | Apply after preview without prompting; required in unattended scripts               |
+| `--timeout <seconds>`        | Mutation deadline (default 300 seconds; maximum 3600 seconds)                       |
+
+#### `void platform bindings disable` {#void-platform-bindings-disable}
+
+Disable bindings and revoke all grants.
+
+```
+void platform bindings disable [options]
+```
+
+| Option                       | Description                                                                         |
+| ---------------------------- | ----------------------------------------------------------------------------------- |
+| `--connection <slug-or-url>` | Choose a registered connection; otherwise use VOID_API_URL or the active connection |
+| `--json`                     | Write structured JSON to stdout (JSON Lines while following logs)                   |
+| `--plan`                     | Validate and preview without changing anything                                      |
+| `--yes`                      | Apply after preview without prompting; required in unattended scripts               |
+| `--timeout <seconds>`        | Mutation deadline (default 300 seconds; maximum 3600 seconds)                       |
+
+#### `void platform bindings grant` {#void-platform-bindings-grant}
+
+Bind an approved resource on the next production deploy.
+
+```
+void platform bindings grant <resourceId> <projectId> <alias> [options]
+```
+
+| Option                       | Description                                                                         |
+| ---------------------------- | ----------------------------------------------------------------------------------- |
+| `--connection <slug-or-url>` | Choose a registered connection; otherwise use VOID_API_URL or the active connection |
+| `--json`                     | Write structured JSON to stdout (JSON Lines while following logs)                   |
+| `--plan`                     | Validate and preview without changing anything                                      |
+| `--yes`                      | Apply after preview without prompting; required in unattended scripts               |
+| `--timeout <seconds>`        | Mutation deadline (default 300 seconds; maximum 3600 seconds)                       |
+
+#### `void platform bindings revoke` {#void-platform-bindings-revoke}
+
+Stop future calls through a grant on all deployments.
+
+```
+void platform bindings revoke <grantId> [options]
+```
+
+| Option                       | Description                                                                         |
+| ---------------------------- | ----------------------------------------------------------------------------------- |
+| `--connection <slug-or-url>` | Choose a registered connection; otherwise use VOID_API_URL or the active connection |
+| `--json`                     | Write structured JSON to stdout (JSON Lines while following logs)                   |
+| `--plan`                     | Validate and preview without changing anything                                      |
+| `--yes`                      | Apply after preview without prompting; required in unattended scripts               |
+| `--timeout <seconds>`        | Mutation deadline (default 300 seconds; maximum 3600 seconds)                       |
+
 #### `void platform signup show` {#void-platform-signup-show}
 
 Inspect signup restrictions and allowlist.
@@ -2508,6 +2585,7 @@ void platform upgrade [id] [options]
 | `--dynamic-workers`                    | Let projects load code as Dynamic Workers; omission keeps the saved setting                                                                 |
 | `--control-plane-domain <hostname>`    | Use the first Custom Domain attached to the API Worker as its login and API origin                                                          |
 | `--runtime-logs <full\|minimal>`       | minimal keeps request URLs, console and exception messages out of runtime logs; omission keeps the saved setting                            |
+| `--bindings <file>`                    | Replace the approved project binding catalog from a JSON file. Use [] to remove all resources.                                              |
 | `--outbound <on\|off>`                 | Send project fetch() subrequests through the outbound network policy and turn off Sandbox internet access; omission keeps the saved setting |
 | `--outbound-deny <list>`               | Comma-separated hostnames, IP addresses and CIDR ranges the policy refuses; turns the policy on, "" clears the list                         |
 | `--storage-location <hint\|automatic>` | Default R2 location hint for new project buckets; automatic clears it, omission keeps it                                                    |

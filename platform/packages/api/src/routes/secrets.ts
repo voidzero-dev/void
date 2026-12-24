@@ -26,6 +26,7 @@ import type { ApiEnv } from '../env.ts';
 import { projectAccess } from '../middleware/project-access.ts';
 import { getProjectDeploymentWorkerName } from '../naming.ts';
 import { userActor } from '../project-audit.ts';
+import { projectWorkerBindings } from '../project-bindings.ts';
 import { deleteWorkerSecret, encryptProjectSecret, putWorkerSecret } from '../project-secrets.ts';
 import { cfFetch, flagshipAppUrl } from '../provisioning/cloudflare-api.ts';
 import { setDurableObjectSecret } from '../provisioning/durable-objects.ts';
@@ -176,7 +177,12 @@ const app = new Hono<ApiEnv>()
       const active = project.active_deployment_id
         ? await getDeployment(db, project.active_deployment_id)
         : null;
-      if (active?.manifest && manifestBindingNames(JSON.parse(active.manifest)).has(secretName)) {
+      if (
+        (active?.manifest && manifestBindingNames(JSON.parse(active.manifest)).has(secretName)) ||
+        (await projectWorkerBindings(db, context.env, project)).some(
+          (binding) => binding.name === secretName,
+        )
+      ) {
         return apiError(
           context,
           400,

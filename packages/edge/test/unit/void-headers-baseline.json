@@ -54,7 +54,6 @@
     "packages/void/src/runtime/routing/index.ts": [
       "X-Void-Asset-Miss",
       "X-Void-No-Match",
-      "X-Void-Original-URL",
       "X-Void-Routing"
     ],
     "packages/void/src/runtime/sandbox/container.ts": ["x-void-sandbox-id", "x-void-sandbox-port"],

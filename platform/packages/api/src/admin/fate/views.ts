@@ -22,6 +22,7 @@ import type {
   AdminAuthEdit,
   AdminEmailSettings,
   AdminEmailProject,
+  AdminBindings,
   AdminZeroTrust,
   AdminSecurity,
   AdminBuildLogs,
@@ -310,6 +311,15 @@ export const emailProjectRequest = (path: string) =>
     emailProject: { view: EmailProjectView, args: { path } },
   }) as const;
 
+export const BindingsView = view<AdminBindings>()({
+  id: true,
+  enabled: true,
+  configured: true,
+  resources: true,
+  grants: true,
+});
+export const bindingsRequest = (path: string) =>
+  ({ bindings: { view: BindingsView, args: { path } } }) as const;
 export const ZeroTrustView = view<AdminZeroTrust>()({
   id: true,
   publicGate: true,

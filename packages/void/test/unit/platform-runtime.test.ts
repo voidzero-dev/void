@@ -202,6 +202,43 @@ describe('platform runtime manifest', () => {
     );
   });
 
+  it('exposes the broker entrypoints and denies calls on an unconfigured platform', async () => {
+    const runtime = resolvePlatformRuntime();
+    const options = { compatibilityDate: '2026-02-24', modules: true };
+    const mf = new Miniflare(
+      convertV4MiniflareOptions({
+        cf: false,
+        workers: [
+          {
+            ...options,
+            name: 'app',
+            serviceBindings: {
+              REPO: { name: 'api', entrypoint: 'ProjectService' },
+              KEY: { name: 'api', entrypoint: 'ProjectSecret' },
+            },
+            script: `export default {async fetch(request,env){
+          const response=await env.REPO.fetch(request);
+          try {await env.KEY.get();return new Response('unexpected access')}
+          catch {return response}
+        }}`,
+          },
+          {
+            ...options,
+            name: 'api',
+            compatibilityFlags: ['nodejs_compat'],
+            scriptPath: join(runtime.directory, runtime.manifest.artifacts.api.path),
+          },
+        ],
+      }),
+    );
+    try {
+      await mf.ready;
+      expect((await mf.dispatchFetch('http://localhost/')).status).toBe(403);
+    } finally {
+      await mf.dispose();
+    }
+  });
+
   it('starts the packaged API Worker in the bundled local runtime', async () => {
     const runtimeDirectory = getPlatformRuntimeDirectory();
     const runtime = readPlatformRuntimeManifest();

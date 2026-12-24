@@ -9,6 +9,7 @@ import { SideNav, SideNavItem, SideNavSection } from '@astryxdesign/core/SideNav
 import { TopNav, TopNavHeading } from '@astryxdesign/core/TopNav';
 import { SharedContext, useNavigation, useRouter } from '@void/react';
 import {
+  Plug,
   FolderKanban,
   Activity,
   LayoutDashboard,
@@ -33,9 +34,12 @@ import { VoidLogo } from './VoidLogo.tsx';
 let isSideNavCollapsed = false;
 
 /** The navigation fallback renders the shell outside a Void page, where there is no shared data. */
-function useSecurityChrome(): SecurityChrome | undefined {
-  const shared = useContext(SharedContext) as { securityChrome?: SecurityChrome } | null;
-  return shared?.securityChrome;
+function useAdminChrome() {
+  const shared = useContext(SharedContext) as {
+    securityChrome?: SecurityChrome;
+    selfHosted?: boolean;
+  } | null;
+  return shared;
 }
 
 export function Layout({
@@ -50,7 +54,7 @@ export function Layout({
   children: ReactNode;
 }) {
   const routerPath = useRouter().path;
-  const securityChrome = useSecurityChrome();
+  const { securityChrome, selfHosted } = useAdminChrome() ?? {};
   const path = useNavigation().location?.pathname ?? routerPath;
   const [collapsed, setCollapsed] = useState(isSideNavCollapsed);
   const logoutForm = useRef<HTMLFormElement>(null);
@@ -147,6 +151,14 @@ export function Layout({
               href="/admin/deployments"
               isSelected={path.startsWith('/admin/deployments')}
             />
+            {selfHosted && (
+              <SideNavItem
+                label="Project bindings"
+                icon={Plug}
+                href="/admin/bindings"
+                isSelected={path === '/admin/bindings'}
+              />
+            )}
           </SideNavSection>
           <SideNavSection title="People">
             <SideNavItem

@@ -289,6 +289,33 @@ describe('routingPlugin', () => {
     );
   });
 
+  it('applies routing rules to the worker entry and the dev asset policy', async () => {
+    const root = await createTempRoot();
+    const onPolicyChange = vi.fn(() => false);
+    const plugin = createRoutingPlugin(root, {
+      isAuthEnabled: () => false,
+      onDevAssetRoutingPolicyChange: onPolicyChange,
+      routing: { fallbacks: { '/legacy/*': '/legacy.html' } },
+    });
+    resolveConfig(plugin, 'serve');
+    await runBuildStart(plugin);
+
+    expect(await readFile(join(root, '.void', 'entry.ts'), 'utf8')).toContain(
+      'const serveWithAssets = __createAssetFallback({"assetsDir":"assets","serveSpaFallback":true,"notFound":"none"});',
+    );
+
+    const { emit } = await startDevServer(plugin);
+    const routePath = join(root, 'routes', 'api', 'hello.ts');
+    await mkdir(join(root, 'routes', 'api'), { recursive: true });
+    await writeFile(routePath, 'export const GET = () => new Response();\n');
+    await emit('add', routePath);
+    expect(onPolicyChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        assetConfig: { not_found_handling: 'none', run_worker_first: ['/**'] },
+      }),
+    );
+  });
+
   it('does not enable the worker SPA fallback for auth-only apps', async () => {
     const root = await createTempRoot();
     await writeFile(join(root, 'void.json'), JSON.stringify({ auth: { providers: ['email'] } }));

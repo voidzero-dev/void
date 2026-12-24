@@ -134,6 +134,12 @@ const inputs = [
     appAccess: 'custom',
     authentication: { providers: ['github'], configurable: true },
   },
+  {
+    ...base,
+    projectBindings: [
+      { name: 'git', id: '00000000-0000-4000-8000-000000000001', service: 'git-bridge' },
+    ],
+  },
 ] satisfies ReadonlyArray<PlatformDeploymentManifestInput>;
 const versions = inputs.map((_, index) => index + 1);
 
@@ -199,8 +205,8 @@ describe('deployment manifest schema versions', () => {
         schemaVersion: 10,
       }),
     ).toThrow('Deployment schema version 10 requires network.');
-    expect(() => parsePlatformDeploymentManifest({ ...images, schemaVersion: 17 })).toThrow(
-      'Unsupported platform deployment schema version: 17.',
+    expect(() => parsePlatformDeploymentManifest({ ...images, schemaVersion: 18 })).toThrow(
+      'Unsupported platform deployment schema version: 18.',
     );
   });
 });

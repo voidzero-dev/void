@@ -1,3 +1,5 @@
+export { projectBindingCatalog, projectResourceBinding } from './project-bindings.ts';
+export type { ProjectBindingResource } from './project-bindings.ts';
 export {
   isPlatformAccessCompanyIdentityProvider,
   isPlatformAccessEmailDomain,
