@@ -108,6 +108,8 @@ export async function publishWorkerDeployment(input: {
     ) => Promise<T>,
   ) => Promise<T>;
   readonly snapshotTrackedQueueConsumer: (queueId: string, scriptName: string) => Promise<void>;
+  /** Registers what a failed cutover undoes along with its routing writes. */
+  readonly onCutoverUndo: (undo: () => Promise<void>) => void;
   readonly putTrackedRouting: (key: string, value: string) => Promise<void>;
   readonly workerName: string;
   readonly previousManifest: PreviousDeployManifest | null;
@@ -149,6 +151,7 @@ export async function publishWorkerDeployment(input: {
     withProjectCutoverFence,
     snapshotTrackedQueueConsumer,
     putTrackedRouting,
+    onCutoverUndo,
     workerName,
     previousManifest,
     deleteTrackedRouting,
@@ -553,7 +556,7 @@ export async function publishWorkerDeployment(input: {
       undefined,
       routing?.endsAt,
     );
-    await announceAssetCutover(txDb, context.env, projectId, deployment.id);
+    await announceAssetCutover(txDb, context.env, projectId, deployment.id, onCutoverUndo);
     await putTrackedRouting(projectRouteKey(project), routingJson);
     input.routingSwitched = true;
     input.logger = input.logger.with({ routingSwitched: true });

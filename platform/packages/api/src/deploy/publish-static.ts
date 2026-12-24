@@ -81,6 +81,8 @@ export async function publishStaticDeployment(input: {
   readonly snapshotCronState: () => Promise<void>;
   readonly markPhase: (next: string) => void;
   readonly project: Project;
+  /** Registers what a failed cutover undoes along with its routing writes. */
+  readonly onCutoverUndo: (undo: () => Promise<void>) => void;
   readonly putTrackedRouting: (key: string, value: string) => Promise<void>;
   routingSwitched: boolean;
   logger: DeployLogger;
@@ -115,6 +117,7 @@ export async function publishStaticDeployment(input: {
     markPhase,
     project,
     putTrackedRouting,
+    onCutoverUndo,
     actor,
     dispatchNamespace,
     assetLocations,
@@ -220,7 +223,7 @@ export async function publishStaticDeployment(input: {
       undefined,
       input.budget?.endsAt,
     );
-    await announceAssetCutover(txDb, context.env, projectId, deployment.id);
+    await announceAssetCutover(txDb, context.env, projectId, deployment.id, onCutoverUndo);
     await putTrackedRouting(projectRouteKey(project), routingJson);
     input.routingSwitched = true;
     input.logger = input.logger.with({ routingSwitched: true });
