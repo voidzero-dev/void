@@ -134,6 +134,32 @@ describe('typed HTTP execution', () => {
       await expect(response.json()).resolves.toEqual({ message: 'Down for maintenance' });
     });
 
+    const withPendingStatus = (value: null | undefined) => (c: CloudContext) => {
+      // Hono's types reject an informational status, but plain JavaScript can set one.
+      c.status(103);
+      c.header('X-A', 'handler');
+      return value;
+    };
+    it.each([null, undefined])('answers 204 for %s whatever the status on c', async (value) => {
+      const handler = withPendingStatus(value);
+      for (const GET of [
+        defineHandler(handler),
+        defineHandler(async (_c, next) => {
+          await next();
+        }, handler),
+        defineHandler.withValidator({})(handler),
+      ]) {
+        const app = new Hono();
+        app.get(
+          '/empty',
+          createHttpRouteHandler(async () => ({ GET }), 'GET'),
+        );
+        const response = await app.request('/empty');
+        expect(response.status).toBe(204);
+        expect(response.headers.get('x-a')).toBe('handler');
+      }
+    });
+
     it('keeps 204 for null and text/html for a string', async () => {
       const app = new Hono();
       const respond = (value: string | null) =>

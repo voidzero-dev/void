@@ -44,4 +44,14 @@ describe('convertReturnValue', () => {
     const res = convertReturnValue(true);
     expect(await res.json()).toBe(true);
   });
+
+  it('works as a map() and Array.from() callback', async () => {
+    const values = [{ id: 1 }, { id: 2 }];
+    for (const responses of [
+      values.map(convertReturnValue),
+      Array.from(values, convertReturnValue),
+    ]) {
+      await expect(Promise.all(responses.map((res) => res.json()))).resolves.toEqual(values);
+    }
+  });
 });

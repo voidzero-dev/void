@@ -1,4 +1,6 @@
 import type { Context } from 'hono';
+import { convertedResponses } from './converted-responses.ts';
+import { convertReturnValue } from './response.ts';
 
 export interface ContextResponseInit {
   status: number;
@@ -17,4 +19,26 @@ export interface ContextResponseInit {
 export function contextResponseInit(c: Context): ContextResponseInit {
   const response = c.newResponse(null);
   return { status: response.status, headers: new Headers(response.headers) };
+}
+
+/**
+ * convertReturnValue() for a value a handler returned: the status and headers set on `c`
+ * apply, as they do to `c.json()`. null/undefined stay 204.
+ */
+export function convertHandlerResult(c: Context, value: unknown): Response {
+  if (value instanceof Response) {
+    return value;
+  }
+  let response: Response;
+  if (value === null || value === undefined) {
+    // An explicit 204, because the status on `c` may be one Response rejects, such as 103.
+    response = c.newResponse(null, 204);
+  } else {
+    const converted = convertReturnValue(value);
+    const { status, headers } = contextResponseInit(c);
+    converted.headers.forEach((headerValue, name) => headers.set(name, headerValue));
+    response = new Response(converted.body, { status, headers });
+  }
+  convertedResponses.add(response);
+  return response;
 }

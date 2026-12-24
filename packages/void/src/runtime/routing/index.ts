@@ -32,10 +32,9 @@ import {
   requestSessionCookies,
   withSessionCookie,
 } from '../auth/response.ts';
-import { contextResponseInit } from '../handler/context-response.ts';
+import { contextResponseInit, convertHandlerResult } from '../handler/context-response.ts';
 import { VoidAssetRewriteError } from '../handler/index.ts';
 import type { CloudContext } from '../handler/index.ts';
-import { convertReturnValue } from '../handler/response.ts';
 import { getRequestScope, openRequest } from '../request-scope.ts';
 import { ASSET_EXTENSIONS } from './assets.ts';
 import { markRouteResponse, markRuleCachePolicy } from './cache-policy-source.ts';
@@ -921,7 +920,7 @@ export function markNoMatch(request: Request, response: Response): Response {
 }
 
 export function createHttpRouteHandler(
-  // oxlint-disable-next-line quality/no-unknown-returns -- App handlers can return arbitrary values for convertReturnValue to normalize.
+  // oxlint-disable-next-line quality/no-unknown-returns -- App handlers can return arbitrary values for convertHandlerResult to normalize.
   load: () => Promise<Record<string, (c: CloudContext) => unknown>>,
   method: string,
 ): (c: Context) => Promise<Response> {
@@ -929,7 +928,7 @@ export function createHttpRouteHandler(
     // Hono merges a Cache-Control that middleware set before `next()` into the
     // handler's response, so it isn't the handler's own.
     const inherited = contextResponseInit(c).headers.has('cache-control');
-    const response = convertReturnValue(await (await load())[method](c as CloudContext), c);
+    const response = convertHandlerResult(c, await (await load())[method](c as CloudContext));
     return markRouteResponse(c, response, inherited);
   });
 }
