@@ -944,6 +944,70 @@ describe('POST /projects/:id/deploy', () => {
     },
   );
 
+  it.each([
+    { backend: 'static', failsAt: 'routing write' },
+    { backend: 'static', failsAt: 'ready marker' },
+    { backend: 'worker', failsAt: 'routing write' },
+    { backend: 'worker', failsAt: 'ready marker' },
+  ] as const)(
+    'leaves the recent deployments alone when a $backend cutover fails at the $failsAt',
+    async ({ backend, failsAt }) => {
+      const user = await createTestUser(env.db, 'failed-cutover', 'github', undefined, 'solo');
+      const project = await createTestProject(env.db, user.id, 'failed-cutover');
+      mockCfApi();
+      const deploy = async (version: string) => {
+        const assets = { 'index.html': `<html>${version}</html>` };
+        const response = await app.fetch(
+          backend === 'static'
+            ? await buildStaticDeployRequest(env, project.id, user.jwt, { type: 'static', assets })
+            : await buildDeployRequest(env, project.id, user.jwt, { assets }),
+          env,
+        );
+        expect(response.status).toBe(200);
+        return await readAllEvents(response);
+      };
+      const rollBackTo = async (deploymentId: string) => {
+        const response = await app.fetch(
+          new Request(`http://localhost/projects/${project.id}/rollback`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${user.jwt}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ deploymentId }),
+          }),
+          env,
+        );
+        expect(response.status).toBe(200);
+      };
+      const live: Array<string> = [];
+      for (const version of ['a', 'b', 'c', 'd', 'e']) {
+        live.push(requireEvent<DoneEvent>(await deploy(version), 'done').deployment);
+      }
+      // The oldest deployment was live last, so the list keeps it although newer ones exist.
+      await rollBackTo(live[0]);
+      await rollBackTo(live[4]);
+      const historyKey = recentAssetDeploymentsKey(project.id);
+      const history = async () => await (await env.STATIC_ASSETS_R2.get(historyKey))?.json();
+      const before = await history();
+      expect(before).toEqual({ deployments: [live[4], live[0], live[3], live[2], live[1]] });
+
+      const put = env.ROUTING.put.bind(env.ROUTING);
+      let failed = false;
+      vi.spyOn(env.ROUTING, 'put').mockImplementation(async (key, value, options) => {
+        if (
+          !failed &&
+          (failsAt === 'routing write' ? key === project.slug : key.startsWith('cutover-ready:'))
+        ) {
+          failed = true;
+          throw new Error('KV write failed');
+        }
+        await put(key, value, options);
+      });
+      expect((await deploy('f')).at(-1)).toMatchObject({ event: 'error' });
+      expect(failed).toBe(true);
+      expect((await getProject(env.db, project.id))?.active_deployment_id).toBe(live[4]);
+      expect(await history()).toEqual(before);
+    },
+  );
+
   it.each(['static', 'worker'] as const)(
     'names the replaced deployment for its hashed files before a %s cutover changes routing',
     async (backend) => {
@@ -977,7 +1041,9 @@ describe('POST /projects/:id/deploy', () => {
       // A platform upgraded since the first deploy, or one whose write failed, has no list.
       await env.STATIC_ASSETS_R2.delete(historyKey);
       const second = await deploy('second');
-      expect(listed).toEqual([{ deployments: [second, first] }]);
+      expect(listed).toEqual([{ deployments: [first] }]);
+      const history = await env.STATIC_ASSETS_R2.get(historyKey);
+      expect(await history?.json()).toEqual({ deployments: [second, first] });
 
       listed.length = 0;
       await env.STATIC_ASSETS_R2.delete(historyKey);
@@ -990,7 +1056,7 @@ describe('POST /projects/:id/deploy', () => {
         env,
       );
       expect(rollback.status).toBe(200);
-      expect(listed).toEqual([{ deployments: [first, second] }]);
+      expect(listed).toEqual([{ deployments: [second] }]);
     },
   );
 

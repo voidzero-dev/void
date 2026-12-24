@@ -49,7 +49,7 @@ import {
   commitCutoverLive,
   cutoverIntentKey,
   cutoverReadyKey,
-  recordRecentAssetDeployments,
+  ensureLiveDeploymentListed,
 } from './recovery.ts';
 import type { CutoverMarker, requireActiveDeployAccess } from './recovery.ts';
 import { projectPublicUrls } from './shared.ts';
@@ -220,7 +220,7 @@ export async function publishStaticDeployment(input: {
       undefined,
       input.budget?.endsAt,
     );
-    await recordRecentAssetDeployments(txDb, context.env, projectId, deployment.id);
+    await ensureLiveDeploymentListed(txDb, context.env, projectId);
     await putTrackedRouting(projectRouteKey(project), routingJson);
     input.routingSwitched = true;
     input.logger = input.logger.with({ routingSwitched: true });
