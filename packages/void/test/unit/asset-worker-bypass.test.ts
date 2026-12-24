@@ -282,6 +282,13 @@ describe('resolvePlatformAssetBypass', () => {
         publicFiles: ['static/logo.png', 'favicon.ico'],
       }),
     ).toEqual(['/**', '!/static/build/*.js', '!/favicon.ico']);
+    expect(
+      platformRules({
+        assetsDir: '',
+        clientAssets: clientAssets(['a-abcdefgh.js']),
+        publicFiles: ['assets/logo.png', 'favicon.ico'],
+      }),
+    ).toEqual(['/**', '!/favicon.ico']);
   });
 
   it.each([
