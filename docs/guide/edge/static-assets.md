@@ -34,11 +34,11 @@ Supported meta-frameworks use their own asset directories automatically.
 
 ### Void platform deployments
 
-A tab opened before a deploy may request a JavaScript chunk after the new version goes live. If the current deployment is missing that file, the platform serves its exact hashed URL from up to five recent deployments of the same project, provided the file was marked immutable and is still retained. The deployment that was just replaced is always one of them. A new version can change its bundles without immediately breaking those open tabs.
+A tab opened before a deploy may request a JavaScript chunk after the new version goes live. If the current deployment is missing that file, the platform serves its exact hashed URL from up to five recent deployments of the same project, provided the file was marked immutable and is still retained. Both deployments must be built with a version of Void that supports this, so for an app without Pages or SSR it starts with the second deploy after you upgrade. The deployment that was just replaced is always one of them. A new version can change its bundles without immediately breaking those open tabs.
 
-A `Cache-Control` [header rule](./headers) that matches a hashed file replaces the immutable policy, so the platform can't find that file in another deployment. A tab that needs it gets `404`. A rule that repeats `public, max-age=31536000, immutable` changes nothing and is safe.
+A `Cache-Control` [header rule](./headers) can replace the immutable policy of a hashed file. The platform then can't find that file in another deployment, and a tab that needs it gets `404`. The last matching rule decides, so `no-cache` for `/*` is safe when a later rule gives `/assets/*` the default `public, max-age=31536000, immutable` again.
 
-The platform serves hashed files without running your app, and its edge cache holds them for everyone, including people signed in to the app or through Access. It checks Access before each request. Your code still sees these requests first when middleware or a route covers the path. See [Navigation and middleware](#navigation-and-middleware).
+For apps with Pages, SSR, middleware or routes outside `/api`, the platform serves hashed files without running your app. Its edge cache then holds them for everyone, including people signed in to the app or through Access. It checks Access before each request. Your code still sees these requests first when middleware or a route covers the path. See [Navigation and middleware](#navigation-and-middleware).
 
 ### Native Cloudflare deployments
 
@@ -61,7 +61,7 @@ Static asset caching applies to complete `200` responses to `GET` requests:
 - All paths in SPAs and static sites
 - Paths with file extensions such as `.ico`, `.png`, or `.css` in SSR projects
 
-Requests to `/api/*` and requests with `Cookie`, `Authorization`, or `Cf-Access-Jwt-Assertion` bypass this cache. [Hashed assets](#hashed-assets) don't. Use [Revalidation](./revalidation) to cache public SSR pages.
+Requests to `/api/*` and requests with `Cookie`, `Authorization`, or `Cf-Access-Jwt-Assertion` bypass this cache, except for hashed assets that [skip your app](#void-platform-deployments). Use [Revalidation](./revalidation) to cache public SSR pages.
 
 ### Opting out
 
@@ -88,7 +88,7 @@ Void platforms do the same for apps with Void routing. One rule covers each file
 - Files that aren't hashed but share a directory with the ones that are, such as files copied from `public/assets/`. Keep them in another directory, such as `public/images/`.
 - Files with a `Cache-Control` [header rule](./headers) of your own, so your policy reaches the browser.
 
-Each hashed file needs a rule of its own, up to 100, when your app decides about other URLs in that directory. This is the case for an SPA with server routes outside `/api`, an app with a [fallback rule](./rewrites), a `Cache-Control` rule that can match a path in `build.assetsDir`, and a file type that unhashed files there share. A file from an earlier deployment then goes through your app first.
+Each hashed file needs a rule of its own, up to 100, when your app decides about other URLs in that directory. This is the case for an SPA with server routes outside `/api`, an app with a [fallback rule](./rewrites), a `Cache-Control` rule that can give a file in `build.assetsDir` another policy, and a file type that unhashed files there share. A file from an earlier deployment then goes through your app first.
 
 This needs a deploy that runs the build. `void deploy --skip-build`, [`prepareDeployArtifact`](/reference/api/deploy) and a platform that hasn't been upgraded keep sending these files through your app.
 
