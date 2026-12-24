@@ -413,6 +413,7 @@ describe('Vectorize bindings', () => {
     // With the project's ID in front, Cloudflare's 64 characters leave 46.
     ['an index name that is too long', [{ ...products, indexName: 'a'.repeat(47) }]],
     ['an index name with capitals', [{ ...products, indexName: 'Products' }]],
+    ['no index name beside a valid entry', [products, { ...products, indexName: undefined }]],
     ['too few dimensions', [{ ...products, dimensions: 31 }]],
     ['too many dimensions', [{ ...products, dimensions: 1537 }]],
     ['another metric', [{ ...products, metric: 'manhattan' }]],

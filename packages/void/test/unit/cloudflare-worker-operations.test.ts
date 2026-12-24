@@ -778,6 +778,12 @@ describe('uploads', () => {
       expect(sent.asked.filter(([method]) => method === 'POST')).toEqual([]);
     });
 
+    it('stops for an entry without an index name', async () => {
+      await expect(upload({ index_name: undefined }, () => undefined)).rejects.toThrow(
+        '"PRODUCTS" needs an `index_name`',
+      );
+    });
+
     it('names the permission when the credential cannot reach Vectorize', async () => {
       const sent = await upload(settings, () =>
         cloudflareApiFailure(403, 10_000, 'Authentication error'),

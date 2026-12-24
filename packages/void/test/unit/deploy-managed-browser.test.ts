@@ -573,6 +573,25 @@ it('names what a Vectorize entry needs before a platform can create its index', 
   expect(await pathExists(join(root, 'built'))).toBe(false);
 });
 
+it.each([
+  ['no index name', { binding: 'PRODUCTS' }, '"PRODUCTS" needs an `index_name`'],
+  ['an empty index name', { binding: 'PRODUCTS', index_name: '' }, '"PRODUCTS" needs an'],
+  ['no binding', { index_name: 'products' }, 'entry 2 needs a `binding`'],
+])(
+  'stops for a Vectorize entry with %s, with or without a build',
+  async (_case, entry, message) => {
+    const valid = { binding: 'OTHER', index_name: 'other', dimensions: 768, metric: 'cosine' };
+    // As when an environment variable is unset.
+    const vectorize = [valid, { dimensions: 768, metric: 'cosine', ...entry }];
+    const config = { cloudflare: { vectorize }, inference: { build: buildMarker } } as VoidConfig;
+    for (const skipBuild of [true, false]) {
+      await expect(deployedManifest('void', config, undefined, skipBuild)).rejects.toThrow(message);
+    }
+    expect(await pathExists(join(root, 'built'))).toBe(false);
+    expect(upload).not.toHaveBeenCalled();
+  },
+);
+
 // The build already put its live class in the Worker, so the manifest can't take another one from
 // the platform.
 it('names the live class the build exported, not the active deployment’s', async () => {

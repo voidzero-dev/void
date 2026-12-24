@@ -24,18 +24,25 @@ export type ConfiguredVectorizeIndex = Readonly<{
 export function configuredVectorizeIndexes(
   config: WranglerSettings,
 ): ReadonlyArray<ConfiguredVectorizeIndex> {
-  const entries: unknown = config.vectorize;
-  return (Array.isArray(entries) ? entries : []).flatMap((entry: unknown) => {
-    if (
-      !isRecord(entry) ||
-      typeof entry.binding !== 'string' ||
-      typeof entry.index_name !== 'string'
-    ) {
-      return [];
+  const entries: unknown = config.vectorize ?? [];
+  if (!Array.isArray(entries)) {
+    throw new Error('deploy: cloudflare.vectorize in void.config.ts must be an array.');
+  }
+  // A skipped entry would leave the app's binding undefined in production.
+  return entries.map((entry: unknown, position) => {
+    if (!isRecord(entry) || typeof entry.binding !== 'string' || !entry.binding) {
+      throw new Error(
+        `deploy: In cloudflare.vectorize in void.config.ts, entry ${position + 1} needs a \`binding\`, the name your code reads it by.`,
+      );
+    }
+    if (typeof entry.index_name !== 'string' || !entry.index_name) {
+      throw new Error(
+        `deploy: In cloudflare.vectorize in void.config.ts, "${entry.binding}" needs an \`index_name\`. If it comes from an environment variable, check that it's set.`,
+      );
     }
     const index = { binding: entry.binding, indexName: entry.index_name };
     if (INDEX_FIELDS.every((field) => entry[field] === undefined)) {
-      return [index];
+      return index;
     }
     const settings = {
       dimensions: entry.dimensions,
@@ -49,7 +56,7 @@ export function configuredVectorizeIndexes(
       );
     }
     // Checked by vectorizeSettingsProblem().
-    return [{ ...index, settings: settings as VectorizeIndexSettings }];
+    return { ...index, settings: settings as VectorizeIndexSettings };
   });
 }
 
