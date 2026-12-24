@@ -114,7 +114,7 @@ Before advertising AI Search on a release that changes it, verify on a disposabl
 
 Before advertising Vectorize on a release that changes it, verify on a disposable platform with `void platform upgrade --vectorize`:
 
-- Deploy a new project whose index has `metadata_indexes`, on the platform and with `--platform cloudflare`. Confirm its first deploy succeeds. It reads the index right after creating it, and Cloudflare doesn't say how soon a new index can be read.
+- Deploy a new project whose index has `metadata_indexes`, on the platform and with `--platform cloudflare`. Confirm its first deploy succeeds. It adds the metadata indexes right after creating the index, and Cloudflare doesn't say how soon a new index accepts them.
 - Deploy two projects with the same `index_name`. Add a vector in each and confirm neither project's query finds the other's.
 - Filter by a property from `metadata_indexes`. Add another property, deploy, and confirm it filters vectors added afterwards.
 - Change `dimensions` and deploy. Confirm the deploy stops and the old vectors are still found.
