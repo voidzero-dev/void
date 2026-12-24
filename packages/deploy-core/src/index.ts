@@ -36,7 +36,11 @@ export {
   SUPPORTED_MANIFEST_VERSIONS,
 } from './manifest-version.ts';
 
-export { type VectorizeIndexSettings, vectorizeSettingsProblem } from './vectorize.ts';
+export {
+  MAX_VECTORIZE_METADATA_INDEXES,
+  type VectorizeIndexSettings,
+  vectorizeSettingsProblem,
+} from './vectorize.ts';
 
 export {
   FLAGS_BINDING,

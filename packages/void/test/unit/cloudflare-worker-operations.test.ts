@@ -678,9 +678,10 @@ describe('uploads', () => {
     async function upload(
       entry: Record<string, unknown>,
       answer: (request: FakeCloudflareRequest) => unknown,
+      others: ReadonlyArray<Record<string, unknown>> = [],
     ) {
       const prepared = await output({
-        vectorize: [{ binding: 'PRODUCTS', index_name: 'products', ...entry }],
+        vectorize: [...others, { binding: 'PRODUCTS', index_name: 'products', ...entry }],
       });
       try {
         const { result, requests } = run(
@@ -758,6 +759,23 @@ describe('uploads', () => {
       expect(sent).toMatchObject({ status: 1, bindings: undefined });
       expect(sent.stderr).toContain('created with 1024 dimensions');
       expect(sent.stderr).toContain('Set a new `index_name`');
+    });
+
+    it('creates nothing when any index or property conflicts', async () => {
+      const missing = { binding: 'NEW', index_name: 'new', dimensions: 768, metric: 'cosine' };
+      const sent = await upload(
+        { ...settings, metadata_indexes: { price: 'string', category: 'number' } },
+        ({ path }) =>
+          path.endsWith('/new')
+            ? cloudflareApiFailure(404, 3000, 'vectorize.index.not_found')
+            : path.endsWith('/list')
+              ? { metadataIndexes: [{ propertyName: 'category', indexType: 'String' }] }
+              : { name: 'products', config: { dimensions: 768, metric: 'cosine' } },
+        [missing],
+      );
+      expect(sent).toMatchObject({ status: 1, bindings: undefined });
+      expect(sent.stderr).toContain('"category" as a string');
+      expect(sent.asked.filter(([method]) => method === 'POST')).toEqual([]);
     });
 
     it('names the permission when the credential cannot reach Vectorize', async () => {

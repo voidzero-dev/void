@@ -4,7 +4,8 @@ const METRICS = ['cosine', 'euclidean', 'dot-product'] as const;
 const METADATA_TYPES = ['string', 'number', 'boolean'] as const;
 const MIN_DIMENSIONS = 32;
 const MAX_DIMENSIONS = 1536;
-const MAX_METADATA_INDEXES = 10;
+/** How many metadata indexes Cloudflare allows on one index. */
+export const MAX_VECTORIZE_METADATA_INDEXES = 10;
 
 /** What a Vectorize index is created with. Cloudflare fixes the first two for its lifetime. */
 export type VectorizeIndexSettings = {
@@ -37,10 +38,10 @@ export function vectorizeSettingsProblem(
   const names = isRecord(metadataIndexes) ? Object.keys(metadataIndexes) : [];
   if (
     !properties ||
-    properties.length > MAX_METADATA_INDEXES ||
+    properties.length > MAX_VECTORIZE_METADATA_INDEXES ||
     !properties.every((type) => METADATA_TYPES.some((name) => name === type))
   ) {
-    return `\`metadata_indexes\` must map at most ${MAX_METADATA_INDEXES} property names to ${METADATA_TYPES.map((name) => `"${name}"`).join(', ')}`;
+    return `\`metadata_indexes\` must map at most ${MAX_VECTORIZE_METADATA_INDEXES} property names to ${METADATA_TYPES.map((name) => `"${name}"`).join(', ')}`;
   }
   // Cloudflare's rules for metadata keys. A dot reaches into a nested object, so it's allowed here.
   if (names.some((name) => !name || name.startsWith('$') || name.includes('"'))) {
