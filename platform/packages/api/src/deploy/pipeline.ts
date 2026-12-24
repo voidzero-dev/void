@@ -73,12 +73,7 @@ import { migrateDeploymentWorker } from './migrate-worker.ts';
 import { readPreviousDeployManifest } from './persisted-manifest.ts';
 import { publishStaticDeployment } from './publish-static.ts';
 import { publishWorkerDeployment } from './publish-worker.ts';
-import {
-  requireActiveDeployAccess,
-  cutoverIntentKey,
-  parseCutoverMarker,
-  withdrawPendingAssets,
-} from './recovery.ts';
+import { requireActiveDeployAccess, cutoverIntentKey, parseCutoverMarker } from './recovery.ts';
 import { UPLOAD_URL_TTL_SECONDS, projectPublicUrls } from './shared.ts';
 import { uploadDeploymentWorker } from './upload-worker.ts';
 
@@ -307,6 +302,10 @@ export async function runDeploymentPipeline(input: {
       routingValuesWritten.set(key, value);
       await context.env.ROUTING.put(key, value);
     };
+    const cutoverUndo: Array<() => Promise<void>> = [];
+    const onCutoverUndo = (undo: () => Promise<void>) => {
+      cutoverUndo.push(undo);
+    };
     const deleteTrackedRouting = async (key: string): Promise<void> => {
       await snapshotRoutingValue(key);
       routingValuesWritten.set(key, null);
@@ -384,7 +383,9 @@ export async function runDeploymentPipeline(input: {
             errors.push(error);
           }
         }
-        await withdrawPendingAssets(context.env, projectId, currentDeploymentId);
+        for (const undo of cutoverUndo) {
+          await undo();
+        }
         if (errors.length > 0) {
           throw new AggregateError(errors, 'one or more routing entries could not be restored');
         }
@@ -786,6 +787,7 @@ export async function runDeploymentPipeline(input: {
             markPhase,
             project,
             putTrackedRouting,
+            onCutoverUndo,
             get wfpMirroredManifestDeploymentId() {
               return wfpMirroredManifestDeploymentId;
             },
@@ -957,6 +959,7 @@ export async function runDeploymentPipeline(input: {
           withProjectCutoverFence,
           snapshotTrackedQueueConsumer,
           putTrackedRouting,
+          onCutoverUndo,
           workerName,
           previousManifest,
           deleteTrackedRouting,

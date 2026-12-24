@@ -323,12 +323,6 @@ export function recentAssetDeploymentsKey(projectId: string): string {
   return `recent-deployments/${projectId}.json`;
 }
 
-/** An unreadable list is an empty one: it only ever adds a fallback. */
-export function readRecentAssetDeployments(raw: string): Array<string> {
-  const value = readRecord(raw);
-  return value && isStringArray(value.deployments) ? value.deployments : [];
-}
-
 /**
  * How long a deployment stays pending if nothing ends its cutover. Dispatch keeps an old routing
  * record for up to 60 seconds, so after that nobody needs the entry.
@@ -337,27 +331,23 @@ export const PENDING_ASSET_DEPLOYMENT_MS = 2 * 60 * 1000;
 
 /**
  * The value at `recentAssetDeploymentsKey`. `pending` is the deployment whose cutover has started
- * but not committed. It is apart from `deployments` so that a failed cutover never changes those.
+ * but not committed. It is apart from `deployments` so that a failed cutover never changes those,
+ * and releases from before it read and write only `deployments`.
  */
-export function recentAssetDeploymentsRecord(
-  deployments: ReadonlyArray<string>,
-  pendingId?: string,
-): string {
-  return JSON.stringify({
-    deployments,
-    ...(pendingId && {
-      pending: pendingId,
-      pendingUntil: Date.now() + PENDING_ASSET_DEPLOYMENT_MS,
-    }),
-  });
-}
+export type RecentAssetDeployments = {
+  deployments: Array<string>;
+  pending?: string;
+  /** When `pending` lapses, in milliseconds since the epoch. */
+  pendingUntil?: number;
+};
 
-/** The deployment whose cutover is in progress, or null. */
-export function readPendingAssetDeployment(raw: string): string | null {
-  const value = readRecord(raw);
+/** An unreadable list is an empty one, and a lapsed `pending` is none: they only add a fallback. */
+export function readRecentAssetDeployments(raw: string | null): RecentAssetDeployments {
+  const value = raw === null ? null : readRecord(raw);
+  const deployments = value && isStringArray(value.deployments) ? value.deployments : [];
   return typeof value?.pending === 'string' &&
     typeof value.pendingUntil === 'number' &&
     value.pendingUntil > Date.now()
-    ? value.pending
-    : null;
+    ? { deployments, pending: value.pending, pendingUntil: value.pendingUntil }
+    : { deployments };
 }

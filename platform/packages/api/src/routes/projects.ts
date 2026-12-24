@@ -1302,7 +1302,9 @@ const app = new Hono<ApiEnv>()
           await updateProjectType(tx, projectId, targetType);
           await requestRotationIfReplacingUntrustedCode(tx, projectId, target.id);
           outgoingDeploymentId = lockedProject.active_deployment_id;
-          await announceAssetCutover(tx, context.env, projectId, target.id);
+          await announceAssetCutover(tx, context.env, projectId, target.id, (undo) =>
+            externalUndo.push(undo),
+          );
           await setActiveDeployment(tx, projectId, target.id);
           // An open public request follows the live deployment (spec §5.5, edge #73).
           await retargetOpenPublicRequest(tx, projectId, target.id);

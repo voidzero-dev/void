@@ -33,6 +33,9 @@ import {
   updateDeploymentStatus,
   updateUserPlan,
 } from '../../src/db.ts';
+// oxlint-disable-next-line import/no-namespace -- The test replaces or spies on members of the module object.
+import * as databaseModule from '../../src/db.ts';
+import { announceAssetCutover, publishRecentAssetDeployments } from '../../src/deploy/recovery.ts';
 import app from '../../src/index.ts';
 import { createIsrStore } from '../../src/isr-store.ts';
 import { writePlanCatalog } from '../../src/plans.ts';
@@ -944,6 +947,40 @@ describe('POST /projects/:id/deploy', () => {
     },
   );
 
+  /** A project with asset history, and what deploys, rolls back and reads that history. */
+  async function createDeployedProject(slug: string) {
+    const user = await createTestUser(env.db, slug, 'github', undefined, 'solo');
+    const project = await createTestProject(env.db, user.id, slug);
+    mockCfApi();
+    return {
+      project,
+      deploy: async (version: string) => {
+        const response = await app.fetch(
+          await buildStaticDeployRequest(env, project.id, user.jwt, {
+            type: 'static',
+            assets: { 'index.html': `<html>${version}</html>` },
+          }),
+          env,
+        );
+        expect(response.status).toBe(200);
+        return requireEvent<DoneEvent>(await readAllEvents(response), 'done').deployment;
+      },
+      rollBackTo: async (deploymentId: string) =>
+        await app.fetch(
+          new Request(`http://localhost/projects/${project.id}/rollback`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${user.jwt}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ deploymentId }),
+          }),
+          env,
+        ),
+      history: async () => {
+        const stored = await env.STATIC_ASSETS_R2.get(recentAssetDeploymentsKey(project.id));
+        return await stored!.json<{ deployments: Array<string>; pendingUntil?: number }>();
+      },
+    };
+  }
+
   it.each([
     { backend: 'static', failsAt: 'routing write' },
     { backend: 'static', failsAt: 'ready marker' },
@@ -1015,6 +1052,95 @@ describe('POST /projects/:id/deploy', () => {
       expect(await history()).toEqual(before);
     },
   );
+
+  it('keeps a newer cutover pending while an earlier rollback records its history', async () => {
+    const { project, deploy, rollBackTo, history } = await createDeployedProject('overlap');
+    const a = await deploy('a');
+    await deploy('b');
+
+    // The rollback to A has committed and given up the project, but not recorded the list yet.
+    let recordHistory!: () => void;
+    const held = new Promise<void>((resolve) => {
+      recordHistory = resolve;
+    });
+    const release = databaseModule.deleteRollbackLease;
+    let released!: () => void;
+    const leaseReleased = new Promise<void>((resolve) => {
+      released = resolve;
+    });
+    vi.spyOn(databaseModule, 'deleteRollbackLease').mockImplementation(async (...args) => {
+      const result = await release(...args);
+      released();
+      await held;
+      return result;
+    });
+    const rollback = rollBackTo(a);
+    await leaseReleased;
+
+    const put = env.ROUTING.put.bind(env.ROUTING);
+    const seen: Array<Awaited<ReturnType<typeof history>>> = [];
+    vi.spyOn(env.ROUTING, 'put').mockImplementation(async (key, value, options) => {
+      if (key.startsWith('cutover-ready:')) {
+        seen.push(await history());
+        recordHistory();
+        expect((await rollback).status).toBe(200);
+        seen.push(await history());
+      }
+      await put(key, value, options);
+    });
+    const c = await deploy('c');
+    expect(seen).toMatchObject([{ pending: c }, { pending: c }]);
+    expect(seen[1]).toMatchObject({
+      pendingUntil: seen[0].pendingUntil,
+    });
+    expect(await history()).toMatchObject({ deployments: [c, a, expect.any(String)] });
+    expect(await history()).not.toHaveProperty('pending');
+    expect(await env.ROUTING.get(project.slug)).toContain(c);
+  });
+
+  it('keeps a rollback pending while the deployment it replaces records its history', async () => {
+    const { project, deploy, history } = await createDeployedProject('overlap-rollback');
+    const a = await deploy('a');
+    const b = await deploy('b');
+    const undo: Array<() => Promise<void>> = [];
+    await env.db.transaction(async (tx) => {
+      await announceAssetCutover(tx, env, project.id, a, (step) => undo.push(step));
+    });
+    // B went live before the rollback started, and records that only now.
+    await publishRecentAssetDeployments(env.db, env, project.id, b, a);
+    expect(await history()).toMatchObject({ deployments: [b, a], pending: a });
+
+    // The rollback fails after another cutover took its place.
+    await env.db.transaction(async (tx) => {
+      await announceAssetCutover(tx, env, project.id, 'dpl_newer', () => {});
+    });
+    await undo[0]();
+    expect(await history()).toMatchObject({ deployments: [b, a], pending: 'dpl_newer' });
+  });
+
+  it('forgets the target of a rollback that fails', async () => {
+    const { project, deploy, rollBackTo, history } = await createDeployedProject('failed-rollback');
+    const oldest = await deploy('0');
+    for (const version of ['1', '2', '3', '4', '5']) {
+      await deploy(version);
+    }
+    const before = await history();
+    expect(before.deployments).toHaveLength(5);
+    expect(before.deployments).not.toContain(oldest);
+
+    const put = env.ROUTING.put.bind(env.ROUTING);
+    let atFailure: unknown;
+    vi.spyOn(env.ROUTING, 'put').mockImplementation(async (key, value, options) => {
+      if (key === project.slug && !atFailure) {
+        atFailure = await history();
+        throw new Error('KV write failed');
+      }
+      await put(key, value, options);
+    });
+    expect((await rollBackTo(oldest)).status).toBe(500);
+    expect(atFailure).toMatchObject({ pending: oldest });
+    expect(await history()).toEqual(before);
+  });
 
   it.each(['static', 'worker'] as const)(
     'names both deployments for their hashed files before a %s cutover changes routing',
