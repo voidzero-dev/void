@@ -2,7 +2,7 @@
 
 import { Button } from '@astryxdesign/core/Button';
 import { Selector } from '@astryxdesign/core/Selector';
-import { isRecord } from '@void/deploy-core';
+import { DISCONNECTED_REQUEST_OUTCOMES, isRecord } from '@void/deploy-core';
 import { useEffect, useState } from 'react';
 import { useFateClient, useView } from 'react-fate';
 import type { ViewRef } from 'react-fate';
@@ -113,6 +113,12 @@ export function LogRow({ entry }: { entry: LogEntry }) {
   const messages = logMessages(entry);
   const statusCode = Number.parseInt(entry.status ?? '', 10);
   const statusColor = statusCode >= 500 ? '#dc2626' : statusCode >= 400 ? '#d97706' : '#16a34a';
+  const outcomeColor =
+    entry.outcome === 'ok'
+      ? '#16a34a'
+      : DISCONNECTED_REQUEST_OUTCOMES.includes(entry.outcome)
+        ? '#6b7280'
+        : '#dc2626';
   return (
     <div style={{ padding: '4px 0', borderBottom: '1px solid #eee', fontSize: '0.8rem' }}>
       <span style={{ color: '#999', marginRight: '8px' }}>
@@ -125,7 +131,7 @@ export function LogRow({ entry }: { entry: LogEntry }) {
       {entry.status && (
         <span style={{ color: statusColor, fontWeight: 600, marginRight: 8 }}>{entry.status}</span>
       )}
-      <span style={{ color: entry.outcome === 'ok' ? '#16a34a' : '#dc2626' }}>{entry.outcome}</span>
+      <span style={{ color: outcomeColor }}>{entry.outcome}</span>
       {messages.length > 0 && (
         <div style={{ position: 'relative', marginTop: '4px', marginLeft: '24px' }}>
           <div style={{ position: 'absolute', top: '4px', right: '4px' }}>
