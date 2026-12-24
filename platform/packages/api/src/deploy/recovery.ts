@@ -1,3 +1,4 @@
+import { retry } from '@void/deploy-core/async';
 import { and, desc, eq, gt, ne, or, sql as drizzleSql } from 'drizzle-orm';
 import { publishAppCallRouting } from '../app-calls.ts';
 import { DEFAULT_DISPATCH_NAMESPACE } from '../constants.ts';
@@ -146,26 +147,40 @@ export async function commitCutoverLive(
   return scan;
 }
 
+const RECENT_ASSETS_RETRY_MS = 1200;
+
 /**
  * The only writer of a project's recent asset deployments. Call it under the project lock. A cutover
  * may end only its own `pending` entry, since a newer one can already have replaced it, so `change`
  * gets the record with `deploymentId` no longer pending and anyone else's entry kept.
  *
- * Best effort: a failure is logged, and an entry it leaves behind lapses.
+ * It tries twice. R2 allows one write a second to a key, and a small deploy can commit sooner than
+ * that after its announcement. If the record can't be read by then, `change` gets null, and returns
+ * null unless it can do without. A failure is logged, and an entry it leaves behind lapses.
  */
 async function updateRecentAssets(
   env: Pick<ApiEnv['Bindings'], 'STATIC_ASSETS_R2'>,
   projectId: string,
   deploymentId: string,
-  change: (recent: RecentAssetDeployments) => RecentAssetDeployments = (recent) => recent,
+  change: (recent: RecentAssetDeployments | null) => RecentAssetDeployments | null = (recent) =>
+    recent,
 ): Promise<void> {
-  try {
-    const key = recentAssetDeploymentsKey(projectId);
+  const key = recentAssetDeploymentsKey(projectId);
+  const read = async () => {
     const stored = await env.STATIC_ASSETS_R2.get(key);
     const recent = readRecentAssetDeployments(stored && (await stored.text()));
-    const { deployments } = recent;
-    const next = change(recent.pending === deploymentId ? { deployments } : recent);
-    await env.STATIC_ASSETS_R2.put(key, JSON.stringify(next));
+    return recent.pending === deploymentId ? { deployments: recent.deployments } : recent;
+  };
+  try {
+    await retry(
+      async (attempt) => {
+        const next = change(await (attempt === 0 ? read() : read().catch(() => null)));
+        if (next) {
+          await env.STATIC_ASSETS_R2.put(key, JSON.stringify(next));
+        }
+      },
+      { delays: [RECENT_ASSETS_RETRY_MS], retryOn: () => true },
+    );
   } catch (error) {
     logRecentAssetsFailure(projectId, deploymentId, error);
   }
@@ -213,14 +228,20 @@ export async function announceAssetCutover(
     return;
   }
   onUndo(() => updateRecentAssets(env, projectId, deploymentId));
-  await updateRecentAssets(env, projectId, deploymentId, (recent) => ({
-    deployments:
-      live.hasAssets && !recent.deployments.includes(live.id)
-        ? [live.id, ...recent.deployments].slice(0, RECENT_ASSET_DEPLOYMENT_LIMIT)
-        : recent.deployments,
-    pending: deploymentId,
-    pendingUntil: Date.now() + PENDING_ASSET_DEPLOYMENT_MS,
-  }));
+  await updateRecentAssets(
+    env,
+    projectId,
+    deploymentId,
+    (recent) =>
+      recent && {
+        deployments:
+          live.hasAssets && !recent.deployments.includes(live.id)
+            ? [live.id, ...recent.deployments].slice(0, RECENT_ASSET_DEPLOYMENT_LIMIT)
+            : recent.deployments,
+        pending: deploymentId,
+        pendingUntil: Date.now() + PENDING_ASSET_DEPLOYMENT_MS,
+      },
+  );
 }
 
 export async function publishRecentAssetDeployments(
