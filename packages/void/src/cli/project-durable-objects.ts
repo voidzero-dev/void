@@ -1,5 +1,5 @@
 import { CliCommandError } from './cli-command.ts';
-import type { DurableObjectClassResponse } from './client.ts';
+import type { DurableObjectClassResponse, DurableObjectDeletionResponse } from './client.ts';
 import { cancel, isCancel, text } from './interactive-prompts.ts';
 import {
   dim,
@@ -69,9 +69,9 @@ function classTable(classes: ReadonlyArray<DurableObjectClassResponse>): Array<s
       age(entry.lastDeployedAt),
       entry.inUse
         ? ''
-        : entry.rollbackDeployments.length === 0
+        : entry.rollbackTargets === 0
           ? 'none'
-          : formatCount(entry.rollbackDeployments.length, 'deployment'),
+          : formatCount(entry.rollbackTargets, 'deployment'),
     ]),
   ];
   const widths = rows[0].map((_, column) => Math.max(...rows.map((row) => row[column].length)));
@@ -87,11 +87,11 @@ function classTable(classes: ReadonlyArray<DurableObjectClassResponse>): Array<s
 }
 
 async function confirmDeletion(
-  entry: DurableObjectClassResponse,
+  review: DurableObjectDeletionResponse,
   slug: string,
   deps: ProjectDurableObjectsDeps,
 ): Promise<boolean> {
-  const { className, rollbackDeployments } = entry;
+  const { className, rollbackDeployments } = review;
   const listed = rollbackDeployments.slice(0, LISTED_DEPLOYMENTS);
   const unlisted = rollbackDeployments.length - listed.length;
   note(
@@ -165,33 +165,37 @@ export async function runProjectDurableObjectsCommand(
   }
 
   const { className } = args;
-  if (!args.yes) {
-    const { classes } = await client.listDurableObjectClasses(projectId);
-    const entry = classes.find((candidate) => candidate.className === className);
-    // Never send an unconfirmed delete for a class the platform lists: a deploy that stops using it
-    // could go live first, and the platform would then delete it. One it doesn't list holds no
-    // data, so there is nothing to confirm.
-    if (entry?.inUse) {
-      throw new CliCommandError(
-        `project: ${className} is used by the live deployment. Remove it from the app and deploy, then delete it.`,
-        'durable_object_class_in_use',
-        409,
-      );
-    }
-    if (entry) {
+  let result: Awaited<ReturnType<typeof client.deleteDurableObjectClass>> | undefined;
+  while (!result) {
+    const review = await client.reviewDurableObjectDeletion(projectId, className);
+    // A class that was never created holds no data, so there is nothing to confirm.
+    if (!args.yes && (review.storesData || review.rollbackDeployments.length > 0)) {
       console.log();
-      if (!(await confirmDeletion(entry, slug, deps))) {
+      if (!(await confirmDeletion(review, slug, deps))) {
         cancel('Delete cancelled.');
         return;
       }
     }
+    try {
+      result = await client.deleteDurableObjectClass(projectId, review);
+    } catch (error) {
+      if (
+        args.yes ||
+        !(error instanceof CliCommandError) ||
+        error.code !== 'durable_object_deletion_changed'
+      ) {
+        throw error;
+      }
+      log.warn(
+        `Nothing was deleted yet: ${className} or the deployments that use it just changed. Check again what this removes.`,
+      );
+    }
   }
-  const result = await client.deleteDurableObjectClass(projectId, className);
   if (args.json) {
     console.log(JSON.stringify(result));
     return;
   }
-  if (!result.storageDeleted) {
+  if (result.storage === 'pending') {
     log.warn(
       "Cloudflare hasn't deleted the data yet. The class no longer counts, and the platform tries again every hour until the data is gone.",
     );

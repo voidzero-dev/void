@@ -22,38 +22,50 @@ let api: ReturnType<
 const classes = {
   limit: 32,
   classes: [
-    { className: 'ChatWs', inUse: true, lastDeployedAt: ago(2 * HOUR), rollbackDeployments: [] },
+    { className: 'ChatWs', inUse: true, lastDeployedAt: ago(2 * HOUR), rollbackTargets: 0 },
     {
       className: 'VoidLiveStreamDurableObject',
       inUse: true,
       lastDeployedAt: ago(2 * HOUR),
-      rollbackDeployments: [{ id: 'dpl_older', deployedAt: ago(48 * HOUR) }],
+      rollbackTargets: 1,
     },
     {
       className: 'CartDurableObject',
       inUse: false,
       lastDeployedAt: null,
-      rollbackDeployments: [],
+      rollbackTargets: 0,
     },
     {
       className: 'LobbyWs',
       inUse: false,
       lastDeployedAt: ago(49 * HOUR),
-      rollbackDeployments: [
-        { id: 'dpl_newer', deployedAt: ago(49 * HOUR) },
-        { id: 'dpl_older', deployedAt: ago(121 * HOUR) },
-      ],
+      rollbackTargets: 2,
     },
   ],
 };
-const deleted = {
-  ok: true,
+const review = {
   className: 'LobbyWs',
-  storageDeleted: true,
+  storesData: true,
+  rollbackDeployments: [
+    { id: 'dpl_newer', deployedAt: ago(49 * HOUR) },
+    { id: 'dpl_older', deployedAt: ago(121 * HOUR) },
+  ],
+  confirmation: 'reviewed',
+};
+const deleted = {
+  className: 'LobbyWs',
+  storage: 'deleted',
   retiredDeployments: ['dpl_newer', 'dpl_older'],
   remaining: 3,
   limit: 32,
 };
+
+const respond = async (input: string | URL | Request, init?: RequestInit): Promise<Response> =>
+  Response.json(
+    init?.method === 'DELETE' ? deleted : String(input).endsWith('/deletion') ? review : classes,
+  );
+const refusal = (error: string, message: string, status = 409) =>
+  Response.json({ error, message }, { status });
 
 beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), 'void-project-durable-objects-'));
@@ -87,7 +99,7 @@ beforeEach(async () => {
   };
   vi.spyOn(console, 'log').mockImplementation((line = '') => void print(`${line}\n`));
   vi.spyOn(process.stdout, 'write').mockImplementation(print);
-  api = vi.fn(async (_input, init) => Response.json(init?.method === 'DELETE' ? deleted : classes));
+  api = vi.fn(respond);
   vi.stubGlobal('fetch', withPlatformDiscovery(api));
 });
 afterEach(async () => {
@@ -157,7 +169,7 @@ describe('void project durable-objects delete', () => {
       /Rollback to 2 deployments that use it:.*\n.*dpl_newer {3}2 days ago.*\n.*dpl_older {3}5 days ago/,
     );
     expect(deletions().map(([url]) => String(url))).toEqual([
-      'https://api.example.test/projects/project_1/durable-objects/LobbyWs',
+      'https://api.example.test/projects/project_1/durable-objects/LobbyWs?confirmation=reviewed',
     ]);
     expect(output()).toContain('✓ Deleted LobbyWs. room-app now uses 3 of 32 classes.');
   });
@@ -181,48 +193,103 @@ describe('void project durable-objects delete', () => {
     expect(JSON.parse(output())).toEqual(deleted);
   });
 
-  // A deploy that stops using the class can go live after the list, and the platform would then
-  // delete it, so only typing the name or --yes may send the request.
-  it('stops at a class in use without sending the delete', async () => {
+  it('says why a class cannot be deleted before asking to confirm', async () => {
+    const message =
+      'ChatWs is used by the live deployment. Remove it from the app and deploy, then delete it.';
+    api.mockImplementation(async () => refusal('durable_object_class_in_use', message));
     const confirmName = vi.fn();
     await expect(
       run(['delete', 'ChatWs'], { interactive: true, confirmName }),
     ).rejects.toMatchObject({
       code: 'durable_object_class_in_use',
-      message:
-        'project: ChatWs is used by the live deployment. Remove it from the app and deploy, then delete it.',
+      message: `project: ${message}`,
     });
     expect(confirmName).not.toHaveBeenCalled();
     expect(deletions()).toEqual([]);
   });
 
-  it('has nothing to confirm for a class that is not listed, because it holds no data', async () => {
-    const confirmName = vi.fn();
-    await run(['delete', 'FailedWs'], { interactive: true, confirmName });
+  /** The platform refuses the first delete because the class changed, then shows `next`. */
+  function changeOnce(first: object, next: object) {
+    let changed = false;
+    api.mockImplementation(async (input, init) => {
+      if (init?.method !== 'DELETE') {
+        return String(input).endsWith('/deletion')
+          ? Response.json(changed ? next : first)
+          : Response.json(classes);
+      }
+      if (!changed) {
+        changed = true;
+        return refusal('durable_object_deletion_changed', 'Nothing was deleted.');
+      }
+      return Response.json(deleted);
+    });
+  }
+
+  it('asks again, showing what changed, when the reviewed storage was replaced', async () => {
+    changeOnce(review, {
+      ...review,
+      rollbackDeployments: [{ id: 'dpl_unseen', deployedAt: ago(HOUR) }],
+      confirmation: 'replacement',
+    });
+    const confirmName = vi.fn(async (className: string) => {
+      if (confirmName.mock.calls.length === 2) {
+        expect(output()).toContain('Nothing was deleted yet');
+        expect(output()).toContain('dpl_unseen');
+      }
+      return className;
+    });
+    await run(['delete', 'LobbyWs'], { interactive: true, confirmName });
+    expect(confirmName).toHaveBeenCalledTimes(2);
+    expect(deletions().map(([url]) => String(url).split('confirmation=')[1])).toEqual([
+      'reviewed',
+      'replacement',
+    ]);
+  });
+
+  it('asks nothing for a class that was never created, unless it gets data meanwhile', async () => {
+    const empty = { ...review, storesData: false, rollbackDeployments: [], confirmation: 'empty' };
+    api.mockImplementation(async (input, init) =>
+      init?.method === 'DELETE' ? Response.json(deleted) : Response.json(empty),
+    );
+    const confirmName = vi.fn(async (): Promise<string | null> => null);
+    await run(['delete', 'LobbyWs'], { interactive: true, confirmName });
     expect(confirmName).not.toHaveBeenCalled();
-    expect(output()).not.toContain('will permanently remove');
+    expect(deletions()).toHaveLength(1);
+
+    api.mockClear();
+    changeOnce(empty, review);
+    await run(['delete', 'LobbyWs'], { interactive: true, confirmName });
+    expect(confirmName).toHaveBeenCalledOnce();
     expect(deletions()).toHaveLength(1);
   });
 
-  it('passes on why the platform refuses', async () => {
-    api.mockResolvedValue(
-      Response.json(
-        {
-          error: 'deployment_in_progress',
-          message: 'A deployment or rollback is in progress. Delete the class when it completes.',
-        },
-        { status: 409 },
-      ),
+  it('stops with --yes when the class changed, instead of deleting something else', async () => {
+    changeOnce(review, { ...review, confirmation: 'replacement' });
+    await expect(run(['delete', 'LobbyWs', '--yes'])).rejects.toMatchObject({
+      code: 'durable_object_deletion_changed',
+    });
+    expect(deletions()).toHaveLength(1);
+  });
+
+  it('fails when the deletion was canceled, and never says the data is gone', async () => {
+    api.mockImplementation(async (input, init) =>
+      init?.method === 'DELETE'
+        ? refusal('durable_object_deletion_canceled', 'The data was kept.')
+        : respond(input, init),
     );
     await expect(run(['delete', 'LobbyWs', '--yes'])).rejects.toMatchObject({
-      code: 'deployment_in_progress',
-      message:
-        'project: A deployment or rollback is in progress. Delete the class when it completes.',
+      code: 'durable_object_deletion_canceled',
+      message: 'project: The data was kept.',
     });
+    expect(output()).not.toContain('Deleted');
   });
 
   it('says when the data is still waiting to be deleted', async () => {
-    api.mockResolvedValue(Response.json({ ...deleted, storageDeleted: false }));
+    api.mockImplementation(async (input, init) =>
+      init?.method === 'DELETE'
+        ? Response.json({ ...deleted, storage: 'pending' })
+        : respond(input, init),
+    );
     await run(['delete', 'LobbyWs', '--yes']);
     expect(output().replaceAll(/\s*\n[│\s]*/g, ' ')).toContain(
       'the platform tries again every hour until the data is gone',

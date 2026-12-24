@@ -205,8 +205,19 @@ export type DurableObjectClassResponse = {
   inUse: boolean;
   /** Null when every deploy with the class failed. */
   lastDeployedAt: string | null;
-  /** Older deployments that can't be rolled back to once the class is deleted, newest first. */
+  /** How many older deployments can't be rolled back to once the class is deleted. */
+  rollbackTargets: number;
+};
+
+/** What deleting a class would remove. */
+export type DurableObjectDeletionResponse = {
+  className: string;
+  /** False for a class that was never created, which holds no data. */
+  storesData: boolean;
+  /** Older deployments that can't be rolled back to afterwards, newest first. */
   rollbackDeployments: Array<{ id: string; deployedAt: string | null }>;
+  /** Sent with the delete, so the platform removes only this. */
+  confirmation: string;
 };
 
 export type DurableObjectClassesResponse = {
@@ -1632,14 +1643,26 @@ export class PlatformClient {
     });
   }
 
-  async deleteDurableObjectClass(
+  /** What deleting a class would remove. Fails with the reason when it can't be deleted. */
+  async reviewDurableObjectDeletion(
     projectId: string,
     className: string,
+  ): Promise<DurableObjectDeletionResponse> {
+    return this.durableObjects(
+      projectId,
+      `/${encodeURIComponent(className)}/deletion`,
+      'Failed to review the Durable Object class',
+      { permission: 'settings' },
+    );
+  }
+
+  async deleteDurableObjectClass(
+    projectId: string,
+    { className, confirmation }: DurableObjectDeletionResponse,
   ): Promise<{
-    ok: boolean;
     className: string;
-    /** False while the platform still has to retry deleting the data at Cloudflare. */
-    storageDeleted: boolean;
+    /** `pending` while the platform still has to retry deleting the data at Cloudflare. */
+    storage: 'deleted' | 'pending';
     retiredDeployments: Array<string>;
     /** Classes the project has left. */
     remaining: number;
@@ -1647,7 +1670,7 @@ export class PlatformClient {
   }> {
     return this.durableObjects(
       projectId,
-      `/${encodeURIComponent(className)}`,
+      `/${encodeURIComponent(className)}?confirmation=${encodeURIComponent(confirmation)}`,
       'Failed to delete the Durable Object class',
       { method: 'DELETE', permission: 'settings' },
     );

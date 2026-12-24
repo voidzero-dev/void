@@ -221,6 +221,8 @@ A project can have 32 classes: one for each WebSocket route, one for `void/live`
 
 `delete` permanently deletes a class and all its data. Older deployments that use the class can no longer be rolled back to. It requires the owner or project administrator role, and asks you to type the class name. Scripts and `--json` need `--yes`. Project deploy credentials can't delete classes.
 
+Void deletes only what you confirmed. If the class gets new data, or another deployment starts to need it while the prompt is open, nothing is deleted and the prompt shows you the new state. With `--yes`, the command stops instead, so run it again.
+
 Void refuses to delete a class while:
 
 - The live deployment uses it. Remove it from the app and deploy first.
@@ -229,7 +231,9 @@ Void refuses to delete a class while:
 
 `list` leaves out a class whose deploy failed before Cloudflare created it. It holds no data and doesn't count toward the 32. Deploying it again creates it, and `delete` with its name removes anything the failed deploy left behind.
 
-If Cloudflare fails to delete the data, the class still stops counting toward the 32, and the platform tries again every hour. With `--json`, the response then has `"storageDeleted": false`.
+If Cloudflare fails to delete the data, the class still stops counting toward the 32, and the platform tries again every hour. With `--json`, `storage` is then `"pending"` instead of `"deleted"`.
+
+If the project doesn't record which deployment is live, both commands stop and name the `void platform project normalize` command for a platform operator to run.
 
 These commands are hosted-only. On your own Cloudflare account, delete a class with a [Durable Object migration](https://developers.cloudflare.com/durable-objects/reference/durable-objects-migrations/).
 
