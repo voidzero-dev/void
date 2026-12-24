@@ -1134,9 +1134,16 @@ describe('POST /projects/:id/deploy', () => {
       failing ||= key.startsWith('cutover-ready:');
       await put(key, value, options);
     });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const b = await deploy('b');
     failing = false;
     expect(await history()).toEqual({ deployments: [b, a] });
+    const logged = warn.mock.calls.filter(([line]) => String(line).includes('R2 read failed'));
+    expect(logged).toHaveLength(1);
+    expect(JSON.parse(String(logged[0][0]))).toMatchObject({
+      event: 'recent-asset-deployment-record-failed',
+      deploymentId: b,
+    });
   });
 
   it('announces and commits within the second R2 allows one write to a key', async () => {
@@ -5688,6 +5695,15 @@ describe('ambiguous go-live commit outcomes', () => {
       project.slug,
       JSON.stringify({ projectId: project.id, deploymentId: abandoned.id }),
     );
+    const listed: Array<unknown> = [];
+    const put = env.ROUTING.put.bind(env.ROUTING);
+    vi.spyOn(env.ROUTING, 'put').mockImplementation(async (key, value, options) => {
+      if (key === project.slug) {
+        const stored = await env.STATIC_ASSETS_R2.get(recentAssetDeploymentsKey(project.id));
+        listed.push(await stored?.json());
+      }
+      await put(key, value, options);
+    });
 
     const response = await app.fetch(
       await buildStaticDeployRequest(env, project.id, user.jwt, {
@@ -5697,6 +5713,8 @@ describe('ambiguous go-live commit outcomes', () => {
       env,
     );
     expect(response.status).toBe(200);
+    // This can be the first time any location sees the abandoned deployment's page.
+    expect(listed[0]).toMatchObject({ pending: abandoned.id });
     const events = parseDeployStream(await response.text());
     expect(events.at(-1)).toMatchObject({ event: 'done' });
     expect(await getDeployment(env.db, abandoned.id)).toMatchObject({
