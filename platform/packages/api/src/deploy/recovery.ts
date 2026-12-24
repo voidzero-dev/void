@@ -156,7 +156,8 @@ const RECENT_ASSETS_RETRY_MS = 1200;
  *
  * It tries twice. R2 allows one write a second to a key, and a small deploy can commit sooner than
  * that after its announcement. If the record can't be read by then, `change` gets null, and returns
- * null unless it can do without. A failure is logged, and an entry it leaves behind lapses.
+ * null unless it can do without. A commit writes its list anyway, which then drops the `pending` entry
+ * of a newer cutover too. Failures are logged, and an entry one leaves behind lapses.
  */
 async function updateRecentAssets(
   env: Pick<ApiEnv['Bindings'], 'STATIC_ASSETS_R2'>,
@@ -171,10 +172,14 @@ async function updateRecentAssets(
     const recent = readRecentAssetDeployments(stored && (await stored.text()));
     return recent.pending === deploymentId ? { deployments: recent.deployments } : recent;
   };
+  const giveUpReading = (error: unknown) => {
+    logRecentAssetsFailure(projectId, deploymentId, error);
+    return null;
+  };
   try {
     await retry(
       async (attempt) => {
-        const next = change(await (attempt === 0 ? read() : read().catch(() => null)));
+        const next = change(await (attempt === 0 ? read() : read().catch(giveUpReading)));
         if (next) {
           await env.STATIC_ASSETS_R2.put(key, JSON.stringify(next));
         }

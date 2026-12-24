@@ -104,6 +104,7 @@ import {
   CUTOVER_RECOVERY_STALE_MS,
   hostRestoreBudget,
   replayDeploymentCutover,
+  announceAssetCutover,
   publishRecentAssetDeployments,
   clearProjectExternalState,
 } from './recovery.ts';
@@ -1319,7 +1320,18 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
           }
           if (replayProtectedDeployment) {
             let replayError: unknown;
+            let withdrawAssets: (() => Promise<void>) | undefined;
             try {
+              // The cutover can have died before it changed routing, so this may be the first switch.
+              await announceAssetCutover(
+                tx,
+                context.env,
+                projectId,
+                protectedDeployment.id,
+                (undo) => {
+                  withdrawAssets = undo;
+                },
+              );
               await replayDeploymentCutover(
                 context.env,
                 tx,
@@ -1335,6 +1347,7 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
               );
             } catch (error) {
               replayError = error;
+              await withdrawAssets?.();
             }
             if (hostsNotInPlace(replayError)) {
               throw replayError;
