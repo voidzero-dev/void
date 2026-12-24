@@ -106,7 +106,7 @@ const { auth } = useShared();
 ```svelte [Svelte]
 <!-- pages/layout.svelte -->
 <script>
-  import { useShared, Link } from "@void/svelte";
+  import { useShared, Link } from '@void/svelte';
   let { children } = $props();
   const { auth } = useShared();
 </script>
@@ -181,7 +181,7 @@ export const layout = 'landing';
 
 ```svelte [Svelte]
 <script context="module">
-export const layout = "landing";
+  export const layout = 'landing';
 </script>
 
 <div>This page uses the landing layout</div>

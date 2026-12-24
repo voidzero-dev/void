@@ -1,6 +1,10 @@
 <script lang="ts">
   import { Form, useForm } from '@void/svelte';
-  const form = useForm('/form-errors', { email: '', name: '', profile: { name: '' }, tags: [] }, { throwOnError: false });
+  const form = useForm(
+    '/form-errors',
+    { email: '', name: '', profile: { name: '' }, tags: [] },
+    { throwOnError: false },
+  );
 
   function setErrors() {
     form.setError('email', 'Email invalid');
