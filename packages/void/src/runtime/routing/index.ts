@@ -516,22 +516,27 @@ export function createRoutingRuntime(
     c: Context,
   ) => {
     const { pathname, hostname } = new URL(request.url);
-    const apply = (rules: ReadonlyArray<RedirectRule>, path: string) => {
-      const rule = applyRoutingRules(path, rules, hostname);
-      return rule && Object.assign(new URL(request.url), { pathname: rule.destination }).pathname;
-    };
-    // Dispatch applies one rewrite and one fallback rule per request.
+    // Dispatch matches a rule's destination as it is written, for example `/café`.
+    const apply = (rules: ReadonlyArray<RedirectRule>, path: string) =>
+      applyRoutingRules(path, rules, hostname)?.destination;
+    const toPath = (destination: string) =>
+      Object.assign(new URL(request.url), { pathname: destination }).pathname;
     const original = originalUrls.get(request)?.pathname;
-    if (original && apply(fallbacks, apply(rewrites, original) ?? original) === pathname) {
+    const fallback = apply(
+      fallbacks,
+      original ? (apply(rewrites, original) ?? original) : pathname,
+    );
+    const destination = fallback && toPath(fallback);
+    // Dispatch applies one rewrite and one fallback rule per request.
+    if (!destination || (original && destination === pathname)) {
       return 'miss';
     }
-    const destination = apply(fallbacks, pathname);
     // If dispatch requested the app's own page, middleware would run for that path too, and a login
     // guard could redirect `/login` to itself.
     if (destination === '/index.html' || (destination === '/' && !hasRouteAt(app, '/', c))) {
       return 'page';
     }
-    return destination ? 'dispatch' : 'miss';
+    return 'dispatch';
   };
   const contextMiddleware: MiddlewareHandler = async (context, next) => {
     const c = context as RoutingContext;
@@ -630,12 +635,20 @@ export function createRoutingRuntime(
       if (
         options.managedDispatch &&
         !trackAssetMisses &&
-        (origin === 'api' ||
+        (isRoutingRuleExempt() ||
+          origin === 'api' ||
           (origin !== 'rewritten-miss' &&
             isApiPath(c.req.path) &&
             answeringRouteHandler(matchedRoutes, c, 0)))
       ) {
-        managedSpaNotFound.set(received, 'api');
+        if (isRoutingRuleExempt()) {
+          // Another app gets the route's own 404, not a file at the same path.
+          intentionalNotFoundRequests.add(received);
+        } else {
+          managedSpaNotFound.set(received, 'api');
+        }
+        // The response can be a copy of one that `c.rewrite()` or middleware got for another path.
+        c.header(VoidHeader.NoMatch.name, undefined);
       } else if (managedSpaRules && c.res.headers.has(VoidHeader.NoMatch.name)) {
         if (
           (origin === 'miss' || origin === 'rewritten-miss') &&

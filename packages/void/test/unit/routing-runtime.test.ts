@@ -42,6 +42,7 @@ import {
   markRouteHandler,
 } from '../../src/runtime/routing/pages.ts';
 import { isPrerender } from '../../src/runtime/routing/prerender-context.ts';
+import { exemptFromRoutingRules } from '../../src/runtime/routing/rule-exemption.ts';
 import { markStaticAsset } from '../../src/runtime/routing/static-asset-marker.ts';
 import {
   applyAssetCachePolicy,
@@ -53,6 +54,7 @@ import {
 } from '../../src/runtime/routing/worker.ts';
 import type { RuntimeEnvironment } from '../../src/runtime/routing/worker.ts';
 import type { StandardSchemaV1 } from '../../src/standard-schema.ts';
+import { openTestRequest } from '../helpers/request-scope.ts';
 
 const context = { waitUntil() {}, passThroughOnException() {}, props: {} };
 const wrap = <T>(_env: RuntimeEnvironment, callback: () => T): T => callback();
@@ -141,6 +143,7 @@ describe('typed HTTP execution', () => {
         path,
         createHttpRouteHandler(async () => ({ GET }), 'GET'),
       );
+    app.use(openTestRequest);
     app.use(routing.contextMiddleware);
     app.use('/api/replaced', async (c, next) => {
       c.req.raw = new Request(c.req.raw);
@@ -162,13 +165,18 @@ describe('typed HTTP execution', () => {
     });
     route('/api/files/:name', (c) => c.text('no file', 404));
     route('/api/page', (c) => (c as unknown as RoutingContext).rewrite('/'));
+    route('/called/*', (c) => {
+      // The route gate does this for a call from another app.
+      exemptFromRoutingRules();
+      return c.notFound();
+    });
     route('/:slug', (c) => c.notFound());
     const assets = createAssetFallback({ notFound: 'single-page-application' });
     const env = {
       ASSETS: {
         // Like Cloudflare in SPA mode: a path without a file gets the page and its ETag.
         fetch: async (request: Request) => {
-          const file = new URL(request.url).pathname === '/api/files/a.html' ? 'file' : 'page';
+          const file = new URL(request.url).pathname.endsWith('/a.html') ? 'file' : 'page';
           const cached = request.headers.get('if-none-match') === file;
           return new Response(cached ? null : file, {
             status: cached ? 304 : 200,
@@ -188,6 +196,8 @@ describe('typed HTTP execution', () => {
     expect(await read('/api/thrown')).toEqual([404, 'thrown']);
     expect(await read('/api/replaced')).toEqual([404, 'replaced']);
     expect(await read('/api/v1/json')).toEqual([404, '{"error":"missing"}']);
+    expect(await read('/called')).toEqual([404, '404 Not Found']);
+    expect(await read('/called/a.html')).toEqual([404, '404 Not Found']);
     // A browser can still have the page from an earlier version in its cache.
     expect(await read('/api/json', 'GET', { 'if-none-match': 'page' })).toEqual([
       404,
@@ -208,6 +218,7 @@ describe('typed HTTP execution', () => {
         rewrites: [
           { source: '/v1/*', destination: '/fr/:splat', status: 200 },
           { source: '/start', destination: '/old/path', status: 200 },
+          { source: '/menu', destination: '/café', status: 200 },
         ],
         fallbacks: [
           { source: '/dashboard', destination: '/api/old', status: 200, host: 'other.test' },
@@ -216,6 +227,7 @@ describe('typed HTTP execution', () => {
           { source: '/fr/*', destination: '/:splat', status: 200 },
           { source: '/start', destination: '/old/path', status: 200 },
           { source: '/cafe/*', destination: '/docs/é', status: 200 },
+          { source: '/café', destination: '/docs', status: 200 },
           { source: '/docs/*', destination: '/docs', status: 200 },
           { source: '/home/*', destination: '/', status: 200 },
           { source: '/api/*', destination: '/api/old', status: 200 },
@@ -249,6 +261,20 @@ describe('typed HTTP execution', () => {
     app.get(
       '/item',
       createHttpRouteHandler(async () => ({ GET: (c: CloudContext) => c.notFound() }), 'GET'),
+    );
+    const copy = async (c: Context) =>
+      new Response('404 Not Found', await (c as unknown as RoutingContext).rewrite('/absent'));
+    app.get(
+      '/api/copy',
+      createHttpRouteHandler(async () => ({ GET: copy }), 'GET'),
+    );
+    app.use('/api/old/copied', async (c, next) => {
+      await next();
+      c.res = await copy(c);
+    });
+    app.get(
+      '/api/old/copied',
+      createHttpRouteHandler(async () => ({ GET: () => 'route' }), 'GET'),
     );
     const assets = createAssetFallback({ notFound: 'single-page-application' });
     const files = new Map([
@@ -293,6 +319,7 @@ describe('typed HTTP execution', () => {
     // A rewrite led here, and no fallback rule yet.
     expect(await read('/fr/old/path', '/v1/old/path')).toEqual([404, '404 Not Found', true]);
     expect(await read('/old/path', '/start')).toEqual([404, '404 Not Found', true]);
+    expect(await read('/caf%C3%A9', '/menu')).toEqual([404, '404 Not Found', true]);
     const withMiddleware = createAssetFallback({ serveSpaFallback: true, notFound: 'none' });
     expect(await read('/old/path', undefined, withMiddleware)).toEqual([
       404,
@@ -308,6 +335,8 @@ describe('typed HTTP execution', () => {
       '/denied',
       '/replaced',
       '/api/unknown',
+      '/api/copy',
+      '/api/old/copied',
       // Fallback rules don't apply to these paths, also if middleware rewrites them.
       '/api/legacy',
       '/%61pi/legacy',
@@ -327,8 +356,10 @@ describe('typed HTTP execution', () => {
     const routing = createRoutingRuntime(app, {
       managedDispatch: true,
       managedSpaRules: {
-        rewrites: [],
+        rewrites: [{ source: '/start/*', destination: '/café/:splat', status: 200 }],
         fallbacks: [
+          { source: '/café/*', destination: '/shop/path', status: 200 },
+          { source: '/call/*', destination: '/index.html', status: 200 },
           { source: '/home/*', destination: '/', status: 200 },
           { source: '/shop/*', destination: '/index.html', status: 200 },
           { source: '/old-home/*', destination: '/home/path', status: 200 },
@@ -336,10 +367,24 @@ describe('typed HTTP execution', () => {
         ],
       },
     });
+    app.use(openTestRequest);
     app.use(routing.contextMiddleware);
     app.get(
       '/:slug',
       createHttpRouteHandler(async () => ({ GET: () => 'route' }), 'GET'),
+    );
+    app.get(
+      '/call/path',
+      createHttpRouteHandler(
+        async () => ({
+          GET: (c: Context) => {
+            // The route gate does this for a call from another app.
+            exemptFromRoutingRules();
+            return (c as unknown as RoutingContext).rewrite('/absent/path');
+          },
+        }),
+        'GET',
+      ),
     );
     const assets = createAssetFallback({ notFound: '404-page' });
     const env = {
@@ -363,6 +408,10 @@ describe('typed HTTP execution', () => {
     // Dispatch already applied a fallback rule to these requests.
     expect(await read('/home/path', '/old-home/path')).toEqual([404, '404 Not Found']);
     expect(await read('/shop/path', '/old-shop/path')).toEqual([404, '404 Not Found']);
+    // Here after a rewrite too. Its destination is not encoded in the rule.
+    expect(await read('/shop/path', '/start/path')).toEqual([404, '404 Not Found']);
+    // Rules don't apply to a call from another app.
+    expect(await read('/call/path')).toEqual([404, '404 Not Found']);
     expect(await read('/other/path')).toEqual([404, '404 Not Found']);
   });
 
