@@ -215,7 +215,7 @@ import { routeUrl } from 'void/routes';
 
 ```svelte [Svelte]
 <script>
-  import { Link } from "@void/svelte";
+  import { Link } from '@void/svelte';
   import { routeUrl } from 'void/routes';
 </script>
 

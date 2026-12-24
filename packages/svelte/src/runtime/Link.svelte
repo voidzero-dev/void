@@ -1,12 +1,22 @@
 <script lang="ts">
-  import { getContext } from "svelte";
-  import { handleLinkClick, linkStatusAttributes, getResolvedLinkStatus, linkPrefetchStrategies, createLinkIntentPrefetch, prefetchLink, resolveLink, resolveLinkPrefetchUrl, setupLinkPrefetch } from 'void/pages-client';
+  import { getContext } from 'svelte';
+  import {
+    handleLinkClick,
+    linkStatusAttributes,
+    getResolvedLinkStatus,
+    linkPrefetchStrategies,
+    createLinkIntentPrefetch,
+    prefetchLink,
+    resolveLink,
+    resolveLinkPrefetchUrl,
+    setupLinkPrefetch,
+  } from 'void/pages-client';
   import type { NavigationState, VoidRouter } from 'void/pages-client';
-  import type { LinkProps } from "./link-props.ts";
+  import type { LinkProps } from './link-props.ts';
 
   let {
     href,
-    method = "GET",
+    method = 'GET',
     data = undefined,
     preserveScroll = false,
     preserveState = undefined,
@@ -28,8 +38,8 @@
     ...rest
   }: LinkProps = $props();
 
-  const router = getContext<VoidRouter>("__void_router");
-  const navigation = getContext<{ value: NavigationState } | undefined>("__void_navigation");
+  const router = getContext<VoidRouter>('__void_router');
+  const navigation = getContext<{ value: NavigationState } | undefined>('__void_navigation');
 
   function onClick(e: MouseEvent) {
     onclickProp?.(e);
@@ -107,7 +117,9 @@
   const prefetchHref = $derived(
     strategies.length ? resolveLinkPrefetchUrl(router, link.href) : undefined,
   );
-  const resolvedStatus = $derived(getResolvedLinkStatus(router, navigation?.value, link, activeMatch));
+  const resolvedStatus = $derived(
+    getResolvedLinkStatus(router, navigation?.value, link, activeMatch),
+  );
   // Rebuild the status object only when a field changes, so snippet children and
   // status attributes skip unrelated navigation updates.
   const current = $derived(resolvedStatus.current);
@@ -116,7 +128,7 @@
   const status = $derived({ current, active, pending });
   const attributes = $derived(linkStatusAttributes(status));
   const resolvedStyle = $derived(
-    style ? `touch-action: manipulation; ${style}` : "touch-action: manipulation",
+    style ? `touch-action: manipulation; ${style}` : 'touch-action: manipulation',
   );
 </script>
 
@@ -128,15 +140,15 @@
     {...rest}
     style={resolvedStyle}
     onclick={onClick}
-    onmouseenter={strategies.includes("hover") ? onMouseEnter : onMouseEnterProp}
-    onmouseleave={strategies.includes("hover") ? onMouseLeave : onMouseLeaveProp}
-    onfocus={strategies.includes("hover") ? onFocus : onFocusProp}
-    onmousedown={strategies.includes("hover") || strategies.includes("click")
-      ? onMouseDown
-      : onMouseDownProp}
-    ontouchstart={strategies.includes("hover") || strategies.includes("click")
-      ? onTouchStart
-      : onTouchStartProp}
+    onmouseenter={strategies.includes('hover') ? onMouseEnter : onMouseEnterProp}
+    onmouseleave={strategies.includes('hover') ? onMouseLeave : onMouseLeaveProp}
+    onfocus={strategies.includes('hover') ? onFocus : onFocusProp}
+    onmousedown={
+      strategies.includes('hover') || strategies.includes('click') ? onMouseDown : onMouseDownProp
+    }
+    ontouchstart={
+      strategies.includes('hover') || strategies.includes('click') ? onTouchStart : onTouchStartProp
+    }
   >
     {@render children?.(status)}
   </a>
@@ -148,15 +160,15 @@
     {...rest}
     style={resolvedStyle}
     onclick={onClick}
-    onmouseenter={strategies.includes("hover") ? onMouseEnter : onMouseEnterProp}
-    onmouseleave={strategies.includes("hover") ? onMouseLeave : onMouseLeaveProp}
-    onfocus={strategies.includes("hover") ? onFocus : onFocusProp}
-    onmousedown={strategies.includes("hover") || strategies.includes("click")
-      ? onMouseDown
-      : onMouseDownProp}
-    ontouchstart={strategies.includes("hover") || strategies.includes("click")
-      ? onTouchStart
-      : onTouchStartProp}
+    onmouseenter={strategies.includes('hover') ? onMouseEnter : onMouseEnterProp}
+    onmouseleave={strategies.includes('hover') ? onMouseLeave : onMouseLeaveProp}
+    onfocus={strategies.includes('hover') ? onFocus : onFocusProp}
+    onmousedown={
+      strategies.includes('hover') || strategies.includes('click') ? onMouseDown : onMouseDownProp
+    }
+    ontouchstart={
+      strategies.includes('hover') || strategies.includes('click') ? onTouchStart : onTouchStartProp
+    }
   >
     {@render children?.(status)}
   </button>

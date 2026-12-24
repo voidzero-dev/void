@@ -100,9 +100,9 @@ const form = useForm('/users', { name: '', email: '' });
 ```svelte [Svelte]
 <!-- pages/users/index.svelte -->
 <script>
-  import { Form, useForm } from "@void/svelte";
+  import { Form, useForm } from '@void/svelte';
 
-  const form = useForm("/users", { name: "", email: "" });
+  const form = useForm('/users', { name: '', email: '' });
 </script>
 
 <Form {form}>
@@ -687,14 +687,19 @@ function onFileChange() {
 
 ```svelte [Svelte]
 <script>
-  import { Form, useForm } from "@void/svelte";
+  import { Form, useForm } from '@void/svelte';
 
-  const form = useForm("/photos", { title: "", photo: null });
+  const form = useForm('/photos', { title: '', photo: null });
 </script>
 
 <Form {form}>
   <input bind:value={form.data.title} />
-  <input type="file" onchange={(e) => { form.data.photo = e.target.files?.[0] ?? null; }} />
+  <input
+    type="file"
+    onchange={(e) => {
+      form.data.photo = e.target.files?.[0] ?? null;
+    }}
+  />
   <button disabled={form.pending}>Upload</button>
 </Form>
 ```

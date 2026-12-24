@@ -230,7 +230,8 @@ export function usePostTitle(postId: string, initial: string) {
         onEvent: (event) => (title = event.data.title),
         onStatus: (next) => {
           status = next;
-          if (next.state === 'live' && next.missed) void fetchTitle(postId).then((v) => (title = v));
+          if (next.state === 'live' && next.missed)
+            void fetchTitle(postId).then((v) => (title = v));
         },
       })
       .catch(() => {});

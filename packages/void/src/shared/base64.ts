@@ -1,4 +1,8 @@
-export function bytesToBase64(bytes: Uint8Array): string {
+export function bytesToBase64(bytes: Uint8Array & { toBase64?: () => string }): string {
+  // Node 24 and older browsers have no `toBase64`.
+  if (bytes.toBase64) {
+    return bytes.toBase64();
+  }
   let binary = '';
   // Chunked to stay under the call-argument limit.
   const chunkSize = 0x80_00;
