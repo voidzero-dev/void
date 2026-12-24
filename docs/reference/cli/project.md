@@ -241,14 +241,16 @@ void project logs [--level <level>] [--filter <text>] [--range <duration>] [--de
 
 Show runtime logs from the deployed target. Hosted Void targets query retained log history. Cloudflare targets open a live tail for the Worker named in `void.config.ts`; they do not provide historical log storage.
 
-| Flag                 | Purpose                                                                                                                                                                                                         | Default |
-| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
-| `--range <duration>` | How far back to look. Format: `<number><unit>` (m/h/d). Max 7d.                                                                                                                                                 | `1h`    |
-| `--level <level>`    | Filter by log level. One of `error`, `warn`, `info`, `log`, `debug`, `all`. `error` also includes uncaught exceptions, non-`ok` outcomes, and any 5xx response — even when the worker neither threw nor logged. | `all`   |
-| `--filter <text>`    | Case-insensitive **substring** match against log message text and exception name/message — not a level filter. Shows the full request entry on any hit.                                                         | none    |
-| `--deployment <id>`  | Filter logs to a specific deployment ID.                                                                                                                                                                        | none    |
+| Flag                 | Purpose                                                                                                                                                                                                                                          | Default |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------- |
+| `--range <duration>` | How far back to look. Format: `<number><unit>` (m/h/d). Max 7d.                                                                                                                                                                                  | `1h`    |
+| `--level <level>`    | Filter by log level. One of `error`, `warn`, `info`, `log`, `debug`, `all`. `error` also includes uncaught exceptions, requests Cloudflare stopped (such as `exceededCpu`), and any 5xx response, even when the Worker neither threw nor logged. | `all`   |
+| `--filter <text>`    | Case-insensitive **substring** match against log message text and exception name/message — not a level filter. Shows the full request entry on any hit.                                                                                          | none    |
+| `--deployment <id>`  | Filter logs to a specific deployment ID.                                                                                                                                                                                                         | none    |
 
 Output shows one line per request (`HH:MM:SS METHOD URL STATUS`) with indented console log and exception lines beneath. Errors and exceptions are colored red, warnings yellow.
+
+A request that ended without a status shows how it ended instead. `canceled` and `responseStreamDisconnected` mean the connection closed early, usually because the visitor left the page or closed a WebSocket. `--level error` lists those requests only if they also logged an error, threw, or answered 5xx.
 
 Examples:
 
