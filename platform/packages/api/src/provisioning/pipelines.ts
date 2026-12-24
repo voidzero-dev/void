@@ -7,6 +7,7 @@ import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { resources } from '../schema.ts';
 import type { Resource } from '../types.ts';
+import { ignoreMissingCloudflareObject } from './cloudflare-api.ts';
 
 /**
  * A project's pipeline is three Cloudflare objects: the Worker sends events to the stream, and the
@@ -198,7 +199,10 @@ async function deletePipelineObjects(
   for (const kind of kinds) {
     const object = await findPipelineObject(api, accountId, project, kind);
     if (object) {
-      await api.request('DELETE', objectPath(accountId, kind, object.id));
+      // One that is already gone must not keep the rest from being deleted.
+      await ignoreMissingCloudflareObject(async () => {
+        await api.request('DELETE', objectPath(accountId, kind, object.id));
+      });
     }
   }
 }

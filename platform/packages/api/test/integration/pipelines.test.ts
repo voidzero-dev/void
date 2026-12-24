@@ -505,6 +505,20 @@ it.each(['PATCH sinks', 'POST pipelines update_tables'])(
   },
 );
 
+it.each(['pipelines', 'sinks', 'streams'])(
+  'deletes the other parts when %s are already gone',
+  async (goneBeforeDelete) => {
+    const user = await createTestUser(env.db);
+    const project = await createTestProject(env.db, user.id, 'shop');
+    const { names } = fakePipelinesApi({ goneBeforeDelete });
+    expect(await deploy(project, user)).toMatchObject({ done: true });
+
+    await deleteProject(project, user);
+
+    expect(names()).toEqual([]);
+  },
+);
+
 it('gives every sink a replaced R2 key, once', async () => {
   const user = await createTestUser(env.db);
   const project = await createTestProject(env.db, user.id, 'shop');
