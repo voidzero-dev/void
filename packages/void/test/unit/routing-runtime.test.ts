@@ -682,6 +682,9 @@ describe('static page at a redirected path', () => {
       if (path === undefined) {
         return new Response(null, { status: 404 });
       }
+      if (request.redirect === 'manual' && path !== url.pathname) {
+        return new Response(null, { status: 307, headers: { Location: path } });
+      }
       const response = new Response(`page at ${path}`);
       Object.defineProperty(response, 'redirected', { value: path !== url.pathname });
       Object.defineProperty(response, 'url', { value: new URL(path + url.search, url).href });
@@ -783,6 +786,39 @@ describe('static page at a redirected path', () => {
     const report: MiddlewareHandler = async (c, next) =>
       c.req.path === '/admin' ? c.text('pending', 202, { Location: '/admin.html' }) : next();
     expect(await get(report, 'https://app.test/admin.html')).toBe('202 /admin.html');
+  });
+
+  const errors = createErrorRenderer({ projectRoot: '/project', homeDir: '/home' });
+  it.each<[string, (routing: RoutingRuntime) => (c: Context) => Promise<Response>]>([
+    ['Pages', (routing) => createPagesFallback({ routing, errors })],
+    [
+      'SSR',
+      (routing) =>
+        createSsrFallback({
+          routing,
+          load: async () => ({}),
+          assets: async () => ({ css: '', body: '', preloads: '' }),
+        }),
+    ],
+    ['asset-only', (routing) => createAssetNotFound({ routing })],
+  ])('serves a rewritten page in place only when a rule names it (%s)', async (_, fallback) => {
+    const app = new Hono();
+    const routing = createRoutingRuntime(app);
+    app.use(routing.contextMiddleware);
+    app.use(
+      routing.routingMiddleware([
+        { source: '/named', destination: '/admin.html', status: 200, force: true },
+        { source: '/files/*', destination: '/:splat', status: 200, force: true },
+      ]),
+    );
+    app.get('/code/*', (c) => (c as unknown as RoutingContext).rewrite(c.req.path.slice(5)));
+    app.notFound(fallback(routing));
+    const answers = ['/named', '/files/admin.html', '/code/admin.html'].map(async (path) => {
+      const request = new Request(`https://app.test${path}`, { redirect: 'manual' });
+      const response = await app.fetch(request, { ASSETS }, context);
+      return `${response.status} ${response.headers.get('location') ?? (await response.text())}`;
+    });
+    expect(await Promise.all(answers)).toEqual(['200 page at /admin', '307 /admin', '307 /admin']);
   });
 
   it('keeps an intentional 404 for the page', async () => {

@@ -156,6 +156,8 @@ export type RoutingRuntime = {
   preserveNotFound: (response: Response) => Response;
   /** Whether a route, loader or middleware called `c.notFound()` for this request. */
   isHandlerNotFound: (context: Context) => boolean;
+  /** Whether a routing rule names this path, instead of taking it from the visitor's URL. */
+  isNamedByRule: (context: Context) => boolean;
   requestMiddleware: MiddlewareHandler;
   routingMiddleware: (rules: Array<RoutingRule>) => MiddlewareHandler;
   headerMiddleware: (rules: Array<RoutingHeaderRule>, phase?: 'auth-error') => MiddlewareHandler;
@@ -210,6 +212,7 @@ export function createRoutingRuntime(
   const explicitNotFound = new WeakSet<Context>();
   // Requests a handler answered with `c.notFound()`. Fallback rules leave that 404 alone.
   const handlerNotFound = new WeakSet<Request>();
+  const namedByRule = new WeakSet<Request>();
   let trackAssetMisses = false;
   let trackDirectoryDenials = false;
   let middlewareDiagnostic = options.middlewareDiagnostic;
@@ -462,6 +465,9 @@ export function createRoutingRuntime(
         const request = new Request(rewriteUrl.toString(), c.req.raw);
         rememberOriginal(request, c);
         keepActionQuery(c.req.raw, request, search);
+        if (destination === rule.destination) {
+          namedByRule.add(request);
+        }
         if (fallback) {
           fallbackHandled.add(request);
           fallbackServed.add(c.req.raw);
@@ -600,6 +606,7 @@ export function createRoutingRuntime(
       return response;
     },
     isHandlerNotFound: (c) => handlerNotFound.has(c.req.raw),
+    isNamedByRule: (c) => namedByRule.has(c.req.raw),
     onError: (handler) => {
       onError = handler;
       app.onError(handler);
