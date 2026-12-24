@@ -314,7 +314,7 @@ export function spawnFixtureServer(
   );
 }
 
-const SERVER_SUPERVISOR = fileURLToPath(new URL('server-supervisor.ts', import.meta.url));
+const SERVER_SUPERVISOR = fileURLToPath(new URL('server-supervisor.ts', import.meta.url).href);
 
 /**
  * Spawns a server that a test starts and stops, such as `vp dev` or a built app. Use it instead

@@ -1387,7 +1387,10 @@ describe('POST /projects/:id/deploy (JSON mode — direct-to-R2)', () => {
       (env.ROUTING.put as unknown) = originalPut;
     }
 
-    expect(await env.STATIC_ASSETS_R2.get(`recent-deployments/${project.id}.json`)).toBeNull();
+    // The list names the deployment from just before routing changes, but dispatch serves nothing
+    // of a listed deployment without an asset index.
+    expect(inFlightDeploymentId).toBeDefined();
+    expect(await env.ROUTING.get(`manifest:${inFlightDeploymentId}`)).toBeNull();
 
     // Deployment row should be either canceled or failed (not pending,
     // not live). The exact terminal status depends on whether the cancel
