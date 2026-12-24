@@ -16,6 +16,8 @@ const SCRIPT = '/assets/app-abc123.js';
 const PUBLIC_FILE = '/assets/config.json';
 const PAGE = '/assets/frame.html';
 const CAPTIONS = '/assets/captions-abc123.vtt';
+const UNTYPED = '/assets/hero-abc123.riv';
+const ICON = '/favicon.ico';
 const SIGNED_IN = { Cookie: 'session=1' };
 
 beforeEach(() => {
@@ -44,8 +46,13 @@ function createProject(overrides: Record<string, unknown> = {}) {
     [PUBLIC_FILE]: '{"public":true}',
     [PAGE]: '<!doctype html>',
     [CAPTIONS]: 'WEBVTT',
+    [UNTYPED]: 'rive',
+    [ICON]: 'icon',
     '/.vite/manifest.json': JSON.stringify({
-      main: { file: SCRIPT.slice(1), immutableFiles: [SCRIPT.slice(1), CAPTIONS.slice(1)] },
+      main: {
+        file: SCRIPT.slice(1),
+        immutableFiles: [SCRIPT, CAPTIONS, UNTYPED].map((path) => path.slice(1)),
+      },
     }),
   };
   const live: Record<string, unknown> = {
@@ -58,7 +65,13 @@ function createProject(overrides: Record<string, unknown> = {}) {
     assetManifestId: 'live',
     assetConfig: {
       not_found_handling: 'none',
-      run_worker_first: ['/**', '!/assets/*.js', '!/assets/*.vtt'],
+      run_worker_first: [
+        '/**',
+        '!/assets/*.js',
+        '!/assets/*.vtt',
+        '!/assets/*.riv',
+        '!/favicon.ico',
+      ],
     },
     ...overrides,
   };
@@ -69,14 +82,15 @@ function createProject(overrides: Record<string, unknown> = {}) {
     if (!Object.hasOwn(files, path)) {
       return new Response('missing', { status: 404 });
     }
-    const headers = {
-      'Cache-Control': REVALIDATE,
-      'Content-Type': path === CAPTIONS ? 'text/vtt; charset=utf-8' : getContentType(path),
-      ETag: '"asset-layer"',
-    };
+    const headers: Record<string, string> = { 'Cache-Control': REVALIDATE, ETag: '"asset-layer"' };
+    // Cloudflare's asset layer leaves out a type it doesn't know.
+    if (path !== UNTYPED) {
+      headers['Content-Type'] =
+        path === CAPTIONS ? 'text/vtt; charset=utf-8' : getContentType(path);
+    }
     return request.headers.get('If-None-Match') === headers.ETag
       ? new Response(null, { status: 304, headers })
-      : new Response(files[path], { headers });
+      : new Response(new TextEncoder().encode(files[path]), { headers });
   });
   const r2Get = vi.fn(async (key: string) => {
     const path = decodeURIComponent(key.slice(`assets/${projectId}/`.length));
@@ -199,14 +213,14 @@ describe('build files for signed-in requests', () => {
   });
 
   it('keeps entries apart by project and host', async () => {
-    const { get, state, r2Get, workerFetch } = createProject();
+    const { get, state, workerFetch } = createProject();
     await get(SCRIPT, SIGNED_IN);
-    r2Get.mockClear();
 
     // Another project takes over the hostname. Its storage has no such file.
     state.routing = { ...state.routing, projectId: 'proj-other', assetManifestId: 'other' };
-    expect((await get(SCRIPT, SIGNED_IN)).headers.get('Cache-Control')).not.toBe(IMMUTABLE);
-    expect(r2Get.mock.calls.flat().some((key) => key.startsWith('assets/proj-other/'))).toBe(true);
+    workerFetch.mockClear();
+    await get(SCRIPT, SIGNED_IN);
+    expect(workerFetch).toHaveBeenCalledOnce();
 
     state.routing = { ...state.routing, projectId: 'proj-build-files', assetManifestId: 'live' };
     workerFetch.mockClear();
@@ -342,6 +356,114 @@ describe('one cache policy for a build file', () => {
       expect(response.headers.get('Cache-Control')).toBe(REVALIDATE);
     },
   );
+});
+
+describe('what the app used to do for a file that now skips it', () => {
+  const documentedRule = {
+    headerRules: [
+      { pattern: '/assets/*', headers: [['Cache-Control', 'immutable, max-age=31536000,public']] },
+    ],
+  };
+
+  it.each<[string, Record<string, unknown>]>([
+    ['a worker-first app', {}],
+    ['a static site', { staticDeploymentId: 'live', type: 'static' }],
+  ])('answers 304 for an unchanged public file of %s', async (_app, routing) => {
+    const { get } = createProject(routing);
+    const first = await get(ICON);
+    expect(first.status).toBe(200);
+    for (let i = 0; i < 2; i++) {
+      const again = await get(ICON, { 'If-None-Match': first.headers.get('ETag')! });
+      expect(again.status).toBe(304);
+      expect(await again.text()).toBe('');
+      expect(again.headers.get('Cache-Control')).toBe(REVALIDATE);
+    }
+  });
+
+  it('answers a signed-in request without reading storage', async () => {
+    const { get, r2Get } = createProject();
+    r2Get.mockReturnValue(new Promise<never>(() => {}));
+    for (const [method, headers] of [
+      ['GET', {}],
+      ['HEAD', {}],
+      ['GET', { Range: 'bytes=0-3' }],
+    ] as const) {
+      const response = await get(SCRIPT, { ...SIGNED_IN, ...headers }, undefined, method);
+      expect(response.headers.get('Cache-Control')).toBe(IMMUTABLE);
+    }
+    expect(r2Get).not.toHaveBeenCalled();
+  });
+
+  it('checks another app for a signed-in visitor once, and is warm after a slow start', async () => {
+    vi.useFakeTimers();
+    try {
+      const { get, r2Get } = createProject({
+        type: 'framework',
+        assetConfig: { not_found_handling: 'none' },
+      });
+      const read = r2Get.getMockImplementation()!;
+      r2Get.mockImplementation(async (key) => {
+        await new Promise((resolve) => {
+          setTimeout(resolve, 1500);
+        });
+        return read(key);
+      });
+      let waitedMs = 0;
+      const timed = async () => {
+        const startedAt = Date.now();
+        const pending = get(SCRIPT, SIGNED_IN).then((response) => {
+          waitedMs = Date.now() - startedAt;
+          return response;
+        });
+        await vi.advanceTimersByTimeAsync(20_000);
+        return await pending;
+      };
+      expect((await timed()).status).toBe(200);
+      expect(waitedMs).toBeLessThanOrEqual(3000);
+      const second = await timed();
+      expect(waitedMs).toBe(0);
+      expect(second.headers.get('Cache-Control')).toBe(IMMUTABLE);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each<Record<string, string>>([{}, SIGNED_IN])(
+    'gives a file without a type the one a rule sets, for %j',
+    async (visitor) => {
+      const { get } = createProject({
+        headerRules: [{ pattern: '/assets/*', headers: [['Content-Type', 'application/rive']] }],
+      });
+      expect((await get(UNTYPED, visitor)).headers.get('Content-Type')).toBe('application/rive');
+      expect((await get(CAPTIONS, visitor)).headers.get('Content-Type')).toContain('text/vtt');
+    },
+  );
+
+  it.each<Record<string, string>>([{}, SIGNED_IN])(
+    'treats a rule that repeats the default policy as no policy of its own, for %j',
+    async (visitor) => {
+      const framework = { type: 'framework', assetConfig: { not_found_handling: 'none' } };
+      const { get } = createProject({ ...framework, ...documentedRule });
+      await get(SCRIPT, visitor);
+      expect((await get(SCRIPT, visitor)).headers.get('Cache-Control')).toBe(IMMUTABLE);
+      expect(edgeCacheStore.size).toBe(1);
+    },
+  );
+
+  it.each([
+    ['a worker-first app', { assetConfig: { run_worker_first: ['/**'] } }],
+    ['excluded files', {}],
+    ['a framework app', { type: 'framework', assetConfig: { not_found_handling: 'none' } }],
+  ])('never lets a browser keep a 404 in the hashed folder of %s', async (_app, routing) => {
+    const { get } = createProject({ ...routing, ...documentedRule });
+    for (const visitor of [{}, SIGNED_IN] as Array<Record<string, string>>) {
+      for (const method of ['GET', 'HEAD']) {
+        const response = await get('/assets/gone-abc123.js', visitor, undefined, method);
+        expect(response.status).toBe(404);
+        expect(response.headers.get('Cache-Control')).toBe('no-store');
+      }
+    }
+  });
 });
 
 describe('build files outside the shared caches', () => {
