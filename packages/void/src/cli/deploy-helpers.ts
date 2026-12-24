@@ -1,5 +1,5 @@
 import { execSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'pathslash';
 import { findEnvFile } from '../codegen/env-types.ts';
 import { isNodeTarget } from '../config.ts';
@@ -36,7 +36,7 @@ import type { StaticPreset } from './preset.ts';
 import { attachSelectedPlatform, shouldLinkDeployProject, writeProjectConfig } from './project.ts';
 import type { ProjectConfig } from './project.ts';
 import { promptProjectSelection, promptProjectSetupAction } from './prompt.ts';
-import type { QueueMeta, ScheduleMeta } from './types.ts';
+import type { AssetConfig, QueueMeta, ScheduleMeta } from './types.ts';
 import { normalizeWranglerCompatibilityFlags, ensureWranglerCompat } from './wrangler.ts';
 import type { WranglerCompat } from './wrangler.ts';
 import type { WrapperFeatures } from './wrapper.ts';
@@ -147,6 +147,20 @@ export function resolveDeployWorkerMain(
   } catch {
     return undefined;
   }
+}
+
+/**
+ * The files a platform build lets the router serve without running the app's Worker, as negative
+ * `run_worker_first` rules. The build decides, since only it knows which files are fingerprinted.
+ */
+export function readBuiltAssetExclusions(buildOutputDir: string): Array<string> {
+  const configPath = join(buildOutputDir, 'wrangler.json');
+  if (!existsSync(configPath)) {
+    return [];
+  }
+  const { assets } = JSON.parse(readFileSync(configPath, 'utf8')) as { assets?: AssetConfig };
+  const rules = assets?.run_worker_first;
+  return Array.isArray(rules) ? rules.filter((rule) => rule.startsWith('!')) : [];
 }
 
 export function assertWorkerMainUploaded(

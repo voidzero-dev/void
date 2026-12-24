@@ -105,6 +105,7 @@ type Captured = {
       alwaysUseHttps?: boolean;
       bindings?: Record<string, unknown>;
       vars?: Record<string, string>;
+      assetConfig?: { run_worker_first?: Array<string> };
     };
   } | null;
 };
@@ -130,7 +131,7 @@ async function restoreBuiltWorkerAfterTest(): Promise<void> {
 
 function installPlatformMocks(
   role: ProjectRole = 'owner',
-  { originalSources = true }: { originalSources?: boolean } = {},
+  { originalSources = true, buildFiles }: { originalSources?: boolean; buildFiles?: boolean } = {},
 ): Captured {
   const captured: Captured = { workerPuts: new Map(), finalizeBody: null };
 
@@ -159,7 +160,7 @@ function installPlatformMocks(
     }
 
     if (url.endsWith('/capabilities') && method === 'GET') {
-      return json({ ...(originalSources && { originalSources: true }) });
+      return json({ ...(originalSources && { originalSources: true }), buildFiles });
     }
 
     if (url.endsWith('/deploy/preflight') && method === 'POST') {
@@ -287,6 +288,23 @@ describe('managed deployment manifests (built Worker)', () => {
 
   afterAll(async () => {
     await playground?.cleanup();
+  });
+
+  it('sends the files that skip the Worker only to a platform that serves them', async () => {
+    const current = installPlatformMocks('owner', { buildFiles: true });
+    await runDeploy(fixture, { platform: 'void' });
+    expect(current.finalizeBody?.manifest?.assetConfig?.run_worker_first).toEqual([
+      '/**',
+      '!/assets/*.js',
+    ]);
+
+    // An older platform keeps what it always got, and so does a build this deploy did not run.
+    const older = installPlatformMocks();
+    await runDeploy(fixture, { platform: 'void' });
+    expect(older.finalizeBody?.manifest?.assetConfig?.run_worker_first).toEqual(['/**']);
+    const prebuilt = installPlatformMocks('owner', { buildFiles: true });
+    await runDeploy(fixture, { platform: 'void', skipBuild: true });
+    expect(prebuilt.finalizeBody?.manifest?.assetConfig?.run_worker_first).toEqual(['/**']);
   });
 
   it('deploys native Workflows, rejects framework Workers and allows explicit static output', async () => {

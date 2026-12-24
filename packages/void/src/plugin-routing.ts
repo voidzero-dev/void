@@ -25,7 +25,11 @@ import type { ApplicationAnalysis } from './application-analysis.ts';
 import { completeApplicationAnalysis } from './application-routing.ts';
 import { hasApiRoutes, hasDocumentRoutes, resolveAssetRoutingPolicy } from './asset-routing.ts';
 import type { AssetRoutingPolicy } from './asset-routing.ts';
-import { isGeneratedAssetHeaders, resolveAssetWorkerBypass } from './asset-worker-bypass.ts';
+import {
+  isGeneratedAssetHeaders,
+  resolveAssetWorkerBypass,
+  resolvePlatformAssetBypass,
+} from './asset-worker-bypass.ts';
 import {
   AUTH_CONFIG_ENVIRONMENT,
   loadVoidAuthConfig,
@@ -736,17 +740,16 @@ export function routingPlugin(
     assetsDir: string,
     assets: AssetConfig,
   ): void {
-    if (
-      !scan ||
-      options.target ||
-      resolvedConfig?.command !== 'build' ||
-      compileOptions.managedDispatch
-    ) {
+    if (!scan || options.target || resolvedConfig?.command !== 'build') {
       return;
     }
     const headersPath = join(clientDir, '_headers');
     const generatedHeaders = existsSync(headersPath);
-    if (generatedHeaders && !isGeneratedAssetHeaders(readFileSync(headersPath, 'utf8'))) {
+    if (
+      !compileOptions.managedDispatch &&
+      generatedHeaders &&
+      !isGeneratedAssetHeaders(readFileSync(headersPath, 'utf8'))
+    ) {
       return;
     }
     const { pages } = scan.pages;
@@ -765,21 +768,13 @@ export function routingPlugin(
       !ignored.ignores(file) &&
       lstatSync(join(clientDir, file), { throwIfNoEntry: false })?.isFile() === true;
     const canSetHeaders = !ignored.ignores('_headers');
-    const plan = resolveAssetWorkerBypass({
+    const facts = {
       runWorkerFirst: assets.run_worker_first,
       notFoundHandling: assets.not_found_handling,
       base: resolvedConfig.base,
       hasUnscopedMiddleware: middleware.some((file) => file.paths === undefined),
       authEnabled: compileOptions.auth !== null,
-      liveEnabled: options.live !== undefined,
-      alwaysUseHttps: options.routing?.alwaysUseHttps === true,
-      headerRuleCount: compileOptions.headerRules?.length ?? 0,
-      redirectRuleCount: compileOptions.redirectRules?.length ?? 0,
       fallbackRuleCount: compileOptions.fallbackRules?.length ?? 0,
-      publicEdgeFiles:
-        existsSync(join(clientDir, '_redirects')) ||
-        (publicDir !== null &&
-          (existsSync(join(publicDir, '_headers')) || existsSync(join(publicDir, '_redirects')))),
       patterns: [
         ...routePatterns,
         ...middleware.flatMap((file) => file.paths ?? []),
@@ -788,12 +783,39 @@ export function routingPlugin(
         ...(revalidate && typeof revalidate === 'object' ? Object.keys(revalidate) : []),
       ],
       assetsDir,
+    };
+    // With global middleware, the Worker handles copied public files and prerendered HTML.
+    const publicFiles =
+      hasMiddleware || (typeof revalidate === 'number' && revalidate > 0)
+        ? undefined
+        : copiedPublicFiles(isDeployed);
+    if (compileOptions.managedDispatch) {
+      const assetsPath = join(clientDir, assetsDir);
+      assets.run_worker_first =
+        resolvePlatformAssetBypass({
+          ...facts,
+          clientAssets: deployableClientAssets(clientDir, isDeployed),
+          assetsDirFiles: existsSync(assetsPath)
+            ? collectFiles(assetsPath)
+                .map((file) => relative(clientDir, file))
+                .filter(isDeployed)
+            : [],
+          publicFiles: publicFiles ?? [],
+        }) ?? assets.run_worker_first;
+      return;
+    }
+    const plan = resolveAssetWorkerBypass({
+      ...facts,
+      liveEnabled: options.live !== undefined,
+      alwaysUseHttps: options.routing?.alwaysUseHttps === true,
+      headerRuleCount: compileOptions.headerRules?.length ?? 0,
+      redirectRuleCount: compileOptions.redirectRules?.length ?? 0,
+      publicEdgeFiles:
+        existsSync(join(clientDir, '_redirects')) ||
+        (publicDir !== null &&
+          (existsSync(join(publicDir, '_headers')) || existsSync(join(publicDir, '_redirects')))),
       clientAssets: canSetHeaders ? deployableClientAssets(clientDir, isDeployed) : [],
-      // With global middleware, the Worker handles copied public files and prerendered HTML.
-      publicFiles:
-        hasMiddleware || (typeof revalidate === 'number' && revalidate > 0)
-          ? undefined
-          : copiedPublicFiles(isDeployed),
+      publicFiles,
       serverPatterns:
         canSetHeaders && !hasMiddleware && output === 'static' && pages.length > 0 && !ssr
           ? [...routePatterns, ...pages.filter(needsWorker).map((page) => page.pattern)]
@@ -1067,9 +1089,7 @@ export function routingPlugin(
         }
         if (this.environment.name === 'client') {
           emittedFiles =
-            this.environment.config.build.copyPublicDir &&
-            !options.target &&
-            !compileOptions.managedDispatch
+            this.environment.config.build.copyPublicDir && !options.target
               ? new Set(Object.keys(bundle))
               : undefined;
           clientManifestPath = manifest === true ? '.vite/manifest.json' : manifest || undefined;

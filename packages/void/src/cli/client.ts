@@ -1045,6 +1045,11 @@ export class PlatformClient {
     }
   }
 
+  /** Whether the platform's router serves and caches fingerprinted files ahead of the app's Worker. */
+  async servesBuildFiles(): Promise<boolean> {
+    return (await this.capabilities())?.buildFiles === true;
+  }
+
   async requireFlagsSupport(): Promise<void> {
     if ((await this.capabilities())?.flagship !== true) {
       throw new Error(
