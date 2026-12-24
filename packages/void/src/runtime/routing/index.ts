@@ -498,7 +498,7 @@ export function createRoutingRuntime(
     if (trackAssetMisses) {
       intentionalNotFoundRequests.delete(c.req.raw);
     }
-    if (trackAssetMisses || options.nodeTarget) {
+    if (trackAssetMisses || options.nodeTarget || options.managedDispatch) {
       const notFound = c.notFound.bind(c);
       // Hono calls its fallback directly when the router runs out of handlers.
       replaceContextMethod(c, 'notFound', () => {

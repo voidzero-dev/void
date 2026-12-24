@@ -416,6 +416,8 @@ export default {
       'void.config.ts': "export default { inference: { build: 'vp build' } };",
       'routes/api/gone.ts': 'export const GET = c => c.notFound();',
       'routes/item/[id].ts': 'export const GET = c => c.text("no item", 404);',
+      'middleware/01.private.ts':
+        "export const paths = ['/assets/**'];\nexport default async (c, next) => c.req.path.includes('private') ? c.notFound() : next();",
     });
     const captured = installPlatformMocks('owner', { buildFiles: true });
     await runDeploy(root, { platform: 'void' });
@@ -467,7 +469,7 @@ export default {
       for (const path of ['/assets/customer.js', '/deep/link', '/api/gone', '/item/1.js']) {
         expect(await ask(path, 'text/html'), path).toMatchObject({ status: 200, shell: true });
       }
-      for (const path of ['/api/gone', '/item/1.js']) {
+      for (const path of ['/api/gone', '/item/1.js', '/assets/private-abcdefgh.js']) {
         expect(await ask(path, '*/*'), path).toEqual({ status: 404, missing: null, shell: false });
       }
     } finally {
