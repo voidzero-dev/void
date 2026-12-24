@@ -1135,7 +1135,7 @@ const dispatcher = {
     // the headers below, so each is restored from the pre-rule response after
     // the rules run. The set is exactly the headers whose forgery would corrupt
     // the asset or break the immutable-cache / usage-metering contract:
-    //   cache-control     immutable contract; the cache-HIT check above keys on it
+    //   cache-control     immutable contract; the cache-HIT check below keys on it
     //   content-type      wrong MIME breaks ES-module / WebAssembly loading
     //   content-encoding  a false `gzip` makes the browser mis-decode the bytes
     //   content-length    meter() bills from it; clients frame the body by it
