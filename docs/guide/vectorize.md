@@ -95,7 +95,20 @@ Removing an entry from `void.config.ts` doesn't delete its index.
 
 ## Development {#development}
 
-Cloudflare has no local version. The dev server connects to the index in your own Cloudflare account, so it needs a login and an index that exists. In [tests](./testing.md) and while [prerendering pages](./edge/prerendering.md), calling the binding throws. Query it in a route or in a page that isn't prerendered.
+Cloudflare has no local version, so in dev the binding throws until you connect it to a real index. Add `remote: true` to its entry:
+
+```ts
+{
+  binding: 'PRODUCTS',
+  index_name: 'products',
+  remote: true,
+  // …the settings above
+},
+```
+
+The dev server then uses the index named `products` in your own Cloudflare account. Create it first, for example with a direct deploy, and sign in with `void cloudflare login`. **Vectors you add or delete in dev change that index**, so use a separate one if your deployed app shares the account.
+
+In [tests](./testing.md) and while [prerendering pages](./edge/prerendering.md), calling the binding throws. Query it in a route or in a page that isn't prerendered.
 
 ## Deployment {#deployment}
 
