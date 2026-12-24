@@ -1118,6 +1118,52 @@ describe('POST /projects/:id/deploy', () => {
     expect(await history()).toMatchObject({ deployments: [b, a], pending: 'dpl_newer' });
   });
 
+  it('records a committed deployment although the list cannot be read', async () => {
+    const { deploy, history } = await createDeployedProject('unreadable-list');
+    const a = await deploy('a');
+    const get = env.STATIC_ASSETS_R2.get.bind(env.STATIC_ASSETS_R2);
+    let failing = false;
+    vi.spyOn(env.STATIC_ASSETS_R2, 'get').mockImplementation(async (key: string) => {
+      if (failing && key.startsWith('recent-deployments/')) {
+        throw new Error('R2 read failed');
+      }
+      return await get(key);
+    });
+    const put = env.ROUTING.put.bind(env.ROUTING);
+    vi.spyOn(env.ROUTING, 'put').mockImplementation(async (key, value, options) => {
+      failing ||= key.startsWith('cutover-ready:');
+      await put(key, value, options);
+    });
+    const b = await deploy('b');
+    failing = false;
+    expect(await history()).toEqual({ deployments: [b, a] });
+  });
+
+  it('announces and commits within the second R2 allows one write to a key', async () => {
+    const { deploy, history } = await createDeployedProject('fast-deploy');
+    const a = await deploy('a');
+    const put = env.STATIC_ASSETS_R2.put.bind(env.STATIC_ASSETS_R2);
+    let lastWriteAt = 0;
+    let refused = 0;
+    vi.spyOn(env.STATIC_ASSETS_R2, 'put').mockImplementation((async (
+      key: string,
+      value: string,
+      options?: R2PutOptions,
+    ) => {
+      if (key.startsWith('recent-deployments/')) {
+        if (Date.now() - lastWriteAt < 1000) {
+          refused++;
+          throw new Error('put: Reduce your concurrent request rate for the same object. (10058)');
+        }
+        lastWriteAt = Date.now();
+      }
+      return await put(key, value, options);
+    }) as typeof env.STATIC_ASSETS_R2.put);
+    const b = await deploy('b');
+    expect(refused).toBe(1);
+    expect(await history()).toEqual({ deployments: [b, a] });
+  });
+
   it('forgets the target of a rollback that fails', async () => {
     const { project, deploy, rollBackTo, history } = await createDeployedProject('failed-rollback');
     const oldest = await deploy('0');
