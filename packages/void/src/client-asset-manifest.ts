@@ -6,6 +6,17 @@ export type ClientAsset = {
   chunk: boolean;
 };
 
+/** Whether a `Cache-Control` header rule applies to a file, given as its path in the client output. */
+export function cacheControlMatcher(patterns: Array<string>): (file: string) => boolean {
+  // The manifest is shared by every host and contains decoded filenames.
+  const paths = patterns.map((pattern) => {
+    const path = safeDecodePathname(pattern.replace(/^https:\/\/[^/]*/i, '') || '/');
+    compilePattern(path);
+    return path;
+  });
+  return (file) => paths.some((path) => matchPattern(path, '/' + file));
+}
+
 /**
  * Attach cache provenance to the existing manifest without changing its entry inventory.
  * Returns the stamped immutable files, relative to the client root.
@@ -27,12 +38,7 @@ export function stampClientAssetCachePolicy(
   }
   const entries = Object.values(manifest);
   const manifestFiles = new Set(entries.map((entry) => entry.file));
-  // The manifest is shared by every host and contains decoded filenames.
-  const authoredCachePatterns = cacheControlPatterns.map((pattern) => {
-    const path = safeDecodePathname(pattern.replace(/^https:\/\/[^/]*/i, '') || '/');
-    compilePattern(path);
-    return path;
-  });
+  const hasCacheControlRule = cacheControlMatcher(cacheControlPatterns);
   const files = new Map<string, ClientAsset>();
   for (const entry of entries) {
     const assets: Array<unknown> =
@@ -45,10 +51,7 @@ export function stampClientAssetCachePolicy(
       const item = bundle[file];
       const fingerprinted =
         item.immutable === true && !(item.type === 'asset' && /\.html?$/i.test(file));
-      if (
-        !fingerprinted ||
-        authoredCachePatterns.some((pattern) => matchPattern(pattern, '/' + file))
-      ) {
+      if (!fingerprinted || hasCacheControlRule(file)) {
         continue;
       }
       files.set(file, { file, chunk: item.type === 'chunk' && manifestFiles.has(file) });

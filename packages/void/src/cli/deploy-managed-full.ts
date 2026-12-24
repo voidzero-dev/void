@@ -7,6 +7,7 @@ import {
   hasDocumentRoutes as routeScanHasDocumentRoutes,
   resolveAssetConfig,
 } from '../asset-routing.ts';
+import { appPathPatterns, resolvePlatformAssetExclusions } from '../asset-worker-bypass.ts';
 import { isNodeTarget } from '../config.ts';
 import type { VoidConfig } from '../config.ts';
 import { collectRevalidate } from '../isr-config.ts';
@@ -38,7 +39,6 @@ import {
   hasPrerenderSources,
   resolveDeployWranglerCompat,
   resolveDeployWorkerMain,
-  readBuiltAssetExclusions,
   generateDeployWrapperIfNeeded,
   assertWorkerMainUploaded,
   validateDeployMigrations,
@@ -152,12 +152,18 @@ export async function runFullDeploy(
 
   // Detect non-default assetsDir from Vite client manifest for _headers generation
   let assetsPrefix = 'assets';
+  const immutableFiles = new Set<string>();
   const clientManifestPath = join(distDir, 'client', '.vite', 'manifest.json');
   if (existsSync(clientManifestPath)) {
     const manifest = JSON.parse(readFileSync(clientManifestPath, 'utf8')) as Record<
       string,
-      { file?: string }
+      { file?: string; immutableFiles?: Array<string> }
     >;
+    for (const entry of Object.values(manifest)) {
+      for (const file of entry.immutableFiles ?? []) {
+        immutableFiles.add(file);
+      }
+    }
     for (const entry of Object.values(manifest)) {
       if (entry.file?.includes('/')) {
         const dir = entry.file.slice(0, entry.file.indexOf('/'));
@@ -220,10 +226,8 @@ export async function runFullDeploy(
   // Merge user/framework `_headers` / `_redirects` in the built client dir with
   // `void.config.ts` routing rules.
   const clientDir = join(distDir, 'client');
-  const { headerRules, redirectRules, fallbackRules } = mergeAndLintRoutingRules(
-    clientDir,
-    voidConfig.routing,
-  );
+  const { headerRules, redirectRules, fallbackRules, cacheControlPatterns } =
+    mergeAndLintRoutingRules(clientDir, voidConfig.routing);
 
   assertDeploySchemaDriftFree(root, dialect);
 
@@ -390,19 +394,33 @@ export async function runFullDeploy(
     liveEnabled: liveConfig !== undefined,
     notFound: voidConfig.routing?.notFound,
   });
-  // A build this deploy did not run may be for Cloudflare directly, with rules meant for its
-  // generated `_headers`. An older platform's router would let browsers keep rewritten URLs.
-  const assetExclusions =
-    skipBuild || isFrameworkMode ? [] : readBuiltAssetExclusions(join(distDir, workerDirName));
-  if (assetExclusions.length > 0 && (await client.servesBuildFiles())) {
-    assetConfig.run_worker_first = ['/**', ...assetExclusions];
-  }
 
   // Preflight: hash assets and check which ones changed. The upload reads
   // the needed ones from `assetPaths` and checks they still match.
   s.start('Checking for changes...');
   cliLog?.info('preflight_start', { dir: clientDir });
   const { assetManifest, assetPaths } = await collectAndHashAssets(clientDir, onProgress);
+  // A build this deploy did not run may still hold middleware its source no longer has. An older
+  // platform's router would let browsers keep the URL a rule rewrites to a fingerprinted file.
+  if (!skipBuild && !isFrameworkMode && (await client.servesBuildFiles())) {
+    const siteRevalidate = voidConfig.routing?.revalidate;
+    const exclusions = resolvePlatformAssetExclusions({
+      assetConfig,
+      hashedAssetsPrefix: assetsPrefix,
+      files: Object.keys(assetManifest).map((path) => path.slice(1)),
+      immutableFiles,
+      patterns: appPathPatterns(routeScan, voidConfig.routing),
+      hasUnscopedMiddleware: routeScan.middleware.some((file) => file.paths === undefined),
+      authEnabled,
+      cacheControlPatterns,
+      hasFallbackRules: (fallbackRules?.length ?? 0) > 0,
+      publicFilesNeedWorker:
+        hasMiddleware || (typeof siteRevalidate === 'number' && siteRevalidate > 0),
+    });
+    if (exclusions.length > 0) {
+      assetConfig.run_worker_first = ['/**', ...exclusions];
+    }
+  }
   const { needed, skipped } = await client.preflight(config.projectId, assetManifest, true);
   s.clear();
   cliLog?.info('preflight_end', {
