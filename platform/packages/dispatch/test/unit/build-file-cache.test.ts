@@ -106,9 +106,15 @@ function createProject(overrides: Record<string, unknown> = {}) {
     ANALYTICS: { writeDataPoint: () => {} },
     LOGS: { writeDataPoint: () => {} },
   } as unknown as Env;
-  const get = async (path: string, headers: Record<string, string> = {}, host = 'app.void.app') => {
+  const get = async (
+    path: string,
+    headers: Record<string, string> = {},
+    host = 'app.void.app',
+    method = 'GET',
+  ) => {
     const ctx = createCtx();
-    const response = await app.fetch(new Request(`https://${host}${path}`, { headers }), env, ctx);
+    const request = new Request(`https://${host}${path}`, { method, headers });
+    const response = await app.fetch(request, env, ctx);
     await waitForBackgroundTasks(ctx);
     return response;
   };
@@ -286,6 +292,56 @@ describe('signed-in requests keep what the asset layer does', () => {
       expect(request.headers.has('Authorization')).toBe(false);
     }
   });
+});
+
+describe('one cache policy for a build file', () => {
+  it.each(['GET', 'HEAD'])(
+    "leaves an app's own Cache-Control rule in charge of a %s",
+    async (method) => {
+      const { get } = createProject({
+        headerRules: [{ pattern: '/assets/*', headers: [['Cache-Control', 'no-store']] }],
+      });
+      const response = await get(SCRIPT, SIGNED_IN, undefined, method);
+      expect(response.headers.get('Cache-Control')).toBe('no-store');
+      expect(edgeCacheStore.size).toBe(0);
+    },
+  );
+
+  const visitors: Array<Record<string, string>> = [{}, SIGNED_IN];
+  const requests: Array<{ method: string; headers: Record<string, string>; status: number }> = [
+    { method: 'GET', headers: {}, status: 200 },
+    { method: 'HEAD', headers: {}, status: 200 },
+    { method: 'GET', headers: { Range: 'bytes=0-3' }, status: 200 },
+    { method: 'GET', headers: { 'If-None-Match': '"asset-layer"' }, status: 304 },
+    { method: 'HEAD', headers: { 'If-None-Match': '"asset-layer"' }, status: 304 },
+    {
+      method: 'GET',
+      headers: { 'If-None-Match': '"asset-layer"', Range: 'bytes=0-3' },
+      status: 304,
+    },
+  ];
+  const cases = visitors.flatMap((visitor) => requests.map((request) => ({ visitor, ...request })));
+
+  it.each(cases)('is immutable for $method $headers from $visitor', async (request) => {
+    const { get } = createProject();
+    const headers = { ...request.visitor, ...request.headers };
+    const response = await get(SCRIPT, headers, undefined, request.method);
+    expect(response.status).toBe(request.status);
+    expect(response.headers.get('Cache-Control')).toBe(IMMUTABLE);
+  });
+
+  it.each(cases)(
+    'revalidates a rewritten URL for $method $headers from $visitor',
+    async (request) => {
+      const { get } = createProject({
+        redirectRules: [{ source: '/latest', destination: SCRIPT, status: 200 }],
+      });
+      const headers = { ...request.visitor, ...request.headers };
+      const response = await get('/latest', headers, undefined, request.method);
+      expect(response.status).toBe(request.status);
+      expect(response.headers.get('Cache-Control')).toBe(REVALIDATE);
+    },
+  );
 });
 
 describe('build files outside the shared caches', () => {

@@ -35,7 +35,6 @@ import {
   domainRouteKey,
   previewRouteKey,
   readQueueRoute,
-  readPendingAssetDeployment,
   readRecentAssetDeployments,
   readRoutingEntry,
   recentAssetDeploymentsKey,
@@ -411,6 +410,9 @@ function isHashedAssetMiss(response: Response): boolean {
   return response.status === 200 && isHtmlResponse(response);
 }
 
+// The answers that carry a file, all or part of it, or say that the browser's copy is current.
+const FILE_STATUSES: ReadonlySet<number> = new Set([200, 206, 304]);
+
 // A set's weight is the characters of its paths, so these take about as much of the isolate as
 // one large app's legacy manifest.
 const BUILD_FILES_CACHE_CHARACTERS = 2 * 1024 * 1024;
@@ -513,14 +515,10 @@ async function readRecentBuildFile(
         return list && readText(list.body, { limit: RECENT_ASSET_DEPLOYMENTS_READ_LIMIT, signal });
       },
     );
-    if (!raw) {
-      return null;
-    }
     // A cutover in progress first, then newest first, one at a time: the first other deployment
     // usually has the file.
-    const pendingId = readPendingAssetDeployment(raw);
-    const listed = readRecentAssetDeployments(raw);
-    for (const deploymentId of pendingId ? [pendingId, ...listed] : listed) {
+    const { deployments, pending } = readRecentAssetDeployments(raw);
+    for (const deploymentId of pending ? [pending, ...deployments] : deployments) {
       if (deploymentId === routedId) {
         continue;
       }
@@ -547,7 +545,7 @@ async function readRecentBuildFile(
             ts: Date.now(),
           }),
         );
-        if (deploymentId !== pendingId) {
+        if (deploymentId !== pending) {
           return file;
         }
         // Its cutover can still fail, and then no shared cache may keep serving its files.
@@ -563,19 +561,18 @@ async function readRecentBuildFile(
 }
 
 /**
- * The edge cache key of a file that a build manifest marks immutable. Requests with credentials
- * share these entries, so only two things may write one: the asset path below for a file the
- * `routed` deployment lists, and `throughBuildFileCache` for one a `recent` deployment has. They are
- * apart so that what a deployment served while routed doesn't outlast a failed cutover. The
- * uncredentialed asset cache has keys of its own, since it also holds what an app answered for a
- * path that had no file.
+ * The edge cache key of a hashed asset. With a `source`, the entry belongs to one deployment while
+ * it is routed, so what it served doesn't outlast a failed cutover, or to the committed deployments
+ * the `recent` lookup reads. Without one, every deployment of the project shares it.
  */
-function buildFileCacheKey(routing: RoutingEntry, url: URL, source: 'routed' | 'recent'): URL {
+function hashedAssetCacheKey(routing: RoutingEntry, url: URL, source?: string): Request {
   const key = new URL(url.pathname, url.origin);
   // A host can move to another project; immutable entries must not carry over.
   key.searchParams.set('_p', routing.projectId);
-  key.searchParams.set('_build', source);
-  return key;
+  if (source) {
+    key.searchParams.set('_build', source);
+  }
+  return new Request(key);
 }
 
 /** Serve another deployment's build file from the edge cache, or load and store it. */
@@ -585,8 +582,8 @@ async function throughBuildFileCache(
   url: URL,
   load: () => Promise<Response | null>,
 ): Promise<Response | null> {
-  const key = buildFileCacheKey(routing, url, 'recent');
-  const cached = await applicationEdgeCache.match(new Request(key));
+  const key = hashedAssetCacheKey(routing, url, 'recent');
+  const cached = await applicationEdgeCache.match(key);
   if (cached && isCurrentStaticCacheResponse(cached)) {
     return cached;
   }
@@ -597,7 +594,7 @@ async function throughBuildFileCache(
   const response = new Response(file.body, file);
   response.headers.set('Cache-Control', 'public, max-age=31536000, immutable');
   markSharedCachePolicy(response.headers);
-  ctx.waitUntil(applicationEdgeCache.put(new Request(key), response.clone()));
+  ctx.waitUntil(applicationEdgeCache.put(key, response.clone()));
   return response;
 }
 
@@ -1109,33 +1106,50 @@ const dispatcher = {
     // Shared asset caches must not skip middleware on worker-first paths, even
     // when an older deployment or an allowed request already populated them.
     const workerFirst = workerRunsBeforeAssets(routing, pathname);
-    const hashedAssetRequest = Boolean(
+    const hashedAssetPath = Boolean(
       routing.hashedAssetsPrefix &&
-      request.method === 'GET' &&
       // An HTML response can be the SPA shell even when the request looks like a hashed document.
       !/\.html?$/i.test(pathname) &&
       pathname.startsWith('/' + routing.hashedAssetsPrefix + '/'),
     );
-    // One lookup per request, whichever of the paths below needs it first.
+    const hashedAssetRequest = hashedAssetPath && request.method === 'GET';
+    // One lookup per request, whichever of the paths below needs it first. It has a budget of its
+    // own, so the Worker's leaves out the time it took.
     const hashedPathname = pathname;
+    let recentLookupMs = 0;
     let recentAsset: Promise<Response | null> | undefined;
     const findRecentAsset = () =>
-      (recentAsset ??= throughBuildFileCache(ctx, routing, url, () =>
-        readRecentBuildFile(env, routing, hashedPathname, timeoutMs),
-      ));
-    // Checking the routed deployment only saves work, so it gets no more time than a hedge.
-    const findRoutedBuildFile = async () => {
-      const deploymentId = routing.staticDeploymentId ?? routing.assetManifestId;
-      return deploymentId
-        ? findBuildFile(
-            env,
-            routing.projectId,
-            deploymentId,
-            hashedPathname,
-            Math.min(timeoutMs, STATIC_ASSET_HEDGE_DELAY_MS),
-          ).catch(() => null)
-        : null;
-    };
+      (recentAsset ??= throughBuildFileCache(ctx, routing, url, async () => {
+        const startedAt = Date.now();
+        const file = await readRecentBuildFile(env, routing, hashedPathname, timeoutMs);
+        recentLookupMs = Date.now() - startedAt;
+        return file;
+      }));
+    const routedDeploymentId = routing.staticDeploymentId ?? routing.assetManifestId;
+    // An app's own Cache-Control rule wins over what the manifest says. Checking the routed
+    // deployment only saves work, so it gets no more time than a hedge.
+    const isRoutedBuildFile = async () =>
+      routedDeploymentId !== undefined &&
+      !setsCacheControl(routing, hashedPathname) &&
+      (await findBuildFile(
+        env,
+        routing.projectId,
+        routedDeploymentId,
+        hashedPathname,
+        Math.min(timeoutMs, STATIC_ASSET_HEDGE_DELAY_MS),
+      ).catch(() => null)) !== null;
+    // A rule can map a stable URL such as /logo to a hashed file. The file never changes, but the
+    // next deploy can point the URL at another one, so only the file's own URL is immutable.
+    const finishAsset = (response: Response, failureKind?: FailureKind): Response =>
+      meter(
+        answerIfNoneMatch(
+          request,
+          originalUrlHeader && FILE_STATUSES.has(response.status)
+            ? clientRevalidateResponse(response)
+            : response,
+        ),
+        failureKind,
+      );
     // Hashed assets are served straight from the immutable edge cache. Apply
     // routing.headerRules on the way OUT — on both cache HIT and MISS — instead
     // of baking them into the cached body. This is what lets a cross-origin
@@ -1188,11 +1202,21 @@ const dispatcher = {
           }
         }
       }
-      // A rule can map a stable URL such as /logo to a hashed file. The file never changes, but
-      // the next deploy can point the URL at another one.
-      const response =
-        originalUrlHeader && ruled.status === 200 ? clientRevalidateResponse(ruled) : ruled;
-      return meter(answerIfNoneMatch(request, response), failureKind);
+      return finishAsset(ruled, failureKind);
+    };
+    /** The answer for a file the routed deployment's build made, or null for anything else. */
+    const answerAsBuildFile = async (response: Response): Promise<Response | null> => {
+      if (
+        !hashedAssetPath ||
+        workerFirst ||
+        !FILE_STATUSES.has(response.status) ||
+        !(await isRoutedBuildFile())
+      ) {
+        return null;
+      }
+      const file = new Response(response.body, response);
+      file.headers.set('Cache-Control', 'public, max-age=31536000, immutable');
+      return finalizeAsset(file);
     };
     // Someone signed in gets the same build file as everyone else, so ask for it as nobody in
     // particular. Access has let this request in, redirect rules have run and no app code asks to
@@ -1206,10 +1230,7 @@ const dispatcher = {
       (request.headers.has('If-None-Match') || !isSharedStaticCacheRequestEligible(request))
     ) {
       const anonymousRequest = withoutVisitor(workerRequest);
-      if (
-        isSharedStaticCacheRequestEligible(anonymousRequest) &&
-        (await findRoutedBuildFile()) !== null
-      ) {
+      if (isSharedStaticCacheRequestEligible(anonymousRequest) && (await isRoutedBuildFile())) {
         assetRequest = anonymousRequest;
         sharesBuildFile = true;
       }
@@ -1224,11 +1245,11 @@ const dispatcher = {
         // /logo — a future deploy that points /logo at a different hash
         // would keep serving the stale entry. Strip query: hashed
         // filenames are already content-addressed by their pathname.
-        const cacheUrl = buildFileCacheKey(routing, url, 'routed');
-        if (!sharesBuildFile) {
-          cacheUrl.searchParams.delete('_build');
-        }
-        const cacheKey = new Request(cacheUrl.toString());
+        const cacheKey = hashedAssetCacheKey(
+          routing,
+          url,
+          sharesBuildFile || excludesFilesFromWorker(routing) ? routedDeploymentId : undefined,
+        );
 
         const cache = applicationEdgeCache;
         const cached = await cache.match(cacheKey);
@@ -1867,7 +1888,7 @@ const dispatcher = {
           hashedAssetRequest ? findRecentAsset : undefined,
         );
         if ('recent' in answer) {
-          return finalizeAsset(answer.recent);
+          return finishAsset(applyHeaderRules(answer.recent, pathname, routing.headerRules));
         }
         ({ resolved } = answer);
         // Fallback rules run on an asset miss, before serving a custom 404 page.
@@ -1970,7 +1991,7 @@ const dispatcher = {
         ctx.waitUntil(applicationEdgeCache.put(edgeCacheKey, cached.clone()));
       }
 
-      return meter(clientRevalidateResponse(finalRes));
+      return (await answerAsBuildFile(finalRes)) ?? meter(clientRevalidateResponse(finalRes));
     }
 
     // Dispatch to user worker — CF handles static assets transparently
@@ -2045,8 +2066,8 @@ const dispatcher = {
       if (recoverableMiss) {
         const recent = await findRecentAsset();
         if (recent) {
+          const asset = applyHeaderRules(recent, pathname, routing.headerRules);
           if (workerFirst) {
-            const asset = applyHeaderRules(recent, pathname, routing.headerRules);
             // Preserve middleware headers, including cookies, but describe the recovered bytes.
             const headers = new Headers(response.headers);
             for (const name of [
@@ -2075,21 +2096,14 @@ const dispatcher = {
             headers.delete('Surrogate-Control');
             return meter(new Response(asset.body, { status: asset.status, headers }));
           }
-          return finalizeAsset(recent);
+          return finishAsset(asset);
         }
       }
-      // A Range request skips the asset cache above. Cloudflare's asset layer answers it without the
-      // app, whose SDK would have marked a build file immutable.
-      if (
-        hashedAssetRequest &&
-        !workerFirst &&
-        !responseFailureKind &&
-        [200, 206, 304].includes(response.status) &&
-        (await findRoutedBuildFile())
-      ) {
-        const asset = new Response(response.body, response);
-        asset.headers.set('Cache-Control', 'public, max-age=31536000, immutable');
-        return finalizeAsset(asset);
+      // A HEAD or Range request skips the asset cache above. Cloudflare's asset layer answers it
+      // without the app, whose SDK would have marked a build file immutable.
+      const buildFile = responseFailureKind ? null : await answerAsBuildFile(response);
+      if (buildFile) {
+        return buildFile;
       }
 
       // routing.fallbackRules — for static deployments these fire post-asset.
@@ -2102,6 +2116,10 @@ const dispatcher = {
       // check). Hoist the flag out here — mirrors the miss-write's
       // `missFallbackApplied`.
       let writebackFallbackApplied = false;
+      const fallbackDeadline = workerDeadline && {
+        ...workerDeadline,
+        startedAt: workerDeadline.startedAt + recentLookupMs,
+      };
       if (!isEventStream) {
         const fallbackResult = await applyWorkerFallbackRules({
           response,
@@ -2113,7 +2131,7 @@ const dispatcher = {
           originalRequestUrl: request.url,
           originalUrlHeader,
           originalUrlVariant,
-          deadline: workerDeadline,
+          deadline: fallbackDeadline,
         });
         if (fallbackResult.applied) {
           writebackFallbackApplied = true;
@@ -2129,7 +2147,7 @@ const dispatcher = {
               pathname,
               response,
               userAgent: request.headers.get('user-agent'),
-              deadline: workerDeadline,
+              deadline: fallbackDeadline,
             });
             response = assetFallbackResult.response;
             responseFailureKind = assetFallbackResult.failureKind;
@@ -3090,6 +3108,21 @@ async function hasHtmlHandlingSource(
   }
   const found = await Promise.all(sources.map((source) => assetIndex.file(source)));
   return found.some((asset) => asset !== undefined);
+}
+
+/** Whether a header rule gives `pathname` a `Cache-Control` of its own. */
+function setsCacheControl(routing: RoutingEntry, pathname: string): boolean {
+  return (routing.headerRules ?? []).some(
+    ({ pattern, headers }) =>
+      headers.some(([name]) => name.toLowerCase() === 'cache-control') &&
+      matchLiteralPattern(pattern, pathname),
+  );
+}
+
+/** Whether the deploy sends everything to the Worker first except the files its rules name. */
+function excludesFilesFromWorker(routing: RoutingEntry): boolean {
+  const rules = routing.assetConfig?.run_worker_first;
+  return Array.isArray(rules) && rules.includes('/**');
 }
 
 /**

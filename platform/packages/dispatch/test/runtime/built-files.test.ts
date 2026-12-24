@@ -9,10 +9,7 @@ import { cp, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import {
-  recentAssetDeploymentsKey,
-  recentAssetDeploymentsRecord,
-} from '@voidcloud/api/routing-records';
+import { recentAssetDeploymentsKey } from '@voidcloud/api/routing-records';
 import { rolldown } from 'rolldown';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vite-plus/test';
 import { savePlatformConnection } from '../../../../../packages/void/src/cli/platform-registry.ts';
@@ -421,7 +418,11 @@ describe('built files on a platform', () => {
       const bucket = await platform.getR2Bucket('STATIC_ASSETS_R2', 'dispatch');
       await bucket.put(
         recentAssetDeploymentsKey(PROJECT),
-        recentAssetDeploymentsRecord(['v1'], 'v2'),
+        JSON.stringify({
+          deployments: ['v1'],
+          pending: 'v2',
+          pendingUntil: Date.now() + 60_000,
+        }),
       );
       await expectAllScripts('v2', headers);
     },
