@@ -58,6 +58,7 @@ export type PlatformRuntimeProtocol =
   | 'storageLocationHint'
   | 'securityAudits'
   | 'images'
+  | 'projectBindings'
   | 'outboundPolicy'
   | 'cloudflareArtifacts'
   | 'aiSearch'
@@ -92,6 +93,7 @@ export const PLATFORM_RUNTIME_PROTOCOLS: Readonly<
   /** The proxy meters the `Images` entrypoint and the API counts its usage. */
   images: { label: 'Cloudflare Images protocol' },
   /** The tail Worker serves the outbound network policy (`network.outbound`). */
+  projectBindings: { label: 'project binding broker protocol' },
   outboundPolicy: { label: 'outbound network policy protocol' },
   /** The API provisions, cleans up and revokes tokens in per-project Artifacts namespaces. */
   cloudflareArtifacts: { label: 'Cloudflare Artifacts protocol' },

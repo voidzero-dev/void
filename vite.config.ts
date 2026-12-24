@@ -412,7 +412,10 @@ const config = defineConfig({
       },
       {
         // Solid uses native DOM names, mutable refs, and one-time initializers.
-        files: ['packages/solid/**/*', 'playground/{solid-pages,tanstack-solid-start}/**/*'],
+        files: [
+          'packages/solid/**/*',
+          'playground/{solid-pages,solid-start,tanstack-solid-start}/**/*',
+        ],
         rules: {
           'react/immutability': 'off',
           'react/no-unknown-property': 'off',
@@ -421,7 +424,7 @@ const config = defineConfig({
       },
       {
         files: ['packages/react/**/*', 'playground/**/*'],
-        excludeFiles: ['playground/{solid-pages,tanstack-solid-start}/**/*'],
+        excludeFiles: ['playground/{solid-pages,solid-start,tanstack-solid-start}/**/*'],
         rules: {
           'react-hooks-js/component-hook-factories': 'error',
           'react-hooks-js/config': 'error',

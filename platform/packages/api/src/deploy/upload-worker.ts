@@ -37,6 +37,7 @@ import type { ApiEnv } from '../env.ts';
 import type { InvocationBudget } from '../invocation-budget.ts';
 import type { DeployLogger } from '../observability/logger.ts';
 import { SYSTEM_ACTOR } from '../project-audit.ts';
+import { projectWorkerBindings } from '../project-bindings.ts';
 import {
   BETTER_AUTH_SECRET_NAME,
   decryptProjectSecret,
@@ -380,7 +381,8 @@ export async function uploadDeploymentWorker(input: {
       deploymentId: deployment.id,
     },
   );
-  const workerBindings = [...provisioned, ...appBindings];
+  const grants = await projectWorkerBindings(context.get('db'), context.env, project);
+  const workerBindings = [...provisioned, ...appBindings, ...grants];
   await assertDeploymentCanProceed(context.get('db'), deployment.id, projectId);
 
   if (bindingLabels.length > 0) {
@@ -672,6 +674,13 @@ export async function uploadDeploymentWorker(input: {
     })),
   ];
 
+  for (const { name } of grants) {
+    if (allBindings.filter((binding) => binding.name === name).length !== 1) {
+      throw new Error(
+        `Project binding ${name} conflicts with another app binding. Choose a different name.`,
+      );
+    }
+  }
   if (!manifest.compatibilityDate) {
     logger.warn('worker_upload', 'missing_compatibility_date');
   }

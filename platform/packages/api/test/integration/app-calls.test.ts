@@ -1,3 +1,5 @@
+import { projectBindingCatalog, projectResourceBinding } from '@void/platform';
+import { eq } from 'drizzle-orm';
 import {
   describe,
   it,
@@ -13,11 +15,18 @@ import {
   publishAppCallRouting,
   withAppCallProjects,
 } from '../../src/app-calls.ts';
-import { deleteProjectCascade, getDeployment, getProject } from '../../src/db.ts';
+import { createProject, deleteProjectCascade, getDeployment, getProject } from '../../src/db.ts';
 import { replayDeploymentCutover } from '../../src/deploy/recovery.ts';
 import type { ApiEnv } from '../../src/env.ts';
 import app from '../../src/index.ts';
 import { PERSON_GRANT_KEY_KV_KEY } from '../../src/person-grant-key.ts';
+import { ProjectSecret, ProjectService } from '../../src/project-binding-broker.ts';
+import {
+  changeProjectBindings,
+  projectBindingSettings,
+  bindingChange,
+} from '../../src/project-bindings.ts';
+import { projectOwnershipPeriods } from '../../src/schema.ts';
 import {
   setupEnv,
   teardownEnv,
@@ -112,6 +121,103 @@ const appCallRoutes = [
   { pattern: '/api/items/secret', methods: ['GET'], apps: [] },
   { pattern: '/api/items/:id', methods: ['GET'], apps: ['dashboard'] },
 ];
+
+describe('project bindings', () => {
+  it('uploads only broker handles and rechecks access on retained deployments', async () => {
+    const catalog = projectBindingCatalog(
+      [
+        { name: 'repository', service: 'bridge' },
+        { name: 'gateway', storeId: 'a'.repeat(32), secretName: 'KEY' },
+      ],
+      [],
+    );
+    const original = env;
+    const service = vi.fn(async () => new Response('ok'));
+    const read = vi.fn(async () => 'fixture');
+    const bindings = Object.assign(
+      { ...env },
+      {
+        PLATFORM_INSTALLATION_ID: 'example',
+        PLATFORM_TRAFFIC_STATE: 'enabled',
+        PLATFORM_BINDING_SERVICE: 'api',
+        PLATFORM_PROJECT_BINDINGS: JSON.stringify(catalog),
+        [projectResourceBinding(catalog[0].id)]: { fetch: service },
+        [projectResourceBinding(catalog[1].id)]: { get: read },
+      },
+    );
+    env = bindings;
+    try {
+      const runtime = bindings as unknown as ApiEnv['Bindings'];
+      const user = await createTestUser(env.db);
+      const project = await createProject(env.db, user.id, 'prod');
+      const preview = await createTestPreviewProject(env.db, user.id, 'preview-test');
+      const change = (action: string, input = {}) =>
+        changeProjectBindings(env.db, runtime, bindingChange(action, input));
+      const grant = { projectId: project.id, resourceId: catalog[0].id, alias: 'REPO' };
+      await expect(change('grant', grant)).rejects.toThrow(/Enable/);
+      await change('enable');
+      await expect(change('grant', { ...grant, projectId: preview.id })).rejects.toThrow(
+        /production/,
+      );
+      expect(() => bindingChange('grant', { ...grant, alias: 'ASSETS' })).toThrow();
+      await change('grant', grant);
+      const collision = await app.fetch(
+        new Request(`http://localhost/projects/${project.id}/secrets/REPO`, {
+          method: 'PUT',
+          headers: { Authorization: `Bearer ${user.jwt}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ value: 'fixture' }),
+        }),
+        env,
+      );
+      expect(collision.status, await collision.text()).toBe(400);
+      await expect(change('grant', grant)).rejects.toThrow(/already/);
+      await change('grant', { ...grant, resourceId: catalog[1].id, alias: 'TOKEN' });
+      const deployed = await deploy(project, user.jwt, { version: 16, vars: { EXISTING: 'ok' } });
+      expect(deployed.deploymentId, deployed.body).toBeTruthy();
+      const handles = deployed.uploads
+        .flatMap((m) => m.bindings ?? [])
+        .filter((b) => ['REPO', 'TOKEN'].includes(b.name));
+      expect(handles).toMatchObject([
+        { type: 'service', entrypoint: 'ProjectService' },
+        { type: 'service', entrypoint: 'ProjectSecret' },
+      ]);
+      expect(JSON.stringify(handles)).not.toContain('bridge');
+      const repo = new ProjectService({ props: handles[0].props } as never, runtime);
+      const token = new ProjectSecret({ props: handles[1].props } as never, runtime);
+      const call = () => repo.fetch(new Request('https://example.org'));
+      expect((await call()).status).toBe(200);
+      expect(await token.get()).toBe('fixture');
+      const { grants } = await projectBindingSettings(env.db, runtime);
+      await change('revoke', { grantId: grants[0].id });
+      await expect(change('grant', { ...grant, alias: 'EXISTING' })).rejects.toThrow(/live app/);
+      await change('grant', grant);
+      expect((await call()).status).toBe(403);
+      runtime.PLATFORM_AUTH_DATABASE_UNCACHED = 'false';
+      await expect(token.get()).rejects.toThrow(/unavailable/);
+      runtime.PLATFORM_AUTH_DATABASE_UNCACHED = 'true';
+      // Transferring back to the previous owner starts a new period.
+      const now = new Date().toISOString();
+      await env.db
+        .update(projectOwnershipPeriods)
+        .set({ ends_at: now })
+        .where(eq(projectOwnershipPeriods.project_id, project.id));
+      await env.db.insert(projectOwnershipPeriods).values({
+        id: 'next-period',
+        project_id: project.id,
+        owner_user_id: user.id,
+        starts_at: now,
+      });
+      await expect(token.get()).rejects.toThrow(/unavailable/);
+      await change('disable');
+      await change('enable');
+      await expect(token.get()).rejects.toThrow(/unavailable/);
+      expect(service).toHaveBeenCalledTimes(1);
+      expect(read).toHaveBeenCalledTimes(1);
+    } finally {
+      env = original;
+    }
+  });
+});
 
 describe('app-to-app calls on the platform', () => {
   it('binds each declared app to AppCallDispatcher with props naming the caller and target', async () => {

@@ -252,7 +252,7 @@ export default defineMiddleware(async (c, next) => {
 
 Cron jobs, queue batches and Void's other `/__void` endpoints don't go through global middleware or your routes, so a sign-in redirect or a catch-all route can't answer them. To log or time a job, [do it in the handler](./jobs.md#logging-and-timing).
 
-In development, Vite serves its own files and your source modules, such as `/src/main.tsx`, without running middleware. Requests for pages, API routes and every other path still go through it.
+In development, Vite serves its own files and your source modules, such as `/src/main.tsx`, without running middleware. Source modules in a folder that a route, redirect or header rule covers go through it, as do requests for pages, API routes and every other path.
 
 Use `basicAuth()` for a temporary site gate. Void's reserved `/__void` endpoints remain accessible for deployment and development tooling. Read credentials through callbacks:
 

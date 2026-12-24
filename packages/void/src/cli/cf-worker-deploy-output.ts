@@ -2,7 +2,7 @@ import { readFileSync, statSync, writeFileSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 import { getWorkerAssetsDir, readBuildOutput } from '@cloudflare/build-output-utils';
 import { dirname, join } from 'pathslash';
-import { toNativeCloudflareConfig } from '../plugin-cloudflare-config.ts';
+import { deferContainerImages, toNativeCloudflareConfig } from '../plugin-cloudflare-config.ts';
 import { stageContainerImages, stageNativeBuildOutput } from './cf-build-output.ts';
 import type { CfBuildOutput } from './cf-build-output.ts';
 import { codeUpdateStrategy, record } from './cf-config-migrate.ts';
@@ -42,7 +42,9 @@ export async function prepareNativeWorkerDeploy(
     worker.config.compatibilityFlags = [...new Set(worker.config.compatibilityFlags)];
   }
   const { manifest, ...settings } = worker.config;
-  const { entrypoint: _entrypoint, ...expectedSettings } = expected.worker;
+  const buildConfig = expected.containers?.length ? structuredClone(expected) : expected;
+  const deferred = deferContainerImages(buildConfig);
+  const { entrypoint: _entrypoint, ...expectedSettings } = buildConfig.worker;
   if (
     !manifest ||
     manifest.mainModule !== raw.main ||
@@ -53,21 +55,14 @@ export async function prepareNativeWorkerDeploy(
     (raw.compliance_region !== undefined &&
       complianceRegion !== undefined &&
       raw.compliance_region !== complianceRegion) ||
-    built.containers.length > 0
+    !isDeepStrictEqual(
+      new Set(built.containers.map(({ config }) => config)),
+      new Set(buildConfig.containers),
+    )
   ) {
     throw new Error(
       'Cloudflare Build Output does not match the deployment target or generated Worker configuration. Rebuild the app.',
     );
-  }
-  // The build defers Docker and omits container references from its DO exports.
-  // Verify the native settings before restoring those references in the upload copy.
-  if (expected.containers?.length && expectedSettings.exports) {
-    expectedSettings.exports = structuredClone(expectedSettings.exports);
-    for (const declaration of Object.values(expectedSettings.exports)) {
-      if ('container' in declaration) {
-        delete declaration.container;
-      }
-    }
   }
   if (!isDeepStrictEqual(settings, expectedSettings)) {
     const field = [...new Set([...Object.keys(settings), ...Object.keys(expectedSettings)])].find(
@@ -91,7 +86,7 @@ export async function prepareNativeWorkerDeploy(
     await Promise.all(images.map((image) => image.dispose()));
   };
   try {
-    await stageContainerImages(expected.containers, dirname(configPath), output.directory, images);
+    await stageContainerImages(deferred, dirname(configPath), output.directory, images);
     const snapshot = join(output.directory, 'void-deploy-config.json');
     const configText = JSON.stringify(raw);
     writeFileSync(snapshot, configText);

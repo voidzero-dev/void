@@ -157,6 +157,7 @@ const integrationItems = [
     items: [
       { text: 'Overview', link: '/integrations/frameworks/overview' },
       { text: 'TanStack Start', link: '/integrations/frameworks/tanstack-start' },
+      { text: 'Solid Start Mode', link: '/integrations/frameworks/solid-start' },
       { text: 'React Router', link: '/integrations/frameworks/react-router' },
       { text: 'Astro', link: '/integrations/frameworks/astro' },
       { text: 'SvelteKit', link: '/integrations/frameworks/sveltekit' },

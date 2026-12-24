@@ -25,7 +25,7 @@ Void apps can also use [`output: 'static'`](./ssg.md) to pre-render all pages at
 
 ## Meta Frameworks
 
-Keep your framework’s routing and rendering. Add `voidPlugin()` for resource bindings, typed database queries, migrations, and deployment. Follow the setup guide for [TanStack Start](../integrations/frameworks/tanstack-start.md), [React Router](../integrations/frameworks/react-router.md), [SvelteKit](../integrations/frameworks/sveltekit.md), [Nuxt](../integrations/frameworks/nuxt.md), [Analog](../integrations/frameworks/analog.md), or [Astro](../integrations/frameworks/astro.md). See [feature support](../integrations/frameworks/overview.md#feature-support) for background jobs, caching, and authentication.
+Keep your framework’s routing and rendering. Add `voidPlugin()` for resource bindings, typed database queries, migrations, and deployment. Follow the setup guide for [TanStack Start](../integrations/frameworks/tanstack-start.md), [React Router](../integrations/frameworks/react-router.md), [Solid start mode](../integrations/frameworks/solid-start.md), [SvelteKit](../integrations/frameworks/sveltekit.md), [Nuxt](../integrations/frameworks/nuxt.md), [Analog](../integrations/frameworks/analog.md), or [Astro](../integrations/frameworks/astro.md). See [feature support](../integrations/frameworks/overview.md#feature-support) for background jobs, caching, and authentication.
 
 ## Pre-built Static Sites
 

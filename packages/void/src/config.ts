@@ -109,6 +109,8 @@ export type InferenceConfig = {
   build?: string | undefined;
   outputDir?: string | undefined;
   appType?: 'spa' | 'static' | 'void' | 'framework' | undefined;
+  /** A framework that Void can't detect from package.json. `"solid-start"` is Solid 2's SSR start mode. */
+  framework?: 'solid-start' | undefined;
 };
 
 /** Auth configuration — high-level provider selection for Better Auth defaults. */
@@ -954,6 +956,17 @@ function validateConfigObject(obj: unknown): VoidConfig {
 
     if (inf.outputDir !== undefined && typeof inf.outputDir !== 'string') {
       throw new Error(`config: "inference.outputDir" in ${CONFIG_FILE} must be a string.`);
+    }
+
+    if (inf.framework !== undefined) {
+      if (inf.framework !== 'solid-start') {
+        throw new Error(`config: "inference.framework" in ${CONFIG_FILE} must be "solid-start".`);
+      }
+      if (inf.appType !== undefined && inf.appType !== 'framework') {
+        throw new Error(
+          `config: "inference.framework" in ${CONFIG_FILE} needs "inference.appType" to be "framework" or unset.`,
+        );
+      }
     }
   }
 

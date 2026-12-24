@@ -18,6 +18,7 @@ import { voidWarn } from './log.ts';
 import { assertAssetSymlinksInside, isPathInside, realPathThroughMissing } from './path-inside.ts';
 import {
   addLocalQueueProducers,
+  deferContainerImages,
   mergeCloudflareConfig,
   nativeAuxiliaryWorkers,
   removeLocalContainer,
@@ -302,15 +303,8 @@ export function cloudflare(options: {
       native = toNativeCloudflareConfig(workerConfig, root, environment.command);
       pluginNative = structuredClone(native);
       configureD1(pluginNative.worker, process.env.CLOUDFLARE_ENV && raw.env ? raw : workerConfig);
-      if (environment.command === 'build' && (native.containers?.length ?? 0) > 0) {
-        // Void builds images during deployment preparation. Managed builds consume
-        // the Worker bundle and must not acquire a local Docker prerequisite.
-        pluginNative.containers = [];
-        for (const declaration of Object.values(pluginNative.worker?.exports ?? {})) {
-          if ('container' in declaration) {
-            delete declaration.container;
-          }
-        }
+      if (environment.command === 'build') {
+        deferContainerImages(pluginNative);
       } else if (environment.command === 'serve') {
         restoreLocalContainerBindings(pluginNative.worker);
         if (options.sandboxClassName && !(await isDockerReachable())) {
@@ -537,7 +531,7 @@ export function cloudflare(options: {
         if (native.worker?.entrypoint === join(root, '.void', 'entry.ts')) {
           recordWorkerReadiness(destination, worker.config.manifest.mainModule);
         }
-        if ((native.containers?.length ?? 0) > 0) {
+        if ((native.containers?.length ?? 0) > (pluginNative.containers?.length ?? 0)) {
           writeFileAtomic(
             join(dirname(getRootConfigPath(root)), 'void-containers.json'),
             JSON.stringify({ workerDirectory: relative(root, destination) }),

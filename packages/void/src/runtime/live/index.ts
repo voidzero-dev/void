@@ -415,89 +415,50 @@ export function defineLiveStream(options: LiveStreamOptions): LiveStream {
         const authorizedAt = Date.now();
         const body = await readControlRequest(request, limits);
         const { owner, user, appCall } = await resolveOwner(ctx, request, controlOptions);
-        const authorized: Array<{ operation: LiveControlOperation; index: number }> = [];
-        const relays: Record<string, LiveRelayTarget> = {};
-        const results: Array<LiveControlOperationResult | undefined> = [];
-        for (const entry of body.operations) {
-          if (!entry.ok) {
-            results[entry.index] = entry.result;
-            continue;
-          }
-          const { operation, index } = entry;
-          if (operation.kind === 'unsubscribe') {
-            authorized.push({ operation, index });
-            continue;
-          }
-          const decision = await options.onSubscribe?.({
-            request,
-            env: ctx.env,
-            user,
-            owner,
-            connection: { id: body.connectionId },
-            subscription: { id: operation.id },
-            topic: operation.topic,
-            lastEventId: operation.lastEventId,
-          });
-          if (decision instanceof Response) {
-            results[index] = {
-              ok: false,
-              kind: 'subscribe',
-              id: operation.id,
-              error: await responseToControlError(decision),
-            };
-            continue;
-          }
-          authorized.push({ operation, index });
-          const target = relayTarget(operation.topic);
-          if (target) {
-            relays[operation.topic] = target;
-          }
-        }
-        if (authorized.length > 0) {
-          const binding = getLiveBinding(ctx.env);
-          const id = binding.idFromName(connectionInstanceName(streamId, body.connectionId));
-          const response = await binding.get(id).fetch(internalUrl('/control'), {
-            method: 'POST',
-            body: JSON.stringify({
-              streamId,
-              connectionId: body.connectionId,
+        return await dispatchControl(
+          body,
+          (operation) =>
+            options.onSubscribe?.({
+              request,
+              env: ctx.env,
+              user,
               owner,
-              operations: authorized.map((entry) => entry.operation),
-              generation: body.generation,
-              limits,
-              authorizedAt,
-              appCall,
-              relays,
-            } satisfies ControlRequest),
-          });
-          const controlResponse = await response.json<LiveControlResponse>();
-          if (!controlResponse.accepted) {
-            return Response.json(controlResponse, { status: response.status });
-          }
-          for (const [resultIndex, result] of controlResponse.results.entries()) {
-            const operation = authorized[resultIndex];
-            if (operation) {
-              results[operation.index] = result;
+              connection: { id: body.connectionId },
+              subscription: { id: operation.id },
+              topic: operation.topic,
+              lastEventId: operation.lastEventId,
+            }),
+          (operations) => {
+            const relays: Record<string, LiveRelayTarget> = {};
+            if (options.relay) {
+              for (const operation of operations) {
+                if (operation.kind !== 'subscribe') {
+                  continue;
+                }
+                const target = relayTarget(operation.topic);
+                if (target) {
+                  relays[operation.topic] = target;
+                }
+              }
             }
-          }
-        }
-        for (const entry of body.operations) {
-          if (!entry.ok) {
-            continue;
-          }
-          const { operation, index } = entry;
-          results[index] ??= {
-            ok: false,
-            kind: operation.kind,
-            id: operation.id,
-            error: { code: 'INTERNAL_ERROR', message: 'live: missing control result.' },
-          };
-        }
-        return Response.json({
-          accepted: true,
-          connectionId: body.connectionId,
-          results: results as Array<LiveControlOperationResult>,
-        } satisfies LiveControlResponse);
+            const binding = getLiveBinding(ctx.env);
+            const id = binding.idFromName(connectionInstanceName(streamId, body.connectionId));
+            return binding.get(id).fetch(internalUrl('/control'), {
+              method: 'POST',
+              body: JSON.stringify({
+                streamId,
+                connectionId: body.connectionId,
+                owner,
+                operations,
+                generation: body.generation,
+                limits,
+                authorizedAt,
+                appCall,
+                relays,
+              } satisfies ControlRequest),
+            });
+          },
+        );
       } catch (error) {
         return errorToResponse(error);
       }
@@ -586,6 +547,160 @@ function topicPattern(app: string, topic: string): RegExp {
   return new RegExp(`^${parts.join(':')}$`);
 }
 
+// Middleware on a remote app can reject a request before it reaches the live route.
+async function readControlResponse(response: Response): Promise<LiveControlResponse> {
+  if (response.status === 413) {
+    void response.body?.cancel().catch(() => {});
+    return {
+      accepted: false,
+      error: { code: 'PAYLOAD_TOO_LARGE', message: 'live: control request too large.' },
+    };
+  }
+  const denied = response.status === 401 || response.status === 403;
+  const result = denied
+    ? await response.json<LiveControlResponse>().catch(() => null)
+    : await response.json<LiveControlResponse>();
+  if (
+    result?.accepted === false &&
+    typeof result.error?.code === 'string' &&
+    typeof result.error.message === 'string'
+  ) {
+    return result;
+  }
+  if (denied) {
+    return {
+      accepted: false,
+      error: { code: 'FORBIDDEN', message: 'live: control request refused.' },
+    };
+  }
+  if (!response.ok || result?.accepted !== true || !Array.isArray(result.results)) {
+    throw new Error('live: invalid control response.');
+  }
+  return result;
+}
+
+async function dispatchControl(
+  body: ParsedLiveControlRequest,
+  authorize: (
+    operation: Extract<LiveControlOperation, { kind: 'subscribe' }>,
+  ) => MaybePromise<Response | void>,
+  send: (operations: Array<LiveControlOperation>) => Promise<Response>,
+) {
+  const authorized: Array<{ operation: LiveControlOperation; index: number }> = [];
+  const results: Array<LiveControlOperationResult | undefined> = [];
+  for (const entry of body.operations) {
+    if (!entry.ok) {
+      results[entry.index] = entry.result;
+      continue;
+    }
+    const { operation, index } = entry;
+    if (operation.kind === 'unsubscribe') {
+      authorized.push({ operation, index });
+      continue;
+    }
+    const decision = await authorize(operation);
+    if (decision instanceof Response) {
+      results[index] = {
+        ok: false,
+        kind: 'subscribe',
+        id: operation.id,
+        error: await responseToControlError(decision),
+      };
+      continue;
+    }
+    authorized.push({ operation, index });
+  }
+  if (authorized.length > 0) {
+    const response = await send(authorized.map((entry) => entry.operation));
+    const controlResponse = await readControlResponse(response);
+    if (controlResponse.accepted === false) {
+      return Response.json(controlResponse, { status: response.status });
+    }
+    if (controlResponse.connectionId !== body.connectionId) {
+      throw new Error('live: invalid control response.');
+    }
+    for (const [resultIndex, result] of controlResponse.results.entries()) {
+      const operation = authorized[resultIndex];
+      if (
+        operation &&
+        operation.operation.id === result.id &&
+        operation.operation.kind === result.kind
+      ) {
+        results[operation.index] = result;
+      }
+    }
+  }
+  for (const entry of body.operations) {
+    if (!entry.ok) {
+      continue;
+    }
+    const { operation, index } = entry;
+    results[index] ??= {
+      ok: false,
+      kind: operation.kind,
+      id: operation.id,
+      error: { code: 'INTERNAL_ERROR', message: 'live: missing control result.' },
+    };
+  }
+  return Response.json({
+    accepted: true,
+    connectionId: body.connectionId,
+    results: results as Array<LiveControlOperationResult>,
+  } satisfies LiveControlResponse);
+}
+
+/** Forward a stream to a trusted live route. Only accepted subscriptions reach the owner. */
+export async function forwardLiveStream(
+  request: Request,
+  options: {
+    authorize: (topic: string) => MaybePromise<Response | void>;
+    fetch: (request: Request) => Promise<Response>;
+    /** A previously decoded control body, for hosts with their own request limits. */
+    body?: unknown;
+    maxOperationsPerControlRequest?: number | undefined;
+  },
+): Promise<Response> {
+  try {
+    const url = new URL(request.url);
+    url.search = '';
+    const { signal } = request;
+    if (request.method === 'GET') {
+      url.searchParams.set('connectionId', getConnectionId(request));
+      return await options.fetch(new Request(url, { signal }));
+    }
+    if (request.method !== 'POST') {
+      return new Response(null, { status: 405 });
+    }
+    const body = await readControlRequest(
+      request,
+      resolveLiveLimits({
+        maxOperationsPerControlRequest:
+          options.maxOperationsPerControlRequest ?? DEFAULT_LIMITS.maxOperationsPerControlRequest,
+      }),
+      options.body,
+    );
+    return await dispatchControl(
+      body,
+      ({ topic }) => options.authorize(topic),
+      (operations) =>
+        options.fetch(
+          new Request(url, {
+            method: 'POST',
+            signal,
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              connectionId: body.connectionId,
+              generation: body.generation,
+              operations,
+            }),
+          }),
+        ),
+    );
+  } catch (error) {
+    return errorToResponse(error);
+  }
+}
+
 function topicRoot(
   binding: DurableObjectNamespace,
   streamId: string,
@@ -621,10 +736,12 @@ function parseLiveControlResponse(body: string): LiveControlResponse | null {
 async function readControlRequest(
   request: Request,
   limits: LiveLimits,
+  body?: unknown,
 ): Promise<ParsedLiveControlRequest> {
-  let body: unknown;
   try {
-    body = await request.json();
+    if (body === undefined) {
+      body = await request.json();
+    }
   } catch {
     throw new LiveResponseError('BAD_REQUEST', 'live: control request body must be JSON.', 400);
   }
@@ -644,7 +761,7 @@ async function readControlRequest(
     throw new LiveResponseError(
       'BAD_REQUEST',
       'live: too many operations in one control request.',
-      400,
+      413,
     );
   }
   const { generation } = record;
