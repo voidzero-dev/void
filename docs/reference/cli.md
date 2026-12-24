@@ -2872,7 +2872,7 @@ void project zero-trust reconcile [--project <name>] [--json]
 
 #### `void project zero-trust enable-oauth` {#void-project-zero-trust-enable-oauth}
 
-Turn on Cloudflare Access Managed OAuth so MCP servers and CLI clients can sign users in through Access. It applies while the project is protected.
+Turn on Cloudflare Access Managed OAuth so MCP servers and CLI clients can sign users in through Access. Only a protected project can turn it on.
 
 ```
 void project zero-trust enable-oauth [--project <name>] [--json]

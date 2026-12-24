@@ -289,7 +289,7 @@ describe('POST /projects/:id/domains', () => {
     ).toHaveLength(1);
   });
 
-  it('counts the platform hostname toward the limit of a Managed OAuth project', async () => {
+  it('keeps room for the platform hostnames in a Managed OAuth project', async () => {
     const user = await createTestUser(env.db, 'domain-oauth-limit-owner');
     const project = await createTestProject(env.db, user.id, 'domain-oauth-limit');
     await env.db.insert(projectZeroTrust).values({
@@ -300,7 +300,7 @@ describe('POST /projects/:id/domains', () => {
       status: 'ready',
     });
     await env.db.insert(domains).values(
-      Array.from({ length: 98 }, (_, index) => ({
+      Array.from({ length: 97 }, (_, index) => ({
         id: `dom_oauth_limit_${index}`,
         project_id: project.id,
         hostname: `oauth-limit-${index}.example.com`,
@@ -317,7 +317,7 @@ describe('POST /projects/:id/domains', () => {
         }),
         env,
       );
-    // The first check passes at 98; the recheck under the lock sees the 99th.
+    // The first check passes at 97; the recheck under the lock sees the 98th.
     mockCfApi({
       createCustomHostname: async () => {
         await env.db.insert(domains).values({
@@ -339,13 +339,13 @@ describe('POST /projects/:id/domains', () => {
     expect(raced.status).toBe(409);
     expect(await raced.json()).toEqual({
       error: 'domain_limit_reached',
-      message: 'Protected projects support at most 99 custom domains.',
+      message: 'Projects with Managed OAuth support at most 98 custom domains.',
     });
     const refused = await create('oauth-limit-late.example.com');
     expect(refused.status).toBe(409);
     expect(
       await env.db.select().from(domains).where(eq(domains.project_id, project.id)),
-    ).toHaveLength(99);
+    ).toHaveLength(98);
   });
   it('returns 404 for non-existent project', async () => {
     const user = await createTestUser(env.db);

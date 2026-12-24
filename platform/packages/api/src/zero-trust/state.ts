@@ -17,6 +17,8 @@ import type { ZeroTrustConfiguration } from './configuration.ts';
 import { errorMessage, ZeroTrustUnavailableError } from './errors.ts';
 
 export const MAX_ZERO_TRUST_CUSTOM_DOMAINS_PER_PROJECT = 100;
+/** Access allows 100 destinations; the slug hostname and its workers.dev origin take two. */
+export const MAX_MANAGED_OAUTH_CUSTOM_DOMAINS = 98;
 
 export function installationId(env: ApiEnv['Bindings']): string {
   return env.PLATFORM_INSTALLATION_ID ?? 'installation';
@@ -188,17 +190,6 @@ export async function updateProjectState(
   return row;
 }
 
-export async function projectPlatformHostnames(
-  env: ApiEnv['Bindings'],
-  db: DbOrTx,
-  project: Pick<Project, 'id' | 'slug'>,
-): Promise<ReadonlyArray<string>> {
-  const application = readPlatformApplication(
-    await resolveZeroTrustApplicationEnvironment(env, db),
-  );
-  return [...new Set(platformProjectHostnames(project, application))];
-}
-
 export async function projectDestinations(
   env: ApiEnv['Bindings'],
   db: Db,
@@ -206,7 +197,10 @@ export async function projectDestinations(
   protectedProject: boolean,
   verifiedDomainId?: string,
 ): Promise<{ platform: ReadonlyArray<string>; custom: ReadonlyArray<string> }> {
-  const platform = await projectPlatformHostnames(env, db, project);
+  const application = readPlatformApplication(
+    await resolveZeroTrustApplicationEnvironment(env, db),
+  );
+  const platform = [...new Set(platformProjectHostnames(project, application))];
   const reserved = new Set(
     [env.AUTH_REDIRECT_URI, env.PROXY_URL, env.EMAIL_GATEWAY_ORIGIN].flatMap((value) =>
       !!value && URL.canParse(value) ? [new URL(value).hostname.toLowerCase()] : [],

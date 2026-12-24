@@ -31,6 +31,8 @@ const PROJECT_AUDIT_ACTIONS = [
   /** Zero Trust protection turned on or off; the admin dashboard flags frequent changes. */
   'protection_on',
   'protection_off',
+  'managed_oauth_on',
+  'managed_oauth_off',
   // Lifecycle
   'project_deleted',
 ] as const;

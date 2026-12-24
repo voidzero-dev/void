@@ -554,7 +554,7 @@ describe('installer app access handoff', () => {
     expect((await readZeroTrustConfigurationStrict(env.db))?.publicAccess).toBe(true);
   });
 
-  it('keeps the public custom-domain bypass when a Managed OAuth project reconciles again', async () => {
+  it('refuses Managed OAuth on a public project and keeps its custom-domain bypass', async () => {
     const cf = accessApi();
     await claim('public');
     expect((await app.fetch(request(setup('public')), bindings('public'))).status).toBe(200);
@@ -572,16 +572,16 @@ describe('installer app access handoff', () => {
       'domain:oauth.example.test',
       JSON.stringify({ worker: 'public-oauth-app', projectId: project.id }),
     );
-    const enabled = await setProjectZeroTrustManagedOAuth(
-      bindings('public'),
-      env.db,
-      project.id,
-      true,
-    );
-    expect(enabled.protected_application_id).toBeTruthy();
+    const bypass = await reconcileProjectZeroTrustDomains(bindings('public'), env.db, project.id);
+    await expect(
+      setProjectZeroTrustManagedOAuth(bindings('public'), env.db, project.id, true),
+    ).rejects.toThrow('Protect the project before turning on Managed OAuth.');
     const again = await reconcileProjectZeroTrust(bindings('public'), env.db, project.id);
-    expect(again.protected_application_id).toBe(enabled.protected_application_id);
-    expect(cf.applications.get(enabled.protected_application_id!)).toMatchObject({
+    expect(again).toMatchObject({
+      managed_oauth: false,
+      protected_application_id: bypass?.protected_application_id,
+    });
+    expect(cf.applications.get(again.protected_application_id!)).toMatchObject({
       domain: 'oauth.example.test',
       policies: [{ decision: 'bypass', include: [{ everyone: {} }] }],
     });

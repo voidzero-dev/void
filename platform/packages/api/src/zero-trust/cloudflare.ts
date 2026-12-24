@@ -81,8 +81,6 @@ export type AccessApplicationSpec = Readonly<{
   managedOAuth?: boolean;
 }>;
 
-export const MAX_ACCESS_DESTINATIONS = 100;
-
 const PUBLIC_HEALTH_OVERRIDES = [{ behavior: 'public', path_pattern: '/health' }];
 
 const MANAGED_OAUTH_CONFIGURATION = {
@@ -389,7 +387,7 @@ export class ZeroTrustCloudflareClient {
 
   private applicationBody(spec: AccessApplicationSpec, current: ObjectValue | null) {
     const destinations = specDestinations(spec);
-    if (destinations.length < 1 || destinations.length > MAX_ACCESS_DESTINATIONS) {
+    if (destinations.length < 1 || destinations.length > 100) {
       throw new Error('An Access application needs between 1 and 100 destinations.');
     }
     return {

@@ -1,8 +1,14 @@
+import { PLATFORM_HEALTH_HOSTNAME_LABEL } from '@void/platform';
 import type { Db } from '../db.ts';
 import { getProject } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { requireProjectCapability } from '../project-access.ts';
-import { installationAdminActor, userActor } from '../project-audit.ts';
+import {
+  installationAdminActor,
+  recordProjectAuditEvent,
+  SYSTEM_ACTOR,
+  userActor,
+} from '../project-audit.ts';
 import type { ProjectAuditActor } from '../project-audit.ts';
 import type { projectZeroTrust } from '../schema.ts';
 import { pokeSecurityScanScheduler } from '../security/enqueue.ts';
@@ -23,7 +29,7 @@ import type {
 } from '../security/public-gate.ts';
 import type { Project, ProjectZeroTrust } from '../types.ts';
 import type { ZeroTrustCloudflareClient } from './cloudflare.ts';
-import { bypassPolicy, MAX_ACCESS_DESTINATIONS, reusablePolicyReferences } from './cloudflare.ts';
+import { bypassPolicy, reusablePolicyReferences } from './cloudflare.ts';
 import { readZeroTrustConfigurationStrict } from './configuration.ts';
 import type { ManagedAccessApplication, ZeroTrustConfiguration } from './configuration.ts';
 import { ZeroTrustUnavailableError } from './errors.ts';
@@ -40,6 +46,7 @@ import {
   clientForConfiguration,
   getProjectZeroTrustState,
   initialProjectProtection,
+  MAX_MANAGED_OAUTH_CUSTOM_DOMAINS,
   projectApplicationReference,
   projectDestinations,
   projectZeroTrustAvailable,
@@ -219,21 +226,34 @@ async function checkpointProjectReconciliation(
       desired,
       options?.verifiedDomainId,
     );
-    const managedOAuth = options?.managedOAuth ?? existing?.managed_oauth ?? false;
-    if (
-      desired &&
-      managedOAuth &&
-      destinations.platform.length + destinations.custom.length > MAX_ACCESS_DESTINATIONS
-    ) {
-      throw new ZeroTrustUnavailableError(
-        `Managed OAuth supports at most ${MAX_ACCESS_DESTINATIONS - destinations.platform.length} custom domains on this project.`,
-      );
+    const wasManagedOAuth = existing?.managed_oauth ?? false;
+    if (options?.managedOAuth && !wasManagedOAuth) {
+      if (!desired) {
+        throw new ZeroTrustUnavailableError('Protect the project before turning on Managed OAuth.');
+      }
+      if (project.slug === PLATFORM_HEALTH_HOSTNAME_LABEL) {
+        throw new ZeroTrustUnavailableError(
+          'Managed OAuth is not available on the platform health hostname.',
+        );
+      }
+      if (destinations.custom.length > MAX_MANAGED_OAUTH_CUSTOM_DOMAINS) {
+        throw new ZeroTrustUnavailableError(
+          `Managed OAuth supports at most ${MAX_MANAGED_OAUTH_CUSTOM_DOMAINS} custom domains.`,
+        );
+      }
     }
+    // Only protected projects keep it, so an approved public transition turns it off.
+    const managedOAuth = desired && (options?.managedOAuth ?? wasManagedOAuth);
+    const platformHostnames = managedOAuth ? [...destinations.platform].sort() : [];
+    const confirmedHostnames = [
+      ...(existing?.protected_application_platform_hostnames ?? []),
+    ].sort();
     const values: Partial<typeof projectZeroTrust.$inferInsert> = {
       desired_protected: desired,
       managed_oauth: managedOAuth,
-      // Committed before any Access write; cleared once the project application is confirmed.
-      ...(desired && (managedOAuth || existing?.protected_application_platform_hostnames?.length)
+      // The platform hostnames are about to change application. Committed before the Access
+      // write, so routing waits even if its response is lost.
+      ...(desired && platformHostnames.join() !== confirmedHostnames.join()
         ? { protected_application_platform_pending: true }
         : {}),
       status: 'reconciling',
@@ -251,19 +271,25 @@ async function checkpointProjectReconciliation(
       values.protected_application_name = await applicationName(env, `protected-${project.id}`);
     }
     const row = await putProjectState(lockedDb, projectId, values);
+    const actor = options?.requester
+      ? installationAdminActor(options.requester.userId)
+      : intent?.kind === 'bypass'
+        ? intent.actor
+        : options?.actorUserId
+          ? userActor(options.actorUserId, access?.role ?? null)
+          : null;
     // An asked-for change only: a first reconcile that applies the initial protection is not one.
     if (
       options?.desiredProtection !== undefined &&
       (existing?.desired_protected ?? false) !== options.desiredProtection
     ) {
-      await recordProtectionChange(lockedDb, {
+      await recordProtectionChange(lockedDb, { projectId, protectedNow: desired, actor });
+    }
+    if (managedOAuth !== wasManagedOAuth) {
+      await recordProjectAuditEvent(lockedDb, {
         projectId,
-        protectedNow: desired,
-        actor: options?.requester
-          ? installationAdminActor(options.requester.userId)
-          : options?.actorUserId
-            ? userActor(options.actorUserId, access?.role ?? null)
-            : null,
+        actor: actor ?? SYSTEM_ACTOR,
+        action: managedOAuth ? 'managed_oauth_on' : 'managed_oauth_off',
       });
     }
     // The request closes in the transaction that writes `desired_protected = false`.

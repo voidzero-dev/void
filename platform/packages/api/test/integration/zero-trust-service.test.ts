@@ -16,6 +16,7 @@ import {
   domains,
   platformSettings,
   projects as projectTable,
+  projectAuditEvents,
   projectZeroTrust,
 } from '../../src/schema.ts';
 import { readZeroTrustConfigurationStrict } from '../../src/zero-trust/configuration.ts';
@@ -406,7 +407,7 @@ describe('project Zero Trust reconciliation', () => {
     expect(madePublic.row).toMatchObject({
       desired_protected: false,
       effective_protected: false,
-      managed_oauth: true,
+      managed_oauth: false,
       protected_application_id: null,
       status: 'ready',
     });
@@ -416,16 +417,148 @@ describe('project Zero Trust reconciliation', () => {
     expect(madeProtected.row).toMatchObject({
       desired_protected: true,
       effective_protected: true,
+      managed_oauth: false,
+      protected_application_id: null,
       bypass_application_id: null,
       status: 'ready',
     });
-    const application = cloudflare.applications.get(madeProtected.row.protected_application_id!)!;
-    expect(application).toMatchObject({ oauth_configuration: { enabled: true } });
     expect(
       [...cloudflare.applications.values()].filter(
         (app) => app.domain === 'zero-trust-oauth-visibility.apps.example.com',
       ),
-    ).toHaveLength(1);
+    ).toHaveLength(0);
+    const audit = await env.db
+      .select({ action: projectAuditEvents.action })
+      .from(projectAuditEvents)
+      .where(eq(projectAuditEvents.project_id, project.id))
+      .orderBy(projectAuditEvents.seq);
+    expect(audit.map((event) => event.action)).toEqual([
+      'managed_oauth_on',
+      'protection_off',
+      'managed_oauth_off',
+      'protection_on',
+    ]);
+  });
+
+  it('keeps Managed OAuth while a public request waits, and turns it off once approved', async () => {
+    const owner = await createTestUser(env.db, 'zero-trust-oauth-approval-owner');
+    const admin = await createTestUser(env.db, 'zero-trust-oauth-approval-admin');
+    const cloudflare = accessApi();
+    vi.stubGlobal('fetch', cloudflare.fetcher);
+    const bindings = platformBindings();
+    await configurePlatformZeroTrust(bindings, env.db, {
+      ...PROTECTED_CONFIGURATION,
+      publicApproval: 'admin',
+    });
+    const project = await createTestProject(env.db, owner.id, 'zero-trust-oauth-approval');
+    await initializeNewProjectZeroTrust(bindings, env.db, project.id);
+    const enabled = await setProjectZeroTrustManagedOAuth(bindings, env.db, project.id, true);
+
+    const asked = await setProjectZeroTrustProtection(bindings, env.db, project.id, false, {
+      actorUserId: owner.id,
+    });
+    expect(asked.held).toBe(true);
+    expect(await getProjectZeroTrustState(env.db, project.id)).toMatchObject({
+      managed_oauth: true,
+      protected_application_id: enabled.protected_application_id,
+      status: 'ready',
+    });
+
+    const approved = await setProjectZeroTrustProtection(bindings, env.db, project.id, false, {
+      requester: { userId: admin.id, via: 'operator' },
+    });
+    expect(approved.row).toMatchObject({ managed_oauth: false, effective_protected: false });
+    expect(cloudflare.applications.has(enabled.protected_application_id!)).toBe(false);
+  });
+
+  it('turns Managed OAuth off when the platform disables Zero Trust', async () => {
+    const owner = await createTestUser(env.db, 'zero-trust-oauth-disable-owner');
+    const cloudflare = accessApi();
+    vi.stubGlobal('fetch', cloudflare.fetcher);
+    const bindings = platformBindings();
+    await configurePlatformZeroTrust(bindings, env.db, PROTECTED_CONFIGURATION);
+    const project = await createTestProject(env.db, owner.id, 'zero-trust-oauth-platform-off');
+    await initializeNewProjectZeroTrust(bindings, env.db, project.id);
+    await setProjectZeroTrustManagedOAuth(bindings, env.db, project.id, true);
+
+    await disablePlatformZeroTrust(bindings, env.db);
+    expect(await getProjectZeroTrustState(env.db, project.id)).toMatchObject({
+      managed_oauth: false,
+      protected_application_id: null,
+      protected_application_platform_hostnames: null,
+    });
+    expect(cloudflare.applications.size).toBe(0);
+    const audit = await env.db
+      .select({ action: projectAuditEvents.action, actor: projectAuditEvents.actor_kind })
+      .from(projectAuditEvents)
+      .where(eq(projectAuditEvents.project_id, project.id))
+      .orderBy(projectAuditEvents.seq);
+    expect(audit).toEqual([
+      { action: 'managed_oauth_on', actor: 'system' },
+      { action: 'managed_oauth_off', actor: 'system' },
+    ]);
+  });
+
+  it('refuses Managed OAuth on a public project and on the platform health hostname', async () => {
+    const owner = await createTestUser(env.db, 'zero-trust-oauth-refused-owner');
+    vi.stubGlobal('fetch', accessApi().fetcher);
+    const bindings = platformBindings();
+    await configurePlatformZeroTrust(bindings, env.db, PROTECTED_CONFIGURATION);
+    const publicProject = await createTestProject(env.db, owner.id, 'zero-trust-oauth-public');
+    await initializeNewProjectZeroTrust(bindings, env.db, publicProject.id);
+    await setProjectZeroTrustProtection(bindings, env.db, publicProject.id, false);
+    await expect(
+      setProjectZeroTrustManagedOAuth(bindings, env.db, publicProject.id, true),
+    ).rejects.toThrow('Protect the project before turning on Managed OAuth.');
+    expect(await getProjectZeroTrustState(env.db, publicProject.id)).toMatchObject({
+      managed_oauth: false,
+      status: 'ready',
+    });
+
+    const health = await createTestProject(env.db, owner.id, 'void-platform-health');
+    await initializeNewProjectZeroTrust(bindings, env.db, health.id);
+    await expect(
+      setProjectZeroTrustManagedOAuth(bindings, env.db, health.id, true),
+    ).rejects.toThrow('not available on the platform health hostname');
+  });
+
+  it('keeps routing when an unrelated write to a Managed OAuth application fails', async () => {
+    const owner = await createTestUser(env.db, 'zero-trust-oauth-unrelated-owner');
+    const cloudflare = accessApi();
+    let failPut = false;
+    vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
+      if (failPut && init?.method === 'PUT') {
+        failPut = false;
+        throw new Error('connection reset');
+      }
+      return cloudflare.fetcher(input, init);
+    });
+    const bindings = platformBindings();
+    await configurePlatformZeroTrust(bindings, env.db, PROTECTED_CONFIGURATION);
+    const project = await createTestProject(env.db, owner.id, 'zero-trust-oauth-unrelated');
+    await initializeNewProjectZeroTrust(bindings, env.db, project.id);
+    await setProjectZeroTrustManagedOAuth(bindings, env.db, project.id, true);
+    const before = await resolveProjectZeroTrustRouting(env.db, project.id);
+    await env.db.insert(domains).values({
+      id: 'domain-oauth-unrelated',
+      project_id: project.id,
+      hostname: 'unrelated.example.com',
+      cf_hostname_id: 'cf-domain-oauth-unrelated',
+      status: 'active',
+    });
+    await env.ROUTING.put(project.slug, JSON.stringify({ worker: 'test' }));
+    await env.ROUTING.put('domain:unrelated.example.com', JSON.stringify({ worker: 'test' }));
+    failPut = true;
+    await expect(reconcileProjectZeroTrustDomains(bindings, env.db, project.id)).rejects.toThrow();
+    expect(await getProjectZeroTrustState(env.db, project.id)).toMatchObject({
+      protected_application_platform_pending: false,
+    });
+    const routing = await resolveProjectZeroTrustRouting(env.db, project.id);
+    expect(routing?.audiences).toEqual(
+      expect.arrayContaining(
+        before?.audiences.filter((entry) => !entry.hostname.includes('*')) ?? [],
+      ),
+    );
   });
 
   it('makes a project public after the Managed OAuth create response was lost', async () => {
@@ -540,7 +673,7 @@ describe('project Zero Trust reconciliation', () => {
     expect(routing?.audiences.map((entry) => entry.hostname)).toEqual(['*.apps.example.com']);
   });
 
-  it('recovers a public custom-domain bypass whose create response was lost without deleting it', async () => {
+  it('recovers a public custom-domain bypass after Managed OAuth without deleting it', async () => {
     const owner = await createTestUser(env.db, 'zero-trust-oauth-public-lost-owner');
     const cloudflare = accessApi();
     let dropResponse = false;
@@ -563,8 +696,8 @@ describe('project Zero Trust reconciliation', () => {
     });
     const project = await createTestProject(env.db, owner.id, 'zero-trust-oauth-public-lost');
     await initializeNewProjectZeroTrust(bindings, env.db, project.id);
-    await setProjectZeroTrustProtection(bindings, env.db, project.id, false);
     await setProjectZeroTrustManagedOAuth(bindings, env.db, project.id, true);
+    await setProjectZeroTrustProtection(bindings, env.db, project.id, false);
     await env.db.insert(domains).values({
       id: 'domain-oauth-public-lost',
       project_id: project.id,
@@ -586,37 +719,6 @@ describe('project Zero Trust reconciliation', () => {
     expect(cloudflare.fetcher.mock.calls.some(([, init]) => init?.method === 'DELETE')).toBe(false);
   });
 
-  it('goes public again after protecting a Managed OAuth project lost its create response', async () => {
-    const owner = await createTestUser(env.db, 'zero-trust-oauth-lost-protect-owner');
-    const cloudflare = accessApi();
-    const hostname = 'zero-trust-oauth-lost-protect.apps.example.com';
-    let dropResponse = false;
-    vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
-      const response = await cloudflare.fetcher(input, init);
-      if (dropResponse && init?.method === 'POST' && String(init.body).includes(hostname)) {
-        dropResponse = false;
-        throw new Error('connection reset');
-      }
-      return response;
-    });
-    const bindings = platformBindings();
-    await configurePlatformZeroTrust(bindings, env.db, PROTECTED_CONFIGURATION);
-    const project = await createTestProject(env.db, owner.id, 'zero-trust-oauth-lost-protect');
-    await initializeNewProjectZeroTrust(bindings, env.db, project.id);
-    await setProjectZeroTrustProtection(bindings, env.db, project.id, false);
-    await setProjectZeroTrustManagedOAuth(bindings, env.db, project.id, true);
-    dropResponse = true;
-    await expect(
-      setProjectZeroTrustProtection(bindings, env.db, project.id, true),
-    ).rejects.toThrow();
-
-    const madePublic = await setProjectZeroTrustProtection(bindings, env.db, project.id, false);
-    expect(madePublic.row).toMatchObject({ effective_protected: false, status: 'ready' });
-    expect([...cloudflare.applications.values()].filter((app) => app.domain === hostname)).toEqual([
-      expect.objectContaining({ id: madePublic.row.bypass_application_id }),
-    ]);
-  });
-
   it('refuses Managed OAuth before saving it when the destinations exceed the Access limit', async () => {
     const owner = await createTestUser(env.db, 'zero-trust-oauth-limit-owner');
     const cloudflare = accessApi();
@@ -626,7 +728,7 @@ describe('project Zero Trust reconciliation', () => {
     const project = await createTestProject(env.db, owner.id, 'zero-trust-oauth-limit');
     await initializeNewProjectZeroTrust(bindings, env.db, project.id);
     await env.db.insert(domains).values(
-      Array.from({ length: 99 }, (_, index) => ({
+      Array.from({ length: 98 }, (_, index) => ({
         id: `domain-oauth-limit-${index}`,
         project_id: project.id,
         hostname: `limit-${index}.example.com`,
@@ -635,7 +737,7 @@ describe('project Zero Trust reconciliation', () => {
       })),
     );
     await env.ROUTING.put(project.slug, JSON.stringify({ worker: 'test' }));
-    for (let index = 0; index < 100; index++) {
+    for (let index = 0; index < 99; index++) {
       await env.ROUTING.put(
         `domain:limit-${index}.example.com`,
         JSON.stringify({ worker: 'test' }),
@@ -647,16 +749,16 @@ describe('project Zero Trust reconciliation', () => {
     await setProjectZeroTrustManagedOAuth(bindings, env.db, project.id, false);
 
     await env.db.insert(domains).values({
-      id: 'domain-oauth-limit-99',
+      id: 'domain-oauth-limit-98',
       project_id: project.id,
-      hostname: 'limit-99.example.com',
-      cf_hostname_id: 'cf-domain-oauth-limit-99',
+      hostname: 'limit-98.example.com',
+      cf_hostname_id: 'cf-domain-oauth-limit-98',
       status: 'active',
     });
     const before = await getProjectZeroTrustState(env.db, project.id);
     await expect(
       setProjectZeroTrustManagedOAuth(bindings, env.db, project.id, true),
-    ).rejects.toThrow('at most 99 custom domains');
+    ).rejects.toThrow('at most 98 custom domains');
     expect(await getProjectZeroTrustState(env.db, project.id)).toEqual(before);
   });
 
