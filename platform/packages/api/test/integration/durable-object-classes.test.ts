@@ -33,6 +33,7 @@ import {
   setupEnv,
   skipOrphanSweepDelay,
   teardownEnv,
+  withTestTransaction,
 } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
 
@@ -760,6 +761,66 @@ describe('when Cloudflare fails to delete the storage', () => {
     await runCleanup();
     expect(await storage('LobbyWs')).toBeUndefined();
     expect(await env.db.select().from(projectCleanupJobs)).toEqual([]);
+  });
+
+  it('keeps the job of a newer deletion while an earlier cleanup run is finishing', async () => {
+    const { publish, deploy, remove, storage } = await createRoomProject();
+    await publish('LobbyWs');
+    const first = await storage('LobbyWs');
+    await publish();
+    const firstDelete = failClassDeletes();
+    await remove('LobbyWs');
+    firstDelete.restore();
+
+    // The run stops right after its deletion commits, before it does anything else.
+    let markCommitted = () => {};
+    const committed = new Promise<void>((resolve) => {
+      markCommitted = resolve;
+    });
+    let resumeRun = () => {};
+    const resumed = new Promise<void>((resolve) => {
+      resumeRun = resolve;
+    });
+    const transaction = env.db.transaction.bind(env.db);
+    const pausingDb = withTestTransaction(env.db, async (run, config) => {
+      const result = await transaction(run, config);
+      markCommitted();
+      await resumed;
+      return result;
+    });
+    const earlierRun = reconcileProjectCleanupJobs(
+      pausingDb,
+      env as unknown as Parameters<typeof reconcileProjectCleanupJobs>[1],
+    );
+    await committed;
+    expect(await storage('LobbyWs')).toBeUndefined();
+
+    // Meanwhile the class comes back and is deleted again, and Cloudflare fails.
+    await publish('LobbyWs');
+    const second = await storage('LobbyWs');
+    expect(second).not.toBe(first);
+    await publish();
+    const secondDelete = failClassDeletes();
+    expect(await (await remove('LobbyWs')).json()).toMatchObject({ storageDeleted: false });
+    resumeRun();
+    await earlierRun;
+    expect
+      .soft(
+        await env.db
+          .select({ kind: projectCleanupJobs.kind })
+          .from(projectCleanupJobs)
+          .where(eq(projectCleanupJobs.kind, 'durable-object-storage')),
+      )
+      .toHaveLength(1);
+
+    // A deploy that adds the class back must not get the deleted data.
+    expect
+      .soft(await deploy(['LobbyWs']))
+      .toContainEqual(expect.objectContaining({ event: 'error' }));
+    secondDelete.restore();
+    await publish('LobbyWs');
+    expect(await storage('LobbyWs')).toEqual(expect.any(String));
+    expect(await storage('LobbyWs')).not.toBe(second);
   });
 
   it('never gives the old storage to a deploy that adds the class back', async () => {

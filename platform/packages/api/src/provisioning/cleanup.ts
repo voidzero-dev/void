@@ -316,15 +316,21 @@ async function executeCleanupJob(
   }
 }
 
-/** Run a job the scheduled runner claimed. */
+/**
+ * Run a job the scheduled runner claimed. `'removed'` means the job already deleted its own row,
+ * so the caller must leave the table alone.
+ */
 async function executeDueCleanupJob(
   db: Db,
   env: ApiEnv['Bindings'],
   job: ProjectCleanupJobInput,
-): Promise<UnfinishedCleanupJob | undefined> {
+): Promise<UnfinishedCleanupJob | 'removed' | undefined> {
   if (job.kind === 'durable-object-storage') {
+    // It deletes its row under the project lock. A class can be added back and deleted again, so
+    // by now the same target may hold a newer deletion. The other kinds name something that never
+    // comes back once deleted, such as one deployment or a deleted project's resource.
     await finishDurableObjectDeletion(env, db, job.project_id, jobValue(job, 'cfId'));
-    return;
+    return 'removed';
   }
   if (job.kind === 'retired-deployment') {
     await runRetiredDeploymentCleanup(env, db, job.project_id, jobValue(job, 'deploymentId'));
@@ -1092,6 +1098,9 @@ export async function reconcileProjectCleanupJobs(
       }
       try {
         const unfinished = await executeDueCleanupJob(db, env, job);
+        if (unfinished === 'removed') {
+          return;
+        }
         if (unfinished) {
           await db
             .update(projectCleanupJobs)
