@@ -23,15 +23,18 @@
  * policy. The asset directory stays Worker-first when `_headers` cannot list
  * all hashed chunks.
  *
- * On a Void platform the router applies header and redirect rules and the
- * immutable policy itself, so `resolvePlatformAssetBypass` needs no `_headers`
- * and can name fingerprinted files by extension.
+ * A deploy to a Void platform makes its own choice from the files it uploads,
+ * see `resolvePlatformAssetExclusions`.
  */
 
 import { matchSegmentPattern } from '@void/edge';
 import { extname } from 'pathslash';
 import { VOID_INTERNAL_WORKER_FIRST } from './asset-routing.ts';
+import type { AssetConfig } from './cli/types.ts';
+import { cacheControlMatcher } from './client-asset-manifest.ts';
 import type { ClientAsset } from './client-asset-manifest.ts';
+import type { RoutingConfig } from './config.ts';
+import type { ScanResult } from './router/scan.ts';
 import { parseRouteSegment } from './shared/route-segment.ts';
 
 export const GENERATED_ASSET_HEADERS_MARKER =
@@ -80,6 +83,21 @@ export type AssetWorkerBypassFacts = {
    */
   serverPatterns?: Array<string>;
 };
+
+/** Every pattern app code can answer: routes, WebSockets, pages, scoped middleware and ISR paths. */
+export function appPathPatterns(
+  scan: Pick<ScanResult, 'routes' | 'websockets' | 'middleware' | 'pages'>,
+  routing: Pick<RoutingConfig, 'prerender' | 'revalidate'> | undefined,
+): Array<string> {
+  const revalidate = routing?.revalidate;
+  return [
+    ...[...scan.routes, ...(scan.websockets ?? [])].map((route) => route.pattern),
+    ...scan.middleware.flatMap((file) => file.paths ?? []),
+    ...scan.pages.pages.map((page) => page.pattern),
+    ...(routing?.prerender ?? []).filter((path) => typeof path === 'string'),
+    ...(revalidate && typeof revalidate === 'object' ? Object.keys(revalidate) : []),
+  ];
+}
 
 export type AssetWorkerBypass = {
   /** The new `assets.run_worker_first`. */
@@ -151,7 +169,7 @@ function fitsHeaderPath(file: string): boolean {
 function canBypassWorker(
   facts: Pick<
     AssetWorkerBypassFacts,
-    'runWorkerFirst' | 'notFoundHandling' | 'base' | 'hasUnscopedMiddleware'
+    'runWorkerFirst' | 'notFoundHandling' | 'hasUnscopedMiddleware'
   >,
 ): boolean {
   const { runWorkerFirst } = facts;
@@ -160,7 +178,6 @@ function canBypassWorker(
     runWorkerFirst.length === 1 &&
     runWorkerFirst[0] === '/**' &&
     facts.notFoundHandling === 'none' &&
-    facts.base === '/' &&
     !facts.hasUnscopedMiddleware
   );
 }
@@ -193,93 +210,113 @@ function isBypassablePublicFile(file: string, patterns: Array<string>): boolean 
   );
 }
 
-export type PlatformAssetBypassFacts = Pick<
+/** What a deploy to a Void platform knows once its files are final. */
+export type PlatformAssetExclusionFacts = Pick<
   AssetWorkerBypassFacts,
-  | 'runWorkerFirst'
-  | 'notFoundHandling'
-  | 'base'
-  | 'hasUnscopedMiddleware'
-  | 'authEnabled'
-  | 'fallbackRuleCount'
-  | 'patterns'
-  | 'assetsDir'
-  | 'clientAssets'
+  'hasUnscopedMiddleware' | 'authEnabled' | 'patterns'
 > & {
-  /** Every deployable file under `assetsDir`, relative to the client root. */
-  assetsDirFiles: Iterable<string>;
-  /** Copied public files, relative to the client root. */
-  publicFiles: Iterable<string>;
+  assetConfig: AssetConfig;
+  /** The deploy manifest's `hashedAssetsPrefix`, below which the router caches files for a year. */
+  hashedAssetsPrefix: string;
+  /** Every uploaded file, as its URL path without the leading slash. */
+  files: ReadonlyArray<string>;
+  /** The client manifest's `immutableFiles`. */
+  immutableFiles: ReadonlySet<string>;
+  /** Paths whose `Cache-Control` a header rule sets or removes. */
+  cacheControlPatterns: Array<string>;
+  hasFallbackRules: boolean;
+  /** Whether middleware or a site-wide `revalidate` may apply to files outside the prefix. */
+  publicFilesNeedWorker: boolean;
 };
 
 /**
- * The `run_worker_first` rules a Void platform can use, or null when every file
- * needs the Worker.
+ * The files a Void platform can serve without running the app, as negative
+ * `run_worker_first` rules. The router applies header and redirect rules and
+ * the immutable policy itself.
  *
- * A rule covers a whole extension under the assets directory when every such
- * file is fingerprinted. A file only an earlier deployment has then skips the
- * Worker too, and the router can find it there and cache it. An extension that
- * a public or unhashed file shares, and an app with fallback rules, which see
- * missing files, get one rule per fingerprinted file instead.
+ * Below the hashed prefix, a rule may only ever match a fingerprinted file,
+ * since the router caches whatever it matches for a year. It covers a whole
+ * extension when every such file there is fingerprinted. A file only an earlier
+ * deployment has then skips the Worker too, and the router can find it there
+ * and cache it. Otherwise, and in an app with fallback rules, which see missing
+ * files, each fingerprinted file gets its own rule.
  */
-export function resolvePlatformAssetBypass(facts: PlatformAssetBypassFacts): Array<string> | null {
-  if (!canBypassWorker(facts)) {
-    return null;
+export function resolvePlatformAssetExclusions(facts: PlatformAssetExclusionFacts): Array<string> {
+  const { assetConfig, hashedAssetsPrefix: prefix } = facts;
+  if (
+    !canBypassWorker({
+      runWorkerFirst: assetConfig.run_worker_first,
+      notFoundHandling: assetConfig.not_found_handling,
+      hasUnscopedMiddleware: facts.hasUnscopedMiddleware,
+    })
+  ) {
+    return [];
   }
   const patterns = workerPatterns(facts);
-  const assetsDir = normalizeAssetsDir(facts.assetsDir);
-  const rules = new Set(['/**']);
-  if (
-    assetsDir !== null &&
-    isPlainPath(assetsDir) &&
-    !patterns.some((pattern) => patternCanReachUnder(pattern, assetsDir))
-  ) {
-    const fingerprinted = new Set(facts.clientAssets.map(({ file }) => file));
-    const mixed = new Set<string>();
-    for (const file of facts.assetsDirFiles) {
-      if (!fingerprinted.has(file)) {
-        mixed.add(extname(file));
-      }
+  const hasCacheControlRule = cacheControlMatcher(facts.cacheControlPatterns);
+  const hashed: Array<string> = [];
+  const mutable: Array<string> = [];
+  const others: Array<string> = [];
+  for (const file of facts.files) {
+    if (!file.startsWith(prefix + '/')) {
+      others.push(file);
+    } else if (facts.immutableFiles.has(file) && !hasCacheControlRule(file)) {
+      hashed.push(file);
+    } else {
+      mutable.push(file);
     }
-    const files = facts.clientAssets
-      .filter(
-        ({ file }) =>
-          file.startsWith(assetsDir + '/') && isPlainPath(file) && PATH_WITH_EXTENSION.test(file),
-      )
-      .sort((a, b) => Number(b.chunk) - Number(a.chunk) || (a.file < b.file ? -1 : 1));
-    for (const { file } of files) {
+  }
+  const rules = new Set<string>();
+  if (isPlainPath(prefix) && !patterns.some((pattern) => patternCanReachUnder(pattern, prefix))) {
+    for (const file of hashed.sort(byFilePriority)) {
       const extension = extname(file);
+      if (extension === '' || !isPlainPath(file)) {
+        continue;
+      }
       rules.add(
-        facts.fallbackRuleCount > 0 || mixed.has(extension)
+        facts.hasFallbackRules || mutable.some((other) => other.endsWith(extension))
           ? '!/' + file
-          : `!/${assetsDir}/*${extension}`,
+          : `!/${prefix}/*${extension}`,
       );
     }
   }
-  // The router treats every file below the deploy's `hashedAssetsPrefix` as fingerprinted: the
-  // first directory of `assetsDir`, or `assets` when the build has no file there.
-  const hashedPrefixes = [
-    'assets/',
-    ...(assetsDir === null ? [] : [assetsDir.split('/')[0] + '/']),
-  ];
-  for (const file of facts.publicFiles) {
-    if (
-      isBypassablePublicFile(file, patterns) &&
-      !hashedPrefixes.some((prefix) => file.startsWith(prefix))
-    ) {
-      rules.add('!/' + file);
+  if (!facts.publicFilesNeedWorker) {
+    for (const file of others.sort(byFilePriority)) {
+      if (
+        isBypassablePublicFile(file, patterns) &&
+        // Build metadata, and the data files Pages reads for its pages.
+        !/^_void\/|(?:^|\/)\./.test(file) &&
+        !facts.immutableFiles.has(file) &&
+        !hasCacheControlRule(file)
+      ) {
+        rules.add('!/' + file);
+      }
     }
   }
-  return rules.size > 1
-    ? [...rules]
-        .filter((rule) => rule.length <= MAX_RUN_WORKER_FIRST_RULE_LENGTH)
-        .slice(0, MAX_RUN_WORKER_FIRST_RULES)
-    : null;
+  return [...rules]
+    .filter((rule) => rule.length <= MAX_RUN_WORKER_FIRST_RULE_LENGTH)
+    .slice(0, MAX_RUN_WORKER_FIRST_RULES - 1);
+}
+
+function isScript(file: string): boolean {
+  return /\.m?js$/i.test(file);
+}
+
+/** Scripts, then stylesheets, fonts and the rest, with files such as /favicon.ico before nested ones. */
+function byFilePriority(a: string, b: string): number {
+  return (
+    Number(isScript(b)) - Number(isScript(a)) ||
+    nonChunkPriority(a) - nonChunkPriority(b) ||
+    a.split('/').length - b.split('/').length ||
+    (a < b ? -1 : a > b ? 1 : 0)
+  );
 }
 
 /** The bypass this build can use, or null when any rule keeps the Worker in front. */
 export function resolveAssetWorkerBypass(facts: AssetWorkerBypassFacts): AssetWorkerBypass | null {
   if (
     !canBypassWorker(facts) ||
+    facts.base !== '/' ||
     facts.headerRuleCount > 0 ||
     facts.redirectRuleCount > 0 ||
     facts.fallbackRuleCount > 0 ||

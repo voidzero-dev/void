@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto';
 import { copyFile, cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join, relative } from 'node:path';
+import { matchLiteralPattern } from '@void/edge';
 import spawn from 'cross-spawn';
+import { toSlash } from 'pathslash';
 import {
   afterAll,
   afterEach,
@@ -22,6 +24,7 @@ import { Buffer } from '../../src/cli/node-buffer.ts';
 import { savePlatformConnection } from '../../src/cli/platform-registry.ts';
 import { prepareDeployArtifact } from '../../src/deploy.ts';
 import type { DetectedFramework } from '../../src/plugin-inference.ts';
+import { collectFiles } from '../../src/shared/collect-files.ts';
 import { workerOriginalSourcesPath } from '../../src/shared/original-sources.ts';
 import { withPlatformDiscovery } from '../helpers/platform-discovery.ts';
 
@@ -106,6 +109,7 @@ type Captured = {
       bindings?: Record<string, unknown>;
       vars?: Record<string, string>;
       assetConfig?: { run_worker_first?: Array<string> };
+      hashedAssetsPrefix?: string;
     };
   } | null;
 };
@@ -305,6 +309,79 @@ describe('managed deployment manifests (built Worker)', () => {
     const prebuilt = installPlatformMocks('owner', { buildFiles: true });
     await runDeploy(fixture, { platform: 'void', skipBuild: true });
     expect(prebuilt.finalizeBody?.manifest?.assetConfig?.run_worker_first).toEqual(['/**']);
+  });
+
+  /** A Worker-first app with a script and public files, linked to the fake platform. */
+  async function createFilesApp(name: string, files: Record<string, string>): Promise<string> {
+    const root = join(fixture, name);
+    onTestFinished(async () => await rm(root, { recursive: true, force: true }));
+    const all = {
+      'package.json': JSON.stringify({ name, type: 'module' }),
+      'index.html': '<!doctype html><script type="module" src="/src/main.js"></script>',
+      'src/main.js': 'console.log("main");',
+      'routes/hello.ts': 'export const GET = c => c.text("hello");',
+      'public/robots.txt': 'User-agent: *',
+      '.void/project.json': await readFile(projectJson, 'utf8'),
+      ...files,
+    };
+    for (const [path, content] of Object.entries(all)) {
+      await mkdir(dirname(join(root, path)), { recursive: true });
+      await writeFile(join(root, path), content);
+    }
+    return root;
+  }
+
+  /** Deploys `root` and returns the manifest's file rules and which uploaded files they match. */
+  async function deployFiles(root: string) {
+    const captured = installPlatformMocks('owner', { buildFiles: true });
+    await runDeploy(root, { platform: 'void' });
+    const { manifest } = captured.finalizeBody!;
+    const rules = manifest?.assetConfig?.run_worker_first ?? [];
+    const client = join(root, 'dist/client');
+    const uploaded = collectFiles(client).map((file) => '/' + toSlash(relative(client, file)));
+    return {
+      hashedAssetsPrefix: manifest?.hashedAssetsPrefix,
+      excluded: uploaded.filter((path) =>
+        rules.some((rule) => rule.startsWith('!') && matchLiteralPattern(rule.slice(1), path)),
+      ),
+    };
+  }
+
+  it('sends public files in the build output folder through the app, whatever its name', async () => {
+    const root = await createFilesApp('js-prefix-app', {
+      'vite.config.ts': `import { voidPlugin } from 'void';
+export default {
+  plugins: [voidPlugin()],
+  environments: {
+    client: { build: { rolldownOptions: { output: { entryFileNames: 'js/[name]-[hash].js' } } } },
+  },
+};`,
+      'void.config.ts': "export default { inference: { build: 'vp build' } };",
+      'public/js/config.js': 'mutable',
+    });
+    const { hashedAssetsPrefix, excluded } = await deployFiles(root);
+    expect(hashedAssetsPrefix).toBe('js');
+    expect(excluded).toEqual([expect.stringMatching(/^\/js\/index-[\w-]+\.js$/), '/robots.txt']);
+  });
+
+  it('decides from the files it uploads, after every build step and header rule', async () => {
+    const root = await createFilesApp('build-step-app', {
+      'vite.config.ts':
+        "import { voidPlugin } from 'void';\nexport default { plugins: [voidPlugin()] };",
+      'void.config.ts': `export default {
+  inference: { build: 'vp build && node copy-settings.mjs' },
+  routing: { headers: { '/favicon.svg': ['Cache-Control: no-store'] } },
+};`,
+      'copy-settings.mjs':
+        "import { copyFileSync } from 'node:fs';\ncopyFileSync('settings.js', 'dist/client/assets/settings.js');",
+      'settings.js': 'mutable',
+      'public/favicon.svg': '<svg xmlns="http://www.w3.org/2000/svg"/>',
+    });
+    const { excluded } = await deployFiles(root);
+    expect(excluded).toEqual([
+      expect.stringMatching(/^\/assets\/index-[\w-]+\.js$/),
+      '/robots.txt',
+    ]);
   });
 
   it('deploys native Workflows, rejects framework Workers and allows explicit static output', async () => {

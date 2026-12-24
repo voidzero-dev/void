@@ -5,7 +5,7 @@ import {
   normalizeAssetsDir,
   patternCanReachUnder,
   resolveAssetWorkerBypass,
-  resolvePlatformAssetBypass,
+  resolvePlatformAssetExclusions,
 } from '../../src/asset-worker-bypass.ts';
 import type { AssetWorkerBypassFacts } from '../../src/asset-worker-bypass.ts';
 
@@ -239,67 +239,84 @@ describe('resolveAssetWorkerBypass', () => {
   });
 });
 
-describe('resolvePlatformAssetBypass', () => {
-  const platformRules = (
-    overrides: Partial<Parameters<typeof resolvePlatformAssetBypass>[0]> = {},
-  ): Array<string> | null => {
-    const plan = { ...facts(), publicFiles: [], ...overrides };
-    return resolvePlatformAssetBypass({
-      assetsDirFiles: plan.clientAssets.map(({ file }) => file),
-      ...plan,
+describe('resolvePlatformAssetExclusions', () => {
+  const exclusions = (
+    overrides: Partial<Parameters<typeof resolvePlatformAssetExclusions>[0]> = {},
+  ): Array<string> => {
+    const hashed = ['assets/main-abcdefgh.js'];
+    return resolvePlatformAssetExclusions({
+      assetConfig: { not_found_handling: 'none', run_worker_first: ['/**'] },
+      hashedAssetsPrefix: 'assets',
+      files: hashed,
+      immutableFiles: new Set(overrides.files ?? hashed),
+      cacheControlPatterns: [],
+      patterns: ['/', '/api/users/:id', '/blog/:slug'],
+      hasUnscopedMiddleware: false,
+      authEnabled: false,
+      hasFallbackRules: false,
+      publicFilesNeedWorker: false,
+      ...overrides,
     });
   };
 
   it('covers any number of files, and files of earlier builds, with one rule per extension', () => {
+    const hashed = [...files(500), 'assets/main-abcdefgh.css', ...svgFiles];
     expect(
-      platformRules({
-        clientAssets: clientAssets(files(500), ['assets/main-abcdefgh.css', ...svgFiles]),
-        publicFiles: ['robots.txt'],
+      exclusions({
+        files: [...hashed, 'robots.txt', 'index.html', '.vite/manifest.json'],
+        immutableFiles: new Set(hashed),
       }),
-    ).toEqual(['/**', '!/assets/*.js', '!/assets/*.svg', '!/assets/*.css', '!/robots.txt']);
+    ).toEqual(['!/assets/*.js', '!/assets/*.css', '!/assets/*.svg', '!/robots.txt']);
   });
 
-  it('never covers an extension that an unhashed file uses', () => {
+  it('never lets a rule below the hashed prefix match another file', () => {
+    const hashed = ['js/a-abcdefgh.js', 'js/b-abcdefgh.css', 'assets/c-abcdefgh.js'];
+    expect(
+      exclusions({
+        hashedAssetsPrefix: 'js',
+        files: [...hashed, 'js/config.js', 'js/größe.css', 'js/page.html', 'assets/logo.png'],
+        immutableFiles: new Set(hashed),
+      }),
+    ).toEqual(['!/js/a-abcdefgh.js', '!/js/b-abcdefgh.css', '!/assets/logo.png']);
+  });
+
+  it('leaves files with a Cache-Control rule to the app', () => {
     const hashed = ['assets/a-abcdefgh.js', 'assets/b-abcdefgh.css'];
     expect(
-      platformRules({
-        clientAssets: clientAssets(hashed),
-        assetsDirFiles: [...hashed, 'assets/worker.js', 'assets/page.html'],
+      exclusions({
+        files: [...hashed, 'favicon.svg', 'robots.txt'],
+        immutableFiles: new Set(hashed),
+        cacheControlPatterns: ['/favicon.svg', '/assets/*.css'],
       }),
-    ).toEqual(['/**', '!/assets/a-abcdefgh.js', '!/assets/*.css']);
+    ).toEqual(['!/assets/*.js', '!/robots.txt']);
   });
 
-  it('stays within the rule limit when it names files', () => {
-    const plan = platformRules({ clientAssets: clientAssets(files(150)), fallbackRuleCount: 1 });
-    expect(plan).toHaveLength(100);
+  it('names each file for an app with fallback rules, within the rule limit', () => {
+    const rules = exclusions({ files: files(150), hasFallbackRules: true });
+    expect(rules).toHaveLength(99);
+    expect(rules[0]).toBe('!/' + files(1)[0]);
   });
 
-  it('skips public files the router would treat as fingerprinted', () => {
+  it('keeps public files on the Worker when middleware may protect them', () => {
+    const hashed = ['assets/main-abcdefgh.js'];
     expect(
-      platformRules({
-        assetsDir: 'static/build',
-        clientAssets: clientAssets(['static/build/a-abcdefgh.js']),
-        publicFiles: ['static/logo.png', 'favicon.ico'],
+      exclusions({
+        files: [...hashed, 'favicon.ico'],
+        immutableFiles: new Set(hashed),
+        publicFilesNeedWorker: true,
       }),
-    ).toEqual(['/**', '!/static/build/*.js', '!/favicon.ico']);
-    expect(
-      platformRules({
-        assetsDir: '',
-        clientAssets: clientAssets(['a-abcdefgh.js']),
-        publicFiles: ['assets/logo.png', 'favicon.ico'],
-      }),
-    ).toEqual(['/**', '!/favicon.ico']);
+    ).toEqual(['!/assets/*.js']);
   });
 
   it.each([
     { hasUnscopedMiddleware: true },
-    { base: '/app/' },
-    { notFoundHandling: 'single-page-application' },
-    { runWorkerFirst: ['/__void', '/__void/*'] },
+    { assetConfig: { not_found_handling: 'single-page-application' as const } },
     { patterns: ['/:path{.+}'] },
-    { clientAssets: [] },
+    { patterns: ['/assets/**'] },
+    { cacheControlPatterns: ['/*'] },
+    { files: [] },
   ])('changes nothing with %j', (overrides) => {
-    expect(platformRules(overrides)).toBeNull();
+    expect(exclusions(overrides)).toEqual([]);
   });
 });
 

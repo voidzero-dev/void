@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer, normalizePath } from 'vite';
 import type { ConfigEnv, ResolvedConfig, RunnableDevEnvironment, UserConfig } from 'vite';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
+import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { pathExists } from '../../../../test/path-exists.ts';
 import { analyzeApplicationSync } from '../../src/application-analysis.ts';
 import { GENERATED_ASSET_HEADERS_MARKER } from '../../src/asset-worker-bypass.ts';
@@ -1581,6 +1581,12 @@ describe('routingPlugin native asset Worker bypass', () => {
     [string, (root: string) => Promise<void> | void, Parameters<typeof runClientBuild>[1]?, string?]
   >([
     [
+      'managed builds',
+      () => {
+        vi.stubEnv('VOID_DEPLOY_PROJECT_ID', 'project-id');
+      },
+    ],
+    [
       'global middleware',
       async (root) => {
         await mkdir(join(root, 'middleware'));
@@ -1656,100 +1662,6 @@ describe('routingPlugin native asset Worker bypass', () => {
     await prepare(root);
     expect(await runClientBuild(root, options, base)).toEqual(['/**']);
     expect(await pathExists(headersPath(root))).toBe(false);
-  });
-
-  describe('on a Void platform', () => {
-    const writeMiddleware = async (root: string, source: string) => {
-      await mkdir(join(root, 'middleware'));
-      await writeFile(join(root, 'middleware', '01.log.ts'), source);
-    };
-
-    beforeEach(() => {
-      vi.stubEnv('VOID_DEPLOY_PROJECT_ID', 'project-id');
-    });
-
-    it('excludes fingerprinted and public files, and leaves rules and headers to the router', async () => {
-      const root = await createBuildRoot();
-      await mkdir(join(root, 'public'));
-      await writeFile(join(root, 'public/_headers'), '/*\n  X-Frame-Options: DENY\n');
-      for (const dir of ['public', 'dist/client']) {
-        await writeFile(join(root, dir, 'favicon.ico'), 'icon');
-      }
-      const routing = { redirects: { '/old': '/new' }, headers: { '/*': ['X-Test: 1'] } };
-      expect(await runClientBuild(root, { routing })).toEqual([
-        '/**',
-        '!/assets/*.js',
-        '!/favicon.ico',
-      ]);
-      expect(await pathExists(headersPath(root))).toBe(false);
-    });
-
-    it('names each file when an unhashed file or a fallback rule shares the folder', async () => {
-      const unhashed = await createBuildRoot();
-      await writeFile(join(unhashed, 'dist/client/assets/config.js'), 'copied from public/assets');
-      expect(await runClientBuild(unhashed)).toEqual(['/**', '!/' + CHUNK]);
-
-      const fallback = await createBuildRoot();
-      expect(
-        await runClientBuild(fallback, { routing: { fallbacks: { '/*': '/index.html' } } }),
-      ).toEqual(['/**', '!/' + CHUNK]);
-    });
-
-    it('keeps public files on the Worker when any middleware could protect them', async () => {
-      const root = await createBuildRoot();
-      await writeMiddleware(
-        root,
-        "export const paths = ['/admin'];\nexport default async (_c, next) => next();\n",
-      );
-      await mkdir(join(root, 'public'));
-      for (const dir of ['public', 'dist/client']) {
-        await writeFile(join(root, dir, 'admin.html'), 'admin');
-        await writeFile(join(root, dir, 'favicon.ico'), 'icon');
-      }
-      expect(await runClientBuild(root)).toEqual(['/**', '!/assets/*.js']);
-    });
-
-    it('keeps public files under the assets folder on the Worker', async () => {
-      const root = await createBuildRoot();
-      for (const dir of ['public', 'dist/client']) {
-        await mkdir(join(root, dir, 'assets'), { recursive: true });
-        await writeFile(join(root, dir, 'assets/logo.png'), 'logo');
-      }
-      expect(await runClientBuild(root)).toEqual(['/**', '!/assets/*.js']);
-    });
-
-    it.each<
-      [string, (root: string) => Promise<void> | void, Parameters<typeof runClientBuild>[1]?]
-    >([
-      [
-        'global middleware',
-        (root) => writeMiddleware(root, 'export default async (_c, next) => next();\n'),
-      ],
-      [
-        'middleware scoped to the assets folder',
-        (root) =>
-          writeMiddleware(
-            root,
-            "export const paths = ['/assets/**'];\nexport default async (_c, next) => next();\n",
-          ),
-      ],
-      [
-        'a route under the assets folder',
-        async (root) => {
-          await mkdir(join(root, 'routes', 'assets'));
-          await writeFile(join(root, 'routes/assets/[id].ts'), 'export const GET = () => "";\n');
-        },
-      ],
-      [
-        'a Cache-Control rule for the assets folder',
-        () => {},
-        { routing: { headers: { '/assets/*': ['Cache-Control: no-store'] } } },
-      ],
-    ])('keeps every file on the Worker with %s', async (_name, prepare, options) => {
-      const root = await createBuildRoot();
-      await prepare(root);
-      expect(await runClientBuild(root, options)).toEqual(['/**']);
-    });
   });
 
   it('keeps a user-authored _headers file and the Worker in front', async () => {
