@@ -49,6 +49,7 @@ import {
 } from './static-asset-marker.ts';
 import {
   enterVoidRuntime,
+  readDispatchOriginalUrl,
   recordRuntimeCredentials,
   stripUntrustedVoidResponseHeaders,
 } from './void-header-boundary.ts';
@@ -504,13 +505,9 @@ export function createRoutingRuntime(
       });
     }
     if (options.managedDispatch && !originalUrls.has(c.req.raw)) {
-      const original = c.req.raw.headers.get('X-Void-Original-URL');
-      if (original !== null && original !== undefined) {
-        try {
-          originalUrls.set(c.req.raw, new URL(original));
-        } catch {
-          /* Ignore malformed dispatcher metadata. */
-        }
+      const original = readDispatchOriginalUrl(c.req.raw);
+      if (original) {
+        originalUrls.set(c.req.raw, original);
       }
     }
     c.rewrite = (destination) => {

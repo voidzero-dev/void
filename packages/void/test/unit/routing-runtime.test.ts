@@ -672,7 +672,13 @@ describe('static page at a redirected path', () => {
     fetch: async (request: Request): Promise<Response> => {
       const url = new URL(request.url);
       const clean = url.pathname.replace(/^\/\/+/, '/').replace(/(?:\.html|\/)$/, '');
-      const path = { '/admin': '/admin', '/docs': '/docs/', '/login': '/login/' }[clean];
+      const path = {
+        '/about': '/about',
+        '/admin': '/admin',
+        '/docs': '/docs/',
+        '/docs/index': '/docs/',
+        '/login': '/login/',
+      }[clean];
       if (path === undefined) {
         return new Response(null, { status: 404 });
       }
@@ -686,11 +692,17 @@ describe('static page at a redirected path', () => {
     middleware: MiddlewareHandler,
     url: string,
     headers?: Record<string, string>,
+    env: RuntimeEnvironment = {},
   ): Promise<string> => {
     const app = new Hono();
-    app.use(createRoutingRuntime(app).contextMiddleware);
+    const managedDispatch = env.__VOID_ACCESS_IDENTITY !== undefined;
+    app.use(createRoutingRuntime(app, { managedDispatch }).contextMiddleware);
     app.use(middleware);
-    const response = await worker({ app })(new Request(url, { headers }), { ASSETS }, context);
+    const response = await worker({ app })(
+      new Request(url, { headers }),
+      { ...env, ASSETS },
+      context,
+    );
     return `${response.status} ${response.headers.get('location') ?? (await response.text())}`;
   };
 
@@ -728,6 +740,43 @@ describe('static page at a redirected path', () => {
     expect(
       await get(redirect, `https://app.test${path}`, { 'X-VoidPages-Redirect': 'manual' }),
     ).toBe(expected.replace('302', '200'));
+  });
+
+  it('serves the file when trimming the slash would redirect back to the pre-rewrite URL', async () => {
+    const response = await get(
+      trimTrailingSlash(),
+      'https://app.test/docs/index.html',
+      { 'X-Void-Original-URL': 'https://app.test/docs' },
+      { __VOID_ACCESS_IDENTITY: '2' },
+    );
+    expect(response).toBe('200 page at /docs/');
+  });
+
+  it('keeps a relative redirect at the canonical page after a platform rewrite', async () => {
+    const redirect: MiddlewareHandler = async (c, next) =>
+      c.req.path === '/about' ? c.redirect('welcome') : next();
+    const url = 'https://app.test/about.html';
+    const headers = { 'X-Void-Original-URL': 'https://app.test/legacy/about' };
+    const env = { __VOID_ACCESS_IDENTITY: '2' };
+    expect(await get(redirect, url, headers, env)).toBe('302 https://app.test/welcome');
+    expect(await get(redirect, url, { ...headers, 'X-VoidPages-Redirect': 'manual' }, env)).toBe(
+      '200 https://app.test/welcome',
+    );
+  });
+
+  it('ignores a client-supplied original URL in a native framework Worker', async () => {
+    // Framework wrappers call the fallback directly, without createWorkerFetch.
+    const request = new Request('https://app.test/admin.html', {
+      headers: { 'X-Void-Original-URL': 'https://app.test/login' },
+    });
+    const response = await createAssetFallback()(
+      request,
+      { ASSETS },
+      new Response(null, { status: 404 }),
+      () => Response.redirect('https://app.test/login'),
+    );
+    expect(response.status).toBe(302);
+    expect(response.headers.get('location')).toBe('https://app.test/login');
   });
 
   it('keeps a response with a location that is not a redirect', async () => {
