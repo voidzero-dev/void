@@ -129,20 +129,20 @@ export function createPipelineStream(
  */
 export function pipelineStorageBinding(
   existing: ReadonlyArray<Resource>,
-  storageBindings: ReadonlyArray<string>,
+  storage: ReadonlyArray<Readonly<{ name: string; bucket: string }>>,
 ): string | undefined {
   const bucket = existing.find((row) => row.type === 'pipeline')?.metadata.bucket;
   if (bucket === undefined) {
-    return storageBindings[0];
+    return storage[0]?.name;
   }
-  const current = existing.find((row) => row.type === 'r2' && row.cf_id === bucket)?.binding_name;
-  const kept = storageBindings.find((name) => name === current);
-  if (kept === undefined) {
+  const kept = storage.find((binding) => binding.bucket === bucket);
+  if (!kept) {
+    const current = existing.find((row) => row.type === 'r2' && row.cf_id === bucket)?.binding_name;
     throw new Error(
-      `This project’s pipeline writes its files to the storage bound as ${current}, and this app binds ${storageBindings.join(', ')} instead, which is separate storage. Cloudflare can’t move a pipeline. Set \`inference.bindings.storage\` back to '${current}' in void.config.ts, or remove the pipeline from this app.`,
+      `This project’s pipeline writes its files to the storage bound as ${current}, and this app binds ${storage.map(({ name }) => name).join(', ')} instead, which is separate storage. Cloudflare can’t move a pipeline. Set \`inference.bindings.storage\` back to '${current}' in void.config.ts, or remove the pipeline from this app.`,
     );
   }
-  return kept;
+  return kept.name;
 }
 
 /** Creates the sink and pipeline a stream lacks. Returns what the project's row has to remember. */

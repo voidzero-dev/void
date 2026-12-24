@@ -118,9 +118,13 @@ export async function provisionBindings(
   const pipelineStorage = plan.resources.some((resource) => resource.type === 'pipeline')
     ? pipelineStorageBinding(
         existing,
-        plan.resources.flatMap((resource) =>
-          resource.type === 'r2' ? [resource.bindingName] : [],
-        ),
+        // Names that differ only in case share a bucket.
+        plan.resources.flatMap(({ type, bindingName: name }) => {
+          const row = existing.find((entry) => entry.type === 'r2' && entry.binding_name === name);
+          return type === 'r2'
+            ? [{ name, bucket: row?.cf_id ?? projectResourceName(projectId, name) }]
+            : [];
+        }),
       )
     : undefined;
 

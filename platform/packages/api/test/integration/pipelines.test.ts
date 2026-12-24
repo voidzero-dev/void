@@ -519,6 +519,28 @@ it.each(['pipelines', 'sinks', 'streams'])(
   },
 );
 
+it('accepts another binding name for the bucket the pipeline writes to', async () => {
+  const user = await createTestUser(env.db);
+  const project = await createTestProject(env.db, user.id, 'shop');
+  const { sinkConfig } = fakePipelinesApi();
+  // Bucket names are lowercase, so both names lead to the same one.
+  await env.db.insert(resources).values({
+    id: 'res_storage',
+    project_id: project.id,
+    type: 'r2',
+    cf_id: `${project.id.replace('_', '-')}-storage`,
+    binding_name: 'storage',
+  });
+
+  for (const name of ['STORAGE', 'STORAGE', 'storage', 'Storage']) {
+    const deployed = await deploy(project, user, 'EVENTS', platform(), withStorage(name));
+    expect(deployed, name).toMatchObject({ done: true });
+  }
+
+  expect(sinkConfig().bucket).toBe(`${project.id.replace('_', '-')}-storage`);
+  expect((await deploy(project, user, 'EVENTS', platform(), withStorage('DATA'))).done).toBe(false);
+});
+
 it('gives every sink a replaced R2 key, once', async () => {
   const user = await createTestUser(env.db);
   const project = await createTestProject(env.db, user.id, 'shop');
