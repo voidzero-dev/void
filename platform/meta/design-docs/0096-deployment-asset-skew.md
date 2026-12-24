@@ -10,11 +10,15 @@ A page and its hashed assets can resolve against different deployments. Dispatch
 
 ## Recent deployments
 
-The API keeps a per-project list of the most recent deployments that have a serving manifest, newest first, at `recent-deployments/{projectId}.json` in the assets R2 bucket. A deploy or rollback writes the list under the project lock, right before it changes routing: the new deployment, the one it replaces, then other retained ones. From the first request that sees the new routing record, both are listed. This holds on the first deploy after a platform upgrade, and when an earlier write failed. The write is best effort, so an R2 failure does not stop a deploy.
+The API keeps a per-project list of the most recent deployments that have a serving manifest, newest first, at `recent-deployments/{projectId}.json` in the assets R2 bucket. After a successful deploy, recovered cutover, or rollback, the API rebuilds the list from committed, retained deployments. It prioritizes the new deployment and the one it replaced. The write is best effort, so an R2 failure does not stop a deploy.
+
+A cutover also checks the list under the project lock, right before it changes routing. The deployment it replaces must be listed from the first request that sees the new routing record, and is not on the first deploy after a platform upgrade or after a failed write. The check adds it then. It records only what is already committed, so a cutover that fails has nothing to undo: the list neither loses an older deployment nor names one that never went live.
+
+Between the routing change and the commit, the new deployment is not listed. A request that still sees the old routing record and asks for one of its files gets 404 for that moment.
 
 When a GET under the hashed-assets prefix is not in the routed deployment, dispatch reads the list, looks the path up in the other listed manifests, and serves the mirrored bytes with the immutable cache policy only when that deployment’s Vite client manifest lists the file in `immutableFiles`. Builds without this metadata keep their routed response. The routed deployment counts as missing the file when a static manifest does not list it, or when a Worker deployment answers 404 or the HTML shell from `not_found_handling`. A request the shared asset cache skips (credentials, Range) takes the same fallback on the general serving path. On Worker-first Void Pages and SSR routes, dispatch waits for the SDK to mark a genuine asset miss after middleware runs. Recovered responses there stay private and run through the Worker on the next request, but not through the lookup: the file itself is in the edge cache as a [build file](../../packages/dispatch/README.md#build-files).
 
-Most Void apps have no Worker-first asset paths. Their build excludes each fingerprinted file type from `run_worker_first` with a rule such as `!/assets/*.js`. The rule names a type instead of files so that it also covers a file only an earlier deployment has. Cloudflare's asset layer then answers the miss without running the app, and the recovered file is cached like any other.
+Most Void apps have no Worker-first asset paths. `void deploy` excludes each fingerprinted file type from `run_worker_first` with a rule such as `!/assets/*.js`, chosen from the files it uploads. The rule names a type instead of files so that it also covers a file only an earlier deployment has. Cloudflare's asset layer then answers the miss without running the app, and the recovered file is cached like any other.
 
 ## The time a lookup takes
 
@@ -31,9 +35,9 @@ The protection lasts one deploy, not a fixed time. Two deploys of one project le
 - Read another deployment's manifest with a short KV cache. KV caches a miss like a hit, and the routed deployment later reads the same key with a day-long cache.
 - The fallback never makes a response worse. Any failure keeps the routed deployment's own answer.
 - Never cache a miss as the asset. HTML documents use the deployment-versioned serving path because a Worker can return the SPA shell for a missing `.html` or `.htm` file. For other asset paths, dispatch also rejects an HTML shell from both the Worker and the immutable cache.
-- Write the list before routing changes. A deployment that is listed but never goes live is harmless, and one that is live but not listed answers 404 for its files.
+- List only deployments that went live, and list the live one before anything replaces it.
 - The list is advisory. An evicted deployment with no manifest is skipped. Assets are project-scoped, and private previews are separate projects, so the list cannot expose another project's files.
 
 The list holds five deployments. A file deleted in a newer deployment stays reachable by its exact hashed URL until its deployment leaves the list or retention removes its bytes, and at a location that cached it until that entry goes.
 
-Recording is `recordRecentAssetDeployments` in [recovery](../../packages/api/src/deploy/recovery.ts); the lookup is `readRecentBuildFile` in [dispatch](../../packages/dispatch/src/index.ts). Document and unhashed-asset requests are not covered: they always come from the routed deployment.
+Recording is `ensureLiveDeploymentListed` and `publishRecentAssetDeployments` in [recovery](../../packages/api/src/deploy/recovery.ts); the lookup is `readRecentBuildFile` in [dispatch](../../packages/dispatch/src/index.ts). Document and unhashed-asset requests are not covered: they always come from the routed deployment.

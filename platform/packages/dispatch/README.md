@@ -169,23 +169,29 @@ caches, including previously stored entries. Cloudflare-style `!` exclusions tak
 precedence regardless of rule order. Excluded paths and static-only deployments
 retain asset caching. ISR follows its configured revalidation policies separately.
 
-A Void app's build adds the exclusions
-([`resolvePlatformAssetBypass`](../../../packages/void/src/asset-worker-bypass.ts)), such as
-`!/assets/*.js`, when no route, page or middleware can match the path and every file with that
-extension is fingerprinted. The CLI sends them only when the API reports `buildFiles` in
-`/capabilities`, since an older router marks a rewritten URL immutable.
+`void deploy` adds the exclusions for a Void app
+([`resolvePlatformAssetExclusions`](../../../packages/void/src/asset-worker-bypass.ts)), such as
+`!/assets/*.js`. It chooses them from the files it uploads, after every build step. Below
+`hashedAssetsPrefix`, dispatch caches what a rule matches for a year, so a rule there may only
+match files the build manifest lists in `immutableFiles`. The CLI sends exclusions only when the
+API reports `buildFiles` in `/capabilities`, since an older router marks a rewritten URL immutable.
 
 ### Build files
 
-A build file is one that a deployment's `.vite/manifest.json` lists in `immutableFiles`, read from
-platform storage. It has an edge cache entry of its own, keyed by host, path and project, which no
-app response can enter. Dispatch uses that entry in two places:
+A build file is one that a deployment's `.vite/manifest.json` lists in `immutableFiles`. It has an
+edge cache entry of its own, keyed by host, path and project. The other hashed asset entries can
+hold what an app answered for a path without a file, so these are kept apart. Dispatch uses them for:
 
 - **A signed-in request** (`Cookie`, `Authorization` or an Access identity) on a path that is not
   worker-first, once the routed deployment lists the file. The Access check, suspension and
-  redirect rules have run by then, and header rules apply to the answer.
+  redirect rules have run by then. Dispatch then takes the same path as for anyone else, and asks
+  Cloudflare's asset layer without the headers that say who the visitor is.
+- **A conditional request**, which needs the whole file to compare its `ETag`. Dispatch answers
+  with `304` itself, from a cached copy too.
 - **A file from another recent deployment.** On a worker-first path the app's Worker still runs
   and marks the miss each time, and the response stays private. Only the lookup is saved.
+
+A failed edge cache lookup counts as a miss everywhere.
 
 Not cached:
 
