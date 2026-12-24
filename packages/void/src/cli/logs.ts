@@ -1,3 +1,4 @@
+import { NON_ERROR_REQUEST_OUTCOMES } from '@void/deploy-core';
 import { outro, wrapTextWithPrefix } from '@voidzero-dev/vite-plus-prompts';
 import { getToken } from './auth.ts';
 import { PlatformClient } from './client.ts';
@@ -86,11 +87,11 @@ function printEntry(entry: LogEntry, minimal: boolean): void {
   const method = sanitizeTerminalLogText(entry.method || '-');
   // Minimal runtime logs record no URL or messages; their lines skip them.
   const url = minimal ? '' : sanitizeTerminalLogText(entry.url || '-');
-  const status = sanitizeTerminalLogText(entry.status || '-');
+  const status = sanitizeTerminalLogText(entry.status || entry.outcome);
 
   const statusNum = Number.parseInt(status, 10);
   const coloredStatus =
-    entry.outcome === 'exception' || statusNum >= 500
+    !NON_ERROR_REQUEST_OUTCOMES.includes(entry.outcome) || statusNum >= 500
       ? pc.red(status)
       : statusNum >= 400
         ? pc.yellow(status)
@@ -164,8 +165,8 @@ function formatTime(ts: number): string {
  * Filter log entries by `--level` then by `--filter` substring. Exported for tests.
  *
  * - `level === 'error'`: keep entries with any error-level log line, OR a
- *   non-empty `exceptions[]`, OR `outcome !== 'ok'` (exceptions and non-ok
- *   outcomes are inherently errors).
+ *   non-empty `exceptions[]`, OR a 5xx status, OR an outcome that is an error by
+ *   itself. A visitor leaving is not one.
  * - `level === 'warn' | 'info' | 'log' | 'debug'`: keep entries with at least
  *   one matching log line. Mirrors `journalctl -p` — does NOT include error.
  * - `level` falsy or `'all'`: no level filter.
@@ -183,7 +184,7 @@ export function filterLogEntries(
   if (level && level !== 'all') {
     result = result.filter((entry) => {
       if (level === 'error') {
-        if (entry.outcome !== 'ok') {
+        if (!NON_ERROR_REQUEST_OUTCOMES.includes(entry.outcome)) {
           return true;
         }
         if (entry.exceptions.length > 0) {
