@@ -587,6 +587,8 @@ const app = new Hono<ApiEnv>()
       d1ReadReplication: true,
       browserRun: true,
       originalSources: true,
+      // Dispatch serves fingerprinted files that `run_worker_first` excludes, signed in or not.
+      buildFiles: true,
       // Manifest v10: placement, subrequest limits, version metadata and a named Workers AI binding.
       workerSettings: true,
       // Manifest v13.

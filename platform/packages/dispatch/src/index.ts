@@ -1,5 +1,6 @@
 import { errorMessage } from '@void/deploy-core';
-import { readJson, readText, within } from '@void/deploy-core/async';
+import { isolateCache, readJson, readText, within } from '@void/deploy-core/async';
+import type { IsolateCache } from '@void/deploy-core/async';
 import {
   isClientManifest,
   isStaleBuildReload,
@@ -127,7 +128,6 @@ type QueueRelayHeaders = {
 };
 
 const CLIENT_REVALIDATE_CACHE_CONTROL = 'public, max-age=0, must-revalidate';
-const RECENT_ASSET_LOOKUP_TIMEOUT_MS = 1000;
 // The recent-deployments list names at most RECENT_ASSET_DEPLOYMENT_LIMIT IDs.
 const RECENT_ASSET_DEPLOYMENTS_READ_LIMIT = 64 * 1024;
 // A deployment's .vite/manifest.json. KV's largest value, far above any real
@@ -410,6 +410,76 @@ function isHashedAssetMiss(response: Response): boolean {
   return response.status === 200 && isHtmlResponse(response);
 }
 
+// A set's weight is the characters of its paths, so these take about as much of the isolate as
+// one large app's legacy manifest.
+const BUILD_FILES_CACHE_CHARACTERS = 2 * 1024 * 1024;
+
+/** Per assets bucket, the paths each deployment's build manifest marks immutable. */
+const buildFileCaches = new WeakMap<R2Bucket, IsolateCache<string, ReadonlySet<string>>>();
+
+/**
+ * Find `pathname` among the files one deployment's Vite client manifest lists in `immutableFiles`,
+ * and return how to read it from storage. A public file or an HTML page can sit in the same
+ * directory, so the manifest is the only proof that the URL names its contents. Null when the
+ * deployment has no such build file.
+ */
+async function findBuildFile(
+  env: Env,
+  projectId: string,
+  deploymentId: string,
+  pathname: string,
+  timeoutMs: number,
+  manifestCacheTtl?: number,
+): Promise<(() => Promise<Response | null>) | null> {
+  const assetIndex = await openDeploymentAssetIndex(
+    env,
+    deploymentId,
+    projectId,
+    timeoutMs,
+    manifestCacheTtl,
+  );
+  const listed = assetIndex && (await findListedAsset(assetIndex, pathname));
+  if (!listed) {
+    return null;
+  }
+  const read = (asset: DeploymentAsset, path: string) =>
+    fetchStaticAsset(env, asset, path, projectId, deploymentId, assetIndex.budget.remaining());
+  let cache = buildFileCaches.get(env.STATIC_ASSETS_R2);
+  if (!cache) {
+    cache = isolateCache({
+      max: 256,
+      weight: {
+        of: (files) => [...files].reduce((total, path) => total + path.length, 0),
+        max: BUILD_FILES_CACHE_CHARACTERS,
+      },
+    });
+    buildFileCaches.set(env.STATIC_ASSETS_R2, cache);
+  }
+  const buildFiles = await cache.get(deploymentId, async () => {
+    const manifestAsset = await assetIndex.file('/.vite/manifest.json');
+    if (!manifestAsset) {
+      return new Set();
+    }
+    const stored = await read(manifestAsset, '/.vite/manifest.json');
+    if (!stored) {
+      throw new Error('Missing build manifest');
+    }
+    const manifest = await within(
+      dispatchDeadline(assetIndex.budget.remaining(), 'static-asset'),
+      (signal) =>
+        readJson(stored, { limit: BUILD_MANIFEST_READ_LIMIT, signal }, (value) =>
+          isClientManifest(value) ? value : null,
+        ),
+    );
+    return new Set(
+      Object.values(manifest ?? {}).flatMap((entry) =>
+        (entry.immutableFiles ?? []).map((path) => '/' + path),
+      ),
+    );
+  });
+  return buildFiles.has(listed.path) ? () => read(listed.asset, listed.path) : null;
+}
+
 /**
  * Serve a hashed asset the routed deployment does not have from another recent
  * deployment of the same project.
@@ -420,17 +490,18 @@ function isHashedAssetMiss(response: Response): boolean {
  * requesting the old files. Hashed file names are content-addressed, so a file
  * found in any recent deployment's manifest is the one the page asked for.
  *
+ * It has the whole static-asset budget. The first lookup at a location after a
+ * cutover reads several keys nothing there has cached yet, and giving up on it
+ * early answers 404 for a file that exists.
+ *
  * Best effort: any failure returns null and the caller keeps its own answer.
  */
-async function serveRecentDeploymentAsset(
+async function readRecentBuildFile(
   env: Env,
   routing: RoutingEntry,
   pathname: string,
-  dispatchTimeoutMs: number,
+  timeoutMs: number,
 ): Promise<Response | null> {
-  const timeoutMs = Number.isFinite(dispatchTimeoutMs)
-    ? Math.min(dispatchTimeoutMs, RECENT_ASSET_LOOKUP_TIMEOUT_MS)
-    : dispatchTimeoutMs;
   const routedId = routing.staticDeploymentId ?? routing.assetManifestId;
   const startedAt = Date.now();
   try {
@@ -441,66 +512,24 @@ async function serveRecentDeploymentAsset(
         return list && readText(list.body, { limit: RECENT_ASSET_DEPLOYMENTS_READ_LIMIT, signal });
       },
     );
-    const deploymentIds = raw ? readRecentAssetDeployments(raw) : [];
     // Newest first, one at a time: the first other deployment usually has it.
-    for (const deploymentId of deploymentIds) {
+    for (const deploymentId of raw ? readRecentAssetDeployments(raw) : []) {
       if (deploymentId === routedId) {
         continue;
       }
-      let listed: ListedDeploymentAsset | null = null;
-      let buildAsset: DeploymentAsset | undefined;
-      try {
-        const assetIndex = await openDeploymentAssetIndex(
-          env,
-          deploymentId,
-          routing.projectId,
-          remainingTimeoutBudget(startedAt, timeoutMs),
-          RECENT_DEPLOYMENT_MANIFEST_CACHE_TTL,
-        );
-        if (assetIndex) {
-          [listed, buildAsset] = await Promise.all([
-            findListedAsset(assetIndex, pathname),
-            assetIndex.file('/.vite/manifest.json'),
-          ]);
-        }
-      } catch {
-        // A deployment whose index cannot be read is skipped, like one without the file.
-      }
-      if (!listed || !buildAsset) {
-        continue;
-      }
-      const { path } = listed;
-      // The same directory can contain both fingerprinted build outputs and public files.
-      const build = await fetchStaticAsset(
+      const remainingMs = remainingTimeoutBudget(startedAt, timeoutMs);
+      // A deployment that cannot be read is skipped, like one without the file.
+      const file = await findBuildFile(
         env,
-        buildAsset,
-        '/.vite/manifest.json',
         routing.projectId,
         deploymentId,
-        remainingTimeoutBudget(startedAt, timeoutMs),
-      );
-      const metadata =
-        build &&
-        (await within(dispatchDeadline(timeoutMs, 'static-asset', startedAt), (signal) =>
-          readJson(build, { limit: BUILD_MANIFEST_READ_LIMIT, signal }, (value) =>
-            isClientManifest(value) ? value : null,
-          ),
-        ).catch(() => null));
-      if (
-        !metadata ||
-        !Object.values(metadata).some((entry) => entry.immutableFiles?.includes(path.slice(1)))
-      ) {
-        continue;
-      }
-      const asset = await fetchStaticAsset(
-        env,
-        listed.asset,
-        path,
-        routing.projectId,
-        deploymentId,
-        remainingTimeoutBudget(startedAt, timeoutMs),
-      );
-      if (asset) {
+        pathname,
+        remainingMs,
+        RECENT_DEPLOYMENT_MANIFEST_CACHE_TTL,
+      )
+        .then((read) => read && read())
+        .catch(() => null);
+      if (file) {
         console.log(
           JSON.stringify({
             event: 'recent-deployment-asset',
@@ -511,15 +540,46 @@ async function serveRecentDeploymentAsset(
             ts: Date.now(),
           }),
         );
-        const response = new Response(asset.body, asset);
-        response.headers.set('Cache-Control', 'public, max-age=31536000, immutable');
-        return response;
+        return file;
       }
     }
     return null;
   } catch {
     return null;
   }
+}
+
+/**
+ * Serve a build file from the edge cache, or load and store it.
+ *
+ * Only `findBuildFile` results may enter: bytes from platform storage whose build manifest names
+ * them immutable, never an app's response. That is what lets a request with credentials share an
+ * entry. The key is apart from the uncredentialed asset cache, which also holds Worker responses.
+ * Every request resolves routing first, so a suspended, deleted or newly protected project never
+ * gets here.
+ */
+async function throughBuildFileCache(
+  ctx: ExecutionContext,
+  routing: RoutingEntry,
+  url: URL,
+  load: () => Promise<Response | null>,
+): Promise<Response | null> {
+  const key = new URL(url.pathname, url.origin);
+  key.searchParams.set('_p', routing.projectId);
+  key.searchParams.set('_build', '1');
+  const cached = await applicationEdgeCache.match(new Request(key));
+  if (cached && isCurrentStaticCacheResponse(cached)) {
+    return cached;
+  }
+  const file = await load();
+  if (!file) {
+    return null;
+  }
+  const response = new Response(file.body, file);
+  response.headers.set('Cache-Control', 'public, max-age=31536000, immutable');
+  markSharedCachePolicy(response.headers);
+  ctx.waitUntil(applicationEdgeCache.put(new Request(key), response.clone()));
+  return response;
 }
 
 // Serve the requested asset from platform R2/KV using the mirror written
@@ -1041,7 +1101,92 @@ const dispatcher = {
     const hashedPathname = pathname;
     let recentAsset: Promise<Response | null> | undefined;
     const findRecentAsset = () =>
-      (recentAsset ??= serveRecentDeploymentAsset(env, routing, hashedPathname, timeoutMs));
+      (recentAsset ??= throughBuildFileCache(ctx, routing, url, () =>
+        readRecentBuildFile(env, routing, hashedPathname, timeoutMs),
+      ));
+    // Checking the routed deployment only saves work, so it gets no more time than a hedge.
+    const findRoutedBuildFile = async () => {
+      const deploymentId = routing.staticDeploymentId ?? routing.assetManifestId;
+      return deploymentId
+        ? findBuildFile(
+            env,
+            routing.projectId,
+            deploymentId,
+            hashedPathname,
+            Math.min(timeoutMs, STATIC_ASSET_HEDGE_DELAY_MS),
+          ).catch(() => null)
+        : null;
+    };
+    // Hashed assets are served straight from the immutable edge cache. Apply
+    // routing.headerRules on the way OUT — on both cache HIT and MISS — instead
+    // of baking them into the cached body. This is what lets a cross-origin
+    // isolated app put COOP/COEP/CORP on its hashed worker/wasm assets: browsers
+    // fetch those over GET, and without per-serve header application the GET
+    // response (unlike a HEAD, which falls through to the worker and is handled
+    // by the dispatch path's applyHeaderRules) would ship with no COEP, so a
+    // module worker spawned from a require-corp document would be blocked.
+    // Applying per-serve rather than at cache-write also means a header-rule
+    // change in a later deploy takes effect even when the content hash — and
+    // thus the unversioned, immutable cache key — is unchanged.
+    //
+    // Tenant rules apply ADDITIVELY only. The platform/origin owns how a
+    // content-addressed asset is cached, represented, and framed on the wire;
+    // tenants may ADD headers (COOP/COEP/CORP, security) but must not rewrite
+    // the headers below, so each is restored from the pre-rule response after
+    // the rules run. The set is exactly the headers whose forgery would corrupt
+    // the asset or break the immutable-cache / usage-metering contract:
+    //   cache-control     immutable contract; the cache-HIT check above keys on it
+    //   content-type      wrong MIME breaks ES-module / WebAssembly loading
+    //   content-encoding  a false `gzip` makes the browser mis-decode the bytes
+    //   content-length    meter() bills from it; clients frame the body by it
+    //   content-range     } forging range/framing semantics truncates or
+    //   accept-ranges     } mis-reads a body the platform did not range-encode
+    //   transfer-encoding hop-by-hop framing; must never come from a tenant rule
+    // Cosmetic metadata (Vary, ETag, ...) is left overridable — on an immutable
+    // URL-keyed asset it is neither a corruption nor a security risk. This
+    // mirrors how the static-asset paths force their own Cache-Control after
+    // applyHeaderRules via clientRevalidateResponse.
+    const MANAGED_ASSET_HEADERS = [
+      'cache-control',
+      'content-type',
+      'content-encoding',
+      'content-length',
+      'content-range',
+      'accept-ranges',
+      'transfer-encoding',
+    ] as const;
+    const finalizeAsset = (assetResponse: Response, failureKind?: FailureKind): Response => {
+      const ruled = applyHeaderRules(assetResponse, pathname, routing.headerRules);
+      // applyHeaderRules returns the same object when nothing matched — then
+      // there is no override to undo and we can skip the header restore.
+      if (ruled !== assetResponse) {
+        for (const name of MANAGED_ASSET_HEADERS) {
+          const managed = assetResponse.headers.get(name);
+          if (managed === null) {
+            ruled.headers.delete(name);
+          } else {
+            ruled.headers.set(name, managed);
+          }
+        }
+      }
+      // A rule can map a stable URL such as /logo to a hashed file. The file never changes, but
+      // the next deploy can point the URL at another one.
+      return meter(
+        originalUrlHeader && ruled.status === 200 ? clientRevalidateResponse(ruled) : ruled,
+        failureKind,
+      );
+    };
+    // Someone signed in to the app gets the same build file as everyone else. Access has already
+    // let this request in, redirect rules have run, no app code asks to see the path first, and
+    // header rules apply below. The routed deployment must list the file before the cache is read.
+    if (hashedAssetRequest && !workerFirst && isSignedInAssetRequest(request)) {
+      const read = await findRoutedBuildFile();
+      const file =
+        read && (await throughBuildFileCache(ctx, routing, url, () => read().catch(() => null)));
+      if (file) {
+        return finalizeAsset(file);
+      }
+    }
     // Edge-cache hashed static assets (immutable, content-addressed URLs)
     if (hashedAssetRequest && !workerFirst) {
       if (isSharedStaticCacheRequestEligible(request)) {
@@ -1057,61 +1202,6 @@ const dispatcher = {
         // A host can move to another project; immutable entries must not carry over.
         cacheUrl.searchParams.set('_p', routing.projectId);
         const cacheKey = new Request(cacheUrl.toString());
-
-        // Hashed assets are served straight from the immutable edge cache. Apply
-        // routing.headerRules on the way OUT — on both cache HIT and MISS — instead
-        // of baking them into the cached body. This is what lets a cross-origin
-        // isolated app put COOP/COEP/CORP on its hashed worker/wasm assets: browsers
-        // fetch those over GET, and without per-serve header application the GET
-        // response (unlike a HEAD, which falls through to the worker and is handled
-        // by the dispatch path's applyHeaderRules) would ship with no COEP, so a
-        // module worker spawned from a require-corp document would be blocked.
-        // Applying per-serve rather than at cache-write also means a header-rule
-        // change in a later deploy takes effect even when the content hash — and
-        // thus the unversioned, immutable cache key — is unchanged.
-        //
-        // Tenant rules apply ADDITIVELY only. The platform/origin owns how a
-        // content-addressed asset is cached, represented, and framed on the wire;
-        // tenants may ADD headers (COOP/COEP/CORP, security) but must not rewrite
-        // the headers below, so each is restored from the pre-rule response after
-        // the rules run. The set is exactly the headers whose forgery would corrupt
-        // the asset or break the immutable-cache / usage-metering contract:
-        //   cache-control     immutable contract; the cache-HIT check above keys on it
-        //   content-type      wrong MIME breaks ES-module / WebAssembly loading
-        //   content-encoding  a false `gzip` makes the browser mis-decode the bytes
-        //   content-length    meter() bills from it; clients frame the body by it
-        //   content-range     } forging range/framing semantics truncates or
-        //   accept-ranges     } mis-reads a body the platform did not range-encode
-        //   transfer-encoding hop-by-hop framing; must never come from a tenant rule
-        // Cosmetic metadata (Vary, ETag, ...) is left overridable — on an immutable
-        // URL-keyed asset it is neither a corruption nor a security risk. This
-        // mirrors how the static-asset paths force their own Cache-Control after
-        // applyHeaderRules via clientRevalidateResponse.
-        const MANAGED_ASSET_HEADERS = [
-          'cache-control',
-          'content-type',
-          'content-encoding',
-          'content-length',
-          'content-range',
-          'accept-ranges',
-          'transfer-encoding',
-        ] as const;
-        const finalizeAsset = (assetResponse: Response, failureKind?: FailureKind): Response => {
-          const ruled = applyHeaderRules(assetResponse, pathname, routing.headerRules);
-          // applyHeaderRules returns the same object when nothing matched — then
-          // there is no override to undo and we can skip the header restore.
-          if (ruled !== assetResponse) {
-            for (const name of MANAGED_ASSET_HEADERS) {
-              const managed = assetResponse.headers.get(name);
-              if (managed === null) {
-                ruled.headers.delete(name);
-              } else {
-                ruled.headers.set(name, managed);
-              }
-            }
-          }
-          return meter(ruled, failureKind);
-        };
 
         const cache = applicationEdgeCache;
         const cached = await cache.match(cacheKey);
@@ -1750,7 +1840,7 @@ const dispatcher = {
           hashedAssetRequest ? findRecentAsset : undefined,
         );
         if ('recent' in answer) {
-          return meter(applyHeaderRules(answer.recent, pathname, routing.headerRules));
+          return finalizeAsset(answer.recent);
         }
         ({ resolved } = answer);
         // Fallback rules run on an asset miss, before serving a custom 404 page.
@@ -1928,8 +2018,8 @@ const dispatcher = {
       if (recoverableMiss) {
         const recent = await findRecentAsset();
         if (recent) {
-          const asset = applyHeaderRules(recent, pathname, routing.headerRules);
           if (workerFirst) {
+            const asset = applyHeaderRules(recent, pathname, routing.headerRules);
             // Preserve middleware headers, including cookies, but describe the recovered bytes.
             const headers = new Headers(response.headers);
             for (const name of [
@@ -1958,8 +2048,21 @@ const dispatcher = {
             headers.delete('Surrogate-Control');
             return meter(new Response(asset.body, { status: asset.status, headers }));
           }
-          return meter(asset);
+          return finalizeAsset(recent);
         }
+      }
+      // A Range request skips both caches above. Cloudflare's asset layer answers it without the
+      // app, whose SDK would have marked a build file immutable.
+      if (
+        hashedAssetRequest &&
+        !workerFirst &&
+        !responseFailureKind &&
+        [200, 206].includes(response.status) &&
+        (await findRoutedBuildFile())
+      ) {
+        const asset = new Response(response.body, response);
+        asset.headers.set('Cache-Control', 'public, max-age=31536000, immutable');
+        return finalizeAsset(asset);
       }
 
       // routing.fallbackRules — for static deployments these fire post-asset.
@@ -2056,7 +2159,7 @@ const dispatcher = {
       const listedAsset = pathname === staticCachePathname ? knownStaticAsset : undefined;
       const handledByApp =
         !responseFailureKind &&
-        workerAnsweredPath(routing, listedAsset) &&
+        workerAnsweredPath(routing, pathname, listedAsset) &&
         (listedAsset === false || response.status >= 500);
       const dynamicType = classifyDynamicRequestType(pathname, routing.ssr, handledByApp);
       if (dynamicType) {
@@ -2155,6 +2258,7 @@ const dispatcher = {
           routing.ssr,
           workerAnsweredPath(
             routing,
+            pathname,
             pathname === staticCachePathname ? knownStaticAsset : undefined,
           ),
         );
@@ -2833,6 +2937,24 @@ function isSharedStaticCacheRequestEligible(request: Request): boolean {
   );
 }
 
+/**
+ * Whether only the visitor's credentials keep a GET out of the shared static caches. Such a request
+ * may still share a build file, see `throughBuildFileCache`.
+ */
+function isSignedInAssetRequest(request: Request): boolean {
+  if (isSharedStaticCacheRequestEligible(request)) {
+    return false;
+  }
+  const headers = new Headers();
+  for (const name of ['Accept', 'Range', 'X-VoidPages']) {
+    const value = request.headers.get(name);
+    if (value !== null) {
+      headers.set(name, value);
+    }
+  }
+  return isSharedStaticCacheRequestEligible(new Request(request.url, { headers }));
+}
+
 /** Shared request-side eligibility for the deploy-versioned static cache. */
 function isStaticCacheRequestEligible(
   request: Request,
@@ -2935,7 +3057,7 @@ async function hasHtmlHandlingSource(
  *
  * A worker deploy published since asset manifests were introduced has no
  * manifest only when it uploaded no files, so the worker answers everything.
- * So does a deploy whose `run_worker_first` covers every path. Older live
+ * So does a path that `run_worker_first` sends to the worker. Older live
  * deploys may still have an asset layer without a manifest, so callers use a
  * `true` here for a successful response only when the manifest also marks the
  * path unlisted. Otherwise the asset layer serves listed files itself, and an
@@ -2944,15 +3066,15 @@ async function hasHtmlHandlingSource(
  * layer. When `listed` is `undefined` (no readable manifest, or an HTML file the
  * asset layer answers the path from), the path is not known to be the worker's.
  */
-function workerAnsweredPath(routing: RoutingEntry, listed: boolean | undefined): boolean {
+function workerAnsweredPath(
+  routing: RoutingEntry,
+  pathname: string,
+  listed: boolean | undefined,
+): boolean {
   if (!routing.assetManifestId) {
     return true;
   }
-  const runWorkerFirst = routing.assetConfig?.run_worker_first;
-  if (
-    runWorkerFirst === true ||
-    (Array.isArray(runWorkerFirst) && runWorkerFirst.includes('/**'))
-  ) {
+  if (workerRunsBeforeAssets(routing, pathname)) {
     return true;
   }
   return listed === false && (routing.assetConfig?.not_found_handling ?? 'none') === 'none';
