@@ -103,6 +103,23 @@ describe('app modules in dev', () => {
     }
   });
 
+  it('sends them to the Worker when the app has too many directories for its rules', async () => {
+    const root = await createApp();
+    await Promise.all(
+      Array.from({ length: 16 }, (_, index) => mkdir(join(root, `folder-${index}`))),
+    );
+    const server = await startDevServer(root);
+    try {
+      const base = server.resolvedUrls!.local[0];
+      expect(await (await fetch(new URL('/src/greeting.ts', base))).text()).toContain('hello');
+      const response = await fetch(new URL('/api/seen', base));
+      const { seen } = await response.json<{ seen: Array<string> }>();
+      expect(seen).toContain('/src/greeting.ts');
+    } finally {
+      await server.close();
+    }
+  });
+
   it('sends module paths under a directory to the Worker once a route claims it', async () => {
     const root = await createApp();
     const server = await startDevServer(root);
@@ -132,6 +149,28 @@ describe('app modules in dev', () => {
       await writeFile(join(root, 'public', '_redirects'), '/old / 301\n/src/* /login 302\n');
 
       await expect.poll(() => statusOf(server, '/src/greeting.ts'), { timeout: 30_000 }).toBe(302);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('applies a header rule to modules under a directory once it claims the directory', async () => {
+    const root = await createApp();
+    await mkdir(join(root, 'public'));
+    const server = await startDevServer(root);
+    const header = async () => {
+      const response = await fetch(new URL('/src/greeting.ts', server.resolvedUrls!.local[0]));
+      return response.headers.get('cross-origin-embedder-policy');
+    };
+    try {
+      expect(await header()).toBeNull();
+
+      await writeFile(
+        join(root, 'public', '_headers'),
+        '/src/*\n  Cross-Origin-Embedder-Policy: require-corp\n',
+      );
+
+      await expect.poll(header, { timeout: 30_000 }).toBe('require-corp');
     } finally {
       await server.close();
     }

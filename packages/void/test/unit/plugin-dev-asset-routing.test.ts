@@ -412,7 +412,13 @@ describe('voidPlugin dev asset routing', () => {
       join(root, 'void.json'),
       JSON.stringify({
         worker: { compatibility_date: '2026-02-24' },
-        routing: { redirects: { '/components/old': '/' } },
+        routing: {
+          redirects: { '/components/old': '/' },
+          headers: {
+            '/workers/*': ['Cross-Origin-Embedder-Policy: require-corp'],
+            '/*.html': ['Cache-Control: no-cache'],
+          },
+        },
       }),
     );
     await mkdir(join(root, 'pages/docs'), { recursive: true });
@@ -425,6 +431,7 @@ describe('voidPlugin dev asset routing', () => {
     for (const directory of [
       'src',
       'components',
+      'workers',
       'docs',
       'api',
       'public',
