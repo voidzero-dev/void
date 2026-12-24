@@ -149,6 +149,8 @@ export type RoutingRuntime = {
   contextMiddleware: MiddlewareHandler;
   trackNotFound: (handler?: NotFoundHandler) => NotFoundHandler;
   preserveNotFound: (response: Response) => Response;
+  /** Whether a route, loader or middleware called `c.notFound()` for this request. */
+  isHandlerNotFound: (context: Context) => boolean;
   requestMiddleware: MiddlewareHandler;
   routingMiddleware: (rules: Array<RoutingRule>) => MiddlewareHandler;
   headerMiddleware: (rules: Array<RoutingHeaderRule>, phase?: 'auth-error') => MiddlewareHandler;
@@ -201,6 +203,8 @@ export function createRoutingRuntime(
   // past it, such as notFound, leaves the context out.
   const headerApplied = new WeakSet<Context>();
   const explicitNotFound = new WeakSet<Context>();
+  // Requests a handler answered with `c.notFound()`. Fallback rules leave that 404 alone.
+  const handlerNotFound = new WeakSet<Request>();
   let trackAssetMisses = false;
   let trackDirectoryDenials = false;
   let middlewareDiagnostic = options.middlewareDiagnostic;
@@ -480,10 +484,13 @@ export function createRoutingRuntime(
     }
     if (trackAssetMisses) {
       intentionalNotFoundRequests.delete(c.req.raw);
+    }
+    if (trackAssetMisses || options.nodeTarget) {
       const notFound = c.notFound.bind(c);
       // Hono calls its fallback directly when the router runs out of handlers.
       replaceContextMethod(c, 'notFound', () => {
         explicitNotFound.add(c);
+        handlerNotFound.add(c.req.raw);
         try {
           return notFound();
         } finally {
@@ -590,6 +597,7 @@ export function createRoutingRuntime(
       }
       return response;
     },
+    isHandlerNotFound: (c) => handlerNotFound.has(c.req.raw),
     onError: (handler) => {
       onError = handler;
       app.onError(handler);
@@ -798,14 +806,16 @@ export function createRoutingRuntime(
       }
     },
     applyFallback: (c, rules) =>
-      fallbackHandled.has(c.req.raw) || isRoutingRuleExempt()
+      fallbackHandled.has(c.req.raw) || handlerNotFound.has(c.req.raw) || isRoutingRuleExempt()
         ? Promise.resolve(undefined)
         : applyRules(c, rules, true),
     answersWithFallback: (c, rules) =>
       !fallbackHandled.has(c.req.raw) &&
+      !handlerNotFound.has(c.req.raw) &&
       !isRoutingRuleExempt() &&
       matchRule(rules, new URL(c.req.url), false) !== undefined,
-    markNoMatch,
+    markNoMatch: (request, response) =>
+      handlerNotFound.has(request) ? response : markNoMatch(request, response),
   };
 }
 
