@@ -40,6 +40,8 @@ function createEnv(options: {
   workerResponse?: () => Response;
   recentDeployments?: Array<string> | null;
   publishBuildManifest?: boolean;
+  /** How long each KV and R2 read takes. */
+  storageDelayMs?: number;
 }) {
   const manifests: Record<string, Record<string, string>> = {
     old: { [OLD_ASSET]: '!hash-old', '/index.html': '!hash-shell' },
@@ -73,7 +75,15 @@ function createEnv(options: {
     async (_request: Request) =>
       options.workerResponse?.() ?? new Response('Not Found', { status: 404 }),
   );
+  const storageRead = async () => {
+    if (options.storageDelayMs) {
+      await new Promise((resolve) => {
+        setTimeout(resolve, options.storageDelayMs);
+      });
+    }
+  };
   const r2Get = vi.fn(async (key: string) => {
+    await storageRead();
     const body = objects[key];
     if (body === undefined) {
       return null;
@@ -90,6 +100,7 @@ function createEnv(options: {
     ROUTING: {
       get: async (key: string, opts?: { cacheTtl?: number }) => {
         if (key.startsWith('manifest:')) {
+          await storageRead();
           manifestReads.push({ key, cacheTtl: opts?.cacheTtl });
           const manifest = manifests[key.slice('manifest:'.length)];
           return manifest ? JSON.stringify(manifest) : null;
@@ -179,6 +190,27 @@ describe('hashed assets of another recent deployment', () => {
     expect(await response.text()).toBe('old asset');
   });
 
+  it.each([
+    { app: 'static', routing: staticRouting('new') },
+    { app: 'worker', routing: workerRouting('new') },
+  ])(
+    'finds the replaced $app deployment asset when nothing at this location is cached yet',
+    async ({ routing }) => {
+      vi.useFakeTimers();
+      try {
+        // The list, the index, the build manifest and the file: over a second in all.
+        const { env } = createEnv({ routing, storageDelayMs: 300 });
+        const pending = get(env, OLD_ASSET);
+        await vi.advanceTimersByTimeAsync(5000);
+        const response = await pending;
+        expect(response.status).toBe(200);
+        expect(await response.text()).toBe('old asset');
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it('caches the recovered asset so the next request reads no storage', async () => {
     const { env, workerFetch, r2Get } = createEnv({ routing: workerRouting('new') });
     await get(env, OLD_ASSET);
@@ -200,9 +232,9 @@ describe('hashed assets of another recent deployment', () => {
     expect(manifestReads).toEqual([{ key: 'manifest:new', cacheTtl: 60 }]);
   });
 
-  it('recovers only SDK-marked Worker-first misses and checks the Worker on every request', async () => {
+  it('recovers only SDK-marked Worker-first misses, and runs the Worker but not the lookup again', async () => {
     let genuine = true;
-    const { env, workerFetch } = createEnv({
+    const { env, workerFetch, r2Get } = createEnv({
       routing: {
         ...workerRouting('new'),
         type: 'void',
@@ -227,13 +259,20 @@ describe('hashed assets of another recent deployment', () => {
     expect(recovered.headers.get('X-App-Header')).toBe('kept');
     expect(recovered.headers.get('CDN-Cache-Control')).toBeNull();
     expect(recovered.headers.get('X-Void-Asset-Miss')).toBeNull();
+
+    r2Get.mockClear();
+    const again = await get(env, OLD_ASSET);
+    expect(await again.text()).toBe('old asset');
+    expect(again.headers.get('Cache-Control')).toBe('private, no-store');
+    expect(workerFetch).toHaveBeenCalledTimes(2);
+    expect(r2Get).not.toHaveBeenCalled();
+
     genuine = false;
     expect((await get(env, OLD_ASSET)).status).toBe(404);
-    expect(workerFetch).toHaveBeenCalledTimes(2);
-    expect(edgeCacheStore.size).toBe(0);
+    expect(workerFetch).toHaveBeenCalledTimes(3);
   });
 
-  it('recovers a credentialed request, which skips the shared cache', async () => {
+  it('recovers a credentialed request', async () => {
     const worker = createEnv({ routing: workerRouting('new') });
     const fromWorker = await get(worker.env, OLD_ASSET, { Cookie: 'session=1' });
     expect(await fromWorker.text()).toBe('old asset');
@@ -242,7 +281,6 @@ describe('hashed assets of another recent deployment', () => {
     const fromStatic = await get(fixed.env, OLD_ASSET, { Cookie: 'session=1' });
     expect(fromStatic.status).toBe(200);
     expect(await fromStatic.text()).toBe('old asset');
-    expect(edgeCacheStore.size).toBe(0);
   });
 
   it('recovers a credentialed request from a static app that answers with its shell', async () => {
@@ -261,7 +299,7 @@ describe('hashed assets of another recent deployment', () => {
   it.each([
     { stall: 'get', timeout: '40', historyBudgetMs: 40 },
     { stall: 'body', timeout: '40', historyBudgetMs: 40 },
-    { stall: 'body', timeout: undefined, historyBudgetMs: 1000 },
+    { stall: 'body', timeout: undefined, historyBudgetMs: 10_000 },
   ])(
     'serves the routed SPA shell when the history $stall stalls (dispatch timeout $timeout)',
     async ({ stall, timeout, historyBudgetMs }) => {
@@ -357,7 +395,7 @@ describe('hashed asset cache and the not-found HTML shell', () => {
   it('drops a shell that an earlier dispatch cached under an asset URL', async () => {
     const { env, workerFetch } = createEnv({ routing: workerRouting('new') });
     await get(env, OLD_ASSET);
-    const [key] = [...edgeCacheStore.keys()];
+    const key = [...edgeCacheStore.keys()].find((entry) => !entry.includes('_build'))!;
     const poisoned = new Response(SHELL, edgeCacheStore.get(key));
     poisoned.headers.set('Content-Type', 'text/html');
     edgeCacheStore.set(key, poisoned);
@@ -399,7 +437,7 @@ describe('hashed asset cache and the not-found HTML shell', () => {
     const seed = createEnv({ routing: workerRouting('new') });
     await get(seed.env, OLD_ASSET);
     // Copy a current-policy cache entry, as produced by the old fast path.
-    const [key] = [...edgeCacheStore.keys()];
+    const key = [...edgeCacheStore.keys()].find((entry) => !entry.includes('_build'))!;
     const stale = new Response(SHELL, edgeCacheStore.get(key));
     stale.headers.set('Content-Type', 'text/html');
     edgeCacheStore.set(key.replace(OLD_ASSET, '/assets/frame-abc.html'), stale);
