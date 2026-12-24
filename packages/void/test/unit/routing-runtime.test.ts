@@ -216,6 +216,7 @@ describe('typed HTTP execution', () => {
           { source: '/cafe/*', destination: '/docs/é', status: 200 },
           { source: '/docs/*', destination: '/docs', status: 200 },
           { source: '/home/*', destination: '/', status: 200 },
+          { source: '/api/*', destination: '/api/old', status: 200 },
         ],
       },
     });
@@ -230,6 +231,9 @@ describe('typed HTTP execution', () => {
       c.res = new Response('404 Not Found', c.res);
     });
     app.use('/en/*', (c) => (c as unknown as RoutingContext).rewrite(c.req.path.slice(3)));
+    for (const path of ['/api/legacy', '/fr/legacy.txt']) {
+      app.use(path, (c) => (c as unknown as RoutingContext).rewrite('/absent'));
+    }
     app.use('/edited', async (c, next) => {
       await next();
       c.header('X-Edited', '1');
@@ -297,9 +301,23 @@ describe('typed HTTP execution', () => {
     expect(await read('/old/path', '/fr/old/path')).toEqual([200, 'page', false]);
     expect(await read('/old/path', '/v1/old/path')).toEqual([200, 'page', false]);
     expect(await read('/docs/%C3%A9', '/cafe/path')).toEqual([200, 'page', false]);
-    for (const path of ['/item', '/denied', '/replaced', '/api/unknown']) {
+    for (const path of [
+      '/item',
+      '/denied',
+      '/replaced',
+      '/api/unknown',
+      // Fallback rules don't apply to these paths, also if middleware rewrites them.
+      '/api/legacy',
+      '/%61pi/legacy',
+      '/%61pi/unknown',
+      '/fr/legacy.txt',
+      '/fr/legacy%2Etxt',
+    ]) {
       expect(await read(path), path).toEqual([404, '404 Not Found', false]);
     }
+    const post = await app.fetch(new Request('https://app.test/old/path', { method: 'POST' }));
+    expect(post.status).toBe(404);
+    expect(post.headers.has('X-Void-No-Match')).toBe(false);
   });
 
   it('serves the page of a managed SPA for a fallback rule without running middleware again', async () => {
@@ -311,6 +329,8 @@ describe('typed HTTP execution', () => {
         fallbacks: [
           { source: '/home/*', destination: '/', status: 200 },
           { source: '/shop/*', destination: '/index.html', status: 200 },
+          { source: '/old-home/*', destination: '/home/path', status: 200 },
+          { source: '/old-shop/*', destination: '/shop/path', status: 200 },
         ],
       },
     });
@@ -328,13 +348,19 @@ describe('typed HTTP execution', () => {
         },
       },
     };
-    const read = async (path: string) => {
+    const read = async (path: string, original?: string) => {
       const request = new Request(`https://app.test${path}`);
+      if (original) {
+        request.headers.set('X-Void-Original-URL', `https://app.test${original}`);
+      }
       const response = await assets(request, env, await app.fetch(request, env, context));
       return [response.status, await response.text()];
     };
     expect(await read('/home/path')).toEqual([200, 'page']);
     expect(await read('/shop/path')).toEqual([200, 'page']);
+    // Dispatch already applied a fallback rule to these requests.
+    expect(await read('/home/path', '/old-home/path')).toEqual([404, '404 Not Found']);
+    expect(await read('/shop/path', '/old-shop/path')).toEqual([404, '404 Not Found']);
     expect(await read('/other/path')).toEqual([404, '404 Not Found']);
   });
 

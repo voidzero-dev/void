@@ -16,6 +16,7 @@ import type { Context, ErrorHandler, Hono, MiddlewareHandler, Next, NotFoundHand
 import type { TypedResponse } from 'hono';
 import { matchedRoutes } from 'hono/route';
 import type { RedirectStatusCode } from 'hono/utils/http-status';
+import { getPath } from 'hono/utils/url';
 import type { RouteDestination, RouteUrlInput } from 'void/routes';
 import {
   PRESERVED_QUERY_HEADER,
@@ -503,17 +504,18 @@ export function createRoutingRuntime(
       const rule = applyRoutingRules(path, rules, hostname);
       return rule && Object.assign(new URL(request.url), { pathname: rule.destination }).pathname;
     };
+    // Dispatch applies one rewrite and one fallback rule per request.
+    const original = originalUrls.get(request)?.pathname;
+    if (original && apply(fallbacks, apply(rewrites, original) ?? original) === pathname) {
+      return 'miss';
+    }
     const destination = apply(fallbacks, pathname);
     // If dispatch requested the app's own page, middleware would run for that path too, and a login
     // guard could redirect `/login` to itself.
     if (destination === '/index.html' || (destination === '/' && !hasRouteAt(app, '/', c))) {
       return 'page';
     }
-    // Dispatch applies one rewrite and one fallback rule per request.
-    const original = originalUrls.get(request)?.pathname;
-    const applied =
-      original && apply(fallbacks, apply(rewrites, original) ?? original) === pathname;
-    return destination && !applied ? 'dispatch' : 'miss';
+    return destination ? 'dispatch' : 'miss';
   };
   const contextMiddleware: MiddlewareHandler = async (context, next) => {
     const c = context as RoutingContext;
@@ -622,10 +624,11 @@ export function createRoutingRuntime(
       ) {
         managedSpaNotFound.set(received, 'api');
       } else if (managedSpaRules && c.res.headers.has(VoidHeader.NoMatch.name)) {
-        if (origin === 'miss' || origin === 'rewritten-miss') {
+        if ((origin === 'miss' || origin === 'rewritten-miss') && canUseFallbackRules(received)) {
           managedSpaNotFound.set(received, managedSpaMiss(managedSpaRules, received, c));
         } else {
-          // Middleware replaced the response and copied its headers.
+          // Middleware copied the header to its own response, or `c.rewrite()` led from an API or
+          // file path to one that can have fallback rules.
           c.header(VoidHeader.NoMatch.name, undefined);
         }
       }
@@ -946,15 +949,18 @@ function keepActionQuery(from: Request, to: Request, destinationSearch: string):
   }
 }
 
+/** Whether a `404` for this request may be marked for the fallback rules of a Void platform. */
+function canUseFallbackRules(request: Request): boolean {
+  const path = getPath(request);
+  return (
+    (request.method === 'GET' || request.method === 'HEAD') &&
+    !isApiPath(path) &&
+    !/\/[^/]+\.[^/]+$/.test(path)
+  );
+}
+
 export function markNoMatch(request: Request, response: Response): Response {
-  const url = new URL(request.url);
-  if (
-    response.status !== 404 ||
-    (request.method !== 'GET' && request.method !== 'HEAD') ||
-    url.pathname === '/api' ||
-    url.pathname.startsWith('/api/') ||
-    /\/[^/]+\.[^/]+$/.test(url.pathname)
-  ) {
+  if (response.status !== 404 || !canUseFallbackRules(request)) {
     return response;
   }
   const headers = new Headers(response.headers);
