@@ -69,6 +69,8 @@ Browsers can revalidate a file using its `ETag`. An unchanged file returns `304 
 
 ## Custom headers
 
+On direct Cloudflare deployments, Void serves `.txt` files as `text/plain; charset=utf-8` and `.md` files as `text/markdown; charset=utf-8`. This includes files your build generates, such as `/llms.txt` and `/docs/guide.md`. Set `Content-Type` in `routing.headers` only if you need a different type or encoding.
+
 You can override caching headers or add your own for any static asset path using [Custom Headers](./headers).
 
 ## Navigation and middleware

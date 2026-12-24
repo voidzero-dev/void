@@ -31,6 +31,7 @@ Choose the relevant page under that docs root.
 - For named RPC entrypoints in a Void Worker, use `worker.exports.ts` as described in `integrations/cloudflare.md`.
 - For static files and Worker routing on Cloudflare, see `guide/edge/static-assets.md`.
   Void can serve copied public files directly. Use middleware or a route when server code must run.
+  Generated `.txt` and `.md` files already default to UTF-8 on direct Cloudflare deployments.
 - To scope a global middleware file to a path or section, export a literal `paths` array. See `guide/server-routing.md#protecting-a-pages-section`.
 - For tests, read `guide/testing.md`. Import `createTestEnv()` from `void/testing` for functions
   that need local bindings or a test user. For HTTP requests through middleware, routes,

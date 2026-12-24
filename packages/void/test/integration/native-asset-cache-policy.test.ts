@@ -631,6 +631,8 @@ describe('native static edge Worker routing in real Workers', () => {
     await writeFile(join(outputDir, 'index.html'), '<h1>Home</h1>');
     await writeFile(join(outputDir, 'about.html'), '<h1>About</h1>');
     await writeFile(join(outputDir, '404.html'), '<h1>Not found</h1>');
+    await writeFile(join(outputDir, 'llms.txt'), '→ × –');
+    await writeFile(join(outputDir, 'assets/guide.md'), '# → × –');
     await writeFile(join(outputDir, 'assets/app-abcdefgh.js'), 'export const value = 1;');
     await writeFile(join(outputDir, 'assets/plain.js'), 'export const value = 2;');
     await writeFile(
@@ -722,7 +724,13 @@ describe('native static edge Worker routing in real Workers', () => {
     staticDirectory = await mkdtemp(join(tmpdir(), 'void-native-static-edge-'));
     const [plain, redirected] = await Promise.all([
       deployStaticSite('site'),
-      deployStaticSite('https', { alwaysUseHttps: true }),
+      deployStaticSite('https', {
+        alwaysUseHttps: true,
+        headers: {
+          '/*.txt': ['Content-Type: application/octet-stream'],
+          '/*.md': ['Content-Type: text/markdown; charset=us-ascii'],
+        },
+      }),
     ]);
     site = startStaticSite(plain, '404-page');
     // A SPA deploy only changes the asset layer's not-found handling.
@@ -765,6 +773,20 @@ describe('native static edge Worker routing in real Workers', () => {
     expect(post.headers.has('x-void-worker')).toBe(false);
     await post.arrayBuffer();
     await expectReadiness(site!);
+  });
+
+  it.each([
+    ['/llms.txt', '→ × –', 'text/plain', 'application/octet-stream'],
+    ['/assets/guide.md', '# → × –', 'text/markdown', 'text/markdown; charset=us-ascii'],
+  ])('defaults %s to UTF-8 and honors overrides', async (path, body, type, override) => {
+    const url = `https://site.test${path}`;
+    const direct = await site!.dispatchFetch(url);
+    expect(direct.headers.has('x-void-worker')).toBe(false);
+    expect(direct.headers.get('content-type')).toBe(`${type}; charset=utf-8`);
+    expect(await direct.text()).toBe(body);
+    const custom = await https!.dispatchFetch(url);
+    expect(custom.headers.get('content-type')).toBe(override);
+    expect(await custom.text()).toBe(body);
   });
 
   it('serves SPA deep links from the shell without the Worker', async () => {
