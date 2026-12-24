@@ -1,4 +1,9 @@
-import { redirectToHttps, safeDecodePathname, VoidHeader } from '@void/edge';
+import {
+  ACCESS_IDENTITY_BINDING,
+  redirectToHttps,
+  safeDecodePathname,
+  VoidHeader,
+} from '@void/edge';
 import type { ExecutionContext } from 'hono';
 import { getPath } from 'hono/utils/url';
 import type { AppCallEntry, DevAppCallEntry } from '../app-call/entry.ts';
@@ -11,6 +16,7 @@ import { isVoidInternalPath } from './internal-path.ts';
 import { withPrerender } from './prerender-context.ts';
 import {
   enterVoidRuntime,
+  readDispatchOriginalUrl,
   recordRuntimeCredentials,
   stripUntrustedVoidResponseHeaders,
 } from './void-header-boundary.ts';
@@ -214,13 +220,16 @@ export function createAssetFallback(
       const status = Number(answer.headers.get(VoidHeader.PagesRedirect.name) ?? answer.status);
       const location = [301, 302, 303, 307, 308].includes(status) && answer.headers.get('location');
       if (location) {
-        const asked = new URL(url);
+        // Dispatch can rewrite the request before the Worker sees it. The browser still
+        // resolves redirects against the original URL.
+        const original =
+          env[ACCESS_IDENTITY_BINDING] !== undefined ? readDispatchOriginalUrl(request) : null;
+        const asked = original ?? new URL(url);
         const target = new URL(location, asset.url);
         if (target.origin !== asked.origin || target.pathname !== asked.pathname) {
-          if (new URL(location, url).href === target.href) {
+          if (new URL(location, asked).href === target.href) {
             return answer;
           }
-          // The browser would resolve this relative location against the asked path.
           const redirect = new Response(answer.body, answer);
           redirect.headers.set('Location', target.href);
           return redirect;

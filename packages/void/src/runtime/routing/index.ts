@@ -54,6 +54,7 @@ import {
 } from './static-asset-marker.ts';
 import {
   enterVoidRuntime,
+  readDispatchOriginalUrl,
   recordRuntimeCredentials,
   stripUntrustedVoidResponseHeaders,
 } from './void-header-boundary.ts';
@@ -160,6 +161,8 @@ export type RoutingRuntime = {
   preserveNotFound: (response: Response) => Response;
   /** Whether a route, loader or middleware called `c.notFound()` for this request. */
   isHandlerNotFound: (context: Context) => boolean;
+  /** Whether a routing rule names this path, instead of taking it from the visitor's URL. */
+  isNamedByRule: (context: Context) => boolean;
   requestMiddleware: MiddlewareHandler;
   routingMiddleware: (rules: Array<RoutingRule>) => MiddlewareHandler;
   headerMiddleware: (rules: Array<RoutingHeaderRule>, phase?: 'auth-error') => MiddlewareHandler;
@@ -216,6 +219,7 @@ export function createRoutingRuntime(
   const explicitNotFound = new WeakSet<Context>();
   // Requests a handler answered with `c.notFound()`. Fallback rules leave that 404 alone.
   const handlerNotFound = new WeakSet<Request>();
+  const namedByRule = new WeakSet<Request>();
   const { managedSpaRules } = options;
   if (managedSpaRules) {
     app.notFound((c) => {
@@ -484,6 +488,9 @@ export function createRoutingRuntime(
         const request = new Request(rewriteUrl.toString(), c.req.raw);
         rememberOriginal(request, c);
         keepActionQuery(c.req.raw, request, search);
+        if (destination === rule.destination) {
+          namedByRule.add(request);
+        }
         if (fallback) {
           fallbackHandled.add(request);
           fallbackServed.add(c.req.raw);
@@ -553,13 +560,9 @@ export function createRoutingRuntime(
       });
     }
     if (options.managedDispatch && !originalUrls.has(c.req.raw)) {
-      const original = c.req.raw.headers.get('X-Void-Original-URL');
-      if (original !== null && original !== undefined) {
-        try {
-          originalUrls.set(c.req.raw, new URL(original));
-        } catch {
-          /* Ignore malformed dispatcher metadata. */
-        }
+      const original = readDispatchOriginalUrl(c.req.raw);
+      if (original) {
+        originalUrls.set(c.req.raw, original);
       }
     }
     c.rewrite = (destination) => {
@@ -673,6 +676,7 @@ export function createRoutingRuntime(
       return response;
     },
     isHandlerNotFound: (c) => handlerNotFound.has(c.req.raw),
+    isNamedByRule: (c) => namedByRule.has(c.req.raw),
     onError: (handler) => {
       onError = handler;
       app.onError(handler);
