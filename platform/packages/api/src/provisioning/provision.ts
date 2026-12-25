@@ -130,10 +130,23 @@ export async function provisionBindings(
 
   // Check every saved one before anything is created, so a refused deploy leaves nothing behind.
   const saved = await inspectReservedResources(provisioning, existing, plan.resources);
+  // Several bindings can name one Vectorize index, which is provisioned once.
+  const reserved = new Map<string, Promise<Resource>>();
+  const bindReserved = async <Kind extends ReservedResourceKind>(
+    kind: Kind,
+    resource: ReservedDeployResources[Kind],
+    withStorage = provisioning,
+  ): Promise<WorkerBinding> => {
+    const driver = RESERVED_RESOURCE_DRIVERS[kind];
+    const key = `${kind}:${driver.rowName(resource)}`;
+    const row = reserved.get(key) ?? ensureReservedResource(db, withStorage, saved, kind, resource);
+    reserved.set(key, row);
+    return driver.binding(await row, resource);
+  };
 
   for (const resource of plan.resources) {
     if (resource.type === 'ai-search' || resource.type === 'vectorize') {
-      tasks.push(ensureReservedResource(db, provisioning, saved, resource.type, resource));
+      tasks.push(bindReserved(resource.type, resource));
       continue;
     }
     // The database endpoint provisions Hyperdrive (`void db set-url`); a deploy only binds it.
@@ -142,9 +155,9 @@ export async function provisionBindings(
         (r) => r.type === 'hyperdrive' && r.binding_name === resource.bindingName,
       );
       if (!found) {
-        throw new Error(
-          `Hyperdrive not provisioned for binding "${resource.bindingName}". Run \`void db set-url\` first.`,
-        );
+        const missing = `Hyperdrive not provisioned for binding "${resource.bindingName}". Run \`void db set-url\` first.`;
+        tasks.push(Promise.reject(new Error(missing)));
+        continue;
       }
       tasks.push(
         ensureHyperdriveCachingDisabled(accountId, apiToken, found.cf_id).then(
@@ -165,16 +178,10 @@ export async function provisionBindings(
           if (!storage?.bucket_name || !platform.storageKey) {
             throw new Error('A pipeline needs the project’s R2 bucket.');
           }
-          return ensureReservedResource(
-            db,
-            {
-              ...provisioning,
-              pipelineStorage: { ...platform.storageKey, bucket: storage.bucket_name },
-            },
-            saved,
-            resource.type,
-            resource,
-          );
+          return bindReserved(resource.type, resource, {
+            ...provisioning,
+            pipelineStorage: { ...platform.storageKey, bucket: storage.bucket_name },
+          });
         })(),
       );
       continue;
@@ -186,6 +193,9 @@ export async function provisionBindings(
     tasks.push(task);
   }
 
+  // Wait for every task, also after one failed. The deploy gives up its lease when this throws, and a
+  // task still running could change what a newer deploy has made live.
+  await Promise.allSettled(tasks);
   const bindings = await Promise.all(tasks);
 
   // Always inject proxy bindings — used by AI, revalidation, email, and future
@@ -311,7 +321,7 @@ async function ensureReservedResource<Kind extends ReservedResourceKind>(
   saved: ReadonlyArray<SavedReservedResource>,
   kind: Kind,
   resource: ReservedDeployResources[Kind],
-): Promise<WorkerBinding> {
+): Promise<Resource> {
   const driver = RESERVED_RESOURCE_DRIVERS[kind];
   const { projectId } = provisioning;
   const rowName = driver.rowName(resource);
@@ -367,7 +377,7 @@ async function ensureReservedResource<Kind extends ReservedResourceKind>(
     }
   }
   await finish?.();
-  return driver.binding(row, resource);
+  return row;
 }
 
 async function ensureResource<Kind extends EnsuredResourceKind>(

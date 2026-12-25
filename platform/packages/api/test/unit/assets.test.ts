@@ -1,5 +1,6 @@
 import { extname } from 'node:path';
 import { cloudflareAssetHash } from '@void/deploy-cloudflare/api';
+import { getContentType } from '@void/edge';
 import { createHasher, hash as blake3hash } from 'blake3-jit';
 import { afterEach, describe, it, expect, vi } from 'vite-plus/test';
 import {
@@ -114,6 +115,20 @@ describe('asset hash compatibility', () => {
 });
 
 describe('asset upload type indexing', () => {
+  it.each([
+    ['/llms.txt', 'text/plain; charset=utf-8'],
+    ['/docs/guide.md', 'text/markdown; charset=utf-8'],
+    ['/data.json', 'application/json'],
+    ['/assets/app.js.map', 'application/json'],
+    ['/sitemap.xml', 'application/xml'],
+    ['/images/logo.svg', 'image/svg+xml'],
+    ['/site.webmanifest', 'application/manifest+json'],
+  ])('uses the same type for Worker uploads and static storage for %s', (path, type) => {
+    const typeOf = resolveAssetTypes({ [path]: { hash: 'asset', size: 1 } }, ['asset']);
+    expect(typeOf('asset').contentType).toBe(type);
+    expect(getContentType(path)).toBe(type);
+  });
+
   it('keeps the first matching path, requested order, and the unknown-type sentinel', () => {
     const manifest = {
       '/first.js': { hash: 'same', size: 1 },

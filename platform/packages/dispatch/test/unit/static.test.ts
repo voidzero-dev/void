@@ -338,7 +338,7 @@ describe('getContentType', () => {
   });
 
   it('returns application/json for .json files', () => {
-    expect(getContentType('/data.json')).toBe('application/json; charset=utf-8');
+    expect(getContentType('/data.json')).toBe('application/json');
   });
 
   it('returns image/png for .png files', () => {

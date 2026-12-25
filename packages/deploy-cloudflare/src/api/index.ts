@@ -46,6 +46,7 @@ export {
   createVectorizeIndex,
   deleteVectorizeIndex,
   inspectVectorizeIndex,
+  type InspectedVectorizeIndex,
   type RequiredVectorizeIndex,
 } from './vectorize.ts';
 export {

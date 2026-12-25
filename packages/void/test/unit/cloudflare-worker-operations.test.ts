@@ -296,6 +296,12 @@ describe('uploads', () => {
       true,
     );
     try {
+      const assets = getWorkerAssetsDir(prepared.directory);
+      const text = '→ × –';
+      await mkdir(join(assets, 'docs/guides'), { recursive: true });
+      await writeFile(join(assets, 'llms.txt'), text);
+      await writeFile(join(assets, 'docs/guides/start.md'), text);
+      await writeFile(join(assets, 'sitemap.xml'), '<urlset/>');
       const { result, requests } = run(
         uploadRoute({
           settings: [
@@ -321,7 +327,7 @@ describe('uploads', () => {
       expect(requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
         `GET ${SCRIPTS}/settings`,
         `POST ${SCRIPTS}/assets-upload-session`,
-        ...Array(5).fill(`POST /accounts/${ACCOUNT}/workers/assets/upload`),
+        ...Array(8).fill(`POST /accounts/${ACCOUNT}/workers/assets/upload`),
         `POST ${WORKERS}/versions`,
       ]);
       const { request, body } = uploadBody(requests);
@@ -361,26 +367,38 @@ describe('uploads', () => {
         size: html.byteLength,
       });
       expect(Object.keys(manifest).sort()).toEqual([
+        '/docs/guides/start.md',
         '/image.png',
         '/index.html',
+        '/llms.txt',
         '/module.js',
         '/opaque.unknown',
+        '/sitemap.xml',
         '/style.css',
       ]);
-      const types = new Map<string, string>();
+      const files = new Map<string, File>();
       for (const upload of requests) {
         if (!upload.path.endsWith('/assets/upload')) {
           continue;
         }
         for (const [hash, file] of upload.form!.entries()) {
-          types.set(hash, (file as File).type);
+          files.set(hash, file as File);
         }
       }
-      expect(types.get(manifest['/index.html'].hash)).toBe('text/html; charset=utf-8');
-      expect(types.get(manifest['/style.css'].hash)).toBe('text/css; charset=utf-8');
-      expect(types.get(manifest['/module.js'].hash)).toBe('text/javascript; charset=utf-8');
-      expect(types.get(manifest['/image.png'].hash)).toBe('image/png');
-      expect(types.get(manifest['/opaque.unknown'].hash)).toBe('application/null');
+      for (const [path, type] of [
+        ['/llms.txt', 'text/plain; charset=utf-8'],
+        ['/docs/guides/start.md', 'text/markdown; charset=utf-8'],
+      ]) {
+        const file = files.get(manifest[path].hash);
+        expect(file?.type, path).toBe(type);
+        expect(await file!.text()).toBe(Buffer.from(text).toString('base64'));
+      }
+      expect(files.get(manifest['/index.html'].hash)?.type).toBe('text/html; charset=utf-8');
+      expect(files.get(manifest['/style.css'].hash)?.type).toBe('text/css; charset=utf-8');
+      expect(files.get(manifest['/module.js'].hash)?.type).toBe('text/javascript; charset=utf-8');
+      expect(files.get(manifest['/sitemap.xml'].hash)?.type).toBe('application/xml');
+      expect(files.get(manifest['/image.png'].hash)?.type).toBe('image/png');
+      expect(files.get(manifest['/opaque.unknown'].hash)?.type).toBe('application/null');
     } finally {
       await prepared.dispose();
     }
@@ -804,6 +822,134 @@ describe('uploads', () => {
       expect(sent).toMatchObject({ status: 1, bindings: undefined });
       expect(sent.stderr).toContain('"category" as a string');
       expect(sent.asked.filter(([method]) => method === 'POST')).toEqual([]);
+    });
+
+    it('creates an index once for all entries that name it', async () => {
+      const sent = await upload(
+        { ...settings, metadata_indexes: { price: 'number' } },
+        ({ method, path }) =>
+          method === 'POST'
+            ? { mutationId: 'm' }
+            : path.endsWith('/list')
+              ? { metadataIndexes: [] }
+              : cloudflareApiFailure(404, 3000, 'vectorize.index.not_found'),
+        [
+          { binding: 'FILTERED', index_name: 'products', ...settings },
+          { binding: 'BOUND', index_name: 'products' },
+        ],
+      );
+      expect(sent).toMatchObject({ status: 0 });
+      expect(sent.asked).toEqual([
+        ['GET', '/products', undefined],
+        ['POST', '', { name: 'products', config: { dimensions: 768, metric: 'cosine' } }],
+        ...[
+          { propertyName: 'category', indexType: 'string' },
+          { propertyName: 'price', indexType: 'number' },
+        ].map((metadata) => ['POST', '/products/metadata_index/create', metadata]),
+      ]);
+      const bound = (sent.bindings as Array<{ type: string; name: string }>).filter(
+        ({ type }) => type === 'vectorize',
+      );
+      expect(bound.map(({ name }) => name).sort()).toEqual(['BOUND', 'FILTERED', 'PRODUCTS']);
+    });
+
+    it.each([
+      ['dimensions', { dimensions: 1024 }],
+      ['metric', { metric: 'euclidean' }],
+      ['metadata_indexes', { metadata_indexes: { category: 'number' } }],
+    ])('refuses two entries for one index with different %s', async (field, other) => {
+      await expect(
+        upload(settings, () => undefined, [
+          { binding: 'OTHER', index_name: 'products', ...settings, ...other },
+        ]),
+      ).rejects.toThrow(`"products" has entries with different \`${field}\``);
+    });
+
+    it.each(['constructor', '__proto__', 'hasOwnProperty'])(
+      'leaves an existing metadata index named %s alone',
+      async (propertyName) => {
+        const sent = await upload(settings, ({ method, path }) =>
+          method === 'POST'
+            ? { mutationId: 'm' }
+            : path.endsWith('/list')
+              ? { metadataIndexes: [{ propertyName, indexType: 'String' }] }
+              : { name: 'products', config: { dimensions: 768, metric: 'cosine' } },
+        );
+        expect(sent).toMatchObject({ status: 0 });
+        expect(sent.asked.filter(([method]) => method === 'POST')).toHaveLength(1);
+      },
+    );
+
+    const conflicting = {
+      vectorizeIndexes: [
+        {
+          binding: 'PRODUCTS',
+          indexName: 'products',
+          settings: { dimensions: 768, metric: 'cosine' as const },
+        },
+      ],
+    };
+    const inAnotherSize = { name: 'products', config: { dimensions: 1024, metric: 'cosine' } };
+
+    it('writes nothing before it refuses to deploy a new Worker', async () => {
+      const prepared = await output();
+      try {
+        const { result, requests } = run(
+          (request) =>
+            request.path.startsWith(INDEXES)
+              ? inAnotherSize
+              : request.path === `/accounts/${ACCOUNT}/workers/workers`
+                ? { name: target.workerName }
+                : uploadRoute()(request),
+          { type: 'worker.deploy', ...target },
+          { ...prepared, ...conflicting },
+        );
+        expect((await result).stderr).toContain('created with 1024 dimensions');
+        expect(requests.filter(({ method }) => method !== 'GET')).toEqual([]);
+      } finally {
+        await prepared.dispose();
+      }
+    });
+
+    it('writes nothing before it refuses to deploy a Preview', async () => {
+      const root = await mkdtemp(join(tmpdir(), 'void-preview-vectorize-'));
+      roots.push(root);
+      await mkdir(join(root, 'public'));
+      await writeFile(join(root, 'public/index.html'), '<h1>Preview</h1>');
+      await writeFile(join(root, 'index.js'), 'export default { fetch: () => new Response() };');
+      const configPath = join(root, 'wrangler.json');
+      await writeFile(
+        configPath,
+        JSON.stringify({
+          name: target.workerName,
+          compatibility_date: '2026-09-29',
+          main: 'index.js',
+          assets: { binding: 'ASSETS' },
+        }),
+      );
+      const prepared = await prepareCfStaticBuildOutput({
+        projectRoot: root,
+        configPath,
+        assetsDirectory: join(root, 'public'),
+        accountId: ACCOUNT,
+        isPreview: true,
+      });
+      try {
+        const { result, requests } = run(
+          (request) =>
+            request.path.startsWith(INDEXES)
+              ? inAnotherSize
+              : request.method === 'GET'
+                ? cloudflareApiFailure(404, 10_025, 'Preview not found')
+                : { id: 'preview-id', name: 'feature', urls: [] },
+          { type: 'previews.deploy', ...target, previewName: 'feature' },
+          { ...prepared!, ...conflicting },
+        );
+        expect((await result).stderr).toContain('created with 1024 dimensions');
+        expect(requests.filter(({ method }) => method !== 'GET')).toEqual([]);
+      } finally {
+        await prepared!.dispose();
+      }
     });
 
     it('stops for an entry without an index name', async () => {
