@@ -116,7 +116,9 @@ export async function provisionBindings(
   let bucket: Promise<WorkerBinding> | undefined;
   // Checked before anything is created.
   const pipelineStorage = plan.resources.some((resource) => resource.type === 'pipeline')
-    ? pipelineStorageBinding(
+    ? await pipelineStorageBinding(
+        db,
+        projectId,
         existing,
         // Names that differ only in case share a bucket.
         plan.resources.flatMap(({ type, bindingName: name }) => {
@@ -337,6 +339,14 @@ async function ensureReservedResource<Kind extends ReservedResourceKind>(
       rowName,
     ));
 
+  // Deploys that never went live left the pipeline with other storage. It has to be finished again.
+  if (row.metadata.ready === true && row.metadata.bucket !== provisioning.pipelineStorage?.bucket) {
+    [row] = await db
+      .update(resources)
+      .set({ metadata: {} })
+      .where(eq(resources.id, row.id))
+      .returning();
+  }
   if (row.metadata.ready !== true) {
     // Serialize the first create with project deletion. A lost commit leaves either a ready
     // row or a reservation that the next deploy inspects before trying to create again.
@@ -348,6 +358,15 @@ async function ensureReservedResource<Kind extends ReservedResourceKind>(
         .for('share');
       if (project?.status !== 'active') {
         throw new Error('Deployment canceled.');
+      }
+      // This deploy may have lost its lease, and a newer one may have finished the resource.
+      const [current] = await tx
+        .select({ metadata: resources.metadata })
+        .from(resources)
+        .where(eq(resources.id, row.id))
+        .for('update');
+      if (JSON.stringify(current?.metadata) !== JSON.stringify(row.metadata)) {
+        throw new Error('Another deployment changed this project’s resources. Deploy again.');
       }
       if (!finish) {
         try {

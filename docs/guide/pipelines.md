@@ -89,6 +89,6 @@ A Void platform creates the pipeline for you once its administrator [turns Pipel
 
 Your project gets one pipeline, so declare one binding, and tell events apart with a field such as `type`. The platform ignores `stream`. Your app must use `void/storage`, because the files go to its bucket. Other projects can't send events to your pipeline or read its files.
 
-The pipeline stays with the storage it started with. If you change the name in [`inference.bindings.storage`](../reference/config.md#inference-bindings), your app gets separate, empty storage, so a deploy that also binds the pipeline stops. Change the name back to deploy.
+Once an app with the pipeline has been live, the pipeline stays with its storage. If you then change the name in [`inference.bindings.storage`](../reference/config.md#inference-bindings), your app gets separate, empty storage, so a deploy that also binds the pipeline stops. Change the name back to deploy.
 
 Up to 20 projects on a platform can have one. It stays when you deploy, roll back, or rename or remove the binding. Deleting the project deletes the pipeline and [the project's storage](./storage.md#deleting-a-project), including the files the pipeline wrote, so download anything you want to keep first.

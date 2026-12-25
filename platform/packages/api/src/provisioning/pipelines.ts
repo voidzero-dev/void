@@ -3,10 +3,11 @@ import { apiPath, CloudflareApiError } from '@void/deploy-cloudflare/api';
 import type { CloudflareApi } from '@void/deploy-cloudflare/api';
 import { eq, sql } from 'drizzle-orm';
 import { platformCloudflareApi } from '../cloudflare-client.ts';
+import { getActivatedDeployments } from '../db.ts';
 import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { resources } from '../schema.ts';
-import type { Resource } from '../types.ts';
+import type { DeployManifest, Resource } from '../types.ts';
 import { ignoreMissingCloudflareObject } from './cloudflare-api.ts';
 
 /**
@@ -126,23 +127,29 @@ export function createPipelineStream(
  * The storage binding whose bucket the project's pipeline writes to. Cloudflare can't move a sink to
  * another bucket. Recreating it could lose events it has read but not written, and would move the
  * files away from the live app before this deploy replaces it, so another bucket stops the deploy.
+ * Until an app with the pipeline has been live, nothing was sent and the sink can be made again.
  */
-export function pipelineStorageBinding(
+export async function pipelineStorageBinding(
+  db: Db,
+  projectId: string,
   existing: ReadonlyArray<Resource>,
   storage: ReadonlyArray<Readonly<{ name: string; bucket: string }>>,
-): string | undefined {
+): Promise<string | undefined> {
   const bucket = existing.find((row) => row.type === 'pipeline')?.metadata.bucket;
-  if (bucket === undefined) {
-    return storage[0]?.name;
-  }
   const kept = storage.find((binding) => binding.bucket === bucket);
-  if (!kept) {
+  if (bucket === undefined || kept) {
+    return (kept ?? storage[0])?.name;
+  }
+  const wasLive = (await getActivatedDeployments(db, projectId)).some(
+    ({ manifest }) => manifest && (JSON.parse(manifest) as DeployManifest).bindings.pipeline,
+  );
+  if (wasLive) {
     const current = existing.find((row) => row.type === 'r2' && row.cf_id === bucket)?.binding_name;
     throw new Error(
       `This project’s pipeline writes its files to the storage bound as ${current}, and this app binds ${storage.map(({ name }) => name).join(', ')} instead, which is separate storage. Cloudflare can’t move a pipeline. Set \`inference.bindings.storage\` back to '${current}' in void.config.ts, or remove the pipeline from this app.`,
     );
   }
-  return kept.name;
+  return storage[0]?.name;
 }
 
 /** Creates the sink and pipeline a stream lacks. Returns what the project's row has to remember. */
@@ -154,11 +161,15 @@ export async function finishProjectPipeline(
   const api = platformCloudflareApi(apiToken);
   let sink = await findPipelineObject(api, accountId, project, 'sinks');
   if (sink && sink.config?.bucket !== storage.bucket) {
-    // Left by a first deploy that failed, so no app has sent events yet.
+    // Left by a deploy that never went live, so no app has sent events yet.
     await deletePipelineObjects(api, accountId, project, ['pipelines', 'sinks']);
     sink = undefined;
   }
-  if (!sink) {
+  const pipeline = await findPipelineObject(api, accountId, project, 'pipelines');
+  if (sink) {
+    // Its key may have been replaced since.
+    await replaceStorageKey(api, accountId, storage, sink, pipeline);
+  } else {
     await createPipelineObject(api, accountId, project, 'sinks', {
       type: 'r2',
       format: RECORD_FORMAT,
@@ -172,7 +183,7 @@ export async function finishProjectPipeline(
       },
     });
   }
-  if ((await findPipelineObject(api, accountId, project, 'pipelines')) === undefined) {
+  if (!pipeline) {
     await createPipelineObject(api, accountId, project, 'pipelines', {
       sql: `INSERT INTO ${objectName(project, 'sinks')} SELECT * FROM ${objectName(project, 'streams')}`,
     });
@@ -185,9 +196,24 @@ export async function finishProjectPipeline(
   return {
     stream: stream.id,
     bucket: storage.bucket,
-    // An earlier deploy may have created the sink with another key. The hourly run replaces it.
-    ...(sink ? {} : { storageKey: storageKeyHash(storage) }),
+    storageKey: storageKeyHash(storage),
   };
+}
+
+/** A pipeline keeps using its sink as it was until it's told to update. */
+async function replaceStorageKey(
+  api: CloudflareApi,
+  accountId: string,
+  key: PipelineStorageKey,
+  sink: NamedPipelineObject,
+  pipeline: NamedPipelineObject | undefined,
+): Promise<void> {
+  await api.request('PATCH', objectPath(accountId, 'sinks', sink.id), {
+    json: { config: { credentials: sinkCredentials(key) } },
+  });
+  if (pipeline) {
+    await api.request('POST', `${objectPath(accountId, 'pipelines', pipeline.id)}/update_tables`);
+  }
 }
 
 async function deletePipelineObjects(
@@ -221,10 +247,10 @@ export async function deleteProjectPipeline(
 
 /**
  * Gives every project's sink the platform's current R2 key. A sink keeps the key it was created
- * with, and a pipeline keeps using its sink as it was until it's told to update, so files would stop
- * when an administrator replaces the key. Each row holds a hash of the key that both are known to
- * use, so a run with nothing to do only reads the database. The hash is gone while they change: after
- * a lost reply nobody knows which key they have, even if the administrator restores the old one.
+ * with, so files would stop when an administrator replaces the key. Each row holds a hash of the key
+ * that sink and pipeline are known to use, so a run with nothing to do only reads the database. The
+ * hash is gone while they change: after a lost reply nobody knows which key they have, even if the
+ * administrator restores the old one.
  */
 export async function refreshPipelineStorageKeys(
   db: Db,
@@ -256,13 +282,7 @@ export async function refreshPipelineStorageKeys(
         .update(resources)
         .set({ metadata: sql`${resources.metadata} - 'storageKey'` })
         .where(eq(resources.id, id));
-      await api.request('PATCH', objectPath(env.CF_ACCOUNT_ID, 'sinks', sink.id), {
-        json: { config: { credentials: sinkCredentials(key) } },
-      });
-      await api.request(
-        'POST',
-        `${objectPath(env.CF_ACCOUNT_ID, 'pipelines', pipeline.id)}/update_tables`,
-      );
+      await replaceStorageKey(api, env.CF_ACCOUNT_ID, key, sink, pipeline);
       await db
         .update(resources)
         .set({ metadata: sql`${resources.metadata} || ${JSON.stringify({ storageKey })}::jsonb` })

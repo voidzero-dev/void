@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from 'node:timers/promises';
 import { eq } from 'drizzle-orm';
 import {
   afterAll,
@@ -10,7 +11,7 @@ import {
   vi,
 } from 'vite-plus/test';
 import app, { scheduled } from '../../src/index.ts';
-import { resources } from '../../src/schema.ts';
+import { deployments, resources } from '../../src/schema.ts';
 import {
   clearTables,
   createMockExecutionContext,
@@ -79,6 +80,8 @@ function fakePipelinesApi({
   loseReply = undefined as string | undefined,
   /** A kind that someone else deletes just before the platform does. */
   goneBeforeDelete = undefined as string | undefined,
+  /** Runs before Cloudflare answers the creation of a bucket. */
+  beforeBucket = undefined as ((name: string) => Promise<void>) | undefined,
 } = {}) {
   const store = { streams: [], sinks: [], pipelines: [] } as Record<string, Array<FakeObject>>;
   const calls: Array<string> = [];
@@ -175,7 +178,9 @@ function fakePipelinesApi({
     vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
       const url = new URL(input instanceof Request ? input.url : String(input));
       if (url.pathname.endsWith('/r2/buckets') && init?.method === 'POST') {
-        return json({ name: (JSON.parse(String(init.body)) as { name: string }).name });
+        const { name } = JSON.parse(String(init.body)) as { name: string };
+        await beforeBucket?.(name);
+        return json({ name });
       }
       return url.pathname.includes('/pipelines/v1/')
         ? handle(url, init?.method ?? 'GET', init?.body)
@@ -541,6 +546,127 @@ it('accepts another binding name for the bucket the pipeline writes to', async (
   expect((await deploy(project, user, 'EVENTS', platform(), withStorage('DATA'))).done).toBe(false);
 });
 
+it('keeps the pipeline of a live app when an older failed deploy was slow', async () => {
+  const user = await createTestUser(env.db);
+  const project = await createTestProject(env.db, user.id, 'shop');
+  let slow = false;
+  const { calls, cloudflare, sinkConfig, writesWith } = fakePipelinesApi({
+    loseCreateReply: 'pipelines',
+    beforeBucket: (name) => sleep(slow && name.endsWith('-data') ? 1000 : 0),
+  });
+  const respond = cloudflare.getMockImplementation() as typeof fetch;
+  cloudflare.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) =>
+    String(input).endsWith('/storage/kv/namespaces') && init?.method === 'POST'
+      ? Response.json(
+          { success: false, errors: [{ code: 1, message: 'KV is down' }] },
+          { status: 400 },
+        )
+      : respond(input, init),
+  );
+  expect(await deploy(project, user)).toMatchObject({ done: false });
+  slow = true;
+  const failed = await deploy(project, user, 'EVENTS', platform(), {
+    bindings: { r2: ['DATA'], kv: ['CACHE'], pipeline: 'EVENTS' },
+  });
+  expect(failed.text).toContain('KV is down');
+
+  expect(await deploy(project, user)).toMatchObject({ done: true });
+  calls.length = 0;
+  await sleep(1200);
+
+  expect(calls).toEqual([]);
+  expect(sinkConfig().bucket).toMatch(/-storage$/);
+  expect(writesWith()?.bucket).toBe(sinkConfig().bucket);
+  expect(await deploy(project, user)).toMatchObject({ done: true });
+});
+
+it('lets the storage change until an app with the pipeline has been live', async () => {
+  const user = await createTestUser(env.db);
+  const project = await createTestProject(env.db, user.id, 'shop');
+  const { sinkConfig, store, writesWith } = fakePipelinesApi();
+  expect(await deploy(project, user)).toMatchObject({ done: true });
+  // As if that deploy had failed after provisioning.
+  await env.db.update(deployments).set({ status: 'failed', deployed_at: null });
+
+  const moved = await deploy(project, user, 'EVENTS', platform(), withStorage('DATA'));
+
+  expect(moved).toMatchObject({ done: true });
+  expect(sinkConfig().bucket).toMatch(/-data$/);
+  expect(writesWith()?.bucket).toBe(sinkConfig().bucket);
+  expect(Object.values(store).map((objects) => objects.length)).toEqual([1, 1, 1]);
+  const back = await deploy(project, user);
+  expect(back.text).toContain('storage bound as DATA');
+});
+
+it('changes nothing when a newer deploy finished the pipeline meanwhile', async () => {
+  const user = await createTestUser(env.db);
+  const project = await createTestProject(env.db, user.id, 'shop');
+  const newer = { stream: 'streams-0', bucket: 'newer-bucket', ready: true };
+  let lostLease = false;
+  const { calls, sinkConfig } = fakePipelinesApi({
+    loseCreateReply: 'pipelines',
+    beforeBucket: async () => {
+      if (lostLease) {
+        await env.db
+          .update(resources)
+          .set({ metadata: newer })
+          .where(eq(resources.type, 'pipeline'));
+      }
+    },
+  });
+  expect(await deploy(project, user)).toMatchObject({ done: false });
+  const before = sinkConfig();
+  lostLease = true;
+  calls.length = 0;
+
+  const late = await deploy(project, user, 'EVENTS', platform(), withStorage('DATA'));
+
+  expect(late.text).toContain('Another deployment changed this project');
+  expect(calls.filter((call) => !call.startsWith('GET'))).toEqual([]);
+  expect(sinkConfig()).toEqual(before);
+});
+
+it.each(['sinks', 'pipelines'])(
+  'goes live with the current R2 key after the reply to creating %s was lost',
+  async (loseCreateReply) => {
+    const user = await createTestUser(env.db);
+    const project = await createTestProject(env.db, user.id, 'shop');
+    const { calls, sinkConfig, writesWith } = fakePipelinesApi({ loseCreateReply });
+    expect(await deploy(project, user)).toMatchObject({ done: false });
+    const rotated = platform({ R2_SECRET_ACCESS_KEY: 'new-secret' });
+    await runHourly(rotated);
+    await runHourly(rotated);
+
+    expect(await deploy(project, user, 'EVENTS', rotated)).toMatchObject({ done: true });
+
+    expect(sinkConfig().credentials.secret_access_key).toBe('new-secret');
+    expect(writesWith()?.credentials.secret_access_key).toBe('new-secret');
+    calls.length = 0;
+    await runHourly(rotated);
+    expect(calls).toEqual([]);
+  },
+);
+
+it.each(['PATCH sinks', 'POST pipelines update_tables'])(
+  'recovers a pipeline when the reply to %s is lost too',
+  async (loseReply) => {
+    const user = await createTestUser(env.db);
+    const project = await createTestProject(env.db, user.id, 'shop');
+    const { sinkConfig, writesWith } = fakePipelinesApi({
+      loseCreateReply: 'pipelines',
+      loseReply,
+    });
+    expect(await deploy(project, user)).toMatchObject({ done: false });
+    const rotated = platform({ R2_SECRET_ACCESS_KEY: 'new-secret' });
+    expect(await deploy(project, user, 'EVENTS', rotated)).toMatchObject({ done: false });
+
+    expect(await deploy(project, user)).toMatchObject({ done: true });
+
+    expect(writesWith()?.credentials).toEqual(sinkConfig().credentials);
+    expect(sinkConfig().credentials.secret_access_key).not.toBe('new-secret');
+  },
+);
+
 it('gives every sink a replaced R2 key, once', async () => {
   const user = await createTestUser(env.db);
   const project = await createTestProject(env.db, user.id, 'shop');
@@ -571,4 +697,64 @@ it('gives every sink a replaced R2 key, once', async () => {
   expect(await deploy(project, user, 'EVENTS', rolled)).toMatchObject({ done: true });
   const [before, after] = await uploadedPipelines(cloudflare);
   expect(after).toEqual(before);
+});
+
+/** Breaks the call number `position` to the service: Cloudflare fails it, or only its reply is lost. */
+function breakOneCall(position: number, carriedOut: boolean): () => number {
+  const forward = globalThis.fetch;
+  let count = 0;
+  vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
+    const url = input instanceof Request ? input.url : String(input);
+    if (url.includes('/pipelines/v1/') && count++ === position) {
+      if (carriedOut) {
+        await forward(input, init);
+      }
+      throw new Error('Broken call');
+    }
+    return forward(input, init);
+  });
+  return () => count;
+}
+
+it.each([true, false])(
+  'recovers from any one broken call of a first deploy (carried out: %s)',
+  async (carriedOut) => {
+    const user = await createTestUser(env.db);
+    for (let position = 0; ; position++) {
+      vi.unstubAllGlobals();
+      vi.restoreAllMocks();
+      skipOrphanSweepDelay();
+      const project = await createTestProject(env.db, user.id, `shop-${position}`);
+      const { names, store, writesWith } = fakePipelinesApi();
+      const calls = breakOneCall(position, carriedOut);
+      const first = await deploy(project, user);
+      if (calls() <= position) {
+        expect(first).toMatchObject({ done: true });
+        expect(position).toBeGreaterThan(2);
+        break;
+      }
+      expect(first, String(position)).toMatchObject({ done: false });
+
+      expect(await deploy(project, user), String(position)).toMatchObject({ done: true });
+      expect(Object.values(store).map((objects) => objects.length)).toEqual([1, 1, 1]);
+      expect(writesWith()?.bucket).toMatch(/-storage$/);
+      await deleteProject(project, user);
+      expect(names()).toEqual([]);
+    }
+  },
+  60_000,
+);
+
+it('takes one of two deploys at once', async () => {
+  const user = await createTestUser(env.db);
+  const project = await createTestProject(env.db, user.id, 'shop');
+  const { names, store, writesWith } = fakePipelinesApi();
+  const both = await Promise.all([deploy(project, user), deploy(project, user)]);
+  expect(both.filter(({ done }) => done)).toHaveLength(1);
+  expect(both.filter(({ status }) => status === 409)).toHaveLength(1);
+  expect(await deploy(project, user)).toMatchObject({ done: true });
+  expect(Object.values(store).map((objects) => objects.length)).toEqual([1, 1, 1]);
+  expect(writesWith()?.bucket).toMatch(/-storage$/);
+  await deleteProject(project, user);
+  expect(names()).toEqual([]);
 });
