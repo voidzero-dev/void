@@ -30,7 +30,10 @@ export type StaticEdgeConfig = Readonly<{
   fallbackRules?: ReadonlyArray<RedirectRule> | undefined;
   /** The page for a path that nothing answers. */
   missingPath?: MissingPathPages | undefined;
-  /** The build's folder. A path in it names a file, so a missing one gets no page. */
+  /**
+   * The build's folder. A path in it names a file, so a missing one gets no page, and a page that
+   * links there already moved to HTTPS.
+   */
   buildFolder?: string | undefined;
 }>;
 
@@ -64,7 +67,7 @@ export function createStaticEdgeHandler(config: StaticEdgeConfig): StaticEdgeHan
       const isBuildFile = ({ pathname }: URL) =>
         config.buildFolder !== undefined &&
         isInFolder(decodeFilePath(pathname), config.buildFolder);
-      if (config.alwaysUseHttps) {
+      if (config.alwaysUseHttps && !isBuildFile(originalUrl)) {
         const redirect = redirectToHttps(request);
         if (redirect) {
           return redirect;

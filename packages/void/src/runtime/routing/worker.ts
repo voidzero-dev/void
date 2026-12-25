@@ -171,7 +171,7 @@ export type WorkerFetchOptions = {
       context: ExecutionContext,
     ) => Response | Promise<Response>;
   };
-  files: Pick<AppFiles, 'answers'>;
+  files: Pick<AppFiles, 'answers' | 'isBuildFile'>;
   assets: ReturnType<typeof createAssetFallback>;
   withRawEnv: (env: RuntimeEnvironment, fn: () => Promise<Response>) => Promise<Response>;
   withRuntimeEnv: (
@@ -313,7 +313,8 @@ export function createWorkerFetch(
           // After the Void endpoints that tools and the platform call above, and
           // before ISR, so a cached page is never served over HTTP. The
           // build-time prerender runner fetches localhost, which is never redirected.
-          if (options.alwaysUseHttps) {
+          // Only pages link to the build's files, and those already moved to HTTPS.
+          if (options.alwaysUseHttps && !options.files.isBuildFile(url.pathname)) {
             const redirect = redirectToHttps(request);
             if (redirect) {
               return redirect;

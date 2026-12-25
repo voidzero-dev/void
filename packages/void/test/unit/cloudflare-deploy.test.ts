@@ -5615,7 +5615,7 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
       expect(await pathExists(join(stagedHeaders(root), '../.vite'))).toBe(false);
     });
 
-    it('starts the Worker for everything with routing.alwaysUseHttps', async () => {
+    it('starts the Worker for everything but built files with routing.alwaysUseHttps', async () => {
       const { root, deps, exitCalls } = await prerenderedSite({
         routing: { alwaysUseHttps: true },
       });
@@ -5623,7 +5623,7 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
 
       expect(exitCalls).toEqual([]);
       expect(parseRootWranglerConfig(generatedStaticConfig(root))).toMatchObject({
-        assets: { run_worker_first: ['/**'] },
+        assets: { run_worker_first: ['/**', `!/${script}`] },
       });
     });
 

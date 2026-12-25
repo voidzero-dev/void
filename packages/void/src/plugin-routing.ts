@@ -868,7 +868,7 @@ export function routingPlugin(
         headerRules: rules.headerRules,
         htmlHandling,
         ...appFirstPatterns(internal),
-        alwaysUseHttps: options.routing?.alwaysUseHttps === true,
+        httpFolder: options.routing?.alwaysUseHttps ? (list.buildFolder?.path ?? '') : undefined,
       });
       if (plan.problem) {
         (resolvedConfig?.logger ?? console).warn(`[void] ${plan.problem}`);

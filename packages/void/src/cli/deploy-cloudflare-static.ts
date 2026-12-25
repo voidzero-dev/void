@@ -348,7 +348,7 @@ export function planStaticEdgeRouting(options: {
     htmlHandling,
     middleware: [],
     appFirst: redirectRules.map(({ source }) => source),
-    alwaysUseHttps: routing?.alwaysUseHttps === true,
+    httpFolder: routing?.alwaysUseHttps ? (buildFolder ?? '') : undefined,
   });
   if (plan.problem) {
     log.warn(plan.problem);

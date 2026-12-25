@@ -272,10 +272,13 @@ export function planCloudflareFiles(options: {
   middleware: ReadonlyArray<string> | null;
   /** Other patterns that come before files: redirects, rewrites and pages that need the app. */
   appFirst: ReadonlyArray<string>;
-  /** Every path needs the redirect of `routing.alwaysUseHttps`. */
-  alwaysUseHttps?: boolean;
+  /**
+   * With `routing.alwaysUseHttps`, the build's folder. Only the files there skip its redirect, so none
+   * do when it is empty.
+   */
+  httpFolder?: string;
 }): CloudflareFilePlan {
-  const { files, headerRules, htmlHandling, middleware, appFirst, alwaysUseHttps } = options;
+  const { files, headerRules, htmlHandling, middleware, appFirst, httpFolder } = options;
   const rules = planHeaderRules([
     ...urlsOf(resolveDeployFiles(files, headerRules, htmlHandling), htmlHandling),
     ...redirectedUrls(files, headerRules),
@@ -289,5 +292,22 @@ export function planCloudflareFiles(options: {
       problem: `Cloudflare takes at most ${MAX_RULES} ${rules ? 'paths that start the Worker before their file' : 'header rules'}, and this app needs more. Every file starts the Worker instead.`,
     };
   }
-  return { runWorkerFirst: alwaysUseHttps ? ['/**'] : appFirstPaths, headers };
+  if (httpFolder === undefined || appFirstPaths.includes('/**')) {
+    return { runWorkerFirst: appFirstPaths, headers };
+  }
+  // A negative rule also answers for a missing file, so each one names a file that exists.
+  const direct = files.flatMap(({ path }) => {
+    const rule = `!${path}`;
+    const isDirect =
+      httpFolder !== '' &&
+      path.startsWith(httpFolder) &&
+      /^[\w./~-]+$/.test(path) &&
+      !path.endsWith('.html') &&
+      fitsRunWorkerFirst([rule]) &&
+      !appFirstPaths.some((first) =>
+        first.endsWith('*') ? path.startsWith(first.slice(0, -1)) : path === first,
+      );
+    return isDirect ? [rule] : [];
+  });
+  return { runWorkerFirst: ['/**', ...direct.slice(0, MAX_RULES - 1)], headers };
 }

@@ -130,6 +130,18 @@ describe('planCloudflareFiles', () => {
     });
   });
 
+  it('names the built files that skip the redirect to HTTPS', () => {
+    const files = [...built(2), { path: '/robots.txt', fingerprinted: false }];
+    const httpFolder = '/assets/';
+    expect(plan({ files, httpFolder }).runWorkerFirst).toEqual([
+      '/**',
+      '!/assets/chunk-0.js',
+      '!/assets/chunk-1.js',
+    ]);
+    expect(plan({ files: built(150), httpFolder }).runWorkerFirst).toHaveLength(100);
+    expect(plan({ files, httpFolder, middleware: ['/assets/**'] }).runWorkerFirst).toEqual(['/**']);
+  });
+
   it('covers the redirect to a file that a rule names', () => {
     const rule = (pattern: string) => ({ pattern, headers: [['X-Rule', 'a'] as [string, string]] });
     const files = ['/docs/index.html', '/about.html'].map((path) => ({

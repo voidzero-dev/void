@@ -73,6 +73,8 @@ export default defineConfig({
 
 Void returns a permanent `308` redirect that preserves the path, query string, and request method. The option defaults to `false`. Localhost and loopback addresses stay on HTTP for local development and previews.
 
+Files in the build's folder, such as `/assets/`, don't redirect, because only pages that already moved to HTTPS link to them.
+
 This option requires the Cloudflare target and works for Void apps and static sites on either deployment platform.
 
 For direct Cloudflare deployments, also enable [Always Use HTTPS](https://developers.cloudflare.com/ssl/edge-certificates/additional-options/always-use-https/) on your zone to cover assets served directly by Cloudflare.

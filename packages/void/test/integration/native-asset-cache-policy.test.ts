@@ -776,14 +776,15 @@ describe('native static edge Worker routing in real Workers', () => {
     await expectReadiness(spa!);
   });
 
-  it('redirects to HTTPS', async () => {
+  it('redirects everything but built files to HTTPS', async () => {
     const redirect = await https!.dispatchFetch('http://site.test/about', { redirect: 'manual' });
     expect(redirect.status).toBe(308);
     expect(redirect.headers.get('location')).toBe('https://site.test/about');
     expect(redirect.headers.get('x-void-worker')).toBe('1');
-    const chunk = await https!.dispatchFetch('https://site.test/assets/app-abcdefgh.js');
+    const chunk = await https!.dispatchFetch('http://site.test/assets/app-abcdefgh.js');
     expect(chunk.status).toBe(200);
     expect(chunk.headers.get('cache-control')).toBe(immutable);
+    expect(chunk.headers.has('x-void-worker')).toBe(false);
     await chunk.arrayBuffer();
     await expectReadiness(https!);
   });

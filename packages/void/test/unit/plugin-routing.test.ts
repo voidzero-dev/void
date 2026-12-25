@@ -1571,7 +1571,7 @@ describe('routingPlugin files on native Cloudflare', () => {
     ],
     [
       'HTTPS enforcement',
-      ['/**'],
+      ['/**', `!/${CHUNK}`],
       () => {},
       { routing: { alwaysUseHttps: true, headers: { '/*': ['X-Frame-Options: DENY'] } } },
     ],
@@ -1622,7 +1622,12 @@ describe('routingPlugin files on native Cloudflare', () => {
 
     it.each<[string, string, Parameters<typeof runClientBuild>[1], Array<string>]>([
       ['output: "server"', 'server', {}, INTERNAL],
-      ['routing.alwaysUseHttps', 'static', { routing: { alwaysUseHttps: true } }, ['/**']],
+      [
+        'routing.alwaysUseHttps',
+        'static',
+        { routing: { alwaysUseHttps: true } },
+        ['/**', `!/${CHUNK}`],
+      ],
       [
         'live updates',
         'static',

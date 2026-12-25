@@ -108,7 +108,7 @@ On a direct Cloudflare deployment, Cloudflare sends a file without starting your
 - the sources of redirects and rewrites.
 - pages of a static build that have server code.
 
-With [`routing.alwaysUseHttps`](./redirects.md#http-to-https), the Worker starts for every file. Cloudflare takes at most 100 of these paths and 100 header rules. The build tells you when an app needs more, and every file then starts the Worker.
+With [`routing.alwaysUseHttps`](./redirects.md#http-to-https), the Worker starts for every file outside the build's folder. Cloudflare takes at most 100 of these paths and 100 header rules. The build tells you when an app needs more, and every file then starts the Worker.
 
 Where there is no file, the Worker answers. That includes the shell of an SPA at a URL such as `/settings` and the 404 page of a static site. On the Workers Free plan these count towards the daily request limit, and Cloudflare answers them with `429` once it is reached. Files keep working.
 
