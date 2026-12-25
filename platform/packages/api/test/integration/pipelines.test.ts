@@ -1,5 +1,5 @@
 import { setTimeout as sleep } from 'node:timers/promises';
-import { eq } from 'drizzle-orm';
+import { eq, notInArray } from 'drizzle-orm';
 import {
   afterAll,
   afterEach,
@@ -74,6 +74,7 @@ type SinkConfig = { bucket: string; path: string; credentials: Record<string, st
 function fakePipelinesApi({
   goodKeys = [] as Array<string>,
   limit = 20,
+  readOnly = false,
   loseCreateReply = undefined as string | undefined,
   failedUpdates = 0,
   /** A call that Cloudflare carries out, but whose reply never arrives. */
@@ -128,6 +129,9 @@ function fakePipelinesApi({
       const refused = kind === 'sinks' ? refusedKey(input.config as SinkConfig) : undefined;
       if (refused) {
         return refused;
+      }
+      if (readOnly) {
+        return failure(403, 10_000, 'Authentication error');
       }
       if (objects.length >= limit) {
         return failure(422, 1099, 'limit reached.');
@@ -379,7 +383,7 @@ it('keeps the pipeline when the binding is renamed', async () => {
 
   expect(await deploy(project, user, 'CLICKS')).toMatchObject({ done: true });
 
-  expect(calls).toEqual([]);
+  expect(calls).toEqual(['GET streams', 'GET sinks', 'GET pipelines']);
   const [before, after] = await uploadedPipelines(cloudflare);
   expect(after).toEqual({ ...before, name: 'CLICKS' });
 });
@@ -598,32 +602,95 @@ it('lets the storage change until an app with the pipeline has been live', async
   expect(back.text).toContain('storage bound as DATA');
 });
 
-it('changes nothing when a newer deploy finished the pipeline meanwhile', async () => {
+it('changes nothing after a newer deploy went live with a pipeline that was ready before', async () => {
   const user = await createTestUser(env.db);
   const project = await createTestProject(env.db, user.id, 'shop');
-  const newer = { stream: 'streams-0', bucket: 'newer-bucket', ready: true };
-  let lostLease = false;
+  let release = () => {};
+  const paused = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let reached = () => {};
+  const atBucket = new Promise<void>((resolve) => {
+    reached = resolve;
+  });
   const { calls, sinkConfig } = fakePipelinesApi({
-    loseCreateReply: 'pipelines',
-    beforeBucket: async () => {
-      if (lostLease) {
-        await env.db
-          .update(resources)
-          .set({ metadata: newer })
-          .where(eq(resources.type, 'pipeline'));
+    beforeBucket: async (name) => {
+      if (name.endsWith('-data')) {
+        reached();
+        await paused;
       }
     },
   });
-  expect(await deploy(project, user)).toMatchObject({ done: false });
-  const before = sinkConfig();
-  lostLease = true;
+  expect(await deploy(project, user)).toMatchObject({ done: true });
+  // As if that deploy had failed after provisioning: the pipeline is ready, but its storage may change.
+  await env.db.update(deployments).set({ status: 'failed', deployed_at: null });
+  const slow = deploy(project, user, 'EVENTS', platform(), withStorage('DATA'));
+  await atBucket;
+  // The first deploy after ten minutes cancels it, and the next one takes over.
+  for (const done of [false, true]) {
+    await env.db
+      .update(deployments)
+      .set({ updated_at: new Date(Date.now() - 11 * 60_000).toISOString() })
+      .where(notInArray(deployments.status, ['live', 'failed', 'canceled']));
+    expect(await deploy(project, user)).toMatchObject({ done });
+  }
+  const live = structuredClone(sinkConfig());
   calls.length = 0;
+  release();
 
-  const late = await deploy(project, user, 'EVENTS', platform(), withStorage('DATA'));
+  expect(await slow).toMatchObject({ done: false });
 
-  expect(late.text).toContain('Another deployment changed this project');
   expect(calls.filter((call) => !call.startsWith('GET'))).toEqual([]);
-  expect(sinkConfig()).toEqual(before);
+  expect(sinkConfig()).toEqual(live);
+  expect(await deploy(project, user)).toMatchObject({ done: true });
+});
+
+// Cloudflare only deletes a stream or sink once its pipeline is gone.
+it.each([[['pipelines']], [['pipelines', 'sinks']], [['pipelines', 'streams']]])(
+  'makes %j again after someone deleted them, in the same storage',
+  async (deleted) => {
+    const user = await createTestUser(env.db);
+    // Loses the reply to each call of the repair in turn, until there is no such call.
+    for (let position = 0, repaired = false; !repaired; position++) {
+      vi.unstubAllGlobals();
+      vi.restoreAllMocks();
+      skipOrphanSweepDelay();
+      const project = await createTestProject(env.db, user.id, `shop-${position}`);
+      const { cloudflare, store, writesWith } = fakePipelinesApi();
+      expect(await deploy(project, user)).toMatchObject({ done: true });
+      const bucket = writesWith()?.bucket;
+      for (const kind of deleted) {
+        store[kind].length = 0;
+      }
+      const moved = await deploy(project, user, 'EVENTS', platform(), withStorage('DATA'));
+      expect(moved.text).toContain('Cloudflare can’t move a pipeline');
+
+      const asked = breakOneCall(position, true);
+      const first = await deploy(project, user);
+      repaired = asked() <= position;
+      expect(first, String(position)).toMatchObject({ done: repaired });
+      if (!repaired) {
+        expect(await deploy(project, user), String(position)).toMatchObject({ done: true });
+      }
+
+      expect(Object.values(store).map((objects) => objects.length)).toEqual([1, 1, 1]);
+      expect(writesWith()?.bucket).toBe(bucket);
+      expect((await uploadedPipelines(cloudflare)).at(-1)).toMatchObject({
+        stream: store.streams[0].id,
+      });
+    }
+  },
+  60_000,
+);
+
+it('names the permission a token without write access lacks', async () => {
+  const user = await createTestUser(env.db);
+  const project = await createTestProject(env.db, user.id, 'shop');
+  fakePipelinesApi({ readOnly: true });
+  const failed = await deploy(project, user);
+  expect(failed.text).toContain('Account → Pipelines → Write');
+  expect(failed.text).not.toContain('can have 20 of each');
+  expect(await pipelineRows(project.id)).toEqual([]);
 });
 
 it.each(['sinks', 'pipelines'])(

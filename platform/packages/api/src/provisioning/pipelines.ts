@@ -87,15 +87,13 @@ async function createPipelineObject(
     if (!(error instanceof CloudflareApiError)) {
       throw error;
     }
-    const refused = `This Void platform could not create the project’s pipeline: ${error.message.replace(/\.$/, '')}.`;
-    if (isRefusedStorageKey(error)) {
-      throw new Error(
-        `${refused} Cloudflare writes its files with the platform’s R2 credentials, so the platform needs an R2 key that opens every bucket in the account, not only its assets bucket. Ask the platform’s administrator to replace the key: https://void.cloud/guide/platform/installation/credentials#r2-upload-credentials`,
-        { cause: error },
-      );
-    }
+    const advice = isRefusedStorageKey(error)
+      ? 'Cloudflare writes its files with the platform’s R2 credentials, so the platform needs an R2 key that opens every bucket in the account, not only its assets bucket. Ask the platform’s administrator to replace the key: https://void.cloud/guide/platform/installation/credentials#r2-upload-credentials'
+      : error.status === 403
+        ? 'Ask the platform’s administrator to give its runtime token Account → Pipelines → Write.'
+        : 'Each project that uses one takes a stream, a sink and a pipeline, and a Cloudflare account can have 20 of each. If all are in use, ask the platform’s administrator to delete a project that no longer needs one, or to request a higher limit from Cloudflare.';
     throw new Error(
-      `${refused} Each project that uses one takes a stream, a sink and a pipeline, and a Cloudflare account can have 20 of each. If all are in use, ask the platform’s administrator to delete a project that no longer needs one, or to request a higher limit from Cloudflare.`,
+      `This Void platform could not create the project’s pipeline: ${error.message.replace(/\.$/, '')}. ${advice}`,
       { cause: error },
     );
   }
@@ -104,23 +102,33 @@ async function createPipelineObject(
 /** An app sends whatever records it likes, so both ends take any JSON. */
 const RECORD_FORMAT = { type: 'json', unstructured: true };
 
-export async function pipelineStreamExists(
+/** Whether Cloudflare still has the three parts as the project's row describes them. */
+export async function isPipelineComplete(
   { accountId, apiToken }: CloudflareAccount,
   project: string,
+  { stream, bucket }: Resource['metadata'],
 ): Promise<boolean> {
   const api = platformCloudflareApi(apiToken);
-  return (await findPipelineObject(api, accountId, project, 'streams')) !== undefined;
+  const [streams, sinks, pipelines] = await Promise.all(
+    (['streams', 'sinks', 'pipelines'] as const).map((kind) =>
+      findPipelineObject(api, accountId, project, kind),
+    ),
+  );
+  return streams?.id === stream && sinks?.config?.bucket === bucket && pipelines !== undefined;
 }
 
-export function createPipelineStream(
+export async function ensurePipelineStream(
   { accountId, apiToken }: CloudflareAccount,
   project: string,
 ): Promise<void> {
-  return createPipelineObject(platformCloudflareApi(apiToken), accountId, project, 'streams', {
-    format: RECORD_FORMAT,
-    http: { enabled: false, authentication: false },
-    worker_binding: { enabled: true },
-  });
+  const api = platformCloudflareApi(apiToken);
+  if (!(await findPipelineObject(api, accountId, project, 'streams'))) {
+    await createPipelineObject(api, accountId, project, 'streams', {
+      format: RECORD_FORMAT,
+      http: { enabled: false, authentication: false },
+      worker_binding: { enabled: true },
+    });
+  }
 }
 
 /**

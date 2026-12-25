@@ -25,7 +25,7 @@ import {
   getQueueByName,
   setD1ReadReplication,
 } from './cloudflare-api.ts';
-import { createPipelineStream, finishProjectPipeline, pipelineStreamExists } from './pipelines.ts';
+import { ensurePipelineStream, finishProjectPipeline, isPipelineComplete } from './pipelines.ts';
 import type { PipelineStorage } from './pipelines.ts';
 import type { WorkerBinding } from './provision.ts';
 
@@ -281,11 +281,9 @@ export const RESERVED_RESOURCE_DRIVERS: ReservedResourceDriverTable = {
     rowName: () => 'pipeline',
     cloudflareName: (projectId) => projectId,
     inspect: async (account, row) =>
-      row.metadata.ready === true || (await pipelineStreamExists(account, row.cf_id))
-        ? nothingToFinish
-        : undefined,
+      (await isPipelineComplete(account, row.cf_id, row.metadata)) ? nothingToFinish : undefined,
     async create(account, project) {
-      await createPipelineStream(account, project);
+      await ensurePipelineStream(account, project);
       return nothingToFinish;
     },
     createParts(provisioning, project) {

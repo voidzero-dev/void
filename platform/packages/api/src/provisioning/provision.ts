@@ -10,6 +10,7 @@ import { ACCESS_IDENTITY_DISPATCH_STRIPS } from '@void/edge/void-header-strip';
 import { eq } from 'drizzle-orm';
 import { getProjectResources, createResource } from '../db.ts';
 import type { Db } from '../db.ts';
+import { assertDeploymentCanProceed } from '../deploy/guards.ts';
 import { projects, resources } from '../schema.ts';
 import type { DeployManifest, Resource } from '../types.ts';
 import { ensureHyperdriveCachingDisabled } from './cloudflare-api.ts';
@@ -77,8 +78,8 @@ export async function provisionBindings(
     projectSlug: string;
     /** Token the Worker presents to the proxy. Framework reads it as `__VOID_PROXY_TOKEN`. */
     proxyToken: string;
-    /** Immutable deployment identity for signed inbound email receipts. */
-    deploymentId?: string;
+    /** The running deployment. Signed inbound email receipts carry it too. */
+    deploymentId: string;
     /**
      * Platform mail domain for this environment (`EMAIL_SENDER_DOMAIN` on
      * the api worker — `mail.void.cloud` in production,
@@ -137,7 +138,9 @@ export async function provisionBindings(
   ): Promise<WorkerBinding> => {
     const driver = RESERVED_RESOURCE_DRIVERS[kind];
     const key = `${kind}:${driver.rowName(resource)}`;
-    const row = reserved.get(key) ?? ensureReservedResource(db, withStorage, saved, kind, resource);
+    const row =
+      reserved.get(key) ??
+      ensureReservedResource(db, platform.deploymentId, withStorage, saved, kind, resource);
     reserved.set(key, row);
     return driver.binding(await row, resource);
   };
@@ -216,9 +219,6 @@ export async function provisionBindings(
     { type: 'plain_text', name: '__VOID_PROJECT_SLUG', text: platform.projectSlug },
   );
   if (manifest.emailProtocolVersion === 1) {
-    if (!platform.deploymentId) {
-      throw new Error('email delivery requires a deployment identity');
-    }
     bindings.push({
       type: 'plain_text',
       name: '__VOID_EMAIL_DEPLOYMENT_ID',
@@ -281,7 +281,7 @@ export async function provisionBindings(
 
 type SavedReservedResource = Readonly<{
   row: Resource;
-  /** Undefined when an earlier deploy saved the row but never created the object. */
+  /** Undefined when Cloudflare lacks the object, or a part of it. */
   finish: FinishReservedResource | undefined;
 }>;
 
@@ -315,6 +315,7 @@ async function inspectReservedResources(
  */
 async function ensureReservedResource<Kind extends ReservedResourceKind>(
   db: Db,
+  deploymentId: string,
   provisioning: ResourceProvisioning,
   saved: ReadonlyArray<SavedReservedResource>,
   kind: Kind,
@@ -335,35 +336,23 @@ async function ensureReservedResource<Kind extends ReservedResourceKind>(
       rowName,
     ));
 
-  // Deploys that never went live left the pipeline with other storage. It has to be finished again.
-  if (row.metadata.ready === true && row.metadata.bucket !== provisioning.pipelineStorage?.bucket) {
-    [row] = await db
-      .update(resources)
-      .set({ metadata: {} })
-      .where(eq(resources.id, row.id))
-      .returning();
-  }
-  if (row.metadata.ready !== true) {
+  // A saved resource can lack a part that someone deleted, and a deploy that never went live can have
+  // left the pipeline with other storage.
+  if (
+    row.metadata.ready !== true ||
+    !finish ||
+    row.metadata.bucket !== provisioning.pipelineStorage?.bucket
+  ) {
     // Serialize the first create with project deletion. A lost commit leaves either a ready
     // row or a reservation that the next deploy inspects before trying to create again.
     const refusal = await db.transaction(async (tx) => {
-      const [project] = await tx
-        .select({ status: projects.status })
+      // Admitting another deploy waits for this lock, so this one stays the project's only deploy.
+      await tx
+        .select({ id: projects.id })
         .from(projects)
         .where(eq(projects.id, projectId))
         .for('share');
-      if (project?.status !== 'active') {
-        throw new Error('Deployment canceled.');
-      }
-      // This deploy may have lost its lease, and a newer one may have finished the resource.
-      const [current] = await tx
-        .select({ metadata: resources.metadata })
-        .from(resources)
-        .where(eq(resources.id, row.id))
-        .for('update');
-      if (JSON.stringify(current?.metadata) !== JSON.stringify(row.metadata)) {
-        throw new Error('Another deployment changed this project’s resources. Deploy again.');
-      }
+      await assertDeploymentCanProceed(tx, deploymentId, projectId);
       if (!finish) {
         try {
           finish = await driver.create(provisioning, row.cf_id, resource);
