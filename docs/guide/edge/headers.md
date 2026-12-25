@@ -36,7 +36,7 @@ Header rules apply to static assets, SSR pages, and API responses, including has
 
 You can add headers to hashed assets. On a Void platform, a rule can also replace their `Cache-Control` when your app answers first for its files. An app with Pages, SSR, middleware, or routes outside `/api` does. Other apps, such as static sites, get these files from the platform's cache. There, rules cannot replace `Cache-Control`, `Content-Type`, `Content-Encoding`, `Content-Length`, `Content-Range`, `Accept-Ranges`, or `Transfer-Encoding`.
 
-In every app, a rule that gives a hashed asset another `Cache-Control` keeps open tabs from [finding the file after a deploy](./static-assets#void-platform-deployments).
+In every app, a rule that sets another `Cache-Control` for a hashed asset keeps open tabs from [finding the file after a deploy](./static-assets#void-platform-deployments), even if a later rule overrides it.
 
 Header rules do not apply to ISR cache responses.
 

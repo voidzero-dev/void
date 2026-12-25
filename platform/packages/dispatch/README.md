@@ -178,7 +178,9 @@ lookup has its own time budget, so with `DISPATCH_TIMEOUT_MS` the app's fallback
 
 A `GET` for a missing file below `hashedAssetsPrefix` answers `no-store`. An app's own 404 keeps its
 policy: dispatch tells it from a miss by the SDK's mark on a worker-first path, and elsewhere by a
-`Cache-Control` other than the asset layer's default. A failed edge cache lookup counts as a miss.
+`Cache-Control` other than the asset layer's default. Dispatch sets this policy and the one of a pending
+file after the header rules, and removes the headers that a cache in front of it would prefer. A lookup
+of a `recent` entry that fails, or takes longer than half a second, counts as a miss.
 
 Not cached:
 
