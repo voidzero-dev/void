@@ -10,7 +10,12 @@ import type {
   InspectedVectorizeIndex,
   RequiredVectorizeIndex,
 } from '@void/deploy-cloudflare/api';
-import { isRecord, isVectorizeIndexName, vectorizeSettingsProblem } from '@void/deploy-core';
+import {
+  isRecord,
+  isVectorizeIndexName,
+  MAX_PLATFORM_VECTORIZE_INDEX_NAME,
+  vectorizeSettingsProblem,
+} from '@void/deploy-core';
 import type { VectorizeIndexSettings } from '@void/deploy-core';
 import { configuredBindingEntries } from './binding-entries.ts';
 
@@ -32,6 +37,7 @@ export type ConfiguredVectorizeIndex = Readonly<{
  */
 export function configuredVectorizeIndexes(
   config: WranglerSettings,
+  maxNameLength?: number,
 ): ReadonlyArray<ConfiguredVectorizeIndex> {
   const indexes = configuredBindingEntries(config, 'vectorize').map(
     (entry): ConfiguredVectorizeIndex => {
@@ -44,15 +50,15 @@ export function configuredVectorizeIndexes(
       if (INDEX_FIELDS.every((field) => entry[field] === undefined)) {
         return index;
       }
-      if (!isVectorizeIndexName(index.indexName)) {
+      if (!isVectorizeIndexName(index.indexName, maxNameLength)) {
         throw new Error(
-          `deploy: In cloudflare.vectorize in void.config.ts, Cloudflare can’t create an index named "${index.indexName}". Use 2 to 64 lowercase letters, digits, hyphens and underscores, starting with a letter and ending with a letter or digit.`,
+          `deploy: In cloudflare.vectorize in void.config.ts, "${index.indexName}" isn’t a valid \`index_name\`. Use 2 to 64 lowercase letters, digits, hyphens and underscores, or up to ${MAX_PLATFORM_VECTORIZE_INDEX_NAME} on a Void platform. Start with a letter and end with a letter or digit.`,
         );
       }
       const settings = {
         dimensions: entry.dimensions,
         metric: entry.metric,
-        ...(entry.metadata_indexes === undefined
+        ...(entry.metadata_indexes === undefined || isDeepStrictEqual(entry.metadata_indexes, {})
           ? {}
           : { metadataIndexes: entry.metadata_indexes }),
       };

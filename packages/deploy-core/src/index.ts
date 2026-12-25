@@ -38,6 +38,7 @@ export {
 
 export {
   isVectorizeIndexName,
+  MAX_PLATFORM_VECTORIZE_INDEX_NAME,
   MAX_VECTORIZE_METADATA_INDEXES,
   type VectorizeIndexSettings,
   vectorizeSettingsProblem,

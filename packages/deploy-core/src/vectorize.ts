@@ -15,6 +15,9 @@ export type VectorizeIndexSettings = {
   metadataIndexes?: Record<string, (typeof METADATA_TYPES)[number]>;
 };
 
+/** Cloudflare allows 64 characters, and a platform puts the project's ID in front. */
+export const MAX_PLATFORM_VECTORIZE_INDEX_NAME = 46;
+
 /** Whether Cloudflare can create an index with this name. */
 export function isVectorizeIndexName(name: unknown, maxLength = 64): name is string {
   return (

@@ -587,6 +587,54 @@ it('gives every binding of one Vectorize index the same settings', async () => {
   );
 });
 
+it('treats empty `metadata_indexes` like none', async () => {
+  const index = { index_name: 'products', dimensions: 768, metric: 'cosine' };
+  const manifest = await deployedManifest('void', {
+    cloudflare: {
+      vectorize: [
+        { binding: 'PRODUCTS', ...index, metadata_indexes: {} },
+        { binding: 'AGAIN', ...index },
+      ],
+    },
+  } as VoidConfig);
+  const settings = { indexName: 'products', dimensions: 768, metric: 'cosine' };
+  expect(manifest.bindings.vectorize).toEqual([
+    { name: 'PRODUCTS', ...settings },
+    { name: 'AGAIN', ...settings },
+  ]);
+});
+
+it.each(['void', 'framework'] as const)(
+  'limits an index name to 46 characters before it builds a %s app',
+  async (kind) => {
+    const deploy = (length: number, build?: string) =>
+      deployedManifest(
+        kind,
+        {
+          cloudflare: {
+            vectorize: [
+              {
+                binding: 'PRODUCTS',
+                index_name: 'p'.repeat(length),
+                dimensions: 768,
+                metric: 'cosine',
+              },
+            ],
+          },
+          ...(build ? { inference: { build } } : {}),
+        },
+        undefined,
+        build === undefined,
+      );
+    const refused = await deploy(47, buildMarker).catch(String);
+    expect(refused).toContain(`"${'p'.repeat(47)}"`);
+    expect(refused).toContain('46');
+    expect(await pathExists(join(root, 'built'))).toBe(false);
+    expect(upload).not.toHaveBeenCalled();
+    expect(validateManifestShape(await deploy(46))).toBeNull();
+  },
+);
+
 it('names what a Vectorize entry needs before a platform can create its index', async () => {
   const deploy = (entry: object) =>
     deployedManifest(

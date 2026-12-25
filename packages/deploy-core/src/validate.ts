@@ -21,7 +21,11 @@ import {
   unsupportedManifestVersionMessage,
 } from './manifest-version.ts';
 import { isR2LocationHint } from './storage.ts';
-import { isVectorizeIndexName, vectorizeSettingsProblem } from './vectorize.ts';
+import {
+  isVectorizeIndexName,
+  MAX_PLATFORM_VECTORIZE_INDEX_NAME,
+  vectorizeSettingsProblem,
+} from './vectorize.ts';
 import { isWorkflowSettings } from './workflows.ts';
 
 export const MANIFEST_REDIRECT_RULE_STATUSES: ReadonlySet<number> = new Set([
@@ -1026,8 +1030,7 @@ function isVectorizeManifestBinding(value: unknown): value is VectorizeManifestB
     Object.keys(value).every((key) => VECTORIZE_FIELDS.has(key)) &&
     typeof value.name === 'string' &&
     isApplicationBindingName(value.name) &&
-    // The platform puts the project's ID in front.
-    isVectorizeIndexName(value.indexName, 46) &&
+    isVectorizeIndexName(value.indexName, MAX_PLATFORM_VECTORIZE_INDEX_NAME) &&
     vectorizeSettingsProblem({
       dimensions: value.dimensions,
       metric: value.metric,

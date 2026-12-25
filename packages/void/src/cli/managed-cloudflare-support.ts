@@ -4,6 +4,7 @@ import {
   ARTIFACTS_MANIFEST_VERSION,
   BROWSER_MANIFEST_VERSION,
   IMAGES_MANIFEST_VERSION,
+  MAX_PLATFORM_VECTORIZE_INDEX_NAME,
   RATE_LIMITS_MANIFEST_VERSION,
   VECTORIZE_MANIFEST_VERSION,
   WORKER_LOADERS_MANIFEST_VERSION,
@@ -418,16 +419,17 @@ const SUPPORT = {
         'deploy: This Void platform does not enable Vectorize, which `cloudflare.vectorize` in void.config.ts binds. Ask its administrator to run `void platform upgrade --vectorize`, or deploy with `void deploy --platform cloudflare`.',
       manifestVersion: VECTORIZE_MANIFEST_VERSION,
       resolve(config) {
-        const vectorize = configuredVectorizeIndexes(config.cloudflare ?? {}).map(
-          ({ binding, indexName, settings }) => {
-            if (!settings) {
-              throw new Error(
-                `deploy: A Void platform creates the Vectorize index "${indexName}" for your project, so its entry in cloudflare.vectorize in void.config.ts needs \`dimensions\` and \`metric\`.`,
-              );
-            }
-            return { name: binding, indexName, ...settings };
-          },
-        );
+        const vectorize = configuredVectorizeIndexes(
+          config.cloudflare ?? {},
+          MAX_PLATFORM_VECTORIZE_INDEX_NAME,
+        ).map(({ binding, indexName, settings }) => {
+          if (!settings) {
+            throw new Error(
+              `deploy: A Void platform creates the Vectorize index "${indexName}" for your project, so its entry in cloudflare.vectorize in void.config.ts needs \`dimensions\` and \`metric\`.`,
+            );
+          }
+          return { name: binding, indexName, ...settings };
+        });
         return vectorize.length ? { bindings: { vectorize } } : undefined;
       },
     },
