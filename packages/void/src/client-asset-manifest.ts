@@ -26,6 +26,33 @@ export function headerRuleMatcher(patterns: ReadonlyArray<string>): (file: strin
 }
 
 /**
+ * A client manifest without the immutable files that the header rules of its deploy cover. They can
+ * differ from the build's: a build command can replace `_headers`, or a later deploy has other rules.
+ */
+export function dropRuledFiles(
+  source: string,
+  cacheControlPatterns: ReadonlyArray<string>,
+): string {
+  let manifest: unknown;
+  try {
+    manifest = JSON.parse(source);
+  } catch {
+    return source;
+  }
+  if (!isClientManifest(manifest)) {
+    return source;
+  }
+  const hasCacheControlRule = headerRuleMatcher(cacheControlPatterns);
+  let dropped = false;
+  for (const entry of Object.values(manifest)) {
+    const listed = entry.immutableFiles;
+    entry.immutableFiles = listed?.filter((file) => !hasCacheControlRule(file));
+    dropped ||= listed?.length !== entry.immutableFiles?.length;
+  }
+  return dropped ? JSON.stringify(manifest, null, 2) : source;
+}
+
+/**
  * Attach cache provenance to the existing manifest without changing its entry inventory.
  * Returns the stamped immutable files, relative to the client root.
  */

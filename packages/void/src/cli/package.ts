@@ -11,6 +11,7 @@ import type { AppCallGate, StorageConfig, WorkflowDefinition } from '@void/deplo
 import { hash as blake3hash, createHasher } from 'blake3-jit';
 import { extname, join, relative } from 'pathslash';
 import { needsApplicationDatabase } from '../application-features.ts';
+import { dropRuledFiles } from '../client-asset-manifest.ts';
 import type { NotFoundHandling } from '../config.ts';
 import type { InferredBindings } from '../inference/walk.ts';
 import { buildMigrationPlanBundle } from '../migrations/plan.ts';
@@ -257,22 +258,27 @@ function checkWorkerJsAsset(relativePath: string, assetsIgnoreFilePresent: boole
   }
 }
 
+/** The file to read an asset from, or its bytes when they aren't the build's. */
+export type AssetSource = string | Buffer;
+
 /**
  * Collect all files in a directory and hash them for the deploy manifest. Returns the manifest and
- * where each asset path lives on disk, never the bytes: the upload reads only the assets the
- * platform needs, when it sends them, so a large build is not held in memory.
+ * where each asset path lives on disk, not the bytes: the upload reads only the assets the
+ * platform needs, when it sends them, so a large build is not held in memory. Only a client manifest
+ * that lists a file one of `cacheControlPatterns` matches is replaced by a copy without it.
  */
 export async function collectAndHashAssets(
   dir: string,
+  cacheControlPatterns: ReadonlyArray<string>,
   onProgress?: ProgressCallback,
   opts: { ignorePatterns?: Array<string> } = {},
 ): Promise<{
   assetManifest: Record<string, DeployAssetManifestEntry>;
-  /** Asset path (with a leading `/`) to the absolute file path it was hashed from. */
-  assetPaths: Map<string, string>;
+  /** Asset path (with a leading `/`) to the absolute file path or the bytes it was hashed from. */
+  assetPaths: Map<string, AssetSource>;
 }> {
   const assetManifest: Record<string, DeployAssetManifestEntry> = {};
-  const assetPaths = new Map<string, string>();
+  const assetPaths = new Map<string, AssetSource>();
 
   try {
     const { isIgnored, assetsIgnoreFilePresent } = createAssetsIgnoreFunction(
@@ -287,7 +293,20 @@ export async function collectAndHashAssets(
       // `collectAssetFiles` already skipped ignored paths.
       const relativePath = '/' + relative(dir, filePath);
       checkWorkerJsAsset(relativePath, assetsIgnoreFilePresent);
-      const { blake3, md5, size } = hashAssetFile(filePath);
+      let source: AssetSource = filePath;
+      if (relativePath === '/.vite/manifest.json') {
+        const built = readFileSync(filePath, 'utf8');
+        const sent = dropRuledFiles(built, cacheControlPatterns);
+        source = sent === built ? filePath : Buffer.from(sent);
+      }
+      const { blake3, md5, size } =
+        typeof source === 'string'
+          ? hashAssetFile(source)
+          : {
+              blake3: computeAssetHash(source, filePath),
+              md5: createHash('md5').update(source).digest('hex'),
+              size: source.length,
+            };
       assetManifest[relativePath] = {
         blake3,
         md5,
@@ -295,7 +314,7 @@ export async function collectAndHashAssets(
         // Deprecated v1 alias of `blake3` for consumers still reading `entry.hash`.
         hash: blake3,
       };
-      assetPaths.set(relativePath, filePath);
+      assetPaths.set(relativePath, source);
     }
   } catch (err) {
     // Only swallow directory-not-found errors; re-throw everything else

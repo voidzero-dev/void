@@ -1,15 +1,11 @@
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import {
   createDeployArtifact,
   createDeployUploadPayload,
   isWorkerManifestWithFlags,
   validateManifestShape,
 } from '@void/deploy-core';
-import type { ClientManifest } from '@void/edge';
 import type { SpinnerResult } from '@voidzero-dev/vite-plus-prompts';
-import { join } from 'pathslash';
-import { headerRuleMatcher } from '../client-asset-manifest.ts';
 import type { NotFoundHandling, RoutingConfig } from '../config.ts';
 import { uploadNeededAssets } from './asset-upload.ts';
 import { getTokenSource } from './auth.ts';
@@ -36,7 +32,7 @@ import { lintRoutingPhases, mergeRoutingRules } from './headers.ts';
 import { catchInterrupt } from './interrupt.ts';
 import type { CliLogger } from './log-file.ts';
 import { formatCount, formatWait, highlightCommands } from './output.ts';
-import type { AssetManifestEntry } from './package.ts';
+import type { AssetManifestEntry, AssetSource } from './package.ts';
 import type {
   DeployEvent,
   DeployManifest,
@@ -648,7 +644,7 @@ export async function streamDirectR2Deploy({
   manifest: DeployManifest;
   assetManifest: Record<string, AssetManifestEntry>;
   /** Where each asset path lives on disk; the upload reads only the needed ones. */
-  assetPaths: ReadonlyMap<string, string>;
+  assetPaths: ReadonlyMap<string, AssetSource>;
   needed: Array<string>;
   gitMetadata?: GitDeployMetadata;
   /** Whether preflight let the server reuse any stored asset. */
@@ -826,26 +822,6 @@ export function warnUnpublishedRouting(result: StreamDeployResult): void {
       'Routing was not published for this deploy. The project may be unreachable (first deploy) or still serving the previous deploy. Re-run `void deploy` to publish routing.',
     ),
   );
-}
-
-/**
- * Check the immutable files in the client manifest against the rules this deploy sends. A build command
- * can replace `_headers` after Vite listed them.
- */
-export function dropRuledImmutableFiles(
-  clientDir: string,
-  cacheControlPatterns: Array<string>,
-): void {
-  const path = join(clientDir, '.vite/manifest.json');
-  if (cacheControlPatterns.length === 0 || !existsSync(path)) {
-    return;
-  }
-  const hasCacheControlRule = headerRuleMatcher(cacheControlPatterns);
-  const manifest = JSON.parse(readFileSync(path, 'utf8')) as ClientManifest;
-  for (const entry of Object.values(manifest)) {
-    entry.immutableFiles &&= entry.immutableFiles.filter((file) => !hasCacheControlRule(file));
-  }
-  writeFileSync(path, JSON.stringify(manifest, null, 2));
 }
 
 /** Merge `_headers` / `_redirects` in `dir` with `void.config.ts` routing rules, then lint them. */

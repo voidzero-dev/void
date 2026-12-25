@@ -46,7 +46,6 @@ import {
   toManifestSchedulesAndQueues,
 } from './deploy-helpers.ts';
 import {
-  dropRuledImmutableFiles,
   mergeAndLintRoutingRules,
   streamDirectR2Deploy,
   warnUnpublishedRouting,
@@ -222,7 +221,6 @@ export async function runFullDeploy(
   const clientDir = join(distDir, 'client');
   const { headerRules, redirectRules, fallbackRules, cacheControlPatterns } =
     mergeAndLintRoutingRules(clientDir, voidConfig.routing);
-  dropRuledImmutableFiles(clientDir, cacheControlPatterns);
 
   assertDeploySchemaDriftFree(root, dialect);
 
@@ -300,6 +298,7 @@ export async function runFullDeploy(
         headerRules,
         redirectRules,
         fallbackRules,
+        cacheControlPatterns,
         // Rules were already merged above.
         undefined,
         cliLog,
@@ -394,7 +393,11 @@ export async function runFullDeploy(
   // the needed ones from `assetPaths` and checks they still match.
   s.start('Checking for changes...');
   cliLog?.info('preflight_start', { dir: clientDir });
-  const { assetManifest, assetPaths } = await collectAndHashAssets(clientDir, onProgress);
+  const { assetManifest, assetPaths } = await collectAndHashAssets(
+    clientDir,
+    cacheControlPatterns,
+    onProgress,
+  );
   const { needed, skipped } = await client.preflight(config.projectId, assetManifest, true);
   s.clear();
   cliLog?.info('preflight_end', {

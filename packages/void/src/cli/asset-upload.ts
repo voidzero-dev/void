@@ -15,13 +15,13 @@ import type { DirectR2PutItem } from './direct-r2-upload.ts';
 import type { CliLogger } from './log-file.ts';
 import { Buffer } from './node-buffer.ts';
 import { formatCount } from './output.ts';
-import type { AssetManifestEntry } from './package.ts';
+import type { AssetManifestEntry, AssetSource } from './package.ts';
 import type { DeployAssetSegment } from './types.ts';
 
-/** One distinct asset the platform needs, read from `filePath` only when it is sent. */
+/** One distinct asset the platform needs, read from `source` only when it is sent. */
 export type NeededAsset = Readonly<{
   path: string;
-  filePath: string;
+  source: AssetSource;
   blake3: string;
   md5: string;
   size: number;
@@ -56,7 +56,7 @@ export async function uploadNeededAssets(
     needed,
   }: {
     assetManifest: Record<string, AssetManifestEntry>;
-    assetPaths: ReadonlyMap<string, string>;
+    assetPaths: ReadonlyMap<string, AssetSource>;
     needed: ReadonlyArray<string>;
   },
   context: AssetUploadContext,
@@ -77,22 +77,22 @@ export async function uploadNeededAssets(
  */
 function neededAssets(
   assetManifest: Record<string, AssetManifestEntry>,
-  assetPaths: ReadonlyMap<string, string>,
+  assetPaths: ReadonlyMap<string, AssetSource>,
   needed: ReadonlyArray<string>,
 ): Array<NeededAsset> {
   const seen = new Set<string>();
   const assets: Array<NeededAsset> = [];
   for (const path of [...needed].sort(comparePaths)) {
     const entry = assetManifest[path];
-    const filePath = assetPaths.get(path);
-    if (!entry || filePath === undefined) {
+    const source = assetPaths.get(path);
+    if (!entry || source === undefined) {
       throw new Error(`internal: preflight returned ${path} but assetManifest has no entry`);
     }
     if (seen.has(entry.blake3)) {
       continue;
     }
     seen.add(entry.blake3);
-    assets.push({ path, filePath, blake3: entry.blake3, md5: entry.md5, size: entry.size });
+    assets.push({ path, source, blake3: entry.blake3, md5: entry.md5, size: entry.size });
   }
   return assets;
 }
@@ -303,9 +303,13 @@ export async function readAssetFile(
   asset: NeededAsset,
   target: Buffer = Buffer.allocUnsafe(asset.size),
 ): Promise<Buffer> {
+  if (typeof asset.source !== 'string') {
+    asset.source.copy(target);
+    return target;
+  }
   let handle: FileHandle;
   try {
-    handle = await open(asset.filePath, 'r');
+    handle = await open(asset.source, 'r');
   } catch (err) {
     throw (err as NodeJS.ErrnoException).code === 'ENOENT' ? assetChangedError(asset.path) : err;
   }

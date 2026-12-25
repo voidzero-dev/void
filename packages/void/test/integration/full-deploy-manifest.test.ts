@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { copyFile, cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, relative } from 'node:path';
 import spawn from 'cross-spawn';
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
@@ -89,6 +89,8 @@ const { runDeploy } = await import('../../src/cli/deploy.ts');
 const ROOT = join(import.meta.dirname, '..', '..', '..', '..');
 const SOURCE_PLAYGROUND = 'playground/named-layouts';
 const R2_WORKER_UPLOAD_PREFIX = 'https://r2.fixture.test/worker/';
+const R2_ASSET_UPLOAD_PREFIX = 'https://r2.fixture.test/asset/';
+const CLIENT_MANIFEST = '/.vite/manifest.json';
 let playground: IsolatedPlayground;
 let fixture = '';
 let projectJson = '';
@@ -101,6 +103,8 @@ let savedProject: string | undefined;
 type Captured = {
   /** Bodies PUT to R2, keyed by upload URL. */
   workerPuts: Map<string, Buffer>;
+  /** The client manifest that was uploaded, with `uploadsClientManifest`. */
+  clientManifest?: string;
   finalizeBody: {
     workerInput?: Record<string, unknown>;
     manifest?: {
@@ -134,7 +138,10 @@ async function restoreBuiltWorkerAfterTest(): Promise<void> {
 
 function installPlatformMocks(
   role: ProjectRole = 'owner',
-  { originalSources = true }: { originalSources?: boolean } = {},
+  {
+    originalSources = true,
+    uploadsClientManifest = false,
+  }: { originalSources?: boolean; uploadsClientManifest?: boolean } = {},
 ): Captured {
   const captured: Captured = { workerPuts: new Map(), finalizeBody: null };
 
@@ -171,7 +178,28 @@ function installPlatformMocks(
         assetManifest?: Record<string, unknown>;
       };
       const total = Object.keys(body.assetManifest ?? {}).length;
-      return json({ needed: [], total, skipped: total });
+      const needed =
+        uploadsClientManifest && body.assetManifest?.[CLIENT_MANIFEST] ? [CLIENT_MANIFEST] : [];
+      return json({ needed, total, skipped: total - needed.length });
+    }
+
+    if (url.endsWith('/deploy/upload-urls') && method === 'POST') {
+      const { assets } = JSON.parse(reqInit.body as string) as {
+        assets: Array<{ blake3: string }>;
+      };
+      return json({
+        urls: Object.fromEntries(
+          assets.map(({ blake3 }) => [
+            blake3,
+            { url: `${R2_ASSET_UPLOAD_PREFIX}${blake3}`, headers: {} },
+          ]),
+        ),
+      });
+    }
+
+    if (url.startsWith(R2_ASSET_UPLOAD_PREFIX) && method === 'PUT') {
+      captured.clientManifest = Buffer.from(reqInit.body as Uint8Array).toString();
+      return new Response(null, { status: 200 });
     }
 
     if (url.endsWith('/projects/proj_named_layouts_test/prerender-token') && method === 'POST') {
@@ -294,11 +322,16 @@ describe('managed deployment manifests (built Worker)', () => {
   });
 
   /** A Worker-first app with a script and public files, linked to the fake platform. */
-  async function createFilesApp(name: string, files: Record<string, string>): Promise<string> {
+  async function createFilesApp(
+    name: string,
+    files: Record<string, string | null>,
+  ): Promise<string> {
     const root = join(fixture, name);
     onTestFinished(async () => await rm(root, { recursive: true, force: true }));
     const all = {
-      'package.json': JSON.stringify({ name, type: 'module' }),
+      'package.json': JSON.stringify({ name, type: 'module', devDependencies: { vite: '*' } }),
+      'vite.config.ts':
+        "import { voidPlugin } from 'void';\nexport default { plugins: [voidPlugin()] };",
       'index.html': '<!doctype html><script type="module" src="/src/main.js"></script>',
       'src/main.js': 'console.log("main");',
       'routes/hello.ts': 'export const GET = c => c.text("hello");',
@@ -307,11 +340,53 @@ describe('managed deployment manifests (built Worker)', () => {
       ...files,
     };
     for (const [path, content] of Object.entries(all)) {
-      await mkdir(dirname(join(root, path)), { recursive: true });
-      await writeFile(join(root, path), content);
+      if (content !== null) {
+        await mkdir(dirname(join(root, path)), { recursive: true });
+        await writeFile(join(root, path), content);
+      }
     }
     return root;
   }
+
+  /** Whether a client manifest lists the app's script, so that another deployment can find it. */
+  const listsScript = (manifest: string | undefined) =>
+    /"immutableFiles": \[\s*"assets\/index-/.test(manifest ?? '');
+
+  /** The bytes of every file in the build output, by path. */
+  async function readBuild(root: string): Promise<Record<string, string>> {
+    const dist = join(root, 'dist');
+    return Object.fromEntries(
+      await Promise.all(
+        collectFiles(dist).map(async (path) => [path, await readFile(path, 'base64')] as const),
+      ),
+    );
+  }
+
+  /** Deploys, and returns the client manifest that the platform got. */
+  async function deployClientManifest(root: string, skipBuild = false): Promise<string> {
+    const captured = installPlatformMocks('owner', { uploadsClientManifest: true });
+    await runDeploy(root, { platform: 'void', skipBuild });
+    return captured.clientManifest!;
+  }
+
+  /** Prepares an artifact, and returns its client manifest after checking its entry. */
+  async function prepareClientManifest(root: string): Promise<string> {
+    const { artifact, assets } = await prepareDeployArtifact(root);
+    const bytes = Buffer.from(assets[CLIENT_MANIFEST], 'base64');
+    expect(artifact.assetManifest[CLIENT_MANIFEST]).toMatchObject({
+      md5: createHash('md5').update(bytes).digest('hex'),
+      size: bytes.length,
+    });
+    return bytes.toString();
+  }
+
+  const appConfig = (headers: string, inference = '') => `export default {
+  inference: { ${inference}build: 'vp build' },
+  routing: { headers: { ${headers} } },
+};`;
+  const NO_STORE = "'/assets/*.js': ['Cache-Control: no-store']";
+  /** Without a route, the build has no Worker and deploys as static files. */
+  const NO_WORKER = { 'routes/hello.ts': null };
 
   it.each([
     {
@@ -319,38 +394,84 @@ describe('managed deployment manifests (built Worker)', () => {
       headers: `'/assets/*': ['Cache-Control: public, max-age=31536000, immutable'],
       '/*': ['X-Frame-Options: DENY', 'X-Content-Type-Options: nosniff'],
       '/*.html': ['Cache-Control: no-cache'],`,
-      build: 'vp build',
       immutable: true,
     },
     {
       rules: 'another rule before the default',
       headers: `'/*': ['Cache-Control: no-cache'],
       '/assets/*': ['Cache-Control: public, max-age=31536000, immutable'],`,
-      build: 'vp build',
-      immutable: false,
-    },
-    {
-      rules: 'a _headers file that the build command replaces',
-      headers: '',
-      build: 'vp build && node replace-headers.mjs',
       immutable: false,
     },
   ])('lists a file as immutable only if no rule differs, with $rules', async (rules) => {
-    const root = await createFilesApp('ruled-app', {
-      'vite.config.ts':
-        "import { voidPlugin } from 'void';\nexport default { plugins: [voidPlugin()] };",
+    const root = await createFilesApp('ruled-app', { 'void.config.ts': appConfig(rules.headers) });
+    expect(listsScript(await deployClientManifest(root))).toBe(rules.immutable);
+  });
+
+  it.each([
+    { app: 'a Worker app', inference: '', files: {} },
+    { app: 'a detected SPA', inference: '', files: NO_WORKER },
+    { app: 'a static site', inference: "appType: 'static', ", files: NO_WORKER },
+  ])('checks $app against rules that a build command replaced', async ({ inference, files }) => {
+    const root = await createFilesApp('replaced-rules-app', {
+      ...files,
+      'public/_headers': '/assets/*\n  Cache-Control: public, max-age=31536000, immutable\n',
       'void.config.ts': `export default {
-  inference: { build: '${rules.build}' },
-  routing: { notFound: 'none', headers: { ${rules.headers} } },
+  inference: { ${inference}build: 'vp build && node replace-headers.mjs' },
 };`,
       'replace-headers.mjs':
         "import { writeFileSync } from 'node:fs';\nwriteFileSync('dist/client/_headers', '/assets/*.js\\n  Cache-Control: no-store\\n');",
     });
-    installPlatformMocks();
-    await runDeploy(root, { platform: 'void' });
-    // Only a file listed here can be found in another deployment.
-    const manifest = await readFile(join(root, 'dist/client/.vite/manifest.json'), 'utf8');
-    expect(/"immutableFiles": \[\s*"assets\/index-/.test(manifest)).toBe(rules.immutable);
+    expect(listsScript(await deployClientManifest(root))).toBe(false);
+    // The build output stays what the build wrote.
+    const build = await readBuild(root);
+    const built = await readFile(join(root, 'dist/client', CLIENT_MANIFEST), 'utf8');
+    expect(listsScript(built)).toBe(true);
+    expect(listsScript(await deployClientManifest(root, true))).toBe(false);
+    expect(listsScript(await prepareClientManifest(root))).toBe(false);
+    expect(await readBuild(root)).toEqual(build);
+  });
+
+  it.each([
+    { app: 'a Worker app', files: {} },
+    { app: 'an SPA', files: NO_WORKER },
+  ])('deploys one build of $app with different rules', async ({ files }) => {
+    const root = await createFilesApp('one-build-app', {
+      ...files,
+      'void.config.ts': appConfig(''),
+    });
+    const first = await deployClientManifest(root);
+    expect(listsScript(first)).toBe(true);
+    const build = await readBuild(root);
+    for (const send of [
+      async () => await deployClientManifest(root, true),
+      async () => await prepareClientManifest(root),
+    ]) {
+      await writeFile(join(root, 'void.config.ts'), appConfig(NO_STORE));
+      expect(listsScript(await send())).toBe(false);
+      await writeFile(join(root, 'void.config.ts'), appConfig(''));
+      expect(await send()).toBe(first);
+    }
+    expect(await readBuild(root)).toEqual(build);
+  });
+
+  it('deploys a read-only build, and one whose client manifest is broken', async () => {
+    const root = await createFilesApp('odd-build-app', { 'void.config.ts': appConfig('') });
+    await deployClientManifest(root);
+    await writeFile(join(root, 'void.config.ts'), appConfig(NO_STORE));
+    const path = join(root, 'dist/client', CLIENT_MANIFEST);
+    await chmod(path, 0o444);
+    await chmod(dirname(path), 0o555);
+    try {
+      expect(listsScript(await deployClientManifest(root, true))).toBe(false);
+      expect(listsScript(await prepareClientManifest(root))).toBe(false);
+    } finally {
+      await chmod(dirname(path), 0o755);
+      await chmod(path, 0o644);
+    }
+    for (const broken of ['{ nope', '', 'null', '[]', '{"a":{"immutableFiles":"assets/a.js"}}']) {
+      await writeFile(path, broken);
+      expect(await prepareClientManifest(root)).toBe(broken);
+    }
   });
 
   it('marks a missing asset of an SPA with server routes, and changes nothing else', async () => {

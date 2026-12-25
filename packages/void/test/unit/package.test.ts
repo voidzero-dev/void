@@ -500,7 +500,7 @@ describe('collectAndHashAssets', () => {
     await writeFile(join(TMP, 'index.html'), '<html>hello</html>');
     await writeFile(join(TMP, 'assets', 'app.js'), "console.log('hi')");
 
-    const { assetManifest, assetPaths } = await collectAndHashAssets(TMP);
+    const { assetManifest, assetPaths } = await collectAndHashAssets(TMP, []);
 
     expect(Object.keys(assetManifest).sort()).toEqual(['/assets/app.js', '/index.html']);
     expect(assetManifest['/index.html'].hash).toHaveLength(32);
@@ -529,7 +529,7 @@ describe('collectAndHashAssets', () => {
   it('emits { blake3, md5, size, hash } per entry', async () => {
     await writeFile(join(TMP, 'a.js'), 'hello\n');
 
-    const { assetManifest } = await collectAndHashAssets(TMP);
+    const { assetManifest } = await collectAndHashAssets(TMP, []);
 
     expect(assetManifest['/a.js']).toEqual({
       blake3: 'dc6c72af24e164d6188743458a7da473',
@@ -546,7 +546,7 @@ describe('collectAndHashAssets', () => {
   });
 
   it('returns empty manifest for missing directory', async () => {
-    const { assetManifest, assetPaths } = await collectAndHashAssets(join(TMP, 'nonexistent'));
+    const { assetManifest, assetPaths } = await collectAndHashAssets(join(TMP, 'nonexistent'), []);
 
     expect(Object.keys(assetManifest)).toHaveLength(0);
     expect(assetPaths.size).toBe(0);
@@ -558,7 +558,7 @@ describe('collectAndHashAssets', () => {
     await writeFile(join(TMP, '_redirects'), '/old /new 301');
     await writeFile(join(TMP, '.assetsignore'), '');
 
-    const { assetManifest, assetPaths } = await collectAndHashAssets(TMP);
+    const { assetManifest, assetPaths } = await collectAndHashAssets(TMP, []);
 
     expect(Object.keys(assetManifest)).toEqual(['/index.html']);
     expect(assetPaths.size).toBe(1);
@@ -570,7 +570,7 @@ describe('collectAndHashAssets', () => {
     await writeFile(join(TMP, '.DS_Store'), 'metadata');
     await writeFile(join(TMP, 'assets', '.DS_Store'), 'metadata');
 
-    const { assetManifest, assetPaths } = await collectAndHashAssets(TMP);
+    const { assetManifest, assetPaths } = await collectAndHashAssets(TMP, []);
 
     expect(Object.keys(assetManifest)).toEqual(['/index.html']);
     expect(assetPaths.size).toBe(1);
@@ -583,7 +583,7 @@ describe('collectAndHashAssets', () => {
     await writeFile(join(TMP, '.env.production.local'), 'PROD_SECRET=should-not-be-public');
     await writeFile(join(TMP, 'nested', '.env'), 'NESTED_SECRET=should-not-be-public');
 
-    const { assetManifest, assetPaths } = await collectAndHashAssets(TMP);
+    const { assetManifest, assetPaths } = await collectAndHashAssets(TMP, []);
 
     expect(Object.keys(assetManifest)).toEqual(['/index.html']);
     expect(assetPaths.size).toBe(1);
@@ -596,7 +596,7 @@ describe('collectAndHashAssets', () => {
     await writeFile(join(TMP, 'secret', 'key.pem'), 'secret');
     await writeFile(join(TMP, '.assetsignore'), '*.txt\nsecret/');
 
-    const { assetManifest } = await collectAndHashAssets(TMP);
+    const { assetManifest } = await collectAndHashAssets(TMP, []);
 
     expect(Object.keys(assetManifest)).toEqual(['/index.html']);
   });
@@ -608,7 +608,7 @@ describe('_worker.js safety guard (collectAndHashAssets)', () => {
     await writeFile(join(import.meta.dirname, 'outside-secret.txt'), 'secret');
     await symlink('../outside-secret.txt', join(TMP, 'linked-secret.txt'));
 
-    await expect(collectAndHashAssets(TMP)).rejects.toThrow(
+    await expect(collectAndHashAssets(TMP, [])).rejects.toThrow(
       'deploy: Refusing to upload symlink as an asset',
     );
   });
@@ -619,7 +619,7 @@ describe('_worker.js safety guard (collectAndHashAssets)', () => {
     await symlink('../outside-secret.txt', join(TMP, 'linked-secret.txt'));
     await writeFile(join(TMP, '.assetsignore'), 'linked-secret.txt');
 
-    const { assetManifest, assetPaths } = await collectAndHashAssets(TMP);
+    const { assetManifest, assetPaths } = await collectAndHashAssets(TMP, []);
 
     expect(Object.keys(assetManifest)).toEqual(['/index.html']);
     expect(assetPaths.size).toBe(1);
@@ -630,7 +630,7 @@ describe('_worker.js safety guard (collectAndHashAssets)', () => {
     await writeFile(join(import.meta.dirname, 'outside-secret.txt'), 'secret');
     await symlink('../outside-secret.txt', join(TMP, 'linked-secret.txt'));
 
-    const { assetManifest, assetPaths } = await collectAndHashAssets(TMP, undefined, {
+    const { assetManifest, assetPaths } = await collectAndHashAssets(TMP, [], undefined, {
       ignorePatterns: ['/linked-secret.txt'],
     });
 
@@ -642,7 +642,7 @@ describe('_worker.js safety guard (collectAndHashAssets)', () => {
     await writeFile(join(TMP, 'index.html'), '<html></html>');
     await writeFile(join(TMP, '_worker.js'), 'export default {}');
 
-    await expect(collectAndHashAssets(TMP)).rejects.toThrow(
+    await expect(collectAndHashAssets(TMP, [])).rejects.toThrow(
       'deploy: Refusing to upload _worker.js file as an asset',
     );
   });
@@ -652,7 +652,7 @@ describe('_worker.js safety guard (collectAndHashAssets)', () => {
     await writeFile(join(TMP, 'index.html'), '<html></html>');
     await writeFile(join(TMP, '_worker.js', 'index.js'), 'export default {}');
 
-    await expect(collectAndHashAssets(TMP)).rejects.toThrow(
+    await expect(collectAndHashAssets(TMP, [])).rejects.toThrow(
       'deploy: Refusing to upload _worker.js directory as an asset',
     );
   });
@@ -662,7 +662,7 @@ describe('_worker.js safety guard (collectAndHashAssets)', () => {
     await writeFile(join(TMP, '_worker.js'), 'export default {}');
     await writeFile(join(TMP, '.assetsignore'), '');
 
-    const { assetManifest } = await collectAndHashAssets(TMP);
+    const { assetManifest } = await collectAndHashAssets(TMP, []);
     // _worker.js is included because .assetsignore doesn't exclude it
     expect(Object.keys(assetManifest).sort()).toEqual(['/_worker.js', '/index.html']);
   });
@@ -672,7 +672,7 @@ describe('_worker.js safety guard (collectAndHashAssets)', () => {
     await writeFile(join(TMP, '_worker.js'), 'export default {}');
     await writeFile(join(TMP, '.assetsignore'), '_worker.js');
 
-    const { assetManifest } = await collectAndHashAssets(TMP);
+    const { assetManifest } = await collectAndHashAssets(TMP, []);
     expect(Object.keys(assetManifest)).toEqual(['/index.html']);
   });
 
@@ -681,7 +681,7 @@ describe('_worker.js safety guard (collectAndHashAssets)', () => {
     await writeFile(join(TMP, '_worker.js'), 'export default {}');
     await writeFile(join(TMP, '_routes.json'), '{}');
 
-    const { assetManifest } = await collectAndHashAssets(TMP, undefined, {
+    const { assetManifest } = await collectAndHashAssets(TMP, [], undefined, {
       ignorePatterns: ['/_worker.js', '/_routes.json'],
     });
 

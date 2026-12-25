@@ -73,6 +73,7 @@ export async function runStaticDeploy(
   headerRules?: Array<HeaderRule>,
   redirectRules?: Array<DevRedirectRule>,
   fallbackRules?: Array<DevRedirectRule>,
+  cacheControlPatterns: Array<string> = [],
   routing?: RoutingConfig,
   cliLog?: CliLogger,
   assertCloudflareBindingsProvided?: (manifest: DeployManifest) => void,
@@ -132,6 +133,7 @@ export async function runStaticDeploy(
     headerRules = merged.headerRules;
     redirectRules = merged.redirectRules;
     fallbackRules = merged.fallbackRules;
+    cacheControlPatterns = merged.cacheControlPatterns;
   }
 
   const s = withDeployEstimate(createSpinner(), progress);
@@ -141,7 +143,11 @@ export async function runStaticDeploy(
   // the needed ones from `assetPaths` and checks they still match.
   s.start('Checking for changes...');
   cliLog?.info('preflight_start', { dir: preset.outputDir });
-  const { assetManifest, assetPaths } = await collectAndHashAssets(preset.outputDir, onProgress);
+  const { assetManifest, assetPaths } = await collectAndHashAssets(
+    preset.outputDir,
+    cacheControlPatterns,
+    onProgress,
+  );
   const { needed, skipped } = await client.preflight(config.projectId, assetManifest);
   s.clear();
   cliLog?.info('preflight_end', {
