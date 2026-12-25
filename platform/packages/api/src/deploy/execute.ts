@@ -1308,6 +1308,8 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
           if (replayProtectedDeployment) {
             let replayError: unknown;
             try {
+              // Repair a missing asset index before anything points at it.
+              await assertPersistedDeploymentServingAssetsExist(context.env, protectedDeployment);
               // The cutover can have died before it changed routing, so this may be the first switch.
               await announceAssetCutover(tx, context.env, projectId, protectedDeployment.id);
               await replayDeploymentCutover(
@@ -1318,7 +1320,6 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
                 undefined,
                 { verifyHosts: true },
               );
-              await assertPersistedDeploymentServingAssetsExist(context.env, protectedDeployment);
               await context.env.ROUTING.put(
                 cutoverReadyKey(protectedDeployment.id),
                 JSON.stringify(recoveryMarker),

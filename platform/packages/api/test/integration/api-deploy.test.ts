@@ -20,6 +20,7 @@ import {
   afterEach,
   vi,
 } from 'vite-plus/test';
+import type { Env as DispatchEnv } from '../../../dispatch/src/env.ts';
 import { readDeploymentAssetIndex } from '../../src/asset-segments/deployment-index.ts';
 import { computeAssetHash } from '../../src/assets.ts';
 import { readBudget } from '../../src/cloudflare-read-budget.ts';
@@ -964,7 +965,11 @@ describe('POST /projects/:id/deploy', () => {
         const assets = { 'index.html': `<html>${version}</html>`, ...files };
         const response = await app.fetch(
           backend === 'static'
-            ? await buildStaticDeployRequest(env, project.id, user.jwt, { type: 'static', assets })
+            ? await buildStaticDeployRequest(env, project.id, user.jwt, {
+                type: 'static',
+                assets,
+                hashedAssetsPrefix: 'assets',
+              })
             : await buildDeployRequest(env, project.id, user.jwt, { assets }),
           env,
         );
@@ -1367,6 +1372,85 @@ describe('POST /projects/:id/deploy', () => {
       expect(await history()).toEqual(newest);
     },
   );
+
+  it('repairs a missing asset index before a recovered cutover is announced', async () => {
+    const { project, deploy, history, abandonCutover } =
+      await createDeployedProject('recovered-index');
+    const build = (name: string) => ({
+      [`assets/${name}.js`]: `export default '${name}';`,
+      '.vite/manifest.json': JSON.stringify({
+        'main.js': { file: `assets/${name}.js`, immutableFiles: [`assets/${name}.js`] },
+      }),
+    });
+    const a = await deploy('a', build('main-aaaa1111'));
+    const routingOfA = (await env.ROUTING.get(project.slug))!;
+    const b = await deploy('b', build('main-bbbb2222'));
+    await abandonCutover(b, a, routingOfA);
+    await env.ROUTING.delete(`manifest:${b}`);
+
+    // One location, where KV keeps answering what it read first, also that a key is missing.
+    const seen = new Map<string, Promise<unknown>>();
+    const { default: dispatch } = (await import(
+      new URL('../../../dispatch/src/index.ts', import.meta.url).href
+    )) as {
+      default: {
+        fetch(request: Request, env: DispatchEnv, ctx: ExecutionContext): Promise<Response>;
+      };
+    };
+    vi.stubGlobal('caches', {
+      default: { match: async () => undefined, put: async () => undefined },
+    });
+    // Usage metering isn't set up here.
+    const ignoreRejection = (task: Promise<unknown>) => void task.catch(() => {});
+    const visit = async (path: string) => {
+      const response = await dispatch.fetch(
+        new Request(`https://${project.slug}.void.app${path}`),
+        {
+          ...env,
+          ROUTING: {
+            get: async (key: string) => {
+              if (!seen.has(key)) {
+                seen.set(key, env.ROUTING.get(key));
+              }
+              return await seen.get(key);
+            },
+          },
+          BASE_HOSTNAME: 'void.app',
+          ANALYTICS: { writeDataPoint: vi.fn() },
+          LOGS: { writeDataPoint: vi.fn() },
+          USAGE_QUEUE: { send: vi.fn(async () => undefined) },
+        } as unknown as DispatchEnv,
+        {
+          waitUntil: ignoreRejection,
+          passThroughOnException: vi.fn(),
+        } as unknown as ExecutionContext,
+      );
+      return { status: response.status, body: await response.text() };
+    };
+
+    const put = env.STATIC_ASSETS_R2.put.bind(env.STATIC_ASSETS_R2);
+    let announced: Awaited<ReturnType<typeof history>> | undefined;
+    vi.spyOn(env.STATIC_ASSETS_R2, 'put').mockImplementation((async (
+      key: string,
+      value: string,
+      options?: R2PutOptions,
+    ) => {
+      const written = await put(key, value, options);
+      if (key.startsWith('recent-deployments/') && !announced) {
+        announced = await history();
+        // Any file that A doesn't have makes dispatch look at the announced deployment.
+        expect((await visit('/assets/other-cccc3333.js')).status).toBe(404);
+      }
+      return written;
+    }) as typeof env.STATIC_ASSETS_R2.put);
+    await deploy('c');
+    expect(announced).toMatchObject({ pending: b });
+    expect((await getDeployment(env.db, b))?.status).toBe('live');
+    expect(await visit('/assets/main-bbbb2222.js')).toEqual({
+      status: 200,
+      body: "export default 'main-bbbb2222';",
+    });
+  });
 
   it('announces and commits within the second R2 allows one write to a key', async () => {
     const { deploy, history } = await createDeployedProject('fast-deploy');
@@ -5435,6 +5519,7 @@ async function buildStaticDeployRequest(
   opts: {
     type: 'spa' | 'static';
     assets?: Record<string, string | Uint8Array>;
+    hashedAssetsPrefix?: string;
   },
 ): Promise<Request> {
   const assetConfig =
@@ -5446,6 +5531,7 @@ async function buildStaticDeployRequest(
     type: opts.type,
     bindings: {},
     assetConfig,
+    hashedAssetsPrefix: opts.hashedAssetsPrefix,
   };
   return await buildDeployRequest(env, projectId, jwt, {
     manifest,
