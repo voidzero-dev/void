@@ -17,6 +17,7 @@ import {
   manifestDurableObjectClasses,
   queueDurableObjectDeletion,
 } from './durable-objects.ts';
+import type { DurableObjectDeletionOutcome } from './durable-objects.ts';
 
 type DurableObjectClassStatus = Readonly<{
   className: string;
@@ -43,41 +44,50 @@ async function classResources(db: Db, projectId: string): Promise<Array<Resource
   return (await getProjectResources(db, projectId)).filter(({ type }) => type === 'durable-object');
 }
 
+/** The names of the classes a deployment binds to their lasting storage, each once. */
+const boundClassNames = sql`(SELECT DISTINCT binding->>'className'
+  FROM jsonb_array_elements(${deployments.manifest}::jsonb->'durableObjects'->'bindings') AS binding)`;
+
+/** The deployments a project could roll back to. */
+function rollbackTargets(project: Project): SQL {
+  return sql`${deployments.project_id} = ${project.id}
+    AND ${deployments.retained}
+    AND ${deployments.id} IS DISTINCT FROM ${project.active_deployment_id}::text`;
+}
+
+/** The deployments a project could roll back to that need a class's lasting storage. */
+function boundRollbackDeployments(project: Project, className: string): SQL {
+  return sql`${rollbackTargets(project)} AND ${className} IN ${boundClassNames}`;
+}
+
 /** The Durable Object classes a project stores, those the live deployment uses first. */
 export async function listDurableObjectClasses(
   db: Db,
   project: Project,
 ): Promise<{ limit: number; classes: Array<DurableObjectClassStatus> }> {
-  const className = sql<string>`binding->>'className'`;
-  const [hosts, live, deployed] = await Promise.all([
+  const [hosts, live, history] = await Promise.all([
     classResources(db, project.id),
     liveClasses(db, project),
     // Group in the database: a project can have thousands of deployments.
     db
       .select({
-        className,
-        lastDeployedAt: sql<string>`max(${deployments.deployed_at})`,
-        rollbackTargets: sql<number>`(count(*) FILTER (WHERE ${deployments.retained}
-          AND ${deployments.id} IS DISTINCT FROM ${project.active_deployment_id}::text))::integer`,
+        className: sql<string>`bound.name`,
+        lastDeployedAt: sql<string | null>`max(${deployments.deployed_at})`,
+        rollbackTargets: sql<number>`(count(*) FILTER (WHERE ${rollbackTargets(project)}))::integer`,
       })
       .from(deployments)
-      .innerJoin(
-        sql`jsonb_array_elements(${deployments.manifest}::jsonb->'durableObjects'->'bindings') AS binding`,
-        sql`true`,
-      )
-      .where(
-        and(eq(deployments.project_id, project.id), sql`${deployments.deployed_at} IS NOT NULL`),
-      )
-      .groupBy(className),
+      .innerJoin(sql`LATERAL ${boundClassNames} AS bound(name)`, sql`true`)
+      .where(eq(deployments.project_id, project.id))
+      .groupBy(sql`bound.name`),
   ]);
-  const history = new Map(deployed.map((row) => [row.className, row]));
+  const byClass = new Map(history.map((row) => [row.className, row]));
   const classes = hosts
     .filter(isCreatedDurableObjectClass)
     .map(({ binding_name: name }): DurableObjectClassStatus => ({
       className: name,
       inUse: live.has(name),
-      lastDeployedAt: history.get(name)?.lastDeployedAt ?? null,
-      rollbackTargets: history.get(name)?.rollbackTargets ?? 0,
+      lastDeployedAt: byClass.get(name)?.lastDeployedAt ?? null,
+      rollbackTargets: byClass.get(name)?.rollbackTargets ?? 0,
     }));
   classes.sort(
     (a, b) => Number(b.inUse) - Number(a.inUse) || a.className.localeCompare(b.className),
@@ -92,22 +102,16 @@ export type AuthorizedClassDeletion = Readonly<{
   storageId: string | null;
   /** Older deployments bound to the storage, newest first. They can't be rolled back to after it. */
   rollbackDeployments: ReadonlyArray<Readonly<{ id: string; deployedAt: string | null }>>;
-  /** Identifies all of the above. A delete must send the one its caller reviewed. */
+  /**
+   * Identifies all of the above, and that the class has not been live since. A delete must send
+   * the one its caller reviewed.
+   */
   confirmation: string;
 }>;
 
 export type ClassDeletionRefusal =
   | Readonly<{ refused: 'missing' | 'in-use' }>
   | Readonly<{ refused: 'workflow-running'; deploymentId: string }>;
-
-/** The deployments a project could roll back to that are bound to a class's lasting storage. */
-function boundRollbackDeployments(project: Project, className: string): SQL {
-  const bindings = JSON.stringify([{ className }]);
-  return sql`${deployments.project_id} = ${project.id}
-    AND ${deployments.retained}
-    AND ${deployments.id} IS DISTINCT FROM ${project.active_deployment_id}::text
-    AND ${deployments.manifest}::jsonb->'durableObjects'->'bindings' @> ${bindings}::jsonb`;
-}
 
 /**
  * Decide whether a class may be deleted, and what that removes. Reviewing and deleting both call
@@ -155,12 +159,19 @@ export async function authorizeClassDeletion(
   const storageId = isCreatedDurableObjectClass(resource)
     ? (resource.metadata.namespaceId as string)
     : null;
+  // PostgreSQL's version of the class's row. The platform updates the row whenever the class
+  // starts or stops running a deployment, so a class that was live since the review, and may have
+  // saved more, has another version.
+  const [{ version }] = await tx
+    .select({ version: sql<string>`${resources}.xmin::text` })
+    .from(resources)
+    .where(eq(resources.id, resource.id));
   const ids = rollbackDeployments.map(({ id }) => id);
   return {
     resource,
     storageId,
     rollbackDeployments,
-    confirmation: await sha256Hex(JSON.stringify([resource.id, storageId, ...ids.sort()])),
+    confirmation: await sha256Hex(JSON.stringify([resource.id, storageId, version, ...ids.sort()])),
   };
 }
 
@@ -177,7 +188,7 @@ export async function recordClassDeletion(
   project: Project,
   { resource, rollbackDeployments }: AuthorizedClassDeletion,
   actor: ProjectAuditActor,
-): Promise<void> {
+): Promise<{ remaining: number }> {
   const className = resource.binding_name;
   await tx.delete(resources).where(eq(resources.id, resource.id));
   await queueDurableObjectDeletion(tx, project.id, resource);
@@ -188,35 +199,24 @@ export async function recordClassDeletion(
     action: 'durable_object_deleted',
     details: { className, retiredDeployments: rollbackDeployments.map(({ id }) => id) },
   });
+  const left = await classResources(tx, project.id);
+  return { remaining: left.filter(isCreatedDurableObjectClass).length };
 }
 
-/**
- * How a recorded deletion stands: `deleted` once Cloudflare no longer has the Worker, `pending`
- * while the scheduled runner still has to retry it, and `canceled` when an earlier platform
- * release deployed the class again first and so kept its storage.
- */
-type ClassDeletionOutcome = 'deleted' | 'pending' | 'canceled';
-
+/** Run a recorded deletion. It is `pending` while the scheduled runner still has to retry it. */
 export async function settleClassDeletion(
   env: ApiEnv['Bindings'],
   db: Db,
   projectId: string,
   { resource, storageId }: AuthorizedClassDeletion,
-): Promise<{ outcome: ClassDeletionOutcome; remaining: number }> {
-  let outcome: ClassDeletionOutcome = 'deleted';
+): Promise<DurableObjectDeletionOutcome | 'pending'> {
   try {
-    await finishDurableObjectDeletion(env, db, projectId, resource.cf_id);
+    return await finishDurableObjectDeletion(env, db, projectId, resource.cf_id, storageId);
   } catch (error) {
-    outcome = 'pending';
     console.warn('[durable-objects] storage deletion will be retried', {
       worker: resource.cf_id,
       err: error instanceof Error ? error.message : String(error),
     });
+    return 'pending';
   }
-  const stored = (await classResources(db, projectId)).filter(isCreatedDurableObjectClass);
-  const kept = stored.some(
-    ({ cf_id, metadata }) =>
-      cf_id === resource.cf_id && (storageId === null || metadata.namespaceId === storageId),
-  );
-  return { outcome: kept ? 'canceled' : outcome, remaining: stored.length };
 }

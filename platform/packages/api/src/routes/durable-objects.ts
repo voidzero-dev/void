@@ -144,18 +144,13 @@ const app = new Hono<ApiEnv>()
           `Nothing was deleted, because ${className} or the deployments that use it changed after you confirmed. Run the command again to review it.`,
         );
       }
-      await recordClassDeletion(
-        tx,
-        access.project,
-        now,
-        userActor(context.get('user').id, access.role),
-      );
-      return now;
+      const actor = userActor(context.get('user').id, access.role);
+      return { ...now, ...(await recordClassDeletion(tx, access.project, now, actor)) };
     });
     if (deletion instanceof Response) {
       return deletion;
     }
-    const { outcome, remaining } = await settleClassDeletion(
+    const outcome = await settleClassDeletion(
       context.env,
       context.get('db'),
       context.get('projectAccess').project.id,
@@ -175,7 +170,7 @@ const app = new Hono<ApiEnv>()
       className,
       storage: outcome,
       retiredDeployments,
-      remaining,
+      remaining: deletion.remaining,
       limit: MAX_PROJECT_CLASSES,
     });
   });

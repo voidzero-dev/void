@@ -1618,30 +1618,35 @@ export async function queueDurableObjectDeletion(
 }
 
 /**
+ * How a class deletion ended: Cloudflare no longer has the storage, or an earlier platform release
+ * deployed the class again first and so kept it.
+ */
+export type DurableObjectDeletionOutcome = 'deleted' | 'canceled';
+
+/**
  * Run the recorded deletion of a class's storage, if it is still unfinished. The command that
  * deleted the class, the hourly retry and a deploy that adds the class back all come here. The
  * project lock keeps a retry from deleting the storage a deploy just created under the same name.
  *
  * The job goes only once the storage is certainly gone, or belongs to the app again. A failure
- * keeps it.
+ * keeps it. The outcome is about `storageId`, the storage the caller means, and is decided under
+ * the lock, so nothing that happens to the class afterwards changes it. Without a `storageId`,
+ * it is about whatever the job names.
  */
 export async function finishDurableObjectDeletion(
   env: Env,
   db: Db,
   projectId: string,
   worker: string,
-): Promise<void> {
-  await db.transaction(async (tx) => {
+  storageId?: string | null,
+): Promise<DurableObjectDeletionOutcome> {
+  return db.transaction(async (tx) => {
     await tx.execute(sql`SELECT id FROM projects WHERE id = ${projectId} FOR UPDATE`);
-    const [job] = await tx
-      .delete(projectCleanupJobs)
-      .where(eq(projectCleanupJobs.target, durableObjectDeletionTarget(projectId, worker)))
-      .returning();
-    if (!job) {
-      return;
-    }
-    const { className } = job.payload;
-    const metadata = JSON.parse(job.payload.metadata) as Record<string, unknown>;
+    const isJob = eq(projectCleanupJobs.target, durableObjectDeletionTarget(projectId, worker));
+    const [job] = await tx.select().from(projectCleanupJobs).where(isJob);
+    const metadata = job
+      ? (JSON.parse(job.payload.metadata) as Record<string, unknown>)
+      : undefined;
     // A deploy creates a class only after this has finished, so an earlier platform release
     // deployed this one. It took the storage back, or made new storage after ours was gone.
     const created = (await getProjectResources(tx, projectId)).find(
@@ -1650,6 +1655,12 @@ export async function finishDurableObjectDeletion(
         resource.cf_id === worker &&
         isCreatedDurableObjectClass(resource),
     );
+    if (!metadata || (storageId !== undefined && storageId !== (metadata.namespaceId ?? null))) {
+      // Another run finished this deletion. A job left now is about storage made since.
+      return created && created.metadata.namespaceId === storageId ? 'canceled' : 'deleted';
+    }
+    await tx.delete(projectCleanupJobs).where(isJob);
+    const { className } = job.payload;
     if (created) {
       if (
         metadata.namespaceId === undefined ||
@@ -1661,15 +1672,16 @@ export async function finishDurableObjectDeletion(
           action: 'durable_object_deletion_canceled',
           details: { className },
         });
+        return 'canceled';
       }
-      return;
+      return 'deleted';
     }
     const held = (await readBindings(env, worker))?.find(
       (binding) => binding.type === 'durable_object_namespace' && binding.class_name === className,
     )?.namespace_id;
     if (held !== undefined && metadata.namespaceId !== undefined && held !== metadata.namespaceId) {
       // The script was created again, so the storage it held before went with the old one.
-      return;
+      return 'deleted';
     }
     await deleteManagedDurableObject(env, projectId, {
       cf_id: worker,
@@ -1683,5 +1695,6 @@ export async function finishDurableObjectDeletion(
     ) {
       throw new Error('Cloudflare is still deleting the Durable Object storage. Try again.');
     }
+    return 'deleted';
   });
 }

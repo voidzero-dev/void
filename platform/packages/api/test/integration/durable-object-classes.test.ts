@@ -269,6 +269,35 @@ describe('listing Durable Object classes', () => {
   });
 });
 
+describe('counting the deployments that lose rollback', () => {
+  // Checked apart: counted twice and left out would add up to the right number.
+  it.each([
+    [
+      'binds the class twice',
+      {
+        manifest: sql`jsonb_set(${deployments.manifest}::jsonb, '{durableObjects,bindings}',
+          ${deployments.manifest}::jsonb #> '{durableObjects,bindings}'
+          || '[{"bindingName":"LOBBY_AGAIN","className":"LobbyWs","storage":"sqlite"}]')::text`,
+      },
+    ],
+    ['has no deploy time', { deployed_at: null }],
+  ])('agrees with the review when a deployment %s', async (_case, change) => {
+    const { publish, list, review } = await createRoomProject();
+    const changed = await publish('LobbyWs');
+    const other = await publish('LobbyWs');
+    await publish();
+    await env.db.update(deployments).set(change).where(eq(deployments.id, changed));
+
+    const { rollbackDeployments } = await (
+      await review('LobbyWs')
+    ).json<{ rollbackDeployments: Array<{ id: string }> }>();
+    expect(rollbackDeployments.map(({ id }) => id)).toEqual([other, changed]);
+    expect((await list()).classes).toEqual([
+      expect.objectContaining({ rollbackTargets: 2, lastDeployedAt: expect.any(String) }),
+    ]);
+  });
+});
+
 describe('deleting a Durable Object class', () => {
   it('deletes its storage, and rollback to the deployments that need it', async () => {
     const { cf, project, user, publish, remove, rollback, list, storage, activeId, runCleanup } =
@@ -586,6 +615,29 @@ describe('a class that a failed deploy recorded but did not finish creating', ()
     expect(await storage('LobbyWs')).toEqual(expect.any(String));
   });
 
+  it('is reported as deleted even when a deploy creates it again right after', async () => {
+    const roomProject = await createRoomProject();
+    const { publish, review, confirm, storage } = roomProject;
+    await publish('ChatWs');
+    await deployFailing(roomProject, 'LobbyWs', { saved: true });
+    const { confirmation } = await (await review('LobbyWs')).json<{ confirmation: string }>();
+    // The deploy runs between the deletion's cleanup and the command's answer.
+    const transaction = env.db.transaction.bind(env.db);
+    let calls = 0;
+    const spy = vi.spyOn(env.db, 'transaction').mockImplementation(async (run, config) => {
+      const result = await transaction(run, config);
+      if (++calls === 2) {
+        spy.mockRestore();
+        await publish('ChatWs', 'LobbyWs');
+      }
+      return result;
+    });
+    const response = await confirm('LobbyWs', confirmation);
+    expect(await response.json()).toMatchObject({ storage: 'deleted' });
+    expect(response.status).toBe(200);
+    expect(await storage('LobbyWs')).toEqual(expect.any(String));
+  });
+
   it('has its script deleted when the upload reached Cloudflare', async () => {
     const roomProject = await createRoomProject();
     const { publish, list, remove, storage } = roomProject;
@@ -669,6 +721,28 @@ describe('a deletion acts only on what was reviewed', () => {
     expect(await storage('LobbyWs')).toEqual(expect.any(String));
     const [row] = await env.db.select().from(deployments).where(eq(deployments.id, later));
     expect(row.retained).toBe(true);
+  });
+
+  it('is refused once the class was live again, because the app may have saved more', async () => {
+    const { publish, rollback, review, confirm, remove, storage } = await createRoomProject();
+    const withLobby = await publish('LobbyWs');
+    const withoutLobby = await publish('ChatWs');
+    const reviewed = async () =>
+      (await (await review('LobbyWs')).json<{ confirmation: string }>()).confirmation;
+    const confirmation = await reviewed();
+    expect((await rollback(withLobby)).status).toBe(200);
+    expect((await rollback(withoutLobby)).status).toBe(200);
+
+    const response = await confirm('LobbyWs', confirmation);
+    expect.soft(response.status).toBe(409);
+    expect.soft(await response.json()).toMatchObject({ error: 'durable_object_deletion_changed' });
+    expect(await storage('LobbyWs')).toEqual(expect.any(String));
+
+    // A deploy that has nothing to do with the class leaves a review valid.
+    const current = await reviewed();
+    await publish('ChatWs', 'OtherWs');
+    expect(await reviewed()).toBe(current);
+    expect((await remove('LobbyWs')).status).toBe(200);
   });
 
   it('is refused without a confirmation, as an older CLI would send it', async () => {
@@ -803,6 +877,50 @@ describe('retiring the deployments a class takes with it', () => {
     await runCleanup();
     expect(cf.state.hostScripts.has(worker)).toBe(false);
   });
+
+  it('does not hold up other cleanup while their Worker deletions fail', async () => {
+    const { project, publish, remove, runCleanup } = await createRoomProject();
+    const first = await publish('LobbyWs');
+    await publish();
+    await env.db.execute(sql`
+      INSERT INTO deployments (id, project_id, status, retained, manifest, deployed_at)
+      SELECT 'dpl_bulk' || n, project_id, 'live', true, manifest, deployed_at
+      FROM deployments, generate_series(1, 99) AS n WHERE id = ${first}`);
+    await remove('LobbyWs');
+    await env.db.execute(
+      sql`UPDATE project_cleanup_jobs SET next_attempt_at = now() - interval '1 hour'`,
+    );
+    await env.db.insert(projectCleanupJobs).values({
+      target: 'routing-key:other',
+      project_id: 'proj_other',
+      kind: 'routing-key',
+      payload: { key: 'other' },
+    });
+    await env.ROUTING.put('other', 'value');
+    const provider = globalThis.fetch;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) =>
+      init?.method === 'DELETE' && String(input).includes(`/scripts/user-${project.slug}-`)
+        ? cfError('Internal error', 500)
+        : provider(input, init),
+    );
+    // 100 failing jobs were due first, so two runs try each of them once, and the third is next.
+    for (let runs = 0; runs < 3; runs++) {
+      await reconcileProjectCleanupJobs(
+        env.db,
+        env as unknown as Parameters<typeof reconcileProjectCleanupJobs>[1],
+      );
+      // An hour passes before the next run.
+      await env.db.execute(
+        sql`UPDATE project_cleanup_jobs SET next_attempt_at = next_attempt_at - interval '1 hour'`,
+      );
+    }
+    expect(await env.ROUTING.get('other')).toBeNull();
+    // The rest is still there to retry.
+    vi.stubGlobal('fetch', provider);
+    await runCleanup();
+    await runCleanup();
+    expect(await env.db.select().from(projectCleanupJobs)).toEqual([]);
+  }, 60_000);
 
   it('works for a project that keeps every deployment', async () => {
     const { project, publish, remove, storage } = await createRoomProject();
