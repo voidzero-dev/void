@@ -1,5 +1,3 @@
-import { within } from '@void/deploy-core/async';
-
 export type SseMessage = {
   data?: unknown;
   event?: string | undefined;
@@ -109,17 +107,19 @@ export function eventStream(
   const headers = buildSseHeaders(options.headers);
   const keepAlive = normalizeKeepAlive(options.keepAlive);
   let keepAliveTimer: ReturnType<typeof setInterval> | undefined;
-  let closedOnce = false;
+  let ended: 'closed' | 'failed' | undefined;
+  /**
+   * Writes that wait to be read. The stream settles them when it ends: the runtime neither reads
+   * nor cancels a stream whose caller left before the response was ready.
+   */
+  const waiting = new Set<{ resolve: () => void; reject: (error: Error) => void }>();
   let closeResolve: () => void;
   const closed = new Promise<void>((resolve) => {
     closeResolve = resolve;
   });
 
-  const markClosed = (): void => {
-    if (closedOnce) {
-      return;
-    }
-    closedOnce = true;
+  const markEnded = (how: 'closed' | 'failed'): void => {
+    ended = how;
     options.signal?.removeEventListener('abort', abort);
     if (!signalController.signal.aborted) {
       signalController.abort();
@@ -129,22 +129,30 @@ export function eventStream(
       keepAliveTimer = undefined;
     }
     closeResolve();
+    for (const { resolve, reject } of waiting) {
+      // A reader still gets what was written before a close, so those writes succeeded.
+      if (how === 'closed') {
+        resolve();
+      } else {
+        reject(new SseStreamClosedError());
+      }
+    }
+    waiting.clear();
   };
 
   async function close(): Promise<void> {
-    if (closedOnce) {
+    if (ended) {
       return;
     }
-    markClosed();
+    markEnded('closed');
     await writer.close().catch(() => {});
   }
 
   async function fail(error: unknown): Promise<void> {
-    // A stream that already closed may still have a reader catching up on what was sent.
-    if (closedOnce) {
+    if (ended) {
       return;
     }
-    markClosed();
+    markEnded('failed');
     await writer.abort(error).catch(() => {});
   }
 
@@ -152,25 +160,19 @@ export function eventStream(
     void fail(options.signal?.reason ?? new SseStreamClosedError());
   }
 
-  async function writeUntilClosed(text: string): Promise<void> {
-    if (closedOnce) {
+  async function write(text: string): Promise<void> {
+    if (ended) {
       throw new SseStreamClosedError();
     }
-    try {
-      // The runtime neither reads nor cancels a stream whose caller left before the response was
-      // ready, so the write itself would wait for ever.
-      await within(signalController.signal, () => writer.write(encoder.encode(text)));
-    } catch {
-      await close();
-      throw new SseStreamClosedError();
-    }
-  }
-
-  function write(text: string): Promise<void> {
-    const written = writeUntilClosed(text);
-    // A send nobody awaits may still be waiting for the reader when `start` returns.
-    written.catch(() => {});
-    return written;
+    await new Promise<void>((resolve, reject) => {
+      const entry = { resolve, reject };
+      waiting.add(entry);
+      // Fails once the reader cancels, which rejects every write still waiting.
+      void writer.write(encoder.encode(text)).then(() => {
+        waiting.delete(entry);
+        resolve();
+      }, fail);
+    });
   }
 
   const stream: SseStream = {
@@ -185,9 +187,7 @@ export function eventStream(
     close,
   };
 
-  writer.closed.catch(() => {
-    void close();
-  });
+  writer.closed.catch(fail);
 
   if (keepAlive) {
     keepAliveTimer = setInterval(() => {
@@ -207,6 +207,15 @@ export function eventStream(
         await start(stream);
         await close();
       } catch (error) {
+        // After a close the reader no longer hears of it. Not an error of the app's: a write to the
+        // closed stream, or work that `stream.signal` stopped.
+        if (
+          ended === 'closed' &&
+          !(error instanceof SseStreamClosedError) &&
+          error !== signalController.signal.reason
+        ) {
+          console.error('sse: start failed after its stream closed.', error);
+        }
         await fail(error);
       }
     })();

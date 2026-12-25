@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vite-plus/test';
 import { connectEventStream } from '../../src/runtime/sse/client.ts';
 import {
   eventStream,
@@ -119,17 +119,14 @@ describe('eventStream', () => {
     await expect(response.text()).rejects.toThrow('cancelled');
   });
 
-  it('ends a send that nobody reads once the stream closes, so start can clean up', async () => {
+  it('finishes a send that nobody reads once the stream closes, so start can clean up', async () => {
     let stream!: SseStream;
-    let sent: unknown;
     const cleanedUp = vi.fn<() => void>();
-    eventStream(
+    const response = eventStream(
       async (value) => {
         stream = value;
         try {
-          await value.send({ data: 'unread' }).catch((error: unknown) => {
-            sent = error;
-          });
+          await value.send({ data: 'unread' });
           await value.closed;
         } finally {
           cleanedUp();
@@ -140,35 +137,108 @@ describe('eventStream', () => {
     await Promise.resolve();
     void stream.close();
     await vi.waitFor(() => expect(cleanedUp).toHaveBeenCalledOnce());
-    expect(sent).toBeInstanceOf(SseStreamClosedError);
+    // The reader still gets it.
+    expect(await readResponseText(response)).toBe('data: unread\n\n');
   });
 
-  it('delivers everything sent before a close to a reader that starts after it', async () => {
-    let stream!: SseStream;
-    const awaited = eventStream(
-      async (value) => {
-        stream = value;
-        void value.send({ data: 1 });
-        // Rejects at the close, which ends `start` with an error.
-        await value.send({ data: 2 });
+  it('rejects a send that waits when the signal aborts, though the runtime never settles its write', async () => {
+    // As in workerd, for a Durable Object whose caller left before its response was ready.
+    const never = () => new Promise<void>(() => {});
+    vi.stubGlobal(
+      'TransformStream',
+      class {
+        readable = new ReadableStream();
+        writable = {
+          getWriter: () => ({ closed: never(), write: never, close: never, abort: never }),
+        };
+      },
+    );
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
+    const controller = new AbortController();
+    const ended = new Promise((_, reject) => {
+      eventStream((stream) => stream.send({ data: 'unread' }).catch(reject), {
+        keepAlive: false,
+        signal: controller.signal,
+      });
+    });
+    await Promise.resolve();
+    controller.abort();
+    await expect(ended).rejects.toBeInstanceOf(SseStreamClosedError);
+  });
+
+  it('finishes the sends an app awaits after closing, all of them delivered', async () => {
+    const saved = vi.fn<() => void>();
+    const response = eventStream(
+      async (stream) => {
+        const sends = [1, 2, 3].map((data) => stream.send({ data }));
+        await stream.close();
+        await Promise.all(sends);
+        saved();
+      },
+      { keepAlive: false },
+    );
+    expect(await readResponseText(response)).toBe('data: 1\n\ndata: 2\n\ndata: 3\n\n');
+    await vi.waitFor(() => expect(saved).toHaveBeenCalledOnce());
+  });
+
+  it('rejects the sends that wait when the reader cancels', async () => {
+    let sends!: Array<Promise<void>>;
+    const response = eventStream(
+      async (stream) => {
+        sends = [1, 2].map((data) => stream.send({ data }));
+        await stream.closed;
       },
       { keepAlive: false },
     );
     await Promise.resolve();
-    void stream.close();
-    // Nobody awaits these, so their rejection must not go unhandled either.
-    const returned = eventStream(
-      (value) => {
-        void value.send({ data: 3 });
-        void value.send({ data: 4 });
+    const settled = Promise.allSettled(sends);
+    await response.body!.cancel();
+    expect((await settled).map((result) => result.status)).toEqual(['rejected', 'rejected']);
+  });
+
+  it('logs an app error thrown after the close, without cutting off the reader', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    onTestFinished(() => logged.mockRestore());
+    const failure = new Error('import failed');
+    const closeThenThrow = (error: (stream: SseStream) => unknown) =>
+      eventStream(
+        async (stream) => {
+          void stream.send({ data: 'sent' });
+          void stream.close();
+          await stream.closed;
+          throw error(stream);
+        },
+        { keepAlive: false },
+      );
+    // Work the app stopped with `stream.signal`, and a late send, are no errors of its own.
+    const quiet = [
+      closeThenThrow((stream) => stream.signal.reason),
+      closeThenThrow(() => new SseStreamClosedError()),
+    ];
+    const failed = closeThenThrow(() => failure);
+    for (const response of [...quiet, failed]) {
+      expect(await readResponseText(response)).toBe('data: sent\n\n');
+    }
+    expect(logged.mock.calls).toEqual([[expect.any(String), failure]]);
+  });
+
+  it('adds no listener for each send that waits', async () => {
+    // Node checks every listener a signal has on each add, so one per send blocked the server.
+    const added = vi.spyOn(EventTarget.prototype, 'addEventListener');
+    onTestFinished(() => added.mockRestore());
+    const response = eventStream(
+      (stream) => {
+        for (let index = 0; index < 30_000; index++) {
+          void stream.send({ data: index });
+        }
       },
       { keepAlive: false },
     );
-    await new Promise((resolve) => {
-      setTimeout(resolve, 20);
-    });
-    expect(await readResponseText(awaited)).toBe('data: 1\n\ndata: 2\n\n');
-    expect(await readResponseText(returned)).toBe('data: 3\n\ndata: 4\n\n');
+    const text = await readResponseText(response);
+    expect(text.endsWith('data: 29999\n\n')).toBe(true);
+    expect(added.mock.calls.length).toBeLessThan(10);
   });
 
   it('sends an event without a data line for data set to undefined', async () => {
