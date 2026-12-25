@@ -686,7 +686,8 @@ describe('uploads', () => {
 
   it.each([
     [{ binding: 'EVENTS', stream: 'stream-1' }, 0],
-    [{ binding: 'EVENTS' }, 1],
+    // What Void's config names when the app doesn't.
+    [{ binding: 'EVENTS', stream: 'void-platform-stream' }, 1],
   ])('uploads a pipeline only with a stream: %o', async (pipeline, status) => {
     const prepared = await output({ pipelines: [pipeline] });
     try {

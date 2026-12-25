@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { isRecord } from '@void/deploy-core';
 import { join } from 'pathslash';
 import { parseJsoncObject } from './cli/generated-wrangler-config.ts';
+import { withPipelineStreams } from './cli/pipeline-streams.ts';
 import { TYPED_CONFIG_FILE } from './config-loader.ts';
 import { readConfig } from './config.ts';
 import { writeFileAtomic } from './shared/atomic-write.ts';
@@ -177,6 +178,10 @@ function provenance(text: string): string {
   return lines ? `${lines.join('\n')}\n` : '';
 }
 
+function authoredCloudflareConfig(root: string): JsonObject {
+  return withPipelineStreams((readConfig(root).cloudflare ?? {}) as JsonObject);
+}
+
 type TypedCloudflareConfig = {
   authored: JsonObject;
   state: CloudflareState | undefined;
@@ -194,7 +199,7 @@ function resolveTypedCloudflareConfig(root: string): TypedCloudflareConfig | nul
       'config: Run `void migrate` to move the root Wrangler config into void.config.ts.',
     );
   }
-  const authored = (readConfig(root).cloudflare ?? {}) as JsonObject;
+  const authored = authoredCloudflareConfig(root);
   const state = readState(root);
   const resolved = (
     state ? mergeConfig(state.source, state.resolved, authored) : authored
@@ -265,7 +270,7 @@ export function persistCloudflareConfig(root: string): void {
   }
   const text = readFileSync(path, 'utf8');
   const resolved = parseCloudflareText(text, path);
-  const authored = (readConfig(root).cloudflare ?? {}) as JsonObject;
+  const authored = authoredCloudflareConfig(root);
   if (
     readState(root) ||
     !isDeepStrictEqual(resolved, authored) ||

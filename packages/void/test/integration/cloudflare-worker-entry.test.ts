@@ -252,6 +252,33 @@ it('builds an app whose pipeline has no stream for a Void platform', async () =>
   expect(artifact.manifest.bindings).toMatchObject({ pipeline: 'EVENTS', r2: ['STORAGE'] });
 }, 60_000);
 
+// These two hand Void's generated config to Wrangler, which refuses a pipeline without a stream.
+it.each([
+  ['astro', 'node_modules/astro/bin/astro.mjs'],
+  ['sveltekit', 'node_modules/vite-plus/bin/vp'],
+])(
+  'builds the %s app whose pipeline has no stream',
+  async (name, bin) => {
+    const { root, cleanup } = await createIsolatedPlayground(
+      join(import.meta.dirname, '../../../..'),
+      `playground/${name}`,
+    );
+    onTestFinished(cleanup);
+    const path = join(root, 'void.config.ts');
+    const config = await readFile(path, 'utf8');
+    const pipelines = "cloudflare: { pipelines: [{ binding: 'EVENTS' }],";
+    await writeFile(path, config.replace('cloudflare: {', pipelines));
+    const build = await spawnAsync(process.execPath, [join(root, bin), 'build'], {
+      cwd: root,
+      encoding: 'utf8',
+      env: { ...process.env, ASTRO_TELEMETRY_DISABLED: '1' },
+    });
+    expect(build.status, build.stdout + build.stderr).toBe(0);
+    expect(await readFile(join(root, '.void-wrangler.jsonc'), 'utf8')).toContain('"EVENTS"');
+  },
+  120_000,
+);
+
 async function assetFixture(directory = './prebuilt') {
   const root = await workerFixture();
   const cloudflare = {

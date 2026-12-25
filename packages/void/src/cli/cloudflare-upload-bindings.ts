@@ -3,7 +3,7 @@ import type {
   CloudflareUnsafeWorkerBinding,
   CloudflareWorkerBinding,
 } from '@void/deploy-cloudflare/api';
-import { PLATFORM_PIPELINE_STREAM } from './cf-config-migrate.ts';
+import { requirePipelineStream } from './pipeline-streams.ts';
 
 /** A binding in cf's Build Output, already validated by `@cloudflare/config`. */
 type BuildOutputBinding = NonNullable<ParsedBuildOutputWorkerConfig['env']>[string];
@@ -136,12 +136,7 @@ export function knownUploadBinding(
         ...(binding.alg === undefined ? {} : { alg: binding.alg }),
       };
     case 'pipeline':
-      if (binding.streamId === PLATFORM_PIPELINE_STREAM) {
-        throw new Error(
-          `deploy: The ${name} entry of cloudflare.pipelines in void.config.ts has no \`stream\`. Create a stream in your Cloudflare account and set its ID. Only a Void platform creates one for you.`,
-        );
-      }
-      return { name, type: 'pipelines', stream: binding.streamId };
+      return { name, type: 'pipelines', stream: requirePipelineStream(name, binding.streamId) };
     case 'queue':
       return {
         name,
