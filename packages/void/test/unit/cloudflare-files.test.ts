@@ -1,0 +1,152 @@
+import { matchPattern } from '@void/edge';
+import { describe, expect, it } from 'vite-plus/test';
+import { planCloudflareFiles } from '../../src/cloudflare-files.ts';
+import { middlewarePathMatcher } from '../../src/runtime/routing/files.ts';
+
+const YEAR = 'public, max-age=31536000, immutable';
+type PlanOptions = Parameters<typeof planCloudflareFiles>[0];
+
+const plan = (options: Partial<PlanOptions>) =>
+  planCloudflareFiles({ files: [], headerRules: [], middleware: [], appFirst: [], ...options });
+
+const built = (count: number) =>
+  Array.from({ length: count }, (_, index) => ({
+    path: `/assets/chunk-${index}.js`,
+    fingerprinted: true,
+  }));
+
+const matchesRule = (rules: ReadonlyArray<string>, path: string) =>
+  rules.some((rule) => matchPattern(rule, path));
+
+describe('planCloudflareFiles', () => {
+  it('needs two short lists for an app with many files and header rules', () => {
+    expect(
+      plan({
+        files: [
+          ...built(500),
+          { path: '/icon.svg', fingerprinted: false },
+          { path: '/account/welcome.txt', fingerprinted: false },
+          { path: '/robots.txt', fingerprinted: false },
+        ],
+        headerRules: [
+          { pattern: '/*', headers: [['X-Frame-Options', 'DENY']] },
+          { pattern: '/icon.svg', headers: [['Cache-Control', 'public, max-age=60']] },
+        ],
+        middleware: ['/account/**'],
+      }),
+    ).toEqual({
+      runWorkerFirst: [
+        '/__void',
+        '/__void/*',
+        '/.vite/*',
+        '/*%*',
+        '//*',
+        '/*//*',
+        '/account',
+        '/account/*',
+      ],
+      headers: `/*
+  x-frame-options: DENY
+/assets/*
+  ! cache-control
+  cache-control: ${YEAR}
+/icon.svg
+  ! cache-control
+  cache-control: public, max-age=60
+`,
+    });
+  });
+
+  it('needs no headers without fingerprinted files or rules', () => {
+    expect(plan({ files: [{ path: '/robots.txt', fingerprinted: false }] })).toEqual({
+      runWorkerFirst: ['/__void', '/__void/*', '/.vite/*'],
+      headers: '',
+    });
+  });
+
+  it('sends every path to the app when middleware or a rule covers them all', () => {
+    expect(plan({ middleware: null }).runWorkerFirst).toEqual(['/**']);
+    expect(plan({ middleware: ['/**'] }).runWorkerFirst).toEqual(['/**']);
+    expect(plan({ appFirst: ['/*'] })).toEqual({ runWorkerFirst: ['/**'], headers: '' });
+    expect(plan({ appFirst: ['/:page'] }).runWorkerFirst).toEqual(['/**']);
+  });
+
+  it.each([
+    '/about',
+    '/account/**',
+    '/@me/**',
+    '/a b/**',
+    '/users/:id',
+    '/users/:id/**',
+    '/users/~[name]',
+    '/files/*',
+    '/docs/:path{.+}',
+    '/',
+  ])('sends the app every path that middleware for %s covers', (pattern) => {
+    const { runWorkerFirst } = plan({ middleware: [pattern] });
+    const covers = middlewarePathMatcher([pattern]);
+    const paths =
+      '/ /about /%61bout /account /account/x/y.txt /account%2Fx //account/x /%40me/x /@me /a%20b/c ' +
+      '/users/1 /users/1/a /users/~ada /%75sers/~ada /files/ /files/a/b /docs/a /docs/a/b.png';
+    expect(
+      paths.split(' ').filter((path) => covers(path) && !matchesRule(runWorkerFirst, path)),
+    ).toEqual([]);
+    expect(paths.split(' ').some(covers)).toBe(true);
+    expect(matchesRule(runWorkerFirst, '/robots.txt')).toBe(false);
+  });
+
+  it('leaves out rules that another one covers, which Cloudflare refuses', () => {
+    expect(plan({ appFirst: ['/blog/:slug', '/blog/new', '/blogs'] }).runWorkerFirst).toEqual([
+      '/__void',
+      '/__void/*',
+      '/.vite/*',
+      '/blog/*',
+      '/blogs',
+    ]);
+  });
+
+  it('sends every path to the app, and says why, when 100 rules are too few', () => {
+    const redirects = (count: number) => Array.from({ length: count }, (_, i) => `/old/${i}`);
+    expect(plan({ appFirst: redirects(97) })).toMatchObject({ runWorkerFirst: { length: 100 } });
+    expect(plan({ appFirst: redirects(98) })).toEqual({
+      runWorkerFirst: ['/**'],
+      headers: '',
+      problem: expect.stringContaining('at most 100 paths that start the Worker'),
+    });
+    expect(plan({ appFirst: [`/${'a'.repeat(100)}`] }).runWorkerFirst).toEqual(['/**']);
+
+    const rules = (count: number) => ({
+      files: Array.from({ length: count }, (_, i) => ({ path: `/${i}.txt`, fingerprinted: false })),
+      headerRules: Array.from({ length: count }, (_, i) => ({
+        pattern: `/${i}.txt`,
+        headers: [['X-File', String(i)] as [string, string]],
+      })),
+    });
+    expect(plan(rules(100)).problem).toBeUndefined();
+    expect(plan(rules(101))).toEqual({
+      runWorkerFirst: ['/**'],
+      headers: '',
+      problem: expect.stringContaining('at most 100 header rules'),
+    });
+  });
+
+  it('covers the redirect to a file that a rule names', () => {
+    const rule = (pattern: string) => ({ pattern, headers: [['X-Rule', 'a'] as [string, string]] });
+    const files = ['/docs/index.html', '/about.html'].map((path) => ({
+      path,
+      fingerprinted: false,
+    }));
+    const headerRules = ['/docs', '/about.html', '/gone', '/*.html'].map(rule);
+    expect(plan({ files, headerRules }).headers).toBe(
+      '/about.html\n  x-rule: a\n/docs\n  x-rule: a\n',
+    );
+  });
+
+  it('follows html_handling', () => {
+    const headerRules = [{ pattern: '/about', headers: [['X-Rule', 'a'] as [string, string]] }];
+    const files = [{ path: '/about.html', fingerprinted: false }];
+    expect(plan({ files, headerRules }).headers).toBe('/about\n  x-rule: a\n');
+    expect(plan({ files, headerRules, htmlHandling: 'force-trailing-slash' }).headers).toBe('');
+    expect(plan({ files, headerRules, htmlHandling: 'none' }).headers).toBe('');
+  });
+});

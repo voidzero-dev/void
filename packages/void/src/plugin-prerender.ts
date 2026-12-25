@@ -1,11 +1,11 @@
-import { cpSync, mkdirSync } from 'node:fs';
-import { getWorkerAssetsDir } from '@cloudflare/build-output-utils';
 import { join } from 'pathslash';
 import type { Plugin } from 'vite';
 import { resolveDistDir, resolveWorkerDirName } from './cli/build-output-dir.ts';
 import { isNodeTarget } from './config.ts';
 import type { VoidConfig } from './config.ts';
 import { voidLog, setShowTimestamp } from './log.ts';
+import { CLOUDFLARE_OUTPUT_PLUGIN } from './plugin-cloudflare.ts';
+import type { CloudflareOutputApi } from './plugin-cloudflare.ts';
 import { assertNoPrerenderFailures } from './prerender-render.ts';
 import { prerenderPages, prerenderPagesNode } from './prerender.ts';
 import { resolveRemoteMode } from './shared/env.ts';
@@ -74,15 +74,17 @@ export function prerenderPlugin(root: string, config: VoidConfig): Plugin {
     },
     buildApp: {
       order: 'post',
-      async handler() {
+      async handler(builder) {
         if (isNodeTarget(config.target)) {
           return;
         }
         await run();
         if (config.output === 'static' && process.env.VOID_DEPLOY_BUILD !== '1') {
-          const assets = getWorkerAssetsDir(root);
-          mkdirSync(assets, { recursive: true });
-          cpSync(join(resolveDistDir(root), 'client'), assets, { recursive: true });
+          const output = builder.config.plugins.find(
+            (plugin): plugin is Plugin<CloudflareOutputApi> =>
+              plugin.name === CLOUDFLARE_OUTPUT_PLUGIN,
+          );
+          output?.api?.finalizeAssets();
         }
       },
     },

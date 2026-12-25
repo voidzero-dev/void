@@ -559,95 +559,26 @@ describe('voidPlugin dev asset routing', () => {
       undefined,
     ],
   ] as const)(
-    'routes API requests to the worker and keeps documents static-first for %s',
+    'lets the worker answer every path without a file for %s',
     async (_label, createRoot, configEnv) => {
       const assets = await resolveVoidPluginAssets(await createRoot(), {}, configEnv);
 
-      expect(assets?.not_found_handling).toBe('single-page-application');
-      expect(assets?.run_worker_first).toEqual(['/api', '/api/*', '/__void', '/__void/*']);
+      expect(assets?.not_found_handling).toBe('none');
+      expect(assets?.run_worker_first?.at(-1)).toBe('/**');
     },
   );
 
-  it('drops the API worker-first rules in a build when the only route is dev-only', async () => {
-    const root = await createDevOnlyApiProjectRoot();
-    const assets = await resolveVoidPluginAssets(
-      root,
-      {},
-      {
-        command: 'build',
-        mode: 'production',
-      },
-    );
-
-    expect(assets?.not_found_handling).toBe('single-page-application');
-    expect(assets?.run_worker_first).toEqual(['/__void', '/__void/*']);
-  });
-
-  it('runs configured edge rules before existing assets in native production builds', async () => {
-    const root = await createConfiguredEdgeRulesProjectRoot();
-    const assets = await resolveVoidPluginAssets(
-      root,
-      {},
-      { command: 'build', mode: 'production' },
-    );
-
-    expect(assets?.run_worker_first).toEqual(['/**']);
-  });
-
   it.each([
-    { name: 'sends every path to the Worker in native builds', managed: false, expected: ['/**'] },
-    {
-      name: 'keeps the inferred policy in managed builds',
-      managed: true,
-      expected: ['/api', '/api/*', '/__void', '/__void/*'],
-    },
-  ])('routing.alwaysUseHttps alone $name', async ({ managed, expected }) => {
-    if (managed) {
-      vi.stubEnv('VOID_DEPLOY_PROJECT_ID', 'managed-project');
-    }
-    const root = await createApiOnlyProjectRoot();
-    await writeFile(join(root, 'void.json'), JSON.stringify({ routing: { alwaysUseHttps: true } }));
+    ['API-only projects', createApiOnlyProjectRoot],
+    ['projects with rules', createConfiguredEdgeRulesProjectRoot],
+  ] as const)('starts a native build for %s from the same policy', async (_label, createRoot) => {
     const assets = await resolveVoidPluginAssets(
-      root,
+      await createRoot(),
       {},
       { command: 'build', mode: 'production' },
     );
 
-    expect(assets?.run_worker_first).toEqual(expected);
-    expect(assets?.not_found_handling).toBe('single-page-application');
-  });
-
-  it('runs merged public routing files before existing assets in native production builds', async () => {
-    const root = await createApiOnlyProjectRoot();
-    await mkdir(join(root, 'public'), { recursive: true });
-    await writeFile(join(root, 'public/_headers'), '/asset.txt\n  X-Edge: yes\n');
-    await writeFile(join(root, 'public/_redirects'), '/old.txt /new.txt 302\n');
-
-    const assets = await resolveVoidPluginAssets(
-      root,
-      {},
-      { command: 'build', mode: 'production' },
-    );
-
-    expect(assets?.run_worker_first).toEqual(['/**']);
-  });
-
-  it('preserves native fallback ordering ahead of the SPA shell', async () => {
-    const root = await createApiOnlyProjectRoot();
-    await writeFile(
-      join(root, 'void.json'),
-      JSON.stringify({
-        worker: { compatibility_date: '2026-02-24' },
-        routing: { fallbacks: { '/legacy/*': '/legacy.html' } },
-      }),
-    );
-
-    const assets = await resolveVoidPluginAssets(
-      root,
-      {},
-      { command: 'build', mode: 'production' },
-    );
-
+    // The build replaces the list once it knows every file.
     expect(assets?.run_worker_first).toEqual(['/**']);
     expect(assets?.not_found_handling).toBe('none');
   });

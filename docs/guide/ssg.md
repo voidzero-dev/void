@@ -89,12 +89,12 @@ With the default `output: "server"`, use `export const prerender = true` for dep
 - **Fully static:** every page is prerendered, with no API routes, middleware, cron jobs, or queues. Void deploys the built files as a static site.
 - **Hybrid:** some pages need server rendering, such as a dynamic page without `getPrerenderPaths()` or a page with `prerender = false`. Void deploys a Worker for those routes and serves prerendered pages as static assets.
 
-On direct Cloudflare deployments, static files can bypass the Worker:
+On direct Cloudflare deployments, Cloudflare sends static files without starting the Worker:
 
-- Fully static apps serve files directly. [Edge rules](./edge/headers.md), including `_headers` or `_redirects` in `public/`, require a small Worker on every request.
+- Fully static apps start a small Worker only for a missing URL, a redirect or a rewrite.
 - Hybrid apps serve prerendered pages directly when they have no `.server.ts` companion. API routes, dynamic pages, and pages with server companions run in the Worker.
 
-Every page uses the Worker if the app has middleware, auth, live updates, edge rules, a custom Vite `base`, a `routing.notFound` value other than `"none"`, or a dynamic page at the root of `pages/`, such as `pages/[slug].vue`. With these settings, prerendered requests also run through the Worker.
+Every page uses the Worker if the app has auth, live updates, `routing.alwaysUseHttps`, middleware without [`paths`](./server-routing.md#global-middleware), or a dynamic page at the root of `pages/`, such as `pages/[slug].vue`.
 
 ## Relationship to `inference.appType: "static"`
 

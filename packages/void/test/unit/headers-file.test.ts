@@ -1,9 +1,8 @@
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, it, expect, afterEach } from 'vite-plus/test';
 import { packageFixturePath } from '../../../../test/fixture-dir.ts';
-import { GENERATED_ASSET_HEADERS_MARKER } from '../../src/asset-worker-bypass.ts';
-import { parseHeadersFile, readGeneratedAssetHeadersFile } from '../../src/cli/headers.ts';
+import { parseHeadersFile, writeCloudflareHeaders } from '../../src/cli/headers.ts';
 
 const tmpDir = await packageFixturePath(import.meta.dirname, '.tmp-headers-file-test');
 
@@ -147,18 +146,30 @@ describe('parseHeadersFile', () => {
   });
 });
 
-describe('readGeneratedAssetHeadersFile', () => {
-  it('returns the text of the _headers file Void generated', async () => {
-    const content = `${GENERATED_ASSET_HEADERS_MARKER}\n/assets/app.js\n  Cache-Control: immutable\n`;
-    await setup(content);
-    expect(readGeneratedAssetHeadersFile(tmpDir)).toBe(content);
+describe('writeCloudflareHeaders', () => {
+  const rules = '/*\n  x-test: planned\n';
+  const file = () => readFile(join(tmpDir, '_headers'), 'utf8');
+
+  it("keeps the app's own rules in the file, which later steps read again", async () => {
+    await setup('/*\n  X-Test: yes\n\n/assets/*\n  ! Cache-Control\n');
+    const authored = parseHeadersFile(tmpDir);
+    writeCloudflareHeaders(tmpDir, rules);
+    const written = await file();
+    expect(written.endsWith(rules)).toBe(true);
+    expect(written.replaceAll(/^#.*\n/gm, '')).toBe(rules);
+    const unsets = new Set<string>();
+    expect(parseHeadersFile(tmpDir, unsets)).toEqual(authored);
+    expect([...unsets]).toEqual(['/assets/*']);
+    writeCloudflareHeaders(tmpDir, rules);
+    expect(await file()).toBe(written);
   });
 
-  it('ignores a user-authored or missing file', async () => {
-    await setup('/*\n  X-Test: yes\n');
-    expect(readGeneratedAssetHeadersFile(tmpDir)).toBeUndefined();
+  it('writes no file without rules, and removes one that an earlier build left', async () => {
     await setup();
-    expect(readGeneratedAssetHeadersFile(tmpDir)).toBeUndefined();
+    writeCloudflareHeaders(tmpDir, rules);
+    expect(parseHeadersFile(tmpDir)).toBeUndefined();
+    writeCloudflareHeaders(tmpDir, '');
+    await expect(file()).rejects.toThrow('ENOENT');
   });
 });
 

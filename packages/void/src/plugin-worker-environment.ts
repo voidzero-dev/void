@@ -4,9 +4,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { dirname, isAbsolute, join } from 'pathslash';
 import { convertPathToPattern } from 'tinyglobby';
 import type { DevEnvironment, Plugin } from 'vite';
-import { fitsRunWorkerFirstLimits } from './asset-worker-bypass.ts';
 import { ensureWranglerCompat } from './cli/wrangler.ts';
 import type { WranglerCompat } from './cli/wrangler.ts';
+import { fitsRunWorkerFirst } from './cloudflare-files.ts';
 import { isNodeTarget } from './config.ts';
 import type { DatabaseDialect, readConfig } from './config.ts';
 import { VIRTUAL_DB_ID, VIRTUAL_SCHEMA_DB_ID } from './plugin-drizzle.ts';
@@ -95,7 +95,7 @@ export function resolveDevSourceRoutingExclusions(
     .sort()
     .flatMap((name) => SOURCE_MODULE_EXTENSIONS.map((extension) => `!/${name}/*.${extension}`));
   // With more rules than Cloudflare accepts, the dev server doesn't start.
-  return fitsRunWorkerFirstLimits([...DEV_ASSET_ROUTING_EXCLUSIONS, ...exclusions, '/**'])
+  return fitsRunWorkerFirst([...DEV_ASSET_ROUTING_EXCLUSIONS, ...exclusions, '/**'])
     ? exclusions
     : [];
 }

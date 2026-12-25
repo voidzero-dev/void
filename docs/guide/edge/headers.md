@@ -50,6 +50,6 @@ During local development, with `void deploy --platform cloudflare`, and on [othe
 
 On a Void platform, Void reads `_headers` files produced by supported frameworks. Your `routing.headers` rules run afterward, so they can override framework defaults.
 
-In a Void app, `public/_headers` works like `routing.headers`, on every target. A rule that names a host, such as `https://my-app.example.workers.dev/*`, stops the build. Set a header for one host in [middleware](../server-routing.md#global-middleware) instead.
+In a Void app, `public/_headers` works like `routing.headers`, on every target. A rule that names a host, such as `https://my-app.example.workers.dev/*`, stops the build. Set a header for one host in [middleware](../server-routing.md#global-middleware) instead. A direct Cloudflare build replaces the file in its output with the rules for your files, and keeps yours in it as comments.
 
 For direct Cloudflare framework deployments, put `_headers` in your framework's public asset directory. Its rules apply to static files, including when a deployment preserves existing secrets. To set headers on Worker responses, use your framework's server code. To deploy without the file, list `_headers` in the asset directory's `.assetsignore`.

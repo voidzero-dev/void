@@ -302,7 +302,7 @@ export default defineMiddleware(async (c, next) => {
 });
 ```
 
-`/account/**` covers `/account` and everything below it. On direct Cloudflare deployments, eligible fingerprinted JavaScript skips the Worker when every global middleware file exports `paths` and none of the patterns match the assets directory.
+`/account/**` covers `/account` and everything below it. On direct Cloudflare deployments, files outside these paths don't start the Worker when every global middleware file exports `paths`.
 
 A signed-out visitor gets a `401`. If a page also requires a particular permission, check it before continuing and return `403` when a signed-in user lacks it.
 

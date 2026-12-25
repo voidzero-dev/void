@@ -1264,12 +1264,7 @@ export function voidPlugin(options?: {
       authEnabled,
       liveEnabled: shouldEmitLive() && liveConfig !== undefined,
       notFound: config.routing?.notFound,
-      edgeRules: managedCloudflareBuild
-        ? undefined
-        : {
-            ...mergeRoutingRules({ dir: assetRoutingPublicDir, routing: config.routing }),
-            alwaysUseHttps: config.routing?.alwaysUseHttps,
-          },
+      native: !managedCloudflareBuild,
     });
   }
 
@@ -1290,16 +1285,11 @@ export function voidPlugin(options?: {
   }
 
   function updateDevAssetRoutingPolicy(next: AssetRoutingPolicy): boolean {
-    const previous = assetRouting;
+    // The dev Worker sees every path but the app's source modules.
     const requiresRestart =
-      previous.workerFirst !== next.workerFirst ||
-      previous.apiWorkerFirst !== next.apiWorkerFirst ||
-      previous.assetConfig.not_found_handling !== next.assetConfig.not_found_handling ||
-      JSON.stringify(previous.assetConfig.run_worker_first) !==
-        JSON.stringify(next.assetConfig.run_worker_first) ||
       // A page, route or routing rule that now claims an excluded directory must reach the Worker.
-      (devSourceExclusions !== undefined &&
-        resolveDevSourceExclusions().join() !== devSourceExclusions.join());
+      devSourceExclusions !== undefined &&
+      resolveDevSourceExclusions().join() !== devSourceExclusions.join();
     assetRouting = next;
     if (requiresRestart) {
       applyAssetRoutingPolicy(next);
@@ -1384,12 +1374,7 @@ export function voidPlugin(options?: {
         const clientRoutes = environment.config.plugins.find(
           (plugin) => plugin.name === routes.name,
         ) as typeof routes | undefined;
-        clientRoutes?.api.finalizeFileList(clientDir, workerDirs);
-        clientRoutes?.api.finalizeCloudflareAssets(
-          clientDir,
-          environment.config.build.assetsDir,
-          assets,
-        );
+        clientRoutes?.api.finalizeFileList(clientDir, workerDirs, assets);
       },
     }),
     prerenderPlugin(root, config),

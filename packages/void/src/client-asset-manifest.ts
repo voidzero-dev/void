@@ -1,4 +1,6 @@
+import { existsSync, readFileSync } from 'node:fs';
 import { isClientManifest } from '@void/edge';
+import { join } from 'pathslash';
 import type { Rolldown } from 'vite';
 
 export type ClientAsset = {
@@ -53,4 +55,20 @@ export function markFingerprintedFiles(
   }
   asset.source = JSON.stringify(manifest, null, 2);
   return [...files.values()];
+}
+
+/** The fingerprinted files that a finished build marked in its client manifest, as URL paths. */
+export function readFingerprintedFiles(
+  clientDir: string,
+  manifestPath = '.vite/manifest.json',
+): Set<string> {
+  const path = join(clientDir, manifestPath);
+  const manifest: unknown = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : undefined;
+  return new Set(
+    isClientManifest(manifest)
+      ? Object.values(manifest).flatMap((entry) =>
+          (entry.immutableFiles ?? []).map((file) => `/${file}`),
+        )
+      : [],
+  );
 }

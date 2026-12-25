@@ -1,7 +1,10 @@
 import { isRecord } from '@void/deploy-core';
 import type { AssetConfig, HeaderRule, RedirectRule } from '@void/deploy-core';
+import { decodeFilePath, isInFolder } from './deploy-files.ts';
 import { applyHeaderRules } from './headers.ts';
 import { redirectToHttps } from './https.ts';
+import { fetchMissingPathPage, requestsPage } from './missing-path.ts';
+import type { MissingPathPages } from './missing-path.ts';
 import { applyRoutingRules, mergeQueryIntoLocation } from './routing-rules.ts';
 
 export type EdgeAssetFetcher = Readonly<{
@@ -25,6 +28,10 @@ export type StaticEdgeConfig = Readonly<{
   headerRules?: ReadonlyArray<HeaderRule> | undefined;
   redirectRules?: ReadonlyArray<RedirectRule> | undefined;
   fallbackRules?: ReadonlyArray<RedirectRule> | undefined;
+  /** The page for a path that nothing answers. */
+  missingPath?: MissingPathPages | undefined;
+  /** The build's folder. A path in it names a file, so a missing one gets no page. */
+  buildFolder?: string | undefined;
 }>;
 
 export type StaticEdgeHandler = Readonly<{
@@ -35,7 +42,8 @@ export type StaticEdgeHandler = Readonly<{
  * Create the thin Worker used by direct static, SPA, and SSG deployments.
  * Routing semantics intentionally match the hosted dispatch Worker: redirects
  * and rewrites run before assets, fallback rewrites run only after an asset
- * miss, and response-header rules apply to the effective pathname.
+ * miss, and response-header rules apply to the effective pathname. Cloudflare
+ * sends the files that no rule redirects without starting this Worker.
  */
 export function createStaticEdgeHandler(config: StaticEdgeConfig): StaticEdgeHandler {
   return {
@@ -53,6 +61,9 @@ export function createStaticEdgeHandler(config: StaticEdgeConfig): StaticEdgeHan
           { headers: { 'cache-control': 'no-store' } },
         );
       }
+      const isBuildFile = ({ pathname }: URL) =>
+        config.buildFolder !== undefined &&
+        isInFolder(decodeFilePath(pathname), config.buildFolder);
       if (config.alwaysUseHttps) {
         const redirect = redirectToHttps(request);
         if (redirect) {
@@ -99,9 +110,27 @@ export function createStaticEdgeHandler(config: StaticEdgeConfig): StaticEdgeHan
         }
       }
 
-      return applyHeaderRules(response, effectiveUrl.pathname, config.headerRules, {
+      const missing = response.status === 404;
+      const missingBuildFile = missing && isBuildFile(effectiveUrl);
+      if (missing && !missingBuildFile && config.missingPath && requestsPage(effectiveRequest)) {
+        response =
+          (await fetchMissingPathPage(
+            env.ASSETS,
+            effectiveRequest,
+            new Response(null, { status: 404 }),
+            config.missingPath,
+          )) ?? response;
+      }
+      const answer = applyHeaderRules(response, effectiveUrl.pathname, config.headerRules, {
         cookieIsolation: 'origin',
       });
+      if (!missing) {
+        return answer;
+      }
+      // A deploy can add what is missing, so no rule may make this last.
+      const kept = new Response(answer.body, answer);
+      kept.headers.set('Cache-Control', 'no-store');
+      return kept;
     },
   };
 }

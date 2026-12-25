@@ -15,39 +15,15 @@ import {
 } from '../../../deploy-cloudflare/src/index.ts';
 import { createAppFileList, findBuildFolder, listPublicFiles } from '../../src/app-files.ts';
 import { analyzeApplicationSync } from '../../src/application-analysis.ts';
-import {
-  GENERATED_ASSET_HEADERS_MARKER,
-  resolveAssetWorkerBypass,
-} from '../../src/asset-worker-bypass.ts';
-import type { AssetWorkerBypassFacts } from '../../src/asset-worker-bypass.ts';
 import { planStaticEdgeRouting } from '../../src/cli/deploy-cloudflare-static.ts';
 import type { StaticEdgeRouting } from '../../src/cli/deploy-cloudflare-static.ts';
 import { mergeRoutingRules } from '../../src/cli/headers.ts';
+import { planCloudflareFiles } from '../../src/cloudflare-files.ts';
 import type { RoutingConfig } from '../../src/config.ts';
 import { routingPlugin } from '../../src/plugin-routing.ts';
 
 const runtimeSource = (file: string) => join(import.meta.dirname, '../../src/runtime', file);
 
-/** Facts of a build that qualifies for the asset Worker bypass. */
-function bypassFacts(overrides: Partial<AssetWorkerBypassFacts>): AssetWorkerBypassFacts {
-  return {
-    runWorkerFirst: ['/**'],
-    notFoundHandling: 'none',
-    base: '/',
-    hasUnscopedMiddleware: false,
-    authEnabled: false,
-    liveEnabled: false,
-    alwaysUseHttps: false,
-    headerRuleCount: 0,
-    redirectRuleCount: 0,
-    fallbackRuleCount: 0,
-    publicEdgeFiles: false,
-    patterns: ['/'],
-    assetsDir: 'assets',
-    clientAssets: [],
-    ...overrides,
-  };
-}
 let directory: string;
 let runtime: Miniflare | undefined;
 let clientAsset: string;
@@ -497,7 +473,7 @@ describe('native asset cache policy in real Workers', () => {
   });
 });
 
-describe('native asset Worker bypass in real Workers', () => {
+describe('files that Cloudflare sends itself, in real Workers', () => {
   let bypassDirectory: string;
   let bypass: Miniflare | undefined;
 
@@ -511,22 +487,16 @@ describe('native asset Worker bypass in real Workers', () => {
       }),
     );
     await writeFile(join(assets, 'favicon.ico'), 'icon');
-    const chunks = ['static/client-abcdefgh.js', 'static/nested/chunk-abcdefgh.js'];
-    const plan = resolveAssetWorkerBypass(
-      bypassFacts({
-        assetsDir: 'static',
-        publicFiles: ['favicon.ico'],
-        clientAssets: chunks.map((file) => ({ file, chunk: true })),
-      }),
-    )!;
-    await writeFile(join(assets, '_headers'), plan.headers!);
-    const runWorkerFirst = plan.runWorkerFirst;
-    expect(runWorkerFirst).toEqual([
-      '/**',
-      '!/static/client-abcdefgh.js',
-      '!/static/nested/chunk-abcdefgh.js',
-      '!/favicon.ico',
-    ]);
+    const plan = planCloudflareFiles({
+      files: listPublicFiles(assets).map((path) => ({
+        path,
+        fingerprinted: path.endsWith('-abcdefgh.js'),
+      })),
+      headerRules: [],
+      middleware: ['/account/**'],
+      appFirst: [],
+    });
+    await writeFile(join(assets, '_headers'), plan.headers);
     bypass = new Miniflare(
       convertV4MiniflareOptions({
         compatibilityDate: '2026-07-01',
@@ -540,7 +510,7 @@ describe('native asset Worker bypass in real Workers', () => {
         assets: {
           directory: assets,
           binding: 'ASSETS',
-          run_worker_first: runWorkerFirst,
+          run_worker_first: plan.runWorkerFirst,
           routerConfig: { has_user_worker: true },
           assetConfig: { html_handling: 'none', not_found_handling: 'none' },
         },
@@ -575,22 +545,21 @@ describe('native asset Worker bypass in real Workers', () => {
     }
   });
 
-  it('sends unlisted files and misses in the assets folder to the Worker', async () => {
-    const unlisted = await bypass!.dispatchFetch('https://app.test/static/client.js');
-    expect(unlisted.headers.get('cache-control')).toBe('public, max-age=0, must-revalidate');
-    expect(unlisted.headers.get('x-void-worker')).toBe('1');
-    await unlisted.arrayBuffer();
+  it('sends misses in the build folder to the Worker', async () => {
+    const stable = await bypass!.dispatchFetch('https://app.test/static/client.js');
+    expect(stable.headers.get('cache-control')).toBe('public, max-age=0, must-revalidate');
+    expect(stable.headers.has('x-void-worker')).toBe(false);
+    await stable.arrayBuffer();
     for (const path of ['/static/gone-abcdefgh.js', '/static/42', '/static/']) {
       const missing = await bypass!.dispatchFetch(`https://app.test${path}`);
       expect(missing.status, path).toBe(404);
-      expect(missing.headers.get('cache-control') ?? '').not.toContain('immutable');
       expect(missing.headers.get('x-void-worker'), path).toBe('1');
       await missing.arrayBuffer();
     }
   });
 
   it('still sends other paths to the Worker', async () => {
-    for (const path of ['/', '/api/x', '/static']) {
+    for (const path of ['/', '/api/x', '/static', '/account/x', '/%61ccount/x', '//account/x']) {
       const response = await bypass!.dispatchFetch(`https://app.test${path}`);
       expect(response.headers.get('x-void-worker')).toBe('1');
       await response.arrayBuffer();
@@ -608,7 +577,11 @@ describe('native static edge Worker routing in real Workers', () => {
   type StaticDeploy = { routing: StaticEdgeRouting; assets: string; output: string };
 
   /** Stage and bundle a static deploy as `runCloudflareStaticDeploy` does, marking Worker responses. */
-  async function deployStaticSite(name: string, routing?: RoutingConfig): Promise<StaticDeploy> {
+  async function deployStaticSite(
+    name: string,
+    appType: 'spa' | 'static',
+    routing?: RoutingConfig,
+  ): Promise<StaticDeploy> {
     const root = join(staticDirectory, name);
     const outputDir = join(root, 'dist');
     await mkdir(join(outputDir, 'assets'), { recursive: true });
@@ -619,13 +592,16 @@ describe('native static edge Worker routing in real Workers', () => {
     await writeFile(join(outputDir, 'assets/guide.md'), '# → × –');
     await writeFile(join(outputDir, 'assets/app-abcdefgh.js'), 'export const value = 1;');
     await writeFile(join(outputDir, 'assets/plain.js'), 'export const value = 2;');
+    await mkdir(join(outputDir, '.vite'), { recursive: true });
     await writeFile(
-      join(outputDir, '_headers'),
-      `${GENERATED_ASSET_HEADERS_MARKER}\n/assets/app-abcdefgh.js\n  Cache-Control: ${immutable}\n`,
+      join(outputDir, '.vite/manifest.json'),
+      JSON.stringify({
+        'app.js': { file: 'assets/app-abcdefgh.js', immutableFiles: ['assets/app-abcdefgh.js'] },
+      }),
     );
     const edgeRouting = planStaticEdgeRouting({
       outputDir,
-      appType: 'static',
+      appType,
       routing,
       htmlHandling: undefined,
     });
@@ -669,10 +645,7 @@ describe('native static edge Worker routing in real Workers', () => {
     return { routing: edgeRouting, assets, output };
   }
 
-  function startStaticSite(
-    deploy: StaticDeploy,
-    notFoundHandling: '404-page' | 'single-page-application',
-  ): Miniflare {
+  function startStaticSite(deploy: StaticDeploy): Miniflare {
     return new Miniflare(
       convertV4MiniflareOptions({
         compatibilityDate: '2026-07-01',
@@ -687,7 +660,7 @@ describe('native static edge Worker routing in real Workers', () => {
           routerConfig: { has_user_worker: true },
           assetConfig: {
             html_handling: 'auto-trailing-slash',
-            not_found_handling: notFoundHandling,
+            not_found_handling: deploy.routing.assetConfig.not_found_handling,
           },
         },
       }),
@@ -706,9 +679,13 @@ describe('native static edge Worker routing in real Workers', () => {
 
   beforeAll(async () => {
     staticDirectory = await mkdtemp(join(tmpdir(), 'void-native-static-edge-'));
-    const [plain, redirected] = await Promise.all([
-      deployStaticSite('site'),
-      deployStaticSite('https', {
+    const [plain, shell, redirected] = await Promise.all([
+      deployStaticSite('site', 'static', {
+        headers: { '/assets/*': ['X-Asset: yes', `Cache-Control: ${immutable}`] },
+        redirects: { '/old': '/about' },
+      }),
+      deployStaticSite('spa', 'spa'),
+      deployStaticSite('https', 'static', {
         alwaysUseHttps: true,
         headers: {
           '/*.txt': ['Content-Type: application/octet-stream'],
@@ -716,10 +693,9 @@ describe('native static edge Worker routing in real Workers', () => {
         },
       }),
     ]);
-    site = startStaticSite(plain, '404-page');
-    // A SPA deploy only changes the asset layer's not-found handling.
-    spa = startStaticSite(plain, 'single-page-application');
-    https = startStaticSite(redirected, '404-page');
+    site = startStaticSite(plain);
+    spa = startStaticSite(shell);
+    https = startStaticSite(redirected);
   });
 
   afterAll(async () => {
@@ -729,7 +705,7 @@ describe('native static edge Worker routing in real Workers', () => {
     }
   });
 
-  it('serves pages, files and the 404 page without the Worker', async () => {
+  it('serves pages and files without the Worker, also with redirects and header rules', async () => {
     for (const [path, body] of [
       ['/', '<h1>Home</h1>'],
       ['/about', '<h1>About</h1>'],
@@ -743,15 +719,17 @@ describe('native static edge Worker routing in real Workers', () => {
       ['/assets/app-abcdefgh.js', immutable],
       ['/assets/plain.js', 'public, max-age=0, must-revalidate'],
     ]) {
-      const file = await site!.dispatchFetch(`https://site.test${path}`);
+      const file = await spa!.dispatchFetch(`https://site.test${path}`);
       expect(file.headers.get('cache-control'), path).toBe(policy);
       expect(file.headers.has('x-void-worker'), path).toBe(false);
       await file.arrayBuffer();
     }
-    const missing = await site!.dispatchFetch('https://site.test/missing');
-    expect(missing.status).toBe(404);
-    expect(missing.headers.has('x-void-worker')).toBe(false);
-    expect(await missing.text()).toBe('<h1>Not found</h1>');
+    const ruled = await site!.dispatchFetch('https://site.test/assets/plain.js');
+    expect(ruled.headers.get('x-asset')).toBe('yes');
+    expect(ruled.headers.has('x-void-worker')).toBe(false);
+    await ruled.arrayBuffer();
+    const redirect = await site!.dispatchFetch('https://site.test/old', { redirect: 'manual' });
+    expect(redirect.headers.get('location')).toBe('/about');
     const post = await site!.dispatchFetch('https://site.test/', { method: 'POST' });
     expect(post.status).toBe(405);
     expect(post.headers.has('x-void-worker')).toBe(false);
@@ -773,29 +751,39 @@ describe('native static edge Worker routing in real Workers', () => {
     expect(await custom.text()).toBe(body);
   });
 
-  it('serves SPA deep links from the shell without the Worker', async () => {
-    for (const headers of [{}, { 'sec-fetch-mode': 'navigate' }]) {
-      const link = await spa!.dispatchFetch('https://site.test/deep/link', { headers });
-      expect(link.status).toBe(200);
-      expect(link.headers.has('x-void-worker')).toBe(false);
-      expect(await link.text()).toBe('<h1>Home</h1>');
+  it('answers a path without a file with the shell or the 404 page, only where a page is asked for', async () => {
+    for (const [runtime, status, body] of [
+      [spa, 200, '<h1>Home</h1>'],
+      [site, 404, '<h1>Not found</h1>'],
+    ] as const) {
+      for (const headers of [{}, { 'sec-fetch-dest': 'document', 'sec-fetch-mode': 'navigate' }]) {
+        const page = await runtime!.dispatchFetch('https://site.test/deep/link', { headers });
+        expect(page.status).toBe(status);
+        expect(page.headers.get('cache-control')).toBe('no-store');
+        expect(await page.text()).toBe(body);
+      }
+      for (const [path, headers] of [
+        ['/deep/link', { 'sec-fetch-dest': 'empty' }],
+        ['/deep/link.js', { 'sec-fetch-dest': 'script' }],
+        ['/assets/gone.js', {}],
+      ] as const) {
+        const missing = await runtime!.dispatchFetch(`https://site.test${path}`, { headers });
+        expect(missing.status, path).toBe(404);
+        expect(await missing.text(), path).not.toContain('<h1>');
+        expect(missing.headers.get('cache-control'), path).toBe('no-store');
+      }
     }
     await expectReadiness(spa!);
   });
 
-  it('keeps the Worker in front of every request when a rule needs it', async () => {
+  it('redirects to HTTPS', async () => {
     const redirect = await https!.dispatchFetch('http://site.test/about', { redirect: 'manual' });
     expect(redirect.status).toBe(308);
     expect(redirect.headers.get('location')).toBe('https://site.test/about');
     expect(redirect.headers.get('x-void-worker')).toBe('1');
-    for (const path of ['/', '/assets/plain.js']) {
-      const response = await https!.dispatchFetch(`https://site.test${path}`);
-      expect(response.headers.get('x-void-worker'), path).toBe('1');
-      await response.arrayBuffer();
-    }
     const chunk = await https!.dispatchFetch('https://site.test/assets/app-abcdefgh.js');
+    expect(chunk.status).toBe(200);
     expect(chunk.headers.get('cache-control')).toBe(immutable);
-    expect(chunk.headers.get('x-void-worker')).toBe('1');
     await chunk.arrayBuffer();
     await expectReadiness(https!);
   });
@@ -832,20 +820,18 @@ describe('native output: "static" pages in real Workers', () => {
       '/items/tags/:tag',
       '/api/hello',
       '/api/:name',
-      '/proxy/*',
+      '/proxy/**',
     ];
-    const plan = resolveAssetWorkerBypass(
-      bypassFacts({
-        patterns: ['/', '/about', ...serverPatterns],
-        clientAssets: [
-          { file: 'assets/app-abcdefgh.js', chunk: true },
-          { file: 'assets/app-abcdefgh.css', chunk: false },
-          { file: 'assets/Café Sans-abcdefgh.woff2', chunk: false },
-        ],
-        serverPatterns,
-      }),
-    )!;
-    await writeFile(join(assets, '_headers'), plan.headers!);
+    const plan = planCloudflareFiles({
+      files: listPublicFiles(assets).map((path) => ({
+        path,
+        fingerprinted: path.includes('-abcdefgh.'),
+      })),
+      headerRules: [],
+      middleware: [],
+      appFirst: serverPatterns,
+    });
+    await writeFile(join(assets, '_headers'), plan.headers);
     hybrid = new Miniflare(
       convertV4MiniflareOptions({
         compatibilityDate: '2026-07-01',

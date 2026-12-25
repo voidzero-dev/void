@@ -8,7 +8,6 @@ import type { ConfigEnv, Plugin, ResolvedConfig, RunnableDevEnvironment, UserCon
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { pathExists } from '../../../../test/path-exists.ts';
 import { analyzeApplicationSync } from '../../src/application-analysis.ts';
-import { GENERATED_ASSET_HEADERS_MARKER } from '../../src/asset-worker-bypass.ts';
 // oxlint-disable-next-line import/no-namespace -- The test replaces or spies on members of the module object.
 import * as authConfig from '../../src/auth/config.ts';
 import { prepareProject } from '../../src/codegen/prepare.ts';
@@ -322,7 +321,7 @@ describe('routingPlugin', () => {
     );
   });
 
-  it('does not enable the worker SPA fallback for auth-only apps', async () => {
+  it('enables the worker SPA fallback for auth-only apps', async () => {
     const root = await createTempRoot();
     await writeFile(join(root, 'void.json'), JSON.stringify({ auth: { providers: ['email'] } }));
 
@@ -332,7 +331,7 @@ describe('routingPlugin', () => {
 
     const entry = await readFile(join(root, '.void', 'entry.ts'), 'utf8');
     expect(entry).toContain(
-      'const serveWithAssets = __createAssetFallback({ ...{"serveSpaFallback":false,"notFound":"single-page-application"}, notFoundPages: __voidFileList.notFoundPages });',
+      'const serveWithAssets = __createAssetFallback({ ...{"serveSpaFallback":true,"notFound":"none"}, notFoundPages: __voidFileList.notFoundPages });',
     );
   });
 
@@ -564,19 +563,6 @@ describe('routingPlugin', () => {
       policy: {
         assetConfig: expect.objectContaining({ not_found_handling: 'none' }),
         workerFirst: true,
-      },
-    },
-    {
-      change: 'adding the first API route',
-      initialRoute: undefined,
-      addedRoute: 'api.ts',
-      policy: {
-        apiWorkerFirst: true,
-        assetConfig: expect.objectContaining({
-          not_found_handling: 'single-page-application',
-          run_worker_first: ['/api', '/api/*', '/__void', '/__void/*'],
-        }),
-        workerFirst: false,
       },
     },
   ])(
@@ -1420,7 +1406,7 @@ describe('routingPlugin', () => {
   });
 });
 
-describe('routingPlugin native asset Worker bypass', () => {
+describe('routingPlugin files on native Cloudflare', () => {
   const CHUNK = 'assets/main-abcdefgh.js';
 
   afterEach(async () => {
@@ -1488,112 +1474,58 @@ describe('routingPlugin native asset Worker bypass', () => {
     await writeFile(join(dir, '.vite/manifest.json'), bundle['.vite/manifest.json'].source);
     await writeFile(join(dir, CHUNK), 'export {};');
     const assets = { run_worker_first: ['/**'], not_found_handling: 'none' as const };
-    plugin.api.finalizeCloudflareAssets(normalizePath(join(root, 'dist/client')), 'assets', assets);
+    plugin.api.finalizeFileList(normalizePath(join(root, 'dist/client')), [], assets);
     return assets.run_worker_first;
   }
 
   const headersPath = (root: string) => join(root, 'dist', 'client', '_headers');
 
-  it('excludes the hashed chunk from the Worker and lists it as immutable', async () => {
+  const INTERNAL = ['/__void', '/__void/*', '/.vite/*'];
+  const YEAR = `/${CHUNK}\n  ! cache-control\n  cache-control: public, max-age=31536000, immutable\n`;
+  /** The rules that Cloudflare reads. */
+  const cloudflareRules = async (root: string) =>
+    (await readFile(headersPath(root), 'utf8')).replaceAll(/^#.*\n/gm, '');
+
+  it('starts the Worker only for its own paths, and keeps the hashed chunk for a year', async () => {
     const root = await createBuildRoot();
-    expect(await runClientBuild(root)).toEqual(['/**', `!/${CHUNK}`]);
-    const headers = await readFile(headersPath(root), 'utf8');
-    expect(headers.split('\n')[0]).toBe(GENERATED_ASSET_HEADERS_MARKER);
-    expect(headers).toContain(`/${CHUNK}\n  Cache-Control: public, max-age=31536000, immutable\n`);
+    expect(await runClientBuild(root)).toEqual(INTERNAL);
+    expect(await cloudflareRules(root)).toBe(YEAR);
   });
 
-  it.each(['/_headers', '/assets/*.js'])(
-    'keeps chunks on the Worker when .assetsignore excludes %s',
-    async (pattern) => {
-      const root = await createBuildRoot();
-      await writeFile(join(root, 'dist/client/.assetsignore'), pattern);
-      expect(await runClientBuild(root)).toEqual(['/**']);
-      expect(await pathExists(headersPath(root))).toBe(false);
-    },
-  );
-
-  it('only bypasses public files copied in the current build', async () => {
+  it('needs the Worker for headers when .assetsignore leaves out _headers', async () => {
     const root = await createBuildRoot();
-    const source = join(root, 'public');
-    const output = join(root, 'dist/client');
-    await mkdir(source);
-    await Promise.all(
-      [source, output].map(async (dir) => {
-        await writeFile(join(dir, 'favicon.ico'), 'icon');
-        await writeFile(join(dir, '.assetsignore'), 'ignored.txt');
-        await writeFile(join(dir, 'ignored.txt'), 'ignored');
-      }),
-    );
-    await writeFile(join(source, 'robots.txt'), 'not copied yet');
-    await writeFile(join(output, 'stale.txt'), 'old');
-    expect(await runClientBuild(root)).toEqual(['/**', '!/' + CHUNK, '!/favicon.ico']);
-    expect(await readFile(headersPath(root), 'utf8')).not.toContain('favicon.ico');
-
-    await rm(join(source, 'favicon.ico'));
-    await writeFile(join(output, 'robots.txt'), 'copied');
-    expect(await runClientBuild(root)).toEqual(['/**', '!/' + CHUNK, '!/robots.txt']);
-
-    expect(await runClientBuild(root, {}, '/', false)).toEqual(['/**', '!/' + CHUNK]);
+    await writeFile(join(root, 'dist/client/.assetsignore'), '/_headers');
+    expect(await runClientBuild(root)).toEqual(['/**']);
   });
 
-  it.each<number | Record<string, number>>([60, { '*': 60 }, { '/favicon.ico': 60 }])(
-    'preserves public file revalidation with %j',
-    async (revalidate) => {
-      const root = await createBuildRoot();
-      await mkdir(join(root, 'public'));
-      await Promise.all(
-        ['public', 'dist/client'].map(async (dir) => {
-          await writeFile(join(root, dir, 'favicon.ico'), 'icon');
-        }),
-      );
-      expect(await runClientBuild(root, { routing: { revalidate } })).not.toContain(
-        '!/favicon.ico',
-      );
-    },
-  );
-
-  it('keeps the bypass when HTTPS enforcement is the only rule', async () => {
+  it('leaves a file that .assetsignore names out of the rules', async () => {
     const root = await createBuildRoot();
-    expect(await runClientBuild(root, { routing: { alwaysUseHttps: true } })).toEqual([
-      '/**',
-      `!/${CHUNK}`,
-    ]);
-    expect(await readFile(headersPath(root), 'utf8')).toContain(`/${CHUNK}\n`);
-  });
-
-  it('keeps the Worker in front when HTTPS enforcement comes with a header rule', async () => {
-    const root = await createBuildRoot();
-    expect(
-      await runClientBuild(root, {
-        routing: { alwaysUseHttps: true, headers: { '/*': ['X-Frame-Options: DENY'] } },
-      }),
-    ).toEqual(['/**']);
+    await writeFile(join(root, 'dist/client/.assetsignore'), '/assets/*.js');
+    expect(await runClientBuild(root)).toEqual(INTERNAL);
     expect(await pathExists(headersPath(root))).toBe(false);
   });
 
-  it('rewrites its own _headers on the next build', async () => {
+  it('starts from the final output: rules a build command wrote, and what it listed before', async () => {
     const root = await createBuildRoot();
-    await writeFile(
-      headersPath(root),
-      `${GENERATED_ASSET_HEADERS_MARKER}\n/assets/old-12345678.js\n`,
-    );
+    await writeFile(headersPath(root), '/assets/*\n  X-Frame-Options: DENY\n');
     await runClientBuild(root);
-    const headers = await readFile(headersPath(root), 'utf8');
-    expect(headers).toContain(`/${CHUNK}`);
-    expect(headers).not.toContain('old-12345678');
+    const first = await cloudflareRules(root);
+    expect(first).toContain('x-frame-options: DENY');
+    await runClientBuild(root);
+    expect(await cloudflareRules(root)).toBe(first);
   });
 
   it.each<
-    [string, (root: string) => Promise<void> | void, Parameters<typeof runClientBuild>[1]?, string?]
+    [
+      string,
+      Array<string>,
+      (root: string) => Promise<void> | void,
+      Parameters<typeof runClientBuild>[1]?,
+    ]
   >([
     [
-      'managed builds',
-      () => {
-        vi.stubEnv('VOID_DEPLOY_PROJECT_ID', 'project-id');
-      },
-    ],
-    [
       'global middleware',
+      ['/**'],
       async (root) => {
         await mkdir(join(root, 'middleware'));
         await writeFile(
@@ -1603,7 +1535,8 @@ describe('routingPlugin native asset Worker bypass', () => {
       },
     ],
     [
-      'middleware scoped to the assets folder',
+      'scoped middleware',
+      [...INTERNAL, '/*%*', '//*', '/*//*', '/assets', '/assets/*'],
       async (root) => {
         await mkdir(join(root, 'middleware'));
         await writeFile(
@@ -1613,20 +1546,21 @@ describe('routingPlugin native asset Worker bypass', () => {
       },
     ],
     [
-      'a routing header rule',
+      'redirects and rewrites',
+      [...INTERNAL, '/old', '/docs/*'],
+      () => {},
+      { routing: { redirects: { '/old': '/new' }, rewrites: { '/docs/*': '/guide' } } },
+    ],
+    ['a fallback rule', INTERNAL, () => {}, { routing: { fallbacks: { '/*': '/index.html' } } }],
+    [
+      'a header rule',
+      INTERNAL,
       () => {},
       { routing: { headers: { '/*': ['X-Frame-Options: DENY'] } } },
     ],
     [
-      'a public _headers file',
-      async (root) => {
-        await mkdir(join(root, 'public'));
-        await writeFile(join(root, 'public', '_headers'), '');
-      },
-    ],
-    ['a non-root base', () => {}, {}, '/app/'],
-    [
-      'a route under the assets folder',
+      'a route in the build folder',
+      INTERNAL,
       async (root) => {
         await mkdir(join(root, 'routes', 'assets'));
         await writeFile(
@@ -1636,59 +1570,27 @@ describe('routingPlugin native asset Worker bypass', () => {
       },
     ],
     [
-      'a page under the assets folder',
-      async (root) => {
-        await mkdir(join(root, 'pages', 'assets'), { recursive: true });
-        await writeFile(join(root, 'pages', 'assets', '[id].tsx'), 'export default () => null;\n');
-      },
-    ],
-    ['a redirect rule', () => {}, { routing: { redirects: { '/old': '/new' } } }],
-    ['a fallback rule', () => {}, { routing: { fallbacks: { '/*': '/index.html' } } }],
-    [
-      'a public _redirects file',
-      async (root) => {
-        await mkdir(join(root, 'public'));
-        await writeFile(join(root, 'public', '_redirects'), '');
-      },
-    ],
-    [
-      'a _redirects file added during the build',
-      async (root) => {
-        await writeFile(join(root, 'dist/client/_redirects'), '/assets/* /new/:splat 302');
-      },
-    ],
-    [
-      'a revalidate key under the assets folder',
+      'HTTPS enforcement',
+      ['/**'],
       () => {},
-      { routing: { revalidate: { '/assets/*': 60 } } },
+      { routing: { alwaysUseHttps: true, headers: { '/*': ['X-Frame-Options: DENY'] } } },
     ],
-    ['a prerender path under the assets folder', () => {}, { prerenderPaths: ['/assets/page'] }],
-  ])('leaves the output unchanged for %s', async (_name, prepare, options, base) => {
+  ])('lists the paths that %s needs', async (_name, expected, prepare, options) => {
     const root = await createBuildRoot();
     await prepare(root);
-    expect(await runClientBuild(root, options, base)).toEqual(['/**']);
-    expect(await pathExists(headersPath(root))).toBe(false);
+    expect(await runClientBuild(root, options)).toEqual(expected);
+    expect(await cloudflareRules(root)).toContain('max-age=31536000');
   });
 
-  it('keeps a user-authored _headers file and the Worker in front', async () => {
+  it('leaves a managed build to the platform', async () => {
+    vi.stubEnv('VOID_DEPLOY_PROJECT_ID', 'project-id');
     const root = await createBuildRoot();
-    const userHeaders = '/assets/*\n  X-Frame-Options: DENY\n';
-    await writeFile(headersPath(root), userHeaders);
     expect(await runClientBuild(root)).toEqual(['/**']);
-    expect(await readFile(headersPath(root), 'utf8')).toBe(userHeaders);
-  });
-
-  it('removes its stale _headers when the app is no longer eligible', async () => {
-    const root = await createBuildRoot();
-    await writeFile(headersPath(root), `${GENERATED_ASSET_HEADERS_MARKER}\n/${CHUNK}\n`);
-    expect(
-      await runClientBuild(root, { routing: { headers: { '/*': ['X-Frame-Options: DENY'] } } }),
-    ).toEqual(['/**']);
     expect(await pathExists(headersPath(root))).toBe(false);
   });
 
   describe('output: "static" pages', () => {
-    const PAGE_RULE = ['/__void', '/__void/*', '/api/hello', '/contact', '/items/*', '/products'];
+    const PAGE_RULE = [...INTERNAL, '/api/hello', '/contact', '/products', '/items/*'];
 
     async function createPagesRoot(output = 'static'): Promise<string> {
       const root = await createBuildRoot({ route: false });
@@ -1715,16 +1617,24 @@ describe('routingPlugin native asset Worker bypass', () => {
     it('lists only paths with server code for the Worker and keeps the immutable _headers', async () => {
       const root = await createPagesRoot();
       expect(await runClientBuild(root)).toEqual(PAGE_RULE);
-      expect(await readFile(headersPath(root), 'utf8')).toContain(`/${CHUNK}\n`);
+      expect(await cloudflareRules(root)).toBe(YEAR);
     });
 
-    it.each<[string, string, Parameters<typeof runClientBuild>[1]]>([
-      ['output: "server"', 'server', {}],
-      ['routing.alwaysUseHttps', 'static', { routing: { alwaysUseHttps: true } }],
-      ['live updates', 'static', { live: { bindingName: 'LIVE', className: 'Live' } }],
-    ])('keeps every page on the Worker with %s', async (_name, output, options) => {
-      const root = await createPagesRoot(output);
-      expect(await runClientBuild(root, options)).toEqual(['/**', `!/${CHUNK}`]);
-    });
+    it.each<[string, string, Parameters<typeof runClientBuild>[1], Array<string>]>([
+      ['output: "server"', 'server', {}, INTERNAL],
+      ['routing.alwaysUseHttps', 'static', { routing: { alwaysUseHttps: true } }, ['/**']],
+      [
+        'live updates',
+        'static',
+        { live: { bindingName: 'LIVE', className: 'Live' } },
+        [...INTERNAL, '/api/hello', '/', '/about', '/contact', '/items/*', '/products'],
+      ],
+    ])(
+      'starts the Worker for the pages that need it with %s',
+      async (_name, output, options, rules) => {
+        const root = await createPagesRoot(output);
+        expect(new Set(await runClientBuild(root, options))).toEqual(new Set(rules));
+      },
+    );
   });
 });

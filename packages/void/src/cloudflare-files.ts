@@ -1,0 +1,293 @@
+import {
+  answeredPath,
+  decodeFilePath,
+  findDeployFile,
+  matchPattern,
+  PUBLIC_FILE_CACHE_CONTROL,
+  resolveDeployFiles,
+} from '@void/edge';
+import type { AssetConfig, DeployFileList, FilePolicy, HeaderRule } from '@void/edge';
+
+/**
+ * Cloudflare can't read the app's file list. A build turns it into the two short lists Cloudflare
+ * can read: a `_headers` file with the headers of each file, and `run_worker_first` with the paths
+ * that the app has to see before their file.
+ */
+
+/** Cloudflare accepts at most 100 rules in either list. */
+const MAX_RULES = 100;
+/** The longest rule that `run_worker_first` accepts. */
+const MAX_WORKER_RULE_LENGTH = 100;
+
+/** Whether Cloudflare accepts these `run_worker_first` rules. It refuses to start with others. */
+export const fitsRunWorkerFirst = (rules: ReadonlyArray<string>): boolean =>
+  rules.length <= MAX_RULES && rules.every((rule) => rule.length <= MAX_WORKER_RULE_LENGTH);
+
+/** Void's own endpoints, and the build's records, which aren't for visitors. */
+const INTERNAL_PATHS = ['/__void', '/__void/*', '/.vite/*'];
+
+/**
+ * Other spellings of a path. Cloudflare compares rules with the URL as it was sent, so without
+ * these a request for `/%61ccount/report.pdf` would learn from Cloudflare whether the file exists,
+ * before middleware for `/account/**` could refuse it.
+ */
+const OTHER_SPELLINGS = ['/*%*', '//*', '/*//*'];
+
+/** The rules for the paths that a pattern can match. Matching too much only runs the app. */
+function appFirstRules(pattern: string): Array<string> {
+  const folder = pattern.endsWith('/**') ? pattern.slice(0, -3) : undefined;
+  const path = folder ?? pattern;
+  const parameter = path.search(/[*:[]/);
+  const text = parameter === -1 ? path : path.slice(0, parameter);
+  return [text, new URL(text, 'https://void.invalid').pathname].flatMap((spelling) =>
+    parameter !== -1
+      ? [`${spelling}*`]
+      : folder === undefined
+        ? [spelling]
+        : [spelling, `${spelling}/*`],
+  );
+}
+
+/**
+ * The `run_worker_first` list. Cloudflare looks for a file first and starts the app when there is
+ * none, so it only has the paths where the app must decide about a file. Null when the rules for
+ * them don't fit.
+ */
+function planAppFirstPaths(options: {
+  /** The patterns that `middleware/` covers. Null when a file there has no `paths`. */
+  middleware: ReadonlyArray<string> | null;
+  /** Other patterns that come before files: redirects, rewrites and pages that need the app. */
+  patterns: ReadonlyArray<string>;
+}): Array<string> | null {
+  const { middleware, patterns } = options;
+  if (middleware === null) {
+    return ['/**'];
+  }
+  const rules = new Set([
+    ...INTERNAL_PATHS,
+    ...(middleware.length > 0 ? OTHER_SPELLINGS : []),
+    ...[...middleware, ...patterns].flatMap(appFirstRules),
+  ]);
+  const prefixes = [...rules].flatMap((rule) => (rule.endsWith('*') ? [rule.slice(0, -1)] : []));
+  // Cloudflare refuses a rule that another one already covers.
+  const needed = [...rules].filter(
+    (rule) => !prefixes.some((prefix) => rule !== `${prefix}*` && rule.startsWith(prefix)),
+  );
+  if (prefixes.includes('/')) {
+    return ['/**'];
+  }
+  return fitsRunWorkerFirst(needed) ? needed : null;
+}
+
+type HeadersFileRule = Readonly<{
+  pattern: string;
+  set: ReadonlyMap<string, string>;
+  unset: ReadonlySet<string>;
+}>;
+
+type FileFolder = {
+  files: Array<{ url: string; policy: number }>;
+  folders: Map<string, FileFolder>;
+};
+
+/** What Cloudflare sends for a file without any rule. */
+const DEFAULT_POLICY: FilePolicy = [['cache-control', PUBLIC_FILE_CACHE_CONTROL]];
+
+/** What Cloudflare sends for a path: every matching rule in order, with repeated headers joined. */
+function cloudflareHeaders(rules: ReadonlyArray<HeadersFileRule>, url: string): FilePolicy {
+  const headers = new Map(DEFAULT_POLICY);
+  const set = new Set<string>();
+  for (const rule of rules) {
+    if (!matchPattern(rule.pattern, url)) {
+      continue;
+    }
+    for (const name of rule.unset) {
+      headers.delete(name);
+    }
+    for (const [name, value] of rule.set) {
+      const before = set.has(name) ? headers.get(name) : undefined;
+      headers.set(name, before === undefined ? value : `${before}, ${value}`);
+      set.add(name);
+    }
+  }
+  return [...headers].sort(([a], [b]) => (a < b ? -1 : 1));
+}
+
+/** The rule that turns the headers a path inherits into the ones it should have. */
+function ruleBetween(pattern: string, from: FilePolicy, to: FilePolicy): HeadersFileRule {
+  const inherited = new Map(from);
+  const wanted = new Map(to);
+  const set = new Map([...wanted].filter(([name, value]) => inherited.get(name) !== value));
+  const unset = [...inherited.keys()].filter((name) => set.has(name) || !wanted.has(name));
+  return { pattern, set, unset: new Set(unset) };
+}
+
+/** Cloudflare applies rules in byte order, so a name before `*` can't differ from its folder. */
+const comesBeforeFolder = (name: string): boolean => name < '*';
+
+const lastSegment = (url: string): string => url.slice(url.lastIndexOf('/') + 1);
+
+function groupByFolder(files: FileFolder['files']): FileFolder {
+  const root: FileFolder = { files: [], folders: new Map() };
+  for (const file of files) {
+    let folder = root;
+    for (const name of file.url.split('/').slice(1, -1)) {
+      let next = folder.folders.get(name);
+      if (!next) {
+        next = { files: [], folders: new Map() };
+        folder.folders.set(name, next);
+      }
+      folder = next;
+    }
+    folder.files.push(file);
+  }
+  return root;
+}
+
+/**
+ * The fewest rules that give each file its policy. A rule covers a folder, or one file that differs
+ * from its folder. `policies` has each one once, first what Cloudflare sends without any rule.
+ */
+function planFolderRules(
+  root: FileFolder,
+  policies: ReadonlyArray<FilePolicy>,
+): Array<HeadersFileRule> {
+  /** For each policy that a folder inherits: the policy it takes, and the rules that needs. */
+  type FolderPlan = Array<{ takes: number; rules: number }>;
+  const plans = new Map<FileFolder, FolderPlan>();
+  const plan = (folder: FileFolder): FolderPlan => {
+    const children = [...folder.folders].map(([name, child]) => ({ name, plan: plan(child) }));
+    const needed = policies.map(
+      (_, policy) =>
+        folder.files.filter((file) => file.policy !== policy).length +
+        children.reduce((sum, child) => sum + child.plan[policy].rules, 0),
+    );
+    const own = needed.map((rules, policy) =>
+      folder.files.some(
+        (file) => comesBeforeFolder(lastSegment(file.url)) && file.policy !== policy,
+      ) || children.some((child) => comesBeforeFolder(child.name) && child.plan[policy].rules > 0)
+        ? Infinity
+        : rules + 1,
+    );
+    const best = own.indexOf(Math.min(...own));
+    const result = needed.map((rules, policy) =>
+      rules <= own[best] ? { takes: policy, rules } : { takes: best, rules: own[best] },
+    );
+    plans.set(folder, result);
+    return result;
+  };
+  plan(root);
+  const rules: Array<HeadersFileRule> = [];
+  const add = (folder: FileFolder, path: string, inherited: number): void => {
+    const takes = plans.get(folder)?.[inherited].takes ?? inherited;
+    if (takes !== inherited) {
+      rules.push(ruleBetween(`${path}*`, policies[inherited], policies[takes]));
+    }
+    for (const file of folder.files) {
+      if (file.policy !== takes) {
+        rules.push(ruleBetween(file.url, policies[takes], policies[file.policy]));
+      }
+    }
+    for (const [name, child] of folder.folders) {
+      add(child, `${path}${name}/`, takes);
+    }
+  };
+  add(root, '/', 0);
+  return rules.sort((a, b) => (a.pattern < b.pattern ? -1 : 1));
+}
+
+type ListedUrls = ReadonlyArray<Readonly<{ url: string; policy: FilePolicy }>>;
+
+const urlsOf = (list: DeployFileList, htmlHandling: AssetConfig['html_handling']): ListedUrls =>
+  Object.entries(list.files).map(([path, policy]) => ({
+    url: answeredPath(path, htmlHandling),
+    policy: list.policies[policy],
+  }));
+
+/**
+ * The rules' own paths that redirect to a file, such as `/docs` for `docs/index.html`. The redirect
+ * gets the headers of a rule that names it.
+ */
+function redirectedUrls(
+  files: ReadonlyArray<Readonly<{ path: string }>>,
+  rules: ReadonlyArray<HeaderRule>,
+): ListedUrls {
+  const names = Object.fromEntries(files.map(({ path }) => [path, 0]));
+  const paths = rules.flatMap(({ pattern }) => {
+    const path = decodeFilePath(pattern);
+    const match =
+      !/[*:]/.test(path) &&
+      findDeployFile(names, path.split('/').map(encodeURIComponent).join('/'));
+    return match && 'redirect' in match ? [path] : [];
+  });
+  const listed = [...new Set(paths)].map((path) => ({ path, fingerprinted: false }));
+  return urlsOf(resolveDeployFiles(listed, rules, 'none'), 'none');
+}
+
+/** The headers of every URL as Cloudflare rules, or null when 100 rules can't say them. */
+function planHeaderRules(urls: ListedUrls): Array<HeadersFileRule> | null {
+  const policies = new Map<string, FilePolicy>();
+  for (const policy of [DEFAULT_POLICY, ...urls.map((entry) => entry.policy)]) {
+    policies.set(JSON.stringify(policy), policy);
+  }
+  if (policies.size > MAX_RULES + 1) {
+    return null;
+  }
+  const keys = [...policies.keys()];
+  const files = urls.map(({ url, policy }) => ({
+    url,
+    policy: keys.indexOf(JSON.stringify(policy)),
+  }));
+  const rules = planFolderRules(groupByFolder(files), [...policies.values()]);
+  // Checks the answers and not the steps: a name with `:` or `*` can't have a rule of its own.
+  return rules.length <= MAX_RULES &&
+    files.every(({ url, policy }) => JSON.stringify(cloudflareHeaders(rules, url)) === keys[policy])
+    ? rules
+    : null;
+}
+
+const renderHeadersRule = ({ pattern, set, unset }: HeadersFileRule): string =>
+  [
+    pattern,
+    ...[...unset].map((name) => `  ! ${name}`),
+    ...[...set].map(([name, value]) => `  ${name}: ${value}`),
+    '',
+  ].join('\n');
+
+export type CloudflareFilePlan = Readonly<{
+  runWorkerFirst: Array<string>;
+  /** The rules of the `_headers` file. Empty when it needs none. */
+  headers: string;
+  /** Why every file has to start the Worker, when a limit of Cloudflare's is the reason. */
+  problem?: string;
+}>;
+
+/** Turns the files of a build and the rules for them into Cloudflare's two lists. */
+export function planCloudflareFiles(options: {
+  /** Every file that is deployed. `fingerprinted` files are kept for a year unless a rule differs. */
+  files: ReadonlyArray<Readonly<{ path: string; fingerprinted: boolean }>>;
+  headerRules: ReadonlyArray<HeaderRule>;
+  htmlHandling?: AssetConfig['html_handling'];
+  /** The patterns that `middleware/` covers. Null when a file there has no `paths`. */
+  middleware: ReadonlyArray<string> | null;
+  /** Other patterns that come before files: redirects, rewrites and pages that need the app. */
+  appFirst: ReadonlyArray<string>;
+  /** Every path needs the redirect of `routing.alwaysUseHttps`. */
+  alwaysUseHttps?: boolean;
+}): CloudflareFilePlan {
+  const { files, headerRules, htmlHandling, middleware, appFirst, alwaysUseHttps } = options;
+  const rules = planHeaderRules([
+    ...urlsOf(resolveDeployFiles(files, headerRules, htmlHandling), htmlHandling),
+    ...redirectedUrls(files, headerRules),
+  ]);
+  const appFirstPaths = planAppFirstPaths({ middleware, patterns: appFirst });
+  const headers = (rules ?? []).map(renderHeadersRule).join('');
+  if (rules === null || appFirstPaths === null) {
+    return {
+      runWorkerFirst: ['/**'],
+      headers,
+      problem: `Cloudflare takes at most ${MAX_RULES} ${rules ? 'paths that start the Worker before their file' : 'header rules'}, and this app needs more. Every file starts the Worker instead.`,
+    };
+  }
+  return { runWorkerFirst: alwaysUseHttps ? ['/**'] : appFirstPaths, headers };
+}

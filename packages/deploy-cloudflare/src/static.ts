@@ -32,6 +32,10 @@ export function renderCloudflareStaticEntry(options: {
   headerRules?: ReadonlyArray<HeaderRule>;
   redirectRules?: ReadonlyArray<RedirectRule>;
   fallbackRules?: ReadonlyArray<RedirectRule>;
+  /** The page for a path that nothing answers, as `createStaticEdgeHandler` takes it. */
+  missingPath?: Readonly<{ serveSpaFallback?: boolean; notFoundPages?: ReadonlyArray<string> }>;
+  /** The build's folder, where a missing file gets no page. */
+  buildFolder?: string;
   versionMetadataBinding?: string;
 }): string {
   const config = JSON.stringify({
@@ -39,6 +43,8 @@ export function renderCloudflareStaticEntry(options: {
     ...(options.headerRules?.length ? { headerRules: options.headerRules } : {}),
     ...(options.redirectRules?.length ? { redirectRules: options.redirectRules } : {}),
     ...(options.fallbackRules?.length ? { fallbackRules: options.fallbackRules } : {}),
+    ...(options.missingPath ? { missingPath: options.missingPath } : {}),
+    ...(options.buildFolder ? { buildFolder: options.buildFolder } : {}),
     ...(options.versionMetadataBinding
       ? { versionMetadataBinding: options.versionMetadataBinding }
       : {}),
@@ -56,7 +62,7 @@ export function renderCloudflareStaticEntry(options: {
  * Void has already compiled the root `_headers` and `_redirects` files into the thin edge
  * Worker. Wrangler parses those files independently of `.assetsignore`, so uploading the source
  * directory would apply every rule twice and can reject valid Void fallbacks as redirect loops.
- * `headers` becomes the staged `_headers` for rules Cloudflare applies to asset responses itself.
+ * `headers` becomes the staged `_headers`, with the headers of each file that Cloudflare sends itself.
  * `exclude` leaves out other files, given each path relative to the source with forward slashes.
  * A symlink is refused: Wrangler follows it, so a link such as `creds -> ../.env` would publish
  * the file it points to under the link's name.

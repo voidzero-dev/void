@@ -177,6 +177,13 @@ function withWorkerSourcemaps(plugins: Array<Plugin>): Array<Plugin> {
   ];
 }
 
+export const CLOUDFLARE_OUTPUT_PLUGIN = 'void:cloudflare-build-output';
+
+export type CloudflareOutputApi = {
+  /** Works out the file rules again and copies the client output, after a step added files to it. */
+  finalizeAssets(): void;
+};
+
 /** Keep Void's public configuration and artifact layout while running the v2 plugin. */
 export function cloudflare(options: {
   configPath?: string;
@@ -393,9 +400,11 @@ export function cloudflare(options: {
       userConfig.publicDir = source;
     },
   };
-  const output: Plugin = {
-    name: 'void:cloudflare-build-output',
+  let finalizeAssets: (() => void) | undefined;
+  const output: Plugin<CloudflareOutputApi> = {
+    name: CLOUDFLARE_OUTPUT_PLUGIN,
     enforce: 'post',
+    api: { finalizeAssets: () => finalizeAssets?.() },
     writeBundle: {
       order: 'post',
       handler() {
@@ -518,21 +527,28 @@ export function cloudflare(options: {
             return { ...container, images };
           });
         }
-        if (options.finalizeAssets && config.assets) {
-          options.finalizeAssets(client, builder.environments.client, config.assets, [
-            destination,
-            worker.bundleDir,
-          ]);
-          // Preview and prebuilt uploads must use the same rules and cache headers.
-          if (worker.config.assets) {
-            worker.config.assets.runWorkerFirst = config.assets.run_worker_first;
-            writeFileAtomic(worker.configPath, JSON.stringify(worker.config));
+        const { bundleDir, assetsDir } = worker;
+        finalizeAssets = () => {
+          if (options.finalizeAssets && config.assets) {
+            options.finalizeAssets(client, builder.environments.client, config.assets, [
+              destination,
+              bundleDir,
+            ]);
+            // Preview and prebuilt uploads must use the same rules and cache headers.
+            if (worker.config.assets) {
+              worker.config.assets.runWorkerFirst = config.assets.run_worker_first;
+              writeFileAtomic(worker.configPath, JSON.stringify(worker.config));
+            }
+            if (assetsDir && existsSync(client)) {
+              cpSync(client, assetsDir, { recursive: true });
+            }
           }
-          if (worker.assetsDir && existsSync(client)) {
-            cpSync(client, worker.assetsDir, { recursive: true });
-          }
-        }
-        writeFileAtomic(join(destination, 'wrangler.json'), `${JSON.stringify(config, null, 2)}\n`);
+          writeFileAtomic(
+            join(destination, 'wrangler.json'),
+            `${JSON.stringify(config, null, 2)}\n`,
+          );
+        };
+        finalizeAssets();
         if (native.worker?.entrypoint === join(root, '.void', 'entry.ts')) {
           recordWorkerReadiness(destination, worker.config.manifest.mainModule);
         }

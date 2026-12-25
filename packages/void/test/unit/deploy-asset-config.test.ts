@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vite-plus/test';
 import {
-  edgeRulesNeedWorker,
   hasApiRoutes,
   hasDocumentRoutes,
   resolveAssetConfig,
@@ -336,27 +335,26 @@ describe('resolveAssetRoutingPolicy — notFound on the worker-first SPA-fallbac
     ).toBe(true);
   });
 
-  it('serves the shell from the worker when fallback rules run first', () => {
+  it('answers every path without a file in the worker of a native build', () => {
     const spa = {
       isSsr: false,
       hasPages: false,
-      hasApiRoutes: true,
       hasDocumentRoutes: false,
       hasMiddleware: false,
+      native: true,
     } as const;
-    const withFallback = resolveAssetRoutingPolicy({ ...spa, edgeRules: { fallbackRules: [{}] } });
-    expect(withFallback.assetConfig).toEqual({
-      not_found_handling: 'none',
-      run_worker_first: ['/**'],
-    });
-    expect(withFallback.workerSpaFallback).toBe(true);
-    // Header rules need the worker too, but the asset binding still serves the shell.
-    const withHeaders = resolveAssetRoutingPolicy({ ...spa, edgeRules: { headerRules: [{}] } });
-    expect(withHeaders.assetConfig).toEqual({
-      not_found_handling: 'single-page-application',
-      run_worker_first: ['/**'],
-    });
-    expect(withHeaders.workerSpaFallback).toBe(false);
+    for (const [inputs, workerSpaFallback] of [
+      [spa, true],
+      [{ ...spa, hasApiRoutes: true }, true],
+      [{ ...spa, notFound: '404-page' }, false],
+      [{ ...spa, hasPages: true }, false],
+      [{ ...spa, hasPages: true, notFound: 'single-page-application' }, true],
+    ] as const) {
+      expect(resolveAssetRoutingPolicy(inputs)).toMatchObject({
+        assetConfig: { not_found_handling: 'none', run_worker_first: ['/**'] },
+        workerSpaFallback,
+      });
+    }
   });
 
   it('applies to every workerOwnsHtmlRouting trigger, not just middleware', () => {
@@ -482,7 +480,8 @@ describe('generated serveWithAssets — routing.notFound end to end', () => {
       expect(await response.text()).toBe(body);
       expect(response.headers.get('x-frame-options')).toBe('DENY');
       expect(response.headers.getSetCookie()).toEqual(['a=1', 'b=2']);
-      expect(response.headers.get('cache-control')).toBe('public, max-age=60');
+      // A deploy can add what is missing.
+      expect(response.headers.get('cache-control')).toBe('no-store');
       // These described the worker's own 404 body.
       expect(response.headers.get('content-type')).toContain('text/html');
       expect(response.headers.has('content-length')).toBe(false);
@@ -587,8 +586,6 @@ describe('generated serveWithAssets — routing.notFound end to end', () => {
     });
 
     it('preserves it for a curl-style accept: */*', async () => {
-      // `*/*` does not literally contain `text/html`, and it must not be widened
-      // to match: a wildcard is what every non-browser client sends by default.
       expect(await serveApi('*/*')).toEqual({
         status: 404,
         contentType: 'application/json',
@@ -633,23 +630,5 @@ describe('generated serveWithAssets — routing.notFound end to end', () => {
         body: '<html>GENERATED 404</html>',
       });
     });
-  });
-});
-
-describe('edgeRulesNeedWorker', () => {
-  it.each([
-    ['alwaysUseHttps', { alwaysUseHttps: true }],
-    ['a header rule', { headerRules: [{ pattern: '/*', headers: [] }] }],
-    ['a redirect or rewrite rule', { redirectRules: [{}] }],
-    ['a fallback rule', { fallbackRules: [{}] }],
-  ])('keeps the worker in front with %s', (_name, rules) => {
-    expect(edgeRulesNeedWorker(rules)).toBe(true);
-  });
-
-  it('lets assets answer without rules', () => {
-    expect(edgeRulesNeedWorker({})).toBe(false);
-    expect(edgeRulesNeedWorker({ alwaysUseHttps: false, headerRules: [], redirectRules: [] })).toBe(
-      false,
-    );
   });
 });

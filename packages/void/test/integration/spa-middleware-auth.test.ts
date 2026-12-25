@@ -11,7 +11,6 @@ import {
 } from '../../../../test/integration-helpers.ts';
 import type { IsolatedPlayground } from '../../../../test/integration-helpers.ts';
 import { pathExists } from '../../../../test/path-exists.ts';
-import { isGeneratedAssetHeaders } from '../../src/asset-worker-bypass.ts';
 import { renderVoidConfig } from '../../src/config-write.ts';
 import { readConfig } from '../../src/config.ts';
 
@@ -154,14 +153,6 @@ async function readBuiltAssetConfig(): Promise<{
   return emittedWrangler.assets ?? {};
 }
 
-/** Apps that keep the Worker in front of their assets get no generated `_headers`. */
-async function expectNoGeneratedAssetHeaders(): Promise<void> {
-  const headers = join(dist, 'client/_headers');
-  if (await pathExists(headers)) {
-    expect(isGeneratedAssetHeaders(await readFile(headers, 'utf8'))).toBe(false);
-  }
-}
-
 beforeAll(async () => {
   playground = await createIsolatedPlayground(ROOT, SOURCE_PLAYGROUND);
   authMiddleware = join(playground.root, 'middleware/00.basic-auth-regression.ts');
@@ -201,7 +192,7 @@ afterEach(async () => {
 });
 
 describe('SPA asset routing policy', () => {
-  it('keeps API-only projects on static SPA fallback while routing API requests to the worker', async () => {
+  it('starts the Worker of an API-only project for what no file answers', async () => {
     await saveVoidConfig();
     await disableMiddlewareDir();
     await writeStaleCloudflareConfig();
@@ -210,9 +201,8 @@ describe('SPA asset routing policy', () => {
     await execAsync('vp build', { cwd: playground.root, stdio: 'pipe' });
 
     const assetConfig = await readBuiltAssetConfig();
-    expect(assetConfig.not_found_handling).toBe('single-page-application');
-    expect(assetConfig.run_worker_first).toEqual(['/api', '/api/*', '/__void', '/__void/*']);
-    await expectNoGeneratedAssetHeaders();
+    expect(assetConfig.not_found_handling).toBe('none');
+    expect(assetConfig.run_worker_first).toEqual(['/__void', '/__void/*', '/.vite/*']);
   });
 
   it.each([
@@ -284,8 +274,12 @@ export default defineMiddleware(async (c, next) => {
       env: buildEnv,
     });
 
-    expect((await readBuiltAssetConfig()).run_worker_first).toEqual(['/**']);
-    await expectNoGeneratedAssetHeaders();
+    expect((await readBuiltAssetConfig()).run_worker_first).toEqual([
+      '/__void',
+      '/__void/*',
+      '/.vite/*',
+      '/void-native-redirect-regression.txt',
+    ]);
     const base = await startSpaPreviewServer();
     const headerResponse = await fetch(`${base}/void-native-header-regression.txt`);
     expect(headerResponse.status).toBe(200);

@@ -12,6 +12,7 @@ import {
 import type { IsolatedPlayground } from '../../../../test/integration-helpers.ts';
 import { renderVoidConfig } from '../../src/config-write.ts';
 import { readConfig } from '../../src/config.ts';
+import type { RoutingConfig } from '../../src/config.ts';
 
 const repository = join(import.meta.dirname, '..', '..', '..', '..');
 const REVALIDATE = 'public, max-age=0, must-revalidate';
@@ -55,6 +56,8 @@ type FileRoutingCase = {
   status: number;
   /** What the answer contains, which says who gave it. */
   body?: string;
+  /** What the answer doesn't contain. */
+  lacks?: string;
   type?: string | null;
   location?: string;
   /** Only in a build. In dev the browser always asks again. */
@@ -119,9 +122,13 @@ const cases: Array<FileRoutingCase> = [
   },
   // A script of an older version is missing, and no rule may make that last.
   { path: '/assets/client-old.js', status: 404, cache: 'no-store' },
-  { path: '/assets/client-old.js', init: { method: 'POST' }, status: 200, body: 'action' },
+  // Only a page that is itself in the folder answers there, whatever the name looks like.
+  { path: '/assets/client-old.js', init: { method: 'POST' }, status: 404, cache: 'no-store' },
+  { path: '/assets/overview', status: 404, cache: 'no-store' },
+  { path: '/assets/.draft/edit', status: 404, cache: 'no-store' },
   { path: '/assets/list/v1.2', status: 200, body: 'page list' },
-  { path: '/assets/overview', status: 200, body: 'page any' },
+  { path: '/assets/', status: 200, body: 'page any' },
+  { path: '/overview', init: { method: 'POST' }, status: 200, body: 'action' },
   // Header rules.
   {
     path: '/ruled.txt',
@@ -137,7 +144,18 @@ const cases: Array<FileRoutingCase> = [
   { path: '/legal', status: 200, body: 'file terms' },
 ];
 
-describe.each(['cloudflare', 'node'] as const)('files, routes and pages on %s', (target) => {
+type FileRoutingTarget = 'cloudflare' | 'node';
+
+/** Builds an app and starts it both ways: the built one, and the dev server. */
+function serveApp(
+  target: FileRoutingTarget,
+  app: {
+    files: Record<string, string>;
+    routing: RoutingConfig;
+    /** The client output of an app without pages, which a Node.js build leaves to the app. */
+    nodeClient?: Record<string, string>;
+  },
+) {
   let fixture: IsolatedPlayground;
   const children: Array<ReturnType<typeof spawn>> = [];
   const servers = new Map<'dev' | 'production', string>();
@@ -153,61 +171,70 @@ describe.each(['cloudflare', 'node'] as const)('files, routes and pages on %s', 
     }
     await write(
       'void.config.ts',
-      renderVoidConfig({
-        ...readConfig(fixture.root),
-        target,
-        routing: {
-          headers: {
-            '/assets/*': ['Cache-Control: public, max-age=31536000, immutable'],
-            '/ruled.:extension': ['X-Rule: named'],
-            '/ruled.txt': ['Cache-Control: public, max-age=60'],
-            '/terms': ['X-Rule: page'],
-            '/help': ['X-Rule: moved'],
-          },
-          rewrites: { '/legal': '/terms.html' },
-        },
-      }),
+      renderVoidConfig({ ...readConfig(fixture.root), target, routing: app.routing }),
     );
-    await Promise.all(Object.entries(sources).map(async ([file, source]) => write(file, source)));
+    await Promise.all(Object.entries(app.files).map(async ([file, source]) => write(file, source)));
     await execFileAsync('vp', ['build'], { cwd: fixture.root, stdio: 'pipe', timeout: 60_000 });
-    await Promise.all(
-      (['dev', 'production'] as const).map(async (mode) => {
-        const built = target === 'node' && mode === 'production';
-        const server = await startServer((port) => {
-          const child = spawnTestServer(
-            built ? process.execPath : 'vp',
-            built
-              ? ['dist/ssr/index.js']
-              : [
-                  mode === 'dev' ? 'dev' : 'preview',
-                  '--host',
-                  '127.0.0.1',
-                  '--port',
-                  String(port),
-                  '--strictPort',
-                ],
-            {
-              cwd: fixture.root,
-              env: { ...process.env, VOID_INSPECTOR_PORT: 'false', PORT: String(port) },
-            },
-          );
-          children.push(child);
-          return child;
-        }, 30_000);
-        servers.set(mode, server.base);
-      }),
-    );
+    if (target === 'node') {
+      for (const [file, content] of Object.entries(app.nodeClient ?? {})) {
+        await write(`dist/client/${file}`, content);
+      }
+    }
+    // One after the other: both open the same local database when they start.
+    for (const mode of ['dev', 'production'] as const) {
+      const built = target === 'node' && mode === 'production';
+      const server = await startServer((port) => {
+        const child = spawnTestServer(
+          built ? process.execPath : 'vp',
+          built
+            ? ['dist/ssr/index.js']
+            : [
+                mode === 'dev' ? 'dev' : 'preview',
+                '--host',
+                '127.0.0.1',
+                '--port',
+                String(port),
+                '--strictPort',
+              ],
+          {
+            cwd: fixture.root,
+            env: { ...process.env, VOID_INSPECTOR_PORT: 'false', PORT: String(port) },
+          },
+        );
+        children.push(child);
+        return child;
+      }, 30_000);
+      await (await fetch(server.base)).text();
+      servers.set(mode, server.base);
+    }
   }, 120_000);
 
   afterAll(async () => {
     await Promise.all(children.map(async (child) => killChild(child)));
     await fixture?.cleanup();
   });
+  return {
+    servers,
+    get root() {
+      return fixture.root;
+    },
+  };
+}
 
+function checkCases(
+  servers: ReadonlyMap<'dev' | 'production', string>,
+  table: ReadonlyArray<FileRoutingCase>,
+): void {
   describe.each(['production', 'dev'] as const)('in %s', (mode) => {
-    it.each(cases.map((entry) => ({ method: entry.init?.method ?? 'GET', ...entry })))(
-      '$method $path',
-      async ({ path, init, method: _method, ...expected }) => {
+    it.each(
+      table.map((entry) => ({
+        ...entry,
+        method: entry.init?.method ?? 'GET',
+        request: JSON.stringify(entry.init?.headers ?? {}),
+      })),
+    )(
+      '$method $path $request',
+      async ({ path, init, method: _method, request: _request, ...expected }) => {
         const response = await fetch(servers.get(mode)! + path, {
           redirect: 'manual',
           ...init,
@@ -217,6 +244,9 @@ describe.each(['cloudflare', 'node'] as const)('files, routes and pages on %s', 
         expect(response.status, body).toBe(expected.status);
         if (expected.body !== undefined) {
           expect(body).toContain(expected.body);
+        }
+        if (expected.lacks !== undefined) {
+          expect(body).not.toContain(expected.lacks);
         }
         if (expected.location !== undefined) {
           expect(response.headers.get('Location')).toBe(expected.location);
@@ -234,10 +264,28 @@ describe.each(['cloudflare', 'node'] as const)('files, routes and pages on %s', 
       },
     );
   });
+}
+
+describe.each(['cloudflare', 'node'] as const)('files, routes and pages on %s', (target) => {
+  const app = serveApp(target, {
+    files: sources,
+    routing: {
+      headers: {
+        '/assets/*': ['Cache-Control: public, max-age=31536000, immutable'],
+        '/ruled.:extension': ['X-Rule: named'],
+        '/ruled.txt': ['Cache-Control: public, max-age=60'],
+        '/terms': ['X-Rule: page'],
+        '/help': ['X-Rule: moved'],
+      },
+      rewrites: { '/legal': '/terms.html' },
+    },
+  });
+  const { servers } = app;
+  checkCases(servers, cases);
 
   it('keeps a script for a year and asks again for a public file', async () => {
     const base = servers.get('production')!;
-    const [script] = (await readdir(join(fixture.root, 'dist/client/assets'))).filter((file) =>
+    const [script] = (await readdir(join(app.root, 'dist/client/assets'))).filter((file) =>
       file.endsWith('.js'),
     );
     for (const [path, cache] of [
@@ -257,7 +305,7 @@ describe.each(['cloudflare', 'node'] as const)('files, routes and pages on %s', 
 
   it('follows files that are added and removed in dev', async () => {
     const base = servers.get('dev')!;
-    const file = join(fixture.root, 'public/late.txt');
+    const file = join(app.root, 'public/late.txt');
     const get = async () => (await fetch(`${base}/late.txt`)).text();
     expect(await get()).toContain('page any');
     await writeFile(file, 'file late');
@@ -268,13 +316,13 @@ describe.each(['cloudflare', 'node'] as const)('files, routes and pages on %s', 
 
   it('shows a conflict in dev until it is gone, and stops a build with it', async () => {
     const base = servers.get('dev')!;
-    const file = join(fixture.root, 'pages/robots.txt.tsx');
+    const file = join(app.root, 'pages/robots.txt.tsx');
     const get = async () => (await fetch(`${base}/`)).text();
     await writeFile(file, page('robots'));
     try {
       await expect.poll(get, { timeout: 10_000 }).toContain('/robots.txt has two answers:');
       const build = execFileAsync('vp', ['build'], {
-        cwd: fixture.root,
+        cwd: app.root,
         stdio: 'pipe',
         timeout: 60_000,
       });
@@ -285,5 +333,98 @@ describe.each(['cloudflare', 'node'] as const)('files, routes and pages on %s', 
       await rm(file);
     }
     await expect.poll(get, { timeout: 10_000 }).toContain('page home');
+  });
+});
+
+const asked = (destination: string) => ({ headers: { 'Sec-Fetch-Dest': destination } });
+
+const api = {
+  'routes/api/hello.ts': `import { defineHandler } from 'void';
+export const GET = defineHandler((c) => c.text('route hello'));
+`,
+  'vite.config.ts': `import { voidPlugin } from 'void';
+export default { plugins: [voidPlugin()] };
+`,
+};
+
+/** Who gets the page of a path that nothing answers. No cache keeps it, whatever a rule says. */
+const missing = (body: string, status: number): Array<FileRoutingCase> => [
+  { path: '/settings', init: asked('document'), status, body, cache: 'no-store' },
+  // Link previews and curl don't say what they need.
+  { path: '/settings', status, body },
+  { path: '/settings', init: { headers: { Accept: 'application/json' } }, status, body },
+  { path: '/settings', init: asked('iframe'), status, body },
+  { path: '/settings', init: { method: 'HEAD' }, status },
+  { path: '/u/john.doe', status, body },
+  { path: '/old-script.js', status, body, cache: 'no-store' },
+];
+/** Who gets a plain 404 instead. */
+const refused: Array<FileRoutingCase> = [
+  ...['empty', 'image', 'script', 'style'].map((kind) => ({
+    path: '/settings',
+    init: asked(kind),
+    status: 404,
+    lacks: '<',
+  })),
+  { path: '/old-script.js', init: asked('script'), status: 404, cache: 'no-store' },
+  { path: '/api/nope', init: asked('document'), status: 404 },
+  { path: '/settings', init: { method: 'POST' }, status: 404 },
+  { path: '/assets/old.js', status: 404, cache: 'no-store' },
+  { path: '/assets/old', init: asked('document'), status: 404, cache: 'no-store' },
+];
+
+describe.each(['cloudflare', 'node'] as const)('a path without a file on %s', (target) => {
+  describe('in a single-page app', () => {
+    const { servers } = serveApp(target, {
+      files: {
+        ...api,
+        'index.html':
+          '<!doctype html><title>shell</title><script type="module" src="/src/m.js"></script>',
+        'src/m.js': 'console.log(1);',
+        'public/robots.txt': 'file robots',
+      },
+      nodeClient: { 'index.html': '<title>shell</title>', 'robots.txt': 'file robots' },
+      routing: {
+        headers: {
+          '/settings': ['X-Rule: page'],
+          '/*.js': ['Cache-Control: public, max-age=31536000, immutable'],
+        },
+      },
+    });
+    checkCases(servers, [
+      { path: '/', init: asked('document'), status: 200, body: 'shell', cache: REVALIDATE },
+      { path: '/robots.txt', status: 200, body: 'file robots' },
+      { path: '/api/hello', status: 200, body: 'route hello' },
+      { path: '/settings', status: 200, rule: 'page' },
+      ...missing('shell', 200),
+      ...refused,
+    ]);
+  });
+
+  describe('in an app with pages', () => {
+    const { servers } = serveApp(target, {
+      files: { 'pages/index.tsx': page('home'), 'pages/_not-found.tsx': page('missing') },
+      routing: {
+        headers: { '/*.js': ['Cache-Control: public, max-age=31536000, immutable'] },
+      },
+    });
+    checkCases(servers, [...missing('page missing', 404), ...refused]);
+  });
+
+  describe('with a 404 page', () => {
+    const { servers } = serveApp(target, {
+      files: {
+        ...api,
+        'public/404.html': 'closest root',
+        'public/docs/404.html': 'closest docs',
+      },
+      nodeClient: { '404.html': 'closest root', 'docs/404.html': 'closest docs' },
+      routing: { notFound: '404-page' },
+    });
+    checkCases(servers, [
+      { path: '/docs/a/b', status: 404, body: 'closest docs' },
+      ...missing('closest root', 404),
+      ...refused,
+    ]);
   });
 });

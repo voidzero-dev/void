@@ -63,7 +63,7 @@ Your app still answers first for a path that runs it, so middleware can refuse a
 
 ### Native Cloudflare deployments
 
-For apps that use Void routing, `void deploy --platform cloudflare` gives fingerprinted JavaScript, CSS, fonts, and other emitted assets in `build.assetsDir` immutable caching. In static Pages builds, assets served directly beyond Cloudflare's 100-rule `_headers` limit keep normal revalidation. Files copied from `public/`, files with stable filenames, and rewritten URLs keep normal revalidation, and explicit `Cache-Control` rules take precedence. Framework integrations use their own asset configuration and `_headers` file.
+For apps that use Void routing, `void deploy --platform cloudflare` keeps every fingerprinted file for a year. Files copied from `public/`, files with stable filenames, and rewritten URLs keep normal revalidation, and explicit `Cache-Control` rules take precedence. Framework integrations use their own asset configuration and `_headers` file.
 
 Use [Custom Headers](./headers) to choose a cache policy for other files. Apply immutable caching only to URLs that change whenever their content changes.
 
@@ -102,9 +102,15 @@ You can override caching headers or add your own for any static asset path using
 
 ## Navigation and middleware
 
-Void serves static files directly unless application code needs to handle the request first. API requests reach your Worker. Apps with middleware, routes outside `/api`, Pages, or SSR run application code before serving fallback HTML.
+On a direct Cloudflare deployment, Cloudflare sends a file without starting your Worker, with the headers from your rules. The Worker starts first only for:
 
-On direct Cloudflare deployments with Void routing, Cloudflare can serve files like `public/favicon.ico`, `public/robots.txt`, and fingerprinted CSS, fonts, and images without starting your Worker. Void keeps matching routes, middleware, and redirect or header rules in control. Within Cloudflare’s 100 routing rules, fingerprinted chunks come first, then public files, then other fingerprinted files. Public files keep their normal cache policy.
+- paths that `middleware/` covers. A middleware file without `paths` covers every file, so export [`paths`](../server-routing.md#global-middleware) where you can. With `paths`, a URL with a `%` or a doubled slash in it also starts the Worker, so that no spelling of a path skips the check.
+- the sources of redirects and rewrites.
+- pages of a static build that have server code.
+
+With [`routing.alwaysUseHttps`](./redirects.md#http-to-https), the Worker starts for every file. Cloudflare takes at most 100 of these paths and 100 header rules. The build tells you when an app needs more, and every file then starts the Worker.
+
+Where there is no file, the Worker answers. That includes the shell of an SPA at a URL such as `/settings` and the 404 page of a static site. On the Workers Free plan these count towards the daily request limit, and Cloudflare answers them with `429` once it is reached. Files keep working.
 
 SPAs serve `index.html` for a `GET` that no file, route or page answers, so client-side routing works. A browser that asks for a script, a style, an image or a `fetch()` gets a plain `404` instead, and so does any path below `/api`. Caches never keep these answers, whatever a header rule says. For a static site with a `404.html` page, set [`routing.notFound`](../../reference/config.md#routing-notfound):
 
@@ -116,7 +122,7 @@ export default defineConfig({
 });
 ```
 
-Choose `single-page-application`, `404-page`, or `none`. These settings preserve which requests reach middleware and API handlers. Intentional API `404` responses keep their status and body.
+The `404.html` closest to the path answers, so `/docs/missing` gets `docs/404.html` when there is one. Choose `single-page-application`, `404-page`, or `none`. These settings preserve which requests reach middleware and API handlers. Intentional API `404` responses keep their status and body.
 
 SvelteKit, Nuxt, Analog, and Astro handle their own error pages and ignore `routing.notFound`. For direct Cloudflare deployment with TanStack Start, React Router, or vinext, configure the asset binding, directory, and routing policy through the framework's Cloudflare config.
 

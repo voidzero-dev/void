@@ -6,7 +6,6 @@ import { execFileAsync } from '../../../../test/child-process.ts';
 import { createIsolatedPlayground } from '../../../../test/integration-helpers.ts';
 import type { IsolatedPlayground } from '../../../../test/integration-helpers.ts';
 import { pathExists } from '../../../../test/path-exists.ts';
-import { GENERATED_ASSET_HEADERS_MARKER } from '../../src/asset-worker-bypass.ts';
 import type { ManifestOnlyDeployPayload, PlatformClient } from '../../src/cli/client.ts';
 import { runFullDeploy } from '../../src/cli/deploy-managed-full.ts';
 import { savePlatformConnection } from '../../src/cli/platform-registry.ts';
@@ -459,14 +458,18 @@ describe('playground/static-pages build (output: static)', () => {
     expect(wranglerConfig.assets?.run_worker_first).toEqual([
       '/__void',
       '/__void/*',
+      '/.vite/*',
       '/',
       '/about',
       '/client-only',
-      '/docs/*',
+      '/request-kind',
       '/items/*',
       '/posts/*',
-      '/request-kind',
       '/tags/*',
+      '/docs/*',
+      // The app answers these itself, as it does for any other missing path.
+      '/404',
+      '/404.html',
     ]);
     expect(wranglerConfig.assets?.not_found_handling).toBe('none');
   });
@@ -477,7 +480,6 @@ describe('playground/static-pages build (output: static)', () => {
     };
     // Hashed files keep the immutable policy without the Worker.
     const headers = await readFile(join(DIST, 'client/_headers'), 'utf8');
-    expect(headers.startsWith(GENERATED_ASSET_HEADERS_MARKER)).toBe(true);
     expect(headers).toContain('/assets/');
     expect(headers).toContain('immutable');
     const runtime = new Miniflare(

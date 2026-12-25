@@ -41,7 +41,6 @@ import { packageFixturePath } from '../../../../test/fixture-dir.ts';
 import { pathExists } from '../../../../test/path-exists.ts';
 import { activateCloudflareVersion as activateCloudflareVersionPrimitive } from '../../../deploy-cloudflare/src/index.ts';
 import { operationFixture } from '../../../deploy-cloudflare/test/operation-fixture.ts';
-import { GENERATED_ASSET_HEADERS_MARKER } from '../../src/asset-worker-bypass.ts';
 import { prepareCfBuildOutput } from '../../src/cli/cf-build-output.ts';
 import type { CfBuildOutput } from '../../src/cli/cf-build-output.ts';
 import { executeCloudflareOperation } from '../../src/cli/cloudflare-executor.ts';
@@ -4830,8 +4829,8 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
       keep_vars: true,
       assets: {
         binding: 'ASSETS',
-        not_found_handling: 'single-page-application',
-        run_worker_first: ['/__void', '/__void/*'],
+        not_found_handling: 'none',
+        run_worker_first: ['/__void', '/__void/*', '/.vite/*'],
       },
     });
     expect(readCloudflareLink(root)?.candidateReceipt).toEqual({
@@ -4889,8 +4888,8 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
       assets: {
         directory: '../../../dist',
         binding: 'ASSETS',
-        run_worker_first: ['/__void', '/__void/*'],
-        not_found_handling: 'single-page-application',
+        run_worker_first: ['/__void', '/__void/*', '/.vite/*'],
+        not_found_handling: 'none',
       },
     });
     const entry = await staticEntry(root);
@@ -4958,7 +4957,7 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
     expect(wranglerArgs.some((args) => args[0] === 'deploy')).toBe(true);
     expect(wranglerArgs.some(isProvisionCall)).toBe(false);
     expect(parseRootWranglerConfig(generatedStaticConfig(root))).toMatchObject({
-      assets: { run_worker_first: true },
+      assets: { run_worker_first: ['/**'] },
     });
     expect(await readFile(join(root, '.void/deploy/cloudflare/static-edge.mjs'), 'utf8')).toContain(
       '"alwaysUseHttps":true',
@@ -5435,14 +5434,14 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
     expect(parseRootWranglerConfig(generatedStaticConfig(root))).toMatchObject({
       assets: {
         directory: '../../../public',
-        not_found_handling: '404-page',
-        run_worker_first: true,
+        not_found_handling: 'none',
+        run_worker_first: ['/__void', '/__void/*', '/.vite/*'],
       },
     });
     expect(await staticEntry(root)).toContain('"X-Test","yes"');
     const stagedAssets = join(root, '.void/deploy/cloudflare/assets');
     expect(await readFile(join(stagedAssets, 'index.html'), 'utf8')).toBe('<h1>Static</h1>');
-    expect(await pathExists(join(stagedAssets, '_headers'))).toBe(false);
+    expect(await readFile(join(stagedAssets, '_headers'), 'utf8')).toContain('x-test: yes');
     expect(await pathExists(join(stagedAssets, '_redirects'))).toBe(false);
     expect(wranglerArgs.filter(isUpload).at(-1)).toContain(toSlash(stagedAssets));
   });
@@ -5514,7 +5513,7 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
     expect(parseRootWranglerConfig(generatedStaticConfig(root))).toMatchObject({
       assets: {
         directory: '../../../dist/client',
-        not_found_handling: '404-page',
+        not_found_handling: 'none',
         html_handling: 'drop-trailing-slash',
       },
     });
@@ -5552,14 +5551,15 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
       main: 'static-edge.mjs',
       assets: {
         directory: '../../../dist/client',
-        not_found_handling: '404-page',
-        run_worker_first: ['/__void', '/__void/*'],
+        not_found_handling: 'none',
+        run_worker_first: ['/__void', '/__void/*', '/.vite/*'],
       },
     });
   });
 
   describe('static edge Worker routing', () => {
-    const generatedHeaders = `${GENERATED_ASSET_HEADERS_MARKER}\n/assets/app-abcdefgh.js\n  Cache-Control: public, max-age=31536000, immutable\n`;
+    const script = 'assets/app-abcdefgh.js';
+    const year = 'cache-control: public, max-age=31536000, immutable\n';
 
     async function prerenderedSite(voidConfig: Record<string, unknown>) {
       const root = await makeProject({
@@ -5573,41 +5573,61 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
           await mkdir(join(root, 'dist/client/assets'), { recursive: true });
           await writeFile(join(root, 'dist/client/index.html'), '<h1>Prerendered</h1>');
           await writeFile(join(root, 'dist/client/assets/app-abcdefgh.js'), 'export {};');
-          await writeFile(join(root, 'dist/client/_headers'), generatedHeaders);
+          await mkdir(join(root, 'dist/client/.vite'), { recursive: true });
+          await writeFile(
+            join(root, 'dist/client/.vite/manifest.json'),
+            JSON.stringify({ 'app.js': { file: script, immutableFiles: [script] } }),
+          );
         },
       });
       return { root, deps, exitCalls };
     }
 
-    it('lets Cloudflare apply the generated _headers when no rule needs the Worker', async () => {
-      const { root, deps, exitCalls } = await prerenderedSite({});
-      await runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps);
-
-      expect(exitCalls).toEqual([]);
-      expect(parseRootWranglerConfig(generatedStaticConfig(root))).toMatchObject({
-        assets: { run_worker_first: ['/__void', '/__void/*'] },
-      });
-      expect(await readFile(stagedHeaders(root), 'utf8')).toBe(generatedHeaders);
-      expect(await staticEntry(root)).not.toContain('headerRules');
-    });
-
     it.each([
-      { name: 'routing.alwaysUseHttps', routing: { alwaysUseHttps: true } },
-      { name: 'routing.redirects', routing: { redirects: { '/old': '/' } } },
-      { name: 'routing.headers', routing: { headers: { '/*': ['X-Frame-Options: DENY'] } } },
-    ])('keeps the Worker in front of every request with $name', async ({ routing }) => {
+      { name: 'no rules', routing: {}, paths: [], headers: [year] },
+      {
+        name: 'routing.redirects',
+        routing: { redirects: { '/old': '/' } },
+        paths: ['/old'],
+        headers: [year],
+      },
+      {
+        name: 'routing.headers',
+        routing: { headers: { '/*': ['X-Frame-Options: DENY'] } },
+        paths: [],
+        headers: [year, 'x-frame-options: DENY\n'],
+      },
+    ])('lets Cloudflare send the files with $name', async ({ routing, paths, headers }) => {
       const { root, deps, exitCalls } = await prerenderedSite({ routing });
       await runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps);
 
       expect(exitCalls).toEqual([]);
       expect(parseRootWranglerConfig(generatedStaticConfig(root))).toMatchObject({
-        assets: { run_worker_first: true },
+        assets: {
+          not_found_handling: 'none',
+          run_worker_first: ['/__void', '/__void/*', '/.vite/*', ...paths],
+        },
       });
-      expect(await pathExists(stagedHeaders(root))).toBe(false);
-      expect(await staticEntry(root)).toContain('public, max-age=31536000, immutable');
+      const staged = await readFile(stagedHeaders(root), 'utf8');
+      for (const header of headers) {
+        expect(staged).toContain(header);
+      }
+      expect(await pathExists(join(stagedHeaders(root), '../.vite'))).toBe(false);
     });
 
-    it('keeps the Worker in front of a SPA with routing.fallbacks', async () => {
+    it('starts the Worker for everything with routing.alwaysUseHttps', async () => {
+      const { root, deps, exitCalls } = await prerenderedSite({
+        routing: { alwaysUseHttps: true },
+      });
+      await runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps);
+
+      expect(exitCalls).toEqual([]);
+      expect(parseRootWranglerConfig(generatedStaticConfig(root))).toMatchObject({
+        assets: { run_worker_first: ['/**'] },
+      });
+    });
+
+    it('starts the Worker of a SPA with routing.fallbacks for a path without a file', async () => {
       const root = await makeProject({
         'package.json': JSON.stringify({ name: 'spaapp' }),
         'void.json': JSON.stringify({
@@ -5622,8 +5642,12 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
 
       expect(exitCalls).toEqual([]);
       expect(parseRootWranglerConfig(generatedStaticConfig(root))).toMatchObject({
-        assets: { not_found_handling: 'none', run_worker_first: true },
+        assets: {
+          not_found_handling: 'none',
+          run_worker_first: ['/__void', '/__void/*', '/.vite/*'],
+        },
       });
+      expect(await staticEntry(root)).toContain('"missingPath":{"serveSpaFallback":true}');
     });
   });
 
