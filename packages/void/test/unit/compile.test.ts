@@ -1177,6 +1177,16 @@ describe('compileWorkerEntry', () => {
     expect(code).toContain('__setSandboxBindingName("CODE");');
   });
 
+  it('writes a Sandbox size in numbers into the exported class', () => {
+    const code = compileWorkerEntry({
+      sandbox: { instanceType: { vcpu: 1, memoryMib: 8192, diskMb: 10_000 } },
+    });
+
+    expect(code).toContain(
+      'export class SandboxV1 extends __VoidSandbox { protected override instanceType = {"vcpu":1,"memoryMib":8192,"diskMb":10000} as const; }',
+    );
+  });
+
   it('uses the resolved sandbox runtime path when one is provided', () => {
     const code = compileWorkerEntry({
       hasQueues: false,

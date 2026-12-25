@@ -587,6 +587,8 @@ const app = new Hono<ApiEnv>()
       d1ReadReplication: true,
       browserRun: true,
       originalSources: true,
+      // `sandbox.instanceType` can be numbers instead of a name.
+      sandboxSizes: true,
       // Manifest v10: placement, subrequest limits, version metadata and a named Workers AI binding.
       workerSettings: true,
       // Manifest v13.

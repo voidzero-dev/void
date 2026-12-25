@@ -4,7 +4,9 @@ import {
   appCallBindingName,
   isRecord,
   isR2LocationHint,
+  isSandboxInstanceType,
   R2_LOCATION_HINTS,
+  SANDBOX_INSTANCE_TYPE_RULE,
 } from '@void/deploy-core';
 import type { AssetConfig, StorageConfig } from '@void/deploy-core';
 import type { RewriteDestination } from 'void/routes';
@@ -18,7 +20,7 @@ import { validateSourceDir } from './project-paths.ts';
 import { cspConfigProblems } from './runtime/csp/policy.ts';
 import type { CspConfig } from './runtime/csp/policy.ts';
 import { MimeError, parseAddress } from './runtime/email/mime.ts';
-import type { SandboxConfig, SandboxInstanceType } from './sandbox/config.ts';
+import type { SandboxConfig } from './sandbox/config.ts';
 
 /** Redirect destination — string (302) or object with explicit status. */
 export type RedirectDestination =
@@ -318,14 +320,6 @@ export function isWorkerCpuMs(value: unknown): value is number {
     typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= MAX_WORKER_CPU_MS
   );
 }
-const VALID_SANDBOX_INSTANCE_TYPES = new Set<SandboxInstanceType>([
-  'lite',
-  'basic',
-  'standard-1',
-  'standard-2',
-  'standard-3',
-  'standard-4',
-]);
 const SANDBOX_STRING_KEYS = [
   'binding',
   'className',
@@ -978,13 +972,9 @@ function validateConfigObject(obj: unknown): VoidConfig {
         throw new Error(`config: "sandbox.${key}" in ${CONFIG_FILE} must be a string.`);
       }
     }
-    if (
-      sandbox.instanceType !== undefined &&
-      (typeof sandbox.instanceType !== 'string' ||
-        !VALID_SANDBOX_INSTANCE_TYPES.has(sandbox.instanceType as SandboxInstanceType))
-    ) {
+    if (sandbox.instanceType !== undefined && !isSandboxInstanceType(sandbox.instanceType)) {
       throw new Error(
-        `config: "sandbox.instanceType" in ${CONFIG_FILE} must be one of: ${[...VALID_SANDBOX_INSTANCE_TYPES].join(', ')}.`,
+        `config: "sandbox.instanceType" in ${CONFIG_FILE} ${SANDBOX_INSTANCE_TYPE_RULE}`,
       );
     }
   }

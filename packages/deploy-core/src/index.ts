@@ -1,4 +1,5 @@
 import type { AppCallRoute, CallerProject } from './app-calls.ts';
+import type { SandboxInstanceType } from './sandbox-size.ts';
 import type { WorkflowDefinition } from './workflows.ts';
 export { isWorkflowSettings, type WorkflowDefinition, type WorkflowSettings } from './workflows.ts';
 import type { StorageConfig } from './storage.ts';
@@ -275,7 +276,7 @@ export type SandboxManifestMeta = {
   className: string;
   containerName: string;
   image: string;
-  instanceType?: string;
+  instanceType?: SandboxInstanceType;
   maxInstances?: number;
   migrations?: ReadonlyArray<SandboxMigrationMeta>;
   /** Written by the managed platform, never accepted from deployment clients. */

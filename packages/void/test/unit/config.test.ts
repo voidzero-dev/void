@@ -1,6 +1,7 @@
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { inspect } from 'node:util';
+import type { SandboxInstanceType } from '@void/deploy-core';
 import { describe, it, expect, vi, beforeEach } from 'vite-plus/test';
 import { packageFixturePath } from '../../../../test/fixture-dir.ts';
 
@@ -27,7 +28,7 @@ import {
   countSplats,
 } from '../../src/config.ts';
 import { voidWarn } from '../../src/log.ts';
-import { resolveSandboxConfig } from '../../src/sandbox/config.ts';
+import { largeSandboxWarning, resolveSandboxConfig } from '../../src/sandbox/config.ts';
 
 const warnMock = vi.mocked(voidWarn);
 
@@ -581,10 +582,44 @@ describe('readConfig', () => {
     await cleanup();
   });
 
+  it('accepts a sandbox size in numbers, down to the smallest', async () => {
+    const instanceType = { vcpu: 0.0625, memoryMib: 256, diskMb: 2000 };
+    await setup(JSON.stringify({ sandbox: { instanceType } }));
+    expect(readConfig(tmpDir).sandbox).toEqual({ instanceType });
+    await cleanup();
+  });
+
+  it("warns about a sandbox size only over Cloudflare's usual maximum", () => {
+    const max = { vcpu: 8, memoryMib: 24_576, diskMb: 40_000 };
+    const warning = (instanceType: SandboxInstanceType) =>
+      largeSandboxWarning({ sandbox: { instanceType } });
+    expect(warning(max)).toBeUndefined();
+    expect(largeSandboxWarning({ sandbox: true })).toBeUndefined();
+    expect(warning({ ...max, diskMb: 40_001 })).toBe(
+      'sandbox.instanceType in void.config.ts is 8 vCPU, 24 GiB, 40001 MB. Cloudflare allows up to 8 vCPU, 24 GiB, 40 GB unless it raised the limit for your account.',
+    );
+    expect(warning({ ...max, vcpu: 8.5 })).toBeDefined();
+    expect(warning({ ...max, memoryMib: 24_577 })).toBeDefined();
+  });
+
   it('throws on invalid sandbox config', async () => {
     await setup(JSON.stringify({ sandbox: { instanceType: 'huge' } }));
-    expect(() => readConfig(tmpDir)).toThrow('"sandbox.instanceType"');
+    expect(() => readConfig(tmpDir)).toThrow(
+      '"sandbox.instanceType" in void.json must be lite, basic, standard-1, standard-2, standard-3, standard-4, or { vcpu, memoryMib, diskMb } with at least 0.0625 vCPU, 256 MiB and 2000 MB, in whole MiB and MB.',
+    );
     await cleanup();
+
+    for (const instanceType of [
+      { vcpu: 1, memoryMib: 1024 },
+      { vcpu: 0.06, memoryMib: 256, diskMb: 2000 },
+      { vcpu: 1, memoryMib: 255, diskMb: 2000 },
+      { vcpu: 1, memoryMib: 256, diskMb: 1999 },
+      { vcpu: 1, memoryMib: 256.5, diskMb: 2000 },
+    ]) {
+      await setup(JSON.stringify({ sandbox: { instanceType } }));
+      expect(() => readConfig(tmpDir)).toThrow('"sandbox.instanceType"');
+      await cleanup();
+    }
 
     await setup(JSON.stringify({ sandbox: { maxInstances: 0 } }));
     expect(() => readConfig(tmpDir)).toThrow('sandbox.maxInstances');

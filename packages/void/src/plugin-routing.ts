@@ -11,6 +11,7 @@ import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { appCallDevUrlVariable } from '@void/deploy-core';
+import type { SandboxInstanceType } from '@void/deploy-core';
 import { isClientManifest } from '@void/edge';
 import { basename, dirname, join, relative } from 'pathslash';
 import pc from 'picocolors';
@@ -127,7 +128,7 @@ type RoutingPluginOptions = {
   hasSandbox?: boolean;
   sandboxBindingName?: string;
   sandboxClassName?: string;
-  sandboxInstanceType?: string;
+  sandboxInstanceType?: SandboxInstanceType;
   live?: { bindingName: string; className: string };
   durableObjects?: Array<{
     bindingName: string;

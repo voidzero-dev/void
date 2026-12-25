@@ -1,6 +1,11 @@
 import { fileURLToPath } from 'node:url';
-import { isSandboxRegistryImage } from '@void/deploy-core';
-import type { DurableObjectMigrationStep } from '@void/deploy-core';
+import {
+  DEFAULT_SANDBOX_INSTANCE_TYPE,
+  formatSandboxInstanceType,
+  isSandboxRegistryImage,
+  sandboxSize,
+} from '@void/deploy-core';
+import type { DurableObjectMigrationStep, SandboxInstanceType } from '@void/deploy-core';
 import { isAbsolute, join } from 'pathslash';
 import type { VoidConfig } from '../config.ts';
 
@@ -8,14 +13,6 @@ const DEFAULT_SANDBOX_BINDING = 'SANDBOX';
 export const DEFAULT_SANDBOX_CLASS_NAME = 'SandboxV1';
 const DEFAULT_SANDBOX_CONTAINER_NAME = 'void-sandbox-v1';
 export const SANDBOX_MIGRATION_TAG = 'void-sandbox-v2';
-
-export type SandboxInstanceType =
-  | 'lite'
-  | 'basic'
-  | 'standard-1'
-  | 'standard-2'
-  | 'standard-3'
-  | 'standard-4';
 
 export type SandboxConfig = {
   binding?: string | undefined;
@@ -39,6 +36,24 @@ export type ResolvedSandboxConfig = {
 
 export function isSandboxEnabled(config: VoidConfig): boolean {
   return config.sandbox !== undefined && config.sandbox !== false;
+}
+
+/** The size of a Sandbox whose code doesn't pick one. */
+export function sandboxDefaultInstanceType(config: VoidConfig): SandboxInstanceType {
+  const sandbox = typeof config.sandbox === 'object' ? config.sandbox : undefined;
+  return sandbox?.instanceType ?? DEFAULT_SANDBOX_INSTANCE_TYPE;
+}
+
+/**
+ * A deploy warning for a size over Cloudflare's usual maximum. Cloudflare raises it for an account
+ * on request, so Void can't tell whether the size will start.
+ */
+export function largeSandboxWarning(config: VoidConfig): string | undefined {
+  const instanceType = sandboxDefaultInstanceType(config);
+  const { vcpu, memoryMib, diskMb } = sandboxSize(instanceType);
+  return vcpu > 8 || memoryMib > 24_576 || diskMb > 40_000
+    ? `sandbox.instanceType in void.config.ts is ${formatSandboxInstanceType(instanceType)}. Cloudflare allows up to 8 vCPU, 24 GiB, 40 GB unless it raised the limit for your account.`
+    : undefined;
 }
 
 function getDefaultSandboxImage(): string {

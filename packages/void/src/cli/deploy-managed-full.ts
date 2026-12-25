@@ -20,6 +20,7 @@ import {
 } from '../prerender.ts';
 import { appCallGate, appCallTargets } from '../router/app-callers.ts';
 import { hasEmailHandlers } from '../router/email.ts';
+import { largeSandboxWarning, sandboxDefaultInstanceType } from '../sandbox/config.ts';
 import { resolveRemoteMode } from '../shared/env.ts';
 import { workerOriginalSourcesPath } from '../shared/original-sources.ts';
 import { buildEnv } from '../shared/untrusted-env.ts';
@@ -102,6 +103,18 @@ export async function runFullDeploy(
   }).bindings;
   for (const { platform } of resolveManagedCloudflareSettings(voidConfig, preBuildBindings)) {
     await client.requireCapability(platform.capability, platform.unavailable);
+  }
+  if (preBuildBindings.needsSandbox) {
+    if (typeof sandboxDefaultInstanceType(voidConfig) !== 'string') {
+      await client.requireCapability(
+        'sandboxSizes',
+        "deploy: This Void platform takes only Cloudflare's named Sandbox sizes, and void.config.ts sets its own. Ask its administrator to upgrade with `void platform upgrade`.",
+      );
+    }
+    const warning = largeSandboxWarning(voidConfig);
+    if (warning) {
+      log.warn(warning);
+    }
   }
   if (preBuildBindings.needsFlags) {
     await client.requireFlagsSupport();
@@ -537,6 +550,7 @@ export async function runFullDeploy(
       migrations: result.migrations,
       cronJobs: schedules.length,
       queues: queues.length,
+      sandboxInstanceType: sandboxConfig && sandboxDefaultInstanceType(voidConfig),
       prerenderedPages: uniquePrerenderPaths.length,
       ssr: isSsr,
       revalidate,

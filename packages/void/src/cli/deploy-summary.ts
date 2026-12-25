@@ -1,3 +1,5 @@
+import { formatSandboxInstanceType } from '@void/deploy-core';
+import type { SandboxInstanceType } from '@void/deploy-core';
 import type { DeployTiming } from './deploy-progress.ts';
 import {
   formatCountBold,
@@ -31,6 +33,8 @@ type DeploySummaryDetails = {
   d1MigrationsCurrent?: boolean;
   cronJobs?: number;
   queues?: number;
+  /** The size of a Sandbox whose code doesn't pick one, for an app that uses them. */
+  sandboxInstanceType?: SandboxInstanceType | undefined;
   prerenderedPages?: number;
   ssr?: boolean;
   revalidate?: number | Record<string, number>;
@@ -118,6 +122,12 @@ export function formatDeploySummary(details: DeploySummaryDetails): string {
   }
   if (details.queues) {
     rows.push(['Queues', counted(details.queues, 'configured')]);
+  }
+  if (details.sandboxInstanceType) {
+    rows.push([
+      'Sandbox',
+      `${pc.bold(formatSandboxInstanceType(details.sandboxInstanceType))} unless the code picks a size`,
+    ]);
   }
   if (details.prerenderedPages) {
     rows.push(['Pages', counted(details.prerenderedPages, 'prerendered')]);

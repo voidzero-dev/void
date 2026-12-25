@@ -1,5 +1,7 @@
 import { parseRootWranglerConfig } from '@void/deploy-cloudflare';
+import type { VoidConfig } from '../config.ts';
 import type { detectFramework } from '../plugin-inference.ts';
+import { sandboxDefaultInstanceType } from '../sandbox/config.ts';
 import { readVersionMetadataBinding } from '../shared/version-metadata.ts';
 import { clearCloudflareCandidate } from './cloudflare-candidate.ts';
 import type { CloudflareCandidateReceipt } from './cloudflare-candidate.ts';
@@ -27,6 +29,7 @@ import { readWranglerManagedQueueCleanupCandidates } from './wrangler.ts';
 /** Upload the verified Worker as a candidate version, probe it, and activate it. */
 export async function publishCloudflareWorker(input: {
   readonly root: string;
+  readonly voidConfig: VoidConfig;
   readonly exit: (code: number) => never;
   readonly cliLog: CliLogger;
   readonly reporter: CloudflareChildReporter;
@@ -180,6 +183,7 @@ export async function publishCloudflareWorker(input: {
       // Existing Worker handoffs preserve remote triggers rather than publishing source jobs.
       cronJobs: existingWorker ? undefined : analysis.jobs.length,
       queues: existingWorker ? undefined : desired.queues.length,
+      sandboxInstanceType: needsSandbox ? sandboxDefaultInstanceType(input.voidConfig) : undefined,
       framework: detectedFramework?.name,
       timing: input.progress?.timing(),
     },
