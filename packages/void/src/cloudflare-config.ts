@@ -178,10 +178,6 @@ function provenance(text: string): string {
   return lines ? `${lines.join('\n')}\n` : '';
 }
 
-function authoredCloudflareConfig(root: string): JsonObject {
-  return withPipelineStreams((readConfig(root).cloudflare ?? {}) as JsonObject);
-}
-
 type TypedCloudflareConfig = {
   authored: JsonObject;
   state: CloudflareState | undefined;
@@ -199,11 +195,11 @@ function resolveTypedCloudflareConfig(root: string): TypedCloudflareConfig | nul
       'config: Run `void migrate` to move the root Wrangler config into void.config.ts.',
     );
   }
-  const authored = authoredCloudflareConfig(root);
+  const authored = (readConfig(root).cloudflare ?? {}) as JsonObject;
   const state = readState(root);
-  const resolved = (
-    state ? mergeConfig(state.source, state.resolved, authored) : authored
-  ) as JsonObject;
+  const resolved = withPipelineStreams(
+    (state ? mergeConfig(state.source, state.resolved, authored) : authored) as JsonObject,
+  );
   const text =
     state &&
     isDeepStrictEqual(resolved, state.resolved) &&
@@ -270,11 +266,12 @@ export function persistCloudflareConfig(root: string): void {
   }
   const text = readFileSync(path, 'utf8');
   const resolved = parseCloudflareText(text, path);
-  const authored = authoredCloudflareConfig(root);
+  const authored = (readConfig(root).cloudflare ?? {}) as JsonObject;
+  const unchanged = withPipelineStreams(authored);
   if (
     readState(root) ||
-    !isDeepStrictEqual(resolved, authored) ||
-    text !== `${JSON.stringify(authored, null, 2)}\n`
+    !isDeepStrictEqual(resolved, unchanged) ||
+    text !== `${JSON.stringify(unchanged, null, 2)}\n`
   ) {
     writeState(root, { version: 1, source: authored, resolved, text });
   }
