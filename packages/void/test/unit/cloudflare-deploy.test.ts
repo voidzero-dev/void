@@ -6957,6 +6957,32 @@ describe('runCloudflareDeploy — apps service bindings', () => {
 });
 
 describe('runCloudflareDeploy — what other apps may call', () => {
+  it('is in the summary as it was built when the build writes route files', async () => {
+    const route = (app: string, method: string) =>
+      `export const allowApps = ['${app}'];\nexport const ${method} = () => new Response('ok');`;
+    const root = await makeProject({
+      'package.json': JSON.stringify({ name: 'inbox' }),
+      'void.json': JSON.stringify({ callers: { dashboard: 'dashboard', reports: 'reports' } }),
+      'routes/index.ts': route('dashboard', 'GET'),
+      'wrangler.jsonc': JSON.stringify({ account_id: 'acc123', name: 'inbox-prod' }, null, 2),
+    });
+    const { deps, exitCalls } = harness();
+    const build = deps.runBuild!;
+    deps.runBuild = async (...args) => {
+      await writeFile(join(root, 'routes/index.ts'), route('reports', 'POST'));
+      await writeFile(join(root, 'routes/added.ts'), route('reports', 'PUT'));
+      return await build(...args);
+    };
+    const output = await captureDeployOutput(() =>
+      runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps),
+    );
+    expect(exitCalls).toEqual([]);
+    expect(output).toMatch(/Called by +reports/);
+    expect(output).toContain('POST  /');
+    expect(output).toContain('PUT   /added');
+    expect(output).not.toContain('dashboard');
+  });
+
   it('is in the summary as it was deployed when a route file is removed meanwhile', async () => {
     const root = await makeProject({
       'package.json': JSON.stringify({ name: 'inbox' }),

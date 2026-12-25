@@ -43,7 +43,7 @@ export async function publishCloudflareWorker(input: {
 }): Promise<void> {
   const { root, exit, cliLog, reporter, atomic, detectedFramework } = input;
   const { initialCloudflareCandidate } = input;
-  const { configPath, needsSandbox, desired, analysis, calledBy } = input.source;
+  const { configPath, needsSandbox, desired, analysis } = input.source;
   const {
     stagesBuildOutput,
     existingWorker,
@@ -60,7 +60,7 @@ export async function publishCloudflareWorker(input: {
     operatorWorkersDevSubdomain,
     readinessAccessOrigin,
   } = input.preflight;
-  const { d1MigrateToken, generatedConfigPath, prepareBuildOutput } = input.build;
+  const { calledBy, d1MigrateToken, generatedConfigPath, prepareBuildOutput } = input.build;
   const { workerWasMissingBeforeSecretProvisioning, initialAuthSecret, message, applyMigrations } =
     input.migration;
 

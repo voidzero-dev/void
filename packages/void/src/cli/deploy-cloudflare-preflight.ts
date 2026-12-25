@@ -20,8 +20,6 @@ import { resolveBindingNames } from '../config.ts';
 import type { VoidConfig } from '../config.ts';
 import type { detectFramework } from '../plugin-inference.ts';
 import { cloudflareQueueName } from '../queues/cloudflare-names.ts';
-import { appCallEntryPoints } from '../router/app-call-entry-points.ts';
-import type { AppCallEntryPoint } from '../router/app-call-entry-points.ts';
 import { appCallServiceBindings } from '../router/app-callers.ts';
 import { assertSandboxNamespaceConfig, resolveSandboxConfig } from '../sandbox/config.ts';
 import { planWorkflows } from '../workflows/config.ts';
@@ -91,10 +89,7 @@ export async function prepareCloudflareDeploySource(
   options: RunDeployOptions & { seedConfig: boolean },
   voidConfig: VoidConfig,
 ): Promise<
-  | ({ configPath: string; calledBy: Array<AppCallEntryPoint> } & Awaited<
-      ReturnType<typeof computeDesiredCloudflareResources>
-    >)
-  | null
+  ({ configPath: string } & Awaited<ReturnType<typeof computeDesiredCloudflareResources>>) | null
 > {
   // Every gate on this path validates the artifact the build emits, so a skipped build would
   // check a stale or missing one.
@@ -114,10 +109,8 @@ export async function prepareCloudflareDeploySource(
 
   // Reject app shapes the native verifier cannot prove safe before any account operation.
   let application: ApplicationAnalysis;
-  let calledBy: Array<AppCallEntryPoint>;
   try {
     application = analyzeApplicationSync(root, { config: voidConfig, environment: 'prod' });
-    calledBy = appCallEntryPoints(application);
   } catch (error) {
     log.error(`deploy: ${getErrorMessage(error)}`);
     return null;
@@ -200,7 +193,7 @@ export async function prepareCloudflareDeploySource(
     }
   }
 
-  return { configPath, calledBy, ...facts };
+  return { configPath, ...facts };
 }
 
 export type CloudflareDeploySource = NonNullable<

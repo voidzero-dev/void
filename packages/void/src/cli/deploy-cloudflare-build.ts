@@ -8,10 +8,13 @@ import {
   assertCloudflareDurableObjectLifecycleSupported,
 } from '@void/deploy-cloudflare';
 import { dirname, join, relative, resolve } from 'pathslash';
+import { analyzeApplicationSync } from '../application-analysis.ts';
 import type { VoidConfig } from '../config.ts';
 import { collectMigrations } from '../migrations/collect.ts';
 import { SqliteMigrationError } from '../migrations/sqlite-validation.ts';
 import type { detectFramework } from '../plugin-inference.ts';
+import { appCallEntryPoints } from '../router/app-call-entry-points.ts';
+import type { AppCallEntryPoint } from '../router/app-call-entry-points.ts';
 import { PRIVATE_PROJECT_FILES } from '../shared/cloudflare-asset-ignore.ts';
 import {
   CLOUDFLARE_DEPLOY_BUILD_ENV,
@@ -114,6 +117,8 @@ export async function buildCloudflareWorker(input: {
   /** Times the build and the checks after it for the deploy's estimate. */
   readonly progress?: DeployProgress;
 }): Promise<{
+  /** What other apps may call in this build. */
+  calledBy: Array<AppCallEntryPoint>;
   migrations: ReturnType<typeof collectMigrations>;
   d1MigrateToken: string | undefined;
   generatedConfigPath: string;
@@ -188,6 +193,10 @@ export async function buildCloudflareWorker(input: {
     input.progress?.start('build');
     await deps.runBuild(buildChildEnv, input.progress);
   }, exit);
+  // Read now, as the build can write route files, and nothing may fail once the Worker is live.
+  const calledBy = voidConfig.callers
+    ? appCallEntryPoints(analyzeApplicationSync(root, { config: voidConfig, environment: 'prod' }))
+    : [];
   input.progress?.start('prepare');
   log.step(withDeployStep(input.progress, 'Preparing deployment...'));
   // The framework wrapper replaces the pointer with Void's canonical config. Keep the Astro
@@ -568,6 +577,7 @@ export async function buildCloudflareWorker(input: {
     }
   }
   return {
+    calledBy,
     migrations,
     d1MigrateToken,
     generatedConfigPath,
