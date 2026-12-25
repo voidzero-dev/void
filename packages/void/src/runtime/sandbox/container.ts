@@ -1,18 +1,25 @@
 import { Files } from '@cloudflare/sandbox';
+import {
+  DEFAULT_SANDBOX_INSTANCE_TYPE,
+  isSandboxInstanceType,
+  SANDBOX_INSTANCE_TYPE_RULE,
+  sandboxInstanceTypeText,
+  sandboxSize,
+} from '@void/deploy-core';
+import type { SandboxInstanceType } from '@void/deploy-core';
 import { DurableObject, RpcTarget } from 'cloudflare:workers';
 import { withoutUnsetOptions } from '../../shared/unset-options.ts';
 
-export type SandboxInstance =
-  | 'lite'
-  | 'basic'
-  | 'standard-1'
-  | 'standard-2'
-  | 'standard-3'
-  | 'standard-4';
+export type { SandboxInstanceType };
 export type SandboxOptions = {
   inactivityTimeoutMs?: number | undefined;
   enableInternet?: boolean | undefined;
   labels?: Record<string, string> | undefined;
+  /**
+   * How large the container is from its next start: one of Cloudflare's named sizes or your own
+   * numbers. Defaults to `sandbox.instanceType` in `void.config.ts`.
+   */
+  instanceType?: SandboxInstanceType | undefined;
   /**
    * A snapshot id. Container starts restore it instead of the image. With
    * `snapshotOnIdle`, it seeds only the first start.
@@ -51,7 +58,7 @@ export type SandboxNativeContainer = Omit<Container, 'start' | 'exec'> & {
   readonly images: Record<string, string>;
   start(
     options: {
-      instance: SandboxInstance;
+      instance: SandboxInstanceType;
       enableInternet: boolean;
       labels?: Record<string, string>;
       entrypoint?: Array<string>;
@@ -68,6 +75,7 @@ const OPTIONS = new Set([
   'inactivityTimeoutMs',
   'enableInternet',
   'labels',
+  'instanceType',
   'snapshot',
   'snapshotOnIdle',
 ]);
@@ -142,6 +150,9 @@ export function validateSandboxOptions(options: SandboxOptions): void {
   ) {
     throw new TypeError('Sandbox labels must be strings.');
   }
+  if (options.instanceType !== undefined && !isSandboxInstanceType(options.instanceType)) {
+    throw new TypeError(`Sandbox instanceType ${SANDBOX_INSTANCE_TYPE_RULE}`);
+  }
   if (options.snapshot !== undefined && !isSandboxSnapshotId(options.snapshot)) {
     throw new TypeError(INVALID_SANDBOX_SNAPSHOT_MESSAGE);
   }
@@ -154,11 +165,14 @@ export function validateSandboxOptions(options: SandboxOptions): void {
 function sameSandboxOptions(current: SandboxOptions, next: SandboxOptions): boolean {
   const labels = (options: SandboxOptions) =>
     JSON.stringify(Object.entries(options.labels ?? {}).sort(([a], [b]) => (a < b ? -1 : 1)));
+  const size = ({ instanceType }: SandboxOptions) =>
+    instanceType && sandboxInstanceTypeText(instanceType);
   return (
     current.inactivityTimeoutMs === next.inactivityTimeoutMs &&
     current.enableInternet === next.enableInternet &&
     current.snapshot === next.snapshot &&
     current.snapshotOnIdle === next.snapshotOnIdle &&
+    size(current) === size(next) &&
     (current.labels === undefined) === (next.labels === undefined) &&
     labels(current) === labels(next)
   );
@@ -275,10 +289,14 @@ const ACTIVITY_KEY = '__voidSandboxActivity';
 // The snapshot `snapshotOnIdle` took before the last idle stop, with the
 // `snapshot` option its files descend from.
 const IDLE_SNAPSHOT_KEY = '__voidSandboxIdleSnapshot';
-type SandboxIdleSnapshot = { id: string; seed?: string };
+// `diskMb` is the disk it was taken on: it may not fit a smaller one. Missing on
+// snapshots from before sizes could differ between starts.
+type SandboxIdleSnapshot = { id: string; seed?: string; diskMb?: number };
 // The `snapshot` option the running container started from. It can change
 // while the container runs; an idle snapshot descends from this one.
 const SEED_KEY = '__voidSandboxSeed';
+// The running container's disk in MB, for the idle snapshot it may take.
+const DISK_KEY = '__voidSandboxDisk';
 // Snapshots this sandbox stopped using whose discard failed, retried later.
 const DISCARD_KEY = '__voidSandboxDiscard';
 // Whether output the app reads counts as use, as well as what holds the
@@ -336,7 +354,8 @@ function untilBodyEnds(response: Response & { body: ReadableStream }, done: () =
  * `takeSnapshot` and `discardSnapshot`.
  */
 export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
-  protected instanceType: SandboxInstance = 'lite';
+  /** The size of a run whose options don't pick one. */
+  protected instanceType: SandboxInstanceType = DEFAULT_SANDBOX_INSTANCE_TYPE;
   #setup: Promise<void> | undefined;
   #options: SandboxOptions = {};
   #ready: Promise<void>;
@@ -347,16 +366,23 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
   #savedActivity: number | undefined;
   #run: SandboxRun = {};
   #seed: string | undefined;
+  #diskMb: number | undefined;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.#ready = ctx.blockConcurrencyWhile(async () => {
-      this.#options = (await ctx.storage.get<SandboxOptions>(OPTIONS_KEY)) ?? {};
-      this.#seed = await ctx.storage.get<string>(SEED_KEY);
+      const [options, seed, diskMb, activity] = await Promise.all([
+        ctx.storage.get<SandboxOptions>(OPTIONS_KEY),
+        ctx.storage.get<string>(SEED_KEY),
+        ctx.storage.get<number>(DISK_KEY),
+        ctx.storage.get<unknown>(ACTIVITY_KEY),
+      ]);
+      this.#options = options ?? {};
+      this.#seed = seed;
+      this.#diskMb = diskMb;
       // After a restart the stored time is the best record of use: the alarm
       // saves the time while anything holds the sandbox, so it trails the
       // lost one by at most one alarm. A restart has ended every hold.
-      const activity = await ctx.storage.get<unknown>(ACTIVITY_KEY);
       // Controllers before the shared lifecycle stored `{ lastActivity }`; a
       // promoted controller keeps that storage. Rewrite it on the next alarm.
       this.#lastActivity =
@@ -640,6 +666,10 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
   protected get enableInternet(): boolean {
     return this.#options.enableInternet ?? false;
   }
+  /** The size of the next container start. */
+  protected get startInstanceType(): SandboxInstanceType {
+    return this.#options.instanceType ?? this.instanceType;
+  }
   protected get image(): string {
     return this.container.images.default;
   }
@@ -670,13 +700,13 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
   async #startSnapshot(
     explicit: string | undefined,
     withoutIdle: boolean,
-  ): Promise<{ id: string; idle: boolean } | undefined> {
+  ): Promise<{ id: string; idle?: SandboxIdleSnapshot } | undefined> {
     const idle =
       this.#options.snapshotOnIdle && !withoutIdle
         ? await this.ctx.storage.get<SandboxIdleSnapshot>(IDLE_SNAPSHOT_KEY)
         : undefined;
     if (idle && idle.seed === explicit && (await this.allowSnapshot(idle.id))) {
-      return { id: idle.id, idle: true };
+      return { id: idle.id, idle };
     }
     if (!explicit) {
       return undefined;
@@ -684,14 +714,18 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
     if (!(await this.allowSnapshot(explicit))) {
       throw new Error('VOID_SANDBOX_snapshot_unavailable');
     }
-    return { id: explicit, idle: false };
+    return { id: explicit };
   }
-  async #boot(epoch: number, snapshot: string | undefined): Promise<void> {
+  async #boot(
+    epoch: number,
+    snapshot: string | undefined,
+    instance: SandboxInstanceType,
+  ): Promise<void> {
     if (!this.container.running) {
       this.#run = {};
       this.container.start({
         ...(snapshot ? { containerSnapshot: { id: snapshot } } : { image: this.image }),
-        instance: this.instanceType,
+        instance,
         enableInternet: this.enableInternet,
         labels: this.#options.labels,
         ...(this.entrypoint ? { entrypoint: this.entrypoint } : {}),
@@ -720,8 +754,15 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
         ? this.ctx.storage.delete(SEED_KEY)
         : this.ctx.storage.put(SEED_KEY, seed));
     }
+    // configure() can also change the size while the container boots.
+    const instance = this.startInstanceType;
+    const { diskMb } = sandboxSize(instance);
+    if (!this.container.running && this.#diskMb !== diskMb) {
+      this.#diskMb = diskMb;
+      await this.ctx.storage.put(DISK_KEY, diskMb);
+    }
     try {
-      await this.#boot(epoch, snapshot?.id);
+      await this.#boot(epoch, snapshot?.id, instance);
     } catch (error) {
       // A container that came up restored the snapshot. Any other failure,
       // such as initialization timing out, keeps it for the next start.
@@ -729,8 +770,9 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
         throw error;
       }
       // A snapshot the app asked for must not quietly become an empty
-      // workspace: it may be deleted, expired, from another image, or, until
-      // Cloudflare confirms it, from another container application.
+      // workspace: it may be deleted, expired, from another image, larger than
+      // the disk, or, until Cloudflare confirms it, from another container
+      // application.
       if (!snapshot.idle) {
         console.error('[void/sandbox] snapshot did not restore', error);
         throw new Error('VOID_SANDBOX_snapshot_unavailable', { cause: error });
@@ -740,7 +782,11 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
       // snapshot was at fault: if that start fails too, the snapshot is kept.
       console.warn('[void/sandbox] idle snapshot did not restore; starting without it', error);
       await this.#start(epoch, true);
-      await this.#dropIdleSnapshot();
+      // It may only need a larger disk than this one. Then it's kept, like one
+      // from another `snapshot`, until the next idle stop replaces it.
+      if (snapshot.idle.diskMb === undefined || diskMb >= snapshot.idle.diskMb) {
+        await this.#dropIdleSnapshot();
+      }
     }
   }
   private async setup(epoch: number): Promise<void> {
@@ -776,7 +822,9 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
     await this.stopped();
     this.#lastActivity = undefined;
     this.#savedActivity = undefined;
+    this.#diskMb = undefined;
     await this.ctx.storage.delete(ACTIVITY_KEY);
+    await this.ctx.storage.delete(DISK_KEY);
     await this.ctx.storage.deleteAlarm();
   }
 
@@ -797,6 +845,9 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
       const idle: SandboxIdleSnapshot = { id: snapshot.id };
       if (this.#seed !== undefined) {
         idle.seed = this.#seed;
+      }
+      if (this.#diskMb !== undefined) {
+        idle.diskMb = this.#diskMb;
       }
       await this.ctx.storage.put(IDLE_SNAPSHOT_KEY, idle);
     } catch (error) {

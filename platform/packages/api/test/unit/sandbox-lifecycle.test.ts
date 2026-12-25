@@ -204,6 +204,173 @@ describe.each(['native', 'managed'] as const)('%s Sandbox lifecycle', (target) =
     expect(await call(`/has/rebuilt/${snapshot}`)).toBe(false);
   });
 
+  const size = async (
+    id: string,
+    instanceType: unknown,
+    options?: { waits?: true; destroy?: true; snapshotOnIdle?: true; inactivityTimeoutMs?: number },
+  ) => {
+    const { destroy, ...rest } = options ?? {};
+    const response = await request(`/size/${id}${destroy ? '/destroy' : ''}`, {
+      method: 'POST',
+      body: JSON.stringify({ instanceType, ...rest }),
+    });
+    return response.json<Record<string, unknown>>();
+  };
+  const own = { vcpu: 1, memoryMib: 8192, diskMb: 10_000 };
+
+  it('starts at the size the code picks, and at the default size without one', async () => {
+    expect(await size('sized', own, { destroy: true })).toMatchObject({ sizes: [own] });
+    expect(await size('sized', 'basic', { destroy: true })).toMatchObject({
+      sizes: [own, 'basic'],
+    });
+    expect(await size('sized', undefined)).toMatchObject({ sizes: [own, 'basic', 'lite'] });
+  });
+
+  it('keeps the size of a running sandbox until it stops', async () => {
+    await size('resized', 'basic');
+    expect(await size('resized', 'standard-1')).toMatchObject({ sizes: ['basic'] });
+    expect(await size('resized', 'standard-1', { destroy: true })).toMatchObject({
+      sizes: ['basic'],
+    });
+    expect(await size('resized', 'standard-1')).toMatchObject({ sizes: ['basic', 'standard-1'] });
+  });
+
+  it('saves the same size once, whatever order its numbers are in', async () => {
+    const { writes } = await size('reordered', own);
+    const { vcpu, memoryMib, diskMb } = own;
+    expect(await size('reordered', { diskMb, memoryMib, vcpu })).toMatchObject({ writes });
+  });
+
+  it.each([
+    'huge',
+    'none',
+    '',
+    0,
+    null,
+    [],
+    {},
+    { vcpu: 1, memoryMib: 1024 },
+    { ...own, vcpu: 0.06 },
+    { ...own, vcpu: -1 },
+    { ...own, vcpu: '1' },
+    { ...own, memoryMib: 255 },
+    { ...own, memoryMib: 1024.5 },
+    { ...own, diskMb: 1999 },
+    { ...own, diskMB: 2000 },
+  ])('refuses the size %j before anything starts', async (instanceType) => {
+    expect(await size('refused', instanceType)).toEqual({
+      name: 'TypeError',
+      message:
+        'Sandbox instanceType must be lite, basic, standard-1, standard-2, standard-3, standard-4, or { vcpu, memoryMib, diskMb } with at least 0.0625 vCPU, 256 MiB and 2000 MB, in whole MiB and MB.',
+      sizes: [],
+    });
+  });
+
+  const idleOptions = { snapshotOnIdle: true, inactivityTimeoutMs: 1 } as const;
+
+  it.each(['smaller-disk', 'smaller-disk-restarted'])(
+    'keeps an idle snapshot that may need a larger disk (%s)',
+    async (id) => {
+      await size(id, 'standard-1', idleOptions);
+      if (id.endsWith('restarted')) {
+        // The Durable Object restarts before the idle stop; the container keeps running.
+        await call(`/restart/${id}`);
+      }
+      const { snapshot } = (await call(`/idle/${id}`)) as { snapshot: string };
+      await call(`/need-disk/${id}/${snapshot},5000`);
+      // It doesn't fit the smaller disk, so the sandbox starts without it.
+      const smaller = await size(id, 'lite', idleOptions);
+      expect((smaller.sizes as Array<unknown>).slice(-2)).toEqual(['lite', 'lite']);
+      await call(`/crash/${id}`);
+      await size(id, 'standard-1', idleOptions);
+      const { starts } = (await call(`/record/${id}`)) as { starts: Array<string | null> };
+      expect(starts.slice(-3)).toEqual([snapshot, null, snapshot]);
+    },
+  );
+
+  it('replaces an idle snapshot kept for a larger disk at the next idle stop', async () => {
+    await size('replaced-disk', 'standard-1', idleOptions);
+    const large = (await call('/idle/replaced-disk')) as { snapshot: string };
+    await call(`/need-disk/replaced-disk/${large.snapshot},5000`);
+    await size('replaced-disk', 'lite', idleOptions);
+    const small = (await call('/idle/replaced-disk')) as { snapshot: string };
+    await size('replaced-disk', 'standard-1', idleOptions);
+    const { starts } = (await call('/record/replaced-disk')) as { starts: Array<string | null> };
+    expect(starts).toEqual([null, large.snapshot, null, small.snapshot]);
+  });
+
+  it('drops an idle snapshot of an unknown disk that no longer restores', async () => {
+    await size('unknown-disk', 'standard-1', idleOptions);
+    const { snapshot } = (await call('/idle/unknown-disk')) as { snapshot: string };
+    await call('/forget-disk/unknown-disk');
+    await call(`/break/unknown-disk/${snapshot}`);
+    await size('unknown-disk', 'lite', idleOptions);
+    await call('/crash/unknown-disk');
+    await size('unknown-disk', 'standard-1', idleOptions);
+    const { starts } = (await call('/record/unknown-disk')) as { starts: Array<string | null> };
+    // Tried once, then never again.
+    expect(starts).toEqual([null, snapshot, null, null]);
+  });
+
+  it.runIf(target === 'managed')("refuses a size over the plan's limit", async () => {
+    try {
+      await call('/max/standard-2');
+      expect(await size('over', 'standard-4')).toEqual({
+        name: 'SandboxLimitError',
+        reason: 'instance_type',
+        message: 'This Sandbox asks for standard-4, and the plan allows up to standard-2.',
+        sizes: [],
+      });
+      const over = { vcpu: 1, memoryMib: 6145, diskMb: 12_000 };
+      expect(await size('over', over)).toMatchObject({
+        message:
+          'This Sandbox asks for 1 vCPU, 6145 MiB, 12 GB, and the plan allows up to standard-2.',
+        sizes: [],
+      });
+      // The app can catch it and try a smaller size, up to exactly the limit.
+      const at = { ...over, memoryMib: 6144 };
+      expect(await size('over', at)).toMatchObject({ sizes: [at] });
+    } finally {
+      await call('/max/standard-4');
+    }
+  });
+
+  it.runIf(target === 'managed')('stops a larger sandbox when the limit is lowered', async () => {
+    try {
+      expect(await size('lowered', 'standard-2', { waits: true })).toEqual({
+        running: false,
+        name: 'SandboxLimitError',
+        reason: 'instance_type',
+        message: 'This Sandbox asks for standard-2, and the plan allows up to standard-1.',
+      });
+      // A sandbox at the limit keeps running.
+      await size('at-limit', 'standard-1');
+      expect(await call('/check/at-limit')).toBe(true);
+    } finally {
+      await call('/max/standard-4');
+    }
+  });
+
+  it.runIf(target === 'managed')(
+    'holds sizes to the default limit on a platform that went back to a release without one',
+    async () => {
+      const large = { vcpu: 8, memoryMib: 24_576, diskMb: 40_000 };
+      try {
+        await call('/max/standard-4/unchecked');
+        expect(await size('rolled-back', large)).toMatchObject({
+          reason: 'instance_type',
+          sizes: [],
+        });
+        expect(await size('rolled-back', 'standard-4')).toMatchObject({ sizes: ['standard-4'] });
+        expect(await call('/check/rolled-back')).toBe(true);
+        await call('/max/none');
+        expect(await size('unlimited', large)).toMatchObject({ sizes: [large] });
+      } finally {
+        await call('/max/standard-4');
+      }
+    },
+  );
+
   it('starts from a new snapshot option instead of the idle snapshot of the old one', async () => {
     const first = (await call('/snapshot/reseed-a')) as { id: string };
     const second = (await call('/snapshot/reseed-b')) as { id: string };
@@ -346,7 +513,9 @@ beforeAll(async () => {
 // The container both targets drive. Module state is per isolate.
 // A container outlives a restart of its Durable Object, so whether it runs
 // is kept here rather than on the object.
+import { sandboxSize } from ${source('packages/deploy-core/src/sandbox-size.ts')};
 export const platform = {
+  max: 'standard-4', checksSizes: true, needsDisk: new Map(),
   snapshots: new Map(), taken: 0, broken: new Set(), running: new Set(), failInit: new Set(), down: new Set(),
 };
 const exited = (code) => ({
@@ -357,11 +526,13 @@ const exited = (code) => ({
 export function stubbed(Base, envFor = (env) => env) {
   return class extends Base {
     starts = [];
+    sizes = [];
     closes = [];
     writes = {};
     timeouts = 0;
     #booted;
     #sockets = new Set();
+    #exits = new Set();
     #native = {
       running: false, images: { default: 'custom' },
       // A snapshot that no longer restores, as after an image change, never
@@ -369,12 +540,17 @@ export function stubbed(Base, envFor = (env) => env) {
       start: (options) => {
         this.#booted = options.containerSnapshot?.id;
         this.starts.push(this.#booted ?? null);
+        this.sizes.push(options.instance);
+        const diskMb = sandboxSize(options.instance).diskMb;
+        const fits = diskMb >= (platform.needsDisk.get(this.#booted) ?? 0);
         // A sandbox whose containers can't start at all, as in an outage.
-        this.#native.running = !platform.broken.has(this.#booted) && !platform.down.has(this.ctx.id.name);
+        this.#native.running = fits && !platform.broken.has(this.#booted) && !platform.down.has(this.ctx.id.name);
       },
-      // Stopping a container drops its TCP connections.
+      // Stopping a container kills its processes and drops its TCP connections.
       destroy: async () => {
         this.#native.running = false;
+        for (const exit of this.#exits) exit(137);
+        this.#exits.clear();
         for (const socket of this.#sockets) socket.close(1011, 'stopped');
         this.#sockets.clear();
       },
@@ -415,7 +591,7 @@ export function stubbed(Base, envFor = (env) => env) {
           return { ...exited(0), pid: 5, stdin, exitCode };
         }
         if (argv[0] === 'sleep') {
-          return { ...exited(0), pid: 2, exitCode: new Promise(() => {}) };
+          return { ...exited(0), pid: 2, exitCode: new Promise((exit) => this.#exits.add(exit)) };
         }
         if (argv[0] === 'chatty') {
           // Logs forever and never exits.
@@ -508,6 +684,15 @@ export function stubbed(Base, envFor = (env) => env) {
       await this.alarm();
       return { running: this.#native.running, snapshot: 'snap-' + platform.taken };
     }
+    // A snapshot that only restores onto a disk of at least this many MB.
+    needDisk(id, diskMb) { platform.needsDisk.set(id, diskMb); }
+    crash() { this.#native.running = false; }
+    // As a pointer saved before idle snapshots recorded their disk.
+    async forgetDisk() {
+      const { id } = await this.ctx.storage.get('__voidSandboxIdleSnapshot');
+      await this.ctx.storage.put('__voidSandboxIdleSnapshot', { id });
+    }
+    sizesSeen() { return this.sizes; }
     record() { return { starts: this.starts, running: this.#native.running }; }
     counts() { return { options: this.writes.__voidSandboxOptions ?? 0, timeouts: this.timeouts }; }
     totalWrites() { return Object.values(this.writes).reduce((sum, count) => sum + count, 0); }
@@ -538,6 +723,39 @@ export async function handle(request, env) {
     ? new Proxy({}, { get: (_, method) => (...args) => env.__VOID_SANDBOX[method](id, ...args) })
     : env.SANDBOX.getByName(id);
   if (route === 'check') return Response.json(await probe.check());
+  if (route === 'restart') {
+    await probe.restart().catch(() => {});
+    return Response.json(null);
+  }
+  if (route === 'forget-disk') return Response.json((await probe.forgetDisk()) ?? null);
+  if (route === 'record') return Response.json(await probe.record());
+  if (route === 'crash') return Response.json((await probe.crash()) ?? null);
+  if (route === 'need-disk') {
+    const [snapshot, diskMb] = value.split(',');
+    return Response.json((await probe.needDisk(snapshot, Number(diskMb))) ?? null);
+  }
+  // Runs a command at the size in the body, and reports how each start was sized.
+  if (route === 'size') {
+    const { instanceType, waits, ...options } = await request.json();
+    try {
+      const sandbox = await getSandbox(id, { inactivityTimeoutMs: 60000, instanceType, ...options });
+      if (waits) {
+        const process = await sandbox.exec(['sleep', 'infinity']);
+        const exit = process.exitCode.then(() => null, (error) => error);
+        await env.__VOID_SANDBOX.setMax('standard-1');
+        const running = await probe.check();
+        const { name, reason, message } = await exit;
+        return Response.json({ running, name, reason, message });
+      }
+      await sandbox.run(['true']);
+      if (value === 'destroy') await sandbox.destroy();
+      return Response.json({ sizes: await probe.sizesSeen(), writes: (await probe.counts()).options });
+    } catch (error) {
+      const { name, reason, message } = error;
+      return Response.json({ name, reason, message, sizes: await probe.sizesSeen() });
+    }
+  }
+  if (route === 'max') return Response.json((await env.__VOID_SANDBOX.setMax(id, value !== 'unchecked')) ?? null);
   if (route === 'idle') return Response.json(await probe.idle());
   if (route === 'break') return Response.json((await probe.breakSnapshot(value)) ?? null);
   if (route === 'has') return Response.json(await probe.hasSnapshot(value));
@@ -743,12 +961,19 @@ export default { fetch: handle };
     `
 import { SandboxService as Service, SandboxController } from ${source('platform/packages/api/src/sandbox-controller-runtime.ts')};
 import { platform, stubbed } from './stub.ts';
+import { sandboxSizeLimitError } from ${source('packages/deploy-core/src/sandbox-size.ts')};
 export { default } from ${source('platform/packages/api/src/sandbox-controller-runtime.ts')};
 const image = 'registry.example/app@sha256:1';
+// Applies the plan's size limit as the platform does, or, before that existed, not at all.
+const admit = (size) => {
+  if (!platform.checksSizes) return { ok: true };
+  const message = sandboxSizeLimitError(size, platform.max);
+  return message ? { ok: false, reason: 'instance_type', message } : { ok: true, instanceTypeChecked: true };
+};
 const control = {
-  reserve: async () => ({ ok: true }),
-  started: async () => ({ ok: true }),
-  heartbeat: async () => ({ ok: true }),
+  reserve: async (_instance, _run, _internet, size) => admit(size),
+  started: async (_instance, _run, reused, _internet, size) => reused ? { ok: true } : admit(size),
+  heartbeat: async (_instance, _run, _internet, size) => admit(size),
   stopped: async () => {},
   reserveSnapshot: async () => ({ ok: true, reservation: 'r' }),
   commitSnapshot: async (_reservation, snapshot) => {
@@ -764,6 +989,11 @@ export class Managed extends stubbed(SandboxController, (env) => ({
 })) {}
 export class SandboxService extends Service {
   constructor(ctx, env) { super(ctx, { ...env, __VOID_SANDBOX_CONTROL: control }); }
+  setMax(max, checks = true) { platform.max = max; platform.checksSizes = checks; }
+  needDisk(id, snapshot, diskMb) { return this.env.SANDBOX.getByName(id).needDisk(snapshot, diskMb); }
+  forgetDisk(id) { return this.env.SANDBOX.getByName(id).forgetDisk(); }
+  crash(id) { return this.env.SANDBOX.getByName(id).crash(); }
+  sizesSeen(id) { return this.env.SANDBOX.getByName(id).sizesSeen(); }
   check(id) { return this.env.SANDBOX.getByName(id).check(); }
   checkAt(id, time) { return this.env.SANDBOX.getByName(id).checkAt(time); }
   idle(id) { return this.env.SANDBOX.getByName(id).idle(); }

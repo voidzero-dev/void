@@ -1,11 +1,17 @@
-import type { PlanLimits } from '@void/platform/plans';
+import {
+  DEFAULT_SANDBOX_INSTANCE_TYPE,
+  isSandboxInstanceType,
+  sandboxSizeLimitError,
+} from '@void/deploy-core';
+import type { SandboxInstanceType } from '@void/deploy-core';
+import type { PlatformPlanDefinition } from '@void/platform/plans';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { and, eq, sql } from 'drizzle-orm';
 import type { SandboxSnapshot } from 'void/_sandbox-container';
 import { getPlatformCapabilities } from './capabilities.ts';
 import { createDb } from './db.ts';
 import type { ApiEnv } from './env.ts';
-import { resolvePlanLimits } from './plans.ts';
+import { resolvePlan, resolvePlanLimits } from './plans.ts';
 import { platformDisabled } from './platform-gate.ts';
 import type { SandboxControllerIdentity } from './provisioning/sandbox-controller.ts';
 import { sandboxBlockKey } from './routing.ts';
@@ -65,7 +71,7 @@ export class SandboxControl extends WorkerEntrypoint<
   private async authorize(
     identity: SandboxControllerIdentity,
   ): Promise<
-    | { ok: true; limits: PlanLimits; slug: string }
+    | { ok: true; plan: PlatformPlanDefinition; slug: string; instanceType: SandboxInstanceType }
     | { ok: false; reason: 'runtime_budget' | 'unavailable' }
   > {
     if (
@@ -130,7 +136,9 @@ export class SandboxControl extends WorkerEntrypoint<
     ) {
       return { ok: false, reason: 'unavailable' };
     }
-    type SandboxManifest = { sandbox?: { runtime?: { protocol?: unknown } } };
+    type SandboxManifest = {
+      sandbox?: { instanceType?: SandboxInstanceType; runtime?: { protocol?: unknown } };
+    };
     let manifest: SandboxManifest | null;
     try {
       manifest = JSON.parse(deployment.manifest ?? 'null') as SandboxManifest | null;
@@ -151,8 +159,9 @@ export class SandboxControl extends WorkerEntrypoint<
     }
     return {
       ok: true,
-      limits: await resolvePlanLimits(db, owner.plan),
+      plan: await resolvePlan(db, owner.plan),
       slug: project.slug,
+      instanceType: manifest.sandbox.instanceType ?? DEFAULT_SANDBOX_INSTANCE_TYPE,
     };
   }
 
@@ -173,10 +182,17 @@ export class SandboxControl extends WorkerEntrypoint<
     instance: string,
     generation: string,
     internet: boolean | undefined,
+    instanceType: SandboxInstanceType | undefined,
   ): Promise<SandboxControlResult> {
     const identity = this.identity();
-    // oxlint-disable-next-line quality/no-known-value-widening -- Validate RPC arguments at runtime even when TypeScript callers see strings.
-    if (!identity || !validIdentifier(instance) || !validIdentifier(generation)) {
+    if (
+      !identity ||
+      // oxlint-disable-next-line quality/no-known-value-widening -- Validate RPC arguments at runtime even when TypeScript callers see strings.
+      !validIdentifier(instance) ||
+      // oxlint-disable-next-line quality/no-known-value-widening -- Validate RPC arguments at runtime even when TypeScript callers see strings.
+      !validIdentifier(generation) ||
+      (instanceType !== undefined && !isSandboxInstanceType(instanceType))
+    ) {
       return unavailable;
     }
     const refusal = this.internetRefusal(internet);
@@ -187,21 +203,38 @@ export class SandboxControl extends WorkerEntrypoint<
     if (!authority.ok) {
       return authority;
     }
+    const message = sandboxSizeLimitError(
+      // An older controller starts every Sandbox at its deployment's size.
+      instanceType ?? authority.instanceType,
+      authority.plan.sandboxMaxInstanceType,
+    );
+    if (message) {
+      return { ok: false, reason: 'instance_type', message };
+    }
     const counter = this.counter(identity);
     const id = this.instanceId(identity, instance);
-    const limit = authority.limits.sandboxMaxConcurrentInstances;
-    return action === 'reserve'
+    const limit = authority.plan.limits.sandboxMaxConcurrentInstances;
+    const result = await (action === 'reserve'
       ? counter.reserve(id, generation, limit, {
           projectId: identity.projectId,
           userId: identity.userId,
           slug: authority.slug,
         })
-      : counter[action](id, generation, limit);
+      : counter[action](id, generation, limit));
+    return result.ok ? { ok: true, instanceTypeChecked: true } : result;
   }
 
-  /** `internet` is whether the Sandbox starts with internet access; older controllers omit it. */
-  reserve(instance: string, generation: string, internet?: boolean): Promise<SandboxControlResult> {
-    return this.admit('reserve', instance, generation, internet);
+  /**
+   * `internet` is whether the Sandbox starts with internet access, and `instanceType` its size.
+   * Older controllers omit them.
+   */
+  reserve(
+    instance: string,
+    generation: string,
+    internet?: boolean,
+    instanceType?: SandboxInstanceType,
+  ): Promise<SandboxControlResult> {
+    return this.admit('reserve', instance, generation, internet, instanceType);
   }
 
   /**
@@ -217,9 +250,10 @@ export class SandboxControl extends WorkerEntrypoint<
     generation: string,
     reused = false,
     internet?: boolean,
+    instanceType?: SandboxInstanceType,
   ): Promise<SandboxControlResult> {
     if (reused !== true) {
-      return this.admit('started', instance, generation, internet);
+      return this.admit('started', instance, generation, internet, instanceType);
     }
     const identity = this.identity();
     // oxlint-disable-next-line quality/no-known-value-widening -- Validate RPC arguments at runtime even when TypeScript callers see strings.
@@ -230,7 +264,7 @@ export class SandboxControl extends WorkerEntrypoint<
     if (refusal) {
       return refusal;
     }
-    // `reserve` just checked the plan's concurrency limit (0 means no limit).
+    // `reserve` just checked the plan's size and concurrency limits (0 means no limit).
     return this.counter(identity).started(this.instanceId(identity, instance), generation, 0);
   }
 
@@ -238,8 +272,9 @@ export class SandboxControl extends WorkerEntrypoint<
     instance: string,
     generation: string,
     internet?: boolean,
+    instanceType?: SandboxInstanceType,
   ): Promise<SandboxControlResult> {
-    return this.admit('heartbeat', instance, generation, internet);
+    return this.admit('heartbeat', instance, generation, internet, instanceType);
   }
 
   /**
@@ -288,7 +323,7 @@ export class SandboxControl extends WorkerEntrypoint<
       db,
       identity,
       image,
-      authority.limits.sandboxMaxSnapshots,
+      authority.plan.limits.sandboxMaxSnapshots,
       replaces,
     );
   }

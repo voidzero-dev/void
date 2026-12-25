@@ -1,9 +1,11 @@
+import type { SandboxInstanceType } from '@void/deploy-core';
 import { beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 
 const mocks = vi.hoisted(() => ({
   authority: vi.fn(),
   checkpoint: vi.fn(),
   capability: vi.fn(),
+  maxInstanceType: vi.fn(() => 'standard-4'),
   download: vi.fn(),
   verified: vi.fn(),
   reserveSnapshot: vi.fn(async () => ({ ok: true, reservation: 'r' })),
@@ -26,7 +28,13 @@ vi.mock('../../src/sandbox-helper.ts', async (importOriginal) => {
 });
 vi.mock('../../src/plans.ts', async () => {
   const { getPlanLimits } = await import('../../src/tiers.ts');
-  return { resolvePlanLimits: vi.fn(async (_db: unknown, plan: string) => getPlanLimits(plan)) };
+  return {
+    resolvePlan: vi.fn(async (_db: unknown, plan: string) => ({
+      limits: getPlanLimits(plan),
+      sandboxMaxInstanceType: mocks.maxInstanceType(),
+    })),
+    resolvePlanLimits: vi.fn(async (_db: unknown, plan: string) => getPlanLimits(plan)),
+  };
 });
 
 vi.mock('../../src/db.ts', () => ({
@@ -102,12 +110,16 @@ beforeEach(() => {
   mocks.authority.mockResolvedValue([authority()]);
   mocks.checkpoint.mockResolvedValue({ state: 'complete', admission_protocol: 3 });
   mocks.capability.mockReturnValue({ sandbox: true });
+  mocks.maxInstanceType.mockReturnValue('standard-4');
 });
 
 describe('private SandboxControl authority', () => {
   it('derives owner, deployment and accounting identity exclusively from immutable binding props', async () => {
     const { control, counter, namespace } = setup();
-    expect(await control.reserve('instance', 'run')).toEqual({ ok: true });
+    expect(await control.reserve('instance', 'run')).toEqual({
+      ok: true,
+      instanceTypeChecked: true,
+    });
     expect(namespace.idFromName).toHaveBeenCalledWith('account:owner');
     expect(counter.reserve).toHaveBeenCalledWith(
       JSON.stringify(['project', 'deployment', 'instance']),
@@ -122,7 +134,10 @@ describe('private SandboxControl authority', () => {
     row.deployment.manifest = JSON.stringify({ sandbox: { runtime: { protocol } } });
     mocks.authority.mockResolvedValue([row]);
     const { control } = setup();
-    expect(await control.reserve('instance', 'run')).toEqual({ ok: true });
+    expect(await control.reserve('instance', 'run')).toEqual({
+      ok: true,
+      instanceTypeChecked: true,
+    });
   });
 
   it('fails closed when invoked without the private binding identity', async () => {
@@ -139,7 +154,10 @@ describe('private SandboxControl authority', () => {
     async (action) => {
       const row = authority();
       const { control, counter } = setup();
-      expect(await control[action]('instance', 'run')).toEqual({ ok: true });
+      expect(await control[action]('instance', 'run')).toEqual({
+        ok: true,
+        instanceTypeChecked: true,
+      });
       row.project.user_id = 'new-owner';
       mocks.authority.mockResolvedValue([row]);
       expect(await control[action]('instance', 'run')).toEqual({
@@ -207,7 +225,10 @@ describe('private SandboxControl authority', () => {
       row.candidateFresh = true;
       mocks.authority.mockResolvedValue([row]);
       const { control } = setup();
-      expect(await control.reserve('instance', 'run')).toEqual({ ok: true });
+      expect(await control.reserve('instance', 'run')).toEqual({
+        ok: true,
+        instanceTypeChecked: true,
+      });
       row.candidateFresh = false;
       expect(await control.heartbeat('instance', 'run')).toEqual({
         ok: false,
@@ -259,6 +280,53 @@ describe('private SandboxControl authority', () => {
       reason: 'runtime_budget',
     });
     expect(counter.reserve).not.toHaveBeenCalled();
+  });
+
+  it.each(['reserve', 'started', 'heartbeat'] as const)(
+    "refuses a size over the plan's limit on %s, before touching account capacity",
+    async (action) => {
+      mocks.maxInstanceType.mockReturnValue('standard-2');
+      const { control, counter } = setup();
+      const admit = (instanceType?: SandboxInstanceType) =>
+        action === 'started'
+          ? control.started('instance', 'run', false, false, instanceType)
+          : control[action]('instance', 'run', false, instanceType);
+      expect(await admit('standard-3')).toEqual({
+        ok: false,
+        reason: 'instance_type',
+        message: 'This Sandbox asks for standard-3, and the plan allows up to standard-2.',
+      });
+      for (const over of [{ vcpu: 1.01 }, { memoryMib: 6145 }, { diskMb: 12_001 }]) {
+        const size = { vcpu: 1, memoryMib: 6144, diskMb: 12_000, ...over };
+        expect(await admit(size)).toMatchObject({ reason: 'instance_type' });
+      }
+      expect(await admit({ vcpu: 0, memoryMib: 0, diskMb: 0 })).toEqual({
+        ok: false,
+        reason: 'unavailable',
+      });
+      expect(counter[action]).not.toHaveBeenCalled();
+      expect(await admit('standard-2')).toEqual({ ok: true, instanceTypeChecked: true });
+      mocks.maxInstanceType.mockReturnValue('none');
+      expect(await admit({ vcpu: 8, memoryMib: 24_576, diskMb: 40_000 })).toMatchObject({
+        ok: true,
+      });
+    },
+  );
+
+  it("holds a controller that doesn't send a size to its deployment's size", async () => {
+    mocks.maxInstanceType.mockReturnValue('standard-1');
+    const { control } = setup();
+    const row = authority();
+    mocks.authority.mockResolvedValue([row]);
+    // Without a size in its config, that controller starts every Sandbox at lite.
+    expect(await control.heartbeat('instance', 'run')).toMatchObject({ ok: true });
+    row.deployment.manifest = JSON.stringify({
+      sandbox: { instanceType: 'standard-4', runtime: { protocol: 2 } },
+    });
+    expect(await control.heartbeat('instance', 'run')).toMatchObject({
+      reason: 'instance_type',
+      message: 'This Sandbox asks for standard-4, and the plan allows up to standard-1.',
+    });
   });
 
   it('uses the new plan on heartbeat and denies manually suspended owners', async () => {
@@ -394,14 +462,17 @@ describe('SandboxControl with the outbound network policy', () => {
   it.each(actions)('admits a %s for a Sandbox without internet access', async (action) => {
     const { control, counter, env } = setup();
     Object.assign(env, { PLATFORM_OUTBOUND_POLICY: 'on' });
-    expect(await admit(control, action, false)).toEqual({ ok: true });
+    expect(await admit(control, action, false)).toEqual({ ok: true, instanceTypeChecked: true });
     expect(counter[action]).toHaveBeenCalledTimes(1);
   });
 
   it.each(actions)('admits every %s as before while the policy is off', async (action) => {
     const { control, counter } = setup();
     for (const internet of [undefined, true, false]) {
-      expect(await admit(control, action, internet)).toEqual({ ok: true });
+      expect(await admit(control, action, internet)).toEqual({
+        ok: true,
+        instanceTypeChecked: true,
+      });
     }
     expect(counter[action]).toHaveBeenCalledTimes(3);
   });

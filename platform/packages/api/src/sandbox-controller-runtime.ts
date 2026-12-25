@@ -1,3 +1,8 @@
+import {
+  DEFAULT_SANDBOX_INSTANCE_TYPE,
+  DEFAULT_SANDBOX_MAX_INSTANCE_TYPE,
+  sandboxSizeLimitError,
+} from '@void/deploy-core';
 import { within } from '@void/deploy-core/async';
 import { RpcTarget, WorkerEntrypoint } from 'cloudflare:workers';
 import {
@@ -12,7 +17,7 @@ import {
 } from 'void/_sandbox-container';
 import type {
   SandboxOptions,
-  SandboxInstance,
+  SandboxInstanceType,
   SandboxSnapshot,
   SandboxSnapshotOptions,
 } from 'void/_sandbox-container';
@@ -36,11 +41,12 @@ type ControllerEnv = {
   SANDBOX: DurableObjectNamespace<SandboxController>;
   __VOID_SANDBOX_CONTROL: Control;
   __VOID_SANDBOX_IMAGE?: string;
-  __VOID_SANDBOX_INSTANCE?: SandboxInstance;
+  /** The deployment's size: a name, or the JSON of its numbers. */
+  __VOID_SANDBOX_INSTANCE?: string;
 };
 /**
- * The controller's admission record for one run. `internet` is the internet
- * access the platform admitted the run with. `admittedAt` is the last
+ * The controller's admission record for one run. `internet` and `instanceType`
+ * are what the platform admitted the run with. `admittedAt` is the last
  * successful admission check.
  */
 type Lease = {
@@ -48,6 +54,7 @@ type Lease = {
   phase: 'pending' | 'running' | 'stopped';
   /** Missing on leases from controllers that didn't report it. */
   internet?: boolean;
+  instanceType?: SandboxInstanceType;
   admittedAt?: number;
 };
 const LEASE_KEY = '__voidSandboxLease';
@@ -66,11 +73,14 @@ const ADMISSION_GRACE_MS = SANDBOX_HEARTBEAT_MS * 2;
 let helperBytes: Uint8Array<ArrayBuffer> | undefined;
 
 const DENIALS = new Set(['concurrency', 'runtime_budget', 'snapshots', 'snapshot_unavailable']);
-function denied(reason: string): Error {
+function denied(reason: string, message?: string): Error {
   // App SDKs before this reason map any `VOID_SANDBOX_unavailable` message to
   // SandboxUnavailableError, so they still get the documented error.
   if (reason === 'internet_disabled') {
     return new Error('VOID_SANDBOX_unavailable: internet_disabled');
+  }
+  if (reason === 'instance_type') {
+    return new Error(`VOID_SANDBOX_unavailable: instance_type: ${message}`);
   }
   return new Error(`VOID_SANDBOX_${DENIALS.has(reason) ? reason : 'unavailable'}`);
 }
@@ -157,10 +167,10 @@ export default class SandboxDefaultEntrypoint extends SandboxService {
  */
 export class SandboxController extends SandboxContainer<ControllerEnv> {
   #finishing: Promise<void> | undefined;
-  // The current run's admitted internet access. `configure()` can change the
+  // What the current run was admitted with. `configure()` can change the
   // options while admission waits on the platform, so the container starts
   // with what was admitted.
-  #internet: boolean | undefined;
+  #admitted: Pick<Lease, 'internet' | 'instanceType'> = {};
 
   async #lease(): Promise<Lease | undefined> {
     return this.ctx.storage.get<Lease>(LEASE_KEY);
@@ -170,6 +180,7 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
       generation: lease.generation,
       phase: lease.phase,
       internet: lease.internet,
+      instanceType: lease.instanceType,
       admittedAt: lease.admittedAt,
     } satisfies Lease);
   }
@@ -193,11 +204,13 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
               lease.generation,
               reused,
               lease.internet,
+              lease.instanceType,
             )
           : this.env.__VOID_SANDBOX_CONTROL[method](
               this.ctx.id.toString(),
               lease.generation,
               lease.internet,
+              lease.instanceType,
             ),
       );
     } catch (error) {
@@ -208,7 +221,16 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
       throw error;
     }
     if (!result.ok) {
-      throw denied(result.reason);
+      throw denied(result.reason, 'message' in result ? result.message : undefined);
+    }
+    // A platform that went back to a release without size limits doesn't check
+    // the size. It could only go back while every plan had the default limit.
+    const oversized =
+      !reused && !result.instanceTypeChecked && lease.instanceType
+        ? sandboxSizeLimitError(lease.instanceType, DEFAULT_SANDBOX_MAX_INSTANCE_TYPE)
+        : null;
+    if (oversized) {
+      throw denied('instance_type', oversized);
     }
     return reused ? lease : { ...lease, admittedAt: Date.now() };
   }
@@ -221,18 +243,21 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
   protected override get entrypoint(): Array<string> | undefined {
     return this.image === 'cloudflare/debian-trixie' ? ['sleep', 'infinity'] : undefined;
   }
-  protected override instanceType: SandboxInstance = 'lite';
-  // Only an admitted run's value, never the app's options: a container can
+  // Only an admitted run's values, never the app's options: a container can
   // also restart while an adopted run is admitted.
   protected override get enableInternet(): boolean {
-    return this.#internet ?? false;
+    return this.#admitted.internet ?? false;
+  }
+  protected override get startInstanceType(): SandboxInstanceType {
+    return this.#admitted.instanceType ?? this.instanceType;
   }
 
   protected override async beforeStart(): Promise<void> {
-    this.instanceType = this.env.__VOID_SANDBOX_INSTANCE ?? 'lite';
+    const size = this.env.__VOID_SANDBOX_INSTANCE ?? DEFAULT_SANDBOX_INSTANCE_TYPE;
+    this.instanceType = (size.startsWith('{') ? JSON.parse(size) : size) as SandboxInstanceType;
     let lease = await this.#lease();
     if (lease?.phase === 'running' && this.container.running) {
-      this.#internet = lease.internet ?? false;
+      this.#admitted = lease;
       await this.#saveLease(await this.#admit('heartbeat', lease));
       await this.armAlarm();
       return;
@@ -247,8 +272,13 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
     if (this.container.running) {
       await this.container.destroy();
     }
-    lease = { generation: crypto.randomUUID(), phase: 'pending', internet: super.enableInternet };
-    this.#internet = lease.internet;
+    lease = {
+      generation: crypto.randomUUID(),
+      phase: 'pending',
+      internet: super.enableInternet,
+      instanceType: super.startInstanceType,
+    };
+    this.#admitted = lease;
     await this.#saveLease(lease);
     // A start that dies before it finishes still releases its reservation.
     await this.armAlarm();

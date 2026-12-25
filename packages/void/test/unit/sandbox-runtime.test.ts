@@ -8,7 +8,7 @@ vi.mock('@cloudflare/sandbox', () => ({
 }));
 vi.mock('cloudflare:workers', () => ({ DurableObject: class {}, RpcTarget: class {} }));
 import { envContext } from '../../src/runtime/env/raw.ts';
-import { UsageLimit } from '../../src/runtime/limits/index.ts';
+import { readUsageLimit, UsageLimit } from '../../src/runtime/limits/index.ts';
 import {
   deleteSandboxSnapshot,
   getSandbox,
@@ -249,6 +249,38 @@ describe('Sandbox usage-limit rejections', () => {
       const op = (await getSandbox()).exec(['work']);
       await expect(op).rejects.toBeInstanceOf(SandboxUnavailableError);
       await expect(op).rejects.toThrow('Sandbox internet access is off on this Void platform.');
+    });
+  });
+  it('tells apps on an older platform to upgrade before they pick a size', async () => {
+    const service = {
+      getSandbox: vi
+        .fn()
+        .mockRejectedValue(new TypeError('Unsupported Sandbox option: instanceType')),
+    };
+    await envContext.run({ __VOID_SANDBOX: service }, async () => {
+      const sized = getSandbox('default', { instanceType: 'basic' });
+      await expect(sized).rejects.toBeInstanceOf(SandboxUnavailableError);
+      await expect(sized).rejects.toThrow(
+        "This Void platform doesn't support a size for each Sandbox. Upgrade it and redeploy.",
+      );
+    });
+  });
+  it("answers an uncaught size over the plan's limit with a structured 429", async () => {
+    const message = 'This Sandbox asks for standard-4, and the plan allows up to standard-2.';
+    const invoke = vi
+      .fn()
+      .mockRejectedValue(new Error(`VOID_SANDBOX_unavailable: instance_type: ${message}`));
+    await envContext.run({ __VOID_SANDBOX: { getSandbox: async () => ({ invoke }) } }, async () => {
+      const error = await (await getSandbox()).run(['work']).catch((error: unknown) => error);
+      expect(error).toBeInstanceOf(SandboxLimitError);
+      const response = (error as SandboxLimitError).getResponse();
+      expect(response.status).toBe(429);
+      expect(readUsageLimit(await response.json())).toEqual({
+        code: 'usage_limit',
+        resource: 'sandbox',
+        reason: 'instance_type',
+        message,
+      });
     });
   });
   it('handles a quota on process completion after successful admission', async () => {
