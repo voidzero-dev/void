@@ -25,11 +25,7 @@ import type { ApplicationAnalysis } from './application-analysis.ts';
 import { completeApplicationAnalysis } from './application-routing.ts';
 import { hasApiRoutes, hasDocumentRoutes, resolveAssetRoutingPolicy } from './asset-routing.ts';
 import type { AssetRoutingPolicy } from './asset-routing.ts';
-import {
-  appPathPatterns,
-  isGeneratedAssetHeaders,
-  resolveAssetWorkerBypass,
-} from './asset-worker-bypass.ts';
+import { isGeneratedAssetHeaders, resolveAssetWorkerBypass } from './asset-worker-bypass.ts';
 import {
   AUTH_CONFIG_ENVIRONMENT,
   loadVoidAuthConfig,
@@ -784,7 +780,13 @@ export function routingPlugin(
         existsSync(join(clientDir, '_redirects')) ||
         (publicDir !== null &&
           (existsSync(join(publicDir, '_headers')) || existsSync(join(publicDir, '_redirects')))),
-      patterns: appPathPatterns(scan, { prerender: options.prerenderPaths, revalidate }),
+      patterns: [
+        ...routePatterns,
+        ...middleware.flatMap((file) => file.paths ?? []),
+        ...pages.map((page) => page.pattern),
+        ...(options.prerenderPaths ?? []).filter((path) => typeof path === 'string'),
+        ...(revalidate && typeof revalidate === 'object' ? Object.keys(revalidate) : []),
+      ],
       assetsDir,
       clientAssets: canSetHeaders ? deployableClientAssets(clientDir, isDeployed) : [],
       // With global middleware, the Worker handles copied public files and prerendered HTML.

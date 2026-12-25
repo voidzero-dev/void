@@ -529,7 +529,6 @@ export async function startFakePlatform(options: FakePlatformOptions): Promise<F
         d1ReadReplication: true,
         browserRun: true,
         flagship: true,
-        buildFiles: true,
         ...(moduleStore && !moduleStore.withoutOriginalSources && { originalSources: true }),
       });
     }

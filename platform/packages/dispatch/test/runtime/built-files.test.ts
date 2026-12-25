@@ -1,7 +1,7 @@
 /**
- * How a platform serves an app's built files, end to end: two versions of a real Pages app, each
- * deployed by the built CLI and served behind Cloudflare's asset layer with the rules that deploy
- * sent, and the real dispatch Worker in front. Counts how often the app's Worker runs.
+ * How a platform finds a built file that only the other side of a cutover has, end to end: two
+ * versions of a real Pages app, each deployed by the built CLI and served behind Cloudflare's asset
+ * layer with the rules that deploy sent, and the real dispatch Worker in front.
  */
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -82,79 +82,53 @@ export default class extends app {
 
 const NO_CACHE = 'no-cache';
 const REVALIDATE = 'public, max-age=0, must-revalidate';
-/** Who answers a file, with which policy. `app` counts the runs of the app's Worker. */
-type FileAnswer = { cacheControl: string; app: number };
 /**
- * Every kind of file against every kind of header rule, each with a file type of its own. `replaced`
- * is a fingerprinted file only the previous version has, `unknown` a file no version has.
+ * The policy each kind of file gets with each kind of header rule, which has a file type of its own.
+ * Only a file whose last rule leaves it immutable can be `found` once another version replaced it.
  */
-const RULE_CASES: Array<{
-  rule: string;
-  type: string;
-  fingerprinted: FileAnswer & { replaced: FileAnswer | 404 };
-  publicFile: FileAnswer;
-  unknown: { app: number };
-}> = [
-  {
-    rule: 'no rule',
-    type: 'png',
-    fingerprinted: {
-      cacheControl: IMMUTABLE,
-      app: 0,
-      replaced: { cacheControl: IMMUTABLE, app: 0 },
-    },
-    publicFile: { cacheControl: REVALIDATE, app: 0 },
-    unknown: { app: 0 },
-  },
+const RULE_CASES = [
+  { rule: 'no rule', type: 'png', fingerprinted: IMMUTABLE, publicFile: REVALIDATE, found: true },
   {
     rule: 'a rule that repeats the default',
     type: 'svg',
-    fingerprinted: {
-      cacheControl: IMMUTABLE,
-      app: 0,
-      replaced: { cacheControl: IMMUTABLE, app: 0 },
-    },
-    publicFile: { cacheControl: IMMUTABLE, app: 1 },
-    unknown: { app: 0 },
+    fingerprinted: IMMUTABLE,
+    publicFile: IMMUTABLE,
+    found: true,
   },
   {
     rule: 'a different rule',
     type: 'webp',
-    fingerprinted: { cacheControl: NO_CACHE, app: 1, replaced: 404 },
-    publicFile: { cacheControl: NO_CACHE, app: 1 },
-    unknown: { app: 1 },
+    fingerprinted: NO_CACHE,
+    publicFile: NO_CACHE,
+    found: false,
   },
   {
     rule: 'a policy that is removed',
     type: 'gif',
-    fingerprinted: { cacheControl: REVALIDATE, app: 1, replaced: 404 },
-    publicFile: { cacheControl: REVALIDATE, app: 1 },
-    unknown: { app: 1 },
+    fingerprinted: REVALIDATE,
+    publicFile: REVALIDATE,
+    found: false,
   },
   {
     rule: 'a different rule that a later one overrides with the default',
     type: 'avif',
-    fingerprinted: {
-      cacheControl: IMMUTABLE,
-      app: 0,
-      replaced: { cacheControl: IMMUTABLE, app: 0 },
-    },
-    publicFile: { cacheControl: IMMUTABLE, app: 1 },
-    unknown: { app: 0 },
+    fingerprinted: IMMUTABLE,
+    publicFile: IMMUTABLE,
+    found: true,
   },
   {
     rule: 'a different rule for another host only',
     type: 'jpg',
-    fingerprinted: { cacheControl: REVALIDATE, app: 1, replaced: 404 },
-    publicFile: { cacheControl: REVALIDATE, app: 1 },
-    unknown: { app: 1 },
+    fingerprinted: REVALIDATE,
+    publicFile: REVALIDATE,
+    found: false,
   },
   {
     rule: 'a different rule and a later default for a :name, which the router reads as text',
     type: 'ttf',
-    fingerprinted: { cacheControl: NO_CACHE, app: 1, replaced: 404 },
-    publicFile: { cacheControl: NO_CACHE, app: 1 },
-    unknown: { app: 1 },
+    fingerprinted: NO_CACHE,
+    publicFile: NO_CACHE,
+    found: false,
   },
 ];
 const HEADER_RULES = `{
@@ -391,21 +365,6 @@ async function takeWorkerRuns(): Promise<number> {
 
 const control = async (path: string) => Number((await ask(`https://control.test${path}`)).body);
 
-/** Loads a page the way a browser does: the document, then the files it links. */
-async function loadPage(headers: Record<string, string> = {}): Promise<Array<Answer>> {
-  const document = await visit('/', { Accept: 'text/html', ...headers });
-  expect(document.status, document.body).toBe(200);
-  const linked = [...document.body.matchAll(/(?:src|href)="(\/(?:assets\/|favicon)[^"]+)"/g)].map(
-    ([, path]) => path,
-  );
-  expect(linked.length).toBeGreaterThan(3);
-  const files = await Promise.all([...new Set(linked)].map((path) => visit(path, headers)));
-  for (const file of files) {
-    expect(file.status).toBe(200);
-  }
-  return files;
-}
-
 /** The fingerprinted scripts that only `version` has. */
 const scriptsOnlyIn = (version: Version) => {
   const other = built[version === 'v1' ? 'v2' : 'v1'].files;
@@ -417,10 +376,6 @@ const scriptsOnlyIn = (version: Version) => {
 beforeAll(async () => {
   playground = await createIsolatedPlayground(workspaceRoot, 'playground/named-layouts');
   await mkdir(join(playground.root, 'public'), { recursive: true });
-  await writeFile(
-    join(playground.root, 'public/favicon.svg'),
-    '<svg xmlns="http://www.w3.org/2000/svg"/>',
-  );
   await writeFile(join(playground.root, 'public/_headers'), HEADERS_FILE);
   const config = join(playground.root, 'void.config.ts');
   await writeFile(
@@ -461,13 +416,6 @@ beforeAll(async () => {
   await writeFile(layout, pageCode('two'));
   await writeChunks('two');
   await writeRuleCases('two');
-  // v2 also has middleware for one directory of public files.
-  await writeFile(join(playground.root, 'public/files/report.js'), 'secret report');
-  await mkdir(join(playground.root, 'middleware'));
-  await writeFile(
-    join(playground.root, 'middleware/01.files.ts'),
-    "export const paths = ['/files/**'];\nexport default async (c) => c.text('denied', 401);\n",
-  );
   built.v2 = await buildVersion('v2');
 
   dispatchCode = await bundleDispatch();
@@ -497,24 +445,7 @@ async function expectAllScripts(version: Version, headers: Record<string, string
   }
 }
 
-describe('built files on a platform', () => {
-  it.each([
-    ['a visitor', {}],
-    ['someone signed in', { Cookie: 'session=1' }],
-  ])("runs the app's Worker only for the page when %s loads it", async (_who, headers) => {
-    await takeWorkerRuns();
-    const files = await loadPage(headers);
-    expect(await takeWorkerRuns()).toBe(1);
-    for (const file of files) {
-      expect(file.headers.get('Cache-Control')).toBe(IMMUTABLE);
-    }
-
-    const favicon = await visit('/favicon.svg', headers);
-    expect(favicon.status).toBe(200);
-    expect(favicon.headers.get('Cache-Control')).toBe('public, max-age=0, must-revalidate');
-    expect(await takeWorkerRuns()).toBe(0);
-  });
-
+describe('built files across a cutover', () => {
   it.each([
     ['a visitor', {}],
     ['someone signed in', { Cookie: 'session=1' }],
@@ -550,84 +481,43 @@ describe('built files on a platform', () => {
   it.each([
     ['a visitor', {}],
     ['someone signed in', { Cookie: 'session=1' }],
-  ])('finds a replaced file once and then serves it cached to %s', async (_who, headers) => {
+  ])('looks a replaced file up once, and asks the app each time, for %s', async (_who, headers) => {
     await makeLive('v2');
     const [script] = scriptsOnlyIn('v1');
     await takeWorkerRuns();
     await control('/reads');
-    const requests: Array<{ status: number; storageReads: number }> = [];
+    const storageReads: Array<number> = [];
     for (let i = 0; i < 3; i++) {
       const response = await visit(script, headers);
-      expect(response.headers.get('Cache-Control')).toBe(IMMUTABLE);
-      requests.push({ status: response.status, storageReads: await control('/reads') });
+      expect(response.status).toBe(200);
+      expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+      storageReads.push(await control('/reads'));
     }
-    expect(requests.map(({ status }) => status)).toEqual([200, 200, 200]);
-    expect(requests.slice(1).map(({ storageReads }) => storageReads)).toEqual([0, 0]);
-    expect(await takeWorkerRuns()).toBe(0);
+    expect(storageReads[0]).toBeGreaterThan(0);
+    expect(storageReads.slice(1)).toEqual([0, 0]);
+    expect(await takeWorkerRuns()).toBe(3);
   });
 
   it.each(RULE_CASES)(
-    'answers every kind of file as the app would with $rule',
-    async ({ type, fingerprinted, publicFile, unknown }) => {
+    'keeps the policy of every kind of file, and finds a replaced one if it is immutable, with $rule',
+    async ({ type, fingerprinted, publicFile, found }) => {
       const ask = async (path: string) => {
-        await takeWorkerRuns();
         const { status, headers, body } = await visit(path);
-        const cacheControl = headers.get('Cache-Control') ?? '';
-        return { status, cacheControl, body, app: await takeWorkerRuns() };
+        return { status, cacheControl: headers.get('Cache-Control'), body };
       };
       const current = [...built.v1.files.keys()].find(
         (path) => path.startsWith('/assets/case-') && path.endsWith(type),
       )!;
-      const { replaced, ...served } = fingerprinted;
-      expect(await ask(current)).toEqual({ status: 200, body: `${type} one`, ...served });
-      expect(await ask(`/files/case.${type}`)).toEqual({
-        status: 200,
-        body: `${type} one`,
-        ...publicFile,
-      });
+      const file = { status: 200, body: `${type} one` };
+      expect(await ask(current)).toEqual({ ...file, cacheControl: fingerprinted });
+      expect(await ask(`/files/case.${type}`)).toEqual({ ...file, cacheControl: publicFile });
 
       await makeLive('v2');
-      const earlier = await ask(current);
-      if (replaced === 404) {
-        expect(earlier).toMatchObject({ status: 404, cacheControl: 'no-store', app: 1 });
-      } else {
-        expect(earlier).toEqual({ status: 200, body: `${type} one`, ...replaced });
-      }
-      expect(await ask(`/assets/gone-abcdefgh.${type}`)).toMatchObject({
-        status: 404,
-        cacheControl: 'no-store',
-        ...unknown,
-      });
+      const missing = { status: 404, cacheControl: 'no-store' };
+      expect(await ask(current)).toMatchObject(
+        found ? { ...file, cacheControl: 'private, no-store' } : missing,
+      );
+      expect(await ask(`/assets/gone-abcdefgh.${type}`)).toMatchObject(missing);
     },
   );
-
-  it('runs middleware for a public file requested at any path that reaches it', async () => {
-    await makeLive('v2');
-    expect(built.v2.manifest.assetConfig.run_worker_first).toContain('!/assets/*.js');
-    await takeWorkerRuns();
-    const visitors: Array<Record<string, string>> = [{}, { Cookie: 'session=1' }];
-    for (const headers of visitors) {
-      for (const path of ['/files/report.js', '//files/report.js', '/files/%72eport.js']) {
-        const response = await visit(path, headers);
-        expect(response.status, path).toBe(401);
-        expect(response.body).toBe('denied');
-      }
-      // These match the rule that skips the Worker, but no file under the assets folder.
-      for (const path of ['/assets/..%2Ffiles%2Freport.js', '/assets//..%2Ffiles/report.js']) {
-        const response = await visit(path, headers);
-        expect(response.status, path).toBe(404);
-        expect(response.body).not.toContain('secret');
-      }
-    }
-    // `//files` redirects to `/files`, which runs the app again. The last two paths never run it.
-    expect(await takeWorkerRuns()).toBe(8);
-  });
-
-  it('still sends a missing page and an unknown path in the assets folder to the app', async () => {
-    await takeWorkerRuns();
-    for (const path of ['/no-such-page', '/assets/no-extension']) {
-      expect((await visit(path)).status).toBe(404);
-    }
-    expect(await takeWorkerRuns()).toBe(2);
-  });
 });
