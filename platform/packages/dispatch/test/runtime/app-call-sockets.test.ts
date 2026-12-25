@@ -462,6 +462,25 @@ async function connectOverTcp(computer: string) {
   return { status, closed };
 }
 
+describe('a room for people', () => {
+  it("opens for a signed-in person as before, and still can't set an alarm", async () => {
+    const { response, socket } = await open(
+      'https://workshop.void.app/planning/roadmap',
+      await signIn(),
+    );
+    expect(response.status).toBe(101);
+    expect(await hookRuns()).toMatchObject([
+      {
+        hook: 'roadmap onConnect',
+        caller: null,
+        person: { email: 'alice@company.test' },
+        alarm: 'refused',
+      },
+    ]);
+    socket!.close(1000);
+  });
+});
+
 describe('what ends a connection', () => {
   it('closes it 45 to 60 minutes after it opened, by an alarm', async () => {
     const before = Date.now();

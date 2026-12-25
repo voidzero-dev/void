@@ -431,13 +431,11 @@ export function createWebSocketDurableObject(
       state.setWebSocketAutoResponse(
         new WebSocketRequestResponsePair(HEARTBEAT_PING, HEARTBEAT_PONG),
       );
-      if (route.apps) {
-        // The alarm closes connections on time. An app's own would replace it and never run.
-        this.#setAlarm = state.storage.setAlarm.bind(state.storage);
-        state.storage.setAlarm = () => {
-          throw new Error("ws: a WebSocket route with allowApps can't set an alarm.");
-        };
-      }
+      // The alarm closes other apps' connections on time. The app's own would never run.
+      this.#setAlarm = state.storage.setAlarm?.bind(state.storage);
+      state.storage.setAlarm = () => {
+        throw new Error("ws: a WebSocket route can't set an alarm.");
+      };
       // Before the event that woke the room reaches the app: a deploy may have removed the caller.
       this.#closeEndedAppSockets();
     }
