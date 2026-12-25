@@ -66,6 +66,12 @@ describe('resolveDeployFiles', () => {
     );
   });
 
+  it('matches HTML by the path it answers at', () => {
+    expect(cacheControl('/terms.html', false, ['/terms', 'no-store'])).toBe('no-store');
+    expect(cacheControl('/docs/index.html', false, ['/docs/', 'no-store'])).toBe('no-store');
+    expect(cacheControl('/index.html', false, ['/', 'no-store'])).toBe('no-store');
+  });
+
   it('keeps one policy for files with equal headers', () => {
     const { policies, files } = resolveDeployFiles(
       ['/a.txt', '/b.txt', '/c.js'].map((path) => ({ path, fingerprinted: path === '/c.js' })),

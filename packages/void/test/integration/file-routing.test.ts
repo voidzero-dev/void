@@ -131,6 +131,10 @@ const cases: Array<FileRoutingCase> = [
     rule: 'named',
   },
   { path: '/ruled.md', status: 200, body: 'page any', rule: 'named' },
+  { path: '/terms', status: 200, body: 'file terms', rule: 'page' },
+  { path: '/help', status: 307, location: '/help/', rule: 'moved' },
+  // A rewrite that names an HTML file keeps the visitor's URL.
+  { path: '/legal', status: 200, body: 'file terms' },
 ];
 
 describe.each(['cloudflare', 'node'] as const)('files, routes and pages on %s', (target) => {
@@ -157,7 +161,10 @@ describe.each(['cloudflare', 'node'] as const)('files, routes and pages on %s', 
             '/assets/*': ['Cache-Control: public, max-age=31536000, immutable'],
             '/ruled.:extension': ['X-Rule: named'],
             '/ruled.txt': ['Cache-Control: public, max-age=60'],
+            '/terms': ['X-Rule: page'],
+            '/help': ['X-Rule: moved'],
           },
+          rewrites: { '/legal': '/terms.html' },
         },
       }),
     );

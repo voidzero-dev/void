@@ -6,7 +6,7 @@ import {
   matchSegmentPattern,
   PUBLIC_FILE_CACHE_CONTROL,
 } from '@void/edge';
-import type { DeployFileList, FilePolicy } from '@void/edge';
+import type { DeployFileList, DeployFileMatch, FilePolicy } from '@void/edge';
 import type { Context, MiddlewareHandler } from 'hono';
 import { getPath } from 'hono/utils/url';
 import type { AssetBinding } from '../env/bindings.ts';
@@ -56,11 +56,11 @@ export function middlewarePathMatcher(patterns: ReadonlyArray<string>): (path: s
     [path, decodeFilePath(path)].some((spelling) => matchers.some((match) => match(spelling)));
 }
 
-/** Adds a file's headers. A redirect to its other spelling and a failed range keep their own. */
-export function withFilePolicy(response: Response, policy: FilePolicy): Response {
-  if (![200, 206, 304].includes(response.status)) {
-    return response;
-  }
+/** Whether an answer is a file, and not a redirect to its own spelling or a failed range. */
+const sendsFile = ({ status }: Response): boolean => [200, 206, 304].includes(status);
+
+/** Adds a file's headers. */
+function withFilePolicy(response: Response, policy: FilePolicy): Response {
   const file = new Response(response.body, response);
   for (const [name, value] of policy) {
     file.headers.set(name, value);
@@ -104,11 +104,14 @@ export function createAppFiles(
       )
     );
   };
+  const fileName = (match: DeployFileMatch): string | undefined => {
+    const own = 'redirect' in match ? findDeployFile(list.files, match.redirect) : match;
+    return own && 'name' in own ? own.name : undefined;
+  };
   const policy = (pathname: string): FilePolicy | undefined => {
     const match = findDeployFile(list.files, pathname);
-    return match && 'redirect' in match
-      ? policy(match.redirect)
-      : match && list.policies[list.files[match.name]];
+    const name = match && fileName(match);
+    return name === undefined ? undefined : list.policies[list.files[name]];
   };
   const answers = (request: Request): boolean => {
     const { pathname } = new URL(request.url);
@@ -135,11 +138,12 @@ export function createAppFiles(
         // As Cloudflare answers before it starts the app.
         return c.body(null, 405);
       }
-      if (options.dev && match && 'redirect' in match && !options.htmlHandling) {
+      const redirects = match && 'redirect' in match && !servesHtmlFile(c, routing);
+      if (options.dev && redirects && !options.htmlHandling) {
         return c.redirect(match.redirect + new URL(request.url).search, 307);
       }
       // Vite only knows a file by its name on disk.
-      const name = options.dev && match && 'name' in match ? match.name : undefined;
+      const name = options.dev && match ? fileName(match) : undefined;
       const response = await fetchRequestedFile(assets, c, routing, name);
       if (response.statusText === FILE_IN_VITE) {
         return response;
@@ -147,7 +151,7 @@ export function createAppFiles(
       // The binding of an SPA answers a missing path with its shell, and HTML is always listed.
       const shell = !match && response.headers.get('content-type')?.startsWith('text/html');
       if (response.status !== 404 && !shell) {
-        if (![200, 206, 304].includes(response.status)) {
+        if (!sendsFile(response)) {
           return new Response(response.body, response);
         }
         const original = (c as RoutingContext).originalUrl?.()?.pathname;
@@ -198,7 +202,12 @@ export function createFileServer(
       return null;
     }
     const response = await assets.fetch(fileRequest(request, 'manual'));
-    return response.status === 404 ? null : withFilePolicy(response, policy);
+    if (sendsFile(response)) {
+      return withFilePolicy(response, policy);
+    }
+    // The app gives a redirect or a refusal the headers that rules set for its path.
+    await response.body?.cancel();
+    return null;
   };
 }
 
@@ -220,15 +229,23 @@ function fileRequest(
  * file gets the file instead, so the visitor's URL stays. Other rewrites keep the redirect, so that
  * middleware for `/about` decides about a file that the visitor picked.
  */
+function servesHtmlFile(c: Context, routing: RoutingRuntime): boolean {
+  return c.req.path.endsWith('.html') && routing.isNamedByRule(c);
+}
+
+/** Asks the binding for the file at the request's path, or for one by its `name` on disk. */
 export function fetchRequestedFile(
   assets: AssetBinding,
   c: Context,
   routing: RoutingRuntime,
   name?: string,
 ): Promise<Response> {
-  const servesHtmlFile = c.req.path.endsWith('.html') && routing.isNamedByRule(c);
   return fetchStaticAsset(
     assets,
-    fileRequest(c.req.raw, servesHtmlFile || name !== undefined ? 'follow' : 'manual', name),
+    fileRequest(
+      c.req.raw,
+      name !== undefined || servesHtmlFile(c, routing) ? 'follow' : 'manual',
+      name,
+    ),
   );
 }

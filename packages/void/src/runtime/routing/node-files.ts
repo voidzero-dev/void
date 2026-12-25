@@ -3,7 +3,7 @@ import { existsSync, readdirSync } from 'node:fs';
 import { open, stat } from 'node:fs/promises';
 import type { FileHandle } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { findDeployFile, resolveDeployFiles } from '@void/edge';
+import { findDeployFile, PUBLIC_FILE_CACHE_CONTROL, resolveDeployFiles } from '@void/edge';
 import type { HeaderRule } from '@void/edge';
 import { parseAccept } from 'hono/utils/accept';
 import mime from 'mime';
@@ -174,6 +174,7 @@ export function createNodeAssets(
       const headers = new Headers({
         ...(type !== null && { 'Content-Type': type }),
         'Accept-Ranges': 'bytes',
+        'Cache-Control': PUBLIC_FILE_CACHE_CONTROL,
         // From the file itself, since a server can replace one before it starts.
         ETag: `W/"${file.size.toString(36)}-${Math.trunc(file.mtimeMs).toString(36)}"`,
       });

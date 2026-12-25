@@ -50,6 +50,16 @@ export function resolveHeaderRules(
   return headers;
 }
 
+/** The URL path a file answers at, which header rules match: `/about` for `about.html`. */
+function answeredPath(path: string): string {
+  return path
+    .replace(/(^|\/)index\.html$/, '$1')
+    .replace(/\.html$/, '')
+    .split('/')
+    .map(encodeURIComponent)
+    .join('/');
+}
+
 /**
  * Lists files with their final headers. A fingerprint only picks the default, so a rule can change
  * how long a file is cached without changing what the file is.
@@ -65,7 +75,7 @@ export function resolveDeployFiles(
     const headers = new Map([
       ['cache-control', fingerprinted ? FINGERPRINTED_CACHE_CONTROL : PUBLIC_FILE_CACHE_CONTROL],
     ]);
-    for (const [name, [, value]] of resolveHeaderRules(rules, path)) {
+    for (const [name, [, value]] of resolveHeaderRules(rules, answeredPath(path))) {
       headers.set(name, value);
     }
     const policy = [...headers].sort(([a], [b]) => (a < b ? -1 : 1));
