@@ -8,7 +8,7 @@ Edge router for deployed Void apps. It routes requests to user workers, serves s
 2. Read routing data from `ROUTING` KV.
 3. Reject suspended projects with `429`.
 4. Apply `redirectRules` (pre-asset) before any worker invocation. Redirects short-circuit with a `Location` header; status-200 entries are "force" rewrites that mutate `url.pathname` and continue.
-5. Serve hashed assets from edge cache when possible, honoring worker-first asset routing. A hashed asset the routed deployment does not have is served from another recent deployment of the project; see the [cutover design](../../meta/design-docs/0096-deployment-asset-skew.md). A signed-in request shares only [build files](#build-files).
+5. Serve hashed assets from edge cache when possible, honoring worker-first asset routing. A hashed asset the routed deployment does not have is served from another recent deployment of the project; see the [cutover design](../../meta/design-docs/0096-deployment-asset-skew.md).
 6. For static sites and SPAs, resolve the asset from the serving manifest. New deployments use project-scoped `STATIC_ASSETS_R2` objects. Retained manifests may still point to KV or unscoped R2. Storage reads get one delayed hedge within the existing 10-second request budget.
 7. Apply `fallbackRules` (post-asset) only when static asset resolution misses — instead of returning 404, match the pathname against fallback rules (status=200 only) and rewrite. Intended for SPA shells (`/* → /index.html`) and default-locale catch-alls. On static deployments, a matched fallback serves the resolved asset directly without dispatching to a user worker, so `X-Void-Original-URL` is never set, `c.originalUrl()` is unavailable, and the response is not ISR-cached (see the [fallback tests](./test/unit/fallback-rules.test.ts)).
 8. For `/api/*`, forward to the user worker in the dispatch namespace with plan-specific CPU/subrequest limits. Foreground worker responses, including SSR and ISR cache misses, have no default wall-time deadline while the client remains connected.
@@ -169,44 +169,21 @@ caches, including previously stored entries. Cloudflare-style `!` exclusions tak
 precedence regardless of rule order. Excluded paths and static-only deployments
 retain asset caching. ISR follows its configured revalidation policies separately.
 
-`void deploy` adds the exclusions for a Void app
-([`resolvePlatformAssetExclusions`](../../../packages/void/src/asset-worker-bypass.ts)), such as
-`!/assets/*.js`. It chooses them from the files it uploads, after every build step. Below
-`hashedAssetsPrefix`, dispatch caches what a rule matches for a year, so a rule there may only
-match files the build manifest lists in `immutableFiles`. The CLI sends exclusions only when the
-API reports `buildFiles` in `/capabilities`, since an older router marks a rewritten URL immutable.
-
-### Build files
-
-A build file is a path below `hashedAssetsPrefix` that the deploy excludes from a worker-first app,
-with a rule such as `!/assets/*.js`. The rule is the only proof dispatch uses: the deploy sends it
-only when no app code answers the path and every such file is fingerprinted. Apps without exclusions
-keep the shared hashed asset cache, for requests without credentials.
-
-- **The cache** is keyed by host, path, project and the routed deployment, so a deployment whose
-  cutover fails takes its entries along. The shared entries of other apps span deployments.
-- **A signed-in request** (`Cookie`, `Authorization` or an Access identity) shares it. The Access
-  check, suspension and redirect rules have run by then. Dispatch asks Cloudflare's asset layer
-  without the headers that say who the visitor is.
-- **The policy** is the same for `GET`, `HEAD`, partial and `304` answers: immutable at the file's own
-  URL, revalidated at a URL that a rule rewrites to it.
-
-On these paths and worker-first ones, a file from another recent deployment is cached as `recent`, unless that deployment's cutover is still
-in progress. On a worker-first path the app's Worker still runs and marks the miss each time, and the
-response stays private. Only the lookup is saved. The lookup has its own time budget, so with
-`DISPATCH_TIMEOUT_MS` the app's fallback still runs.
+A file found in another recent deployment is cached under its own `recent` key for worker-first paths,
+and in the shared hashed asset cache elsewhere, unless that deployment's cutover is still in progress.
+On a worker-first path the app's Worker still runs and marks the miss each time, and the response stays
+private. Only the lookup is saved. The lookup has its own time budget, so with `DISPATCH_TIMEOUT_MS`
+the app's fallback still runs.
 
 A 404 below `hashedAssetsPrefix` is `no-store` when it can only mean that the file doesn't exist: for a
-build file, a static deployment, or a miss that the SDK marked. An app's own 404 keeps its policy.
-Dispatch answers `If-None-Match` for every asset it serves, from a cached copy too. A failed edge
+static deployment, or a miss that the SDK marked. An app's own 404 keeps its policy. A failed edge
 cache lookup counts as a miss.
 
 Not cached:
 
 - `/api/*`
 - non-GET requests
-- requests with `Cookie` or `Authorization`, except for [build files](#build-files)
-- requests with `Range`, Pages protocol, or EventSource semantics
+- requests with `Cookie`, `Authorization`, `Range`, Pages protocol, or EventSource semantics
 - private/no-store/no-cache responses
 - SSR pages without ISR
 
@@ -214,8 +191,7 @@ Not cached:
 
 - `test/unit/index.test.ts` — main routing behavior
 - `test/unit/recent-deployment-assets.test.ts` — hashed assets across a cutover
-- `test/unit/build-file-cache.test.ts` — which signed-in requests share a cached build file
-- `test/runtime/built-files.test.ts` — a built Pages app behind dispatch, counting its Worker runs
+- `test/runtime/built-files.test.ts` — a built Pages app behind dispatch, across a cutover
 - `test/unit/static.test.ts` — static path resolution and serving
 - `test/unit/isr.test.ts` — ISR cache packing and TTL behavior
 - `test/unit/routing-rules.test.ts` — redirect and rewrite rule matching

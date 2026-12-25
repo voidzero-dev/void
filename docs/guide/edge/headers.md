@@ -34,7 +34,7 @@ export default defineConfig({
 
 Header rules apply to static assets, SSR pages, and API responses, including hashed assets served from cache.
 
-For hashed assets, you can add headers, but the platform keeps control of caching and response encoding. Rules cannot replace `Cache-Control`, `Content-Type`, `Content-Encoding`, `Content-Length`, `Content-Range`, `Accept-Ranges`, or `Transfer-Encoding` on these files. A `Content-Type` rule applies when the platform doesn't know the type, as for `.riv` files.
+For hashed assets, you can add headers, but the platform keeps control of caching and response encoding. Rules cannot replace `Cache-Control`, `Content-Type`, `Content-Encoding`, `Content-Length`, `Content-Range`, `Accept-Ranges`, or `Transfer-Encoding` on these files.
 
 Header rules do not apply to ISR cache responses.
 
