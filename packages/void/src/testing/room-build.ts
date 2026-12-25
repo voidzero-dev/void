@@ -24,10 +24,12 @@ import { getDatabaseCasing } from '../config.ts';
 import { bindingRuntimePlugin } from '../plugin-binding-runtime.ts';
 import { drizzlePlugin } from '../plugin-drizzle.ts';
 import { createBareVoidRedirectPlugin } from '../plugin-worker-environment.ts';
+import { appCallers, webSocketRouteMeta } from '../router/app-callers.ts';
 
 export const CONNECTION_HEADER = 'x-void-test-connection';
 export const ROUTE_HEADER = 'x-void-test-route';
 export const AUTH_HEADER = 'x-void-test-auth';
+export const CALLER_HEADER = 'x-void-test-caller';
 export const ERROR_HEADER = 'x-void-test-error';
 export const SETTLE_TIMEOUT_MS = 5000;
 
@@ -38,6 +40,7 @@ const resolve = (specifier: string) =>
 function compileRoomWorker(app: ApplicationAnalysis): string {
   const routes = app.websockets;
   const envFile = findEnvFileForPaths(app.root, app.paths);
+  const callers = appCallers(app.config);
   const lines = [
     // Importing env.ts registers the schema. Preparing the env applies defaults and conversions,
     // as a framework Worker does; only a read of a value the test left out fails, so a test
@@ -181,26 +184,13 @@ function instrument(Base, binding) {
     ...routes.map(
       (route, index) =>
         `export const ${route.className} = instrument(createWebSocketDurableObject(route${index}, ${JSON.stringify(
-          {
-            pattern: route.pattern,
-            params: route.params,
-            className: route.className,
-            bindingName: route.bindingName,
-            mode: route.mode,
-            ...(route.name !== undefined && { name: route.name }),
-          },
+          webSocketRouteMeta(route, callers),
         )}, ${app.authEnabled ? '{}, resolveAuthState' : 'undefined, undefined'}), ${JSON.stringify(route.bindingName)});`,
     ),
     `const routes = [${routes
       .map(
         (route, index) =>
-          `{ ...${JSON.stringify({
-            pattern: route.pattern,
-            params: route.params,
-            className: route.className,
-            bindingName: route.bindingName,
-            mode: route.mode,
-          })}, key: route${index}.key }`,
+          `{ ...${JSON.stringify(webSocketRouteMeta(route, callers))}, key: route${index}.key }`,
       )
       .join(', ')}];
 __registerWebSocketRoutes(routes);
@@ -215,7 +205,8 @@ export default class extends WorkerEntrypoint {
   async fetch(request) {
     try {
       await prepareEnv(this.env);
-      return await forwardWebSocketRequest(request, this.env, __getWebSocketRoute(request.headers.get(${JSON.stringify(ROUTE_HEADER)})));
+      const app = request.headers.get(${JSON.stringify(CALLER_HEADER)});
+      return await forwardWebSocketRequest(request, this.env, __getWebSocketRoute(request.headers.get(${JSON.stringify(ROUTE_HEADER)})), app === null ? null : { app, depth: 1 });
     } catch (error) {
       // Tell the test the room threw, rather than turned the connection away.
       const message = error instanceof Error ? error.message : String(error);
@@ -243,7 +234,7 @@ export default class extends WorkerEntrypoint {
 }
 
 // Bump when the generated Worker or the build options change in ways the key can't see.
-const CACHE_VERSION = 2;
+const CACHE_VERSION = 3;
 const LOCKFILES = ['pnpm-lock.yaml', 'package-lock.json', 'yarn.lock', 'bun.lock', 'bun.lockb'];
 
 const hash = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');

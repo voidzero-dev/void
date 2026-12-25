@@ -773,6 +773,22 @@ describe('app-to-app calls', () => {
         callers: { dashboard: { project: 'dashboard' } },
       }),
     ).toContain('callers requires manifest version 16');
+    const sockets = {
+      bindings: {},
+      callers: { 'front-door': { project: 'front-door' } },
+      appCallSocketRoutes: [{ pattern: '/computers/:computer', apps: ['front-door'] }],
+    };
+    expect(validateManifestShape({ version: 16, ...sockets })).toContain(
+      'appCallSocketRoutes requires manifest version 19',
+    );
+    expect(validateManifestShape({ version: 19, ...sockets })).toBeNull();
+    expect(
+      validateManifestShape({
+        version: 19,
+        ...sockets,
+        appCallSocketRoutes: [{ pattern: '/computers/:computer', apps: ['someone'] }],
+      }),
+    ).toContain('appCallSocketRoutes entries');
     expect(validateManifestShape({ version: 15, bindings: {}, appCallRoutes: [] })).toContain(
       'appCallRoutes requires manifest version 16',
     );

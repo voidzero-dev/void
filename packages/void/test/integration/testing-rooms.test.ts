@@ -14,6 +14,11 @@ import { testEnvMiniflare } from '../../src/testing/rooms.ts';
 
 declare module 'void/routes' {
   interface WebSocketRouteMap {
+    '/testing-entry': {
+      params: Record<never, never>;
+      client: { type: 'who' };
+      server: { app: string | null };
+    };
     '/testing-plain': {
       params: Record<never, never>;
       client: { type: 'ping' };
@@ -211,7 +216,24 @@ beforeAll(async () => {
     join(root, 'vite.config.ts'),
     `export default { resolve: { alias: { '~lib': ${JSON.stringify(join(root, 'lib'))} } } };\n`,
   );
-  await writeFile(join(root, 'void.config.ts'), 'export default { auth: {} };\n');
+  await writeFile(
+    join(root, 'void.config.ts'),
+    "export default { auth: {}, callers: { 'front-door': 'front-door' } };\n",
+  );
+  await writeFile(
+    join(root, 'routes/testing-entry.ws.ts'),
+    `import { getCaller } from 'void';
+import { defineRoom } from 'void/ws';
+const anything = { '~standard': { version: 1, vendor: 'test', validate: (value) => ({ value }) } };
+export const allowApps = ['front-door'];
+export default defineRoom({
+  messages: { client: anything, server: anything },
+  async onMessage(ctx) {
+    await ctx.connection.send({ app: getCaller()?.app ?? null });
+  },
+});
+`,
+  );
   await writeFile(
     join(root, 'env.ts'),
     "import { defineEnv, number } from 'void/env';\nexport default defineEnv({ LIMIT: number().default(10) });\n",
@@ -305,6 +327,16 @@ describe('TestEnv.room()', () => {
       new Uint8Array([1, 2]),
     ]);
     expect(peer.received).toEqual([new Uint8Array([0, 255])]);
+  });
+
+  it('connects as another app to a route with allowApps, and as nobody else', async () => {
+    const entry = t.room('/testing-entry');
+    const computer = await entry.connect({ caller: { app: 'front-door' } });
+    await computer.send({ type: 'who' });
+    expect(computer.received).toEqual([{ app: 'front-door' }]);
+    expect((await entry.connect()).response?.status).toBe(403);
+    expect((await entry.connect({ user: ada })).response?.status).toBe(403);
+    expect((await entry.connect({ caller: { app: 'someone' } })).response?.status).toBe(403);
   });
 
   it('returns the onBeforeConnect response', async () => {
@@ -510,7 +542,7 @@ describe('TestEnv.room()', () => {
   it('throws for a path with no room', () => {
     const path: string = '/testing/[nope]';
     expect(() => t.room(path as TestRoomPath)).toThrow(
-      'testing: No room matches "/testing/[nope]". The app\'s rooms are /testing-bytes, /testing/[room].',
+      'testing: No room matches "/testing/[nope]". The app\'s rooms are /testing-bytes, /testing-entry, /testing/[room].',
     );
   });
 

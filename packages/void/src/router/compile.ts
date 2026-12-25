@@ -19,7 +19,7 @@ import type { SegmentParams } from '../runtime/routing/segment-params.ts';
 import { DEFAULT_SANDBOX_CLASS_NAME } from '../sandbox/config.ts';
 import { readModuleExports } from '../shared/module-exports.ts';
 import { parseRouteSegment } from '../shared/route-segment.ts';
-import { grantedAppCalls, webSocketRouteApps } from './app-callers.ts';
+import { grantedAppCalls, webSocketRouteMeta } from './app-callers.ts';
 import { ISR_BUILD_ID_PLACEHOLDER } from './isr-build-id.ts';
 import type { ScanResult } from './scan.ts';
 
@@ -592,18 +592,8 @@ export function compileRouteTable(
   lines.push('');
 
   if (webSockets.length > 0) {
-    const roomRoute = (route: (typeof webSockets)[number]) => {
-      const apps = webSocketRouteApps(options.appCallers, route);
-      return {
-        pattern: route.pattern,
-        params: route.params,
-        className: route.className,
-        bindingName: route.bindingName,
-        mode: route.mode,
-        ...(route.name !== undefined && { name: route.name }),
-        ...(apps && { apps }),
-      };
-    };
+    const roomRoute = (route: (typeof webSockets)[number]) =>
+      webSocketRouteMeta(route, options.appCallers);
     for (let i = 0; i < webSockets.length; i++) {
       const route = webSockets[i];
       lines.push(

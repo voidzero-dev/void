@@ -3,6 +3,7 @@ import type { AppCallGate, AppCallRoute, DeployManifest } from '@void/deploy-cor
 import type { VoidConfig } from '../config.ts';
 import { voidWarn } from '../log.ts';
 import { detectFramework } from '../plugin-inference.ts';
+import type { WebSocketRouteMeta } from '../runtime/ws/server.ts';
 import type { AstNode } from '../shared/ast.ts';
 import { readModuleExports } from '../shared/module-exports.ts';
 import { staticExports, staticLiteral, unwrapStaticExpression } from '../shared/static-exports.ts';
@@ -149,18 +150,28 @@ export function grantedAppCalls(
 }
 
 /**
- * The projects that may open a WebSocket route with `allowApps`, by their `callers` name.
- * `undefined` without `allowApps`: the route then takes people and no app. With it, the route takes
- * these apps and nobody else, so it's `{}` rather than open when `callers` names none of them.
+ * What a room's class and the Worker know about its route. `apps` are the projects that may open
+ * it, by their `callers` name, when its file has `allowApps`. The route then takes these apps and
+ * nobody else, so it's `{}` rather than open when `callers` names none of them.
  */
-export function webSocketRouteApps(
+export function webSocketRouteMeta(
+  route: WebSocketRouteDefinition,
   callers: AppCallGate['callers'] = {},
-  route: Pick<RouteDefinition, 'filePath' | 'allowApps'>,
-): Record<string, string> | undefined {
-  return (
-    route.allowApps &&
-    Object.fromEntries(grantedAppCalls(callers, route).map((name) => [name, callers[name].project]))
-  );
+): Omit<WebSocketRouteMeta, 'key'> {
+  const { pattern, params, className, bindingName, mode, name, allowApps } = route;
+  return {
+    pattern,
+    params,
+    className,
+    bindingName,
+    mode,
+    ...(name !== undefined && { name }),
+    ...(allowApps && {
+      apps: Object.fromEntries(
+        grantedAppCalls(callers, route).map((app) => [app, callers[app].project]),
+      ),
+    }),
+  };
 }
 
 /**

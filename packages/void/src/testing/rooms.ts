@@ -6,11 +6,13 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { deadline } from '@void/deploy-core/async';
 import type { Miniflare } from 'miniflare';
+import type { CallerName } from '../app-names.ts';
 import type { AuthState, AuthUser } from '../runtime/auth/index.ts';
 import { interpolateRouteParams } from '../runtime/routing/route-url.ts';
 import { publicRoutePattern } from '../shared/route-segment.ts';
 import {
   AUTH_HEADER,
+  CALLER_HEADER,
   CONNECTION_HEADER,
   ERROR_HEADER,
   ROUTE_HEADER,
@@ -25,6 +27,11 @@ export type TestConnectOptions = {
   user?: AuthUser | null | undefined;
   /** The session that `getSession()` returns in the room. Its user is the default `user`. */
   session?: AuthState | null | undefined;
+  /**
+   * The app that opens the connection with `callApp()`, by its name in `callers`. A route with
+   * `allowApps` turns every other connection away.
+   */
+  caller?: { app: CallerName } | undefined;
   /** Headers and query string for the upgrade request that `onBeforeConnect` sees. */
   request?: Request | undefined;
 };
@@ -205,6 +212,9 @@ export async function createRoomDriver(
       headers.set('upgrade', 'websocket');
       headers.set(ROUTE_HEADER, pattern);
       headers.set(CONNECTION_HEADER, token);
+      if (connectOptions.caller) {
+        headers.set(CALLER_HEADER, connectOptions.caller.app);
+      }
       const session = connectOptions.session ?? null;
       const user =
         connectOptions.user === undefined ? (session?.user ?? null) : connectOptions.user;
