@@ -168,6 +168,11 @@ export async function assertPersistedDeploymentServingAssetsExist(
     return;
   }
   if (!deployment.asset_hashes) {
+    // A deploy that fails before routing changes deletes its index. If it dies right after that,
+    // its cutover is still open, but it can no longer serve its files.
+    if (deploymentAssetCount(deployment) > 0) {
+      throw new StaticAssetDisappearedError(['the asset index was deleted']);
+    }
     return;
   }
   const assetManifest = parseAssetManifest(deployment.asset_hashes);
