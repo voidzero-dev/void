@@ -33,6 +33,23 @@ afterEach(async () => {
 });
 
 describe('auth types prepare lifecycle', () => {
+  it('maps @auth-schema after one prepare on a fresh auth project', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-auth-prepare-'));
+    roots.push(root);
+    await writeFile(join(root, 'tsconfig.json'), '{ "extends": "./.void/tsconfig.json" }');
+    await writeFile(join(root, 'void.json'), JSON.stringify({ auth: { providers: ['email'] } }));
+
+    const first = await runPrepare(root);
+    expect(first.written).toContain('.void/better-auth-schema.ts');
+    const tsconfig = JSON.parse(await readFile(join(root, '.void', 'tsconfig.json'), 'utf8')) as {
+      compilerOptions: { paths: Record<string, Array<string>> };
+    };
+    expect(tsconfig.compilerOptions.paths['@auth-schema']).toEqual(['./better-auth-schema.ts']);
+
+    const second = await runPrepare(root);
+    expect(second.written).not.toContain('.void/tsconfig.json');
+  }, 30_000);
+
   it('writes auth.d.ts and updates tsconfig after prepare; removes both when auth.ts is gone', async () => {
     const root = await mkdtemp(join(tmpdir(), 'void-auth-prepare-'));
     roots.push(root);
