@@ -2,6 +2,7 @@ import { parse } from 'devalue';
 import { Hono } from 'hono';
 import type { Context, MiddlewareHandler } from 'hono';
 import { HTTPException } from 'hono/http-exception';
+import { matchedRoutes } from 'hono/route';
 import { describe, expect, it, vi, afterEach } from 'vite-plus/test';
 import { applyHeaderRules } from '../../../edge/src/headers.ts';
 import {
@@ -30,6 +31,7 @@ import { createRoutingRuntime } from '../../src/runtime/routing/index.ts';
 import {
   createPageGetHandler,
   createPageMutationHandler,
+  createPageRouteMarker,
   createStaticNotFound,
 } from '../../src/runtime/routing/pages.ts';
 import type { StandardSchemaV1 } from '../../src/standard-schema.ts';
@@ -310,6 +312,77 @@ describe('handlePageGet', () => {
       await expect(response.json()).resolves.toEqual({ replaced: true });
     });
   });
+
+  describe.each(['app middleware', 'loader middleware', 'the loader'] as const)(
+    '%s calls the handler whose result the loader returns',
+    (place) => {
+      const request = (
+        method: 'GET' | 'POST',
+        lookup: (c: CloudContext) => unknown,
+        setup: (c: CloudContext) => void,
+      ) => {
+        const call = (c: CloudContext) => {
+          setup(c);
+          return lookup(c);
+        };
+        const store = async (c: CloudContext, next: () => Promise<void>) => {
+          c.set('stored' as never, (await call(c)) as never);
+          await next();
+        };
+        const stored = defineHandler.withValidator({})((c) => c.get('stored' as never));
+        const loader = {
+          'app middleware': stored,
+          'loader middleware': defineHandler(store, stored),
+          'the loader': defineHandler.withValidator({})(call),
+        }[place];
+        const app = new Hono<CloudEnv>();
+        app.use(createPageRouteMarker(matchedRoutes, { notFoundPage: false }));
+        if (place === 'app middleware') {
+          app.use((c, next) => store(c as CloudContext, next));
+        }
+        const route = {
+          componentId: 'users',
+          load: async () => ({ loader, action: () => undefined }),
+          render: mockRenderFn,
+          assets: mockGetAssetTags,
+          headConfig: null,
+          renderOptions: {},
+        };
+        app.get('/users', createPageGetHandler(route));
+        app.post('/users', createPageMutationHandler(route));
+        return app.request('/users', {
+          method,
+          headers: { 'X-VoidPages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+        });
+      };
+
+      it.each(['GET', 'POST'] as const)(
+        'renders the page on %s when the handler edits headers after next()',
+        async (method) => {
+          const lookup = defineHandler(
+            async (c, next) => {
+              await next();
+              c.header('X-A', 'middleware');
+            },
+            () => ({ down: true }),
+          );
+          const response = await request(method, lookup, (c) => c.status(503));
+          expect(response.status).toBe(503);
+          expect(response.headers.get('X-VoidPages')).toBe('true');
+          expect((await json<PageResponse>(response)).props).toEqual({ down: true });
+        },
+      );
+
+      it('renders empty props for null with a JSON type on c', async () => {
+        const lookup = defineHandler.withValidator({})(() => null);
+        const response = await request('GET', lookup, (c) =>
+          c.header('Content-Type', 'application/json'),
+        );
+        expect(response.status).toBe(200);
+        expect((await json<PageResponse>(response)).props).toEqual({});
+      });
+    },
+  );
 
   it('keeps validated API handlers on ordinary JSON', async () => {
     const handler = defineHandler.withValidator({})(() => ({ date: new Date('2026-11-08') }));

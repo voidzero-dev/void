@@ -2,7 +2,9 @@ import type { Context } from 'hono';
 import { convertedResponses } from './converted-responses.ts';
 import { convertReturnValue } from './response.ts';
 
-const runningPageLoaders = new WeakSet<Context>();
+type PageHandlerKind = 'loader' | 'action';
+
+const runningPageHandlers = new WeakMap<Context, PageHandlerKind>();
 
 export interface ContextResponseInit {
   status: number;
@@ -23,29 +25,42 @@ export function contextResponseInit(c: Context): ContextResponseInit {
   return { status: response.status, headers: new Headers(response.headers) };
 }
 
-/**
- * Runs a page loader. A handler it forwards to returns props, and the page response takes
- * its status from `c`. With that status on the converted props too, a middleware header edit,
- * which copies the response, makes them look like an error response the loader returned.
- */
-export async function withPageLoaderConversion<T>(c: Context, load: () => T): Promise<Awaited<T>> {
-  const nested = runningPageLoaders.has(c);
-  runningPageLoaders.add(c);
+/** Runs a page's loader or action with its middleware, for `convertsPageProps()`. */
+export async function withPageHandlerKind<T>(
+  c: Context,
+  kind: PageHandlerKind,
+  run: () => Promise<T>,
+): Promise<T> {
+  const outer = runningPageHandlers.get(c);
+  runningPageHandlers.set(c, kind);
   try {
-    return await load();
+    return await run();
   } finally {
-    if (!nested) {
-      runningPageLoaders.delete(c);
+    if (outer) {
+      runningPageHandlers.set(c, outer);
+    } else {
+      runningPageHandlers.delete(c);
     }
   }
 }
 
 /**
+ * On a page request, a converted value may become the page's props, also when app middleware
+ * stores it for the loader. The page response takes its status from `c`. With that status on
+ * the props too, a middleware header edit, which copies the response, makes them look like an
+ * error response. Only an action's result is a response of its own.
+ */
+function convertsPageProps(c: Context): boolean {
+  const kind = runningPageHandlers.get(c);
+  return kind ? kind === 'loader' : c.isPageRequest?.() === true;
+}
+
+/**
  * convertReturnValue() for a value a handler returned: the status and headers set on `c`
- * apply, as they do to `c.json()`, except in a page loader. null/undefined stay 204.
+ * apply, as they do to `c.json()`, except for page props. null/undefined stay 204.
  */
 export function convertHandlerResult(c: Context, value: unknown): Response {
-  if (value instanceof Response || runningPageLoaders.has(c)) {
+  if (value instanceof Response || convertsPageProps(c)) {
     return convertReturnValue(value);
   }
   let response: Response;

@@ -13,10 +13,7 @@ import type { Context } from 'hono';
 import type { HTTPException } from 'hono/http-exception';
 import { executeComposedHandler, getHandlerComposition } from '../runtime/handler/composition.ts';
 import type { HandlerLeaf, LoaderValidationOptions } from '../runtime/handler/composition.ts';
-import {
-  contextResponseInit,
-  withPageLoaderConversion,
-} from '../runtime/handler/context-response.ts';
+import { contextResponseInit, withPageHandlerKind } from '../runtime/handler/context-response.ts';
 import type { CloudBindings, CloudContext } from '../runtime/handler/index.ts';
 import { isConvertedResponse } from '../runtime/handler/response.ts';
 import type { ClientAssetTags } from '../runtime/routing/assets.ts';
@@ -548,7 +545,7 @@ async function runLoader(
   if (!handler) {
     return render({});
   }
-  return withLoaderRequestKind(c, () =>
+  const run = () =>
     runPageHandler(handler, c, async (leaf) => {
       let result: unknown;
       let validatedQuery: ValidatedPageQuery | undefined;
@@ -572,7 +569,7 @@ async function runLoader(
         // Always wrapped: even without a boundary, a loader's `c.notFound()`
         // decides the response and keeps the asset fallback out of the URL.
         result = await withLoaderNotFoundDecision(c, options?.ownsNotFoundBoundary === true, () =>
-          withPageLoaderConversion(c, () => leaf(c, validation)),
+          leaf(c, validation),
         );
       } catch (error) {
         const recovered = await recover?.(error, undefined, validatedQuery);
@@ -607,8 +604,8 @@ async function runLoader(
         throw error;
       }
       return render(props, validatedQuery);
-    }),
-  );
+    });
+  return withLoaderRequestKind(c, () => withPageHandlerKind(c, 'loader', run));
 }
 
 export function isPageResponseError(error: unknown): error is Pick<HTTPException, 'getResponse'> {
@@ -1478,7 +1475,9 @@ async function runPageMutation(
   }
 
   try {
-    return await runPageHandler(mutationHandler ?? (() => undefined), c, respondToAction);
+    return await withPageHandlerKind(c, 'action', () =>
+      runPageHandler(mutationHandler ?? (() => undefined), c, respondToAction),
+    );
   } catch (e) {
     // Action middleware may throw ValidationError before the response exists. One
     // from the re-render, or after the response is set, is not turned into errors.
