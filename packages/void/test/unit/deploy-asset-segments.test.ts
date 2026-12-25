@@ -11,7 +11,7 @@ import { hashAssetFile } from '../../src/cli/package.ts';
 const MiB = 1024 * 1024;
 
 function asset(path: string, size: number): NeededAsset {
-  return { path, filePath: `/build${path}`, blake3: `hash-${path}`, md5: '', size };
+  return { path, source: `/build${path}`, blake3: `hash-${path}`, md5: '', size };
 }
 
 function paths(segments: ReturnType<typeof planAssetSegments>): Array<Array<string>> {
@@ -93,7 +93,7 @@ describe('readAssetFile', () => {
   function hashed(name: string, contents: string): NeededAsset {
     const filePath = join(dir, name);
     writeFileSync(filePath, contents);
-    return { path: `/${name}`, filePath, ...hashAssetFile(filePath) };
+    return { path: `/${name}`, source: filePath, ...hashAssetFile(filePath) };
   }
 
   it('reads the bytes that were hashed', async () => {
@@ -107,7 +107,7 @@ describe('readAssetFile', () => {
     ['another size', 'console.log(10);\n'],
   ])('fails clearly when the file changed since it was hashed (%s)', async (_case, contents) => {
     const entry = hashed('app.js', 'console.log(1);\n');
-    writeFileSync(entry.filePath, contents);
+    writeFileSync(entry.source, contents);
 
     await expect(readAssetFile(entry)).rejects.toThrow(
       'deploy: The asset /app.js changed on disk during the deploy',
@@ -116,7 +116,7 @@ describe('readAssetFile', () => {
 
   it('fails clearly when the file was removed since it was hashed', async () => {
     const entry = hashed('app.js', 'console.log(1);\n');
-    rmSync(entry.filePath);
+    rmSync(entry.source);
 
     await expect(readAssetFile(entry)).rejects.toThrow('The asset /app.js changed on disk');
   });

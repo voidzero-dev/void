@@ -254,9 +254,9 @@ function deploy(
   options: {
     client?: InstanceType<typeof PlatformClient>;
     appType?: 'spa' | 'static';
-    routing?: Parameters<typeof runStaticDeploy>[10];
-    cliLog?: Parameters<typeof runStaticDeploy>[11];
-    notFound?: Parameters<typeof runStaticDeploy>[13];
+    routing?: Parameters<typeof runStaticDeploy>[11];
+    cliLog?: Parameters<typeof runStaticDeploy>[12];
+    notFound?: Parameters<typeof runStaticDeploy>[14];
   } = {},
 ): Promise<void> {
   return runStaticDeploy(
@@ -265,6 +265,7 @@ function deploy(
     options.client ?? makeClient(),
     { buildCommand: null, outputDir: assetsDir, appType: options.appType ?? 'spa' },
     true,
+    undefined,
     undefined,
     undefined,
     undefined,
@@ -578,7 +579,7 @@ describe('Worker module uploads', () => {
     needed: Array<string> = [],
     manifest: DeployManifest = workerManifest,
   ): Promise<void> {
-    const { assetManifest, assetPaths } = await collectAndHashAssets(assetsDir);
+    const { assetManifest, assetPaths } = await collectAndHashAssets(assetsDir, []);
     await streamDirectR2Deploy({
       client: new PlatformClient('test-token', { apiUrl: origin }),
       projectId: 'proj_t',
@@ -684,7 +685,7 @@ describe('Worker module uploads', () => {
     const messages: Array<string> = [];
     const spinner = { ...noopSpinner, message: (msg: string) => messages.push(msg) };
     const progress = new DeployProgress(['upload', 'platform'], []);
-    const { assetManifest, assetPaths } = await collectAndHashAssets(assetsDir);
+    const { assetManifest, assetPaths } = await collectAndHashAssets(assetsDir, []);
 
     await streamDirectR2Deploy({
       client: new PlatformClient('test-token', { apiUrl: directOrigin }),
@@ -739,7 +740,7 @@ describe('D1 read replication', () => {
   };
 
   async function deployWith(origin: string, deployManifest: DeployManifest): Promise<void> {
-    const { assetManifest, assetPaths } = await collectAndHashAssets(assetsDir);
+    const { assetManifest, assetPaths } = await collectAndHashAssets(assetsDir, []);
     await streamDirectR2Deploy({
       client: new PlatformClient('test-token', { apiUrl: origin }),
       projectId: 'proj_t',
