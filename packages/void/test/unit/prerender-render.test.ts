@@ -243,47 +243,31 @@ describe('prerender pool', () => {
     },
   );
 
-  it.each([
-    ['cloudflare', 't/a#b?c.html'],
-    ['node', 't/a%23b%3Fc.html'],
-  ] as const)('maps reserved URL characters for %s static hosting', (host, file) => {
-    expect(outputFileForPath('/t/a%23b%3Fc', host)).toBe(file);
+  it('maps reserved URL characters to the file that every target reads', () => {
+    expect(outputFileForPath('/t/a%23b%3Fc')).toBe('t/a#b?c.html');
   });
 
-  it.each([
-    // Cloudflare assets decode every escape in a segment before the file lookup.
-    ['cloudflare', 't/a#b'],
-    // Hono serveStatic (Node, Bun, Deno) uses decodeURI, which keeps reserved characters encoded.
-    ['node', 't/a%23b'],
-  ] as const)(
-    'writes percent-encoded paths to the files %s static hosting reads',
-    async (host, reservedFile) => {
-      const clientDir = await fixture();
-      const result = await renderPrerenderPaths(
-        ['/router-url/a%20b', '/t/a%23b', '/caf%C3%A9'],
-        clientDir,
-        async (path) => new Response(pageHtml({ path })),
-        undefined,
-        undefined,
-        host,
-      );
-      expect(result.failed).toEqual([]);
-      await Promise.all(
-        [
-          ['/router-url/a%20b', 'router-url/a b'],
-          ['/t/a%23b', reservedFile],
-          ['/caf%C3%A9', 'café'],
-        ].map(async ([path, file]) => {
-          expect(await readFile(join(clientDir, `${file}.html`), 'utf8')).toBe(pageHtml({ path }));
-          expect(
-            deserializePageData(
-              await readFile(join(clientDir, `_void/pages/${file}.json`), 'utf8'),
-            ),
-          ).toEqual({ path });
-        }),
-      );
-    },
-  );
+  it('writes percent-encoded paths to the files static hosting reads', async () => {
+    const clientDir = await fixture();
+    const result = await renderPrerenderPaths(
+      ['/router-url/a%20b', '/t/a%23b', '/caf%C3%A9'],
+      clientDir,
+      async (path) => new Response(pageHtml({ path })),
+    );
+    expect(result.failed).toEqual([]);
+    await Promise.all(
+      [
+        ['/router-url/a%20b', 'router-url/a b'],
+        ['/t/a%23b', 't/a#b'],
+        ['/caf%C3%A9', 'café'],
+      ].map(async ([path, file]) => {
+        expect(await readFile(join(clientDir, `${file}.html`), 'utf8')).toBe(pageHtml({ path }));
+        expect(
+          deserializePageData(await readFile(join(clientDir, `_void/pages/${file}.json`), 'utf8')),
+        ).toEqual({ path });
+      }),
+    );
+  });
 
   // Windows cannot create a literal '?' filename; its URL mapping is tested above.
   it.skipIf(process.platform === 'win32')(

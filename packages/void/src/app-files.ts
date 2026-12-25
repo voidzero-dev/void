@@ -2,6 +2,7 @@ import { readdirSync, statSync } from 'node:fs';
 import {
   decodeFilePath,
   findDeployFile,
+  FINGERPRINTED_CACHE_CONTROL,
   matchSegmentPattern,
   resolveDeployFiles,
 } from '@void/edge';
@@ -58,22 +59,35 @@ export function createAppFileList(options: {
   headerRules: ReadonlyArray<HeaderRule>;
   /** Paths that lose the year-long default of a fingerprinted file. */
   revalidated: (path: string) => boolean;
-  /** Leave out the fingerprinted files in `folders`, whose policy is always the default. */
+  /** Leave out the files in `folders` that are kept for a year, since there can be many. */
   omitFingerprinted: boolean;
 }): AppFileList {
-  const { folders, omitFingerprinted, revalidated } = options;
-  const files = options.files
+  const { folders, headerRules, omitFingerprinted, revalidated } = options;
+  let files = options.files
     .map(({ path, fingerprinted }) => ({
       path,
       fingerprinted: fingerprinted && !revalidated(path),
     }))
-    .filter(
-      ({ path, fingerprinted }) =>
-        !(omitFingerprinted && fingerprinted && folders.some((folder) => path.startsWith(folder))),
-    )
     .sort((a, b) => (a.path < b.path ? -1 : 1));
+  if (omitFingerprinted) {
+    const all = resolveDeployFiles(files, headerRules);
+    // A file with another policy than the default has to be in the list.
+    const cachedByDefault = all.policies.map((policy) =>
+      policy.some(
+        ([name, value]) => name === 'cache-control' && value === FINGERPRINTED_CACHE_CONTROL,
+      ),
+    );
+    files = files.filter(
+      ({ path, fingerprinted }) =>
+        !(
+          fingerprinted &&
+          cachedByDefault[all.files[path]] &&
+          folders.some((folder) => path.startsWith(folder))
+        ),
+    );
+  }
   return {
-    ...resolveDeployFiles(files, options.headerRules),
+    ...resolveDeployFiles(files, headerRules),
     folders: Object.fromEntries(
       folders.map((folder) => [
         folder,

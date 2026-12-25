@@ -71,8 +71,8 @@ export function withFilePolicy(response: Response, policy: FilePolicy): Response
 export type AppFiles = Readonly<{
   /** Whether a file, or a missing file of the build, answers this request before any route or page. */
   answers: (request: Request) => boolean;
-  /** The policy of the listed file at a path. Null when that path redirects to the file's own. */
-  policy: (pathname: string) => FilePolicy | null | undefined;
+  /** The policy of the listed file that a path leads to, also when it redirects there. */
+  policy: (pathname: string) => FilePolicy | undefined;
   /** Runs after `middleware/` and before every route and page. */
   handler: (routing: RoutingRuntime) => MiddlewareHandler;
 }>;
@@ -104,9 +104,11 @@ export function createAppFiles(
       )
     );
   };
-  const policy = (pathname: string): FilePolicy | null | undefined => {
+  const policy = (pathname: string): FilePolicy | undefined => {
     const match = findDeployFile(list.files, pathname);
-    return match && ('name' in match ? list.policies[list.files[match.name]] : null);
+    return match && 'redirect' in match
+      ? policy(match.redirect)
+      : match && list.policies[list.files[match.name]];
   };
   const answers = (request: Request): boolean => {
     const { pathname } = new URL(request.url);
@@ -196,7 +198,7 @@ export function createFileServer(
       return null;
     }
     const response = await assets.fetch(fileRequest(request, 'manual'));
-    return response.status === 404 ? null : withFilePolicy(response, policy ?? []);
+    return response.status === 404 ? null : withFilePolicy(response, policy);
   };
 }
 

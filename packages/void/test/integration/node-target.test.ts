@@ -88,6 +88,15 @@ describe('playground/node-app dev', () => {
   });
 });
 
+const PRERENDERED_SLUGS = ['plain', 'a b?c#d', 'a%b', '%20', 'café'];
+
+function prerenderedPage(slug: string) {
+  const path = buildPrerenderPath('/assets/prerender/:slug', { slug }, 'pages/[slug].server.ts', 0);
+  const data = { component: 'prerender', props: { slug }, url: path };
+  const html = `<script id="__VOID_PAGE_DATA__" type="application/json">${JSON.stringify(data)}</script>`;
+  return { path, data, html };
+}
+
 const authoredArchive = gzipSync('An existing public download');
 
 describe('playground/node-app build + production', () => {
@@ -107,6 +116,21 @@ describe('playground/node-app build + production', () => {
       maxBuffer: 10 * 1024 * 1024,
     });
     expect(build.status, `${build.stdout ?? ''}${build.stderr ?? ''}`).toBe(0);
+
+    // The server lists what is in dist/client when it starts.
+    const pages = new Map(
+      PRERENDERED_SLUGS.map((slug) => {
+        const { path, html } = prerenderedPage(slug);
+        return [path, html] as const;
+      }),
+    );
+    expect(
+      await renderPrerenderPaths(
+        [...pages.keys()],
+        join(playground.root, 'dist/client'),
+        async (path) => new Response(pages.get(path)),
+      ),
+    ).toEqual({ rendered: [...pages.keys()], failed: [] });
 
     const server = await startServer((port) => {
       child = spawnTestServer('node', ['dist/ssr/index.js'], {
@@ -207,27 +231,10 @@ describe('playground/node-app build + production', () => {
     );
   });
 
-  it.each(['plain', 'a b?c#d', 'a%b', '%20', 'café'])(
+  it.each(PRERENDERED_SLUGS)(
     'serves prerendered HTML and page data for parameter %j',
     async (slug) => {
-      const path = buildPrerenderPath(
-        '/assets/prerender/:slug',
-        { slug },
-        'pages/[slug].server.ts',
-        0,
-      );
-      const data = { component: 'prerender', props: { slug }, url: path };
-      const html = `<script id="__VOID_PAGE_DATA__" type="application/json">${JSON.stringify(data)}</script>`;
-      const result = await renderPrerenderPaths(
-        [path],
-        join(playground.root, 'dist/client'),
-        async () => new Response(html),
-        undefined,
-        undefined,
-        'node',
-      );
-      expect(result).toEqual({ rendered: [path], failed: [] });
-
+      const { path, data, html } = prerenderedPage(slug);
       const document = await fetch(`${PROD_BASE}${path}.html`);
       expect(document.status).toBe(200);
       expect(await document.text()).toBe(html);

@@ -248,8 +248,8 @@ export default defineMiddleware(async (c, next) => {
       '//protected-page',
       '/%2Fprotected-page',
     ]) {
-      const get = (headers: Record<string, string>) =>
-        fetch(`${base}${path}`, { redirect: 'manual', headers });
+      // Another spelling leads to the page's own, where the middleware decides.
+      const get = (headers: Record<string, string>) => fetch(`${base}${path}`, { headers });
       expect((await get({})).status, path).toBe(401);
       const allowed = await get({ 'x-user': '1' });
       expect(allowed.status, path).toBe(200);

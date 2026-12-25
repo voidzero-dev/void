@@ -253,7 +253,9 @@ export default mergeConfig(config, {
     expect(rootFirst).toContain('Rendered URL: <!-- -->/');
     expect(rootSecond).toContain('Rendered URL: <!-- -->/');
 
-    const previewAboutHtml = await (await fetch(`${PREVIEW_BASE}/about`)).text();
-    expect(previewAboutHtml).toContain('Rendered URL: <!-- -->/about');
+    const previewTeamHtml = await (await fetch(`${PREVIEW_BASE}/team`)).text();
+    expect(previewTeamHtml).toContain('Rendered URL: <!-- -->/team');
+    // A file answers before the app renders its URL.
+    expect(await (await fetch(`${PREVIEW_BASE}/about`)).text()).toBe('shadow');
   });
 });

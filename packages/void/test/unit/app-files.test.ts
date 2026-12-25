@@ -136,6 +136,14 @@ describe('createAppFileList', () => {
       omitFingerprinted: true,
     });
     expect(Object.keys(list.files)).toEqual(['/js/a-1.js']);
+    const ruled = createAppFileList({
+      ...options,
+      files: [builtFile('/js/a-1.js'), builtFile('/js/c-2.js')],
+      folders: ['/js/'],
+      headerRules: [{ pattern: '/js/a-*', headers: [['Cache-Control', 'no-store']] }],
+      omitFingerprinted: true,
+    });
+    expect(Object.keys(ruled.files)).toEqual(['/js/a-1.js']);
     expect(list.policies).toEqual([[['cache-control', 'public, max-age=0, must-revalidate']]]);
   });
 });

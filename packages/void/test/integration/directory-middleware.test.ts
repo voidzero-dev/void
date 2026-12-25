@@ -427,7 +427,7 @@ export default async (c, next) => {
         }
         const returned = await load('/protected/returned');
         expect(returned.status).toBe(200);
-        expect(await returned.text()).toBe('same-path Vite file');
+        expect(await returned.text()).toContain('same-path Vite file');
       },
     );
   });

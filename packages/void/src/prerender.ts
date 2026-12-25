@@ -506,7 +506,6 @@ async function renderPaths(paths) {
       headers: { "Accept": "application/json", ${JSON.stringify(PAGES_PRERENDER_HEADER)}: "true", "X-VoidPages": "true", "X-VoidPages-Version": ${JSON.stringify(PAGES_PROTOCOL_VERSION)} },
     })),
     undefined,
-    "node",
   );
 }
 
@@ -607,7 +606,7 @@ export async function prerenderPagesNode(options: {
   ensureStatic404(options.clientDir);
 
   for (const path of result.rendered) {
-    voidLog(`prerender ${pc.blue(outputFileForPath(path, 'node'))}`);
+    voidLog(`prerender ${pc.blue(outputFileForPath(path))}`);
   }
   for (const { path, error } of result.failed) {
     voidWarn(`prerender ${path} failed: ${error}`);

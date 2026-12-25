@@ -3,6 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gunzipSync } from 'node:zlib';
+import { matchPattern } from '@void/edge';
+import type { ClientManifest } from '@void/edge';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { build } from 'vite';
 import type { Manifest } from 'vite';
@@ -11,6 +13,7 @@ import {
   renderCloudflareStaticEntry,
   stageCloudflareStaticAssets,
 } from '../../../deploy-cloudflare/src/index.ts';
+import { createAppFileList, fingerprintedFolders, listPublicFiles } from '../../src/app-files.ts';
 import { analyzeApplicationSync } from '../../src/application-analysis.ts';
 import {
   GENERATED_ASSET_HEADERS_MARKER,
@@ -19,6 +22,7 @@ import {
 import type { AssetWorkerBypassFacts } from '../../src/asset-worker-bypass.ts';
 import { planStaticEdgeRouting } from '../../src/cli/deploy-cloudflare-static.ts';
 import type { StaticEdgeRouting } from '../../src/cli/deploy-cloudflare-static.ts';
+import { mergeRoutingRules } from '../../src/cli/headers.ts';
 import type { RoutingConfig } from '../../src/config.ts';
 import { routingPlugin } from '../../src/plugin-routing.ts';
 
@@ -158,7 +162,7 @@ beforeAll(async () => {
   privateAsset = manifest['private.js'].file;
   customAsset = manifest['custom.js'].file;
   uncachedAsset = manifest['uncached.js'].file;
-  expect(manifest['uncached.js']).not.toHaveProperty('immutableFiles');
+  expect(manifest['uncached.js'].immutableFiles).toEqual([uncachedAsset]);
   expect(manifest['client.js'].immutableFiles).toContain(clientAsset);
   expect(manifest['app.css'].file).toBe('static/app-settings.css');
   expect(manifest['app.css']).not.toHaveProperty('immutableFiles');
@@ -231,6 +235,24 @@ beforeAll(async () => {
     join(assets, '_headers'),
     `/${privateAsset}\n  Cache-Control: private, no-store\n/${customAsset}\n  Cache-Control: public, max-age=120\n`,
   );
+  const rules = mergeRoutingRules({ dir: assets, routing: undefined });
+  const built = new Set(
+    Object.values(manifest as ClientManifest).flatMap((item) => item.immutableFiles ?? []),
+  );
+  const files = listPublicFiles(assets).map((path) => ({
+    path,
+    source: path,
+    fingerprinted: built.has(path.slice(1)),
+  }));
+  const list = createAppFileList({
+    files,
+    folders: fingerprintedFolders(files),
+    owners: [],
+    headerRules: rules.headerRules,
+    revalidated: (path) => rules.revalidatedPatterns.some((rule) => matchPattern(rule, path)),
+    omitFingerprinted: true,
+  });
+  expect(list.folders).toEqual({ '/static/': [] });
   const entry = join(directory, 'worker.ts');
   await writeFile(
     entry,
@@ -238,9 +260,10 @@ beforeAll(async () => {
     import { Hono } from ${JSON.stringify(fileURLToPath(import.meta.resolve('hono')))};
     import { compress } from 'hono/compress';
     import { createPagesFallback, createSsrFallback, createAssetNotFound } from ${JSON.stringify(runtimeSource('routing/pages.ts'))};
-    import { applyAssetCachePolicy, createAssetFallback } from ${JSON.stringify(runtimeSource('routing/worker.ts'))};
-    import { createRoutingRuntime } from ${JSON.stringify(runtimeSource('routing/index.ts'))};
+    import { createAssetFallback } from ${JSON.stringify(runtimeSource('routing/worker.ts'))};
+    import { createAppFiles, createRoutingRuntime } from ${JSON.stringify(runtimeSource('routing/index.ts'))};
     import { createErrorRenderer } from ${JSON.stringify(runtimeSource('routing/errors.ts'))};
+    const files = createAppFiles(${JSON.stringify(list)});
     const apps = {};
     for (const mode of ['pages', 'ssr', 'static', 'headers', 'compressed']) {
       const pages = mode === 'pages' || mode === 'compressed';
@@ -265,11 +288,12 @@ beforeAll(async () => {
         ]));
         app.get('/health', (c) => c.text('healthy', 200, { 'cache-control': 'private, no-store' }));
       }
+      if (mode !== 'compressed' && mode !== 'pages') app.use(files.handler(routing));
       app.notFound(routing.trackNotFound(pages
-        ? createPagesFallback({ routing, assetsDir: 'static', errors: createErrorRenderer({ projectRoot: '/fixture', homeDir: '/home' }) })
+        ? createPagesFallback({ routing, errors: createErrorRenderer({ projectRoot: '/fixture', homeDir: '/home' }) })
         : mode === 'ssr'
-          ? createSsrFallback({ routing, assetsDir: 'static', load: async () => ({ render: () => new Response('document') }), assets: async () => ({ css: '', body: '', preloads: '' }) })
-          : createAssetNotFound({ routing, assetsDir: 'static' })));
+          ? createSsrFallback({ routing, load: async () => ({ render: () => new Response('document') }), assets: async () => ({ css: '', body: '', preloads: '' }) })
+          : createAssetNotFound({ routing })));
       if (pages) {
         if (mode === 'compressed') {
           app.use('/api/files/compressed.json', async (c, next) => {
@@ -318,27 +342,17 @@ beforeAll(async () => {
         });
         app.get('/api/:name', (c) => c.json({ error: 'missing' }, 404));
       }
+      if (mode === 'pages') app.use('/static/*', files.handler(routing));
       apps[mode] = app;
     }
-    const outer = createAssetFallback({ assetsDir: 'static' });
+    const outer = createAssetFallback();
     export default { async fetch(request, env, context) {
       const url = new URL(request.url);
-      if (url.pathname === '/cache-proof') {
-        const key = new Request('https://cache.test/static/client-abcdefgh.js');
-        await caches.default.put(key, new Response(new Uint8Array([1, 2, 3]), { headers: { 'cache-control': 'public, max-age=600' } }));
-        const original = await caches.default.match(key);
-        let immutable = false;
-        try { original.headers.set('x-immutable-probe', '1'); } catch { immutable = true; }
-        const result = applyAssetCachePolicy(key, original, 'static');
-        return Response.json({ immutable, originalContentType: original.headers.get('content-type'), resultContentType: result.headers.get('content-type'), originalPolicy: original.headers.get('cache-control'), resultPolicy: result.headers.get('cache-control'), body: [...new Uint8Array(await result.arrayBuffer())] });
-      }
       const mode = url.searchParams.get('mode') ?? 'pages';
       if (mode === 'native' || mode === 'compressed') {
         return outer(request, env, await apps[mode === 'native' ? 'pages' : mode].fetch(request, env, context));
       }
-      return mode === 'outer'
-        ? outer(request, env, new Response('not found', { status: 404 }))
-        : apps[mode].fetch(request, env, context);
+      return apps[mode].fetch(request, env, context);
     }};
   `,
   );
@@ -388,7 +402,7 @@ afterAll(async () => {
 });
 
 describe('native asset cache policy in real Workers', () => {
-  it.each(['pages', 'ssr', 'static', 'outer'])(
+  it.each(['pages', 'ssr', 'static'])(
     'normalizes successful native ASSETS responses in %s',
     async (mode) => {
       for (let attempt = 0; attempt < 2; attempt++) {
@@ -436,13 +450,13 @@ describe('native asset cache policy in real Workers', () => {
     expect(response.headers.get('cache-control')).toBe('public, max-age=0, must-revalidate');
   });
 
-  it('preserves the no-store fallback when _headers removes Cache-Control', async () => {
+  it('asks again for a fingerprinted file whose policy _headers removes', async () => {
     const response = await runtime!.dispatchFetch(`https://app.test/${removedHeaderAsset}`);
     expect(response.status).toBe(200);
-    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(response.headers.get('cache-control')).toBe('public, max-age=0, must-revalidate');
   });
 
-  it.each(['pages', 'ssr', 'static', 'outer'])(
+  it.each(['pages', 'ssr', 'static'])(
     'preserves authored privacy, unhashed/HTML defaults and missing files in %s',
     async (mode) => {
       for (const [file, policy] of [
@@ -483,12 +497,12 @@ describe('native asset cache policy in real Workers', () => {
     expect(await response.text()).toContain(kind === 'css' ? 'color' : 'uncached');
   });
 
-  it('applies matching headers to real asset misses and preserves unmatched responses', async () => {
+  it('keeps no rule from caching a missing file and preserves unmatched responses', async () => {
     const missing = await runtime!.dispatchFetch(
       'https://app.test/static/missing-abcdefgh.js?mode=headers',
     );
     expect(missing.status).toBe(404);
-    expect(missing.headers.get('cache-control')).toBe('public, max-age=31536000, immutable');
+    expect(missing.headers.get('cache-control')).toBe('no-store');
     expect(missing.headers.get('x-void-header')).toBe('configured');
     await missing.arrayBuffer();
 
@@ -497,19 +511,6 @@ describe('native asset cache policy in real Workers', () => {
     expect(unmatched.headers.get('cache-control')).toBe('private, no-store');
     expect(unmatched.headers.has('x-void-header')).toBe(false);
     await expect(unmatched.text()).resolves.toBe('healthy');
-  });
-
-  it('wraps an immutable Cache API response without mutating its headers or consuming its body', async () => {
-    const response = await runtime!.dispatchFetch('https://app.test/cache-proof');
-    expect(response.status).toBe(200);
-    await expect(response.json()).resolves.toEqual({
-      immutable: true,
-      originalContentType: null,
-      resultContentType: 'text/javascript; charset=utf-8',
-      originalPolicy: 'public, max-age=600',
-      resultPolicy: 'public, max-age=600',
-      body: [1, 2, 3],
-    });
   });
 });
 

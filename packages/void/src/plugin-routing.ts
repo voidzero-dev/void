@@ -428,12 +428,10 @@ export function routingPlugin(
   // Vite's defaults until `configResolved` reads the real values; null when `publicDir: false`.
   let assetsDir = 'assets';
   let publicDir: string | null = join(root, 'public');
-  let revalidatedPatterns: Array<string>;
   function reloadFileRules(): void {
     // Config rules still apply without a public dir, and stale preload rules are cleared.
     const merged = mergeRoutingRules({ dir: publicDir, routing: options.routing });
     lintRoutingPhases(merged);
-    revalidatedPatterns = merged.revalidatedPatterns;
     compileOptions.headerRules = merged.headerRules.length > 0 ? merged.headerRules : undefined;
     compileOptions.redirectRules =
       merged.redirectRules.length > 0 ? merged.redirectRules : undefined;
@@ -758,13 +756,22 @@ export function routingPlugin(
       .map((path) => ({ path, source: relative(root, dir) + path, fingerprinted: false }));
   }
 
-  function appFileList(files: Array<AppFile>, folders: Array<string>): AppFileList {
+  /** `rulesDir` has the `_headers` file that counts. A build command can replace the one it copied. */
+  function appFileList(
+    files: Array<AppFile>,
+    folders: Array<string>,
+    rulesDir: string | null,
+  ): AppFileList {
+    const { headerRules, revalidatedPatterns } = mergeRoutingRules({
+      dir: rulesDir,
+      routing: options.routing,
+    });
     return createAppFileList({
       files,
       folders,
       owners: fileOwners(),
       // A platform applies the rules itself.
-      headerRules: compileOptions.managedDispatch ? [] : (compileOptions.headerRules ?? []),
+      headerRules: compileOptions.managedDispatch ? [] : headerRules,
       revalidated: (path) => revalidatedPatterns.some((pattern) => matchPattern(pattern, path)),
       omitFingerprinted: !options.target,
     });
@@ -773,7 +780,7 @@ export function routingPlugin(
   /** What the route table knows before the client build, and all it needs in dev. */
   function initialFileList(): AppFileList {
     const folder = join('/', assetsDir, '/');
-    return appFileList(publicFiles(), folder === '/' ? [] : [folder]);
+    return appFileList(publicFiles(), folder === '/' ? [] : [folder], publicDir);
   }
 
   function assertPublicFilesFit(): void {
@@ -829,7 +836,7 @@ export function routingPlugin(
       throw new Error(conflict);
     }
     const list: AppFileList = {
-      ...appFileList(files, fingerprintedFolders(files)),
+      ...appFileList(files, fingerprintedFolders(files), clientDir),
       // Only Node.js, Bun and Deno read the folder themselves.
       ...(options.target && { internal, ignored: leftOut }),
     };
