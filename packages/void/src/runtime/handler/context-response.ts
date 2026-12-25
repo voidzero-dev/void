@@ -67,6 +67,8 @@ export function convertHandlerResult(c: Context, value: unknown): Response {
   if (value === null || value === undefined) {
     // An explicit 204, because the status on `c` may be one Response rejects, such as 103.
     response = c.newResponse(null, 204);
+    // Hono carries over the type of an earlier `c.res`, which describes a body this one lacks.
+    response.headers.delete('Content-Type');
   } else {
     const converted = convertReturnValue(value);
     const { status, headers } = contextResponseInit(c);

@@ -160,6 +160,31 @@ describe('typed HTTP execution', () => {
       }
     });
 
+    it('answers 204 without the Content-Type of a handler called before', async () => {
+      const app = new Hono();
+      const lookup = defineHandler(
+        async (_c, next) => {
+          await next();
+        },
+        () => ({ ok: true }),
+      );
+      app.get(
+        '/empty',
+        createHttpRouteHandler(
+          async () => ({
+            GET: defineHandler(async (c) => {
+              await lookup(c);
+              return null;
+            }),
+          }),
+          'GET',
+        ),
+      );
+      const response = await app.request('/empty');
+      expect(response.status).toBe(204);
+      expect(response.headers.get('content-type')).toBeNull();
+    });
+
     it('keeps 204 for null and text/html for a string', async () => {
       const app = new Hono();
       const respond = (value: string | null) =>
