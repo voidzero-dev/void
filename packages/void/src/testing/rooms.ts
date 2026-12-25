@@ -12,7 +12,6 @@ import { interpolateRouteParams } from '../runtime/routing/route-url.ts';
 import { publicRoutePattern } from '../shared/route-segment.ts';
 import {
   AUTH_HEADER,
-  CALLER_HEADER,
   CONNECTION_HEADER,
   ERROR_HEADER,
   ROUTE_HEADER,
@@ -60,7 +59,11 @@ type Connection = {
  * Encode Dates so the user and session keep them, and percent-encode the JSON: header values
  * can't carry characters outside Latin-1, such as many display names.
  */
-function encodeAuth(value: { user: AuthUser | null; state: AuthState | null }): string {
+function encodeAuth(value: {
+  user: AuthUser | null;
+  state: AuthState | null;
+  caller: TestConnectOptions['caller'];
+}): string {
   return encodeURIComponent(
     JSON.stringify(
       value,
@@ -212,9 +215,7 @@ export async function createRoomDriver(
       headers.set('upgrade', 'websocket');
       headers.set(ROUTE_HEADER, pattern);
       headers.set(CONNECTION_HEADER, token);
-      if (connectOptions.caller) {
-        headers.set(CALLER_HEADER, connectOptions.caller.app);
-      }
+      const { caller } = connectOptions;
       const session = connectOptions.session ?? null;
       const user =
         connectOptions.user === undefined ? (session?.user ?? null) : connectOptions.user;
@@ -224,8 +225,8 @@ export async function createRoomDriver(
           'testing: This app has no auth, so a room connection has no user or session.',
         );
       }
-      if (user || session) {
-        headers.set(AUTH_HEADER, encodeAuth({ user, state: session }));
+      if (user || session || caller) {
+        headers.set(AUTH_HEADER, encodeAuth({ user, state: session, caller }));
       }
       const response = await miniflare.dispatchFetch(url, { headers: Object.fromEntries(headers) });
       const socket = response.webSocket;

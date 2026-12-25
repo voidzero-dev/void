@@ -3,7 +3,6 @@ import type { AppCallGate, AppCallRoute, DeployManifest } from '@void/deploy-cor
 import type { VoidConfig } from '../config.ts';
 import { voidWarn } from '../log.ts';
 import { detectFramework } from '../plugin-inference.ts';
-import type { WebSocketRouteMeta } from '../runtime/ws/server.ts';
 import type { AstNode } from '../shared/ast.ts';
 import { readModuleExports } from '../shared/module-exports.ts';
 import { staticExports, staticLiteral, unwrapStaticExpression } from '../shared/static-exports.ts';
@@ -157,7 +156,10 @@ export function grantedAppCalls(
 export function webSocketRouteMeta(
   route: WebSocketRouteDefinition,
   callers: AppCallGate['callers'] = {},
-): Omit<WebSocketRouteMeta, 'key'> {
+): Pick<
+  WebSocketRouteDefinition,
+  'pattern' | 'params' | 'className' | 'bindingName' | 'mode' | 'name'
+> & { apps?: Record<string, string> } {
   const { pattern, params, className, bindingName, mode, name, allowApps } = route;
   return {
     pattern,

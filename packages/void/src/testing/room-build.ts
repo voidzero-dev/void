@@ -29,7 +29,6 @@ import { appCallers, webSocketRouteMeta } from '../router/app-callers.ts';
 export const CONNECTION_HEADER = 'x-void-test-connection';
 export const ROUTE_HEADER = 'x-void-test-route';
 export const AUTH_HEADER = 'x-void-test-auth';
-export const CALLER_HEADER = 'x-void-test-caller';
 export const ERROR_HEADER = 'x-void-test-error';
 export const SETTLE_TIMEOUT_MS = 5000;
 
@@ -205,8 +204,9 @@ export default class extends WorkerEntrypoint {
   async fetch(request) {
     try {
       await prepareEnv(this.env);
-      const app = request.headers.get(${JSON.stringify(CALLER_HEADER)});
-      return await forwardWebSocketRequest(request, this.env, __getWebSocketRoute(request.headers.get(${JSON.stringify(ROUTE_HEADER)})), app === null ? null : { app, depth: 1 });
+      const auth = request.headers.get(${JSON.stringify(AUTH_HEADER)});
+      const app = auth && JSON.parse(decodeURIComponent(auth)).caller?.app;
+      return await forwardWebSocketRequest(request, this.env, __getWebSocketRoute(request.headers.get(${JSON.stringify(ROUTE_HEADER)})), app ? { app, depth: 1 } : null);
     } catch (error) {
       // Tell the test the room threw, rather than turned the connection away.
       const message = error instanceof Error ? error.message : String(error);
