@@ -84,9 +84,16 @@ const NO_CACHE = 'no-cache';
 const REVALIDATE = 'public, max-age=0, must-revalidate';
 /**
  * The policy each kind of file gets with each kind of header rule, which has a file type of its own.
- * Only a file whose last rule leaves it immutable can be `found` once another version replaced it.
+ * Only a file that no rule gives another policy can be `found` once another version replaced it.
  */
-const RULE_CASES = [
+const RULE_CASES: Array<{
+  rule: string;
+  name?: string;
+  type: string;
+  fingerprinted: string;
+  publicFile: string;
+  found: boolean;
+}> = [
   { rule: 'no rule', type: 'png', fingerprinted: IMMUTABLE, publicFile: REVALIDATE, found: true },
   {
     rule: 'a rule that repeats the default',
@@ -110,11 +117,25 @@ const RULE_CASES = [
     found: false,
   },
   {
+    rule: 'a policy that is removed, with a tab',
+    type: 'bmp',
+    fingerprinted: REVALIDATE,
+    publicFile: REVALIDATE,
+    found: false,
+  },
+  {
     rule: 'a different rule that a later one overrides with the default',
     type: 'avif',
     fingerprinted: IMMUTABLE,
     publicFile: IMMUTABLE,
-    found: true,
+    found: false,
+  },
+  {
+    rule: 'the default that a later rule overrides',
+    type: 'ico',
+    fingerprinted: NO_CACHE,
+    publicFile: NO_CACHE,
+    found: false,
   },
   {
     rule: 'a different rule for another host only',
@@ -130,6 +151,14 @@ const RULE_CASES = [
     publicFile: NO_CACHE,
     found: false,
   },
+  {
+    rule: 'a different rule and a later default for a decoded name, which the router never matches',
+    name: 'my case',
+    type: 'apng',
+    fingerprinted: NO_CACHE,
+    publicFile: NO_CACHE,
+    found: false,
+  },
 ];
 const HEADER_RULES = `{
   '/assets/*.svg': ['Cache-Control: ${IMMUTABLE}'],
@@ -138,9 +167,17 @@ const HEADER_RULES = `{
   '/*.avif': ['Cache-Control: ${NO_CACHE}'],
   '/assets/*.avif': ['Cache-Control: ${IMMUTABLE}'],
   '/files/*.avif': ['Cache-Control: ${IMMUTABLE}'],
+  '/*.ico': ['Cache-Control: ${IMMUTABLE}'],
+  '/assets/*.ico': ['Cache-Control: ${NO_CACHE}'],
+  '/files/*.ico': ['Cache-Control: ${NO_CACHE}'],
+  '/*.apng': ['Cache-Control: ${NO_CACHE}'],
+  '/assets/my case-*': ['Cache-Control: ${IMMUTABLE}'],
+  '/files/my case*': ['Cache-Control: ${IMMUTABLE}'],
 }`;
 const HEADERS_FILE = `/*.gif
   ! Cache-Control
+/*.bmp
+  !\tCache-Control
 https://another.void.app/*.jpg
   Cache-Control: ${NO_CACHE}
 /*.ttf
@@ -388,8 +425,8 @@ beforeAll(async () => {
   const writeRuleCases = async (version: string) => {
     for (const directory of ['table', 'public/files']) {
       await mkdir(join(playground.root, directory), { recursive: true });
-      for (const { type } of RULE_CASES) {
-        await writeFile(join(playground.root, directory, `case.${type}`), `${type} ${version}`);
+      for (const { name = 'case', type } of RULE_CASES) {
+        await writeFile(join(playground.root, directory, `${name}.${type}`), `${type} ${version}`);
       }
     }
   };
@@ -500,17 +537,17 @@ describe('built files across a cutover', () => {
 
   it.each(RULE_CASES)(
     'keeps the policy of every kind of file, and finds a replaced one if it is immutable, with $rule',
-    async ({ type, fingerprinted, publicFile, found }) => {
+    async ({ name = 'case', type, fingerprinted, publicFile, found }) => {
       const ask = async (path: string) => {
-        const { status, headers, body } = await visit(path);
+        const { status, headers, body } = await visit(encodeURI(path));
         return { status, cacheControl: headers.get('Cache-Control'), body };
       };
       const current = [...built.v1.files.keys()].find(
-        (path) => path.startsWith('/assets/case-') && path.endsWith(type),
+        (path) => path.startsWith(`/assets/${name}-`) && path.endsWith(`.${type}`),
       )!;
       const file = { status: 200, body: `${type} one` };
       expect(await ask(current)).toEqual({ ...file, cacheControl: fingerprinted });
-      expect(await ask(`/files/case.${type}`)).toEqual({ ...file, cacheControl: publicFile });
+      expect(await ask(`/files/${name}.${type}`)).toEqual({ ...file, cacheControl: publicFile });
 
       await makeLive('v2');
       const missing = { status: 404, cacheControl: 'no-store' };

@@ -129,6 +129,8 @@ type QueueRelayHeaders = {
 const CLIENT_REVALIDATE_CACHE_CONTROL = 'public, max-age=0, must-revalidate';
 // A pending cutover can still fail, and then nothing may keep serving its files.
 const PENDING_ASSET_CACHE_CONTROL = 'private, max-age=60';
+// How long to wait for the edge cache before reading storage instead.
+const EDGE_CACHE_LOOKUP_TIMEOUT_MS = 500;
 // The recent-deployments list names at most RECENT_ASSET_DEPLOYMENT_LIMIT IDs.
 const RECENT_ASSET_DEPLOYMENTS_READ_LIMIT = 64 * 1024;
 // A deployment's .vite/manifest.json. KV's largest value, far above any real
@@ -544,20 +546,25 @@ function hashedAssetCacheKey(routing: RoutingEntry, url: URL, source?: 'recent')
   return new Request(key);
 }
 
-/** Apply header rules to another deployment's build file, except that a pending one stays pending. */
-function applyRecentFileRules(file: Response, pathname: string, routing: RoutingEntry): Response {
-  const isPending = file.headers.get('Cache-Control') === PENDING_ASSET_CACHE_CONTROL;
-  const ruled = applyHeaderRules(file, pathname, routing.headerRules);
-  if (isPending) {
-    ruled.headers.set('Cache-Control', PENDING_ASSET_CACHE_CONTROL);
-  }
-  return ruled;
+/** Set a policy that no cache in front of dispatch may get around with a header meant for it. */
+function enforceCachePolicy(headers: Headers, policy: string): void {
+  headers.set('Cache-Control', policy);
+  headers.delete('CDN-Cache-Control');
+  headers.delete('Cloudflare-CDN-Cache-Control');
+  headers.delete('Surrogate-Control');
 }
 
 /** Whether a miss has no policy that app code chose. Cloudflare's own 404 page has the default one. */
 function hasDefaultPolicy(miss: Response): boolean {
   const policy = miss.headers.get('Cache-Control');
   return !policy || policy === CLIENT_REVALIDATE_CACHE_CONTROL;
+}
+
+/** The cache only saves work, so a lookup that fails or stalls is a miss. */
+async function matchEdgeCache(key: Request): Promise<Response | undefined> {
+  return await within(dispatchDeadline(EDGE_CACHE_LOOKUP_TIMEOUT_MS, 'edge-cache'), () =>
+    applicationEdgeCache.match(key),
+  ).catch(() => undefined);
 }
 
 /** Serve another deployment's build file from the edge cache, or load and store it. */
@@ -568,7 +575,7 @@ async function throughBuildFileCache(
   load: () => Promise<Response | null>,
 ): Promise<Response | null> {
   const key = hashedAssetCacheKey(routing, url, 'recent');
-  const cached = await applicationEdgeCache.match(key);
+  const cached = await matchEdgeCache(key);
   if (cached && isCurrentStaticCacheResponse(cached)) {
     return cached;
   }
@@ -963,6 +970,8 @@ const dispatcher = {
     // Set once a 404 can only mean that no such file exists, not that the app answered. The file may
     // exist a moment later, and a header rule for its folder must not make browsers keep the 404.
     let missesFile = false;
+    // Set once the answer is the file of a cutover that is still in progress.
+    let servesPendingFile = false;
     const meter = (response: Response, failureKind?: FailureKind) => {
       const responseBytes = isEventStreamResponse(response)
         ? 0
@@ -1026,8 +1035,11 @@ const dispatcher = {
       // writable client response.
       const res = new Response(response.body, response);
       stripAtVoidEdge(res.headers, 'response');
+      // Header rules have run by now, and may not change these two.
       if (missesFile && response.status === 404) {
-        res.headers.set('Cache-Control', 'no-store');
+        enforceCachePolicy(res.headers, 'no-store');
+      } else if (servesPendingFile) {
+        enforceCachePolicy(res.headers, PENDING_ASSET_CACHE_CONTROL);
       }
       res.headers.set('X-Hosted-By', 'void.cloud');
       return res;
@@ -1108,16 +1120,17 @@ const dispatcher = {
     const hashedPathname = pathname;
     let recentLookupMs = 0;
     let recentAsset: Promise<Response | null> | undefined;
-    const readRecent = async () => {
+    const lookUpRecentAsset = async () => {
       const startedAt = Date.now();
-      const file = await readRecentBuildFile(env, routing, hashedPathname, timeoutMs);
+      const read = () => readRecentBuildFile(env, routing, hashedPathname, timeoutMs);
+      // Elsewhere the shared cache below keeps the file.
+      const file = await (workerFirst ? throughBuildFileCache(ctx, routing, url, read) : read());
       recentLookupMs = Date.now() - startedAt;
+      servesPendingFile =
+        !workerFirst && file?.headers.get('Cache-Control') === PENDING_ASSET_CACHE_CONTROL;
       return file;
     };
-    const findRecentAsset = () =>
-      (recentAsset ??=
-        // Elsewhere the shared cache below keeps the file.
-        workerFirst ? throughBuildFileCache(ctx, routing, url, readRecent) : readRecent());
+    const findRecentAsset = () => (recentAsset ??= lookUpRecentAsset());
     // Edge-cache hashed static assets (immutable, content-addressed URLs)
     if (hashedAssetRequest && !workerFirst) {
       if (isSharedStaticCacheRequestEligible(request)) {
@@ -1823,7 +1836,7 @@ const dispatcher = {
           hashedAssetRequest ? findRecentAsset : undefined,
         );
         if ('recent' in answer) {
-          return meter(applyRecentFileRules(answer.recent, pathname, routing));
+          return meter(applyHeaderRules(answer.recent, pathname, routing.headerRules));
         }
         ({ resolved } = answer);
         // Fallback rules run on an asset miss, before serving a custom 404 page.
@@ -2002,7 +2015,7 @@ const dispatcher = {
         missesFile ||= workerFirst || hasDefaultPolicy(response);
         const recent = await findRecentAsset();
         if (recent) {
-          const asset = applyRecentFileRules(recent, pathname, routing);
+          const asset = applyHeaderRules(recent, pathname, routing.headerRules);
           if (workerFirst) {
             // Preserve middleware headers, including cookies, but describe the recovered bytes.
             const headers = new Headers(response.headers);
@@ -2026,10 +2039,7 @@ const dispatcher = {
             for (const [name, value] of asset.headers) {
               headers.set(name, value);
             }
-            headers.set('Cache-Control', 'private, no-store');
-            headers.delete('CDN-Cache-Control');
-            headers.delete('Cloudflare-CDN-Cache-Control');
-            headers.delete('Surrogate-Control');
+            enforceCachePolicy(headers, 'private, no-store');
             return meter(new Response(asset.body, { status: asset.status, headers }));
           }
           return meter(asset);
