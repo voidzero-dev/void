@@ -36,7 +36,9 @@ Supported meta-frameworks use their own asset directories automatically.
 
 A tab opened before a deploy may request a JavaScript chunk after the new version goes live. If the current deployment is missing that file, the platform serves its exact hashed URL from up to five recent deployments of the same project, provided the file was marked immutable and is still retained. Both deployments must be built with a version of Void that supports this, so for an app without Pages or SSR it starts with the second deploy after you upgrade. The deployment that was just replaced is always one of them. A new version can change its bundles without immediately breaking those open tabs.
 
-A `Cache-Control` [header rule](./headers) can replace the immutable policy of a hashed file. The platform then can't find that file in another deployment, and a tab that needs it gets `404`. The last matching rule decides, so `no-cache` for `/*` is safe when a later rule gives `/assets/*` the default `public, max-age=31536000, immutable` again.
+When a [header rule](./headers) gives a hashed file another `Cache-Control`, the platform can't find that file in another deployment, and a tab that needs it gets `404`. This also happens in apps where the platform [keeps its own policy](./headers#scope) for the current file. The last matching rule decides, so `no-cache` for `/*` is safe when a later rule gives `/assets/*` the default `public, max-age=31536000, immutable` again.
+
+The same happens when you build with `vp build` and deploy with `void deploy --skip-build`, because that build doesn't mark missing files for the platform.
 
 For apps with Pages, SSR, middleware or routes outside `/api`, the platform serves hashed files without running your app. Its edge cache then holds them for everyone, including people signed in to the app or through Access. It checks Access before each request. Your code still sees these requests first when middleware or a route covers the path. See [Navigation and middleware](#navigation-and-middleware).
 

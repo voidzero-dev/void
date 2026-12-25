@@ -127,6 +127,8 @@ type QueueRelayHeaders = {
 };
 
 const CLIENT_REVALIDATE_CACHE_CONTROL = 'public, max-age=0, must-revalidate';
+// A pending cutover can still fail, and then nothing may keep serving its files.
+const PENDING_ASSET_CACHE_CONTROL = 'private, max-age=60';
 // The recent-deployments list names at most RECENT_ASSET_DEPLOYMENT_LIMIT IDs.
 const RECENT_ASSET_DEPLOYMENTS_READ_LIMIT = 64 * 1024;
 // A deployment's .vite/manifest.json. KV's largest value, far above any real
@@ -518,8 +520,9 @@ async function readRecentBuildFile(
         const response = new Response(file.body, file);
         response.headers.set(
           'Cache-Control',
-          // A pending cutover can still fail, and then no shared cache may keep serving its files.
-          deploymentId === pending ? 'private, max-age=60' : 'public, max-age=31536000, immutable',
+          deploymentId === pending
+            ? PENDING_ASSET_CACHE_CONTROL
+            : 'public, max-age=31536000, immutable',
         );
         return response;
       }
@@ -543,6 +546,22 @@ function hashedAssetCacheKey(routing: RoutingEntry, url: URL, source?: string): 
     key.searchParams.set('_build', source);
   }
   return new Request(key);
+}
+
+/** Apply header rules to another deployment's build file, except that a pending one stays pending. */
+function applyRecentFileRules(file: Response, pathname: string, routing: RoutingEntry): Response {
+  const isPending = file.headers.get('Cache-Control') === PENDING_ASSET_CACHE_CONTROL;
+  const ruled = applyHeaderRules(file, pathname, routing.headerRules);
+  if (isPending) {
+    ruled.headers.set('Cache-Control', PENDING_ASSET_CACHE_CONTROL);
+  }
+  return ruled;
+}
+
+/** Whether a miss has no policy that app code chose. Cloudflare's own 404 page has the default one. */
+function hasDefaultPolicy(miss: Response): boolean {
+  const policy = miss.headers.get('Cache-Control');
+  return !policy || policy === CLIENT_REVALIDATE_CACHE_CONTROL;
 }
 
 /** Serve another deployment's build file from the edge cache, or load and store it. */
@@ -1326,6 +1345,7 @@ const dispatcher = {
           if (!failureKind && isHashedAssetMiss(response)) {
             const recent = await findRecentAsset();
             if (!recent) {
+              missesFile ||= hasDefaultPolicy(response);
               // Never cache a miss as the asset: a 200 here is the HTML shell.
               return finalizeAsset(response);
             }
@@ -1833,7 +1853,7 @@ const dispatcher = {
           hashedAssetRequest ? findRecentAsset : undefined,
         );
         if ('recent' in answer) {
-          return finishAsset(applyHeaderRules(answer.recent, pathname, routing.headerRules));
+          return finishAsset(applyRecentFileRules(answer.recent, pathname, routing));
         }
         ({ resolved } = answer);
         // Fallback rules run on an asset miss, before serving a custom 404 page.
@@ -2009,10 +2029,10 @@ const dispatcher = {
           : // The stub's repair above may have found the asset already.
             isHashedAssetMiss(response) || response === (await recentAsset));
       if (recoverableMiss) {
-        missesFile ||= workerFirst;
+        missesFile ||= workerFirst || hasDefaultPolicy(response);
         const recent = await findRecentAsset();
         if (recent) {
-          const asset = applyHeaderRules(recent, pathname, routing.headerRules);
+          const asset = applyRecentFileRules(recent, pathname, routing);
           if (workerFirst) {
             // Preserve middleware headers, including cookies, but describe the recovered bytes.
             const headers = new Headers(response.headers);
@@ -2085,6 +2105,8 @@ const dispatcher = {
         });
         if (fallbackResult.applied) {
           writebackFallbackApplied = true;
+          // Whatever the rule's target answers is the app's.
+          missesFile = false;
           pathname = fallbackResult.pathname;
           url.pathname = pathname;
           originalUrlVariant = fallbackResult.originalUrlVariant;
