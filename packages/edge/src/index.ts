@@ -13,6 +13,17 @@ export {
   type ProjectZeroTrustRouting,
 } from './access.ts';
 export {
+  decodeFilePath,
+  findDeployFile,
+  FINGERPRINTED_CACHE_CONTROL,
+  PUBLIC_FILE_CACHE_CONTROL,
+  resolveDeployFiles,
+  resolveHeaderRules,
+  type DeployFileList,
+  type DeployFileMatch,
+  type FilePolicy,
+} from './deploy-files.ts';
+export {
   buildHeaders,
   hasProtectedPageActionContentType,
   isPageActionResult,
