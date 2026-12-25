@@ -222,6 +222,7 @@ const viteInternals = [
   '!/@id/*',
   '!/@fs/*',
   '!/@react-refresh',
+  '!/@solid-refresh',
   '!/@svelte/*',
   '!/node_modules/*',
   '!/__uno.css',
