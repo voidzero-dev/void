@@ -112,6 +112,26 @@ describe('void info', () => {
     expect(info.calledBy).toHaveLength(2);
   });
 
+  it('prints only JSON when allowApps still names an app that callers dropped', async () => {
+    const root = await project();
+    await write(root, 'void.json', JSON.stringify({ callers: { 'front-door': 'front-door' } }));
+    await write(
+      root,
+      'routes/api/github.ts',
+      "export const allowApps = ['front-door', 'retired'];\nexport const POST = () => new Response();",
+    );
+    const printed: Array<string> = [];
+    for (const method of ['log', 'warn', 'info', 'error'] as const) {
+      vi.spyOn(console, method).mockImplementation((...args) => void printed.push(args.join(' ')));
+    }
+    await runInfoCommand(root, { json: true });
+    vi.restoreAllMocks();
+    expect(printed).toHaveLength(1);
+    expect((JSON.parse(printed[0]) as { calledBy: Array<{ app: string }> }).calledBy).toMatchObject(
+      [{ app: 'front-door' }],
+    );
+  });
+
   it('preserves an inferred numeric-leading Workflow name when pinned and moved', async () => {
     const root = await project();
     const source = (options: string) => `import { defineWorkflowEntrypoint } from 'void/workflows';

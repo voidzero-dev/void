@@ -1,7 +1,7 @@
 import { join, relative } from 'pathslash';
 import type { ApplicationAnalysis } from '../application-analysis.ts';
 import { publicRoutePattern } from '../shared/route-segment.ts';
-import { appCallers, grantedAppCalls, readAllowApps } from './app-callers.ts';
+import { appCallers, readAllowApps } from './app-callers.ts';
 import { detectHttpExports } from './detect-exports.ts';
 
 /** A way in for another app: `app` may send `method`, or open a WebSocket, at `path`. */
@@ -28,16 +28,16 @@ export function appCallEntryPoints(
       };
     }),
   ].flatMap(({ allowApps, filePath, methods, pattern }) =>
-    grantedAppCalls(callers, { allowApps, filePath }).flatMap((app) =>
-      methods.map((method) => ({
-        app,
-        method,
-        path: publicRoutePattern(pattern),
-        file: relative(analysis.root, join(routesDir, filePath)),
-      })),
-    ),
+    methods.map((method) => ({
+      apps: allowApps ?? [],
+      method,
+      path: publicRoutePattern(pattern),
+      file: relative(analysis.root, join(routesDir, filePath)),
+    })),
   );
-  return Object.keys(callers).flatMap((app) => entries.filter((entry) => entry.app === app));
+  return Object.keys(callers).flatMap((app) =>
+    entries.flatMap(({ apps, ...entry }) => (apps.includes(app) ? [{ app, ...entry }] : [])),
+  );
 }
 
 /** `Called by` in `void deploy` and `void info`: each app, then what it may call. */
@@ -45,9 +45,14 @@ export function formatAppCallEntryPoints(
   entries: ReadonlyArray<AppCallEntryPoint>,
   columns: ReadonlyArray<'method' | 'path' | 'file'>,
 ): string {
+  const width = (key: (typeof columns)[number]) =>
+    Math.max(...entries.map((entry) => entry[key].length));
+  // One app, the usual case, needs no indent to tell it from its routes.
+  const indent = entries[0]?.app === entries.at(-1)?.app ? '' : '  ';
   const row = (entry: AppCallEntryPoint) =>
+    indent +
     columns
-      .map((key) => entry[key].padEnd(Math.max(...entries.map((other) => other[key].length))))
+      .map((key) => entry[key].padEnd(width(key)))
       .join('  ')
       .trimEnd();
   return entries

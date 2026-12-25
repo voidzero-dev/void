@@ -45,11 +45,16 @@ describe('deployment summaries', () => {
     ).toBe(`Worker     user-workshop · 61 modules
 Assets     212 files (198 unchanged, 14 uploaded)
 Called by  front-door
-           WebSocket  /computers/[computer]
-           POST       /api/github
+             WebSocket  /computers/[computer]
+             POST       /api/github
            reports
-           GET        /api/jobs
+             GET        /api/jobs
 Took       38s`);
+    // As on the approved page, for the usual one app.
+    expect(summary({ workers: 1, calledBy: [entry('front-door', 'POST', '/api/github')] }))
+      .toBe(`Worker     1 module
+Called by  front-door
+           POST  /api/github`);
     expect(summary({ workers: 1, calledBy: [] })).toBe('Worker  1 module');
   });
 
