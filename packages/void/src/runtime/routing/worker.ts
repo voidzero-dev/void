@@ -310,6 +310,8 @@ export type WorkerFetchOptions = {
     ctx: ExecutionContext,
   ) => Promise<Response>;
   isr?: {
+    /** The assets folder, URL-encoded, or `//`. Its files have their own cache policy. */
+    assetsPath: string;
     /** The Worker version id on a native deploy, else the build's id. */
     deploymentId: (env: RuntimeEnvironment) => string;
     handle: (
@@ -421,6 +423,7 @@ export function createWorkerFetch(
           if (
             options.isr &&
             env.ISR_CACHE &&
+            !(url.pathname.startsWith(options.isr.assetsPath) && /\.[^/]+$/.test(url.pathname)) &&
             request.headers.get('upgrade')?.toLowerCase() !== 'websocket'
           ) {
             const cached = await options.isr.handle(request, env, ctx, render);

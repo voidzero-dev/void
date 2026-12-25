@@ -1278,6 +1278,11 @@ const dispatcher = {
     const isSsrPath =
       routing.ssr === true &&
       (routing.type !== 'framework' || isFrameworkDocumentRequest(request)) &&
+      // A page such as `[a]/[b]` also matches the build's files, which have their own policy.
+      !(
+        hasExtension(pathname) &&
+        pathname.startsWith(encodeURI(`/${routing.hashedAssetsPrefix ?? '/'}/`))
+      ) &&
       isIsrEligiblePath(pathname, routing.pages, routing.revalidate, routing.pathRevalidate);
     if (isSsrPath && (routing.revalidate || routing.pages?.length)) {
       const isrTtl = resolvePageTtl(
