@@ -58,6 +58,23 @@ Called by  front-door
     expect(summary({ workers: 1, calledBy: [] })).toBe('Worker  1 module');
   });
 
+  it('lists 180,000 ways in, as 100 apps on 300 routes of six methods have', () => {
+    const calledBy = Array.from({ length: 180_000 }, (_, index) => ({
+      app: `app-${Math.floor(index / 1800)}`,
+      method: index % 2 ? 'GET' : 'DELETE',
+      path: `/api/${index % 1800}`,
+      file: '',
+    }));
+    const lines = summary({ workers: 1, calledBy }).split('\n');
+    // The Worker, then every app and every way in.
+    expect(lines).toHaveLength(1 + 100 + 180_000);
+    expect(lines.slice(1, 4)).toEqual([
+      'Called by  app-0',
+      '             DELETE  /api/0',
+      '             GET     /api/1',
+    ]);
+  });
+
   it.each([1, 5])('uses correct nouns for %i deployed resources', (count) => {
     const suffix = count === 1 ? '' : 's';
     expect(

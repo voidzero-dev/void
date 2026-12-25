@@ -1,6 +1,5 @@
 import { parseRootWranglerConfig } from '@void/deploy-cloudflare';
 import type { detectFramework } from '../plugin-inference.ts';
-import { appCallEntryPoints } from '../router/app-call-entry-points.ts';
 import { readVersionMetadataBinding } from '../shared/version-metadata.ts';
 import { clearCloudflareCandidate } from './cloudflare-candidate.ts';
 import type { CloudflareCandidateReceipt } from './cloudflare-candidate.ts';
@@ -44,7 +43,7 @@ export async function publishCloudflareWorker(input: {
 }): Promise<void> {
   const { root, exit, cliLog, reporter, atomic, detectedFramework } = input;
   const { initialCloudflareCandidate } = input;
-  const { configPath, needsSandbox, desired, analysis } = input.source;
+  const { configPath, needsSandbox, desired, analysis, calledBy } = input.source;
   const {
     stagesBuildOutput,
     existingWorker,
@@ -182,7 +181,7 @@ export async function publishCloudflareWorker(input: {
       cronJobs: existingWorker ? undefined : analysis.jobs.length,
       queues: existingWorker ? undefined : desired.queues.length,
       framework: detectedFramework?.name,
-      calledBy: appCallEntryPoints(analysis),
+      calledBy,
       timing: input.progress?.timing(),
     },
     execution.previewUrl,

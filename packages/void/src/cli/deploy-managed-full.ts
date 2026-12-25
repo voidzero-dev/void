@@ -99,7 +99,7 @@ export async function runFullDeploy(
   // Before the build: an older platform refuses this app's manifest only after the upload starts.
   const preBuild = analyzeApplicationSync(root, { config: voidConfig, environment: 'prod' });
   const preBuildBindings = preBuild.bindings;
-  if (appCallEntryPoints(preBuild).some(({ method }) => method === 'WebSocket')) {
+  if (appCallEntryPoints(preBuild, []).length > 0) {
     await client.requireCapability(
       'appCallSockets',
       'deploy: This Void platform does not support WebSockets from other apps, which a .ws.ts file with allowApps takes. Ask its administrator to upgrade with `void platform upgrade`.',
@@ -473,6 +473,7 @@ export async function runFullDeploy(
     voidConfig.routing?.revalidate,
     voidConfig.routing?.isr !== false,
   );
+  const calledBy = appCallEntryPoints(analysis, routeScan.routes);
   if (skipMigrations) {
     manifest.migrationMode = 'skip';
   }
@@ -546,7 +547,7 @@ export async function runFullDeploy(
       ssr: isSsr,
       revalidate,
       framework: isFrameworkMode || undefined,
-      calledBy: appCallEntryPoints(analysis),
+      calledBy,
       timing: progress.timing(),
     },
     result.url,

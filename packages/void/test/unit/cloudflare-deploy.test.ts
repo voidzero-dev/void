@@ -6956,6 +6956,33 @@ describe('runCloudflareDeploy — apps service bindings', () => {
   });
 });
 
+describe('runCloudflareDeploy — what other apps may call', () => {
+  it('is in the summary as it was deployed when a route file is removed meanwhile', async () => {
+    const root = await makeProject({
+      'package.json': JSON.stringify({ name: 'inbox' }),
+      'void.json': JSON.stringify({ callers: { dashboard: 'dashboard-prod' } }),
+      'routes/index.ts': `export const allowApps = ['dashboard'];\nexport const GET = () => new Response('ok');`,
+      'wrangler.jsonc': JSON.stringify({ account_id: 'acc123', name: 'inbox-prod' }, null, 2),
+    });
+    const { deps, exitCalls } = harness();
+    const run = deps.runCloudflare;
+    deps.runCloudflare = async (operation, options) => {
+      const result = await run(operation, options);
+      if (operation.type === 'versions.upload' || operation.type === 'worker.deploy') {
+        await rm(join(root, 'routes/index.ts'), { force: true });
+      }
+      return result;
+    };
+    const output = await captureDeployOutput(() =>
+      runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps),
+    );
+    expect(await pathExists(join(root, 'routes/index.ts'))).toBe(false);
+    expect(exitCalls).toEqual([]);
+    expect(output).toMatch(/Called by +dashboard/);
+    expect(output).toContain('GET  /');
+  });
+});
+
 describe('runCloudflareDeploy — apps and callers in a framework app', () => {
   it.each(
     ['@tanstack/react-start', 'astro', '@sveltejs/kit'].flatMap((dependency) =>
