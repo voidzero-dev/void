@@ -40,6 +40,9 @@ export type WebSocketDurableObjectInstance = {
   fetch(request: Request): Promise<Response>;
   /** Server-only RPC used by `getRoom()`. Never reachable from a client message or HTTP request. */
   __voidRoomAction?(request: RoomActionRequest): Promise<unknown>;
+  /** Server-only RPC between rooms: see `#countAppSockets`. */
+  __voidCountAppSockets?(room: string, count: number): Promise<boolean>;
+  alarm?(): Promise<void>;
   webSocketMessage(
     webSocket: WebSocket,
     message: string | ArrayBuffer | ArrayBufferView,
@@ -92,10 +95,24 @@ type StoredConnection = {
 };
 
 /** `project` is what this app's `callers` gave the name when the connection opened. */
-type ConnectedApp = { name: string; project: string; depth: number };
+type CallingApp = { name: string; project: string; depth: number };
+type ConnectedApp = CallingApp & { closeAt: number };
+
+/** Marks the connections other apps opened, so a room without any does no work for them. */
+const APP_SOCKET_TAG = 'void:app';
+/**
+ * A connection from another app closes 45 to 60 minutes after it opened, so its caller is checked
+ * again. A suspended or deleted caller keeps one no longer. They don't all close at once.
+ */
+const APP_SOCKET_LIFETIME_MS = 60 * 60_000;
+/** The open connections one app may hold to one route, as for `void/live`. */
+const MAX_APP_SOCKETS = 1000;
+/** Names the instance of a room's own class that counts one app's connections to all of them. */
+const APP_SOCKET_COUNTER = '__void:app-sockets:';
+const APP_SOCKET_COUNT = 'room:';
 
 /** Whether this code still lets the app that opened a connection use the route. */
-function isAppGranted(route: WebSocketRouteMeta, app: ConnectedApp | undefined): boolean {
+function isAppGranted(route: WebSocketRouteMeta, app: CallingApp | undefined): boolean {
   return (
     app !== undefined &&
     Object.hasOwn(route.apps ?? {}, app.name) &&
@@ -167,6 +184,9 @@ export function buildWebSocketInstanceId(
     const key = route.key({ params });
     if (typeof key !== 'string') {
       throw new Error('ws: key must return a string synchronously.');
+    }
+    if (key.startsWith(APP_SOCKET_COUNTER)) {
+      throw new Error('ws: key returned a name that Void uses.');
     }
     return key;
   }
@@ -397,6 +417,9 @@ export function createWebSocketDurableObject(
     implements WebSocketDurableObjectInstance
   {
     readonly state: DurableObjectState;
+    /** Connections being accepted, by the calling app's project. */
+    readonly #opening = new Map<string, number>();
+    readonly #setAlarm: DurableObjectStorage['setAlarm'] | undefined;
 
     constructor(state: DurableObjectState, env: Record<string, unknown>) {
       // Extending `DurableObject` enables RPC, which is how `getRoom()` reaches actions.
@@ -408,6 +431,89 @@ export function createWebSocketDurableObject(
       state.setWebSocketAutoResponse(
         new WebSocketRequestResponsePair(HEARTBEAT_PING, HEARTBEAT_PONG),
       );
+      if (route.apps) {
+        // The alarm closes connections on time. An app's own would replace it and never run.
+        this.#setAlarm = state.storage.setAlarm.bind(state.storage);
+        state.storage.setAlarm = () => {
+          throw new Error("ws: a WebSocket route with allowApps can't set an alarm.");
+        };
+      }
+      // Before the event that woke the room reaches the app: a deploy may have removed the caller.
+      this.#closeEndedAppSockets();
+    }
+
+    /** The open connections `project` holds here. */
+    #appSockets(project?: string): Array<WebSocket> {
+      return this.state
+        .getWebSockets(APP_SOCKET_TAG)
+        .filter(
+          (socket) =>
+            socket.readyState === 1 &&
+            (project === undefined || getStoredConnection(socket).app?.project === project),
+        );
+    }
+
+    /**
+     * Closes the connections whose app this code no longer lets in, or whose time is up. Returns
+     * when the next one's is.
+     */
+    #closeEndedAppSockets(): number {
+      let next = Number.POSITIVE_INFINITY;
+      for (const socket of this.#appSockets()) {
+        const { app } = getStoredConnection(socket);
+        if (!isAppGranted(route, app)) {
+          socket.close(1008, 'not allowed');
+        } else if (app && app.closeAt > Date.now()) {
+          next = Math.min(next, app.closeAt);
+        } else {
+          socket.close(1012, 'reconnect');
+        }
+      }
+      return next;
+    }
+
+    async alarm(): Promise<void> {
+      const next = this.#closeEndedAppSockets();
+      if (Number.isFinite(next)) {
+        await this.#setAlarm?.(next);
+      }
+    }
+
+    /**
+     * Tells the counter how many connections `project` holds here, and returns whether it may. A
+     * total per room, so computers that reconnect after a restart replace their own.
+     */
+    async #countAppSockets(project: string): Promise<boolean> {
+      const rooms = this.env[route.bindingName] as {
+        idFromName(name: string): DurableObjectId;
+        get(id: DurableObjectId): WebSocketDurableObjectInstance;
+      };
+      const counter = rooms.get(rooms.idFromName(`${APP_SOCKET_COUNTER}${project}`));
+      const count = this.#appSockets(project).length + (this.#opening.get(project) ?? 0);
+      return (await counter.__voidCountAppSockets?.(this.state.id.toString(), count)) === true;
+    }
+
+    /** On the counter: takes a room's count unless it would pass the limit. */
+    async __voidCountAppSockets(room: string, count: number): Promise<boolean> {
+      const now = Date.now();
+      const rooms = await this.state.storage.list<{ count: number; until: number }>({
+        prefix: APP_SOCKET_COUNT,
+      });
+      const mine = `${APP_SOCKET_COUNT}${room}`;
+      let total = count;
+      for (const [key, other] of rooms) {
+        if (other.until <= now) {
+          await this.state.storage.delete(key);
+        } else if (key !== mine) {
+          total += other.count;
+        }
+      }
+      if (total > MAX_APP_SOCKETS && count > (rooms.get(mine)?.count ?? 0)) {
+        return false;
+      }
+      // Kept past the longest lifetime, in case the room goes away without saying so.
+      await this.state.storage.put(mine, { count, until: now + 2 * APP_SOCKET_LIFETIME_MS });
+      return true;
     }
 
     fetch(request: Request): Promise<Response> {
@@ -457,7 +563,14 @@ export function createWebSocketDurableObject(
       // Hooks see the request as the client sent it.
       const forwarded = request.headers.get(FORWARDED_SESSION_HEADER);
       const call = readAppCallHeaders(request.headers);
-      const app = call ? { name: call.app, project: call.target, depth: call.depth } : undefined;
+      const app: ConnectedApp | undefined = call
+        ? {
+            name: call.app,
+            project: call.target,
+            depth: call.depth,
+            closeAt: Date.now() + Math.round(APP_SOCKET_LIFETIME_MS * (0.75 + Math.random() / 4)),
+          }
+        : undefined;
       request = withForwardedHeaders(request, undefined, null);
       if (forwarded) {
         requestSessionCookies.set(request, forwarded);
@@ -472,9 +585,6 @@ export function createWebSocketDurableObject(
           : { user: resolved?.user ?? null, state: resolved };
 
       if (isWebSocketUpgrade(request)) {
-        const pair = new WebSocketPair();
-        const client = pair[0];
-        const server = pair[1];
         const stored: StoredConnection = {
           id: crypto.randomUUID(),
           params,
@@ -483,22 +593,9 @@ export function createWebSocketDurableObject(
           authState,
           ...(app && { app }),
         };
-        setStoredConnection(server, stored);
-
-        const beforeConnectCtx = this.#context(request, server, stored);
-        const decision = await withConnectionAuth(stored, () =>
-          definition.onBeforeConnect?.(beforeConnectCtx as never),
-        );
-        if (decision instanceof Response) {
-          return decision;
-        }
-
-        this.state.acceptWebSocket(server);
-
-        const connectCtx = this.#context(request, server, stored);
-        await withConnectionAuth(stored, () => definition.onConnect?.(connectCtx as never));
-
-        return new Response(null, { status: 101, webSocket: client });
+        return app
+          ? this.#connectApp(app.project, () => this.#connect(request, stored))
+          : this.#connect(request, stored);
       }
 
       const onRequest = definition.onRequest;
@@ -517,6 +614,60 @@ export function createWebSocketDurableObject(
       return withConnectionAuth(stored, () => onRequest.call(definition, ctx as never));
     }
 
+    async #connect(request: Request, stored: StoredConnection): Promise<Response> {
+      const pair = new WebSocketPair();
+      const client = pair[0];
+      const server = pair[1];
+      setStoredConnection(server, stored);
+
+      const beforeConnectCtx = this.#context(request, server, stored);
+      const decision = await withConnectionAuth(stored, () =>
+        definition.onBeforeConnect?.(beforeConnectCtx as never),
+      );
+      if (decision instanceof Response) {
+        return decision;
+      }
+
+      this.state.acceptWebSocket(server, stored.app ? [APP_SOCKET_TAG] : []);
+
+      const connectCtx = this.#context(request, server, stored);
+      try {
+        await withConnectionAuth(stored, () => definition.onConnect?.(connectCtx as never));
+      } catch (error) {
+        // The calling app gets an error and no socket, so nothing else would close this end.
+        if (stored.app) {
+          server.close(1011, 'onConnect failed');
+        }
+        throw error;
+      }
+
+      return new Response(null, { status: 101, webSocket: client });
+    }
+
+    /** Runs `connect` when `project` may hold one more connection, and sees that it closes on time. */
+    async #connectApp(project: string, connect: () => Promise<Response>): Promise<Response> {
+      this.#opening.set(project, (this.#opening.get(project) ?? 0) + 1);
+      let opened = false;
+      try {
+        const counted = await this.#countAppSockets(project).catch(() => null);
+        if (!counted) {
+          return new Response(
+            counted === null ? 'Try again.' : `Too many open connections (${MAX_APP_SOCKETS}).`,
+            { status: counted === null ? 503 : 429, headers: { 'Retry-After': '60' } },
+          );
+        }
+        const response = await connect();
+        opened = response.status === 101;
+        await this.alarm();
+        return response;
+      } finally {
+        this.#opening.set(project, (this.#opening.get(project) ?? 1) - 1);
+        if (!opened) {
+          await this.#countAppSockets(project).catch(() => {});
+        }
+      }
+    }
+
     webSocketMessage(
       webSocket: WebSocket,
       message: string | ArrayBuffer | ArrayBufferView,
@@ -533,6 +684,10 @@ export function createWebSocketDurableObject(
       message: string | ArrayBuffer | ArrayBufferView,
     ): Promise<void> {
       const stored = getStoredConnection(webSocket);
+      if (stored.app && webSocket.readyState !== 1) {
+        // Waking up just closed it, so the app never sees the message that woke it.
+        return;
+      }
       let parsed: unknown;
       if (typeof message === 'string') {
         try {
@@ -584,6 +739,9 @@ export function createWebSocketDurableObject(
       await withConnectionAuth(stored, () =>
         definition.onClose?.(ctx as never, { code, reason, wasClean }),
       );
+      if (stored.app) {
+        await this.#countAppSockets(stored.app.project).catch(() => {});
+      }
     }
   }
 
@@ -659,7 +817,7 @@ export async function forwardWebSocketRequest(
 function withForwardedHeaders(
   request: Request,
   cookie: string | undefined,
-  app: ConnectedApp | null,
+  app: CallingApp | null,
 ): Request {
   if (
     cookie === undefined &&

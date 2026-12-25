@@ -9,6 +9,7 @@
 import { spawn } from 'node:child_process';
 import { cp, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
+import { connect as connectTcp } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -40,13 +41,18 @@ type Socket = {
 type SocketResponse = Response & { webSocket: Socket | null };
 type LocalFetch = (url: string, init?: Record<string, unknown>) => Promise<SocketResponse>;
 type LocalPlatform = {
-  ready: Promise<unknown>;
+  ready: Promise<URL>;
   dispatchFetch: LocalFetch;
   getWorker(name: string): Promise<{ fetch: LocalFetch }>;
   getKVNamespace(
     binding: string,
     worker: string,
   ): Promise<{ put(key: string, value: string): Promise<void> }>;
+  unsafeEvictDurableObject(
+    worker: string,
+    className: string,
+    options: { name: string },
+  ): Promise<void>;
   dispose(): Promise<void>;
 };
 type HookRun = {
@@ -410,7 +416,140 @@ describe('everyone and everything else is refused', () => {
   });
 });
 
+/** The room of `computer`, changed or run from outside it. See the fixture's `01.room-control.ts`. */
+async function room(computer: string, query: Record<string, string> = {}) {
+  const workshop = await platform.getWorker('workshop');
+  const search = new URLSearchParams({ computer, ...query });
+  const response = await workshop.fetch(`https://workshop.void.app/room-control?${search}`);
+  return await response.json<{ open: number; alarm: number | null; closeAt: Array<number> }>();
+}
+
+/** The room's object leaves memory with its connections open, as when it hibernates or is deployed. */
+const hibernate = (computer: string) =>
+  platform.unsafeEvictDurableObject('workshop', 'ComputersComputerWs', {
+    name: `computer=${computer}`,
+  });
+
+const MINUTE = 60_000;
+
+/**
+ * A computer on a real connection, for the close frame it gets. The local runtime sends the frame
+ * and leaves the TCP connection open, which other clients wait for before they report a close.
+ */
+async function connectOverTcp(computer: string) {
+  const { hostname, port } = await platform.ready;
+  const closed: { code?: number; reason?: string } = {};
+  const tcp = connectTcp(Number(port), hostname);
+  tcp.write(
+    `GET /connect HTTP/1.1\r\nHost: front-door.void.app\r\nX-Computer-Key: key-of-${computer}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n`,
+  );
+  const status = await new Promise<string>((resolve, reject) => {
+    tcp.once('data', (head: Buffer) => resolve(head.toString('latin1').slice(9, 12)));
+    tcp.once('error', reject);
+  });
+  tcp.on('data', (frame: Buffer) => {
+    if ((frame[0] & 0x0f) === 8) {
+      const payload = frame.subarray(2, 2 + frame[1]);
+      Object.assign(closed, {
+        code: payload.readUInt16BE(0),
+        reason: payload.subarray(2).toString(),
+      });
+      // Completes the handshake, with an all-zero mask.
+      const header = Uint8Array.of(0x88, 0x80 | payload.length, 0, 0, 0, 0);
+      tcp.end(Uint8Array.of(...header, ...payload));
+    }
+  });
+  return { status, closed };
+}
+
+describe('what ends a connection', () => {
+  it('closes it 45 to 60 minutes after it opened, by an alarm', async () => {
+    const before = Date.now();
+    const { status, closed } = await connectOverTcp('timed');
+    expect(status).toBe('101');
+    const { alarm, closeAt } = await room('timed');
+    expect(alarm).toBe(closeAt[0]);
+    expect(alarm! - before).toBeGreaterThanOrEqual(45 * MINUTE);
+    expect(alarm! - Date.now()).toBeLessThanOrEqual(60 * MINUTE);
+    // Nothing yet.
+    await room('timed', { alarm: '' });
+    expect(closed).toEqual({});
+    await room('timed', { change: JSON.stringify({ closeAt: Date.now() - 1 }), alarm: '' });
+    await expect.poll(() => closed).toEqual({ code: 1012, reason: 'reconnect' });
+  });
+
+  it('leaves the newer connection open when an older one in the room is up', async () => {
+    const older = await connectOverTcp('two');
+    await room('two', { change: JSON.stringify({ closeAt: Date.now() - 1 }) });
+    const newer = await connect('two');
+    await expect.poll(() => older.closed.code).toBe(1012);
+    expect(newer.closed).toEqual({});
+    newer.socket!.send('1');
+    await expect.poll(() => newer.messages).toEqual([{ echo: 1 }]);
+    newer.socket!.close(1000);
+  });
+
+  it('keeps the connection and who is calling through hibernation', async () => {
+    const { socket, messages } = await connect('sleepy');
+    await hookRuns();
+    await hibernate('sleepy');
+    socket!.send('1');
+    await expect.poll(() => messages).toEqual([{ echo: 1 }]);
+    expect(await hookRuns()).toMatchObject([{ hook: 'onMessage', caller: { app: 'front-door' } }]);
+    socket!.close(1000);
+  });
+
+  it('closes it before the next message is read once the app is no longer allowed', async () => {
+    const { socket, messages, closed } = await connect('delisted');
+    // As if a deploy removed front-door, or its name in callers now means another project.
+    await room('delisted', { change: JSON.stringify({ project: 'someone-else' }) });
+    await hookRuns();
+    await hibernate('delisted');
+    socket!.send('1');
+    await expect.poll(() => closed).toEqual({ code: 1008, reason: 'not allowed' });
+    expect(messages).toEqual([]);
+    expect((await hookRuns()).map(({ hook }) => hook)).not.toContain('onMessage');
+    // The app is allowed again.
+    const again = await connect('delisted');
+    expect(again.response.status).toBe(101);
+    again.socket!.close(1000);
+  });
+
+  it('allows 1,000 open connections, answers the next with 429, and takes one again after a close', async () => {
+    const first = await connect('fleet-0');
+    // Spread over rooms, as one computer has one room, and more than one at a time.
+    const others = [];
+    for (let batch = 0; batch < 27; batch++) {
+      others.push(
+        ...(await Promise.all(
+          Array.from({ length: 37 }, (_, index) => connect(`fleet-${batch * 37 + index + 1}`)),
+        )),
+      );
+    }
+    expect(others.filter(({ response }) => response.status === 101)).toHaveLength(999);
+    const refused = await connect('fleet-last');
+    expect(refused.response.status).toBe(429);
+    expect(refused.response.headers.get('Retry-After')).toBe('60');
+    // The one that is refused costs no other its place.
+    first.socket!.close(1000);
+    await expect
+      .poll(async () => (await connect('fleet-last')).response.status, { timeout: 5000 })
+      .toBe(101);
+    expect((await connect('fleet-one-more')).response.status).toBe(429);
+    for (const { socket } of others) {
+      socket!.close(1000);
+    }
+  }, 120_000);
+});
+
 describe('when opening goes wrong', () => {
+  it("closes the room's end when onConnect throws", async () => {
+    // The same answer a plain call gets when its route throws.
+    const { response } = await tryPath('/computers/broken');
+    expect(response.status).toBe(500);
+    expect((await room('broken')).open).toBe(0);
+  });
+
   it('leaves nothing in the room when front-door gives up while workshop is still accepting', async () => {
     const { response } = await tryPath('/computers/slow', '&timeout=300');
     expect(await response.json()).toEqual({ appCallError: 'timeout' });
