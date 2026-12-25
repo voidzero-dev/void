@@ -542,6 +542,60 @@ describe('what ends a connection', () => {
   }, 120_000);
 });
 
+describe('what the outside client and the platform change', () => {
+  it('names front-door as the caller whatever the outside client claims', async () => {
+    const { response, socket } = await tryPath('/computers/forged', '&pass=1', {
+      [VoidHeader.CallerApp.name]: 'other',
+      [VoidHeader.CallerTarget.name]: projectId('workshop'),
+      [VoidHeader.CallerEmail.name]: 'boss@company.test',
+      [VoidHeader.AppError.name]: 'refused',
+    });
+    expect(response.status).toBe(101);
+    expect(await hookRuns()).toMatchObject([
+      { hook: 'onBeforeConnect', caller: { app: 'front-door' }, person: null, user: null },
+      { hook: 'onConnect', caller: { app: 'front-door' }, person: null, user: null },
+    ]);
+    socket!.close(1000);
+  });
+
+  it.each([
+    [
+      'workshop was built before WebSocket calls',
+      'workshop',
+      { appCallSocketRoutes: undefined },
+      'refused',
+    ],
+    ['workshop no longer lists front-door', 'workshop', { appCallers: {} }, 'refused'],
+    ['workshop is suspended', 'workshop', { suspended: 'manual' }, 'unavailable'],
+    [
+      "workshop's name belongs to another project",
+      'workshop',
+      { projectId: 'proj_x' },
+      'unavailable',
+    ],
+    ['front-door is suspended', 'front-door', { suspended: 'manual' }, null],
+  ] as const)(
+    'refuses new connections when %s, and keeps the open one',
+    async (_when, slug, change, code) => {
+      const { response, socket, messages } = await connect('kept');
+      expect(response.status).toBe(101);
+      await putRouting(slug, change);
+      try {
+        const refused = await tryPath('/computers/kept');
+        expect(refused.response.webSocket).toBeNull();
+        if (code) {
+          expect(await refused.response.json()).toEqual({ appCallError: code });
+        }
+        socket!.send('1');
+        await expect.poll(() => messages).toEqual([{ echo: 1 }]);
+      } finally {
+        await putRouting(slug);
+        socket!.close(1000);
+      }
+    },
+  );
+});
+
 describe('when opening goes wrong', () => {
   it("closes the room's end when onConnect throws", async () => {
     // The same answer a plain call gets when its route throws.
