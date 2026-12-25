@@ -1,0 +1,238 @@
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import type spawn from 'cross-spawn';
+import { chromium } from 'playwright';
+import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
+import { execFileAsync } from '../../../../test/child-process.ts';
+import {
+  createIsolatedPlayground,
+  killChild,
+  spawnTestServer,
+  startServer,
+} from '../../../../test/integration-helpers.ts';
+import type { IsolatedPlayground } from '../../../../test/integration-helpers.ts';
+import { ACCESS_IDENTITY_BINDING } from '../../../edge/src/access.ts';
+import { PAGES_PROTOCOL_VERSION } from '../../../edge/src/pages-protocol.ts';
+import { renderVoidConfig } from '../../src/config-write.ts';
+import { readConfig } from '../../src/config.ts';
+
+const repository = join(import.meta.dirname, '..', '..', '..', '..');
+
+/** A page that needs its script, its style and a module of the app to pass. */
+const counter = (label: string, source: string) => `import { useState } from 'react';
+import '${source}/button.css';
+import { step } from '${source}/step.js';
+export default function Page() {
+  const [count, setCount] = useState(0);
+  return <button onClick={() => setCount(count + step)}>${label} {count}</button>;
+}
+`;
+
+const sources: Record<string, string> = {
+  'pages/[...slug].tsx': counter('Root', '../src'),
+  'pages/docs/[...slug].tsx': counter('Docs', '../../src'),
+  'pages/docs/[...slug].server.ts': `export const loader = (c) =>
+  ['guide', 'v1.2'].includes(c.req.param('slug')) ? {} : c.notFound();
+export const action = (c) => c.json({ acted: true });
+`,
+  'pages/og/[name].tsx': counter('Image', '../../src'),
+  'pages/og/[name].server.ts': `export const loader = () =>
+  new Response('image', { headers: { 'Content-Type': 'image/png' } });
+`,
+  'pages/login.tsx': counter('Login', '../src'),
+  'src/step.js': 'export const step = 1;',
+  'src/button.css': 'button { color: rgb(1, 2, 3); }',
+  'public/robots.txt': 'public file',
+  'middleware/01.sign-in.ts': `import { defineMiddleware } from 'void';
+export default defineMiddleware(async (c, next) => {
+  if (c.req.header('X-Signed-Out') && c.isPageRequest() && c.req.path !== '/login') {
+    return c.redirect('/login');
+  }
+  await next();
+});
+`,
+};
+
+/** `platform` is the build that `void deploy` uploads to a Void platform. */
+const targets = ['cloudflare', 'platform', 'node'] as const;
+
+describe.each(targets)('scripts beside catch-all pages on %s', (target) => {
+  // The Node server answers `/assets/*` itself. Another folder goes through the router.
+  const assetsDir = target === 'node' ? './static' : 'assets';
+  const assets = target === 'node' ? 'static' : 'assets';
+  let fixture: IsolatedPlayground;
+  const servers: Array<{ mode: 'dev' | 'production'; base: string }> = [];
+  const children: Array<ReturnType<typeof spawn>> = [];
+
+  beforeAll(async () => {
+    fixture = await createIsolatedPlayground(repository, 'playground/node-app');
+    const write = async (file: string, content: string) => {
+      await mkdir(dirname(join(fixture.root, file)), { recursive: true });
+      await writeFile(join(fixture.root, file), content);
+    };
+    await write(
+      'void.config.ts',
+      renderVoidConfig({
+        ...readConfig(fixture.root),
+        target: target === 'node' ? 'node' : 'cloudflare',
+        // A platform sets this binding. The app then keeps its signals for the router.
+        ...(target === 'platform' && {
+          cloudflare: { vars: { [ACCESS_IDENTITY_BINDING]: '0' } },
+        }),
+      }),
+    );
+    await write(
+      'vite.config.ts',
+      `import { voidReact } from '@void/react/plugin';
+import { defineConfig } from 'vite-plus';
+import { voidPlugin } from 'void';
+export default defineConfig({
+  build: { assetsDir: '${assetsDir}' },
+  plugins: [voidPlugin(), voidReact()],
+});
+`,
+    );
+    await Promise.all(
+      Object.entries(sources).map(async ([file, source]) => {
+        await write(file, source);
+      }),
+    );
+    await execFileAsync('vp', ['build'], {
+      cwd: fixture.root,
+      stdio: 'pipe',
+      timeout: 60_000,
+      env: { ...process.env, VOID_DEPLOY_PROJECT_ID: target === 'platform' ? 'test' : undefined },
+    });
+    for (const mode of target === 'platform'
+      ? (['production'] as const)
+      : (['dev', 'production'] as const)) {
+      const server = await startServer((port) => {
+        const built = target === 'node' && mode === 'production';
+        const child = spawnTestServer(
+          built ? process.execPath : 'vp',
+          built
+            ? ['dist/ssr/index.js']
+            : [
+                mode === 'dev' ? 'dev' : 'preview',
+                '--host',
+                '127.0.0.1',
+                '--port',
+                String(port),
+                '--strictPort',
+              ],
+          {
+            cwd: fixture.root,
+            env: { ...process.env, VOID_INSPECTOR_PORT: 'false', PORT: String(port) },
+          },
+        );
+        children.push(child);
+        return child;
+      }, 30_000);
+      servers.push({ mode, base: server.base });
+    }
+  }, 120_000);
+
+  afterAll(async () => {
+    for (const child of children) {
+      await killChild(child);
+    }
+    await fixture?.cleanup();
+  });
+
+  it('serves every built script and hydrates the page', async () => {
+    const folder = join(fixture.root, 'dist/client', assets);
+    const production = servers.find(({ mode }) => mode === 'production')!;
+    const scripts = (await readdir(folder)).filter((file) => file.endsWith('.js'));
+    expect(scripts.length).toBeGreaterThan(0);
+    for (const script of scripts) {
+      const response = await fetch(`${production.base}/${assets}/${encodeURIComponent(script)}`);
+      expect(response.status, script).toBe(200);
+      expect(response.headers.get('Content-Type'), script).toContain('javascript');
+      expect(await response.text(), script).toBe(await readFile(join(folder, script), 'utf8'));
+    }
+    const browser = await chromium.launch();
+    try {
+      for (const { mode, base } of servers) {
+        for (const [path, label] of [
+          ['guide', 'Root'],
+          ['docs/guide', 'Docs'],
+        ]) {
+          const tab = await browser.newPage();
+          await tab.goto(`${base}/${path}`, { waitUntil: 'networkidle' });
+          const button = tab.getByRole('button', { name: label });
+          await button.click({ timeout: 10_000 });
+          await expect.poll(() => button.textContent(), { message: mode }).toBe(`${label} 1`);
+          expect(await button.evaluate((element) => getComputedStyle(element).color), mode).toBe(
+            'rgb(1, 2, 3)',
+          );
+          await tab.close();
+        }
+      }
+    } finally {
+      await browser.close();
+    }
+  });
+
+  it('answers 404 for a missing script', async () => {
+    for (const { mode, base } of servers) {
+      const missing = await fetch(`${base}/${assets}/gone.js`);
+      expect(missing.status, mode).toBe(404);
+      expect(await missing.text(), mode).not.toContain('<button');
+      if (target === 'platform') {
+        // The router then looks for the file in recent versions.
+        expect(missing.headers.get('X-Void-Asset-Miss')).toBe('1');
+      }
+    }
+  });
+
+  it('leaves the scripts of the sign-in page out of page requests', async () => {
+    const { base } = servers.find(({ mode }) => mode === 'production')!;
+    const signedOut = { headers: { 'X-Signed-Out': '1' }, redirect: 'manual' } as const;
+    expect((await fetch(`${base}/guide`, signedOut)).status).toBe(302);
+    const login = await (await fetch(`${base}/login`, signedOut)).text();
+    const [, script] = /<script[^>]+src="([^"]+)"/.exec(login)!;
+    const response = await fetch(base + script, signedOut);
+    expect(response.status).toBe(200);
+    await response.text();
+  });
+
+  it('lets a page answer an image tag when no file has the URL', async () => {
+    for (const { mode, base } of servers) {
+      const headers = { 'Sec-Fetch-Dest': 'image' };
+      const image = await fetch(`${base}/og/ada.png`, { headers });
+      expect(image.status, mode).toBe(200);
+      expect(await image.text(), mode).toBe('image');
+    }
+  });
+
+  it('gives a page its own requests on a dev server without fetch metadata', async () => {
+    // Over plain HTTP on another host, the browser sends only the referring page.
+    for (const { mode, base } of servers) {
+      const headers = { Referer: `${base}/guide`, Origin: base };
+      const data = await fetch(`${base}/docs/v1.2`, { headers });
+      expect(await data.text(), mode).toContain('<button>Docs');
+      const action = await fetch(`${base}/docs/v1.2`, { method: 'POST', headers });
+      expect(await action.json(), mode).toEqual({ acted: true });
+    }
+  });
+
+  it('keeps every other URL with an extension on the page', async () => {
+    for (const { mode, base } of servers) {
+      for (const [path, label] of [
+        ['docs/v1.2', 'Docs'],
+        ['missing.txt', 'Root'],
+        ['robots.txt', 'Root'],
+        ['src/step.js', 'Root'],
+      ]) {
+        const response = await fetch(`${base}/${path}`);
+        expect(response.status, `${mode}: ${path}`).toBe(200);
+        expect(await response.text(), `${mode}: ${path}`).toContain(`<button>${label}`);
+      }
+      const data = await fetch(`${base}/docs/v1.2`, {
+        headers: { 'X-VoidPages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+      });
+      expect(await data.text(), mode).toContain('docs/');
+      expect(data.headers.get('X-VoidPages'), mode).toBe('true');
+    }
+  });
+});

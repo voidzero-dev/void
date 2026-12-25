@@ -1,6 +1,6 @@
 import { fileURLToPath } from 'node:url';
 import type { AppCallGate } from '@void/deploy-core';
-import { basename, relative } from 'pathslash';
+import { basename, join, relative } from 'pathslash';
 import { normalizePath } from 'vite';
 import type { VoidAuthProvider } from '../auth/providers.ts';
 import type { DevRedirectRule, HeaderRule } from '../cli/types.ts';
@@ -70,6 +70,15 @@ export function addSegmentParams(segmentParams: SegmentParams, pattern: string):
 /** The pattern a page is registered with: Hono can't match a named catch-all followed by `/`. */
 function pageRoutePattern(page: { pattern: string; catchAll: boolean }, options: CompileOptions) {
   return options.trailingSlash && page.catchAll ? page.pattern.slice(0, -1) : page.pattern;
+}
+
+/** The assets folder as a URL prefix. Unset when one of `pages` is in it, or without a folder. */
+function assetsPathBeside(
+  pages: Array<{ pattern: string }>,
+  assetsDir = 'assets',
+): string | undefined {
+  const path = join('/', assetsDir, '/');
+  return path === '/' || pages.some((page) => page.pattern.startsWith(path)) ? undefined : path;
 }
 
 function pushDefaultErrorPageHelpers(
@@ -481,7 +490,7 @@ export function compileRouteTable(
     // c.isPageRequest() expects the not-found page exactly where it renders.
     lines.push(
       `import { matchedRoutes as __matchedRoutes } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
-      `const __pagesFallbackRouting = { routing: __routingRuntime, fallbackRules: ${fallbackRulesJson}, trailingSlash: ${options.trailingSlash === true}, pagePatterns: ${pagePatterns} };`,
+      `const __pagesFallbackRouting = { routing: __routingRuntime, fallbackRules: ${fallbackRulesJson}, trailingSlash: ${options.trailingSlash === true}, buildFiles: ${JSON.stringify({ assetsPath: assetsPathBeside(scan.pages.pages, options.assetsDir), dev: options.dev === true })}, pagePatterns: ${pagePatterns} };`,
       `app.use(__createPageRouteMarker(__matchedRoutes, { notFoundPage: ${createBoundaryManifest(scan.pages).root ? '__pagesFallbackRouting' : 'false'} }));`,
     );
   }
@@ -1390,7 +1399,11 @@ function compilePageRoutes(
     const pattern = honoRoutePath(pageRoutePattern(page, options));
     const catchAllParam = page.pattern.match(/:([^/{}]+)\{\.\+\}\/$/)?.[1];
     const middlewareBoundaries = `middlewareBoundaries: ${JSON.stringify({ notFound: boundaryManifest.root, errors: (boundaryManifest.pages[page.componentId]?.errors ?? []).filter((id) => !boundaryManifest.plans[id].directory) })}, `;
-    const routeOptions = `{ ${boundaryHeadsOption}${serverImportPath ? 'load: _pload_' + safeId + ', ' : ''}${mdHeadRef ? 'head: ' + mdHeadRef + ', ' : ''}${trailingCatchAll ? `trailingSlash: true, catchAllParam: ${JSON.stringify(catchAllParam)}, ` : ''}${middlewareBoundaries}componentId: ${JSON.stringify(page.componentId)}, render: ${renderer}, assets: ${assetTags}, headConfig: __voidHeadConfig, renderOptions: ${JSON.stringify({ renderMode: page.renderMode, ...(options.dev === true ? { dev: true } : {}), ...(hasClientPropsPages && { defaultHead: true }), ...(boundaryManifest.pages[page.componentId] && { boundaries: boundaryManifest.pages[page.componentId] }) })} }`;
+    const buildFiles =
+      page.catchAll || page.params.length > 0
+        ? `buildFiles: ${JSON.stringify({ assetsPath: assetsPathBeside([page], options.assetsDir), dev: options.dev === true })}, `
+        : '';
+    const routeOptions = `{ ${boundaryHeadsOption}${buildFiles}${serverImportPath ? 'load: _pload_' + safeId + ', ' : ''}${mdHeadRef ? 'head: ' + mdHeadRef + ', ' : ''}${trailingCatchAll ? `trailingSlash: true, catchAllParam: ${JSON.stringify(catchAllParam)}, ` : ''}${middlewareBoundaries}componentId: ${JSON.stringify(page.componentId)}, render: ${renderer}, assets: ${assetTags}, headConfig: __voidHeadConfig, renderOptions: ${JSON.stringify({ renderMode: page.renderMode, ...(options.dev === true ? { dev: true } : {}), ...(hasClientPropsPages && { defaultHead: true }), ...(boundaryManifest.pages[page.componentId] && { boundaries: boundaryManifest.pages[page.componentId] }) })} }`;
     lines.push(`app.get(${JSON.stringify(pattern)}, __createPageGetHandler(${routeOptions}));`);
     if (page.methods.includes('action') || page.methods.includes('actions')) {
       lines.push(

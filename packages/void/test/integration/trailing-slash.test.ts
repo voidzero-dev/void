@@ -198,6 +198,25 @@ export default defineMiddleware(async (c, next) => {
       }
     },
   );
+  it('answers 404 for a missing file in the assets folder beside a catch-all page', async () => {
+    for (const { base, mode } of servers) {
+      const missing = await fetch(`${base}/assets/gone.js`, { redirect: 'manual' });
+      expect(missing.status, mode).toBe(404);
+      await missing.text();
+      const page = await fetch(`${base}/other/v1.2`, { redirect: 'manual' });
+      expect(page.status, mode).toBe(301);
+    }
+  });
+  it('gives the dev server the modules a page imports', async () => {
+    const { base } = servers.find(({ mode }) => mode === 'dev')!;
+    const module = await fetch(`${base}/pages/about.tsx`, {
+      headers: { 'Sec-Fetch-Dest': 'script' },
+      redirect: 'manual',
+    });
+    expect(module.status).toBe(200);
+    expect(module.headers.get('Content-Type')).toContain('javascript');
+    await module.text();
+  });
   it('preserves catch-all parameters in actions and supports empty anonymous catch-alls', async () => {
     for (const { base, mode } of servers) {
       const action = await fetch(`${base}/files/guides/intro/`, {

@@ -1,5 +1,5 @@
 import { Context } from 'hono';
-import type { MiddlewareHandler } from 'hono';
+import type { MiddlewareHandler, Next } from 'hono';
 import type { matchedRoutes as honoMatchedRoutes } from 'hono/route';
 import {
   PRESERVED_QUERY_HEADER,
@@ -48,6 +48,16 @@ export type PageRouteOptions = {
   namedActions?: boolean;
   trailingSlash?: boolean;
   catchAllParam?: string;
+  /** Set on a page that matches through a parameter, which can also match the build's files. */
+  buildFiles?: BuildFileUrls;
+};
+
+/** Which URLs belong to the build's files, and not to a page with a parameter. */
+type BuildFileUrls = {
+  /** The assets folder, as `/assets/`. Unset for a page inside it. */
+  assetsPath?: string;
+  /** The dev server, where Vite serves the app's modules under their own paths. */
+  dev: boolean;
 };
 /** Render options with the boundary head loaders, which the JSON-serialized options cannot carry. */
 function withBoundaryHeads(
@@ -67,10 +77,47 @@ function withBoundaryHeads(
  * Whether a page route hands the request to the Pages fallback instead of
  * rendering: with `trailingSlash`, only a URL that ends in a slash renders the
  * page. A catch-all route also matches the URL without one, which the fallback
- * then redirects.
+ * then redirects. A URL of the build's files is never the page's.
  */
 function passesToFallback(c: Context, options: PageRouteOptions): boolean {
-  return options.trailingSlash === true && !c.req.path.endsWith('/');
+  return (
+    (options.trailingSlash === true && !c.req.path.endsWith('/')) ||
+    isBuildFileRequest(c, options.buildFiles)
+  );
+}
+
+function isBuildFileRequest(c: Context, urls: BuildFileUrls | undefined): boolean {
+  if (!urls || !isFilePath(c.req.path)) {
+    return false;
+  }
+  if (urls.assetsPath && c.req.path.startsWith(urls.assetsPath)) {
+    return true;
+  }
+  // In dev, a module, style or image that a page loads. The browser names the kind, except on
+  // plain HTTP to another host, where only the referring page tells it from a direct request.
+  const kind = c.req.header('Sec-Fetch-Dest');
+  return (
+    urls.dev &&
+    (c.req.method === 'GET' || c.req.method === 'HEAD') &&
+    (kind ? kind !== 'empty' : c.req.header('Referer') !== undefined) &&
+    !c.req.header('Accept')?.includes('text/html') &&
+    !isPageDataRequest(c)
+  );
+}
+
+/** Whether to leave a build file's URL to the file. In dev, the page answers when there is none. */
+async function leavesToFile(c: Context, urls: BuildFileUrls): Promise<boolean> {
+  const { ASSETS: assets } = c.env as {
+    ASSETS?: AssetBinding & { isViteFile?: (request: Request) => Promise<boolean> };
+  };
+  if (!urls.dev || !assets || (urls.assetsPath && c.req.path.startsWith(urls.assetsPath))) {
+    return true;
+  }
+  const response = await assets.fetch(c.req.raw);
+  await response.body?.cancel();
+  // On Node, Vite serves the project's files after the app. A Cloudflare binding has a stub for any name.
+  const isViteFile = Object.hasOwn(assets, 'isViteFile') ? assets.isViteFile : undefined;
+  return response.status !== 404 || (await isViteFile?.(c.req.raw)) === true;
 }
 
 // Hono's trie matcher cannot match a named catch-all followed by a literal slash.
@@ -243,9 +290,20 @@ function exposedPageQuery(mod: PageModule) {
   return { exposeQuery, querySchema: exposeQuery ? query : undefined };
 }
 
-export function createPageGetHandler(options: PageRouteOptions): (c: Context) => Promise<Response> {
-  const handler = markRouteHandler(async (context: Context) => {
-    if (!preparePageRequest(context, options)) {
+export function createPageGetHandler(
+  options: PageRouteOptions,
+): (c: Context, next?: Next) => Promise<Response> {
+  const handler = markRouteHandler(async (context: Context, next?: Next) => {
+    const { buildFiles } = options;
+    const asksForFile = next !== undefined && isBuildFileRequest(context, buildFiles);
+    if (asksForFile && buildFiles && (await leavesToFile(context, buildFiles))) {
+      // Unlike `c.notFound()`, this leaves an ordinary miss, which a platform can recover.
+      await next();
+      return context.res;
+    }
+    if (asksForFile) {
+      markPageResponse(context);
+    } else if (!preparePageRequest(context, options)) {
       return context.notFound();
     }
     let mod: PageModule;
@@ -361,6 +419,7 @@ export type PagesFallbackRouting = {
   routing: RoutingRuntime;
   fallbackRules?: Array<RoutingRule>;
   trailingSlash?: boolean;
+  buildFiles?: BuildFileUrls;
   /** Page patterns, which redirect to a trailing slash when `trailingSlash` is set. */
   pagePatterns?: Array<RegExp>;
 };
@@ -400,6 +459,7 @@ function answerUnmatched(
   if (
     fallback.trailingSlash &&
     !path.endsWith('/') &&
+    !isBuildFileRequest(c, fallback.buildFiles) &&
     fallback.pagePatterns?.some((pattern) => pattern.test(decodePagePath(`${path}/`)))
   ) {
     return 'page-slash';
