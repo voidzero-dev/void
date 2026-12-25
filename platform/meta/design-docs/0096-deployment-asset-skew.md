@@ -19,7 +19,7 @@ Both sides of a cutover must be findable from the first request that sees the ne
 
 The commit's own write drops `pending`. A failed deploy or rollback withdraws it in the step that restores routing, and leaves the committed deployments as they were. Cutovers can overlap: a rollback records its history after it gives up the project, when a deploy may already be pending. All writes therefore go through one function under the project lock, which lets a cutover end only its own entry. It retries once after a pause, because R2 allows one write a second to a key and a small deploy can commit sooner than that after its announcement. A commit writes the list even when it can't read it, which also drops the `pending` entry of a newer cutover. Deleting the failed deployment's asset index would not be enough: KV keeps serving the index for a minute, dispatch keeps it in memory for longer, and a cutover that fails after routing changed keeps it. Dispatch reads the list from R2 on every lookup, so a withdrawal takes effect at once. If the API dies before that, `pending` expires after two minutes, longer than any location keeps an old routing record.
 
-Dispatch never puts a pending deployment's file in a shared cache.
+The lookup never puts a pending deployment's file in a shared cache. In apps that don't run first for their files, a location that already routes to that deployment does cache them. Those entries span deployments, so it can still serve them after the cutover fails.
 
 A router from before `pending` reads only the committed deployments, and an API from before it writes none.
 
@@ -27,7 +27,7 @@ When a GET under the hashed-assets prefix is not in the routed deployment, dispa
 
 ## The time a lookup takes
 
-The lookup reads the list, the other deployment's index, its build manifest and the file, one after another. Until December 2026 it gave up after one second and answered 404. The first lookups at a location after a cutover find none of these cached, so they could run out of time although the file was there. Later ones found the index in KV's cache and succeeded, which made the gap look like a propagation delay. The lookup now has the same 10-second budget as any other asset read. A request that needs it would otherwise fail, so waiting is the better answer, and the routed deployment's own budget does not pay for it.
+The lookup reads the list, the other deployment's index, its build manifest and the file, one after another. Until December 2026 it gave up after one second and answered 404. The first lookups at a location after a cutover find none of these cached, so they could run out of time although the file was there. Later ones found the index in KV's cache and succeeded, which made the gap look like a propagation delay. The lookup now has the same 10-second budget as any other asset read. A request that needs it would otherwise fail, so waiting is the better answer, and the routed deployment's own budget does not pay for it. The cost falls on files that no deployment has. Dispatch only knows that after reading every listed one, so with slow storage their 404 can take the whole budget.
 
 ## The replaced deployment
 

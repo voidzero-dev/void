@@ -169,15 +169,16 @@ caches, including previously stored entries. Cloudflare-style `!` exclusions tak
 precedence regardless of rule order. Excluded paths and static-only deployments
 retain asset caching. ISR follows its configured revalidation policies separately.
 
-A file found in another recent deployment is cached under its own `recent` key for worker-first paths,
-and in the shared hashed asset cache elsewhere, unless that deployment's cutover is still in progress.
-On a worker-first path the app's Worker still runs and marks the miss each time, and the response stays
-private. Only the lookup is saved. The lookup has its own time budget, so with `DISPATCH_TIMEOUT_MS`
-the app's fallback still runs.
+A file found in another recent deployment is cached under its own `recent` key for worker-first paths.
+Elsewhere it goes to the shared hashed asset cache, but only for a request that may use that cache. A
+signed-in one repeats the lookup. A file whose cutover is still in progress is not cached, and keeps
+its short private policy whatever the header rules say. On a worker-first path the app's Worker still
+runs and marks the miss each time, and the response stays private. Only the lookup is saved. The
+lookup has its own time budget, so with `DISPATCH_TIMEOUT_MS` the app's fallback still runs.
 
-A 404 below `hashedAssetsPrefix` is `no-store` when it can only mean that the file doesn't exist: for a
-static deployment, or a miss that the SDK marked. An app's own 404 keeps its policy. A failed edge
-cache lookup counts as a miss.
+A `GET` for a missing file below `hashedAssetsPrefix` answers `no-store`. An app's own 404 keeps its
+policy: dispatch tells it from a miss by the SDK's mark on a worker-first path, and elsewhere by a
+`Cache-Control` other than the asset layer's default. A failed edge cache lookup counts as a miss.
 
 Not cached:
 
