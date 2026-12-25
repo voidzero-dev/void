@@ -17,6 +17,12 @@ describe('manifest version', () => {
       `This Void platform does not support deploy manifest version ${newer}. Ask its administrator to upgrade the platform runtime with \`void platform upgrade\`.`,
     );
   });
+  // Versions ship out of order when the changes that need them do.
+  it.each([17, 18])('asks for a platform upgrade for version %i, which it skipped', (version) => {
+    expect(validateManifestShape({ version, bindings: {} })).toBe(
+      `This Void platform does not support deploy manifest version ${version}. Ask its administrator to upgrade the platform runtime with \`void platform upgrade\`.`,
+    );
+  });
   it('reports a newer version before any field that depends on the version', () => {
     expect(
       validateManifestShape({

@@ -61,12 +61,13 @@ export function isSupportedManifestVersion(version: unknown): version is number 
 }
 
 /**
- * The error for a version this platform does not support. A newer version
- * comes from a client ahead of the platform, so the message asks for a
- * platform upgrade; anything else comes from an outdated client.
+ * The error for a version this platform does not support. A version above the
+ * lowest, including one skipped in the list, comes from a client ahead of the
+ * platform, so the message asks for a platform upgrade; anything else comes
+ * from an outdated client.
  */
 export function unsupportedManifestVersionMessage(version: unknown): string {
-  if (typeof version === 'number' && version > Math.max(...SUPPORTED_MANIFEST_VERSIONS)) {
+  if (Number.isInteger(version) && Number(version) > Math.min(...SUPPORTED_MANIFEST_VERSIONS)) {
     return `This Void platform does not support deploy manifest version ${version}. Ask its administrator to upgrade the platform runtime with \`void platform upgrade\`.`;
   }
   return 'Unsupported deploy manifest version. Please update void.';
