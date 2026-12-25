@@ -1,0 +1,184 @@
+import { readdirSync, statSync } from 'node:fs';
+import {
+  decodeFilePath,
+  findDeployFile,
+  matchSegmentPattern,
+  resolveDeployFiles,
+} from '@void/edge';
+import type { HeaderRule } from '@void/edge';
+import { join } from 'pathslash';
+import type { AppFileList } from './runtime/routing/files.ts';
+import { parseRouteSegment } from './shared/route-segment.ts';
+
+/** The module that holds the app's file list. The route table imports it. */
+export const FILE_LIST_MODULE = 'virtual:void-files';
+/** Its file in the server output. The build writes it again once the client output is complete. */
+export const FILE_LIST_OUTPUT = 'void-files.js';
+
+/** A file as the build found it. `source` is where the app's author can find it. */
+export type AppFile = Readonly<{ path: string; source: string; fingerprinted: boolean }>;
+
+/** A route or page, as far as it matters for the files beside it. */
+export type FileOwner = Readonly<{
+  pattern: string;
+  source: string;
+  /** Whether it answers `GET`, as a file does. */
+  answersGet: boolean;
+  /** The source of a check that runs before it and doesn't cover files. */
+  guard?: string | undefined;
+}>;
+
+/** Every file under `dir`, following links as Vite does when it copies the folder. */
+export function listPublicFiles(dir: string, prefix = '/'): Array<string> {
+  return readdirSync(join(dir, prefix)).flatMap((name) => {
+    const path = prefix + name;
+    const entry = statSync(join(dir, path), { throwIfNoEntry: false });
+    return entry?.isDirectory() ? listPublicFiles(dir, `${path}/`) : entry?.isFile() ? [path] : [];
+  });
+}
+
+/** The folders with fingerprinted files, without those inside another one. The root isn't one. */
+export function fingerprintedFolders(files: Iterable<AppFile>): Array<string> {
+  const folders = new Set<string>();
+  for (const { path, fingerprinted } of files) {
+    if (fingerprinted) {
+      folders.add(path.slice(0, path.lastIndexOf('/') + 1));
+    }
+  }
+  folders.delete('/');
+  return [...folders]
+    .filter((folder) => ![...folders].some((other) => other !== folder && folder.startsWith(other)))
+    .sort();
+}
+
+export function createAppFileList(options: {
+  files: ReadonlyArray<AppFile>;
+  folders: ReadonlyArray<string>;
+  owners: ReadonlyArray<FileOwner>;
+  headerRules: ReadonlyArray<HeaderRule>;
+  /** Paths that lose the year-long default of a fingerprinted file. */
+  revalidated: (path: string) => boolean;
+  /** Leave out the fingerprinted files in `folders`, whose policy is always the default. */
+  omitFingerprinted: boolean;
+  hidden?: ReadonlyArray<string>;
+}): AppFileList {
+  const { folders, omitFingerprinted, hidden, revalidated } = options;
+  const files = options.files
+    .map(({ path, fingerprinted }) => ({
+      path,
+      fingerprinted: fingerprinted && !revalidated(path),
+    }))
+    .filter(
+      ({ path, fingerprinted }) =>
+        !(omitFingerprinted && fingerprinted && folders.some((folder) => path.startsWith(folder))),
+    )
+    .sort((a, b) => (a.path < b.path ? -1 : 1));
+  return {
+    ...resolveDeployFiles(files, options.headerRules),
+    folders: Object.fromEntries(
+      folders.map((folder) => [
+        folder,
+        options.owners
+          .map(({ pattern }) => pattern)
+          .filter((pattern) => pattern.startsWith(folder)),
+      ]),
+    ),
+    ...(hidden?.length && { hidden }),
+  };
+}
+
+export function renderFileListModule(list: AppFileList): string {
+  // Parsing a string is faster than evaluating a literal of this size, and no bundler inlines it.
+  return `export const files = JSON.parse(${JSON.stringify(JSON.stringify(list))});\n`;
+}
+
+const isStatic = (pattern: string): boolean =>
+  pattern
+    .split('/')
+    .every((segment) => !segment.includes('*') && parseRouteSegment(segment).kind === 'static');
+
+const withoutTrailingSlash = (path: string): string =>
+  path === '/' ? path : path.replace(/\/$/, '');
+
+/** The most conflicts one error shows. */
+const SHOWN_CONFLICTS = 5;
+
+/** Finds the file that a path leads to, and the path it answers at. */
+function createFileLocator(files: ReadonlyArray<AppFile>) {
+  const positions = Object.fromEntries(files.map(({ path }, index) => [path, index]));
+  const locate = (pathname: string): { path: string; file: AppFile } | undefined => {
+    const match = findDeployFile(positions, pathname);
+    return match && 'redirect' in match
+      ? locate(match.redirect)
+      : match && { path: decodeFilePath(pathname), file: files[positions[match.name]] };
+  };
+  return locate;
+}
+
+/** Why a file and a route or page can't both be deployed: files answer first, so one never would. */
+export function findPathConflict(
+  files: ReadonlyArray<AppFile>,
+  owners: ReadonlyArray<FileOwner>,
+): string | undefined {
+  const locate = createFileLocator(files);
+  const conflicts = owners
+    .filter(({ pattern }) => isStatic(pattern))
+    .flatMap(({ pattern, source }) => {
+      const path = withoutTrailingSlash(pattern);
+      const located = locate(encodeURI(path));
+      return located
+        ? [[`${path} has two answers:`, located.file.source, source].join('\n  ')]
+        : [];
+    });
+  if (conflicts.length === 0) {
+    return undefined;
+  }
+  const more = conflicts.length - SHOWN_CONFLICTS;
+  return [
+    ...conflicts.slice(0, SHOWN_CONFLICTS),
+    ...(more > 0 ? [`${more} more paths have two answers.`] : []),
+    'Files now answer before routes and pages. Remove or rename one of them.',
+  ].join('\n\n');
+}
+
+/**
+ * Why a file in `public/` can't be deployed beside a route or page with a parameter: it would answer
+ * without the check that runs before that route or page.
+ */
+export function findSkippedCheck(
+  files: ReadonlyArray<AppFile>,
+  owners: ReadonlyArray<FileOwner>,
+): string | undefined {
+  const locate = createFileLocator(files);
+  const skipped = new Map<FileOwner, Array<AppFile>>();
+  if (owners.some(({ guard }) => guard !== undefined)) {
+    for (const file of files) {
+      const own = locate(file.path.split('/').map(encodeURIComponent).join('/'))?.path;
+      // The route or page that answers today, at the file's name or where it redirects.
+      const owner = [file.path, own ?? file.path]
+        .map((path) =>
+          owners.find(
+            ({ answersGet, pattern }) => answersGet && matchSegmentPattern(pattern, path),
+          ),
+        )
+        .find((candidate) => candidate?.guard !== undefined);
+      if (owner) {
+        skipped.set(owner, [...(skipped.get(owner) ?? []), file]);
+      }
+    }
+  }
+  const [first] = skipped;
+  if (!first) {
+    return undefined;
+  }
+  const [{ guard, pattern }, [file, ...others]] = first;
+  const segments = pattern.split('/');
+  const parameter = segments.findIndex((segment) => !isStatic(segment));
+  const subtree = `${segments.slice(0, parameter).join('/')}/**`;
+  const rest = others.length > 0 ? ` and ${others.length} more` : '';
+  return `${file.source}${rest} would skip the sign-in check in ${guard}
+
+Files now answer before routes and pages. Move the check to middleware/:
+  export const paths = ['${subtree}']
+or move the file out of public/.`;
+}

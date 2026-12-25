@@ -1,11 +1,7 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import type { ClientManifest } from '@void/edge';
 import type { Rolldown } from 'vite';
 import { describe, expect, it } from 'vite-plus/test';
-import { mergeRoutingRules } from '../../src/cli/headers.ts';
-import { stampClientAssetCachePolicy } from '../../src/client-asset-manifest.ts';
+import { markFingerprintedFiles } from '../../src/client-asset-manifest.ts';
 
 const MANIFEST = '.vite/manifest.json';
 
@@ -44,10 +40,10 @@ function fakeBundle(manifestSource?: string): Rolldown.OutputBundle {
   };
 }
 
-describe('stampClientAssetCachePolicy', () => {
+describe('markFingerprintedFiles', () => {
   it('returns one record for each stamped path', () => {
     const bundle = fakeBundle();
-    const files = stampClientAssetCachePolicy(bundle, MANIFEST, ['/assets/covered-*']);
+    const files = markFingerprintedFiles(bundle, MANIFEST);
     const manifest = JSON.parse(
       String((bundle[MANIFEST] as Rolldown.OutputAsset).source),
     ) as ClientManifest;
@@ -55,6 +51,7 @@ describe('stampClientAssetCachePolicy', () => {
       { file: 'assets/main-abcdefgh.js', chunk: true },
       { file: 'assets/main-12345678.css', chunk: false },
       { file: 'assets/local-12345678.woff2', chunk: false },
+      { file: 'assets/covered-abcdefgh.js', chunk: true },
       { file: 'assets/my file-abcdefgh.png', chunk: false },
     ]);
     expect(Object.values(manifest).flatMap((entry) => entry.immutableFiles ?? [])).toEqual(
@@ -62,38 +59,10 @@ describe('stampClientAssetCachePolicy', () => {
     );
   });
 
-  const DEFAULT = '  Cache-Control: immutable,max-age=31536000, Public';
-  const OTHER = '  Cache-Control: no-cache';
-  it.each<[string, Array<string>, boolean]>([
-    ['the default', ['/assets/*', DEFAULT], true],
-    ['the default for one host', ['https://app.test/assets/*', DEFAULT], true],
-    ['another file type', ['/*.html', OTHER], true],
-    ['another policy', ['/*', OTHER], false],
-    ['another policy, then the default', ['/*', OTHER, '/assets/*', DEFAULT], false],
-    ['the default, then another policy', ['/*', DEFAULT, '/assets/*', OTHER], false],
-    ['another policy for one host', ['https://app.test/assets/*', OTHER], false],
-    ['another policy for a :name, as a Worker reads it', ['/assets/:file', OTHER], false],
-    ['an encoded name', ['/assets/my%20file-*', OTHER], false],
-    ['a decoded name, as a Worker reads it', ['/assets/my file-*', OTHER], false],
-    ['part of the encoded name, as the router reads it', ['/*my%2*', OTHER], false],
-    ['no policy', ['/assets/*', '  ! Cache-Control'], false],
-    ['no policy, after a tab', ['/assets/*', '\t!\tCache-Control'], false],
-  ])('keeps a file immutable only if every rule says so: %s', async (_name, lines, immutable) => {
-    const dir = await mkdtemp(join(tmpdir(), 'void-header-rules-'));
-    try {
-      await writeFile(join(dir, '_headers'), lines.join('\n'));
-      const { cacheControlPatterns } = mergeRoutingRules({ dir, routing: undefined });
-      const files = stampClientAssetCachePolicy(fakeBundle(), MANIFEST, cacheControlPatterns);
-      expect(files.some(({ file }) => file.startsWith('assets/my file-'))).toBe(immutable);
-    } finally {
-      await rm(dir, { recursive: true, force: true });
-    }
-  });
-
   it('returns no files without a manifest', () => {
     const bundle = fakeBundle();
     delete bundle[MANIFEST];
-    expect(stampClientAssetCachePolicy(bundle, MANIFEST)).toEqual([]);
+    expect(markFingerprintedFiles(bundle, MANIFEST)).toEqual([]);
   });
 
   it('preserves Vite fields when stamping a UTF-8 manifest asset', () => {
@@ -104,7 +73,7 @@ describe('stampClientAssetCachePolicy', () => {
     }
     asset.source = new TextEncoder().encode(asset.source);
 
-    stampClientAssetCachePolicy(bundle, MANIFEST);
+    markFingerprintedFiles(bundle, MANIFEST);
 
     expect(JSON.parse(String(asset.source))['main.js']).toMatchObject({
       file: 'assets/main-abcdefgh.js',
@@ -118,7 +87,7 @@ describe('stampClientAssetCachePolicy', () => {
     const source = JSON.stringify({ page: { file: 'page.js', css: [123] } });
     const bundle = fakeBundle(source);
 
-    expect(() => stampClientAssetCachePolicy(bundle, MANIFEST)).toThrow(
+    expect(() => markFingerprintedFiles(bundle, MANIFEST)).toThrow(
       'Invalid Vite client manifest in .vite/manifest.json',
     );
     expect(bundle[MANIFEST]).toHaveProperty('source', source);

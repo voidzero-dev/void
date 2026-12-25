@@ -422,7 +422,6 @@ describe('generated serveWithAssets — routing.notFound end to end', () => {
     const policy = resolveAssetRoutingPolicy(inputs);
     const handling = policy.assetConfig.not_found_handling;
     const serveWithAssets = createAssetFallback({
-      assetsDir: 'assets',
       serveSpaFallback: policy.workerSpaFallback,
       notFound: handling,
     });

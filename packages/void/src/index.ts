@@ -1375,7 +1375,7 @@ export function voidPlugin(options?: {
     ...cloudflare({
       ...cloudflareOptions,
       sandboxClassName: sandboxConfig?.className,
-      finalizeAssets(clientDir, environment, assets) {
+      finalizeAssets(clientDir, environment, assets, workerDirs) {
         // Vite can create a separate plugin instance for each environment. Use
         // the client instance that recorded this build's immutable asset files.
         if (!environment) {
@@ -1384,6 +1384,7 @@ export function voidPlugin(options?: {
         const clientRoutes = environment.config.plugins.find(
           (plugin) => plugin.name === routes.name,
         ) as typeof routes | undefined;
+        clientRoutes?.api.finalizeFileList(clientDir, workerDirs);
         clientRoutes?.api.finalizeCloudflareAssets(
           clientDir,
           environment.config.build.assetsDir,

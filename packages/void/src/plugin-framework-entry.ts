@@ -249,7 +249,7 @@ export default {
   ...original,
 ${fetchMethod}
 };
-${isBuild && assetFallback ? `${compileAssetFallbackHelper(assetsDir, false, notFound)}\n` : ''}`;
+${isBuild && assetFallback ? `${compileAssetFallbackHelper(false, notFound)}\n` : ''}`;
   writeFileIfChanged(wrapperPath, body);
   return wrapperPath;
 }

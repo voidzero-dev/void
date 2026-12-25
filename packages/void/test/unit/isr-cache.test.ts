@@ -32,6 +32,9 @@ import { createCspApp } from '../fixtures/csp-page-app.ts';
 
 // Collapsed self-host deployment id (baked as a compile-time literal on the real
 // worker). Every key in this suite is scoped by the shared v3 protocol.
+/** An app without files. */
+const NO_FILES = { answers: () => false };
+
 const DPL = '11111111-1111-4111-8111-111111111111';
 const HOST = 'app.void.app';
 // A fixed, realistic epoch so `Date.now()` (faked) is deterministic.
@@ -1261,7 +1264,7 @@ describe('handleIsr', () => {
       const app = new Hono();
       const routing = createRoutingRuntime(app, { nodeTarget: true });
       app.use(routing.contextMiddleware);
-      app.use(createPageRouteMarker(matchedRoutes, { notFoundPage: false }));
+      app.use(createPageRouteMarker(matchedRoutes, { files: NO_FILES, notFoundPage: false }));
       app.use(async (c, next) => {
         read(c);
         await next();

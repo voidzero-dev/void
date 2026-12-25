@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer, normalizePath } from 'vite';
-import type { ConfigEnv, ResolvedConfig, RunnableDevEnvironment, UserConfig } from 'vite';
+import type { ConfigEnv, Plugin, ResolvedConfig, RunnableDevEnvironment, UserConfig } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { pathExists } from '../../../../test/path-exists.ts';
 import { analyzeApplicationSync } from '../../src/application-analysis.ts';
@@ -62,6 +62,12 @@ function resolveConfig(
     mode: command === 'build' ? 'production' : 'development',
     plugins,
   } as unknown as ResolvedConfig);
+}
+
+/** The `load` hook in a build, as a Worker environment calls it. */
+function loadHook(plugin: Plugin): (id: string) => Promise<string> {
+  const context = { environment: { name: 'void_worker' } };
+  return getHookHandler(plugin.load as (id: string) => Promise<string>).bind(context as never);
 }
 
 async function runBuildStart(plugin: RoutingPlugin, warn = vi.fn()): Promise<void> {
@@ -161,7 +167,7 @@ describe('routingPlugin', () => {
       runConfig(plugin, { command: 'build', mode: 'production' });
       resolveConfig(plugin, 'build');
       await runBuildStart(plugin);
-      return getHookHandler(plugin.load as (id: string) => Promise<string>)('virtual:void-routes');
+      return loadHook(plugin)('virtual:void-routes');
     };
 
     expect(await routes()).toContain('routes/first.ts');
@@ -285,7 +291,7 @@ describe('routingPlugin', () => {
     const entry = await readFile(join(root, '.void', 'entry.ts'), 'utf8');
     expect(entry).toContain('app, assets: serveWithAssets');
     expect(entry).toContain(
-      'const serveWithAssets = __createAssetFallback({"assetsDir":"assets","serveSpaFallback":true,"notFound":"none"});',
+      'const serveWithAssets = __createAssetFallback({"serveSpaFallback":true,"notFound":"none"});',
     );
   });
 
@@ -301,7 +307,7 @@ describe('routingPlugin', () => {
     await runBuildStart(plugin);
 
     expect(await readFile(join(root, '.void', 'entry.ts'), 'utf8')).toContain(
-      'const serveWithAssets = __createAssetFallback({"assetsDir":"assets","serveSpaFallback":true,"notFound":"none"});',
+      'const serveWithAssets = __createAssetFallback({"serveSpaFallback":true,"notFound":"none"});',
     );
 
     const { emit } = await startDevServer(plugin);
@@ -326,7 +332,7 @@ describe('routingPlugin', () => {
 
     const entry = await readFile(join(root, '.void', 'entry.ts'), 'utf8');
     expect(entry).toContain(
-      'const serveWithAssets = __createAssetFallback({"assetsDir":"assets","serveSpaFallback":false,"notFound":"single-page-application"});',
+      'const serveWithAssets = __createAssetFallback({"serveSpaFallback":false,"notFound":"single-page-application"});',
     );
   });
 
@@ -475,7 +481,7 @@ describe('routingPlugin', () => {
     delete process.env.VOID_DEPLOY_PROJECT_ID;
     try {
       const plugin = createRoutingPlugin(root, { isAuthEnabled: () => false });
-      const load = getHookHandler(plugin.load) as (id: string) => Promise<string | undefined>;
+      const load = loadHook(plugin);
 
       runConfig(plugin, { command: 'build', mode: 'production' });
       resolveConfig(plugin, 'build');
@@ -502,7 +508,7 @@ describe('routingPlugin', () => {
       this: { environment?: { name?: string } },
       id: string,
     ) => string | undefined;
-    const load = getHookHandler(plugin.load) as (id: string) => Promise<string | undefined>;
+    const load = loadHook(plugin);
 
     resolveConfig(plugin, 'serve');
 
@@ -997,7 +1003,7 @@ describe('routingPlugin', () => {
     await writeFile(routePath, 'export const GET = () => new Response("updated");');
     await emit('change', routePath);
 
-    const load = getHookHandler(plugin.load) as (id: string) => Promise<string>;
+    const load = loadHook(plugin);
     expect(await load('virtual:void-routes')).toContain(expected);
     expect(invalidated).toEqual(['virtual:void-routes']);
     await emit('change', routePath);
@@ -1257,7 +1263,7 @@ describe('routingPlugin', () => {
       );
 
       const plugin = createRoutingPlugin(root, { isAuthEnabled: () => false });
-      const load = getHookHandler(plugin.load) as (id: string) => Promise<string | undefined>;
+      const load = loadHook(plugin);
 
       runConfig(plugin, {
         command,
@@ -1354,7 +1360,7 @@ describe('routingPlugin', () => {
       const entry = await readFile(join(root, '.void', 'entry.ts'), 'utf8');
       expect(entry.includes('alwaysUseHttps: true')).toBe(emitted);
       // The app itself never redirects, so in-process `fetch` stays on HTTP.
-      const load = getHookHandler(plugin.load) as (id: string) => Promise<string | undefined>;
+      const load = loadHook(plugin);
       expect(await load('virtual:void-routes')).not.toContain('alwaysUseHttps');
     } finally {
       vi.unstubAllEnvs();
@@ -1404,7 +1410,7 @@ describe('routingPlugin', () => {
       resolveConfig(plugin, command);
       await runBuildStart(plugin);
 
-      const load = getHookHandler(plugin.load) as (id: string) => Promise<string | undefined>;
+      const load = loadHook(plugin);
       const routes = await load('virtual:void-routes');
       expect(routes?.includes('createBindingHandler')).toBe(emitted);
       expect(routes?.includes('return __voidHandleBindingCall(request);')).toBe(emitted);

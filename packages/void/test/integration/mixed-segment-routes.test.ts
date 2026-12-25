@@ -59,7 +59,6 @@ beforeAll(async () => {
         homeDir: tmpdir(),
         reactRefresh: false,
         auth: null,
-        assetsDir: 'static',
       },
       {
         pagesDir: join(directory, 'pages'),

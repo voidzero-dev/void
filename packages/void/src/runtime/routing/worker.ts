@@ -1,18 +1,12 @@
-import {
-  ACCESS_IDENTITY_BINDING,
-  redirectToHttps,
-  safeDecodePathname,
-  VoidHeader,
-} from '@void/edge';
+import { ACCESS_IDENTITY_BINDING, redirectToHttps, VoidHeader } from '@void/edge';
 import type { ExecutionContext } from 'hono';
 import { getPath } from 'hono/utils/url';
 import type { AppCallEntry, DevAppCallEntry } from '../app-call/entry.ts';
 import type { AppCallScope } from '../app-call/state.ts';
 import type { AssetBinding } from '../env/bindings.ts';
 import type { WaitUntilHost } from '../request-scope.ts';
-import { createManifestLoader } from './assets.ts';
-import type { ManifestLoader } from './assets.ts';
-import { isBuildFile } from './build-file.ts';
+import { missingFiles } from './files.ts';
+import type { AppFiles } from './files.ts';
 import { isVoidInternalPath } from './internal-path.ts';
 import { withPrerender } from './prerender-context.ts';
 import {
@@ -29,107 +23,9 @@ export const intentionalNotFoundRequests: WeakSet<Request> = new WeakSet();
 export type { AssetBinding } from '../env/bindings.ts';
 export type RuntimeEnvironment = Record<string, unknown> & { ASSETS?: AssetBinding };
 export type AssetFallbackOptions = {
-  assetsDir?: string;
   serveSpaFallback?: boolean;
   notFound?: 'none' | '404-page' | 'single-page-application';
 };
-interface AssetContentTypes {
-  readonly [extension: string]: string | undefined;
-}
-
-const ASSET_CONTENT_TYPES: AssetContentTypes = {
-  '.avif': 'image/avif',
-  '.css': 'text/css; charset=utf-8',
-  '.gif': 'image/gif',
-  '.html': 'text/html; charset=utf-8',
-  '.ico': 'image/x-icon',
-  '.jpeg': 'image/jpeg',
-  '.jpg': 'image/jpeg',
-  '.js': 'text/javascript; charset=utf-8',
-  '.json': 'application/json',
-  '.mjs': 'text/javascript; charset=utf-8',
-  '.png': 'image/png',
-  '.svg': 'image/svg+xml',
-  '.txt': 'text/plain; charset=utf-8',
-  '.wasm': 'application/wasm',
-  '.webp': 'image/webp',
-  '.woff': 'font/woff',
-  '.woff2': 'font/woff2',
-};
-
-/** Apply native static policy before application middleware adds authored headers. */
-export function applyAssetCachePolicy(
-  request: Request,
-  asset: Response,
-  assetsDir = 'assets',
-  fingerprinted = false,
-): Response {
-  if (!['GET', 'HEAD'].includes(request.method) || ![200, 206, 304].includes(asset.status)) {
-    return asset;
-  }
-  const pathname = new URL(request.url).pathname;
-  const filename = pathname.slice(pathname.lastIndexOf('/') + 1);
-  const extension = filename.slice(filename.lastIndexOf('.')).toLowerCase();
-  const headers = new Headers(asset.headers);
-  if (!headers.has('Content-Type') && ASSET_CONTENT_TYPES[extension]) {
-    headers.set('Content-Type', ASSET_CONTENT_TYPES[extension]);
-  }
-  const policy = headers.get('Cache-Control');
-  const directives = (policy ?? '')
-    .toLowerCase()
-    .split(',')
-    .map((part) => part.trim())
-    .sort();
-  const providerDefault = directives.join(',') === 'max-age=0,must-revalidate,public';
-  const hashed =
-    fingerprinted &&
-    pathname.startsWith('/' + assetsDir.replaceAll(/^\/+|\/+$/g, '') + '/') &&
-    extension !== '.html' &&
-    !(headers.get('Content-Type') ?? '').toLowerCase().includes('text/html');
-  if (!headers.has('Set-Cookie') && hashed && (!policy || providerDefault)) {
-    headers.set('Cache-Control', 'public, max-age=31536000, immutable');
-  } else if (!policy) {
-    headers.set('Cache-Control', 'no-store');
-  }
-  // Cache API and fetch responses can have immutable headers. Preserve the
-  // original response and change only this application-owned wrapper.
-  return new Response(asset.body, { status: asset.status, statusText: asset.statusText, headers });
-}
-
-/** Public filenames are never evidence of a content fingerprint. */
-export function createAssetCachePolicy(
-  assetsDir?: string,
-  loadManifest: ManifestLoader = createManifestLoader(),
-): (request: Request, env: RuntimeEnvironment, asset: Response) => Promise<Response> {
-  let files: Set<string> | undefined;
-  return async (request, env, asset) => {
-    const path = new URL(request.url).pathname;
-    if (
-      !['GET', 'HEAD'].includes(request.method) ||
-      ![200, 206, 304].includes(asset.status) ||
-      !path.startsWith('/' + (assetsDir ?? 'assets').replaceAll(/^\/+|\/+$/g, '') + '/')
-    ) {
-      return applyAssetCachePolicy(request, asset, assetsDir);
-    }
-    if (!files) {
-      // Keep the lookup scoped to this request. A miss uses the conservative policy
-      // until a request successfully loads the manifest.
-      const manifest = await loadManifest(request, env).catch(() => null);
-      if (manifest) {
-        files ??= new Set(
-          Object.values(manifest).flatMap((entry) =>
-            Array.isArray(entry?.immutableFiles) ? entry.immutableFiles : [],
-          ),
-        );
-      }
-    }
-    const encoded = path.includes('%');
-    const decodedPath = encoded ? safeDecodePathname(path) : path;
-    const fingerprinted = (!encoded || decodedPath !== path) && files?.has(decodedPath.slice(1));
-    return applyAssetCachePolicy(request, asset, assetsDir, fingerprinted);
-  };
-}
-
 /**
  * Fetch the static file for a request from the `ASSETS` binding. An upgrade request gets a 404
  * without reaching the binding: no file can accept it, and in `vite dev` the binding is a Node
@@ -169,8 +65,8 @@ function replaceNotFound(notFound: Response, page: Response): Response {
 }
 
 /**
- * Look for a static file when the app has answered 404. The file can have another path than the asked
- * one. `runApp` runs the app, without this lookup, so that middleware for the file's path decides too.
+ * Look for a static file when the app has answered 404: a framework's app doesn't look for its files
+ * itself, and a Void app's list has only what the build wrote. The file can have another path than the asked one. `runApp` runs the app, without this lookup, so that middleware for the file's path decides too.
  */
 export function createAssetFallback(
   options: AssetFallbackOptions = {},
@@ -180,11 +76,11 @@ export function createAssetFallback(
   response: Response,
   runApp?: (request: Request) => Response | Promise<Response>,
 ) => Promise<Response> {
-  const cachePolicy = createAssetCachePolicy(options.assetsDir);
   return async (request, env, response, runApp) => {
     if (
       response.status !== 404 ||
       intentionalNotFoundRequests.has(request) ||
+      missingFiles.has(request) ||
       !env.ASSETS ||
       (request.method !== 'GET' && request.method !== 'HEAD')
     ) {
@@ -221,7 +117,7 @@ export function createAssetFallback(
       }
     }
     if (asset.status !== 404) {
-      return cachePolicy(request, env, asset);
+      return asset;
     }
     const accept = request.headers.get('accept') ?? '';
     if (options.serveSpaFallback && accept.includes('text/html')) {
@@ -311,8 +207,8 @@ export type WorkerFetchOptions = {
     ctx: ExecutionContext,
   ) => Promise<Response>;
   isr?: {
-    /** The assets folder, for `isBuildFile`. Its files have their own cache policy. */
-    assetsPath?: string;
+    /** Files have their own cache policy, so a page's never stores one. */
+    files: Pick<AppFiles, 'answers'>;
     /** The Worker version id on a native deploy, else the build's id. */
     deploymentId: (env: RuntimeEnvironment) => string;
     handle: (
@@ -424,7 +320,7 @@ export function createWorkerFetch(
           if (
             options.isr &&
             env.ISR_CACHE &&
-            !isBuildFile(request.method, getPath(request), options.isr.assetsPath) &&
+            !options.isr.files.answers(request) &&
             request.headers.get('upgrade')?.toLowerCase() !== 'websocket'
           ) {
             const cached = await options.isr.handle(request, env, ctx, render);

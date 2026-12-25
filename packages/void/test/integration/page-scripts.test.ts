@@ -51,10 +51,10 @@ export const action = (c) => c.json({ acted: true });
   // Reports each read of the video by the Node dev server.
   'report-reads.mjs': `import fs from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
-const { readFile } = fs;
-fs.readFile = (file, ...options) => {
+const { open } = fs;
+fs.open = (file, ...options) => {
   if (String(file).endsWith('clip.mp4')) console.log('READ clip.mp4');
-  return readFile(file, ...options);
+  return open(file, ...options);
 };
 syncBuiltinESMExports();
 `,
@@ -76,7 +76,6 @@ export default defineMiddleware(async (c, next) => {
 const targets = ['cloudflare', 'platform', 'node'] as const;
 
 describe.each(targets)('scripts beside catch-all pages on %s', (target) => {
-  // The Node server answers `/assets/*` itself. Another folder goes through the router.
   const build = {
     cloudflare: `environments: { client: { build: { assetsDir: 'bundles/js' } } }`,
     platform: `build: {}`,
@@ -320,7 +319,6 @@ export default defineConfig({
       for (const [path, label] of [
         ['docs/v1.2', 'Docs'],
         ['missing.txt', 'Root'],
-        ['robots.txt', 'Root'],
         ['src/step.js', 'Root'],
       ]) {
         const response = await fetch(`${base}/${path}`);

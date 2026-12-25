@@ -1,9 +1,7 @@
-import { win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { compilePattern as sharedCompilePattern, matchPatternCaptures } from '@void/edge';
 import { Hono } from 'hono';
-import { serveStatic } from 'hono/serve-static';
-import { normalizePath, parseSync } from 'vite';
+import { parseSync } from 'vite';
 import { describe, expect, it } from 'vite-plus/test';
 import {
   compileRouteTable,
@@ -23,14 +21,15 @@ import {
   createPagesFallback,
   createPageGetHandler,
   createPageMutationHandler,
-  createAssetFallback,
   createClientAssetTags,
   createManifestLoader,
   createSsrFallback,
   createAssetNotFound,
-  serveNodeRequest,
+  createAppFiles,
+  createFileServer,
 } from '../../src/runtime/routing/index.ts';
 import type { RoutingContext, RoutingRuntime } from '../../src/runtime/routing/index.ts';
+import { readNodeFileList } from '../../src/runtime/routing/node-files.ts';
 
 const testOptions = {
   runtimeEnvPath: '/resolved/void/runtime/env/runtime.mjs',
@@ -250,7 +249,8 @@ function evalCompiledApp(code: string): Hono {
     .replaceAll(/^const\s+withRuntimeEnv\s+=.*$/gm, '')
     .replaceAll(/^export\s+default\s+app;?\s*$/gm, '')
     .replaceAll(/^export\s+(const|async\s+function|function)\s+/gm, '$1 ')
-    .replaceAll(namedExportStatement, '');
+    .replaceAll(namedExportStatement, '')
+    .replaceAll('import.meta.url ? import.meta.voidClientDirectory : null', 'null');
 
   const factory = new Function(
     'Hono',
@@ -266,6 +266,10 @@ function evalCompiledApp(code: string): Hono {
     '__createManifestLoader',
     '__createSsrFallback',
     '__createAssetNotFound',
+    '__createAppFiles',
+    '__createFileServer',
+    '__readNodeFileList',
+    '__fileList',
     ['const withRuntimeEnv = (_e, fn) => fn();', stripped, 'return app;'].join('\n'),
   ) as (...imports: Array<unknown>) => Hono;
   // eslint-disable-next-line @typescript-eslint/no-require-imports -- vitest runs in node; node:async_hooks is built-in.
@@ -284,6 +288,10 @@ function evalCompiledApp(code: string): Hono {
     createManifestLoader,
     createSsrFallback,
     createAssetNotFound,
+    createAppFiles,
+    createFileServer,
+    readNodeFileList,
+    { policies: [], files: {}, folders: {} },
   );
 }
 
@@ -1076,7 +1084,6 @@ describe('compileWorkerEntry', () => {
   it('re-exports the live Durable Object class when enabled', () => {
     const code = compileWorkerEntry({
       hasQueues: false,
-      assetsDir: 'assets',
       webSocketClasses: [],
       runtimeEnvPath: 'void/_env',
       sandbox: false,
@@ -1092,7 +1099,6 @@ describe('compileWorkerEntry', () => {
   it('re-exports the configured live Durable Object class', () => {
     const code = compileWorkerEntry({
       hasQueues: false,
-      assetsDir: 'assets',
       webSocketClasses: [],
       runtimeEnvPath: 'void/_env',
       sandbox: false,
@@ -1112,7 +1118,6 @@ describe('compileWorkerEntry', () => {
   it('turns on live dev error messages in the dev entry and the stream id check in builds', () => {
     const options = {
       hasQueues: false,
-      assetsDir: 'assets',
       webSocketClasses: [],
       runtimeEnvPath: 'void/_env',
       sandbox: false,
@@ -1141,7 +1146,6 @@ describe('compileWorkerEntry', () => {
   it('re-exports the VoidPlatformSandbox Durable Object class when enabled', () => {
     const code = compileWorkerEntry({
       hasQueues: false,
-      assetsDir: 'assets',
       webSocketClasses: [],
       runtimeEnvPath: 'void/_env',
       sandbox: true,
@@ -1159,7 +1163,6 @@ describe('compileWorkerEntry', () => {
   it('exports the configured Sandbox Durable Object subclass via VoidPlatformSandbox', () => {
     const code = compileWorkerEntry({
       hasQueues: false,
-      assetsDir: 'assets',
       webSocketClasses: [],
       runtimeEnvPath: 'void/_env',
       sandbox: {
@@ -1180,7 +1183,6 @@ describe('compileWorkerEntry', () => {
   it('uses the resolved sandbox runtime path when one is provided', () => {
     const code = compileWorkerEntry({
       hasQueues: false,
-      assetsDir: 'assets',
       webSocketClasses: [],
       runtimeEnvPath: 'void/_env',
       sandbox: {
@@ -1221,38 +1223,6 @@ describe('compileWorkerEntry', () => {
     expect(code).not.toContain('queue');
   });
 
-  it('sets missing asset MIME types while preserving binding headers', async () => {
-    const serveWithAssets = createAssetFallback();
-
-    for (const [path, expected] of [
-      ['/assets/app.js', 'text/javascript; charset=utf-8'],
-      ['/assets/app.css', 'text/css; charset=utf-8'],
-      ['/assets/logo.webp', 'image/webp'],
-      ['/assets/font.woff2', 'font/woff2'],
-      ['/assets/unknown.xyz', null],
-    ] as const) {
-      const response = await serveWithAssets(
-        new Request(`https://app.test${path}`),
-        { ASSETS: { fetch: async () => new Response(new Uint8Array([1])) } },
-        new Response('not found', { status: 404 }),
-      );
-      expect(response.headers.get('Content-Type')).toBe(expected);
-    }
-
-    const originalType = 'application/javascript';
-    const response = await serveWithAssets(
-      new Request('https://app.test/assets/app.js'),
-      {
-        ASSETS: {
-          fetch: async () =>
-            new Response(new Uint8Array([1]), { headers: { 'Content-Type': originalType } }),
-        },
-      },
-      new Response('not found', { status: 404 }),
-    );
-    expect(response.headers.get('Content-Type')).toBe(originalType);
-  });
-
   it('serveWithAssets does not include the SPA shell fallback by default', () => {
     const code = compileWorkerEntry();
 
@@ -1265,7 +1235,6 @@ describe('compileWorkerEntry', () => {
   it('serveWithAssets keeps the worker response for not_found_handling: none', () => {
     const code = compileWorkerEntry({
       hasQueues: false,
-      assetsDir: 'assets',
       webSocketClasses: [],
       runtimeEnvPath: 'void/_env',
       sandbox: false,
@@ -1297,7 +1266,6 @@ describe('compileWorkerEntry', () => {
         bindingNames: { d1: 'myapp_db', kv: 'myapp_kv', r2: 'myapp_storage' },
         remotePath: '/resolved/remote.mjs',
       },
-      assetsDir: 'assets',
       webSocketClasses: [],
       runtimeEnvPath: '/resolved/env.mjs',
     });
@@ -1309,75 +1277,20 @@ describe('compileWorkerEntry', () => {
 });
 
 describe('compileNodeApp', () => {
-  it.each(['node', 'bun', 'deno'] as const)(
-    'distinguishes files from directory indexes on Windows for %s',
-    async (target) => {
-      const files = new Map([
-        [String.raw`C:\client\index.html`, 'home'],
-        [String.raw`C:\client\about\index.html`, 'about'],
-        [String.raw`C:\client\terms.html`, 'terms'],
-        [String.raw`C:\client\LICENSE`, 'license'],
-      ]);
-      // Windows accepts a trailing separator in a file lookup. Exercise the
-      // generated asset handler with those semantics on every test host.
-      const lookup = (path: string) => win32.normalize(path).replace(/\\+$/, '');
-      const innerApp = new Hono<{
-        Bindings: { ASSETS: { fetch(request: Request): Promise<Response> } };
-      }>();
-      innerApp.get('*', (c) => c.env.ASSETS.fetch(c.req.raw));
-      const code = compileNodeApp(target, { precompress: false })
-        .replaceAll(/^import .*;$/gm, '')
-        .replaceAll(namedExportStatement, '')
-        .replace('import.meta.voidClientDirectory', '"client"')
-        .replace('export default app;', 'return app;');
-      // oxlint-disable-next-line typescript/no-unsafe-call -- Execute the generated fixture with its test bindings.
-      const app: Hono = new Function(
-        'Hono',
-        'fileURLToPath',
-        'serveStatic',
-        '__voidServeNode',
-        code,
-      )(
-        Hono,
-        () => String.raw`C:\client`,
-        (options: Parameters<typeof serveStatic>[0]) =>
-          serveStatic({
-            ...options,
-            join: win32.join,
-            isDir: (path) => files.has(win32.join(lookup(path), 'index.html')),
-            getContent: async (path) => files.get(lookup(path)) ?? null,
-          }),
-        (request: Request, env: Record<string, unknown>) =>
-          serveNodeRequest(innerApp, request, env, undefined),
-      );
-      for (const [path, body] of [
-        ['/', 'home'],
-        ['/about', 'about'],
-        ['/about/', 'about'],
-        ['/terms.html', 'terms'],
-        ['/LICENSE', 'license'],
-      ]) {
-        expect(await (await app.request(`http://app.test${path}`)).text(), path).toBe(body);
-      }
-      for (const path of ['/terms.html/', '/LICENSE/']) {
-        expect((await app.request(`http://app.test${path}`)).status, path).toBe(404);
-      }
-    },
-  );
-
-  it('generates node app with serveStatic and default export', () => {
+  it('generates a Node app that answers files before it calls the routes', () => {
     const code = compileNodeApp('node', { precompress: false });
     const routingRuntimePath = fileURLToPath(import.meta.resolve('#self/runtime/routing'));
-    expect(code).toContain('import { serveStatic } from "@hono/node-server/serve-static"');
-    expect(code).not.toContain('precompressed');
-    expect(code).toContain('assetApp.get("*", serveStatic(options));');
+    expect(code).not.toContain('Precompressed');
+    expect(code.indexOf('__voidServeFile(c.req.raw')).toBeLessThan(
+      code.indexOf('__voidServeNode(c.req.raw'),
+    );
     // From Void's routing runtime, so the app and the runtime share one Hono.
     expect(code).toContain(
       `import { Hono, prerenderPathsResponse as __prerenderPathsResponse } from ${JSON.stringify(routingRuntimePath)};`,
     );
     expect(code).toContain('export default app');
     expect(code).toContain(
-      'import { __voidCollectPrerenderPaths, __voidRenderStaticNotFound, __voidServeNode } from "virtual:void-routes"',
+      'import { __voidCollectPrerenderPaths, __voidFileList, __voidRenderStaticNotFound, __voidServeFile, __voidServeNode } from "virtual:void-routes"',
     );
     expect(code).toContain('app.post("/__void/prerender-paths"');
     // Only the prerender runner passes the marker as the Hono env.
@@ -1389,28 +1302,6 @@ describe('compileNodeApp', () => {
     expect(code).not.toContain('__VOID_PROXY_TOKEN');
     expect(code).not.toContain('x-void-internal');
   });
-
-  it.each(['node', 'bun'] as const)(
-    'negotiates private precompressed assets under /assets/ when enabled for %s',
-    (target) => {
-      const code = compileNodeApp(target, { precompress: true });
-      expect(code).toContain('import.meta.voidPrecompressedDirectory');
-      expect(code).toContain('assetApp.get("/assets/*", async (c, next)');
-      expect(code).toContain('assetApp.get("*", serveStatic(options));');
-    },
-  );
-
-  // Hono 5 has no `hono/bun` or `hono/deno`, and an app does not install the adapters itself.
-  it.each(['bun', 'deno'] as const)(
-    'generates %s app with serveStatic from the adapter package Void installs',
-    (target) => {
-      const code = compileNodeApp(target, { precompress: false });
-      const adapter = normalizePath(fileURLToPath(import.meta.resolve(`@hono/${target}`)));
-      expect(code).toContain(`import { serveStatic } from ${JSON.stringify(adapter)};`);
-      expect(code).toContain('export default app');
-      expect(code).not.toContain('@hono/node-server');
-    },
-  );
 
   it('omits boot-time env validation when no envSchemaModule is provided', () => {
     const code = compileNodeApp('node', { precompress: false });
@@ -1564,7 +1455,6 @@ describe('compileWorkerEntry — ISR wiring', () => {
   it('stamps the deployment id at the top of the scheduled + queue handlers when isr is set', () => {
     const code = compileWorkerEntry({
       hasQueues: true,
-      assetsDir: 'assets',
       webSocketClasses: [],
       runtimeEnvPath: 'void/_env',
       serveSpaFallback: false,
@@ -1749,17 +1639,16 @@ describe('typed runtime metadata wiring', () => {
   it('wires fetch validation, opaque internal routes and optional ISR through runtime callbacks', () => {
     const code = compileWorkerEntry({
       envSchemaModule: { importPath: '/env.ts', helperPath: '/env-helpers.ts' },
-      assetsPath: '/assets/',
       isr: { runtimePath: 'void/isr', queryAllowlist: { '/search': ['q'] } },
     });
     expect(code).toContain('const __voidFetch = __createWorkerFetch({');
     expect(code).toContain('validateEnv: _validateEnvOnce');
     expect(code).toContain('internalRoute: __voidHandleInternalRoute');
-    expect(code).toContain('isr: { assetsPath: "/assets/", deploymentId: __voidIsrDeploymentId,');
+    expect(code).toContain('isr: { files: __voidFiles, deploymentId: __voidIsrDeploymentId,');
     expect(code).toContain('const __voidIsrDeploymentId = (env) => __VOID_ISR_DEPLOYMENT_ID;');
     expect(code).toContain('queryAllowlist: {"/search":["q"]}');
     expect(code).toContain(
-      'const serveWithAssets = __createAssetFallback({"assetsDir":"assets","serveSpaFallback":false,"notFound":"none"})',
+      'const serveWithAssets = __createAssetFallback({"serveSpaFallback":false,"notFound":"none"})',
     );
     expect(code).not.toContain('function __handleInternal');
     expect(code).not.toContain('async function serveWithAssets');

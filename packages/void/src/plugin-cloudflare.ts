@@ -196,6 +196,8 @@ export function cloudflare(options: {
     clientDir: string,
     environment: BuildEnvironment | undefined,
     assets: NonNullable<WorkerConfig['assets']>,
+    /** The folders that hold a copy of the built Worker. */
+    workerDirs: Array<string>,
   ) => void;
 }): Array<Plugin> {
   const root = process.cwd();
@@ -517,7 +519,10 @@ export function cloudflare(options: {
           });
         }
         if (options.finalizeAssets && config.assets) {
-          options.finalizeAssets(client, builder.environments.client, config.assets);
+          options.finalizeAssets(client, builder.environments.client, config.assets, [
+            destination,
+            worker.bundleDir,
+          ]);
           // Preview and prebuilt uploads must use the same rules and cache headers.
           if (worker.config.assets) {
             worker.config.assets.runWorkerFirst = config.assets.run_worker_first;

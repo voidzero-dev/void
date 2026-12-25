@@ -16,7 +16,6 @@ import { withRuntimeEnv } from '../../src/runtime/env/runtime.ts';
 import { defineHandler, defineHead, defineMiddleware } from '../../src/runtime/handler/index.ts';
 import type { CloudContext } from '../../src/runtime/handler/index.ts';
 import { createClientAssetTags, createManifestLoader } from '../../src/runtime/routing/assets.ts';
-import type { ClientManifest, ManifestLoader } from '../../src/runtime/routing/assets.ts';
 import { createErrorRenderer } from '../../src/runtime/routing/errors.ts';
 import {
   createHttpRouteHandler,
@@ -44,8 +43,6 @@ import {
 import { isPrerender } from '../../src/runtime/routing/prerender-context.ts';
 import { markStaticAsset } from '../../src/runtime/routing/static-asset-marker.ts';
 import {
-  applyAssetCachePolicy,
-  createAssetCachePolicy,
   createAssetFallback,
   createWorkerFetch,
   filterInternalBindings,
@@ -53,6 +50,9 @@ import {
 } from '../../src/runtime/routing/worker.ts';
 import type { RuntimeEnvironment } from '../../src/runtime/routing/worker.ts';
 import type { StandardSchemaV1 } from '../../src/standard-schema.ts';
+
+/** An app without files. */
+const NO_FILES = { answers: () => false };
 
 const context = { waitUntil() {}, passThroughOnException() {}, props: {} };
 const wrap = <T>(_env: RuntimeEnvironment, callback: () => T): T => callback();
@@ -1169,7 +1169,7 @@ describe('typed Worker fetch execution', () => {
     const handle = vi.fn(async () => new Response('cache'));
     const env: RuntimeEnvironment = { ISR_CACHE: {}, PUBLIC: 'yes' };
     const fetch = worker({
-      isr: { assetsPath: '/assets/', deploymentId: () => 'deploy-one', handle },
+      isr: { files: NO_FILES, deploymentId: () => 'deploy-one', handle },
     });
     expect(await (await fetch(new Request('https://one.test/app'), env, context)).text()).toBe(
       'cache',
@@ -1199,208 +1199,10 @@ describe('typed Worker fetch execution', () => {
 });
 
 describe('typed asset fallthrough', () => {
-  it('defaults missing JSON types without adding a charset', () => {
-    const request = new Request('https://app.test/assets/app-settings.json');
-    const response = applyAssetCachePolicy(request, new Response(null));
-    expect(response.headers.get('content-type')).toBe('application/json');
-  });
-
-  it.each([['private, max-age=60'], ['no-store'], ['no-cache'], ['public, max-age=120']])(
-    'preserves the authored %s policy for hashed assets',
-    (policy) => {
-      const source = new Response('asset', { headers: { 'cache-control': policy } });
-      const response = applyAssetCachePolicy(
-        new Request('https://app.test/assets/client-abcdefgh.js'),
-        source,
-        'assets',
-        true,
-      );
-      expect(response.headers.get('cache-control')).toBe(policy);
-      expect(source.headers.get('content-type')).toBe('text/plain;charset=UTF-8');
-    },
-  );
-  it.each([
-    ['/assets/app-settings.json', 'application/json'],
-    ['/assets/client.js', 'text/javascript'],
-    ['/assets/page-abcdefgh.html', 'text/html'],
-    ['/assets/client-abcdefgh.js', 'text/html'],
-    ['/public/client-abcdefgh.js', 'text/javascript'],
-  ])('does not make %s (%s) immutable', (path, contentType) => {
-    const source = new Response('asset', {
-      headers: {
-        'cache-control': 'public, max-age=0, must-revalidate',
-        'content-type': contentType,
-      },
-    });
-    expect(
-      applyAssetCachePolicy(new Request('https://app.test' + path), source).headers.get(
-        'cache-control',
-      ),
-    ).toBe('public, max-age=0, must-revalidate');
-  });
-  it('recognizes the configured directory, hash, query and HEAD without overriding cookies', () => {
-    const request = new Request('https://app.test/static/chunks/client-EmOhWjz4.js?cache=1', {
-      method: 'HEAD',
-    });
-    const source = new Response(null, {
-      headers: { 'cache-control': 'must-revalidate, PUBLIC, max-age=0' },
-    });
-    expect(
-      applyAssetCachePolicy(request, source, '/static/', true).headers.get('cache-control'),
-    ).toBe('public, max-age=31536000, immutable');
-    expect(source.headers.get('cache-control')).toBe('must-revalidate, PUBLIC, max-age=0');
-    const cookie = new Response('asset', { headers: { 'set-cookie': 'local=value; Path=/' } });
-    expect(
-      applyAssetCachePolicy(request, cookie, 'static', true).headers.get('cache-control'),
-    ).toBe('no-store');
-  });
-  it.each<ClientManifest>([{}, { client: { file: 'assets/client-abcdefgh.js' } }])(
-    'uses conservative cache policy without build provenance: %j',
-    async (manifest) => {
-      const load = vi.fn(async () => manifest);
-      const policy = createAssetCachePolicy('assets', load);
-      const response = await policy(
-        new Request('https://app.test/assets/client-abcdefgh.js'),
-        {},
-        new Response('asset', {
-          headers: { 'cache-control': 'public, max-age=0, must-revalidate' },
-        }),
-      );
-      expect(response.headers.get('cache-control')).toBe('public, max-age=0, must-revalidate');
-      await policy(
-        new Request('https://app.test/assets/app-settings.json'),
-        {},
-        new Response('asset'),
-      );
-      expect(load).toHaveBeenCalledTimes(1);
-    },
-  );
-  it.each(['missing', 'rejected'])(
-    'serves assets and retries after a %s manifest lookup',
-    async (failure) => {
-      const path = 'assets/client-abcdefgh.js';
-      const load = vi
-        .fn<ManifestLoader>()
-        .mockImplementationOnce(async () => {
-          if (failure === 'rejected') {
-            throw new Error('unavailable');
-          }
-          return null;
-        })
-        .mockResolvedValue({ client: { file: path, immutableFiles: [path] } });
-      const policy = createAssetCachePolicy('assets', load);
-      const request = () => new Request(`https://app.test/${path}`);
-      const response = await policy(request(), {}, new Response('asset'));
-      expect(response.headers.get('cache-control')).toBe('no-store');
-      await expect(response.text()).resolves.toBe('asset');
-      const recovered = await policy(request(), {}, new Response('asset'));
-      expect(recovered.headers.get('cache-control')).toBe('public, max-age=31536000, immutable');
-      await policy(request(), {}, new Response('asset'));
-      expect(load).toHaveBeenCalledTimes(2);
-    },
-  );
-  it('keeps a stalled manifest lookup from blocking later asset requests', async () => {
-    const load = vi
-      .fn<ManifestLoader>()
-      .mockImplementationOnce(() => new Promise<ClientManifest | null>(() => {}))
-      .mockImplementation(async () => ({
-        client: {
-          file: 'assets/client-abcdefgh.js',
-          immutableFiles: ['assets/client-abcdefgh.js'],
-        },
-      }));
-    const policy = createAssetCachePolicy('assets', load);
-    // The first request's lookup never settles, as a canceled request's fetch may not.
-    void policy(
-      new Request('https://app.test/assets/stalled-11111111.js'),
-      {},
-      new Response('asset'),
-    );
-    const response = await policy(
-      new Request('https://app.test/assets/client-abcdefgh.js'),
-      {},
-      new Response('asset', {
-        headers: { 'cache-control': 'public, max-age=0, must-revalidate' },
-      }),
-    );
-    expect(response.headers.get('cache-control')).toBe('public, max-age=31536000, immutable');
-    expect(load).toHaveBeenCalledTimes(2);
-  });
-  it.each(['success', 'miss'])(
-    'caches the successful manifest when %s resolves first',
-    async (first) => {
-      let resolveHit!: (manifest: ClientManifest | null) => void;
-      let resolveMiss!: (manifest: ClientManifest | null) => void;
-      const hit = new Promise<ClientManifest | null>((resolve) => {
-        resolveHit = resolve;
-      });
-      const miss = new Promise<ClientManifest | null>((resolve) => {
-        resolveMiss = resolve;
-      });
-      const load = vi.fn<ManifestLoader>((request) =>
-        new URL(request.url).pathname.includes('/hit-') ? hit : miss,
-      );
-      const policy = createAssetCachePolicy('assets', load);
-      const asset = () =>
-        new Response('asset', {
-          headers: { 'cache-control': 'public, max-age=0, must-revalidate' },
-        });
-      const ranHit = policy(new Request('https://app.test/assets/hit-11111111.js'), {}, asset());
-      const ranMiss = policy(new Request('https://app.test/assets/miss-22222222.js'), {}, asset());
-      const finishHit = () =>
-        resolveHit({
-          client: {
-            file: 'assets/client-abcdefgh.js',
-            immutableFiles: ['assets/client-abcdefgh.js'],
-          },
-        });
-      if (first === 'success') {
-        finishHit();
-        await ranHit;
-        resolveMiss(null);
-      } else {
-        resolveMiss(null);
-        await ranMiss;
-        finishHit();
-      }
-      await Promise.all([ranHit, ranMiss]);
-      const response = await policy(
-        new Request('https://app.test/assets/client-abcdefgh.js'),
-        {},
-        asset(),
-      );
-      expect(response.headers.get('cache-control')).toBe('public, max-age=31536000, immutable');
-      expect(load).toHaveBeenCalledTimes(2);
-    },
-  );
-  it('preserves non-success, redirects and mutation responses', () => {
-    for (const source of [
-      new Response('missing', { status: 404 }),
-      Response.redirect('https://app.test/new', 302),
-    ]) {
-      expect(
-        applyAssetCachePolicy(new Request('https://app.test/assets/client-abcdefgh.js'), source),
-      ).toBe(source);
-    }
-    const source = new Response('post');
-    expect(
-      applyAssetCachePolicy(
-        new Request('https://app.test/assets/client-abcdefgh.js', { method: 'POST' }),
-        source,
-      ),
-    ).toBe(source);
-  });
   it('uses fresh requests, skips mutations and preserves intentional responses', async () => {
     const binding = vi.fn(async (request: Request) => {
       const path = new URL(request.url).pathname;
-      return path === '/.vite/manifest.json'
-        ? Response.json({
-            client: {
-              file: 'assets/file-abcdefgh.js',
-              immutableFiles: ['assets/file-abcdefgh.js'],
-            },
-          })
-        : new Response(path);
+      return new Response(path);
     });
     const serve = createAssetFallback();
     const post = new Request('https://app.test/mutate', { method: 'POST', body: 'body' });
@@ -1415,13 +1217,7 @@ describe('typed asset fallthrough', () => {
     const request = new Request('https://app.test/assets/file-abcdefgh.js');
     const asset = await serve(request, { ASSETS: { fetch: binding } }, intentional);
     expect(binding.mock.calls[0][0]).not.toBe(request);
-    expect(asset.headers.get('cache-control')).toBe('public, max-age=31536000, immutable');
-    const plain = await serve(
-      new Request('https://app.test/file.js'),
-      { ASSETS: { fetch: binding } },
-      intentional,
-    );
-    expect(plain.headers.get('cache-control')).toBe('no-store');
+    expect(await asset.text()).toBe('/assets/file-abcdefgh.js');
   });
 });
 
@@ -1489,7 +1285,7 @@ describe('typed Pages and SSR execution', () => {
       const app = new Hono();
       const runtime = createRoutingRuntime(app, { nodeTarget: true });
       app.use(runtime.contextMiddleware);
-      app.use(createPageRouteMarker(matchedRoutes, { notFoundPage: false }));
+      app.use(createPageRouteMarker(matchedRoutes, { files: NO_FILES, notFoundPage: false }));
       app.use(async (c, next) => (c.req.header('x-anon') ? c.redirect('/login') : next()));
       app.post(
         '/api/x',
@@ -1612,7 +1408,7 @@ describe('typed Pages and SSR execution', () => {
       const app = new Hono();
       const runtime = createRoutingRuntime(app, { nodeTarget: true });
       app.use(runtime.contextMiddleware);
-      app.use(createPageRouteMarker(matchedRoutes, { notFoundPage: false }));
+      app.use(createPageRouteMarker(matchedRoutes, { files: NO_FILES, notFoundPage: false }));
       app.use('/named', async (c) => c.redirect('/maintenance'));
       app.post('/named', createPageMutationHandler({ ...pageOptions, namedActions: true }));
       const response = await app.fetch(
@@ -1625,7 +1421,7 @@ describe('typed Pages and SSR execution', () => {
       const app = new Hono();
       const runtime = createRoutingRuntime(app, { nodeTarget: true });
       app.use(runtime.contextMiddleware);
-      app.use(createPageRouteMarker(matchedRoutes, { notFoundPage: false }));
+      app.use(createPageRouteMarker(matchedRoutes, { files: NO_FILES, notFoundPage: false }));
       app.use('/named', async (c) => c.redirect('/login?tab=profile', 307));
       app.post('/named', createPageMutationHandler({ ...pageOptions, namedActions: true }));
 
@@ -1651,7 +1447,7 @@ describe('typed Pages and SSR execution', () => {
         const app = new Hono();
         const runtime = createRoutingRuntime(app, { nodeTarget: true });
         app.use(runtime.contextMiddleware);
-        app.use(createPageRouteMarker(matchedRoutes, { notFoundPage: false }));
+        app.use(createPageRouteMarker(matchedRoutes, { files: NO_FILES, notFoundPage: false }));
         if (kind === 'middleware') {
           app.use('/source', (c) => (c as RoutingContext).rewrite(destination));
         } else {
@@ -1698,7 +1494,7 @@ describe('typed Pages and SSR execution', () => {
       const app = new Hono();
       const runtime = createRoutingRuntime(app, { nodeTarget: true });
       app.use(runtime.contextMiddleware);
-      app.use(createPageRouteMarker(matchedRoutes, { notFoundPage: false }));
+      app.use(createPageRouteMarker(matchedRoutes, { files: NO_FILES, notFoundPage: false }));
       app.use(async (c, next) => (c.req.header('x-anon') ? c.redirect('/login') : next()));
       app.all(
         '/api/auth/*',
@@ -1718,7 +1514,7 @@ describe('typed Pages and SSR execution', () => {
       const app = new Hono();
       const runtime = createRoutingRuntime(app, { nodeTarget: true });
       app.use(runtime.contextMiddleware);
-      app.use(createPageRouteMarker(matchedRoutes, { notFoundPage: false }));
+      app.use(createPageRouteMarker(matchedRoutes, { files: NO_FILES, notFoundPage: false }));
       app.use(async (c, next) => (c.req.header('x-anon') ? c.redirect('/login') : next()));
       // As the routing compiler registers pages/parts/[...slug] with trailingSlash:
       // without the slash, so the route also matches the URL without one.
@@ -1770,7 +1566,7 @@ describe('typed Pages and SSR execution', () => {
       const app = new Hono();
       const runtime = createRoutingRuntime(app, { nodeTarget: true });
       app.use(runtime.contextMiddleware);
-      app.use(createPageRouteMarker(matchedRoutes, { notFoundPage: false }));
+      app.use(createPageRouteMarker(matchedRoutes, { files: NO_FILES, notFoundPage: false }));
       if (kind === 'middleware') {
         app.use('/app/*', (c) => (c as RoutingContext).rewrite(destination));
       } else {
@@ -1842,6 +1638,7 @@ describe('typed Pages and SSR execution', () => {
       };
       app.use(
         createPageRouteMarker(matchedRoutes, {
+          files: NO_FILES,
           notFoundPage: notFoundPage ? fallbackRouting : false,
         }),
       );
@@ -2289,8 +2086,6 @@ describe('typed Pages and SSR execution', () => {
     const files = new Map([
       ['/assets/app.js', 'text/javascript'],
       ['/favicon.ico', 'image/x-icon'],
-      ['/terms.html', 'text/html'],
-      ['/terms', 'text/html'],
       ['/LICENSE', 'text/plain'],
       ['/about', 'text/html'],
       ['/about/', 'text/html'],
@@ -2299,9 +2094,6 @@ describe('typed Pages and SSR execution', () => {
       ASSETS: {
         fetch: async (request: Request) => {
           const path = new URL(request.url).pathname;
-          if (path === '/terms/') {
-            return Response.redirect('https://app.test/terms', 307);
-          }
           const type = files.get(path);
           return type
             ? new Response('file', { headers: { 'Content-Type': type } })
@@ -2309,7 +2101,8 @@ describe('typed Pages and SSR execution', () => {
         },
       },
     };
-    for (const path of ['/assets/app.js', '/favicon.ico', '/terms.html', '/terms', '/LICENSE']) {
+    // Listed HTML answers before the fallback, so only other files get this far.
+    for (const path of ['/assets/app.js', '/favicon.ico', '/LICENSE']) {
       const response = await app.fetch(new Request('https://app.test' + path), env);
       expect(response.status, path).toBe(200);
       expect(await response.text(), path).toBe('file');
@@ -2828,7 +2621,7 @@ describe('native HTTPS policy', () => {
     const fetch = worker({
       alwaysUseHttps: true,
       app,
-      isr: { assetsPath: '/assets/', deploymentId: () => 'd', handle },
+      isr: { files: NO_FILES, deploymentId: () => 'd', handle },
     });
     const response = await fetch(
       new Request('http://oxc.rs/docs?q=1', { method: 'POST' }),
@@ -2860,7 +2653,7 @@ describe('native HTTPS policy', () => {
     const handle = vi.fn(async () => new Response('cache'));
     const fetch = worker({
       alwaysUseHttps,
-      isr: { assetsPath: '/assets/', deploymentId: () => 'd', handle },
+      isr: { files: NO_FILES, deploymentId: () => 'd', handle },
     });
     const response = await fetch(new Request(url), { ISR_CACHE: {} }, context);
     expect(response.status).toBe(200);

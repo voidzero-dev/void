@@ -146,7 +146,6 @@ export { mutate as "action" };
             reactRefresh: false,
             auth: null,
             dev,
-            assetsDir: 'static',
             redirectRules: [
               { source: '/rewrite', destination: '/hello', status: 200, force: true },
             ],

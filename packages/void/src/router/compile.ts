@@ -1,7 +1,8 @@
 import { fileURLToPath } from 'node:url';
 import type { AppCallGate } from '@void/deploy-core';
-import { basename, join, relative } from 'pathslash';
+import { basename, relative } from 'pathslash';
 import { normalizePath } from 'vite';
+import { FILE_LIST_MODULE } from '../app-files.ts';
 import type { VoidAuthProvider } from '../auth/providers.ts';
 import type { DevRedirectRule, HeaderRule } from '../cli/types.ts';
 import type { MySqlAuthDateType, NotFoundHandling } from '../config.ts';
@@ -25,6 +26,7 @@ import type { ScanResult } from './scan.ts';
 
 const FETCH_SERVER_PATH = fileURLToPath(import.meta.resolve('#self/runtime/fetch-server'));
 const ROUTING_RUNTIME_PATH = fileURLToPath(import.meta.resolve('#self/runtime/routing'));
+const NODE_FILES_PATH = fileURLToPath(import.meta.resolve('#self/runtime/node-files'));
 const CSP_RUNTIME_PATH = fileURLToPath(import.meta.resolve('#self/runtime/csp'));
 
 /** Hex escapes keep Hono's own checks for `{`, `}` and `(` away from fixed text. */
@@ -72,15 +74,6 @@ function pageRoutePattern(page: { pattern: string; catchAll: boolean }, options:
   return options.trailingSlash && page.catchAll ? page.pattern.slice(0, -1) : page.pattern;
 }
 
-/** The assets folder as a URL prefix. Unset when one of `pages` is in it, or without a folder. */
-export function assetsPathBeside(
-  pages: Array<{ pattern: string }>,
-  assetsDir = 'assets',
-): string | undefined {
-  const path = join('/', assetsDir, '/');
-  return path === '/' || pages.some((page) => page.pattern.startsWith(path)) ? undefined : path;
-}
-
 function pushDefaultErrorPageHelpers(
   lines: Array<string>,
   options: CompileOptions,
@@ -91,7 +84,7 @@ function pushDefaultErrorPageHelpers(
   );
   if (pages) {
     lines.push(
-      '__routingRuntime.onError(__createPageErrorHandler(__matchedRoutes, __errorRenderer.onError));',
+      '__routingRuntime.onError(__createPageErrorHandler(__matchedRoutes, __errorRenderer.onError, __voidFiles));',
     );
   }
 }
@@ -108,6 +101,8 @@ export type AuthCompileOptions = {
 
 export type CompileOptions = {
   trailingSlash?: boolean;
+  /** Whether `cloudflare.assets.html_handling` replaces the default, which only dev has to know. */
+  htmlHandling?: boolean;
   /** Absolute path to the void/_env module */
   runtimeEnvPath: string;
   /** Absolute path to the project's `email/` directory; enables `__emailHandler`. */
@@ -173,8 +168,6 @@ export type CompileOptions = {
    * skips the fallback middleware entirely.
    */
   fallbackRules?: Array<DevRedirectRule>;
-  /** Resolved Vite build directory for hashed client assets. */
-  assetsDir?: string;
   /** Explicit prerender paths from void.json routing.prerender */
   explicitPrerenderPaths?: Array<string>;
   /** Absolute path to the internal WebSocket runtime module */
@@ -403,6 +396,30 @@ export function compileRouteTable(
     lines.push('');
   }
 
+  lines.push(
+    `import { files as __fileList } from ${JSON.stringify(FILE_LIST_MODULE)};`,
+    `import { createAppFiles as __createAppFiles } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
+  );
+  const readsClientFolder = options.nodeTarget === true && options.dev !== true;
+  if (readsClientFolder) {
+    lines.push(
+      `import { readNodeFileList as __readNodeFileList } from ${JSON.stringify(NODE_FILES_PATH)};`,
+      `import { createFileServer as __createFileServer } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
+      `export const __voidFileList = __readNodeFileList(import.meta.url ? import.meta.voidClientDirectory : null, __fileList, ${JSON.stringify(options.headerRules ?? [])});`,
+      'export const __voidFiles = __createAppFiles(__voidFileList);',
+      `export const __voidServeFile = __createFileServer(__voidFiles, ${JSON.stringify({
+        middlewarePaths: middleware.some((file) => file.paths === undefined)
+          ? null
+          : middleware.flatMap((file) => file.paths ?? []),
+        rules: options.redirectRules?.map(({ source }) => ({ source })),
+      })});`,
+    );
+  } else {
+    lines.push(
+      'export const __voidFileList = __fileList;',
+      `export const __voidFiles = __createAppFiles(__fileList, ${JSON.stringify({ dev: options.dev === true, htmlHandling: options.htmlHandling })});`,
+    );
+  }
   lines.push(`const app = new Hono();`);
   // Route files may use dotted names (`feed.xml.ts`), so `c.rewrite()` must still reach them.
   const routePatterns: Array<string> = [];
@@ -490,8 +507,8 @@ export function compileRouteTable(
     // c.isPageRequest() expects the not-found page exactly where it renders.
     lines.push(
       `import { matchedRoutes as __matchedRoutes } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
-      `const __pagesFallbackRouting = { routing: __routingRuntime, fallbackRules: ${fallbackRulesJson}, trailingSlash: ${options.trailingSlash === true}, assetsPath: ${JSON.stringify(assetsPathBeside(scan.pages.pages, options.assetsDir))}, pagePatterns: ${pagePatterns} };`,
-      `app.use(__createPageRouteMarker(__matchedRoutes, { notFoundPage: ${createBoundaryManifest(scan.pages).root ? '__pagesFallbackRouting' : 'false'} }));`,
+      `const __pagesFallbackRouting = { routing: __routingRuntime, fallbackRules: ${fallbackRulesJson}, trailingSlash: ${options.trailingSlash === true}, pagePatterns: ${pagePatterns} };`,
+      `app.use(__createPageRouteMarker(__matchedRoutes, { files: __voidFiles, notFoundPage: ${createBoundaryManifest(scan.pages).root ? '__pagesFallbackRouting' : 'false'} }));`,
     );
   }
 
@@ -521,9 +538,8 @@ export function compileRouteTable(
       : `middleware${i}`;
     lines.push(`app.use(${handler});`);
   }
-  if (middleware.length > 0) {
-    lines.push('');
-  }
+  // Files answer after `middleware/` and before every route and page, on every target.
+  lines.push('app.use(__voidFiles.handler(__routingRuntime));', '');
 
   // WebSocket upgrades must enter the Hono app so global auth and user
   // middleware run before the Durable Object receives the request. Register
@@ -714,7 +730,7 @@ export function compileRouteTable(
       ))
   ) {
     registerNotFound(
-      `__createPagesFallback({ ...__pagesFallbackRouting, ${createBoundaryManifest(scan.pages).root ? 'pageNotFound: __voidRootNotFound, ' : ''}errors: __errorRenderer, assetsDir: ${JSON.stringify(options.assetsDir)} })`,
+      `__createPagesFallback({ ...__pagesFallbackRouting, ${createBoundaryManifest(scan.pages).root ? 'pageNotFound: __voidRootNotFound, ' : ''}errors: __errorRenderer })`,
     );
   }
 
@@ -725,7 +741,7 @@ export function compileRouteTable(
       `const getClientAssetTags = __createClientAssetTags(${JSON.stringify({ entryId: ssr.clientEntryRelativePath, entryUrl: '/' + ssr.clientEntryRelativePath, kind: 'ssr', dev: options.dev === true, reactRefresh: options.reactRefresh })});`,
     );
     registerNotFound(
-      `__createSsrFallback({ routing: __routingRuntime, nodeTarget: ${JSON.stringify(options.nodeTarget === true)}, assetsDir: ${JSON.stringify(options.assetsDir)}, fallbackRules: ${fallbackRulesJson}, load: () => import(${JSON.stringify(ssr.serverEntryPath)}), assets: getClientAssetTags })`,
+      `__createSsrFallback({ routing: __routingRuntime, nodeTarget: ${JSON.stringify(options.nodeTarget === true)}, fallbackRules: ${fallbackRulesJson}, load: () => import(${JSON.stringify(ssr.serverEntryPath)}), assets: getClientAssetTags })`,
     );
   } else if (
     emitEdgeRules &&
@@ -741,7 +757,7 @@ export function compileRouteTable(
     )
   ) {
     registerNotFound(
-      `__createAssetNotFound({ routing: __routingRuntime, nodeTarget: ${JSON.stringify(options.nodeTarget === true)}, assetsDir: ${JSON.stringify(options.assetsDir)}, fallbackRules: ${fallbackRulesJson} })`,
+      `__createAssetNotFound({ routing: __routingRuntime, nodeTarget: ${JSON.stringify(options.nodeTarget === true)}, fallbackRules: ${fallbackRulesJson} })`,
     );
   }
 
@@ -1402,11 +1418,7 @@ function compilePageRoutes(
     const pattern = honoRoutePath(pageRoutePattern(page, options));
     const catchAllParam = page.pattern.match(/:([^/{}]+)\{\.\+\}\/$/)?.[1];
     const middlewareBoundaries = `middlewareBoundaries: ${JSON.stringify({ notFound: boundaryManifest.root, errors: (boundaryManifest.pages[page.componentId]?.errors ?? []).filter((id) => !boundaryManifest.plans[id].directory) })}, `;
-    const fileOptions =
-      page.catchAll || page.params.length > 0
-        ? `assetsPath: ${JSON.stringify(assetsPathBeside([page], options.assetsDir))}, leavesDevFiles: ${options.dev === true}, `
-        : '';
-    const routeOptions = `{ ${boundaryHeadsOption}${fileOptions}${serverImportPath ? 'load: _pload_' + safeId + ', ' : ''}${mdHeadRef ? 'head: ' + mdHeadRef + ', ' : ''}${trailingCatchAll ? `trailingSlash: true, catchAllParam: ${JSON.stringify(catchAllParam)}, ` : ''}${middlewareBoundaries}componentId: ${JSON.stringify(page.componentId)}, render: ${renderer}, assets: ${assetTags}, headConfig: __voidHeadConfig, renderOptions: ${JSON.stringify({ renderMode: page.renderMode, ...(options.dev === true ? { dev: true } : {}), ...(hasClientPropsPages && { defaultHead: true }), ...(boundaryManifest.pages[page.componentId] && { boundaries: boundaryManifest.pages[page.componentId] }) })} }`;
+    const routeOptions = `{ ${boundaryHeadsOption}${serverImportPath ? 'load: _pload_' + safeId + ', ' : ''}${mdHeadRef ? 'head: ' + mdHeadRef + ', ' : ''}${trailingCatchAll ? `trailingSlash: true, catchAllParam: ${JSON.stringify(catchAllParam)}, ` : ''}${middlewareBoundaries}componentId: ${JSON.stringify(page.componentId)}, render: ${renderer}, assets: ${assetTags}, headConfig: __voidHeadConfig, renderOptions: ${JSON.stringify({ renderMode: page.renderMode, ...(options.dev === true ? { dev: true } : {}), ...(hasClientPropsPages && { defaultHead: true }), ...(boundaryManifest.pages[page.componentId] && { boundaries: boundaryManifest.pages[page.componentId] }) })} }`;
     lines.push(`app.get(${JSON.stringify(pattern)}, __createPageGetHandler(${routeOptions}));`);
     if (page.methods.includes('action') || page.methods.includes('actions')) {
       lines.push(
@@ -1419,12 +1431,11 @@ function compilePageRoutes(
 
 /** Asset fallthrough shared by native Void workers and Class A framework wrappers. */
 export function compileAssetFallbackHelper(
-  assetsDir = 'assets',
   serveSpaFallback = false,
   notFound: NotFoundHandling = 'none',
 ): string {
   return `import { createAssetFallback as __createAssetFallback } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};
-const serveWithAssets = __createAssetFallback(${JSON.stringify({ assetsDir, serveSpaFallback, notFound })});
+const serveWithAssets = __createAssetFallback(${JSON.stringify({ serveSpaFallback, notFound })});
 `;
 }
 
@@ -1442,8 +1453,6 @@ export interface WorkerEntryOptions {
     remotePath: string;
     bindingNames?: { d1?: string; kv?: string; r2?: string };
   };
-  assetsDir?: string;
-  assetsPath?: ReturnType<typeof assetsPathBeside>;
   webSocketClasses?: Array<string>;
   /** Removed Durable Object classes, exported unless `worker.exports.ts` provides them. */
   durableObjectTombstones?: Array<string>;
@@ -1520,9 +1529,8 @@ type ResourceModuleEntry = {
 
 /**
  * Generate the Worker entry module code.
- * Re-exports the Hono app from the virtual module with an asset-serving
- * fallthrough: when the app returns 404, the entry tries env.ASSETS.fetch()
- * and adds proper Cache-Control headers (immutable for Vite-hashed /assets/*).
+ * Re-exports the Hono app from the virtual module. When the app returns 404, the entry
+ * tries env.ASSETS.fetch(), which has the shell of an SPA.
  *
  * When `hasQueues` is true, also exports a `queue()` method that passes the
  * native MessageBatch to `__processQueue` and applies its ack/retry
@@ -1538,8 +1546,6 @@ export function compileWorkerEntry(options: WorkerEntryOptions = {}): string {
     versionMetadataBinding,
     alwaysUseHttps = false,
     remote,
-    assetsDir = 'assets',
-    assetsPath,
     webSocketClasses = [],
     durableObjectTombstones = [],
     runtimeEnvPath = 'void/_env',
@@ -1692,7 +1698,7 @@ export const ${className} = ${workflow ? `__createWorkflowEntrypoint(${resourceC
 const __filterInternalBindings = (env) => __filterBindings(env, ${JSON.stringify(INTERNAL_BINDING_PREFIXES)}, ${JSON.stringify(exactNames)});
 `;
 
-  const assetHelper = compileAssetFallbackHelper(assetsDir, serveSpaFallback, notFound);
+  const assetHelper = compileAssetFallbackHelper(serveSpaFallback, notFound);
 
   // ISR wiring (self-host only, non-managed builds). When `isr` is absent
   // every fragment below is an empty string.
@@ -1702,7 +1708,7 @@ const __filterInternalBindings = (env) => __filterBindings(env, ${JSON.stringify
     ? `env[${JSON.stringify(versionMetadataBinding)}]?.id ?? `
     : '';
   const isrImport = isr
-    ? `import { handleIsr } from ${JSON.stringify(isr.runtimePath)};\nimport { __VOID_ISR_REVALIDATE, __VOID_ISR_PAGES, __VOID_ISR_PATH_REVALIDATE, __VOID_ISR_DEPLOYMENT_ID } from 'virtual:void-routes';\nconst __voidIsrDeploymentId = (env) => ${isrVersionId}__VOID_ISR_DEPLOYMENT_ID;\n`
+    ? `import { handleIsr } from ${JSON.stringify(isr.runtimePath)};\nimport { __voidFiles, __VOID_ISR_REVALIDATE, __VOID_ISR_PAGES, __VOID_ISR_PATH_REVALIDATE, __VOID_ISR_DEPLOYMENT_ID } from 'virtual:void-routes';\nconst __voidIsrDeploymentId = (env) => ${isrVersionId}__VOID_ISR_DEPLOYMENT_ID;\n`
     : '';
   const isrDeploymentStamp = isr
     ? `  env.__VOID_ISR_DEPLOYMENT_ID ??= __voidIsrDeploymentId(env);\n`
@@ -1712,7 +1718,7 @@ const __filterInternalBindings = (env) => __filterBindings(env, ${JSON.stringify
     staticNotFound: __voidRenderStaticNotFound,
     filterBindings: __filterInternalBindings,
     internalRoute: __voidHandleInternalRoute, devAuth: __voidDevAuth,${appCalls ? ' appCalls: __appCallEntry,' : ''}${acceptsAppCalls && dev ? ' devAppCall: __voidDevAppCall,' : ''}
-    collectPrerenderPaths: __voidCollectPrerenderPaths${alwaysUseHttps ? ', alwaysUseHttps: true' : ''}${versionMetadataBinding ? ', versionMetadataBinding: ' + JSON.stringify(versionMetadataBinding) : ''}${envSchemaModule ? ', validateEnv: _validateEnvOnce' : ''}${remotePath ? ', remoteEnv: (env) => ' + createRemoteEnvCall : ''}${hasEmail ? ', emailReceipt: __handleEmailReceipt' : ''}${isr ? ', isr: { assetsPath: ' + JSON.stringify(assetsPath) + ', deploymentId: __voidIsrDeploymentId, handle: (request, env, ctx, render) => handleIsr(request, env, ctx, { revalidate: __VOID_ISR_REVALIDATE, pages: __VOID_ISR_PAGES, pathRevalidate: __VOID_ISR_PATH_REVALIDATE, deploymentId: __voidIsrDeploymentId(env), queryAllowlist: ' + JSON.stringify(isr.queryAllowlist) + ' }, render) }' : ''}
+    collectPrerenderPaths: __voidCollectPrerenderPaths${alwaysUseHttps ? ', alwaysUseHttps: true' : ''}${versionMetadataBinding ? ', versionMetadataBinding: ' + JSON.stringify(versionMetadataBinding) : ''}${envSchemaModule ? ', validateEnv: _validateEnvOnce' : ''}${remotePath ? ', remoteEnv: (env) => ' + createRemoteEnvCall : ''}${hasEmail ? ', emailReceipt: __handleEmailReceipt' : ''}${isr ? ', isr: { files: __voidFiles, deploymentId: __voidIsrDeploymentId, handle: (request, env, ctx, render) => handleIsr(request, env, ctx, { revalidate: __VOID_ISR_REVALIDATE, pages: __VOID_ISR_PAGES, pathRevalidate: __VOID_ISR_PATH_REVALIDATE, deploymentId: __voidIsrDeploymentId(env), queryAllowlist: ' + JSON.stringify(isr.queryAllowlist) + ' }, render) }' : ''}
   })`;
   const remoteEnvSwap = remotePath
     ? `  if (env.__VOID_REMOTE === "1") env = ${createRemoteEnvCall};\n`
@@ -1866,16 +1872,6 @@ export function compileNodeApp(
   },
 ): string {
   const { envSchemaModule } = options;
-  // Hono 5 has no `hono/bun` or `hono/deno`. The adapter packages are dependencies of Void,
-  // so the app imports them by path. A Node.js app installs `@hono/node-server` itself.
-  const adapter =
-    target === 'bun'
-      ? import.meta.resolve('@hono/bun')
-      : target === 'deno'
-        ? import.meta.resolve('@hono/deno')
-        : undefined;
-  const staticImport = `import { serveStatic } from ${JSON.stringify(adapter ? normalizePath(fileURLToPath(adapter)) : '@hono/node-server/serve-static')};`;
-
   const envSchemaImport = envSchemaModule
     ? `import ${JSON.stringify(envSchemaModule.importPath)};\nimport { _validateEnvOnce } from ${JSON.stringify(envSchemaModule.helperPath)};\n`
     : '';
@@ -1888,75 +1884,28 @@ export function compileNodeApp(
     ? `app.use("*", async (c, next) => { if (!(${discoveryRequest})) await _validateEnvOnce(${envSource}); return next(); });\n`
     : '';
 
-  const precompressedImport = options.precompress
-    ? `import { existsSync } from "node:fs";
-import { parseAccept } from ${JSON.stringify(fileURLToPath(import.meta.resolve('hono/utils/accept')))};
-`
-    : '';
-  const precompressedMiddleware = options.precompress
-    ? `    const variants = new Map();
-    for (const encoding of ["br", "gzip"]) {
-      const root = fileURLToPath(new URL(encoding + "/", import.meta.voidPrecompressedDirectory));
-      if (existsSync(root)) variants.set(encoding, serveStatic({ ...options, root }));
-    }
-    if (variants.size) {
-      assetApp.get("/assets/*", async (c, next) => {
-        c.header("Vary", "Accept-Encoding", { append: true });
-        if (c.req.header("Range")) return next();
-        const accepted = new Map(parseAccept(c.req.header("Accept-Encoding") ?? "")
-          .map(({ type, q }) => [type.toLowerCase(), q]));
-        const preferred = [...variants].map(([encoding, serve]) => ({
-          encoding, serve, q: accepted.get(encoding) ?? accepted.get("*") ?? 0,
-        })).sort((a, b) => b.q - a.q);
-        for (const { encoding, serve, q } of preferred) {
-          if (q <= 0 || q < (accepted.get("identity") ?? 0)) break;
-          const response = await serve(c, async () => {});
-          if (response) {
-            response.headers.set("Content-Encoding", encoding);
-            return response;
-          }
-        }
-        return next();
-      });
-    }
-`
-    : '';
-
-  return `${staticImport}
-${precompressedImport}import { fileURLToPath } from "node:url";
-import { __voidCollectPrerenderPaths, __voidRenderStaticNotFound, __voidServeNode } from "virtual:void-routes";
+  return `import { createNodeAssets as __createNodeAssets } from ${JSON.stringify(NODE_FILES_PATH)};
+import { __voidCollectPrerenderPaths, __voidFileList, __voidRenderStaticNotFound, __voidServeFile, __voidServeNode } from "virtual:void-routes";
 export { __voidIsDirectoryDenial } from "virtual:void-routes";
 import { Hono, prerenderPathsResponse as __prerenderPathsResponse } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};
 ${envSchemaImport}
-// dist/client, created on first use so a server that supplies its own ASSETS
-// (a single executable, for one) never looks for a directory it doesn't have.
-let fileAssets;
-const clientAssets = () => {
-  if (!fileAssets) {
-    // Resolved by nodeTargetPlugin for this emitted chunk, including shared chunks.
-    const clientRoot = fileURLToPath(import.meta.voidClientDirectory);
-    const options = {
-      root: clientRoot,
-      allowPercentInPath: true,
-      // Windows permits a trailing separator when opening a regular file.
-      // Directory URLs must look up an index so they cannot alias those files.
-      rewriteRequestPath: (path) => path.endsWith("/") ? path + "index.html" : path,
-    };
-    const assetApp = new Hono();
-${precompressedMiddleware}    assetApp.get("*", serveStatic(options));
-    fileAssets = { fetch: (request) => assetApp.fetch(request) };
-  }
-  return fileAssets;
-};
-const assetsFor = (c) => (typeof c.env?.ASSETS?.fetch === "function" ? c.env.ASSETS : clientAssets());
+// dist/client. A bundle without a URL, such as a single executable, supplies its own ASSETS.
+const clientAssets = __createNodeAssets(import.meta.url ? import.meta.voidClientDirectory : null, __voidFileList${
+    options.precompress
+      ? ', new Map(["br", "gzip"].map((encoding) => [encoding, new URL(encoding + "/", import.meta.voidPrecompressedDirectory)]))'
+      : ''
+  });
+const assetsFor = (c) => (typeof c.env?.ASSETS?.fetch === "function" ? c.env.ASSETS : clientAssets);
 const app = new Hono();
 ${envMiddleware}app.post("/__void/prerender-paths", async (c) => {
   if (c.env?.__VOID_PRERENDER !== "1") return c.notFound();
   return __prerenderPathsResponse(() => __voidCollectPrerenderPaths(c.req.raw));
 });
 app.get("/__void/static-not-found", (c) => c.env?.__VOID_PRERENDER === "1" ? __voidRenderStaticNotFound(c.req.raw, { ...c.env, ASSETS: assetsFor(c) }) : c.notFound());
-app.get("/assets/*", (c) => assetsFor(c).fetch(c.req.raw));
-app.all("*", (c) => __voidServeNode(c.req.raw, { ...c.env, ASSETS: assetsFor(c) }));
+app.all("*", async (c) => {
+  const ASSETS = assetsFor(c);
+  return (await __voidServeFile(c.req.raw, ASSETS)) ?? __voidServeNode(c.req.raw, { ...c.env, ASSETS });
+});
 export default app;`;
 }
 

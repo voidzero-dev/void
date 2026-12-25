@@ -1,0 +1,227 @@
+import {
+  decodeFilePath,
+  findDeployFile,
+  FINGERPRINTED_CACHE_CONTROL,
+  matchPattern,
+  matchSegmentPattern,
+  PUBLIC_FILE_CACHE_CONTROL,
+} from '@void/edge';
+import type { DeployFileList, FilePolicy } from '@void/edge';
+import type { Context, MiddlewareHandler } from 'hono';
+import { getPath } from 'hono/utils/url';
+import type { AssetBinding } from '../env/bindings.ts';
+import type { RoutingContext, RoutingRule, RoutingRuntime } from './index.ts';
+import { asksForFile, FILE_IN_VITE, isPageResource } from './page-resource.ts';
+import { markStaticAsset } from './static-asset-marker.ts';
+import { fetchStaticAsset } from './worker.ts';
+import type { RuntimeEnvironment } from './worker.ts';
+
+/** What the build tells the app about its files. `void-files.js` in the server output holds it. */
+export type AppFileList = DeployFileList &
+  Readonly<{
+    /**
+     * Folders that hold the client build's fingerprinted files, each with the patterns of the routes
+     * and pages inside it. A Worker's list leaves out the files themselves, which can be many.
+     */
+    folders: Readonly<Record<string, ReadonlyArray<string>>>;
+    /** What else is in the client folder: HTML whose page answers, and files a deploy leaves out. */
+    hidden?: ReadonlyArray<string>;
+  }>;
+
+/** Requests for a file of the build that doesn't exist. No header rule may make that answer last. */
+export const missingFiles: WeakSet<Request> = new WeakSet();
+
+const FINGERPRINTED_POLICY: FilePolicy = [['cache-control', FINGERPRINTED_CACHE_CONTROL]];
+const REWRITTEN_POLICY: FilePolicy = [['cache-control', PUBLIC_FILE_CACHE_CONTROL]];
+
+/** Whether a middleware's `paths` cover a path, however the request spells the characters in it. */
+export function middlewarePathMatcher(patterns: ReadonlyArray<string>): (path: string) => boolean {
+  const matchers = patterns.map((pattern) => {
+    if (pattern === '/**') {
+      return () => true;
+    }
+    if (pattern.endsWith('/**')) {
+      const prefix = pattern.slice(0, -3);
+      const depth = prefix.split('/').length;
+      return (path: string) => matchSegmentPattern(prefix, path.split('/', depth).join('/'));
+    }
+    return (path: string) => matchSegmentPattern(pattern, path);
+  });
+  return (path) =>
+    [path, decodeFilePath(path)].some((spelling) => matchers.some((match) => match(spelling)));
+}
+
+/** Adds a file's headers. A redirect to its other spelling and a failed range keep their own. */
+export function withFilePolicy(response: Response, policy: FilePolicy): Response {
+  if (![200, 206, 304].includes(response.status)) {
+    return response;
+  }
+  const file = new Response(response.body, response);
+  for (const [name, value] of policy) {
+    file.headers.set(name, value);
+  }
+  return file;
+}
+
+export type AppFiles = Readonly<{
+  /** Whether a file, or a missing file of the build, answers this request before any route or page. */
+  answers: (request: Request) => boolean;
+  /** The policy of the listed file at a path. Null when that path redirects to the file's own. */
+  policy: (pathname: string) => FilePolicy | null | undefined;
+  /** Runs after `middleware/` and before every route and page. */
+  handler: (routing: RoutingRuntime) => MiddlewareHandler;
+}>;
+
+const readsFile = ({ method }: Request): boolean => method === 'GET' || method === 'HEAD';
+
+/**
+ * Decides which requests are for files, from the build's list alone. In dev the list has the names
+ * in `public/`, and a page can also load the app's own modules, which only Vite knows.
+ */
+export function createAppFiles(
+  list: AppFileList,
+  options: {
+    dev?: boolean;
+    /** The app sets Cloudflare's `html_handling`, so only the binding knows where HTML answers. */
+    htmlHandling?: boolean;
+  } = {},
+): AppFiles {
+  const folders = Object.entries(list.folders);
+  const isBuildFile = (pathname: string): boolean => {
+    const path = decodeFilePath(pathname);
+    const folder = folders.find(([prefix]) => path.startsWith(prefix));
+    return (
+      folder !== undefined &&
+      asksForFile(path) &&
+      // With `trailingSlash`, the page's own URL has one more slash.
+      !folder[1].some((pattern) =>
+        [path, `${path}/`].some((candidate) => matchSegmentPattern(pattern, candidate)),
+      )
+    );
+  };
+  const policy = (pathname: string): FilePolicy | null | undefined => {
+    const match = findDeployFile(list.files, pathname);
+    return match && ('name' in match ? list.policies[list.files[match.name]] : null);
+  };
+  const answers = (request: Request): boolean => {
+    const { pathname } = new URL(request.url);
+    return (
+      !request.headers.has('upgrade') &&
+      (policy(pathname) !== undefined ||
+        (readsFile(request) &&
+          (isBuildFile(pathname) || (options.dev === true && isPageResource(request)))))
+    );
+  };
+  return {
+    answers,
+    policy,
+    handler: (routing) => async (c, next) => {
+      const request = c.req.raw;
+      const { pathname } = new URL(request.url);
+      const assets = (c.env as RuntimeEnvironment | undefined)?.ASSETS;
+      const built = isBuildFile(pathname) && !request.headers.has('upgrade');
+      if (!assets || !(built || answers(request))) {
+        return next();
+      }
+      const match = findDeployFile(list.files, pathname);
+      if (match && !readsFile(request)) {
+        // As Cloudflare answers before it starts the app.
+        return c.body(null, 405);
+      }
+      if (options.dev && match && 'redirect' in match && !options.htmlHandling) {
+        return c.redirect(match.redirect + new URL(request.url).search, 307);
+      }
+      // Vite only knows a file by its name on disk.
+      const name = options.dev && match && 'name' in match ? match.name : undefined;
+      const response = await fetchRequestedFile(assets, c, routing, name);
+      if (response.statusText === FILE_IN_VITE) {
+        return response;
+      }
+      // The binding of an SPA answers a missing path with its shell, and HTML is always listed.
+      const shell = !match && response.headers.get('content-type')?.startsWith('text/html');
+      if (response.status !== 404 && !shell) {
+        if (![200, 206, 304].includes(response.status)) {
+          return new Response(response.body, response);
+        }
+        const original = (c as RoutingContext).originalUrl?.()?.pathname;
+        const rewritten = original !== undefined && original !== pathname;
+        // Only the file's own name has the fingerprint, not the URL it was rewritten from.
+        const own = rewritten ? REWRITTEN_POLICY : (policy(pathname) ?? FINGERPRINTED_POLICY);
+        const file = withFilePolicy(response, options.dev ? [] : own);
+        const type = file.headers.get('content-type');
+        if (type && /^text\/[^;]+$/.test(type)) {
+          // Vite leaves it out, and every deploy adds it.
+          file.headers.set('Content-Type', `${type}; charset=utf-8`);
+        }
+        return markStaticAsset(c, file);
+      }
+      await response.body?.cancel();
+      // A page in the build's folder keeps its actions.
+      if (!built || !readsFile(request)) {
+        return next();
+      }
+      missingFiles.add(request);
+      return routing.markMiss(c, c.text('Not Found', 404, { 'Cache-Control': 'no-store' }));
+    },
+  };
+}
+
+/**
+ * Answers a listed file without the app, on servers with no layer in front of it. Null when the app
+ * has to see the request first: middleware or a routing rule covers its path.
+ */
+export function createFileServer(
+  files: AppFiles,
+  options: {
+    /** Every path that `middleware/` covers. Null when a file there has no `paths`. */
+    middlewarePaths: Array<string> | null;
+    rules?: Array<Pick<RoutingRule, 'source'>>;
+  },
+): (request: Request, assets: AssetBinding) => Promise<Response | null> {
+  const { middlewarePaths, rules = [] } = options;
+  const runsMiddleware = middlewarePaths ? middlewarePathMatcher(middlewarePaths) : () => true;
+  return async (request, assets) => {
+    const { pathname } = new URL(request.url);
+    const policy = files.answers(request) ? files.policy(pathname) : undefined;
+    if (
+      policy === undefined ||
+      runsMiddleware(getPath(request)) ||
+      rules.some((rule) => matchPattern(rule.source, pathname))
+    ) {
+      return null;
+    }
+    const response = await assets.fetch(fileRequest(request, 'manual'));
+    return response.status === 404 ? null : withFilePolicy(response, policy ?? []);
+  };
+}
+
+/** Asks for a file without the request's body, which none reads. A server's own request may be a wrapper. */
+function fileRequest(
+  { url, method, headers }: Request,
+  redirect: RequestRedirect,
+  name?: string,
+): Request {
+  const target = new URL(url);
+  if (name !== undefined) {
+    target.pathname = name.replaceAll('%', '%25');
+  }
+  return new Request(target, { method, headers, redirect });
+}
+
+/**
+ * Cloudflare redirects `/index.html` to `/` and `/about.html` to `/about`. A rule that names such a
+ * file gets the file instead, so the visitor's URL stays. Other rewrites keep the redirect, so that
+ * middleware for `/about` decides about a file that the visitor picked.
+ */
+export function fetchRequestedFile(
+  assets: AssetBinding,
+  c: Context,
+  routing: RoutingRuntime,
+  name?: string,
+): Promise<Response> {
+  const servesHtmlFile = c.req.path.endsWith('.html') && routing.isNamedByRule(c);
+  return fetchStaticAsset(
+    assets,
+    fileRequest(c.req.raw, servesHtmlFile || name !== undefined ? 'follow' : 'manual', name),
+  );
+}

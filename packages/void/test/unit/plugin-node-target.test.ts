@@ -67,8 +67,10 @@ describe('nodeTargetPlugin request bridge', () => {
       }),
     };
     const server = {
+      config: { root: '/app', publicDir: '' },
       middlewares: { use: (fn: Middleware) => (middleware = fn) },
       ssrLoadModule: async () => ({
+        __voidFileList: { policies: [], files: {}, folders: {} },
         __voidServeNode: (request: Request, env: Record<string, unknown>) =>
           serveNodeRequest(app, request, env, undefined),
       }),
@@ -129,7 +131,7 @@ describe('nodeTargetPlugin build', () => {
       tempDirs.push(root);
       const assets = join(root, 'dist', 'client', 'assets');
       const plugin = nodeTargetPlugin('node', { precompress }).find((p) => p.buildApp);
-      const client = { config: { root, build: { outDir: 'dist/client' } } };
+      const client = { config: { root, build: { outDir: 'dist/client' }, plugins: [] } };
       const builder = {
         environments: { ssr: { config: { root, build: { outDir: 'dist/ssr' } } }, client },
         build: async (environment: unknown) => {

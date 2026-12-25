@@ -1,9 +1,4 @@
-import {
-  isClientManifest,
-  matchLiteralPattern,
-  matchPattern,
-  safeDecodePathname,
-} from '@void/edge';
+import { isClientManifest } from '@void/edge';
 import type { Rolldown } from 'vite';
 
 export type ClientAsset = {
@@ -12,54 +7,13 @@ export type ClientAsset = {
 };
 
 /**
- * Whether one of these header rules can match a file, given as its path in the client output. A Worker
- * reads `:name` as a parameter, and a platform's router reads it as text and matches the encoded URL.
- * A match either way counts, and so does a rule for one host, since every host shares the manifest.
+ * Marks the files whose name changes with their content in the client manifest, where a platform's
+ * router looks for them. How long a file is kept is another matter, which header rules decide.
+ * Returns the marked files, relative to the client root.
  */
-export function headerRuleMatcher(patterns: ReadonlyArray<string>): (file: string) => boolean {
-  const paths = patterns.map((pattern) =>
-    safeDecodePathname(pattern.replace(/^https:\/\/[^/]*/i, '') || '/'),
-  );
-  return (file) =>
-    paths.some((path) => matchPattern(path, '/' + file)) ||
-    patterns.some((pattern) => matchLiteralPattern(pattern, encodeURI('/' + file)));
-}
-
-/**
- * A client manifest without the immutable files that the header rules of its deploy cover. They can
- * differ from the build's: a build command can replace `_headers`, or a later deploy has other rules.
- */
-export function dropRuledFiles(
-  source: string,
-  cacheControlPatterns: ReadonlyArray<string>,
-): string {
-  let manifest: unknown;
-  try {
-    manifest = JSON.parse(source);
-  } catch {
-    return source;
-  }
-  if (!isClientManifest(manifest)) {
-    return source;
-  }
-  const hasCacheControlRule = headerRuleMatcher(cacheControlPatterns);
-  let dropped = false;
-  for (const entry of Object.values(manifest)) {
-    const listed = entry.immutableFiles;
-    entry.immutableFiles = listed?.filter((file) => !hasCacheControlRule(file));
-    dropped ||= listed?.length !== entry.immutableFiles?.length;
-  }
-  return dropped ? JSON.stringify(manifest, null, 2) : source;
-}
-
-/**
- * Attach cache provenance to the existing manifest without changing its entry inventory.
- * Returns the stamped immutable files, relative to the client root.
- */
-export function stampClientAssetCachePolicy(
+export function markFingerprintedFiles(
   bundle: Rolldown.OutputBundle,
   manifestPath: string,
-  cacheControlPatterns: Array<string> = [],
 ): Array<ClientAsset> {
   const asset = bundle[manifestPath];
   if (asset?.type !== 'asset') {
@@ -73,7 +27,6 @@ export function stampClientAssetCachePolicy(
   }
   const entries = Object.values(manifest);
   const manifestFiles = new Set(entries.map((entry) => entry.file));
-  const hasCacheControlRule = headerRuleMatcher(cacheControlPatterns);
   const files = new Map<string, ClientAsset>();
   for (const entry of entries) {
     const assets: Array<unknown> =
@@ -86,7 +39,7 @@ export function stampClientAssetCachePolicy(
       const item = bundle[file];
       const fingerprinted =
         item.immutable === true && !(item.type === 'asset' && /\.html?$/i.test(file));
-      if (!fingerprinted || hasCacheControlRule(file)) {
+      if (!fingerprinted) {
         continue;
       }
       files.set(file, { file, chunk: item.type === 'chunk' && manifestFiles.has(file) });

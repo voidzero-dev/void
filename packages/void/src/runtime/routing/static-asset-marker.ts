@@ -1,12 +1,25 @@
 import type { Context } from 'hono';
 
 const STATIC_ASSET_KEY = '__voidStaticAsset';
-const REWRITTEN_ASSET_BODY_KEY = '__voidRewrittenAssetBody';
+const REWRITTEN_ASSET_KEY = '__voidRewrittenAsset';
 
-type StaticAssetMark = { policy: string; body: ReadableStream | null };
+/** What describes a file's bytes, and how long to keep them. None of it holds for another answer. */
+const FILE_HEADERS = [
+  'content-encoding',
+  'content-length',
+  'content-range',
+  'etag',
+  'cache-control',
+];
 
-/** The file body each request got. A rewrite's outer pass only knows the request it sent. */
-const servedBodies = new WeakMap<Request, ReadableStream | null>();
+type StaticAssetMark = {
+  policy: string;
+  body: ReadableStream | null;
+  headers: Array<[name: string, value: string | null]>;
+};
+
+/** The file each request got. A rewrite's outer pass only knows the request it sent. */
+const servedFiles = new WeakMap<Request, StaticAssetMark>();
 
 /**
  * Records that the fallback answered with a file from the ASSETS binding: the
@@ -19,18 +32,19 @@ export function markStaticAsset(c: Context, response: Response): Response {
   const mark: StaticAssetMark = {
     policy: response.headers.get('cache-control') ?? '',
     body: response.body,
+    headers: FILE_HEADERS.map((name) => [name, response.headers.get(name)]),
   };
   c.set(STATIC_ASSET_KEY, mark);
-  servedBodies.set(c.req.raw, response.body);
+  servedFiles.set(c.req.raw, mark);
   return response;
 }
 
 /** Tells the pass that rewrote a request that the answer is a file, for `sendsStaticAssetBody`. */
 export function keepRewrittenAsset(c: Context, rewritten: Request): void {
-  const body = servedBodies.get(rewritten);
-  if (body !== undefined) {
-    c.set(REWRITTEN_ASSET_BODY_KEY, body);
-    servedBodies.set(c.req.raw, body);
+  const mark = servedFiles.get(rewritten);
+  if (mark) {
+    c.set(REWRITTEN_ASSET_KEY, mark);
+    servedFiles.set(c.req.raw, mark);
   }
 }
 
@@ -40,11 +54,34 @@ export function keepRewrittenAsset(c: Context, rewritten: Request): void {
  * private or a rule adding a cookie, which matters for caching but not for what the file holds.
  */
 export function sendsStaticAssetBody(c: Context): boolean {
-  const mark = c.get(STATIC_ASSET_KEY) as StaticAssetMark | undefined;
-  const body = mark
-    ? mark.body
-    : (c.get(REWRITTEN_ASSET_BODY_KEY) as ReadableStream | null | undefined);
-  return body !== undefined && [200, 206, 304].includes(c.res.status) && c.res.body === body;
+  const mark = servedFile(c);
+  return mark !== undefined && [200, 206, 304].includes(c.res.status) && c.res.body === mark.body;
+}
+
+function servedFile(c: Context): StaticAssetMark | undefined {
+  return (c.get(STATIC_ASSET_KEY) ?? c.get(REWRITTEN_ASSET_KEY)) as StaticAssetMark | undefined;
+}
+
+/**
+ * Takes the file's own headers off an answer that replaced it, such as a refusal after `next()`:
+ * Hono copies the headers of the response that was there before.
+ */
+export function dropReplacedFileHeaders(c: Context): void {
+  const mark = servedFile(c);
+  if (!mark || sendsStaticAssetBody(c)) {
+    return;
+  }
+  const replaced = ![200, 206, 304].includes(c.res.status);
+  for (const [name, value] of mark.headers) {
+    // Middleware that only rewrites the file's text keeps how it was encoded and is cached.
+    const describesBytes = name !== 'cache-control' && name !== 'content-encoding';
+    if (value !== null && (replaced || describesBytes) && c.res.headers.get(name) === value) {
+      c.res.headers.delete(name);
+    }
+  }
+  // Header rules run after this, and what they set is the answer's own.
+  c.set(STATIC_ASSET_KEY, undefined);
+  c.set(REWRITTEN_ASSET_KEY, undefined);
 }
 
 /**

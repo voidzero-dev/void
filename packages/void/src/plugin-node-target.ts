@@ -1,15 +1,20 @@
 import { existsSync } from 'node:fs';
-import { readFile, stat } from 'node:fs/promises';
+import { stat } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { pathToFileURL } from 'node:url';
-import mime from 'mime';
-import { dirname, isAbsolute, join, relative, resolve } from 'pathslash';
+import { matchLiteralPattern } from '@void/edge';
+import { dirname, join, relative, resolve } from 'pathslash';
 import { isFileServingAllowed } from 'vite';
 import type { Plugin } from 'vite';
 import { findVoidDependentPackages } from './installed-packages.ts';
+import type { RoutingPluginApi } from './plugin-routing.ts';
+import { DEV_ASSET_ROUTING_EXCLUSIONS } from './plugin-worker-environment.ts';
 import { PRECOMPRESSED_ASSET_DIR, precompressAssets } from './precompress-assets.ts';
 import { readProjectPaths } from './project-paths.ts';
-import { FILE_IN_VITE, isPageResource } from './runtime/routing/build-file.ts';
+import type { AssetBinding } from './runtime/env/bindings.ts';
+import type { AppFileList } from './runtime/routing/files.ts';
+import { createNodeAssets } from './runtime/routing/node-files.ts';
+import { FILE_IN_VITE, isPageResource } from './runtime/routing/page-resource.ts';
 
 /** Imports that require CF bindings and are not available in Node.js mode. */
 const CF_ONLY_IMPORTS: Array<string> = [
@@ -26,6 +31,9 @@ const CF_ONLY_IMPORTS: Array<string> = [
 const CF_ONLY_REGEX = new RegExp(
   `^(${CF_ONLY_IMPORTS.map((s) => s.replace('/', String.raw`\/`)).join('|')})$`,
 );
+
+/** What Vite answers itself on both dev servers. Other paths that start with `/@` are the app's. */
+const VITE_PATHS = DEV_ASSET_ROUTING_EXCLUSIONS.map((rule) => rule.slice(1));
 
 type NodeTarget = 'node' | 'bun' | 'deno';
 type HonoApp = {
@@ -44,11 +52,11 @@ function honoMiddleware(
   return async (req: IncomingMessage, res: ServerResponse, next: (err?: unknown) => void) => {
     try {
       // Let Vite handle its own internal requests (HMR, modules, etc.)
+      const path = req.url?.split('?', 1)[0];
       if (
-        !req.url ||
-        req.url.startsWith('/@') ||
-        req.url.startsWith('/__') ||
-        req.url.startsWith('/node_modules/')
+        !path ||
+        path.startsWith('/__') ||
+        VITE_PATHS.some((pattern) => matchLiteralPattern(pattern, path))
       ) {
         next();
         return;
@@ -60,7 +68,8 @@ function honoMiddleware(
         return;
       }
 
-      const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+      // Not `new URL(req.url, base)`, which reads `//path` as a host.
+      const url = new URL(`http://${req.headers.host || 'localhost'}${req.url}`);
       const headers = new Headers();
       for (const [key, value] of Object.entries(req.headers)) {
         if (value) {
@@ -241,10 +250,17 @@ export function nodeTargetPlugin(
       const client = builder.environments.client;
       if (client) {
         await builder.build(client);
+        const clientDir = resolve(client.config.root, client.config.build.outDir);
+        const serverDir = resolve(ssr.config.root, ssr.config.build.outDir);
+        (
+          client.config.plugins.find(({ name }) => name === 'void:routing') as
+            | Plugin<RoutingPluginApi>
+            | undefined
+        )?.api?.finalizeFileList(clientDir, [serverDir]);
         if (options.precompress && process.env.VOID_DEPLOY_BUILD !== '1') {
           await precompressAssets(
-            resolve(client.config.root, client.config.build.outDir, 'assets'),
-            resolve(ssr.config.root, ssr.config.build.outDir, PRECOMPRESSED_ASSET_DIR),
+            join(clientDir, 'assets'),
+            join(serverDir, PRECOMPRESSED_ASSET_DIR),
           );
         }
       }
@@ -264,46 +280,17 @@ export function nodeTargetPlugin(
           return false;
         }
       };
-      // The Pages fallback needs the same public-file lookup as production before
-      // deciding whether a URL belongs to a dynamic page.
-      const assets = {
-        async fetch(request: Request): Promise<Response> {
+      const { publicDir } = server.config;
+      const publicUrl = publicDir ? pathToFileURL(`${publicDir}/`) : null;
+      // The app asks this binding for files, as it asks `dist/client` in production.
+      const assetsFor = (publicFiles: AssetBinding): AssetBinding => ({
+        async fetch(request) {
           if (isPageResource(request) && (await isViteFile(request))) {
             return new Response(null, { status: 404, statusText: FILE_IN_VITE });
           }
-          try {
-            const root = server.config.publicDir;
-            if (!root) {
-              return new Response(null, { status: 404 });
-            }
-            const pathname = new URL(request.url).pathname;
-            let file = resolve(root, '.' + decodeURIComponent(pathname));
-            const rel = relative(root, file);
-            if (rel === '..' || rel.startsWith('../') || isAbsolute(rel)) {
-              return new Response(null, { status: 404 });
-            }
-            let entry = await stat(file);
-            if (pathname.endsWith('/') && !entry.isDirectory()) {
-              return new Response(null, { status: 404 });
-            }
-            if (entry.isDirectory()) {
-              file = join(file, 'index.html');
-              entry = await stat(file);
-            }
-            if (!entry.isFile() || !isFileServingAllowed(server.config, file)) {
-              return new Response(null, { status: 404 });
-            }
-            return new Response(
-              request.method === 'HEAD' ? null : new Uint8Array(await readFile(file)),
-              {
-                headers: { 'Content-Type': mime.getType(file) ?? 'application/octet-stream' },
-              },
-            );
-          } catch {
-            return new Response(null, { status: 404 });
-          }
+          return publicFiles.fetch(request);
         },
-      };
+      });
       // Middleware runs BEFORE Vite's built-in middleware so API routes
       // and SSR pages are handled before Vite's SPA fallback sends a 404.
       // The honoMiddleware helper skips /@, /__, and /node_modules/ paths
@@ -311,9 +298,11 @@ export function nodeTargetPlugin(
       server.middlewares.use(
         honoMiddleware(async () => {
           const mod = (await server.ssrLoadModule('virtual:void-routes')) as {
-            __voidServeNode(request: Request, env: { ASSETS: typeof assets }): Promise<Response>;
+            __voidFileList: AppFileList;
+            __voidServeNode(request: Request, env: { ASSETS: AssetBinding }): Promise<Response>;
             __voidIsDirectoryDenial?: HonoApp['__voidIsDirectoryDenial'];
           };
+          const assets = assetsFor(createNodeAssets(publicUrl, mod.__voidFileList));
           return {
             // Nothing stands in front of the dev server, so it enters the runtime as the built
             // Node server and Workers do (record 0103).

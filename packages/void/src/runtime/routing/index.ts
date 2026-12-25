@@ -2,11 +2,10 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import {
   compilePattern,
   hasProtectedPageActionContentType,
-  matchPattern,
   matchPatternCaptures,
-  matchSegmentPattern,
   mergeQueryIntoLocation,
   protectPageActionResultCache,
+  resolveHeaderRules,
   substituteParams,
 } from '@void/edge';
 import type { Context, ErrorHandler, Hono, MiddlewareHandler, Next, NotFoundHandler } from 'hono';
@@ -43,6 +42,7 @@ import { toUrlString } from './route-url.ts';
 import { stripSegmentParams } from './segment-params.ts';
 import type { SegmentParams } from './segment-params.ts';
 import {
+  dropReplacedFileHeaders,
   isUnchangedStaticAsset,
   keepRewrittenAsset,
   markStaticAsset,
@@ -63,6 +63,8 @@ export { appCallEntry } from '../app-call/entry.ts';
 import type { AppCallEntry, DevAppCallEntry } from '../app-call/entry.ts';
 import { isRoutingRuleExempt } from './rule-exemption.ts';
 export { createErrorRenderer } from './errors.ts';
+import { middlewarePathMatcher, missingFiles } from './files.ts';
+export { createAppFiles, createFileServer } from './files.ts';
 
 /**
  * @internal Run `fn` as a Node target's request, unless one is open. Node targets have no
@@ -112,18 +114,8 @@ export function scopeMiddleware(
   middleware: MiddlewareHandler,
   patterns: Array<string>,
 ): MiddlewareHandler {
-  const matchers = patterns.map((pattern) => {
-    if (pattern === '/**') {
-      return () => true;
-    }
-    if (pattern.endsWith('/**')) {
-      const prefix = pattern.slice(0, -3);
-      const depth = prefix.split('/').length;
-      return (path: string) => matchSegmentPattern(prefix, path.split('/', depth).join('/'));
-    }
-    return (path: string) => matchSegmentPattern(pattern, path);
-  });
-  return (c, next) => (matchers.some((match) => match(c.req.path)) ? middleware(c, next) : next());
+  const matches = middlewarePathMatcher(patterns);
+  return (c, next) => (matches(c.req.path) ? middleware(c, next) : next());
 }
 
 export type RoutingRule = {
@@ -166,6 +158,8 @@ export type RoutingRuntime = {
   /** Whether `applyFallback` would answer this request with one of `rules`. */
   answersWithFallback: (context: Context, rules: Array<RoutingRule>) => boolean;
   markNoMatch: (request: Request, response: Response) => Response;
+  /** Marks a 404 as one that another answer, such as a file of a recent deployment, may replace. */
+  markMiss: (context: Context, response: Response) => Response;
   onError: (handler: ErrorHandler) => void;
   directoryMiddleware: (
     guards: ReadonlyArray<readonly [file: string, handler: DirectoryGuard]>,
@@ -557,6 +551,7 @@ export function createRoutingRuntime(
     c.isRewritten = () => originalUrls.has(c.req.raw);
     installRequestKindDefaults(c);
     await responseContext.run(c, next);
+    dropReplacedFileHeaders(c);
     c.res = pagesRedirectResponse(c.req.raw, c.res);
     protectPageActionResultCache(c.res.headers);
     if (c.res.status === 404) {
@@ -604,6 +599,10 @@ export function createRoutingRuntime(
       if (trackAssetMisses && response.status === 404) {
         intentionalResponses.add(response);
       }
+      return response;
+    },
+    markMiss: (c, response) => {
+      markOrigin(c, response, 'miss');
       return response;
     },
     isHandlerNotFound: (c) => handlerNotFound.has(c.req.raw),
@@ -747,6 +746,7 @@ export function createRoutingRuntime(
     headerMiddleware: (rules, phase) => async (c, next) => {
       const authErrorsOnly = phase === 'auth-error';
       await next();
+      dropReplacedFileHeaders(c);
       if (authErrorsOnly && (!c.error || headerApplied.has(c))) {
         return;
       }
@@ -767,30 +767,23 @@ export function createRoutingRuntime(
       if (fallbackServed.has(c.req.raw)) {
         return;
       }
-      const pathname = new URL(c.req.url).pathname;
-      const matched: Array<[string, string]> = [];
-      for (const rule of rules) {
+      for (const { pattern } of rules) {
         try {
-          compilePattern(rule.pattern);
+          compilePattern(pattern);
         } catch (error) {
-          warn(rule.pattern, error, 'header');
-          continue;
-        }
-        if (matchPattern(rule.pattern, pathname)) {
-          matched.push(...rule.headers);
+          warn(pattern, error, 'header');
         }
       }
-      if (!matched.length) {
+      const last = resolveHeaderRules(rules, new URL(c.req.url).pathname);
+      if (last.size === 0) {
         return;
-      }
-      // The last match wins for each header name, Set-Cookie included.
-      const last = new Map<string, [string, string]>();
-      for (const [name, value] of matched) {
-        last.set(name.toLowerCase(), [name, value]);
       }
       const asset = isUnchangedStaticAsset(c);
       for (const [key, [name, value]] of last) {
         if (key === 'content-type' && hasProtectedPageActionContentType(c.res)) {
+          continue;
+        }
+        if (key === 'cache-control' && missingFiles.has(c.req.raw)) {
           continue;
         }
         if (
