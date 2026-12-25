@@ -7,6 +7,25 @@ outline: deep
 
 When someone returns to your app after a deploy, their browser can reuse the scripts and styles that haven’t changed. Vite gives a changed file a new name so the browser knows to fetch it.
 
+## Who answers a URL
+
+Void looks for an answer in this order, in development, in preview and on every target:
+
+1. Files in `middleware/` that cover the path.
+2. A file, from `public/` or from the client build.
+3. A route or page.
+
+So `public/docs/logo.png` is served beside `pages/docs/[...slug].tsx`, and the page answers every other URL below `/docs/`. The build stops when a file and a route or page have the same path, such as `public/feed.xml` and `routes/feed.xml.ts`.
+
+- An HTML file answers without its extension. `/about.html` redirects to `/about`, and `/docs/index.html` to `/docs/`.
+- Names have to match exactly, including capitals.
+- Files answer `GET` and `HEAD`. Other methods get `405`.
+- A missing file with an extension in the build's own folder is a `404` that browsers don't keep. A page answers there only if it is in that folder, such as `pages/assets/[id].tsx`.
+
+A check that a page or route makes itself doesn't cover a file at its URL. The build stops when the check is an argument of `defineHandler()` or in a `_middleware` file. It can't see a check inside a loader or handler. Put checks for files in [`middleware/`](../server-routing.md#global-middleware), or keep the files out of `public/`.
+
+In development, your project's source files belong to Vite, so a script or image tag can load them. In a framework app, the framework decides the order.
+
 ## Hashed assets
 
 For example, Vite might write `assets/app-Ab3xK9.js`. The hash in the filename identifies its contents. Files in `build.assetsDir` (default `assets/`) get this header so browsers and the edge can keep them for a year.
@@ -38,9 +57,7 @@ A tab opened before a deploy may request a JavaScript chunk after the new versio
 
 In an app with middleware or routes outside `/api`, but without Pages or SSR, the current deployment must be built with a version of Void that supports this. After a rollback to an older build, such an app doesn't find files from newer deployments.
 
-When a [header rule](./headers) that matches a hashed file sets any other `Cache-Control` than `public, max-age=31536000, immutable`, or removes it, the platform can't find that file in another deployment. A tab that needs it gets `404`. This also happens in apps where the platform [keeps its own policy](./headers#scope) for the current file, and when a later rule sets the default again. With `no-cache` for `/*` and the default for `/assets/*`, for example, no replaced file is found. Match only the files that need another policy, such as `/*.html`.
-
-The same happens in an app with Pages, SSR, middleware or routes outside `/api` when you build it with `vp build` and deploy with `void deploy --skip-build`, because that build doesn't mark missing files for the platform.
+Such a tab gets `404` in an app with Pages, SSR, middleware or routes outside `/api` that you build with `vp build` and deploy with `void deploy --skip-build`, because that build doesn't mark missing files for the platform.
 
 Your app still answers first for a path that runs it, so middleware can refuse a file from another deployment like any other.
 

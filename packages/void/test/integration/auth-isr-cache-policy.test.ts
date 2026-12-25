@@ -12,7 +12,11 @@ import type { VoidAuthConfig } from '../../src/runtime/auth/index.ts';
 import { defineHandler } from '../../src/runtime/handler/index.ts';
 import type { CloudContext, defineMiddleware } from '../../src/runtime/handler/index.ts';
 import { createErrorRenderer } from '../../src/runtime/routing/errors.ts';
-import { createHttpRouteHandler, createRoutingRuntime } from '../../src/runtime/routing/index.ts';
+import {
+  createAppFiles,
+  createHttpRouteHandler,
+  createRoutingRuntime,
+} from '../../src/runtime/routing/index.ts';
 import type { RoutingContext, RoutingHeaderRule } from '../../src/runtime/routing/index.ts';
 import {
   createAssetNotFound,
@@ -337,6 +341,13 @@ describe('real authenticated Better Auth session cache policy', () => {
     if (rules) {
       app.use(routing.headerMiddleware(rules));
     }
+    app.use(
+      createAppFiles({
+        policies: [[['cache-control', 'public, max-age=0, must-revalidate']]],
+        files: { '/favicon.ico': 0 },
+        folders: { '/assets/': [] },
+      }).handler(routing),
+    );
     if (replaceBody) {
       // Hono copies the previous response's headers onto the replacement.
       app.use('/api/report', async (c, next) => {
@@ -813,14 +824,6 @@ describe('real authenticated Better Auth session cache policy', () => {
       ASSETS: {
         async fetch(request: Request) {
           const path = new URL(request.url).pathname;
-          if (path === '/.vite/manifest.json') {
-            return Response.json({
-              'src/client.ts': {
-                file: 'assets/client-abcdefgh.js',
-                immutableFiles: ['assets/client-abcdefgh.js'],
-              },
-            });
-          }
           if (!['/assets/client-abcdefgh.js', '/favicon.ico'].includes(path)) {
             return new Response('Not Found', { status: 404 });
           }
@@ -855,7 +858,7 @@ describe('real authenticated Better Auth session cache policy', () => {
     }
 
     it.each(fallbacks)(
-      'keeps the file policy private from the %s fallback',
+      'keeps the file policy private in an app with the %s fallback',
       async (_label, fallback) => {
         const { app, cookie } = await signedInApp({}, { fallback });
         const signedIn = await fetchAsset(app, '/assets/client-abcdefgh.js', { cookie });

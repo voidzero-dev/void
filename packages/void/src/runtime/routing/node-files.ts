@@ -86,11 +86,15 @@ function listAddedFiles(directory: string, list: AppFileList): Array<string> {
   if (!existsSync(directory)) {
     return [];
   }
-  const known = new Set([...Object.keys(list.files), ...(list.hidden ?? [])]);
+  const known = new Set([
+    ...Object.keys(list.files),
+    ...(list.internal ?? []),
+    ...(list.ignored ?? []),
+  ]);
   return readdirSync(directory, { recursive: true, withFileTypes: true })
     .filter((entry) => !entry.isDirectory())
     .map((entry) => `/${relative(directory, join(entry.parentPath, entry.name))}`)
-    .filter((path) => !known.has(path) && !/^\/(?:_headers|_redirects|\.assetsignore)$/.test(path));
+    .filter((path) => !known.has(path));
 }
 
 /** The build's list with the files that are in `directory` now. */
@@ -124,8 +128,8 @@ function fileContentType(name: string): string | null {
 }
 
 /**
- * An ASSETS binding that answers as Cloudflare's does, and only for listed names, so the disk never
- * decides what is a file.
+ * An ASSETS binding that answers as Cloudflare's does, and only for names the build knows, so the
+ * disk never decides what is a file.
  */
 export function createNodeAssets(
   directory: URL | null,
@@ -133,6 +137,10 @@ export function createNodeAssets(
   precompressed: ReadonlyMap<string, URL> = new Map(),
 ): AssetBinding {
   const root = directory && fileURLToPath(directory);
+  const files = {
+    ...list.files,
+    ...Object.fromEntries((list.internal ?? []).map((path) => [path, 0] as const)),
+  };
   const encoded = new Map(
     [...precompressed].flatMap(([encoding, url]) => {
       const path = fileURLToPath(url);
@@ -142,11 +150,9 @@ export function createNodeAssets(
   return {
     async fetch(request) {
       const { pathname, search } = new URL(request.url);
-      let match = pathname.startsWith('/.vite/')
-        ? { name: pathname }
-        : findDeployFile(list.files, pathname);
+      let match = findDeployFile(files, pathname);
       if (match && 'redirect' in match && request.redirect === 'follow') {
-        match = findDeployFile(list.files, match.redirect);
+        match = findDeployFile(files, match.redirect);
       }
       if (root === null || match === undefined) {
         return new Response('Not Found', { status: 404 });

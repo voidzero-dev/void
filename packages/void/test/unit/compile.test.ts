@@ -269,7 +269,6 @@ function evalCompiledApp(code: string): Hono {
     '__createAppFiles',
     '__createFileServer',
     '__readNodeFileList',
-    '__fileList',
     ['const withRuntimeEnv = (_e, fn) => fn();', stripped, 'return app;'].join('\n'),
   ) as (...imports: Array<unknown>) => Hono;
   // eslint-disable-next-line @typescript-eslint/no-require-imports -- vitest runs in node; node:async_hooks is built-in.
@@ -291,7 +290,6 @@ function evalCompiledApp(code: string): Hono {
     createAppFiles,
     createFileServer,
     readNodeFileList,
-    { policies: [], files: {}, folders: {} },
   );
 }
 

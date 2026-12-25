@@ -420,6 +420,7 @@ export function routingPlugin(
     explicitPrerenderPaths: options.prerenderPaths,
     bindingNames: options.bindingNames,
     csp: options.csp || undefined,
+    fileListModule: FILE_LIST_MODULE,
     htmlHandling:
       !options.target && readConfig(root).cloudflare?.assets?.html_handling !== undefined,
   };
@@ -757,11 +758,7 @@ export function routingPlugin(
       .map((path) => ({ path, source: relative(root, dir) + path, fingerprinted: false }));
   }
 
-  function appFileList(
-    files: Array<AppFile>,
-    folders: Array<string>,
-    hidden?: Array<string>,
-  ): AppFileList {
+  function appFileList(files: Array<AppFile>, folders: Array<string>): AppFileList {
     return createAppFileList({
       files,
       folders,
@@ -770,7 +767,6 @@ export function routingPlugin(
       headerRules: compileOptions.managedDispatch ? [] : (compileOptions.headerRules ?? []),
       revalidated: (path) => revalidatedPatterns.some((pattern) => matchPattern(pattern, path)),
       omitFingerprinted: !options.target,
-      hidden,
     });
   }
 
@@ -801,21 +797,23 @@ export function routingPlugin(
     );
     const ownsRoot = fileOwners().some(({ pattern }) => pattern === '/');
     const files: Array<AppFile> = [];
-    const hidden: Array<string> = [];
+    const internal: Array<string> = [];
+    const leftOut: Array<string> = [];
     for (const path of existsSync(clientDir) ? listPublicFiles(clientDir) : []) {
-      // The app reads the build's records itself, and a visitor gets them only where no route answers.
-      if (!isDeployed(path.slice(1)) || path.startsWith('/.vite/')) {
-        hidden.push(path);
+      if (!isDeployed(path.slice(1))) {
+        leftOut.push(path);
         continue;
       }
       const built = bundleFiles.has(path.slice(1));
       if (
         !copied.has(path) &&
-        // HTML that no build step emitted was rendered from a page. An SPA's `index.html` is its
+        // The build's records are for the app. HTML that no build step emitted was rendered from a page. An SPA's `index.html` is its
         // shell, which answers where nothing else does.
-        ((!built && path.endsWith('.html')) || (ownsRoot && path === '/index.html'))
+        (path.startsWith('/.vite/') ||
+          (!built && path.endsWith('.html')) ||
+          (ownsRoot && path === '/index.html'))
       ) {
-        hidden.push(path);
+        internal.push(path);
         continue;
       }
       files.push(
@@ -830,12 +828,11 @@ export function routingPlugin(
     if (conflict) {
       throw new Error(conflict);
     }
-    const list = appFileList(
-      files,
-      fingerprintedFolders(files),
+    const list: AppFileList = {
+      ...appFileList(files, fingerprintedFolders(files)),
       // Only Node.js, Bun and Deno read the folder themselves.
-      options.target ? hidden : undefined,
-    );
+      ...(options.target && { internal, ignored: leftOut }),
+    };
     for (const dir of serverDirs) {
       const output = join(dir, FILE_LIST_OUTPUT);
       if (existsSync(output)) {

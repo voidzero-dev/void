@@ -389,70 +389,26 @@ describe('managed deployment manifests (built Worker)', () => {
   const NO_WORKER = { 'routes/hello.ts': null };
 
   it.each([
-    {
-      rules: 'the example in the docs',
-      headers: `'/assets/*': ['Cache-Control: public, max-age=31536000, immutable'],
-      '/*': ['X-Frame-Options: DENY', 'X-Content-Type-Options: nosniff'],
-      '/*.html': ['Cache-Control: no-cache'],`,
-      immutable: true,
-    },
-    {
-      rules: 'another rule before the default',
-      headers: `'/*': ['Cache-Control: no-cache'],
-      '/assets/*': ['Cache-Control: public, max-age=31536000, immutable'],`,
-      immutable: false,
-    },
-  ])('lists a file as immutable only if no rule differs, with $rules', async (rules) => {
-    const root = await createFilesApp('ruled-app', { 'void.config.ts': appConfig(rules.headers) });
-    expect(listsScript(await deployClientManifest(root))).toBe(rules.immutable);
-  });
-
-  it.each([
     { app: 'a Worker app', inference: '', files: {} },
     { app: 'a detected SPA', inference: '', files: NO_WORKER },
     { app: 'a static site', inference: "appType: 'static', ", files: NO_WORKER },
-  ])('checks $app against rules that a build command replaced', async ({ inference, files }) => {
-    const root = await createFilesApp('replaced-rules-app', {
-      ...files,
-      'public/_headers': '/assets/*\n  Cache-Control: public, max-age=31536000, immutable\n',
-      'void.config.ts': `export default {
-  inference: { ${inference}build: 'vp build && node replace-headers.mjs' },
-};`,
-      'replace-headers.mjs':
-        "import { writeFileSync } from 'node:fs';\nwriteFileSync('dist/client/_headers', '/assets/*.js\\n  Cache-Control: no-store\\n');",
-    });
-    expect(listsScript(await deployClientManifest(root))).toBe(false);
-    // The build output stays what the build wrote.
-    const build = await readBuild(root);
-    const built = await readFile(join(root, 'dist/client', CLIENT_MANIFEST), 'utf8');
-    expect(listsScript(built)).toBe(true);
-    expect(listsScript(await deployClientManifest(root, true))).toBe(false);
-    expect(listsScript(await prepareClientManifest(root))).toBe(false);
-    expect(await readBuild(root)).toEqual(build);
-  });
-
-  it.each([
-    { app: 'a Worker app', files: {} },
-    { app: 'an SPA', files: NO_WORKER },
-  ])('deploys one build of $app with different rules', async ({ files }) => {
-    const root = await createFilesApp('one-build-app', {
-      ...files,
-      'void.config.ts': appConfig(''),
-    });
-    const first = await deployClientManifest(root);
-    expect(listsScript(first)).toBe(true);
-    const build = await readBuild(root);
-    for (const send of [
-      async () => await deployClientManifest(root, true),
-      async () => await prepareClientManifest(root),
-    ]) {
-      await writeFile(join(root, 'void.config.ts'), appConfig(NO_STORE));
-      expect(listsScript(await send())).toBe(false);
-      await writeFile(join(root, 'void.config.ts'), appConfig(''));
-      expect(await send()).toBe(first);
-    }
-    expect(await readBuild(root)).toEqual(build);
-  });
+  ])(
+    'lists the fingerprinted files of $app whatever its header rules say',
+    async ({ inference, files }) => {
+      const root = await createFilesApp('ruled-app', {
+        ...files,
+        'void.config.ts': appConfig(NO_STORE, inference),
+      });
+      const first = await deployClientManifest(root);
+      expect(listsScript(first)).toBe(true);
+      const build = await readBuild(root);
+      // One build can be deployed again with other rules, and stays what it was.
+      await writeFile(join(root, 'void.config.ts'), appConfig('', inference));
+      expect(await deployClientManifest(root, true)).toBe(first);
+      expect(await prepareClientManifest(root)).toBe(first);
+      expect(await readBuild(root)).toEqual(build);
+    },
+  );
 
   it('deploys a read-only build, and one whose client manifest is broken', async () => {
     const root = await createFilesApp('odd-build-app', { 'void.config.ts': appConfig('') });
@@ -462,8 +418,8 @@ describe('managed deployment manifests (built Worker)', () => {
     await chmod(path, 0o444);
     await chmod(dirname(path), 0o555);
     try {
-      expect(listsScript(await deployClientManifest(root, true))).toBe(false);
-      expect(listsScript(await prepareClientManifest(root))).toBe(false);
+      expect(listsScript(await deployClientManifest(root, true))).toBe(true);
+      expect(listsScript(await prepareClientManifest(root))).toBe(true);
     } finally {
       await chmod(dirname(path), 0o755);
       await chmod(path, 0o644);
@@ -531,7 +487,9 @@ describe('managed deployment manifests (built Worker)', () => {
       };
       const script = await ask('/assets/earlier-abcdefgh.js', '*/*');
       expect(script).toEqual({ status: 404, missing: '1', shell: false });
-      for (const path of ['/assets/customer.js', '/deep/link', '/api/gone', '/item/1.js']) {
+      // The build's folder never answers with the shell.
+      expect(await ask('/assets/customer.js', 'text/html')).toEqual(script);
+      for (const path of ['/deep/link', '/api/gone', '/item/1.js']) {
         expect(await ask(path, 'text/html'), path).toMatchObject({ status: 200, shell: true });
       }
       for (const path of ['/api/gone', '/item/1.js', '/assets/private-abcdefgh.js']) {

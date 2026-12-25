@@ -2,7 +2,6 @@ import { fileURLToPath } from 'node:url';
 import type { AppCallGate } from '@void/deploy-core';
 import { basename, relative } from 'pathslash';
 import { normalizePath } from 'vite';
-import { FILE_LIST_MODULE } from '../app-files.ts';
 import type { VoidAuthProvider } from '../auth/providers.ts';
 import type { DevRedirectRule, HeaderRule } from '../cli/types.ts';
 import type { MySqlAuthDateType, NotFoundHandling } from '../config.ts';
@@ -101,6 +100,8 @@ export type AuthCompileOptions = {
 
 export type CompileOptions = {
   trailingSlash?: boolean;
+  /** The module that exports the app's file list. Without one, the app has no files. */
+  fileListModule?: string;
   /** Whether `cloudflare.assets.html_handling` replaces the default, which only dev has to know. */
   htmlHandling?: boolean;
   /** Absolute path to the void/_env module */
@@ -397,7 +398,9 @@ export function compileRouteTable(
   }
 
   lines.push(
-    `import { files as __fileList } from ${JSON.stringify(FILE_LIST_MODULE)};`,
+    options.fileListModule
+      ? `import { files as __fileList } from ${JSON.stringify(options.fileListModule)};`
+      : 'const __fileList = { policies: [], files: {}, folders: {} };',
     `import { createAppFiles as __createAppFiles } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
   );
   const readsClientFolder = options.nodeTarget === true && options.dev !== true;

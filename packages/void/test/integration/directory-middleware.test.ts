@@ -403,10 +403,11 @@ export default async (c, next) => {
         );
         for (const name of ['rendered', 'thrown', 'returned', 'discarded']) {
           await write(`app/routes/protected/${name}.ts`, textRoute);
-          await write(`public/protected/${name}`, 'same-path Vite file');
+          // In `public/`, a file with a route's path stops the server.
+          await write(`protected/${name}`, 'same-path Vite file');
         }
         for (const name of ['code', 'forced']) {
-          await write(`public/${name}`, 'same-path Vite file');
+          await write(name, 'same-path Vite file');
         }
       },
       async (load) => {

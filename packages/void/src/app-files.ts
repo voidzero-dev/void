@@ -60,9 +60,8 @@ export function createAppFileList(options: {
   revalidated: (path: string) => boolean;
   /** Leave out the fingerprinted files in `folders`, whose policy is always the default. */
   omitFingerprinted: boolean;
-  hidden?: ReadonlyArray<string>;
 }): AppFileList {
-  const { folders, omitFingerprinted, hidden, revalidated } = options;
+  const { folders, omitFingerprinted, revalidated } = options;
   const files = options.files
     .map(({ path, fingerprinted }) => ({
       path,
@@ -83,7 +82,6 @@ export function createAppFileList(options: {
           .filter((pattern) => pattern.startsWith(folder)),
       ]),
     ),
-    ...(hidden?.length && { hidden }),
   };
 }
 

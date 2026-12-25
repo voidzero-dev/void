@@ -130,6 +130,11 @@ export { mutate as "action" };
       });
       const routeTable = join(directory, 'generated-routes.ts');
       const entry = join(directory, 'generated-worker.ts');
+      const fileListModule = join(directory, 'files.ts');
+      await writeFile(
+        fileListModule,
+        "export const files = { policies: [], files: {}, folders: { '/static/': [] } };",
+      );
       await writeFile(
         routeTable,
         compileRouteTable(
@@ -146,6 +151,7 @@ export { mutate as "action" };
             reactRefresh: false,
             auth: null,
             dev,
+            fileListModule,
             redirectRules: [
               { source: '/rewrite', destination: '/hello', status: 200, force: true },
             ],
@@ -276,7 +282,9 @@ renderPage.preamble = () => ${JSON.stringify(preambleScript)};`;
       const asset = await runtime.dispatchFetch('https://app.test/static/client-abcdefgh.js');
       expect(asset.headers.get('x-user-middleware')).toBe('ran');
       expect(asset.headers.get('x-edge-rule')).toBe('ran');
-      expect(asset.headers.get('cache-control')).toBe('public, max-age=31536000, immutable');
+      expect(asset.headers.get('cache-control')).toBe(
+        dev ? 'public, max-age=0, must-revalidate' : 'public, max-age=31536000, immutable',
+      );
       await expect(asset.text()).resolves.toBe('export const value = 1;');
       for (const [path, trace] of [
         ['/rewrite', 'rewrite[/rewrite]'],

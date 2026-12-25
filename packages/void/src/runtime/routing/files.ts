@@ -24,8 +24,13 @@ export type AppFileList = DeployFileList &
      * and pages inside it. A Worker's list leaves out the files themselves, which can be many.
      */
     folders: Readonly<Record<string, ReadonlyArray<string>>>;
-    /** What else is in the client folder: HTML whose page answers, and files a deploy leaves out. */
-    hidden?: ReadonlyArray<string>;
+    /**
+     * Files that only the app asks for, on servers that read the client folder themselves: HTML
+     * whose page answers, such as a prerendered `404.html`, and the build's manifest.
+     */
+    internal?: ReadonlyArray<string>;
+    /** Files in that folder that a deploy leaves out. */
+    ignored?: ReadonlyArray<string>;
   }>;
 
 /** Requests for a file of the build that doesn't exist. No header rule may make that answer last. */

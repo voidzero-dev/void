@@ -22,7 +22,8 @@ const list: AppFileList = {
   ],
   files: { '/a.txt': 0, '/big.bin': 0, '/about.html': 0, '/LICENSE': 0, '/assets/x-1.js': 1 },
   folders: { '/assets/': [] },
-  hidden: ['/page.html', '/.vite/manifest.json'],
+  internal: ['/page.html', '/404.html', '/.vite/manifest.json'],
+  ignored: ['/.env'],
 };
 let directory: string;
 let url: URL;
@@ -39,6 +40,8 @@ beforeAll(async () => {
     ['client/about.html', 'about'],
     ['client/LICENSE', 'license'],
     ['client/page.html', 'prerendered'],
+    ['client/404.html', 'not found'],
+    ['client/.env', 'SECRET=1'],
     ['client/added.xml', '<added/>'],
     ['client/.vite/manifest.json', '{}'],
     ['client/assets/x-1.js', 'script()'],
@@ -122,7 +125,7 @@ describe('createNodeAssets', () => {
 
   it('answers only for listed names, whatever the disk says', async () => {
     const assets = createNodeAssets(url, list);
-    for (const path of ['/A.TXT', '/a.txt/', '/page', '/page.html', '/../br/assets/x-1.js']) {
+    for (const path of ['/A.TXT', '/a.txt/', '/.env', '/none', '/../br/assets/x-1.js']) {
       expect((await assets.fetch(request(path))).status, path).toBe(404);
     }
     expect((await assets.fetch(request('/a.txt', { method: 'POST' }))).status).toBe(405);
@@ -130,6 +133,14 @@ describe('createNodeAssets', () => {
     expect([redirect.status, redirect.headers.get('Location')]).toEqual([307, '/about?q=1']);
     const followed = await assets.fetch(request('/about.html', { redirect: 'follow' }));
     expect(await followed.text()).toBe('about');
+  });
+
+  it('gives the app its own files, which no visitor gets before a route', async () => {
+    const own = await createNodeAssets(url, list).fetch(new Request('http://app.test/404.html'));
+    expect(await own.text()).toBe('not found');
+    for (const path of ['/page', '/404.html', '/.vite/manifest.json', '/.env']) {
+      expect(await (await createApp()(path)).text(), path).toBe('page');
+    }
   });
 
   it('sends the compressed variant to a client that takes it', async () => {
