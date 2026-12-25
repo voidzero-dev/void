@@ -1,5 +1,9 @@
-import { isClientManifest, matchPattern, safeDecodePathname } from '@void/edge';
-import type { HeaderRule } from '@void/edge';
+import {
+  isClientManifest,
+  matchLiteralPattern,
+  matchPattern,
+  safeDecodePathname,
+} from '@void/edge';
 import type { Rolldown } from 'vite';
 
 export type ClientAsset = {
@@ -8,52 +12,17 @@ export type ClientAsset = {
 };
 
 /**
- * The path of a header rule's pattern, decoded as file names are. The client manifest is shared by
- * every host, so a rule for one host counts for all of them.
+ * Whether one of these header rules can match a file, given as its path in the client output. A Worker
+ * reads `:name` as a parameter, and a platform's router reads it as text and matches the encoded URL.
+ * A match either way counts, and so does a rule for one host, since every host shares the manifest.
  */
-function headerRulePath(pattern: string): string {
-  return safeDecodePathname(pattern.replace(/^https:\/\/[^/]*/i, '') || '/');
-}
-
-const directives = (policy: string) => (policy.toLowerCase().match(/[^\s,]+/g) ?? []).sort().join();
-
-function isImmutablePolicy(policy: string): boolean {
-  return directives(policy) === directives('public, max-age=31536000, immutable');
-}
-
-/**
- * The `Cache-Control` that header rules leave on a file, given as its path in the client output: the
- * last matching rule's value, null when `! Cache-Control` removes it, undefined when none sets it.
- * A rule for one host doesn't replace another policy with the immutable one, which other hosts don't
- * get. Neither does one with a `:name`, which a platform's router reads as plain text.
- */
-function ruledCacheControl(
-  rules: ReadonlyArray<HeaderRule>,
-  file: string,
-): string | null | undefined {
-  let policy: string | null | undefined;
-  for (const { pattern, headers } of rules) {
-    if (!matchPattern(headerRulePath(pattern), '/' + file)) {
-      continue;
-    }
-    for (const [name, value] of headers) {
-      if (/^! *cache-control$/i.test(name)) {
-        policy = null;
-      } else if (
-        name.toLowerCase() === 'cache-control' &&
-        (policy === undefined || /^\/[^:]*$/.test(pattern) || !isImmutablePolicy(value))
-      ) {
-        policy = value;
-      }
-    }
-  }
-  return policy;
-}
-
-/** Whether header rules give a fingerprinted file another policy than the immutable default. */
-function hasOwnCachePolicy(rules: ReadonlyArray<HeaderRule>, file: string): boolean {
-  const policy = ruledCacheControl(rules, file);
-  return policy === null || (policy !== undefined && !isImmutablePolicy(policy));
+export function headerRuleMatcher(patterns: ReadonlyArray<string>): (file: string) => boolean {
+  const paths = patterns.map((pattern) =>
+    safeDecodePathname(pattern.replace(/^https:\/\/[^/]*/i, '') || '/'),
+  );
+  return (file) =>
+    paths.some((path) => matchPattern(path, '/' + file)) ||
+    patterns.some((pattern) => matchLiteralPattern(pattern, encodeURI('/' + file)));
 }
 
 /**
@@ -63,7 +32,7 @@ function hasOwnCachePolicy(rules: ReadonlyArray<HeaderRule>, file: string): bool
 export function stampClientAssetCachePolicy(
   bundle: Rolldown.OutputBundle,
   manifestPath: string,
-  cacheRules: ReadonlyArray<HeaderRule> = [],
+  cacheControlPatterns: Array<string> = [],
 ): Array<ClientAsset> {
   const asset = bundle[manifestPath];
   if (asset?.type !== 'asset') {
@@ -77,6 +46,7 @@ export function stampClientAssetCachePolicy(
   }
   const entries = Object.values(manifest);
   const manifestFiles = new Set(entries.map((entry) => entry.file));
+  const hasCacheControlRule = headerRuleMatcher(cacheControlPatterns);
   const files = new Map<string, ClientAsset>();
   for (const entry of entries) {
     const assets: Array<unknown> =
@@ -89,7 +59,7 @@ export function stampClientAssetCachePolicy(
       const item = bundle[file];
       const fingerprinted =
         item.immutable === true && !(item.type === 'asset' && /\.html?$/i.test(file));
-      if (!fingerprinted || hasOwnCachePolicy(cacheRules, file)) {
+      if (!fingerprinted || hasCacheControlRule(file)) {
         continue;
       }
       files.set(file, { file, chunk: item.type === 'chunk' && manifestFiles.has(file) });

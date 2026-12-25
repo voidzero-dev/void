@@ -16,7 +16,7 @@ import {
   resolveStaticDeployPreset,
   resolveManagedSandboxConfig,
 } from './cli/deploy-helpers.ts';
-import { mergeAndLintRoutingRules } from './cli/deploy-managed-events.ts';
+import { dropRuledImmutableFiles, mergeAndLintRoutingRules } from './cli/deploy-managed-events.ts';
 import { assembleVoidManifest } from './cli/deploy-managed-static.ts';
 import {
   findRefusedManagedCloudflareKeys,
@@ -211,6 +211,7 @@ export async function prepareDeployArtifact(
   }
   assertWorkerMainUploaded(workerFiles, workerMain);
   const rules = mergeAndLintRoutingRules(clientDir, config.routing);
+  dropRuledImmutableFiles(clientDir, rules.cacheControlPatterns);
   const manifest = assembleVoidManifest(
     pages ? scan.pages : null,
     false,

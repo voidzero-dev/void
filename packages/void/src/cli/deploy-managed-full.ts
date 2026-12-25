@@ -46,6 +46,7 @@ import {
   toManifestSchedulesAndQueues,
 } from './deploy-helpers.ts';
 import {
+  dropRuledImmutableFiles,
   mergeAndLintRoutingRules,
   streamDirectR2Deploy,
   warnUnpublishedRouting,
@@ -219,10 +220,9 @@ export async function runFullDeploy(
   // Merge user/framework `_headers` / `_redirects` in the built client dir with
   // `void.config.ts` routing rules.
   const clientDir = join(distDir, 'client');
-  const { headerRules, redirectRules, fallbackRules } = mergeAndLintRoutingRules(
-    clientDir,
-    voidConfig.routing,
-  );
+  const { headerRules, redirectRules, fallbackRules, cacheControlPatterns } =
+    mergeAndLintRoutingRules(clientDir, voidConfig.routing);
+  dropRuledImmutableFiles(clientDir, cacheControlPatterns);
 
   assertDeploySchemaDriftFree(root, dialect);
 
