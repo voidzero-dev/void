@@ -71,6 +71,7 @@ import {
   announceAssetCutover,
   databaseTimestampMs,
   publishRecentAssetDeployments,
+  withdrawAssetCutover,
 } from '../deploy/recovery.ts';
 import { parseAssetManifest } from '../deploy/serving-assets.ts';
 import { isDevBypass } from '../env.ts';
@@ -1302,9 +1303,8 @@ const app = new Hono<ApiEnv>()
           await updateProjectType(tx, projectId, targetType);
           await requestRotationIfReplacingUntrustedCode(tx, projectId, target.id);
           outgoingDeploymentId = lockedProject.active_deployment_id;
-          await announceAssetCutover(tx, context.env, projectId, target.id, (undo) =>
-            externalUndo.push(undo),
-          );
+          externalUndo.push(() => withdrawAssetCutover(context.env, projectId, target.id));
+          await announceAssetCutover(tx, context.env, projectId, target.id);
           await setActiveDeployment(tx, projectId, target.id);
           // An open public request follows the live deployment (spec §5.5, edge #73).
           await retargetOpenPublicRequest(tx, projectId, target.id);

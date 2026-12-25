@@ -106,7 +106,7 @@ import {
   replayDeploymentCutover,
   announceAssetCutover,
   publishRecentAssetDeployments,
-  clearProjectExternalState,
+  restoreCommittedProject,
 } from './recovery.ts';
 import type { CutoverMarker } from './recovery.ts';
 import {
@@ -1225,20 +1225,7 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
             originalError?: unknown,
           ): Promise<boolean> => {
             try {
-              if (committedActive) {
-                await replayDeploymentCutover(
-                  context.env,
-                  tx,
-                  lockedProject,
-                  committedActive,
-                  lockedProject.type,
-                  { restoreCommitted: true, verifyHosts: true },
-                );
-              } else {
-                await clearProjectExternalState(context.env, tx, lockedProject, {
-                  verifyHosts: true,
-                });
-              }
+              await restoreCommittedProject(context.env, tx, lockedProject, protectedDeployment.id);
               // Write the durable marker before the PostgreSQL transition. If
               // COMMIT acknowledgement is lost, the next recovery knows the
               // authoritative deployment was already restored and must never
@@ -1320,18 +1307,9 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
           }
           if (replayProtectedDeployment) {
             let replayError: unknown;
-            let withdrawAssets: (() => Promise<void>) | undefined;
             try {
               // The cutover can have died before it changed routing, so this may be the first switch.
-              await announceAssetCutover(
-                tx,
-                context.env,
-                projectId,
-                protectedDeployment.id,
-                (undo) => {
-                  withdrawAssets = undo;
-                },
-              );
+              await announceAssetCutover(tx, context.env, projectId, protectedDeployment.id);
               await replayDeploymentCutover(
                 context.env,
                 tx,
@@ -1347,7 +1325,6 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
               );
             } catch (error) {
               replayError = error;
-              await withdrawAssets?.();
             }
             if (hostsNotInPlace(replayError)) {
               throw replayError;

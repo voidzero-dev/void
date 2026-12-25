@@ -35,7 +35,13 @@ import {
 } from '../../src/db.ts';
 // oxlint-disable-next-line import/no-namespace -- The test replaces or spies on members of the module object.
 import * as databaseModule from '../../src/db.ts';
-import { announceAssetCutover, publishRecentAssetDeployments } from '../../src/deploy/recovery.ts';
+import {
+  announceAssetCutover,
+  publishRecentAssetDeployments,
+  settleDeploymentForSandboxDrain,
+  withdrawAssetCutover,
+} from '../../src/deploy/recovery.ts';
+import type { ApiEnv } from '../../src/env.ts';
 import app from '../../src/index.ts';
 import { createIsrStore } from '../../src/isr-store.ts';
 import { writePlanCatalog } from '../../src/plans.ts';
@@ -1102,9 +1108,8 @@ describe('POST /projects/:id/deploy', () => {
     const { project, deploy, history } = await createDeployedProject('overlap-rollback');
     const a = await deploy('a');
     const b = await deploy('b');
-    const undo: Array<() => Promise<void>> = [];
     await env.db.transaction(async (tx) => {
-      await announceAssetCutover(tx, env, project.id, a, (step) => undo.push(step));
+      await announceAssetCutover(tx, env, project.id, a);
     });
     // B went live before the rollback started, and records that only now.
     await publishRecentAssetDeployments(env.db, env, project.id, b, a);
@@ -1112,10 +1117,83 @@ describe('POST /projects/:id/deploy', () => {
 
     // The rollback fails after another cutover took its place.
     await env.db.transaction(async (tx) => {
-      await announceAssetCutover(tx, env, project.id, 'dpl_newer', () => {});
+      await announceAssetCutover(tx, env, project.id, 'dpl_newer');
     });
-    await undo[0]();
+    await withdrawAssetCutover(env, project.id, a);
     expect(await history()).toMatchObject({ deployments: [b, a], pending: 'dpl_newer' });
+  });
+
+  it.each([
+    'a deploy that finds its build superseded',
+    'a deploy that cannot replay it',
+    'a drain of its interrupted run',
+    'a drain of its rollback',
+  ])('ends the pending files of an abandoned cutover with %s', async (settledBy) => {
+    const { project, deploy, history } = await createDeployedProject('abandoned-cutover');
+    const a = await deploy('a');
+    const b = await deploy('b');
+    const manifest = JSON.stringify({ version: 3, type: 'static', bindings: {} });
+    const abandoned = await createTestDeployment(env.db, project.id, 'pending');
+    const isRollback = settledBy === 'a drain of its rollback';
+    await env.db
+      .update(deployments)
+      .set({
+        ...(isRollback
+          ? {
+              source: 'rollback-lease',
+              manifest: JSON.stringify({
+                version: 1,
+                targetDeploymentId: a,
+                state: 'retryable',
+                ownerId: 'dead-owner',
+              }),
+            }
+          : { status: 'cutover', manifest }),
+        updated_at: '2020-01-01T00:00:00.000Z',
+      })
+      .where(eq(deployments.id, abandoned.id));
+    // It announced its files and switched routing before its owner died.
+    const pending = isRollback ? a : abandoned.id;
+    await env.db.transaction(async (tx) => {
+      await announceAssetCutover(tx, env, project.id, pending);
+    });
+    expect(await history()).toMatchObject({ pending });
+    const marker = JSON.stringify({
+      projectId: project.id,
+      ownerId: 'dead-owner',
+      buildId: settledBy.endsWith('superseded') ? 'build-superseded' : null,
+    });
+    await env.ROUTING.put(`cutover-intent:${abandoned.id}`, marker);
+    if (settledBy.endsWith('superseded')) {
+      await env.ROUTING.put(`cutover-ready:${abandoned.id}`, marker);
+    }
+
+    if (settledBy.startsWith('a drain')) {
+      await settleDeploymentForSandboxDrain(
+        env as unknown as ApiEnv['Bindings'],
+        env.db,
+        abandoned.id,
+        { expiredInvocation: true },
+      );
+    } else {
+      const put = env.ROUTING.put.bind(env.ROUTING);
+      let refused = settledBy.endsWith('superseded');
+      vi.spyOn(env.ROUTING, 'put').mockImplementation(async (key, value, options) => {
+        // The deploy that settles it fails too, so its own commit can't end the entry.
+        if (key.startsWith('cutover-intent:') && !key.endsWith(abandoned.id)) {
+          throw new Error('KV write failed');
+        }
+        if (!refused && key === project.slug) {
+          refused = true;
+          throw new Error('KV write failed');
+        }
+        await put(key, value, options);
+      });
+      await expect(deploy('c')).rejects.toThrow();
+      expect((await getDeployment(env.db, abandoned.id))?.status).toBe('failed');
+    }
+    expect(await env.ROUTING.get(project.slug)).toContain(b);
+    expect(await history()).toEqual({ deployments: [b, a] });
   });
 
   it('records a committed deployment although the list cannot be read', async () => {
