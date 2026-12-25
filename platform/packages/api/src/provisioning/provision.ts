@@ -10,10 +10,15 @@ import { ACCESS_IDENTITY_DISPATCH_STRIPS } from '@void/edge/void-header-strip';
 import { eq } from 'drizzle-orm';
 import { getProjectResources, createResource } from '../db.ts';
 import type { Db } from '../db.ts';
+import { assertDeploymentCanProceed } from '../deploy/guards.ts';
 import { projects, resources } from '../schema.ts';
 import type { DeployManifest, Resource } from '../types.ts';
 import { ensureHyperdriveCachingDisabled } from './cloudflare-api.ts';
-import { RESERVED_RESOURCE_DRIVERS, RESOURCE_DRIVERS } from './resource-drivers.ts';
+import {
+  nothingToFinish,
+  RESERVED_RESOURCE_DRIVERS,
+  RESOURCE_DRIVERS,
+} from './resource-drivers.ts';
 import type {
   EnsuredDeployResources,
   EnsuredResourceKind,
@@ -72,8 +77,8 @@ export async function provisionBindings(
     projectSlug: string;
     /** Token the Worker presents to the proxy. Framework reads it as `__VOID_PROXY_TOKEN`. */
     proxyToken: string;
-    /** Immutable deployment identity for signed inbound email receipts. */
-    deploymentId?: string;
+    /** The running deployment. Signed inbound email receipts carry it too. */
+    deploymentId: string;
     /**
      * Platform mail domain for this environment (`EMAIL_SENDER_DOMAIN` on
      * the api worker — `mail.void.cloud` in production,
@@ -114,7 +119,8 @@ export async function provisionBindings(
     const driver = RESERVED_RESOURCE_DRIVERS[kind];
     const key = `${kind}:${driver.rowName(resource)}`;
     const row =
-      reserved.get(key) ?? ensureReservedResource(db, provisioning, saved, kind, resource);
+      reserved.get(key) ??
+      ensureReservedResource(db, platform.deploymentId, provisioning, saved, kind, resource);
     reserved.set(key, row);
     return driver.binding(await row, resource);
   };
@@ -173,9 +179,6 @@ export async function provisionBindings(
     { type: 'plain_text', name: '__VOID_PROJECT_SLUG', text: platform.projectSlug },
   );
   if (manifest.emailProtocolVersion === 1) {
-    if (!platform.deploymentId) {
-      throw new Error('email delivery requires a deployment identity');
-    }
     bindings.push({
       type: 'plain_text',
       name: '__VOID_EMAIL_DEPLOYMENT_ID',
@@ -272,6 +275,7 @@ async function inspectReservedResources(
  */
 async function ensureReservedResource<Kind extends ReservedResourceKind>(
   db: Db,
+  deploymentId: string,
   provisioning: ResourceProvisioning,
   saved: ReadonlyArray<SavedReservedResource>,
   kind: Kind,
@@ -292,18 +296,17 @@ async function ensureReservedResource<Kind extends ReservedResourceKind>(
       rowName,
     ));
 
-  if (row.metadata.ready !== true) {
+  if (row.metadata.ready !== true || finish !== nothingToFinish) {
     // Serialize the first create with project deletion. A lost commit leaves either a ready
     // row or a reservation that the next deploy inspects before trying to create again.
     const refusal = await db.transaction(async (tx) => {
-      const [project] = await tx
-        .select({ status: projects.status })
+      // Admitting another deploy waits for this lock, so this one stays the project's only deploy.
+      await tx
+        .select({ id: projects.id })
         .from(projects)
         .where(eq(projects.id, projectId))
         .for('share');
-      if (project?.status !== 'active') {
-        throw new Error('Deployment canceled.');
-      }
+      await assertDeploymentCanProceed(tx, deploymentId, projectId);
       if (!finish) {
         try {
           finish = await driver.create(provisioning, row.cf_id, resource);
@@ -320,6 +323,7 @@ async function ensureReservedResource<Kind extends ReservedResourceKind>(
           throw error;
         }
       }
+      await finish();
       await tx
         .update(resources)
         .set({ metadata: { ...row.metadata, ready: true } })
@@ -329,7 +333,6 @@ async function ensureReservedResource<Kind extends ReservedResourceKind>(
       throw refusal;
     }
   }
-  await finish?.();
   return row;
 }
 

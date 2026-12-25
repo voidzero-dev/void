@@ -95,7 +95,8 @@ type ResourceDriverTable = { readonly [Kind in EnsuredResourceKind]: ResourceDri
 /** Makes the changes an object still needs to match the plan. */
 export type FinishReservedResource = () => Promise<void>;
 
-const nothingToFinish: FinishReservedResource = () => Promise.resolve();
+/** An object that already matches the plan, so the deploy leaves it alone. */
+export const nothingToFinish: FinishReservedResource = () => Promise.resolve();
 
 type ReservedResourceDriver<Kind extends ReservedResourceKind> = Readonly<{
   /** The `binding_name` of the kind's `resources` row. */
@@ -280,7 +281,9 @@ export const RESERVED_RESOURCE_DRIVERS: ReservedResourceDriverTable = {
           `The Vectorize index "${resource.indexName}" was deleted from the platform’s Cloudflare account. Set a new \`index_name\` in void.config.ts to start an empty index.`,
         );
       }
-      return () => addVectorizeMetadataIndexes(api, accountId, row.cf_id, found.missingMetadata);
+      return found.missingMetadata.size > 0
+        ? () => addVectorizeMetadataIndexes(api, accountId, row.cf_id, found.missingMetadata)
+        : nothingToFinish;
     },
     async create({ accountId, apiToken }, name, resource) {
       const api = platformCloudflareApi(apiToken);
