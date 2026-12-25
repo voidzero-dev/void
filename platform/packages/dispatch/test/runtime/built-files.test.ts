@@ -149,6 +149,13 @@ const RULE_CASES: Array<{
     publicFile: { cacheControl: REVALIDATE, app: 1 },
     unknown: { app: 1 },
   },
+  {
+    rule: 'a different rule and a later default for a :name, which the router reads as text',
+    type: 'ttf',
+    fingerprinted: { cacheControl: NO_CACHE, app: 1, replaced: 404 },
+    publicFile: { cacheControl: NO_CACHE, app: 1 },
+    unknown: { app: 1 },
+  },
 ];
 const HEADER_RULES = `{
   '/assets/*.svg': ['Cache-Control: ${IMMUTABLE}'],
@@ -162,6 +169,12 @@ const HEADERS_FILE = `/*.gif
   ! Cache-Control
 https://another.void.app/*.jpg
   Cache-Control: ${NO_CACHE}
+/*.ttf
+  Cache-Control: ${NO_CACHE}
+/assets/:file.ttf
+  Cache-Control: ${IMMUTABLE}
+/files/:file.ttf
+  Cache-Control: ${IMMUTABLE}
 `;
 
 let playground: IsolatedPlayground;

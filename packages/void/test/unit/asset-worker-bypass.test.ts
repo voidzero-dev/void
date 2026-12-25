@@ -247,6 +247,7 @@ describe('resolvePlatformAssetExclusions', () => {
   });
   const DEFAULT = cacheRule('/assets/*', 'immutable,max-age=31536000, Public');
   const ONE_HOST = { ...DEFAULT, pattern: 'https://app.test/assets/*' };
+  const NAMED_DEFAULT = { ...DEFAULT, pattern: '/assets/:file' };
 
   const exclusions = (
     overrides: Partial<Parameters<typeof resolvePlatformAssetExclusions>[0]> = {},
@@ -314,6 +315,8 @@ describe('resolvePlatformAssetExclusions', () => {
     ['the default, until it is removed', [DEFAULT, cacheRule('/assets/*', null)], undefined],
     ['every file but on one host', [cacheRule('/*'), ONE_HOST], undefined],
     ['one host, with the default', [ONE_HOST], ANY],
+    ['every file but a :name', [cacheRule('/*'), NAMED_DEFAULT], undefined],
+    ['a :name, with the default', [NAMED_DEFAULT], ANY],
   ])('with a rule for %s', (_name, cacheRules, rule) => {
     expect(exclusions({ cacheRules })).toEqual(rule === undefined ? [] : [rule]);
   });

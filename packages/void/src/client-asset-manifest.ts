@@ -24,7 +24,8 @@ function isImmutablePolicy(policy: string): boolean {
 /**
  * The `Cache-Control` that header rules leave on a file, given as its path in the client output: the
  * last matching rule's value, null when `! Cache-Control` removes it, undefined when none sets it.
- * One host's rule for the immutable policy doesn't replace what other hosts get.
+ * A rule for one host doesn't replace another policy with the immutable one, which other hosts don't
+ * get. Neither does one with a `:name`, which a platform's router reads as plain text.
  */
 export function ruledCacheControl(
   rules: ReadonlyArray<HeaderRule>,
@@ -40,7 +41,7 @@ export function ruledCacheControl(
         policy = null;
       } else if (
         name.toLowerCase() === 'cache-control' &&
-        (policy === undefined || pattern.startsWith('/') || !isImmutablePolicy(value))
+        (policy === undefined || /^\/[^:]*$/.test(pattern) || !isImmutablePolicy(value))
       ) {
         policy = value;
       }
