@@ -51,6 +51,16 @@ export const action = (c) => c.json({ value: c.req.param(${JSON.stringify(name)}
         );
       }),
     );
+    await mkdir(join(fixture.root, 'pages/og'), { recursive: true });
+    await writeFile(
+      join(fixture.root, 'pages/og/[name].tsx'),
+      'export default function Page() { return <h1>Image</h1>; }',
+    );
+    await writeFile(
+      join(fixture.root, 'pages/og/[name].server.ts'),
+      `export const loader = () =>
+  new Response('image', { headers: { 'Content-Type': 'image/png' } });`,
+    );
     await writeFile(
       join(fixture.root, 'pages/[...fallback].tsx'),
       'export default function Page() { return <h1>Fallback route</h1>; }',
@@ -198,6 +208,32 @@ export default defineMiddleware(async (c, next) => {
       }
     },
   );
+  it('answers 404 for a missing file in the assets folder beside a catch-all page', async () => {
+    for (const { base, mode } of servers) {
+      const missing = await fetch(`${base}/assets/gone.js`, { redirect: 'manual' });
+      expect(missing.status, mode).toBe(404);
+      await missing.text();
+      const page = await fetch(`${base}/other/v1.2`, { redirect: 'manual' });
+      expect(page.status, mode).toBe(301);
+    }
+  });
+  it('lets a page answer an image tag when no file has the URL', async () => {
+    for (const { base, mode } of servers) {
+      const image = await fetch(`${base}/og/ada.png`, { headers: { 'Sec-Fetch-Dest': 'image' } });
+      expect(image.status, mode).toBe(200);
+      expect(await image.text(), mode).toBe('image');
+    }
+  });
+  it('gives the dev server the modules a page imports', async () => {
+    const { base } = servers.find(({ mode }) => mode === 'dev')!;
+    const module = await fetch(`${base}/pages/about.tsx`, {
+      headers: { 'Sec-Fetch-Dest': 'script' },
+      redirect: 'manual',
+    });
+    expect(module.status).toBe(200);
+    expect(module.headers.get('Content-Type')).toContain('javascript');
+    await module.text();
+  });
   it('preserves catch-all parameters in actions and supports empty anonymous catch-alls', async () => {
     for (const { base, mode } of servers) {
       const action = await fetch(`${base}/files/guides/intro/`, {

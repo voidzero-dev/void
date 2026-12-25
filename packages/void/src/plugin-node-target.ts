@@ -9,6 +9,7 @@ import type { Plugin } from 'vite';
 import { findVoidDependentPackages } from './installed-packages.ts';
 import { PRECOMPRESSED_ASSET_DIR, precompressAssets } from './precompress-assets.ts';
 import { readProjectPaths } from './project-paths.ts';
+import { FILE_IN_VITE, isPageResource } from './runtime/routing/build-file.ts';
 
 /** Imports that require CF bindings and are not available in Node.js mode. */
 const CF_ONLY_IMPORTS: Array<string> = [
@@ -250,10 +251,26 @@ export function nodeTargetPlugin(
     },
 
     configureServer(server) {
+      const isViteFile = async (request: Request) => {
+        try {
+          const { pathname, searchParams } = new URL(request.url);
+          // Vite adds `?import` to a file that a module imports, and answers with a module.
+          const isImport = searchParams.get('import') === '' && isPageResource(request);
+          const file = resolve(server.config.root, '.' + decodeURIComponent(pathname));
+          return (
+            isImport || (isFileServingAllowed(server.config, file) && (await stat(file)).isFile())
+          );
+        } catch {
+          return false;
+        }
+      };
       // The Pages fallback needs the same public-file lookup as production before
       // deciding whether a URL belongs to a dynamic page.
       const assets = {
         async fetch(request: Request): Promise<Response> {
+          if (isPageResource(request) && (await isViteFile(request))) {
+            return new Response(null, { status: 404, statusText: FILE_IN_VITE });
+          }
           try {
             const root = server.config.publicDir;
             if (!root) {
@@ -292,29 +309,18 @@ export function nodeTargetPlugin(
       // The honoMiddleware helper skips /@, /__, and /node_modules/ paths
       // so Vite's HMR and module serving still work normally.
       server.middlewares.use(
-        honoMiddleware(
-          async () => {
-            const mod = (await server.ssrLoadModule('virtual:void-routes')) as {
-              __voidServeNode(request: Request, env: { ASSETS: typeof assets }): Promise<Response>;
-              __voidIsDirectoryDenial?: HonoApp['__voidIsDirectoryDenial'];
-            };
-            return {
-              // Nothing stands in front of the dev server, so it enters the runtime as the built
-              // Node server and Workers do (record 0103).
-              fetch: (request: Request) => mod.__voidServeNode(request, { ASSETS: assets }),
-              __voidIsDirectoryDenial: mod.__voidIsDirectoryDenial,
-            };
-          },
-          async (request) => {
-            try {
-              const pathname = decodeURIComponent(new URL(request.url).pathname);
-              const file = resolve(server.config.root, '.' + pathname);
-              return isFileServingAllowed(server.config, file) && (await stat(file)).isFile();
-            } catch {
-              return false;
-            }
-          },
-        ),
+        honoMiddleware(async () => {
+          const mod = (await server.ssrLoadModule('virtual:void-routes')) as {
+            __voidServeNode(request: Request, env: { ASSETS: typeof assets }): Promise<Response>;
+            __voidIsDirectoryDenial?: HonoApp['__voidIsDirectoryDenial'];
+          };
+          return {
+            // Nothing stands in front of the dev server, so it enters the runtime as the built
+            // Node server and Workers do (record 0103).
+            fetch: (request: Request) => mod.__voidServeNode(request, { ASSETS: assets }),
+            __voidIsDirectoryDenial: mod.__voidIsDirectoryDenial,
+          };
+        }, isViteFile),
       );
     },
 

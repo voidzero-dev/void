@@ -1,5 +1,5 @@
 import { Context } from 'hono';
-import type { MiddlewareHandler } from 'hono';
+import type { MiddlewareHandler, Next } from 'hono';
 import type { matchedRoutes as honoMatchedRoutes } from 'hono/route';
 import {
   PRESERVED_QUERY_HEADER,
@@ -17,6 +17,7 @@ import { decodePagePath } from '../../pages/url.ts';
 import type { StandardSchemaV1 } from '../../standard-schema.ts';
 import type { AssetBinding } from '../env/bindings.ts';
 import type { ClientAssetTags } from './assets.ts';
+import { FILE_IN_VITE, isBuildFile, isPageResource } from './build-file.ts';
 import { markPageResponse } from './cache-policy-source.ts';
 import type { ErrorRenderer } from './errors.ts';
 import type { RoutingContext, RoutingRule, RoutingRuntime } from './index.ts';
@@ -48,6 +49,10 @@ export type PageRouteOptions = {
   namedActions?: boolean;
   trailingSlash?: boolean;
   catchAllParam?: string;
+  /** On a page that matches through a parameter: the build's folder, unless the page is in it. */
+  assetsPath?: string;
+  /** On such a page in dev, where the app's own files have other URLs. */
+  leavesDevFiles?: boolean;
 };
 /** Render options with the boundary head loaders, which the JSON-serialized options cannot carry. */
 function withBoundaryHeads(
@@ -67,10 +72,30 @@ function withBoundaryHeads(
  * Whether a page route hands the request to the Pages fallback instead of
  * rendering: with `trailingSlash`, only a URL that ends in a slash renders the
  * page. A catch-all route also matches the URL without one, which the fallback
- * then redirects.
+ * then redirects. A URL of the build's files is never the page's.
  */
 function passesToFallback(c: Context, options: PageRouteOptions): boolean {
-  return options.trailingSlash === true && !c.req.path.endsWith('/');
+  return (
+    (options.trailingSlash === true && !c.req.path.endsWith('/')) ||
+    isBuildFile(c.req.method, c.req.path, options.assetsPath)
+  );
+}
+
+/** What the first matching page found in dev, for the next page and the fallback, which takes it. */
+const devLookups = new WeakMap<Request, Response>();
+
+/** Whether a file answers instead of the page. In dev, a page answers when the server has no such file. */
+async function leavesToFile(c: Context, options: PageRouteOptions): Promise<boolean> {
+  const assets = (c.env as RuntimeEnvironment | undefined)?.ASSETS;
+  // With `trailingSlash`, the fallback looks for the file, and redirects to the page's own URL.
+  const mayBeDevFile =
+    options.leavesDevFiles && !options.trailingSlash && isPageResource(c.req.raw);
+  if (!assets || !mayBeDevFile) {
+    return isBuildFile(c.req.method, c.req.path, options.assetsPath);
+  }
+  const response = devLookups.get(c.req.raw) ?? (await fetchStaticAsset(assets, c.req.raw));
+  devLookups.set(c.req.raw, response);
+  return response.status !== 404 || response.statusText === FILE_IN_VITE;
 }
 
 // Hono's trie matcher cannot match a named catch-all followed by a literal slash.
@@ -213,7 +238,11 @@ export function createPageRouteMarker(
       if (answer === undefined) {
         const handler = answeringRouteHandler(matchedRoutes, c, from) ?? null;
         const pageOptions = handler && pageHandlers.get(handler);
-        answer = pageOptions && passesToFallback(c, pageOptions) ? null : handler;
+        const passes =
+          pageOptions &&
+          (passesToFallback(c, pageOptions) ||
+            (pageOptions.leavesDevFiles && isPageResource(c.req.raw)));
+        answer = passes ? null : handler;
       }
       return answer;
     };
@@ -243,8 +272,15 @@ function exposedPageQuery(mod: PageModule) {
   return { exposeQuery, querySchema: exposeQuery ? query : undefined };
 }
 
-export function createPageGetHandler(options: PageRouteOptions): (c: Context) => Promise<Response> {
-  const handler = markRouteHandler(async (context: Context) => {
+export function createPageGetHandler(
+  options: PageRouteOptions,
+): (c: Context, next?: Next) => Promise<Response> {
+  const handler = markRouteHandler(async (context: Context, next?: Next) => {
+    if (next && (await leavesToFile(context, options))) {
+      // Unlike `c.notFound()`, this leaves an ordinary miss, which a platform can recover.
+      await next();
+      return context.res;
+    }
     if (!preparePageRequest(context, options)) {
       return context.notFound();
     }
@@ -361,6 +397,7 @@ export type PagesFallbackRouting = {
   routing: RoutingRuntime;
   fallbackRules?: Array<RoutingRule>;
   trailingSlash?: boolean;
+  assetsPath?: string;
   /** Page patterns, which redirect to a trailing slash when `trailingSlash` is set. */
   pagePatterns?: Array<RegExp>;
 };
@@ -400,6 +437,7 @@ function answerUnmatched(
   if (
     fallback.trailingSlash &&
     !path.endsWith('/') &&
+    !isBuildFile(method, path, fallback.assetsPath) &&
     fallback.pagePatterns?.some((pattern) => pattern.test(decodePagePath(`${path}/`)))
   ) {
     return 'page-slash';
@@ -502,13 +540,15 @@ export function createPagesFallback(
       return c.text('Not Found', 404);
     }
     const assets = (c.env as RuntimeEnvironment | undefined)?.ASSETS;
+    const found = devLookups.get(c.req.raw);
+    devLookups.delete(c.req.raw);
     // A loader that called `c.notFound()` already claimed this URL. Serving a
     // static file that happens to share the path would turn its bytes into the
     // loader's return value, so answer from the not-found path instead.
     const assetResponse: Response = handlesPageLoaderNotFound(c)
       ? new Response('Not Found', { status: 404 })
       : assets && typeof assets.fetch === 'function'
-        ? await fetchRequestedAsset(assets, c, options.routing)
+        ? (found ?? (await fetchRequestedAsset(assets, c, options.routing)))
         : options.routing.markNoMatch(c.req.raw, new Response('Not Found', { status: 404 }));
     if (answer === 'page-slash') {
       // Directory indexes may be served without a redirect by the asset binding.
@@ -533,7 +573,8 @@ export function createPagesFallback(
         directoryIndex = index.status === 200;
         await index.body?.cancel();
       }
-      if (assetResponse.status === 404 || directoryIndex) {
+      const isMissing = assetResponse.status === 404 && assetResponse.statusText !== FILE_IN_VITE;
+      if (isMissing || directoryIndex) {
         await assetResponse.body?.cancel();
         const url = new URL(c.req.url);
         url.pathname += '/';

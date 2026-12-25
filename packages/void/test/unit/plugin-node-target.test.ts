@@ -81,7 +81,7 @@ describe('nodeTargetPlugin request bridge', () => {
     expect(response.headers.get('content-type')).toBe('text/plain');
     expect(response.headers.getSetCookie()).toEqual(['session=abc; Path=/', 'csrf=xyz; Path=/']);
     expect(app.fetch).toHaveBeenCalledWith(expect.any(Request), {
-      ASSETS: { fetch: expect.any(Function) },
+      ASSETS: expect.objectContaining({ fetch: expect.any(Function) }),
     });
   });
 

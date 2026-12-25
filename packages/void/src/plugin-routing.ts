@@ -57,6 +57,7 @@ import {
   compileRouteTable,
   compileBrowserClient,
   compileWorkerEntry,
+  assetsPathBeside,
   compileWorkerClient,
   compileNodeApp,
   compileNodeServer,
@@ -850,7 +851,7 @@ export function routingPlugin(
 
   /** Write the Cloudflare worker entry from the completed scan. */
   function writeWorkerEntry(isr: WorkerEntryOptions['isr']): void {
-    const { queues, websockets = [] } = completedScan();
+    const { pages, queues, routes, websockets = [] } = completedScan();
     const policy = resolveCurrentAssetRoutingPolicy();
     writeFileIfChanged(
       join(outDir, 'entry.ts'),
@@ -864,7 +865,8 @@ export function routingPlugin(
         hasQueues: queues.length > 0,
         workerExports: paths.workerExports,
         remote,
-        assetsDir: resolvedConfig?.build.assetsDir,
+        assetsDir: compileOptions.assetsDir,
+        assetsPath: assetsPathBeside([...pages.pages, ...routes], compileOptions.assetsDir),
         webSocketClasses: websockets.map((route) => route.className),
         durableObjectTombstones: options.durableObjectTombstones,
         runtimeEnvPath: compileOptions.runtimeEnvPath,
@@ -953,7 +955,7 @@ export function routingPlugin(
           clientOptimizer.include.push(specifier);
         }
       }
-      compileOptions.assetsDir = config.build.assetsDir;
+      compileOptions.assetsDir = (config.environments?.client ?? config).build.assetsDir;
       compileOptions.cloudflareQueueNames =
         config.command === 'build' ? readDeployBuildQueueNames() : undefined;
       compileOptions.reactRefresh = config.plugins.some(

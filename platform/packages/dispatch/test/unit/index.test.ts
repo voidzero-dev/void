@@ -771,6 +771,33 @@ describe('ISR (stale-while-revalidate)', () => {
     expect([...edgeCacheStore.keys()].some((k) => k.includes('__void_isr='))).toBe(true);
   });
 
+  it('ISR-caches a dotted page beside a nested assets folder', async () => {
+    // `build.assetsDir: 'blog/static'` sends only the first segment of the folder.
+    const { env } = createEnv({
+      routing: {
+        workerName: 'user-app',
+        projectId: 'proj_1',
+        ssr: true,
+        version: 'v1',
+        hashedAssetsPrefix: 'blog',
+        assetConfig: { not_found_handling: 'none', run_worker_first: ['/**'] },
+        pages: [{ pattern: '/blog/:slug', revalidate: 60 }],
+      },
+      workerFetchImpl: async () =>
+        new Response('<html>post</html>', { headers: { 'Content-Type': 'text/html' } }),
+    });
+    for (const state of ['MISS', 'HIT']) {
+      const ctx = createCtx();
+      const response = await app.fetch(
+        new Request('https://my-app.void.app/blog/release.v2'),
+        env,
+        ctx,
+      );
+      await waitForBackgroundTasks(ctx);
+      expect(response.headers.get('x-isr-cache')).toBe(state);
+    }
+  });
+
   it('ISR-caches a dotted dynamic param VALUE under a single-segment page route', async () => {
     // Finding 2 [medium]: `/blog/:slug` compiles to `^/blog/[^/]+$`, so a param
     // VALUE that happens to carry a dot (`/blog/release.v2`) matches the page and
