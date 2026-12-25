@@ -428,6 +428,47 @@ it('does not bring back an index that was deleted', async () => {
   expect(calls).not.toContain('POST ');
 });
 
+it('creates one index for two bindings, and binds both', async () => {
+  const user = await createTestUser(env.db);
+  const project = await createTestProject(env.db, user.id, 'shop');
+  const { calls, cloudflare, indexes } = fakeVectorizeApi();
+  const first = { ...products, metadataIndexes: { category: 'string' } };
+  const again = { ...first, name: 'AGAIN' };
+
+  for (const _deploy of [1, 2]) {
+    expect(await deploy(project, user, [first, again])).toMatchObject({ done: true });
+  }
+
+  expect(calls.filter((call) => call.startsWith('POST'))).toHaveLength(2);
+  expect(indexes.get(cloudflareName(project))?.metadata).toEqual(new Map([['category', 'string']]));
+  expect(await rows(project.id)).toHaveLength(1);
+  const bound = await uploadedIndexes(cloudflare);
+  expect(bound).toEqual(
+    ['PRODUCTS', 'AGAIN', 'PRODUCTS', 'AGAIN'].map((name) => ({
+      type: 'vectorize',
+      name,
+      index_name: cloudflareName(project),
+    })),
+  );
+});
+
+it('leaves an existing metadata index alone when it is named like an object method', async () => {
+  const user = await createTestUser(env.db);
+  const project = await createTestProject(env.db, user.id, 'shop');
+  const { indexes } = fakeVectorizeApi();
+  await deploy(project, user, [{ ...products, metadataIndexes: { constructor: 'string' } }]);
+
+  const next = await deploy(project, user, [
+    { ...products, metadataIndexes: { category: 'string' } },
+  ]);
+
+  expect(next).toMatchObject({ done: true });
+  expect([...indexes.get(cloudflareName(project))!.metadata.keys()]).toEqual([
+    'constructor',
+    'category',
+  ]);
+});
+
 it('refuses Vectorize until the platform enables it', async () => {
   const user = await createTestUser(env.db);
   const project = await createTestProject(env.db, user.id, 'shop');
@@ -458,4 +499,88 @@ it.each([
     `SELECT kind, last_error FROM project_cleanup_jobs WHERE project_id = '${project.id}'`,
   );
   expect(jobs).toEqual([]);
+});
+
+/** Breaks the call number `position` to the service: Cloudflare fails it, or only its reply is lost. */
+function breakOneCall(position: number, carriedOut: boolean): () => number {
+  const forward = globalThis.fetch;
+  let count = 0;
+  vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
+    const url = input instanceof Request ? input.url : String(input);
+    if (url.includes('/vectorize/') && count++ === position) {
+      if (carriedOut) {
+        await forward(input, init);
+      }
+      throw new Error('Broken call');
+    }
+    return forward(input, init);
+  });
+  return () => count;
+}
+
+it.each([true, false])(
+  'recovers from any one broken call of a first deploy (carried out: %s)',
+  async (carriedOut) => {
+    const user = await createTestUser(env.db);
+    for (let position = 0; ; position++) {
+      vi.unstubAllGlobals();
+      vi.restoreAllMocks();
+      skipOrphanSweepDelay();
+      const project = await createTestProject(env.db, user.id, `shop-${position}`);
+      const { indexes } = fakeVectorizeApi();
+      const calls = breakOneCall(position, carriedOut);
+      const first = await deploy(project, user, [
+        { ...products, metadataIndexes: { a: 'string', b: 'number' } },
+      ]);
+      if (calls() <= position) {
+        expect(first).toMatchObject({ done: true });
+        expect(position).toBeGreaterThan(2);
+        break;
+      }
+      expect(first, String(position)).toMatchObject({ done: false });
+
+      expect(
+        await deploy(project, user, [
+          { ...products, metadataIndexes: { a: 'string', b: 'number' } },
+        ]),
+        String(position),
+      ).toMatchObject({ done: true });
+      const index = indexes.get(cloudflareName(project));
+      expect(index?.metadata).toEqual(
+        new Map([
+          ['a', 'string'],
+          ['b', 'number'],
+        ]),
+      );
+      expect(indexes.size).toBe(1);
+      await deleteProject(project, user);
+      expect(index?.deleted).toBe(true);
+    }
+  },
+  60_000,
+);
+
+it('takes one of two deploys at once', async () => {
+  const user = await createTestUser(env.db);
+  const project = await createTestProject(env.db, user.id, 'shop');
+  const { indexes } = fakeVectorizeApi();
+  const both = await Promise.all([
+    deploy(project, user, [{ ...products, metadataIndexes: { a: 'string', b: 'number' } }]),
+    deploy(project, user, [{ ...products, metadataIndexes: { a: 'string', b: 'number' } }]),
+  ]);
+  expect(both.filter(({ done }) => done)).toHaveLength(1);
+  expect(both.filter(({ status }) => status === 409)).toHaveLength(1);
+  expect(
+    await deploy(project, user, [{ ...products, metadataIndexes: { a: 'string', b: 'number' } }]),
+  ).toMatchObject({ done: true });
+  const index = indexes.get(cloudflareName(project));
+  expect(index?.metadata).toEqual(
+    new Map([
+      ['a', 'string'],
+      ['b', 'number'],
+    ]),
+  );
+  expect(indexes.size).toBe(1);
+  await deleteProject(project, user);
+  expect(index?.deleted).toBe(true);
 });
