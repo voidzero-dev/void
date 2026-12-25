@@ -21,7 +21,10 @@ import {
   vi,
 } from 'vite-plus/test';
 import type { Env as DispatchEnv } from '../../../dispatch/src/env.ts';
-import { readDeploymentAssetIndex } from '../../src/asset-segments/deployment-index.ts';
+import {
+  deleteDeploymentAssetIndex,
+  readDeploymentAssetIndex,
+} from '../../src/asset-segments/deployment-index.ts';
 import { computeAssetHash } from '../../src/assets.ts';
 import { readBudget } from '../../src/cloudflare-read-budget.ts';
 import {
@@ -1274,6 +1277,7 @@ describe('POST /projects/:id/deploy', () => {
         'a rollback',
         'a recovered cutover',
         'a deploy that fails',
+        'a rollback that fails',
       ] as const
     ).flatMap((action) => HISTORY_CALLS.map((stalls) => ({ action, stalls }))),
   )('finishes $action although the $stalls of the recent deployments stalls', async (row) => {
@@ -1322,6 +1326,18 @@ describe('POST /projects/:id/deploy', () => {
     if (action === 'a rollback') {
       expect((await rollBackTo(a)).status).toBe(200);
       live = a;
+    } else if (action === 'a rollback that fails') {
+      const putRouting = env.ROUTING.put.bind(env.ROUTING);
+      let failed = false;
+      vi.spyOn(env.ROUTING, 'put').mockImplementation(async (key, value, options) => {
+        if (key === project.slug && !failed) {
+          failed = true;
+          throw new Error('KV write failed');
+        }
+        await putRouting(key, value, options);
+      });
+      expect((await rollBackTo(a)).status).toBe(500);
+      live = b;
     } else if (action === 'a deploy that fails') {
       const putRouting = env.ROUTING.put.bind(env.ROUTING);
       vi.spyOn(env.ROUTING, 'put').mockImplementation(async (key, value, options) => {
@@ -1451,6 +1467,71 @@ describe('POST /projects/:id/deploy', () => {
       body: "export default 'main-bbbb2222';",
     });
   });
+
+  it.each(['static', 'worker'] as const)(
+    'does not recover a %s cutover whose failed deploy already deleted the index',
+    async (backend) => {
+      const { project, deploy, abandonCutover } = await createDeployedProject(
+        'deleted-index',
+        backend,
+      );
+      const a = await deploy('a');
+      const routingOfA = (await env.ROUTING.get(project.slug))!;
+      const b = await deploy('b');
+      await abandonCutover(b, a, routingOfA);
+      // Its request died right after this, before it claimed the compensation.
+      await deleteDeploymentAssetIndex(env, env.db, project.id, b);
+
+      const routed: Array<string> = [];
+      const put = env.ROUTING.put.bind(env.ROUTING);
+      vi.spyOn(env.ROUTING, 'put').mockImplementation(async (key, value, options) => {
+        // The deploy that settles it fails too, so what it restored stays live.
+        if (key.startsWith('cutover-intent:') && !key.endsWith(b)) {
+          throw new Error('KV write failed');
+        }
+        if (key === project.slug) {
+          routed.push(String(value));
+        }
+        await put(key, value, options);
+      });
+      await expect(deploy('c')).rejects.toThrow();
+      expect((await getDeployment(env.db, b))?.status).toBe('failed');
+      expect((await getProject(env.db, project.id))?.active_deployment_id).toBe(a);
+      expect(routed.filter((routing) => routing.includes(b))).toEqual([]);
+      expect(await env.ROUTING.get(project.slug)).toContain(a);
+    },
+  );
+
+  it.each(['has no files', 'comes from an older platform release'])(
+    'recovers a cutover that %s without an asset index',
+    async (reason) => {
+      const { project, deploy, abandonCutover } = await createDeployedProject('no-index', 'worker');
+      const a = await deploy('a');
+      const routingOfA = (await env.ROUTING.get(project.slug))!;
+      const b = await deploy('b');
+      await abandonCutover(b, a, routingOfA);
+      await deleteDeploymentAssetIndex(env, env.db, project.id, b);
+      const page = new TextEncoder().encode('<html>b</html>');
+      const hash = computeAssetHash(page.buffer, '/index.html');
+      const isOlder = reason !== 'has no files';
+      await env.db
+        .update(deployments)
+        .set({
+          asset_count: null,
+          asset_bytes: null,
+          asset_hashes: isOlder
+            ? JSON.stringify({ '/index.html': { hash, size: page.length, store: 'r2' } })
+            : null,
+        })
+        .where(eq(deployments.id, b));
+
+      await deploy('c');
+      expect((await getDeployment(env.db, b))?.status).toBe('live');
+      expect(await env.ROUTING.get(`manifest:${b}`, 'json')).toEqual(
+        isOlder ? { '/index.html': `!${hash}` } : null,
+      );
+    },
+  );
 
   it('announces and commits within the second R2 allows one write to a key', async () => {
     const { deploy, history } = await createDeployedProject('fast-deploy');
