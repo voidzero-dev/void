@@ -64,7 +64,7 @@ export async function inspectVectorizeIndex(
     const wanted = missingMetadata.get(propertyName);
     if (wanted !== undefined && wanted !== current) {
       throw new Error(
-        `The Vectorize index "${configuredName}" already indexes the metadata property "${propertyName}" as a ${current}, but void.config.ts asks for a ${wanted}. Delete that metadata index first, or restore the old type.`,
+        `The Vectorize index "${configuredName}" already indexes the metadata property "${propertyName}" as a ${current}, but void.config.ts asks for a ${wanted}. Use another property name, restore the old type, or set a new \`index_name\` to start an empty index.`,
       );
     }
     missingMetadata.delete(propertyName);
@@ -72,7 +72,7 @@ export async function inspectVectorizeIndex(
   const total = list.metadataIndexes.length + missingMetadata.size;
   if (total > MAX_VECTORIZE_METADATA_INDEXES) {
     throw new Error(
-      `The Vectorize index "${configuredName}" would have ${total} metadata indexes, and Cloudflare allows ${MAX_VECTORIZE_METADATA_INDEXES}. Removing a property from void.config.ts doesn't delete its index. Delete one you no longer filter by first.`,
+      `The Vectorize index "${configuredName}" would have ${total} metadata indexes, and Cloudflare allows ${MAX_VECTORIZE_METADATA_INDEXES}. Properties removed from void.config.ts still count. Set a new \`index_name\` to start an empty index, or leave out the new properties.`,
     );
   }
   return { state: 'active', missingMetadata };

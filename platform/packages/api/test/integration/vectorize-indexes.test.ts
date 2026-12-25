@@ -1,7 +1,7 @@
-import { eq } from 'drizzle-orm';
+import { eq, notInArray } from 'drizzle-orm';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vite-plus/test';
 import app from '../../src/index.ts';
-import { resources } from '../../src/schema.ts';
+import { deployments, resources } from '../../src/schema.ts';
 import {
   clearTables,
   createTestProject,
@@ -373,6 +373,8 @@ it('creates nothing when any index or property conflicts, so a corrected deploy 
   ]);
 
   expect(refused.text).toContain('as a string, but void.config.ts asks for a number');
+  // Only an administrator can delete a metadata index on a platform.
+  expect(refused.text).not.toMatch(/delete/i);
   expect(calls.filter((call) => call.startsWith('POST'))).toEqual([]);
   expect(await rows(project.id)).toHaveLength(1);
   const corrected = await deploy(project, user, [
@@ -381,6 +383,74 @@ it('creates nothing when any index or property conflicts, so a corrected deploy 
   ]);
   expect(corrected).toMatchObject({ done: true });
   expect(indexes.get(cloudflareName(project))?.metadata.get('price')).toBe('number');
+});
+
+it('adds no metadata index after a newer deploy went live', async () => {
+  const user = await createTestUser(env.db);
+  const project = await createTestProject(env.db, user.id, 'shop');
+  const { calls } = fakeVectorizeApi();
+  await deploy(project, user, [products]);
+  const forward = globalThis.fetch;
+  let release = () => {};
+  const paused = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let reached = () => {};
+  const atList = new Promise<void>((resolve) => {
+    reached = resolve;
+  });
+  // Only the slow deploy asks for a metadata index, so only it reads the list.
+  vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
+    const response = await forward(input, init);
+    if ((input instanceof Request ? input.url : String(input)).endsWith('/metadata_index/list')) {
+      reached();
+      await paused;
+    }
+    return response;
+  });
+  const slow = deploy(project, user, [{ ...products, metadataIndexes: { price: 'string' } }]);
+  await atList;
+  // The first deploy after ten minutes cancels it, and the next one takes over.
+  for (const done of [false, true]) {
+    await env.db
+      .update(deployments)
+      .set({ updated_at: new Date(Date.now() - 11 * 60_000).toISOString() })
+      .where(notInArray(deployments.status, ['live', 'failed', 'canceled']));
+    expect(await deploy(project, user, [products])).toMatchObject({ done });
+  }
+  calls.length = 0;
+  release();
+
+  expect(await slow).toMatchObject({ done: false });
+
+  expect(calls).toEqual([]);
+  vi.stubGlobal('fetch', forward);
+  expect(
+    await deploy(project, user, [{ ...products, metadataIndexes: { price: 'number' } }]),
+  ).toMatchObject({ done: true });
+});
+
+it('opens no transaction for an index that needs no change', async () => {
+  const user = await createTestUser(env.db);
+  const project = await createTestProject(env.db, user.id, 'shop');
+  const { calls } = fakeVectorizeApi();
+  const entry = { ...products, metadataIndexes: { category: 'string' } };
+  const transactions = vi.spyOn(env.db, 'transaction');
+  const count = async (vectorize: unknown) => {
+    transactions.mockClear();
+    expect(await deploy(project, user, vectorize)).toMatchObject({ done: true });
+    return transactions.mock.calls.length;
+  };
+  const creating = await count([entry]);
+  calls.length = 0;
+  const unchanged = await count([entry]);
+  expect(calls).toEqual([
+    `GET /${cloudflareName(project)}`,
+    `GET /${cloudflareName(project)}/metadata_index/list`,
+  ]);
+  const changing = await count([{ ...entry, metadataIndexes: { price: 'string' } }]);
+  expect(changing).toBe(unchanged + 1);
+  expect(creating).toBeGreaterThan(unchanged);
 });
 
 it('adds no metadata index when they would not all fit', async () => {
@@ -394,6 +464,7 @@ it('adds no metadata index when they would not all fit', async () => {
   const over = await deploy(project, user, [{ ...products, metadataIndexes: named('new', 2) }]);
 
   expect(over.text).toContain('would have 11 metadata indexes, and Cloudflare allows 10');
+  expect(over.text).toContain('Set a new `index_name`');
   expect(indexes.get(cloudflareName(project))?.metadata.size).toBe(9);
   expect(
     await deploy(project, user, [{ ...products, metadataIndexes: named('new', 1) }]),

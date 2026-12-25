@@ -16,7 +16,11 @@ import type { DeployManifest, Resource } from '../types.ts';
 import { ensureHyperdriveCachingDisabled } from './cloudflare-api.ts';
 import { pipelineStorageBinding } from './pipelines.ts';
 import type { PipelineStorageKey } from './pipelines.ts';
-import { RESERVED_RESOURCE_DRIVERS, RESOURCE_DRIVERS } from './resource-drivers.ts';
+import {
+  nothingToFinish,
+  RESERVED_RESOURCE_DRIVERS,
+  RESOURCE_DRIVERS,
+} from './resource-drivers.ts';
 import type {
   EnsuredDeployResources,
   EnsuredResourceKind,
@@ -340,7 +344,7 @@ async function ensureReservedResource<Kind extends ReservedResourceKind>(
   // left the pipeline with other storage.
   if (
     row.metadata.ready !== true ||
-    !finish ||
+    finish !== nothingToFinish ||
     row.metadata.bucket !== provisioning.pipelineStorage?.bucket
   ) {
     // Serialize the first create with project deletion. A lost commit leaves either a ready
@@ -369,6 +373,7 @@ async function ensureReservedResource<Kind extends ReservedResourceKind>(
           throw error;
         }
       }
+      await finish();
       const details = await driver.createParts?.(provisioning, row.cf_id);
       [row] = await tx
         .update(resources)
@@ -380,7 +385,6 @@ async function ensureReservedResource<Kind extends ReservedResourceKind>(
       throw refusal;
     }
   }
-  await finish?.();
   return row;
 }
 

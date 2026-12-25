@@ -1829,17 +1829,17 @@ describe('direct Vectorize preflight', () => {
     [
       'with a name Cloudflare refuses',
       [{ ...products, index_name: 'Products Index!' }],
-      'can’t create an index named "Products Index!"',
+      '"Products Index!" isn’t a valid `index_name`',
     ],
     [
       'with a name that ends in a hyphen',
       [{ ...products, index_name: 'products-' }],
-      'can’t create an index named "products-"',
+      '"products-" isn’t a valid `index_name`',
     ],
     [
       'with a name over 64 characters',
       [{ ...products, index_name: 'p'.repeat(65) }],
-      'can’t create an index named',
+      'isn’t a valid `index_name`',
     ],
   ])('refuses entries %s before it asks Cloudflare anything', async (_case, entries, message) => {
     const deployed = await deployVectorize(entries);
