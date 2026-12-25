@@ -1112,6 +1112,30 @@ export function registerSharedClientTests({
     }
   });
 
+  it('loads a relative stylesheet again when navigation changes what it resolves to', async () => {
+    const page = await newPage();
+    const waitForTheme = (theme: string) =>
+      page.waitForFunction(
+        (expected) =>
+          getComputedStyle(document.documentElement).getPropertyValue('--theme').trim() ===
+          expected,
+        theme,
+      );
+    try {
+      // Both pages declare `./styles/theme.css`, which is a different file for each of them.
+      await page.goto(BASE + '/users');
+      await waitForHydration(page);
+      await waitForTheme('list');
+      await page.click('a[href="/users/1"]');
+      await waitForTheme('detail');
+      await page.goBack();
+      await waitForTheme('list');
+      expect(await page.locator('head link[href="./styles/theme.css"]').count()).toBe(1);
+    } finally {
+      await page.context().close();
+    }
+  });
+
   it('wraps the page title with a useHead titleTemplate, and leaves a default title unwrapped', async () => {
     // The server renders a default title as written and wraps the page's own.
     const ssrTitle = async (path: string) =>
@@ -2205,6 +2229,7 @@ export default defineMiddleware(async (c, next) => {
         { rel: 'alternate', hreflang: 'en', href: '/en' },
         { rel: 'alternate', hreflang: 'de', href: '/de' },
         { rel: 'alternate', hreflang: 'fr', href: '/fr' },
+        { rel: 'stylesheet', href: './styles/theme.css' },
       ],
     });
   }
@@ -2318,6 +2343,9 @@ export const head = defineHead(() => ({ title: 'Inbox' }));
 `,
     ...HEAD_PREFIX_PAGES[framework],
   });
+  // What `./styles/theme.css` resolves to on `/users` and on `/users/1`.
+  await write('public/styles', { 'theme.css': ':root { --theme: list; }\n' });
+  await write('public/users/styles', { 'theme.css': ':root { --theme: detail; }\n' });
   await write('middleware', {
     '03.head-prefix.ts': HEAD_PREFIX_MIDDLEWARE,
     '04.head-links.ts': HEAD_LINKS_MIDDLEWARE,
