@@ -8,6 +8,7 @@ import {
   triggers,
 } from '@cloudflare/config';
 import { isRecord } from '@void/deploy-core';
+import { configuredBindingEntries } from './binding-entries.ts';
 import { withoutVectorizeSettings } from './vectorize-indexes.ts';
 
 type JsonObject = Record<string, unknown>;
@@ -97,6 +98,18 @@ export function codeUpdateStrategy(
 
 /** Stands in for a stream the config leaves out. A Void platform binds the project's own. */
 export const PLATFORM_PIPELINE_STREAM = 'void-platform-stream';
+
+/** Only a Void platform creates a stream, so a direct deploy stops for an entry without one. */
+export function requirePipelineStreams(config: JsonObject): void {
+  for (const { binding, stream, pipeline } of configuredBindingEntries(config, 'pipelines')) {
+    const id = stream ?? pipeline;
+    if (typeof id !== 'string' || !id) {
+      throw new Error(
+        `deploy: The ${binding} entry of cloudflare.pipelines in void.config.ts has no \`stream\`. Create a stream in your Cloudflare account and set its ID. Only a Void platform creates one for you.`,
+      );
+    }
+  }
+}
 
 /** cf's format requires a stream, which an app that only deploys to a Void platform can't name. */
 function withPipelineStreams(raw: JsonObject) {

@@ -14,6 +14,7 @@ import {
 import type { DeployManifest } from '@void/deploy-core';
 import type { VoidConfig } from '../config.ts';
 import type { InferredBindings } from '../inference/walk.ts';
+import { configuredBindingEntries } from './binding-entries.ts';
 import type { PlatformCapability } from './client.ts';
 import { configuredVectorizeIndexes } from './vectorize-indexes.ts';
 
@@ -347,8 +348,9 @@ const SUPPORT = {
         'deploy: This Void platform does not enable Basin Pipelines, which `cloudflare.pipelines` in void.config.ts binds. Ask its administrator to run `void platform upgrade --pipelines`, or deploy with `void deploy --platform cloudflare`.',
       manifestVersion: PIPELINES_MANIFEST_VERSION,
       resolve(config, { needsR2 }) {
-        const [pipeline, ...others] = configuredBindings(config, 'pipelines');
-        if (pipeline === undefined) {
+        const entries = configuredBindingEntries(config.cloudflare ?? {}, 'pipelines');
+        const [pipeline, ...others] = entries;
+        if (!pipeline) {
           return undefined;
         }
         if (others.length > 0) {
@@ -361,7 +363,7 @@ const SUPPORT = {
             'deploy: A Void platform writes the events of `cloudflare.pipelines` to your project’s storage, and this app doesn’t use storage. Read the files with `void/storage`, or set `inference.bindings.storage` to `true` in void.config.ts.',
           );
         }
-        return { bindings: { pipeline } };
+        return { bindings: { pipeline: pipeline.binding } };
       },
     },
   },

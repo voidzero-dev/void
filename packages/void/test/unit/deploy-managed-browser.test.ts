@@ -574,6 +574,21 @@ describe.each(['void', 'framework'] as const)('managed %s deployment with a pipe
   });
 
   it.each([
+    ['it is not a list', { binding: 'EVENTS' }, 'must be an array'],
+    ['an entry has no binding', [{ binding: undefined }], 'entry 1 needs a `binding`'],
+    ['one of two entries has no binding', [events, {}], 'entry 2 needs a `binding`'],
+  ])('stops with or without a build when %s', async (_case, pipelines, message) => {
+    const config = { cloudflare: { pipelines }, inference: { build: buildMarker } } as VoidConfig;
+    for (const skipBuild of [true, false]) {
+      await expect(deployedManifest(kind, config, storageRoute, skipBuild)).rejects.toThrow(
+        message,
+      );
+    }
+    expect(await pathExists(join(root, 'built'))).toBe(false);
+    expect(upload).not.toHaveBeenCalled();
+  });
+
+  it.each([
     ['the platform does not enable it', [events], storageRoute, 'upgrade --pipelines'],
     ['the app declares two', [events, { binding: 'CLICKS' }], storageRoute, 'only one entry'],
     ['the app has no storage', [events], undefined, 'doesn’t use storage'],

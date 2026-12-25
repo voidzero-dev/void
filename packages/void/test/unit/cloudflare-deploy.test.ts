@@ -1740,7 +1740,7 @@ describe('direct Vectorize preflight', () => {
   };
 
   /** Deploys an app with a pending PostgreSQL migration to an account that has `products` in 768. */
-  async function deployVectorize(vectorize: unknown) {
+  async function deployVectorize(vectorize: unknown, pipelines?: unknown) {
     vi.stubEnv('DATABASE_URL', 'postgresql://prod.example/app');
     const root = await makeProject({
       'package.json': '{"name":"catalog","dependencies":{"void":"*"}}',
@@ -1753,6 +1753,7 @@ describe('direct Vectorize preflight', () => {
             account_id: 'fixture-account',
             hyperdrive: [{ binding: 'HYPERDRIVE', id: 'c'.repeat(32) }],
             vectorize,
+            pipelines,
           },
         }),
       'routes/index.ts': "export const GET = (c) => c.env.DB.prepare('SELECT 1').first();",
@@ -1829,6 +1830,18 @@ describe('direct Vectorize preflight', () => {
     expect(deployed.output).toContain(message);
     expect(deployed.trace).toEqual([]);
     expect(deployed.asked).toEqual([]);
+  });
+
+  it.each([
+    ['without a stream', [{ binding: 'EVENTS' }], 'has no `stream`'],
+    ['with an empty stream', [{ binding: 'EVENTS', stream: '' }], 'has no `stream`'],
+    ['with a number as stream', [{ binding: 'EVENTS', stream: 7 }], 'has no `stream`'],
+    ['without a binding', [{ stream: 'a-stream' }], 'entry 1 needs a `binding`'],
+    ['that are not a list', { binding: 'EVENTS', stream: 'a-stream' }, 'must be an array'],
+  ])('refuses pipelines %s before any change', async (_case, pipelines, message) => {
+    const deployed = await deployVectorize(undefined, pipelines);
+    expect(deployed.output).toContain(message);
+    expect(deployed.trace).toEqual([]);
   });
 
   it('migrates and uploads once the check passes', async () => {

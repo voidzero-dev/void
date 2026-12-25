@@ -24,6 +24,7 @@ import { appCallServiceBindings } from '../router/app-callers.ts';
 import { assertSandboxNamespaceConfig, resolveSandboxConfig } from '../sandbox/config.ts';
 import { planWorkflows } from '../workflows/config.ts';
 import { requestedWorkflowLimits, workflowSettingsFit } from '../workflows/limits.ts';
+import { requirePipelineStreams } from './cf-config-migrate.ts';
 import type { CloudflareChildReporter } from './cloudflare-child-report.ts';
 import { isCleanCloudflareExit } from './cloudflare-child-report.ts';
 import { classifyCloudflareDeployApp } from './cloudflare-deploy/classify.ts';
@@ -262,6 +263,7 @@ export async function preflightCloudflareWorker(input: {
   if (flagshipAppId && requireFlagshipAppId(rootConfig) !== flagshipAppId) {
     throw new Error('The Cloudflare config must preserve the authored FLAGS app ID.');
   }
+  requirePipelineStreams(rootConfig);
   const createsVectorize = configuredVectorizeIndexes(rootConfig).some(({ settings }) => settings);
   if (needsSandbox) {
     try {
