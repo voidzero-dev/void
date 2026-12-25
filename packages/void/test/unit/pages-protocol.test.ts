@@ -1,6 +1,6 @@
 import { parse } from 'devalue';
 import { Hono } from 'hono';
-import type { Context } from 'hono';
+import type { Context, MiddlewareHandler } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { describe, expect, it, vi, afterEach } from 'vite-plus/test';
 import { applyHeaderRules } from '../../../edge/src/headers.ts';
@@ -203,6 +203,113 @@ describe('handlePageGet', () => {
       }
     },
   );
+
+  describe('a loader forwards a handler whose middleware copies the response', () => {
+    const copies: Array<[string, MiddlewareHandler]> = [
+      [
+        'c.header() after next()',
+        async (c, next) => {
+          await next();
+          c.header('X-A', 'middleware');
+        },
+      ],
+      [
+        'c.res rebuilt after next()',
+        async (c, next) => {
+          await next();
+          c.res = new Response(c.res.body, c.res);
+        },
+      ],
+      [
+        'c.res read before next()',
+        async (c, next) => {
+          c.res.headers.set('X-A', 'middleware');
+          await next();
+        },
+      ],
+    ];
+    const request = async (
+      kind: 'document' | 'navigation' | 'action reload',
+      loader: Parameters<typeof handlePageGet>[0],
+    ) => {
+      const app = new Hono<CloudEnv>();
+      const render = async (page: { props: unknown }) => JSON.stringify(page.props);
+      app.get('/users', (c) =>
+        handlePageGet(loader, undefined, c, 'users', render, mockGetAssetTags),
+      );
+      app.post('/users', (c) =>
+        handlePageMutation(
+          () => undefined,
+          loader,
+          undefined,
+          c,
+          'users',
+          render,
+          mockGetAssetTags,
+        ),
+      );
+      return app.request('/users', {
+        method: kind === 'action reload' ? 'POST' : 'GET',
+        headers:
+          kind === 'document'
+            ? {}
+            : { 'X-VoidPages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+      });
+    };
+
+    describe.each(copies)('%s', (_name, middleware) => {
+      it.each(['document', 'navigation', 'action reload'] as const)(
+        'renders the page with the status on c for a %s',
+        async (kind) => {
+          const lookup = defineHandler(middleware, () => ({ down: true }));
+          const response = await request(
+            kind,
+            defineHandler.withValidator({})((c) => {
+              c.status(503);
+              return lookup(c);
+            }),
+          );
+          expect(response.status).toBe(503);
+          if (kind === 'document') {
+            expect(response.headers.get('content-type')).toContain('text/html');
+            await expect(response.text()).resolves.toContain('{"down":true}');
+          } else {
+            expect(response.headers.get('X-VoidPages')).toBe('true');
+            expect((await json<PageResponse>(response)).props).toEqual({ down: true });
+          }
+        },
+      );
+
+      it.each([null, undefined])('keeps 204 for %s with a JSON type on c', async (value) => {
+        const lookup = defineHandler(middleware, () => value);
+        const response = await request(
+          'navigation',
+          defineHandler.withValidator({})((c) => {
+            c.header('Content-Type', 'application/json');
+            return lookup(c);
+          }),
+        );
+        expect(response.status).toBe(204);
+      });
+    });
+
+    it('passes through a response the middleware returns instead', async () => {
+      const lookup = defineHandler(
+        async (_c, next) => {
+          await next();
+          return Response.json({ replaced: true }, { status: 503 });
+        },
+        () => ({ down: true }),
+      );
+      const response = await request(
+        'navigation',
+        defineHandler.withValidator({})((c) => lookup(c)),
+      );
+      expect(response.status).toBe(503);
+      expect(response.headers.get('X-VoidPages')).toBeNull();
+      await expect(response.json()).resolves.toEqual({ replaced: true });
+    });
+  });
 
   it('keeps validated API handlers on ordinary JSON', async () => {
     const handler = defineHandler.withValidator({})(() => ({ date: new Date('2026-11-08') }));

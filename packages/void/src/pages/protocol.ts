@@ -13,7 +13,10 @@ import type { Context } from 'hono';
 import type { HTTPException } from 'hono/http-exception';
 import { executeComposedHandler, getHandlerComposition } from '../runtime/handler/composition.ts';
 import type { HandlerLeaf, LoaderValidationOptions } from '../runtime/handler/composition.ts';
-import { contextResponseInit } from '../runtime/handler/context-response.ts';
+import {
+  contextResponseInit,
+  withPageLoaderConversion,
+} from '../runtime/handler/context-response.ts';
 import type { CloudBindings, CloudContext } from '../runtime/handler/index.ts';
 import { isConvertedResponse } from '../runtime/handler/response.ts';
 import type { ClientAssetTags } from '../runtime/routing/assets.ts';
@@ -573,7 +576,7 @@ async function runLoader(
         // Always wrapped: even without a boundary, a loader's `c.notFound()`
         // decides the response and keeps the asset fallback out of the URL.
         result = await withLoaderNotFoundDecision(c, options?.ownsNotFoundBoundary === true, () =>
-          leaf(c, validation),
+          withPageLoaderConversion(c, () => leaf(c, validation)),
         );
       } catch (error) {
         const recovered = await recover?.(error, undefined, validatedQuery);
