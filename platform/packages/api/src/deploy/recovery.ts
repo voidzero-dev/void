@@ -152,7 +152,7 @@ const RECENT_ASSETS_RETRY_MS = 1200;
 /**
  * The only writer of a project's recent asset deployments. Call it under the project lock. A cutover
  * may end only its own `pending` entry, since a newer one can already have replaced it, so `change`
- * gets the record with `deploymentId` no longer pending and anyone else's entry kept.
+ * gets the record with `deploymentId` no longer pending and anyone else's entry kept, and whether it was.
  *
  * It tries twice. R2 allows one write a second to a key, and a small deploy can commit sooner than
  * that after its announcement. If the record can't be read by then, `change` gets null, and returns
@@ -163,14 +163,15 @@ async function updateRecentAssets(
   env: Pick<ApiEnv['Bindings'], 'STATIC_ASSETS_R2'>,
   projectId: string,
   deploymentId: string,
-  change: (recent: RecentAssetDeployments | null) => RecentAssetDeployments | null = (recent) =>
-    recent,
+  change: (
+    recent: RecentAssetDeployments | null,
+    wasPending: boolean,
+  ) => RecentAssetDeployments | null,
 ): Promise<void> {
   const key = recentAssetDeploymentsKey(projectId);
   const read = async () => {
     const stored = await env.STATIC_ASSETS_R2.get(key);
-    const recent = readRecentAssetDeployments(stored && (await stored.text()));
-    return recent.pending === deploymentId ? { deployments: recent.deployments } : recent;
+    return readRecentAssetDeployments(stored && (await stored.text()));
   };
   const giveUpReading = (error: unknown) => {
     logRecentAssetsFailure(projectId, deploymentId, error);
@@ -179,7 +180,9 @@ async function updateRecentAssets(
   try {
     await retry(
       async (attempt) => {
-        const next = change(await (attempt === 0 ? read() : read().catch(giveUpReading)));
+        const recent = await (attempt === 0 ? read() : read().catch(giveUpReading));
+        const wasPending = recent?.pending === deploymentId;
+        const next = change(wasPending ? { deployments: recent.deployments } : recent, wasPending);
         if (next) {
           await env.STATIC_ASSETS_R2.put(key, JSON.stringify(next));
         }
@@ -209,16 +212,14 @@ function logRecentAssetsFailure(projectId: string, deploymentId: string, error: 
  * The deployment going live becomes `pending` until its commit is published. The live one is usually
  * listed already, but not on the first deploy after a platform upgrade or after a failed write.
  *
- * `onUndo` gets what a failed cutover must run, under the project lock. Dispatch reads the list from
- * R2 on every lookup, so that takes effect at once, unlike deleting the deployment's index, which KV
- * and dispatch cache. Call this under the project lock, before the first routing write.
+ * Call this under the project lock, before the first routing write. Whatever puts routing back must
+ * call `withdrawAssetCutover`.
  */
 export async function announceAssetCutover(
   tx: Db,
   env: Pick<ApiEnv['Bindings'], 'STATIC_ASSETS_R2'>,
   projectId: string,
   deploymentId: string,
-  onUndo: (undo: () => Promise<void>) => void,
 ): Promise<void> {
   const [live] = await tx
     .select({
@@ -232,7 +233,6 @@ export async function announceAssetCutover(
   if (!live) {
     return;
   }
-  onUndo(() => updateRecentAssets(env, projectId, deploymentId));
   await updateRecentAssets(
     env,
     projectId,
@@ -246,6 +246,21 @@ export async function announceAssetCutover(
         pending: deploymentId,
         pendingUntil: Date.now() + PENDING_ASSET_DEPLOYMENT_MS,
       },
+  );
+}
+
+/**
+ * End the `pending` entry of a cutover that didn't commit. Call this under the project lock, along with
+ * restoring its routing. Dispatch reads the list from R2 on every lookup, so it takes effect at once,
+ * unlike deleting the deployment's index, which KV and dispatch cache.
+ */
+export async function withdrawAssetCutover(
+  env: Pick<ApiEnv['Bindings'], 'STATIC_ASSETS_R2'>,
+  projectId: string,
+  deploymentId: string,
+): Promise<void> {
+  await updateRecentAssets(env, projectId, deploymentId, (recent, wasPending) =>
+    wasPending ? recent : null,
   );
 }
 
@@ -800,7 +815,7 @@ export async function settleDeploymentForSandboxDrain(
               return { state: 'recovery_incomplete' };
             }
             try {
-              await restoreCommittedProject(env, lockedTx, lockedProject);
+              await restoreCommittedProject(env, lockedTx, lockedProject, lease.targetDeploymentId);
             } catch (error) {
               if (error instanceof DurableObjectHostsNotInPlaceError && !lastAttempt) {
                 throw error;
@@ -923,7 +938,7 @@ export async function settleDeploymentForSandboxDrain(
             return { state: 'waiting' };
           }
           try {
-            await restoreCommittedProject(env, lockedTx, lockedProject);
+            await restoreCommittedProject(env, lockedTx, lockedProject, deployment.id);
             // Persist this before the database transition so a lost COMMIT
             // acknowledgement can be completed safely by the next drain request.
             await env.ROUTING.put(compensatedKey, project.id);
@@ -1005,13 +1020,15 @@ export async function settleDeploymentForSandboxDrain(
 
 /**
  * Put every external surface back on the project's committed deployment, or
- * clear it when none is committed. The caller moved Durable Object hosts
- * already, so here they are only verified.
+ * clear it when none is committed. That settles `abandonedId`, whose cutover
+ * did not commit. The caller moved Durable Object hosts already, so here they
+ * are only verified.
  */
-async function restoreCommittedProject(
+export async function restoreCommittedProject(
   env: ApiEnv['Bindings'],
   db: Db,
   project: Project,
+  abandonedId: string,
 ): Promise<void> {
   const committed = project.active_deployment_id
     ? await getDeployment(db, project.active_deployment_id)
@@ -1024,4 +1041,5 @@ async function restoreCommittedProject(
   } else {
     await clearProjectExternalState(env, db, project, { verifyHosts: true });
   }
+  await withdrawAssetCutover(env, project.id, abandonedId);
 }
