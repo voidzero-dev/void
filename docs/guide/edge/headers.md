@@ -28,7 +28,7 @@ export default defineConfig({
 - All matching rules are merged. When multiple rules set the same header name, the **last match wins**.
 - User-defined `Cache-Control` overrides the built-in default. The default still applies when no rule matches.
 - With [authentication](../auth.md), responses to requests with cookies or credentials stay private, and auth endpoints stay uncached, in development, on direct Cloudflare deployments, and on [other runtimes](../deployment.md#other-runtimes). On a [Void platform](../deployment.md#deploy-to-a-team-platform), header rules can replace those cache settings. Keep public cache rules away from signed-in pages and `/api/auth/*`.
-- Rules also apply to errors, including 404s. Use immutable caching only for URLs that change with their content, so a missing file isn't cached under a permanent URL. When a `GET` asks for a hashed asset that doesn't exist, a Void platform sends `no-store` with the `404`, whatever the rule says. A `404` from a route of your own keeps its policy. In a framework app, that is only the case for one the route sets itself.
+- Rules also apply to errors, including 404s. Use immutable caching only for URLs that change with their content, so a missing file isn't cached under a permanent URL. When a `GET` asks for a hashed asset that doesn't exist, the `404` has `no-store`, whatever the rule says. A `404` from a route of your own keeps its policy. In a framework app, that is only the case for one the route sets itself.
 
 ## Scope
 
