@@ -38,7 +38,7 @@ A tab opened before a deploy may request a JavaScript chunk after the new versio
 
 When a [header rule](./headers) that matches a hashed file sets any other `Cache-Control` than `public, max-age=31536000, immutable`, or removes it, the platform can't find that file in another deployment. A tab that needs it gets `404`. This also happens in apps where the platform [keeps its own policy](./headers#scope) for the current file, and when a later rule sets the default again. With `no-cache` for `/*` and the default for `/assets/*`, for example, no replaced file is found. Match only the files that need another policy, such as `/*.html`.
 
-The same happens when you build with `vp build` and deploy with `void deploy --skip-build`, because that build doesn't mark missing files for the platform.
+The same happens in an app with Pages, SSR, middleware or routes outside `/api` when you build it with `vp build` and deploy with `void deploy --skip-build`, because that build doesn't mark missing files for the platform.
 
 Your app still answers first for a path that runs it, so middleware can refuse a file from another deployment like any other.
 
