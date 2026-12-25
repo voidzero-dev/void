@@ -384,6 +384,36 @@ describe('handlePageGet', () => {
     },
   );
 
+  it.each([
+    ['zod issues', [{ code: 'custom', path: ['name'], message: 'Taken' }]],
+    ['no issues', []],
+  ])('keeps a custom 400 body with %s from a forwarded page action', async (_name, issues) => {
+    const save = defineHandler.withValidator({})((c) => {
+      c.status(400);
+      return { issues };
+    });
+    const loader = vi.fn(() => ({}));
+    const app = new Hono<CloudEnv>();
+    app.post('/users', (c) =>
+      handlePageMutation(
+        (ctx) => save(ctx),
+        loader,
+        undefined,
+        c,
+        'users',
+        mockRenderFn,
+        mockGetAssetTags,
+      ),
+    );
+    const response = await app.request('/users', {
+      method: 'POST',
+      headers: { 'X-VoidPages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+    });
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toEqual({ issues });
+    expect(loader).not.toHaveBeenCalled();
+  });
+
   it('keeps validated API handlers on ordinary JSON', async () => {
     const handler = defineHandler.withValidator({})(() => ({ date: new Date('2026-11-08') }));
     const response = (await handler(await createTestContext('GET', '/api'))) as Response;

@@ -879,6 +879,16 @@ interface FormValidationErrors {
   [key: string]: string;
 }
 
+/** Whether a 400 body is withValidator's, not a custom one such as `{ issues: zodError.issues }`. */
+function isValidationErrorBody(body: unknown): boolean {
+  const issues = (body as ValidationErrorBody | null)?.issues;
+  return (
+    Array.isArray(issues) &&
+    issues.length > 0 &&
+    issues.every((issue) => typeof issue?.slot === 'string' && Array.isArray(issue.issues))
+  );
+}
+
 /** Flatten withValidator's { issues: [{ slot, issues: [{ message, path }] }] } into { field: message } */
 export function flattenValidationErrors(body: unknown): FormValidationErrors {
   const errors: Record<string, string> = {};
@@ -1448,7 +1458,7 @@ async function runPageMutation(
           .clone()
           .json()
           .catch(() => null);
-        if (Array.isArray((body as ValidationErrorBody | null)?.issues)) {
+        if (isValidationErrorBody(body)) {
           return respondWithErrors(flattenValidationErrors(body));
         }
         return result;
