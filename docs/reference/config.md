@@ -380,17 +380,19 @@ Enable and configure Cloudflare Sandboxes. Importing from `void/sandbox` enables
 }
 ```
 
-| Field               | Type     | Default                     |
-| ------------------- | -------- | --------------------------- |
-| `binding`           | `string` | `SANDBOX`                   |
-| `className`         | `string` | `SandboxV1`                 |
-| `containerName`     | `string` | `void-sandbox-v1`           |
-| `image`             | `string` | Packaged Node.js Dockerfile |
-| `imageBuildContext` | `string` | Directory of `image`        |
-| `platformImage`     | `string` | `cloudflare/debian-trixie`  |
-| `instanceType`      | `string` | `lite`                      |
+| Field               | Type                 | Default                     |
+| ------------------- | -------------------- | --------------------------- |
+| `binding`           | `string`             | `SANDBOX`                   |
+| `className`         | `string`             | `SandboxV1`                 |
+| `containerName`     | `string`             | `void-sandbox-v1`           |
+| `image`             | `string`             | Packaged Node.js Dockerfile |
+| `imageBuildContext` | `string`             | Directory of `image`        |
+| `platformImage`     | `string`             | `cloudflare/debian-trixie`  |
+| `instanceType`      | `string` or `object` | `lite`                      |
 
-Supported sizes are `lite`, `basic`, and `standard-1` through `standard-4`. Native deploys build Dockerfiles with Docker; registry images must be digest-pinned references from the Cloudflare managed registry. Custom images must include the matching Sandbox SDK helper. For a local Dockerfile, supply `platformImage` when deploying to a managed platform. See [Sandboxes](../guide/sandboxes.md) for image setup and runtime examples.
+`instanceType` is the size of a Sandbox whose code doesn't [pick one](../guide/sandboxes.md#sizes): `lite`, `basic`, `standard-1` through `standard-4`, or your own numbers, such as `{ "vcpu": 1, "memoryMib": 8192, "diskMb": 10000 }`. The smallest is 0.0625 vCPU, 256 MiB and 2,000 MB. On a managed platform, the plan can limit it.
+
+Native deploys build Dockerfiles with Docker; registry images must be digest-pinned references from the Cloudflare managed registry. Custom images must include the matching Sandbox SDK helper. For a local Dockerfile, supply `platformImage` when deploying to a managed platform. See [Sandboxes](../guide/sandboxes.md) for image setup and runtime examples.
 
 Sandbox requires [Workers Paid](https://dash.cloudflare.com/?to=/:account/workers/plans) and Containers access. Managed runtime tokens need Account / Containers: Edit and Account / Cloudchamber: Edit. See [Sandbox deployment](../guide/sandboxes.md#deployment).
 

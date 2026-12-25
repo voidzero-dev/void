@@ -89,15 +89,90 @@ export const GET = defineHandler(async (c) => {
 
 Managed WebSockets need an upgraded platform and a fresh deployment. Upgrade the platform with `void platform upgrade`, then redeploy the app. Until then, a platform that hasn't been upgraded answers WebSocket upgrades with a plain `404 Not found` response, and deployments made before the upgrade reject them with `SandboxUnavailableError`.
 
-`getSandbox()` options include `inactivityTimeoutMs` (default ten minutes, maximum six hours), `enableInternet` (default `false`), string `labels`, and the [snapshot](#snapshots) options `snapshot` and `snapshotOnIdle`. Internet access, labels and snapshots take effect on the next container start. `binding` selects a custom native binding; managed platforms use the configured binding.
+`getSandbox()` options include `inactivityTimeoutMs` (default ten minutes, maximum six hours), `enableInternet` (default `false`), string `labels`, [`instanceType`](#sizes), and the [snapshot](#snapshots) options `snapshot` and `snapshotOnIdle`. Internet access, labels, size and snapshots take effect on the next container start. `binding` selects a custom native binding; managed platforms use the configured binding.
 
 A Void platform can turn off Sandbox internet access with its [outbound network policy](./platform/administration/operations.md#outbound-sandboxes). On such a platform, calls to a Sandbox started with `enableInternet: true` reject with `SandboxUnavailableError`. Start it without `enableInternet`. If the platform turned the policy on after your last deploy, your Sandboxes are refused until you redeploy, and `void project status` says so.
 
 For code that runs on both deployment targets, use `getSandbox()`. Direct access through `c.env.SANDBOX` is available only on local and native Cloudflare deployments.
 
+## Sizes
+
+A larger Sandbox costs more for as long as it runs, so give a heavy task a larger one and keep the rest small. Pick the size with `instanceType`:
+
+```ts
+import { defineHandler } from 'void';
+import { getSandbox } from 'void/sandbox';
+
+export const POST = defineHandler(async (c) => {
+  const { user, heavy } = await c.req.json<{ user: string; heavy: boolean }>();
+  const sandbox = await getSandbox(`build-${user}`, {
+    instanceType: heavy ? 'standard-4' : 'basic',
+  });
+  const result = await sandbox.run(['npm', 'run', 'build']);
+  return c.json({ exitCode: result.exitCode });
+});
+```
+
+These are [Cloudflare's sizes](https://developers.cloudflare.com/containers/platform/limits/):
+
+| `instanceType` | vCPU | Memory  | Disk  |
+| -------------- | ---- | ------- | ----- |
+| `lite`         | 1/16 | 256 MiB | 2 GB  |
+| `basic`        | 1/4  | 1 GiB   | 4 GB  |
+| `standard-1`   | 1/2  | 4 GiB   | 8 GB  |
+| `standard-2`   | 1    | 6 GiB   | 12 GB |
+| `standard-3`   | 2    | 8 GiB   | 16 GB |
+| `standard-4`   | 4    | 12 GiB  | 20 GB |
+
+For any other size, pass all three numbers:
+
+```ts
+await getSandbox(`report-${id}`, {
+  instanceType: { vcpu: 1, memoryMib: 8192, diskMb: 10_000 },
+});
+```
+
+The smallest size is 0.0625 vCPU, 256 MiB and 2,000 MB, and `memoryMib` and `diskMb` are whole numbers. `getSandbox()` rejects anything else with a `TypeError`. Cloudflare allows up to 8 vCPU, 24 GiB and 40 GB unless it raised the limit for your account.
+
+Without `instanceType`, a Sandbox has the size in [`void.config.ts`](#configuration), or `lite`. A Sandbox keeps the size it started with until it stops. If you ask for another size while it runs, its next start uses it. To switch now, call `destroy()` first, which also discards its files.
+
+On a Void platform, the account's plan limits the size. A larger Sandbox doesn't start, and the operation rejects with `SandboxLimitError`:
+
+```txt
+SandboxLimitError: This Sandbox asks for standard-4, and the plan allows up to standard-2.
+```
+
+Catch it to try a smaller size:
+
+```ts
+import { getSandbox, SandboxLimitError } from 'void/sandbox';
+
+async function build(user: string, instanceType: 'standard-4' | 'basic') {
+  const sandbox = await getSandbox(`build-${user}`, { instanceType });
+  return sandbox.run(['npm', 'run', 'build']);
+}
+
+export async function buildWithFallback(user: string) {
+  try {
+    return await build(user, 'standard-4');
+  } catch (error) {
+    if (error instanceof SandboxLimitError && error.reason === 'instance_type') {
+      return build(user, 'basic');
+    }
+    throw error;
+  }
+}
+```
+
+If the size in `void.config.ts` is over the plan's limit, `void deploy` stops with the same message. When an administrator lowers the limit, larger Sandboxes that already run stop within about 30 seconds.
+
+`void dev` checks sizes but doesn't apply them: each Sandbox can use your whole machine.
+
+Picking a size in code needs an upgraded platform and a fresh deployment. Until then, the `instanceType` option rejects with `SandboxUnavailableError`.
+
 ## Usage limits
 
-Sandbox limits reject with `SandboxLimitError`, which extends `UsageLimit` from `void/limits`. The error includes `resource: 'sandbox'` and a `reason` of `concurrency`, `runtime_budget` or `snapshots`. Void route handlers and Pages actions automatically send a structured HTTP 429 when the error is left uncaught.
+Sandbox limits reject with `SandboxLimitError`, which extends `UsageLimit` from `void/limits`. The error includes `resource: 'sandbox'` and a `reason` of `concurrency`, `runtime_budget`, `snapshots` or [`instance_type`](#sizes). Void route handlers and Pages actions automatically send a structured HTTP 429 when the error is left uncaught.
 
 On a managed platform, a running Sandbox is checked against its limits about every 30 seconds, so a limit can take that long to stop it. A brief platform outage doesn't stop it. See [Sandbox limits](./platform/administration/plans.md#sandbox-limits).
 
@@ -174,9 +249,9 @@ export const PUT = defineHandler(async (c) => {
 });
 ```
 
-A snapshot holds the files, not memory or running processes. A restored container runs its entrypoint again, so start your servers again after a restore. The `snapshot` option applies whenever that Sandbox's container starts; a container that's already running isn't replaced. If the snapshot can't be restored, for example because it was deleted, expired or comes from another image, the operation rejects with `SandboxUnavailableError` instead of starting an empty Sandbox.
+A snapshot holds the files, not memory or running processes. A restored container runs its entrypoint again, so start your servers again after a restore. The `snapshot` option applies whenever that Sandbox's container starts; a container that's already running isn't replaced. If the snapshot can't be restored, for example because it was deleted, expired, comes from another image or needs a larger disk, the operation rejects with `SandboxUnavailableError` instead of starting an empty Sandbox.
 
-To keep a Sandbox's files across idle stops, pass `snapshotOnIdle: true`. This option is experimental: how long a large snapshot takes, and whether it always finishes before the Sandbox stops, hasn't been measured on Cloudflare yet. The Sandbox takes a snapshot just before it stops for inactivity, and its next start restores it. It keeps one such snapshot, replacing it on each idle stop. Crashes and usage limits don't take one. `destroy()` discards it, so the next start begins without it. With a `snapshot` option as well, that snapshot seeds the first start; after that the idle snapshot, which descends from it, takes precedence. A start restores the idle snapshot only while the `snapshot` option is still the one it descends from. Pass a different `snapshot`, or none, and the next start uses that option or the image instead, even if the container was running when you changed it. The idle snapshot is kept until the next idle stop replaces it, so passing the original `snapshot` again before then restores it. If the idle snapshot no longer restores, for example after you deploy a new image, the Sandbox starts as it would without `snapshotOnIdle`: from the image, or from the `snapshot` option, which rejects with `SandboxUnavailableError` if it no longer restores either, as a snapshot of the old image doesn't. Turning `snapshotOnIdle` off keeps the last idle snapshot until `destroy()`, and turning it back on restores it.
+To keep a Sandbox's files across idle stops, pass `snapshotOnIdle: true`. This option is experimental: how long a large snapshot takes, and whether it always finishes before the Sandbox stops, hasn't been measured on Cloudflare yet. The Sandbox takes a snapshot just before it stops for inactivity, and its next start restores it. It keeps one such snapshot, replacing it on each idle stop. Crashes and usage limits don't take one. `destroy()` discards it, so the next start begins without it. With a `snapshot` option as well, that snapshot seeds the first start; after that the idle snapshot, which descends from it, takes precedence. A start restores the idle snapshot only while the `snapshot` option is still the one it descends from. Pass a different `snapshot`, or none, and the next start uses that option or the image instead, even if the container was running when you changed it. The idle snapshot is kept until the next idle stop replaces it, so passing the original `snapshot` again before then restores it. If the idle snapshot no longer restores, for example after you deploy a new image, the Sandbox starts as it would without `snapshotOnIdle`: from the image, or from the `snapshot` option, which rejects with `SandboxUnavailableError` if it no longer restores either, as a snapshot of the old image doesn't. If you ask for a [size](#sizes) with a smaller disk and the idle snapshot doesn't restore there, the Sandbox starts without those files. They stay saved until the next idle stop, which replaces them with the smaller Sandbox's files. Ask for the larger size before then to bring them back. Turning `snapshotOnIdle` off keeps the last idle snapshot until `destroy()`, and turning it back on restores it.
 
 A snapshot belongs to the image it was taken from. Changing the image, including a platform image update, means taking new snapshots. Snapshots expire 30 days after they're taken or last restored, and each can hold up to 20 GB. Delete one you no longer need with `deleteSandboxSnapshot(id)`:
 
@@ -203,6 +278,7 @@ The runtime API, idle stops, state, WebSockets and snapshots work the same on bo
 | ----------------------- | -------------------------------------------- | ---------------------------------------------------------- |
 | Default image           | Node.js 26 on Debian Trixie                  | Node.js 24 on Debian Trixie, Cloudflare's managed image    |
 | Custom images           | Built from your Dockerfile on deploy         | A digest-pinned `platformImage` in the platform's registry |
+| Size limit              | Your Cloudflare account's                    | The plan's, then the platform's Cloudflare account's       |
 | `c.env.SANDBOX`         | Available                                    | Use `getSandbox()`                                         |
 | Usage limits            | Your Cloudflare account's                    | The platform's plan, checked about every 30 seconds        |
 | `deleteSandboxSnapshot` | Throws; use `cf containers snapshots delete` | Deletes the snapshot                                       |
@@ -220,7 +296,7 @@ The runtime API, idle stops, state, WebSockets and snapshots work the same on bo
 
 The default environment provides Node.js 26 on Debian Trixie. Managed platform deploys use Cloudflare's managed `cloudflare/debian-trixie` image, which provides Node.js 24.
 
-Use `void.config.ts` when you need a custom image or container size:
+Use `void.config.ts` for a custom image, or to change the size of every Sandbox whose code doesn't [pick one](#sizes):
 
 ```ts
 import { defineConfig } from 'void/config';
@@ -249,4 +325,4 @@ For a managed platform, push your custom image to that platform account's Cloudf
 
 ## Deployment
 
-`void deploy --platform cloudflare` builds native images and deploys the Sandbox alongside the application. `void deploy` on a connected Void Platform applies the platform's Sandbox concurrency and runtime limits.
+`void deploy --platform cloudflare` builds native images and deploys the Sandbox alongside the application. `void deploy` on a connected Void Platform applies the platform's Sandbox size, concurrency and runtime limits.
