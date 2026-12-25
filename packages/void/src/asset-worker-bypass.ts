@@ -22,20 +22,11 @@
  * answer. Hashed files listed in the generated `_headers` keep their immutable
  * policy. The asset directory stays Worker-first when `_headers` cannot list
  * all hashed chunks.
- *
- * A deploy to a Void platform makes its own choice from the files it uploads,
- * see `resolvePlatformAssetExclusions`.
  */
 
-import { matchPattern, matchSegmentPattern } from '@void/edge';
-import type { HeaderRule } from '@void/edge';
-import { extname } from 'pathslash';
+import { matchSegmentPattern } from '@void/edge';
 import { VOID_INTERNAL_WORKER_FIRST } from './asset-routing.ts';
-import type { AssetConfig } from './cli/types.ts';
-import { hasOwnCachePolicy, headerRulePath, ruledCacheControl } from './client-asset-manifest.ts';
 import type { ClientAsset } from './client-asset-manifest.ts';
-import type { RoutingConfig } from './config.ts';
-import type { ScanResult } from './router/scan.ts';
 import { parseRouteSegment } from './shared/route-segment.ts';
 
 export const GENERATED_ASSET_HEADERS_MARKER =
@@ -84,21 +75,6 @@ export type AssetWorkerBypassFacts = {
    */
   serverPatterns?: Array<string>;
 };
-
-/** Every pattern app code can answer: routes, WebSockets, pages, scoped middleware and ISR paths. */
-export function appPathPatterns(
-  scan: Pick<ScanResult, 'routes' | 'websockets' | 'middleware' | 'pages'>,
-  routing: Pick<RoutingConfig, 'prerender' | 'revalidate'> | undefined,
-): Array<string> {
-  const revalidate = routing?.revalidate;
-  return [
-    ...[...scan.routes, ...(scan.websockets ?? [])].map((route) => route.pattern),
-    ...scan.middleware.flatMap((file) => file.paths ?? []),
-    ...scan.pages.pages.map((page) => page.pattern),
-    ...(routing?.prerender ?? []).filter((path) => typeof path === 'string'),
-    ...(revalidate && typeof revalidate === 'object' ? Object.keys(revalidate) : []),
-  ];
-}
 
 export type AssetWorkerBypass = {
   /** The new `assets.run_worker_first`. */
@@ -166,186 +142,18 @@ function fitsHeaderPath(file: string): boolean {
   );
 }
 
-/** Whether every request reaches the Worker only because some path needs it. */
-function canBypassWorker(
-  facts: Pick<
-    AssetWorkerBypassFacts,
-    'runWorkerFirst' | 'notFoundHandling' | 'hasUnscopedMiddleware'
-  >,
-): boolean {
-  const { runWorkerFirst } = facts;
-  return (
-    Array.isArray(runWorkerFirst) &&
-    runWorkerFirst.length === 1 &&
-    runWorkerFirst[0] === '/**' &&
-    facts.notFoundHandling === 'none' &&
-    !facts.hasUnscopedMiddleware
-  );
-}
-
-/** Every pattern whose requests the Worker must see. */
-function workerPatterns(
-  facts: Pick<AssetWorkerBypassFacts, 'patterns' | 'authEnabled'>,
-): Array<string> {
-  return [
-    ...facts.patterns,
-    // Void's own Worker paths. They are not in the route scan.
-    ...VOID_INTERNAL_WORKER_FIRST,
-    ...(facts.authEnabled ? AUTH_PATTERNS : []),
-  ];
-}
-
-/** Whether a copied public file can skip the Worker: a plain, non-HTML path no pattern matches. */
-function isBypassablePublicFile(file: string, patterns: Array<string>): boolean {
-  const path = '/' + file;
-  return (
-    path.length + 1 <= MAX_RUN_WORKER_FIRST_RULE_LENGTH &&
-    isPlainPath(file) &&
-    PATH_WITH_EXTENSION.test(path) &&
-    !/\.html?$/i.test(file) &&
-    !patterns.some(
-      (pattern) =>
-        matchSegmentPattern(pattern, path) ||
-        (pattern.endsWith('/*') && matchSegmentPattern(pattern.slice(0, -2), path)),
-    )
-  );
-}
-
-/** What a deploy to a Void platform knows once its files are final. */
-export type PlatformAssetExclusionFacts = Pick<
-  AssetWorkerBypassFacts,
-  'hasUnscopedMiddleware' | 'authEnabled' | 'patterns'
-> & {
-  assetConfig: AssetConfig;
-  /** The deploy manifest's `hashedAssetsPrefix`, below which the router caches files for a year. */
-  hashedAssetsPrefix: string;
-  /** Every uploaded file, as its URL path without the leading slash. */
-  files: ReadonlyArray<string>;
-  /** The client manifest's `immutableFiles`. */
-  immutableFiles: ReadonlySet<string>;
-  /** The header rules that can decide a file's `Cache-Control`, in the order they apply. */
-  cacheRules: ReadonlyArray<HeaderRule>;
-  /** Whether the app answers a missing file, with a fallback rule or as an SPA with its shell. */
-  answersMissingFiles: boolean;
-  /** Whether middleware or a site-wide `revalidate` may apply to files outside the prefix. */
-  publicFilesNeedWorker: boolean;
-};
-
-/**
- * The files a Void platform can serve without running the app, as negative
- * `run_worker_first` rules. The router applies header and redirect rules and
- * the immutable policy itself.
- *
- * Below the hashed prefix, a rule may only ever match a fingerprinted file,
- * since the router caches whatever it matches for a year. It covers a whole
- * extension when every such file there is fingerprinted. A file only an earlier
- * deployment has then skips the Worker too, and the router can find it there
- * and cache it. Such a rule also decides about URLs this deploy has no file for,
- * so each fingerprinted file gets its own rule when the app answers those, or
- * when a header rule may give one an earlier deployment has another policy.
- */
-export function resolvePlatformAssetExclusions(facts: PlatformAssetExclusionFacts): Array<string> {
-  const { assetConfig, hashedAssetsPrefix: prefix } = facts;
-  if (
-    !canBypassWorker({
-      runWorkerFirst: assetConfig.run_worker_first,
-      notFoundHandling: assetConfig.not_found_handling,
-      hasUnscopedMiddleware: facts.hasUnscopedMiddleware,
-    })
-  ) {
-    return [];
-  }
-  const patterns = workerPatterns(facts);
-  const hashed: Array<string> = [];
-  const mutable: Array<string> = [];
-  const others: Array<string> = [];
-  for (const file of facts.files) {
-    if (!file.startsWith(prefix + '/')) {
-      others.push(file);
-    } else if (facts.immutableFiles.has(file) && !hasOwnCachePolicy(facts.cacheRules, file)) {
-      hashed.push(file);
-    } else {
-      mutable.push(file);
-    }
-  }
-  const rules = new Set<string>();
-  if (isPlainPath(prefix) && !patterns.some((pattern) => patternCanReachUnder(pattern, prefix))) {
-    for (const file of hashed.sort(byFilePriority)) {
-      const extension = extname(file);
-      if (extension === '' || !isPlainPath(file)) {
-        continue;
-      }
-      rules.add(
-        facts.answersMissingFiles ||
-          mutable.some((other) => other.endsWith(extension)) ||
-          mayHaveOwnCachePolicy(facts.cacheRules, prefix, extension)
-          ? '!/' + file
-          : `!/${prefix}/*${extension}`,
-      );
-    }
-  }
-  if (!facts.publicFilesNeedWorker) {
-    for (const file of others.sort(byFilePriority)) {
-      if (
-        isBypassablePublicFile(file, patterns) &&
-        // Build metadata, and the data files Pages reads for its pages.
-        !/^_void\/|(?:^|\/)\./.test(file) &&
-        !facts.immutableFiles.has(file) &&
-        ruledCacheControl(facts.cacheRules, file) === undefined
-      ) {
-        rules.add('!/' + file);
-      }
-    }
-  }
-  return [...rules]
-    .filter((rule) => rule.length <= MAX_RUN_WORKER_FIRST_RULE_LENGTH)
-    .slice(0, MAX_RUN_WORKER_FIRST_RULES - 1);
-}
-
-/** Whether header rules can give any file with this extension under `prefix` a policy of its own. */
-function mayHaveOwnCachePolicy(
-  rules: ReadonlyArray<HeaderRule>,
-  prefix: string,
-  extension: string,
-): boolean {
-  // No pattern spells out these names, so what matches them matches every such file.
-  const anyFile = `${prefix}/\0${extension}`;
-  const anyNestedFile = `${prefix}/\0/\0${extension}`;
-  return (
-    hasOwnCachePolicy(rules, anyFile) ||
-    hasOwnCachePolicy(rules, anyNestedFile) ||
-    rules.some((rule) => {
-      const path = headerRulePath(rule.pattern);
-      const type = extname(path);
-      return (
-        !matchPattern(path, '/' + anyFile) &&
-        (type === '' || type === extension || /[*:{]/.test(type)) &&
-        patternCanReachUnder(path, prefix) &&
-        hasOwnCachePolicy([{ ...rule, pattern: '/*' }], anyFile)
-      );
-    })
-  );
-}
-
-function isScript(file: string): boolean {
-  return /\.m?js$/i.test(file);
-}
-
-/** Scripts, then stylesheets, fonts and the rest, with files such as /favicon.ico before nested ones. */
-function byFilePriority(a: string, b: string): number {
-  return (
-    Number(isScript(b)) - Number(isScript(a)) ||
-    nonChunkPriority(a) - nonChunkPriority(b) ||
-    a.split('/').length - b.split('/').length ||
-    (a < b ? -1 : a > b ? 1 : 0)
-  );
-}
-
 /** The bypass this build can use, or null when any rule keeps the Worker in front. */
 export function resolveAssetWorkerBypass(facts: AssetWorkerBypassFacts): AssetWorkerBypass | null {
+  const { runWorkerFirst } = facts;
   if (
-    !canBypassWorker(facts) ||
+    !(
+      Array.isArray(runWorkerFirst) &&
+      runWorkerFirst.length === 1 &&
+      runWorkerFirst[0] === '/**'
+    ) ||
+    facts.notFoundHandling !== 'none' ||
     facts.base !== '/' ||
+    facts.hasUnscopedMiddleware ||
     facts.headerRuleCount > 0 ||
     facts.redirectRuleCount > 0 ||
     facts.fallbackRuleCount > 0 ||
@@ -373,7 +181,12 @@ function resolveFileBypass(
   assetsDir: string | null,
   chunkFiles: Array<string>,
 ): AssetWorkerBypass | null {
-  const patterns = workerPatterns(facts);
+  const patterns = [
+    ...facts.patterns,
+    // Void's own Worker paths. They are not in the route scan.
+    ...VOID_INTERNAL_WORKER_FIRST,
+    ...(facts.authEnabled ? AUTH_PATTERNS : []),
+  ];
   const chunkRules = ['/**', ...chunkFiles.map((file) => '!/' + file)];
   const canBypassFingerprinted =
     assetsDir !== null &&
@@ -386,10 +199,21 @@ function resolveFileBypass(
   const rules = canBypassFingerprinted ? chunkRules : ['/**'];
   if (facts.publicFiles && !facts.alwaysUseHttps && rules.length < MAX_RUN_WORKER_FIRST_RULES) {
     for (const file of facts.publicFiles) {
-      if (!isBypassablePublicFile(file, patterns)) {
+      const path = '/' + file;
+      if (
+        path.length + 1 > MAX_RUN_WORKER_FIRST_RULE_LENGTH ||
+        !isPlainPath(file) ||
+        !PATH_WITH_EXTENSION.test(path) ||
+        /\.html?$/i.test(file) ||
+        patterns.some(
+          (pattern) =>
+            matchSegmentPattern(pattern, path) ||
+            (pattern.endsWith('/*') && matchSegmentPattern(pattern.slice(0, -2), path)),
+        )
+      ) {
         continue;
       }
-      rules.push('!/' + file);
+      rules.push('!' + path);
       if (rules.length === MAX_RUN_WORKER_FIRST_RULES) {
         break;
       }

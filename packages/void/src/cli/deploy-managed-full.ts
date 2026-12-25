@@ -5,9 +5,8 @@ import { analyzeApplication } from '../application-routing.ts';
 import {
   hasApiRoutes as routeScanHasApiRoutes,
   hasDocumentRoutes as routeScanHasDocumentRoutes,
-  resolveAssetRoutingPolicy,
+  resolveAssetConfig,
 } from '../asset-routing.ts';
-import { appPathPatterns, resolvePlatformAssetExclusions } from '../asset-worker-bypass.ts';
 import { isNodeTarget } from '../config.ts';
 import type { VoidConfig } from '../config.ts';
 import { collectRevalidate } from '../isr-config.ts';
@@ -68,7 +67,7 @@ import {
 import { formatProjectCommand } from './preset.ts';
 import type { FrameworkPreset } from './preset.ts';
 import type { ProjectConfig } from './project.ts';
-import type { DeployManifest } from './types.ts';
+import type { AssetConfig, DeployManifest } from './types.ts';
 import { resolveAppLiveBindingConfig } from './wrangler.ts';
 import type { WrapperFeatures } from './wrapper.ts';
 import { needsWrapper } from './wrapper.ts';
@@ -152,18 +151,12 @@ export async function runFullDeploy(
 
   // Detect non-default assetsDir from Vite client manifest for _headers generation
   let assetsPrefix = 'assets';
-  const immutableFiles = new Set<string>();
   const clientManifestPath = join(distDir, 'client', '.vite', 'manifest.json');
   if (existsSync(clientManifestPath)) {
     const manifest = JSON.parse(readFileSync(clientManifestPath, 'utf8')) as Record<
       string,
-      { file?: string; immutableFiles?: Array<string> }
+      { file?: string }
     >;
-    for (const entry of Object.values(manifest)) {
-      for (const file of entry.immutableFiles ?? []) {
-        immutableFiles.add(file);
-      }
-    }
     for (const entry of Object.values(manifest)) {
       if (entry.file?.includes('/')) {
         const dir = entry.file.slice(0, entry.file.indexOf('/'));
@@ -226,7 +219,7 @@ export async function runFullDeploy(
   // Merge user/framework `_headers` / `_redirects` in the built client dir with
   // `void.config.ts` routing rules.
   const clientDir = join(distDir, 'client');
-  const { headerRules, redirectRules, fallbackRules, cacheRules } = mergeAndLintRoutingRules(
+  const { headerRules, redirectRules, fallbackRules } = mergeAndLintRoutingRules(
     clientDir,
     voidConfig.routing,
   );
@@ -385,7 +378,7 @@ export async function runFullDeploy(
   const s = withDeployEstimate(createSpinner(), progress);
   const onProgress = (msg: string) => s.message(msg);
 
-  const { assetConfig, workerSpaFallback } = resolveAssetRoutingPolicy({
+  const assetConfig: AssetConfig = resolveAssetConfig({
     isSsr,
     hasPages,
     hasApiRoutes,
@@ -402,27 +395,6 @@ export async function runFullDeploy(
   s.start('Checking for changes...');
   cliLog?.info('preflight_start', { dir: clientDir });
   const { assetManifest, assetPaths } = await collectAndHashAssets(clientDir, onProgress);
-  // A build this deploy did not run may still hold middleware its source no longer has. An older
-  // platform's router would let browsers keep the URL a rule rewrites to a fingerprinted file.
-  if (!skipBuild && !isFrameworkMode && (await client.servesBuildFiles())) {
-    const siteRevalidate = voidConfig.routing?.revalidate;
-    const exclusions = resolvePlatformAssetExclusions({
-      assetConfig,
-      hashedAssetsPrefix: assetsPrefix,
-      files: Object.keys(assetManifest).map((path) => path.slice(1)),
-      immutableFiles,
-      patterns: appPathPatterns(routeScan, voidConfig.routing),
-      hasUnscopedMiddleware: routeScan.middleware.some((file) => file.paths === undefined),
-      authEnabled,
-      cacheRules,
-      answersMissingFiles: workerSpaFallback || (fallbackRules?.length ?? 0) > 0,
-      publicFilesNeedWorker:
-        hasMiddleware || (typeof siteRevalidate === 'number' && siteRevalidate > 0),
-    });
-    if (exclusions.length > 0) {
-      assetConfig.run_worker_first = ['/**', ...exclusions];
-    }
-  }
   const { needed, skipped } = await client.preflight(config.projectId, assetManifest, true);
   s.clear();
   cliLog?.info('preflight_end', {

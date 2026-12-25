@@ -1,4 +1,3 @@
-import type { HeaderRule } from '@void/edge';
 import { describe, expect, it } from 'vite-plus/test';
 import {
   GENERATED_ASSET_HEADERS_MARKER,
@@ -6,7 +5,6 @@ import {
   normalizeAssetsDir,
   patternCanReachUnder,
   resolveAssetWorkerBypass,
-  resolvePlatformAssetExclusions,
 } from '../../src/asset-worker-bypass.ts';
 import type { AssetWorkerBypassFacts } from '../../src/asset-worker-bypass.ts';
 
@@ -237,116 +235,6 @@ describe('resolveAssetWorkerBypass', () => {
     expect(bypass?.headers?.split('\n').filter((line) => line.startsWith('/'))).toEqual(
       [...chunks, ...selected].map((file) => '/' + file),
     );
-  });
-});
-
-describe('resolvePlatformAssetExclusions', () => {
-  const cacheRule = (pattern: string, value: string | null = 'no-cache'): HeaderRule => ({
-    pattern,
-    headers: [value === null ? ['! Cache-Control', ''] : ['Cache-Control', value]],
-  });
-  const DEFAULT = cacheRule('/assets/*', 'immutable,max-age=31536000, Public');
-  const ONE_HOST = { ...DEFAULT, pattern: 'https://app.test/assets/*' };
-  const NAMED_DEFAULT = { ...DEFAULT, pattern: '/assets/:file' };
-
-  const exclusions = (
-    overrides: Partial<Parameters<typeof resolvePlatformAssetExclusions>[0]> = {},
-  ): Array<string> => {
-    const hashed = ['assets/main-abcdefgh.js'];
-    return resolvePlatformAssetExclusions({
-      assetConfig: { not_found_handling: 'none', run_worker_first: ['/**'] },
-      hashedAssetsPrefix: 'assets',
-      files: hashed,
-      immutableFiles: new Set(overrides.files ?? hashed),
-      cacheRules: [],
-      patterns: ['/', '/api/users/:id', '/blog/:slug'],
-      hasUnscopedMiddleware: false,
-      authEnabled: false,
-      answersMissingFiles: false,
-      publicFilesNeedWorker: false,
-      ...overrides,
-    });
-  };
-
-  it('covers any number of files, and files of earlier builds, with one rule per extension', () => {
-    const hashed = [...files(500), 'assets/main-abcdefgh.css', ...svgFiles];
-    expect(
-      exclusions({
-        files: [...hashed, 'robots.txt', 'index.html', '.vite/manifest.json'],
-        immutableFiles: new Set(hashed),
-      }),
-    ).toEqual(['!/assets/*.js', '!/assets/*.css', '!/assets/*.svg', '!/robots.txt']);
-  });
-
-  it('never lets a rule below the hashed prefix match another file', () => {
-    const hashed = ['js/a-abcdefgh.js', 'js/b-abcdefgh.css', 'assets/c-abcdefgh.js'];
-    expect(
-      exclusions({
-        hashedAssetsPrefix: 'js',
-        files: [...hashed, 'js/config.js', 'js/größe.css', 'js/page.html', 'assets/logo.png'],
-        immutableFiles: new Set(hashed),
-      }),
-    ).toEqual(['!/js/a-abcdefgh.js', '!/js/b-abcdefgh.css', '!/assets/logo.png']);
-  });
-
-  it('leaves files with a Cache-Control rule to the app', () => {
-    const hashed = ['assets/a-abcdefgh.js', 'assets/b-abcdefgh.css'];
-    expect(
-      exclusions({
-        files: [...hashed, 'favicon.svg', 'robots.txt'],
-        immutableFiles: new Set(hashed),
-        cacheRules: [cacheRule('/favicon.svg'), cacheRule('/assets/*.css')],
-      }),
-    ).toEqual(['!/assets/*.js', '!/robots.txt']);
-  });
-
-  const NAMED = '!/assets/main-abcdefgh.js';
-  const ANY = '!/assets/*.js';
-  it.each<[string, Array<HeaderRule>, string | undefined]>([
-    ['a file outside the folder', [cacheRule('/favicon.svg')], ANY],
-    ['the folder itself', [cacheRule('/assets')], ANY],
-    ['another file type', [cacheRule('/*.html')], ANY],
-    ['some files of the type', [cacheRule('/assets/old-*')], NAMED],
-    ['one file, on one host', [cacheRule('https://app.test/assets/old.js')], NAMED],
-    ['files directly in the folder', [cacheRule('/:folder/old.js')], NAMED],
-    ['every file', [cacheRule('/*')], undefined],
-    ['every file, until a later rule repeats the default', [cacheRule('/*'), DEFAULT], ANY],
-    ['the default, until a later rule changes it', [DEFAULT, cacheRule('/*')], undefined],
-    ['the default, until it is removed', [DEFAULT, cacheRule('/assets/*', null)], undefined],
-    ['every file but on one host', [cacheRule('/*'), ONE_HOST], undefined],
-    ['one host, with the default', [ONE_HOST], ANY],
-    ['every file but a :name', [cacheRule('/*'), NAMED_DEFAULT], undefined],
-    ['a :name, with the default', [NAMED_DEFAULT], ANY],
-  ])('with a rule for %s', (_name, cacheRules, rule) => {
-    expect(exclusions({ cacheRules })).toEqual(rule === undefined ? [] : [rule]);
-  });
-
-  it('names each file for an app that answers missing ones, within the rule limit', () => {
-    const rules = exclusions({ files: files(150), answersMissingFiles: true });
-    expect(rules).toHaveLength(99);
-    expect(rules[0]).toBe('!/' + files(1)[0]);
-  });
-
-  it('keeps public files on the Worker when middleware may protect them', () => {
-    const hashed = ['assets/main-abcdefgh.js'];
-    expect(
-      exclusions({
-        files: [...hashed, 'favicon.ico'],
-        immutableFiles: new Set(hashed),
-        publicFilesNeedWorker: true,
-      }),
-    ).toEqual(['!/assets/*.js']);
-  });
-
-  it.each([
-    { hasUnscopedMiddleware: true },
-    { assetConfig: { not_found_handling: 'single-page-application' as const } },
-    { patterns: ['/:path{.+}'] },
-    { patterns: ['/assets/**'] },
-    { cacheRules: [cacheRule('/*')] },
-    { files: [] },
-  ])('changes nothing with %j', (overrides) => {
-    expect(exclusions(overrides)).toEqual([]);
   });
 });
 

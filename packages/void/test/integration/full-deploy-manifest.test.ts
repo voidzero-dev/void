@@ -1,7 +1,6 @@
 import { createHash } from 'node:crypto';
 import { copyFile, cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, relative } from 'node:path';
-import { matchLiteralPattern } from '@void/edge';
 import spawn from 'cross-spawn';
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
 import { toSlash } from 'pathslash';
@@ -110,7 +109,6 @@ type Captured = {
       bindings?: Record<string, unknown>;
       vars?: Record<string, string>;
       assetConfig?: { run_worker_first?: Array<string> };
-      hashedAssetsPrefix?: string;
     };
   } | null;
 };
@@ -136,7 +134,7 @@ async function restoreBuiltWorkerAfterTest(): Promise<void> {
 
 function installPlatformMocks(
   role: ProjectRole = 'owner',
-  { originalSources = true, buildFiles }: { originalSources?: boolean; buildFiles?: boolean } = {},
+  { originalSources = true }: { originalSources?: boolean } = {},
 ): Captured {
   const captured: Captured = { workerPuts: new Map(), finalizeBody: null };
 
@@ -165,7 +163,7 @@ function installPlatformMocks(
     }
 
     if (url.endsWith('/capabilities') && method === 'GET') {
-      return json({ ...(originalSources && { originalSources: true }), buildFiles });
+      return json({ ...(originalSources && { originalSources: true }) });
     }
 
     if (url.endsWith('/deploy/preflight') && method === 'POST') {
@@ -295,23 +293,6 @@ describe('managed deployment manifests (built Worker)', () => {
     await playground?.cleanup();
   });
 
-  it('sends the files that skip the Worker only to a platform that serves them', async () => {
-    const current = installPlatformMocks('owner', { buildFiles: true });
-    await runDeploy(fixture, { platform: 'void' });
-    expect(current.finalizeBody?.manifest?.assetConfig?.run_worker_first).toEqual([
-      '/**',
-      '!/assets/*.js',
-    ]);
-
-    // An older platform keeps what it always got, and so does a build this deploy did not run.
-    const older = installPlatformMocks();
-    await runDeploy(fixture, { platform: 'void' });
-    expect(older.finalizeBody?.manifest?.assetConfig?.run_worker_first).toEqual(['/**']);
-    const prebuilt = installPlatformMocks('owner', { buildFiles: true });
-    await runDeploy(fixture, { platform: 'void', skipBuild: true });
-    expect(prebuilt.finalizeBody?.manifest?.assetConfig?.run_worker_first).toEqual(['/**']);
-  });
-
   /** A Worker-first app with a script and public files, linked to the fake platform. */
   async function createFilesApp(name: string, files: Record<string, string>): Promise<string> {
     const root = join(fixture, name);
@@ -331,64 +312,6 @@ describe('managed deployment manifests (built Worker)', () => {
     }
     return root;
   }
-
-  /** Deploys `root` and returns the manifest's file rules and which uploaded files they match. */
-  async function deployFiles(root: string) {
-    const captured = installPlatformMocks('owner', { buildFiles: true });
-    await runDeploy(root, { platform: 'void' });
-    const { manifest } = captured.finalizeBody!;
-    const rules = manifest?.assetConfig?.run_worker_first ?? [];
-    const client = join(root, 'dist/client');
-    const uploaded = collectFiles(client).map((file) => '/' + toSlash(relative(client, file)));
-    const skipsApp = (path: string) =>
-      rules.some((rule) => rule.startsWith('!') && matchLiteralPattern(rule.slice(1), path));
-    return {
-      hashedAssetsPrefix: manifest?.hashedAssetsPrefix,
-      excluded: uploaded.filter(skipsApp),
-      skipsApp,
-    };
-  }
-
-  it('sends public files in the build output folder through the app, whatever its name', async () => {
-    const root = await createFilesApp('js-prefix-app', {
-      'vite.config.ts': `import { voidPlugin } from 'void';
-export default {
-  plugins: [voidPlugin()],
-  environments: {
-    client: { build: { rolldownOptions: { output: { entryFileNames: 'js/[name]-[hash].js' } } } },
-  },
-};`,
-      'void.config.ts': "export default { inference: { build: 'vp build' } };",
-      'public/js/config.js': 'mutable',
-    });
-    const { hashedAssetsPrefix, excluded } = await deployFiles(root);
-    expect(hashedAssetsPrefix).toBe('js');
-    expect(excluded).toEqual([expect.stringMatching(/^\/js\/index-[\w-]+\.js$/), '/robots.txt']);
-  });
-
-  it.each([
-    {
-      app: 'an app whose Worker answers navigations with the SPA shell',
-      name: 'spa-shell-app',
-      routing: '{}',
-      path: '/assets/customer.js',
-    },
-    {
-      app: 'a Cache-Control rule for a file only an earlier version has',
-      name: 'retained-rule-app',
-      routing: "{ notFound: 'none', headers: { '/assets/legacy-*': ['Cache-Control: no-store'] } }",
-      path: '/assets/legacy-abcdefgh.js',
-    },
-  ])('leaves a path without an uploaded file to $app', async ({ name, routing, path }) => {
-    const root = await createFilesApp(name, {
-      'vite.config.ts':
-        "import { voidPlugin } from 'void';\nexport default { plugins: [voidPlugin()] };",
-      'void.config.ts': `export default { inference: { build: 'vp build' }, routing: ${routing} };`,
-    });
-    const { excluded, skipsApp } = await deployFiles(root);
-    expect(excluded).toContainEqual(expect.stringMatching(/^\/assets\/index-/));
-    expect(skipsApp(path)).toBe(false);
-  });
 
   it.each([
     [
@@ -414,8 +337,8 @@ export default {
   },
 };`,
     });
-    const { skipsApp } = await deployFiles(root);
-    expect(skipsApp('/assets/from-an-earlier-version.js')).toBe(true);
+    installPlatformMocks();
+    await runDeploy(root, { platform: 'void' });
     // Only a file listed here can be found in another deployment.
     const manifest = await readFile(join(root, 'dist/client/.vite/manifest.json'), 'utf8');
     expect(manifest).toMatch(/"immutableFiles": \[\s*"assets\/index-/);
@@ -431,7 +354,7 @@ export default {
       'middleware/01.private.ts':
         "export const paths = ['/assets/**'];\nexport default async (c, next) => c.req.path.includes('private') ? c.notFound() : next();",
     });
-    const captured = installPlatformMocks('owner', { buildFiles: true });
+    const captured = installPlatformMocks();
     await runDeploy(root, { platform: 'void' });
     const ssr = join(root, 'dist/ssr');
     const { manifest } = captured.finalizeBody!;
@@ -487,26 +410,6 @@ export default {
     } finally {
       await runtime.dispose();
     }
-  });
-
-  it('decides from the files it uploads, after every build step and header rule', async () => {
-    const root = await createFilesApp('build-step-app', {
-      'vite.config.ts':
-        "import { voidPlugin } from 'void';\nexport default { plugins: [voidPlugin()] };",
-      'void.config.ts': `export default {
-  inference: { build: 'vp build && node copy-settings.mjs' },
-  routing: { headers: { '/favicon.svg': ['Cache-Control: no-store'] } },
-};`,
-      'copy-settings.mjs':
-        "import { copyFileSync } from 'node:fs';\ncopyFileSync('settings.js', 'dist/client/assets/settings.js');",
-      'settings.js': 'mutable',
-      'public/favicon.svg': '<svg xmlns="http://www.w3.org/2000/svg"/>',
-    });
-    const { excluded } = await deployFiles(root);
-    expect(excluded).toEqual([
-      expect.stringMatching(/^\/assets\/index-[\w-]+\.js$/),
-      '/robots.txt',
-    ]);
   });
 
   it('deploys native Workflows, rejects framework Workers and allows explicit static output', async () => {

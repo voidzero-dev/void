@@ -1,4 +1,4 @@
-import type { ClientManifest } from '@void/edge';
+import type { ClientManifest, HeaderRule } from '@void/edge';
 import type { Rolldown } from 'vite';
 import { describe, expect, it } from 'vite-plus/test';
 import { stampClientAssetCachePolicy } from '../../src/client-asset-manifest.ts';
@@ -55,6 +55,33 @@ describe('stampClientAssetCachePolicy', () => {
     expect(Object.values(manifest).flatMap((entry) => entry.immutableFiles ?? [])).toEqual(
       files.map(({ file }) => file),
     );
+  });
+
+  const rule = (pattern: string, value: string | null = 'no-cache'): HeaderRule => ({
+    pattern,
+    headers: [value === null ? ['! Cache-Control', ''] : ['Cache-Control', value]],
+  });
+  const DEFAULT = 'immutable,max-age=31536000, Public';
+  it.each<[string, Array<HeaderRule>, boolean]>([
+    ['the default', [rule('/assets/*', DEFAULT)], true],
+    ['another policy', [rule('/*')], false],
+    ['another policy, then the default', [rule('/*'), rule('/assets/*', DEFAULT)], true],
+    ['the default, then another policy', [rule('/assets/*', DEFAULT), rule('/*')], false],
+    ['the default, then none', [rule('/assets/*', DEFAULT), rule('/assets/*', null)], false],
+    ['another policy for one host', [rule('https://app.test/assets/*')], false],
+    [
+      'another policy, then the default for one host',
+      [rule('/*'), rule('https://app.test/assets/*', DEFAULT)],
+      false,
+    ],
+    [
+      'another policy, then the default for a :name, which the router reads as text',
+      [rule('/*'), rule('/assets/:file', DEFAULT)],
+      false,
+    ],
+  ])('lets the last header rule decide: %s', (_name, rules, immutable) => {
+    const files = stampClientAssetCachePolicy(fakeBundle(), MANIFEST, rules);
+    expect(files.some(({ file }) => file === 'assets/main-abcdefgh.js')).toBe(immutable);
   });
 
   it('returns no files without a manifest', () => {

@@ -11,7 +11,7 @@ export type ClientAsset = {
  * The path of a header rule's pattern, decoded as file names are. The client manifest is shared by
  * every host, so a rule for one host counts for all of them.
  */
-export function headerRulePath(pattern: string): string {
+function headerRulePath(pattern: string): string {
   return safeDecodePathname(pattern.replace(/^https:\/\/[^/]*/i, '') || '/');
 }
 
@@ -27,7 +27,7 @@ function isImmutablePolicy(policy: string): boolean {
  * A rule for one host doesn't replace another policy with the immutable one, which other hosts don't
  * get. Neither does one with a `:name`, which a platform's router reads as plain text.
  */
-export function ruledCacheControl(
+function ruledCacheControl(
   rules: ReadonlyArray<HeaderRule>,
   file: string,
 ): string | null | undefined {
@@ -51,7 +51,7 @@ export function ruledCacheControl(
 }
 
 /** Whether header rules give a fingerprinted file another policy than the immutable default. */
-export function hasOwnCachePolicy(rules: ReadonlyArray<HeaderRule>, file: string): boolean {
+function hasOwnCachePolicy(rules: ReadonlyArray<HeaderRule>, file: string): boolean {
   const policy = ruledCacheControl(rules, file);
   return policy === null || (policy !== undefined && !isImmutablePolicy(policy));
 }
