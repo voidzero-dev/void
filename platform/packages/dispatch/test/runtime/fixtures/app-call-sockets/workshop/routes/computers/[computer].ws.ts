@@ -1,4 +1,5 @@
 import type { AllowApps } from 'void';
+import { AppCallError, callApp } from 'void/apps';
 import { defineRoom } from 'void/ws';
 import { note } from '../../src/log';
 import { anything } from '../../src/messages';
@@ -26,6 +27,27 @@ export default defineRoom({
   },
   async onMessage(ctx, message) {
     note('onMessage', ctx, { computer: ctx.params.computer, message });
+    if (message === 'loop') {
+      const ended = await callApp('front-door', '/loop').then(
+        (response) => response.text(),
+        (error: unknown) => (error instanceof AppCallError ? error.code : String(error)),
+      );
+      await ctx.connection.send(`call > ${ended}`);
+      return;
+    }
+    if (message === 'clear') {
+      await (ctx.storage as unknown as { deleteAll(): Promise<void> }).deleteAll();
+    }
+    if (message === 'alarm') {
+      const storage = ctx.storage as unknown as { setAlarm(at: number): Promise<void> };
+      const error = await storage.setAlarm(Date.now()).catch(String);
+      await ctx.connection.send({ error });
+      return;
+    }
+    if (typeof message === 'string' && message.length > 1000) {
+      await ctx.connection.send({ length: message.length });
+      return;
+    }
     await ctx.connection.send({ echo: message });
   },
   onClose(ctx, event) {

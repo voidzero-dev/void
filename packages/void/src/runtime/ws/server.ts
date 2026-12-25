@@ -1,5 +1,6 @@
 import { VoidHeader } from '@void/edge';
 import { isWebSocketUpgrade, readAppCallHeaders, setAppCallHeaders } from '@void/edge/app-call';
+import type { DeliveredAppCall } from '@void/edge/app-call';
 import { DurableObject as CloudflareDurableObject } from 'cloudflare:workers';
 import type { StandardSchemaV1 } from '../../standard-schema.ts';
 import { readAppCallScope, recordAppCallScope } from '../app-call/state.ts';
@@ -54,6 +55,8 @@ export type WebSocketDurableObjectInstance = {
     wasClean: boolean,
   ): Promise<void>;
 };
+
+type AppSocketCounter = Pick<Required<WebSocketDurableObjectInstance>, '__voidCountAppSockets'>;
 
 type RoomActionRequest = {
   name: string;
@@ -417,9 +420,22 @@ export function createWebSocketDurableObject(
     implements WebSocketDurableObjectInstance
   {
     readonly state: DurableObjectState;
-    /** Connections being accepted, by the calling app's project. */
-    readonly #opening = new Map<string, number>();
-    readonly #setAlarm: DurableObjectStorage['setAlarm'] | undefined;
+    /** What this room told the counter of each calling app's project, and what it's opening. */
+    readonly #callers = new Map<
+      string,
+      { counter?: AppSocketCounter | undefined; told?: number; opening: number }
+    >();
+    #setAlarm: DurableObjectStorage['setAlarm'] | undefined;
+    declare alarm?: () => Promise<void>;
+
+    static {
+      if (route.apps) {
+        // No other room gets one, so the runtime keeps refusing the alarms their apps set.
+        this.prototype.alarm = function () {
+          return this.#closeAppSocketsOnTime();
+        };
+      }
+    }
 
     constructor(state: DurableObjectState, env: Record<string, unknown>) {
       // Extending `DurableObject` enables RPC, which is how `getRoom()` reaches actions.
@@ -431,11 +447,9 @@ export function createWebSocketDurableObject(
       state.setWebSocketAutoResponse(
         new WebSocketRequestResponsePair(HEARTBEAT_PING, HEARTBEAT_PONG),
       );
-      // The alarm closes other apps' connections on time. The app's own would never run.
-      this.#setAlarm = state.storage.setAlarm?.bind(state.storage);
-      state.storage.setAlarm = () => {
-        throw new Error("ws: a WebSocket route can't set an alarm.");
-      };
+      if (route.apps) {
+        this.#keepAlarm(state.storage);
+      }
       // Before the event that woke the room reaches the app: a deploy may have removed the caller.
       this.#closeEndedAppSockets();
     }
@@ -470,25 +484,59 @@ export function createWebSocketDurableObject(
       return next;
     }
 
-    async alarm(): Promise<void> {
+    async #closeAppSocketsOnTime(): Promise<void> {
       const next = this.#closeEndedAppSockets();
       if (Number.isFinite(next)) {
         await this.#setAlarm?.(next);
       }
     }
 
+    /** The app can't replace or drop the alarm that closes connections on time. */
+    #keepAlarm(storage: DurableObjectStorage): void {
+      this.#setAlarm = storage.setAlarm.bind(storage);
+      const deleteAll = storage.deleteAll.bind(storage);
+      Object.assign(storage, {
+        setAlarm: () =>
+          Promise.reject(new Error("ws: A WebSocket route with allowApps can't set an alarm.")),
+        deleteAlarm: () => Promise.resolve(),
+        deleteAll: async (options?: DurableObjectPutOptions) => {
+          await deleteAll(options);
+          await this.#closeAppSocketsOnTime();
+        },
+      });
+    }
+
     /**
      * Tells the counter how many connections `project` holds here, and returns whether it may. A
      * total per room, so computers that reconnect after a restart replace their own.
      */
-    async #countAppSockets(project: string): Promise<boolean> {
+    async #countAppSockets(project: string, opening = 0): Promise<boolean> {
+      const caller = this.#callers.get(project) ?? { opening: 0 };
+      this.#callers.set(project, caller);
+      caller.opening += opening;
+      const count = this.#appSockets(project).length + caller.opening;
+      if (count === caller.told) {
+        return true;
+      }
       const rooms = this.env[route.bindingName] as {
         idFromName(name: string): DurableObjectId;
-        get(id: DurableObjectId): WebSocketDurableObjectInstance;
+        get(id: DurableObjectId): AppSocketCounter;
       };
-      const counter = rooms.get(rooms.idFromName(`${APP_SOCKET_COUNTER}${project}`));
-      const count = this.#appSockets(project).length + (this.#opening.get(project) ?? 0);
-      return (await counter.__voidCountAppSockets?.(this.state.id.toString(), count)) === true;
+      // One stub, so the totals arrive in the order they were sent, until a call on it fails.
+      caller.counter ??= rooms.get(rooms.idFromName(`${APP_SOCKET_COUNTER}${project}`));
+      caller.told = count;
+      let counted = false;
+      try {
+        counted = await caller.counter.__voidCountAppSockets(this.state.id.toString(), count);
+      } catch (error) {
+        caller.counter = undefined;
+        throw error;
+      } finally {
+        if (!counted) {
+          delete caller.told;
+        }
+      }
+      return counted;
     }
 
     /** On the counter: takes a room's count unless it would pass the limit. */
@@ -509,8 +557,8 @@ export function createWebSocketDurableObject(
       if (total > MAX_APP_SOCKETS && count > (rooms.get(mine)?.count ?? 0)) {
         return false;
       }
-      // Kept past the longest lifetime, in case the room goes away without saying so.
-      await this.state.storage.put(mine, { count, until: now + 2 * APP_SOCKET_LIFETIME_MS });
+      // By then each of these has closed, even if the room went away without saying so.
+      await this.state.storage.put(mine, { count, until: now + APP_SOCKET_LIFETIME_MS });
       return true;
     }
 
@@ -644,10 +692,8 @@ export function createWebSocketDurableObject(
 
     /** Runs `connect` when `project` may hold one more connection, and sees that it closes on time. */
     async #connectApp(project: string, connect: () => Promise<Response>): Promise<Response> {
-      this.#opening.set(project, (this.#opening.get(project) ?? 0) + 1);
-      let opened = false;
       try {
-        const counted = await this.#countAppSockets(project).catch(() => null);
+        const counted = await this.#countAppSockets(project, 1).catch(() => null);
         if (!counted) {
           return new Response(
             counted === null ? 'Try again.' : `Too many open connections (${MAX_APP_SOCKETS}).`,
@@ -655,14 +701,11 @@ export function createWebSocketDurableObject(
           );
         }
         const response = await connect();
-        opened = response.status === 101;
-        await this.alarm();
+        await this.#closeAppSocketsOnTime();
         return response;
       } finally {
-        this.#opening.set(project, (this.#opening.get(project) ?? 1) - 1);
-        if (!opened) {
-          await this.#countAppSockets(project).catch(() => {});
-        }
+        // Now an open connection, or none.
+        await this.#countAppSockets(project, -1).catch(() => {});
       }
     }
 
@@ -785,6 +828,7 @@ export async function forwardWebSocketRequest(
   request: Request,
   env: Record<string, unknown>,
   route: WebSocketRouteMeta,
+  call: Pick<DeliveredAppCall, 'app' | 'depth'> | null = readAppCallScope()?.incoming ?? null,
 ): Promise<Response> {
   const params = getRouteParams(request, route);
   if (!params) {
@@ -792,8 +836,9 @@ export async function forwardWebSocketRequest(
       status: 400,
     });
   }
-  const { app: name, depth = 0 } = readAppCallScope()?.incoming ?? {};
-  const app = name === undefined ? undefined : { name, project: route.apps?.[name] ?? '', depth };
+  const app = call
+    ? { name: call.app, project: route.apps?.[call.app] ?? '', depth: call.depth }
+    : undefined;
   // A route with `allowApps` takes the apps it lists and nobody else: anyone who can sign in could
   // otherwise pose as one of them. The route gate already refused an app no `allowApps` lists.
   if (route.apps && isWebSocketUpgrade(request) && !isAppGranted(route, app)) {

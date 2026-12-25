@@ -100,7 +100,7 @@ export async function serveNodeRequest(
       appCalls?.record(appCall);
     }
     const stripped = stripUntrustedVoidResponseHeaders(await app.fetch(entry.request, env), env);
-    return appCalls?.answer(appCall, stripped) ?? stripped;
+    return appCalls?.answer(appCall, stripped, request) ?? stripped;
   });
 }
 // Generated routes take Hono from here. Importing it by file path instead gives a dev Worker a

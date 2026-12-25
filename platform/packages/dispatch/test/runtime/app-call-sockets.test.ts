@@ -335,6 +335,29 @@ describe('a computer connects', () => {
     }
   });
 
+  it('carries a 31 MiB message', async () => {
+    const { socket, messages } = await connect('big');
+    const length = 31 * 1024 * 1024;
+    socket!.send(JSON.stringify('x'.repeat(length - 2)));
+    await expect.poll(() => messages, { timeout: 20_000 }).toEqual([{ length: length - 2 }]);
+    socket!.close(1000);
+  }, 30_000);
+
+  it('stops two apps that call each other through messages at four calls deep', async () => {
+    const response = await platform.dispatchFetch('https://front-door.void.app/loop');
+    expect(await response.text()).toBe(
+      String.raw`socket > "call > socket > \"call > socket refused\""`,
+    );
+  });
+
+  it('answers 426, and leaves nothing open, when a plain request reaches the door', async () => {
+    const response = await platform.dispatchFetch('https://front-door.void.app/connect', {
+      headers: { 'x-computer-key': 'key-of-plain' },
+    });
+    expect(response.status).toBe(426);
+    await expect.poll(() => connections('plain')).toBe(0);
+  });
+
   it('passes on what onBeforeConnect answered instead', async () => {
     const { response } = await connect('retired');
     expect([response.status, await response.text()]).toEqual([410, 'Retired']);
@@ -497,6 +520,21 @@ describe('what ends a connection', () => {
     await expect.poll(() => closed).toEqual({ code: 1012, reason: 'reconnect' });
   });
 
+  it('keeps closing on time when the app deletes its storage or sets an alarm', async () => {
+    const { socket, messages, closed } = await connect('cleared');
+    const { alarm } = await room('cleared');
+    socket!.send('"clear"');
+    await expect.poll(() => messages.length).toBe(1);
+    expect((await room('cleared')).alarm).toBe(alarm);
+    socket!.send('"alarm"');
+    await expect
+      .poll(() => messages.at(-1))
+      .toEqual({ error: "Error: ws: A WebSocket route with allowApps can't set an alarm." });
+    expect((await room('cleared')).alarm).toBe(alarm);
+    expect(closed).toEqual({});
+    socket!.close(1000);
+  });
+
   it('leaves the newer connection open when an older one in the room is up', async () => {
     const older = await connectOverTcp('two');
     await room('two', { change: JSON.stringify({ closeAt: Date.now() - 1 }) });
@@ -524,7 +562,10 @@ describe('what ends a connection', () => {
     await room('delisted', { change: JSON.stringify({ project: 'someone-else' }) });
     await hookRuns();
     await hibernate('delisted');
-    socket!.send('1');
+    // A busy computer has more on the way.
+    for (const message of ['1', '2', '3']) {
+      socket!.send(message);
+    }
     await expect.poll(() => closed).toEqual({ code: 1008, reason: 'not allowed' });
     expect(messages).toEqual([]);
     expect((await hookRuns()).map(({ hook }) => hook)).not.toContain('onMessage');
@@ -537,7 +578,7 @@ describe('what ends a connection', () => {
   it('allows 1,000 open connections, answers the next with 429, and takes one again after a close', async () => {
     const first = await connect('fleet-0');
     // Spread over rooms, as one computer has one room, and more than one at a time.
-    const others = [];
+    const others: Array<Awaited<ReturnType<typeof connect>>> = [];
     for (let batch = 0; batch < 27; batch++) {
       others.push(
         ...(await Promise.all(
@@ -549,12 +590,27 @@ describe('what ends a connection', () => {
     const refused = await connect('fleet-last');
     expect(refused.response.status).toBe(429);
     expect(refused.response.headers.get('Retry-After')).toBe('60');
-    // The one that is refused costs no other its place.
+    // One place comes free, and two computers want it. The one that was refused costs nobody theirs.
     first.socket!.close(1000);
-    await expect
-      .poll(async () => (await connect('fleet-last')).response.status, { timeout: 5000 })
-      .toBe(101);
+    await expect.poll(() => connections('fleet-0')).toBe(0);
+    await sleep(200);
+    const race = await Promise.all([connect('fleet-a'), connect('fleet-b')]);
+    expect(new Set(race.map(({ response }) => response.status))).toEqual(new Set([101, 429]));
+    // Rooms that restart and take their computers back count them once.
+    const restarted = await Promise.all(
+      [1, 2, 3, 4, 5].map(async (index) => {
+        await hibernate(`fleet-${index}`);
+        others[index - 1].socket!.close(1000);
+        await expect.poll(() => connections(`fleet-${index}`)).toBe(0);
+        return await connect(`fleet-${index}`);
+      }),
+    );
+    expect(restarted.map(({ response }) => response.status)).toEqual([101, 101, 101, 101, 101]);
     expect((await connect('fleet-one-more')).response.status).toBe(429);
+    others.splice(0, 5);
+    for (const { socket } of [...race, ...restarted]) {
+      socket?.close(1000);
+    }
     for (const { socket } of others) {
       socket!.close(1000);
     }
