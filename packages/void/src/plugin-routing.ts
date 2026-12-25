@@ -57,6 +57,7 @@ import {
   compileRouteTable,
   compileBrowserClient,
   compileWorkerEntry,
+  assetsPathBeside,
   compileWorkerClient,
   compileNodeApp,
   compileNodeServer,
@@ -850,7 +851,7 @@ export function routingPlugin(
 
   /** Write the Cloudflare worker entry from the completed scan. */
   function writeWorkerEntry(isr: WorkerEntryOptions['isr']): void {
-    const { queues, websockets = [] } = completedScan();
+    const { pages, queues, routes, websockets = [] } = completedScan();
     const policy = resolveCurrentAssetRoutingPolicy();
     writeFileIfChanged(
       join(outDir, 'entry.ts'),
@@ -865,6 +866,7 @@ export function routingPlugin(
         workerExports: paths.workerExports,
         remote,
         assetsDir: resolvedConfig?.build.assetsDir,
+        assetsPath: assetsPathBeside([...pages.pages, ...routes], compileOptions.assetsDir),
         webSocketClasses: websockets.map((route) => route.className),
         durableObjectTombstones: options.durableObjectTombstones,
         runtimeEnvPath: compileOptions.runtimeEnvPath,

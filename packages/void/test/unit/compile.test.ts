@@ -1747,14 +1747,13 @@ describe('typed runtime metadata wiring', () => {
   it('wires fetch validation, opaque internal routes and optional ISR through runtime callbacks', () => {
     const code = compileWorkerEntry({
       envSchemaModule: { importPath: '/env.ts', helperPath: '/env-helpers.ts' },
+      assetsPath: '/assets/',
       isr: { runtimePath: 'void/isr', queryAllowlist: { '/search': ['q'] } },
     });
     expect(code).toContain('const __voidFetch = __createWorkerFetch({');
     expect(code).toContain('validateEnv: _validateEnvOnce');
     expect(code).toContain('internalRoute: __voidHandleInternalRoute');
-    expect(code).toContain(
-      'isr: { assetsPath: __VOID_ASSETS_PATH, deploymentId: __voidIsrDeploymentId,',
-    );
+    expect(code).toContain('isr: { assetsPath: "/assets/", deploymentId: __voidIsrDeploymentId,');
     expect(code).toContain('const __voidIsrDeploymentId = (env) => __VOID_ISR_DEPLOYMENT_ID;');
     expect(code).toContain('queryAllowlist: {"/search":["q"]}');
     expect(code).toContain(
