@@ -715,8 +715,10 @@ runtime joins the two sockets, so neither the caller nor dispatch runs code whil
 - **A caller that gives up** while the callee is accepting closes the socket when it arrives.
   A signal passed to the binding would stay attached to the open connection.
 
-An older callee build lists no `appCallSocketRoutes`, so it takes none. Manifest version 19 makes an
-older platform refuse the deploy, and the CLI stops before the build.
+An older callee build lists no `appCallSocketRoutes`, so it takes none. A busy room can run such a
+build for minutes after the Worker has the new one, and would take the app for a visitor. So the
+Worker first asks the room, over an RPC that only newer rooms have, and answers 503 without it.
+Manifest version 19 makes an older platform refuse the deploy, and the CLI stops before the build.
 
 ### Local dev and tests
 

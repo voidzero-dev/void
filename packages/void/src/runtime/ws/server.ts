@@ -43,6 +43,8 @@ export type WebSocketDurableObjectInstance = {
   __voidRoomAction?(request: RoomActionRequest): Promise<unknown>;
   /** Server-only RPC between rooms: see `#countAppSockets`. */
   __voidCountAppSockets?(room: string, count: number, at: number): Promise<boolean>;
+  /** Server-only RPC that rooms from before WebSocket calls don't have: see `forwardWebSocketRequest`. */
+  __voidTakesApps?(): Promise<boolean>;
   alarm?(): Promise<void>;
   webSocketMessage(
     webSocket: WebSocket,
@@ -54,6 +56,11 @@ export type WebSocketDurableObjectInstance = {
     reason: string,
     wasClean: boolean,
   ): Promise<void>;
+};
+
+type RoomNamespace = {
+  idFromName(name: string): DurableObjectId;
+  get(id: DurableObjectId): Required<WebSocketDurableObjectInstance>;
 };
 
 type RoomActionRequest = {
@@ -529,10 +536,7 @@ export function createWebSocketDurableObject(
      * total per room, so computers that reconnect after a restart replace their own.
      */
     async #countAppSockets(project: string): Promise<boolean> {
-      const rooms = this.env[route.bindingName] as {
-        idFromName(name: string): DurableObjectId;
-        get(id: DurableObjectId): Required<WebSocketDurableObjectInstance>;
-      };
+      const rooms = this.env[route.bindingName] as RoomNamespace;
       const open = this.state
         .getWebSockets(APP_SOCKET_TAG)
         .filter((socket) => socket.readyState === 1)
@@ -571,6 +575,10 @@ export function createWebSocketDurableObject(
       const until = now + (count > 0 ? APP_SOCKET_LIFETIME_MS : 60_000);
       rooms[room] = { count, at, until };
       await this.state.storage.put('rooms', rooms);
+      return true;
+    }
+
+    async __voidTakesApps(): Promise<boolean> {
       return true;
     }
 
@@ -697,6 +705,10 @@ export function createWebSocketDurableObject(
 
       const connectCtx = this.#context(request, server, stored);
       try {
+        if (stored.app) {
+          // Sets its timer, as onConnect may never end.
+          await this.#closeAppSocketsOnTime();
+        }
         await withConnectionAuth(stored, () => definition.onConnect?.(connectCtx as never));
       } catch (error) {
         // The calling app gets an error and no socket, so nothing else would close this end.
@@ -709,7 +721,7 @@ export function createWebSocketDurableObject(
       return new Response(null, { status: 101, webSocket: client });
     }
 
-    /** Connects when `project` may hold one more connection, and sees that it closes on time. */
+    /** Connects when `project` may hold one more connection. */
     async #connectApp(
       project: string,
       request: Request,
@@ -726,7 +738,6 @@ export function createWebSocketDurableObject(
         }
         const response = await this.#connect(request, stored);
         opened = response.status === 101;
-        await this.#closeAppSocketsOnTime();
         return response;
       } finally {
         this.#opening.delete(stored);
@@ -845,7 +856,7 @@ function getStub(
   route: WebSocketRouteMeta,
   params: Record<string, string>,
 ) {
-  const binding = env[route.bindingName] as DurableObjectNamespace | undefined;
+  const binding = env[route.bindingName] as RoomNamespace | undefined;
   if (!binding) {
     return null;
   }
@@ -876,6 +887,14 @@ export async function forwardWebSocketRequest(
   const stub = getStub(env, route, params);
   if (!stub) {
     return new Response(`Missing Durable Object binding "${route.bindingName}"`, { status: 503 });
+  }
+  // A busy room runs its old code for some minutes after a deploy. Code from before WebSocket calls
+  // would take the app for a visitor and join it to the people there, so the room has to answer first.
+  if (app && isWebSocketUpgrade(request) && !(await stub.__voidTakesApps().catch(() => false))) {
+    return new Response('This WebSocket is still being deployed. Try again in a minute.', {
+      status: 503,
+      headers: { 'Retry-After': '60' },
+    });
   }
   return stub.fetch(withForwardedHeaders(request, requestSessionCookies.get(request), app ?? null));
 }

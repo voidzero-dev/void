@@ -392,7 +392,7 @@ Have the client send `void:ping` every 30 seconds and reconnect when no `void:po
 A `workshop` built with a Void version from before WebSocket calls doesn't know these connections came from an app. It treats an open one as an anonymous visitor's, and never closes it on time. Suspending `front-door` doesn't close them either. Before you roll back that far, remove `front-door` from `callers`, deploy, and wait an hour.
 :::
 
-When people already use a file, give the apps a new one instead of adding `allowApps` to it. [`connect()`](./websockets.md#reconnecting) in a page that's still open keeps trying to come back, and gets a `403` each time.
+When people already use a file, give the apps a new one instead of adding `allowApps` to it. A deploy that adds it takes up to 5 minutes to reach a room that people keep busy, and until then `front-door` is refused there with a `403`, or a `503` when the deploy also updated Void from a version before WebSocket calls. [`connect()`](./websockets.md#reconnecting) in a page that's still open keeps trying to come back, and gets a `403` each time.
 
 ### Limits and Cost
 

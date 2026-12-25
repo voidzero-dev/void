@@ -731,6 +731,20 @@ describe('connections that open at the same time in one room', () => {
     expect(await placesTaken()).toBe(1);
   });
 
+  it('have their timer before onConnect ends', async () => {
+    await control('hold=on');
+    const opening = connect('held');
+    try {
+      await heldInOnConnect();
+      const { alarm, closeAt } = await room('held');
+      expect(closeAt).toHaveLength(1);
+      expect(alarm).toBe(closeAt[0]);
+    } finally {
+      await control('hold=off');
+    }
+    expect((await opening).response.status).toBe(101);
+  });
+
   it('take one place each: the 999th and 1,000th open, and the 1,001st gets a 429', async () => {
     await places('&taken=998');
     await control('hold=on');
@@ -775,6 +789,21 @@ describe('when a deploy changes who a WebSocket file takes', () => {
 ${names.map((name, index) => `import * as ${name} from './${name}/${built[index].manifest.workerMain ?? 'index.js'}';`).join('\n')}
 const builds = { ${names.join(', ')} };
 const live = { worker: 'people', room: 'people' };
+// Rooms from before WebSocket calls: they take an app's connection for a visitor's.
+const before = (Room) => {
+  class Before extends Room {
+    fetch(request) {
+      const headers = new Headers(request.headers);
+      for (const name of [...headers.keys()].filter((name) => name.startsWith('void-caller-'))) {
+        headers.delete(name);
+      }
+      return super.fetch(new Request(request, { headers }));
+    }
+  }
+  Before.prototype.__voidTakesApps = undefined;
+  return Before;
+};
+builds.before = Object.fromEntries(${JSON.stringify(Object.keys(ROOMS))}.map((name) => [name, before(people[name])]));
 const room = (name) => class extends DurableObject {
   constructor(state, env) { super(state, env); return new builds[live.room][name](state, env); }
 };
@@ -886,6 +915,30 @@ export default {
         expect(next.response.status).toBe(101);
         kept.push(next);
       }
+    });
+
+    it('keeps an app out of a room that still runs a version from before WebSocket calls', async () => {
+      await deploy('people', className);
+      await get('/live?worker=people&room=before');
+      await sleepRoom(app, className, ROOMS[className].replace('s/', '='));
+      const person = await join7(className);
+      expect(person.response.status).toBe(101);
+      await hooks();
+      // The new Worker is live, and the person keeps the old room awake.
+      await get('/live?worker=door&room=before');
+      const early = await join7(className, 'front-door');
+      expect(early.response.status).toBe(503);
+      expect(early.response.headers.get('Retry-After')).toBe('60');
+      await get('/live?worker=people&room=before');
+      person.socket!.send('1');
+      await expect.poll(() => person.messages).toEqual([{ echo: 1 }]);
+      expect(await hooks()).toEqual([['onMessage', null]]);
+      // The room restarts in the new code.
+      await deploy('door', className);
+      expect((await join7(className, 'front-door')).response.status).toBe(101);
+      person.socket!.send('2');
+      await expect.poll(() => person.closed).toEqual(NOT_ALLOWED);
+      expect(person.messages).toEqual([{ echo: 1 }]);
     });
 
     // For about a minute, the Worker of one version can reach a room that runs the other.
