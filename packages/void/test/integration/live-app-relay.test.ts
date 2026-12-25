@@ -722,7 +722,10 @@ describe('live subscriptions between two built apps', () => {
       await control({ limits: { lifetimeMs: 15 * 60_000 }, release: true });
     });
     const tab = await openTab(inboxUrl.href, ALICE).subscribe('dashboard:Person:org:3');
-    await waitFor(stats, (s) => s.open >= 1, 'the upstream');
+    const missed = () =>
+      tab.statuses.filter((status) => status.state === 'live' && status.missed).length;
+    // The relay's first open reports a gap of its own.
+    await waitFor(missed, (n) => n === 1, 'the relay to open');
     const { connects } = await control({ hold: true }).then(
       (text) => JSON.parse(text) as { connects: number },
     );
@@ -730,11 +733,7 @@ describe('live subscriptions between two built apps', () => {
     await waitFor(stats, (s) => s.connects > connects, 'the relay to reconnect');
     expect(await publish('Person:org:3', { name: 'unseen' })).toBe('published');
     await control({ limits: { lifetimeMs: 15 * 60_000 }, release: true });
-    await waitFor(
-      () => tab.statuses,
-      (statuses) => statuses.some((status) => status.state === 'live' && status.missed),
-      'the tab to report missed',
-    );
+    await waitFor(missed, (n) => n === 2, 'the tab to report missed');
     expect(tab.events).toEqual([]);
     await tab.unsubscribe();
     await waitFor(stats, (s) => s.open === 0, 'the upstream to close');
