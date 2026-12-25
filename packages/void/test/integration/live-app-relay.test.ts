@@ -679,8 +679,9 @@ describe('live subscriptions between two built apps', () => {
   }, 60_000);
 
   it("checks each tab's record topic in the inbox's onSubscribe, as that tab's person", async () => {
-    const before = (await stats()).reads.length;
+    const { reads, registered } = await stats();
     const tab = await openTab(inboxUrl.href, ALICE).subscribe('dashboard:Person:org:1');
+    await waitFor(stats, (s) => s.registered > registered, 'the relay');
     const refused = await openTab(inboxUrl.href, BOB)
       .subscribe('dashboard:Person:org:1')
       .then(
@@ -695,7 +696,7 @@ describe('live subscriptions between two built apps', () => {
         (error: unknown) => error,
       );
     expect(anonymous).toMatchObject({ code: 'FORBIDDEN' });
-    expect((await stats()).reads.slice(before)).toEqual([
+    expect((await stats()).reads.slice(reads.length)).toEqual([
       { topic: 'Person:org:1', person: ALICE },
       { topic: 'Person:org:1', person: BOB },
       { topic: 'Person:org:1', person: null },
