@@ -108,10 +108,7 @@ export function eventStream(
   const keepAlive = normalizeKeepAlive(options.keepAlive);
   let keepAliveTimer: ReturnType<typeof setInterval> | undefined;
   let ended: 'closed' | 'failed' | undefined;
-  /**
-   * Writes that wait to be read. The stream settles them when it ends: the runtime neither reads
-   * nor cancels a stream whose caller left before the response was ready.
-   */
+  /** Writes that haven't been read, or thrown away by the reader. */
   const waiting = new Set<{ resolve: () => void; reject: (error: Error) => void }>();
   let closeResolve: () => void;
   const closed = new Promise<void>((resolve) => {
@@ -129,15 +126,20 @@ export function eventStream(
       keepAliveTimer = undefined;
     }
     closeResolve();
-    for (const { resolve, reject } of waiting) {
-      // A reader still gets what was written before a close, so those writes succeeded.
-      if (how === 'closed') {
-        resolve();
-      } else {
-        reject(new SseStreamClosedError());
-      }
+    if (waiting.size > 0) {
+      // Once the stream ends, the runtime settles each write that was read or thrown away before
+      // the next task. It never settles one that nobody reads, as when the caller left before the
+      // response was ready. After a close a reader still gets those, so they succeeded.
+      setTimeout(() => {
+        for (const { resolve, reject } of waiting) {
+          if (how === 'closed') {
+            resolve();
+          } else {
+            reject(new SseStreamClosedError());
+          }
+        }
+      }, 0);
     }
-    waiting.clear();
   };
 
   async function close(): Promise<void> {
@@ -167,11 +169,13 @@ export function eventStream(
     await new Promise<void>((resolve, reject) => {
       const entry = { resolve, reject };
       waiting.add(entry);
-      // Fails once the reader cancels, which rejects every write still waiting.
-      void writer.write(encoder.encode(text)).then(() => {
-        waiting.delete(entry);
-        resolve();
-      }, fail);
+      void writer
+        .write(encoder.encode(text))
+        .then(resolve, (error: unknown) => {
+          void fail(error);
+          reject(new SseStreamClosedError());
+        })
+        .finally(() => waiting.delete(entry));
     });
   }
 

@@ -198,6 +198,52 @@ describe('eventStream', () => {
     expect((await settled).map((result) => result.status)).toEqual(['rejected', 'rejected']);
   });
 
+  it('finishes the send that was read just before an abort, and rejects the one after it', async () => {
+    const controller = new AbortController();
+    let sends!: Array<Promise<void>>;
+    const response = eventStream(
+      async (stream) => {
+        sends = [1, 2].map((data) => stream.send({ data }));
+        await stream.closed;
+      },
+      { signal: controller.signal, keepAlive: false },
+    );
+    const { value } = await response.body!.getReader().read();
+    controller.abort();
+    expect(decoder.decode(value)).toBe('data: 1\n\n');
+    const results = await Promise.allSettled(sends);
+    expect(results.map((result) => result.status)).toEqual(['fulfilled', 'rejected']);
+  });
+
+  it.each(['stream.close()', 'start returning'])(
+    'rejects the sends the reader threw away just before %s',
+    async (ending) => {
+      let stream!: SseStream;
+      let sends!: Array<Promise<void>>;
+      let finish!: () => void;
+      const response = eventStream(
+        async (value) => {
+          stream = value;
+          sends = [1, 2].map((data) => value.send({ data }));
+          await new Promise<void>((resolve) => {
+            finish = resolve;
+          });
+        },
+        { keepAlive: false },
+      );
+      await new Promise((resolve) => {
+        setTimeout(resolve, 0);
+      });
+      const settled = Promise.allSettled(sends);
+      void response.body!.cancel();
+      if (ending === 'stream.close()') {
+        void stream.close();
+      }
+      finish();
+      expect((await settled).map((result) => result.status)).toEqual(['rejected', 'rejected']);
+    },
+  );
+
   it('logs an app error thrown after the close, without cutting off the reader', async () => {
     const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
     onTestFinished(() => logged.mockRestore());

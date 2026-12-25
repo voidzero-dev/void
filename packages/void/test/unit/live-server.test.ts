@@ -1298,6 +1298,8 @@ describe('live Durable Object runtime', () => {
       .fetch(jsonRequest('/connect', appCallMessage('connection-left', terms)));
     expect(left.status).toBe(200);
     await vi.advanceTimersByTimeAsync(terms.lifetimeMs);
+    // The close gives up on the unread events one task later.
+    await vi.advanceTimersByTimeAsync(1);
     await openAppConnection(harness, 'connection-next', terms);
     expect(checks).toEqual([]);
   });
