@@ -558,13 +558,18 @@ describe.each(['void', 'framework'] as const)('managed %s deployment', (kind) =>
 });
 
 it('gives every binding of one Vectorize index the same settings', async () => {
-  const index = { index_name: 'products', dimensions: 768, metric: 'cosine' };
+  const index = {
+    index_name: 'products',
+    dimensions: 768,
+    metric: 'cosine',
+    metadata_indexes: { category: 'string' },
+  };
   const deploy = (...others: Array<object>) =>
     deployedManifest('void', {
       cloudflare: { vectorize: [{ binding: 'PRODUCTS', ...index }, ...others] },
     } as VoidConfig);
   const manifest = await deploy(
-    { binding: 'FILTERED', ...index, metadata_indexes: { category: 'string' } },
+    { binding: 'FILTERED', ...index },
     { binding: 'BOUND', index_name: 'products' },
   );
   const settings = {
@@ -578,7 +583,7 @@ it('gives every binding of one Vectorize index the same settings', async () => {
   );
   expect(validateManifestShape(manifest)).toBeNull();
   await expect(deploy({ binding: 'OTHER', ...index, metric: 'euclidean' })).rejects.toThrow(
-    'different `metric`',
+    'different settings',
   );
 });
 

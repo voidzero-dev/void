@@ -37,6 +37,7 @@ export {
 } from './manifest-version.ts';
 
 export {
+  isVectorizeIndexName,
   MAX_VECTORIZE_METADATA_INDEXES,
   type VectorizeIndexSettings,
   vectorizeSettingsProblem,

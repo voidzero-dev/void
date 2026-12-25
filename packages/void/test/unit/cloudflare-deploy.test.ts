@@ -1823,13 +1823,36 @@ describe('direct Vectorize preflight', () => {
     [
       'that contradict each other',
       [products, { ...products, binding: 'AGAIN', dimensions: 768 }],
-      '"products" has entries with different `dimensions`',
+      '"products" has entries with different settings',
+    ],
+    [
+      'with a name Cloudflare refuses',
+      [{ ...products, index_name: 'Products Index!' }],
+      'can’t create an index named "Products Index!"',
+    ],
+    [
+      'with a name that ends in a hyphen',
+      [{ ...products, index_name: 'products-' }],
+      'can’t create an index named "products-"',
+    ],
+    [
+      'with a name over 64 characters',
+      [{ ...products, index_name: 'p'.repeat(65) }],
+      'can’t create an index named',
     ],
   ])('refuses entries %s before it asks Cloudflare anything', async (_case, entries, message) => {
     const deployed = await deployVectorize(entries);
     expect(deployed.output).toContain(message);
     expect(deployed.trace).toEqual([]);
     expect(deployed.asked).toEqual([]);
+  });
+
+  it.each([
+    ['of 64 characters', { ...products, index_name: `${'p'.repeat(62)}_9` }],
+    // Void doesn't create this one, so whether it exists is up to Cloudflare.
+    ['of any kind without settings', { binding: 'BOUND', index_name: 'Old-Index-' }],
+  ])('accepts an index name %s', async (_case, entry) => {
+    expect(await deployVectorize([entry])).toMatchObject({ stopped: false });
   });
 
   it('migrates and uploads once the check passes', async () => {
