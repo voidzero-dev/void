@@ -8,7 +8,7 @@ import {
   readdirSync,
   rmSync,
 } from 'node:fs';
-import { dirname, join, relative } from 'pathslash';
+import { join, relative } from 'pathslash';
 import type { DatabaseDialect } from '../config.ts';
 import { PLACEHOLDER_DB_URL, writeDrizzleConfig } from '../drizzle/config.ts';
 import { discoverSchema } from '../drizzle/discover.ts';
@@ -29,20 +29,6 @@ import { drizzleKitBin } from './yarn-pnp.ts';
 
 const deployDriftCheckDir = join('.void', 'deploy-drift-check');
 
-/** Top-level entries never copied into the isolated drift-check project. */
-const DRIFT_PROJECT_SKIPPED_ENTRIES = new Set([
-  '.git',
-  '.void',
-  'node_modules',
-  'dist',
-  'build',
-  '.wrangler',
-  '.turbo',
-  '.next',
-  '.svelte-kit',
-  '.output',
-]);
-
 export function assertDeploySchemaDriftFree(root: string, dialect: DatabaseDialect): void {
   if (hasDeploySchemaDrift(root, dialect)) {
     throw new Error(getDeploySchemaDriftMessage(root));
@@ -51,29 +37,28 @@ export function assertDeploySchemaDriftFree(root: string, dialect: DatabaseDiale
 
 export function hasDeploySchemaDrift(root: string, dialect: DatabaseDialect): boolean {
   const authSchemaPath = join(root, '.void', 'better-auth-schema.ts');
-  if (!discoverSchema(root, readProjectPaths(root)) && !existsSync(authSchemaPath)) {
+  const paths = readProjectPaths(root);
+  if (!discoverSchema(root, paths) && !existsSync(authSchemaPath)) {
     return false;
   }
 
   const driftRoot = mkDeployDriftCheckRoot(root);
-  const driftProjectRoot = join(driftRoot, 'project');
-
-  createDeployDriftProject(root, driftProjectRoot);
 
   try {
-    const migrationsDir = readProjectPaths(driftProjectRoot).migrationsDir;
+    // drizzle-kit runs in the app, like `void db generate`, and writes only to its `out` folder.
+    // That is a copy, so the app's migrations stay untouched.
+    const migrationsDir = join(driftRoot, 'migrations');
+    if (existsSync(paths.migrationsDir)) {
+      cpSync(paths.migrationsDir, migrationsDir, { recursive: true });
+    }
     const before = snapshotDir(migrationsDir);
-    const driftAuthSchemaPath = join(driftProjectRoot, '.void', 'better-auth-schema.ts');
-    const driftConfigPath = writeDrizzleConfig(
-      driftProjectRoot,
-      PLACEHOLDER_DB_URL[dialect],
-      dialect,
-      {
-        additionalSchemas: existsSync(driftAuthSchemaPath) ? [driftAuthSchemaPath] : undefined,
-      },
-    );
+    const driftConfigPath = writeDrizzleConfig(root, PLACEHOLDER_DB_URL[dialect], dialect, {
+      additionalSchemas: existsSync(authSchemaPath) ? [authSchemaPath] : undefined,
+      migrationsDir,
+      outDir: driftRoot,
+    });
 
-    const output = runDrizzleKitGenerate(driftProjectRoot, driftConfigPath);
+    const output = runDrizzleKitGenerate(root, driftConfigPath);
     const after = snapshotDir(migrationsDir);
     const snapshotsEqual = migrationSnapshotsEqual(before, after);
 
@@ -81,9 +66,7 @@ export function hasDeploySchemaDrift(root: string, dialect: DatabaseDialect): bo
       throw new Error(output || 'drizzle-kit generate finished without reporting schema status.');
     }
 
-    // The copy exists so drizzle-kit can write without touching the app. Reading triggers needs no
-    // copy, and loading the schema from the app keeps paths that leave it, such as a tsconfig that
-    // extends ../tsconfig.base.json. The app's migrations match the copy's when snapshots are equal.
+    // The app's migrations match the copy's when the snapshots are equal.
     return !snapshotsEqual || (dialect === 'sqlite' && hasSqliteTriggerDrift(root));
   } catch (error) {
     throw new Error(formatDeploySchemaDriftCheckError(error), { cause: error });
@@ -173,35 +156,6 @@ function formatDeploySchemaDriftCheckError(error: unknown): string {
     'Run `void db generate` locally, fix any reported issues, review the generated migration, commit it yourself, then rerun `void deploy`.',
     ...(detail ? [detail] : []),
   ].join('\n\n');
-}
-
-function createDeployDriftProject(root: string, driftProjectRoot: string): void {
-  mkdirSync(driftProjectRoot, { recursive: true });
-
-  for (const entry of readdirSync(root, { withFileTypes: true })) {
-    if (DRIFT_PROJECT_SKIPPED_ENTRIES.has(entry.name)) {
-      continue;
-    }
-
-    const source = join(root, entry.name);
-    const target = join(driftProjectRoot, entry.name);
-
-    cpSync(source, target, { recursive: true });
-  }
-
-  // The build-generated Better Auth schema participates in `void db generate`, so
-  // it must also participate in the isolated drift check. The generated tsconfig
-  // maps `@auth-schema`, and the app's tsconfig may extend it, so schema imports
-  // resolve only with it present. Copy only these known generated inputs; the rest
-  // of `.void` stays excluded.
-  for (const file of ['better-auth-schema.ts', 'tsconfig.json']) {
-    const source = join(root, '.void', file);
-    if (existsSync(source)) {
-      const target = join(driftProjectRoot, '.void', file);
-      mkdirSync(dirname(target), { recursive: true });
-      cpSync(source, target);
-    }
-  }
 }
 
 function mkDeployDriftCheckRoot(root: string): string {
