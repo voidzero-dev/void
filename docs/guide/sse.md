@@ -70,6 +70,8 @@ await stream.comment('still connected');
 
 Writing to a closed stream throws `SseStreamClosedError`. A write still waiting to be read finishes when the stream closes, and a client that catches up later still receives it. If the client leaves, `start` throws or `signal` aborts, the write throws `SseStreamClosedError` instead.
 
+If you call `send()` in a callback that nobody awaits, catch its error there. Otherwise the unhandled rejection stops a Node server.
+
 Use `formatSseText()` to format a payload you have already serialized:
 
 ```ts
