@@ -84,7 +84,7 @@ const NO_CACHE = 'no-cache';
 const REVALIDATE = 'public, max-age=0, must-revalidate';
 /**
  * The policy each kind of file gets with each kind of header rule, which has a file type of its own.
- * Only a file that no rule gives another policy can be `found` once another version replaced it.
+ * A rule decides how long a file is kept, and never whether a replaced one is found.
  */
 const RULE_CASES: Array<{
   rule: string;
@@ -92,64 +92,55 @@ const RULE_CASES: Array<{
   type: string;
   fingerprinted: string;
   publicFile: string;
-  found: boolean;
 }> = [
-  { rule: 'no rule', type: 'png', fingerprinted: IMMUTABLE, publicFile: REVALIDATE, found: true },
+  { rule: 'no rule', type: 'png', fingerprinted: IMMUTABLE, publicFile: REVALIDATE },
   {
     rule: 'a rule that repeats the default',
     type: 'svg',
     fingerprinted: IMMUTABLE,
     publicFile: IMMUTABLE,
-    found: true,
   },
   {
     rule: 'a different rule',
     type: 'webp',
     fingerprinted: NO_CACHE,
     publicFile: NO_CACHE,
-    found: false,
   },
   {
     rule: 'a policy that is removed',
     type: 'gif',
     fingerprinted: REVALIDATE,
     publicFile: REVALIDATE,
-    found: false,
   },
   {
     rule: 'a policy that is removed, with a tab',
     type: 'bmp',
     fingerprinted: REVALIDATE,
     publicFile: REVALIDATE,
-    found: false,
   },
   {
     rule: 'a different rule that a later one overrides with the default',
     type: 'avif',
     fingerprinted: IMMUTABLE,
     publicFile: IMMUTABLE,
-    found: false,
   },
   {
     rule: 'the default that a later rule overrides',
     type: 'ico',
     fingerprinted: NO_CACHE,
     publicFile: NO_CACHE,
-    found: false,
   },
   {
     rule: 'a different rule for another host only',
     type: 'jpg',
     fingerprinted: REVALIDATE,
     publicFile: REVALIDATE,
-    found: false,
   },
   {
     rule: 'a different rule and a later default for a :name, which the router reads as text',
     type: 'ttf',
     fingerprinted: NO_CACHE,
     publicFile: NO_CACHE,
-    found: false,
   },
   {
     rule: 'a different rule and a later default for a decoded name, which the router never matches',
@@ -157,7 +148,6 @@ const RULE_CASES: Array<{
     type: 'apng',
     fingerprinted: NO_CACHE,
     publicFile: NO_CACHE,
-    found: false,
   },
 ];
 const HEADER_RULES = `{
@@ -536,8 +526,8 @@ describe('built files across a cutover', () => {
   });
 
   it.each(RULE_CASES)(
-    'keeps the policy of every kind of file, and finds a replaced one if it is immutable, with $rule',
-    async ({ name = 'case', type, fingerprinted, publicFile, found }) => {
+    'keeps the policy of every kind of file, and finds a replaced one, with $rule',
+    async ({ name = 'case', type, fingerprinted, publicFile }) => {
       const ask = async (path: string) => {
         const { status, headers, body } = await visit(encodeURI(path));
         return { status, cacheControl: headers.get('Cache-Control'), body };
@@ -551,9 +541,7 @@ describe('built files across a cutover', () => {
 
       await makeLive('v2');
       const missing = { status: 404, cacheControl: 'no-store' };
-      expect(await ask(current)).toMatchObject(
-        found ? { ...file, cacheControl: 'private, no-store' } : missing,
-      );
+      expect(await ask(current)).toMatchObject({ ...file, cacheControl: 'private, no-store' });
       expect(await ask(`/assets/gone-abcdefgh.${type}`)).toMatchObject(missing);
     },
   );
