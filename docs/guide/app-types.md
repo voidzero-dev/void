@@ -35,7 +35,7 @@ Void publishes every file in the folder except:
 
 - `.git`, `.env*` (including `.envrc`), `.dev.vars` and `.dev.vars.*`, `.npmrc`, `.yarnrc` and `.yarnrc.yml`, at any depth. They hold repository history or credentials, so no deploy uploads them, whatever the app type.
 - `.DS_Store` files.
-- `_headers` and `_redirects` at the top of the folder, which Void reads as [header](./edge/headers.md#framework-headers-files) and [redirect](./edge/redirects.md#framework-redirects-files) rules instead of serving.
+- `_headers` and `_redirects` at the top of the folder, which Void reads as [header](./edge/headers.md#headers-files) and [redirect](./edge/redirects.md#framework-redirects-files) rules instead of serving.
 - `.assetsignore` itself. List other files to leave out in it, using `.gitignore` syntax. A `!` pattern there can’t bring back the private files above.
 
 A symlink in the folder stops the deploy, because it could point at a file outside the folder.

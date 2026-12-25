@@ -53,7 +53,6 @@ let runtime: Miniflare | undefined;
 let clientAsset: string;
 let cssAsset: string;
 let fontAsset: string;
-let hostScopedAsset: string;
 let removedHeaderAsset: string;
 let privateAsset: string;
 let customAsset: string;
@@ -76,16 +75,11 @@ beforeAll(async () => {
     join(clientRoot, 'client.js'),
     `
     import "./client.css";
-    import host from "./host scoped.svg?no-inline";
     import removed from "./removed.svg?no-inline";
-    window.value = [host, removed];
+    window.value = [removed];
   `,
   );
-  await Promise.all(
-    ['host scoped', 'removed'].map(async (name) => {
-      await writeFile(join(clientRoot, name + '.svg'), `<svg><title>${name}</title></svg>`);
-    }),
-  );
+  await writeFile(join(clientRoot, 'removed.svg'), '<svg><title>removed</title></svg>');
   await writeFile(
     join(clientRoot, 'client.css'),
     '@font-face { font-family: test; src: url("./client café.woff2"); } body { color: red; }',
@@ -107,9 +101,6 @@ beforeAll(async () => {
     [
       '/static/uncached-*',
       '  Cache-Control: public, max-age=0, must-revalidate',
-      'https://app.test/static/host%20scoped-*',
-      '  Cache-Control: public, max-age=0, must-revalidate',
-      '  X-Host-Rule: matched',
       '/static/removed-*',
       '  ! Cache-Control',
       '',
@@ -157,7 +148,6 @@ beforeAll(async () => {
   clientAsset = manifest['client.js'].file;
   cssAsset = manifest['client.js'].css[0];
   fontAsset = manifest['client café.woff2'].file;
-  hostScopedAsset = manifest['host scoped.svg'].file;
   removedHeaderAsset = manifest['removed.svg'].file;
   privateAsset = manifest['private.js'].file;
   customAsset = manifest['custom.js'].file;
@@ -441,13 +431,6 @@ describe('native asset cache policy in real Workers', () => {
     expect(response.status).toBe(200);
     expect(response.headers.get('cache-control')).toBe('public, max-age=0, must-revalidate');
     expect(await response.text()).toContain('color');
-  });
-
-  it('preserves a host-scoped cache policy on a fingerprinted asset', async () => {
-    const response = await runtime!.dispatchFetch(`https://app.test/${encodeURI(hostScopedAsset)}`);
-    expect(response.status).toBe(200);
-    expect(response.headers.get('x-host-rule')).toBe('matched');
-    expect(response.headers.get('cache-control')).toBe('public, max-age=0, must-revalidate');
   });
 
   it('asks again for a fingerprinted file whose policy _headers removes', async () => {

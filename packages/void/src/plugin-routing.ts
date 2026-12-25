@@ -1704,7 +1704,12 @@ export function routingPlugin(
           if (path !== redirectsPath && path !== headersPath) {
             return;
           }
-          reloadFileRules();
+          try {
+            reloadFileRules();
+          } catch (error) {
+            devServer.config.logger.error(error instanceof Error ? error.message : String(error));
+            return;
+          }
           // The first rule, and one under a directory whose source modules skip the
           // Worker, need new asset routing, which only a restart applies.
           if (

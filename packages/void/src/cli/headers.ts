@@ -56,7 +56,7 @@ export function parseHeadersFile(
   const rules: Array<HeaderRule> = [];
   let current: HeaderRule | null = null;
 
-  for (const line of content.split('\n')) {
+  for (const [index, line] of content.split('\n').entries()) {
     // Skip blank lines and comments
     const trimmed = line.trimEnd();
     if (trimmed === '' || trimmed.startsWith('#')) {
@@ -88,6 +88,11 @@ export function parseHeadersFile(
       // Non-indented line = path pattern (new block)
       if (current && current.headers.length > 0) {
         rules.push(current);
+      }
+      if (/^https?:\/\//i.test(trimmed)) {
+        throw new Error(
+          `_headers line ${index + 1}: "${trimmed}" names a host, and header rules apply to every host. Start the rule with "/", or set the header for one host in middleware.`,
+        );
       }
       current = { pattern: trimmed, headers: [] };
     }
@@ -261,10 +266,7 @@ export function splitRedirectRulesByForce(
 
 type MergedRoutingRules = {
   headerRules: Array<HeaderRule>;
-  /**
-   * Paths whose fingerprinted files lose the year-long default, though no header rule sets another
-   * policy: `! Cache-Control` removes it, and a rule for one host can't apply to every host.
-   */
+  /** Paths whose fingerprinted files lose the year-long default, because of `! Cache-Control`. */
   revalidatedPatterns: Array<string>;
   redirectRules: Array<DevRedirectRule>;
   fallbackRules: Array<DevRedirectRule> | undefined;
@@ -298,12 +300,6 @@ export function mergeRoutingRules(opts: {
 
   // Header rules are last-match-wins, so config rules go last to override `_headers`.
   const headerRules: Array<HeaderRule> = [...(fileHeaders ?? []), ...(cfgHeaders ?? [])];
-  for (const { pattern, headers } of headerRules) {
-    const setsCacheControl = headers.some(([name]) => name.toLowerCase() === 'cache-control');
-    if (/^https:\/\//i.test(pattern) && setsCacheControl) {
-      revalidatedPatterns.add(pattern);
-    }
-  }
   // Routing rules are first-match-wins, so config rules go first to override
   // `_redirects`.
   const redirectRules: Array<DevRedirectRule> = [
@@ -316,9 +312,7 @@ export function mergeRoutingRules(opts: {
 
   return {
     headerRules,
-    revalidatedPatterns: [...revalidatedPatterns].map((pattern) =>
-      decodeFilePath(pattern.replace(/^https:\/\/[^/]*/i, '') || '/'),
-    ),
+    revalidatedPatterns: [...revalidatedPatterns].map(decodeFilePath),
     redirectRules,
     fallbackRules,
     redundantForceOn3xx: fileParsed?.redundantForceOn3xx ?? 0,

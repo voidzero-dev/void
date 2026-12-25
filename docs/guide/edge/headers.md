@@ -23,7 +23,7 @@ export default defineConfig({
 
 ## Rules
 
-- **Pattern keys** start with `/`. `*` matches any characters including `/`. A Void platform reads `:name` as text. Everywhere else it matches one path segment.
+- **Pattern keys** start with `/`, and a rule applies on every hostname. `*` matches any characters including `/`. A Void platform reads `:name` as text. Everywhere else it matches one path segment.
 - **Header values** use `Name: value` format. The value may contain colons.
 - All matching rules are merged. When multiple rules set the same header name, the **last match wins**.
 - User-defined `Cache-Control` overrides the built-in default. The default still applies when no rule matches.
@@ -46,8 +46,10 @@ These limits apply on all of your app's hostnames, including custom domains, to 
 
 During local development, with `void deploy --platform cloudflare`, and on [other runtimes](../deployment.md#other-runtimes), header rules apply both headers as written.
 
-## Framework `_headers` files
+## `_headers` files
 
 On a Void platform, Void reads `_headers` files produced by supported frameworks. Your `routing.headers` rules run afterward, so they can override framework defaults.
+
+In a Void app, `public/_headers` works like `routing.headers`, on every target. A rule that names a host, such as `https://my-app.example.workers.dev/*`, stops the build. Set a header for one host in [middleware](../server-routing.md#global-middleware) instead.
 
 For direct Cloudflare framework deployments, put `_headers` in your framework's public asset directory. Its rules apply to static files, including when a deployment preserves existing secrets. To set headers on Worker responses, use your framework's server code. To deploy without the file, list `_headers` in the asset directory's `.assetsignore`.

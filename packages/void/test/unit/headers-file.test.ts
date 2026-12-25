@@ -161,3 +161,10 @@ describe('readGeneratedAssetHeadersFile', () => {
     expect(readGeneratedAssetHeadersFile(tmpDir)).toBeUndefined();
   });
 });
+
+it('refuses a rule for one host, and names its line', async () => {
+  await setup('/*\n  X-Test: yes\nhttps://app.example.workers.dev/*\n  X-Robots-Tag: noindex\n');
+  expect(() => parseHeadersFile(tmpDir)).toThrow(
+    '_headers line 3: "https://app.example.workers.dev/*" names a host',
+  );
+});

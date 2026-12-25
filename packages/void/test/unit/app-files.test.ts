@@ -125,12 +125,9 @@ describe('createAppFileList', () => {
   it('lists a fingerprinted file whose policy a rule removes', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'void-app-files-'));
     try {
-      await writeFile(
-        join(dir, '_headers'),
-        '/js/a-*\n  ! Cache-Control\nhttps://app.test/js/b-*\n  Cache-Control: no-store\n',
-      );
+      await writeFile(join(dir, '_headers'), '/js/a-*\n  ! Cache-Control\n');
       const { revalidatedPatterns } = mergeRoutingRules({ dir, routing: undefined });
-      expect(revalidatedPatterns).toEqual(['/js/a-*', '/js/b-*']);
+      expect(revalidatedPatterns).toEqual(['/js/a-*']);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
