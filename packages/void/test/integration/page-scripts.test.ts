@@ -39,6 +39,7 @@ export const action = (c) => c.json({ acted: true });
   'pages/og/[name].server.ts': `export const loader = () =>
   new Response('image', { headers: { 'Content-Type': 'image/png' } });
 `,
+  'pages/_not-found.tsx': 'export default function Page() { return <h1>Nothing here</h1>; }',
   'pages/login.tsx': counter('Login', '../src'),
   'src/step.js': 'export const step = 1;',
   'src/button.css': 'button { color: rgb(1, 2, 3); }',
@@ -213,6 +214,14 @@ export default defineConfig({
       expect(await data.text(), mode).toContain('<button>Docs');
       const action = await fetch(`${base}/docs/v1.2`, { method: 'POST', headers });
       expect(await action.json(), mode).toEqual({ acted: true });
+    }
+  });
+
+  it('renders the not-found page for a query that names an import', async () => {
+    for (const { mode, base } of servers) {
+      const missing = await fetch(`${base}/docs/gone?import=csv`);
+      expect(missing.status, mode).toBe(404);
+      expect(await missing.text(), mode).toContain('Nothing here');
     }
   });
 

@@ -301,7 +301,8 @@ export function createPageGetHandler(
       await next();
       return context.res;
     }
-    if (asksForFile) {
+    // With `trailingSlash`, the fallback first redirects to the page's own URL.
+    if (asksForFile && !options.trailingSlash) {
       markPageResponse(context);
     } else if (!preparePageRequest(context, options)) {
       return context.notFound();
@@ -450,6 +451,7 @@ function answerUnmatched(
   c: Context,
   fallback: PagesFallbackRouting,
   notFoundPage: boolean,
+  leavesFile = false,
 ): UnmatchedAnswer {
   const { method, path } = c.req;
   if (isApiPath(path) || (method !== 'GET' && method !== 'HEAD')) {
@@ -459,7 +461,7 @@ function answerUnmatched(
   if (
     fallback.trailingSlash &&
     !path.endsWith('/') &&
-    !isBuildFileRequest(c, fallback.buildFiles) &&
+    !leavesFile &&
     fallback.pagePatterns?.some((pattern) => pattern.test(decodePagePath(`${path}/`)))
   ) {
     return 'page-slash';
@@ -557,7 +559,10 @@ export function createPagesFallback(
     if (ownsLoaderNotFoundBoundary(c)) {
       return c.newResponse(null, 404);
     }
-    const answer = answerUnmatched(c, options, options.pageNotFound !== undefined);
+    const { buildFiles } = options;
+    const leavesFile =
+      buildFiles && isBuildFileRequest(c, buildFiles) && (await leavesToFile(c, buildFiles));
+    const answer = answerUnmatched(c, options, options.pageNotFound !== undefined, leavesFile);
     if (answer === 'not-found') {
       return c.text('Not Found', 404);
     }

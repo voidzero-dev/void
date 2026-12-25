@@ -258,7 +258,7 @@ export function nodeTargetPlugin(
             const { pathname, searchParams } = new URL(request.url);
             const file = resolve(server.config.root, '.' + decodeURIComponent(pathname));
             return (
-              searchParams.has('import') ||
+              searchParams.get('import') === '' ||
               (isFileServingAllowed(server.config, file) && (await stat(file)).isFile())
             );
           } catch {
@@ -272,8 +272,8 @@ export function nodeTargetPlugin(
               return new Response(null, { status: 404 });
             }
             const { pathname, searchParams } = new URL(request.url);
-            if (searchParams.has('import')) {
-              // Vite turns a public file that a module imports into a module of its own.
+            if (searchParams.get('import') === '') {
+              // Vite adds `?import` to a public file that a module imports, and answers with a module.
               return new Response(null, { status: 404 });
             }
             let file = resolve(root, '.' + decodeURIComponent(pathname));
