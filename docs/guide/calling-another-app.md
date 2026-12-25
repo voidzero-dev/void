@@ -358,7 +358,7 @@ export default defineRoom({
 });
 ```
 
-On a WebSocket file, `allowApps` means these apps and nobody else. A signed-in person who opens `/computers/build-mac-07`, as a page or as a WebSocket, gets a `403`, so nobody can pose as a computer. An `onRequest` in such a file could never run, so the build stops at one. That's different from an HTTP route, where `allowApps` adds apps to the people who can already use it. A room without `allowApps`, an HTTP route, a page and a live stream all refuse a WebSocket from another app, and a plain call to a WebSocket file is refused too.
+On a WebSocket file, `allowApps` means these apps and nobody else. A signed-in person who opens `/computers/build-mac-07`, as a page or as a WebSocket, gets a `403`, so nobody can pose as a computer. An `onRequest` in such a file never runs, and the build stops when it finds one. That's different from an HTTP route, where `allowApps` adds apps to the people who can already use it. A room without `allowApps`, an HTTP route, a page and a live stream all refuse a WebSocket from another app, and a plain call to a WebSocket file is refused too.
 
 Send a computer work from any `workshop` code with a [room action](./websockets.md#server-side-actions):
 
@@ -396,7 +396,7 @@ A `workshop` built with a Void version from before WebSocket calls doesn't know 
 - One app can hold 1,000 connections to each WebSocket file. The next one gets a `429` with `Retry-After`. A connection that ends without `onClose` running, as when a message is over 32 MiB, keeps its place for up to an hour.
 - Each connection counts as one request to each app. The room sleeps while nothing is said, so an idle connection isn't billed for duration.
 - `callApp()` gives up after 5 seconds, or when your `signal` does. That covers opening only: a `signal` never closes an open connection.
-- What `onBeforeConnect` answers instead comes back as the `Response`. When `onConnect` throws, that's a `500`, as when a route throws on a plain call.
+- What `onBeforeConnect` answers instead comes back as the `Response`. When `onConnect` throws, or Void can't reach its count of open connections, that's a `500`, as when a route throws on a plain call. The door's `catch` sees none of these.
 - A room with `allowApps` can't set a Durable Object alarm with `ctx.storage.setAlarm()`. Void uses it to close connections on time.
 - A request to the door that doesn't ask for a WebSocket gets a `426`, after `workshop` has run its hooks for it and closed it again. To skip that, check `c.req.header('upgrade')` in the door first.
 

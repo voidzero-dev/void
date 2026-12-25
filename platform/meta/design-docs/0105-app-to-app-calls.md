@@ -691,7 +691,7 @@ runtime joins the two sockets, so neither the caller nor dispatch runs code whil
 
 - **Entry points.** Only a `.ws.ts` file with `allowApps` takes one, and it takes the listed apps
   and nobody else, for any request: anyone who can sign in could otherwise pose as the app's client.
-  The build stops at an `onRequest` there, which could never run. A rewrite in the callee can't lead a
+  The build stops when it finds an `onRequest` there, which never runs. A rewrite in the callee can't lead a
   call to any other room. Before this,
   `allowApps` in such a file was ignored.
 - **Two checks, as for plain calls.** Dispatch matches `appCallSocketRoutes`, a routing-entry field of
