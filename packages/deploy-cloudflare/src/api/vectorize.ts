@@ -19,7 +19,8 @@ const describe = (dimensions: number, metric: string) =>
 const indexPath = (accountId: string, indexName: string) =>
   apiPath`/accounts/${accountId}/vectorize/v2/indexes/${indexName}`;
 
-type MetadataIndexes = NonNullable<VectorizeIndexSettings['metadataIndexes']>;
+/** A Map, because a property can be named like one that every object has. */
+type MetadataIndexes = ReadonlyMap<string, string>;
 
 /**
  * An index as Cloudflare has it. A `deleted` one existed under this name. Cloudflare doesn't say how
@@ -53,22 +54,22 @@ export async function inspectVectorizeIndex(
       `The Vectorize index "${configuredName}" was created with ${describe(config.dimensions, config.metric)}, but void.config.ts asks for ${describe(dimensions, metric)}. Cloudflare can't change them. Set a new \`index_name\` to start an empty index, or restore the old settings.`,
     );
   }
-  const missingMetadata: MetadataIndexes = { ...metadataIndexes };
-  if (Object.keys(metadataIndexes).length === 0) {
+  const missingMetadata = new Map<string, string>(Object.entries(metadataIndexes));
+  if (missingMetadata.size === 0) {
     return { state: 'active', missingMetadata };
   }
   const list = await api.request<StoredMetadataIndexes>('GET', `${path}/metadata_index/list`);
   for (const { propertyName, indexType } of list.metadataIndexes) {
     const current = indexType.toLowerCase();
-    const wanted = missingMetadata[propertyName];
+    const wanted = missingMetadata.get(propertyName);
     if (wanted !== undefined && wanted !== current) {
       throw new Error(
         `The Vectorize index "${configuredName}" already indexes the metadata property "${propertyName}" as a ${current}, but void.config.ts asks for a ${wanted}. Delete that metadata index first, or restore the old type.`,
       );
     }
-    delete missingMetadata[propertyName];
+    missingMetadata.delete(propertyName);
   }
-  const total = list.metadataIndexes.length + Object.keys(missingMetadata).length;
+  const total = list.metadataIndexes.length + missingMetadata.size;
   if (total > MAX_VECTORIZE_METADATA_INDEXES) {
     throw new Error(
       `The Vectorize index "${configuredName}" would have ${total} metadata indexes, and Cloudflare allows ${MAX_VECTORIZE_METADATA_INDEXES}. Removing a property from void.config.ts doesn't delete its index. Delete one you no longer filter by first.`,
@@ -88,7 +89,7 @@ export async function createVectorizeIndex(
     await api.request('POST', apiPath`/accounts/${accountId}/vectorize/v2/indexes`, {
       json: { name: indexName, config: { dimensions, metric } },
     });
-    return metadataIndexes;
+    return new Map(Object.entries(metadataIndexes));
   } catch (error) {
     if (!isCloudflareAlreadyExists(error)) {
       throw error;
@@ -109,7 +110,7 @@ export async function addVectorizeMetadataIndexes(
   indexName: string,
   metadataIndexes: MetadataIndexes,
 ): Promise<void> {
-  for (const [propertyName, indexType] of Object.entries(metadataIndexes)) {
+  for (const [propertyName, indexType] of metadataIndexes) {
     await api.request('POST', `${indexPath(accountId, indexName)}/metadata_index/create`, {
       json: { propertyName, indexType },
     });
