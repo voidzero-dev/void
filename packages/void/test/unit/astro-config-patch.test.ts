@@ -59,6 +59,7 @@ it.each([
   ['build options that keep the output', "adapter: cloudflare(), build: { format: 'file' }"],
   ['the default output folder', "adapter: cloudflare(), outDir: 'dist'"],
   ['the default output folder as a path', "adapter: cloudflare(), outDir: './dist'"],
+  ['the default output folder with a slash', "adapter: cloudflare(), outDir: './dist/'"],
 ])('completes %s into a config that needs no further edit', (_, keys) => {
   const patched = patch(config(keys));
   expect(patched).toContain("adapter: cloudflare({ configPath: './.void-wrangler.jsonc' })");
@@ -107,6 +108,7 @@ it.each([
   ['a root of its own', config("root: './site'")],
   ['a root for Vite', config("vite: { root: 'site' }")],
   ['another output folder', config("outDir: './build'")],
+  ['an output folder in the default one', config("outDir: './dist/site'")],
   ['another folder for the server', config("build: { server: './dist/srv' }")],
   ['another folder for the client', config("build: { client: './dist/web' }")],
   ['another file name for the server entry', config("build: { serverEntry: 'worker.mjs' }")],

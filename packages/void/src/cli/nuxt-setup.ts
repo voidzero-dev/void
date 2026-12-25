@@ -50,6 +50,11 @@ function spellings(option: string): Array<string> {
   return [option, camel, camel.replaceAll(/[A-Z]+/g, (letters) => `-${letters.toLowerCase()}`)];
 }
 
+/** The commands of a script, which `&`, `|` and `;` separate outside of quotes. */
+export function splitCommands(script: string): Array<string> {
+  return script.match(/(?:"[^"]*"|'[^']*'|[^&|;])+/g) ?? [];
+}
+
 /**
  * Whether a script runs Nuxt on another setup than the config in the project root gives it:
  * another root through a directory or `--cwd`, another deploy target through `--target`, its
@@ -61,7 +66,7 @@ function overridesNuxtSetup(script: string, build: boolean): boolean {
   if (/\b(NITRO_PRESET|SERVER_PRESET|COMPATIBILITY_DATE\w*)=/.test(script)) {
     return true;
   }
-  return script.split(/&&|\|\||[;|&]/).some((command) => {
+  return splitCommands(script).some((command) => {
     // Init reads a word in quotes, and no other shell syntax.
     const words = command
       .trim()

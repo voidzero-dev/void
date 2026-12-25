@@ -62,6 +62,8 @@ export default defineConfig({
 });
 ```
 
+Void deploys the server in `dist/analog/server/index.mjs` and the files in `dist/analog/public`. If Nitro options move or rename them, for example `output`, remove these options from this config, `nitro.config.*` and `.nitrorc`.
+
 The `void/nitro` module gives Analog API routes and page server loads your app's `void/db` and `@schema`. The type import adds `cloudflareDev` to the Nitro options that TypeScript knows. Leave it out of a JavaScript config.
 
 With this preset, the build has a Worker in place of the Node.js server. The `preview` script of a new Analog app, `node dist/analog/server/index.mjs`, then exits without starting a server. Run the app with `npm run dev`.

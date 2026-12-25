@@ -75,10 +75,10 @@ import {
 import { log, confirm, isCancel, cancel, select, text } from './interactive-prompts.ts';
 import { migrateLegacyVoidConfig } from './migrate.ts';
 import { NUXT_BINDINGS_DATE, nuxtConfig, patchNuxtConfig } from './nuxt-config-patch.ts';
-import { runsOnRootNuxtConfig } from './nuxt-setup.ts';
+import { runsOnRootNuxtConfig, splitCommands } from './nuxt-setup.ts';
 import { formatDuration, formatUrl, note, printSuccess } from './output.ts';
 import { discoverPlatform, saveDiscoveredPlatform } from './platform-cmd.ts';
-import { formatProjectCommand } from './preset.ts';
+import { formatProjectCommand, FRAMEWORK_PRESETS } from './preset.ts';
 import { readDeploymentPlatform, readProjectConfig, writeDeploymentPlatform } from './project.ts';
 import type { DeploymentPlatform } from './project.ts';
 import { NODE_ENGINES, parseVersion, satisfiesRange } from './runtime-support.ts';
@@ -2455,6 +2455,22 @@ function noteManualViteConfigSetup(configPath: string): void {
   );
 }
 
+/**
+ * The end of a manual step. The setup alone does not let Void deploy an app whose own options move
+ * or rename the build output.
+ */
+function keepDeployedOutput(name: 'astro' | 'nuxt' | 'analog'): string {
+  const { workerDir, workerMain, assetsDir } = FRAMEWORK_PRESETS[name];
+  const options =
+    name === 'astro'
+      ? '`outDir` or\n`build.serverEntry`, from the config and scripts'
+      : '`output` for Nitro,\nfrom the config, `nitro.config.*` and `.nitrorc`';
+  return (
+    `\n\nVoid deploys \`${workerDir}/${workerMain}\` and \`${assetsDir}\`.\n` +
+    `Remove options that move or rename them, such as ${options}.`
+  );
+}
+
 function noteManualFrameworkConfigSetup(framework: DetectedFramework, root: string): void {
   if (framework.name === 'astro') {
     note(
@@ -2462,7 +2478,8 @@ function noteManualFrameworkConfigSetup(framework: DetectedFramework, root: stri
         `Void works with \`${astroCloudflare.name}@${ASTRO_ADAPTER_MAJOR}\`, which needs Astro ${astroCloudflare.peerDependencies.astro}.\n` +
         `Install it as a dev dependency, then add the adapter and \`voidPlugin()\`\n` +
         `to the config that your app loads:\n\n` +
-        ASTRO_CONFIG.trimEnd(),
+        ASTRO_CONFIG.trimEnd() +
+        keepDeployedOutput('astro'),
       'Manual Astro config step',
     );
     return;
@@ -2476,7 +2493,8 @@ function noteManualFrameworkConfigSetup(framework: DetectedFramework, root: stri
         `unset or at ${NUXT_BINDINGS_DATE} or later. Then add the Nitro options and\n` +
         `\`voidPlugin()\` to the config that your app loads, and the \`@schema\` alias\n` +
         `for \`nuxi typecheck\`:\n\n` +
-        nuxtConfig(readProjectPaths(root).sourceRelative('db/schema')).trimEnd(),
+        nuxtConfig(readProjectPaths(root).sourceRelative('db/schema')).trimEnd() +
+        keepDeployedOutput('nuxt'),
       'Manual Nuxt config step',
     );
     return;
@@ -2490,7 +2508,8 @@ function noteManualFrameworkConfigSetup(framework: DetectedFramework, root: stri
         `\`wrangler@${WRANGLER_MAJOR}\` as dev dependencies. Then add \`voidPlugin()\` and the\n` +
         `Nitro options to the config that your app loads. The \`import type\`\n` +
         `line is for a TypeScript config, where it types \`cloudflareDev\`:\n\n` +
-        ANALOG_CONFIG.trimEnd(),
+        ANALOG_CONFIG.trimEnd() +
+        keepDeployedOutput('analog'),
       'Manual Analog config step',
     );
   }
@@ -2553,20 +2572,25 @@ function releaseFits(root: string, name: string, range: string, spec = ''): bool
   return isIn(range) && (release === wanted || (caret === '^' && isIn(spec)));
 }
 
+/** Whether a single command in the app's scripts matches `pattern`. */
+function runsCommand(pkg: JsonObject, pattern: RegExp): boolean {
+  return Object.values(asRecord(pkg.scripts) ?? {}).some(
+    (script) =>
+      typeof script === 'string' && splitCommands(script).some((command) => pattern.test(command)),
+  );
+}
+
 /**
  * Whether init can tell that the app loads the Astro config in its root, on packages that the
- * adapter runs on. A script can pass another config or root to Astro.
+ * adapter runs on. A script can pass another config, root or output folder to Astro.
  */
 function canSetUpAstroAdapter(root: string): boolean {
   const pkg = readPackageJson(root) ?? {};
   const peers = astroCloudflare.peerDependencies;
   const declared = getPackageDependencies(pkg, DEPENDENCY_FIELDS);
   const fits = (name: string, range: string) => releaseFits(root, name, range, declared[name]);
-  const otherConfig = Object.values(asRecord(pkg.scripts) ?? {}).some(
-    (script) => typeof script === 'string' && /\bastro\b.*--(config|root)\b/.test(script),
-  );
   return (
-    !otherConfig &&
+    !runsCommand(pkg, /\bastro\b.*--(config|root|outDir|out-dir)\b/) &&
     fits('astro', peers.astro) &&
     (!(astroCloudflare.name in declared) ||
       fits(astroCloudflare.name, `^${ASTRO_ADAPTER_MAJOR}.0.0`)) &&
@@ -2574,9 +2598,12 @@ function canSetUpAstroAdapter(root: string): boolean {
   );
 }
 
+/** The names that Nitro loads options from. `nitro.config` is a folder with an index file. */
+const NITRO_CONFIG = /^(nitro\.config(\.([cm]?[jt]s|json[c5]?|ya?ml|toml))?|\.nitrorc)$/i;
+
 /** Whether Nitro has options in a file of its own, which it merges into the ones of the app's config. */
 function hasNitroConfig(root: string): boolean {
-  return readdirSync(root).some((name) => /^(nitro\.config|\.nitrorc)/i.test(name));
+  return readdirSync(root).some((name) => NITRO_CONFIG.test(name));
 }
 
 /** Nuxt loads the first of these that the project root holds. */
@@ -2628,7 +2655,7 @@ const CLOUDFLARE_DEV_LINE = '0.2';
  * follows before any preset.
  */
 const OTHER_ANALOG_SETUP =
-  /\b(vite|vp (dev|build|preview))\b[^&|;]*\s(--config|-c)\b|\b((BUILD|NITRO|SERVER)_PRESET|VERCEL|NETLIFY|CF_PAGES|NG_BUILD_LOGS_JSON)=/;
+  /\b(vite|vp (dev|build|preview))\b.*\s(--config|-c)\b|\b((BUILD|NITRO|SERVER)_PRESET|VERCEL|NETLIFY|CF_PAGES|NG_BUILD_LOGS_JSON)=/;
 
 /**
  * Whether init can tell that the app runs on the Vite config in its root, on the Analog, Vite,
@@ -2643,11 +2670,8 @@ function canSetUpAnalog(root: string): boolean {
     releaseFits(root, name, range, spec);
   const voidVite = getVoidPeerDependencyRange('vite');
   const { vite = voidVite } = declared;
-  const otherSetup = Object.values(asRecord(pkg.scripts) ?? {}).some(
-    (script) => typeof script === 'string' && OTHER_ANALOG_SETUP.test(script),
-  );
   return (
-    !otherSetup &&
+    !runsCommand(pkg, OTHER_ANALOG_SETUP) &&
     !hasNitroConfig(root) &&
     fits('@analogjs/platform', ANALOG_RANGE) &&
     // Void loads the Vite of the app, and Analog 2 also runs on older ones. An install updates the

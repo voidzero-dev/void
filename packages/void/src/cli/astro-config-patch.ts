@@ -150,7 +150,7 @@ export function patchAstroConfig(filePath: string, code: string): string | undef
   if (
     keys.has('root') ||
     viteKeys.has('root') ||
-    (outDir && outDir.value !== 'dist' && outDir.value !== './dist') ||
+    (outDir && !/^(\.\/)?dist\/?$/.test(String(outDir.value))) ||
     ['server', 'client', 'serverEntry'].some((key) => buildKeys.has(key))
   ) {
     return undefined;
