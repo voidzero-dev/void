@@ -1,10 +1,15 @@
 import type { AllowApps } from 'void';
 import { AppCallError, callApp } from 'void/apps';
 import { defineRoom } from 'void/ws';
+import { released } from '../../src/hold';
 import { note } from '../../src/log';
 import { anything } from '../../src/messages';
 
 export const allowApps: AllowApps = ['front-door'];
+
+/** Whether the test asked for this connection to fail there, with `?fail=`. */
+const failsAt = (ctx: { request: Request }, step: string) =>
+  new URL(ctx.request.url).searchParams.get('fail') === step;
 
 export default defineRoom({
   messages: { client: anything, server: anything },
@@ -15,15 +20,19 @@ export default defineRoom({
         setTimeout(resolve, 1500);
       });
     }
-    if (ctx.params.computer === 'retired') {
+    if (ctx.params.computer === 'retired' || failsAt(ctx, 'answer')) {
       return new Response('Retired', { status: 410 });
     }
+    if (failsAt(ctx, 'onBeforeConnect')) {
+      throw new Error('onBeforeConnect failed');
+    }
   },
-  onConnect(ctx) {
+  async onConnect(ctx) {
     note('onConnect', ctx);
-    if (ctx.params.computer === 'broken') {
+    if (ctx.params.computer === 'broken' || failsAt(ctx, 'onConnect')) {
       throw new Error('onConnect failed');
     }
+    await released();
   },
   async onMessage(ctx, message) {
     note('onMessage', ctx, { computer: ctx.params.computer, message });

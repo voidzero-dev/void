@@ -1,6 +1,7 @@
 // @ts-expect-error -- The build provides this module.
 import { ComputersComputerWs } from 'virtual:void-routes';
 import { defineMiddleware } from 'void';
+import { hold } from '../src/hold';
 
 /** What the test does to a room from outside it, on `/__room?computer=&action=`. */
 type RoomInstance = {
@@ -11,6 +12,7 @@ type RoomInstance = {
     storage: {
       getAlarm(): Promise<number | null>;
       get<T>(key: string): Promise<T | undefined>;
+      put(key: string, value: object): Promise<void>;
       delete(key: string): Promise<boolean>;
     };
   };
@@ -44,6 +46,12 @@ function reachIntoRooms(): void {
       if (url.searchParams.has('forget')) {
         await storage.delete('rooms');
       }
+      const taken = url.searchParams.get('taken');
+      if (taken) {
+        // Places that another room's connections would take.
+        const until = Date.now() + 3_600_000;
+        await storage.put('rooms', { ...rooms, elsewhere: { count: Number(taken), at: 0, until } });
+      }
       return Response.json(Object.values(rooms ?? {}));
     }
     const sockets = this.state.getWebSockets();
@@ -73,6 +81,11 @@ export default defineMiddleware(async (c, next) => {
   }
   if (c.req.path !== '/room-control') {
     return next();
+  }
+  const held = c.req.query('hold');
+  if (held) {
+    hold.on = held === 'on';
+    return c.body(null, 204);
   }
   const namespace = (c.env as unknown as Record<string, RoomNamespace>).ComputersComputerWs;
   // `?counter=` names the object that counts an app's connections, instead of a room.

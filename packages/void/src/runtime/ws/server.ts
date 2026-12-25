@@ -421,8 +421,8 @@ export function createWebSocketDurableObject(
     implements WebSocketDurableObjectInstance
   {
     readonly state: DurableObjectState;
-    /** Connections being accepted, by the calling app's project. */
-    readonly #opening = new Map<string, number>();
+    /** Connections from apps that have a place but aren't accepted yet. */
+    readonly #opening = new Set<StoredConnection>();
     /** Numbers what this room tells the counter, across restarts too. */
     #countedAt = 0;
     #setAlarm: DurableObjectStorage['setAlarm'] | undefined;
@@ -510,10 +510,13 @@ export function createWebSocketDurableObject(
         idFromName(name: string): DurableObjectId;
         get(id: DurableObjectId): Required<WebSocketDurableObjectInstance>;
       };
-      const open = this.#appSockets().filter(
-        (socket) => getStoredConnection(socket).app?.project === project,
-      );
-      const count = open.length + (this.#opening.get(project) ?? 0);
+      const open = this.state
+        .getWebSockets(APP_SOCKET_TAG)
+        .filter((socket) => socket.readyState === 1)
+        .map(getStoredConnection);
+      const count = [...open, ...this.#opening].filter(
+        ({ app }) => app?.project === project,
+      ).length;
       this.#countedAt = Math.max(Date.now(), this.#countedAt + 1);
       return await rooms
         .get(rooms.idFromName(`${APP_SOCKET_COUNTER}${project}`))
@@ -626,7 +629,7 @@ export function createWebSocketDurableObject(
           ...(app && { app }),
         };
         return app
-          ? this.#connectApp(app.project, () => this.#connect(request, stored))
+          ? this.#connectApp(app.project, request, stored)
           : this.#connect(request, stored);
       }
 
@@ -661,6 +664,8 @@ export function createWebSocketDurableObject(
       }
 
       this.state.acceptWebSocket(server, stored.app ? [APP_SOCKET_TAG] : []);
+      // From here it counts as an open one.
+      this.#opening.delete(stored);
 
       const connectCtx = this.#context(request, server, stored);
       try {
@@ -676,9 +681,13 @@ export function createWebSocketDurableObject(
       return new Response(null, { status: 101, webSocket: client });
     }
 
-    /** Runs `connect` when `project` may hold one more connection, and sees that it closes on time. */
-    async #connectApp(project: string, connect: () => Promise<Response>): Promise<Response> {
-      this.#opening.set(project, (this.#opening.get(project) ?? 0) + 1);
+    /** Connects when `project` may hold one more connection, and sees that it closes on time. */
+    async #connectApp(
+      project: string,
+      request: Request,
+      stored: StoredConnection,
+    ): Promise<Response> {
+      this.#opening.add(stored);
       let opened = false;
       try {
         if (!(await this.#countAppSockets(project))) {
@@ -687,12 +696,12 @@ export function createWebSocketDurableObject(
             headers: { 'Retry-After': '60' },
           });
         }
-        const response = await connect();
+        const response = await this.#connect(request, stored);
         opened = response.status === 101;
         await this.#closeAppSocketsOnTime();
         return response;
       } finally {
-        this.#opening.set(project, (this.#opening.get(project) ?? 1) - 1);
+        this.#opening.delete(stored);
         if (!opened) {
           await this.#countAppSockets(project).catch(() => {});
         }

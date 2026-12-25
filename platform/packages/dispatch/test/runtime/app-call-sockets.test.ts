@@ -92,9 +92,17 @@ const { artifact } = await prepareDeployArtifact(process.cwd());
 await writeFile('artifact.json', JSON.stringify(artifact));
 `;
 
-async function buildApp(slug: Slug): Promise<DeployArtifact> {
-  const root = join(workDir, slug);
+/** `allowApps` replaces the line that declares it in the app's WebSocket files. */
+async function buildApp(slug: Slug, name: string = slug, allowApps?: string) {
+  const root = join(workDir, name);
   await cp(join(fixtures, 'app-call-sockets', slug), root, { recursive: true });
+  if (allowApps !== undefined) {
+    for (const file of ['computers/[computer].ws.ts', 'sensors/[sensor].ws.ts']) {
+      const path = join(root, 'routes', file);
+      const source = await readFile(path, 'utf8');
+      await writeFile(path, source.replace(/^export const allowApps.*$/m, allowApps));
+    }
+  }
   await mkdir(join(root, 'node_modules'));
   await symlink(voidPackage, join(root, 'node_modules/void'), 'junction');
   await writeFile(join(root, 'package.json'), JSON.stringify({ type: 'module', name: slug }));
@@ -118,16 +126,16 @@ async function bundleDispatch(): Promise<string> {
   return output[0].code;
 }
 
-function tenantModules(slug: Slug, { manifest, workerFiles = {} }: DeployArtifact) {
+function tenantModules(name: string, { manifest, workerFiles = {} }: DeployArtifact) {
   const main = manifest.workerMain ?? 'index.js';
-  return [main, ...Object.keys(workerFiles).filter((name) => name !== main)].flatMap((name) =>
-    name.endsWith('.map')
+  return [main, ...Object.keys(workerFiles).filter((file) => file !== main)].flatMap((file) =>
+    file.endsWith('.map')
       ? []
       : [
           {
             type: 'ESModule',
-            path: join(workDir, 'deployed', slug, name),
-            contents: (Buffer as BufferConstructor).from(workerFiles[name], 'base64'),
+            path: join(workDir, 'deployed', name, file),
+            contents: (Buffer as BufferConstructor).from(workerFiles[file], 'base64'),
           },
         ],
   );
@@ -163,6 +171,20 @@ async function putRouting(slug: Slug, changes: Record<string, unknown> = {}): Pr
   await routing.put(slug, JSON.stringify({ ...routingEntry(slug), ...changes }));
 }
 
+async function startPlatform(workers: Array<object>): Promise<LocalPlatform> {
+  const require = createRequire(import.meta.url);
+  const miniflarePath = createRequire(require.resolve('wrangler')).resolve('miniflare');
+  const { Miniflare, convertV4MiniflareOptions } = (await import(
+    pathToFileURL(miniflarePath).href
+  )) as {
+    Miniflare: new (options: object) => LocalPlatform;
+    convertV4MiniflareOptions(options: object): object;
+  };
+  const started = new Miniflare(convertV4MiniflareOptions({ workers }));
+  await started.ready;
+  return started;
+}
+
 beforeAll(async () => {
   workDir = await realpath(await mkdtemp(join(tmpdir(), 'void-app-call-sockets-')));
   const keys = await generateKeyPair('RS256', { extractable: true });
@@ -174,70 +196,57 @@ beforeAll(async () => {
     bundleDispatch(),
   ]);
   const artifacts = { 'front-door': frontDoor, workshop };
-  const require = createRequire(import.meta.url);
-  const miniflarePath = createRequire(require.resolve('wrangler')).resolve('miniflare');
-  const { Miniflare, convertV4MiniflareOptions } = (await import(
-    pathToFileURL(miniflarePath).href
-  )) as {
-    Miniflare: new (options: object) => LocalPlatform;
-    convertV4MiniflareOptions(options: object): object;
-  };
-  platform = new Miniflare(
-    convertV4MiniflareOptions({
-      workers: [
-        {
-          name: 'dispatch',
-          modules: true,
-          script: dispatchCode,
-          compatibilityDate: '2026-02-12',
-          kvNamespaces: ['ROUTING', 'ISR_CACHE', 'STATIC_ASSETS'],
-          r2Buckets: ['STATIC_ASSETS_R2'],
-          serviceBindings: { TENANT_FRONT_DOOR: 'front-door', TENANT_WORKSHOP: 'workshop' },
-          outboundService: (request: Request) =>
-            request.url === `${TEAM_DOMAIN}/cdn-cgi/access/certs`
-              ? Response.json({ keys: [jwk] })
-              : new Response('unexpected outbound request', { status: 502 }),
+  platform = await startPlatform([
+    {
+      name: 'dispatch',
+      modules: true,
+      script: dispatchCode,
+      compatibilityDate: '2026-02-12',
+      kvNamespaces: ['ROUTING', 'ISR_CACHE', 'STATIC_ASSETS'],
+      r2Buckets: ['STATIC_ASSETS_R2'],
+      serviceBindings: { TENANT_FRONT_DOOR: 'front-door', TENANT_WORKSHOP: 'workshop' },
+      outboundService: (request: Request) =>
+        request.url === `${TEAM_DOMAIN}/cdn-cgi/access/certs`
+          ? Response.json({ keys: [jwk] })
+          : new Response('unexpected outbound request', { status: 502 }),
+    },
+    ...SLUGS.map((slug) => {
+      const { manifest } = artifacts[slug];
+      manifests[slug] = manifest;
+      return {
+        name: slug,
+        modulesRoot: join(workDir, 'deployed', slug),
+        modules: tenantModules(slug, artifacts[slug]),
+        compatibilityDate: manifest.compatibilityDate,
+        compatibilityFlags: manifest.compatibilityFlags,
+        durableObjects: Object.fromEntries(
+          (manifest.websocket?.classes ?? []).map((className) => [
+            className,
+            { className, useSQLite: true },
+          ]),
+        ),
+        bindings: {
+          __PROJECT_ID: projectId(slug),
+          __VOID_PROXY_TOKEN: 'sockets-proxy-token',
+          __VOID_ACCESS_IDENTITY: '2',
+          __VOID_PROJECT_SLUG: slug,
         },
-        ...SLUGS.map((slug) => {
-          const { manifest } = artifacts[slug];
-          manifests[slug] = manifest;
-          return {
-            name: slug,
-            modulesRoot: join(workDir, 'deployed', slug),
-            modules: tenantModules(slug, artifacts[slug]),
-            compatibilityDate: manifest.compatibilityDate,
-            compatibilityFlags: manifest.compatibilityFlags,
-            durableObjects: Object.fromEntries(
-              (manifest.websocket?.classes ?? []).map((className) => [
-                className,
-                { className, useSQLite: true },
-              ]),
-            ),
-            bindings: {
-              __PROJECT_ID: projectId(slug),
-              __VOID_PROXY_TOKEN: 'sockets-proxy-token',
-              __VOID_ACCESS_IDENTITY: '2',
-              __VOID_PROJECT_SLUG: slug,
+        serviceBindings: Object.fromEntries(
+          Object.entries(manifest.apps ?? {}).map(([name, { project }]) => [
+            appCallBindingName(name),
+            {
+              name: 'dispatch',
+              entrypoint: 'AppCallDispatcher',
+              props: {
+                caller: projectId(slug),
+                target: { projectId: projectId(project), slug: project },
+              },
             },
-            serviceBindings: Object.fromEntries(
-              Object.entries(manifest.apps ?? {}).map(([name, { project }]) => [
-                appCallBindingName(name),
-                {
-                  name: 'dispatch',
-                  entrypoint: 'AppCallDispatcher',
-                  props: {
-                    caller: projectId(slug),
-                    target: { projectId: projectId(project), slug: project },
-                  },
-                },
-              ]),
-            ),
-          };
-        }),
-      ],
+          ]),
+        ),
+      };
     }),
-  );
-  await platform.ready;
+  ]);
   const routing = await platform.getKVNamespace('ROUTING', 'dispatch');
   await routing.put('__void:person-grant-key:v1', 'sockets-grant-key');
   await routing.put('__void:usage-signing-key:v1', 'sockets-usage-key');
@@ -302,8 +311,8 @@ afterEach(async () => {
 const UPGRADE = { upgrade: 'websocket' };
 
 /** Opens a WebSocket on `url` as an outside client. `socket` is unset when the answer isn't a 101. */
-async function open(url: string, headers: Record<string, string> = {}) {
-  const response = await platform.dispatchFetch(url, { headers: { ...UPGRADE, ...headers } });
+async function open(url: string, headers: Record<string, string> = {}, on = platform) {
+  const response = await on.dispatchFetch(url, { headers: { ...UPGRADE, ...headers } });
   const messages: Array<unknown> = [];
   const closed: { code?: number; reason?: string } = {};
   const socket = response.webSocket;
@@ -504,14 +513,15 @@ async function room(computer: string, query: Record<string, string> = {}) {
  * The room's object leaves memory with its connections open, as when it hibernates or is deployed.
  * One that nobody used for 10 seconds has already done so by itself, and then can't be evicted.
  */
+const sleepRoom = (on: LocalPlatform, className: string, name: string) =>
+  on.unsafeEvictDurableObject('workshop', className, { name }).catch((error: unknown) => {
+    if (!String(error).includes('it is not currently running')) {
+      throw error;
+    }
+  });
+
 const hibernate = (computer: string) =>
-  platform
-    .unsafeEvictDurableObject('workshop', 'ComputersComputerWs', { name: `computer=${computer}` })
-    .catch((error: unknown) => {
-      if (!String(error).includes('it is not currently running')) {
-        throw error;
-      }
-    });
+  sleepRoom(platform, 'ComputersComputerWs', `computer=${computer}`);
 
 const MINUTE = 60_000;
 
@@ -688,6 +698,58 @@ describe('what ends a connection', () => {
     expect(restarted.map(({ response }) => response.status)).toEqual([101, 101, 101, 101, 101]);
     expect((await connect('fleet-one-more')).response.status).toBe(429);
   }, 120_000);
+});
+
+describe('connections that open at the same time in one room', () => {
+  const control = async (query: string) => {
+    const workshop = await platform.getWorker('workshop');
+    await workshop.fetch(`https://workshop.void.app/room-control?${query}`);
+  };
+  /** A connection has got as far as `onConnect`, where it stays until the room is released. */
+  const heldInOnConnect = () =>
+    expect.poll(async () => (await hookRuns()).map(({ hook }) => hook)).toContain('onConnect');
+
+  // Each fails while the first one, which already has its place, is still in onConnect.
+  it.each([
+    ['onBeforeConnect answers', '/computers/overlap?fail=answer', '', 410],
+    ['onBeforeConnect throws', '/computers/overlap?fail=onBeforeConnect', '', 500],
+    ['onConnect throws', '/computers/overlap?fail=onConnect', '', 500],
+    ['the client leaves while it connects', '/computers/overlap', '&timeout=300', 502],
+  ])('gives a place back once when %s', async (_when, path, query, status) => {
+    await control('hold=on');
+    const opening = connect('overlap');
+    try {
+      await expect.poll(placesTaken).toBe(1);
+      await heldInOnConnect();
+      expect((await tryPath(path, query)).response.status).toBe(status);
+    } finally {
+      await control('hold=off');
+    }
+    expect((await opening).response.status).toBe(101);
+    await expect.poll(placesTaken).toBe(1);
+    await sleep(200);
+    expect(await placesTaken()).toBe(1);
+  });
+
+  it('take one place each: the 999th and 1,000th open, and the 1,001st gets a 429', async () => {
+    await places('&taken=998');
+    await control('hold=on');
+    const opening: Array<ReturnType<typeof connect>> = [];
+    try {
+      for (const taken of [999, 1000]) {
+        opening.push(connect('overlap'));
+        await heldInOnConnect();
+        expect(await placesTaken()).toBe(taken);
+      }
+      expect((await connect('overlap')).response.status).toBe(429);
+    } finally {
+      await control('hold=off');
+      await places('&taken=0');
+    }
+    const statuses = (await Promise.all(opening)).map(({ response }) => response.status);
+    expect(statuses).toEqual([101, 101]);
+    expect(await placesTaken()).toBe(2);
+  });
 });
 
 describe('what the outside client and the platform change', () => {
