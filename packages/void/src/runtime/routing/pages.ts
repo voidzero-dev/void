@@ -81,7 +81,7 @@ function passesToFallback(c: Context, options: PageRouteOptions): boolean {
   );
 }
 
-/** What the page handler found in dev. The fallback serves it without reading the file again. */
+/** What the first matching page found in dev, for the next page and the fallback, which takes it. */
 const devLookups = new WeakMap<Request, Response>();
 
 /** Whether a file answers instead of the page. In dev, a page answers when the server has no such file. */
@@ -93,7 +93,7 @@ async function leavesToFile(c: Context, options: PageRouteOptions): Promise<bool
   if (!assets || !mayBeDevFile) {
     return isBuildFile(c.req.method, c.req.path, options.assetsPath);
   }
-  const response = await fetchStaticAsset(assets, c.req.raw);
+  const response = devLookups.get(c.req.raw) ?? (await fetchStaticAsset(assets, c.req.raw));
   devLookups.set(c.req.raw, response);
   return response.status !== 404 || response.statusText === FILE_IN_VITE;
 }
@@ -540,13 +540,15 @@ export function createPagesFallback(
       return c.text('Not Found', 404);
     }
     const assets = (c.env as RuntimeEnvironment | undefined)?.ASSETS;
+    const found = devLookups.get(c.req.raw);
+    devLookups.delete(c.req.raw);
     // A loader that called `c.notFound()` already claimed this URL. Serving a
     // static file that happens to share the path would turn its bytes into the
     // loader's return value, so answer from the not-found path instead.
     const assetResponse: Response = handlesPageLoaderNotFound(c)
       ? new Response('Not Found', { status: 404 })
       : assets && typeof assets.fetch === 'function'
-        ? (devLookups.get(c.req.raw) ?? (await fetchRequestedAsset(assets, c, options.routing)))
+        ? (found ?? (await fetchRequestedAsset(assets, c, options.routing)))
         : options.routing.markNoMatch(c.req.raw, new Response('Not Found', { status: 404 }));
     if (answer === 'page-slash') {
       // Directory indexes may be served without a redirect by the asset binding.

@@ -46,6 +46,8 @@ export const action = (c) => c.json({ acted: true });
   'src/button.css': 'button { color: rgb(1, 2, 3); }',
   'public/robots.txt': 'public file',
   'public/clip.mp4': 'video',
+  // Two pages match this one.
+  'public/docs/clip.mp4': 'video',
   // Reports each read of the video by the Node dev server.
   'report-reads.mjs': `import fs from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
@@ -62,6 +64,10 @@ export default defineMiddleware(async (c, next) => {
     return c.redirect('/login');
   }
   await next();
+  if (c.req.header('X-Ask-Again')) {
+    await c.res.text();
+    c.res = await c.notFound();
+  }
 });
 `,
 };
@@ -287,10 +293,27 @@ export default defineConfig({
 
   it.runIf(target === 'node')('reads a public file once in dev', async () => {
     const { base, output } = servers.find(({ mode }) => mode === 'dev')!;
-    const video = await fetch(`${base}/clip.mp4`, { headers: { 'Sec-Fetch-Dest': 'video' } });
-    expect(await video.text()).toBe('video');
-    await expect.poll(() => output().split('READ clip.mp4').length - 1).toBe(1);
+    const reads = () => output().split('READ clip.mp4').length - 1;
+    for (const path of ['clip.mp4', 'docs/clip.mp4']) {
+      const before = reads();
+      const video = await fetch(`${base}/${path}`, { headers: { 'Sec-Fetch-Dest': 'video' } });
+      expect(await video.text(), path).toBe('video');
+      await expect.poll(reads, { message: path }).toBeGreaterThan(before);
+      expect(reads() - before, path).toBe(1);
+    }
   });
+
+  it.runIf(target !== 'platform')(
+    'serves a file in dev again when middleware asks twice',
+    async () => {
+      const { base } = servers.find(({ mode }) => mode === 'dev')!;
+      const video = await fetch(`${base}/clip.mp4`, {
+        headers: { 'Sec-Fetch-Dest': 'video', 'X-Ask-Again': '1' },
+      });
+      expect(video.status).toBe(200);
+      expect(await video.text()).toBe('video');
+    },
+  );
 
   it('keeps every other URL with an extension on the page', async () => {
     for (const { mode, base } of servers) {
