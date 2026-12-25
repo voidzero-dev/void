@@ -690,7 +690,9 @@ Added after v1, for a public app that lets machines into a protected one. `callA
 runtime joins the two sockets, so neither the caller nor dispatch runs code while it's open.
 
 - **Entry points.** Only a `.ws.ts` file with `allowApps` takes one, and it takes the listed apps
-  and nobody else: anyone who can sign in could otherwise pose as the app's client. Before this,
+  and nobody else, for any request: anyone who can sign in could otherwise pose as the app's client.
+  The build stops at an `onRequest` there, which could never run. A rewrite in the callee can't lead a
+  call to any other room. Before this,
   `allowApps` in such a file was ignored.
 - **Two checks, as for plain calls.** Dispatch matches `appCallSocketRoutes`, a routing-entry field of
   its own, since an older dispatch would read WebSocket routes in `appCallRoutes` as HTTP ones. The
@@ -703,7 +705,10 @@ runtime joins the two sockets, so neither the caller nor dispatch runs code whil
   grant, before the event reaches the app. The timer catches what that can't: a caller that was
   suspended or deleted.
 - **1,000 per calling app and route.** An instance of the room's own class counts them, with one
-  total per room, so clients that reconnect after a restart replace their own.
+  total per room, so clients that reconnect after a restart replace their own. All totals are one
+  stored value, and each carries a rising number, so one that arrives late is ignored. `void/live`'s
+  counter doesn't fit: it keeps a row per connection, reads them all when it wakes, and asks each
+  connection's own object whether it's still there.
 - **A caller that gives up** while the callee is accepting closes the socket when it arrives.
   A signal passed to the binding would stay attached to the open connection.
 

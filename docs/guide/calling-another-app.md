@@ -358,7 +358,7 @@ export default defineRoom({
 });
 ```
 
-On a WebSocket file, `allowApps` means these apps and nobody else. A signed-in person who opens `/computers/build-mac-07` gets a `403`, so nobody can pose as a computer. That's different from an HTTP route, where `allowApps` adds apps to the people who can already use it. A room without `allowApps`, an HTTP route, a page and a live stream all refuse a WebSocket from another app, and a plain call to a WebSocket file is refused too.
+On a WebSocket file, `allowApps` means these apps and nobody else. A signed-in person who opens `/computers/build-mac-07`, as a page or as a WebSocket, gets a `403`, so nobody can pose as a computer. An `onRequest` in such a file could never run, so the build stops at one. That's different from an HTTP route, where `allowApps` adds apps to the people who can already use it. A room without `allowApps`, an HTTP route, a page and a live stream all refuse a WebSocket from another app, and a plain call to a WebSocket file is refused too.
 
 Send a computer work from any `workshop` code with a [room action](./websockets.md#server-side-actions):
 
@@ -377,13 +377,13 @@ Everything else is what `front-door` says: the path, so `ctx.params.computer` to
 
 ### What Ends a Connection
 
-| When                                                   | What happens                                                                                                                                                                |
-| ------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| It has been open for 45 to 60 minutes                  | `workshop` closes it with `1012`. The computer reconnects, and every check runs again.                                                                                      |
-| `workshop` deploys or rolls back                       | A quiet connection stays open. A busy one drops within about 5 minutes.                                                                                                     |
-| `workshop` removes `front-door` and deploys            | New connections are refused within about a minute. An open one closes with `1008` before its next message is read, and within the hour if it's quiet. `onClose` still runs. |
-| Either project is suspended or `front-door` is deleted | New connections are refused. Open ones stay until their time is up.                                                                                                         |
-| The computer goes away                                 | `onClose` runs. If it left while connecting, the half-open side is closed too.                                                                                              |
+| When                                                   | What happens                                                                                                                                                                                                                     |
+| ------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| It has been open for 45 to 60 minutes                  | `workshop` closes it with `1012`. The computer reconnects, and every check runs again.                                                                                                                                           |
+| `workshop` deploys or rolls back                       | A quiet connection stays open. A busy one drops within about 5 minutes.                                                                                                                                                          |
+| `workshop` removes `front-door` and deploys            | New connections are refused within about a minute. An open one closes with `1008` before its next message is read, and within 5 minutes if it's busy. A quiet one that nobody uses closes within the hour. `onClose` still runs. |
+| Either project is suspended or `front-door` is deleted | New connections are refused. Open ones stay until their time is up.                                                                                                                                                              |
+| The computer goes away                                 | `onClose` runs. If it left while connecting, the half-open side is closed too.                                                                                                                                                   |
 
 Have the client send `void:ping` every 30 seconds and reconnect when no `void:pong` comes back. That finds a dead connection, and doesn't wake the room.
 
@@ -393,12 +393,12 @@ A `workshop` built with a Void version from before WebSocket calls doesn't know 
 
 ### Limits and Cost
 
-- One app can hold 1,000 connections to each WebSocket file. The next one gets a `429` with `Retry-After`. If a room goes away without closing, its places come free within an hour.
+- One app can hold 1,000 connections to each WebSocket file. The next one gets a `429` with `Retry-After`. A connection that ends without `onClose` running, as when a message is over 32 MiB, keeps its place for up to an hour.
 - Each connection counts as one request to each app. The room sleeps while nothing is said, so an idle connection isn't billed for duration.
 - `callApp()` gives up after 5 seconds, or when your `signal` does. That covers opening only: a `signal` never closes an open connection.
 - What `onBeforeConnect` answers instead comes back as the `Response`. When `onConnect` throws, that's a `500`, as when a route throws on a plain call.
 - A room with `allowApps` can't set a Durable Object alarm with `ctx.storage.setAlarm()`. Void uses it to close connections on time.
-- A request to the door that doesn't ask for a WebSocket gets a `426`.
+- A request to the door that doesn't ask for a WebSocket gets a `426`, after `workshop` has run its hooks for it and closed it again. To skip that, check `c.req.header('upgrade')` in the door first.
 
 `void deploy` lists every way in for other apps, plain calls included, and [`void info`](../reference/cli/setup.md#void-info) prints the same list with each file, without deploying:
 
