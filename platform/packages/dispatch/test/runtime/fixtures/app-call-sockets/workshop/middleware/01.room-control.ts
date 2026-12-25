@@ -8,7 +8,11 @@ type RoomInstance = {
   alarm(): Promise<void>;
   state: {
     getWebSockets(): Array<RoomSocket>;
-    storage: { getAlarm(): Promise<number | null>; list(): Promise<Map<string, object>> };
+    storage: {
+      getAlarm(): Promise<number | null>;
+      get<T>(key: string): Promise<T | undefined>;
+      delete(key: string): Promise<boolean>;
+    };
   };
 };
 type RoomSocket = {
@@ -35,7 +39,12 @@ function reachIntoRooms(): void {
       return fetch.call(this, request);
     }
     if (url.searchParams.has('counter')) {
-      return Response.json(Object.fromEntries(await this.state.storage.list()));
+      const { storage } = this.state;
+      const rooms = await storage.get<object>('rooms');
+      if (url.searchParams.has('forget')) {
+        await storage.delete('rooms');
+      }
+      return Response.json(Object.values(rooms ?? {}));
     }
     const sockets = this.state.getWebSockets();
     const change = url.searchParams.get('change');

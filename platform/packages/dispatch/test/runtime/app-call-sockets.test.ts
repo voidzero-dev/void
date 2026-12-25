@@ -19,7 +19,7 @@ import type { DeployArtifact } from '@void/deploy-core';
 import { VoidHeader } from '@void/edge';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import { rolldown } from 'rolldown';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vite-plus/test';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vite-plus/test';
 
 const workspaceRoot = fileURLToPath(new URL('../../../../../', import.meta.url).href);
 const fixtures = fileURLToPath(new URL('./fixtures/', import.meta.url).href);
@@ -264,9 +264,40 @@ async function connections(computer: string, job?: string): Promise<number> {
   return (await response.json<{ connections: number }>()).connections;
 }
 
+/** The places front-door's connections take on workshop, by room. `forget` frees them all. */
+async function places(query = ''): Promise<Array<{ count: number; until: number }>> {
+  const workshop = await platform.getWorker('workshop');
+  const url = `https://workshop.void.app/room-control?counter=front-door${query}`;
+  return await (await workshop.fetch(url)).json<Array<{ count: number; until: number }>>();
+}
+const placesTaken = async () => (await places()).reduce((total, { count }) => total + count, 0);
+
+/** Ends each connection the running test opened. */
+const opened: Array<() => void> = [];
+
 beforeEach(async () => {
   await hookRuns();
 });
+
+// Here rather than in each test, so one that fails leaves the next ones the places it took.
+afterEach(async () => {
+  try {
+    await expect
+      .poll(
+        async () => {
+          // Again each time, as a test that failed may still be opening some.
+          for (const close of opened.splice(0)) {
+            close();
+          }
+          return await placesTaken();
+        },
+        { timeout: 60_000 },
+      )
+      .toBe(0);
+  } finally {
+    await places('&forget=');
+  }
+}, 90_000);
 
 const UPGRADE = { upgrade: 'websocket' };
 
@@ -277,6 +308,13 @@ async function open(url: string, headers: Record<string, string> = {}) {
   const closed: { code?: number; reason?: string } = {};
   const socket = response.webSocket;
   socket?.accept();
+  opened.push(() => {
+    try {
+      socket?.close(1000);
+    } catch {
+      // The test closed it itself.
+    }
+  });
   socket?.addEventListener('message', ({ data }: { data: string }) => {
     messages.push(JSON.parse(data));
   });
@@ -340,7 +378,6 @@ describe('a computer connects', () => {
     const length = 31 * 1024 * 1024;
     socket!.send(JSON.stringify('x'.repeat(length - 2)));
     await expect.poll(() => messages, { timeout: 20_000 }).toEqual([{ length: length - 2 }]);
-    socket!.close(1000);
   }, 30_000);
 
   it('stops two apps that call each other through messages at four calls deep', async () => {
@@ -463,11 +500,18 @@ async function room(computer: string, query: Record<string, string> = {}) {
   return await response.json<{ open: number; alarm: number | null; closeAt: Array<number> }>();
 }
 
-/** The room's object leaves memory with its connections open, as when it hibernates or is deployed. */
+/**
+ * The room's object leaves memory with its connections open, as when it hibernates or is deployed.
+ * One that nobody used for 10 seconds has already done so by itself, and then can't be evicted.
+ */
 const hibernate = (computer: string) =>
-  platform.unsafeEvictDurableObject('workshop', 'ComputersComputerWs', {
-    name: `computer=${computer}`,
-  });
+  platform
+    .unsafeEvictDurableObject('workshop', 'ComputersComputerWs', { name: `computer=${computer}` })
+    .catch((error: unknown) => {
+      if (!String(error).includes('it is not currently running')) {
+        throw error;
+      }
+    });
 
 const MINUTE = 60_000;
 
@@ -479,6 +523,7 @@ async function connectOverTcp(computer: string) {
   const { hostname, port } = await platform.ready;
   const closed: { code?: number; reason?: string } = {};
   const tcp = connectTcp(Number(port), hostname);
+  opened.push(() => tcp.destroy());
   tcp.write(
     `GET /connect HTTP/1.1\r\nHost: front-door.void.app\r\nX-Computer-Key: key-of-${computer}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n`,
   );
@@ -503,10 +548,7 @@ async function connectOverTcp(computer: string) {
 
 describe('a room for people', () => {
   it("opens for a signed-in person as before, and still can't set an alarm", async () => {
-    const { response, socket } = await open(
-      'https://workshop.void.app/planning/roadmap',
-      await signIn(),
-    );
+    const { response } = await open('https://workshop.void.app/planning/roadmap', await signIn());
     expect(response.status).toBe(101);
     expect(await hookRuns()).toMatchObject([
       {
@@ -516,7 +558,6 @@ describe('a room for people', () => {
         alarm: 'refused',
       },
     ]);
-    socket!.close(1000);
   });
 });
 
@@ -551,17 +592,11 @@ describe('what ends a connection', () => {
       .toEqual({ error: "Error: ws: A WebSocket route with allowApps can't set an alarm." });
     expect((await room('cleared')).alarm).toBe(alarm);
     expect(closed).toEqual({});
-    socket!.close(1000);
   });
 
   it('counts a computer that reconnects while its last connection is closing for its whole time', async () => {
-    const workshop = await platform.getWorker('workshop');
-    // How long the counter holds each room's places, the latest first.
-    const latest = async () => {
-      const url = 'https://workshop.void.app/room-control?counter=front-door';
-      const stored = JSON.stringify(await (await workshop.fetch(url)).json());
-      return Math.max(...[...stored.matchAll(/"until":(\d+)/g)].map(([, until]) => Number(until)));
-    };
+    // How long the counter holds the room's place.
+    const latest = async () => Math.max(...(await places()).map(({ until }) => until));
     const first = await connect('slow-to-close');
     const before = await latest();
     await sleep(300);
@@ -570,8 +605,6 @@ describe('what ends a connection', () => {
     const again = await connect('slow-to-close');
     expect(again.response.status).toBe(101);
     expect(await latest()).toBeGreaterThanOrEqual(before + 300);
-    again.socket!.close(1000);
-    await sleep(900);
   });
 
   it('leaves out of the room a connection it has just closed', async () => {
@@ -579,7 +612,6 @@ describe('what ends a connection', () => {
     const { socket, messages } = await connect('listed');
     socket!.send('"close the other"');
     await expect.poll(() => messages).toEqual([{ closed: 1, left: 1, found: 0 }]);
-    socket!.close(1000);
   });
 
   it('leaves the newer connection open when an older one in the room is up', async () => {
@@ -590,7 +622,6 @@ describe('what ends a connection', () => {
     expect(newer.closed).toEqual({});
     newer.socket!.send('1');
     await expect.poll(() => newer.messages).toEqual([{ echo: 1 }]);
-    newer.socket!.close(1000);
   });
 
   it('keeps the connection and who is calling through hibernation', async () => {
@@ -600,7 +631,6 @@ describe('what ends a connection', () => {
     socket!.send('1');
     await expect.poll(() => messages).toEqual([{ echo: 1 }]);
     expect(await hookRuns()).toMatchObject([{ hook: 'onMessage', caller: { app: 'front-door' } }]);
-    socket!.close(1000);
   });
 
   it('closes it before the next message is read once the app is no longer allowed', async () => {
@@ -619,7 +649,6 @@ describe('what ends a connection', () => {
     // The app is allowed again.
     const again = await connect('delisted');
     expect(again.response.status).toBe(101);
-    again.socket!.close(1000);
   });
 
   it('allows 1,000 open connections, answers the next with 429, and takes one again after a close', async () => {
@@ -639,13 +668,11 @@ describe('what ends a connection', () => {
     expect(refused.response.headers.get('Retry-After')).toBe('60');
     // An onClose that throws gives its place back too.
     first.socket!.close(1000);
-    await expect.poll(() => connections('fleet-0')).toBe(0);
-    await sleep(200);
+    await expect.poll(placesTaken).toBe(999);
     const throwing = await connect('throws-on-close');
     expect(throwing.response.status).toBe(101);
     throwing.socket!.close(1000);
-    await expect.poll(() => connections('throws-on-close')).toBe(0);
-    await sleep(200);
+    await expect.poll(placesTaken).toBe(999);
     // One place comes free, and two computers want it. The one that was refused costs nobody theirs.
     const race = await Promise.all([connect('fleet-a'), connect('fleet-b')]);
     expect(new Set(race.map(({ response }) => response.status))).toEqual(new Set([101, 429]));
@@ -660,19 +687,12 @@ describe('what ends a connection', () => {
     );
     expect(restarted.map(({ response }) => response.status)).toEqual([101, 101, 101, 101, 101]);
     expect((await connect('fleet-one-more')).response.status).toBe(429);
-    others.splice(0, 5);
-    for (const { socket } of [...race, ...restarted]) {
-      socket?.close(1000);
-    }
-    for (const { socket } of others) {
-      socket!.close(1000);
-    }
   }, 120_000);
 });
 
 describe('what the outside client and the platform change', () => {
   it('names front-door as the caller whatever the outside client claims', async () => {
-    const { response, socket } = await tryPath('/computers/forged', '&pass=1', {
+    const { response } = await tryPath('/computers/forged', '&pass=1', {
       [VoidHeader.CallerApp.name]: 'other',
       [VoidHeader.CallerTarget.name]: projectId('workshop'),
       [VoidHeader.CallerEmail.name]: 'boss@company.test',
@@ -683,7 +703,6 @@ describe('what the outside client and the platform change', () => {
       { hook: 'onBeforeConnect', caller: { app: 'front-door' }, person: null, user: null },
       { hook: 'onConnect', caller: { app: 'front-door' }, person: null, user: null },
     ]);
-    socket!.close(1000);
   });
 
   it.each([
@@ -718,7 +737,6 @@ describe('what the outside client and the platform change', () => {
         await expect.poll(() => messages).toEqual([{ echo: 1 }]);
       } finally {
         await putRouting(slug);
-        socket!.close(1000);
       }
     },
   );
@@ -756,6 +774,5 @@ describe('when opening goes wrong', () => {
     socket!.send('1');
     await expect.poll(() => messages).toEqual([{ echo: 1 }]);
     expect(closed).toEqual({});
-    socket!.close(1000);
   });
 });
