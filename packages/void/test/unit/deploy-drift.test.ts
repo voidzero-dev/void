@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vite-plus/test';
@@ -271,6 +271,24 @@ describe('hasDeploySchemaDrift', { timeout: driftTestTimeout }, () => {
       'Schema drift detected between your Drizzle schema and src/db/migrations/.',
     );
   });
+
+  // Windows has no permission bits, and root can read every file.
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'cleans up when the migrations cannot be copied',
+    async () => {
+      const root = await createTempApp();
+      await writeSqliteSchema(root);
+      await generateMigrations(root);
+      const unreadable = join(root, 'db', 'migrations', 'unreadable.sql');
+      await writeFile(unreadable, 'select 1;');
+      await chmod(unreadable, 0o000);
+
+      expect(() => hasDeploySchemaDrift(root, 'sqlite')).toThrow(
+        'Failed to check Drizzle schema drift during deploy.',
+      );
+      expect(await pathExists(join(root, '.void', 'deploy-drift-check'))).toBe(false);
+    },
+  );
 
   it('throws when drizzle-kit cannot evaluate the schema', async () => {
     const root = await createTempApp();

@@ -42,9 +42,9 @@ export function hasDeploySchemaDrift(root: string, dialect: DatabaseDialect): bo
     return false;
   }
 
-  const driftRoot = mkDeployDriftCheckRoot(root);
-
+  let driftRoot: string | undefined;
   try {
+    driftRoot = mkDeployDriftCheckRoot(root);
     // drizzle-kit runs in the app, like `void db generate`, and writes only to its `out` folder.
     // That is a copy, so the app's migrations stay untouched.
     const migrationsDir = join(driftRoot, 'migrations');
@@ -71,7 +71,9 @@ export function hasDeploySchemaDrift(root: string, dialect: DatabaseDialect): bo
   } catch (error) {
     throw new Error(formatDeploySchemaDriftCheckError(error), { cause: error });
   } finally {
-    rmSync(driftRoot, { recursive: true, force: true });
+    if (driftRoot !== undefined) {
+      rmSync(driftRoot, { recursive: true, force: true });
+    }
     cleanupDeployDriftCheckRoot(root);
   }
 }
