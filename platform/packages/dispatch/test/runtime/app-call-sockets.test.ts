@@ -752,6 +752,168 @@ describe('connections that open at the same time in one room', () => {
   });
 });
 
+/**
+ * One room under several builds of workshop, as when a deploy or a rollback replaces its code. The
+ * Worker below runs the real builds and picks the one that is live.
+ */
+describe('when a deploy changes who a WebSocket file takes', () => {
+  const BUILDS = {
+    people: '',
+    door: "export const allowApps = ['front-door'];",
+    other: "export const allowApps = ['other'];",
+  };
+  type Build = keyof typeof BUILDS;
+  const ROOMS = { ComputersComputerWs: 'computers/7', SensorsSensorWs: 'sensors/7' };
+  let app: LocalPlatform;
+
+  beforeAll(async () => {
+    const names = Object.keys(BUILDS) as Array<Build>;
+    const built = await Promise.all(
+      names.map((name) => buildApp('workshop', `versions/${name}`, BUILDS[name])),
+    );
+    const contents = `import { DurableObject } from 'cloudflare:workers';
+${names.map((name, index) => `import * as ${name} from './${name}/${built[index].manifest.workerMain ?? 'index.js'}';`).join('\n')}
+const builds = { ${names.join(', ')} };
+const live = { worker: 'people', room: 'people' };
+const room = (name) => class extends DurableObject {
+  constructor(state, env) { super(state, env); return new builds[live.room][name](state, env); }
+};
+${Object.keys(ROOMS)
+  .map((name) => `export const ${name} = room('${name}');`)
+  .join('\n')}
+export default {
+  fetch(request, env, ctx) {
+    const url = new URL(request.url);
+    if (url.pathname === '/live') {
+      Object.assign(live, Object.fromEntries(url.searchParams));
+      return new Response();
+    }
+    return new builds[live.worker].default(ctx, env).fetch(request);
+  },
+};`;
+    const { manifest } = built[0];
+    app = await startPlatform([
+      {
+        name: 'workshop',
+        modulesRoot: join(workDir, 'deployed/versions'),
+        modules: [
+          { type: 'ESModule', path: join(workDir, 'deployed/versions/index.js'), contents },
+          ...names.flatMap((name, index) => tenantModules(`versions/${name}`, built[index])),
+        ],
+        compatibilityDate: manifest.compatibilityDate,
+        compatibilityFlags: manifest.compatibilityFlags,
+        durableObjects: Object.fromEntries(
+          Object.keys(ROOMS).map((className) => [className, { className, useSQLite: true }]),
+        ),
+        bindings: {
+          __PROJECT_ID: projectId('workshop'),
+          __VOID_PROXY_TOKEN: 'versions',
+          __VOID_ACCESS_IDENTITY: '2',
+        },
+      },
+    ]);
+  }, 300_000);
+
+  afterAll(() => app?.dispose());
+
+  const get = (path: string, headers: Record<string, string> = {}) =>
+    app.dispatchFetch(`https://workshop.void.app${path}`, { headers });
+  /** The Worker and the room run `build` from here on, and the room has woken up in it. */
+  const deploy = async (build: Build, className: keyof typeof ROOMS) => {
+    await get(`/live?worker=${build}&room=${build}`);
+    await sleepRoom(app, className, ROOMS[className].replace('s/', '='));
+  };
+  /** Opens one as `caller`, whose call dispatch would deliver like this, or as a person. */
+  const join7 = (className: keyof typeof ROOMS, caller?: string) =>
+    open(
+      `https://workshop.void.app/${ROOMS[className]}`,
+      caller === undefined
+        ? {}
+        : {
+            [VoidHeader.CallerTarget.name]: projectId('workshop'),
+            [VoidHeader.CallerApp.name]: caller,
+            [VoidHeader.CallerDepth.name]: '1',
+          },
+      app,
+    );
+  const hooks = async () =>
+    (await (await get('/log')).json<Array<HookRun>>()).map(({ hook, caller }) => [
+      hook,
+      caller?.app ?? null,
+    ]);
+  const NOT_ALLOWED = { code: 1008, reason: 'not allowed' };
+
+  describe.each(Object.keys(ROOMS) as Array<keyof typeof ROOMS>)('%s', (className) => {
+    it.each([
+      ['a person, when the file gets allowApps', 'people', undefined, 'door'],
+      ['an app, when allowApps is removed', 'door', 'front-door', 'people'],
+      ['an app, when allowApps names another', 'door', 'front-door', 'other'],
+    ] as const)(
+      'closes %s, before their next messages are read',
+      async (_who, before, caller, after) => {
+        await deploy(before, className);
+        const { response, socket, messages, closed } = await join7(className, caller);
+        expect(response.status).toBe(101);
+        socket!.send('1');
+        await expect.poll(() => messages).toEqual([{ echo: 1 }]);
+        await deploy(after, className);
+        await hooks();
+        for (const message of ['2', '3', '4']) {
+          socket!.send(message);
+        }
+        await expect.poll(() => closed).toEqual(NOT_ALLOWED);
+        expect(messages).toEqual([{ echo: 1 }]);
+        await expect.poll(hooks).toEqual([['onClose', caller ?? null]]);
+      },
+    );
+
+    it('takes who the live code allows through a deploy, a rollback and a redeploy', async () => {
+      const kept: Array<Awaited<ReturnType<typeof open>>> = [];
+      for (const [build, allowed, refused] of [
+        ['people', undefined, 'front-door'],
+        ['door', 'front-door', undefined],
+        ['people', undefined, 'front-door'],
+        ['door', 'front-door', 'other'],
+        ['other', 'other', 'front-door'],
+      ] as const) {
+        await deploy(build, className);
+        // Its message wakes the room, and nothing it sends is read.
+        kept.at(-1)?.socket!.send('1');
+        await expect.poll(() => kept.at(-1)?.closed ?? NOT_ALLOWED).toEqual(NOT_ALLOWED);
+        expect(kept.at(-1)?.messages ?? []).toEqual([]);
+        expect((await join7(className, refused)).response.status).toBe(403);
+        const next = await join7(className, allowed);
+        expect(next.response.status).toBe(101);
+        kept.push(next);
+      }
+    });
+
+    // For about a minute, the Worker of one version can reach a room that runs the other.
+    it.each([
+      ['a person from a Worker without allowApps', 'people', 'door', undefined],
+      ['an app from a Worker that still lists it', 'door', 'other', 'front-door'],
+      ['an app from a Worker with allowApps', 'door', 'people', 'front-door'],
+    ] as const)('refuses %s, by the room itself', async (_who, worker, room, caller) => {
+      await deploy(room, className);
+      await get(`/live?worker=${worker}&room=${room}`);
+      expect((await join7(className, caller)).response.status).toBe(403);
+    });
+  });
+
+  it('sends a person no broadcast from a room that just woke as app-only, and counts them out', async () => {
+    await deploy('people', 'ComputersComputerWs');
+    const { socket, messages } = await join7('ComputersComputerWs');
+    await deploy('door', 'ComputersComputerWs');
+    await hooks();
+    const woke = await get('/run?computer=7&job=secret');
+    expect(await woke.json()).toEqual({ connections: 0 });
+    socket!.send('1');
+    await sleep(300);
+    expect(messages).toEqual([]);
+    expect((await hooks()).map(([hook]) => hook)).not.toContain('onMessage');
+  });
+});
+
 describe('what the outside client and the platform change', () => {
   it('names front-door as the caller whatever the outside client claims', async () => {
     const { response } = await tryPath('/computers/forged', '&pass=1', {

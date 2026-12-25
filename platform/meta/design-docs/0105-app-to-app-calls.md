@@ -701,11 +701,14 @@ runtime joins the two sockets, so neither the caller nor dispatch runs code whil
   caller with the connection, so `getCaller()` and the depth count hold in every hook, also after
   hibernation.
 - **What ends one.** The room closes it 45 to 60 minutes after it opened, from its Durable Object
-  alarm. On every wake it closes the ones the running code's `callers` and `allowApps` no longer
-  grant, before the event reaches the app. The timer catches what that can't: a caller that was
-  suspended or deleted.
+  alarm. On every wake it closes the ones the running code wouldn't open, before the event reaches the
+  app: an app that `callers` or `allowApps` no longer grants, and people from before the file had
+  `allowApps`. The room asks the same of each new connection, since a Worker from before a deploy can
+  reach a room from after it. The timer catches what that can't: a caller that was suspended or
+  deleted.
 - **1,000 per calling app and route.** An instance of the room's own class counts them, with one
-  total per room, so clients that reconnect after a restart replace their own. All totals are one
+  total per room, so clients that reconnect after a restart replace their own. A connection has its
+  place from before its hooks run, and one place through all of them. All totals are one
   stored value, and each carries a rising number, so one that arrives late is ignored. `void/live`'s
   counter doesn't fit: it keeps a row per connection, reads them all when it wakes, and asks each
   connection's own object whether it's still there.

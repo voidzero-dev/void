@@ -377,19 +377,22 @@ Everything else is what `front-door` says: the path, so `ctx.params.computer` to
 
 ### What Ends a Connection
 
-| When                                                   | What happens                                                                                                                                                                                                                     |
-| ------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| It has been open for 45 to 60 minutes                  | `workshop` closes it with `1012`. The computer reconnects, and every check runs again.                                                                                                                                           |
-| `workshop` deploys or rolls back                       | A quiet connection stays open. A busy one drops within about 5 minutes.                                                                                                                                                          |
-| `workshop` removes `front-door` and deploys            | New connections are refused within about a minute. An open one closes with `1008` before its next message is read, and within 5 minutes if it's busy. A quiet one that nobody uses closes within the hour. `onClose` still runs. |
-| Either project is suspended or `front-door` is deleted | New connections are refused. Open ones stay until their time is up.                                                                                                                                                              |
-| The computer goes away                                 | `onClose` runs. If it left while connecting, the half-open side is closed too.                                                                                                                                                   |
+| When                                                   | What happens                                                                                                                                                                                                                                               |
+| ------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| It has been open for 45 to 60 minutes                  | `workshop` closes it with `1012`. The computer reconnects, and every check runs again.                                                                                                                                                                     |
+| `workshop` deploys or rolls back                       | A quiet connection stays open. A busy one drops within about 5 minutes.                                                                                                                                                                                    |
+| `workshop` removes `front-door` and deploys            | New connections are refused within about a minute. An open one closes with `1008` before its next message is read, and within 5 minutes if it's busy. A quiet one that nobody uses closes within the hour. `onClose` still runs.                           |
+| `workshop` adds `allowApps` to a file people use       | New people get a `403` within about a minute. Someone already connected is closed with `1008` when the room next wakes, before it reads or sends them anything, and within 5 minutes if it's busy. `onClose` still runs, and `getCaller()` returns `null`. |
+| Either project is suspended or `front-door` is deleted | New connections are refused. Open ones stay until their time is up.                                                                                                                                                                                        |
+| The computer goes away                                 | `onClose` runs. If it left while connecting, the half-open side is closed too.                                                                                                                                                                             |
 
 Have the client send `void:ping` every 30 seconds and reconnect when no `void:pong` comes back. That finds a dead connection, and doesn't wake the room.
 
 ::: warning Rolling back to an older build
 A `workshop` built with a Void version from before WebSocket calls doesn't know these connections came from an app. It treats an open one as an anonymous visitor's, and never closes it on time. Suspending `front-door` doesn't close them either. Before you roll back that far, remove `front-door` from `callers`, deploy, and wait an hour.
 :::
+
+When people already use a file, give the apps a new one instead of adding `allowApps` to it. [`connect()`](./websockets.md#reconnecting) in a page that's still open keeps trying to come back, and gets a `403` each time.
 
 ### Limits and Cost
 

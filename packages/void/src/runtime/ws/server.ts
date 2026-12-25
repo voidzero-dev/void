@@ -113,11 +113,37 @@ const APP_SOCKET_COUNTER = '__void:app-sockets:';
 /** What it keeps, as one value: that is read and written for every connection. */
 type AppSocketRooms = Record<string, { count: number; at: number; until: number }>;
 
-/** Whether this code still lets the app that opened a connection use the route. */
-function isAppGranted(route: WebSocketRouteMeta, app: CallingApp | undefined): boolean {
-  return Object.entries(route.apps ?? {}).some(
-    ([name, project]) => name === app?.name && project === app.project,
-  );
+/**
+ * Whether `route` takes a WebSocket from `app`, or from a person without one. With `allowApps` it
+ * takes the listed apps and nobody else: people could otherwise pose as one of them. Without it, no
+ * app may open one. Asked for each new connection, and for each open one when its room wakes.
+ */
+function admits(route: WebSocketRouteMeta, app: CallingApp | undefined): boolean {
+  return route.apps
+    ? Object.entries(route.apps).some(
+        ([name, project]) => name === app?.name && project === app.project,
+      )
+    : !app;
+}
+
+/** The answer to a request `route` doesn't take. A file with `allowApps` takes only WebSockets. */
+function refuse(
+  request: Request,
+  route: WebSocketRouteMeta,
+  app: CallingApp | undefined,
+): Response | undefined {
+  const taken = isWebSocketUpgrade(request) ? admits(route, app) : !route.apps;
+  return taken
+    ? undefined
+    : new Response('Only an app that allowApps lists can open this WebSocket.', { status: 403 });
+}
+
+/**
+ * Whether a closing connection counts as gone. It does where Void itself ends connections, so the
+ * app sees none that Void has just closed, nor the messages they still had on the way.
+ */
+function hasLeft(route: WebSocketRouteMeta, webSocket: WebSocket): boolean {
+  return webSocket.readyState !== 1 && Boolean(route.apps ?? getStoredConnection(webSocket).app);
 }
 
 /** The raw params of `pathname`, or `null` when it doesn't match `pattern`. */
@@ -342,13 +368,11 @@ function createConnection<ServerEvent>(
 }
 
 function createRoomController<ServerEvent>(
+  route: WebSocketRouteMeta,
   state: DurableObjectState,
   serverSchema: StandardSchemaV1,
 ): RoomController<ServerEvent> {
-  const connectedSockets = () =>
-    state
-      .getWebSockets()
-      .filter((socket) => socket.readyState === 1 || !getStoredConnection(socket).app);
+  const connectedSockets = () => state.getWebSockets().filter((socket) => !hasLeft(route, socket));
   return {
     async broadcast(event, excludeIds = []) {
       const payload = await serializeServerEvent(serverSchema, event);
@@ -375,6 +399,7 @@ function createRoomController<ServerEvent>(
 
 function createHookContext(
   definition: AnyWebSocketDefinition,
+  route: WebSocketRouteMeta,
   state: DurableObjectState,
   env: Record<string, unknown>,
   request: Request,
@@ -392,7 +417,7 @@ function createHookContext(
   };
   const connection = createConnection<unknown>(webSocket, serverSchema);
   return definition.__kind === 'room'
-    ? { ...base, room: createRoomController<unknown>(state, serverSchema), connection }
+    ? { ...base, room: createRoomController<unknown>(route, state, serverSchema), connection }
     : { ...base, socket: connection };
 }
 
@@ -450,24 +475,22 @@ export function createWebSocketDurableObject(
       if (route.apps) {
         this.#keepAlarm(state.storage);
       }
-      // Before the event that woke the room reaches the app: a deploy may have removed the caller.
+      // Before the event that woke the room reaches the app: a deploy may have changed `allowApps`.
       this.#closeEndedAppSockets();
     }
 
-    /** The open connections that other apps hold here. */
-    #appSockets(): Array<WebSocket> {
-      return this.state.getWebSockets(APP_SOCKET_TAG).filter((socket) => socket.readyState === 1);
-    }
-
     /**
-     * Closes the connections whose app this code no longer lets in, or whose time is up. Returns
-     * when the next one's is.
+     * Closes the connections this code wouldn't take, or whose time is up. Returns when the next
+     * one's is. With `allowApps`, that includes people from before the file had it.
      */
     #closeEndedAppSockets(): number {
       let next = Number.POSITIVE_INFINITY;
-      for (const socket of this.#appSockets()) {
+      for (const socket of this.state.getWebSockets(route.apps ? undefined : APP_SOCKET_TAG)) {
         const { app } = getStoredConnection(socket);
-        if (!isAppGranted(route, app)) {
+        if (socket.readyState !== 1) {
+          continue;
+        }
+        if (!admits(route, app)) {
           socket.close(1008, 'not allowed');
         } else if (app && app.closeAt > Date.now()) {
           next = Math.min(next, app.closeAt);
@@ -570,7 +593,7 @@ export function createWebSocketDurableObject(
             params: request.params,
             env: this.env as CloudEnv['Bindings'],
             storage: this.state.storage,
-            room: createRoomController<unknown>(this.state, definition.messages.server),
+            room: createRoomController<unknown>(route, this.state, definition.messages.server),
           };
           const handler = action as (
             context: RoomActionContext,
@@ -587,7 +610,7 @@ export function createWebSocketDurableObject(
       webSocket: WebSocket,
       stored: StoredConnection,
     ): RoomContext | SocketContext {
-      return createHookContext(definition, this.state, this.env, request, webSocket, stored);
+      return createHookContext(definition, route, this.state, this.env, request, webSocket, stored);
     }
 
     async #handleFetch(request: Request): Promise<Response> {
@@ -607,6 +630,11 @@ export function createWebSocketDurableObject(
           }
         : undefined;
       request = withForwardedHeaders(request, undefined, null);
+      // The Worker asked this too, but one from before a deploy can reach a room from after it.
+      const refusal = refuse(request, route, app);
+      if (refusal) {
+        return refusal;
+      }
       if (forwarded) {
         requestSessionCookies.set(request, forwarded);
       }
@@ -724,8 +752,7 @@ export function createWebSocketDurableObject(
       message: string | ArrayBuffer | ArrayBufferView,
     ): Promise<void> {
       const stored = getStoredConnection(webSocket);
-      if (stored.app && webSocket.readyState !== 1) {
-        // Waking up just closed it, so the app never sees the message that woke it.
+      if (hasLeft(route, webSocket)) {
         return;
       }
       let parsed: unknown;
@@ -841,14 +868,10 @@ export async function forwardWebSocketRequest(
   const app = call
     ? { name: call.app, project: route.apps?.[call.app] ?? '', depth: call.depth }
     : undefined;
-  // A route with `allowApps` takes a WebSocket from the apps it lists, and nothing else from anyone:
-  // people could otherwise pose as one of them. Without it, no app may open one, wherever a rewrite
-  // took the call after the route gate checked it.
-  const upgrade = isWebSocketUpgrade(request);
-  if (route.apps ? !upgrade || !isAppGranted(route, app) : app && upgrade) {
-    return new Response('Only an app that allowApps lists can open this WebSocket.', {
-      status: 403,
-    });
+  // Here too, as a rewrite can take a call anywhere after the route gate checked it.
+  const refusal = refuse(request, route, app);
+  if (refusal) {
+    return refusal;
   }
   const stub = getStub(env, route, params);
   if (!stub) {
