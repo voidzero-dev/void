@@ -361,6 +361,56 @@ describe('hashed assets of another recent deployment', () => {
     expect(workerFetch).toHaveBeenCalledTimes(3);
   });
 
+  it.each<Record<string, string>>([{}, { Cookie: 'session=1' }])(
+    'recovers a Worker-first miss when the edge cache fails, for %j',
+    async (headers) => {
+      const { env } = createEnv({
+        routing: {
+          ...workerRouting('new'),
+          type: 'void',
+          assetConfig: { run_worker_first: ['/**'] },
+        },
+        workerResponse: () =>
+          new Response('missing', { status: 404, headers: { 'X-Void-Asset-Miss': '1' } }),
+      });
+      vi.spyOn(caches.default, 'match').mockRejectedValue(new Error('cache unavailable'));
+      expect(await (await get(env, OLD_ASSET, headers)).text()).toBe('old asset');
+    },
+  );
+
+  it.each<Record<string, string>>([{}, { Cookie: 'session=1' }])(
+    'never lets a browser keep a miss, but leaves the app its own 404, for %j',
+    async (headers) => {
+      const headerRules = [
+        {
+          pattern: '/assets/*',
+          headers: [['Cache-Control', 'public, max-age=31536000, immutable']],
+        },
+      ];
+      let marker: Record<string, string> = { 'X-Void-Asset-Miss': '1' };
+      const { env } = createEnv({
+        routing: {
+          ...workerRouting('new'),
+          type: 'void',
+          assetConfig: { run_worker_first: ['/**'] },
+          headerRules,
+        },
+        workerResponse: () => new Response('missing', { status: 404, headers: marker }),
+      });
+      const fixed = createEnv({ routing: { ...staticRouting('new'), headerRules } });
+      for (const missing of [env, fixed.env]) {
+        const response = await get(missing, '/assets/gone-abc123.js', headers);
+        expect(response.status).toBe(404);
+        expect(response.headers.get('Cache-Control')).toBe('no-store');
+      }
+      // A route in the folder answered this one.
+      marker = {};
+      const answered = await get(env, '/assets/gone-abc123.js', headers);
+      expect(answered.status).toBe(404);
+      expect(answered.headers.get('Cache-Control')).toContain('immutable');
+    },
+  );
+
   it('recovers a credentialed request', async () => {
     const worker = createEnv({ routing: workerRouting('new') });
     const fromWorker = await get(worker.env, OLD_ASSET, { Cookie: 'session=1' });

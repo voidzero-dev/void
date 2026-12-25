@@ -415,28 +415,14 @@ describe('what the app used to do for a file that now skips it', () => {
     },
   );
 
-  it('never lets a browser keep a miss in the hashed folder, but leaves the app its own 404', async () => {
-    const path = '/assets/gone-abc123.js';
+  it('never lets a browser keep a miss in the hashed folder', async () => {
     const excluded = createProject(documentedRule);
-    const workerFirst = createProject({
-      ...documentedRule,
-      assetConfig: { run_worker_first: ['/**'] },
-    });
     for (const visitor of [{}, SIGNED_IN] as Array<Record<string, string>>) {
       for (const method of ['GET', 'HEAD']) {
-        const response = await excluded.get(path, visitor, undefined, method);
+        const response = await excluded.get('/assets/gone-abc123.js', visitor, undefined, method);
         expect(response.status).toBe(404);
         expect(response.headers.get('Cache-Control')).toBe('no-store');
       }
-      workerFirst.workerFetch.mockResolvedValueOnce(
-        new Response('missing', { status: 404, headers: { 'X-Void-Asset-Miss': '1' } }),
-      );
-      const missed = await workerFirst.get(path, visitor);
-      expect(missed.headers.get('Cache-Control')).toBe('no-store');
-      // A route in the folder answered this one.
-      const answered = await workerFirst.get(path, visitor);
-      expect(answered.status).toBe(404);
-      expect(answered.headers.get('Cache-Control')).toContain('immutable');
     }
   });
 });
