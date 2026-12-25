@@ -575,18 +575,11 @@ describe('what ends a connection', () => {
   });
 
   it('leaves out of the room a connection it has just closed', async () => {
-    const both = [await connect('listed'), await connect('listed')];
-    // One of them hasn't answered the close yet.
-    await room('listed', { end: '' });
-    for (const { socket } of both) {
-      socket!.send('"send to all"');
-    }
-    await expect
-      .poll(() => both.flatMap(({ messages }) => messages))
-      .toEqual([{ all: true }, { sent: 1 }]);
-    for (const { socket } of both) {
-      socket!.close(1000);
-    }
+    await connect('listed');
+    const { socket, messages } = await connect('listed');
+    socket!.send('"close the other"');
+    await expect.poll(() => messages).toEqual([{ closed: 1, left: 1, found: 0 }]);
+    socket!.close(1000);
   });
 
   it('leaves the newer connection open when an older one in the room is up', async () => {

@@ -13,7 +13,6 @@ type RoomInstance = {
 };
 type RoomSocket = {
   readyState: number;
-  close(code: number, reason: string): void;
   serializeAttachment(value: Attachment): void;
   deserializeAttachment(): Attachment;
 };
@@ -45,12 +44,6 @@ function reachIntoRooms(): void {
         const stored = socket.deserializeAttachment();
         const app = { ...stored.app, ...(JSON.parse(change) as object) };
         socket.serializeAttachment({ ...stored, app });
-      }
-    }
-    if (url.searchParams.has('end')) {
-      // Closes the ones whose time is up, as a wake or the alarm would, in the middle of an event.
-      for (const socket of sockets.slice(0, 1)) {
-        socket.close(1012, 'reconnect');
       }
     }
     if (url.searchParams.has('alarm')) {

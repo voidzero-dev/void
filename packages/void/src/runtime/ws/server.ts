@@ -345,6 +345,10 @@ function createRoomController<ServerEvent>(
   state: DurableObjectState,
   serverSchema: StandardSchemaV1,
 ): RoomController<ServerEvent> {
+  const connectedSockets = () =>
+    state
+      .getWebSockets()
+      .filter((socket) => socket.readyState === 1 || !getStoredConnection(socket).app);
   return {
     async broadcast(event, excludeIds = []) {
       const payload = await serializeServerEvent(serverSchema, event);
@@ -358,13 +362,12 @@ function createRoomController<ServerEvent>(
       }
     },
     getConnections() {
-      return state
-        .getWebSockets()
-        .filter((socket) => socket.readyState === 1 || !getStoredConnection(socket).app)
-        .map((socket) => createConnection<ServerEvent>(socket, serverSchema));
+      return connectedSockets().map((socket) =>
+        createConnection<ServerEvent>(socket, serverSchema),
+      );
     },
     getConnection(id) {
-      const socket = state.getWebSockets().find((item) => getStoredConnection(item).id === id);
+      const socket = connectedSockets().find((item) => getStoredConnection(item).id === id);
       return socket ? createConnection<ServerEvent>(socket, serverSchema) : undefined;
     },
   };

@@ -41,13 +41,14 @@ export default defineRoom({
       };
       await storage.transaction((txn) => txn.deleteAlarm());
     }
-    if (message === 'send to all') {
-      let sent = 0;
-      for (const connection of ctx.room.getConnections()) {
-        await connection.send({ all: true });
-        sent += 1;
+    if (message === 'close the other') {
+      const others = [...ctx.room.getConnections()].filter(({ id }) => id !== ctx.connection.id);
+      for (const other of others) {
+        other.close(4000, 'replaced');
       }
-      await ctx.connection.send({ sent });
+      const left = [...ctx.room.getConnections()].length;
+      const found = others.filter(({ id }) => ctx.room.getConnection(id)).length;
+      await ctx.connection.send({ closed: others.length, left, found });
       return;
     }
     if (message === 'clear') {
