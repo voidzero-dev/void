@@ -1,4 +1,4 @@
-import { retry } from '@void/deploy-core/async';
+import { retry, within } from '@void/deploy-core/async';
 import { and, desc, eq, gt, ne, or, sql as drizzleSql } from 'drizzle-orm';
 import { publishAppCallRouting } from '../app-calls.ts';
 import { DEFAULT_DISPATCH_NAMESPACE } from '../constants.ts';
@@ -148,46 +148,57 @@ export async function commitCutoverLive(
 }
 
 const RECENT_ASSETS_RETRY_MS = 1200;
+const RECENT_ASSETS_DEADLINE_MS = 2000;
 
 /**
  * The only writer of a project's recent asset deployments. Call it under the project lock. A cutover
  * may end only its own `pending` entry, since a newer one can already have replaced it, so `change`
  * gets the record with `deploymentId` no longer pending and anyone else's entry kept, and whether it was.
+ * It returns null to write nothing.
  *
  * It tries twice. R2 allows one write a second to a key, and a small deploy can commit sooner than
- * that after its announcement. If the record can't be read by then, `change` gets null, and returns
- * null unless it can do without. A commit writes its list anyway, which then drops the `pending` entry
- * of a newer cutover too. Failures are logged, and an entry one leaves behind lapses.
+ * that after its announcement.
+ *
+ * The record only helps, so a deploy never waits long for it or fails with it: everything here shares
+ * one deadline, well inside the 10 seconds a transaction may sit idle. R2 calls can't be aborted, so a
+ * write that was given up on can land after the lock is gone. It is conditional on the version it
+ * read, so it can't replace a newer record. Failures are logged, and an entry one leaves behind lapses.
  */
 async function updateRecentAssets(
   env: Pick<ApiEnv['Bindings'], 'STATIC_ASSETS_R2'>,
   projectId: string,
   deploymentId: string,
-  change: (
-    recent: RecentAssetDeployments | null,
-    wasPending: boolean,
-  ) => RecentAssetDeployments | null,
+  change: (recent: RecentAssetDeployments, wasPending: boolean) => RecentAssetDeployments | null,
 ): Promise<void> {
   const key = recentAssetDeploymentsKey(projectId);
-  const read = async () => {
+  const update = async (signal: AbortSignal) => {
     const stored = await env.STATIC_ASSETS_R2.get(key);
-    return readRecentAssetDeployments(stored && (await stored.text()));
-  };
-  const giveUpReading = (error: unknown) => {
-    logRecentAssetsFailure(projectId, deploymentId, error);
-    return null;
+    const recent = readRecentAssetDeployments(stored && (await stored.text()));
+    const wasPending = recent.pending === deploymentId;
+    const next = change(wasPending ? { deployments: recent.deployments } : recent, wasPending);
+    if (!next) {
+      return;
+    }
+    signal.throwIfAborted();
+    const written = await env.STATIC_ASSETS_R2.put(key, JSON.stringify(next), {
+      onlyIf: stored ? { etagMatches: stored.etag } : { etagDoesNotMatch: '*' },
+    });
+    if (!written) {
+      throw new Error('The recent asset deployments changed while they were updated');
+    }
   };
   try {
-    await retry(
-      async (attempt) => {
-        const recent = await (attempt === 0 ? read() : read().catch(giveUpReading));
-        const wasPending = recent?.pending === deploymentId;
-        const next = change(wasPending ? { deployments: recent.deployments } : recent, wasPending);
-        if (next) {
-          await env.STATIC_ASSETS_R2.put(key, JSON.stringify(next));
-        }
+    await within(
+      {
+        ms: RECENT_ASSETS_DEADLINE_MS,
+        reason: () => new Error('Updating the recent asset deployments timed out'),
       },
-      { delays: [RECENT_ASSETS_RETRY_MS], retryOn: () => true },
+      (signal) =>
+        retry(() => update(signal), {
+          delays: [RECENT_ASSETS_RETRY_MS],
+          retryOn: () => true,
+          signal,
+        }),
     );
   } catch (error) {
     logRecentAssetsFailure(projectId, deploymentId, error);
@@ -212,8 +223,9 @@ function logRecentAssetsFailure(projectId: string, deploymentId: string, error: 
  * The deployment going live becomes `pending` until its commit is published. The live one is usually
  * listed already, but not on the first deploy after a platform upgrade or after a failed write.
  *
- * Call this under the project lock, before the first routing write. Whatever puts routing back must
- * call `withdrawAssetCutover`.
+ * Call this under the project lock, before the first routing write and once the deployment's asset index
+ * exists: a request that looks for a missing index makes KV report it missing for a minute. Whatever
+ * puts routing back must call `withdrawAssetCutover`.
  */
 export async function announceAssetCutover(
   tx: Db,
@@ -233,20 +245,14 @@ export async function announceAssetCutover(
   if (!live) {
     return;
   }
-  await updateRecentAssets(
-    env,
-    projectId,
-    deploymentId,
-    (recent) =>
-      recent && {
-        deployments:
-          live.hasAssets && !recent.deployments.includes(live.id)
-            ? [live.id, ...recent.deployments].slice(0, RECENT_ASSET_DEPLOYMENT_LIMIT)
-            : recent.deployments,
-        pending: deploymentId,
-        pendingUntil: Date.now() + PENDING_ASSET_DEPLOYMENT_MS,
-      },
-  );
+  await updateRecentAssets(env, projectId, deploymentId, (recent) => ({
+    deployments:
+      live.hasAssets && !recent.deployments.includes(live.id)
+        ? [live.id, ...recent.deployments].slice(0, RECENT_ASSET_DEPLOYMENT_LIMIT)
+        : recent.deployments,
+    pending: deploymentId,
+    pendingUntil: Date.now() + PENDING_ASSET_DEPLOYMENT_MS,
+  }));
 }
 
 /**

@@ -954,22 +954,45 @@ describe('POST /projects/:id/deploy', () => {
   );
 
   /** A project with asset history, and what deploys, rolls back and reads that history. */
-  async function createDeployedProject(slug: string) {
+  async function createDeployedProject(slug: string, backend: 'static' | 'worker' = 'static') {
     const user = await createTestUser(env.db, slug, 'github', undefined, 'solo');
     const project = await createTestProject(env.db, user.id, slug);
     mockCfApi();
     return {
       project,
-      deploy: async (version: string) => {
+      deploy: async (version: string, files: Record<string, string> = {}) => {
+        const assets = { 'index.html': `<html>${version}</html>`, ...files };
         const response = await app.fetch(
-          await buildStaticDeployRequest(env, project.id, user.jwt, {
-            type: 'static',
-            assets: { 'index.html': `<html>${version}</html>` },
-          }),
+          backend === 'static'
+            ? await buildStaticDeployRequest(env, project.id, user.jwt, { type: 'static', assets })
+            : await buildDeployRequest(env, project.id, user.jwt, { assets }),
           env,
         );
         expect(response.status).toBe(200);
         return requireEvent<DoneEvent>(await readAllEvents(response), 'done').deployment;
+      },
+      /**
+       * Turn the live `deployment` back into a cutover that a dead request left behind, before it
+       * changed routing or announced anything, with `previous` still live.
+       */
+      abandonCutover: async (deployment: string, previous: string, routing: string) => {
+        await env.db
+          .update(deployments)
+          .set({ status: 'cutover', retained: false, updated_at: '2020-01-01T00:00:00.000Z' })
+          .where(eq(deployments.id, deployment));
+        await env.db
+          .update(projects)
+          .set({ active_deployment_id: previous })
+          .where(eq(projects.id, project.id));
+        await env.ROUTING.put(
+          `cutover-intent:${deployment}`,
+          JSON.stringify({ projectId: project.id, ownerId: 'dead-owner', buildId: null }),
+        );
+        await env.ROUTING.put(project.slug, routing);
+        await env.STATIC_ASSETS_R2.put(
+          recentAssetDeploymentsKey(project.id),
+          JSON.stringify({ deployments: [previous] }),
+        );
       },
       rollBackTo: async (deploymentId: string) =>
         await app.fetch(
@@ -1196,33 +1219,154 @@ describe('POST /projects/:id/deploy', () => {
     expect(await history()).toEqual({ deployments: [b, a] });
   });
 
-  it('records a committed deployment although the list cannot be read', async () => {
+  it('lists a deployment with the next one when its own commit cannot read the list', async () => {
     const { deploy, history } = await createDeployedProject('unreadable-list');
     const a = await deploy('a');
     const get = env.STATIC_ASSETS_R2.get.bind(env.STATIC_ASSETS_R2);
     let failing = false;
-    vi.spyOn(env.STATIC_ASSETS_R2, 'get').mockImplementation(async (key: string) => {
-      if (failing && key.startsWith('recent-deployments/')) {
-        throw new Error('R2 read failed');
-      }
-      return await get(key);
-    });
+    const reads = vi
+      .spyOn(env.STATIC_ASSETS_R2, 'get')
+      .mockImplementation(async (key: string, options?: R2GetOptions) => {
+        if (failing && key.startsWith('recent-deployments/')) {
+          throw new Error('R2 read failed');
+        }
+        return await get(key, options);
+      });
     const put = env.ROUTING.put.bind(env.ROUTING);
-    vi.spyOn(env.ROUTING, 'put').mockImplementation(async (key, value, options) => {
+    const routing = vi.spyOn(env.ROUTING, 'put').mockImplementation(async (key, value, options) => {
       failing ||= key.startsWith('cutover-ready:');
       await put(key, value, options);
     });
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const b = await deploy('b');
-    failing = false;
-    expect(await history()).toEqual({ deployments: [b, a] });
+    routing.mockRestore();
+    reads.mockRestore();
+    // B keeps its announcement, and routing already finds its files without the list.
+    expect(await history()).toMatchObject({ deployments: [a], pending: b });
     const logged = warn.mock.calls.filter(([line]) => String(line).includes('R2 read failed'));
     expect(logged).toHaveLength(1);
     expect(JSON.parse(String(logged[0][0]))).toMatchObject({
       event: 'recent-asset-deployment-record-failed',
       deploymentId: b,
     });
+    const c = await deploy('c');
+    expect(await history()).toEqual({ deployments: [c, b, a] });
   });
+
+  /** Let two seconds of waiting for the recent deployments take 50 ms. */
+  function shortenHistoryDeadline() {
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation(((handler: () => void, ms?: number) =>
+      nativeSetTimeout(handler, ms === 2000 ? 50 : ms)) as typeof setTimeout);
+  }
+
+  const HISTORY_CALLS = ['read', 'body', 'write'] as const;
+
+  it.each(
+    (
+      [
+        'a Worker deploy',
+        'a static deploy',
+        'a rollback',
+        'a recovered cutover',
+        'a deploy that fails',
+      ] as const
+    ).flatMap((action) => HISTORY_CALLS.map((stalls) => ({ action, stalls }))),
+  )('finishes $action although the $stalls of the recent deployments stalls', async (row) => {
+    const { action, stalls } = row;
+    const { project, deploy, rollBackTo, abandonCutover } = await createDeployedProject(
+      'stalled-history',
+      action === 'a Worker deploy' ? 'worker' : 'static',
+    );
+    const a = await deploy('a');
+    const routingOfA = (await env.ROUTING.get(project.slug))!;
+    const b = await deploy('b');
+    if (action === 'a recovered cutover') {
+      await abandonCutover(b, a, routingOfA);
+    }
+
+    shortenHistoryDeadline();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    let stalled = 0;
+    const never = async () => {
+      stalled++;
+      return await new Promise<never>(() => {});
+    };
+    const get = env.STATIC_ASSETS_R2.get.bind(env.STATIC_ASSETS_R2);
+    const put = env.STATIC_ASSETS_R2.put.bind(env.STATIC_ASSETS_R2);
+    vi.spyOn(env.STATIC_ASSETS_R2, 'get').mockImplementation((async (
+      key: string,
+      options?: R2GetOptions,
+    ) => {
+      const isHistory = key.startsWith('recent-deployments/');
+      if (isHistory && stalls === 'read') {
+        return await never();
+      }
+      const object = await get(key, options);
+      return isHistory && stalls === 'body' ? { ...object, text: never } : object;
+    }) as typeof env.STATIC_ASSETS_R2.get);
+    vi.spyOn(env.STATIC_ASSETS_R2, 'put').mockImplementation((async (
+      key: string,
+      value: string,
+      options?: R2PutOptions,
+    ) =>
+      stalls === 'write' && key.startsWith('recent-deployments/')
+        ? await never()
+        : await put(key, value, options)) as typeof env.STATIC_ASSETS_R2.put);
+
+    let live: string;
+    if (action === 'a rollback') {
+      expect((await rollBackTo(a)).status).toBe(200);
+      live = a;
+    } else if (action === 'a deploy that fails') {
+      const putRouting = env.ROUTING.put.bind(env.ROUTING);
+      vi.spyOn(env.ROUTING, 'put').mockImplementation(async (key, value, options) => {
+        if (key.startsWith('cutover-ready:')) {
+          throw new Error('KV write failed');
+        }
+        await putRouting(key, value, options);
+      });
+      await expect(deploy('c')).rejects.toThrow();
+      live = b;
+    } else {
+      live = await deploy('c');
+    }
+    expect(stalled).toBeGreaterThan(0);
+    expect((await getProject(env.db, project.id))?.active_deployment_id).toBe(live);
+    expect(await env.ROUTING.get(project.slug)).toContain(live);
+    if (action === 'a recovered cutover') {
+      expect((await getDeployment(env.db, b))?.status).toBe('live');
+    }
+  });
+
+  it.each(['announcement', 'commit'] as const)(
+    'keeps a newer list when the write of an earlier %s lands late',
+    async (late) => {
+      const { deploy, history } = await createDeployedProject('late-write');
+      const a = await deploy('a');
+      shortenHistoryDeadline();
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const put = env.STATIC_ASSETS_R2.put.bind(env.STATIC_ASSETS_R2);
+      let writes = 0;
+      let land!: () => Promise<unknown>;
+      vi.spyOn(env.STATIC_ASSETS_R2, 'put').mockImplementation((async (
+        key: string,
+        value: string,
+        options?: R2PutOptions,
+      ) => {
+        if (key.startsWith('recent-deployments/') && ++writes === (late === 'commit' ? 2 : 1)) {
+          land = () => put(key, value, options);
+          return await new Promise<never>(() => {});
+        }
+        return await put(key, value, options);
+      }) as typeof env.STATIC_ASSETS_R2.put);
+      const b = await deploy('b');
+      const c = await deploy('c');
+      const newest = await history();
+      expect(newest).toEqual({ deployments: [c, b, a] });
+      await land();
+      expect(await history()).toEqual(newest);
+    },
+  );
 
   it('announces and commits within the second R2 allows one write to a key', async () => {
     const { deploy, history } = await createDeployedProject('fast-deploy');
