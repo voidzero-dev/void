@@ -159,9 +159,9 @@ export async function authorizeClassDeletion(
   const storageId = isCreatedDurableObjectClass(resource)
     ? (resource.metadata.namespaceId as string)
     : null;
-  // PostgreSQL's version of the class's row. The platform updates the row whenever the class
-  // starts or stops running a deployment, so a class that was live since the review, and may have
-  // saved more, has another version.
+  // PostgreSQL's version of the class's row. The platform updates the row before it moves the class
+  // to a deployment, even if the move then fails, so a class that ran since the review, and may
+  // have saved more, has another version.
   const [{ version }] = await tx
     .select({ version: sql<string>`${resources}.xmin::text` })
     .from(resources)

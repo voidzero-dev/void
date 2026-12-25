@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { apiPath } from '@void/deploy-cloudflare/api';
 import type { CloudflareApiAnswer } from '@void/deploy-cloudflare/api';
 import { mapPool, retry, sleep, within } from '@void/deploy-core/async';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import {
   assetIndexLocations,
   assetIndexManifest,
@@ -1314,6 +1314,19 @@ export async function reconcileManagedDurableObjects(
       budget === undefined || restoreEach
         ? budget
         : budget.share((budget.remainingMs() - movedMs) / 2);
+    // Write each class's row before its upload can land: a class deletion takes the row's version
+    // as proof that the class has not run since it was reviewed. A write after the upload would
+    // be skipped when the call fails although Cloudflare applied it, and a retry then finds the
+    // host in place and moves nothing.
+    await db
+      .update(resources)
+      .set({ metadata: sql`${resources.metadata}` })
+      .where(
+        inArray(
+          resources.id,
+          batch.map(({ resource }) => resource.id),
+        ),
+      );
     const outcomes = await Promise.allSettled(
       batch.map(async ({ resource, previous, next }) => {
         recordUndo?.(() => restoreObject(env, projectId, resource, previous));

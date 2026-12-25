@@ -745,6 +745,64 @@ describe('a deletion acts only on what was reviewed', () => {
     expect((await remove('LobbyWs')).status).toBe(200);
   });
 
+  // Each rollback fails after Cloudflare applied its upload, so its retry finds nothing to move.
+  it.each([
+    ['the answer to the upload is lost', 'lost'],
+    ['Cloudflare still shows the old Worker', 'stale'],
+  ] as const)(
+    'is refused after the class was live again when %s, both ways',
+    async (_how, failure) => {
+      const { project, cf, publish, rollback, activeId, review, confirm, storage } =
+        await createRoomProject();
+      const withLobby = await publish('LobbyWs');
+      const withoutLobby = await publish('ChatWs');
+      const { confirmation } = await (await review('LobbyWs')).json<{ confirmation: string }>();
+
+      const script = await durableObjectWorkerName(project.id, 'LobbyWs');
+      const provider = globalThis.fetch;
+      let step: 'fail' | 'failed' | 'ok' = 'ok';
+      let before: unknown;
+      vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? 'GET';
+        if (step === 'ok' || !url.includes(`/scripts/${script}`)) {
+          return provider(input, init);
+        }
+        if (method === 'PUT' && step === 'fail') {
+          step = 'failed';
+          before = structuredClone(cf.state.hostScripts.get(script)!.bindings);
+          const response = await provider(input, init);
+          if (failure === 'lost') {
+            throw new Error('connection lost');
+          }
+          return response;
+        }
+        if (step === 'failed' && failure === 'lost' && method === 'PUT') {
+          // Undoing the move fails too.
+          return cfError('Internal error', 500);
+        }
+        return step === 'failed' && failure === 'stale' && url.endsWith('/bindings')
+          ? cfSuccess(before)
+          : provider(input, init);
+      });
+      for (const target of [withLobby, withoutLobby]) {
+        step = 'fail';
+        expect((await rollback(target)).status).toBe(500);
+        step = 'ok';
+        expect((await rollback(target)).status).toBe(200);
+        expect(await activeId()).toBe(target);
+      }
+
+      const response = await confirm('LobbyWs', confirmation);
+      expect.soft(response.status).toBe(409);
+      expect
+        .soft(await response.json())
+        .toMatchObject({ error: 'durable_object_deletion_changed' });
+      expect(await storage('LobbyWs')).toEqual(expect.any(String));
+    },
+    30_000,
+  );
+
   it('is refused without a confirmation, as an older CLI would send it', async () => {
     const { publish, request, storage } = await createRoomProject();
     await publish('LobbyWs');

@@ -221,7 +221,7 @@ A project can have 32 classes: one for each WebSocket route, one for `void/live`
 
 `delete` permanently deletes a class and all its data. Older deployments that use the class can no longer be rolled back to. It requires the owner or project administrator role, and asks you to type the class name. Scripts and `--json` need `--yes`. Project deploy credentials can't delete classes.
 
-Void deletes only what you confirmed. If the class was live again while the prompt was open, or another deployment started to need it, nothing is deleted and the prompt shows you the new state. With `--yes`, the command stops instead, so run it again.
+Void deletes only what you confirmed. If a deploy or rollback used the class again while the prompt was open, even one that failed, nothing is deleted and the prompt shows you the new state. With `--yes`, the command stops instead, so run it again.
 
 Void refuses to delete a class while:
 
