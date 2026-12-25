@@ -119,6 +119,58 @@ describe('eventStream', () => {
     await expect(response.text()).rejects.toThrow('cancelled');
   });
 
+  it('ends a send that nobody reads once the stream closes, so start can clean up', async () => {
+    let stream!: SseStream;
+    let sent: unknown;
+    const cleanedUp = vi.fn<() => void>();
+    eventStream(
+      async (value) => {
+        stream = value;
+        try {
+          await value.send({ data: 'unread' }).catch((error: unknown) => {
+            sent = error;
+          });
+          await value.closed;
+        } finally {
+          cleanedUp();
+        }
+      },
+      { keepAlive: false },
+    );
+    await Promise.resolve();
+    void stream.close();
+    await vi.waitFor(() => expect(cleanedUp).toHaveBeenCalledOnce());
+    expect(sent).toBeInstanceOf(SseStreamClosedError);
+  });
+
+  it('delivers everything sent before a close to a reader that starts after it', async () => {
+    let stream!: SseStream;
+    const awaited = eventStream(
+      async (value) => {
+        stream = value;
+        void value.send({ data: 1 });
+        // Rejects at the close, which ends `start` with an error.
+        await value.send({ data: 2 });
+      },
+      { keepAlive: false },
+    );
+    await Promise.resolve();
+    void stream.close();
+    // Nobody awaits these, so their rejection must not go unhandled either.
+    const returned = eventStream(
+      (value) => {
+        void value.send({ data: 3 });
+        void value.send({ data: 4 });
+      },
+      { keepAlive: false },
+    );
+    await new Promise((resolve) => {
+      setTimeout(resolve, 20);
+    });
+    expect(await readResponseText(awaited)).toBe('data: 1\n\ndata: 2\n\n');
+    expect(await readResponseText(returned)).toBe('data: 3\n\ndata: 4\n\n');
+  });
+
   it('sends an event without a data line for data set to undefined', async () => {
     expect(formatSse({ event: 'update', data: undefined })).toBe('event: update\n\n');
     const response = eventStream((stream) => stream.send({ event: 'update', data: undefined }), {

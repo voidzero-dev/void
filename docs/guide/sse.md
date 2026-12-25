@@ -68,7 +68,7 @@ await stream.comment('still connected');
 
 `data` accepts strings or JSON-serializable values. SSE is text-only.
 
-Writing to a closed stream throws `SseStreamClosedError`.
+Writing to a closed stream throws `SseStreamClosedError`. So does a write still waiting to be read when the stream closes, but a client that catches up later still receives it.
 
 Use `formatSseText()` to format a payload you have already serialized:
 

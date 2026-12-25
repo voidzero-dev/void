@@ -51,8 +51,10 @@ const BOB = 'bob@example.test';
 const dashboardLive = `import { getAccessIdentity, getCaller } from 'void';
 import { defineLiveStream } from 'void/live';
 
-export const stats = { connects: 0, subscribes: [], reads: [] };
+export const stats = { connects: 0, subscribes: [], reads: [], slotsAsked: 0, slotsReturned: 0 };
 let held = false;
+/** Whether the live object that counts the inbox's connections waits before it answers. */
+export let slotsHeld = false;
 /** What the middleware answers the inbox on '/live', as { status, method }. */
 export let denial = null;
 /** Replaces the terms the live objects get for the inbox, so no test waits 15 minutes. */
@@ -63,6 +65,7 @@ export function control(body) {
   if ('deny' in body) denial = body.deny;
   if (body.hold) held = true;
   if (body.release) held = false;
+  if ('holdSlots' in body) slotsHeld = body.holdSlots;
 }
 
 export const live = defineLiveStream({
@@ -111,7 +114,7 @@ function dashboardFiles(allowApps: boolean): Record<string, string> {
     // Runs before any live object exists: the runtime reads an object's 'fetch' when it creates it.
     'middleware/00.app-call-terms.ts': `import { defineMiddleware } from 'void';
 import { VoidLiveStreamDurableObject } from 'virtual:void-routes';
-import { terms } from '../src/live';
+import { slotsHeld, stats, terms } from '../src/live';
 let ready = false;
 export default defineMiddleware(async (c, next) => {
   if (!ready) {
@@ -119,6 +122,13 @@ export default defineMiddleware(async (c, next) => {
     const prototype = VoidLiveStreamDurableObject.prototype;
     const fetch = prototype.fetch;
     prototype.fetch = async function (request) {
+      const { pathname } = new URL(request.url);
+      if (pathname === '/app-connection') {
+        stats.slotsAsked++;
+        while (slotsHeld) await scheduler.wait(20);
+      } else if (pathname === '/app-connection-release') {
+        stats.slotsReturned++;
+      }
       const body = await request.clone().json().catch(() => null);
       return fetch.call(this, body?.appCall
         ? new Request(request, { body: JSON.stringify({ ...body, appCall: { ...body.appCall, ...terms } }) })
@@ -511,6 +521,8 @@ describe('live subscriptions between two built apps', () => {
       connects: number;
       open: number;
       attempts: number;
+      slotsAsked: number;
+      slotsReturned: number;
       subscribes: Array<{
         topic: string;
         caller: unknown;
@@ -1062,6 +1074,30 @@ describe('live subscriptions between two built apps', () => {
     const late = await openTab(inboxUrl.href, ALICE).subscribe(topic);
     await waitFor(stats, (s) => s.open === 1, 'the second relay');
     await Promise.all([first.unsubscribe(), late.unsubscribe()]);
+    await waitFor(stats, (s) => s.open === 0, 'the upstream to close');
+  }, 60_000);
+
+  it('holds no connection to the dashboard for a relay that closed while it was opening', async () => {
+    onTestFinished(async () => {
+      await control({
+        holdSlots: false,
+        limits: { lifetimeMs: 15 * 60_000, maxConnections: 1000 },
+      });
+    });
+    const { slotsAsked, slotsReturned } = await stats();
+    await control({ holdSlots: true, limits: { lifetimeMs: 1000 } });
+    const leaving = await openTab(inboxUrl.href, ALICE).subscribe('dashboard:Person:left');
+    await waitFor(stats, (s) => s.slotsAsked > slotsAsked, 'the dashboard to accept the relay');
+    // The inbox drops the relay with its only tab, while the dashboard is still accepting it.
+    await leaving.unsubscribe();
+    await control({ holdSlots: false });
+    // Nobody ever reads the stream, so only the dashboard's timed close can end it.
+    await waitFor(stats, (s) => s.slotsReturned > slotsReturned, 'the slot to come back');
+
+    await control({ limits: { lifetimeMs: 15 * 60_000, maxConnections: 1 } });
+    const next = await openTab(inboxUrl.href, ALICE).subscribe('dashboard:Person:next');
+    await waitFor(stats, (s) => s.open === 1, 'the next relay');
+    await next.unsubscribe();
     await waitFor(stats, (s) => s.open === 0, 'the upstream to close');
   }, 60_000);
 

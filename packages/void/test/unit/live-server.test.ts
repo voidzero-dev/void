@@ -1285,6 +1285,44 @@ describe('live Durable Object runtime', () => {
     expect(checks).toEqual([]);
   });
 
+  it('gives back the slot of an app connection whose caller left before reading it, on time', async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const checks: Array<string> = [];
+    const harness = createHarness({ fetch: countChecks(checks) });
+    const terms = { ...APP_CALL_TERMS, maxConnections: 1 };
+    const left = await harness
+      .stub('live:app:connection:connection-left')
+      .fetch(jsonRequest('/connect', appCallMessage('connection-left', terms)));
+    expect(left.status).toBe(200);
+    await vi.advanceTimersByTimeAsync(terms.lifetimeMs);
+    await openAppConnection(harness, 'connection-next', terms);
+    expect(checks).toEqual([]);
+  });
+
+  it('keeps an app connection whose caller starts reading late', async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const harness = createHarness();
+    const connection = harness.stub('live:app:connection:connection-late');
+    const response = await connection.fetch(
+      jsonRequest('/connect', appCallMessage('connection-late', APP_CALL_TERMS)),
+    );
+    // Middleware may hold the response this long after `next()`.
+    await vi.advanceTimersByTimeAsync(APP_CALL_TERMS.lifetimeMs - 1000);
+    const reader = response.body!.getReader();
+    let text = '';
+    while (!text.includes('event: ready')) {
+      text += new TextDecoder().decode((await reader.read()).value);
+    }
+    const check = await connection.fetch(jsonRequest('/check', { subscriptions: [] }));
+    expect(check.status).toBe(200);
+  });
+
   it("asks a calling app's connections once for a burst of connects at its limit", async () => {
     const checks: Array<string> = [];
     const harness = createHarness({ fetch: countChecks(checks) });

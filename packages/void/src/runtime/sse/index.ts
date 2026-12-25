@@ -1,3 +1,5 @@
+import { within } from '@void/deploy-core/async';
+
 export type SseMessage = {
   data?: unknown;
   event?: string | undefined;
@@ -138,6 +140,10 @@ export function eventStream(
   }
 
   async function fail(error: unknown): Promise<void> {
+    // A stream that already closed may still have a reader catching up on what was sent.
+    if (closedOnce) {
+      return;
+    }
     markClosed();
     await writer.abort(error).catch(() => {});
   }
@@ -146,16 +152,25 @@ export function eventStream(
     void fail(options.signal?.reason ?? new SseStreamClosedError());
   }
 
-  async function write(text: string): Promise<void> {
+  async function writeUntilClosed(text: string): Promise<void> {
     if (closedOnce) {
       throw new SseStreamClosedError();
     }
     try {
-      await writer.write(encoder.encode(text));
+      // The runtime neither reads nor cancels a stream whose caller left before the response was
+      // ready, so the write itself would wait for ever.
+      await within(signalController.signal, () => writer.write(encoder.encode(text)));
     } catch {
       await close();
       throw new SseStreamClosedError();
     }
+  }
+
+  function write(text: string): Promise<void> {
+    const written = writeUntilClosed(text);
+    // A send nobody awaits may still be waiting for the reader when `start` returns.
+    written.catch(() => {});
+    return written;
   }
 
   const stream: SseStream = {
