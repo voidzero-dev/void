@@ -1820,6 +1820,7 @@ describe('direct Vectorize preflight', () => {
 
   it.each([
     ['without an index name', [{ ...products, index_name: undefined }], 'needs an `index_name`'],
+    ['that share a binding', [products, products], 'lists the binding "PRODUCTS" twice'],
     [
       'that contradict each other',
       [products, { ...products, binding: 'AGAIN', dimensions: 768 }],
