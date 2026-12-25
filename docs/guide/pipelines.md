@@ -23,6 +23,8 @@ export default defineConfig({
 
 On a [Void platform](#void-platform), leave out `stream`. On your own Cloudflare account, [create a stream, a sink and a pipeline](https://developers.cloudflare.com/basin-pipelines/getting-started/) first and use the stream's ID.
 
+Without a `stream`, only a Void platform can run the app, so don't deploy its build output with `wrangler deploy` or `cf deploy`. `void deploy --platform cloudflare` stops and says that the stream is missing.
+
 Run `void prepare` or start the dev server to generate the type for `c.env.EVENTS`.
 
 ## Send events {#send}

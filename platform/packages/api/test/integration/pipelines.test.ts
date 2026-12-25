@@ -74,7 +74,8 @@ type SinkConfig = { bucket: string; path: string; credentials: Record<string, st
 function fakePipelinesApi({
   goodKeys = [] as Array<string>,
   limit = 20,
-  readOnly = false,
+  /** What the platform's token may not do. */
+  denied = undefined as 'write' | 'all' | undefined,
   loseCreateReply = undefined as string | undefined,
   failedUpdates = 0,
   /** A call that Cloudflare carries out, but whose reply never arrives. */
@@ -103,6 +104,9 @@ function fakePipelinesApi({
     const input = body ? (JSON.parse(String(body)) as Record<string, unknown>) : {};
     const call = [method, kind, action].filter(Boolean).join(' ');
     calls.push(call);
+    if (denied === 'all' || (denied === 'write' && method !== 'GET')) {
+      return failure(403, 10_000, 'Authentication error');
+    }
     const reply = answer(kind, id, action, url, method, input);
     if (call === loseReply) {
       loseReply = undefined;
@@ -129,9 +133,6 @@ function fakePipelinesApi({
       const refused = kind === 'sinks' ? refusedKey(input.config as SinkConfig) : undefined;
       if (refused) {
         return refused;
-      }
-      if (readOnly) {
-        return failure(403, 10_000, 'Authentication error');
       }
       if (objects.length >= limit) {
         return failure(422, 1099, 'limit reached.');
@@ -683,10 +684,10 @@ it.each([[['pipelines']], [['pipelines', 'sinks']], [['pipelines', 'streams']]])
   60_000,
 );
 
-it('names the permission a token without write access lacks', async () => {
+it.each(['write', 'all'] as const)('names the permission a token lacks: %s', async (denied) => {
   const user = await createTestUser(env.db);
   const project = await createTestProject(env.db, user.id, 'shop');
-  fakePipelinesApi({ readOnly: true });
+  fakePipelinesApi({ denied });
   const failed = await deploy(project, user);
   expect(failed.text).toContain('Account → Pipelines → Write');
   expect(failed.text).not.toContain('can have 20 of each');

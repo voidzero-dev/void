@@ -40,6 +40,21 @@ function objectPath(accountId: string, kind: PipelineObjectKind, id: string): st
   return apiPath`/accounts/${accountId}/pipelines/v1/${kind}/${id}`;
 }
 
+/** Names the permission a token lacks. Cloudflare only says that it refused the token. */
+async function withPipelinesPermission<T>(ask: () => Promise<T>): Promise<T> {
+  try {
+    return await ask();
+  } catch (error) {
+    if (error instanceof CloudflareApiError && error.status === 403) {
+      throw new Error(
+        `Cloudflare refused this Void platform’s token for Pipelines: ${error.message.replace(/\.$/, '')}. Ask the platform’s administrator to give its runtime token Account → Pipelines → Write.`,
+        { cause: error },
+      );
+    }
+    throw error;
+  }
+}
+
 async function findPipelineObject(
   api: CloudflareApi,
   accountId: string,
@@ -47,10 +62,10 @@ async function findPipelineObject(
   kind: PipelineObjectKind,
 ): Promise<NamedPipelineObject | undefined> {
   const name = objectName(project, kind);
-  const found = await api.request<ReadonlyArray<NamedPipelineObject>>(
-    'GET',
-    objectsPath(accountId, kind),
-    { query: { name } },
+  const found = await withPipelinesPermission(() =>
+    api.request<ReadonlyArray<NamedPipelineObject>>('GET', objectsPath(accountId, kind), {
+      query: { name },
+    }),
   );
   return found.find((object) => object.name === name);
 }
@@ -80,18 +95,18 @@ async function createPipelineObject(
   body: Record<string, unknown>,
 ): Promise<void> {
   try {
-    await api.request('POST', objectsPath(accountId, kind), {
-      json: { name: objectName(project, kind), ...body },
-    });
+    await withPipelinesPermission(() =>
+      api.request('POST', objectsPath(accountId, kind), {
+        json: { name: objectName(project, kind), ...body },
+      }),
+    );
   } catch (error) {
     if (!(error instanceof CloudflareApiError)) {
       throw error;
     }
     const advice = isRefusedStorageKey(error)
       ? 'Cloudflare writes its files with the platform’s R2 credentials, so the platform needs an R2 key that opens every bucket in the account, not only its assets bucket. Ask the platform’s administrator to replace the key: https://void.cloud/guide/platform/installation/credentials#r2-upload-credentials'
-      : error.status === 403
-        ? 'Ask the platform’s administrator to give its runtime token Account → Pipelines → Write.'
-        : 'Each project that uses one takes a stream, a sink and a pipeline, and a Cloudflare account can have 20 of each. If all are in use, ask the platform’s administrator to delete a project that no longer needs one, or to request a higher limit from Cloudflare.';
+      : 'Each project that uses one takes a stream, a sink and a pipeline, and a Cloudflare account can have 20 of each. If all are in use, ask the platform’s administrator to delete a project that no longer needs one, or to request a higher limit from Cloudflare.';
     throw new Error(
       `This Void platform could not create the project’s pipeline: ${error.message.replace(/\.$/, '')}. ${advice}`,
       { cause: error },
