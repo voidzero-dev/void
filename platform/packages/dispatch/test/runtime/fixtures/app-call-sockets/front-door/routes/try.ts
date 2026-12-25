@@ -12,11 +12,12 @@ export const GET = defineHandler(async (c) => {
       : await callApp('workshop', path, {
           headers: c.req.query('plain') ? {} : { upgrade: 'websocket' },
           ...(timeout && { signal: AbortSignal.timeout(Number(timeout)) }),
+          ...(c.req.query('aborted') && { signal: AbortSignal.abort() }),
         });
   } catch (error) {
     if (error instanceof AppCallError) {
       return c.json({ appCallError: error.code }, 502);
     }
-    throw error;
+    return c.json({ threw: (error as Error).name }, 500);
   }
 });

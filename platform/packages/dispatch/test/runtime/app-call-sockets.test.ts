@@ -382,6 +382,22 @@ describe('everyone and everything else is refused', () => {
     expect(await hookRuns()).toEqual([]);
   });
 
+  it("a room for people that workshop's own rewrite leads to", async () => {
+    const { response } = await tryPath('/computers/legacy');
+    expect(response.webSocket).toBeNull();
+    expect(response.status).toBe(403);
+    expect(await hookRuns()).toEqual([]);
+  });
+
+  it("a signed-in person's plain request to the entry point", async () => {
+    const response = await platform.dispatchFetch(
+      'https://workshop.void.app/computers/build-mac-07',
+      { headers: await signIn() },
+    );
+    expect(response.status).toBe(403);
+    expect(await hookRuns()).toEqual([]);
+  });
+
   it('an ordinary call to the entry point', async () => {
     const { response } = await tryPath('/computers/build-mac-07', '&plain=1');
     expect(await response.json()).toEqual({ appCallError: 'refused' });
@@ -526,6 +542,9 @@ describe('what ends a connection', () => {
     socket!.send('"clear"');
     await expect.poll(() => messages.length).toBe(1);
     expect((await room('cleared')).alarm).toBe(alarm);
+    socket!.send('"transaction"');
+    await expect.poll(() => messages.length).toBe(2);
+    expect((await room('cleared')).alarm).toBe(alarm);
     socket!.send('"alarm"');
     await expect
       .poll(() => messages.at(-1))
@@ -533,6 +552,41 @@ describe('what ends a connection', () => {
     expect((await room('cleared')).alarm).toBe(alarm);
     expect(closed).toEqual({});
     socket!.close(1000);
+  });
+
+  it('counts a computer that reconnects while its last connection is closing for its whole time', async () => {
+    const workshop = await platform.getWorker('workshop');
+    // How long the counter holds each room's places, the latest first.
+    const latest = async () => {
+      const url = 'https://workshop.void.app/room-control?counter=front-door';
+      const stored = JSON.stringify(await (await workshop.fetch(url)).json());
+      return Math.max(...[...stored.matchAll(/"until":(\d+)/g)].map(([, until]) => Number(until)));
+    };
+    const first = await connect('slow-to-close');
+    const before = await latest();
+    await sleep(300);
+    first.socket!.close(1000);
+    await sleep(100);
+    const again = await connect('slow-to-close');
+    expect(again.response.status).toBe(101);
+    expect(await latest()).toBeGreaterThanOrEqual(before + 300);
+    again.socket!.close(1000);
+    await sleep(900);
+  });
+
+  it('leaves out of the room a connection it has just closed', async () => {
+    const both = [await connect('listed'), await connect('listed')];
+    // One of them hasn't answered the close yet.
+    await room('listed', { end: '' });
+    for (const { socket } of both) {
+      socket!.send('"send to all"');
+    }
+    await expect
+      .poll(() => both.flatMap(({ messages }) => messages))
+      .toEqual([{ all: true }, { sent: 1 }]);
+    for (const { socket } of both) {
+      socket!.close(1000);
+    }
   });
 
   it('leaves the newer connection open when an older one in the room is up', async () => {
@@ -590,10 +644,16 @@ describe('what ends a connection', () => {
     const refused = await connect('fleet-last');
     expect(refused.response.status).toBe(429);
     expect(refused.response.headers.get('Retry-After')).toBe('60');
-    // One place comes free, and two computers want it. The one that was refused costs nobody theirs.
+    // An onClose that throws gives its place back too.
     first.socket!.close(1000);
     await expect.poll(() => connections('fleet-0')).toBe(0);
     await sleep(200);
+    const throwing = await connect('throws-on-close');
+    expect(throwing.response.status).toBe(101);
+    throwing.socket!.close(1000);
+    await expect.poll(() => connections('throws-on-close')).toBe(0);
+    await sleep(200);
+    // One place comes free, and two computers want it. The one that was refused costs nobody theirs.
     const race = await Promise.all([connect('fleet-a'), connect('fleet-b')]);
     expect(new Set(race.map(({ response }) => response.status))).toEqual(new Set([101, 429]));
     // Rooms that restart and take their computers back count them once.
@@ -684,6 +744,13 @@ describe('when opening goes wrong', () => {
     expect(await response.json()).toEqual({ appCallError: 'timeout' });
     await sleep(2000);
     expect(await connections('slow')).toBe(0);
+  });
+
+  it('opens nothing for a call that was cancelled before it started', async () => {
+    const { response } = await tryPath('/computers/cancelled', '&aborted=1');
+    expect(await response.json()).toEqual({ threw: 'AbortError' });
+    await sleep(200);
+    expect(await hookRuns()).toEqual([]);
   });
 
   it('keeps an opened WebSocket once the signal for opening it has timed out', async () => {

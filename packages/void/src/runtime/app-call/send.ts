@@ -175,6 +175,8 @@ export async function sendAppCall(
   }
   let response: Response;
   try {
+    // An aborted signal stops `fetch` by itself, but a WebSocket's isn't passed to it.
+    signal.throwIfAborted();
     const answer = binding ? binding.fetch(request) : fetch(request);
     response = await (socket ? openAppSocket(answer, signal) : answer);
   } catch (error) {

@@ -68,6 +68,24 @@ describe('JSX WebSocket discovery', () => {
     }
     expect(scanWebSocketRoutesSync(root)).toHaveLength(3);
   });
+
+  it('stops at an onRequest that allowApps would never let run', async () => {
+    const root = await createRoot();
+    const source = (allowApps: string) =>
+      `import { defineRoom } from 'void/ws';
+${allowApps}
+export default defineRoom({ onRequest() { return new Response(); } });`;
+    await createRoute(root, 'computers/[computer].ws.ts', source(''));
+    expect(scanWebSocketRoutesSync(root)).toHaveLength(1);
+    await createRoute(
+      root,
+      'computers/[computer].ws.ts',
+      source("export const allowApps = ['front-door'];"),
+    );
+    expect(() => scanWebSocketRoutesSync(root)).toThrow(
+      "'computers/[computer].ws.ts' has allowApps and onRequest",
+    );
+  });
 });
 
 describe('WebSocket resource names', () => {

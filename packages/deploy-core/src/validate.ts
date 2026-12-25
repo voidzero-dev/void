@@ -889,7 +889,7 @@ const APP_CALL_METHODS: ReadonlySet<unknown> = new Set([
   'OPTIONS',
 ]);
 
-/** `apps`, `callers`, `appCallRoutes` and `appCallSocketRoutes` (record 0105): names, project slugs and routes. */
+/** `apps`, `callers` and the routes other apps can call (record 0105). */
 function validateAppCalls(
   manifest: Readonly<{
     apps?: unknown;
@@ -900,9 +900,13 @@ function validateAppCalls(
   version: number,
   boundNames: ReadonlySet<unknown>,
 ): string | null {
-  for (const key of ['apps', 'callers', 'appCallRoutes'] as const) {
-    if (manifest[key] !== undefined && version < APP_CALLS_MANIFEST_VERSION) {
-      return `invalid manifest shape: ${key} requires manifest version ${APP_CALLS_MANIFEST_VERSION} or later`;
+  for (const key of ['apps', 'callers', 'appCallRoutes', 'appCallSocketRoutes'] as const) {
+    const since =
+      key === 'appCallSocketRoutes'
+        ? APP_CALL_SOCKETS_MANIFEST_VERSION
+        : APP_CALLS_MANIFEST_VERSION;
+    if (manifest[key] !== undefined && version < since) {
+      return `invalid manifest shape: ${key} requires manifest version ${since} or later`;
     }
   }
   for (const key of ['apps', 'callers'] as const) {
@@ -936,42 +940,32 @@ function validateAppCalls(
       }
     }
   }
-  if (manifest.appCallSocketRoutes !== undefined && version < APP_CALL_SOCKETS_MANIFEST_VERSION) {
-    return `invalid manifest shape: appCallSocketRoutes requires manifest version ${APP_CALL_SOCKETS_MANIFEST_VERSION} or later`;
-  }
-  return (
-    validateAppCallRoutes('appCallRoutes', manifest.callers, manifest.appCallRoutes) ??
-    validateAppCallRoutes('appCallSocketRoutes', manifest.callers, manifest.appCallSocketRoutes)
-  );
-}
-
-function validateAppCallRoutes(
-  key: 'appCallRoutes' | 'appCallSocketRoutes',
-  callers: unknown,
-  routes: unknown,
-): string | null {
-  if (routes === undefined) {
-    return null;
-  }
-  if (!isRecord(callers)) {
-    return `invalid manifest shape: ${key} requires callers`;
-  }
-  if (!Array.isArray(routes) || routes.length > MAX_APP_CALL_ROUTES) {
-    return `invalid manifest shape: ${key} must be an array of at most ${MAX_APP_CALL_ROUTES} routes`;
-  }
-  for (const route of routes) {
-    if (
-      !isRecord(route) ||
-      Object.keys(route).some((field) => !['pattern', 'methods', 'apps'].includes(field)) ||
-      typeof route.pattern !== 'string' ||
-      !route.pattern.startsWith('/') ||
-      (route.methods !== undefined &&
-        (!Array.isArray(route.methods) ||
-          !route.methods.every((method) => APP_CALL_METHODS.has(method)))) ||
-      !Array.isArray(route.apps) ||
-      !route.apps.every((app) => typeof app === 'string' && Object.hasOwn(callers, app))
-    ) {
-      return `invalid manifest shape: ${key} entries must have a route pattern, HTTP methods, and apps named in callers`;
+  const { callers } = manifest;
+  for (const key of ['appCallRoutes', 'appCallSocketRoutes'] as const) {
+    const routes = manifest[key];
+    if (routes === undefined) {
+      continue;
+    }
+    if (!isRecord(callers)) {
+      return `invalid manifest shape: ${key} requires callers`;
+    }
+    if (!Array.isArray(routes) || routes.length > MAX_APP_CALL_ROUTES) {
+      return `invalid manifest shape: ${key} must be an array of at most ${MAX_APP_CALL_ROUTES} routes`;
+    }
+    for (const route of routes) {
+      if (
+        !isRecord(route) ||
+        Object.keys(route).some((field) => !['pattern', 'methods', 'apps'].includes(field)) ||
+        typeof route.pattern !== 'string' ||
+        !route.pattern.startsWith('/') ||
+        (route.methods !== undefined &&
+          (!Array.isArray(route.methods) ||
+            !route.methods.every((method) => APP_CALL_METHODS.has(method)))) ||
+        !Array.isArray(route.apps) ||
+        !route.apps.every((app) => typeof app === 'string' && Object.hasOwn(callers, app))
+      ) {
+        return `invalid manifest shape: ${key} entries must have a route pattern, HTTP methods, and apps named in callers`;
+      }
     }
   }
   return null;

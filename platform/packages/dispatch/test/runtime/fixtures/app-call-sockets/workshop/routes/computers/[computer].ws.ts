@@ -35,6 +35,21 @@ export default defineRoom({
       await ctx.connection.send(`call > ${ended}`);
       return;
     }
+    if (message === 'transaction') {
+      const storage = ctx.storage as unknown as {
+        transaction(run: (txn: { deleteAlarm(): Promise<void> }) => Promise<void>): Promise<void>;
+      };
+      await storage.transaction((txn) => txn.deleteAlarm());
+    }
+    if (message === 'send to all') {
+      let sent = 0;
+      for (const connection of ctx.room.getConnections()) {
+        await connection.send({ all: true });
+        sent += 1;
+      }
+      await ctx.connection.send({ sent });
+      return;
+    }
     if (message === 'clear') {
       await (ctx.storage as unknown as { deleteAll(): Promise<void> }).deleteAll();
     }
@@ -50,8 +65,16 @@ export default defineRoom({
     }
     await ctx.connection.send({ echo: message });
   },
-  onClose(ctx, event) {
+  async onClose(ctx, event) {
     note('onClose', ctx, { code: event?.code });
+    if (ctx.params.computer === 'slow-to-close') {
+      await new Promise((resolve) => {
+        setTimeout(resolve, 700);
+      });
+    }
+    if (ctx.params.computer === 'throws-on-close') {
+      throw new Error('onClose failed');
+    }
   },
   actions: {
     async run(ctx, job: string) {

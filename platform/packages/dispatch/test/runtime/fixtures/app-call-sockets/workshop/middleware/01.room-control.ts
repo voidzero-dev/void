@@ -8,11 +8,12 @@ type RoomInstance = {
   alarm(): Promise<void>;
   state: {
     getWebSockets(): Array<RoomSocket>;
-    storage: { getAlarm(): Promise<number | null> };
+    storage: { getAlarm(): Promise<number | null>; list(): Promise<Map<string, object>> };
   };
 };
 type RoomSocket = {
   readyState: number;
+  close(code: number, reason: string): void;
   serializeAttachment(value: Attachment): void;
   deserializeAttachment(): Attachment;
 };
@@ -34,6 +35,9 @@ function reachIntoRooms(): void {
     if (url.hostname !== 'room.test') {
       return fetch.call(this, request);
     }
+    if (url.searchParams.has('counter')) {
+      return Response.json(Object.fromEntries(await this.state.storage.list()));
+    }
     const sockets = this.state.getWebSockets();
     const change = url.searchParams.get('change');
     if (change) {
@@ -41,6 +45,12 @@ function reachIntoRooms(): void {
         const stored = socket.deserializeAttachment();
         const app = { ...stored.app, ...(JSON.parse(change) as object) };
         socket.serializeAttachment({ ...stored, app });
+      }
+    }
+    if (url.searchParams.has('end')) {
+      // Closes the ones whose time is up, as a wake or the alarm would, in the middle of an event.
+      for (const socket of sockets.slice(0, 1)) {
+        socket.close(1012, 'reconnect');
       }
     }
     if (url.searchParams.has('alarm')) {
@@ -63,6 +73,10 @@ export default defineMiddleware(async (c, next) => {
     return next();
   }
   const namespace = (c.env as unknown as Record<string, RoomNamespace>).ComputersComputerWs;
-  const id = namespace.idFromName(`computer=${c.req.query('computer')}`);
+  // `?counter=` names the object that counts an app's connections, instead of a room.
+  const counter = c.req.query('counter');
+  const id = namespace.idFromName(
+    counter ? `__void:app-sockets:${counter}` : `computer=${c.req.query('computer')}`,
+  );
   return namespace.get(id).fetch(`https://room.test/${new URL(c.req.url).search}`);
 });

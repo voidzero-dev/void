@@ -27,6 +27,7 @@ export type WebSocketRouteDefinition = RouteDefinition & {
 type WebSocketSourceInfo = {
   mode: 'room' | 'socket';
   hasAuthGate: boolean;
+  hasOnRequest?: boolean;
   name?: string;
 };
 
@@ -92,16 +93,16 @@ export function detectWebSocketDefinition(absPath: string): WebSocketSourceInfo 
   if (!definition) {
     return null;
   }
-  const hasAuthGate =
+  const hasHook = (name: string) =>
     isObjectExpression(definition.options) &&
     (definition.options.properties ?? []).some(
       (property) =>
-        property.type === 'Property' &&
-        getPropertyName((property as AstProperty).key) === 'onBeforeConnect',
+        property.type === 'Property' && getPropertyName((property as AstProperty).key) === name,
     );
   return {
     mode: definition.helper === 'defineRoom' ? 'room' : 'socket',
-    hasAuthGate,
+    hasAuthGate: hasHook('onBeforeConnect'),
+    ...(hasHook('onRequest') && { hasOnRequest: true }),
     ...(definition.name === undefined ? {} : { name: definition.name }),
   };
 }
@@ -114,6 +115,11 @@ function buildWebSocketRoute(
   const parsed = parseWebSocketFilename(filePath);
   const info = detectWebSocketDefinition(join(paths.routesDir, filePath));
   const allowApps = readAllowApps(join(paths.routesDir, filePath), filePath);
+  if (allowApps && info?.hasOnRequest) {
+    throw new Error(
+      `websocket: '${filePath}' has allowApps and onRequest. With allowApps, only the listed apps can use the file, and only to open a WebSocket, so onRequest never runs. Move it to an HTTP route.`,
+    );
+  }
   const className =
     info?.name === undefined
       ? deriveWebSocketClassName(filePath)
