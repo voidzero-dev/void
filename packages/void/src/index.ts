@@ -1052,7 +1052,7 @@ export function voidPlugin(options?: {
         : undefined;
 
     return [
-      vitePressGuardPlugin('worker'),
+      vitePressGuardPlugin('ssr'),
       createCloudflareBuiltinsExternalPlugin(),
       createBareVoidRedirectPlugin(),
       createUnresolvedImportRecoveryPlugin(),
@@ -1358,7 +1358,7 @@ export function voidPlugin(options?: {
   });
 
   return [
-    vitePressGuardPlugin('worker'),
+    vitePressGuardPlugin(ssrEntry ? 'ssr' : 'worker'),
     createCloudflareBuiltinsExternalPlugin(),
     createDefaultWorkerEnvironmentPlugin(),
     createHonoCompressionPlugin(),

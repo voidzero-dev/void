@@ -1,5 +1,5 @@
-import { mkdir, readdir, rm, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { dirname, join, relative } from 'node:path';
 import { toSlash } from 'pathslash';
 import { describe, expect, it, onTestFinished } from 'vite-plus/test';
 import { execFileAsync, spawnAsync } from '../../../../test/child-process.ts';
@@ -76,6 +76,38 @@ async function serve(root: string, command: string, args: Array<string>): Promis
   return base;
 }
 
+/** The content of every file below `directory`. */
+async function readFiles(directory: string): Promise<Record<string, string>> {
+  const entries = await readdir(directory, { recursive: true, withFileTypes: true });
+  const files = entries.filter((entry) => entry.isFile());
+  return Object.fromEntries(
+    await Promise.all(
+      files.map(async ({ parentPath, name }) => {
+        const path = join(parentPath, name);
+        return [toSlash(relative(directory, path)), await readFile(path, 'latin1')] as const;
+      }),
+    ),
+  );
+}
+
+const MESSAGE = 'set `vite: { configFile: false }` in your VitePress config';
+const NODE_TARGET = {
+  'void.config.ts': `import { defineConfig } from 'void/config';
+
+export default defineConfig({ target: 'node' });
+`,
+};
+const siteConfig = (options: string) => ({
+  '.vitepress/config.ts': `import { join } from 'node:path';
+
+export default { ${options} };
+`,
+});
+const sendTo = (environment: string, folder: string) =>
+  `environments: { ${environment}: { build: { outDir: ${folder} } } }`;
+const bundleTo = (folder: string) =>
+  `environments: { client: { build: { rolldownOptions: { output: { dir: ${folder} } } } } }`;
+
 describe('a VitePress site with a Void backend', () => {
   it.each(['build', 'dev'])(
     'names the VitePress setting when vitepress %s loads voidPlugin()',
@@ -87,9 +119,33 @@ describe('a VitePress site with a Void backend', () => {
         timeout: 30_000,
       });
       expect(result.status).toBe(1);
-      expect(result.stdout + result.stderr).toContain(
-        'set `vite: { configFile: false }` in your VitePress config',
-      );
+      expect(result.stdout + result.stderr).toContain(MESSAGE);
+    },
+  );
+
+  it.each([
+    ['a Void app', {}, '.cloudflare/output'],
+    ['a Node target', NODE_TARGET, 'dist'],
+  ])(
+    'leaves finished builds alone when it stops the next one for %s',
+    async (_, project, output) => {
+      const root = await siteFixture({ ...project, ...siteConfig('vite: { configFile: false }') });
+      await execFileAsync(process.execPath, [VITEPRESS, 'build'], { cwd: root, stdio: 'pipe' });
+      await execFileAsync('vp', ['build'], { cwd: root, stdio: 'pipe' });
+      const read = () =>
+        Promise.all([output, '.vitepress/dist'].map((dir) => readFiles(join(root, dir))));
+      const before = await read();
+
+      // VitePress loads `voidPlugin()` now. The files of the last build mustn't pass for new ones.
+      await rm(join(root, '.vitepress/config.ts'));
+      const result = await spawnAsync(process.execPath, [VITEPRESS, 'build'], {
+        cwd: root,
+        encoding: 'utf8',
+        timeout: 30_000,
+      });
+      expect(result.status).toBe(1);
+      expect(result.stdout + result.stderr).toContain(MESSAGE);
+      expect(await read()).toEqual(before);
     },
   );
 
@@ -128,14 +184,11 @@ export default defineConfig({
     expect(await missing.text()).toContain('<title>404 | VitePress</title>');
   });
 
-  // The next three load the guide's `publicDir` into VitePress, where Void's plugins do no harm.
+  // The rest load the guide's `publicDir` into VitePress, where Void's plugins do no harm.
   it("keeps the site's files in VitePress's dev server with a Node target", async () => {
     const root = await siteFixture({
       '.vitepress/dist/about.html': 'A page from the last build',
-      'void.config.ts': `import { defineConfig } from 'void/config';
-
-export default defineConfig({ target: 'node' });
-`,
+      ...NODE_TARGET,
     });
     const base = await serve(root, process.execPath, [VITEPRESS, 'dev']);
 
@@ -148,29 +201,50 @@ export default defineConfig({ target: 'node' });
     expect(await (await fetch(`${base}/api/hello`)).json()).toEqual({ message: 'Hello from Void' });
   });
 
-  it.each([
+  it.each<[string, Record<string, string>]>([
     [
-      'the build beside a framework with its own adapter',
+      'beside a framework with its own adapter',
       { 'package.json': JSON.stringify({ type: 'module', dependencies: { astro: '*' } }) },
-      [expect.stringMatching(/^assets\/app\..+\.js$/)],
+    ],
+    // Void copies the client files to the folder that the config names.
+    [
+      'with a relative client folder',
+      siteConfig(`vite: { ${sendTo('client', "'.vitepress/dist'")} }`),
     ],
     [
-      "a build in VitePress's MPA mode",
-      { '.vitepress/config.ts': 'export default { mpa: true };' },
-      [],
+      'with an absolute client folder',
+      siteConfig(`vite: { ${sendTo('client', "join(import.meta.dirname, 'dist')")} }`),
     ],
-  ])("keeps the site's files in %s", async (_, project, scripts) => {
+    // Vite writes them to `output.dir` itself, and copies `public/` along.
+    ['with a relative `output.dir`', siteConfig(`vite: { ${bundleTo("'.vitepress/dist'")} }`)],
+    [
+      'with an absolute `output.dir`',
+      siteConfig(`vite: { ${bundleTo("join(import.meta.dirname, 'dist')")} }`),
+    ],
+    [
+      'with the pages in another folder',
+      {
+        'src/about.md': '# About\n',
+        'src/public/logo.svg': '<svg xmlns="http://www.w3.org/2000/svg"/>\n',
+        ...siteConfig(
+          `srcDir: 'src', vite: { configFile: 'vite.config.ts', publicDir: 'public', ${sendTo('client', "'.vitepress/dist'")} }`,
+        ),
+      },
+    ],
+    // MPA mode builds only the server files.
+    ['in MPA mode', siteConfig('mpa: true')],
+    [
+      'in MPA mode with a relative server folder',
+      siteConfig(`mpa: true, vite: { ${sendTo('ssr', "'.vitepress/.temp'")} }`),
+    ],
+  ])("keeps the site's files in a build %s", async (_, project) => {
     const root = await siteFixture(project);
     await execFileAsync(process.execPath, [VITEPRESS, 'build'], { cwd: root, stdio: 'pipe' });
 
-    const files = await readdir(join(root, '.vitepress/dist'), { recursive: true });
-    expect(files.map(toSlash)).toEqual(
-      expect.arrayContaining([
-        'about.html',
-        'logo.svg',
-        expect.stringMatching(/^assets\/style\..+\.css$/),
-        ...scripts,
-      ]),
-    );
+    const files = await readFiles(join(root, '.vitepress/dist'));
+    const links = files['about.html'].matchAll(/(?:href|src)="\/(assets\/[^"]+)"/g);
+    const linked = Array.from(links, ([, file]) => file);
+    expect(linked).toContainEqual(expect.stringMatching(/\.css$/));
+    expect(Object.keys(files)).toEqual(expect.arrayContaining([...linked, 'logo.svg']));
   });
 });
