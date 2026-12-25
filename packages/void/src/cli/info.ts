@@ -5,6 +5,8 @@ import { analyzeApplicationSync } from '../application-analysis.ts';
 import { VOID_LOCK_FILE } from '../cloudflare-config.ts';
 import { readConfig } from '../config.ts';
 import { deriveDurableResourceIdentity, inferDurableResourceName } from '../durable/scan.ts';
+import { appCallEntryPoints, formatAppCallEntryPoints } from '../router/app-call-entry-points.ts';
+import type { AppCallEntryPoint } from '../router/app-call-entry-points.ts';
 import {
   deriveWebSocketClassNameFromName,
   inferWebSocketResourceName,
@@ -35,6 +37,8 @@ type RecordedResourceInfo = {
   definition?: 'defineDurableState' | 'defineRoom | defineWebSocket';
 };
 export type ProjectInfo = {
+  /** Every way in for other apps. */
+  calledBy: Array<AppCallEntryPoint>;
   resources: Array<PersistentResourceInfo>;
   recordedResources: Array<RecordedResourceInfo>;
 };
@@ -152,12 +156,20 @@ export function getProjectInfo(root: string): ProjectInfo {
     })),
   ];
   resources.sort((a, b) => a.file.localeCompare(b.file));
-  return { resources, recordedResources: readRecordedResources(root, resources) };
+  return {
+    calledBy: appCallEntryPoints(analysis),
+    resources,
+    recordedResources: readRecordedResources(root, resources),
+  };
 }
 
 export function formatProjectInfo(info: ProjectInfo): string {
+  const calledBy =
+    info.calledBy.length > 0
+      ? `Called by\n  ${formatAppCallEntryPoints(info.calledBy, ['method', 'path', 'file']).replaceAll('\n', '\n  ')}`
+      : '';
   if (info.resources.length === 0 && info.recordedResources.length === 0) {
-    return 'No persistent resource definitions found in this project.';
+    return calledBy || 'No persistent resource definitions found in this project.';
   }
   const current = info.resources
     .map((resource) => {
@@ -198,7 +210,7 @@ export function formatProjectInfo(info: ProjectInfo): string {
       return lines.join('\n');
     })
     .join('\n\n');
-  return [current, recorded].filter(Boolean).join('\n\n');
+  return [calledBy, current, recorded].filter(Boolean).join('\n\n');
 }
 
 export async function runInfoCommand(root: string, args: InfoArgs): Promise<void> {

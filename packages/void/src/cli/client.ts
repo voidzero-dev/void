@@ -465,6 +465,7 @@ type ProjectZeroTrustState = {
 export type PlatformCapability =
   | 'aiSearch'
   | 'analyticsEngine'
+  | 'appCallSockets'
   | 'artifacts'
   | 'browserRun'
   | 'images'

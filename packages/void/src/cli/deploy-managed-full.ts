@@ -18,6 +18,7 @@ import {
   prerenderPages,
   prerenderPagesNode,
 } from '../prerender.ts';
+import { appCallEntryPoints } from '../router/app-call-entry-points.ts';
 import { appCallGate, appCallTargets } from '../router/app-callers.ts';
 import { hasEmailHandlers } from '../router/email.ts';
 import { resolveRemoteMode } from '../shared/env.ts';
@@ -96,10 +97,14 @@ export async function runFullDeploy(
   });
 
   // Before the build: an older platform refuses this app's manifest only after the upload starts.
-  const preBuildBindings = analyzeApplicationSync(root, {
-    config: voidConfig,
-    environment: 'prod',
-  }).bindings;
+  const preBuild = analyzeApplicationSync(root, { config: voidConfig, environment: 'prod' });
+  const preBuildBindings = preBuild.bindings;
+  if (appCallEntryPoints(preBuild).some(({ method }) => method === 'WebSocket')) {
+    await client.requireCapability(
+      'appCallSockets',
+      'deploy: This Void platform does not support WebSockets from other apps, which a .ws.ts file with allowApps takes. Ask its administrator to upgrade with `void platform upgrade`.',
+    );
+  }
   for (const { platform } of resolveManagedCloudflareSettings(voidConfig, preBuildBindings)) {
     await client.requireCapability(platform.capability, platform.unavailable);
   }
@@ -541,6 +546,7 @@ export async function runFullDeploy(
       ssr: isSsr,
       revalidate,
       framework: isFrameworkMode || undefined,
+      calledBy: appCallEntryPoints(analysis),
       timing: progress.timing(),
     },
     result.url,

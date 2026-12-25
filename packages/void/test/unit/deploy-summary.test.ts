@@ -27,6 +27,32 @@ describe('deployment summaries', () => {
     expect(stripVTControlCharacters(chunks.join(''))).toBe('blog forged → Orange Cloud [2J\n');
   });
 
+  it('lists every way in for other apps, WebSockets first', () => {
+    const entry = (app: string, method: string, path: string) => ({ app, method, path, file: '' });
+    expect(
+      summary({
+        workerName: 'user-workshop',
+        workers: 61,
+        assets: 212,
+        unchangedAssets: 198,
+        calledBy: [
+          entry('front-door', 'WebSocket', '/computers/[computer]'),
+          entry('front-door', 'POST', '/api/github'),
+          entry('reports', 'GET', '/api/jobs'),
+        ],
+        timing: { totalMs: 38_000, phases: [] },
+      }),
+    ).toBe(`Worker     user-workshop · 61 modules
+Assets     212 files (198 unchanged, 14 uploaded)
+Called by  front-door
+           WebSocket  /computers/[computer]
+           POST       /api/github
+           reports
+           GET        /api/jobs
+Took       38s`);
+    expect(summary({ workers: 1, calledBy: [] })).toBe('Worker  1 module');
+  });
+
   it.each([1, 5])('uses correct nouns for %i deployed resources', (count) => {
     const suffix = count === 1 ? '' : 's';
     expect(

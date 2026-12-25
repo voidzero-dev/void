@@ -553,3 +553,35 @@ it('names the live class the build exported, not the active deployment’s', asy
     className: 'VoidLiveStreamDurableObject',
   });
 });
+
+describe('a WebSocket route that other apps open', () => {
+  const files = {
+    'package.json': '{"name":"workshop"}',
+    'routes/computers.ws.ts':
+      "import { defineRoom } from 'void/ws';\nexport const allowApps = ['front-door'];\nexport default defineRoom({ messages: {} });",
+  };
+  const config: VoidConfig = {
+    callers: { 'front-door': 'front-door' },
+    inference: { build: buildMarker },
+  };
+
+  it('stops before the build on a platform that predates it', async () => {
+    await writeProjectFiles({ ...files, 'void.json': JSON.stringify(config) });
+    lackCapability('appCallSockets');
+    await expect(runFullDeploy(root, project, client, config)).rejects.toThrow(
+      'void platform upgrade',
+    );
+    expect(await pathExists(join(root, 'built'))).toBe(false);
+  });
+
+  it('asks nothing of the platform when no app may open one', async () => {
+    const people = files['routes/computers.ws.ts'].replace(/export const allowApps.*\n/, '');
+    await writeProjectFiles({
+      ...files,
+      'routes/computers.ws.ts': people,
+      'void.json': JSON.stringify(config),
+    });
+    await runFullDeploy(root, project, client, config).catch(() => {});
+    expect(requireCapability).not.toHaveBeenCalledWith('appCallSockets', expect.anything());
+  });
+});
