@@ -430,13 +430,17 @@ describe('Vectorize bindings', () => {
       'bindings.vectorize must be',
     );
   });
-  it('binds each index once, under a name of its own', () => {
+  it('binds an index under several names, with the same settings', () => {
     const bind = (other: object) =>
       validateManifestShape({
         version: 17,
         bindings: { vectorize: [products, { ...products, ...other }] },
       });
-    expect(bind({ name: 'AGAIN' })).toContain('each index once');
+    expect(bind({ name: 'AGAIN' })).toBeNull();
+    expect(bind({ name: 'AGAIN', metadataIndexes: { category: 'string' } })).toContain(
+      'the same settings in every entry',
+    );
+    expect(bind({ name: 'AGAIN', dimensions: 1024 })).toContain('the same settings');
     expect(bind({ indexName: 'other' })).toContain('names must be unique');
     expect(bind({ name: 'OTHER', indexName: 'other' })).toBeNull();
   });

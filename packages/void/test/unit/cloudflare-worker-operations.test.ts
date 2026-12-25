@@ -796,6 +796,134 @@ describe('uploads', () => {
       expect(sent.asked.filter(([method]) => method === 'POST')).toEqual([]);
     });
 
+    it('creates an index once for all entries that name it', async () => {
+      const sent = await upload(
+        { ...settings, metadata_indexes: { price: 'number' } },
+        ({ method, path }) =>
+          method === 'POST'
+            ? { mutationId: 'm' }
+            : path.endsWith('/list')
+              ? { metadataIndexes: [] }
+              : cloudflareApiFailure(404, 3000, 'vectorize.index.not_found'),
+        [
+          { binding: 'FILTERED', index_name: 'products', ...settings },
+          { binding: 'BOUND', index_name: 'products' },
+        ],
+      );
+      expect(sent).toMatchObject({ status: 0 });
+      expect(sent.asked).toEqual([
+        ['GET', '/products', undefined],
+        ['POST', '', { name: 'products', config: { dimensions: 768, metric: 'cosine' } }],
+        ...[
+          { propertyName: 'category', indexType: 'string' },
+          { propertyName: 'price', indexType: 'number' },
+        ].map((metadata) => ['POST', '/products/metadata_index/create', metadata]),
+      ]);
+      const bound = (sent.bindings as Array<{ type: string; name: string }>).filter(
+        ({ type }) => type === 'vectorize',
+      );
+      expect(bound.map(({ name }) => name).sort()).toEqual(['BOUND', 'FILTERED', 'PRODUCTS']);
+    });
+
+    it.each([
+      ['dimensions', { dimensions: 1024 }],
+      ['metric', { metric: 'euclidean' }],
+      ['metadata_indexes', { metadata_indexes: { category: 'number' } }],
+    ])('refuses two entries for one index with different %s', async (field, other) => {
+      await expect(
+        upload(settings, () => undefined, [
+          { binding: 'OTHER', index_name: 'products', ...settings, ...other },
+        ]),
+      ).rejects.toThrow(`"products" has entries with different \`${field}\``);
+    });
+
+    it.each(['constructor', '__proto__', 'hasOwnProperty'])(
+      'leaves an existing metadata index named %s alone',
+      async (propertyName) => {
+        const sent = await upload(settings, ({ method, path }) =>
+          method === 'POST'
+            ? { mutationId: 'm' }
+            : path.endsWith('/list')
+              ? { metadataIndexes: [{ propertyName, indexType: 'String' }] }
+              : { name: 'products', config: { dimensions: 768, metric: 'cosine' } },
+        );
+        expect(sent).toMatchObject({ status: 0 });
+        expect(sent.asked.filter(([method]) => method === 'POST')).toHaveLength(1);
+      },
+    );
+
+    const conflicting = {
+      vectorizeIndexes: [
+        {
+          binding: 'PRODUCTS',
+          indexName: 'products',
+          settings: { dimensions: 768, metric: 'cosine' as const },
+        },
+      ],
+    };
+    const inAnotherSize = { name: 'products', config: { dimensions: 1024, metric: 'cosine' } };
+
+    it('writes nothing before it refuses to deploy a new Worker', async () => {
+      const prepared = await output();
+      try {
+        const { result, requests } = run(
+          (request) =>
+            request.path.startsWith(INDEXES)
+              ? inAnotherSize
+              : request.path === `/accounts/${ACCOUNT}/workers/workers`
+                ? { name: target.workerName }
+                : uploadRoute()(request),
+          { type: 'worker.deploy', ...target },
+          { ...prepared, ...conflicting },
+        );
+        expect((await result).stderr).toContain('created with 1024 dimensions');
+        expect(requests.filter(({ method }) => method !== 'GET')).toEqual([]);
+      } finally {
+        await prepared.dispose();
+      }
+    });
+
+    it('writes nothing before it refuses to deploy a Preview', async () => {
+      const root = await mkdtemp(join(tmpdir(), 'void-preview-vectorize-'));
+      roots.push(root);
+      await mkdir(join(root, 'public'));
+      await writeFile(join(root, 'public/index.html'), '<h1>Preview</h1>');
+      await writeFile(join(root, 'index.js'), 'export default { fetch: () => new Response() };');
+      const configPath = join(root, 'wrangler.json');
+      await writeFile(
+        configPath,
+        JSON.stringify({
+          name: target.workerName,
+          compatibility_date: '2026-09-29',
+          main: 'index.js',
+          assets: { binding: 'ASSETS' },
+        }),
+      );
+      const prepared = await prepareCfStaticBuildOutput({
+        projectRoot: root,
+        configPath,
+        assetsDirectory: join(root, 'public'),
+        accountId: ACCOUNT,
+        isPreview: true,
+      });
+      try {
+        const { result, requests } = run(
+          (request) =>
+            request.path.startsWith(INDEXES)
+              ? inAnotherSize
+              : request.method === 'GET'
+                ? cloudflareApiFailure(404, 10_025, 'Preview not found')
+                : { id: 'preview-id', name: 'feature', urls: [] },
+          { type: 'previews.deploy', ...target, previewName: 'feature' },
+          { ...prepared!, ...conflicting },
+        );
+        expect((await result).stderr).toContain('created with 1024 dimensions');
+        expect(requests.filter(({ method }) => method !== 'GET')).toEqual([]);
+      } finally {
+        await prepared!.dispose();
+      }
+    });
+
     it('stops for an entry without an index name', async () => {
       await expect(upload({ index_name: undefined }, () => undefined)).rejects.toThrow(
         '"PRODUCTS" needs an `index_name`',

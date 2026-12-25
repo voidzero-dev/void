@@ -557,6 +557,31 @@ describe.each(['void', 'framework'] as const)('managed %s deployment', (kind) =>
   );
 });
 
+it('gives every binding of one Vectorize index the same settings', async () => {
+  const index = { index_name: 'products', dimensions: 768, metric: 'cosine' };
+  const deploy = (...others: Array<object>) =>
+    deployedManifest('void', {
+      cloudflare: { vectorize: [{ binding: 'PRODUCTS', ...index }, ...others] },
+    } as VoidConfig);
+  const manifest = await deploy(
+    { binding: 'FILTERED', ...index, metadata_indexes: { category: 'string' } },
+    { binding: 'BOUND', index_name: 'products' },
+  );
+  const settings = {
+    indexName: 'products',
+    dimensions: 768,
+    metric: 'cosine',
+    metadataIndexes: { category: 'string' },
+  };
+  expect(manifest.bindings.vectorize).toEqual(
+    ['PRODUCTS', 'FILTERED', 'BOUND'].map((name) => ({ name, ...settings })),
+  );
+  expect(validateManifestShape(manifest)).toBeNull();
+  await expect(deploy({ binding: 'OTHER', ...index, metric: 'euclidean' })).rejects.toThrow(
+    'different `metric`',
+  );
+});
+
 it('names what a Vectorize entry needs before a platform can create its index', async () => {
   const deploy = (entry: object) =>
     deployedManifest(

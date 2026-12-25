@@ -333,11 +333,17 @@ export function validateManifestShape(manifest: unknown): string | null {
   }
 
   if (Array.isArray(bindings.vectorize)) {
-    const indexNames = bindings.vectorize
-      .filter(isVectorizeManifestBinding)
-      .map((entry) => entry.indexName);
-    if (new Set(indexNames).size !== indexNames.length) {
-      return 'invalid manifest shape: bindings.vectorize must bind each index once';
+    // The CLI combines the entries that name one index, which is created once.
+    const settings = new Map<string, string>();
+    for (const entry of bindings.vectorize.filter(isVectorizeManifestBinding)) {
+      const metadata = Object.entries(entry.metadataIndexes ?? {}).sort(([a], [b]) =>
+        a < b ? -1 : 1,
+      );
+      const wanted = JSON.stringify([entry.dimensions, entry.metric, metadata]);
+      if ((settings.get(entry.indexName) ?? wanted) !== wanted) {
+        return 'invalid manifest shape: bindings.vectorize must give each index the same settings in every entry';
+      }
+      settings.set(entry.indexName, wanted);
     }
   }
 

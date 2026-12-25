@@ -31,6 +31,8 @@ export default defineConfig({
 
 `dimensions` is how many numbers your model returns, from 32 to 1,536. This guide uses a model that returns 768. `metric` is how Cloudflare compares them: `cosine`, `euclidean` or `dot-product`. Your model's page lists both. `metadata_indexes` names up to 10 properties you want to filter by, each a `string`, `number` or `boolean`.
 
+Several entries can bind the same index under different names. Their `dimensions` and `metric` have to match, or the deploy stops, and their `metadata_indexes` add up. An entry with only a `binding` and `index_name` uses the settings of the others.
+
 Your next deploy creates the index. Run `void prepare` or start the dev server to generate the type for `c.env.PRODUCTS`.
 
 ## Add a product {#add}
