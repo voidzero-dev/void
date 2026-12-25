@@ -413,6 +413,8 @@ describe('Vectorize bindings', () => {
     // With the project's ID in front, Cloudflare's 64 characters leave 46.
     ['an index name that is too long', [{ ...products, indexName: 'a'.repeat(47) }]],
     ['an index name with capitals', [{ ...products, indexName: 'Products' }]],
+    ['an index name that ends in a hyphen', [{ ...products, indexName: 'products-' }]],
+    ['an index name of one letter', [{ ...products, indexName: 'p' }]],
     ['no index name beside a valid entry', [products, { ...products, indexName: undefined }]],
     ['too few dimensions', [{ ...products, dimensions: 31 }]],
     ['too many dimensions', [{ ...products, dimensions: 1537 }]],
@@ -430,19 +432,15 @@ describe('Vectorize bindings', () => {
       'bindings.vectorize must be',
     );
   });
-  it('binds an index under several names, with the same settings', () => {
+  it('binds an index under several names', () => {
     const bind = (other: object) =>
       validateManifestShape({
         version: 17,
         bindings: { vectorize: [products, { ...products, ...other }] },
       });
     expect(bind({ name: 'AGAIN' })).toBeNull();
-    expect(bind({ name: 'AGAIN', metadataIndexes: { category: 'string' } })).toContain(
-      'the same settings in every entry',
-    );
-    expect(bind({ name: 'AGAIN', dimensions: 1024 })).toContain('the same settings');
     expect(bind({ indexName: 'other' })).toContain('names must be unique');
-    expect(bind({ name: 'OTHER', indexName: 'other' })).toBeNull();
+    expect(bind({ name: 'OTHER', indexName: 'a'.repeat(46) })).toBeNull();
   });
 });
 

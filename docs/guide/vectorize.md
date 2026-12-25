@@ -31,7 +31,9 @@ export default defineConfig({
 
 `dimensions` is how many numbers your model returns, from 32 to 1,536. This guide uses a model that returns 768. `metric` is how Cloudflare compares them: `cosine`, `euclidean` or `dot-product`. Your model's page lists both. `metadata_indexes` names up to 10 properties you want to filter by, each a `string`, `number` or `boolean`.
 
-Several entries can bind the same index under different names. Their `dimensions` and `metric` have to match, or the deploy stops, and their `metadata_indexes` add up. An entry with only a `binding` and `index_name` uses the settings of the others.
+Several entries can bind the same index under different names. Give them the same settings, or leave the settings out of all but one, or the deploy stops.
+
+An `index_name` has 2 to 64 lowercase letters, digits, hyphens and underscores. It starts with a letter and ends with a letter or digit.
 
 Your next deploy creates the index. Run `void prepare` or start the dev server to generate the type for `c.env.PRODUCTS`.
 
@@ -124,4 +126,4 @@ Cloudflare charges for the [dimensions you store and query](https://developers.c
 
 A Void platform supports the same setting once its administrator [turns Vectorize on](/reference/cli/platform-installation#lifecycle-commands). Deploys to a platform without it fail before building.
 
-`dimensions` and `metric` are required there, because the platform creates the index. An `index_name` can have up to 46 lowercase letters, digits and hyphens, and starts with a letter. It's private to your project: another project can use the same name for an index of its own. Your indexes stay when you deploy, roll back or rename the binding, and are deleted with the project.
+`dimensions` and `metric` are required there, because the platform creates the index. An `index_name` can have up to 46 characters there. It's private to your project: another project can use the same name for an index of its own. Your indexes stay when you deploy, roll back or rename the binding, and are deleted with the project.

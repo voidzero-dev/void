@@ -826,7 +826,7 @@ describe('uploads', () => {
 
     it('creates an index once for all entries that name it', async () => {
       const sent = await upload(
-        { ...settings, metadata_indexes: { price: 'number' } },
+        settings,
         ({ method, path }) =>
           method === 'POST'
             ? { mutationId: 'm' }
@@ -842,10 +842,11 @@ describe('uploads', () => {
       expect(sent.asked).toEqual([
         ['GET', '/products', undefined],
         ['POST', '', { name: 'products', config: { dimensions: 768, metric: 'cosine' } }],
-        ...[
+        [
+          'POST',
+          '/products/metadata_index/create',
           { propertyName: 'category', indexType: 'string' },
-          { propertyName: 'price', indexType: 'number' },
-        ].map((metadata) => ['POST', '/products/metadata_index/create', metadata]),
+        ],
       ]);
       const bound = (sent.bindings as Array<{ type: string; name: string }>).filter(
         ({ type }) => type === 'vectorize',
@@ -856,13 +857,13 @@ describe('uploads', () => {
     it.each([
       ['dimensions', { dimensions: 1024 }],
       ['metric', { metric: 'euclidean' }],
-      ['metadata_indexes', { metadata_indexes: { category: 'number' } }],
-    ])('refuses two entries for one index with different %s', async (field, other) => {
+      ['metadata_indexes', { metadata_indexes: { category: 'string', price: 'number' } }],
+    ])('refuses two entries for one index with different %s', async (_field, other) => {
       await expect(
         upload(settings, () => undefined, [
           { binding: 'OTHER', index_name: 'products', ...settings, ...other },
         ]),
-      ).rejects.toThrow(`"products" has entries with different \`${field}\``);
+      ).rejects.toThrow('"products" has entries with different settings');
     });
 
     it.each(['constructor', '__proto__', 'hasOwnProperty'])(

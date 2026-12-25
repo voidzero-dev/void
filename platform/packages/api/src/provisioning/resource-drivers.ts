@@ -139,11 +139,6 @@ type ReservedResourceDriverTable = {
   readonly [Kind in ReservedResourceKind]: ReservedResourceDriver<Kind>;
 };
 
-/** R2 bucket names only allow lowercase letters, digits and hyphens, so every kind's do. */
-export function projectResourceName(projectId: string, rowName: string): string {
-  return `${projectId}-${rowName}`.toLowerCase().replaceAll('_', '-');
-}
-
 function requiredVectorizeIndex(
   indexName: string,
   {
@@ -308,7 +303,8 @@ export const RESERVED_RESOURCE_DRIVERS: ReservedResourceDriverTable = {
   vectorize: {
     // Keyed by the app's index name, so renaming the binding keeps the vectors.
     rowName: (resource) => resource.indexName,
-    cloudflareName: (projectId, resource) => projectResourceName(projectId, resource.indexName),
+    // The app's name stays as it is: `my_index` and `my-index` are two indexes.
+    cloudflareName: (projectId, { indexName }) => `${projectId.replace('_', '-')}-${indexName}`,
     // Refuses new dimensions or another metric. Never brings back a deleted index: the project may
     // have been deleted since, or an administrator removed it.
     async inspect({ accountId, apiToken }, row, resource) {

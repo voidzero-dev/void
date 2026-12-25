@@ -15,6 +15,13 @@ export type VectorizeIndexSettings = {
   metadataIndexes?: Record<string, (typeof METADATA_TYPES)[number]>;
 };
 
+/** Whether Cloudflare can create an index with this name. */
+export function isVectorizeIndexName(name: unknown, maxLength = 64): name is string {
+  return (
+    typeof name === 'string' && name.length <= maxLength && /^[a-z][a-z0-9_-]*[a-z0-9]$/.test(name)
+  );
+}
+
 /** Why Cloudflare could not create an index from these settings, or `undefined` when it can. */
 export function vectorizeSettingsProblem(
   // oxlint-disable-next-line quality/no-unsafe-dictionary-type -- Reads settings before their shape is validated.

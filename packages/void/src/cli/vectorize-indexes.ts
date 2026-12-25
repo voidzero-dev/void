@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import {
   addVectorizeMetadataIndexes,
   CloudflareApiError,
@@ -9,11 +10,7 @@ import type {
   InspectedVectorizeIndex,
   RequiredVectorizeIndex,
 } from '@void/deploy-cloudflare/api';
-import {
-  isRecord,
-  MAX_VECTORIZE_METADATA_INDEXES,
-  vectorizeSettingsProblem,
-} from '@void/deploy-core';
+import { isRecord, isVectorizeIndexName, vectorizeSettingsProblem } from '@void/deploy-core';
 import type { VectorizeIndexSettings } from '@void/deploy-core';
 import { configuredBindingEntries } from './binding-entries.ts';
 
@@ -31,7 +28,7 @@ export type ConfiguredVectorizeIndex = Readonly<{
 
 /**
  * The `vectorize` entries of a Cloudflare config, with the settings to create each index from.
- * Entries that name the same index get the same, combined settings.
+ * An entry without settings gets those of another entry that names the same index.
  */
 export function configuredVectorizeIndexes(
   config: WranglerSettings,
@@ -46,6 +43,11 @@ export function configuredVectorizeIndexes(
       const index = { binding: entry.binding, indexName: entry.index_name };
       if (INDEX_FIELDS.every((field) => entry[field] === undefined)) {
         return index;
+      }
+      if (!isVectorizeIndexName(index.indexName)) {
+        throw new Error(
+          `deploy: In cloudflare.vectorize in void.config.ts, Cloudflare can’t create an index named "${index.indexName}". Use 2 to 64 lowercase letters, digits, hyphens and underscores, starting with a letter and ending with a letter or digit.`,
+        );
       }
       const settings = {
         dimensions: entry.dimensions,
@@ -65,45 +67,16 @@ export function configuredVectorizeIndexes(
     },
   );
   return indexes.map((index) => {
-    const same = indexes.flatMap(({ indexName, settings }) =>
-      settings && indexName === index.indexName ? [settings] : [],
-    );
-    return same.length > 0
-      ? { ...index, settings: combinedSettings(index.indexName, same) }
-      : index;
+    const settings = indexes.find(
+      (other) => other.settings && other.indexName === index.indexName,
+    )?.settings;
+    if (index.settings && !isDeepStrictEqual(index.settings, settings)) {
+      throw new Error(
+        `deploy: In cloudflare.vectorize in void.config.ts, "${index.indexName}" has entries with different settings. Cloudflare creates an index once, so give them the same \`dimensions\`, \`metric\` and \`metadata_indexes\`, or leave those out of all but one.`,
+      );
+    }
+    return settings ? { ...index, settings } : index;
   });
-}
-
-/** Cloudflare creates an index once, so entries that name it have to agree. Their metadata adds up. */
-function combinedSettings(
-  indexName: string,
-  requests: ReadonlyArray<VectorizeIndexSettings>,
-): VectorizeIndexSettings {
-  const [{ dimensions, metric }] = requests;
-  // A Map, because a property can be named like one that every object has.
-  const metadata = new Map<string, 'string' | 'number' | 'boolean'>();
-  const refuse = (problem: string): never => {
-    throw new Error(
-      `deploy: In cloudflare.vectorize in void.config.ts, "${indexName}" has entries with ${problem}.`,
-    );
-  };
-  for (const request of requests) {
-    if (request.dimensions !== dimensions || request.metric !== metric) {
-      return refuse(`different \`${request.metric === metric ? 'dimensions' : 'metric'}\``);
-    }
-    for (const [property, type] of Object.entries(request.metadataIndexes ?? {})) {
-      if ((metadata.get(property) ?? type) !== type) {
-        return refuse('different `metadata_indexes`');
-      }
-      metadata.set(property, type);
-    }
-  }
-  if (metadata.size > MAX_VECTORIZE_METADATA_INDEXES) {
-    return refuse(`more than ${MAX_VECTORIZE_METADATA_INDEXES} \`metadata_indexes\` together`);
-  }
-  return metadata.size > 0
-    ? { dimensions, metric, metadataIndexes: Object.fromEntries(metadata) }
-    : { dimensions, metric };
 }
 
 /** A config that Wrangler and cf accept: neither knows the fields Void adds. */

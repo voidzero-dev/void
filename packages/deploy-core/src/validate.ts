@@ -22,7 +22,7 @@ import {
   unsupportedManifestVersionMessage,
 } from './manifest-version.ts';
 import { isR2LocationHint } from './storage.ts';
-import { vectorizeSettingsProblem } from './vectorize.ts';
+import { isVectorizeIndexName, vectorizeSettingsProblem } from './vectorize.ts';
 import { isWorkflowSettings } from './workflows.ts';
 
 export const MANIFEST_REDIRECT_RULE_STATUSES: ReadonlySet<number> = new Set([
@@ -306,7 +306,7 @@ export function validateManifestShape(manifest: unknown): string | null {
       'vectorize',
       VECTORIZE_MANIFEST_VERSION,
       isVectorizeManifestBinding,
-      '{ name, indexName, dimensions, metric, metadataIndexes }, with a valid binding name and an index name of up to 46 lowercase letters, digits and "-" that starts with a letter',
+      '{ name, indexName, dimensions, metric, metadataIndexes }, with a valid binding name and an index name of 2 to 46 lowercase letters, digits, "-" and "_" that starts with a letter and ends with a letter or digit',
     ],
   ] as const) {
     const entries = bindings[key];
@@ -336,21 +336,6 @@ export function validateManifestShape(manifest: unknown): string | null {
 
   if (bindings.pipeline !== undefined && !(Array.isArray(bindings.r2) && bindings.r2.length)) {
     return 'invalid manifest shape: bindings.pipeline requires an R2 binding';
-  }
-
-  if (Array.isArray(bindings.vectorize)) {
-    // The CLI combines the entries that name one index, which is created once.
-    const settings = new Map<string, string>();
-    for (const entry of bindings.vectorize.filter(isVectorizeManifestBinding)) {
-      const metadata = Object.entries(entry.metadataIndexes ?? {}).sort(([a], [b]) =>
-        a < b ? -1 : 1,
-      );
-      const wanted = JSON.stringify([entry.dimensions, entry.metric, metadata]);
-      if ((settings.get(entry.indexName) ?? wanted) !== wanted) {
-        return 'invalid manifest shape: bindings.vectorize must give each index the same settings in every entry';
-      }
-      settings.set(entry.indexName, wanted);
-    }
   }
 
   if (manifest.queues !== undefined) {
@@ -1047,9 +1032,8 @@ function isVectorizeManifestBinding(value: unknown): value is VectorizeManifestB
     Object.keys(value).every((key) => VECTORIZE_FIELDS.has(key)) &&
     typeof value.name === 'string' &&
     isApplicationBindingName(value.name) &&
-    typeof value.indexName === 'string' &&
-    // Cloudflare allows 64 characters, and the platform puts the project's ID in front.
-    /^[a-z][a-z0-9-]{0,45}$/.test(value.indexName) &&
+    // The platform puts the project's ID in front.
+    isVectorizeIndexName(value.indexName, 46) &&
     vectorizeSettingsProblem({
       dimensions: value.dimensions,
       metric: value.metric,

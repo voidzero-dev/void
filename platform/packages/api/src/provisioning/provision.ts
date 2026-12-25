@@ -15,11 +15,7 @@ import type { DeployManifest, Resource } from '../types.ts';
 import { ensureHyperdriveCachingDisabled } from './cloudflare-api.ts';
 import { pipelineStorageBinding } from './pipelines.ts';
 import type { PipelineStorageKey } from './pipelines.ts';
-import {
-  projectResourceName,
-  RESERVED_RESOURCE_DRIVERS,
-  RESOURCE_DRIVERS,
-} from './resource-drivers.ts';
+import { RESERVED_RESOURCE_DRIVERS, RESOURCE_DRIVERS } from './resource-drivers.ts';
 import type {
   EnsuredDeployResources,
   EnsuredResourceKind,
@@ -397,6 +393,11 @@ async function ensureReservedResource<Kind extends ReservedResourceKind>(
   }
   await finish?.();
   return row;
+}
+
+/** R2 bucket names only allow lowercase letters, digits and hyphens, so every kind's do. */
+function projectResourceName(projectId: string, rowName: string): string {
+  return `${projectId}-${rowName}`.toLowerCase().replaceAll('_', '-');
 }
 
 async function ensureResource<Kind extends EnsuredResourceKind>(
