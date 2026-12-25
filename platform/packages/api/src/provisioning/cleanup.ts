@@ -1055,7 +1055,13 @@ export async function reconcileProjectCleanupJobs(
         not(r2BucketJobFilter),
       ),
     )
-    .orderBy(asc(projectCleanupJobs.created_at), asc(projectCleanupJobs.target))
+    // A failed job goes behind the jobs that were due before its retry, so jobs that keep failing
+    // can't take every run.
+    .orderBy(
+      asc(projectCleanupJobs.next_attempt_at),
+      asc(projectCleanupJobs.created_at),
+      asc(projectCleanupJobs.target),
+    )
     .limit(50);
   // At most one stepped job per run: a step makes up to CLEANUP_CALLS_PER_STEP Cloudflare
   // calls, and runs come every two minutes.
