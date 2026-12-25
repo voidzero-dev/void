@@ -243,6 +243,45 @@ describe('operator installation plans', () => {
     });
   });
 
+  test('saves a Sandbox size limit only while it differs from the default', async () => {
+    const saved = async () => {
+      const [row] = await env.db
+        .select({ value: platformSettings.value })
+        .from(platformSettings)
+        .where(eq(platformSettings.key, 'plans:catalog'));
+      return (row.value as { plans: Array<Record<string, unknown>> }).plans.flatMap((plan) =>
+        'sandboxMaxInstanceType' in plan ? [[plan.id, plan.sandboxMaxInstanceType]] : [],
+      );
+    };
+    const limitOf = async (id: string) =>
+      (await readPlanCatalog(env.db)).plans.find((plan) => plan.id === id)?.sandboxMaxInstanceType;
+    // Without a saved limit, every plan reads the default, `custom` included.
+    expect(
+      new Set((await readPlanCatalog(env.db)).plans.map((plan) => plan.sandboxMaxInstanceType)),
+    ).toEqual(new Set(['standard-4']));
+    for (const value of ['huge', '', 0, null, { vcpu: 1, memoryMib: 1024, diskMb: 4000 }]) {
+      expect((await change('/standard/set', { sandboxMaxInstanceType: value })).status).toBe(400);
+    }
+    expect((await change('/standard/set', { sandboxMaxInstanceType: 'standard-2' })).status).toBe(
+      200,
+    );
+    expect((await change('/add', { id: 'team', name: 'Team', copyFrom: 'standard' })).status).toBe(
+      200,
+    );
+    expect((await change('/custom/set', { sandboxMaxInstanceType: 'none' })).status).toBe(200);
+    expect(await saved()).toEqual([
+      ['standard', 'standard-2'],
+      ['custom', 'none'],
+      ['team', 'standard-2'],
+    ]);
+    // Another change to the plan keeps its limit.
+    expect((await change('/team/set', { name: 'Team Plus' })).status).toBe(200);
+    expect(await limitOf('team')).toBe('standard-2');
+    expect((await change('/standard/reset', {})).status).toBe(200);
+    expect((await change('/team/set', { sandboxMaxInstanceType: 'standard-4' })).status).toBe(200);
+    expect(await saved()).toEqual([['custom', 'none']]);
+  });
+
   test('keeps the Images limit out of the saved catalog while Images is off', async () => {
     const savedLimitKeys = async () => {
       const [row] = await env.db

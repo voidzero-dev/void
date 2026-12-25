@@ -238,6 +238,25 @@ it('refuses a rollback past project limits only while the catalog saves one', as
   await check();
 });
 
+it('refuses a rollback past Sandbox size limits while a plan has one', async () => {
+  await database.exec('CREATE TABLE platform_settings (key text, value jsonb)');
+  const check = () =>
+    assertRollbackSafe({ query: (text) => database.query(text) }, ['sandboxSizeLimit']);
+  const save = (plans: Array<Record<string, unknown>>) =>
+    database.query('INSERT INTO platform_settings VALUES ($1, $2)', [
+      'plans:catalog',
+      JSON.stringify({ plans }),
+    ]);
+  await check();
+  await save([{ id: 'standard' }, { id: 'pro', sandboxMaxInstanceType: 'standard-4' }]);
+  await check();
+  for (const max of ['standard-2', 'none']) {
+    await database.exec('DELETE FROM platform_settings');
+    await save([{ id: 'standard' }, { id: 'pro', sandboxMaxInstanceType: max }]);
+    await expect(check()).rejects.toThrow('A plan on this installation limits the Sandbox size');
+  }
+});
+
 it('refuses a rollback past Sandbox snapshot limits only while the catalog saves one', async () => {
   await database.exec('CREATE TABLE platform_settings (key text, value jsonb)');
   const check = (flags: Parameters<typeof assertRollbackSafe>[1]) =>

@@ -1,4 +1,4 @@
-import { createDeployResourcePlan } from '@void/deploy-core';
+import { createDeployResourcePlan, DEFAULT_SANDBOX_MAX_INSTANCE_TYPE } from '@void/deploy-core';
 import type { DeployManifest, DeployResource, WorkflowDefinition } from '@void/deploy-core';
 import type { PlatformCapabilities } from '@void/platform';
 import {
@@ -125,7 +125,10 @@ const ROLLBACK_OMITTED_LIMITS: ReadonlySet<string> = new Set(
  * removed storage limits are saved as 0 because those runtimes require them; nothing
  * reads them.
  */
-function savedPlanLimits(plan: PlatformPlanDefinition, kept: ReadonlyArray<string>) {
+function savedPlanLimits(
+  plan: Pick<PlatformPlanDefinition, 'id' | 'builtin' | 'limits'>,
+  kept: ReadonlyArray<string>,
+) {
   const defaults: Record<string, number> = missingPlanLimitDefaults(plan);
   return {
     ...Object.fromEntries(REMOVED_PLAN_LIMITS.map((key) => [key, 0])),
@@ -148,7 +151,15 @@ export async function writePlanCatalog(
   const kept = editablePlanLimitKeys(capabilities);
   const saved = {
     ...parsed,
-    plans: parsed.plans.map((plan) => ({ ...plan, limits: savedPlanLimits(plan, kept) })),
+    plans: parsed.plans.map(({ sandboxMaxInstanceType, ...plan }) => ({
+      ...plan,
+      limits: savedPlanLimits(plan, kept),
+      // Runtimes from before this limit ignore it, so while a plan saves one, rollback to
+      // such a runtime is refused. Reads fill the default back in.
+      ...(sandboxMaxInstanceType !== DEFAULT_SANDBOX_MAX_INSTANCE_TYPE && {
+        sandboxMaxInstanceType,
+      }),
+    })),
   };
   await db.transaction(async (tx) => {
     await guardWorkflowStateWrite(tx);

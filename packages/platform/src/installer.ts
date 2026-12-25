@@ -54,6 +54,7 @@ export type PlatformRuntimeProtocol =
   | 'managedWorkflows'
   | 'projectLimits'
   | 'sandboxSnapshotLimits'
+  | 'sandboxSizeLimit'
   | 'runtimeLogs'
   | 'storageLocationHint'
   | 'securityAudits'
@@ -84,6 +85,8 @@ export const PLATFORM_RUNTIME_PROTOCOLS: Readonly<
   projectLimits: { label: 'project limit protocol' },
   /** The API parses plan catalogs that save Sandbox snapshot limits such as `sandboxMaxSnapshots`. */
   sandboxSnapshotLimits: { label: 'Sandbox snapshot limit protocol' },
+  /** The API applies a plan's `sandboxMaxInstanceType`. */
+  sandboxSizeLimit: { label: 'Sandbox size limit protocol' },
   /** The runtime honours `runtimeLogs: minimal` (PLATFORM_RUNTIME_LOGS). */
   runtimeLogs: { label: 'runtime logs protocol' },
   storageLocationHint: { label: 'storage location hint protocol' },

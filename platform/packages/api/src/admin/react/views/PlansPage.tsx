@@ -15,6 +15,7 @@ import {
   PLAN_LIMIT_FIELDS,
   PLAN_LIMIT_GROUPS,
   PLAN_LIMITS,
+  SANDBOX_MAX_INSTANCE_TYPES,
 } from '@void/platform/plans';
 import type { EditablePlanLimit, PlatformPlanDefinition } from '@void/platform/plans';
 import { formatPlanSecurityCap, planSecurityCap } from '@void/platform/security-policy';
@@ -45,6 +46,9 @@ function limit(value: number, key?: EditablePlanLimit) {
       ? '60 minutes (platform maximum)'
       : 'Unlimited'
     : value.toLocaleString('en-US');
+}
+function sandboxSizeLimit(max: PlatformPlanDefinition['sandboxMaxInstanceType']) {
+  return max === 'none' ? "None (Cloudflare's limits)" : max;
 }
 const aiLoggingLabels: Record<AiLoggingMode, string> = {
   inherit: 'Inherit (AI Gateway setting)',
@@ -311,6 +315,17 @@ export function PlanEditPage({ path, platformName, username }: AdminPageProps) {
                           required
                         />
                       ))}
+                      {group.title === 'Sandbox' && (
+                        <FormSelector
+                          label="Largest Sandbox"
+                          name="sandboxMaxInstanceType"
+                          initialValue={plan.sandboxMaxInstanceType}
+                          options={SANDBOX_MAX_INSTANCE_TYPES.map((max) => ({
+                            value: max,
+                            label: sandboxSizeLimit(max),
+                          }))}
+                        />
+                      )}
                     </div>
                   </SectionStack>
                 ))}
@@ -496,6 +511,11 @@ function differences(
       label: 'Build size',
       before: before?.buildInstanceType ?? '—',
       after: after.buildInstanceType,
+    },
+    {
+      label: 'Largest Sandbox',
+      before: before ? sandboxSizeLimit(before.sandboxMaxInstanceType) : '—',
+      after: sandboxSizeLimit(after.sandboxMaxInstanceType),
     },
     {
       label: 'Short project names',
