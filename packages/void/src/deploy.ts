@@ -230,7 +230,7 @@ export async function prepareDeployArtifact(
       durableObjects: analysis.durableObjects,
       workflows: managedWorkflowDefinitions(config.cloudflare, analysis.workflows),
       apps: appCallTargets(config),
-      appCallGate: appCallGate(config, scan.routes, { auth: authEnabled }),
+      appCallGate: appCallGate(config, scan.routes, { auth: authEnabled, webSockets: websockets }),
       ssr:
         ssr ||
         scan.routes.length > 0 ||

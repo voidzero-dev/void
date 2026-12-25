@@ -1,0 +1,433 @@
+/**
+ * WebSockets in `callApp()` (record 0105) end to end: the real dispatch Worker and two built Void
+ * apps in Miniflare. `front-door` is public and `workshop` is behind Access. A computer opens a
+ * WebSocket on front-door, which passes it to workshop's entry point, `computers/[computer].ws.ts`.
+ *
+ * As in `app-calls.test.ts`, the harness does what the API does at deploy: the `__VOID_APP_*`
+ * binding with its props, the platform bindings, and each project's routing entry.
+ */
+import { spawn } from 'node:child_process';
+import { cp, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { appCallBindingName } from '@void/deploy-core';
+import type { DeployArtifact } from '@void/deploy-core';
+import { VoidHeader } from '@void/edge';
+import { exportJWK, generateKeyPair, SignJWT } from 'jose';
+import { rolldown } from 'rolldown';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vite-plus/test';
+
+const workspaceRoot = fileURLToPath(new URL('../../../../../', import.meta.url).href);
+const fixtures = fileURLToPath(new URL('./fixtures/', import.meta.url).href);
+const voidPackage = join(workspaceRoot, 'packages/void');
+const vp = join(voidPackage, 'node_modules/vite-plus/bin/vp');
+
+const TEAM_DOMAIN = 'https://sockets.cloudflareaccess.com';
+const AUDIENCE = 'sockets-aud';
+const SLUGS = ['front-door', 'workshop'] as const;
+type Slug = (typeof SLUGS)[number];
+const projectId = (slug: string) => `proj_${slug.replace('-', '')}`;
+
+type Socket = {
+  accept(): void;
+  send(data: string): void;
+  close(code?: number, reason?: string): void;
+  addEventListener(type: string, listener: (event: never) => void): void;
+};
+type SocketResponse = Response & { webSocket: Socket | null };
+type LocalFetch = (url: string, init?: Record<string, unknown>) => Promise<SocketResponse>;
+type LocalPlatform = {
+  ready: Promise<unknown>;
+  dispatchFetch: LocalFetch;
+  getWorker(name: string): Promise<{ fetch: LocalFetch }>;
+  getKVNamespace(
+    binding: string,
+    worker: string,
+  ): Promise<{ put(key: string, value: string): Promise<void> }>;
+  dispose(): Promise<void>;
+};
+type HookRun = {
+  hook: string;
+  caller: { app: string } | null;
+  person: unknown;
+  user: unknown;
+  [key: string]: unknown;
+};
+
+let workDir: string;
+let platform: LocalPlatform;
+let signingKey: CryptoKey;
+const manifests = {} as Record<Slug, DeployArtifact['manifest']>;
+
+function runNode(cwd: string, args: Array<string>): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath as string, args, {
+      cwd,
+      env: { ...process.env, NODE_ENV: 'production', VOID_DEPLOY_BUILD: '1' },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let output = '';
+    child.stdout.on('data', (chunk: Buffer) => (output += chunk.toString()));
+    child.stderr.on('data', (chunk: Buffer) => (output += chunk.toString()));
+    child.on('error', reject);
+    child.on('close', (code) =>
+      code === 0 ? resolve() : reject(new Error(`node ${args.join(' ')}: ${code}\n${output}`)),
+    );
+  });
+}
+
+const PACKAGE_SCRIPT = `
+import { writeFile } from 'node:fs/promises';
+import { prepareDeployArtifact } from 'void/deploy';
+const { artifact } = await prepareDeployArtifact(process.cwd());
+await writeFile('artifact.json', JSON.stringify(artifact));
+`;
+
+async function buildApp(slug: Slug): Promise<DeployArtifact> {
+  const root = join(workDir, slug);
+  await cp(join(fixtures, 'app-call-sockets', slug), root, { recursive: true });
+  await mkdir(join(root, 'node_modules'));
+  await symlink(voidPackage, join(root, 'node_modules/void'), 'junction');
+  await writeFile(join(root, 'package.json'), JSON.stringify({ type: 'module', name: slug }));
+  await writeFile(
+    join(root, 'vite.config.mjs'),
+    "import { voidPlugin } from 'void';\nexport default { plugins: [voidPlugin()] };\n",
+  );
+  await runNode(root, [vp, 'build']);
+  await runNode(root, ['--input-type=module', '-e', PACKAGE_SCRIPT]);
+  return JSON.parse(await readFile(join(root, 'artifact.json'), 'utf8')) as DeployArtifact;
+}
+
+async function bundleDispatch(): Promise<string> {
+  const build = await rolldown({
+    input: join(fixtures, 'app-calls/dispatch.ts'),
+    external: [/^cloudflare:/, /^node:/],
+    platform: 'neutral',
+  });
+  const { output } = await build.generate({ format: 'esm', codeSplitting: false });
+  await build.close();
+  return output[0].code;
+}
+
+function tenantModules(slug: Slug, { manifest, workerFiles = {} }: DeployArtifact) {
+  const main = manifest.workerMain ?? 'index.js';
+  return [main, ...Object.keys(workerFiles).filter((name) => name !== main)].flatMap((name) =>
+    name.endsWith('.map')
+      ? []
+      : [
+          {
+            type: 'ESModule',
+            path: join(workDir, 'deployed', slug, name),
+            contents: (Buffer as BufferConstructor).from(workerFiles[name], 'base64'),
+          },
+        ],
+  );
+}
+
+/** The production routing entry the API writes at cutover (`publishAppCallRouting`). */
+function routingEntry(slug: Slug): Record<string, unknown> {
+  const { apps, callers, appCallRoutes, ...manifest } = manifests[slug];
+  const { appCallSocketRoutes } = manifest as { appCallSocketRoutes?: unknown };
+  return {
+    workerName: slug,
+    projectId: projectId(slug),
+    userId: 'usr_owner',
+    ...(slug === 'workshop' && {
+      zeroTrust: {
+        teamDomain: TEAM_DOMAIN,
+        audiences: [{ hostname: '*.void.app', audience: AUDIENCE }],
+      },
+    }),
+    ...(apps && { callsApps: true }),
+    ...(callers && {
+      appCallers: Object.fromEntries(
+        Object.entries(callers).map(([app, { project }]) => [projectId(project), app]),
+      ),
+      appCallRoutes,
+      appCallSocketRoutes,
+    }),
+  };
+}
+
+async function putRouting(slug: Slug, changes: Record<string, unknown> = {}): Promise<void> {
+  const routing = await platform.getKVNamespace('ROUTING', 'dispatch');
+  await routing.put(slug, JSON.stringify({ ...routingEntry(slug), ...changes }));
+}
+
+beforeAll(async () => {
+  workDir = await realpath(await mkdtemp(join(tmpdir(), 'void-app-call-sockets-')));
+  const keys = await generateKeyPair('RS256', { extractable: true });
+  signingKey = keys.privateKey;
+  const jwk = { ...(await exportJWK(keys.publicKey)), alg: 'RS256', kid: 'sockets', use: 'sig' };
+  const [frontDoor, workshop, dispatchCode] = await Promise.all([
+    buildApp('front-door'),
+    buildApp('workshop'),
+    bundleDispatch(),
+  ]);
+  const artifacts = { 'front-door': frontDoor, workshop };
+  const require = createRequire(import.meta.url);
+  const miniflarePath = createRequire(require.resolve('wrangler')).resolve('miniflare');
+  const { Miniflare, convertV4MiniflareOptions } = (await import(
+    pathToFileURL(miniflarePath).href
+  )) as {
+    Miniflare: new (options: object) => LocalPlatform;
+    convertV4MiniflareOptions(options: object): object;
+  };
+  platform = new Miniflare(
+    convertV4MiniflareOptions({
+      workers: [
+        {
+          name: 'dispatch',
+          modules: true,
+          script: dispatchCode,
+          compatibilityDate: '2026-02-12',
+          kvNamespaces: ['ROUTING', 'ISR_CACHE', 'STATIC_ASSETS'],
+          r2Buckets: ['STATIC_ASSETS_R2'],
+          serviceBindings: { TENANT_FRONT_DOOR: 'front-door', TENANT_WORKSHOP: 'workshop' },
+          outboundService: (request: Request) =>
+            request.url === `${TEAM_DOMAIN}/cdn-cgi/access/certs`
+              ? Response.json({ keys: [jwk] })
+              : new Response('unexpected outbound request', { status: 502 }),
+        },
+        ...SLUGS.map((slug) => {
+          const { manifest } = artifacts[slug];
+          manifests[slug] = manifest;
+          return {
+            name: slug,
+            modulesRoot: join(workDir, 'deployed', slug),
+            modules: tenantModules(slug, artifacts[slug]),
+            compatibilityDate: manifest.compatibilityDate,
+            compatibilityFlags: manifest.compatibilityFlags,
+            durableObjects: Object.fromEntries(
+              (manifest.websocket?.classes ?? []).map((className) => [
+                className,
+                { className, useSQLite: true },
+              ]),
+            ),
+            bindings: {
+              __PROJECT_ID: projectId(slug),
+              __VOID_PROXY_TOKEN: 'sockets-proxy-token',
+              __VOID_ACCESS_IDENTITY: '2',
+              __VOID_PROJECT_SLUG: slug,
+            },
+            serviceBindings: Object.fromEntries(
+              Object.entries(manifest.apps ?? {}).map(([name, { project }]) => [
+                appCallBindingName(name),
+                {
+                  name: 'dispatch',
+                  entrypoint: 'AppCallDispatcher',
+                  props: {
+                    caller: projectId(slug),
+                    target: { projectId: projectId(project), slug: project },
+                  },
+                },
+              ]),
+            ),
+          };
+        }),
+      ],
+    }),
+  );
+  await platform.ready;
+  const routing = await platform.getKVNamespace('ROUTING', 'dispatch');
+  await routing.put('__void:person-grant-key:v1', 'sockets-grant-key');
+  await routing.put('__void:usage-signing-key:v1', 'sockets-usage-key');
+  await Promise.all(SLUGS.map((slug) => putRouting(slug)));
+}, 300_000);
+
+afterAll(async () => {
+  await platform?.dispose();
+  if (workDir) {
+    await rm(workDir, { recursive: true, force: true });
+  }
+});
+
+/** What workshop's hooks ran with since the last read. Read past dispatch, which nobody else can. */
+async function hookRuns(): Promise<Array<HookRun>> {
+  const workshop = await platform.getWorker('workshop');
+  return await (await workshop.fetch('https://workshop.void.app/log')).json<Array<HookRun>>();
+}
+
+async function connections(computer: string, job?: string): Promise<number> {
+  const workshop = await platform.getWorker('workshop');
+  const query = new URLSearchParams({ computer, ...(job !== undefined && { job }) });
+  const response = await workshop.fetch(`https://workshop.void.app/run?${query}`);
+  return (await response.json<{ connections: number }>()).connections;
+}
+
+beforeEach(async () => {
+  await hookRuns();
+});
+
+const UPGRADE = { upgrade: 'websocket' };
+
+/** Opens a WebSocket on `url` as an outside client. `socket` is unset when the answer isn't a 101. */
+async function open(url: string, headers: Record<string, string> = {}) {
+  const response = await platform.dispatchFetch(url, { headers: { ...UPGRADE, ...headers } });
+  const messages: Array<unknown> = [];
+  const closed: { code?: number; reason?: string } = {};
+  const socket = response.webSocket;
+  socket?.accept();
+  socket?.addEventListener('message', ({ data }: { data: string }) => {
+    messages.push(JSON.parse(data));
+  });
+  socket?.addEventListener('close', ({ code, reason }: { code: number; reason: string }) => {
+    Object.assign(closed, { code, reason });
+  });
+  return { response, socket, messages, closed };
+}
+
+const connect = (computer: string) =>
+  open('https://front-door.void.app/connect', { 'x-computer-key': `key-of-${computer}` });
+/** front-door's `/try`: `callApp()` to `path`, answering with the error's code when it throws. */
+const tryPath = (path: string, query = '', headers: Record<string, string> = {}) =>
+  open(`https://front-door.void.app/try?path=${encodeURIComponent(path)}${query}`, headers);
+
+async function signIn(): Promise<Record<string, string>> {
+  const now = Math.floor(Date.now() / 1000);
+  const token = await new SignJWT({ type: 'app', email: 'alice@company.test' })
+    .setSubject('alice-sub')
+    .setIssuer(TEAM_DOMAIN)
+    .setAudience(AUDIENCE)
+    .setIssuedAt(now - 60)
+    .setExpirationTime(now + 3600)
+    .setProtectedHeader({ alg: 'RS256', kid: 'sockets' })
+    .sign(signingKey);
+  return { 'Cf-Access-Jwt-Assertion': token };
+}
+
+describe('a computer connects', () => {
+  it('opens the WebSocket on workshop, and messages flow both ways', async () => {
+    const { response, socket, messages, closed } = await connect('build-mac-07');
+    expect(response.status).toBe(101);
+    socket!.send(JSON.stringify({ job: 8812 }));
+    await expect.poll(() => messages).toEqual([{ echo: { job: 8812 } }]);
+    expect(await connections('build-mac-07', 'test widgets')).toBe(1);
+    await expect.poll(() => messages.at(-1)).toEqual({ run: 'test widgets' });
+    socket!.close(4000, 'bye');
+    await expect.poll(() => closed).toEqual({ code: 4000, reason: 'bye' });
+    await expect.poll(() => connections('build-mac-07')).toBe(0);
+  });
+
+  it('tells every hook which app is calling, and that it acts for nobody', async () => {
+    const { socket, messages } = await connect('build-mac-08');
+    socket!.send('1');
+    await expect.poll(() => messages.length).toBe(1);
+    socket!.close(1000);
+    const runs: Array<HookRun> = [];
+    await expect
+      .poll(async () => {
+        runs.push(...(await hookRuns()));
+        return runs.map(({ hook }) => hook);
+      })
+      .toEqual(['onBeforeConnect', 'onConnect', 'onMessage', 'onClose']);
+    for (const run of runs) {
+      expect(run).toMatchObject({ caller: { app: 'front-door' }, person: null, user: null });
+    }
+  });
+
+  it('passes on what onBeforeConnect answered instead', async () => {
+    const { response } = await connect('retired');
+    expect([response.status, await response.text()]).toEqual([410, 'Retired']);
+  });
+});
+
+describe('everyone and everything else is refused', () => {
+  it('a computer that was never approved', async () => {
+    const { response } = await open('https://front-door.void.app/connect');
+    expect([response.status, await response.text()]).toEqual([401, 'Unknown computer']);
+    expect(await hookRuns()).toEqual([]);
+  });
+
+  it.each([
+    ['a room without allowApps', '/planning/roadmap'],
+    ['an HTTP route with allowApps', '/api/github'],
+    ['a path nothing answers', '/nothing'],
+    ["Void's own paths", '/__void/ready'],
+  ])('%s', async (_what, path) => {
+    const { response } = await tryPath(path);
+    expect(await response.json()).toEqual({ appCallError: 'refused' });
+    expect(await hookRuns()).toEqual([]);
+  });
+
+  it('an ordinary call to the entry point', async () => {
+    const { response } = await tryPath('/computers/build-mac-07', '&plain=1');
+    expect(await response.json()).toEqual({ appCallError: 'refused' });
+  });
+
+  it('a signed-in person at the entry point', async () => {
+    const { response } = await open(
+      'https://workshop.void.app/computers/build-mac-07',
+      await signIn(),
+    );
+    expect(response.status).toBe(403);
+    expect(await hookRuns()).toEqual([]);
+  });
+
+  it('a signed-in person whose headers look like a call from front-door', async () => {
+    const { response } = await open('https://workshop.void.app/computers/build-mac-07', {
+      ...(await signIn()),
+      [VoidHeader.CallerTarget.name]: projectId('workshop'),
+      [VoidHeader.CallerApp.name]: 'front-door',
+      [VoidHeader.CallerDepth.name]: '1',
+    });
+    expect(response.status).toBe(403);
+    expect(await hookRuns()).toEqual([]);
+  });
+
+  it('someone who is not signed in', async () => {
+    const { response } = await open('https://workshop.void.app/computers/build-mac-07');
+    expect(response.webSocket).toBeNull();
+    expect(await hookRuns()).toEqual([]);
+  });
+
+  it('every one of them past dispatch too, by workshop itself', async () => {
+    const workshop = await platform.getWorker('workshop');
+    const deliver = (path: string, headers: Record<string, string>) =>
+      workshop.fetch(`https://workshop.void.app${path}`, {
+        headers: {
+          [VoidHeader.CallerTarget.name]: projectId('workshop'),
+          [VoidHeader.CallerDepth.name]: '1',
+          ...headers,
+        },
+      });
+    const asFrontDoor = { [VoidHeader.CallerApp.name]: 'front-door' };
+    const refused = await Promise.all([
+      deliver('/planning/roadmap', { ...asFrontDoor, ...UPGRADE }),
+      deliver('/api/github', { ...asFrontDoor, ...UPGRADE }),
+      deliver('/computers/build-mac-07', asFrontDoor),
+      deliver('/computers/build-mac-07', { [VoidHeader.CallerApp.name]: 'other', ...UPGRADE }),
+      deliver('/computers/build-mac-07', { [VoidHeader.CallerApp.name]: 'nobody', ...UPGRADE }),
+    ]);
+    expect(refused.map((response) => response.status)).toEqual([403, 403, 403, 403, 403]);
+    for (const response of refused) {
+      expect(response.headers.get(VoidHeader.AppError.name)).toBe('refused');
+    }
+    expect(await hookRuns()).toEqual([]);
+  });
+});
+
+describe('when opening goes wrong', () => {
+  it('leaves nothing in the room when front-door gives up while workshop is still accepting', async () => {
+    const { response } = await tryPath('/computers/slow', '&timeout=300');
+    expect(await response.json()).toEqual({ appCallError: 'timeout' });
+    await sleep(2000);
+    expect(await connections('slow')).toBe(0);
+  });
+
+  it('keeps an opened WebSocket once the signal for opening it has timed out', async () => {
+    const { response, socket, messages, closed } = await tryPath(
+      '/computers/build-mac-09',
+      '&timeout=500',
+    );
+    expect(response.status).toBe(101);
+    await sleep(1000);
+    socket!.send('1');
+    await expect.poll(() => messages).toEqual([{ echo: 1 }]);
+    expect(closed).toEqual({});
+    socket!.close(1000);
+  });
+});

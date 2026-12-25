@@ -62,6 +62,8 @@ export type RoutingEntry = Readonly<{
   appCallers?: Readonly<Record<string, string>>;
   /** The deployment's routes in router order, with the `callers` names each grants (record 0105). */
   appCallRoutes?: AppCallRoutes;
+  /** The deployment's WebSocket routes, when a caller may open one (record 0105). */
+  appCallSocketRoutes?: AppCallRoutes;
 }>;
 
 export type QueueRoutingEntry = Readonly<{
@@ -171,6 +173,7 @@ function isRoutingEntry(value: Record<string, unknown>): value is RoutingEntry {
     zeroTrust,
     appCallers,
     appCallRoutes,
+    appCallSocketRoutes,
   } = value;
   return (
     typeof value.projectId === 'string' &&
@@ -209,8 +212,9 @@ function isRoutingEntry(value: Record<string, unknown>): value is RoutingEntry {
     (appCallers === undefined ||
       (isRecord(appCallers) &&
         Object.values(appCallers).every((app) => typeof app === 'string'))) &&
-    (appCallRoutes === undefined ||
-      (Array.isArray(appCallRoutes) && appCallRoutes.every(isAppCallRoute)))
+    [appCallRoutes, appCallSocketRoutes].every(
+      (routes) => routes === undefined || (Array.isArray(routes) && routes.every(isAppCallRoute)),
+    )
   );
 }
 

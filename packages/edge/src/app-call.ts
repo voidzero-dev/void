@@ -44,6 +44,11 @@ export function appCallErrorResponse(code: AppCallErrorCode): Response {
   );
 }
 
+/** Whether `request` opens a WebSocket. As an app call it needs `allowApps` on a WebSocket route. */
+export function isWebSocketUpgrade(request: Pick<Request, 'headers'>): boolean {
+  return request.headers.get('upgrade')?.toLowerCase() === 'websocket';
+}
+
 /** How long a person grant lasts: the request and the `waitUntil()` work after it. */
 export const PERSON_GRANT_TTL_SECONDS = 60;
 

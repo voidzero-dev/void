@@ -58,7 +58,7 @@ import { intentionalNotFoundRequests } from './worker.ts';
 // `void dev` the check of calls from other dev servers.
 export { serveAppCall } from '../app-call/admit.ts';
 export { enterDevAppCall } from '../app-call/dev-entry.ts';
-export { appCallRouteGate, grantAppCalls } from '../app-call/route-gate.ts';
+export { appCallRouteGate, grantAppCalls, grantAppSockets } from '../app-call/route-gate.ts';
 export { appCallEntry } from '../app-call/entry.ts';
 import type { AppCallEntry, DevAppCallEntry } from '../app-call/entry.ts';
 import { isRoutingRuleExempt } from './rule-exemption.ts';

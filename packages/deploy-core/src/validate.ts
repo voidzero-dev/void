@@ -6,6 +6,7 @@ import {
   AI_SEARCH_MANIFEST_VERSION,
   ANALYTICS_AND_MEDIA_MANIFEST_VERSION,
   APP_CALLS_MANIFEST_VERSION,
+  APP_CALL_SOCKETS_MANIFEST_VERSION,
   ARTIFACTS_MANIFEST_VERSION,
   BROWSER_MANIFEST_VERSION,
   DURABLE_OBJECTS_MANIFEST_VERSION,
@@ -888,9 +889,14 @@ const APP_CALL_METHODS: ReadonlySet<unknown> = new Set([
   'OPTIONS',
 ]);
 
-/** `apps`, `callers` and `appCallRoutes` (record 0105): names, project slugs and routes. */
+/** `apps`, `callers`, `appCallRoutes` and `appCallSocketRoutes` (record 0105): names, project slugs and routes. */
 function validateAppCalls(
-  manifest: Readonly<{ apps?: unknown; callers?: unknown; appCallRoutes?: unknown }>,
+  manifest: Readonly<{
+    apps?: unknown;
+    callers?: unknown;
+    appCallRoutes?: unknown;
+    appCallSocketRoutes?: unknown;
+  }>,
   version: number,
   boundNames: ReadonlySet<unknown>,
 ): string | null {
@@ -930,17 +936,30 @@ function validateAppCalls(
       }
     }
   }
-  const { callers, appCallRoutes } = manifest;
-  if (appCallRoutes === undefined) {
+  if (manifest.appCallSocketRoutes !== undefined && version < APP_CALL_SOCKETS_MANIFEST_VERSION) {
+    return `invalid manifest shape: appCallSocketRoutes requires manifest version ${APP_CALL_SOCKETS_MANIFEST_VERSION} or later`;
+  }
+  return (
+    validateAppCallRoutes('appCallRoutes', manifest.callers, manifest.appCallRoutes) ??
+    validateAppCallRoutes('appCallSocketRoutes', manifest.callers, manifest.appCallSocketRoutes)
+  );
+}
+
+function validateAppCallRoutes(
+  key: 'appCallRoutes' | 'appCallSocketRoutes',
+  callers: unknown,
+  routes: unknown,
+): string | null {
+  if (routes === undefined) {
     return null;
   }
   if (!isRecord(callers)) {
-    return 'invalid manifest shape: appCallRoutes requires callers';
+    return `invalid manifest shape: ${key} requires callers`;
   }
-  if (!Array.isArray(appCallRoutes) || appCallRoutes.length > MAX_APP_CALL_ROUTES) {
-    return `invalid manifest shape: appCallRoutes must be an array of at most ${MAX_APP_CALL_ROUTES} routes`;
+  if (!Array.isArray(routes) || routes.length > MAX_APP_CALL_ROUTES) {
+    return `invalid manifest shape: ${key} must be an array of at most ${MAX_APP_CALL_ROUTES} routes`;
   }
-  for (const route of appCallRoutes) {
+  for (const route of routes) {
     if (
       !isRecord(route) ||
       Object.keys(route).some((field) => !['pattern', 'methods', 'apps'].includes(field)) ||
@@ -952,7 +971,7 @@ function validateAppCalls(
       !Array.isArray(route.apps) ||
       !route.apps.every((app) => typeof app === 'string' && Object.hasOwn(callers, app))
     ) {
-      return 'invalid manifest shape: appCallRoutes entries must have a route pattern, HTTP methods, and apps named in callers';
+      return `invalid manifest shape: ${key} entries must have a route pattern, HTTP methods, and apps named in callers`;
     }
   }
   return null;

@@ -1,5 +1,8 @@
+import { VoidHeader } from '@void/edge';
+import { isWebSocketUpgrade, readAppCallHeaders, setAppCallHeaders } from '@void/edge/app-call';
 import { DurableObject as CloudflareDurableObject } from 'cloudflare:workers';
 import type { StandardSchemaV1 } from '../../standard-schema.ts';
+import { readAppCallScope, recordAppCallScope } from '../app-call/state.ts';
 import type { VoidAuthEnv, VoidAuthRuntimeOptions } from '../auth/better-auth-shared.ts';
 import type { AuthState, AuthUser } from '../auth/index.ts';
 import { FORWARDED_SESSION_HEADER, requestSessionCookies } from '../auth/response.ts';
@@ -26,6 +29,11 @@ export type WebSocketRouteMeta = {
   bindingName: string;
   /** `room` routes accept `getRoom()` actions; `socket` routes do not. */
   mode?: 'room' | 'socket';
+  /**
+   * The projects that may open this route, by their `callers` name, when its file has `allowApps`.
+   * It then takes those apps and nobody else.
+   */
+  apps?: Record<string, string>;
 };
 
 export type WebSocketDurableObjectInstance = {
@@ -79,7 +87,21 @@ type StoredConnection = {
   user: AuthUser | null;
   authState?: AuthState | null;
   state?: unknown;
+  /** The app that opened this connection with `callApp()`. It has no user. */
+  app?: ConnectedApp;
 };
+
+/** `project` is what this app's `callers` gave the name when the connection opened. */
+type ConnectedApp = { name: string; project: string; depth: number };
+
+/** Whether this code still lets the app that opened a connection use the route. */
+function isAppGranted(route: WebSocketRouteMeta, app: ConnectedApp | undefined): boolean {
+  return (
+    app !== undefined &&
+    Object.hasOwn(route.apps ?? {}, app.name) &&
+    route.apps?.[app.name] === app.project
+  );
+}
 
 /** The raw params of `pathname`, or `null` when it doesn't match `pattern`. */
 function matchRoute(pattern: string, pathname: string): Record<string, string> | null {
@@ -227,6 +249,11 @@ function frameBytes(message: ArrayBuffer | ArrayBufferView): Uint8Array {
 }
 
 function withConnectionAuth<T>(stored: StoredConnection, fn: () => Promise<T> | T): Promise<T> {
+  if (stored.app) {
+    // For `getCaller()`, and so a `callApp()` from a message still counts towards the depth limit.
+    const { name: app, depth } = stored.app;
+    recordAppCallScope({ incoming: { target: '', app, depth, person: null }, outgoing: null });
+  }
   return Promise.resolve(withAuthState({ user: stored.user, state: stored.authState ?? null }, fn));
 }
 
@@ -429,21 +456,22 @@ export function createWebSocketDurableObject(
       // Only forwardWebSocketRequest sets this header, after stripping any copy a client sent.
       // Hooks see the request as the client sent it.
       const forwarded = request.headers.get(FORWARDED_SESSION_HEADER);
-      request = withSessionHeader(request, undefined);
+      const call = readAppCallHeaders(request.headers);
+      const app = call ? { name: call.app, project: call.target, depth: call.depth } : undefined;
+      request = withForwardedHeaders(request, undefined, null);
       if (forwarded) {
         requestSessionCookies.set(request, forwarded);
       }
       const resolved =
-        authRuntime && resolveAuthState
+        authRuntime && resolveAuthState && !app
           ? await resolveAuthState(request, this.env, authRuntime)
           : null;
       const { user, state: authState } =
         resolved && SEPARATE_USER in resolved
           ? { user: resolved[SEPARATE_USER], state: resolved.state }
           : { user: resolved?.user ?? null, state: resolved };
-      const upgrade = request.headers.get('upgrade');
 
-      if (upgrade?.toLowerCase() === 'websocket') {
+      if (isWebSocketUpgrade(request)) {
         const pair = new WebSocketPair();
         const client = pair[0];
         const server = pair[1];
@@ -453,6 +481,7 @@ export function createWebSocketDurableObject(
           roomId,
           user,
           authState,
+          ...(app && { app }),
         };
         setStoredConnection(server, stored);
 
@@ -607,20 +636,48 @@ export async function forwardWebSocketRequest(
       status: 400,
     });
   }
+  const { app: name, depth = 0 } = readAppCallScope()?.incoming ?? {};
+  const app = name === undefined ? undefined : { name, project: route.apps?.[name] ?? '', depth };
+  // A route with `allowApps` takes the apps it lists and nobody else: anyone who can sign in could
+  // otherwise pose as one of them. The route gate already refused an app no `allowApps` lists.
+  if (route.apps && isWebSocketUpgrade(request) && !isAppGranted(route, app)) {
+    return new Response('Only an app that allowApps lists can open this WebSocket.', {
+      status: 403,
+    });
+  }
   const stub = getStub(env, route, params);
   if (!stub) {
     return new Response(`Missing Durable Object binding "${route.bindingName}"`, { status: 503 });
   }
-  return stub.fetch(withSessionHeader(request, requestSessionCookies.get(request)));
+  return stub.fetch(withForwardedHeaders(request, requestSessionCookies.get(request), app ?? null));
 }
 
-/** `request` carrying only the session cookie the Worker's own lookup set, if any. */
-function withSessionHeader(request: Request, cookie: string | undefined): Request {
-  if (cookie === undefined && !request.headers.has(FORWARDED_SESSION_HEADER)) {
+/**
+ * `request` carrying only what the Worker itself tells the room: the session cookie its own lookup
+ * set, and the app that is calling.
+ */
+function withForwardedHeaders(
+  request: Request,
+  cookie: string | undefined,
+  app: ConnectedApp | null,
+): Request {
+  if (
+    cookie === undefined &&
+    !app &&
+    !request.headers.has(FORWARDED_SESSION_HEADER) &&
+    !request.headers.has(VoidHeader.CallerApp.name)
+  ) {
     return request;
   }
   const headers = new Headers(request.headers);
   headers.delete(FORWARDED_SESSION_HEADER);
+  headers.delete(VoidHeader.CallerTarget.name);
+  headers.delete(VoidHeader.CallerApp.name);
+  headers.delete(VoidHeader.CallerDepth.name);
+  if (app) {
+    const { name, project: target, depth } = app;
+    setAppCallHeaders(headers, { target, app: name, depth, person: null });
+  }
   if (cookie !== undefined) {
     headers.set(FORWARDED_SESSION_HEADER, cookie);
   }

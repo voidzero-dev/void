@@ -463,7 +463,7 @@ export async function runFullDeploy(
       durableObjects: analysis.durableObjects,
       workflows: managedWorkflowDefinitions(voidConfig.cloudflare, analysis.workflows),
       apps: appCallTargets(voidConfig),
-      appCallGate: appCallGate(voidConfig, routeScan.routes, { auth: authEnabled }),
+      appCallGate: appCallGate(voidConfig, routeScan.routes, { auth: authEnabled, webSockets }),
     },
     voidConfig.routing?.revalidate,
     voidConfig.routing?.isr !== false,

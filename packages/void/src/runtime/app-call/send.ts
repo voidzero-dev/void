@@ -3,11 +3,12 @@
  * subscriptions, which go as the app alone. Framework-internal; `void/apps` is the public entry.
  */
 import { appCallBindingName, appCallDevUrlVariable } from '@void/deploy-core';
-import { deadline } from '@void/deploy-core/async';
+import { deadline, within } from '@void/deploy-core/async';
 import { VoidHeader } from '@void/edge';
 import {
   decodePersonGrant,
   isAppCallErrorCode,
+  isWebSocketUpgrade,
   setAppCallPersonHeaders,
 } from '@void/edge/app-call';
 import type { AppCallErrorCode, AppCallPerson } from '@void/edge/app-call';
@@ -15,6 +16,7 @@ import { stripAtVoidEdge } from '@void/edge/void-header-strip';
 import type { AppName } from '../../app-names.ts';
 import { DEV_ACCESS_EMAIL } from '../auth/dispatch-access.ts';
 import { readRuntimeEnv } from '../env/current.ts';
+import { waitUntil } from '../request-local.ts';
 import { readAppCallScope } from './state.ts';
 import type { AppCallScope } from './state.ts';
 
@@ -92,7 +94,29 @@ function statedPerson(scope: AppCallScope | undefined, dev: boolean): AppCallPer
  */
 export type AppCallIdentity = 'request' | 'app';
 
-/** Sends `callApp()`'s call, as `identity`. */
+/**
+ * Opens a WebSocket on the callee. `signal` covers opening it and nothing after: a signal passed to
+ * `fetch` would stay attached to the open connection. When it aborts first, the callee may still be
+ * accepting, and would keep a connection nobody has, so a late one is closed.
+ */
+async function openAppSocket(opening: Promise<Response>, signal: AbortSignal): Promise<Response> {
+  try {
+    return await within(signal, () => opening);
+  } catch (error) {
+    waitUntil(
+      opening.then(
+        ({ webSocket }) => {
+          webSocket?.accept();
+          webSocket?.close(1001, 'The caller gave up');
+        },
+        () => {},
+      ),
+    );
+    throw error;
+  }
+}
+
+/** Sends `callApp()`'s call, as `identity`. A WebSocket always goes as the app alone. */
 export async function sendAppCall(
   name: AppName,
   input: string | Request,
@@ -117,11 +141,14 @@ export async function sendAppCall(
   using headersTimeout = deadline(init?.signal ? Number.POSITIVE_INFINITY : DEFAULT_TIMEOUT_MS);
   const limit = init?.signal ?? headersTimeout;
   const signal = typeof input === 'string' ? limit : AbortSignal.any([input.signal, limit]);
+  const socket = isWebSocketUpgrade({
+    headers: new Headers(init?.headers ?? (typeof input === 'string' ? undefined : input.headers)),
+  });
   // Never followed: `fetch` on `void dev` would send who the call is for to wherever it leads, and
   // through a binding any redirect, even to another site, would call that path on the callee.
   const source = new Request(
     typeof input === 'string' ? new URL(input, 'https://app-call.invalid') : input,
-    { ...init, signal, redirect: 'manual' },
+    { ...init, signal: socket ? null : signal, redirect: 'manual' },
   );
   const url = new URL(source.url);
   const request = new Request(
@@ -131,6 +158,9 @@ export async function sendAppCall(
   // Only the SDK says who the call is for.
   stripAtVoidEdge(request.headers, 'request');
   const scope = readAppCallScope();
+  if (socket) {
+    identity = 'app';
+  }
   request.headers.set(VoidHeader.CallerDepth.name, String(scope?.incoming?.depth ?? 0));
   const grant = identity === 'request' ? liveGrant(scope?.outgoing ?? null) : null;
   if (grant) {
@@ -145,7 +175,8 @@ export async function sendAppCall(
   }
   let response: Response;
   try {
-    response = binding ? await binding.fetch(request) : await fetch(request);
+    const answer = binding ? binding.fetch(request) : fetch(request);
+    response = await (socket ? openAppSocket(answer, signal) : answer);
   } catch (error) {
     if (
       signal.aborted &&

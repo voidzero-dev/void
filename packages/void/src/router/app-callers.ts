@@ -3,7 +3,11 @@ import type { AppCallGate, AppCallRoute, DeployManifest } from '@void/deploy-cor
 import type { VoidConfig } from '../config.ts';
 import { voidWarn } from '../log.ts';
 import { detectFramework } from '../plugin-inference.ts';
+import type { AstNode } from '../shared/ast.ts';
+import { readModuleExports } from '../shared/module-exports.ts';
+import { staticExports, staticLiteral, unwrapStaticExpression } from '../shared/static-exports.ts';
 import type { RouteDefinition } from './parse-filename.ts';
+import type { WebSocketRouteDefinition } from './websocket.ts';
 
 /**
  * The error for a framework app that sets `apps` or `callers`. A framework builds its own Worker,
@@ -17,6 +21,38 @@ export function frameworkAppCallsRefusal(
   return (config.apps !== undefined || config.callers !== undefined) && detectFramework(root)
     ? new Error('deploy: apps and callers are currently supported in Void apps only.')
     : undefined;
+}
+
+const ALLOW_APPS: ReadonlySet<string> = new Set(['allowApps']);
+
+/**
+ * A route file's `export const allowApps = ['dashboard']`, read without running it. Void
+ * grants app calls from it, so a value the source doesn't show is a build error rather than a
+ * silent grant or refusal.
+ */
+export function readAllowApps(
+  absPath: string,
+  filePath: string,
+): ReadonlyArray<string> | undefined {
+  const exports = staticExports(readModuleExports(absPath), ALLOW_APPS);
+  const initializer = exports.initializers.get('allowApps');
+  if (!initializer && !exports.unreadable.has('allowApps')) {
+    return undefined;
+  }
+  const list = unwrapStaticExpression(initializer);
+  // Spreads, holes and anything but an array literal read as undefined.
+  const names =
+    list?.type === 'ArrayExpression'
+      ? (list.elements as Array<AstNode | null>).map((element) =>
+          staticLiteral(element ?? undefined),
+        )
+      : [undefined];
+  if (!names.every((name): name is string => typeof name === 'string')) {
+    throw new Error(
+      `routes: allowApps in '${filePath}' must be an array of string literals declared in that file, such as \`export const allowApps = ['dashboard']\`.`,
+    );
+  }
+  return names;
 }
 
 /** Ignored `allowApps` names already reported; a dev server rescans routes on every change. */
@@ -113,6 +149,21 @@ export function grantedAppCalls(
 }
 
 /**
+ * The projects that may open a WebSocket route with `allowApps`, by their `callers` name.
+ * `undefined` without `allowApps`: the route then takes people and no app. With it, the route takes
+ * these apps and nobody else, so it's `{}` rather than open when `callers` names none of them.
+ */
+export function webSocketRouteApps(
+  callers: AppCallGate['callers'] = {},
+  route: Pick<RouteDefinition, 'filePath' | 'allowApps'>,
+): Record<string, string> | undefined {
+  return (
+    route.allowApps &&
+    Object.fromEntries(grantedAppCalls(callers, route).map((name) => [name, callers[name].project]))
+  );
+}
+
+/**
  * `callers` and `appCallRoutes` for the deploy manifest, which dispatch checks a call against
  * before the callee runs: the app's routes in the order the generated app registers them, each with
  * the names its `allowApps` grants. Pages take no calls, so they are left off, as are routes past
@@ -120,11 +171,14 @@ export function grantedAppCalls(
  *
  * This is dispatch's early filter, a model of the router. The callee's own route gate
  * (`runtime/app-call/route-gate.ts`) checks the handler its router actually matched and decides.
+ *
+ * `appCallSocketRoutes` is the same for WebSocket routes, whose `allowApps` alone lets an app open
+ * one. Unset when none has it, so the app still deploys to a platform without WebSocket calls.
  */
 export function appCallGate(
   config: Pick<VoidConfig, 'callers'>,
   routes: ReadonlyArray<Pick<RouteDefinition, 'pattern' | 'methods' | 'filePath' | 'allowApps'>>,
-  options: Readonly<{ auth: boolean }>,
+  options: Readonly<{ auth: boolean; webSockets?: ReadonlyArray<WebSocketRouteDefinition> }>,
 ): AppCallGate | undefined {
   const callers = appCallers(config);
   if (!callers) {
@@ -139,8 +193,18 @@ export function appCallGate(
       apps: grantedAppCalls(callers, route),
     });
   }
-  while (ordered.at(-1)?.apps.length === 0) {
-    ordered.pop();
+  const sockets = (options.webSockets ?? []).map((route) => ({
+    pattern: route.pattern,
+    apps: grantedAppCalls(callers, route),
+  }));
+  for (const list of [ordered, sockets]) {
+    while (list.at(-1)?.apps.length === 0) {
+      list.pop();
+    }
   }
-  return { callers, appCallRoutes: ordered };
+  return {
+    callers,
+    appCallRoutes: ordered,
+    ...(sockets.length > 0 && { appCallSocketRoutes: sockets }),
+  };
 }
