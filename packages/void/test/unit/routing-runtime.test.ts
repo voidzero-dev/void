@@ -1197,6 +1197,12 @@ describe('typed Worker fetch execution', () => {
 });
 
 describe('typed asset fallthrough', () => {
+  it('defaults missing JSON types without adding a charset', () => {
+    const request = new Request('https://app.test/assets/app-settings.json');
+    const response = applyAssetCachePolicy(request, new Response(null));
+    expect(response.headers.get('content-type')).toBe('application/json');
+  });
+
   it.each([['private, max-age=60'], ['no-store'], ['no-cache'], ['public, max-age=120']])(
     'preserves the authored %s policy for hashed assets',
     (policy) => {
