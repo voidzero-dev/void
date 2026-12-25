@@ -16,6 +16,7 @@ import { isLiteral } from '../shared/ast.ts';
 import type { AstLiteral, AstNode } from '../shared/ast.ts';
 import { DIRECTORY_MIDDLEWARE_FILES } from '../shared/convention-files.ts';
 import { ROUTE_EXTENSIONS, ROUTE_EXTENSIONS_SET } from '../shared/file-extensions.ts';
+import { exportsHandlerMiddleware } from '../shared/handler-middleware.ts';
 import { analyzeModuleExports, readModuleExports } from '../shared/module-exports.ts';
 import type { ModuleExports } from '../shared/module-exports.ts';
 import { deriveFromSource } from '../shared/source-analysis-cache.ts';
@@ -512,17 +513,17 @@ export async function scanPages(root: string, options?: PageScanOptions): Promis
     let prerender: ExplicitBoolean;
     let ssr: ExplicitBoolean;
     let hasGetPrerenderPaths: boolean | undefined;
+    let guarded = false;
     const serverBase = hasIslandSuffix ? file.replace(`.island${ext}`, '') : file.replace(ext, '');
     for (const serverExt of ROUTE_EXTENSIONS) {
       const candidate = `${serverBase}.server.${serverExt}`;
       if (isSourceFile(join(pagesDir, candidate))) {
         serverPath = candidate;
 
-        const metadata = detectPageServerMetadata(
-          readModuleExports(join(pagesDir, candidate)),
-          candidate,
-        );
+        const serverExports = readModuleExports(join(pagesDir, candidate));
+        const metadata = detectPageServerMetadata(serverExports, candidate);
 
+        guarded = exportsHandlerMiddleware(serverExports, 'loader');
         methods.push(...metadata.methods);
         revalidate = metadata.revalidate;
         prerender = metadata.prerender;
@@ -580,6 +581,7 @@ export async function scanPages(root: string, options?: PageScanOptions): Promis
       componentPath: file,
       serverPath,
       methods,
+      ...(guarded && { guarded }),
       componentId,
       revalidate,
       prerender,

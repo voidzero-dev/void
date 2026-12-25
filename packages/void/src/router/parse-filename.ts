@@ -16,6 +16,8 @@ export type RouteDefinition = {
   env: RouteEnvironment | null;
   /** Original relative file path */
   filePath: string;
+  /** Whether `defineHandler()` runs middleware before its `GET` handler. */
+  guarded?: boolean;
   /**
    * The `callers` names the file's `export const allowApps` lists, for every method it exports.
    * Unset when the file has no `allowApps`, so it takes no app calls.
