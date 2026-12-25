@@ -160,6 +160,24 @@ describe('typed HTTP execution', () => {
       }
     });
 
+    it("answers with the value's Content-Type over one set on c", async () => {
+      const app = new Hono();
+      app.get(
+        '/value',
+        createHttpRouteHandler(
+          async () => ({
+            GET: defineHandler((c) => {
+              c.header('Content-Type', 'text/plain');
+              return { ok: true };
+            }),
+          }),
+          'GET',
+        ),
+      );
+      const response = await app.request('/value');
+      expect(response.headers.get('content-type')).toBe('application/json');
+    });
+
     it('answers 204 without the Content-Type of a handler called before', async () => {
       const app = new Hono();
       const lookup = defineHandler(

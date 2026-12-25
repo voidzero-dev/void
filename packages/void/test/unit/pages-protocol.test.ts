@@ -384,34 +384,63 @@ describe('handlePageGet', () => {
     },
   );
 
-  it.each([
-    ['zod issues', [{ code: 'custom', path: ['name'], message: 'Taken' }]],
-    ['no issues', []],
-  ])('keeps a custom 400 body with %s from a forwarded page action', async (_name, issues) => {
-    const save = defineHandler.withValidator({})((c) => {
-      c.status(400);
-      return { issues };
+  describe('a page action forwards to another handler', () => {
+    const post = (action: (c: CloudContext) => unknown, loader: (c: CloudContext) => unknown) => {
+      const app = new Hono<CloudEnv>();
+      app.use(createPageRouteMarker(matchedRoutes, { notFoundPage: false }));
+      app.post(
+        '/users',
+        createPageMutationHandler({
+          componentId: 'users',
+          load: async () => ({ loader, action }),
+          render: mockRenderFn,
+          assets: mockGetAssetTags,
+          headConfig: null,
+          renderOptions: {},
+        }),
+      );
+      return app.request('/users', {
+        method: 'POST',
+        headers: { 'X-VoidPages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+      });
+    };
+
+    const slotIssue = { slot: 'body', issues: [{ message: 'Required', path: 'name' }] };
+    it.each([
+      ['zod issues', [{ code: 'custom', path: ['name'], message: 'Taken' }]],
+      ['no issues', []],
+      ['nested issues without a slot', [{ issues: slotIssue.issues }]],
+      ['a slot without nested issues', [{ slot: 'body' }]],
+      ['one other issue', [slotIssue, { message: 'Taken' }]],
+      ['a null issue', [null]],
+    ])('keeps a custom 400 body with %s', async (_name, issues) => {
+      const save = defineHandler.withValidator({})((c) => {
+        c.status(400);
+        return { issues };
+      });
+      const loader = vi.fn(() => ({}));
+      const response = await post((c) => save(c), loader);
+      expect(response.status).toBe(400);
+      await expect(response.json()).resolves.toEqual({ issues });
+      expect(loader).not.toHaveBeenCalled();
     });
-    const loader = vi.fn(() => ({}));
-    const app = new Hono<CloudEnv>();
-    app.post('/users', (c) =>
-      handlePageMutation(
-        (ctx) => save(ctx),
-        loader,
-        undefined,
-        c,
-        'users',
-        mockRenderFn,
-        mockGetAssetTags,
-      ),
-    );
-    const response = await app.request('/users', {
-      method: 'POST',
-      headers: { 'X-VoidPages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+
+    it('renders the page when its middleware stores the result for the loader', async () => {
+      const lookup = defineHandler.withValidator({})(() => ({ down: true }));
+      const response = await post(
+        defineHandler(
+          async (c, next) => {
+            c.status(503);
+            c.set('stored' as never, (await lookup(c)) as never);
+            await next();
+          },
+          () => undefined,
+        ),
+        (c) => c.get('stored' as never),
+      );
+      expect(response.status).toBe(503);
+      expect((await json<PageResponse>(response)).props).toEqual({ down: true });
     });
-    expect(response.status).toBe(400);
-    await expect(response.json()).resolves.toEqual({ issues });
-    expect(loader).not.toHaveBeenCalled();
   });
 
   it('keeps validated API handlers on ordinary JSON', async () => {
