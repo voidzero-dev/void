@@ -328,6 +328,8 @@ Connections from another origin are anonymous unless that origin is in your auth
 
 `ctx.user` identifies the user who opened the connection. If someone signs out or their role changes while the socket is open, that value still describes their original session. Check your current records in `onMessage` when a ban or role change matters. To disconnect the user, call `ctx.connection.close()` in a room or `ctx.socket.close()` in `defineWebSocket()`. `connect()` reconnects after any close, so pass a code your client [stops on](#reconnecting), such as `4001`.
 
+To take connections from another Void app instead of from people, export `allowApps` from the route file. It then turns everyone else away. See [Calling Another App](./calling-another-app.md#websockets).
+
 ## Server-side actions
 
 Suppose a user signs out while they have a WebSocket open in another tab. You can close that connection as soon as you revoke the session. Give the room a `revokeSession` action and save the authenticated session ID when each connection opens.

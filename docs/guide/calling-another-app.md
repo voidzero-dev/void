@@ -294,6 +294,120 @@ The dashboard allows the inbox the whole type in its stream's `onSubscribe`, wit
 - **Durable Objects.** The relay holds an outgoing stream, so each relayed topic keeps its Durable Object in the inbox in memory, billed for duration, while any tab is subscribed. The dashboard holds one connection Durable Object per relayed topic, as it does for a browser tab.
 - **Requests.** Opening the subscription counts as two requests to the dashboard against its plan, one for the stream and one for the subscribe, and so does each reconnect, at least every 15 minutes. Events on an open subscription cost no requests.
 
+## WebSockets
+
+An app can open a WebSocket on another app and hand it to its own client. Use it to let machines into an app that stays behind [Zero Trust](./platform/administration/zero-trust.md): a small public app checks who is connecting, and the protected app never opens a path to the internet.
+
+::: warning Connections don't stay open for good
+The app being called closes a connection 45 to 60 minutes after it opened, so permission is checked again, and Cloudflare closes long connections when it updates its own runtime. Write the client to reconnect. Give work that must not get lost an ID, have the other side confirm it, and send it again after reconnecting.
+:::
+
+In this example, build computers connect to `front-door`, which is public and small. `workshop` is where people work, and stays behind sign-in. As for any call, `workshop` lists `front-door` in `callers`, and `front-door` lists `workshop` in `apps`.
+
+### The Door
+
+An ordinary route checks the computer and opens the connection on `workshop`. The `upgrade` header asks for a WebSocket, as with Cloudflare's own `fetch()`:
+
+```ts [front-door/routes/connect.ts]
+import { defineHandler } from 'void';
+import { AppCallError, callApp } from 'void/apps';
+import { checkComputer } from '../src/computers';
+
+export const GET = defineHandler(async (c) => {
+  // Its signature, against the computers we approved.
+  const computer = await checkComputer(c.req.raw);
+  if (!computer) return c.text('Unknown computer', 401);
+
+  try {
+    // Opens it on workshop and joins the two.
+    return await callApp('workshop', `/computers/${computer.id}`, {
+      headers: { upgrade: 'websocket' },
+    });
+  } catch (error) {
+    if (!(error instanceof AppCallError)) throw error;
+    return c.text('Try again later', 503);
+  }
+});
+```
+
+Returning the response joins the two sides. From then on messages flow straight between the computer and `workshop`, and `front-door` runs no code and keeps nothing in memory. The example passes on only the computer's ID. To pass more, name it: with `callApp('workshop', new Request(url, c.req.raw))`, headers the client chose get through too.
+
+### The Entry Point
+
+`workshop` takes the connection in a [room](./websockets.md) whose file has `allowApps`:
+
+```ts [workshop/routes/computers/[computer].ws.ts]
+import type { AllowApps } from 'void';
+import { defineRoom } from 'void/ws';
+import { saveResult, type Job } from '../../src/jobs';
+import { FromComputer, ToComputer } from '../../src/messages';
+
+export const allowApps: AllowApps = ['front-door'];
+
+export default defineRoom({
+  messages: { client: FromComputer, server: ToComputer },
+  async onMessage(ctx, result) {
+    await saveResult(ctx.params.computer, result);
+  },
+  actions: {
+    // Any workshop code can send this computer a job.
+    async run(ctx, job: Job) {
+      await ctx.room.broadcast({ type: 'run', job });
+    },
+  },
+});
+```
+
+On a WebSocket file, `allowApps` means these apps and nobody else. A signed-in person who opens `/computers/build-mac-07` gets a `403`, so nobody can pose as a computer. That's different from an HTTP route, where `allowApps` adds apps to the people who can already use it. A room without `allowApps`, an HTTP route, a page and a live stream all refuse a WebSocket from another app, and a plain call to a WebSocket file is refused too.
+
+Send a computer work from any `workshop` code with a [room action](./websockets.md#server-side-actions):
+
+```ts
+import { getRoom } from 'void/ws/server';
+
+const computer = getRoom('/computers/[computer]', { params: { computer: 'build-mac-07' } });
+await computer.actions.run(job);
+```
+
+### What the App Knows
+
+`getCaller()` returns `{ app: 'front-door' }` in every hook. Void checked it. `getAccessIdentity()` and `getUser()` return `null`, even when a person's request opened the connection, because it would go on acting for them after they left.
+
+Everything else is what `front-door` says: the path, so `ctx.params.computer` too, the headers and the messages. If `front-door` were taken over, it could claim to be any computer. When that risk is too high, pass the computer's own signature on and check it in `onBeforeConnect` as well.
+
+### What Ends a Connection
+
+| When                                                   | What happens                                                                                                                                                                |
+| ------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| It has been open for 45 to 60 minutes                  | `workshop` closes it with `1012`. The computer reconnects, and every check runs again.                                                                                      |
+| `workshop` deploys or rolls back                       | A quiet connection stays open. A busy one drops within about 5 minutes.                                                                                                     |
+| `workshop` removes `front-door` and deploys            | New connections are refused within about a minute. An open one closes with `1008` before its next message is read, and within the hour if it's quiet. `onClose` still runs. |
+| Either project is suspended or `front-door` is deleted | New connections are refused. Open ones stay until their time is up.                                                                                                         |
+| The computer goes away                                 | `onClose` runs. If it left while connecting, the half-open side is closed too.                                                                                              |
+
+Have the client send `void:ping` every 30 seconds and reconnect when no `void:pong` comes back. That finds a dead connection, and doesn't wake the room.
+
+::: warning Rolling back to an older build
+A `workshop` built with a Void version from before WebSocket calls doesn't know these connections came from an app. It treats an open one as an anonymous visitor's, and never closes it on time. Suspending `front-door` doesn't close them either. Before you roll back that far, remove `front-door` from `callers`, deploy, and wait an hour.
+:::
+
+### Limits and Cost
+
+- One app can hold 1,000 connections to each WebSocket file. The next one gets a `429` with `Retry-After`. If a room goes away without closing, its places come free within an hour.
+- Each connection counts as one request to each app. The room sleeps while nothing is said, so an idle connection isn't billed for duration.
+- `callApp()` gives up after 5 seconds, or when your `signal` does. That covers opening only: a `signal` never closes an open connection.
+- What `onBeforeConnect` answers instead comes back as the `Response`. When `onConnect` throws, that's a `500`, as when a route throws on a plain call.
+- A room with `allowApps` can't set a Durable Object alarm with `ctx.storage.setAlarm()`. Void uses it to close connections on time.
+- A request to the door that doesn't ask for a WebSocket gets a `426`.
+
+`void deploy` lists every way in for other apps, plain calls included, and [`void info`](../reference/cli/setup.md#void-info) prints the same list with each file, without deploying:
+
+```text
+Called by  front-door
+           WebSocket  /computers/[computer]
+           POST       /api/github
+```
+
 ## Failures and Timeouts
 
 `callApp()` throws `AppCallError` when the call didn't reach the inbox's code. Its `code` says why:
@@ -406,6 +520,8 @@ test('a subscription to the dashboard receives presence', async () => {
 
 Test the dashboard's side with `createTestApp().fetch('/live?connectionId=...', { caller: { app: 'inbox' } })`, which opens an app subscription through the built Worker.
 
+To test a room that [other apps open](#websockets), connect as one: `t.room('/computers/[computer]', { params }).connect({ caller: { app: 'front-door' } })`. Anyone else gets the `403`.
+
 ## Native Cloudflare
 
 With `void deploy --platform cloudflare`, `project` in `apps` and the values in `callers` are Worker names. The build gives the dashboard a service binding to the inbox Worker, and the inbox Worker checks `callers` and `allowApps` itself. The person is the one `cloudflareAccess()` verified on the dashboard's request.
@@ -418,7 +534,6 @@ There's no platform in between, so the inbox trusts the binding's claim of which
 - Preview deployments can't call other apps, and requests to previews carry no person.
 - `allowApps` is read from route files under `routes/`, not from pages.
 - Framework apps, such as Astro, TanStack Start and SvelteKit, can't call or be called. Deploying one that sets `apps` or `callers` fails before the build.
-- Calls can't open a WebSocket to the other app. Live data goes over [live subscriptions](#live-subscriptions), which are server-sent events, as the app alone.
 - `createTestApp()` doesn't take stand-in apps, so a test can't point a built Worker's relay at `testLiveApp()`.
 - After the inbox is renamed, the dashboard's calls fail with `unavailable` until the dashboard deploys again.
 - If the inbox is deleted and another account later registers its project name, the dashboard's next deploy fails with `app_call_project_changed` instead of calling that project. The same goes for a project in `callers`. Void compares the name with the project the app was last deployed with, including after a rollback. A deploy that waited in the queue while the project was deleted or recreated fails the same way, whoever recreated it. If the new project is the one you mean, remove the entry from `apps` or `callers`, deploy, then add it back and deploy again. If you deleted and recreated the project yourself, deploys continue as normal. Rolling back restores the projects the earlier deployment used.
