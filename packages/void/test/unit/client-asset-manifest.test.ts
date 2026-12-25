@@ -1,6 +1,10 @@
-import type { ClientManifest, HeaderRule } from '@void/edge';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { ClientManifest } from '@void/edge';
 import type { Rolldown } from 'vite';
 import { describe, expect, it } from 'vite-plus/test';
+import { mergeRoutingRules } from '../../src/cli/headers.ts';
 import { stampClientAssetCachePolicy } from '../../src/client-asset-manifest.ts';
 
 const MANIFEST = '.vite/manifest.json';
@@ -24,6 +28,7 @@ function fakeBundle(manifestSource?: string): Rolldown.OutputBundle {
     '_shared.js': { file: 'assets/shared-12345678.js' },
     'stable.js': { file: 'assets/stable.js', immutableFiles: ['assets/stable.js'] },
     'covered.js': { file: 'assets/covered-abcdefgh.js' },
+    'my file.png': { file: 'assets/my file-abcdefgh.png' },
     'main.css': { file: 'assets/main-12345678.css' },
     'local.woff2': { file: 'assets/local-12345678.woff2' },
   };
@@ -32,6 +37,7 @@ function fakeBundle(manifestSource?: string): Rolldown.OutputBundle {
     'assets/shared-12345678.js': chunk('assets/shared-12345678.js', false),
     'assets/stable.js': chunk('assets/stable.js', false),
     'assets/covered-abcdefgh.js': chunk('assets/covered-abcdefgh.js', true),
+    'assets/my file-abcdefgh.png': asset('assets/my file-abcdefgh.png', true),
     'assets/main-12345678.css': asset('assets/main-12345678.css', true, 'body{}'),
     'assets/local-12345678.woff2': asset('assets/local-12345678.woff2', true),
     [MANIFEST]: asset(MANIFEST, false, manifestSource ?? JSON.stringify(manifest)),
@@ -41,9 +47,7 @@ function fakeBundle(manifestSource?: string): Rolldown.OutputBundle {
 describe('stampClientAssetCachePolicy', () => {
   it('returns one record for each stamped path', () => {
     const bundle = fakeBundle();
-    const files = stampClientAssetCachePolicy(bundle, MANIFEST, [
-      { pattern: '/assets/covered-*', headers: [['Cache-Control', 'no-cache']] },
-    ]);
+    const files = stampClientAssetCachePolicy(bundle, MANIFEST, ['/assets/covered-*']);
     const manifest = JSON.parse(
       String((bundle[MANIFEST] as Rolldown.OutputAsset).source),
     ) as ClientManifest;
@@ -51,37 +55,39 @@ describe('stampClientAssetCachePolicy', () => {
       { file: 'assets/main-abcdefgh.js', chunk: true },
       { file: 'assets/main-12345678.css', chunk: false },
       { file: 'assets/local-12345678.woff2', chunk: false },
+      { file: 'assets/my file-abcdefgh.png', chunk: false },
     ]);
     expect(Object.values(manifest).flatMap((entry) => entry.immutableFiles ?? [])).toEqual(
       files.map(({ file }) => file),
     );
   });
 
-  const rule = (pattern: string, value: string | null = 'no-cache'): HeaderRule => ({
-    pattern,
-    headers: [value === null ? ['! Cache-Control', ''] : ['Cache-Control', value]],
-  });
-  const DEFAULT = 'immutable,max-age=31536000, Public';
-  it.each<[string, Array<HeaderRule>, boolean]>([
-    ['the default', [rule('/assets/*', DEFAULT)], true],
-    ['another policy', [rule('/*')], false],
-    ['another policy, then the default', [rule('/*'), rule('/assets/*', DEFAULT)], true],
-    ['the default, then another policy', [rule('/assets/*', DEFAULT), rule('/*')], false],
-    ['the default, then none', [rule('/assets/*', DEFAULT), rule('/assets/*', null)], false],
-    ['another policy for one host', [rule('https://app.test/assets/*')], false],
-    [
-      'another policy, then the default for one host',
-      [rule('/*'), rule('https://app.test/assets/*', DEFAULT)],
-      false,
-    ],
-    [
-      'another policy, then the default for a :name, which the router reads as text',
-      [rule('/*'), rule('/assets/:file', DEFAULT)],
-      false,
-    ],
-  ])('lets the last header rule decide: %s', (_name, rules, immutable) => {
-    const files = stampClientAssetCachePolicy(fakeBundle(), MANIFEST, rules);
-    expect(files.some(({ file }) => file === 'assets/main-abcdefgh.js')).toBe(immutable);
+  const DEFAULT = '  Cache-Control: immutable,max-age=31536000, Public';
+  const OTHER = '  Cache-Control: no-cache';
+  it.each<[string, Array<string>, boolean]>([
+    ['the default', ['/assets/*', DEFAULT], true],
+    ['the default for one host', ['https://app.test/assets/*', DEFAULT], true],
+    ['another file type', ['/*.html', OTHER], true],
+    ['another policy', ['/*', OTHER], false],
+    ['another policy, then the default', ['/*', OTHER, '/assets/*', DEFAULT], false],
+    ['the default, then another policy', ['/*', DEFAULT, '/assets/*', OTHER], false],
+    ['another policy for one host', ['https://app.test/assets/*', OTHER], false],
+    ['another policy for a :name, as a Worker reads it', ['/assets/:file', OTHER], false],
+    ['an encoded name', ['/assets/my%20file-*', OTHER], false],
+    ['a decoded name, as a Worker reads it', ['/assets/my file-*', OTHER], false],
+    ['part of the encoded name, as the router reads it', ['/*my%2*', OTHER], false],
+    ['no policy', ['/assets/*', '  ! Cache-Control'], false],
+    ['no policy, after a tab', ['/assets/*', '\t!\tCache-Control'], false],
+  ])('keeps a file immutable only if every rule says so: %s', async (_name, lines, immutable) => {
+    const dir = await mkdtemp(join(tmpdir(), 'void-header-rules-'));
+    try {
+      await writeFile(join(dir, '_headers'), lines.join('\n'));
+      const { cacheControlPatterns } = mergeRoutingRules({ dir, routing: undefined });
+      const files = stampClientAssetCachePolicy(fakeBundle(), MANIFEST, cacheControlPatterns);
+      expect(files.some(({ file }) => file.startsWith('assets/my file-'))).toBe(immutable);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   it('returns no files without a manifest', () => {

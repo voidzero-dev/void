@@ -314,34 +314,43 @@ describe('managed deployment manifests (built Worker)', () => {
   }
 
   it.each([
-    [
-      'the example in the docs',
-      `'/assets/*': ['Cache-Control: public, max-age=31536000, immutable'],
+    {
+      rules: 'the example in the docs',
+      headers: `'/assets/*': ['Cache-Control: public, max-age=31536000, immutable'],
       '/*': ['X-Frame-Options: DENY', 'X-Content-Type-Options: nosniff'],
       '/*.html': ['Cache-Control: no-cache'],`,
-    ],
-    [
-      'no-cache for everything before it',
-      `'/*': ['Cache-Control: no-cache'],
+      build: 'vp build',
+      immutable: true,
+    },
+    {
+      rules: 'another rule before the default',
+      headers: `'/*': ['Cache-Control: no-cache'],
       '/assets/*': ['Cache-Control: public, max-age=31536000, immutable'],`,
-    ],
-  ])('treats an immutable rule like the default it repeats, with %s', async (_name, headers) => {
-    const root = await createFilesApp('documented-rule-app', {
+      build: 'vp build',
+      immutable: false,
+    },
+    {
+      rules: 'a _headers file that the build command replaces',
+      headers: '',
+      build: 'vp build && node replace-headers.mjs',
+      immutable: false,
+    },
+  ])('lists a file as immutable only if no rule differs, with $rules', async (rules) => {
+    const root = await createFilesApp('ruled-app', {
       'vite.config.ts':
         "import { voidPlugin } from 'void';\nexport default { plugins: [voidPlugin()] };",
       'void.config.ts': `export default {
-  inference: { build: 'vp build' },
-  routing: {
-    notFound: 'none',
-    headers: { ${headers} },
-  },
+  inference: { build: '${rules.build}' },
+  routing: { notFound: 'none', headers: { ${rules.headers} } },
 };`,
+      'replace-headers.mjs':
+        "import { writeFileSync } from 'node:fs';\nwriteFileSync('dist/client/_headers', '/assets/*.js\\n  Cache-Control: no-store\\n');",
     });
     installPlatformMocks();
     await runDeploy(root, { platform: 'void' });
     // Only a file listed here can be found in another deployment.
     const manifest = await readFile(join(root, 'dist/client/.vite/manifest.json'), 'utf8');
-    expect(manifest).toMatch(/"immutableFiles": \[\s*"assets\/index-/);
+    expect(/"immutableFiles": \[\s*"assets\/index-/.test(manifest)).toBe(rules.immutable);
   });
 
   it('marks a missing asset of an SPA with server routes, and changes nothing else', async () => {
