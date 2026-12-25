@@ -1136,6 +1136,32 @@ export function registerSharedClientTests({
     }
   });
 
+  it("keeps the layout's stylesheet after a relative one that navigation replaces", async () => {
+    const page = await newPage();
+    // Both stylesheets set `--accent` with the same specificity, so the later one wins.
+    const waitForStyles = (theme: string) =>
+      page.waitForFunction((expected) => {
+        const styles = getComputedStyle(document.documentElement);
+        return (
+          styles.getPropertyValue('--theme').trim() === expected &&
+          styles.getPropertyValue('--accent').trim() === 'layout'
+        );
+      }, theme);
+    try {
+      // The stylesheet is the only tag in these pages' heads, so no managed tag survives. In React's
+      // playground, the config's meta tags do.
+      await page.goto(BASE + '/head-prefix');
+      await waitForHydration(page);
+      await waitForStyles('list');
+      await page.click('a[href="/head-prefix/untitled"]');
+      await waitForStyles('untitled');
+      await page.goBack();
+      await waitForStyles('list');
+    } finally {
+      await page.context().close();
+    }
+  });
+
   it('wraps the page title with a useHead titleTemplate, and leaves a default title unwrapped', async () => {
     // The server renders a default title as written and wraps the page's own.
     const ssrTitle = async (path: string) =>
@@ -2213,7 +2239,12 @@ export default function Page() {
 const HEAD_PREFIX_MIDDLEWARE = `import { defineMiddleware } from 'void';
 export default defineMiddleware(async (c, next) => {
   if (c.req.path.startsWith('/head-prefix')) {
-    c.set('headDefaults', { ...c.get('headDefaults'), title: 'Head Demo', titleTemplate: '%s | Head Demo' });
+    c.set('headDefaults', {
+      ...c.get('headDefaults'),
+      title: 'Head Demo',
+      titleTemplate: '%s | Head Demo',
+      link: [{ rel: 'stylesheet', href: './styles/theme.css' }],
+    });
   }
   await next();
 });
@@ -2246,6 +2277,7 @@ const HEAD_PREFIX_PAGES: Record<PagesFramework, Record<string, string>> = {
     'layout.tsx': `import { useState } from 'react';
 import type { ReactNode } from 'react';
 import { Link, useHead } from '@void/react';
+import './layout.css';
 export default function Layout({ children }: { children: ReactNode }) {
   const [unread, setUnread] = useState(0);
   useHead({ titleTemplate: unread ? '(' + unread + ') %s' : undefined });
@@ -2265,6 +2297,7 @@ export default function Layout({ children }: { children: ReactNode }) {
     'layout.vue': `<script setup lang="ts">
 import { ref } from 'vue';
 import { Link, useHead } from '@void/vue';
+import './layout.css';
 const unread = ref(0);
 useHead(() => ({ titleTemplate: unread.value ? '(' + unread.value + ') %s' : undefined }));
 </script>
@@ -2283,6 +2316,7 @@ useHead(() => ({ titleTemplate: unread.value ? '(' + unread.value + ') %s' : und
     'layout.svelte': `<script lang="ts">
   import type { Snippet } from 'svelte';
   import { Link, useHead } from '@void/svelte';
+  import './layout.css';
   let { children }: { children: Snippet } = $props();
   let unread = $state(0);
   useHead(() => ({ titleTemplate: unread ? '(' + unread + ') %s' : undefined }));
@@ -2300,6 +2334,7 @@ ${HEAD_PREFIX_LINKS}
     'layout.tsx': `import { createSignal } from 'solid-js';
 import type { JSX } from 'solid-js';
 import { Link, useHead } from '@void/solid';
+import './layout.css';
 export default function Layout(props: { children: JSX.Element }) {
   const [unread, setUnread] = createSignal(0);
   useHead(() => ({ titleTemplate: unread() ? '(' + unread() + ') %s' : undefined }));
@@ -2342,10 +2377,15 @@ export async function writeHeadOverrideFixture(
 export const head = defineHead(() => ({ title: 'Inbox' }));
 `,
     ...HEAD_PREFIX_PAGES[framework],
+    'layout.css': ':root { --accent: layout; }\n',
   });
-  // What `./styles/theme.css` resolves to on `/users` and on `/users/1`.
-  await write('public/styles', { 'theme.css': ':root { --theme: list; }\n' });
+  // What `./styles/theme.css` resolves to on `/users` and `/head-prefix`, on `/users/1`, and on
+  // `/head-prefix/untitled`.
+  await write('public/styles', { 'theme.css': ':root { --theme: list; --accent: theme; }\n' });
   await write('public/users/styles', { 'theme.css': ':root { --theme: detail; }\n' });
+  await write('public/head-prefix/styles', {
+    'theme.css': ':root { --theme: untitled; --accent: theme; }\n',
+  });
   await write('middleware', {
     '03.head-prefix.ts': HEAD_PREFIX_MIDDLEWARE,
     '04.head-links.ts': HEAD_LINKS_MIDDLEWARE,

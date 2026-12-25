@@ -273,6 +273,31 @@ describe('head-client', () => {
     expect(children[0]).not.toBe(loaded);
   });
 
+  it('puts new tags where the managed tags were when none of them survive', () => {
+    const managed = (tag: string, attrs: Record<string, string>) =>
+      new HeadElement(tag, { 'data-void-head': '', ...attrs });
+    const viewport = new HeadElement('meta', { name: 'viewport' });
+    const description = managed('meta', { name: 'description', content: 'One' });
+    const theme = managed('link', { rel: 'stylesheet', href: '/one.css' });
+    const open = comment('[');
+    const layout = new HeadElement('link', { rel: 'stylesheet', href: '/layout.css' });
+    const { children, nodes } = stubDocumentHead([viewport, description, theme, open, layout]);
+
+    applyClientHead({
+      meta: [{ name: 'description', content: 'Two' }],
+      link: [{ rel: 'stylesheet', href: '/two.css' }],
+    });
+
+    // The layout's stylesheet still comes last, so its rules win as they do on a full load.
+    expect(children.map((el) => el.getAttribute('href') ?? el.getAttribute('content'))).toEqual([
+      null,
+      'Two',
+      '/two.css',
+      '/layout.css',
+    ]);
+    expect(nodes.indexOf(open)).toBe(3);
+  });
+
   it('keeps absolute links when a navigation changes the directory', () => {
     const { children, documentStub } = stubDocumentHead();
     const link = [

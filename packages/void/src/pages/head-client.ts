@@ -351,13 +351,18 @@ function reconcileHead(head: HeadDescriptor | undefined, navigated: boolean): vo
     desiredElements.push(preserved ?? createHeadElement(descriptor));
   }
 
-  for (const elements of existing.values()) {
-    for (const el of elements) {
-      el.remove();
-    }
+  // Where the managed tags start, for when none of them survive. Appending the new ones instead
+  // would put a page's stylesheet after the layout's, which changes which rules win.
+  const stale = [...existing.values()].flat();
+  let start: Node | null = document.head.querySelector(`[${ATTR}]`);
+  while (start && stale.includes(start as Element)) {
+    start = start.nextSibling;
+  }
+  for (const el of stale) {
+    el.remove();
   }
 
-  const first = document.head.querySelector(`[${ATTR}]`);
+  const first = document.head.querySelector(`[${ATTR}]`) ?? start;
   let previous: Element | null = null;
   for (const el of desiredElements) {
     // Compare elements only: the server's line breaks don't put an unchanged tag out of place, and
