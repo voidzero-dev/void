@@ -234,7 +234,23 @@ describe('hashed assets of another recent deployment', () => {
 
   const documentedRule = [
     { pattern: '/assets/*', headers: [['Cache-Control', 'public, max-age=31536000, immutable']] },
+    // Caches in front of the platform read these before `Cache-Control`.
+    {
+      pattern: '/assets/*',
+      headers: [
+        ['CDN-Cache-Control', 'public, max-age=31536000'],
+        ['Cloudflare-CDN-Cache-Control', 'public, max-age=31536000'],
+        ['Surrogate-Control', 'max-age=31536000'],
+      ],
+    },
   ];
+  const cachePolicies = ({ headers }: Response) =>
+    [
+      'Cache-Control',
+      'CDN-Cache-Control',
+      'Cloudflare-CDN-Cache-Control',
+      'Surrogate-Control',
+    ].flatMap((name) => headers.get(name) ?? []);
   const visitors: Array<Record<string, string>> = [
     {},
     { Cookie: 'session=1' },
@@ -253,7 +269,7 @@ describe('hashed assets of another recent deployment', () => {
         });
         const response = await get(env, NEW_ASSET, headers);
         expect(await response.text()).toBe('new asset');
-        expect(response.headers.get('Cache-Control')).toBe('private, max-age=60');
+        expect(cachePolicies(response)).toEqual(['private, max-age=60']);
       }
     },
   );
@@ -281,7 +297,7 @@ describe('hashed assets of another recent deployment', () => {
         });
         const response = await get(env, '/assets/gone-abc123.js', headers);
         expect(response.status).toBe(404);
-        expect(response.headers.get('Cache-Control')).toBe(sent);
+        expect(cachePolicies(response)).toEqual([sent]);
       }
     },
   );
@@ -413,7 +429,7 @@ describe('hashed assets of another recent deployment', () => {
   });
 
   it.each<Record<string, string>>([{}, { Cookie: 'session=1' }])(
-    'recovers a Worker-first miss when the edge cache fails, for %j',
+    'recovers a Worker-first miss when the edge cache fails or stalls, for %j',
     async (headers) => {
       const { env } = createEnv({
         routing: {
@@ -424,8 +440,20 @@ describe('hashed assets of another recent deployment', () => {
         workerResponse: () =>
           new Response('missing', { status: 404, headers: { 'X-Void-Asset-Miss': '1' } }),
       });
-      vi.spyOn(caches.default, 'match').mockRejectedValue(new Error('cache unavailable'));
+      const match = vi.spyOn(caches.default, 'match');
+      match.mockRejectedValue(new Error('cache unavailable'));
       expect(await (await get(env, OLD_ASSET, headers)).text()).toBe('old asset');
+
+      vi.useFakeTimers();
+      try {
+        match.mockReturnValue(new Promise<never>(() => {}));
+        const stalled = get({ ...env, DISPATCH_TIMEOUT_MS: '3000' }, OLD_ASSET, headers);
+        await vi.advanceTimersByTimeAsync(600);
+        expect(await (await stalled).text()).toBe('old asset');
+      } finally {
+        vi.useRealTimers();
+        match.mockRestore();
+      }
     },
   );
 
@@ -448,7 +476,7 @@ describe('hashed assets of another recent deployment', () => {
       for (const missing of [env, fixed.env]) {
         const response = await get(missing, '/assets/gone-abc123.js', headers);
         expect(response.status).toBe(404);
-        expect(response.headers.get('Cache-Control')).toBe('no-store');
+        expect(cachePolicies(response)).toEqual(['no-store']);
       }
       // A route in the folder answered this one.
       marker = {};
