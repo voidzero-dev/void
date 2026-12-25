@@ -232,6 +232,78 @@ describe('hashed assets of another recent deployment', () => {
     },
   );
 
+  const documentedRule = [
+    { pattern: '/assets/*', headers: [['Cache-Control', 'public, max-age=31536000, immutable']] },
+  ];
+  const visitors: Array<Record<string, string>> = [
+    {},
+    { Cookie: 'session=1' },
+    { Authorization: 'Bearer token' },
+    { Range: 'bytes=0-3' },
+  ];
+
+  it.each(visitors)(
+    'never lets a header rule make a pending file immutable, for %j',
+    async (headers) => {
+      for (const routing of [workerRouting('old'), staticRouting('old')]) {
+        const { env } = createEnv({
+          routing: { ...routing, headerRules: documentedRule },
+          recentDeployments: ['old'],
+          pending: { pending: 'new', pendingUntil: Date.now() + 60_000 },
+        });
+        const response = await get(env, NEW_ASSET, headers);
+        expect(await response.text()).toBe('new asset');
+        expect(response.headers.get('Cache-Control')).toBe('private, max-age=60');
+      }
+    },
+  );
+
+  it.each(visitors)(
+    'never lets a browser keep a miss that a Worker app sends after its files, for %j',
+    async (headers) => {
+      // The app's own answer, Cloudflare's 404 page, and an app that chose a policy for its 404.
+      for (const [policy, sent] of [
+        [null, 'no-store'],
+        ['public, max-age=0, must-revalidate', 'no-store'],
+        ['public, max-age=30', 'public, max-age=30'],
+      ]) {
+        const { env } = createEnv({
+          routing: {
+            ...workerRouting('new'),
+            type: 'framework',
+            headerRules: policy === sent ? [] : documentedRule,
+          },
+          workerResponse: () =>
+            new Response('missing', {
+              status: 404,
+              headers: policy === null ? {} : { 'Cache-Control': policy },
+            }),
+        });
+        const response = await get(env, '/assets/gone-abc123.js', headers);
+        expect(response.status).toBe(404);
+        expect(response.headers.get('Cache-Control')).toBe(sent);
+      }
+    },
+  );
+
+  it('keeps the policy of a 404 that a fallback rule reached', async () => {
+    const { env, workerFetch } = createEnv({
+      routing: {
+        ...workerRouting('new'),
+        type: 'framework',
+        fallbackRules: [{ source: '/*', destination: '/api/lookup', status: 200 }],
+      },
+    });
+    workerFetch.mockImplementation(async (request: Request) =>
+      new URL(request.url).pathname === '/api/lookup'
+        ? new Response('none', { status: 404, headers: { 'Cache-Control': 'public, max-age=30' } })
+        : new Response('missing', { status: 404 }),
+    );
+    const response = await get(env, '/assets/gone-abc123.js', { Cookie: 'session=1' });
+    expect(await response.text()).toBe('none');
+    expect(response.headers.get('Cache-Control')).toBe('public, max-age=30');
+  });
+
   it('ignores a cutover that never ended', async () => {
     const { env } = createEnv({
       routing: workerRouting('old'),
@@ -360,23 +432,19 @@ describe('hashed assets of another recent deployment', () => {
   it.each<Record<string, string>>([{}, { Cookie: 'session=1' }])(
     'never lets a browser keep a miss, but leaves the app its own 404, for %j',
     async (headers) => {
-      const headerRules = [
-        {
-          pattern: '/assets/*',
-          headers: [['Cache-Control', 'public, max-age=31536000, immutable']],
-        },
-      ];
       let marker: Record<string, string> = { 'X-Void-Asset-Miss': '1' };
       const { env } = createEnv({
         routing: {
           ...workerRouting('new'),
           type: 'void',
           assetConfig: { run_worker_first: ['/**'] },
-          headerRules,
+          headerRules: documentedRule,
         },
         workerResponse: () => new Response('missing', { status: 404, headers: marker }),
       });
-      const fixed = createEnv({ routing: { ...staticRouting('new'), headerRules } });
+      const fixed = createEnv({
+        routing: { ...staticRouting('new'), headerRules: documentedRule },
+      });
       for (const missing of [env, fixed.env]) {
         const response = await get(missing, '/assets/gone-abc123.js', headers);
         expect(response.status).toBe(404);
@@ -399,6 +467,7 @@ describe('hashed assets of another recent deployment', () => {
     const fromStatic = await get(fixed.env, OLD_ASSET, { Cookie: 'session=1' });
     expect(fromStatic.status).toBe(200);
     expect(await fromStatic.text()).toBe('old asset');
+    expect(edgeCacheStore.size).toBe(0);
   });
 
   it('recovers a credentialed request from a static app that answers with its shell', async () => {
@@ -513,7 +582,7 @@ describe('hashed asset cache and the not-found HTML shell', () => {
   it('drops a shell that an earlier dispatch cached under an asset URL', async () => {
     const { env, workerFetch } = createEnv({ routing: workerRouting('new') });
     await get(env, OLD_ASSET);
-    const key = [...edgeCacheStore.keys()].find((entry) => !entry.includes('_build'))!;
+    const [key] = [...edgeCacheStore.keys()];
     const poisoned = new Response(SHELL, edgeCacheStore.get(key));
     poisoned.headers.set('Content-Type', 'text/html');
     edgeCacheStore.set(key, poisoned);
@@ -555,7 +624,7 @@ describe('hashed asset cache and the not-found HTML shell', () => {
     const seed = createEnv({ routing: workerRouting('new') });
     await get(seed.env, OLD_ASSET);
     // Copy a current-policy cache entry, as produced by the old fast path.
-    const key = [...edgeCacheStore.keys()].find((entry) => !entry.includes('_build'))!;
+    const [key] = [...edgeCacheStore.keys()];
     const stale = new Response(SHELL, edgeCacheStore.get(key));
     stale.headers.set('Content-Type', 'text/html');
     edgeCacheStore.set(key.replace(OLD_ASSET, '/assets/frame-abc.html'), stale);
