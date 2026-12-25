@@ -475,6 +475,7 @@ async function runManagedDeploy(
           undefined,
           undefined,
           undefined,
+          undefined,
           voidConfig.routing,
           cliLog,
           assertCloudflareBindingsProvided,

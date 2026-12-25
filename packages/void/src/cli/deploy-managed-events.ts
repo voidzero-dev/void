@@ -32,7 +32,7 @@ import { lintRoutingPhases, mergeRoutingRules } from './headers.ts';
 import { catchInterrupt } from './interrupt.ts';
 import type { CliLogger } from './log-file.ts';
 import { formatCount, formatWait, highlightCommands } from './output.ts';
-import type { AssetManifestEntry } from './package.ts';
+import type { AssetManifestEntry, AssetSource } from './package.ts';
 import type {
   DeployEvent,
   DeployManifest,
@@ -644,7 +644,7 @@ export async function streamDirectR2Deploy({
   manifest: DeployManifest;
   assetManifest: Record<string, AssetManifestEntry>;
   /** Where each asset path lives on disk; the upload reads only the needed ones. */
-  assetPaths: ReadonlyMap<string, string>;
+  assetPaths: ReadonlyMap<string, AssetSource>;
   needed: Array<string>;
   gitMetadata?: GitDeployMetadata;
   /** Whether preflight let the server reuse any stored asset. */

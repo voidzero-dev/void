@@ -1,3 +1,4 @@
+import { retry, within } from '@void/deploy-core/async';
 import { and, desc, eq, gt, ne, or, sql as drizzleSql } from 'drizzle-orm';
 import { publishAppCallRouting } from '../app-calls.ts';
 import { DEFAULT_DISPATCH_NAMESPACE } from '../constants.ts';
@@ -41,11 +42,14 @@ import {
 import { reconcileManagedResources } from '../provisioning/reconcile.ts';
 import { requestRotationIfReplacingUntrustedCode } from '../proxy-token-rotation.ts';
 import {
+  PENDING_ASSET_DEPLOYMENT_MS,
+  readRecentAssetDeployments,
   recentAssetDeploymentsKey,
   RECENT_ASSET_DEPLOYMENT_LIMIT,
   queueRouteKey,
   queueRouteRecord,
 } from '../routing-records.ts';
+import type { RecentAssetDeployments } from '../routing-records.ts';
 import { domainRouteKey, projectRouteKey } from '../routing.ts';
 import { buildRoutingJson, buildStaticRoutingJson, computeDispatchLimits } from '../routing.ts';
 import { deployments, projects } from '../schema.ts';
@@ -143,6 +147,129 @@ export async function commitCutoverLive(
   return scan;
 }
 
+const RECENT_ASSETS_RETRY_MS = 1200;
+const RECENT_ASSETS_DEADLINE_MS = 2000;
+
+/**
+ * The only writer of a project's recent asset deployments. Call it under the project lock. A cutover
+ * may end only its own `pending` entry, since a newer one can already have replaced it, so `change`
+ * gets the record with `deploymentId` no longer pending and anyone else's entry kept, and whether it was.
+ * It returns null to write nothing.
+ *
+ * It tries twice. R2 allows one write a second to a key, and a small deploy can commit sooner than
+ * that after its announcement.
+ *
+ * The record only helps, so a deploy never waits long for it or fails with it: everything here shares
+ * one deadline, well inside the 10 seconds a transaction may sit idle. R2 calls can't be aborted, so a
+ * write that was given up on can land after the lock is gone. It is conditional on the version it
+ * read, so it can't replace a newer record. Failures are logged, and an entry one leaves behind lapses.
+ */
+async function updateRecentAssets(
+  env: Pick<ApiEnv['Bindings'], 'STATIC_ASSETS_R2'>,
+  projectId: string,
+  deploymentId: string,
+  change: (recent: RecentAssetDeployments, wasPending: boolean) => RecentAssetDeployments | null,
+): Promise<void> {
+  const key = recentAssetDeploymentsKey(projectId);
+  const update = async (signal: AbortSignal) => {
+    const stored = await env.STATIC_ASSETS_R2.get(key);
+    const recent = readRecentAssetDeployments(stored && (await stored.text()));
+    const wasPending = recent.pending === deploymentId;
+    const next = change(wasPending ? { deployments: recent.deployments } : recent, wasPending);
+    if (!next) {
+      return;
+    }
+    signal.throwIfAborted();
+    const written = await env.STATIC_ASSETS_R2.put(key, JSON.stringify(next), {
+      onlyIf: stored ? { etagMatches: stored.etag } : { etagDoesNotMatch: '*' },
+    });
+    if (!written) {
+      throw new Error('The recent asset deployments changed while they were updated');
+    }
+  };
+  try {
+    await within(
+      {
+        ms: RECENT_ASSETS_DEADLINE_MS,
+        reason: () => new Error('Updating the recent asset deployments timed out'),
+      },
+      (signal) =>
+        retry(() => update(signal), {
+          delays: [RECENT_ASSETS_RETRY_MS],
+          retryOn: () => true,
+          signal,
+        }),
+    );
+  } catch (error) {
+    logRecentAssetsFailure(projectId, deploymentId, error);
+  }
+}
+
+function logRecentAssetsFailure(projectId: string, deploymentId: string, error: unknown): void {
+  console.warn(
+    JSON.stringify({
+      event: 'recent-asset-deployment-record-failed',
+      projectId,
+      deploymentId,
+      error: error instanceof Error ? error.message : String(error),
+    }),
+  );
+}
+
+/**
+ * Let dispatch find the files of both sides of a cutover from the moment routing changes. A request
+ * can see either routing record for a while, and ask for a file only the other deployment has.
+ *
+ * The deployment going live becomes `pending` until its commit is published. The live one is usually
+ * listed already, but not on the first deploy after a platform upgrade or after a failed write.
+ *
+ * Call this under the project lock, before the first routing write and once the deployment's asset index
+ * exists: a request that looks for a missing index makes KV report it missing for a minute. Whatever
+ * puts routing back must call `withdrawAssetCutover`.
+ */
+export async function announceAssetCutover(
+  tx: Db,
+  env: Pick<ApiEnv['Bindings'], 'STATIC_ASSETS_R2'>,
+  projectId: string,
+  deploymentId: string,
+): Promise<void> {
+  const [live] = await tx
+    .select({
+      id: deployments.id,
+      hasAssets: drizzleSql<boolean>`${deployments.asset_count} > 0 OR ${deployments.asset_hashes} <> '{}'`,
+    })
+    .from(projects)
+    .innerJoin(deployments, eq(deployments.id, projects.active_deployment_id))
+    .where(eq(projects.id, projectId));
+  // A project's first deployment replaces nothing.
+  if (!live) {
+    return;
+  }
+  await updateRecentAssets(env, projectId, deploymentId, (recent) => ({
+    deployments:
+      live.hasAssets && !recent.deployments.includes(live.id)
+        ? [live.id, ...recent.deployments].slice(0, RECENT_ASSET_DEPLOYMENT_LIMIT)
+        : recent.deployments,
+    pending: deploymentId,
+    pendingUntil: Date.now() + PENDING_ASSET_DEPLOYMENT_MS,
+  }));
+}
+
+/**
+ * End the `pending` entry of a cutover that didn't commit. Call this under the project lock, along with
+ * restoring its routing. Dispatch reads the list from R2 on every lookup, so it takes effect at once,
+ * unlike deleting the deployment's index, which KV and dispatch cache.
+ */
+export async function withdrawAssetCutover(
+  env: Pick<ApiEnv['Bindings'], 'STATIC_ASSETS_R2'>,
+  projectId: string,
+  deploymentId: string,
+): Promise<void> {
+  await updateRecentAssets(env, projectId, deploymentId, (recent, wasPending) =>
+    wasPending ? recent : null,
+  );
+}
+
 export async function publishRecentAssetDeployments(
   db: Db,
   env: Pick<ApiEnv['Bindings'], 'STATIC_ASSETS_R2'>,
@@ -178,20 +305,13 @@ export async function publishRecentAssetDeployments(
           desc(deployments.id),
         )
         .limit(RECENT_ASSET_DEPLOYMENT_LIMIT);
-      await env.STATIC_ASSETS_R2.put(
-        recentAssetDeploymentsKey(projectId),
-        JSON.stringify({ deployments: recent.map((row) => row.id) }),
-      );
+      await updateRecentAssets(env, projectId, deploymentId, (record) => ({
+        ...record,
+        deployments: recent.map((row) => row.id),
+      }));
     });
   } catch (error) {
-    console.warn(
-      JSON.stringify({
-        event: 'recent-asset-deployment-record-failed',
-        projectId,
-        deploymentId,
-        error: error instanceof Error ? error.message : String(error),
-      }),
-    );
+    logRecentAssetsFailure(projectId, deploymentId, error);
   }
 }
 
@@ -701,7 +821,7 @@ export async function settleDeploymentForSandboxDrain(
               return { state: 'recovery_incomplete' };
             }
             try {
-              await restoreCommittedProject(env, lockedTx, lockedProject);
+              await restoreCommittedProject(env, lockedTx, lockedProject, lease.targetDeploymentId);
             } catch (error) {
               if (error instanceof DurableObjectHostsNotInPlaceError && !lastAttempt) {
                 throw error;
@@ -824,7 +944,7 @@ export async function settleDeploymentForSandboxDrain(
             return { state: 'waiting' };
           }
           try {
-            await restoreCommittedProject(env, lockedTx, lockedProject);
+            await restoreCommittedProject(env, lockedTx, lockedProject, deployment.id);
             // Persist this before the database transition so a lost COMMIT
             // acknowledgement can be completed safely by the next drain request.
             await env.ROUTING.put(compensatedKey, project.id);
@@ -906,13 +1026,15 @@ export async function settleDeploymentForSandboxDrain(
 
 /**
  * Put every external surface back on the project's committed deployment, or
- * clear it when none is committed. The caller moved Durable Object hosts
- * already, so here they are only verified.
+ * clear it when none is committed. That settles `abandonedId`, whose cutover
+ * did not commit. The caller moved Durable Object hosts already, so here they
+ * are only verified.
  */
-async function restoreCommittedProject(
+export async function restoreCommittedProject(
   env: ApiEnv['Bindings'],
   db: Db,
   project: Project,
+  abandonedId: string,
 ): Promise<void> {
   const committed = project.active_deployment_id
     ? await getDeployment(db, project.active_deployment_id)
@@ -925,4 +1047,5 @@ async function restoreCommittedProject(
   } else {
     await clearProjectExternalState(env, db, project, { verifyHosts: true });
   }
+  await withdrawAssetCutover(env, project.id, abandonedId);
 }

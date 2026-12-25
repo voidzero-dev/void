@@ -739,7 +739,7 @@ describe('hashed assets of another recent deployment', () => {
         const env = slowEnv(id, routing, (key) => (key === `manifest:${id}` ? 9200 : 0), true);
 
         const pending = get(env, missingApartFrom(page), { Cookie: 'session=1' });
-        await vi.advanceTimersByTimeAsync(11_000);
+        await vi.advanceTimersByTimeAsync(21_000);
         const response = await pending;
 
         expect(response.status).toBe(status);

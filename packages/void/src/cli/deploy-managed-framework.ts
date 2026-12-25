@@ -107,10 +107,8 @@ export async function runFrameworkDeploy(
   // Netlify-symmetric phases:
   //   - `_redirects` `200!` + routing.rewrites  → redirectRules (always-fires)
   //   - `_redirects` `200`  + routing.fallbacks → fallbackRules (asset-miss only)
-  const { headerRules, redirectRules, fallbackRules } = mergeAndLintRoutingRules(
-    assetsDir,
-    voidConfig.routing,
-  );
+  const { headerRules, redirectRules, fallbackRules, cacheControlPatterns } =
+    mergeAndLintRoutingRules(assetsDir, voidConfig.routing);
 
   // Warn before the packaging spinner starts.
   warnIgnoredNotFoundForFramework(voidConfig.routing?.notFound, detected.name);
@@ -206,9 +204,12 @@ export async function runFrameworkDeploy(
   // the needed ones from `assetPaths` and checks they still match.
   s.start('Checking for changes...');
   cliLog?.info('preflight_start', { dir: assetsDir });
-  const { assetManifest, assetPaths } = await collectAndHashAssets(assetsDir, onProgress, {
-    ignorePatterns: frameworkAssetIgnorePatterns,
-  });
+  const { assetManifest, assetPaths } = await collectAndHashAssets(
+    assetsDir,
+    cacheControlPatterns,
+    onProgress,
+    { ignorePatterns: frameworkAssetIgnorePatterns },
+  );
   const { needed, skipped } = await client.preflight(config.projectId, assetManifest, true);
   s.clear();
   cliLog?.info('preflight_end', {

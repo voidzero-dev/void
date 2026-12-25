@@ -104,8 +104,9 @@ import {
   CUTOVER_RECOVERY_STALE_MS,
   hostRestoreBudget,
   replayDeploymentCutover,
+  announceAssetCutover,
   publishRecentAssetDeployments,
-  clearProjectExternalState,
+  restoreCommittedProject,
 } from './recovery.ts';
 import type { CutoverMarker } from './recovery.ts';
 import {
@@ -1224,20 +1225,7 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
             originalError?: unknown,
           ): Promise<boolean> => {
             try {
-              if (committedActive) {
-                await replayDeploymentCutover(
-                  context.env,
-                  tx,
-                  lockedProject,
-                  committedActive,
-                  lockedProject.type,
-                  { restoreCommitted: true, verifyHosts: true },
-                );
-              } else {
-                await clearProjectExternalState(context.env, tx, lockedProject, {
-                  verifyHosts: true,
-                });
-              }
+              await restoreCommittedProject(context.env, tx, lockedProject, protectedDeployment.id);
               // Write the durable marker before the PostgreSQL transition. If
               // COMMIT acknowledgement is lost, the next recovery knows the
               // authoritative deployment was already restored and must never
@@ -1320,6 +1308,10 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
           if (replayProtectedDeployment) {
             let replayError: unknown;
             try {
+              // Repair a missing asset index before anything points at it.
+              await assertPersistedDeploymentServingAssetsExist(context.env, protectedDeployment);
+              // The cutover can have died before it changed routing, so this may be the first switch.
+              await announceAssetCutover(tx, context.env, projectId, protectedDeployment.id);
               await replayDeploymentCutover(
                 context.env,
                 tx,
@@ -1328,7 +1320,6 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
                 undefined,
                 { verifyHosts: true },
               );
-              await assertPersistedDeploymentServingAssetsExist(context.env, protectedDeployment);
               await context.env.ROUTING.put(
                 cutoverReadyKey(protectedDeployment.id),
                 JSON.stringify(recoveryMarker),

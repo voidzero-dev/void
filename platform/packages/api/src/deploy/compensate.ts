@@ -57,8 +57,7 @@ import {
   cutoverCompensatedKey,
   hostRestoreBudget,
   parseCutoverMarker,
-  replayDeploymentCutover,
-  clearProjectExternalState,
+  restoreCommittedProject,
   reconcileProjectDomainRoutes,
 } from './recovery.ts';
 import { StaticAssetDisappearedError } from './serving-assets.ts';
@@ -490,23 +489,7 @@ export async function recoverFailedDeployment(input: {
             manifest.durableObjects ||
             currentStep === 'durable_objects'
           ) {
-            const committedActive = lockedProject.active_deployment_id
-              ? await getDeployment(tx, lockedProject.active_deployment_id)
-              : null;
-            if (committedActive) {
-              await replayDeploymentCutover(
-                context.env,
-                tx,
-                lockedProject,
-                committedActive,
-                lockedProject.type,
-                { restoreCommitted: true, verifyHosts: true },
-              );
-            } else {
-              await clearProjectExternalState(context.env, tx, lockedProject, {
-                verifyHosts: true,
-              });
-            }
+            await restoreCommittedProject(context.env, tx, lockedProject, deployment.id);
           } else {
             const committedActive = lockedProject.active_deployment_id
               ? await getDeployment(tx, lockedProject.active_deployment_id)

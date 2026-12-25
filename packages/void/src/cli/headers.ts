@@ -258,8 +258,14 @@ export function splitRedirectRulesByForce(
   return { always, fallbacks };
 }
 
+function isImmutablePolicy(policy: string): boolean {
+  const directives = policy.split(',').map((directive) => directive.trim().toLowerCase());
+  return directives.sort().join() === 'immutable,max-age=31536000,public';
+}
+
 type MergedRoutingRules = {
   headerRules: Array<HeaderRule>;
+  /** The rules that give a file another `Cache-Control` than the immutable default. */
   cacheControlPatterns: Array<string>;
   redirectRules: Array<DevRedirectRule>;
   fallbackRules: Array<DevRedirectRule> | undefined;
@@ -295,7 +301,11 @@ export function mergeRoutingRules(opts: {
   // Header rules are last-match-wins, so config rules go last to override `_headers`.
   const headerRules: Array<HeaderRule> = [...(fileHeaders ?? []), ...(cfgHeaders ?? [])];
   for (const rule of headerRules) {
-    if (rule.headers.some(([name]) => name.toLowerCase() === 'cache-control')) {
+    if (
+      rule.headers.some(
+        ([name, value]) => name.toLowerCase() === 'cache-control' && !isImmutablePolicy(value),
+      )
+    ) {
       cacheControlPatterns.add(rule.pattern);
     }
   }

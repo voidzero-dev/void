@@ -169,6 +169,19 @@ caches, including previously stored entries. Cloudflare-style `!` exclusions tak
 precedence regardless of rule order. Excluded paths and static-only deployments
 retain asset caching. ISR follows its configured revalidation policies separately.
 
+A file found in another recent deployment is cached under its own `recent` key for worker-first paths.
+Elsewhere it goes to the shared hashed asset cache, but only for a request that may use that cache. A
+signed-in one repeats the lookup. A file whose cutover is still in progress is not cached, and keeps
+its short private policy whatever the header rules say. On a worker-first path the app's Worker still
+runs and marks the miss each time, and the response stays private. Only the lookup is saved. The
+lookup has its own time budget, so with `DISPATCH_TIMEOUT_MS` the app's fallback still runs.
+
+A `GET` for a missing file below `hashedAssetsPrefix` answers `no-store`. An app's own 404 keeps its
+policy: dispatch tells it from a miss by the SDK's mark on a worker-first path, and elsewhere by a
+`Cache-Control` other than the asset layer's default. Dispatch sets this policy and the one of a pending
+file after the header rules, and removes the headers that a cache in front of it would prefer. A lookup
+of a `recent` entry that fails, or takes longer than half a second, counts as a miss.
+
 Not cached:
 
 - `/api/*`
@@ -180,6 +193,8 @@ Not cached:
 ## Tests
 
 - `test/unit/index.test.ts` — main routing behavior
+- `test/unit/recent-deployment-assets.test.ts` — hashed assets across a cutover
+- `test/runtime/built-files.test.ts` — a built Pages app behind dispatch, across a cutover
 - `test/unit/static.test.ts` — static path resolution and serving
 - `test/unit/isr.test.ts` — ISR cache packing and TTL behavior
 - `test/unit/routing-rules.test.ts` — redirect and rewrite rule matching

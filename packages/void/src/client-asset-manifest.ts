@@ -1,10 +1,56 @@
-import { compilePattern, isClientManifest, matchPattern, safeDecodePathname } from '@void/edge';
+import {
+  isClientManifest,
+  matchLiteralPattern,
+  matchPattern,
+  safeDecodePathname,
+} from '@void/edge';
 import type { Rolldown } from 'vite';
 
 export type ClientAsset = {
   file: string;
   chunk: boolean;
 };
+
+/**
+ * Whether one of these header rules can match a file, given as its path in the client output. A Worker
+ * reads `:name` as a parameter, and a platform's router reads it as text and matches the encoded URL.
+ * A match either way counts, and so does a rule for one host, since every host shares the manifest.
+ */
+export function headerRuleMatcher(patterns: ReadonlyArray<string>): (file: string) => boolean {
+  const paths = patterns.map((pattern) =>
+    safeDecodePathname(pattern.replace(/^https:\/\/[^/]*/i, '') || '/'),
+  );
+  return (file) =>
+    paths.some((path) => matchPattern(path, '/' + file)) ||
+    patterns.some((pattern) => matchLiteralPattern(pattern, encodeURI('/' + file)));
+}
+
+/**
+ * A client manifest without the immutable files that the header rules of its deploy cover. They can
+ * differ from the build's: a build command can replace `_headers`, or a later deploy has other rules.
+ */
+export function dropRuledFiles(
+  source: string,
+  cacheControlPatterns: ReadonlyArray<string>,
+): string {
+  let manifest: unknown;
+  try {
+    manifest = JSON.parse(source);
+  } catch {
+    return source;
+  }
+  if (!isClientManifest(manifest)) {
+    return source;
+  }
+  const hasCacheControlRule = headerRuleMatcher(cacheControlPatterns);
+  let dropped = false;
+  for (const entry of Object.values(manifest)) {
+    const listed = entry.immutableFiles;
+    entry.immutableFiles = listed?.filter((file) => !hasCacheControlRule(file));
+    dropped ||= listed?.length !== entry.immutableFiles?.length;
+  }
+  return dropped ? JSON.stringify(manifest, null, 2) : source;
+}
 
 /**
  * Attach cache provenance to the existing manifest without changing its entry inventory.
@@ -27,12 +73,7 @@ export function stampClientAssetCachePolicy(
   }
   const entries = Object.values(manifest);
   const manifestFiles = new Set(entries.map((entry) => entry.file));
-  // The manifest is shared by every host and contains decoded filenames.
-  const authoredCachePatterns = cacheControlPatterns.map((pattern) => {
-    const path = safeDecodePathname(pattern.replace(/^https:\/\/[^/]*/i, '') || '/');
-    compilePattern(path);
-    return path;
-  });
+  const hasCacheControlRule = headerRuleMatcher(cacheControlPatterns);
   const files = new Map<string, ClientAsset>();
   for (const entry of entries) {
     const assets: Array<unknown> =
@@ -45,10 +86,7 @@ export function stampClientAssetCachePolicy(
       const item = bundle[file];
       const fingerprinted =
         item.immutable === true && !(item.type === 'asset' && /\.html?$/i.test(file));
-      if (
-        !fingerprinted ||
-        authoredCachePatterns.some((pattern) => matchPattern(pattern, '/' + file))
-      ) {
+      if (!fingerprinted || hasCacheControlRule(file)) {
         continue;
       }
       files.set(file, { file, chunk: item.type === 'chunk' && manifestFiles.has(file) });

@@ -146,7 +146,10 @@ export async function prepareDeployArtifact(
       throw new Error('Static build output is missing. Run the app build first.');
     }
     const rules = mergeAndLintRoutingRules(preset.outputDir, config.routing);
-    const { assetManifest, assetPaths } = await collectAndHashAssets(preset.outputDir);
+    const { assetManifest, assetPaths } = await collectAndHashAssets(
+      preset.outputDir,
+      rules.cacheControlPatterns,
+    );
     if (!assetPaths.size) {
       throw new Error('Static build output is empty. Run the app build first.');
     }
@@ -160,7 +163,10 @@ export async function prepareDeployArtifact(
     return {
       artifact: createDeployArtifact({ manifest, assetManifest }),
       assets: Object.fromEntries(
-        [...assetPaths].map(([path, file]) => [path, readFileSync(file).toString('base64')]),
+        [...assetPaths].map(([path, source]) => [
+          path,
+          (typeof source === 'string' ? readFileSync(source) : source).toString('base64'),
+        ]),
       ),
       warnings: warningsFor(manifest),
     };
@@ -267,7 +273,10 @@ export async function prepareDeployArtifact(
   if (hasWorkerReadiness(workerDir, workerMain ?? 'index.js', workerFiles)) {
     manifest.workerReadiness = true;
   }
-  const { assetManifest, assetPaths } = await collectAndHashAssets(clientDir);
+  const { assetManifest, assetPaths } = await collectAndHashAssets(
+    clientDir,
+    rules.cacheControlPatterns,
+  );
   return {
     artifact: createDeployArtifact({
       manifest,
@@ -277,7 +286,10 @@ export async function prepareDeployArtifact(
       ),
     }),
     assets: Object.fromEntries(
-      [...assetPaths].map(([path, file]) => [path, readFileSync(file).toString('base64')]),
+      [...assetPaths].map(([path, source]) => [
+        path,
+        (typeof source === 'string' ? readFileSync(source) : source).toString('base64'),
+      ]),
     ),
     warnings: warningsFor(manifest),
   };

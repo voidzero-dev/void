@@ -20,7 +20,11 @@ import {
   afterEach,
   vi,
 } from 'vite-plus/test';
-import { readDeploymentAssetIndex } from '../../src/asset-segments/deployment-index.ts';
+import type { Env as DispatchEnv } from '../../../dispatch/src/env.ts';
+import {
+  deleteDeploymentAssetIndex,
+  readDeploymentAssetIndex,
+} from '../../src/asset-segments/deployment-index.ts';
 import { computeAssetHash } from '../../src/assets.ts';
 import { readBudget } from '../../src/cloudflare-read-budget.ts';
 import {
@@ -33,6 +37,15 @@ import {
   updateDeploymentStatus,
   updateUserPlan,
 } from '../../src/db.ts';
+// oxlint-disable-next-line import/no-namespace -- The test replaces or spies on members of the module object.
+import * as databaseModule from '../../src/db.ts';
+import {
+  announceAssetCutover,
+  publishRecentAssetDeployments,
+  settleDeploymentForSandboxDrain,
+  withdrawAssetCutover,
+} from '../../src/deploy/recovery.ts';
+import type { ApiEnv } from '../../src/env.ts';
 import app from '../../src/index.ts';
 import { createIsrStore } from '../../src/isr-store.ts';
 import { writePlanCatalog } from '../../src/plans.ts';
@@ -941,6 +954,689 @@ describe('POST /projects/:id/deploy', () => {
           audiences: [{ hostname: '*.void.app', audience: 'access-audience' }],
         },
       });
+    },
+  );
+
+  /** A project with asset history, and what deploys, rolls back and reads that history. */
+  async function createDeployedProject(slug: string, backend: 'static' | 'worker' = 'static') {
+    const user = await createTestUser(env.db, slug, 'github', undefined, 'solo');
+    const project = await createTestProject(env.db, user.id, slug);
+    mockCfApi();
+    return {
+      project,
+      deploy: async (version: string, files: Record<string, string> = {}) => {
+        const assets = { 'index.html': `<html>${version}</html>`, ...files };
+        const response = await app.fetch(
+          backend === 'static'
+            ? await buildStaticDeployRequest(env, project.id, user.jwt, {
+                type: 'static',
+                assets,
+                hashedAssetsPrefix: 'assets',
+              })
+            : await buildDeployRequest(env, project.id, user.jwt, { assets }),
+          env,
+        );
+        expect(response.status).toBe(200);
+        return requireEvent<DoneEvent>(await readAllEvents(response), 'done').deployment;
+      },
+      /**
+       * Turn the live `deployment` back into a cutover that a dead request left behind, before it
+       * changed routing or announced anything, with `previous` still live.
+       */
+      abandonCutover: async (deployment: string, previous: string, routing: string) => {
+        await env.db
+          .update(deployments)
+          .set({ status: 'cutover', retained: false, updated_at: '2020-01-01T00:00:00.000Z' })
+          .where(eq(deployments.id, deployment));
+        await env.db
+          .update(projects)
+          .set({ active_deployment_id: previous })
+          .where(eq(projects.id, project.id));
+        await env.ROUTING.put(
+          `cutover-intent:${deployment}`,
+          JSON.stringify({ projectId: project.id, ownerId: 'dead-owner', buildId: null }),
+        );
+        await env.ROUTING.put(project.slug, routing);
+        await env.STATIC_ASSETS_R2.put(
+          recentAssetDeploymentsKey(project.id),
+          JSON.stringify({ deployments: [previous] }),
+        );
+      },
+      rollBackTo: async (deploymentId: string) =>
+        await app.fetch(
+          new Request(`http://localhost/projects/${project.id}/rollback`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${user.jwt}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ deploymentId }),
+          }),
+          env,
+        ),
+      history: async () => {
+        const stored = await env.STATIC_ASSETS_R2.get(recentAssetDeploymentsKey(project.id));
+        return await stored!.json<{ deployments: Array<string>; pendingUntil?: number }>();
+      },
+    };
+  }
+
+  it.each([
+    { backend: 'static', failsAt: 'routing write' },
+    { backend: 'static', failsAt: 'ready marker' },
+    { backend: 'worker', failsAt: 'routing write' },
+    { backend: 'worker', failsAt: 'ready marker' },
+  ] as const)(
+    'leaves the recent deployments alone when a $backend cutover fails at the $failsAt',
+    async ({ backend, failsAt }) => {
+      const user = await createTestUser(env.db, 'failed-cutover', 'github', undefined, 'solo');
+      const project = await createTestProject(env.db, user.id, 'failed-cutover');
+      mockCfApi();
+      const deploy = async (version: string) => {
+        const assets = { 'index.html': `<html>${version}</html>` };
+        const response = await app.fetch(
+          backend === 'static'
+            ? await buildStaticDeployRequest(env, project.id, user.jwt, { type: 'static', assets })
+            : await buildDeployRequest(env, project.id, user.jwt, { assets }),
+          env,
+        );
+        expect(response.status).toBe(200);
+        return await readAllEvents(response);
+      };
+      const rollBackTo = async (deploymentId: string) => {
+        const response = await app.fetch(
+          new Request(`http://localhost/projects/${project.id}/rollback`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${user.jwt}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ deploymentId }),
+          }),
+          env,
+        );
+        expect(response.status).toBe(200);
+      };
+      const live: Array<string> = [];
+      for (const version of ['a', 'b', 'c', 'd', 'e']) {
+        live.push(requireEvent<DoneEvent>(await deploy(version), 'done').deployment);
+      }
+      // The oldest deployment was live last, so the list keeps it although newer ones exist.
+      await rollBackTo(live[0]);
+      await rollBackTo(live[4]);
+      const historyKey = recentAssetDeploymentsKey(project.id);
+      const history = async () => await (await env.STATIC_ASSETS_R2.get(historyKey))?.json();
+      const before = (await history()) as { deployments: Array<string> };
+      expect(before).toEqual({ deployments: [live[4], live[0], live[3], live[2], live[1]] });
+
+      const put = env.ROUTING.put.bind(env.ROUTING);
+      let failed = false;
+      let pendingAtFailure: unknown;
+      vi.spyOn(env.ROUTING, 'put').mockImplementation(async (key, value, options) => {
+        if (
+          !failed &&
+          (failsAt === 'routing write' ? key === project.slug : key.startsWith('cutover-ready:'))
+        ) {
+          failed = true;
+          pendingAtFailure = await history();
+          throw new Error('KV write failed');
+        }
+        await put(key, value, options);
+      });
+      expect((await deploy('f')).at(-1)).toMatchObject({ event: 'error' });
+      expect(failed).toBe(true);
+      // Until then, a page of the failed deployment could find its files.
+      expect(pendingAtFailure).toEqual({
+        ...before,
+        pending: expect.any(String),
+        pendingUntil: expect.any(Number),
+      });
+      expect((await getProject(env.db, project.id))?.active_deployment_id).toBe(live[4]);
+      expect(await history()).toEqual(before);
+    },
+  );
+
+  it('keeps a newer cutover pending while an earlier rollback records its history', async () => {
+    const { project, deploy, rollBackTo, history } = await createDeployedProject('overlap');
+    const a = await deploy('a');
+    await deploy('b');
+
+    // The rollback to A has committed and given up the project, but not recorded the list yet.
+    let recordHistory!: () => void;
+    const held = new Promise<void>((resolve) => {
+      recordHistory = resolve;
+    });
+    const release = databaseModule.deleteRollbackLease;
+    let released!: () => void;
+    const leaseReleased = new Promise<void>((resolve) => {
+      released = resolve;
+    });
+    vi.spyOn(databaseModule, 'deleteRollbackLease').mockImplementation(async (...args) => {
+      const result = await release(...args);
+      released();
+      await held;
+      return result;
+    });
+    const rollback = rollBackTo(a);
+    await leaseReleased;
+
+    const put = env.ROUTING.put.bind(env.ROUTING);
+    const seen: Array<Awaited<ReturnType<typeof history>>> = [];
+    vi.spyOn(env.ROUTING, 'put').mockImplementation(async (key, value, options) => {
+      if (key.startsWith('cutover-ready:')) {
+        seen.push(await history());
+        recordHistory();
+        expect((await rollback).status).toBe(200);
+        seen.push(await history());
+      }
+      await put(key, value, options);
+    });
+    const c = await deploy('c');
+    expect(seen).toMatchObject([{ pending: c }, { pending: c }]);
+    expect(seen[1]).toMatchObject({
+      pendingUntil: seen[0].pendingUntil,
+    });
+    expect(await history()).toMatchObject({ deployments: [c, a, expect.any(String)] });
+    expect(await history()).not.toHaveProperty('pending');
+    expect(await env.ROUTING.get(project.slug)).toContain(c);
+  });
+
+  it('keeps a rollback pending while the deployment it replaces records its history', async () => {
+    const { project, deploy, history } = await createDeployedProject('overlap-rollback');
+    const a = await deploy('a');
+    const b = await deploy('b');
+    await env.db.transaction(async (tx) => {
+      await announceAssetCutover(tx, env, project.id, a);
+    });
+    // B went live before the rollback started, and records that only now.
+    await publishRecentAssetDeployments(env.db, env, project.id, b, a);
+    expect(await history()).toMatchObject({ deployments: [b, a], pending: a });
+
+    // The rollback fails after another cutover took its place.
+    await env.db.transaction(async (tx) => {
+      await announceAssetCutover(tx, env, project.id, 'dpl_newer');
+    });
+    await withdrawAssetCutover(env, project.id, a);
+    expect(await history()).toMatchObject({ deployments: [b, a], pending: 'dpl_newer' });
+  });
+
+  it.each([
+    'a deploy that finds its build superseded',
+    'a deploy that cannot replay it',
+    'a drain of its interrupted run',
+    'a drain of its rollback',
+  ])('ends the pending files of an abandoned cutover with %s', async (settledBy) => {
+    const { project, deploy, history } = await createDeployedProject('abandoned-cutover');
+    const a = await deploy('a');
+    const b = await deploy('b');
+    const manifest = JSON.stringify({ version: 3, type: 'static', bindings: {} });
+    const abandoned = await createTestDeployment(env.db, project.id, 'pending');
+    const isRollback = settledBy === 'a drain of its rollback';
+    await env.db
+      .update(deployments)
+      .set({
+        ...(isRollback
+          ? {
+              source: 'rollback-lease',
+              manifest: JSON.stringify({
+                version: 1,
+                targetDeploymentId: a,
+                state: 'retryable',
+                ownerId: 'dead-owner',
+              }),
+            }
+          : { status: 'cutover', manifest }),
+        updated_at: '2020-01-01T00:00:00.000Z',
+      })
+      .where(eq(deployments.id, abandoned.id));
+    // It announced its files and switched routing before its owner died.
+    const pending = isRollback ? a : abandoned.id;
+    await env.db.transaction(async (tx) => {
+      await announceAssetCutover(tx, env, project.id, pending);
+    });
+    expect(await history()).toMatchObject({ pending });
+    const marker = JSON.stringify({
+      projectId: project.id,
+      ownerId: 'dead-owner',
+      buildId: settledBy.endsWith('superseded') ? 'build-superseded' : null,
+    });
+    await env.ROUTING.put(`cutover-intent:${abandoned.id}`, marker);
+    if (settledBy.endsWith('superseded')) {
+      await env.ROUTING.put(`cutover-ready:${abandoned.id}`, marker);
+    }
+
+    if (settledBy.startsWith('a drain')) {
+      await settleDeploymentForSandboxDrain(
+        env as unknown as ApiEnv['Bindings'],
+        env.db,
+        abandoned.id,
+        { expiredInvocation: true },
+      );
+    } else {
+      const put = env.ROUTING.put.bind(env.ROUTING);
+      let refused = settledBy.endsWith('superseded');
+      vi.spyOn(env.ROUTING, 'put').mockImplementation(async (key, value, options) => {
+        // The deploy that settles it fails too, so its own commit can't end the entry.
+        if (key.startsWith('cutover-intent:') && !key.endsWith(abandoned.id)) {
+          throw new Error('KV write failed');
+        }
+        if (!refused && key === project.slug) {
+          refused = true;
+          throw new Error('KV write failed');
+        }
+        await put(key, value, options);
+      });
+      await expect(deploy('c')).rejects.toThrow();
+      expect((await getDeployment(env.db, abandoned.id))?.status).toBe('failed');
+    }
+    expect(await env.ROUTING.get(project.slug)).toContain(b);
+    expect(await history()).toEqual({ deployments: [b, a] });
+  });
+
+  it('lists a deployment with the next one when its own commit cannot read the list', async () => {
+    const { deploy, history } = await createDeployedProject('unreadable-list');
+    const a = await deploy('a');
+    const get = env.STATIC_ASSETS_R2.get.bind(env.STATIC_ASSETS_R2);
+    let failing = false;
+    const reads = vi
+      .spyOn(env.STATIC_ASSETS_R2, 'get')
+      .mockImplementation(async (key: string, options?: R2GetOptions) => {
+        if (failing && key.startsWith('recent-deployments/')) {
+          throw new Error('R2 read failed');
+        }
+        return await get(key, options);
+      });
+    const put = env.ROUTING.put.bind(env.ROUTING);
+    const routing = vi.spyOn(env.ROUTING, 'put').mockImplementation(async (key, value, options) => {
+      failing ||= key.startsWith('cutover-ready:');
+      await put(key, value, options);
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const b = await deploy('b');
+    routing.mockRestore();
+    reads.mockRestore();
+    // B keeps its announcement, and routing already finds its files without the list.
+    expect(await history()).toMatchObject({ deployments: [a], pending: b });
+    const logged = warn.mock.calls.filter(([line]) => String(line).includes('R2 read failed'));
+    expect(logged).toHaveLength(1);
+    expect(JSON.parse(String(logged[0][0]))).toMatchObject({
+      event: 'recent-asset-deployment-record-failed',
+      deploymentId: b,
+    });
+    const c = await deploy('c');
+    expect(await history()).toEqual({ deployments: [c, b, a] });
+  });
+
+  /** Let two seconds of waiting for the recent deployments take 50 ms. */
+  function shortenHistoryDeadline() {
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation(((handler: () => void, ms?: number) =>
+      nativeSetTimeout(handler, ms === 2000 ? 50 : ms)) as typeof setTimeout);
+  }
+
+  const HISTORY_CALLS = ['read', 'body', 'write'] as const;
+
+  it.each(
+    (
+      [
+        'a Worker deploy',
+        'a static deploy',
+        'a rollback',
+        'a recovered cutover',
+        'a deploy that fails',
+        'a rollback that fails',
+      ] as const
+    ).flatMap((action) => HISTORY_CALLS.map((stalls) => ({ action, stalls }))),
+  )('finishes $action although the $stalls of the recent deployments stalls', async (row) => {
+    const { action, stalls } = row;
+    const { project, deploy, rollBackTo, abandonCutover } = await createDeployedProject(
+      'stalled-history',
+      action === 'a Worker deploy' ? 'worker' : 'static',
+    );
+    const a = await deploy('a');
+    const routingOfA = (await env.ROUTING.get(project.slug))!;
+    const b = await deploy('b');
+    if (action === 'a recovered cutover') {
+      await abandonCutover(b, a, routingOfA);
+    }
+
+    shortenHistoryDeadline();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    let stalled = 0;
+    const never = async () => {
+      stalled++;
+      return await new Promise<never>(() => {});
+    };
+    const get = env.STATIC_ASSETS_R2.get.bind(env.STATIC_ASSETS_R2);
+    const put = env.STATIC_ASSETS_R2.put.bind(env.STATIC_ASSETS_R2);
+    vi.spyOn(env.STATIC_ASSETS_R2, 'get').mockImplementation((async (
+      key: string,
+      options?: R2GetOptions,
+    ) => {
+      const isHistory = key.startsWith('recent-deployments/');
+      if (isHistory && stalls === 'read') {
+        return await never();
+      }
+      const object = await get(key, options);
+      return isHistory && stalls === 'body' ? { ...object, text: never } : object;
+    }) as typeof env.STATIC_ASSETS_R2.get);
+    vi.spyOn(env.STATIC_ASSETS_R2, 'put').mockImplementation((async (
+      key: string,
+      value: string,
+      options?: R2PutOptions,
+    ) =>
+      stalls === 'write' && key.startsWith('recent-deployments/')
+        ? await never()
+        : await put(key, value, options)) as typeof env.STATIC_ASSETS_R2.put);
+
+    let live: string;
+    if (action === 'a rollback') {
+      expect((await rollBackTo(a)).status).toBe(200);
+      live = a;
+    } else if (action === 'a rollback that fails') {
+      const putRouting = env.ROUTING.put.bind(env.ROUTING);
+      let failed = false;
+      vi.spyOn(env.ROUTING, 'put').mockImplementation(async (key, value, options) => {
+        if (key === project.slug && !failed) {
+          failed = true;
+          throw new Error('KV write failed');
+        }
+        await putRouting(key, value, options);
+      });
+      expect((await rollBackTo(a)).status).toBe(500);
+      live = b;
+    } else if (action === 'a deploy that fails') {
+      const putRouting = env.ROUTING.put.bind(env.ROUTING);
+      vi.spyOn(env.ROUTING, 'put').mockImplementation(async (key, value, options) => {
+        if (key.startsWith('cutover-ready:')) {
+          throw new Error('KV write failed');
+        }
+        await putRouting(key, value, options);
+      });
+      await expect(deploy('c')).rejects.toThrow();
+      live = b;
+    } else {
+      live = await deploy('c');
+    }
+    expect(stalled).toBeGreaterThan(0);
+    expect((await getProject(env.db, project.id))?.active_deployment_id).toBe(live);
+    expect(await env.ROUTING.get(project.slug)).toContain(live);
+    if (action === 'a recovered cutover') {
+      expect((await getDeployment(env.db, b))?.status).toBe('live');
+    }
+  });
+
+  it.each(['announcement', 'commit'] as const)(
+    'keeps a newer list when the write of an earlier %s lands late',
+    async (late) => {
+      const { deploy, history } = await createDeployedProject('late-write');
+      const a = await deploy('a');
+      shortenHistoryDeadline();
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const put = env.STATIC_ASSETS_R2.put.bind(env.STATIC_ASSETS_R2);
+      let writes = 0;
+      let land!: () => Promise<unknown>;
+      vi.spyOn(env.STATIC_ASSETS_R2, 'put').mockImplementation((async (
+        key: string,
+        value: string,
+        options?: R2PutOptions,
+      ) => {
+        if (key.startsWith('recent-deployments/') && ++writes === (late === 'commit' ? 2 : 1)) {
+          land = () => put(key, value, options);
+          return await new Promise<never>(() => {});
+        }
+        return await put(key, value, options);
+      }) as typeof env.STATIC_ASSETS_R2.put);
+      const b = await deploy('b');
+      const c = await deploy('c');
+      const newest = await history();
+      expect(newest).toEqual({ deployments: [c, b, a] });
+      await land();
+      expect(await history()).toEqual(newest);
+    },
+  );
+
+  it('repairs a missing asset index before a recovered cutover is announced', async () => {
+    const { project, deploy, history, abandonCutover } =
+      await createDeployedProject('recovered-index');
+    const build = (name: string) => ({
+      [`assets/${name}.js`]: `export default '${name}';`,
+      '.vite/manifest.json': JSON.stringify({
+        'main.js': { file: `assets/${name}.js`, immutableFiles: [`assets/${name}.js`] },
+      }),
+    });
+    const a = await deploy('a', build('main-aaaa1111'));
+    const routingOfA = (await env.ROUTING.get(project.slug))!;
+    const b = await deploy('b', build('main-bbbb2222'));
+    await abandonCutover(b, a, routingOfA);
+    await env.ROUTING.delete(`manifest:${b}`);
+
+    // One location, where KV keeps answering what it read first, also that a key is missing.
+    const seen = new Map<string, Promise<unknown>>();
+    const { default: dispatch } = (await import(
+      new URL('../../../dispatch/src/index.ts', import.meta.url).href
+    )) as {
+      default: {
+        fetch(request: Request, env: DispatchEnv, ctx: ExecutionContext): Promise<Response>;
+      };
+    };
+    vi.stubGlobal('caches', {
+      default: { match: async () => undefined, put: async () => undefined },
+    });
+    // Usage metering isn't set up here.
+    const ignoreRejection = (task: Promise<unknown>) => void task.catch(() => {});
+    const visit = async (path: string) => {
+      const response = await dispatch.fetch(
+        new Request(`https://${project.slug}.void.app${path}`),
+        {
+          ...env,
+          ROUTING: {
+            get: async (key: string) => {
+              if (!seen.has(key)) {
+                seen.set(key, env.ROUTING.get(key));
+              }
+              return await seen.get(key);
+            },
+          },
+          BASE_HOSTNAME: 'void.app',
+          ANALYTICS: { writeDataPoint: vi.fn() },
+          LOGS: { writeDataPoint: vi.fn() },
+          USAGE_QUEUE: { send: vi.fn(async () => undefined) },
+        } as unknown as DispatchEnv,
+        {
+          waitUntil: ignoreRejection,
+          passThroughOnException: vi.fn(),
+        } as unknown as ExecutionContext,
+      );
+      return { status: response.status, body: await response.text() };
+    };
+
+    const put = env.STATIC_ASSETS_R2.put.bind(env.STATIC_ASSETS_R2);
+    let announced: Awaited<ReturnType<typeof history>> | undefined;
+    vi.spyOn(env.STATIC_ASSETS_R2, 'put').mockImplementation((async (
+      key: string,
+      value: string,
+      options?: R2PutOptions,
+    ) => {
+      const written = await put(key, value, options);
+      if (key.startsWith('recent-deployments/') && !announced) {
+        announced = await history();
+        // Any file that A doesn't have makes dispatch look at the announced deployment.
+        expect((await visit('/assets/other-cccc3333.js')).status).toBe(404);
+      }
+      return written;
+    }) as typeof env.STATIC_ASSETS_R2.put);
+    await deploy('c');
+    expect(announced).toMatchObject({ pending: b });
+    expect((await getDeployment(env.db, b))?.status).toBe('live');
+    expect(await visit('/assets/main-bbbb2222.js')).toEqual({
+      status: 200,
+      body: "export default 'main-bbbb2222';",
+    });
+  });
+
+  it.each(['static', 'worker'] as const)(
+    'does not recover a %s cutover whose failed deploy already deleted the index',
+    async (backend) => {
+      const { project, deploy, abandonCutover } = await createDeployedProject(
+        'deleted-index',
+        backend,
+      );
+      const a = await deploy('a');
+      const routingOfA = (await env.ROUTING.get(project.slug))!;
+      const b = await deploy('b');
+      await abandonCutover(b, a, routingOfA);
+      // Its request died right after this, before it claimed the compensation.
+      await deleteDeploymentAssetIndex(env, env.db, project.id, b);
+
+      const routed: Array<string> = [];
+      const put = env.ROUTING.put.bind(env.ROUTING);
+      vi.spyOn(env.ROUTING, 'put').mockImplementation(async (key, value, options) => {
+        // The deploy that settles it fails too, so what it restored stays live.
+        if (key.startsWith('cutover-intent:') && !key.endsWith(b)) {
+          throw new Error('KV write failed');
+        }
+        if (key === project.slug) {
+          routed.push(String(value));
+        }
+        await put(key, value, options);
+      });
+      await expect(deploy('c')).rejects.toThrow();
+      expect((await getDeployment(env.db, b))?.status).toBe('failed');
+      expect((await getProject(env.db, project.id))?.active_deployment_id).toBe(a);
+      expect(routed.filter((routing) => routing.includes(b))).toEqual([]);
+      expect(await env.ROUTING.get(project.slug)).toContain(a);
+    },
+  );
+
+  it.each(['has no files', 'comes from an older platform release'])(
+    'recovers a cutover that %s without an asset index',
+    async (reason) => {
+      const { project, deploy, abandonCutover } = await createDeployedProject('no-index', 'worker');
+      const a = await deploy('a');
+      const routingOfA = (await env.ROUTING.get(project.slug))!;
+      const b = await deploy('b');
+      await abandonCutover(b, a, routingOfA);
+      await deleteDeploymentAssetIndex(env, env.db, project.id, b);
+      const page = new TextEncoder().encode('<html>b</html>');
+      const hash = computeAssetHash(page.buffer, '/index.html');
+      const isOlder = reason !== 'has no files';
+      await env.db
+        .update(deployments)
+        .set({
+          asset_count: null,
+          asset_bytes: null,
+          asset_hashes: isOlder
+            ? JSON.stringify({ '/index.html': { hash, size: page.length, store: 'r2' } })
+            : null,
+        })
+        .where(eq(deployments.id, b));
+
+      await deploy('c');
+      expect((await getDeployment(env.db, b))?.status).toBe('live');
+      expect(await env.ROUTING.get(`manifest:${b}`, 'json')).toEqual(
+        isOlder ? { '/index.html': `!${hash}` } : null,
+      );
+    },
+  );
+
+  it('announces and commits within the second R2 allows one write to a key', async () => {
+    const { deploy, history } = await createDeployedProject('fast-deploy');
+    const a = await deploy('a');
+    const put = env.STATIC_ASSETS_R2.put.bind(env.STATIC_ASSETS_R2);
+    let lastWriteAt = 0;
+    let refused = 0;
+    vi.spyOn(env.STATIC_ASSETS_R2, 'put').mockImplementation((async (
+      key: string,
+      value: string,
+      options?: R2PutOptions,
+    ) => {
+      if (key.startsWith('recent-deployments/')) {
+        if (Date.now() - lastWriteAt < 1000) {
+          refused++;
+          throw new Error('put: Reduce your concurrent request rate for the same object. (10058)');
+        }
+        lastWriteAt = Date.now();
+      }
+      return await put(key, value, options);
+    }) as typeof env.STATIC_ASSETS_R2.put);
+    const b = await deploy('b');
+    expect(refused).toBe(1);
+    expect(await history()).toEqual({ deployments: [b, a] });
+  });
+
+  it('forgets the target of a rollback that fails', async () => {
+    const { project, deploy, rollBackTo, history } = await createDeployedProject('failed-rollback');
+    const oldest = await deploy('0');
+    for (const version of ['1', '2', '3', '4', '5']) {
+      await deploy(version);
+    }
+    const before = await history();
+    expect(before.deployments).toHaveLength(5);
+    expect(before.deployments).not.toContain(oldest);
+
+    const put = env.ROUTING.put.bind(env.ROUTING);
+    let atFailure: unknown;
+    vi.spyOn(env.ROUTING, 'put').mockImplementation(async (key, value, options) => {
+      if (key === project.slug && !atFailure) {
+        atFailure = await history();
+        throw new Error('KV write failed');
+      }
+      await put(key, value, options);
+    });
+    expect((await rollBackTo(oldest)).status).toBe(500);
+    expect(atFailure).toMatchObject({ pending: oldest });
+    expect(await history()).toEqual(before);
+  });
+
+  it.each(['static', 'worker'] as const)(
+    'names both deployments for their hashed files before a %s cutover changes routing',
+    async (backend) => {
+      const user = await createTestUser(env.db, 'recent-assets', 'github', undefined, 'solo');
+      const project = await createTestProject(env.db, user.id, 'recent-assets');
+      mockCfApi();
+      const deploy = async (version: string) => {
+        const assets = { 'index.html': `<html>${version}</html>` };
+        const response = await app.fetch(
+          backend === 'static'
+            ? await buildStaticDeployRequest(env, project.id, user.jwt, { type: 'static', assets })
+            : await buildDeployRequest(env, project.id, user.jwt, { assets }),
+          env,
+        );
+        expect(response.status).toBe(200);
+        return requireEvent<DoneEvent>(await readAllEvents(response), 'done').deployment;
+      };
+      const first = await deploy('first');
+      const historyKey = recentAssetDeploymentsKey(project.id);
+
+      // What dispatch can read at the moment each new routing entry lands.
+      const listed: Array<unknown> = [];
+      const put = env.ROUTING.put.bind(env.ROUTING);
+      vi.spyOn(env.ROUTING, 'put').mockImplementation(async (key, value, options) => {
+        if (key === project.slug) {
+          listed.push(await (await env.STATIC_ASSETS_R2.get(historyKey))?.json());
+        }
+        await put(key, value, options);
+      });
+
+      // A platform upgraded since the first deploy, or one whose write failed, has no list.
+      await env.STATIC_ASSETS_R2.delete(historyKey);
+      const second = await deploy('second');
+      expect(listed).toEqual([
+        { deployments: [first], pending: second, pendingUntil: expect.any(Number) },
+      ]);
+      const history = await env.STATIC_ASSETS_R2.get(historyKey);
+      expect(await history?.json()).toEqual({ deployments: [second, first] });
+
+      listed.length = 0;
+      await env.STATIC_ASSETS_R2.delete(historyKey);
+      const rollback = await app.fetch(
+        new Request(`http://localhost/projects/${project.id}/rollback`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${user.jwt}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ deploymentId: first }),
+        }),
+        env,
+      );
+      expect(rollback.status).toBe(200);
+      expect(listed).toEqual([
+        { deployments: [second], pending: first, pendingUntil: expect.any(Number) },
+      ]);
+      const rolledBack = await env.STATIC_ASSETS_R2.get(historyKey);
+      expect(await rolledBack?.json()).toEqual({ deployments: [first, second] });
     },
   );
 
@@ -4904,6 +5600,7 @@ async function buildStaticDeployRequest(
   opts: {
     type: 'spa' | 'static';
     assets?: Record<string, string | Uint8Array>;
+    hashedAssetsPrefix?: string;
   },
 ): Promise<Request> {
   const assetConfig =
@@ -4915,6 +5612,7 @@ async function buildStaticDeployRequest(
     type: opts.type,
     bindings: {},
     assetConfig,
+    hashedAssetsPrefix: opts.hashedAssetsPrefix,
   };
   return await buildDeployRequest(env, projectId, jwt, {
     manifest,
@@ -5386,6 +6084,15 @@ describe('ambiguous go-live commit outcomes', () => {
       project.slug,
       JSON.stringify({ projectId: project.id, deploymentId: abandoned.id }),
     );
+    const listed: Array<unknown> = [];
+    const put = env.ROUTING.put.bind(env.ROUTING);
+    vi.spyOn(env.ROUTING, 'put').mockImplementation(async (key, value, options) => {
+      if (key === project.slug) {
+        const stored = await env.STATIC_ASSETS_R2.get(recentAssetDeploymentsKey(project.id));
+        listed.push(await stored?.json());
+      }
+      await put(key, value, options);
+    });
 
     const response = await app.fetch(
       await buildStaticDeployRequest(env, project.id, user.jwt, {
@@ -5395,6 +6102,8 @@ describe('ambiguous go-live commit outcomes', () => {
       env,
     );
     expect(response.status).toBe(200);
+    // This can be the first time any location sees the abandoned deployment's page.
+    expect(listed[0]).toMatchObject({ pending: abandoned.id });
     const events = parseDeployStream(await response.text());
     expect(events.at(-1)).toMatchObject({ event: 'done' });
     expect(await getDeployment(env.db, abandoned.id)).toMatchObject({

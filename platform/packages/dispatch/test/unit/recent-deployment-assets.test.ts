@@ -39,7 +39,11 @@ function createEnv(options: {
   /** The worker for the routed deployment; it has none of the other's files. */
   workerResponse?: () => Response;
   recentDeployments?: Array<string> | null;
+  /** The deployment whose cutover is in progress. */
+  pending?: { pending: string; pendingUntil: number };
   publishBuildManifest?: boolean;
+  /** How long each KV and R2 read takes. */
+  storageDelayMs?: number;
 }) {
   const manifests: Record<string, Record<string, string>> = {
     old: { [OLD_ASSET]: '!hash-old', '/index.html': '!hash-shell' },
@@ -66,6 +70,7 @@ function createEnv(options: {
   if (options.recentDeployments !== null) {
     objects[recentAssetDeploymentsKey(PROJECT)] = JSON.stringify({
       deployments: options.recentDeployments ?? ['new', 'old'],
+      ...options.pending,
     });
   }
   const manifestReads: Array<{ key: string; cacheTtl?: number }> = [];
@@ -73,7 +78,15 @@ function createEnv(options: {
     async (_request: Request) =>
       options.workerResponse?.() ?? new Response('Not Found', { status: 404 }),
   );
+  const storageRead = async () => {
+    if (options.storageDelayMs) {
+      await new Promise((resolve) => {
+        setTimeout(resolve, options.storageDelayMs);
+      });
+    }
+  };
   const r2Get = vi.fn(async (key: string) => {
+    await storageRead();
     const body = objects[key];
     if (body === undefined) {
       return null;
@@ -90,6 +103,7 @@ function createEnv(options: {
     ROUTING: {
       get: async (key: string, opts?: { cacheTtl?: number }) => {
         if (key.startsWith('manifest:')) {
+          await storageRead();
           manifestReads.push({ key, cacheTtl: opts?.cacheTtl });
           const manifest = manifests[key.slice('manifest:'.length)];
           return manifest ? JSON.stringify(manifest) : null;
@@ -107,7 +121,7 @@ function createEnv(options: {
     ANALYTICS: { writeDataPoint: () => {} },
     LOGS: { writeDataPoint: () => {} },
   } as unknown as Env;
-  return { env, workerFetch, r2Get, manifestReads };
+  return { env, workerFetch, r2Get, manifestReads, objects };
 }
 
 async function get(env: Env, path: string, headers?: Record<string, string>) {
@@ -179,6 +193,180 @@ describe('hashed assets of another recent deployment', () => {
     expect(await response.text()).toBe('old asset');
   });
 
+  it.each([
+    { app: 'static', routing: staticRouting('new') },
+    { app: 'worker', routing: workerRouting('new') },
+  ])(
+    'finds the replaced $app deployment asset when nothing at this location is cached yet',
+    async ({ routing }) => {
+      vi.useFakeTimers();
+      try {
+        // The list, the index, the build manifest and the file: over a second in all.
+        const { env } = createEnv({ routing, storageDelayMs: 300 });
+        const pending = get(env, OLD_ASSET);
+        await vi.advanceTimersByTimeAsync(5000);
+        const response = await pending;
+        expect(response.status).toBe(200);
+        expect(await response.text()).toBe('old asset');
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it.each<Record<string, string>>([{}, { Cookie: 'session=1' }])(
+    'serves a deployment whose cutover is in progress, until it fails, with %j',
+    async (headers) => {
+      const { env, objects } = createEnv({
+        routing: workerRouting('old'),
+        recentDeployments: ['old'],
+        pending: { pending: 'new', pendingUntil: Date.now() + 60_000 },
+      });
+      const response = await get(env, NEW_ASSET, headers);
+      expect(await response.text()).toBe('new asset');
+      expect(response.headers.get('Cache-Control')).toBe('private, max-age=60');
+      expect(edgeCacheStore.size).toBe(0);
+
+      objects[recentAssetDeploymentsKey(PROJECT)] = JSON.stringify({ deployments: ['old'] });
+      expect((await get(env, NEW_ASSET, headers)).status).toBe(404);
+    },
+  );
+
+  const documentedRule = [
+    { pattern: '/assets/*', headers: [['Cache-Control', 'public, max-age=31536000, immutable']] },
+    // Caches in front of the platform read these before `Cache-Control`.
+    {
+      pattern: '/assets/*',
+      headers: [
+        ['CDN-Cache-Control', 'public, max-age=31536000'],
+        ['Cloudflare-CDN-Cache-Control', 'public, max-age=31536000'],
+        ['Surrogate-Control', 'max-age=31536000'],
+      ],
+    },
+  ];
+  const cachePolicies = ({ headers }: Response) =>
+    [
+      'Cache-Control',
+      'CDN-Cache-Control',
+      'Cloudflare-CDN-Cache-Control',
+      'Surrogate-Control',
+    ].flatMap((name) => headers.get(name) ?? []);
+  const visitors: Array<Record<string, string>> = [
+    {},
+    { Cookie: 'session=1' },
+    { Authorization: 'Bearer token' },
+    { Range: 'bytes=0-3' },
+  ];
+
+  it.each(visitors)(
+    'never lets a header rule make a pending file immutable, for %j',
+    async (headers) => {
+      for (const routing of [workerRouting('old'), staticRouting('old')]) {
+        const { env } = createEnv({
+          routing: { ...routing, headerRules: documentedRule },
+          recentDeployments: ['old'],
+          pending: { pending: 'new', pendingUntil: Date.now() + 60_000 },
+        });
+        const response = await get(env, NEW_ASSET, headers);
+        expect(await response.text()).toBe('new asset');
+        expect(cachePolicies(response)).toEqual(['private, max-age=60']);
+      }
+    },
+  );
+
+  it.each(visitors)(
+    'never lets a browser keep a miss that a Worker app sends after its files, for %j',
+    async (headers) => {
+      // The app's own answer, Cloudflare's 404 page, and an app that chose a policy for its 404.
+      for (const [policy, sent] of [
+        [null, 'no-store'],
+        ['public, max-age=0, must-revalidate', 'no-store'],
+        ['public, max-age=30', 'public, max-age=30'],
+      ]) {
+        const { env } = createEnv({
+          routing: {
+            ...workerRouting('new'),
+            type: 'framework',
+            headerRules: policy === sent ? [] : documentedRule,
+          },
+          workerResponse: () =>
+            new Response('missing', {
+              status: 404,
+              headers: policy === null ? {} : { 'Cache-Control': policy },
+            }),
+        });
+        const response = await get(env, '/assets/gone-abc123.js', headers);
+        expect(response.status).toBe(404);
+        expect(cachePolicies(response)).toEqual([sent]);
+      }
+    },
+  );
+
+  it('keeps the policy of a 404 that a fallback rule reached', async () => {
+    const { env, workerFetch } = createEnv({
+      routing: {
+        ...workerRouting('new'),
+        type: 'framework',
+        fallbackRules: [{ source: '/*', destination: '/api/lookup', status: 200 }],
+      },
+    });
+    workerFetch.mockImplementation(async (request: Request) =>
+      new URL(request.url).pathname === '/api/lookup'
+        ? new Response('none', { status: 404, headers: { 'Cache-Control': 'public, max-age=30' } })
+        : new Response('missing', { status: 404 }),
+    );
+    const response = await get(env, '/assets/gone-abc123.js', { Cookie: 'session=1' });
+    expect(await response.text()).toBe('none');
+    expect(response.headers.get('Cache-Control')).toBe('public, max-age=30');
+  });
+
+  it('ignores a cutover that never ended', async () => {
+    const { env } = createEnv({
+      routing: workerRouting('old'),
+      recentDeployments: ['old'],
+      pending: { pending: 'new', pendingUntil: Date.now() - 1 },
+    });
+    expect((await get(env, NEW_ASSET)).status).toBe(404);
+  });
+
+  it('applies a Cache-Control rule to a signed-in visitor for a recovered file', async () => {
+    const headerRules = [{ pattern: '/assets/*', headers: [['Cache-Control', 'no-store']] }];
+    for (const routing of [workerRouting('new'), staticRouting('new')]) {
+      const { env } = createEnv({ routing: { ...routing, headerRules } });
+      const response = await get(env, OLD_ASSET, { Cookie: 'session=1' });
+      expect(await response.text()).toBe('old asset');
+      expect(response.headers.get('Cache-Control')).toBe('no-store');
+    }
+  });
+
+  it('still runs a fallback rule after a lookup that used the whole dispatch timeout', async () => {
+    vi.useFakeTimers();
+    try {
+      const { env, r2Get, workerFetch } = createEnv({
+        routing: {
+          ...workerRouting('new'),
+          type: 'framework',
+          fallbackRules: [{ source: '/*', destination: '/index.html', status: 200 }],
+        },
+      });
+      workerFetch.mockImplementation(async (request: Request) =>
+        new URL(request.url).pathname === '/index.html'
+          ? new Response(SHELL, { headers: { 'Content-Type': 'text/html' } })
+          : new Response('missing', { status: 404 }),
+      );
+      r2Get.mockReturnValue(new Promise<never>(() => {}));
+      const pending = get({ ...env, DISPATCH_TIMEOUT_MS: '3000' }, OLD_ASSET, {
+        Cookie: 'session=1',
+      });
+      await vi.advanceTimersByTimeAsync(10_000);
+      const response = await pending;
+      expect(response.status).toBe(200);
+      expect(await response.text()).toBe(SHELL);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('caches the recovered asset so the next request reads no storage', async () => {
     const { env, workerFetch, r2Get } = createEnv({ routing: workerRouting('new') });
     await get(env, OLD_ASSET);
@@ -200,9 +388,9 @@ describe('hashed assets of another recent deployment', () => {
     expect(manifestReads).toEqual([{ key: 'manifest:new', cacheTtl: 60 }]);
   });
 
-  it('recovers only SDK-marked Worker-first misses and checks the Worker on every request', async () => {
+  it('recovers only SDK-marked Worker-first misses, and runs the Worker but not the lookup again', async () => {
     let genuine = true;
-    const { env, workerFetch } = createEnv({
+    const { env, workerFetch, r2Get } = createEnv({
       routing: {
         ...workerRouting('new'),
         type: 'void',
@@ -227,13 +415,78 @@ describe('hashed assets of another recent deployment', () => {
     expect(recovered.headers.get('X-App-Header')).toBe('kept');
     expect(recovered.headers.get('CDN-Cache-Control')).toBeNull();
     expect(recovered.headers.get('X-Void-Asset-Miss')).toBeNull();
+
+    r2Get.mockClear();
+    const again = await get(env, OLD_ASSET);
+    expect(await again.text()).toBe('old asset');
+    expect(again.headers.get('Cache-Control')).toBe('private, no-store');
+    expect(workerFetch).toHaveBeenCalledTimes(2);
+    expect(r2Get).not.toHaveBeenCalled();
+
     genuine = false;
     expect((await get(env, OLD_ASSET)).status).toBe(404);
-    expect(workerFetch).toHaveBeenCalledTimes(2);
-    expect(edgeCacheStore.size).toBe(0);
+    expect(workerFetch).toHaveBeenCalledTimes(3);
   });
 
-  it('recovers a credentialed request, which skips the shared cache', async () => {
+  it.each<Record<string, string>>([{}, { Cookie: 'session=1' }])(
+    'recovers a Worker-first miss when the edge cache fails or stalls, for %j',
+    async (headers) => {
+      const { env } = createEnv({
+        routing: {
+          ...workerRouting('new'),
+          type: 'void',
+          assetConfig: { run_worker_first: ['/**'] },
+        },
+        workerResponse: () =>
+          new Response('missing', { status: 404, headers: { 'X-Void-Asset-Miss': '1' } }),
+      });
+      const match = vi.spyOn(caches.default, 'match');
+      match.mockRejectedValue(new Error('cache unavailable'));
+      expect(await (await get(env, OLD_ASSET, headers)).text()).toBe('old asset');
+
+      vi.useFakeTimers();
+      try {
+        match.mockReturnValue(new Promise<never>(() => {}));
+        const stalled = get({ ...env, DISPATCH_TIMEOUT_MS: '3000' }, OLD_ASSET, headers);
+        await vi.advanceTimersByTimeAsync(600);
+        expect(await (await stalled).text()).toBe('old asset');
+      } finally {
+        vi.useRealTimers();
+        match.mockRestore();
+      }
+    },
+  );
+
+  it.each<Record<string, string>>([{}, { Cookie: 'session=1' }])(
+    'never lets a browser keep a miss, but leaves the app its own 404, for %j',
+    async (headers) => {
+      let marker: Record<string, string> = { 'X-Void-Asset-Miss': '1' };
+      const { env } = createEnv({
+        routing: {
+          ...workerRouting('new'),
+          type: 'void',
+          assetConfig: { run_worker_first: ['/**'] },
+          headerRules: documentedRule,
+        },
+        workerResponse: () => new Response('missing', { status: 404, headers: marker }),
+      });
+      const fixed = createEnv({
+        routing: { ...staticRouting('new'), headerRules: documentedRule },
+      });
+      for (const missing of [env, fixed.env]) {
+        const response = await get(missing, '/assets/gone-abc123.js', headers);
+        expect(response.status).toBe(404);
+        expect(cachePolicies(response)).toEqual(['no-store']);
+      }
+      // A route in the folder answered this one.
+      marker = {};
+      const answered = await get(env, '/assets/gone-abc123.js', headers);
+      expect(answered.status).toBe(404);
+      expect(answered.headers.get('Cache-Control')).toContain('immutable');
+    },
+  );
+
+  it('recovers a credentialed request', async () => {
     const worker = createEnv({ routing: workerRouting('new') });
     const fromWorker = await get(worker.env, OLD_ASSET, { Cookie: 'session=1' });
     expect(await fromWorker.text()).toBe('old asset');
@@ -261,7 +514,7 @@ describe('hashed assets of another recent deployment', () => {
   it.each([
     { stall: 'get', timeout: '40', historyBudgetMs: 40 },
     { stall: 'body', timeout: '40', historyBudgetMs: 40 },
-    { stall: 'body', timeout: undefined, historyBudgetMs: 1000 },
+    { stall: 'body', timeout: undefined, historyBudgetMs: 10_000 },
   ])(
     'serves the routed SPA shell when the history $stall stalls (dispatch timeout $timeout)',
     async ({ stall, timeout, historyBudgetMs }) => {
