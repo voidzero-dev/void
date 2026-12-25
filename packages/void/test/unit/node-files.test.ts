@@ -21,7 +21,7 @@ const list: AppFileList = {
     [['cache-control', 'public, max-age=31536000, immutable']],
   ],
   files: { '/a.txt': 0, '/big.bin': 0, '/about.html': 0, '/LICENSE': 0, '/assets/x-1.js': 1 },
-  folders: { '/assets/': [] },
+  buildFolder: { path: '/assets/', patterns: [] },
   internal: ['/page.html', '/404.html', '/.vite/manifest.json'],
   ignored: ['/.env'],
 };
@@ -210,10 +210,13 @@ describe('the file handler', () => {
     const send = createApp();
     const missing = await send('/assets/old-2.js');
     expect([missing.status, missing.headers.get('Cache-Control')]).toEqual([404, 'no-store']);
-    for (const path of ['/assets/list', '/assets/.draft/edit', '/other.js']) {
+    for (const path of ['/assets/list', '/assets/.draft/edit', '/assets/x/']) {
+      expect((await send(path)).status, path).toBe(404);
+    }
+    expect((await send('/assets/old-2.js', { method: 'POST' })).status).toBe(404);
+    for (const path of ['/assets/', '/assets', '/other.js']) {
       expect(await (await send(path)).text(), path).toBe('page');
     }
-    expect(await (await send('/assets/old-2.js', { method: 'POST' })).text()).toBe('page');
     expect((await send('/a.txt', { method: 'DELETE' })).status).toBe(405);
   });
 });

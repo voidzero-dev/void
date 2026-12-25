@@ -20,7 +20,7 @@ So `public/docs/logo.png` is served beside `pages/docs/[...slug].tsx`, and the p
 - An HTML file answers without its extension. `/about.html` redirects to `/about`, and `/docs/index.html` to `/docs/`.
 - Names have to match exactly, including capitals.
 - Files answer `GET` and `HEAD`. Other methods get `405`.
-- A missing file with an extension in the build's own folder is a `404` that browsers don't keep. A page answers there only if it is in that folder, such as `pages/assets/[id].tsx`.
+- Anything missing in the build's own folder is a `404` that browsers don't keep. A page or route answers there only if it is in that folder, such as `pages/assets/[id].tsx`. One that matches every path, such as `pages/[...slug].tsx`, doesn't.
 
 A check that a page or route makes itself doesn't cover a file at its URL. The build stops when the check is an argument of `defineHandler()` or in a `_middleware` file. It can't see a check inside a loader or handler. Put checks for files in [`middleware/`](../server-routing.md#global-middleware), or keep the files out of `public/`.
 
@@ -106,7 +106,7 @@ Void serves static files directly unless application code needs to handle the re
 
 On direct Cloudflare deployments with Void routing, Cloudflare can serve files like `public/favicon.ico`, `public/robots.txt`, and fingerprinted CSS, fonts, and images without starting your Worker. Void keeps matching routes, middleware, and redirect or header rules in control. Within Cloudflare’s 100 routing rules, fingerprinted chunks come first, then public files, then other fingerprinted files. Public files keep their normal cache policy.
 
-SPAs serve `index.html` for unmatched HTML navigation so client-side routing works. For a static site with a `404.html` page, set [`routing.notFound`](../../reference/config.md#routing-notfound):
+SPAs serve `index.html` for a `GET` that no file, route or page answers, so client-side routing works. A browser that asks for a script, a style, an image or a `fetch()` gets a plain `404` instead, and so does any path below `/api`. Caches never keep these answers, whatever a header rule says. For a static site with a `404.html` page, set [`routing.notFound`](../../reference/config.md#routing-notfound):
 
 ```ts
 import { defineConfig } from 'void/config';

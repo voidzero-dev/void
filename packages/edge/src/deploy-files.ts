@@ -1,4 +1,4 @@
-import type { HeaderRule } from '@void/deploy-core';
+import type { AssetConfig, HeaderRule } from '@void/deploy-core';
 import { matchPattern } from './pattern.ts';
 
 /** For a file whose name changes with its content. */
@@ -33,6 +33,11 @@ export function decodeFilePath(pathname: string): string {
     .join('/');
 }
 
+/** Whether a path is for something inside a folder such as `/assets/`, and not for the folder. */
+export function isInFolder(path: string, folder: string): boolean {
+  return path.startsWith(folder) && path !== folder;
+}
+
 /** The headers that rules give a path, by lower-case name. The last matching rule wins for each. */
 export function resolveHeaderRules(
   rules: ReadonlyArray<HeaderRule>,
@@ -51,13 +56,22 @@ export function resolveHeaderRules(
 }
 
 /** The URL path a file answers at, which header rules match: `/about` for `about.html`. */
-function answeredPath(path: string): string {
-  return path
-    .replace(/(^|\/)index\.html$/, '$1')
-    .replace(/\.html$/, '')
-    .split('/')
-    .map(encodeURIComponent)
-    .join('/');
+export function answeredPath(path: string, htmlHandling?: AssetConfig['html_handling']): string {
+  return answeredName(path, htmlHandling).split('/').map(encodeURIComponent).join('/');
+}
+
+function answeredName(path: string, htmlHandling: AssetConfig['html_handling']): string {
+  if (htmlHandling === 'none' || !path.endsWith('.html')) {
+    return path;
+  }
+  const page = path.slice(0, -'.html'.length);
+  if (page === '/index' || (page.endsWith('/index') && htmlHandling !== 'drop-trailing-slash')) {
+    return page.slice(0, -'index'.length);
+  }
+  if (htmlHandling === 'force-trailing-slash') {
+    return `${page}/`;
+  }
+  return htmlHandling === 'drop-trailing-slash' ? page.replace(/\/index$/, '') : page;
 }
 
 /**
@@ -67,6 +81,7 @@ function answeredPath(path: string): string {
 export function resolveDeployFiles(
   files: Iterable<Readonly<{ path: string; fingerprinted: boolean }>>,
   rules: ReadonlyArray<HeaderRule>,
+  htmlHandling?: AssetConfig['html_handling'],
 ): DeployFileList {
   const policies: Array<FilePolicy> = [];
   const positions = new Map<string, number>();
@@ -75,7 +90,7 @@ export function resolveDeployFiles(
     const headers = new Map([
       ['cache-control', fingerprinted ? FINGERPRINTED_CACHE_CONTROL : PUBLIC_FILE_CACHE_CONTROL],
     ]);
-    for (const [name, [, value]] of resolveHeaderRules(rules, answeredPath(path))) {
+    for (const [name, [, value]] of resolveHeaderRules(rules, answeredPath(path, htmlHandling))) {
       headers.set(name, value);
     }
     const policy = [...headers].sort(([a], [b]) => (a < b ? -1 : 1));

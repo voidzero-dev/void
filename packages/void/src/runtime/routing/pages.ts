@@ -1,3 +1,4 @@
+import { requestsPage } from '@void/edge';
 import { Context } from 'hono';
 import type { MiddlewareHandler } from 'hono';
 import type { matchedRoutes as honoMatchedRoutes } from 'hono/route';
@@ -359,8 +360,6 @@ export function createPageMutationHandler(
 }
 
 const isApiPath = (path: string) => path === '/api' || path.startsWith('/api/');
-const isFilePath = (path: string) =>
-  path.includes('/.') || path.slice(path.lastIndexOf('/') + 1).includes('.');
 
 /** What the Pages fallback consults before it renders the not-found page. */
 export type PagesFallbackRouting = {
@@ -377,18 +376,17 @@ export type PagesFallbackRouting = {
  * - `not-found`: a plain 404 for an API path or a method other than GET or HEAD.
  * - `page-slash`: a redirect that adds the slash to a page URL.
  * - `rule`: a fallback rule's rewrite or redirect.
- * - `file`: the custom 404 for a file path.
  * - `slash`: a redirect that adds or drops the trailing slash.
  * - `page`: the root not-found page.
  * - `custom`: the custom 404.
  *
  * What the ASSETS binding has at the URL answers before every answer but `not-found`.
  */
-type UnmatchedAnswer = 'not-found' | 'page-slash' | 'rule' | 'file' | 'slash' | 'page' | 'custom';
+type UnmatchedAnswer = 'not-found' | 'page-slash' | 'rule' | 'slash' | 'page' | 'custom';
 
 /**
- * The one list of the Pages fallback's answers. The fallback acts on it, and the page route marker reads it to tell whether
- * the not-found page answers. The two agree unless a handler calls
+ * The one list of the Pages fallback's answers. The fallback acts on it, and the page route marker
+ * reads it to tell whether the not-found page answers. The two agree unless a handler calls
  * `c.notFound()` after the marker, which skips the fallback rules and the added slash.
  */
 function answerUnmatched(
@@ -410,13 +408,11 @@ function answerUnmatched(
   if (fallback.fallbackRules && fallback.routing.answersWithFallback(c, fallback.fallbackRules)) {
     return 'rule';
   }
-  if (isFilePath(path)) {
-    return 'file';
-  }
   // With `trailingSlash`, a page would have answered 'page-slash' above. The slash URL of a
   // route's own 404 is then only a miss, which a fallback rule could answer.
   const redirects = fallback.trailingSlash
-    ? !path.endsWith('/') && !fallback.routing.isHandlerNotFound(c)
+    ? // A missing `/logo.png` is no page that lacks a slash.
+      !/\.[^/]*$/.test(path) && !path.endsWith('/') && !fallback.routing.isHandlerNotFound(c)
     : path.endsWith('/');
   if (path !== '/' && redirects) {
     return 'slash';
@@ -425,13 +421,7 @@ function answerUnmatched(
 }
 
 function isPageDocumentRequest(c: Context): boolean {
-  const destination = c.req.header('Sec-Fetch-Dest');
-  const accept = c.req.header('Accept');
-  return (
-    isPageDataRequest(c) ||
-    ((!destination || destination === 'document' || destination === 'empty') &&
-      (!accept || accept.includes('text/html') || accept.includes('*/*')))
-  );
+  return isPageDataRequest(c) || requestsPage(c.req.raw);
 }
 
 export async function renderDirectoryNotFound(
@@ -443,8 +433,7 @@ export async function renderDirectoryNotFound(
   if (path === '/api' || path.startsWith('/api/') || !['GET', 'HEAD'].includes(c.req.method)) {
     return c.text('Not Found', 404);
   }
-  const filePath = path.includes('/.') || path.slice(path.lastIndexOf('/') + 1).includes('.');
-  if (pageNotFound && !filePath && isPageDocumentRequest(c)) {
+  if (pageNotFound && isPageDocumentRequest(c)) {
     const response = await pageNotFound(c);
     if (response.status === 404) {
       return response;
@@ -501,9 +490,6 @@ export function createPagesFallback(
         return fallback;
       }
     }
-    if (answer === 'file') {
-      return options.errors.serveCustomPage(c, 404, 'Not Found');
-    }
     if (answer === 'slash') {
       const path = c.req.path;
       const url = new URL(c.req.url);
@@ -536,7 +522,8 @@ export function createSsrFallback(options: {
   ) => Promise<ClientAssetTags>;
 }): (c: Context) => Promise<Response> {
   return async (c) => {
-    if (options.nodeTarget && options.fallbackRules) {
+    // The entry renders every URL, so a rule has to come before it.
+    if (options.fallbackRules) {
       const fallback = await options.routing.applyFallback(c, options.fallbackRules);
       if (fallback) {
         return fallback;
@@ -547,7 +534,6 @@ export function createSsrFallback(options: {
     if (
       path === '/api' ||
       path.startsWith('/api/') ||
-      /\/[^/]+\.[^/]+$/.test(path) ||
       (destination && destination !== 'document' && destination !== 'empty')
     ) {
       const { method } = c.req;
@@ -557,12 +543,6 @@ export function createSsrFallback(options: {
       const file = ownNotFound ? null : await fetchUnlistedFile(c, options.routing);
       if (file) {
         return file;
-      }
-      if (!options.nodeTarget && options.fallbackRules) {
-        const fallback = await options.routing.applyFallback(c, options.fallbackRules);
-        if (fallback) {
-          return fallback;
-        }
       }
       return options.routing.markNoMatch(c.req.raw, new Response('Not Found', { status: 404 }));
     }

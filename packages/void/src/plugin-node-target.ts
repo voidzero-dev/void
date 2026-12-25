@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { pathToFileURL } from 'node:url';
-import { matchLiteralPattern } from '@void/edge';
+import { matchLiteralPattern, replaceNotFound, requestsPage } from '@void/edge';
 import { dirname, join, relative, resolve } from 'pathslash';
 import { isFileServingAllowed } from 'vite';
 import type { Plugin } from 'vite';
@@ -12,7 +12,7 @@ import { DEV_ASSET_ROUTING_EXCLUSIONS } from './plugin-worker-environment.ts';
 import { PRECOMPRESSED_ASSET_DIR, precompressAssets } from './precompress-assets.ts';
 import { readProjectPaths } from './project-paths.ts';
 import type { AssetBinding } from './runtime/env/bindings.ts';
-import type { AppFileList } from './runtime/routing/files.ts';
+import type { AppFileList, AppFiles } from './runtime/routing/files.ts';
 import { createNodeAssets } from './runtime/routing/node-files.ts';
 import { FILE_IN_VITE, isPageResource } from './runtime/routing/page-resource.ts';
 
@@ -39,6 +39,8 @@ type NodeTarget = 'node' | 'bun' | 'deno';
 type HonoApp = {
   fetch: (request: Request) => Promise<Response>;
   __voidIsDirectoryDenial?: (request: Request) => boolean;
+  /** Whether a path is in the build's folder, where no page answers a missing file. */
+  isBuildFile?: (pathname: string) => boolean;
 };
 
 /**
@@ -89,17 +91,25 @@ function honoMiddleware(
 
       const response = await app.fetch(request);
 
-      // Preserve rendered not-found pages and Pages navigation payloads. Unhandled
+      // Preserve rendered not-found pages and Pages navigation payloads. In dev, unhandled
       // requests still fall through so Vite can serve assets and dev resources.
-      if (
-        response.status === 404 &&
-        !app.__voidIsDirectoryDenial?.(request) &&
-        ((await isViteFile?.(request)) ||
-          (!response.headers.get('content-type')?.includes('text/html') &&
-            !response.headers.has('X-VoidPages')))
-      ) {
-        next();
-        return;
+      if (isViteFile && response.status === 404 && !app.__voidIsDirectoryDenial?.(request)) {
+        const isFile = await isViteFile(request);
+        const rendered =
+          response.headers.get('content-type')?.includes('text/html') ||
+          response.headers.has('X-VoidPages');
+        if (isFile || !rendered) {
+          if (!isFile) {
+            // Vite decides from `Accept` who gets an SPA's shell.
+            const asksForPage = requestsPage(request) && !app.isBuildFile?.(url.pathname);
+            req.headers.accept = asksForPage ? 'text/html' : 'application/octet-stream';
+            if (asksForPage) {
+              res.setHeaders(replaceNotFound(response, new Response(), 200).headers);
+            }
+          }
+          next();
+          return;
+        }
       }
 
       res.statusCode = response.status;
@@ -299,6 +309,7 @@ export function nodeTargetPlugin(
         honoMiddleware(async () => {
           const mod = (await server.ssrLoadModule('virtual:void-routes')) as {
             __voidFileList: AppFileList;
+            __voidFiles: AppFiles;
             __voidServeNode(request: Request, env: { ASSETS: AssetBinding }): Promise<Response>;
             __voidIsDirectoryDenial?: HonoApp['__voidIsDirectoryDenial'];
           };
@@ -308,6 +319,7 @@ export function nodeTargetPlugin(
             // Node server and Workers do (record 0103).
             fetch: (request: Request) => mod.__voidServeNode(request, { ASSETS: assets }),
             __voidIsDirectoryDenial: mod.__voidIsDirectoryDenial,
+            isBuildFile: mod.__voidFiles.isBuildFile,
           };
         }, isViteFile),
       );

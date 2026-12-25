@@ -13,9 +13,11 @@ export {
   type ProjectZeroTrustRouting,
 } from './access.ts';
 export {
+  answeredPath,
   decodeFilePath,
   findDeployFile,
   FINGERPRINTED_CACHE_CONTROL,
+  isInFolder,
   PUBLIC_FILE_CACHE_CONTROL,
   resolveDeployFiles,
   resolveHeaderRules,
@@ -23,6 +25,12 @@ export {
   type DeployFileMatch,
   type FilePolicy,
 } from './deploy-files.ts';
+export {
+  fetchMissingPathPage,
+  replaceNotFound,
+  requestsPage,
+  type MissingPathPages,
+} from './missing-path.ts';
 export {
   buildHeaders,
   hasProtectedPageActionContentType,

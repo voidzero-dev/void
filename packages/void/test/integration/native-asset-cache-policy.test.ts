@@ -13,7 +13,7 @@ import {
   renderCloudflareStaticEntry,
   stageCloudflareStaticAssets,
 } from '../../../deploy-cloudflare/src/index.ts';
-import { createAppFileList, fingerprintedFolders, listPublicFiles } from '../../src/app-files.ts';
+import { createAppFileList, findBuildFolder, listPublicFiles } from '../../src/app-files.ts';
 import { analyzeApplicationSync } from '../../src/application-analysis.ts';
 import {
   GENERATED_ASSET_HEADERS_MARKER,
@@ -236,13 +236,13 @@ beforeAll(async () => {
   }));
   const list = createAppFileList({
     files,
-    folders: fingerprintedFolders(files),
+    buildFolder: findBuildFolder(files),
     owners: [],
     headerRules: rules.headerRules,
     revalidated: (path) => rules.revalidatedPatterns.some((rule) => matchPattern(rule, path)),
     omitFingerprinted: true,
   });
-  expect(list.folders).toEqual({ '/static/': [] });
+  expect(list.buildFolder).toEqual({ path: '/static/', patterns: [] });
   const entry = join(directory, 'worker.ts');
   await writeFile(
     entry,

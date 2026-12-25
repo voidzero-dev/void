@@ -28,7 +28,7 @@ import {
   FILE_LIST_OUTPUT,
   findPathConflict,
   findSkippedCheck,
-  fingerprintedFolders,
+  findBuildFolder,
   listPublicFiles,
   renderFileListModule,
 } from './app-files.ts';
@@ -756,31 +756,44 @@ export function routingPlugin(
       .map((path) => ({ path, source: relative(root, dir) + path, fingerprinted: false }));
   }
 
-  /** `rulesDir` has the `_headers` file that counts. A build command can replace the one it copied. */
-  function appFileList(
-    files: Array<AppFile>,
-    folders: Array<string>,
-    rulesDir: string | null,
-  ): AppFileList {
+  /** The rules for files. `dir` has the `_headers` file that counts: a build command can change it. */
+  function fileRules(dir: string | null) {
     const { headerRules, revalidatedPatterns } = mergeRoutingRules({
-      dir: rulesDir,
+      dir,
       routing: options.routing,
     });
-    return createAppFileList({
+    return {
+      headerRules,
+      isRevalidated: (path: string) =>
+        revalidatedPatterns.some((pattern) => matchPattern(pattern, path)),
+    };
+  }
+
+  function appFileList(
+    files: Array<AppFile>,
+    buildFolder: string | undefined,
+    { headerRules, isRevalidated }: ReturnType<typeof fileRules>,
+    internal: ReadonlyArray<string> = [],
+  ): AppFileList {
+    const list = createAppFileList({
       files,
-      folders,
+      buildFolder,
       owners: fileOwners(),
       // A platform applies the rules itself.
       headerRules: compileOptions.managedDispatch ? [] : headerRules,
-      revalidated: (path) => revalidatedPatterns.some((pattern) => matchPattern(pattern, path)),
+      revalidated: isRevalidated,
       omitFingerprinted: !options.target,
     });
+    const notFoundPages = [...files.map(({ path }) => path), ...internal].filter((path) =>
+      path.endsWith('/404.html'),
+    );
+    return options.routing?.notFound === '404-page' ? { ...list, notFoundPages } : list;
   }
 
   /** What the route table knows before the client build, and all it needs in dev. */
   function initialFileList(): AppFileList {
     const folder = join('/', assetsDir, '/');
-    return appFileList(publicFiles(), folder === '/' ? [] : [folder], publicDir);
+    return appFileList(publicFiles(), folder === '/' ? undefined : folder, fileRules(publicDir));
   }
 
   function assertPublicFilesFit(): void {
@@ -836,7 +849,7 @@ export function routingPlugin(
       throw new Error(conflict);
     }
     const list: AppFileList = {
-      ...appFileList(files, fingerprintedFolders(files), clientDir),
+      ...appFileList(files, findBuildFolder(files), fileRules(clientDir), internal),
       // Only Node.js, Bun and Deno read the folder themselves.
       ...(options.target && { internal, ignored: leftOut }),
     };
@@ -1445,6 +1458,11 @@ export function routingPlugin(
         compileOptions.cspScriptHashes = markdownCspHashes();
         compileOptions.appCallers = appCallers(options.appCalls ?? {});
         compileOptions.appCalls = hasAppCalls();
+        compileOptions.missingPath = options.target && {
+          // Vite has the shell in dev.
+          serveSpaFallback:
+            !compileOptions.dev && resolveCurrentAssetRoutingPolicy().workerSpaFallback,
+        };
         return compileRouteTable(
           { ...completedScan(), directoryMiddleware },
           routesDir,

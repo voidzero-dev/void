@@ -70,7 +70,8 @@ describe('nodeTargetPlugin request bridge', () => {
       config: { root: '/app', publicDir: '' },
       middlewares: { use: (fn: Middleware) => (middleware = fn) },
       ssrLoadModule: async () => ({
-        __voidFileList: { policies: [], files: {}, folders: {} },
+        __voidFileList: { policies: [], files: {} },
+        __voidFiles: { isBuildFile: () => false },
         __voidServeNode: (request: Request, env: Record<string, unknown>) =>
           serveNodeRequest(app, request, env, undefined),
       }),

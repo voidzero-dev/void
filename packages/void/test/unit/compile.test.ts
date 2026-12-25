@@ -360,7 +360,7 @@ it('lets a managed platform apply fallback rules to misses, not to c.notFound()'
   expect(await noMatch('/missing')).toBe('1');
 });
 
-it('keeps a c.notFound() 404 in Pages and SSR apps with a fallback rule', async () => {
+it('applies no fallback rule to a c.notFound() in Pages and SSR apps', async () => {
   const fallbackRules = [{ source: '/*', destination: '/home', status: 200 }];
   const env = { ASSETS: { fetch: async () => new Response(null, { status: 404 }) } };
   const createNotFound = {
@@ -379,6 +379,8 @@ it('keeps a c.notFound() 404 in Pages and SSR apps with a fallback rule', async 
       }),
   };
   for (const [kind, notFound] of Object.entries(createNotFound)) {
+    // An SSR entry renders the not-found page of the app's own routes too.
+    const answer = kind === 'ssr' ? [200, 'document'] : [404, expect.stringContaining('404')];
     const app = new Hono();
     const routing = createRoutingRuntime(app);
     app.use(routing.contextMiddleware);
@@ -388,7 +390,8 @@ it('keeps a c.notFound() 404 in Pages and SSR apps with a fallback rule', async 
     const get = (path: string) =>
       app.fetch(new Request('https://app.test' + path), env, {} as ExecutionContext);
 
-    expect((await get('/files/hidden.txt')).status, kind).toBe(404);
+    const hidden = await get('/files/hidden.txt');
+    expect([hidden.status, await hidden.text()], kind).toEqual(answer);
     expect(await (await get('/files/missing.txt')).text(), kind).toBe('home');
   }
 });
@@ -1642,11 +1645,11 @@ describe('typed runtime metadata wiring', () => {
     expect(code).toContain('const __voidFetch = __createWorkerFetch({');
     expect(code).toContain('validateEnv: _validateEnvOnce');
     expect(code).toContain('internalRoute: __voidHandleInternalRoute');
-    expect(code).toContain('isr: { files: __voidFiles, deploymentId: __voidIsrDeploymentId,');
+    expect(code).toContain('isr: { deploymentId: __voidIsrDeploymentId,');
     expect(code).toContain('const __voidIsrDeploymentId = (env) => __VOID_ISR_DEPLOYMENT_ID;');
     expect(code).toContain('queryAllowlist: {"/search":["q"]}');
     expect(code).toContain(
-      'const serveWithAssets = __createAssetFallback({"serveSpaFallback":false,"notFound":"none"})',
+      'const serveWithAssets = __createAssetFallback({ ...{"serveSpaFallback":false,"notFound":"none"}, notFoundPages: __voidFileList.notFoundPages });',
     );
     expect(code).not.toContain('function __handleInternal');
     expect(code).not.toContain('async function serveWithAssets');

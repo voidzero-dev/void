@@ -118,6 +118,7 @@ export function readNodeFileList(
     ...list,
     policies: [...list.policies, ...policies],
     files: Object.fromEntries([...Object.entries(list.files), ...shifted]),
+    notFoundPages: list.notFoundPages?.concat(added.filter((path) => path.endsWith('/404.html'))),
   };
 }
 

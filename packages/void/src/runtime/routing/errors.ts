@@ -1,3 +1,4 @@
+import { requestsPage } from '@void/edge';
 import type { Context } from 'hono';
 import { nonceAttr } from '../../pages/head.ts';
 import { requestNonce } from '../../pages/nonce.ts';
@@ -77,25 +78,6 @@ function isAbsolutePath(value: string): boolean {
 
 function normalizeFsPath(value: unknown): string {
   return typeof value === 'string' ? value.replaceAll('\\', '/') : '';
-}
-
-function shouldServeHtmlErrorPage(request: Request): boolean {
-  if (request.method !== 'GET' && request.method !== 'HEAD') {
-    return false;
-  }
-  const url = new URL(request.url);
-  if (url.pathname === '/api' || url.pathname.startsWith('/api/')) {
-    return false;
-  }
-  if (/\/[^/]+\.[^/]+$/.test(url.pathname)) {
-    return false;
-  }
-  const destination = request.headers.get('sec-fetch-dest');
-  if (destination && destination !== 'document' && destination !== 'empty') {
-    return false;
-  }
-  const accept = request.headers.get('accept');
-  return !accept || accept.includes('text/html') || accept.includes('*/*');
 }
 
 function escapeHtml(value: unknown): string {
@@ -629,7 +611,7 @@ export function createErrorRenderer(options: ErrorRendererOptions): ErrorRendere
     error?: unknown,
     nonce?: string,
   ): Response {
-    if (!shouldServeHtmlErrorPage(request)) {
+    if (!requestsPage(request)) {
       return new Response(title, { status });
     }
     const html = request.method === 'HEAD' ? null : renderErrorPage(request, status, error, nonce);
@@ -646,6 +628,9 @@ export function createErrorRenderer(options: ErrorRendererOptions): ErrorRendere
     error?: unknown,
   ): Promise<Response> {
     const nonce = requestNonce(c);
+    if (status === 404 && !requestsPage(c.req.raw)) {
+      return createErrorResponse(c.req.raw, status, fallbackText);
+    }
     try {
       const assets = (c.env as RuntimeEnvironment | undefined)?.ASSETS;
       if (assets && typeof assets.fetch === 'function') {
@@ -662,8 +647,7 @@ export function createErrorRenderer(options: ErrorRendererOptions): ErrorRendere
             );
           }
           const assetCss = getErrorAssetCss(error);
-          const showOverlay =
-            dev && status === 500 && !!error && shouldServeHtmlErrorPage(c.req.raw);
+          const showOverlay = dev && status === 500 && !!error && requestsPage(c.req.raw);
           if (assetCss || showOverlay) {
             const html = injectErrorAssetCss(page ?? (await response.text()), assetCss);
             const body = showOverlay

@@ -1,4 +1,12 @@
-import { ACCESS_IDENTITY_BINDING, redirectToHttps, VoidHeader } from '@void/edge';
+import {
+  ACCESS_IDENTITY_BINDING,
+  fetchMissingPathPage,
+  redirectToHttps,
+  replaceNotFound,
+  requestsPage,
+  VoidHeader,
+} from '@void/edge';
+import type { MissingPathPages } from '@void/edge';
 import type { ExecutionContext } from 'hono';
 import { getPath } from 'hono/utils/url';
 import type { AppCallEntry, DevAppCallEntry } from '../app-call/entry.ts';
@@ -22,8 +30,7 @@ export const intentionalNotFoundRequests: WeakSet<Request> = new WeakSet();
 
 export type { AssetBinding } from '../env/bindings.ts';
 export type RuntimeEnvironment = Record<string, unknown> & { ASSETS?: AssetBinding };
-export type AssetFallbackOptions = {
-  serveSpaFallback?: boolean;
+export type AssetFallbackOptions = MissingPathPages & {
   notFound?: 'none' | '404-page' | 'single-page-application';
 };
 /**
@@ -37,36 +44,11 @@ export async function fetchStaticAsset(assets: AssetBinding, request: Request): 
     : assets.fetch(request);
 }
 
-// These describe the app's own 404 body, not the page that replaces it.
-const BODY_HEADERS = new Set([
-  'content-encoding',
-  'content-length',
-  'content-type',
-  'etag',
-  'last-modified',
-  'transfer-encoding',
-]);
-
-/** Sends an HTML page in place of the app's 404, with the headers that rules and middleware set. */
-function replaceNotFound(notFound: Response, page: Response): Response {
-  const response = new Response(page.body, page);
-  response.headers.set('Cache-Control', 'no-store');
-  for (const [name, value] of notFound.headers) {
-    if (name === 'set-cookie') {
-      // A cookie from `public/_headers` can be on the page already.
-      if (!page.headers.getSetCookie().includes(value)) {
-        response.headers.append(name, value);
-      }
-    } else if (!BODY_HEADERS.has(name)) {
-      response.headers.set(name, value);
-    }
-  }
-  return response;
-}
-
 /**
  * Look for a static file when the app has answered 404: a framework's app doesn't look for its files
- * itself, and a Void app's list has only what the build wrote. The file can have another path than the asked one. `runApp` runs the app, without this lookup, so that middleware for the file's path decides too.
+ * itself, and a Void app's list has only what the build wrote. The file can have another path than
+ * the asked one. `runApp` runs the app, without this lookup, so that middleware for the file's path
+ * decides too.
  */
 export function createAssetFallback(
   options: AssetFallbackOptions = {},
@@ -119,25 +101,46 @@ export function createAssetFallback(
     if (asset.status !== 404) {
       return asset;
     }
-    const accept = request.headers.get('accept') ?? '';
-    if (options.serveSpaFallback && accept.includes('text/html')) {
-      const url = new URL('/index.html', request.url);
-      const index = await env.ASSETS.fetch(new Request(url, { method: request.method }));
-      if (index.status === 200) {
-        const res = replaceNotFound(response, index);
-        res.headers.set('Content-Type', 'text/html; charset=utf-8');
-        return res;
-      }
-    } else if (
-      !options.serveSpaFallback &&
+    if (!requestsPage(request) || answersData(response)) {
+      return response;
+    }
+    const page = await fetchMissingPathPage(env.ASSETS, request, response, options);
+    if (page) {
+      return page;
+    }
+    // The binding of a framework's app or behind a Void platform finds the 404 page itself.
+    if (
       options.notFound === '404-page' &&
-      accept.includes('text/html') &&
-      (asset.headers.get('content-type') ?? '').includes('text/html')
+      asset.headers.get('content-type')?.includes('text/html')
     ) {
-      return replaceNotFound(response, asset);
+      return replaceNotFound(response, asset, 404);
     }
     return response;
   };
+}
+
+/** Whether a route answered 404 itself, for a client that isn't a browser. */
+const answersData = (notFound: Response): boolean =>
+  notFound.headers.get('content-type')?.includes('json') === true;
+
+/** Adds the pages for missing paths on a server whose app already knows every file. */
+export function withMissingPathPages(
+  app: Pick<WorkerFetchOptions['app'], 'fetch'>,
+  pages: MissingPathPages,
+): Pick<WorkerFetchOptions['app'], 'fetch'> {
+  const fetch: WorkerFetchOptions['app']['fetch'] = async (request, env, context) => {
+    const response = await app.fetch(request, env, context);
+    const isMissing =
+      response.status === 404 &&
+      !intentionalNotFoundRequests.has(request) &&
+      !missingFiles.has(request);
+    return (
+      (isMissing && env.ASSETS && requestsPage(request) && !answersData(response)
+        ? await fetchMissingPathPage(env.ASSETS, request, response, pages)
+        : undefined) ?? response
+    );
+  };
+  return { fetch };
 }
 
 /** Hide platform capabilities without copying bindings or changing application bindings. */
@@ -168,6 +171,7 @@ export type WorkerFetchOptions = {
       context: ExecutionContext,
     ) => Response | Promise<Response>;
   };
+  files: Pick<AppFiles, 'answers'>;
   assets: ReturnType<typeof createAssetFallback>;
   withRawEnv: (env: RuntimeEnvironment, fn: () => Promise<Response>) => Promise<Response>;
   withRuntimeEnv: (
@@ -207,8 +211,6 @@ export type WorkerFetchOptions = {
     ctx: ExecutionContext,
   ) => Promise<Response>;
   isr?: {
-    /** Files have their own cache policy, so a page's never stores one. */
-    files: Pick<AppFiles, 'answers'>;
     /** The Worker version id on a native deploy, else the build's id. */
     deploymentId: (env: RuntimeEnvironment) => string;
     handle: (
@@ -320,7 +322,8 @@ export function createWorkerFetch(
           if (
             options.isr &&
             env.ISR_CACHE &&
-            !options.isr.files.answers(request) &&
+            // Files have their own cache policy, so a page's never stores one.
+            !options.files.answers(request) &&
             request.headers.get('upgrade')?.toLowerCase() !== 'websocket'
           ) {
             const cached = await options.isr.handle(request, env, ctx, render);

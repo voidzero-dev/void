@@ -63,7 +63,7 @@ export { appCallEntry } from '../app-call/entry.ts';
 import type { AppCallEntry, DevAppCallEntry } from '../app-call/entry.ts';
 import { isRoutingRuleExempt } from './rule-exemption.ts';
 export { createErrorRenderer } from './errors.ts';
-import { middlewarePathMatcher, missingFiles } from './files.ts';
+import { middlewarePathMatcher } from './files.ts';
 export { createAppFiles, createFileServer } from './files.ts';
 
 /**
@@ -556,6 +556,10 @@ export function createRoutingRuntime(
     protectPageActionResultCache(c.res.headers);
     if (c.res.status === 404) {
       const origin = originOf(c, c.res);
+      if (origin === 'miss' || origin === 'rewritten-miss') {
+        // A deploy can add what is missing, so no rule may make this last.
+        c.header('Cache-Control', 'no-store');
+      }
       if (options.managedDispatch && c.req.method === 'GET' && /\/[^/]+\.[^/]+$/.test(c.req.path)) {
         // Only the router's final miss may be replaced by a retained asset in dispatch.
         // Explicit notFound(), directory denials and middleware replacements keep their responses.
@@ -783,9 +787,6 @@ export function createRoutingRuntime(
         if (key === 'content-type' && hasProtectedPageActionContentType(c.res)) {
           continue;
         }
-        if (key === 'cache-control' && missingFiles.has(c.req.raw)) {
-          continue;
-        }
         if (
           protectCache &&
           (key === 'cache-control' || key === 'pragma' || SHARED_CACHE_HEADERS.includes(key))
@@ -953,6 +954,7 @@ export function createModuleLoader<T>(load: () => Promise<T>, cache = true): () 
 }
 export {
   createAssetFallback,
+  withMissingPathPages,
   createWorkerFetch,
   filterInternalBindings,
   prerenderPathsResponse,

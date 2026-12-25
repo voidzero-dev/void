@@ -2,6 +2,7 @@ import {
   decodeFilePath,
   findDeployFile,
   FINGERPRINTED_CACHE_CONTROL,
+  isInFolder,
   matchPattern,
   matchSegmentPattern,
   PUBLIC_FILE_CACHE_CONTROL,
@@ -11,7 +12,7 @@ import type { Context, MiddlewareHandler } from 'hono';
 import { getPath } from 'hono/utils/url';
 import type { AssetBinding } from '../env/bindings.ts';
 import type { RoutingContext, RoutingRule, RoutingRuntime } from './index.ts';
-import { asksForFile, FILE_IN_VITE, isPageResource } from './page-resource.ts';
+import { FILE_IN_VITE, isPageResource } from './page-resource.ts';
 import { markStaticAsset } from './static-asset-marker.ts';
 import { fetchStaticAsset } from './worker.ts';
 import type { RuntimeEnvironment } from './worker.ts';
@@ -20,20 +21,22 @@ import type { RuntimeEnvironment } from './worker.ts';
 export type AppFileList = DeployFileList &
   Readonly<{
     /**
-     * Folders that hold the client build's fingerprinted files, each with the patterns of the routes
-     * and pages inside it. A Worker's list leaves out the files themselves, which can be many.
+     * The folder that holds the client build's scripts, with the patterns of the routes and pages
+     * inside it. A Worker's list leaves out the fingerprinted files there, which can be many.
      */
-    folders: Readonly<Record<string, ReadonlyArray<string>>>;
+    buildFolder?: Readonly<{ path: string; patterns: ReadonlyArray<string> }>;
     /**
      * Files that only the app asks for, on servers that read the client folder themselves: HTML
      * whose page answers, such as a prerendered `404.html`, and the build's manifest.
      */
     internal?: ReadonlyArray<string>;
+    /** The `404.html` files, when the app answers a missing path with the nearest one. */
+    notFoundPages?: ReadonlyArray<string>;
     /** Files in that folder that a deploy leaves out. */
     ignored?: ReadonlyArray<string>;
   }>;
 
-/** Requests for a file of the build that doesn't exist. No header rule may make that answer last. */
+/** Requests for a file of the build that doesn't exist, which no page and no other file answers. */
 export const missingFiles: WeakSet<Request> = new WeakSet();
 
 const FINGERPRINTED_POLICY: FilePolicy = [['cache-control', FINGERPRINTED_CACHE_CONTROL]];
@@ -71,6 +74,11 @@ function withFilePolicy(response: Response, policy: FilePolicy): Response {
 export type AppFiles = Readonly<{
   /** Whether a file, or a missing file of the build, answers this request before any route or page. */
   answers: (request: Request) => boolean;
+  /**
+   * Whether a path is for a file in the build's folder, whether or not it exists. Only a route or
+   * page that is itself in the folder answers there, so not one that matches every path.
+   */
+  isBuildFile: (pathname: string) => boolean;
   /** The policy of the listed file that a path leads to, also when it redirects there. */
   policy: (pathname: string) => FilePolicy | undefined;
   /** Runs after `middleware/` and before every route and page. */
@@ -91,16 +99,16 @@ export function createAppFiles(
     htmlHandling?: boolean;
   } = {},
 ): AppFiles {
-  const folders = Object.entries(list.folders);
+  const { buildFolder } = list;
   const isBuildFile = (pathname: string): boolean => {
     const path = decodeFilePath(pathname);
-    const folder = folders.find(([prefix]) => path.startsWith(prefix));
+    // A page's URL can have one more slash, which it answers or redirects.
+    const page = path.replace(/\/$/, '');
     return (
-      folder !== undefined &&
-      asksForFile(path) &&
-      // With `trailingSlash`, the page's own URL has one more slash.
-      !folder[1].some((pattern) =>
-        [path, `${path}/`].some((candidate) => matchSegmentPattern(pattern, candidate)),
+      buildFolder !== undefined &&
+      isInFolder(path, buildFolder.path) &&
+      !buildFolder.patterns.some((pattern) =>
+        [page, `${page}/`].some((spelling) => matchSegmentPattern(pattern, spelling)),
       )
     );
   };
@@ -118,12 +126,13 @@ export function createAppFiles(
     return (
       !request.headers.has('upgrade') &&
       (policy(pathname) !== undefined ||
-        (readsFile(request) &&
-          (isBuildFile(pathname) || (options.dev === true && isPageResource(request)))))
+        isBuildFile(pathname) ||
+        (options.dev === true && isPageResource(request)))
     );
   };
   return {
     answers,
+    isBuildFile,
     policy,
     handler: (routing) => async (c, next) => {
       const request = c.req.raw;
@@ -167,8 +176,7 @@ export function createAppFiles(
         return markStaticAsset(c, file);
       }
       await response.body?.cancel();
-      // A page in the build's folder keeps its actions.
-      if (!built || !readsFile(request)) {
+      if (!built) {
         return next();
       }
       missingFiles.add(request);

@@ -6,7 +6,7 @@ import {
   matchSegmentPattern,
   resolveDeployFiles,
 } from '@void/edge';
-import type { HeaderRule } from '@void/edge';
+import type { AssetConfig, HeaderRule } from '@void/edge';
 import { join } from 'pathslash';
 import type { AppFileList } from './runtime/routing/files.ts';
 import { parseRouteSegment } from './shared/route-segment.ts';
@@ -38,31 +38,34 @@ export function listPublicFiles(dir: string, prefix = '/'): Array<string> {
   });
 }
 
-/** The folders with fingerprinted files, without those inside another one. The root isn't one. */
-export function fingerprintedFolders(files: Iterable<AppFile>): Array<string> {
-  const folders = new Set<string>();
+/**
+ * The folder that holds all of the build's scripts, such as `/assets/`. Undefined when that is the
+ * root: with chunks named `docs/[hash].js`, `/docs/` belongs to the pages as well.
+ */
+export function findBuildFolder(files: Iterable<AppFile>): string | undefined {
+  let common: Array<string> | undefined;
   for (const { path, fingerprinted } of files) {
-    if (fingerprinted) {
-      folders.add(path.slice(0, path.lastIndexOf('/') + 1));
+    if (fingerprinted && /\.m?js$/.test(path)) {
+      const folder = path.split('/').slice(1, -1);
+      const differs = common?.findIndex((name, index) => name !== folder[index]) ?? -1;
+      common = differs === -1 ? (common ?? folder) : common?.slice(0, differs);
     }
   }
-  folders.delete('/');
-  return [...folders]
-    .filter((folder) => ![...folders].some((other) => other !== folder && folder.startsWith(other)))
-    .sort();
+  return common?.length ? `/${common.join('/')}/` : undefined;
 }
 
 export function createAppFileList(options: {
   files: ReadonlyArray<AppFile>;
-  folders: ReadonlyArray<string>;
+  buildFolder: string | undefined;
   owners: ReadonlyArray<FileOwner>;
   headerRules: ReadonlyArray<HeaderRule>;
+  htmlHandling?: AssetConfig['html_handling'];
   /** Paths that lose the year-long default of a fingerprinted file. */
   revalidated: (path: string) => boolean;
-  /** Leave out the files in `folders` that are kept for a year, since there can be many. */
+  /** Leave out the files in `buildFolder` that are kept for a year, since there can be many. */
   omitFingerprinted: boolean;
 }): AppFileList {
-  const { folders, headerRules, omitFingerprinted, revalidated } = options;
+  const { buildFolder, headerRules, htmlHandling, omitFingerprinted, revalidated } = options;
   let files = options.files
     .map(({ path, fingerprinted }) => ({
       path,
@@ -70,7 +73,7 @@ export function createAppFileList(options: {
     }))
     .sort((a, b) => (a.path < b.path ? -1 : 1));
   if (omitFingerprinted) {
-    const all = resolveDeployFiles(files, headerRules);
+    const all = resolveDeployFiles(files, headerRules, htmlHandling);
     // A file with another policy than the default has to be in the list.
     const cachedByDefault = all.policies.map((policy) =>
       policy.some(
@@ -82,20 +85,21 @@ export function createAppFileList(options: {
         !(
           fingerprinted &&
           cachedByDefault[all.files[path]] &&
-          folders.some((folder) => path.startsWith(folder))
+          buildFolder !== undefined &&
+          path.startsWith(buildFolder)
         ),
     );
   }
   return {
-    ...resolveDeployFiles(files, headerRules),
-    folders: Object.fromEntries(
-      folders.map((folder) => [
-        folder,
-        options.owners
+    ...resolveDeployFiles(files, headerRules, htmlHandling),
+    ...(buildFolder !== undefined && {
+      buildFolder: {
+        path: buildFolder,
+        patterns: options.owners
           .map(({ pattern }) => pattern)
-          .filter((pattern) => pattern.startsWith(folder)),
-      ]),
-    ),
+          .filter((pattern) => pattern.startsWith(buildFolder)),
+      },
+    }),
   };
 }
 

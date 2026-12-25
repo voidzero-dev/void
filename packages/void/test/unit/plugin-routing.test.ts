@@ -289,9 +289,9 @@ describe('routingPlugin', () => {
     await runBuildStart(plugin);
 
     const entry = await readFile(join(root, '.void', 'entry.ts'), 'utf8');
-    expect(entry).toContain('app, assets: serveWithAssets');
+    expect(entry).toContain('app, files: __voidFiles, assets: serveWithAssets');
     expect(entry).toContain(
-      'const serveWithAssets = __createAssetFallback({"serveSpaFallback":true,"notFound":"none"});',
+      'const serveWithAssets = __createAssetFallback({ ...{"serveSpaFallback":true,"notFound":"none"}, notFoundPages: __voidFileList.notFoundPages });',
     );
   });
 
@@ -307,7 +307,7 @@ describe('routingPlugin', () => {
     await runBuildStart(plugin);
 
     expect(await readFile(join(root, '.void', 'entry.ts'), 'utf8')).toContain(
-      'const serveWithAssets = __createAssetFallback({"serveSpaFallback":true,"notFound":"none"});',
+      'const serveWithAssets = __createAssetFallback({ ...{"serveSpaFallback":true,"notFound":"none"}, notFoundPages: __voidFileList.notFoundPages });',
     );
 
     const { emit } = await startDevServer(plugin);
@@ -332,7 +332,7 @@ describe('routingPlugin', () => {
 
     const entry = await readFile(join(root, '.void', 'entry.ts'), 'utf8');
     expect(entry).toContain(
-      'const serveWithAssets = __createAssetFallback({"serveSpaFallback":false,"notFound":"single-page-application"});',
+      'const serveWithAssets = __createAssetFallback({ ...{"serveSpaFallback":false,"notFound":"single-page-application"}, notFoundPages: __voidFileList.notFoundPages });',
     );
   });
 

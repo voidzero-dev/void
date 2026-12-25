@@ -52,7 +52,7 @@ import type { RuntimeEnvironment } from '../../src/runtime/routing/worker.ts';
 import type { StandardSchemaV1 } from '../../src/standard-schema.ts';
 
 /** An app without files. */
-const NO_FILES = { answers: () => false };
+const NO_FILES = { answers: () => false, isBuildFile: () => false };
 
 const context = { waitUntil() {}, passThroughOnException() {}, props: {} };
 const wrap = <T>(_env: RuntimeEnvironment, callback: () => T): T => callback();
@@ -657,6 +657,7 @@ function worker(overrides: Partial<Parameters<typeof createWorkerFetch>[0]> = {}
   );
   return createWorkerFetch({
     app,
+    files: NO_FILES,
     assets: createAssetFallback(),
     withRawEnv: wrap,
     withRuntimeEnv: wrap,
@@ -791,15 +792,6 @@ describe('static page at a redirected path', () => {
   const errors = createErrorRenderer({ projectRoot: '/project', homeDir: '/home' });
   it.each<[string, (routing: RoutingRuntime) => (c: Context) => Promise<Response>]>([
     ['Pages', (routing) => createPagesFallback({ routing, errors })],
-    [
-      'SSR',
-      (routing) =>
-        createSsrFallback({
-          routing,
-          load: async () => ({}),
-          assets: async () => ({ css: '', body: '', preloads: '' }),
-        }),
-    ],
     ['asset-only', (routing) => createAssetNotFound({ routing })],
   ])('serves a rewritten page in place only when a rule names it (%s)', async (_, fallback) => {
     const app = new Hono();
@@ -1169,7 +1161,7 @@ describe('typed Worker fetch execution', () => {
     const handle = vi.fn(async () => new Response('cache'));
     const env: RuntimeEnvironment = { ISR_CACHE: {}, PUBLIC: 'yes' };
     const fetch = worker({
-      isr: { files: NO_FILES, deploymentId: () => 'deploy-one', handle },
+      isr: { deploymentId: () => 'deploy-one', handle },
     });
     expect(await (await fetch(new Request('https://one.test/app'), env, context)).text()).toBe(
       'cache',
@@ -1764,7 +1756,7 @@ describe('typed Pages and SSR execution', () => {
     it.each([
       ['an unmatched URL with a not-found page', '/missing', true, true],
       ['an unmatched URL without a not-found page', '/missing', false, false],
-      ['an unmatched file path', '/missing.png', true, false],
+      ['an unmatched URL with a dot in it', '/missing.v2', true, true],
       ['an unmatched API path', '/api/missing', true, false],
     ])('answers for %s', async (_, path, notFoundPage, page) => {
       const { app, probes } = createKindApp({ notFoundPage });
@@ -2052,8 +2044,9 @@ describe('typed Pages and SSR execution', () => {
   it.each([
     [{ Accept: 'text/html' }, true],
     [{}, true],
-    [{ Accept: 'application/json' }, false],
+    [{ Accept: 'application/json' }, true],
     [{ Accept: '*/*', 'Sec-Fetch-Dest': 'image' }, false],
+    [{ Accept: 'text/html', 'Sec-Fetch-Dest': 'empty' }, false],
     [{ Accept: 'application/json', 'X-VoidPages': 'true' }, true],
   ] as const)(
     'uses the app not-found component only for page requests: %j',
@@ -2161,7 +2154,8 @@ describe('typed Pages and SSR execution', () => {
     expect(await (await app.fetch(new Request('https://app.test/document'))).text()).toBe(
       'rendered',
     );
-    expect((await app.fetch(new Request('https://app.test/file.css'))).status).toBe(404);
+    const styles = { headers: { 'Sec-Fetch-Dest': 'style' } };
+    expect((await app.fetch(new Request('https://app.test/file.css', styles))).status).toBe(404);
   });
 });
 
@@ -2224,13 +2218,16 @@ describe('typed error rendering', () => {
     expect(production).not.toContain('dev only');
     expect(production).not.toContain('@vite/client');
   });
-  it('keeps API/file errors plain and HEAD bodies empty', async () => {
+  it('keeps API and script errors plain and HEAD bodies empty', async () => {
     const errors = createErrorRenderer({ dev: true, projectRoot: '/project', homeDir: '/home' });
-    for (const path of ['/api/error', '/file.css']) {
+    for (const [path, destination] of [
+      ['/api/error', 'document'],
+      ['/file.js', 'script'],
+    ]) {
       expect(
         await errors
           .createResponse(
-            new Request('https://app.test' + path),
+            new Request('https://app.test' + path, { headers: { 'Sec-Fetch-Dest': destination } }),
             500,
             'Internal Server Error',
             new Error('private'),
@@ -2597,7 +2594,10 @@ describe('static asset marker', () => {
   ])('marks only ASSETS hits from the %s fallback', async (_label, fallback, unmarked) => {
     const { app, seen } = markerApp(fallback);
     for (const path of ['/favicon.ico', '/assets/client-abcdefgh.js']) {
-      const response = await app.fetch(new Request('https://app.test' + path), env);
+      const response = await app.fetch(
+        new Request('https://app.test' + path, { headers: { 'Sec-Fetch-Dest': 'image' } }),
+        env,
+      );
       expect(response.status).toBe(200);
       expect(seen.pop()).toMatchObject({ policy: response.headers.get('cache-control') });
     }
@@ -2621,7 +2621,7 @@ describe('native HTTPS policy', () => {
     const fetch = worker({
       alwaysUseHttps: true,
       app,
-      isr: { files: NO_FILES, deploymentId: () => 'd', handle },
+      isr: { deploymentId: () => 'd', handle },
     });
     const response = await fetch(
       new Request('http://oxc.rs/docs?q=1', { method: 'POST' }),
@@ -2653,7 +2653,7 @@ describe('native HTTPS policy', () => {
     const handle = vi.fn(async () => new Response('cache'));
     const fetch = worker({
       alwaysUseHttps,
-      isr: { files: NO_FILES, deploymentId: () => 'd', handle },
+      isr: { deploymentId: () => 'd', handle },
     });
     const response = await fetch(new Request(url), { ISR_CACHE: {} }, context);
     expect(response.status).toBe(200);

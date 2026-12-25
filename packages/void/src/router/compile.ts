@@ -102,6 +102,8 @@ export type CompileOptions = {
   trailingSlash?: boolean;
   /** The module that exports the app's file list. Without one, the app has no files. */
   fileListModule?: string;
+  /** On Node.js, Bun and Deno, what answers a path that nothing else does. */
+  missingPath?: { serveSpaFallback: boolean };
   /** Whether `cloudflare.assets.html_handling` replaces the default, which only dev has to know. */
   htmlHandling?: boolean;
   /** Absolute path to the void/_env module */
@@ -313,7 +315,12 @@ export function compileRouteTable(
             `import { appCallEntry as __appCallEntry } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
           ]
         : []),
-      `export function __voidServeNode(request, env) { return __serveNodeRequest(app, request, env, __voidDevAuth${options.appCalls ? ', __appCallEntry' : ''}${options.dev === true && options.appCallers ? ', __voidDevAppCall' : ''}); }`,
+      ...(options.missingPath
+        ? [
+            `import { withMissingPathPages as __withMissingPathPages } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
+          ]
+        : []),
+      `export function __voidServeNode(request, env) { return __serveNodeRequest(${options.missingPath ? `__withMissingPathPages(app, { ...${JSON.stringify(options.missingPath)}, notFoundPages: __voidFileList.notFoundPages })` : 'app'}, request, env, __voidDevAuth${options.appCalls ? ', __appCallEntry' : ''}${options.dev === true && options.appCallers ? ', __voidDevAppCall' : ''}); }`,
     );
   } else {
     lines.push(`import { withRuntimeEnv } from ${JSON.stringify(options.runtimeEnvPath)};`);
@@ -400,7 +407,7 @@ export function compileRouteTable(
   lines.push(
     options.fileListModule
       ? `import { files as __fileList } from ${JSON.stringify(options.fileListModule)};`
-      : 'const __fileList = { policies: [], files: {}, folders: {} };',
+      : 'const __fileList = { policies: [], files: {} };',
     `import { createAppFiles as __createAppFiles } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
   );
   const readsClientFolder = options.nodeTarget === true && options.dev !== true;
@@ -714,7 +721,9 @@ export function compileRouteTable(
     lines.push('');
   }
 
-  const trackAssetMisses = !options.nodeTarget && (!managedDispatch || Boolean(pages || ssr));
+  const trackAssetMisses = options.nodeTarget
+    ? options.missingPath !== undefined
+    : !managedDispatch || Boolean(pages || ssr);
   const registerNotFound = (handler: string): void => {
     const tracked = trackAssetMisses ? `__routingRuntime.trackNotFound(${handler})` : handler;
     lines.push(`app.notFound(${tracked});`);
@@ -1436,9 +1445,12 @@ function compilePageRoutes(
 export function compileAssetFallbackHelper(
   serveSpaFallback = false,
   notFound: NotFoundHandling = 'none',
+  notFoundPages?: string,
 ): string {
+  const answers = JSON.stringify({ serveSpaFallback, notFound });
+  const settings = notFoundPages ? `{ ...${answers}, notFoundPages: ${notFoundPages} }` : answers;
   return `import { createAssetFallback as __createAssetFallback } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};
-const serveWithAssets = __createAssetFallback(${JSON.stringify({ serveSpaFallback, notFound })});
+const serveWithAssets = __createAssetFallback(${settings});
 `;
 }
 
@@ -1701,7 +1713,11 @@ export const ${className} = ${workflow ? `__createWorkflowEntrypoint(${resourceC
 const __filterInternalBindings = (env) => __filterBindings(env, ${JSON.stringify(INTERNAL_BINDING_PREFIXES)}, ${JSON.stringify(exactNames)});
 `;
 
-  const assetHelper = compileAssetFallbackHelper(serveSpaFallback, notFound);
+  const assetHelper = compileAssetFallbackHelper(
+    serveSpaFallback,
+    notFound,
+    '__voidFileList.notFoundPages',
+  );
 
   // ISR wiring (self-host only, non-managed builds). When `isr` is absent
   // every fragment below is an empty string.
@@ -1711,17 +1727,17 @@ const __filterInternalBindings = (env) => __filterBindings(env, ${JSON.stringify
     ? `env[${JSON.stringify(versionMetadataBinding)}]?.id ?? `
     : '';
   const isrImport = isr
-    ? `import { handleIsr } from ${JSON.stringify(isr.runtimePath)};\nimport { __voidFiles, __VOID_ISR_REVALIDATE, __VOID_ISR_PAGES, __VOID_ISR_PATH_REVALIDATE, __VOID_ISR_DEPLOYMENT_ID } from 'virtual:void-routes';\nconst __voidIsrDeploymentId = (env) => ${isrVersionId}__VOID_ISR_DEPLOYMENT_ID;\n`
+    ? `import { handleIsr } from ${JSON.stringify(isr.runtimePath)};\nimport { __VOID_ISR_REVALIDATE, __VOID_ISR_PAGES, __VOID_ISR_PATH_REVALIDATE, __VOID_ISR_DEPLOYMENT_ID } from 'virtual:void-routes';\nconst __voidIsrDeploymentId = (env) => ${isrVersionId}__VOID_ISR_DEPLOYMENT_ID;\n`
     : '';
   const isrDeploymentStamp = isr
     ? `  env.__VOID_ISR_DEPLOYMENT_ID ??= __voidIsrDeploymentId(env);\n`
     : '';
   const fetchHandler = `__createWorkerFetch({
-    app, assets: serveWithAssets, withRawEnv: __withRawEnv, withRuntimeEnv,
+    app, files: __voidFiles, assets: serveWithAssets, withRawEnv: __withRawEnv, withRuntimeEnv,
     staticNotFound: __voidRenderStaticNotFound,
     filterBindings: __filterInternalBindings,
     internalRoute: __voidHandleInternalRoute, devAuth: __voidDevAuth,${appCalls ? ' appCalls: __appCallEntry,' : ''}${acceptsAppCalls && dev ? ' devAppCall: __voidDevAppCall,' : ''}
-    collectPrerenderPaths: __voidCollectPrerenderPaths${alwaysUseHttps ? ', alwaysUseHttps: true' : ''}${versionMetadataBinding ? ', versionMetadataBinding: ' + JSON.stringify(versionMetadataBinding) : ''}${envSchemaModule ? ', validateEnv: _validateEnvOnce' : ''}${remotePath ? ', remoteEnv: (env) => ' + createRemoteEnvCall : ''}${hasEmail ? ', emailReceipt: __handleEmailReceipt' : ''}${isr ? ', isr: { files: __voidFiles, deploymentId: __voidIsrDeploymentId, handle: (request, env, ctx, render) => handleIsr(request, env, ctx, { revalidate: __VOID_ISR_REVALIDATE, pages: __VOID_ISR_PAGES, pathRevalidate: __VOID_ISR_PATH_REVALIDATE, deploymentId: __voidIsrDeploymentId(env), queryAllowlist: ' + JSON.stringify(isr.queryAllowlist) + ' }, render) }' : ''}
+    collectPrerenderPaths: __voidCollectPrerenderPaths${alwaysUseHttps ? ', alwaysUseHttps: true' : ''}${versionMetadataBinding ? ', versionMetadataBinding: ' + JSON.stringify(versionMetadataBinding) : ''}${envSchemaModule ? ', validateEnv: _validateEnvOnce' : ''}${remotePath ? ', remoteEnv: (env) => ' + createRemoteEnvCall : ''}${hasEmail ? ', emailReceipt: __handleEmailReceipt' : ''}${isr ? ', isr: { deploymentId: __voidIsrDeploymentId, handle: (request, env, ctx, render) => handleIsr(request, env, ctx, { revalidate: __VOID_ISR_REVALIDATE, pages: __VOID_ISR_PAGES, pathRevalidate: __VOID_ISR_PATH_REVALIDATE, deploymentId: __voidIsrDeploymentId(env), queryAllowlist: ' + JSON.stringify(isr.queryAllowlist) + ' }, render) }' : ''}
   })`;
   const remoteEnvSwap = remotePath
     ? `  if (env.__VOID_REMOTE === "1") env = ${createRemoteEnvCall};\n`
@@ -1847,7 +1863,7 @@ ${envValidateCall}${remoteEnvSwap}${isrDeploymentStamp}  const userEnv = __filte
 
 `
     : '';
-  return `${sandboxImport}${entryImport}${liveRuntimeImport}import app, { scheduled, __voidCollectPrerenderPaths, __voidRenderStaticNotFound, __voidHandleInternalRoute, __voidDevAuth, __withRawEnv${acceptsAppCalls ? (dev ? ', __voidDevAppCall' : ', __voidAppCallers') : ''}${queueImport}${emailImport}${routeClasses.length > 0 ? `, ${routeClasses.join(', ')}` : ''}${liveRouteImport} } from 'virtual:void-routes';
+  return `${sandboxImport}${entryImport}${liveRuntimeImport}import app, { scheduled, __voidFileList, __voidFiles, __voidCollectPrerenderPaths, __voidRenderStaticNotFound, __voidHandleInternalRoute, __voidDevAuth, __withRawEnv${acceptsAppCalls ? (dev ? ', __voidDevAppCall' : ', __voidAppCallers') : ''}${queueImport}${emailImport}${routeClasses.length > 0 ? `, ${routeClasses.join(', ')}` : ''}${liveRouteImport} } from 'virtual:void-routes';
 ${workflowEntryImport}${runtimeEnvImport}${emailProxyImport}${envSchemaImport}${remoteImport}${isrImport}${filterBindingsHelper}${assetHelper}
 ${fetchDeclaration}
 ${scheduledHandler}

@@ -345,7 +345,7 @@ describe('real authenticated Better Auth session cache policy', () => {
       createAppFiles({
         policies: [[['cache-control', 'public, max-age=0, must-revalidate']]],
         files: { '/favicon.ico': 0 },
-        folders: { '/assets/': [] },
+        buildFolder: { path: '/assets/', patterns: [] },
       }).handler(routing),
     );
     if (replaceBody) {

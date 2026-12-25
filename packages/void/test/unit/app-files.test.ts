@@ -7,7 +7,7 @@ import {
   createAppFileList,
   findPathConflict,
   findSkippedCheck,
-  fingerprintedFolders,
+  findBuildFolder,
   listPublicFiles,
 } from '../../src/app-files.ts';
 import type { AppFile, FileOwner } from '../../src/app-files.ts';
@@ -106,20 +106,27 @@ describe('findDeployFile', () => {
 
 describe('createAppFileList', () => {
   const options = { owners: [], headerRules: [], revalidated: () => false };
-  it('names the real folders of the build and the routes inside them', () => {
-    const files = ['/js/a-1.js', '/js/lazy/b-2.js', '/fonts/c-3.woff2', '/d-4.js'].map(builtFile);
-    const folders = fingerprintedFolders([...files, publicFile('/images/logo.png')]);
-    expect(folders).toEqual(['/fonts/', '/js/']);
+  it.each([
+    ['one folder', ['/js/a-1.js', '/js/lazy/b-2.js', '/fonts/c-3.woff2'], '/js/'],
+    ['folders that share one', ['/static/js/a-1.js', '/static/chunks/b-2.js'], '/static/'],
+    ['folders named after pages', ['/docs/a1.js', '/shell/b2.js'], undefined],
+    ['the root', ['/a-1.js', '/js/b-2.js'], undefined],
+    ['no script', ['/fonts/c-3.woff2'], undefined],
+  ])('finds the folder of a build with scripts in %s', (_name, paths, folder) => {
+    expect(findBuildFolder([...paths.map(builtFile), publicFile('/x/y.js')])).toBe(folder);
+  });
+
+  it("names the build's folder and the routes inside it", () => {
     const list = createAppFileList({
       ...options,
-      files: [...files, publicFile('/js/stable.js')],
-      folders,
+      files: [...['/js/a-1.js', '/fonts/c-3.woff2'].map(builtFile), publicFile('/js/stable.js')],
+      buildFolder: '/js/',
       owners: [owner('/js/:name', 'pages/js/[name].tsx'), owner('/:slug', 'pages/[slug].tsx')],
       omitFingerprinted: true,
     });
-    expect(list.folders).toEqual({ '/fonts/': [], '/js/': ['/js/:name'] });
+    expect(list.buildFolder).toEqual({ path: '/js/', patterns: ['/js/:name'] });
     // A file with a stable name can't be taken for a fingerprinted one that the list leaves out.
-    expect(Object.keys(list.files)).toEqual(['/d-4.js', '/js/stable.js']);
+    expect(Object.keys(list.files)).toEqual(['/fonts/c-3.woff2', '/js/stable.js']);
   });
 
   it('lists a fingerprinted file whose policy a rule removes', async () => {
@@ -134,7 +141,7 @@ describe('createAppFileList', () => {
     const list = createAppFileList({
       ...options,
       files: [builtFile('/js/a-1.js'), builtFile('/js/c-2.js')],
-      folders: ['/js/'],
+      buildFolder: '/js/',
       revalidated: (path) => path.startsWith('/js/a-'),
       omitFingerprinted: true,
     });
@@ -142,7 +149,7 @@ describe('createAppFileList', () => {
     const ruled = createAppFileList({
       ...options,
       files: [builtFile('/js/a-1.js'), builtFile('/js/c-2.js')],
-      folders: ['/js/'],
+      buildFolder: '/js/',
       headerRules: [{ pattern: '/js/a-*', headers: [['Cache-Control', 'no-store']] }],
       omitFingerprinted: true,
     });
