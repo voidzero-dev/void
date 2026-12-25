@@ -51,7 +51,15 @@ const BOB = 'bob@example.test';
 const dashboardLive = `import { getAccessIdentity, getCaller } from 'void';
 import { defineLiveStream } from 'void/live';
 
-export const stats = { connects: 0, subscribes: [], reads: [], slotsAsked: 0, slotsReturned: 0 };
+export const stats = {
+  connects: 0,
+  subscribes: [],
+  reads: [],
+  /** Subscriptions a topic has taken: from then on, a publish reaches them. */
+  registered: 0,
+  slotsAsked: 0,
+  slotsReturned: 0,
+};
 let held = false;
 /** Whether the live object that counts the inbox's connections waits before it answers. */
 export let slotsHeld = false;
@@ -130,9 +138,11 @@ export default defineMiddleware(async (c, next) => {
         stats.slotsReturned++;
       }
       const body = await request.clone().json().catch(() => null);
-      return fetch.call(this, body?.appCall
+      const response = await fetch.call(this, body?.appCall
         ? new Request(request, { body: JSON.stringify({ ...body, appCall: { ...body.appCall, ...terms } }) })
         : request);
+      if (pathname === '/register' && response.ok) stats.registered++;
+      return response;
     };
   }
   await next();
@@ -521,6 +531,7 @@ describe('live subscriptions between two built apps', () => {
       connects: number;
       open: number;
       attempts: number;
+      registered: number;
       slotsAsked: number;
       slotsReturned: number;
       subscribes: Array<{
@@ -625,7 +636,8 @@ describe('live subscriptions between two built apps', () => {
   it('delivers a dashboard publish to every subscribed inbox tab over one upstream', async () => {
     const first = await openTab(inboxUrl.href).subscribe('dashboard:presence');
     const second = await openTab(inboxUrl.href).subscribe('dashboard:presence');
-    const seen = await waitFor(stats, (s) => s.connects === 1 && s.open === 1, 'one upstream');
+    const seen = await waitFor(stats, (s) => s.registered === 1 && s.open === 1, 'one upstream');
+    expect(seen.connects).toBe(1);
     expect(seen.subscribes.filter((s) => s.topic === 'presence')).toHaveLength(1);
 
     expect(await publish('presence', { online: 2 })).toBe('published');
@@ -697,9 +709,9 @@ describe('live subscriptions between two built apps', () => {
     onTestFinished(async () => {
       await control({ limits: { lifetimeMs: 15 * 60_000 } });
     });
-    const { connects } = await stats();
+    const { registered } = await stats();
     const tab = await openTab(inboxUrl.href, ALICE).subscribe('dashboard:Person:org:2');
-    await waitFor(stats, (s) => s.connects >= connects + 3, 'two reconnects');
+    await waitFor(stats, (s) => s.registered >= registered + 3, 'two reconnects');
     expect(await publish('Person:org:2', { name: 'Ada' })).toBe('published');
     await waitFor(
       () => tab.events.length,
@@ -894,8 +906,9 @@ describe('live subscriptions between two built apps', () => {
     // Once the refusal is 30 seconds old, the next subscribe opens the relay, for the tab that
     // stayed too, which hears that it may have missed events.
     await liveObject(name, 'age-refusal', 30_000);
+    const { registered } = await stats();
     const late = await openTab(inboxUrl.href, ALICE).subscribe(topic);
-    await waitFor(stats, (s) => s.open === 1, 'the relay to open again');
+    await waitFor(stats, (s) => s.registered > registered, 'the relay to open again');
     expect(await publish('Person:refused', { name: 'back' })).toBe('published');
     await waitFor(
       () => [first.events.length, late.events.length],
@@ -987,8 +1000,9 @@ describe('live subscriptions between two built apps', () => {
     );
     await control({ limits: { lifetimeMs: 15 * 60_000, maxConnections: 1000 } });
     await liveObject(name, 'age-refusal', 15 * 60_000);
+    const { registered } = await stats();
     expect(await runAlarm(name)).toBe('alarm ran');
-    await waitFor(stats, (s) => s.open === 1, 'the relay to open again');
+    await waitFor(stats, (s) => s.registered > registered, 'the relay to open again');
     expect(await publish('Person:slot', { name: 'back' })).toBe('published');
     await waitFor(
       () => tab.events.length,
