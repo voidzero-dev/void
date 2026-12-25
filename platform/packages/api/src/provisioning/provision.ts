@@ -13,11 +13,7 @@ import type { Db } from '../db.ts';
 import { projects, resources } from '../schema.ts';
 import type { DeployManifest, Resource } from '../types.ts';
 import { ensureHyperdriveCachingDisabled } from './cloudflare-api.ts';
-import {
-  projectResourceName,
-  RESERVED_RESOURCE_DRIVERS,
-  RESOURCE_DRIVERS,
-} from './resource-drivers.ts';
+import { RESERVED_RESOURCE_DRIVERS, RESOURCE_DRIVERS } from './resource-drivers.ts';
 import type {
   EnsuredDeployResources,
   EnsuredResourceKind,
@@ -347,7 +343,8 @@ async function ensureResource<Kind extends EnsuredResourceKind>(
   const driver = RESOURCE_DRIVERS[kind];
   const { projectId } = provisioning;
   const bindingName = driver.rowName(resource);
-  const resourceName = projectResourceName(projectId, bindingName);
+  // Normalize: R2 bucket names only allow lowercase alphanumeric + hyphens
+  const resourceName = `${projectId}-${bindingName}`.toLowerCase().replaceAll('_', '-');
 
   const found = existing.find((r) => r.type === kind && r.binding_name === bindingName);
   if (found) {

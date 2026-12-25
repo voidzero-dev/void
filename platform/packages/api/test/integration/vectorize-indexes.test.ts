@@ -222,6 +222,18 @@ it('gives two projects that use the same name an index each', async () => {
   ]);
 });
 
+it('keeps names that differ only in a hyphen or underscore apart', async () => {
+  const user = await createTestUser(env.db);
+  const project = await createTestProject(env.db, user.id, 'shop');
+  const { indexes } = fakeVectorizeApi();
+  const result = await deploy(project, user, [
+    { ...products, indexName: 'my_index' },
+    { ...products, name: 'OTHER', indexName: 'my-index', dimensions: 1024 },
+  ]);
+  expect(result).toMatchObject({ done: true });
+  expect([...indexes.values()].map(({ dimensions }) => dimensions)).toEqual([768, 1024]);
+});
+
 it('binds the index in the script of void/live as well as the app', async () => {
   const user = await createTestUser(env.db);
   const project = await createTestProject(env.db, user.id, 'shop');
