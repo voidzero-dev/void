@@ -71,7 +71,13 @@ const router = useRouter();
 <p id="query-keys">{Object.keys(query).join(',')}:{typeof query.hasOwnProperty}:{query.tag}</p>
 <button onclick={() => router.visit('/query-keys?hasOwnProperty=next&tag=new', { preserveState: true })}>Update query</button>`,
   );
-  await writeSvelteHeadFixture(fixture.root);
+  await writeSvelteHeadFixture(fixture.root, 'svelte-head');
+  // Here the line break that opens the child's `<svelte:head>` belongs to the child.
+  await writeSvelteHeadFixture(
+    fixture.root,
+    'svelte-head-whitespace',
+    '<svelte:options preserveWhitespace={true} />\n',
+  );
   browser = await launchPagesBrowser();
 });
 
@@ -81,8 +87,12 @@ afterAll(async () => {
 });
 
 /** A page whose `useHead` shares the document head with a child's `<svelte:head>`. */
-async function writeSvelteHeadFixture(root: string): Promise<void> {
-  const dir = join(root, 'pages/svelte-head');
+async function writeSvelteHeadFixture(
+  root: string,
+  name: string,
+  childOptions = '',
+): Promise<void> {
+  const dir = join(root, 'pages', name);
   await mkdir(dir, { recursive: true });
   await Promise.all([
     writeFile(
@@ -93,7 +103,7 @@ export const head = defineHead(() => ({ meta: [{ name: 'description', content: '
     ),
     writeFile(
       join(dir, '_Child.svelte'),
-      `<script lang="ts">
+      `${childOptions}<script lang="ts">
   let { author }: { author?: string } = $props();
 </script>
 <svelte:head>
@@ -153,13 +163,16 @@ function registerClientTests(getBase: () => string, coverage: 'smoke' | 'full') 
     }
   }
 
-  it('keeps useHead tags when a child with <svelte:head> unmounts', async () => {
+  it.each([
+    ['<svelte:head>', '/svelte-head'],
+    ['a whitespace-preserving <svelte:head>', '/svelte-head-whitespace'],
+  ])('keeps useHead tags when a child with %s unmounts', async (_name, path) => {
     const page = await newPage();
     const stylesheets = page.locator('head link[rel="stylesheet"][href="data:text/css,"]');
     const authors = page.locator('head meta[name="author"]');
 
     try {
-      await page.goto(BASE + '/svelte-head');
+      await page.goto(BASE + path);
       await waitForHydration(page);
       await stylesheets.waitFor({ state: 'attached' });
       expect(await authors.count()).toBe(1);

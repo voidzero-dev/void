@@ -329,17 +329,17 @@ function reconcileHead(head: HeadDescriptor | undefined): void {
     }
   }
 
-  let cursor = document.head.querySelector(`[${ATTR}]`) as Node | null;
+  const first = document.head.querySelector(`[${ATTR}]`);
+  let previous: Element | null = null;
   for (const el of desiredElements) {
-    if (el !== cursor) {
-      document.head.insertBefore(el, cursor);
+    // Compare elements only: the server's line breaks don't put an unchanged tag out of place, and
+    // moving a preload or stylesheet link loads it again.
+    if (el !== (previous ? previous.nextElementSibling : first)) {
+      // Insert right after the previous tag. Any node that follows it, even a line break, can open
+      // a framework's range, which is removed with everything in it.
+      document.head.insertBefore(el, previous ? previous.nextSibling : first);
     }
-    cursor = el.nextSibling;
-    // Skip the server's line breaks, so an unchanged tag stays in place. Stop at a comment or an
-    // empty text node: it can open a framework's range, which is removed with everything in it.
-    while (cursor?.nodeType === 3 && /^\s+$/.test(cursor.nodeValue ?? '')) {
-      cursor = cursor.nextSibling;
-    }
+    previous = el;
   }
 
   document.title = head?.title ?? '';
