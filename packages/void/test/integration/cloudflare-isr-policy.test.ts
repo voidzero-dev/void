@@ -60,7 +60,7 @@ it.each(['assets', 'my files'])(
       'vite.config.ts': `import { voidReact } from '@void/react/plugin';
 import { defineConfig } from 'vite-plus';
 import { voidPlugin } from 'void';
-export default defineConfig({ build: { assetsDir: '${assetsDir}' }, plugins: [voidPlugin(), voidReact()] });
+export default defineConfig({ environments: { client: { build: { assetsDir: '${assetsDir}' } } }, plugins: [voidPlugin(), voidReact()] });
 `,
     });
     await expectCached('/guide');

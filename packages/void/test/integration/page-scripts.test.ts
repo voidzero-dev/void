@@ -30,6 +30,7 @@ export default function Page() {
 
 const sources: Record<string, string> = {
   'pages/[...slug].tsx': counter('Root', '../src'),
+  'pages/[...slug].server.ts': `export const action = (c) => c.json({ method: c.req.method });\n`,
   'pages/docs/[...slug].tsx': counter('Docs', '../../src'),
   'pages/docs/[...slug].server.ts': `export const loader = (c) =>
   ['guide', 'v1.2'].includes(c.req.param('slug')) ? {} : c.notFound();
@@ -44,6 +45,17 @@ export const action = (c) => c.json({ acted: true });
   'src/step.js': 'export const step = 1;',
   'src/button.css': 'button { color: rgb(1, 2, 3); }',
   'public/robots.txt': 'public file',
+  'public/clip.mp4': 'video',
+  // Reports each read of the video by the Node dev server.
+  'report-reads.mjs': `import fs from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
+const { readFile } = fs;
+fs.readFile = (file, ...options) => {
+  if (String(file).endsWith('clip.mp4')) console.log('READ clip.mp4');
+  return readFile(file, ...options);
+};
+syncBuiltinESMExports();
+`,
   'middleware/01.sign-in.ts': `import { defineMiddleware } from 'void';
 export default defineMiddleware(async (c, next) => {
   if (c.req.header('X-Signed-Out') && c.isPageRequest() && c.req.path !== '/login') {
@@ -59,10 +71,14 @@ const targets = ['cloudflare', 'platform', 'node'] as const;
 
 describe.each(targets)('scripts beside catch-all pages on %s', (target) => {
   // The Node server answers `/assets/*` itself. Another folder goes through the router.
-  const assetsDir = target === 'node' ? './static' : 'assets';
-  const assets = target === 'node' ? 'static' : 'assets';
+  const build = {
+    cloudflare: `environments: { client: { build: { assetsDir: 'bundles/js' } } }`,
+    platform: `build: {}`,
+    node: `build: { assetsDir: './static' }`,
+  }[target];
+  const assets = { cloudflare: 'bundles/js', platform: 'assets', node: 'static' }[target];
   let fixture: IsolatedPlayground;
-  const servers: Array<{ mode: 'dev' | 'production'; base: string }> = [];
+  const servers: Array<{ mode: 'dev' | 'production'; base: string; output: () => string }> = [];
   const children: Array<ReturnType<typeof spawn>> = [];
 
   beforeAll(async () => {
@@ -88,7 +104,7 @@ describe.each(targets)('scripts beside catch-all pages on %s', (target) => {
 import { defineConfig } from 'vite-plus';
 import { voidPlugin } from 'void';
 export default defineConfig({
-  build: { assetsDir: '${assetsDir}' },
+  ${build},
   plugins: [voidPlugin(), voidReact()],
 });
 `,
@@ -123,13 +139,18 @@ export default defineConfig({
               ],
           {
             cwd: fixture.root,
-            env: { ...process.env, VOID_INSPECTOR_PORT: 'false', PORT: String(port) },
+            env: {
+              ...process.env,
+              VOID_INSPECTOR_PORT: 'false',
+              PORT: String(port),
+              ...(target === 'node' && { NODE_OPTIONS: '--import=./report-reads.mjs' }),
+            },
           },
         );
         children.push(child);
         return child;
       }, 30_000);
-      servers.push({ mode, base: server.base });
+      servers.push({ mode, base: server.base, output: server.output });
     }
   }, 120_000);
 
@@ -219,10 +240,56 @@ export default defineConfig({
 
   it('renders the not-found page for a query that names an import', async () => {
     for (const { mode, base } of servers) {
-      const missing = await fetch(`${base}/docs/gone?import=csv`);
-      expect(missing.status, mode).toBe(404);
-      expect(await missing.text(), mode).toContain('Nothing here');
+      for (const query of ['?import', '?import=', '?import=csv']) {
+        const missing = await fetch(`${base}/docs/gone${query}`);
+        expect(missing.status, `${mode}: ${query}`).toBe(404);
+        expect(await missing.text(), `${mode}: ${query}`).toContain('Nothing here');
+      }
+      const data = await fetch(`${base}/docs/gone?import`, {
+        headers: { 'X-VoidPages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+      });
+      await data.text();
+      expect(data.headers.get('X-VoidPages'), mode).toBe('true');
     }
+  });
+
+  it("keeps a page's actions in the assets folder", async () => {
+    for (const { mode, base } of servers) {
+      for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) {
+        const action = await fetch(`${base}/${assets}/note.md`, {
+          method,
+          headers: { Origin: base },
+        });
+        expect(action.status, `${mode}: ${method}`).toBe(200);
+        expect(await action.json(), `${mode}: ${method}`).toEqual({ method });
+      }
+    }
+  });
+
+  it('keeps a page in the assets folder whose last path segment has no extension', async () => {
+    for (const { mode, base } of servers) {
+      const draft = await fetch(`${base}/${assets}/.draft/edit`);
+      expect(draft.status, mode).toBe(200);
+      expect(await draft.text(), mode).toContain('<button>Root');
+    }
+  });
+
+  it.runIf(target === 'cloudflare')(
+    'leaves only the folder that the client build uses',
+    async () => {
+      for (const { mode, base } of servers) {
+        const page = await fetch(`${base}/assets/v1.2`);
+        expect(page.status, mode).toBe(200);
+        expect(await page.text(), mode).toContain('<button>Root');
+      }
+    },
+  );
+
+  it.runIf(target === 'node')('reads a public file once in dev', async () => {
+    const { base, output } = servers.find(({ mode }) => mode === 'dev')!;
+    const video = await fetch(`${base}/clip.mp4`, { headers: { 'Sec-Fetch-Dest': 'video' } });
+    expect(await video.text()).toBe('video');
+    await expect.poll(() => output().split('READ clip.mp4').length - 1).toBe(1);
   });
 
   it('keeps every other URL with an extension on the page', async () => {

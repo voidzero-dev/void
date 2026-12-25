@@ -974,7 +974,7 @@ export function voidPlugin(options?: {
           getOriginalFrameworkEntry(framework, root, config.cloudflare?.main, startPackage),
           true,
           dialect,
-          resolved.build.assetsDir,
+          (resolved.environments?.client ?? resolved).build.assetsDir,
           config.routing?.notFound,
         );
       },

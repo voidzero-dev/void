@@ -771,40 +771,32 @@ describe('ISR (stale-while-revalidate)', () => {
     expect([...edgeCacheStore.keys()].some((k) => k.includes('__void_isr='))).toBe(true);
   });
 
-  it.each(['assets', 'my files'])(
-    "keeps the build's files in '%s' out of the ISR cache",
-    async (hashedAssetsPrefix) => {
-      const { env, kvStore } = createEnv({
-        routing: {
-          workerName: 'user-app',
-          projectId: 'proj_1',
-          ssr: true,
-          version: 'v1',
-          hashedAssetsPrefix,
-          assetConfig: { not_found_handling: 'none', run_worker_first: ['/**'] },
-          pages: [{ pattern: '/:org/:repo', revalidate: 60 }],
-        },
-        workerFetchImpl: async () =>
-          new Response('script', {
-            headers: {
-              'Content-Type': 'text/javascript',
-              'Cache-Control': 'public, max-age=31536000, immutable',
-            },
-          }),
-      });
-      const ask = async (path: string) => {
-        const ctx = createCtx();
-        const response = await app.fetch(new Request('https://my-app.void.app' + path), env, ctx);
-        await waitForBackgroundTasks(ctx);
-        return response;
-      };
-      const script = await ask(encodeURI(`/${hashedAssetsPrefix}/app-abc12345.js`));
-      expect(script.headers.has('x-isr-cache')).toBe(false);
-      expect(script.headers.get('Cache-Control')).toBe('public, max-age=31536000, immutable');
-      expect([...kvStore.keys()].some((key) => key.includes('app-abc12345'))).toBe(false);
-      expect((await ask('/void/next.js')).headers.get('x-isr-cache')).toBe('MISS');
-    },
-  );
+  it('ISR-caches a dotted page beside a nested assets folder', async () => {
+    // `build.assetsDir: 'blog/static'` sends only the first segment of the folder.
+    const { env } = createEnv({
+      routing: {
+        workerName: 'user-app',
+        projectId: 'proj_1',
+        ssr: true,
+        version: 'v1',
+        hashedAssetsPrefix: 'blog',
+        assetConfig: { not_found_handling: 'none', run_worker_first: ['/**'] },
+        pages: [{ pattern: '/blog/:slug', revalidate: 60 }],
+      },
+      workerFetchImpl: async () =>
+        new Response('<html>post</html>', { headers: { 'Content-Type': 'text/html' } }),
+    });
+    for (const state of ['MISS', 'HIT']) {
+      const ctx = createCtx();
+      const response = await app.fetch(
+        new Request('https://my-app.void.app/blog/release.v2'),
+        env,
+        ctx,
+      );
+      await waitForBackgroundTasks(ctx);
+      expect(response.headers.get('x-isr-cache')).toBe(state);
+    }
+  });
 
   it('ISR-caches a dotted dynamic param VALUE under a single-segment page route', async () => {
     // Finding 2 [medium]: `/blog/:slug` compiles to `^/blog/[^/]+$`, so a param

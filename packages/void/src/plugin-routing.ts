@@ -865,7 +865,7 @@ export function routingPlugin(
         hasQueues: queues.length > 0,
         workerExports: paths.workerExports,
         remote,
-        assetsDir: resolvedConfig?.build.assetsDir,
+        assetsDir: compileOptions.assetsDir,
         assetsPath: assetsPathBeside([...pages.pages, ...routes], compileOptions.assetsDir),
         webSocketClasses: websockets.map((route) => route.className),
         durableObjectTombstones: options.durableObjectTombstones,
@@ -955,7 +955,7 @@ export function routingPlugin(
           clientOptimizer.include.push(specifier);
         }
       }
-      compileOptions.assetsDir = config.build.assetsDir;
+      compileOptions.assetsDir = (config.environments?.client ?? config).build.assetsDir;
       compileOptions.cloudflareQueueNames =
         config.command === 'build' ? readDeployBuildQueueNames() : undefined;
       compileOptions.reactRefresh = config.plugins.some(

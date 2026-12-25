@@ -9,6 +9,7 @@ import type { Plugin } from 'vite';
 import { findVoidDependentPackages } from './installed-packages.ts';
 import { PRECOMPRESSED_ASSET_DIR, precompressAssets } from './precompress-assets.ts';
 import { readProjectPaths } from './project-paths.ts';
+import { FILE_IN_VITE, isPageResource } from './runtime/routing/build-file.ts';
 
 /** Imports that require CF bindings and are not available in Node.js mode. */
 const CF_ONLY_IMPORTS: Array<string> = [
@@ -250,32 +251,32 @@ export function nodeTargetPlugin(
     },
 
     configureServer(server) {
+      const isViteFile = async (request: Request) => {
+        try {
+          const { pathname, searchParams } = new URL(request.url);
+          // Vite adds `?import` to a file that a module imports, and answers with a module.
+          const isImport = searchParams.get('import') === '' && isPageResource(request);
+          const file = resolve(server.config.root, '.' + decodeURIComponent(pathname));
+          return (
+            isImport || (isFileServingAllowed(server.config, file) && (await stat(file)).isFile())
+          );
+        } catch {
+          return false;
+        }
+      };
       // The Pages fallback needs the same public-file lookup as production before
       // deciding whether a URL belongs to a dynamic page.
       const assets = {
-        isViteFile: async (request: Request) => {
-          try {
-            const { pathname, searchParams } = new URL(request.url);
-            const file = resolve(server.config.root, '.' + decodeURIComponent(pathname));
-            return (
-              searchParams.get('import') === '' ||
-              (isFileServingAllowed(server.config, file) && (await stat(file)).isFile())
-            );
-          } catch {
-            return false;
-          }
-        },
         async fetch(request: Request): Promise<Response> {
+          if (isPageResource(request) && (await isViteFile(request))) {
+            return new Response(null, { status: 404, statusText: FILE_IN_VITE });
+          }
           try {
             const root = server.config.publicDir;
             if (!root) {
               return new Response(null, { status: 404 });
             }
-            const { pathname, searchParams } = new URL(request.url);
-            if (searchParams.get('import') === '') {
-              // Vite adds `?import` to a public file that a module imports, and answers with a module.
-              return new Response(null, { status: 404 });
-            }
+            const pathname = new URL(request.url).pathname;
             let file = resolve(root, '.' + decodeURIComponent(pathname));
             const rel = relative(root, file);
             if (rel === '..' || rel.startsWith('../') || isAbsolute(rel)) {
@@ -319,7 +320,7 @@ export function nodeTargetPlugin(
             fetch: (request: Request) => mod.__voidServeNode(request, { ASSETS: assets }),
             __voidIsDirectoryDenial: mod.__voidIsDirectoryDenial,
           };
-        }, assets.isViteFile),
+        }, isViteFile),
       );
     },
 

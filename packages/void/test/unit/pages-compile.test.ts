@@ -126,7 +126,7 @@ describe('Pages metadata wiring', () => {
       '__createPagesFallback({ ...__pagesFallbackRouting, pageNotFound: __voidRootNotFound, ',
     );
     expect(code).toMatch(
-      /const __pagesFallbackRouting = \{ routing: __routingRuntime, fallbackRules: [^,]+, trailingSlash: true, buildFiles: [^}]+}, pagePatterns: \[/,
+      /const __pagesFallbackRouting = \{ routing: __routingRuntime, fallbackRules: [^,]+, trailingSlash: true, assetsPath: "\/assets\/", pagePatterns: \[/,
     );
   });
   it('marks page render options as dev only in dev builds', () => {
@@ -237,7 +237,7 @@ describe('Pages metadata wiring', () => {
       'const _pload_shop__id____2 = __createModuleLoader(() => import("/project/pages/shop/[id]/画.server.ts"));',
     );
     expect(code).toContain(
-      'app.get("/shop/:id/画", __createPageGetHandler({ buildFiles: {"assetsPath":"/assets/","dev":true}, load: _pload_shop__id____2, ',
+      'app.get("/shop/:id/画", __createPageGetHandler({ assetsPath: "/assets/", leavesDevFiles: true, load: _pload_shop__id____2, ',
     );
     // Only the second page is prerendered; the collector must still use its loader's name.
     expect(code).toContain('const mod = await _pload_shop__id____2();');
