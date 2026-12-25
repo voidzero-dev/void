@@ -77,10 +77,6 @@ function isCssRequest(url: string): boolean {
   return !CSS_BYPASS_RE.test(url) && (CSS_REQUEST_RE.test(url) || STYLE_QUERY_RE.test(url));
 }
 
-function isOptimizedDepUrl(url: string): boolean {
-  return normalizePath(url).startsWith('/node_modules/.vite/deps/');
-}
-
 /** The HMR client that import analysis injects; it carries no page CSS. */
 function isViteClientUrl(url: string): boolean {
   return url.startsWith('/@vite/');
@@ -257,7 +253,7 @@ class DevCssProvider {
     const transformedCss = new Map<string, string>();
 
     const addByUrl = async (url: string): Promise<void> => {
-      if (isOptimizedDepUrl(url) || isViteClientUrl(url)) {
+      if (isViteClientUrl(url)) {
         return;
       }
       const requestUrl = normalizeRequestUrl(url);
@@ -312,9 +308,6 @@ class DevCssProvider {
         return;
       }
 
-      if (isOptimizedDepUrl(node.url)) {
-        return;
-      }
       inputs.set(node, node.transformResult);
 
       const staticUrls = result ? this.readStaticImportUrls(node, result) : undefined;
