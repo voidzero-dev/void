@@ -512,10 +512,6 @@ function assertSerializableQuery(componentId: string, query: Record<string, unkn
 /** Extract props from a handler result, handling Response wrapping from withValidator */
 async function extractProps(result: unknown): Promise<Record<string, unknown>> {
   if (result instanceof Response) {
-    // A converted null/undefined has no body, but keeps a Content-Type set on `c`.
-    if (result.status === 204 && isConvertedResponse(result)) {
-      return {};
-    }
     const contentType = result.headers.get('content-type') || '';
     if (contentType.includes('application/json')) {
       return await result.json<Record<string, unknown>>();
