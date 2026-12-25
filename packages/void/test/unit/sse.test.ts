@@ -215,6 +215,8 @@ describe('eventStream', () => {
     // Work the app stopped with `stream.signal`, and a late send, are no errors of its own.
     const quiet = [
       closeThenThrow((stream) => stream.signal.reason),
+      // workerd's `fetch` and Node's `timers/promises` reject with an error of their own.
+      closeThenThrow(() => new DOMException('The operation was aborted', 'AbortError')),
       closeThenThrow(() => new SseStreamClosedError()),
     ];
     const failed = closeThenThrow(() => failure);

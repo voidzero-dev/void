@@ -212,7 +212,7 @@ export function eventStream(
         if (
           ended === 'closed' &&
           !(error instanceof SseStreamClosedError) &&
-          error !== signalController.signal.reason
+          (error as Error | undefined)?.name !== 'AbortError'
         ) {
           console.error('sse: start failed after its stream closed.', error);
         }
