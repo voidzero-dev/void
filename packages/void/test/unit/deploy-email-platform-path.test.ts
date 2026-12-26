@@ -81,6 +81,9 @@ vi.mock('../../src/cli/client', () => ({
       const projects = (await mockProjectLookup()) as Array<{ slug: string }>;
       return projects.find((project: { slug: string }) => project.slug === slug) ?? null;
     }
+    async sendsFilesFirst() {
+      return false;
+    }
     preflight(...args: Parameters<typeof mockPreflight>) {
       return mockPreflight(...args);
     }
