@@ -60,6 +60,19 @@ describe.each(['native', 'managed'] as const)('%s Sandbox lifecycle', (target) =
     return { socket, next, closed };
   }
 
+  const size = async (
+    id: string,
+    instanceType: unknown,
+    options?: { waits?: true; destroy?: true; snapshotOnIdle?: true; inactivityTimeoutMs?: number },
+  ) => {
+    const { destroy, ...rest } = options ?? {};
+    const response = await request(`/size/${id}${destroy ? '/destroy' : ''}`, {
+      method: 'POST',
+      body: JSON.stringify({ instanceType, ...rest }),
+    });
+    return response.json<Record<string, unknown>>();
+  };
+
   it('releases an exit-code wait the app abandoned', async () => {
     expect(await call('/abandon/abandoned')).toBe(2);
     await delay(150);
@@ -192,7 +205,7 @@ describe.each(['native', 'managed'] as const)('%s Sandbox lifecycle', (target) =
     });
   });
 
-  it('starts fresh when its idle snapshot no longer restores, and discards it', async () => {
+  it('starts fresh when its idle snapshot no longer restores, and tries it only once', async () => {
     await call('/idle-run/rebuilt');
     const { snapshot } = (await call('/idle/rebuilt')) as { snapshot: string };
     // As after an image change: the snapshot exists but can't boot.
@@ -201,21 +214,17 @@ describe.each(['native', 'managed'] as const)('%s Sandbox lifecycle', (target) =
       starts: [null, snapshot, null],
       running: true,
     });
+    await call('/crash/rebuilt');
+    expect(await call('/idle-run/rebuilt')).toEqual({
+      starts: [null, snapshot, null, null],
+      running: true,
+    });
+    // Kept in case it only needs a larger disk, until destroy() or the next idle stop.
+    expect(await call(`/has/rebuilt/${snapshot}`)).toBe(target === 'managed');
+    await size('rebuilt', 'lite', { destroy: true });
     expect(await call(`/has/rebuilt/${snapshot}`)).toBe(false);
   });
 
-  const size = async (
-    id: string,
-    instanceType: unknown,
-    options?: { waits?: true; destroy?: true; snapshotOnIdle?: true; inactivityTimeoutMs?: number },
-  ) => {
-    const { destroy, ...rest } = options ?? {};
-    const response = await request(`/size/${id}${destroy ? '/destroy' : ''}`, {
-      method: 'POST',
-      body: JSON.stringify({ instanceType, ...rest }),
-    });
-    return response.json<Record<string, unknown>>();
-  };
   const own = { vcpu: 1, memoryMib: 8192, diskMb: 10_000 };
 
   it('starts at the size the code picks, and at the default size without one', async () => {
@@ -268,25 +277,32 @@ describe.each(['native', 'managed'] as const)('%s Sandbox lifecycle', (target) =
 
   const idleOptions = { snapshotOnIdle: true, inactivityTimeoutMs: 1 } as const;
 
-  it.each(['smaller-disk', 'smaller-disk-restarted'])(
-    'keeps an idle snapshot that may need a larger disk (%s)',
-    async (id) => {
-      await size(id, 'standard-1', idleOptions);
-      if (id.endsWith('restarted')) {
-        // The Durable Object restarts before the idle stop; the container keeps running.
-        await call(`/restart/${id}`);
-      }
-      const { snapshot } = (await call(`/idle/${id}`)) as { snapshot: string };
-      await call(`/need-disk/${id}/${snapshot},5000`);
-      // It doesn't fit the smaller disk, so the sandbox starts without it.
-      const smaller = await size(id, 'lite', idleOptions);
-      expect((smaller.sizes as Array<unknown>).slice(-2)).toEqual(['lite', 'lite']);
-      await call(`/crash/${id}`);
-      await size(id, 'standard-1', idleOptions);
-      const { starts } = (await call(`/record/${id}`)) as { starts: Array<string | null> };
-      expect(starts.slice(-3)).toEqual([snapshot, null, snapshot]);
-    },
-  );
+  // An idle snapshot from before the upgrade is saved the same way, so this covers those too.
+  it('tries an idle snapshot once on each larger disk, until it restores', async () => {
+    await size('disk', 'standard-1', idleOptions);
+    const { snapshot } = (await call('/idle/disk')) as { snapshot: string };
+    await call(`/need-disk/disk/${snapshot},5000`);
+    for (const instanceType of ['lite', 'lite', 'basic', 'lite', 'standard-1']) {
+      await size('disk', instanceType, idleOptions);
+      await call('/crash/disk');
+    }
+    const { starts } = (await call('/record/disk')) as { starts: Array<string | null> };
+    expect(starts).toEqual([
+      null,
+      // lite
+      snapshot,
+      null,
+      // lite again
+      null,
+      // basic, which is larger but still too small
+      snapshot,
+      null,
+      // lite
+      null,
+      // standard-1
+      snapshot,
+    ]);
+  });
 
   it('replaces an idle snapshot kept for a larger disk at the next idle stop', async () => {
     await size('replaced-disk', 'standard-1', idleOptions);
@@ -299,17 +315,11 @@ describe.each(['native', 'managed'] as const)('%s Sandbox lifecycle', (target) =
     expect(starts).toEqual([null, large.snapshot, null, small.snapshot]);
   });
 
-  it('drops an idle snapshot of an unknown disk that no longer restores', async () => {
-    await size('unknown-disk', 'standard-1', idleOptions);
-    const { snapshot } = (await call('/idle/unknown-disk')) as { snapshot: string };
-    await call('/forget-disk/unknown-disk');
-    await call(`/break/unknown-disk/${snapshot}`);
-    await size('unknown-disk', 'lite', idleOptions);
-    await call('/crash/unknown-disk');
-    await size('unknown-disk', 'standard-1', idleOptions);
-    const { starts } = (await call('/record/unknown-disk')) as { starts: Array<string | null> };
-    // Tried once, then never again.
-    expect(starts).toEqual([null, snapshot, null, null]);
+  it('writes only what it needs for an app that picks no size', async () => {
+    expect(await call('/plain/no-options')).toEqual({
+      __voidSandboxActivity: 1,
+      ...(target === 'managed' && { __voidSandboxLease: 3 }),
+    });
   });
 
   it.runIf(target === 'managed')("refuses a size over the plan's limit", async () => {
@@ -687,15 +697,11 @@ export function stubbed(Base, envFor = (env) => env) {
     // A snapshot that only restores onto a disk of at least this many MB.
     needDisk(id, diskMb) { platform.needsDisk.set(id, diskMb); }
     crash() { this.#native.running = false; }
-    // As a pointer saved before idle snapshots recorded their disk.
-    async forgetDisk() {
-      const { id } = await this.ctx.storage.get('__voidSandboxIdleSnapshot');
-      await this.ctx.storage.put('__voidSandboxIdleSnapshot', { id });
-    }
     sizesSeen() { return this.sizes; }
     record() { return { starts: this.starts, running: this.#native.running }; }
     counts() { return { options: this.writes.__voidSandboxOptions ?? 0, timeouts: this.timeouts }; }
     totalWrites() { return Object.values(this.writes).reduce((sum, count) => sum + count, 0); }
+    writeCounts() { return this.writes; }
     writtenKeys() { return Object.keys(this.writes); }
     snapshotsTaken() { return platform.taken; }
     failInitialization() { platform.failInit.add(this.ctx.id.name); }
@@ -723,11 +729,12 @@ export async function handle(request, env) {
     ? new Proxy({}, { get: (_, method) => (...args) => env.__VOID_SANDBOX[method](id, ...args) })
     : env.SANDBOX.getByName(id);
   if (route === 'check') return Response.json(await probe.check());
-  if (route === 'restart') {
-    await probe.restart().catch(() => {});
-    return Response.json(null);
+  // What one run of an app that passes no options writes.
+  if (route === 'plain') {
+    const sandbox = await getSandbox(id);
+    await sandbox.run(['true']);
+    return Response.json(await probe.writeCounts());
   }
-  if (route === 'forget-disk') return Response.json((await probe.forgetDisk()) ?? null);
   if (route === 'record') return Response.json(await probe.record());
   if (route === 'crash') return Response.json((await probe.crash()) ?? null);
   if (route === 'need-disk') {
@@ -991,7 +998,7 @@ export class SandboxService extends Service {
   constructor(ctx, env) { super(ctx, { ...env, __VOID_SANDBOX_CONTROL: control }); }
   setMax(max, checks = true) { platform.max = max; platform.checksSizes = checks; }
   needDisk(id, snapshot, diskMb) { return this.env.SANDBOX.getByName(id).needDisk(snapshot, diskMb); }
-  forgetDisk(id) { return this.env.SANDBOX.getByName(id).forgetDisk(); }
+  writeCounts(id) { return this.env.SANDBOX.getByName(id).writeCounts(); }
   crash(id) { return this.env.SANDBOX.getByName(id).crash(); }
   sizesSeen(id) { return this.env.SANDBOX.getByName(id).sizesSeen(); }
   check(id) { return this.env.SANDBOX.getByName(id).check(); }
