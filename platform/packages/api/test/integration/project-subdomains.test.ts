@@ -50,6 +50,15 @@ import { saveSecurityPolicy, securityBindings } from './security-fixtures.ts';
 const OWN = 'previews.example.app';
 const NAMES = '*.previews.example.app';
 const FUTURE = new Date(Date.now() + 86_400_000).toISOString();
+const CERTIFICATE_WARNING =
+  "This Void platform isn't allowed to check certificates. The project's names open only if a certificate covers *.previews.example.app. A platform administrator can give the runtime token SSL and Certificates: Read on the zone: https://void.cloud/guide/platform/installation/domains#project-subdomains.";
+
+/** Cloudflare's answer to a certificate read: 403 without the permission, 401 for a token it doesn't accept. */
+const denied = (status: 401 | 403) =>
+  Response.json(
+    { success: false, errors: [{ code: 10_000, message: 'Authentication error' }] },
+    { status },
+  );
 
 let env: TestEnv;
 
@@ -758,19 +767,12 @@ describe('refusals before anything changes', () => {
     });
   });
 
-  it('names the missing token permission', async () => {
-    const fixture = await platform({
-      certificate: () =>
-        Response.json(
-          { success: false, errors: [{ code: 10_000, message: 'Authentication error' }] },
-          { status: 403 },
-        ),
-    });
-
-    expect(await refusal(fixture)).toMatchObject({
+  it("says that Cloudflare doesn't accept the platform's token", async () => {
+    expect(await refusal(await platform({ certificate: () => denied(401) }))).toEqual({
       status: 409,
       error: 'certificate_check_failed',
-      message: expect.stringContaining('SSL and Certificates: Read'),
+      message:
+        "The certificate for *.previews.example.app could not be checked, because Cloudflare doesn't accept this Void platform's runtime token. A platform administrator has to replace the token.",
     });
   });
 
@@ -914,6 +916,46 @@ describe('refusals before anything changes', () => {
       error: 'zero_trust_not_ready',
       message: expect.stringContaining('void project zero-trust reconcile'),
     });
+  });
+});
+
+describe("a platform that isn't allowed to check certificates", () => {
+  it.each([false, true])('deploys with a warning before the build (worker: %s)', async (worker) => {
+    const fixture = await platform({ worker, certificate: () => denied(403) });
+
+    const inspected = await fixture.send('/deploy/subdomains');
+    expect(inspected.status).toBe(200);
+    expect(await inspected.json()).toEqual({
+      hostname: NAMES,
+      certificateWarning: CERTIFICATE_WARNING,
+    });
+    await fixture.deploy(true);
+    await expectSettled(fixture, true);
+  });
+
+  it('rolls back with the same warning, only when that opens the names', async () => {
+    const fixture = await platform({ certificate: () => denied(403) });
+    const withNames = await fixture.deploy(true);
+    const without = await fixture.deploy(false);
+    const rollback = async (deploymentId: string) => {
+      const response = await fixture.send('/rollback', { deploymentId });
+      expect(response.status).toBe(200);
+      return response.json();
+    };
+
+    expect(await rollback(withNames)).toEqual({
+      ok: true,
+      deploymentId: withNames,
+      migrationDiff: [],
+      certificateWarning: CERTIFICATE_WARNING,
+    });
+    await expectSettled(fixture, true);
+    expect(await rollback(without)).toEqual({
+      ok: true,
+      deploymentId: without,
+      migrationDiff: [],
+    });
+    await expectSettled(fixture, false);
   });
 });
 

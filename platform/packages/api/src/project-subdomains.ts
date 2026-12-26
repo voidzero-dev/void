@@ -43,13 +43,15 @@ export async function subdomainsDomainLimitMessage(
 /**
  * Check that a project can answer `*.<project>.<domain>` before a deploy with `routing.subdomains`
  * changes anything. The certificate is checked only when the live deployment lacks the setting: an
- * administrator orders it, so it is also their permission to turn the setting on.
+ * administrator orders it, so it is also their permission to turn the setting on. A platform whose
+ * token can't read certificates answers with `certificateWarning` instead of refusing, since
+ * without a certificate the names don't open: dispatch sends plain HTTP to HTTPS.
  */
 export async function inspectProjectSubdomains(
   env: ApiEnv['Bindings'],
   db: Db,
   project: Project,
-): Promise<{ hostname: string } | { refusal: SubdomainRefusal }> {
+): Promise<{ hostname: string; certificateWarning?: string } | { refusal: SubdomainRefusal }> {
   const refuse = (
     code: SubdomainRefusal['code'],
     message: string,
@@ -106,10 +108,18 @@ export async function inspectProjectSubdomains(
     }
   } catch (error) {
     console.error('[subdomains] certificate check failed', { projectId: project.id, error });
-    return error instanceof CloudflareApiError && (error.status === 401 || error.status === 403)
+    const status = error instanceof CloudflareApiError ? error.status : undefined;
+    if (status === 403) {
+      return {
+        hostname,
+        certificateWarning: `This Void platform isn't allowed to check certificates. The project's names open only if a certificate covers ${hostname}. A platform administrator can give the runtime token SSL and Certificates: Read on the zone: ${DOMAINS_GUIDE}#project-subdomains.`,
+      };
+    }
+    // Every Worker deploy fails with a token Cloudflare doesn't accept, so this isn't about one permission.
+    return status === 401
       ? refuse(
           'certificate_check_failed',
-          `This Void platform can't check the certificate for ${hostname}. A platform administrator has to give its runtime token SSL and Certificates: Read on the zone: ${DOMAINS_GUIDE}#project-subdomains.`,
+          `The certificate for ${hostname} could not be checked, because Cloudflare doesn't accept this Void platform's runtime token. A platform administrator has to replace the token.`,
         )
       : refuse(
           'certificate_check_failed',
