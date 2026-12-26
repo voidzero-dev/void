@@ -28,7 +28,7 @@ export type FileOwner = Readonly<{
   /** Whether it answers `GET`, as a file does. */
   answersGet: boolean;
   /** Whether it can have middleware of its own, which then runs before a file at its URL too. */
-  ownMiddleware?: Exclude<OwnMiddleware, 'none'>;
+  ownMiddleware?: Exclude<OwnMiddleware, 'none'> | undefined;
 }>;
 
 /** Every file under `dir`, following links as Vite does when it copies the folder. */

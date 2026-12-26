@@ -18,7 +18,7 @@ export type RouteDefinition = {
   /** Original relative file path */
   filePath: string;
   /** Whether the handler of a `GET` can have middleware of its own, as `defineHandler()` adds it. */
-  ownMiddleware?: Exclude<OwnMiddleware, 'none'>;
+  ownMiddleware?: Exclude<OwnMiddleware, 'none'> | undefined;
   /**
    * The `callers` names the file's `export const allowApps` lists, for every method it exports.
    * Unset when the file has no `allowApps`, so it takes no app calls.
