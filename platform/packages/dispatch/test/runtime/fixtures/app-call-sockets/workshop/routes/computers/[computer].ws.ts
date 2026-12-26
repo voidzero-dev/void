@@ -20,6 +20,9 @@ export default defineRoom({
         setTimeout(resolve, 1500);
       });
     }
+    if (ctx.params.computer.startsWith('stalled')) {
+      await released();
+    }
     if (ctx.params.computer === 'retired' || failsAt(ctx, 'answer')) {
       return new Response('Retired', { status: 410 });
     }

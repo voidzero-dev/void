@@ -8,6 +8,7 @@ type RoomInstance = {
   fetch: (this: RoomInstance, request: Request) => Promise<Response>;
   alarm(): Promise<void>;
   state: {
+    abort(reason: string): void;
     getWebSockets(): Array<RoomSocket>;
     storage: {
       getAlarm(): Promise<number | null>;
@@ -30,6 +31,7 @@ type RoomClass = { prototype: RoomInstance };
 type Attachment = { app?: { project?: string; closeAt?: number } };
 
 let ready = false;
+const now = Date.now.bind(Date);
 
 /** Lets a request read a room's connections, change what is stored with them, or run its alarm. */
 function reachIntoRooms(): void {
@@ -53,6 +55,9 @@ function reachIntoRooms(): void {
         await storage.put('rooms', { ...rooms, elsewhere: { count: Number(taken), at: 0, until } });
       }
       return Response.json(Object.values(rooms ?? {}));
+    }
+    if (url.searchParams.has('restart')) {
+      this.state.abort('restarted');
     }
     const sockets = this.state.getWebSockets();
     const change = url.searchParams.get('change');
@@ -82,6 +87,12 @@ export default defineMiddleware(async (c, next) => {
   if (c.req.path !== '/room-control') {
     return next();
   }
+  const clock = c.req.query('clock');
+  if (clock) {
+    // This many ms ahead, for the Worker and its rooms.
+    Date.now = () => now() + Number(clock);
+    return c.body(null, 204);
+  }
   const held = c.req.query('hold');
   if (held) {
     hold.on = held === 'on';
@@ -93,5 +104,7 @@ export default defineMiddleware(async (c, next) => {
   const id = namespace.idFromName(
     counter ? `__void:app-sockets:${counter}` : `computer=${c.req.query('computer')}`,
   );
-  return namespace.get(id).fetch(`https://room.test/${new URL(c.req.url).search}`);
+  const answer = namespace.get(id).fetch(`https://room.test/${new URL(c.req.url).search}`);
+  // A room that restarts can't answer.
+  return c.req.query('restart') === undefined ? answer : answer.catch(() => c.body(null, 204));
 });

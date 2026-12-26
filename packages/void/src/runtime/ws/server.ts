@@ -117,6 +117,8 @@ type ConnectedApp = CallingApp & { closeAt: number };
  * again. A suspended or deleted caller keeps one no longer. They don't all close at once.
  */
 const APP_SOCKET_LIFETIME_MS = 60 * 60_000;
+/** How long one keeps its place in `onBeforeConnect`. Its caller gives up long before. */
+const APP_SOCKET_OPENING_MS = 60_000;
 /** The open connections one app may hold to one route, as for `void/live`. */
 const MAX_APP_SOCKETS = 1000;
 /** Names the instance of a room's own class that counts one app's connections to all of them. */
@@ -469,8 +471,8 @@ export function createWebSocketDurableObject(
     implements WebSocketDurableObjectInstance
   {
     readonly state: DurableObjectState;
-    /** Connections from apps that have a place but aren't accepted yet. */
-    readonly #opening = new Set<StoredConnection>();
+    /** Connections from apps that have a place but aren't accepted yet, and when each loses it. */
+    readonly #opening = new Map<StoredConnection, number>();
     /** Numbers what this room tells the counter, across restarts too. */
     #countedAt = 0;
     /** The room's own alarm, which its app can't reach. */
@@ -481,8 +483,12 @@ export function createWebSocketDurableObject(
     static {
       if (route.apps) {
         // No other room gets one, so the runtime keeps refusing the alarms their apps set.
-        this.prototype.alarm = function () {
-          return this.#closeAppSocketsOnTime();
+        this.prototype.alarm = async function () {
+          await this.#closeAppSocketsOnTime();
+          // A room that restarted no longer knows which ones were opening.
+          for (const project of new Set(Object.values(route.apps ?? {}))) {
+            await this.#countAppSockets(project).catch(() => {});
+          }
         };
         // The only event for a connection whose message was too large.
         this.prototype.webSocketError = function (webSocket) {
@@ -524,8 +530,8 @@ export function createWebSocketDurableObject(
 
     /**
      * Closes the connections this code wouldn't take, or whose time is up, and frees their places.
-     * Returns when the next one's is. With `allowApps`, that includes people from before the file
-     * had it.
+     * One that takes too long to open loses its place too. Returns when the next one's time is up. With
+     * `allowApps`, that includes people from before the file had it.
      */
     #closeEndedAppSockets() {
       let next = Number.POSITIVE_INFINITY;
@@ -547,6 +553,13 @@ export function createWebSocketDurableObject(
           socket.close(1008, 'not allowed');
         }
         if (app) {
+          projects.add(app.project);
+        }
+      }
+      for (const [{ app }, until] of this.#opening) {
+        if (until > Date.now()) {
+          next = Math.min(next, until);
+        } else if (app) {
           projects.add(app.project);
         }
       }
@@ -594,7 +607,12 @@ export function createWebSocketDurableObject(
         .getWebSockets(APP_SOCKET_TAG)
         .filter((socket) => socket.readyState === 1)
         .map(getStoredConnection);
-      const count = [...open, ...this.#opening].filter(
+      for (const [stored, until] of this.#opening) {
+        if (until <= Date.now()) {
+          this.#opening.delete(stored);
+        }
+      }
+      const count = [...open, ...this.#opening.keys()].filter(
         ({ app }) => app?.project === project,
       ).length;
       this.#countedAt = Math.max(Date.now(), this.#countedAt + 1);
@@ -765,6 +783,12 @@ export function createWebSocketDurableObject(
       if (decision instanceof Response) {
         return decision;
       }
+      if (stored.app && !this.#opening.has(stored)) {
+        return new Response('onBeforeConnect took over a minute.', {
+          status: 503,
+          headers: { 'Retry-After': '60' },
+        });
+      }
 
       this.state.acceptWebSocket(server, stored.app ? [APP_SOCKET_TAG] : []);
       // From here it counts as an open one.
@@ -794,7 +818,7 @@ export function createWebSocketDurableObject(
       request: Request,
       stored: StoredConnection,
     ): Promise<Response> {
-      this.#opening.add(stored);
+      this.#opening.set(stored, Date.now() + APP_SOCKET_OPENING_MS);
       let opened = false;
       try {
         if (!(await this.#countAppSockets(project))) {
@@ -803,6 +827,7 @@ export function createWebSocketDurableObject(
             headers: { 'Retry-After': '60' },
           });
         }
+        await this.#closeAppSocketsOnTime();
         const response = await this.#connect(request, stored);
         opened = response.status === 101;
         return response;

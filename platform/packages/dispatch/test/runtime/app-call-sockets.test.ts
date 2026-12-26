@@ -852,6 +852,43 @@ describe('a connection that ends', () => {
     await leavesNothing('broken');
   });
 
+  it('gives up its place after a minute in onBeforeConnect, and is refused when that ends', async () => {
+    await control('hold=on');
+    const opening = connect('stalled');
+    try {
+      await expect.poll(placesTaken).toBe(1);
+      await expect
+        .poll(async () => ((await room('stalled')).alarm ?? Infinity) - Date.now())
+        .toBeLessThanOrEqual(60_000);
+      await control('clock=61000');
+      await room('stalled', { alarm: '' });
+      await expect.poll(placesTaken).toBe(0);
+    } finally {
+      await control('hold=off');
+      await control('clock=0');
+    }
+    const { response } = await opening;
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe('60');
+    expect((await hookRuns()).map(({ hook }) => hook)).toEqual(['onBeforeConnect']);
+    await leavesNothing('stalled');
+  });
+
+  it('gives up its place when the room restarted while it was opening', async () => {
+    await control('hold=on');
+    try {
+      const { response } = await tryPath('/computers/stalled-again', '&timeout=300');
+      expect(await response.json()).toEqual({ appCallError: 'timeout' });
+      expect(await placesTaken()).toBe(1);
+      await control('computer=stalled-again&restart=');
+      // What its timer does.
+      await room('stalled-again', { alarm: '' });
+      await leavesNothing('stalled-again');
+    } finally {
+      await control('hold=off');
+    }
+  });
+
   it('leaves nothing when its message is over 32 MiB', async () => {
     const { send } = await connectOverTcp('too-big');
     await expect.poll(placesTaken).toBe(1);
