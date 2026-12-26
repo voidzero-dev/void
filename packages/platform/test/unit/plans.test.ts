@@ -53,6 +53,9 @@ describe('installation plan contract', () => {
       maxProjects: 0,
       resourcesPerProject: 0,
     });
+    expect(new Set(catalog.plans.map((plan) => plan.sandboxMaxInstanceType))).toEqual(
+      new Set(['standard-4']),
+    );
     expect(catalog.plans.map((plan) => plan.buildInstanceType)).toEqual([
       BUILD_INSTANCE_FREE,
       ...Array(5).fill(BUILD_INSTANCE_LARGE),

@@ -79,6 +79,8 @@ export type DeployedApp = {
     init?: { method?: string; headers?: Record<string, string>; body?: string },
   ) => Promise<Response>;
   sent: SentDeployment;
+  /** The same app on a name one level below its own. */
+  below: Pick<DeployedApp, 'origin' | 'ask'>;
   stop: () => Promise<void>;
 };
 
@@ -170,7 +172,12 @@ export async function startDeployedApp(root: string): Promise<DeployedApp> {
     resolveAssetFilePolicies(assets, manifest),
   );
   const isStatic = manifest.type === 'static' || manifest.type === 'spa';
-  const common = { projectId: PROJECT, userId: 'user_1', deploymentId: DEPLOYMENT, manifest };
+  const common = {
+    projectId: PROJECT,
+    userId: 'user_1',
+    deploymentId: DEPLOYMENT,
+    manifest: { ...manifest, subdomains: true },
+  };
   await Promise.all([
     ...assetIndexKvEntries(DEPLOYMENT, index).map(async ([key, value]) => routing.put(key, value)),
     routing.put(
@@ -186,11 +193,14 @@ export async function startDeployedApp(root: string): Promise<DeployedApp> {
           }),
     ),
   ]);
-  const origin = `https://${SLUG}.void.app`;
-  return {
+  const at = (origin: string): Pick<DeployedApp, 'origin' | 'ask'> => ({
     origin,
     ask: async (path, init) =>
       platform.dispatchFetch(origin + path, { redirect: 'manual', ...init }),
+  });
+  return {
+    ...at(`https://${SLUG}.void.app`),
+    below: at(`https://red.${SLUG}.void.app`),
     sent,
     stop: async () => platform.dispose(),
   };

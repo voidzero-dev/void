@@ -16,6 +16,7 @@ import {
   notFoundPage,
   prerendered,
   singlePage,
+  sockets,
   trailingSlash,
   withPages,
   writeFileRoutingApp,
@@ -32,6 +33,7 @@ describe.each([
   ['an app with a not-found page', withPages],
   ['an app with 404 pages', notFoundPage],
   ['middleware that leaves out paths', excluded],
+  ['files at the URL of a WebSocket route', sockets],
   ['pages that the build renders', prerendered],
   ['many files behind a check', manyChecked],
   ['many header rules', manyRules],
@@ -49,6 +51,28 @@ describe.each([
   });
 
   checkFileRouting(cases, () => deployed, 'production');
+
+  describe("on a name below the project's own", () => {
+    checkFileRouting(cases, () => deployed.below, 'production');
+
+    it('gives a strict policy to an answer of the platform, and none to a file', async () => {
+      const policies = await Promise.all(
+        [
+          '/assets/gone.js',
+          ...cases
+            .filter(({ body }) => body === 'file robots')
+            .slice(0, 1)
+            .map(({ path }) => path),
+        ].map(async (path) => {
+          const response = await deployed.below.ask(path);
+          await response.text();
+          return response.headers.get('Content-Security-Policy');
+        }),
+      );
+      expect(policies[0]).toContain('sandbox');
+      expect(policies[1] ?? null).toBeNull();
+    });
+  });
 
   it('keeps the files of the build for a year unless a rule says otherwise', async () => {
     const files = await readdir(join(fixture.root, 'dist/client/assets')).catch(() => []);

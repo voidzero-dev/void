@@ -1,4 +1,5 @@
 import type { Files } from '@cloudflare/sandbox';
+import { withoutUnsetOptions } from '../../shared/unset-options.ts';
 import { getRawRuntimeEnv } from '../env/raw.ts';
 import { requireRuntimeBinding } from '../env/runtime.ts';
 import { UsageLimit } from '../limits/index.ts';
@@ -14,6 +15,7 @@ import {
 } from './container.ts';
 import type {
   SandboxCapability,
+  SandboxInstanceType,
   SandboxOptions,
   SandboxExecOptions,
   SandboxProcessWire,
@@ -24,7 +26,13 @@ import { SANDBOX_DEV_UNAVAILABLE_BINDING } from './dev.ts';
 
 // oxlint-disable-next-line import/export -- The resolver misses the sandbox package's conditional exports.
 export * from '@cloudflare/sandbox';
-export type { SandboxOptions, SandboxExecOptions, SandboxSnapshot, SandboxSnapshotOptions };
+export type {
+  SandboxInstanceType,
+  SandboxOptions,
+  SandboxExecOptions,
+  SandboxSnapshot,
+  SandboxSnapshotOptions,
+};
 export const DEFAULT_SANDBOX_ID = 'default';
 export const DEFAULT_SANDBOX_BINDING = 'SANDBOX';
 export const SANDBOX_SERVICE_BINDING = '__VOID_SANDBOX';
@@ -58,7 +66,7 @@ export type SandboxClient = {
   /** Snapshots the container's filesystem. Starts the container if it isn't running. */
   snapshot(options?: SandboxSnapshotOptions): Promise<SandboxSnapshot>;
 };
-type SandboxLimitReason = 'concurrency' | 'runtime_budget' | 'snapshots';
+type SandboxLimitReason = 'concurrency' | 'runtime_budget' | 'snapshots' | 'instance_type';
 
 export class SandboxLimitError extends UsageLimit {
   override readonly name = 'SandboxLimitError';
@@ -87,6 +95,19 @@ function rethrowSandboxError(error: unknown): never {
   if (/Unsupported Sandbox (operation|option): snapshot/.test(message)) {
     throw new SandboxUnavailableError(SNAPSHOTS_UNSUPPORTED);
   }
+  if (/Unsupported Sandbox option: instanceType/.test(message)) {
+    throw new SandboxUnavailableError(
+      "This Void platform doesn't support a size for each Sandbox. Upgrade it and redeploy.",
+    );
+  }
+  const sizeLimit = /VOID_SANDBOX_unavailable: instance_type: (.+)/.exec(message);
+  if (sizeLimit) {
+    throw new SandboxLimitError('instance_type', sizeLimit[1]);
+  }
+  const refusal = /VOID_SANDBOX_unavailable: refused: (.+)/.exec(message);
+  if (refusal) {
+    throw new SandboxUnavailableError(refusal[1]);
+  }
   for (const reason of ['concurrency', 'runtime_budget', 'snapshots'] as const) {
     if (message.includes(`VOID_SANDBOX_${reason}`)) {
       throw new SandboxLimitError(reason);
@@ -94,7 +115,7 @@ function rethrowSandboxError(error: unknown): never {
   }
   if (message.includes('VOID_SANDBOX_snapshot_unavailable')) {
     throw new SandboxUnavailableError(
-      "This Sandbox snapshot can't be restored here. It may have been deleted or expired, belong to another project, or come from a different image.",
+      "This Sandbox snapshot can't be restored here. It may have been deleted or expired, belong to another project, come from a different image, or need a larger disk.",
     );
   }
   if (message.includes('VOID_SANDBOX_unavailable: internet_disabled')) {
@@ -271,11 +292,13 @@ export async function getSandbox(
   id: string = DEFAULT_SANDBOX_ID,
   options: VoidSandboxOptions = {},
 ): Promise<SandboxClient> {
-  const { binding = sandboxBindingName, normalizeId = true, ...sandboxOptions } = options;
+  const { binding = sandboxBindingName, normalizeId = true, ...rest } = options;
   if (typeof normalizeId !== 'boolean') {
     throw new TypeError('Sandbox normalizeId must be a boolean.');
   }
-  validateSandboxOptions(sandboxOptions);
+  validateSandboxOptions(rest);
+  // An older controller refuses an option it doesn't know even when it's `undefined`.
+  const sandboxOptions = withoutUnsetOptions(rest);
   if (!isSandboxId(id)) {
     throw new TypeError(INVALID_SANDBOX_ID_MESSAGE);
   }

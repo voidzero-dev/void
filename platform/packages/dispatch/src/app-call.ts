@@ -9,6 +9,7 @@ import {
   appCallErrorResponse,
   decodePersonGrant,
   encodePersonGrant,
+  isWebSocketUpgrade,
   matchAppCallRoute,
   PERSON_GRANT_TTL_SECONDS,
   readAppCallDepth,
@@ -206,8 +207,11 @@ export async function deliverAppCall(
   if (isReservedWorkerPath(pathname)) {
     return refuse('refused', 'reserved_path');
   }
+  // Only a WebSocket route's own `allowApps` lets an app open one. A deployment from before
+  // WebSocket calls lists none, so it refuses them all.
+  const socket = isWebSocketUpgrade(request);
   const route = matchAppCallRoute(
-    routing.appCallRoutes ?? [],
+    (socket ? routing.appCallSocketRoutes : routing.appCallRoutes) ?? [],
     { method: delivered.method, pathname },
     app,
   );
@@ -219,12 +223,13 @@ export async function deliverAppCall(
   if (person === undefined) {
     return refuse('refused', 'invalid_grant', route);
   }
+  if (socket && person) {
+    // The connection would act for them long after their visit.
+    return refuse('refused', 'person_on_socket', route, person);
+  }
   const depth = readAppCallDepth(request.headers) + 1;
   if (depth > APP_CALL_DEPTH_LIMIT) {
     return refuse('refused', 'depth', route, person);
-  }
-  if (request.headers.get('upgrade')?.toLowerCase() === 'websocket') {
-    return refuse('refused', 'upgrade', route, person);
   }
   setAppCallHeaders(delivered.headers, { target: routing.projectId, app, depth, person });
 

@@ -43,7 +43,11 @@ import type {
 } from '../types.ts';
 import { collectWorkerModules } from '../worker-modules.ts';
 import { pinnedWorkflowDeployments } from '../workflow-retention.ts';
-import { resolveProjectZeroTrustRouting } from '../zero-trust/routing.ts';
+import {
+  checkpointProjectSubdomains,
+  repairProjectSubdomains,
+  switchProjectProtection,
+} from '../zero-trust/project.ts';
 import { assertDeploymentCanProceed } from './guards.ts';
 import type { PreviousDeployManifest } from './persisted-manifest.ts';
 import {
@@ -173,6 +177,7 @@ export async function publishStaticDeployment(input: {
     input.cutoverProtected = true;
     input.currentStatus = 'cutover';
   }
+  await checkpointProjectSubdomains(context.env, context.get('db'), projectId, manifest);
   const dispatchWorkerName = context.env.DISPATCH_WORKER_NAME ?? 'void-dispatch';
   const projectResources = await getProjectResources(context.get('db'), projectId);
   await withProjectCutoverFence(deployment.id, async () => {
@@ -200,7 +205,12 @@ export async function publishStaticDeployment(input: {
     const existingEntry = existingRouting
       ? (JSON.parse(existingRouting) as { suspended?: string })
       : null;
-    const zeroTrust = await resolveProjectZeroTrustRouting(txDb, projectId);
+    const { zeroTrust, afterRouting } = await switchProjectProtection(
+      context.env,
+      txDb,
+      projectId,
+      manifest,
+    );
     const routingJson = buildStaticRoutingJson({
       privatePreview: Boolean(project.preview_client_id),
       projectId,
@@ -237,6 +247,7 @@ export async function publishStaticDeployment(input: {
         await putTrackedRouting(domainKey, routingJson);
       }
     }
+    await afterRouting();
 
     input.currentStep = 'cron_setup';
     markPhase('cron_sync');
@@ -259,6 +270,7 @@ export async function publishStaticDeployment(input: {
     cutoverOwnerId,
     deployBuild,
     projectType: type,
+    manifest,
     env: context.env,
   });
   input.cutoverCommitted = true;
@@ -360,6 +372,7 @@ export async function publishStaticDeployment(input: {
     workers: 0,
   });
   await finishSecurityScanEnqueue(context.env, context.get('db'), securityScan);
+  await repairProjectSubdomains(context.env, context.get('db'), projectId);
   await recheckPublicRequestBestEffort(context.env, context.get('db'), project.id, 'a deploy');
   await finishOrphanSweep();
 }

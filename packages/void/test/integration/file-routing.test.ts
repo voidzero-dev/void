@@ -25,6 +25,7 @@ import {
   REVALIDATE,
   signedIn,
   singlePage,
+  sockets,
   trailingSlash,
   withPages,
   writeFileRoutingApp,
@@ -317,6 +318,17 @@ describe.each(['cloudflare', 'node'] as const)('pages that the build renders on 
       expect(assetManifest['/notes.txt'].fingerprinted).toBe(false);
     },
   );
+});
+
+describe('files at the URL of a WebSocket route on cloudflare', () => {
+  const { servers } = serveApp('cloudflare', sockets.app);
+  checkCases(servers, sockets.cases);
+
+  it.each(['production', 'dev'] as const)('opens a WebSocket there in %s', async (mode) => {
+    const socket = new WebSocket(`${servers.get(mode)!.replace('http', 'ws')}/rooms/notes.txt`);
+    await once(socket, 'open');
+    socket.close();
+  });
 });
 
 describe('alwaysUseHttps on cloudflare', () => {

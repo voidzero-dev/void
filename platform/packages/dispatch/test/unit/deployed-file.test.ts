@@ -194,6 +194,23 @@ describe('a deployment that stores what its files are sent with', () => {
     expect(await (await get('/robots.txt')).text()).toBe('robots');
   });
 
+  it("uses no shared cache on a name below the project's own", async () => {
+    const { env, store, id } = createApp({ subdomains: true });
+    const previous = deploy(store, { '/assets/old-9z.js': 'old' });
+    store.r2.set(
+      `recent-deployments/${PROJECT}.json`,
+      JSON.stringify({ deployments: [id, previous] }),
+    );
+    for (const path of ['/robots.txt', '/assets/app-1a2b.js', '/assets/old-9z.js']) {
+      const ctx = createMockExecutionContext();
+      const response = await app.fetch(new Request(`https://red.app.void.app${path}`), env, ctx);
+      expect(response.status, path).toBe(200);
+      await response.text();
+      await waitForBackgroundTasks(ctx);
+    }
+    expect(edgeCache.size).toBe(0);
+  });
+
   it('goes by the index, also for a deployment that names no folder', async () => {
     const { get, worker } = createApp(
       { hashedAssetsPrefix: undefined },

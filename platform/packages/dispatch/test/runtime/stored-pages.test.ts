@@ -29,6 +29,18 @@ describe('stored pages on a platform', () => {
 
   checkStoredPages(() => deployed);
 
+  it("stores nothing on a name below the project's own, where middleware runs too", async () => {
+    for (const name of ['ada', 'bob']) {
+      const response = await deployed.below.ask('/named/below', { headers: { 'X-Name': name } });
+      expect(await response.text()).toContain('render');
+      expect(response.headers.get('X-ISR-Cache')).toBeNull();
+      expect(response.headers.get('X-Before')).toBe(name);
+    }
+    const own = await deployed.ask('/named/below', { headers: { 'X-Name': 'ada' } });
+    await own.text();
+    expect(own.headers.get('X-ISR-Cache')).toBe('MISS');
+  });
+
   it('says at the deploy that middleware runs for stored pages', () => {
     const output = stripVTControlCharacters(deployed.sent.output).replaceAll(/\s+/g, ' ');
     expect(output).toContain('also run for 8 stored pages, and each one starts the app.');

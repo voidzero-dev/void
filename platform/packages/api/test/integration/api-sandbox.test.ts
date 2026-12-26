@@ -1,3 +1,4 @@
+import { createDefaultPlanCatalog } from '@void/platform/plans';
 import { eq, and, sql } from 'drizzle-orm';
 import {
   afterAll,
@@ -12,6 +13,7 @@ import {
 import { settleExpiredDeployment } from '../../src/deployment-recovery.ts';
 import type { ApiEnv } from '../../src/env.ts';
 import app from '../../src/index.ts';
+import { writePlanCatalog } from '../../src/plans.ts';
 import {
   retrySandboxControllerCleanup,
   sandboxControllerWorkerName,
@@ -63,7 +65,7 @@ const SANDBOX_IMAGE_V1 =
 function buildSandboxManifest(overrides?: {
   image?: string;
   containerName?: string;
-  instanceType?: string;
+  instanceType?: unknown;
 }): Record<string, unknown> {
   return {
     version: 3,
@@ -1080,6 +1082,130 @@ describe('per-deploy sandbox integration', () => {
     expect(getDoneEvent(await readAllEvents(res))).toBeDefined();
   });
 
+  it('uploads a size in numbers to the controller, whatever order they are in', async () => {
+    const user = await createTestUser(env.db, 'sb-own-size', 'github', undefined, 'pro');
+    const project = await createTestProject(env.db, user.id, 'sb-own-size');
+    const cf = mockCfApi();
+    const uploads = () =>
+      cf.mock.calls.filter(
+        ([url, init]) =>
+          init?.method === 'PUT' &&
+          /\/workers\/scripts\/[^/]+$/.test(String(url)) &&
+          init.body instanceof FormData,
+      );
+    for (const instanceType of [
+      { vcpu: 1, memoryMib: 8192, diskMb: 10_000 },
+      { diskMb: 10_000, memoryMib: 8192, vcpu: 1 },
+    ]) {
+      const res = await deploy(project.id, user.jwt, buildSandboxManifest({ instanceType }));
+      expect(res.status).toBe(200);
+      expect(getDoneEvent(await readAllEvents(res))).toBeDefined();
+    }
+    const metadata = await Promise.all(
+      uploads().map(async ([, init]) => {
+        const part = (init!.body as FormData).get('metadata');
+        return JSON.parse(await (part as Blob).text()) as {
+          bindings: Array<{ name: string; text?: string }>;
+        };
+      }),
+    );
+    const sizes = new Set(
+      metadata.flatMap(({ bindings }) =>
+        bindings.filter(({ name }) => name === '__VOID_SANDBOX_INSTANCE').map(({ text }) => text),
+      ),
+    );
+    expect(sizes).toEqual(new Set(['{"vcpu":1,"memoryMib":8192,"diskMb":10000}']));
+  });
+
+  it('refuses a size over the plan before provisioning anything', async () => {
+    const user = await createTestUser(env.db, 'sb-over-size', 'github', undefined, 'pro');
+    const project = await createTestProject(env.db, user.id, 'sb-over-size');
+    const catalog = createDefaultPlanCatalog();
+    const limit = async (sandboxMaxInstanceType: 'standard-2' | 'basic') =>
+      writePlanCatalog(
+        env.db,
+        {
+          ...catalog,
+          plans: catalog.plans.map((plan) =>
+            plan.id === 'pro' ? { ...plan, sandboxMaxInstanceType } : plan,
+          ),
+        },
+        {},
+      );
+    await limit('standard-2');
+    const cf = mockCfApi();
+    const refused = await deploy(
+      project.id,
+      user.jwt,
+      buildSandboxManifest({ instanceType: 'standard-4' }),
+    );
+    expect(refused.status).toBe(400);
+    expect(await refused.json()).toMatchObject({
+      error: 'sandbox_size_limit_exceeded',
+      message:
+        'This Sandbox asks for standard-4, and the plan allows up to standard-2. Set a smaller sandbox.instanceType in void.config.ts.',
+    });
+    expect(cf.mock.calls.filter(([, init]) => init?.method && init.method !== 'GET')).toEqual([]);
+    const allowed = await deploy(
+      project.id,
+      user.jwt,
+      buildSandboxManifest({ instanceType: 'standard-2' }),
+    );
+    const { deployment } = getDoneEvent(await readAllEvents(allowed))!;
+
+    // A lowered limit reaches a running Sandbox, also one that started before sizes, whose
+    // lease has none: it runs at the size its deployment saved.
+    await env.db.insert(sandboxDrainCheckpoints).values({
+      singleton: true,
+      admission_protocol: 3,
+      generation: 'test',
+      state: 'complete',
+      phase: 'resources',
+      cursor: { pass: '2' },
+    });
+    const counter = { heartbeat: vi.fn(async () => ({ ok: true })) };
+    const ctx = {
+      props: {
+        projectId: project.id,
+        deploymentId: deployment,
+        userId: user.id,
+        slug: project.slug,
+      },
+    };
+    const control = new SandboxControl(ctx as never, env as never);
+    Object.assign(control, {
+      ctx,
+      env: {
+        ...env,
+        PLATFORM_TRAFFIC_STATE: 'active',
+        SANDBOX_CONCURRENCY_COUNTER: { idFromName: (id: string) => id, get: () => counter },
+      },
+    });
+    expect(await control.heartbeat({ instance: 'instance', generation: 'run' })).toMatchObject({
+      ok: true,
+    });
+    await limit('basic');
+    expect(await control.heartbeat({ instance: 'instance', generation: 'run' })).toEqual({
+      ok: false,
+      reason: 'instance_type',
+      message: 'This Sandbox asks for standard-2, and the plan allows up to basic.',
+    });
+  });
+
+  it.each(['huge', { vcpu: 1, memoryMib: 1024 }, { vcpu: 0, memoryMib: 1024, diskMb: 4000 }])(
+    'refuses the size %j',
+    async (instanceType) => {
+      const user = await createTestUser(env.db, 'sb-bad-size', 'github', undefined, 'pro');
+      const project = await createTestProject(env.db, user.id, 'sb-bad-size');
+      mockCfApi();
+      const res = await deploy(project.id, user.jwt, buildSandboxManifest({ instanceType }));
+      expect(res.status).toBe(400);
+      expect(await res.json()).toMatchObject({
+        message: expect.stringContaining('sandbox.instanceType must be lite, basic'),
+      });
+    },
+  );
+
   it('rejects manifest.sandbox for static/spa deployments at validation time', async () => {
     const user = await createTestUser(env.db, 'sb-p6-static-user', 'github', undefined, 'pro');
     const project = await createTestProject(env.db, user.id, 'sb-p6-static');
@@ -1181,7 +1307,7 @@ describe('project Sandbox controller', () => {
           SANDBOX_CONCURRENCY_COUNTER: { idFromName: (id: string) => id, get: () => counter },
         },
       });
-      return control.reserve('instance', 'run');
+      return control.reserve({ instance: 'instance', generation: 'run' });
     };
 
     // Two deployments from before per-project controllers, each with its own.

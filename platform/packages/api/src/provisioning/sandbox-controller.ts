@@ -1,4 +1,5 @@
 import { CLOUDFLARE_API_BASE_URL } from '@void/deploy-cloudflare/api';
+import { DEFAULT_SANDBOX_INSTANCE_TYPE, sandboxInstanceTypeText } from '@void/deploy-core';
 import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { deleteDispatchScript } from '../cf-api.ts';
 import { platformCloudflareApi } from '../cloudflare-client.ts';
@@ -8,7 +9,7 @@ import type { ApiEnv } from '../env.ts';
 import { getProjectDeploymentWorkerName } from '../naming.ts';
 import type { SandboxConcurrencyCounter } from '../sandbox-concurrency-counter.ts';
 import { getSandboxControllerSource } from '../sandbox-controller-source.ts';
-import { deployments, projects } from '../schema.ts';
+import { deployments, projectCleanupJobs, projects } from '../schema.ts';
 import type { DeployManifest } from '../types.ts';
 import {
   CF_API_BASE,
@@ -645,7 +646,12 @@ async function expectedControllerText(
     ),
     (byte) => byte.toString(16).padStart(2, '0'),
   ).join('');
-  return controllerTextBindings(identity, digest, sandbox.image, sandbox.instanceType ?? 'lite');
+  return controllerTextBindings(
+    identity,
+    digest,
+    sandbox.image,
+    sandboxInstanceTypeText(sandbox.instanceType ?? DEFAULT_SANDBOX_INSTANCE_TYPE),
+  );
 }
 
 /** Whether the controller already runs this source, image, instance type and identity. */
@@ -1084,6 +1090,9 @@ export async function retrySandboxControllerCleanup(
           OR (${deployments.manifest}::jsonb #>> '{sandbox,runtime,controller}' <> ${deployments.id}
             AND ${deployments.manifest}::jsonb #>> '{sandbox,runtime,cleanupComplete}' = 'false'))`,
         sql`${projects.sandbox_controller_deployment_id} IS DISTINCT FROM ${deployments.id}`,
+        // A deployment retired between deploys may still be serving. Its own job removes it.
+        sql`NOT EXISTS (SELECT 1 FROM ${projectCleanupJobs}
+          WHERE ${projectCleanupJobs.target} = 'retired-deployment:' || ${deployments.project_id} || ':' || ${deployments.id})`,
         sql`${deployments.manifest}::jsonb #>> '{sandbox,runtime,protocol}' IN ('1', '2')`,
         sql`COALESCE(${deployments.manifest}::jsonb #>> '{sandbox,runtime,cleanupComplete}', 'false') <> 'true'`,
       ),

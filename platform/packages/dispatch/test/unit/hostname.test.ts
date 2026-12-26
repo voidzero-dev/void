@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vite-plus/test';
-import { extractSlug } from '../../src/hostname.ts';
+import { extractSlug, extractSubdomainSlug } from '../../src/hostname.ts';
 
 describe('extractSlug', () => {
   it('extracts slug from valid hostname', () => {
@@ -70,5 +70,26 @@ describe('extractSlug', () => {
     it('rejects nested subdomains on staging', () => {
       expect(extractSlug('foo.bar.staging.void.app', 'staging.void.app')).toBeNull();
     });
+  });
+});
+
+describe('extractSubdomainSlug', () => {
+  it.each([
+    ['x7k2.my-app.void.app', 'my-app'],
+    ['xn--bcher-kva.my-app.void.app', 'my-app'],
+    ['api.my-app.void.app', 'my-app'],
+    ['my-app.void.app', null],
+    ['void.app', null],
+    ['a.b.my-app.void.app', null],
+    ['.my-app.void.app', null],
+    ['x..void.app', null],
+    ['x.my-app.void.app.', null],
+    ['-x.my-app.void.app', null],
+    ['x_y.my-app.void.app', null],
+    ['x.-my-app.void.app', null],
+    ['x.my-app.example.com', null],
+    ['', null],
+  ])('reads %s as %s', (hostname, slug) => {
+    expect(extractSubdomainSlug(hostname)).toBe(slug);
   });
 });

@@ -348,6 +348,7 @@ export default extendConfig(
                   { text: 'Edge Prerendering', link: '/guide/edge/prerendering' },
                   { text: 'Custom Headers', link: '/guide/edge/headers' },
                   { text: 'Redirects', link: '/guide/edge/redirects' },
+                  { text: 'Subdomains', link: '/guide/edge/subdomains' },
                   { text: 'Rewrites', link: '/guide/edge/rewrites' },
                 ],
               },
@@ -392,8 +393,10 @@ export default extendConfig(
               { text: 'Authentication', link: '/guide/auth' },
               { text: 'AI', link: '/guide/ai' },
               { text: 'AI Search', link: '/guide/ai-search' },
+              { text: 'Vectorize', link: '/guide/vectorize' },
               { text: 'Rate Limiting', link: '/guide/rate-limiting' },
               { text: 'Analytics Engine', link: '/guide/analytics-engine' },
+              { text: 'Pipelines', link: '/guide/pipelines' },
               {
                 text: 'Email',
                 link: '/guide/email',

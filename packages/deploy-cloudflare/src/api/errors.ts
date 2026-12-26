@@ -71,7 +71,12 @@ export class CloudflareApiError extends Error {
 
   /** The addressed resource does not exist. */
   isNotFound(): boolean {
-    return this.status === 404 || this.codes.some((code) => NOT_FOUND_CODES.has(code));
+    // 410 is Vectorize's answer for an index that was deleted.
+    return (
+      this.status === 404 ||
+      this.status === 410 ||
+      this.codes.some((code) => NOT_FOUND_CODES.has(code))
+    );
   }
 }
 

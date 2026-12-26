@@ -184,6 +184,18 @@ function findRoutedFiles(
   );
 }
 
+/** The files at the URL of a WebSocket route. The app has to see a request there to open one. */
+export function findSocketFiles(
+  files: ReadonlyArray<Pick<AppFile, 'path'>>,
+  webSockets: ReadonlyArray<Pick<FileOwner, 'pattern'>>,
+  htmlHandling?: AssetConfig['html_handling'],
+): Array<string> {
+  return files.flatMap(({ path }) => {
+    const url = decodeFilePath(answeredPath(path, htmlHandling));
+    return webSockets.some(({ pattern }) => matchSegmentPattern(pattern, url)) ? [path] : [];
+  });
+}
+
 /** The routes and pages that match a file's URLs and can have middleware of their own. */
 function findFileOwners(
   path: string,

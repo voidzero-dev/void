@@ -32,7 +32,7 @@ const control = {
   started: async () => ({ ok: true }),
   heartbeat: async () => ({ ok: true }),
   stopped: async () => {},
-  reserveSnapshot: async (snapshotImage, replaces) => {
+  reserveSnapshot: async ({ image: snapshotImage, replaces }) => {
     platform.replaced.push(['reserve', replaces ?? null]);
     // Like the platform, the snapshot being replaced doesn't count.
     const counted = [...platform.snapshots.keys()].filter((id) => id !== replaces).length;
@@ -41,14 +41,12 @@ const control = {
       : { ok: true, reservation: snapshotImage };
   },
   // Like the platform, a repeated commit returns the first one's outcome.
-  commitSnapshot: async (reservation, snapshot, replaces) => {
+  commitSnapshot: async ({ reservation, snapshot, replaces }) => {
     platform.replaced.push(['commit', replaces ?? null]);
     platform.commits.push(snapshot?.id ?? null);
     // Over the storage limit, the platform refuses the snapshot and deletes it.
     if (snapshot && !platform.overLimit) {
       platform.snapshots.set(snapshot.id, reservation);
-      // The platform marks the snapshot this one replaces for deletion.
-      if (replaces) platform.snapshots.delete(replaces);
     }
     // As when the reply is lost after the platform recorded the commit.
     if (platform.dropReply) {
@@ -106,6 +104,7 @@ export class SandboxService extends Service {
   failNext(id) { return this.stub(id).failNext(); }
   slowNext(id) { return this.stub(id).slowNext(); }
   idle(id) { return this.stub(id).idle(); }
+  stop(id) { return this.stub(id).destroy(); }
   platform() { return { ...platform, snapshots: [...platform.snapshots.keys()] }; }
   full(value) { platform.full = value; }
   overLimit(value) { platform.overLimit = value; }
@@ -169,6 +168,24 @@ export default { async fetch(request, env) {
       await new Promise((resolve) => setTimeout(resolve, 50));
       const sandbox = await getSandbox(id, { inactivityTimeoutMs: 1, snapshotOnIdle: true });
       await sandbox.destroy();
+      await idle;
+      return Response.json(null);
+    }
+    // The app uses the sandbox while it saves, so it goes on running.
+    if (route === 'use-during-idle') {
+      await service.slowNext(id);
+      const idle = service.idle(id);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      const sandbox = await getSandbox(id, { inactivityTimeoutMs: 1, snapshotOnIdle: true });
+      await sandbox.run(['true']);
+      return Response.json(await idle);
+    }
+    // As when the platform ends the run, which keeps the files.
+    if (route === 'stop-during-idle') {
+      await service.slowNext(id);
+      const idle = service.idle(id);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      await service.stop(id);
       await idle;
       return Response.json(null);
     }
@@ -357,6 +374,46 @@ export default { async fetch(request, env) {
     const { deleted } = (await call('/platform')) as { deleted: Array<string> };
     expect(deleted).toContain(idle);
     expect(await call('/idle-run/wiped')).toEqual({ starts: [null, null], running: true });
+  });
+
+  it("saves one sandbox at the project's limit while another goes on after its save", async () => {
+    for (const id of ['limit-a', 'limit-b']) {
+      await call(`/idle-run/${id}`);
+      await call(`/idle/${id}`);
+      await call(`/idle-run/${id}`);
+    }
+    const { snapshots } = (await call('/platform')) as { snapshots: Array<string> };
+    await call(`/limit/x/${snapshots.length}`);
+    try {
+      expect(await call('/use-during-idle/limit-a')).toMatchObject({ running: true });
+      await call('/idle/limit-b');
+      const { taken } = (await call('/platform')) as { taken: number };
+      expect(await call('/idle-run/limit-b')).toEqual({
+        starts: [null, expect.any(String), 'snap-' + taken],
+        running: true,
+      });
+      const after = (await call('/platform')) as { snapshots: Array<string> };
+      expect(after.snapshots).toHaveLength(snapshots.length);
+    } finally {
+      await call('/limit/x/Infinity');
+    }
+  });
+
+  it('finishes a save when the sandbox stops, and starts from the new files', async () => {
+    await call('/idle-run/cut-off');
+    await call('/idle/cut-off');
+    const { snapshots } = (await call('/platform')) as { snapshots: Array<string> };
+    const saved = snapshots.at(-1)!;
+    await call('/idle-run/cut-off');
+    expect(await call('/stop-during-idle/cut-off')).toBeNull();
+    const after = (await call('/platform')) as { snapshots: Array<string>; taken: number };
+    const next = 'snap-' + after.taken;
+    expect(after.snapshots).toContain(next);
+    expect(after.snapshots).not.toContain(saved);
+    expect(await call('/idle-run/cut-off')).toEqual({
+      starts: [null, saved, next],
+      running: true,
+    });
   });
 
   it("doesn't bring back files destroyed while an idle snapshot was taken", async () => {

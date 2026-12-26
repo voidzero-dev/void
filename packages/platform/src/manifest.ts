@@ -48,6 +48,10 @@ export type PlatformCapabilities = Readonly<{
   webSearch?: boolean;
   /** Missing means off. Lets projects load code as Workers at run time. */
   dynamicWorkers?: boolean;
+  /** Missing means off. Gives each project Vectorize indexes of its own. */
+  vectorize?: boolean;
+  /** Missing means off. Gives up to 20 projects a pipeline that writes events to their own bucket. */
+  pipelines?: boolean;
 }>;
 
 export type PlatformControlPlane = Readonly<{

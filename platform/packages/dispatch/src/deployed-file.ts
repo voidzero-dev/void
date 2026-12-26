@@ -75,6 +75,8 @@ export type DeployedFileRequest = Readonly<{
    * file's own URL, so that middleware there decides.
    */
   isNamedByRule: boolean;
+  /** Not on a name below the project's own, which anyone can make up. */
+  usesSharedCache: boolean;
   timeoutMs: number;
   /** What the reads for this request's file share. */
   budget: StaticAssetBudget;
@@ -119,7 +121,12 @@ const notFound = (): Response =>
   new Response('Not Found', { status: 404, headers: { 'Cache-Control': 'no-store' } });
 
 /** What the deployment's files say about a path. `isFile` is unknown without an index. */
-export type DeployedFileAnswer = Readonly<{ response?: Response; isFile?: boolean }>;
+export type DeployedFileAnswer = Readonly<{
+  response?: Response;
+  isFile?: boolean;
+  /** Whether the response is one of the app's files, and not the platform's own answer. */
+  sendsFile?: boolean;
+}>;
 
 /**
  * The answer that needs no app: a file, or a missing one where the deploy leaves that to the
@@ -134,13 +141,11 @@ export async function answerWithFile(options: DeployedFileRequest): Promise<Depl
   }
   const { index, match } = found;
   if (match) {
-    const response = readsFile(request)
-      ? await sendMatch(options, match, deploymentId)
-      : new Response(null, { status: 405 });
-    return { isFile: true, response };
+    return readsFile(request)
+      ? { isFile: true, ...(await sendMatch(options, match, deploymentId)) }
+      : { isFile: true, response: new Response(null, { status: 405 }) };
   }
-  const response = await answerMissing(options, index, deploymentId);
-  return { isFile: false, ...(response && { response }) };
+  return { isFile: false, ...(await answerMissing(options, index, deploymentId)) };
 }
 
 function openRoutedIndex(
@@ -203,13 +208,15 @@ async function sendMatch(
   options: DeployedFileRequest,
   match: DeployedFileMatch,
   deploymentId: string,
-): Promise<Response> {
+): Promise<DeployedFileAnswer> {
   if ('asset' in match) {
-    return sendFile(options, { ...match, deploymentId });
+    return { response: await sendFile(options, { ...match, deploymentId }), sendsFile: true };
   }
   const headers = { Location: match.redirect + new URL(options.request.url).search };
   const redirect = new Response(null, { status: 307, headers });
-  return applyHeaderRules(redirect, options.pathname, options.routing.headerRules);
+  return {
+    response: applyHeaderRules(redirect, options.pathname, options.routing.headerRules),
+  };
 }
 
 /** Whether a deployed file is at the path, also one that the app sees first. */
@@ -226,7 +233,7 @@ async function answerMissing(
   options: DeployedFileRequest,
   index: DeploymentAssetIndex,
   deploymentId: string,
-): Promise<Response | null> {
+): Promise<DeployedFileAnswer> {
   const { request, routing, pathname } = options;
   const isStatic = routing.staticDeploymentId !== undefined;
   const isFramework = routing.type === 'framework';
@@ -245,7 +252,7 @@ async function answerMissing(
       : null;
     if (recent) {
       try {
-        return await sendFile(options, recent);
+        return { response: await sendFile(options, recent), sendsFile: true };
       } catch (error) {
         // Storage keeps the files of old deployments only for a while.
         if (!(error instanceof MissingFileBytes)) {
@@ -254,7 +261,9 @@ async function answerMissing(
       }
     }
     // A framework can have a route in the folder, and an older deployment doesn't say if an app does.
-    return isStatic || (index.storesPolicies && !isFramework) ? withRules(notFound()) : null;
+    return isStatic || (index.storesPolicies && !isFramework)
+      ? { response: withRules(notFound()) }
+      : {};
   }
   if (isStatic) {
     const rule = applyRoutingRules(pathname, routing.fallbackRules, new URL(request.url).hostname);
@@ -269,11 +278,11 @@ async function answerMissing(
     }
   }
   if (!isStatic && (notFoundHandling === 'none' || isFramework || !index.storesPolicies)) {
-    return null;
+    return {};
   }
   const page = requestsPage(request) ? await findMissingPathPage(index, routing, pathname) : null;
   if (!page) {
-    return withRules(notFound());
+    return { response: withRules(notFound()) };
   }
   // What the browser has or wants of this URL says nothing about the page's file.
   const asked = new Request(request.url, { method: request.method });
@@ -285,7 +294,7 @@ async function answerMissing(
   const status = notFoundHandling === 'single-page-application' ? 200 : 404;
   // Its own validators would let a browser keep the page for this URL.
   headers.delete('ETag');
-  return withRules(new Response(body, { status, headers }));
+  return { response: withRules(new Response(body, { status, headers })), sendsFile: true };
 }
 
 /** The shell of an SPA, or the `404.html` closest to the path. */
@@ -325,7 +334,7 @@ export async function findRecentFile(options: DeployedFileRequest): Promise<Depl
   const key = new Request(new URL(`/__void/recent/${routing.projectId}/${path}`, request.url));
   try {
     // The name of a file says what is in it, so what was found once stays right.
-    const known = await readEdgeCache(key);
+    const known = options.usesSharedCache ? await readEdgeCache(key) : undefined;
     if (known) {
       return await known.json<DeployedFile>();
     }
@@ -361,7 +370,9 @@ export async function findRecentFile(options: DeployedFileRequest): Promise<Depl
         }
         const recent: DeployedFile = { ...file, from: 'recent' };
         const headers = { 'Cache-Control': FINGERPRINTED_CACHE_CONTROL };
-        ctx.waitUntil(applicationEdgeCache.put(key, Response.json(recent, { headers })));
+        if (options.usesSharedCache) {
+          ctx.waitUntil(applicationEdgeCache.put(key, Response.json(recent, { headers })));
+        }
         return recent;
       }
     }
@@ -505,7 +516,7 @@ async function readBytes(
   const { ctx, request, routing } = options;
   const { asset, path, deploymentId, from } = file;
   const key = new Request(new URL(`/__void/file/${routing.projectId}/${hash}`, request.url));
-  const cached = await readEdgeCache(key);
+  const cached = options.usesSharedCache ? await readEdgeCache(key) : undefined;
   if (cached) {
     return cached;
   }
@@ -515,7 +526,6 @@ async function readBytes(
   if (!bytes) {
     throw new MissingFileBytes(path, asset);
   }
-  const [body, copy] = bytes.body ? bytes.body.tee() : [null, null];
   const stored = new Headers({ 'Cache-Control': FINGERPRINTED_CACHE_CONTROL });
   for (const name of ['Content-Length', 'Content-Type']) {
     const value = bytes.headers.get(name);
@@ -523,6 +533,10 @@ async function readBytes(
       stored.set(name, value);
     }
   }
+  if (!options.usesSharedCache) {
+    return new Response(bytes.body, { headers: stored });
+  }
+  const [body, copy] = bytes.body ? bytes.body.tee() : [null, null];
   ctx.waitUntil(applicationEdgeCache.put(key, new Response(copy, { headers: stored })));
   return new Response(body, { headers: stored });
 }

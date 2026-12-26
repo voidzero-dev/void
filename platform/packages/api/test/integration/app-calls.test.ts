@@ -122,6 +122,8 @@ const appCallRoutes = [
   { pattern: '/api/items/:id', methods: ['GET'], apps: ['dashboard'] },
 ];
 
+const appCallSocketRoutes = [{ pattern: '/computers/:computer', apps: ['dashboard'] }];
+
 describe('project bindings', () => {
   it('uploads only broker handles and rechecks access on retained deployments', async () => {
     const catalog = projectBindingCatalog(
@@ -296,14 +298,16 @@ describe('app-to-app calls on the platform', () => {
       { id: (await createTestProject(env.db, user.id, 'x')).id },
       user.jwt,
       {
-        version: 16,
+        version: 19,
         callers: { dashboard: { project: 'dashboard-prod' } },
         appCallRoutes,
+        appCallSocketRoutes,
       },
     );
 
     expect(result.status, result.body).toBe(200);
     const routing = await env.ROUTING.get<Record<string, unknown>>('x', 'json');
+    expect(routing?.appCallSocketRoutes).toEqual(appCallSocketRoutes);
     expect(routing?.appCallers).toEqual({ [dashboard.id]: 'dashboard' });
     expect(routing?.appCallRoutes).toEqual(appCallRoutes);
     expect(routing?.callsApps).toBeUndefined();

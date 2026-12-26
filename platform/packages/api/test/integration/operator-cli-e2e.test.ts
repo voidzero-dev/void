@@ -16,7 +16,7 @@ import type { ApiEnv } from '../../src/env.ts';
 import { app } from '../../src/index.ts';
 import { readPlanCatalog, writePlanCatalog } from '../../src/plans.ts';
 import { deriveAiUsageTag, deriveProxyToken } from '../../src/proxy-token.ts';
-import { deployments } from '../../src/schema.ts';
+import { deployments, operatorEvents } from '../../src/schema.ts';
 import {
   clearTables,
   createTestProject,
@@ -360,6 +360,36 @@ test('built CLI adds the built-in standard plan to a catalog saved before it exi
   );
   const missing = await run(['config', 'plans', 'set', 'nonexistent', '--yes', '--json']);
   expect(missing.code).toBe(1);
+});
+
+test('built CLI previews, saves, shows and audits a Sandbox size limit', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'void-size-cli-'));
+  onTestFinished(() => rm(directory, { recursive: true, force: true }));
+  const file = join(directory, 'team-plan.json');
+  await writeFile(file, JSON.stringify({ sandboxMaxInstanceType: 'standard-2' }));
+  const set = ['config', 'plans', 'set', 'standard', '--file', file];
+  const saved = async () =>
+    (await readPlanCatalog(env.db)).plans.find((plan) => plan.id === 'standard')
+      ?.sandboxMaxInstanceType;
+
+  const preview = await run([...set, '--plan']);
+  expect(preview.code, preview.stderr).toBe(0);
+  expect(preview.stdout).toContain('Largest Sandbox: standard-4 → standard-2\n');
+  expect(await saved()).toBe('standard-4');
+
+  const applied = await run([...set, '--yes', '--json']);
+  expect(applied.code, applied.stderr).toBe(0);
+  expect(await saved()).toBe('standard-2');
+
+  const shown = await run(['config', 'plans', 'show', 'standard']);
+  expect(shown.stdout).toContain('Largest Sandbox: standard-2\n');
+  const json = await run(['config', 'plans', 'show', 'standard', '--json']);
+  expect(JSON.parse(json.stdout)).toMatchObject({ plan: { sandboxMaxInstanceType: 'standard-2' } });
+
+  const events = await env.db.select().from(operatorEvents);
+  const event = events.find(({ action }) => action === 'config/plans/standard/set');
+  expect(event?.status).toBe('success');
+  expect(JSON.parse(event!.target)).toMatchObject({ sandboxMaxInstanceType: 'standard-2' });
 });
 
 test('built CLI manages plans and refreshes existing app limits against recorded usage', async () => {

@@ -3,6 +3,7 @@ import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { appCallDevUrlVariable } from '@void/deploy-core';
+import type { AppCallGate, SandboxInstanceType } from '@void/deploy-core';
 import { EVERY_PATH, matchPattern } from '@void/edge';
 import MagicString from 'magic-string';
 import { basename, dirname, join, relative } from 'pathslash';
@@ -19,6 +20,7 @@ import {
   FILE_LIST_MODULE,
   FILE_LIST_OUTPUT,
   findPathConflict,
+  findSocketFiles,
   findUncheckedFiles,
   findBuildFolder,
   listPublicFiles,
@@ -56,7 +58,7 @@ import { scanMisplacedPageMiddleware } from './pages/scan.ts';
 import { readProjectPaths } from './project-paths.ts';
 import { onProjectChange } from './project/index.ts';
 import { readDeployBuildQueueNames } from './queues/cloudflare-names.ts';
-import { appCallers, appCallTargets } from './router/app-callers.ts';
+import { appCallers, appCallGate, appCallTargets } from './router/app-callers.ts';
 import {
   compileRouteTable,
   compileBrowserClient,
@@ -109,6 +111,8 @@ const LOAD_ID_FILTER =
   /^virtual:void-(routes|files|client-worker(?::(react|vue|svelte|solid))?|client-browser(?::(react|vue|svelte|solid))?)$/;
 
 export type RoutingPluginApi = {
+  /** Which apps the compiled route table lets call this one. */
+  appCallGate(): AppCallGate | undefined;
   /**
    * Writes the complete file list into each folder with a copy of the built server. A native
    * Cloudflare build also passes the Worker's asset settings, which get the rules made from it.
@@ -135,7 +139,7 @@ type RoutingPluginOptions = {
   hasSandbox?: boolean;
   sandboxBindingName?: string;
   sandboxClassName?: string;
-  sandboxInstanceType?: string;
+  sandboxInstanceType?: SandboxInstanceType;
   live?: { bindingName: string; className: string };
   durableObjects?: Array<{
     bindingName: string;
@@ -670,6 +674,15 @@ export function routingPlugin(
     return scan;
   }
 
+  function compiledAppCallGate(): AppCallGate | undefined {
+    return options.appCalls?.callers
+      ? appCallGate(options.appCalls, completedScan().routes, {
+          auth: compileOptions.auth !== null,
+          webSockets: completedScan().websockets,
+        })
+      : undefined;
+  }
+
   function resolveCurrentAssetRoutingPolicy(): AssetRoutingPolicy {
     const { pages, routes, websockets = [], middleware } = completedScan();
     return resolveAssetRoutingPolicy({
@@ -703,10 +716,13 @@ export function routingPlugin(
   function fileOwners(): Array<FileOwner> {
     const { routes, websockets = [], pages } = completedScan();
     return [
-      ...websockets.map(({ pattern, filePath }) => ({
+      ...websockets.map(({ pattern, filePath, allowApps }) => ({
         pattern,
         source: routeSource(filePath),
-        answersGet: false,
+        // With `allowApps`, the route turns away everyone but those apps, whatever they ask for.
+        ...(allowApps
+          ? { answersGet: true, ownMiddleware: 'named' as const }
+          : { answersGet: false }),
       })),
       ...routes.map(({ pattern, filePath, methods, ownMiddleware }) => ({
         pattern,
@@ -891,7 +907,11 @@ export function routingPlugin(
               ]
             : (compileOptions.redirectRules ?? []).map(({ source }) => source)),
         ],
-        routed: list.routed,
+        routed: [
+          ...(list.routed ?? []),
+          // Cloudflare and a platform would answer a WebSocket request with the file.
+          ...findSocketFiles(files, completedScan().websockets ?? [], htmlHandling),
+        ],
         buildFolder: list.buildFolder?.path,
         httpFolder:
           options.routing?.alwaysUseHttps && !managed ? (list.buildFolder?.path ?? '') : undefined,
@@ -1059,7 +1079,7 @@ export function routingPlugin(
 
   return {
     name: 'void:routing',
-    api: { finalizeFileList },
+    api: { appCallGate: compiledAppCallGate, finalizeFileList },
     enforce: 'pre',
     configResolved(config) {
       resolvedConfig = config;

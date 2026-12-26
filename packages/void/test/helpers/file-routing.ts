@@ -694,6 +694,38 @@ export default defineMiddleware(async (c, next) => {
   ],
 };
 
+/** Files at the URLs of WebSocket routes. Only Cloudflare and a platform have those. */
+export const sockets: FileRoutingTable = {
+  app: {
+    files: {
+      'pages/index.tsx': page('home'),
+      'src/messages.ts': `const anything = {
+  '~standard': { version: 1, vendor: 'test', validate: (value) => ({ value }) },
+};
+export const messages = { client: anything, server: anything };
+`,
+      // Takes this app and nobody else, whatever they ask for.
+      'routes/computers/[id].ws.ts': `import { defineRoom } from 'void/ws';
+import { messages } from '../../src/messages.ts';
+export const allowApps = ['front-door'];
+export default defineRoom({ messages });
+`,
+      'routes/rooms/[id].ws.ts': `import { defineRoom } from 'void/ws';
+import { messages } from '../../src/messages.ts';
+export default defineRoom({ messages });
+`,
+      'public/computers/notes.txt': 'file notes',
+      'public/rooms/notes.txt': 'file open',
+    },
+    routing: {},
+  },
+  cases: [
+    { path: '/computers/notes.txt', status: 403, lacks: 'file' },
+    { path: '/computers/notes.txt', init: { method: 'HEAD' }, status: 403 },
+    { path: '/rooms/notes.txt', status: 200, body: 'file open' },
+  ],
+};
+
 /** Pages that the build renders. It lists the files again after that, and keeps the app's rules. */
 export const prerendered: FileRoutingTable = {
   app: {

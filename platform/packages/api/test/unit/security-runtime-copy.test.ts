@@ -122,6 +122,8 @@ it('drops the data points of a scan copy and leaves out Media and Worker Loaders
         analyticsEngine: [{ name: 'EVENTS', dataset: 'signups' }],
         media: 'MEDIA',
         workerLoaders: [{ name: 'LOADER' }],
+        r2: ['STORAGE'],
+        pipeline: 'PIPE',
       },
     } as Partial<DeployManifest> as DeployManifest,
     { engine: 'void_loop', script: SCRIPT, secretNames: [] },
@@ -129,7 +131,9 @@ it('drops the data points of a scan copy and leaves out Media and Worker Loaders
   if (made.kind !== 'copy') {
     throw new Error(`expected a copy plan, got ${made.reason}`);
   }
-  expect(made.dropped).toEqual(expect.arrayContaining(['MEDIA (media)', 'LOADER (Worker Loader)']));
+  expect(made.dropped).toEqual(
+    expect.arrayContaining(['MEDIA (media)', 'LOADER (Worker Loader)', 'PIPE (pipeline)']),
+  );
   const { bindings } = securityRuntimeCopyMetadata(
     made,
     { sandbox: TARGET.sandbox },

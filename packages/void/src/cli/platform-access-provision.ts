@@ -716,10 +716,12 @@ export async function provisionPlatformAccess(
   }
   const output: PlatformAccessProvisionResult = { resources: [] };
 
+  /** `settings` apply when Void creates the application. A change to them isn't a changed setup. */
   const application = async (
     key: string,
     expected: ObjectValue,
     existingId?: string,
+    settings: ObjectValue = {},
   ): Promise<ObjectValue> => {
     if (existingId) {
       const found = object(
@@ -765,7 +767,7 @@ export async function provisionPlatformAccess(
         persist,
         async () => {
           const created = object(
-            await client.create('apps', { ...expected, name }),
+            await client.create('apps', { ...expected, ...settings, name }),
             'Access application',
           );
           const oidc = created.saas_app ? object(created.saas_app, 'OIDC application') : undefined;
@@ -928,7 +930,9 @@ export async function provisionPlatformAccess(
         await client.delete(`apps/${encodeURIComponent(id)}`);
         input.publicAccess?.record(key);
       }
-      app = await application('protection', expected, input.protection.applicationId);
+      app = await application('protection', expected, input.protection.applicationId, {
+        same_site_cookie_attribute: 'lax',
+      });
     } catch (error) {
       if (replacedPublicAccess.length) {
         await recoverPublicAccess(client, input, state, save, replacedPublicAccess, error);

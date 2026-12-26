@@ -996,8 +996,6 @@ export async function runDeploymentPipeline(input: {
             cutoverCommitted = value;
           },
           planLimits,
-          dispatchNamespace,
-          evictStoredWorkerBundle,
           get orphanSweepAfterResponse() {
             return orphanSweepAfterResponse;
           },

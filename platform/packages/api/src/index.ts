@@ -109,6 +109,7 @@ import {
   getCustomHostname,
 } from './provisioning/cloudflare-api.ts';
 import { reconcileEmailDestinationCleanups } from './provisioning/email-destination-cleanup.ts';
+import { refreshPipelineStorageKeys } from './provisioning/pipelines.ts';
 import { retrySandboxControllerCleanup } from './provisioning/sandbox-controller.ts';
 import { reconcileProxyTokenRotations } from './proxy-token-rotation.ts';
 import { oidcRoutes } from './routes/auth-oidc.ts';
@@ -116,6 +117,7 @@ import auth from './routes/auth.ts';
 import deleteRoute from './routes/delete.ts';
 import deploy from './routes/deploy.ts';
 import domains from './routes/domains.ts';
+import durableObjects from './routes/durable-objects.ts';
 import emailConfirm from './routes/email-confirm.ts';
 import emailRoutes from './routes/email.ts';
 import { githubProjectRoutes, githubRoutes } from './routes/github.ts';
@@ -584,15 +586,21 @@ const app = new Hono<ApiEnv>()
     context.json({
       acceptsExecutionPlans: true,
       skipMigrations: true,
+      // Dispatch answers `<name>.<project>.<domain>` for a deployment with `routing.subdomains`.
+      subdomains: true,
       d1ReadReplication: true,
       browserRun: true,
       originalSources: true,
+      // `sandbox.instanceType` can be numbers instead of a name.
+      sandboxSizes: true,
       // Manifest v10: placement, subrequest limits, version metadata and a named Workers AI binding.
       workerSettings: true,
       // Manifest v13.
       rateLimits: true,
       // Stores each file's headers, and sends files without the app unless `run_worker_first` matches.
       filesFirst: true,
+      // Manifest v19.
+      appCallSockets: true,
       // flagship, images, artifacts and workersAi: one field per PLATFORM_FEATURES deployCapability.
       ...deployCapabilities(context.env),
       migrationProtocolVersion: 2,
@@ -669,6 +677,7 @@ const app = new Hono<ApiEnv>()
   .route('/projects', deleteRoute)
   .route('/projects', revalidate)
   .route('/projects', secrets)
+  .route('/projects', durableObjects)
   .route('/projects', domains)
   .route('/projects', emailRoutes)
   .route('/projects', githubProjectRoutes)
@@ -895,6 +904,12 @@ async function runScheduledMaintenance(
   await sweepEndedDeploymentBundles(env.STATIC_ASSETS_R2, env.ROUTING, db).catch((error: unknown) =>
     console.error('[scheduled] ended deployment bundle sweep failed', error),
   );
+
+  if (capabilities.pipelines) {
+    await refreshPipelineStorageKeys(db, env).catch((error: unknown) =>
+      console.error('[scheduled] pipeline storage key refresh failed:', error),
+    );
+  }
 
   // Security audits: reaper, re-poke, backlog skip, sweeps, retention, daily probe.
   if (capabilities.securityAudits) {

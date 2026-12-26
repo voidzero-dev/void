@@ -4,7 +4,9 @@ import {
   appCallBindingName,
   isRecord,
   isR2LocationHint,
+  isSandboxInstanceType,
   R2_LOCATION_HINTS,
+  SANDBOX_INSTANCE_TYPE_RULE,
 } from '@void/deploy-core';
 import type { AssetConfig, StorageConfig } from '@void/deploy-core';
 import type { RewriteDestination } from 'void/routes';
@@ -18,7 +20,7 @@ import { validateSourceDir } from './project-paths.ts';
 import { cspConfigProblems } from './runtime/csp/policy.ts';
 import type { CspConfig } from './runtime/csp/policy.ts';
 import { MimeError, parseAddress } from './runtime/email/mime.ts';
-import type { SandboxConfig, SandboxInstanceType } from './sandbox/config.ts';
+import type { SandboxConfig } from './sandbox/config.ts';
 
 /** Redirect destination — string (302) or object with explicit status. */
 export type RedirectDestination =
@@ -65,6 +67,12 @@ export type RoutingConfig = {
   trailingSlash?: boolean | undefined;
   /** Redirect HTTP to HTTPS with a 308. Requires the Cloudflare target. Omitted means off. */
   alwaysUseHttps?: boolean | undefined;
+  /**
+   * Also answer every `<name>.<project>.<domain>`, one level below the project's own hostname, with
+   * the same routes, middleware, files and protection. Needs a Void platform with a domain and a
+   * certificate for these names. Omitted means off.
+   */
+  subdomains?: boolean | undefined;
   /** Disable ISR and edge prerendering, including per-page policies. Static output is unaffected. */
   isr?: boolean | undefined;
   /** Type-check URL strings in links, navigation, and rewrites against the app's routes. Omitted means off. */
@@ -240,6 +248,19 @@ export type CloudflareConfig = Record<string, unknown> & {
       >
     | undefined;
   addresses?: Array<string> | undefined;
+  vectorize?:
+    // Only names what Void and Wrangler read, so a shared constant or an interface fits.
+    | ReadonlyArray<{
+        binding: string;
+        index_name: string;
+        remote?: boolean | undefined;
+        /** Values per vector. With `metric`, Void creates the index if it doesn't exist. */
+        dimensions?: number | undefined;
+        metric?: 'cosine' | 'euclidean' | 'dot-product' | undefined;
+        /** Metadata properties to filter by, up to 10. Covers vectors added after the property. */
+        metadata_indexes?: Readonly<Record<string, 'string' | 'number' | 'boolean'>> | undefined;
+      }>
+    | undefined;
 };
 
 /** Shape of the Void project config. All fields optional. */
@@ -318,14 +339,6 @@ export function isWorkerCpuMs(value: unknown): value is number {
     typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= MAX_WORKER_CPU_MS
   );
 }
-const VALID_SANDBOX_INSTANCE_TYPES = new Set<SandboxInstanceType>([
-  'lite',
-  'basic',
-  'standard-1',
-  'standard-2',
-  'standard-3',
-  'standard-4',
-]);
 const SANDBOX_STRING_KEYS = [
   'binding',
   'className',
@@ -726,6 +739,14 @@ function validateConfigObject(obj: unknown): VoidConfig {
         `config: "routing.alwaysUseHttps" in ${CONFIG_FILE} requires target: "cloudflare". It is not available with target: "${obj.target}".`,
       );
     }
+    if (routing.subdomains !== undefined && typeof routing.subdomains !== 'boolean') {
+      throw new Error(`config: "routing.subdomains" in ${CONFIG_FILE} must be a boolean.`);
+    }
+    if (routing.subdomains === true && isNodeTarget(obj.target as VoidConfig['target'])) {
+      throw new Error(
+        `config: "routing.subdomains" in ${CONFIG_FILE} needs a Void platform with a domain. It is not available with target: "${obj.target}".`,
+      );
+    }
     if (routing.typedRoutes !== undefined && typeof routing.typedRoutes !== 'boolean') {
       throw new Error(`config: "routing.typedRoutes" in ${CONFIG_FILE} must be a boolean.`);
     }
@@ -978,13 +999,9 @@ function validateConfigObject(obj: unknown): VoidConfig {
         throw new Error(`config: "sandbox.${key}" in ${CONFIG_FILE} must be a string.`);
       }
     }
-    if (
-      sandbox.instanceType !== undefined &&
-      (typeof sandbox.instanceType !== 'string' ||
-        !VALID_SANDBOX_INSTANCE_TYPES.has(sandbox.instanceType as SandboxInstanceType))
-    ) {
+    if (sandbox.instanceType !== undefined && !isSandboxInstanceType(sandbox.instanceType)) {
       throw new Error(
-        `config: "sandbox.instanceType" in ${CONFIG_FILE} must be one of: ${[...VALID_SANDBOX_INSTANCE_TYPES].join(', ')}.`,
+        `config: "sandbox.instanceType" in ${CONFIG_FILE} ${SANDBOX_INSTANCE_TYPE_RULE}`,
       );
     }
   }

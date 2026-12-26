@@ -1,10 +1,12 @@
 import {
+  DEFAULT_SANDBOX_INSTANCE_TYPE,
   DEPLOY_ASSET_LIMIT,
   FLAGS_BINDING,
   MIGRATION_CLASSIFIER_VERSION,
   validateManifestShape,
   isSandboxRegistryImage,
   isWorkerManifestWithFlags,
+  sandboxSizeLimitError,
 } from '@void/deploy-core';
 import type { PlatformCapabilityName } from '@void/platform';
 import { and, eq, sql as drizzleSql } from 'drizzle-orm';
@@ -60,9 +62,15 @@ import type { InvocationBudget } from '../invocation-budget.ts';
 import { checkCliVersionOrRespond } from '../middleware/cli-version.ts';
 import { createDeployLogger } from '../observability/logger.ts';
 import type { DeployLogger } from '../observability/logger.ts';
-import { resolvePlanLimits, resourceLimitError, workflowScheduleLimitError } from '../plans.ts';
+import {
+  resolvePlan,
+  resolvePlanLimits,
+  resourceLimitError,
+  workflowScheduleLimitError,
+} from '../plans.ts';
 import { ProjectAccessDeniedError, projectAccessErrorResponse } from '../project-access.ts';
 import { ProjectRequiresNormalizationError, requireNormalizedProject } from '../project-state.ts';
+import { inspectProjectSubdomains } from '../project-subdomains.ts';
 import {
   DurableObjectHostsNotInPlaceError,
   finishAfterHostMoves,
@@ -84,6 +92,7 @@ import {
 import { blobWorkerModule } from '../worker-upload.ts';
 import type { WorkerModule } from '../worker-upload.ts';
 import { zeroTrustNotReadyMessage } from '../zero-trust/errors.ts';
+import { markUnusedProjectSubdomains } from '../zero-trust/project.ts';
 import { resolveProjectZeroTrustRouting } from '../zero-trust/routing.ts';
 import {
   PROJECT_DELETING_ERROR_MESSAGE,
@@ -201,6 +210,8 @@ const BINDING_CAPABILITIES = [
   ['analyticsEngine', 'analyticsEngine'],
   ['media', 'media'],
   ['workerLoaders', 'dynamicWorkers'],
+  ['vectorize', 'vectorize'],
+  ['pipeline', 'pipelines'],
 ] as const satisfies ReadonlyArray<
   readonly [keyof DeployManifest['bindings'], PlatformCapabilityName]
 >;
@@ -499,18 +510,14 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
   }
   if (
     incomingManifest.sandbox &&
-    ((incomingManifest.sandbox.image !== 'cloudflare/debian-trixie' &&
-      !isSandboxRegistryImage(incomingManifest.sandbox.image)) ||
-      (incomingManifest.sandbox.instanceType !== undefined &&
-        !['lite', 'basic', 'standard-1', 'standard-2', 'standard-3', 'standard-4'].includes(
-          incomingManifest.sandbox.instanceType,
-        )))
+    incomingManifest.sandbox.image !== 'cloudflare/debian-trixie' &&
+    !isSandboxRegistryImage(incomingManifest.sandbox.image)
   ) {
     return deployRejected(
       context,
       400,
       'invalid_sandbox_configuration',
-      'Sandbox requires a digest-pinned Cloudflare registry image and a supported instance type.',
+      'Sandbox requires a digest-pinned Cloudflare registry image.',
     );
   }
   if (incomingManifest.sandbox && 'runtime' in incomingManifest.sandbox) {
@@ -524,6 +531,21 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
   if (incomingManifest.sandbox && !getPlatformCapabilities(context.env).sandbox) {
     return capabilityUnavailable(context, 'sandbox');
   }
+  if (incomingManifest.sandbox) {
+    const { sandboxMaxInstanceType } = await resolvePlan(context.get('db'), access.owner.plan);
+    const sizeError = sandboxSizeLimitError(
+      incomingManifest.sandbox.instanceType ?? DEFAULT_SANDBOX_INSTANCE_TYPE,
+      sandboxMaxInstanceType,
+    );
+    if (sizeError) {
+      return deployRejected(
+        context,
+        400,
+        'sandbox_size_limit_exceeded',
+        `${sizeError} Set a smaller sandbox.instanceType in void.config.ts.`,
+      );
+    }
+  }
   // Reject before any paid or slow work (Sandbox controllers, uploads,
   // migrations) when routing could not carry this project's protection yet.
   // The cutover fence repeats this check with the authoritative lock.
@@ -535,6 +557,14 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
       throw error;
     }
     return deployRejected(context, 409, 'zero_trust_not_ready', message);
+  }
+  // Admission decides. The queued run checks protection again under the cutover lock.
+  if (incomingManifest.subdomains && !context.get('deploymentExecution')) {
+    const inspected = await inspectProjectSubdomains(context.env, context.get('db'), project);
+    if ('refusal' in inspected) {
+      const { status, code, message } = inspected.refusal;
+      return deployRejected(context, status, code, message);
+    }
   }
   if (incomingManifest.sandbox) {
     try {
@@ -1104,6 +1134,7 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
             deploymentId: protectedDeployment.id,
             trigger: 'recovery',
           });
+          await markUnusedProjectSubdomains(tx, projectId, cutoverManifest);
           recoveredCutover = { ...protectedDeployment, status: 'live', retained: true };
           recoveredDeploymentId = protectedDeployment.id;
           replacedDeploymentId = committedActiveDeploymentId;

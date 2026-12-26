@@ -4,6 +4,7 @@ import {
   createPlatformInstallationManifest,
 } from '@void/platform';
 import { describe, expect, it, vi } from 'vite-plus/test';
+import { log } from '../../src/cli/output.ts';
 import { verifyInstalledPlatformAccessProtection } from '../../src/cli/platform-access-preflight.ts';
 import { provisionPlatformAccess } from '../../src/cli/platform-access-provision.ts';
 import type { PlatformAccessCheckpoint } from '../../src/cli/platform-access-provision.ts';
@@ -24,6 +25,15 @@ const manifest = createPlatformInstallationManifest({
   ownershipNonce: '0123456789abcdef0123456789abcdef',
   platformVersion: '1.0.0',
 });
+const provisionInput = {
+  accountId: 'account',
+  installationId: manifest.id,
+  apiUrl,
+  proxyUrl,
+  identityProviderIds: ['company-idp'],
+  policyIds: ['employees'],
+  protection: {},
+};
 async function fixture(options: { loseFirstCreate?: boolean } = {}) {
   const env = platformAccessFixture();
   let state: PlatformAccessCheckpoint = {
@@ -35,15 +45,6 @@ async function fixture(options: { loseFirstCreate?: boolean } = {}) {
       .digest('hex')
       .slice(0, 32),
     resources: {},
-  };
-  const provisionInput = {
-    accountId: 'account',
-    installationId: manifest.id,
-    apiUrl,
-    proxyUrl,
-    identityProviderIds: ['company-idp'],
-    policyIds: ['employees'],
-    protection: {},
   };
   const save = (value: PlatformAccessCheckpoint) => {
     state = structuredClone(value);
@@ -95,6 +96,25 @@ describe('installed Access protection preflight', () => {
     expect(env.calls.some((call) => call.path.endsWith('/policies'))).toBe(true);
     expect(env.calls.some((call) => call.path === 'service_tokens')).toBe(true);
     expect(env.calls.every((call) => call.method === 'GET')).toBe(true);
+  });
+  it('accepts an application from before SameSite=Lax, and says how to change it', async () => {
+    const { env, state, input } = await fixture();
+    const warn = vi.spyOn(log, 'warn').mockImplementation(() => {});
+    const app = env.apps.get(state.resources.protection.id!)!;
+    expect(app.same_site_cookie_attribute).toBe('lax');
+    await verifyInstalledPlatformAccessProtection(input);
+    expect(warn).not.toHaveBeenCalled();
+
+    delete app.same_site_cookie_attribute;
+    await verifyInstalledPlatformAccessProtection(input);
+    expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('set SameSite to Lax'));
+    expect(warn.mock.calls[0][0]).toContain(String(app.name));
+    expect(env.calls.every((call) => call.method === 'GET')).toBe(true);
+
+    // Running setup again accepts the application it created then.
+    await provisionPlatformAccess(env.client, provisionInput, state, () => {});
+    expect(env.calls.every((call) => call.method === 'GET')).toBe(true);
+    warn.mockRestore();
   });
   it('checks alternate origins for normal update actions while skipping recreated Workers', async () => {
     const { env, input } = await fixture();

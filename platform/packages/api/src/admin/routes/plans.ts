@@ -153,6 +153,7 @@ app.post('/preview', async (context) => {
         | 'copyFrom'
         | 'name'
         | 'buildInstanceType'
+        | 'sandboxMaxInstanceType'
         | 'allowShortSlugs'
         | 'aiLogging'
         | 'securityCap'
@@ -170,6 +171,7 @@ app.post('/preview', async (context) => {
   } else if (selectedAction === 'set') {
     body.name = form.name;
     body.buildInstanceType = form.buildInstanceType;
+    body.sandboxMaxInstanceType = form.sandboxMaxInstanceType;
     body.allowShortSlugs = form.allowShortSlugs === 'true';
     if (form.aiLogging !== undefined) {
       if (!isAiLoggingMode(form.aiLogging)) {

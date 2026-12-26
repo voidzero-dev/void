@@ -37,6 +37,7 @@ import type { CloudflareWorkerOperation } from './cloudflare-worker-operations.t
 import { normalizeD1SqlLineEndings } from './d1-sql-line-endings.ts';
 import { Buffer } from './node-buffer.ts';
 import { sanitizeTerminalLogText } from './terminal-log-text.ts';
+import { checkVectorizeIndexes, configuredVectorizeIndexes } from './vectorize-indexes.ts';
 
 /** Where and as whom an operation runs. */
 export type CloudflareExecution = Readonly<{
@@ -1011,7 +1012,12 @@ async function accountReads(
   operation: Extract<
     CloudflareOperation,
     {
-      type: 'workflows.entitlement' | 'flagship.app.get' | 'flagship.flag.set' | 'previews.delete';
+      type:
+        | 'workflows.entitlement'
+        | 'flagship.app.get'
+        | 'flagship.flag.set'
+        | 'previews.delete'
+        | 'vectorize.check';
     }
   >,
   scope: CloudflareOperationScope,
@@ -1060,6 +1066,13 @@ async function accountReads(
       }
       return succeeded(id);
     }
+    case 'vectorize.check':
+      await checkVectorizeIndexes(
+        await scope.api(),
+        scope.accountId(),
+        configuredVectorizeIndexes(scope.config()),
+      );
+      return succeeded();
     case 'flagship.flag.set': {
       type FlagRequest = Parameters<typeof setFlagValue>[0];
       const app = `${account}${apiPath`/flagship/apps/${operation.appId}`}`;
@@ -1176,6 +1189,7 @@ function dispatch(
     case 'flagship.app.get':
     case 'flagship.flag.set':
     case 'previews.delete':
+    case 'vectorize.check':
       return accountReads(operation, scope);
     case 'versions.upload':
     case 'worker.deploy':

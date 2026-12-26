@@ -433,6 +433,34 @@ const analyticsCommand = refuseRepeatedOptions(
   }),
 );
 
+const durableObjectsCommand = defineCommand({
+  description: 'List Durable Object classes and delete unused ones',
+  summary:
+    'List the Durable Object classes a Void platform stores for a project, and permanently delete ones the live deployment no longer uses.',
+  subcommands: {
+    list: defineCommand({
+      description: 'List classes, show which are unused, and how many the project can have',
+      options: projectJsonOptions,
+      run: runProject,
+    }),
+    delete: defineCommand({
+      description: 'Permanently delete an unused class and its data (admin or owner)',
+      summary:
+        'Permanently delete a class the live deployment does not use, with all its data. Older deployments that use it can no longer be rolled back to. There is no undo.',
+      args: ['<class>'],
+      options: {
+        yes: { type: 'boolean', description: 'Skip the confirmation prompt (needed in CI)' },
+        ...projectJsonOptions,
+      },
+      run: runProject,
+    }),
+  },
+  examples: [
+    ['void project durable-objects list', 'Find classes the app no longer uses'],
+    ['void project durable-objects delete LobbyWs', 'Delete one and everything it stored'],
+  ],
+});
+
 export const projectCommand: CliCommand = defineCommand({
   description: 'Manage Void projects and deployments',
   subcommands: {
@@ -454,6 +482,7 @@ export const projectCommand: CliCommand = defineCommand({
     team: teamCommand,
     'zero-trust': zeroTrustCommand,
     security: securityCommand,
+    'durable-objects': durableObjectsCommand,
     logs: defineCommand({
       description: 'Show runtime logs from the deployed project',
       options: {

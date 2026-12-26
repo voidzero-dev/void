@@ -88,6 +88,8 @@ export async function runStaticDeploy(
   progress: DeployProgress = DeployProgress.forProject(client.apiUrl, config.projectId, {
     build: Boolean(preset.buildCommand) && !skipBuild,
   }),
+  /** `*.<project>.<domain>`, when `routing.subdomains` is on. */
+  subdomains?: string,
 ): Promise<void> {
   const typeLabel = preset.appType === 'spa' ? 'Static SPA' : 'Static Site';
   cliLog?.info('deploy_mode', { mode: 'static', appType: preset.appType });
@@ -164,6 +166,9 @@ export async function runStaticDeploy(
     fallbackRules,
     notFound: notFound ?? routing?.notFound,
   });
+  if (subdomains) {
+    manifest.subdomains = true;
+  }
   cliLog?.info('package_end', {
     mode: 'static',
     durationMs: Date.now() - packageStartedAt,
@@ -185,7 +190,13 @@ export async function runStaticDeploy(
   progress.save();
 
   printDeploySummary(
-    { typeLabel, assets: result.assets, unchangedAssets: skipped, timing: progress.timing() },
+    {
+      subdomains,
+      typeLabel,
+      assets: result.assets,
+      unchangedAssets: skipped,
+      timing: progress.timing(),
+    },
     result.url,
   );
 

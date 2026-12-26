@@ -54,6 +54,8 @@ export async function runFrameworkDeploy(
   cliLog?: CliLogger,
   skipMigrations?: boolean,
   assertCloudflareBindingsProvided?: (manifest: DeployManifest) => void,
+  /** `*.<project>.<domain>`, when `routing.subdomains` is on. */
+  subdomains?: string,
 ): Promise<void> {
   log.info(`${detected.name} framework deploy`);
   cliLog?.info('deploy_mode', { mode: 'framework', framework: detected.name });
@@ -262,6 +264,9 @@ export async function runFrameworkDeploy(
   if (skipMigrations) {
     manifest.migrationMode = 'skip';
   }
+  if (subdomains) {
+    manifest.subdomains = true;
+  }
   const workerFiles = collectWorkerFiles(actualWorkerDir);
   cliLog?.info('package_end', {
     mode: 'framework',
@@ -292,6 +297,7 @@ export async function runFrameworkDeploy(
 
   printDeploySummary(
     {
+      subdomains,
       workers: result.workers,
       assets: result.assets,
       unchangedAssets: skipped,

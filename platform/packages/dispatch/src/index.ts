@@ -14,7 +14,7 @@ import {
   STORED_PAGE_PATH,
   VoidHeader,
 } from '@void/edge';
-import { appCallErrorResponse } from '@void/edge/app-call';
+import { appCallErrorResponse, isWebSocketUpgrade } from '@void/edge/app-call';
 import type { AppCallBindingProps } from '@void/edge/app-call';
 import { PlatformHeader } from '@void/edge/platform-headers';
 import {
@@ -66,6 +66,7 @@ import type { DeployedFileRequest } from './deployed-file.ts';
 import type { Env } from './env.ts';
 import { createErrorResponse, createMaintenanceResponse } from './error-page.ts';
 import { applyHeaderRules } from './headers.ts';
+import { extractSubdomainSlug } from './hostname.ts';
 import {
   readIsrCache,
   writeIsrCache,
@@ -550,7 +551,13 @@ async function maybeServeWfpAssetFallback(opts: {
   timeoutMs?: number;
   deadline?: Readonly<{ startedAt: number; timeoutMs: number }>;
   fallbackPathname?: string;
-}): Promise<{ response: Response; failureKind?: FailureKind; pathname: string }> {
+}): Promise<{
+  response: Response;
+  failureKind?: FailureKind;
+  pathname: string;
+  /** Dispatch gave up on the app's answer and wrote this one. */
+  timedOut?: true;
+}> {
   const startedAt = opts.deadline?.startedAt ?? Date.now();
   const timeoutMs = opts.deadline?.timeoutMs ?? opts.timeoutMs ?? 10_000;
   if (isEventStreamResponse(opts.response)) {
@@ -585,6 +592,7 @@ async function maybeServeWfpAssetFallback(opts: {
         return {
           response: timeoutResponse(503, 'dispatch'),
           pathname: opts.pathname,
+          timedOut: true,
         };
       }
       return {
@@ -622,14 +630,25 @@ async function maybeServeWfpAssetFallback(opts: {
   return fallback;
 }
 
+/** What the entry point needs to know about an answer; `fetch` below fills it in. */
+type DispatchOutcome = {
+  /** The hostname is one level below a project's own, whether or not such a project exists. */
+  subdomain?: boolean;
+  /** The answer came from the app's code or one of its files, not from dispatch. */
+  answeredByApp?: boolean;
+};
+
 const dispatcher = {
   async fetch(
     request: Request,
     env: Env,
     ctx: ExecutionContext,
     privatePreview = false,
+    outcome: DispatchOutcome = {},
   ): Promise<Response> {
     env = await resolvePlatformApplicationEnvironment(env);
+    const subdomainSlug = projectSubdomainSlug(request, env);
+    outcome.subdomain = subdomainSlug !== null;
     // Record 0103: dispatch checks the one credential it reads, then strips every credential and
     // every header a Void hop asserts. Dispatch sets its own after this, so app code only sees the
     // copies dispatch verified and never a secret.
@@ -690,7 +709,9 @@ const dispatcher = {
       return createErrorResponse(request, 404, 'Not Found');
     }
 
-    const selected = await resolveProjectHostname(url.hostname, env);
+    const selected: Awaited<ReturnType<typeof resolveProjectHostname>> = subdomainSlug
+      ? { slug: subdomainSlug, workersDev: false }
+      : await resolveProjectHostname(url.hostname, env);
     const slug = selected.slug;
     if (selected.workersDev && !selected.projectId) {
       return createErrorResponse(request, 404, 'Not Found');
@@ -704,7 +725,7 @@ const dispatcher = {
       },
     );
     let previewRoute = privatePreview;
-    if (!routingRaw && !privatePreview && slug?.startsWith('preview-')) {
+    if (!routingRaw && !privatePreview && !subdomainSlug && slug?.startsWith('preview-')) {
       routingRaw = await env.ROUTING.get(previewRouteKey(routingKey), { cacheTtl: 60 });
       previewRoute = true;
     }
@@ -723,6 +744,17 @@ const dispatcher = {
     }
     if (selected.projectId && selected.projectId !== routing.projectId) {
       return createErrorResponse(request, 404, 'Not Found');
+    }
+    if (subdomainSlug) {
+      if (!routing.subdomains || privatePreview) {
+        return createErrorResponse(request, 404, 'Not Found', {
+          'Cache-Control': 'public, max-age=30',
+        });
+      }
+      const redirect = redirectToHttps(request);
+      if (redirect) {
+        return redirect;
+      }
     }
     // Keep omission distinct from false so a future platform default can change
     // without overriding an application's explicit opt-out.
@@ -752,10 +784,13 @@ const dispatcher = {
     if (Boolean(routing.privatePreview) !== privatePreview) {
       return createErrorResponse(request, 404, 'Not Found', { 'Cache-Control': 'no-store' });
     }
-    // Only a GET outside a preview can be a page view. Start the setting read
-    // now so it has usually finished by the time `meter()` runs.
+    // Anyone can make up a project's subdomains, so they would fill the shared caches, and an app
+    // that caches one by mistake would show it to others. Every request there reaches the app.
+    const usesSharedCache = !subdomainSlug;
+    // Only a GET outside a preview and a project's subdomains can be a page view. Start the
+    // setting read now so it has usually finished by the time `meter()` runs.
     const analyticsSetting =
-      request.method === 'GET' && !previewRoute && !routing.privatePreview
+      request.method === 'GET' && !previewRoute && !routing.privatePreview && !subdomainSlug
         ? readAnalyticsSetting(env.ROUTING, routing.projectId)
         : undefined;
 
@@ -898,6 +933,11 @@ const dispatcher = {
     };
     const meterStaticAssetFailure = (kind: FailureKind) =>
       meter(staticAssetFailureResponse(kind), kind);
+    // Every return of an answer the app's code or files gave. The rest are dispatch's own.
+    const meterAppAnswer = (response: Response) => {
+      outcome.answeredByApp = true;
+      return meter(response);
+    };
 
     // The user's worker blew the dispatch budget. It returned nothing, so it
     // logged nothing, and its own tail event records only `canceled` — which a
@@ -966,6 +1006,7 @@ const dispatcher = {
       takesStoredPages &&
       request.method === 'GET' &&
       (routing.revalidate || routing.pages?.length) &&
+      usesSharedCache &&
       !shouldBypassIsr(request)
     ) {
       workerRequest = rebuildRequest(workerRequest, workerRequest.url, (headers) =>
@@ -975,7 +1016,7 @@ const dispatcher = {
 
     // A deployed file answers before the page cache and the app, except where the deploy says that
     // the app sees the request first.
-    const appFirst = workerRunsBeforeAssets(routing, pathname);
+    const appFirst = isWebSocketUpgrade(request) || workerRunsBeforeAssets(routing, pathname);
     const budget = new StaticAssetBudget(timeoutMs);
     const fileRequest: DeployedFileRequest = {
       env,
@@ -985,6 +1026,7 @@ const dispatcher = {
       pathname,
       isRewritten: originalUrlHeader !== undefined,
       isNamedByRule,
+      usesSharedCache,
       timeoutMs,
       budget,
       read: (asset, path, deploymentId, budgetMs) =>
@@ -1010,7 +1052,7 @@ const dispatcher = {
       if (!appFirst) {
         const answer = await answerWithFile(fileRequest);
         if (answer.response) {
-          return meter(answer.response);
+          return answer.sendsFile ? meterAppAnswer(answer.response) : meter(answer.response);
         }
         isFile = answer.isFile;
       } else if (routing.ssr === true && hasExtension(pathname)) {
@@ -1063,6 +1105,7 @@ const dispatcher = {
         // Let the app negotiate older clients instead of serving a rich JSON cache hit.
         (!request.headers.has('X-VoidPages') ||
           request.headers.get('X-VoidPages-Version') === PAGES_PROTOCOL_VERSION) &&
+        usesSharedCache &&
         !shouldBypassIsr(request)
       ) {
         const isPagesRequest = request.headers.has('X-VoidPages');
@@ -1460,6 +1503,7 @@ const dispatcher = {
       );
       let isEventStream = isEventStreamResponse(response);
       let responseFailureKind: FailureKind | undefined;
+      let timedOut: true | undefined;
 
       // Safety net for CF asset dedupe poisoning (WC-4511). See
       // meta/design-docs/0066. Pre-check gates body read so non-asset
@@ -1474,6 +1518,7 @@ const dispatcher = {
           deadline: workerDeadline,
         });
         response = assetFallbackResult.response;
+        ({ timedOut } = assetFallbackResult);
         responseFailureKind = assetFallbackResult.failureKind;
         isEventStream = isEventStreamResponse(response);
       }
@@ -1500,7 +1545,7 @@ const dispatcher = {
             headers.set(name, value);
           }
           replaceCachePolicy(headers, 'private, no-store');
-          return meter(new Response(file.body, { status: file.status, headers }));
+          return meterAppAnswer(new Response(file.body, { status: file.status, headers }));
         }
       }
 
@@ -1548,6 +1593,7 @@ const dispatcher = {
               deadline: fallbackDeadline,
             });
             response = assetFallbackResult.response;
+            ({ timedOut } = assetFallbackResult);
             responseFailureKind = assetFallbackResult.failureKind;
             isEventStream = isEventStreamResponse(response);
           }
@@ -1602,6 +1648,7 @@ const dispatcher = {
         request.method === 'GET' &&
         !request.headers.has('Range') &&
         (routing.type !== 'framework' || isFrameworkDocumentRequest(request)) &&
+        usesSharedCache &&
         !shouldBypassIsr(request)
       ) {
         const configTtl = resolvePageTtl(
@@ -1674,14 +1721,15 @@ const dispatcher = {
       }
 
       // `meter()` strips `x-void-page-data` with every other asserted response header.
-      const answer = applyHeaderRules(response, pathname, routing.headerRules);
+      let answer = applyHeaderRules(response, pathname, routing.headerRules);
       if (isMissingPath(response, appFirst, isBuildPath(routing, pathname))) {
         // The next deploy can add it, so no rule may make that last.
-        const missing = new Response(answer.body, answer);
-        replaceCachePolicy(missing.headers, 'no-store');
-        return meter(missing, responseFailureKind);
+        answer = new Response(answer.body, answer);
+        replaceCachePolicy(answer.headers, 'no-store');
       }
-      return meter(answer, responseFailureKind);
+      return responseFailureKind || timedOut
+        ? meter(answer, responseFailureKind)
+        : meterAppAnswer(answer);
     } catch (err) {
       if (err instanceof DispatchTimeoutError) {
         if (err.label === 'static-asset') {
@@ -1875,7 +1923,45 @@ const dispatcher = {
   },
 } satisfies ExportedHandler<Env>;
 
-export default dispatcher;
+/**
+ * For dispatch's own answers on a project's subdomains. Such a name can serve pages nobody
+ * reviewed. An answer without a policy on the same origin would let one frame it, reach into it and
+ * act from there without the policy the app gave the page.
+ */
+const SUBDOMAIN_ANSWER_POLICY = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
+
+function projectSubdomainSlug(request: Request, env: Env): string | null {
+  return extractSubdomainSlug(new URL(request.url).hostname, env.BASE_HOSTNAME);
+}
+
+export default {
+  ...dispatcher,
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    const outcome: DispatchOutcome = {};
+    let response: Response;
+    try {
+      response = await dispatcher.fetch(request, env, ctx, false, outcome);
+    } catch (error) {
+      // Unset when reading the platform's own state failed, before dispatch looked at the name.
+      outcome.subdomain ??= projectSubdomainSlug(request, env) !== null;
+      if (!outcome.subdomain) {
+        throw error;
+      }
+      // Cloudflare's page for an uncaught error can't carry the policy.
+      console.error('[dispatch] request to a project subdomain failed', error);
+      outcome.answeredByApp = false;
+      response = createErrorResponse(request, 500, 'Internal Server Error', {
+        'Cache-Control': 'no-store',
+      });
+    }
+    if (!outcome.subdomain || outcome.answeredByApp) {
+      return response;
+    }
+    const guarded = new Response(response.body, response);
+    guarded.headers.append('Content-Security-Policy', SUBDOMAIN_ANSWER_POLICY);
+    return guarded;
+  },
+} satisfies ExportedHandler<Env>;
 
 /**
  * The target of every caller's `__VOID_APP_*` binding (record 0105). Like `PreviewDispatcher`, it
