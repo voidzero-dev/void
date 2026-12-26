@@ -1,4 +1,5 @@
 import { setTimeout as delay } from 'node:timers/promises';
+import { within } from '@void/deploy-core/async';
 import { normalizeApplicationDomain, PLATFORM_HEALTH_HOSTNAME_LABEL } from '@void/platform';
 import { cfAccessHeaders } from '../shared/cf-access.ts';
 import {
@@ -124,19 +125,24 @@ export async function verifyPlatformHealth(
       `Waiting for Cloudflare to propagate platform version ${platformVersion} (currently serving ${previous})…`,
     );
     reportRollout = undefined;
-    const failure = new Error(
-      `platform: ${label} timed out waiting for version ${platformVersion} after 60 seconds. Last observed version: ${previous}.`,
+    return within(
+      {
+        ms: 60_000,
+        parent: signal,
+        reason: () =>
+          new Error(
+            `platform: ${label} timed out waiting for version ${platformVersion} after 60 seconds. Last observed version: ${previous}.`,
+          ),
+      },
+      async (rollout) => {
+        do {
+          await delay(2000, undefined, { signal: rollout });
+          rollout.throwIfAborted();
+          body = await read();
+        } while (stillPrevious());
+        return body;
+      },
     );
-    const timeout = setTimeout(() => controller.abort(failure), 60_000);
-    try {
-      do {
-        await delay(2000, undefined, { signal });
-        body = await read();
-      } while (stillPrevious());
-      return body;
-    } finally {
-      clearTimeout(timeout);
-    }
   };
   const verifyDiscovery = async () => {
     const body = await readVersionedHealth(
@@ -182,8 +188,6 @@ export async function verifyPlatformHealth(
       context?.emailGatewayUrl ? verifyEmailGateway(context.emailGatewayUrl) : undefined,
     ]);
   } catch (error) {
-    // Aborting an in-flight delay or response body can mask the rollout timeout.
-    signal.throwIfAborted();
     controller.abort();
     throw error;
   }
