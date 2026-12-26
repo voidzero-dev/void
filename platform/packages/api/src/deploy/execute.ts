@@ -531,21 +531,6 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
   if (incomingManifest.sandbox && !getPlatformCapabilities(context.env).sandbox) {
     return capabilityUnavailable(context, 'sandbox');
   }
-  if (incomingManifest.sandbox) {
-    const { sandboxMaxInstanceType } = await resolvePlan(context.get('db'), access.owner.plan);
-    const sizeError = sandboxSizeLimitError(
-      incomingManifest.sandbox.instanceType ?? DEFAULT_SANDBOX_INSTANCE_TYPE,
-      sandboxMaxInstanceType,
-    );
-    if (sizeError) {
-      return deployRejected(
-        context,
-        400,
-        'sandbox_size_limit_exceeded',
-        `${sizeError} Set a smaller sandbox.instanceType in void.config.ts.`,
-      );
-    }
-  }
   // Reject before any paid or slow work (Sandbox controllers, uploads,
   // migrations) when routing could not carry this project's protection yet.
   // The cutover fence repeats this check with the authoritative lock.
@@ -937,6 +922,7 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
           maximum: number;
         }>;
       }
+    | { sandboxSizeLimit: string }
     | { resourceLimit: string }
     | { appCallProject: AppCallProjectError }
     | { missingWorkerModules: ReadonlyArray<string> };
@@ -992,7 +978,19 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
           return { conflictingFlagSecret: collision.name } as const;
         }
       }
-      const planLimits = await resolvePlanLimits(tx, lockedAccess.owner.plan);
+      const { limits: planLimits, sandboxMaxInstanceType } = await resolvePlan(
+        tx,
+        lockedAccess.owner.plan,
+      );
+      if (incomingManifest.sandbox) {
+        const sandboxSizeLimit = sandboxSizeLimitError(
+          incomingManifest.sandbox.instanceType ?? DEFAULT_SANDBOX_INSTANCE_TYPE,
+          sandboxMaxInstanceType,
+        );
+        if (sandboxSizeLimit) {
+          return { sandboxSizeLimit } as const;
+        }
+      }
       // A plan value of 0 sets no ceiling. Rollback clamps instead; see computeDispatchLimits.
       for (const [field, requested, maximum] of [
         ['limits.cpuMs', incomingManifest.limits?.cpuMs, planLimits.maxCpuMsPerRequest],
@@ -1645,6 +1643,14 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
       'worker_modules_missing',
       `${missing.length === 1 ? '1 Worker module is' : `${missing.length} Worker modules are`} no longer stored. Upload ${missing.length === 1 ? 'it' : 'them'} again.`,
       { missing },
+    );
+  }
+  if ('sandboxSizeLimit' in precheckResult) {
+    return deployRejected(
+      context,
+      400,
+      'sandbox_size_limit_exceeded',
+      `${precheckResult.sandboxSizeLimit} Set a smaller sandbox.instanceType in void.config.ts.`,
     );
   }
   if ('planLimit' in precheckResult) {
