@@ -1,6 +1,6 @@
 import { DurableObject as CloudflareDurableObject } from 'cloudflare:workers';
 import { isResourceName } from '../../shared/resource-name.ts';
-import { withRuntimeEnv } from '../env/runtime.ts';
+import { withNativeObjectRequest, withRuntimeEnv } from '../env/runtime.ts';
 import { createResourceBinding } from '../resource-binding.ts';
 
 const DEFAULT_STORAGE_KEY = '__void_durable_state';
@@ -8,7 +8,10 @@ const DEFAULT_STORAGE_KEY = '__void_durable_state';
 type NativeDurableClass = new (...args: Array<never>) => CloudflareDurableObject<unknown>;
 
 export type DurableObjectApi<TClass extends NativeDurableClass> = {
+  /** Your own class. Cloudflare constructs one that begins a request for each call to it. */
   class: TClass;
+  /** @internal The class the generated Worker entry exports. */
+  __entrypoint: TClass;
   /** @internal Called by the generated Worker entry. */
   __bind(bindingName: string, resourceName?: string): void;
   get(name: string): DurableObjectStub<InstanceType<TClass>>;
@@ -23,7 +26,57 @@ export type DurableObjectApi<TClass extends NativeDurableClass> = {
   ): DurableObjectStub<InstanceType<TClass>>;
 };
 
-/** Register a native Durable Object class without altering its lifecycle or RPC methods. */
+type NativeObjectMethod = (this: object, ...args: Array<unknown>) => unknown;
+
+/** The method `key` names on `object`, or `undefined` for a getter or a plain value. */
+function findMethod(object: object, key: PropertyKey): NativeObjectMethod | undefined {
+  let owner: object | null = object;
+  while (owner) {
+    const property = Object.getOwnPropertyDescriptor(owner, key);
+    if (property) {
+      const value: unknown = property.value;
+      return typeof value === 'function' ? (value as NativeObjectMethod) : undefined;
+    }
+    owner = Object.getPrototypeOf(owner) as object | null;
+  }
+  return undefined;
+}
+
+/**
+ * The class the generated Worker exports for an app's own class. Each method or getter that
+ * Cloudflare reads from an instance runs as one Void request.
+ *
+ * Only Cloudflare holds the proxies. The app's code runs with its own instance as `this`, so
+ * private fields work, a method that calls another stays in one request, and Cloudflare Agents
+ * finds its `@callable()` methods, which it looks up by identity. A subclass or a patched
+ * prototype would put wrappers where that code looks.
+ */
+function createDurableObjectEntrypoint<TClass extends NativeDurableClass>(AppClass: TClass) {
+  return new Proxy(AppClass, {
+    // Local tools export a class that extends this one, and `newTarget` is theirs.
+    construct(_target, args, newTarget) {
+      const [ctx, env] = args as [DurableObjectState, unknown];
+      const instance = Reflect.construct(AppClass, args, newTarget) as InstanceType<TClass>;
+      return new Proxy(instance, {
+        get(_instance, key): unknown {
+          const method = findMethod(instance, key);
+          return method
+            ? new Proxy(method, {
+                apply: (_method, _this, callArgs: Array<unknown>) =>
+                  withNativeObjectRequest(env, () => method.call(instance, ...callArgs), ctx),
+              })
+            : // oxlint-disable-next-line quality/no-reflect-get -- Runs an app's getter with its own instance as `this`.
+              withNativeObjectRequest(env, () => Reflect.get(instance, key) as unknown, ctx);
+        },
+      });
+    },
+  });
+}
+
+/**
+ * Register a native Durable Object class. Each call Cloudflare makes to it is one Void request;
+ * its constructor, storage, methods and results stay the class's own.
+ */
 export function defineDurableObject<TClass extends NativeDurableClass>(definition: {
   name?: string | undefined;
   class: TClass;
@@ -38,6 +91,7 @@ export function defineDurableObject<TClass extends NativeDurableClass>(definitio
   );
   return {
     class: definition.class,
+    __entrypoint: createDurableObjectEntrypoint(definition.class),
     __bind: binding.bind,
     get(
       namespaceOrName: DurableObjectNamespace<InstanceType<TClass>> | string,
@@ -137,6 +191,8 @@ export type DurableStateDefinition<
 
 export type DurableStateApi<TMethods> = {
   class: DurableStateClass<TMethods>;
+  /** @internal The class the generated Worker entry exports. */
+  __entrypoint: DurableStateClass<TMethods>;
   /** @internal Called by Void's generated worker entry. */
   __bind(bindingName: string, resourceName?: string): void;
   get(name: string): TypedDurableObjectStub<TMethods>;
@@ -342,8 +398,10 @@ export function defineDurableState<
     }
   }
 
+  const StateClass = VoidDurableState as DurableStateClass<TMethods>;
   return {
-    class: VoidDurableState as DurableStateClass<TMethods>,
+    class: StateClass,
+    __entrypoint: StateClass,
     __bind: binding.bind,
     get(namespaceOrName: DurableObjectNamespace | string, maybeName?: string) {
       const namespace = typeof namespaceOrName === 'string' ? binding.get() : namespaceOrName;

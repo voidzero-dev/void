@@ -1070,7 +1070,9 @@ describe('compileWorkerEntry', () => {
       'import * as __voidDurableObject0Module from "/app/durable-objects/counter.ts";',
     );
     expect(code).toContain('__voidDurableObject0.__bind("COUNTER");');
-    expect(code).toContain('export const CounterDurableObject = __voidDurableObject0.class;');
+    expect(code).toContain(
+      'export const CounterDurableObject = __voidDurableObject0.__entrypoint;',
+    );
   });
 
   it('re-exports the live Durable Object class when enabled', () => {
