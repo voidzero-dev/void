@@ -25,7 +25,7 @@ import {
   setHandlerComposition,
 } from './composition.ts';
 import type { HandlerLeaf } from './composition.ts';
-import { convertReturnValue } from './response.ts';
+import { convertHandlerResult } from './context-response.ts';
 import { runValidation } from './validator.ts';
 import type { ValidatorSlots, HandlerInput } from './validator.ts';
 
@@ -477,7 +477,7 @@ export function defineHandler(...args: Array<MiddlewareFn | HandlerFn>): TypedHa
   // Pages read the recorded composition to render inside the same chain.
   const composed = setHandlerComposition(
     async (c: CloudContext) =>
-      executeComposedHandler(c, middlewares, async () => convertReturnValue(await handler(c))),
+      executeComposedHandler(c, middlewares, async () => convertHandlerResult(c, await handler(c))),
     middlewares,
     handler,
   );
@@ -529,7 +529,7 @@ export namespace defineHandler {
         return handler(c, result.input);
       };
       return setHandlerComposition(
-        async (c: CloudContext) => convertReturnValue(await leaf(c)),
+        async (c: CloudContext) => convertHandlerResult(c, await leaf(c)),
         [],
         leaf,
         { withValidation: true },

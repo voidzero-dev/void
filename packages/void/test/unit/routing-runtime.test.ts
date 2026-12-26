@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import type { Context, MiddlewareHandler } from 'hono';
+import { setCookie } from 'hono/cookie';
 import { etag } from 'hono/etag';
 import { HTTPException } from 'hono/http-exception';
 import { matchedRoutes } from 'hono/route';
@@ -103,6 +104,174 @@ describe('typed HTTP execution', () => {
     const response = await app.request('/traced');
     expect(response.headers.get('server-timing')).toBe('app;dur=1');
     await expect(response.text()).resolves.toBe('traced');
+  });
+
+  describe('applies c.status() and c.header() to a returned value', () => {
+    const maintenance = (c: CloudContext) => {
+      c.status(503);
+      c.header('Retry-After', '120');
+      return { message: 'Down for maintenance' };
+    };
+    it.each([
+      ['a handler', defineHandler(maintenance)],
+      [
+        'a handler after middleware',
+        defineHandler(async (_c, next) => {
+          await next();
+        }, maintenance),
+      ],
+      ['a validated handler', defineHandler.withValidator({})(maintenance)],
+    ])('%s', async (_name, handler) => {
+      const app = new Hono();
+      app.get(
+        '/maintenance',
+        createHttpRouteHandler(async () => ({ GET: handler }), 'GET'),
+      );
+      const response = await app.request('/maintenance');
+      expect(response.status).toBe(503);
+      expect(response.headers.get('retry-after')).toBe('120');
+      expect(response.headers.get('content-type')).toBe('application/json');
+      await expect(response.json()).resolves.toEqual({ message: 'Down for maintenance' });
+    });
+
+    const withPendingStatus = (value: null | undefined) => (c: CloudContext) => {
+      // Hono's types reject an informational status, but plain JavaScript can set one.
+      c.status(103);
+      c.header('X-A', 'handler');
+      return value;
+    };
+    it.each([null, undefined])('answers 204 for %s whatever the status on c', async (value) => {
+      const handler = withPendingStatus(value);
+      for (const GET of [
+        defineHandler(handler),
+        defineHandler(async (_c, next) => {
+          await next();
+        }, handler),
+        defineHandler.withValidator({})(handler),
+      ]) {
+        const app = new Hono();
+        app.get(
+          '/empty',
+          createHttpRouteHandler(async () => ({ GET }), 'GET'),
+        );
+        const response = await app.request('/empty');
+        expect(response.status).toBe(204);
+        expect(response.headers.get('x-a')).toBe('handler');
+      }
+    });
+
+    it("answers with the value's Content-Type over one set on c", async () => {
+      const app = new Hono();
+      app.get(
+        '/value',
+        createHttpRouteHandler(
+          async () => ({
+            GET: defineHandler((c) => {
+              c.header('Content-Type', 'text/plain');
+              return { ok: true };
+            }),
+          }),
+          'GET',
+        ),
+      );
+      const response = await app.request('/value');
+      expect(response.headers.get('content-type')).toBe('application/json');
+    });
+
+    it('answers 204 without the Content-Type of a handler called before', async () => {
+      const app = new Hono();
+      const lookup = defineHandler(
+        async (_c, next) => {
+          await next();
+        },
+        () => ({ ok: true }),
+      );
+      app.get(
+        '/empty',
+        createHttpRouteHandler(
+          async () => ({
+            GET: defineHandler(async (c) => {
+              await lookup(c);
+              return null;
+            }),
+          }),
+          'GET',
+        ),
+      );
+      const response = await app.request('/empty');
+      expect(response.status).toBe(204);
+      expect(response.headers.get('content-type')).toBeNull();
+    });
+
+    it('keeps 204 for null and text/html for a string', async () => {
+      const app = new Hono();
+      const respond = (value: string | null) =>
+        createHttpRouteHandler(
+          async () => ({
+            GET: defineHandler((c) => {
+              c.header('X-A', 'handler');
+              return value;
+            }),
+          }),
+          'GET',
+        );
+      app.get('/empty', respond(null));
+      app.get('/html', respond('<p>hi</p>'));
+      const empty = await app.request('/empty');
+      expect(empty.status).toBe(204);
+      expect(empty.headers.get('x-a')).toBe('handler');
+      const html = await app.request('/html');
+      expect(html.headers.get('content-type')).toBe('text/html; charset=utf-8');
+      expect(html.headers.get('x-a')).toBe('handler');
+      await expect(html.text()).resolves.toBe('<p>hi</p>');
+    });
+
+    it('keeps headers and cookies that middleware sets before next()', async () => {
+      const app = new Hono();
+      app.use(async (c, next) => {
+        c.header('X-A', 'middleware');
+        setCookie(c, 'session', 'abc');
+        await next();
+      });
+      app.get(
+        '/value',
+        createHttpRouteHandler(async () => ({ GET: defineHandler(() => ({ ok: true })) }), 'GET'),
+      );
+      const response = await app.request('/value');
+      expect(response.headers.get('x-a')).toBe('middleware');
+      expect(response.headers.get('set-cookie')).toBe('session=abc; Path=/');
+    });
+
+    it.each([204, 304] as const)(
+      'answers a body after c.status(%i) as c.json() does',
+      async (status) => {
+        const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+        try {
+          const app = new Hono();
+          app.get(
+            '/value',
+            createHttpRouteHandler(
+              async () => ({
+                GET: defineHandler((c) => {
+                  c.status(status);
+                  return { ok: true };
+                }),
+              }),
+              'GET',
+            ),
+          );
+          app.get('/json', (c) => {
+            c.status(status);
+            return c.json({ ok: true });
+          });
+          const value = await app.request('/value');
+          expect(value.status).toBe(500);
+          expect(value.status).toBe((await app.request('/json')).status);
+        } finally {
+          log.mockRestore();
+        }
+      },
+    );
   });
 
   it('keeps directory denials out of the native asset fallback', async () => {

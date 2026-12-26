@@ -1,7 +1,8 @@
 import { parse } from 'devalue';
 import { Hono } from 'hono';
-import type { Context } from 'hono';
+import type { Context, MiddlewareHandler } from 'hono';
 import { HTTPException } from 'hono/http-exception';
+import { matchedRoutes } from 'hono/route';
 import { describe, expect, it, vi, afterEach } from 'vite-plus/test';
 import { applyHeaderRules } from '../../../edge/src/headers.ts';
 import {
@@ -30,6 +31,7 @@ import { createRoutingRuntime } from '../../src/runtime/routing/index.ts';
 import {
   createPageGetHandler,
   createPageMutationHandler,
+  createPageRouteMarker,
   createStaticNotFound,
 } from '../../src/runtime/routing/pages.ts';
 import type { StandardSchemaV1 } from '../../src/standard-schema.ts';
@@ -173,6 +175,475 @@ describe('handlePageGet', () => {
       }
     },
   );
+
+  it.each([null, undefined])(
+    'renders empty props when a loader sets a JSON type and forwards a handler returning %s',
+    async (value) => {
+      for (const lookup of [
+        defineHandler(() => value),
+        defineHandler.withValidator({})(() => value),
+      ]) {
+        const app = new Hono<CloudEnv>();
+        app.get('/users', (c) =>
+          handlePageGet(
+            (ctx) => {
+              ctx.header('Content-Type', 'application/json');
+              return lookup(ctx);
+            },
+            undefined,
+            c,
+            'users',
+            mockRenderFn,
+            mockGetAssetTags,
+          ),
+        );
+        const response = await app.request('/users', {
+          headers: { 'X-VoidPages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+        });
+        expect(response.status).toBe(200);
+        expect((await json<PageResponse>(response)).props).toEqual({});
+      }
+    },
+  );
+
+  describe('a loader forwards a handler whose middleware copies the response', () => {
+    const copies: Array<[string, MiddlewareHandler]> = [
+      [
+        'c.header() after next()',
+        async (c, next) => {
+          await next();
+          c.header('X-A', 'middleware');
+        },
+      ],
+      [
+        'c.res rebuilt after next()',
+        async (c, next) => {
+          await next();
+          c.res = new Response(c.res.body, c.res);
+        },
+      ],
+      [
+        'c.res read before next()',
+        async (c, next) => {
+          c.res.headers.set('X-A', 'middleware');
+          await next();
+        },
+      ],
+    ];
+    const request = async (
+      kind: 'document' | 'navigation' | 'action reload',
+      loader: Parameters<typeof handlePageGet>[0],
+    ) => {
+      const app = new Hono<CloudEnv>();
+      const render = async (page: { props: unknown }) => JSON.stringify(page.props);
+      app.get('/users', (c) =>
+        handlePageGet(loader, undefined, c, 'users', render, mockGetAssetTags),
+      );
+      app.post('/users', (c) =>
+        handlePageMutation(
+          () => undefined,
+          loader,
+          undefined,
+          c,
+          'users',
+          render,
+          mockGetAssetTags,
+        ),
+      );
+      return app.request('/users', {
+        method: kind === 'action reload' ? 'POST' : 'GET',
+        headers:
+          kind === 'document'
+            ? {}
+            : { 'X-VoidPages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+      });
+    };
+
+    describe.each(copies)('%s', (_name, middleware) => {
+      it.each(['document', 'navigation', 'action reload'] as const)(
+        'renders the page with the status on c for a %s',
+        async (kind) => {
+          const lookup = defineHandler(middleware, () => ({ down: true }));
+          const response = await request(
+            kind,
+            defineHandler.withValidator({})((c) => {
+              c.status(503);
+              return lookup(c);
+            }),
+          );
+          expect(response.status).toBe(503);
+          if (kind === 'document') {
+            expect(response.headers.get('content-type')).toContain('text/html');
+            await expect(response.text()).resolves.toContain('{"down":true}');
+          } else {
+            expect(response.headers.get('X-VoidPages')).toBe('true');
+            expect((await json<PageResponse>(response)).props).toEqual({ down: true });
+          }
+        },
+      );
+
+      it.each([null, undefined])('keeps 204 for %s with a JSON type on c', async (value) => {
+        const lookup = defineHandler(middleware, () => value);
+        const response = await request(
+          'navigation',
+          defineHandler.withValidator({})((c) => {
+            c.header('Content-Type', 'application/json');
+            return lookup(c);
+          }),
+        );
+        expect(response.status).toBe(204);
+      });
+    });
+
+    it('passes through a response the middleware returns instead', async () => {
+      const lookup = defineHandler(
+        async (_c, next) => {
+          await next();
+          return Response.json({ replaced: true }, { status: 503 });
+        },
+        () => ({ down: true }),
+      );
+      const response = await request(
+        'navigation',
+        defineHandler.withValidator({})((c) => lookup(c)),
+      );
+      expect(response.status).toBe(503);
+      expect(response.headers.get('X-VoidPages')).toBeNull();
+      await expect(response.json()).resolves.toEqual({ replaced: true });
+    });
+  });
+
+  describe.each(['app middleware', 'loader middleware', 'the loader'] as const)(
+    '%s calls the handler whose result the loader returns',
+    (place) => {
+      const request = (
+        method: 'GET' | 'POST',
+        lookup: (c: CloudContext) => unknown,
+        setup: (c: CloudContext) => void,
+      ) => {
+        const call = (c: CloudContext) => {
+          setup(c);
+          return lookup(c);
+        };
+        const store = async (c: CloudContext, next: () => Promise<void>) => {
+          c.set('stored' as never, (await call(c)) as never);
+          await next();
+        };
+        const stored = defineHandler.withValidator({})((c) => c.get('stored' as never));
+        const loader = {
+          'app middleware': stored,
+          'loader middleware': defineHandler(store, stored),
+          'the loader': defineHandler.withValidator({})(call),
+        }[place];
+        const app = new Hono<CloudEnv>();
+        app.use(createPageRouteMarker(matchedRoutes, { notFoundPage: false }));
+        if (place === 'app middleware') {
+          app.use((c, next) => store(c as CloudContext, next));
+        }
+        const route = {
+          componentId: 'users',
+          load: async () => ({ loader, action: () => undefined }),
+          render: mockRenderFn,
+          assets: mockGetAssetTags,
+          headConfig: null,
+          renderOptions: {},
+        };
+        app.get('/users', createPageGetHandler(route));
+        app.post('/users', createPageMutationHandler(route));
+        return app.request('/users', {
+          method,
+          headers: { 'X-VoidPages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+        });
+      };
+
+      it.each(['GET', 'POST'] as const)(
+        'renders the page on %s when the handler edits headers after next()',
+        async (method) => {
+          const lookup = defineHandler(
+            async (c, next) => {
+              await next();
+              c.header('X-A', 'middleware');
+            },
+            () => ({ down: true }),
+          );
+          const response = await request(method, lookup, (c) => c.status(503));
+          expect(response.status).toBe(503);
+          expect(response.headers.get('X-VoidPages')).toBe('true');
+          expect((await json<PageResponse>(response)).props).toEqual({ down: true });
+        },
+      );
+
+      it('renders empty props for null with a JSON type on c', async () => {
+        const lookup = defineHandler.withValidator({})(() => null);
+        const response = await request('GET', lookup, (c) =>
+          c.header('Content-Type', 'application/json'),
+        );
+        expect(response.status).toBe(200);
+        expect((await json<PageResponse>(response)).props).toEqual({});
+      });
+    },
+  );
+
+  describe('a page action forwards to another handler', () => {
+    const post = (action: (c: CloudContext) => unknown, loader: (c: CloudContext) => unknown) => {
+      const app = new Hono<CloudEnv>();
+      app.use(createPageRouteMarker(matchedRoutes, { notFoundPage: false }));
+      app.post(
+        '/users',
+        createPageMutationHandler({
+          componentId: 'users',
+          load: async () => ({ loader, action }),
+          render: mockRenderFn,
+          assets: mockGetAssetTags,
+          headConfig: null,
+          renderOptions: {},
+        }),
+      );
+      return app.request('/users', {
+        method: 'POST',
+        headers: { 'X-VoidPages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+      });
+    };
+
+    const slotIssue = { slot: 'body', issues: [{ message: 'Required', path: 'name' }] };
+    it.each([
+      ['zod issues', [{ code: 'custom', path: ['name'], message: 'Taken' }]],
+      ['no issues', []],
+      ['nested issues without a slot', [{ issues: slotIssue.issues }]],
+      ['a slot without nested issues', [{ slot: 'body' }]],
+      ['one other issue', [slotIssue, { message: 'Taken' }]],
+      ['a null issue', [null]],
+      ['strings under a slot', [{ slot: 'morning', issues: ['Already booked'] }]],
+      ['null under a slot', [{ slot: 'body', issues: [null] }]],
+    ])('keeps a custom 400 body with %s', async (_name, issues) => {
+      const save = defineHandler.withValidator({})((c) => {
+        c.status(400);
+        return { issues };
+      });
+      const loader = vi.fn(() => ({}));
+      const response = await post((c) => save(c), loader);
+      expect(response.status).toBe(400);
+      await expect(response.json()).resolves.toEqual({ issues });
+      expect(loader).not.toHaveBeenCalled();
+    });
+
+    it.each([409, 303, 400])(
+      'keeps the %s of a response that reuses a converted body',
+      async (status) => {
+        const save = defineHandler.withValidator({})(() => ({
+          issues: [slotIssue],
+          toJSON: () => ({ error: 'invalid' }),
+        }));
+        const loader = vi.fn(() => ({}));
+        const response = await post(async (c) => {
+          c.header('X-A', 'action');
+          const saved = (await save(c)) as Response;
+          return new Response(saved.body, { status, headers: saved.headers });
+        }, loader);
+        expect(response.status).toBe(status);
+        expect(response.headers.has('X-A')).toBe(false);
+        await expect(response.json()).resolves.toEqual({ error: 'invalid' });
+        expect(loader).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([204, 304, 103])('leaves the result as it is after c.status(%s)', async (status) => {
+      const save = defineHandler.withValidator({})(() => ({ saved: true }));
+      const response = await post(
+        (c) => {
+          c.status(status as 204);
+          c.header('X-A', 'action');
+          return save(c);
+        },
+        () => ({}),
+      );
+      expect(response.status).toBe(200);
+      expect(response.headers.has('X-A')).toBe(false);
+      await expect(response.json()).resolves.toEqual({ saved: true });
+    });
+
+    it('answers what main answers when a handler it called and dropped set 204', async () => {
+      const dropped = defineHandler(
+        async (_c, next) => {
+          await next();
+        },
+        (c) => {
+          c.status(204);
+          return null;
+        },
+      );
+      const save = defineHandler.withValidator({})(() => ({ saved: true }));
+      const response = await post(
+        async (c) => {
+          await dropped(c);
+          return save(c);
+        },
+        () => ({}),
+      );
+      expect(response.status).toBe(204);
+    });
+
+    it('answers with the status on c from a handler with middleware', async () => {
+      const save = defineHandler(
+        async (_c, next) => {
+          await next();
+        },
+        () => ({ saved: true }),
+      );
+      const response = await post(
+        (c) => {
+          c.status(201);
+          return save(c);
+        },
+        () => ({}),
+      );
+      expect(response.status).toBe(201);
+      await expect(response.json()).resolves.toEqual({ saved: true });
+    });
+
+    // Hono copies the response for `c.header()`, and a copy answers as on main.
+    it('leaves the result of a handler whose middleware edits headers as it is', async () => {
+      const save = defineHandler(
+        async (c, next) => {
+          await next();
+          c.header('X-A', 'middleware');
+          c.header('Set-Cookie', 'a=1', { append: true });
+          c.header('Set-Cookie', 'b=2', { append: true });
+        },
+        (c) => {
+          c.status(400);
+          return { issues: [] };
+        },
+      );
+      const response = await post(
+        (c) => save(c),
+        () => ({}),
+      );
+      expect(response.status).toBe(200);
+      expect(response.headers.get('Content-Type')).toBe('application/json');
+      expect(response.headers.get('X-A')).toBe('middleware');
+      expect(response.headers.getSetCookie()).toEqual(['a=1', 'b=2']);
+      await expect(response.json()).resolves.toEqual({ issues: [] });
+    });
+
+    it.each([201, undefined] as const)(
+      'answers with the headers on c and status %s',
+      async (status) => {
+        const save = defineHandler.withValidator({})(() => ({ saved: true }));
+        const response = await post(
+          (c) => {
+            c.header('X-A', 'action');
+            c.header('Set-Cookie', 'a=1', { append: true });
+            c.header('Set-Cookie', 'b=2', { append: true });
+            if (status) {
+              c.status(status);
+            }
+            return save(c);
+          },
+          () => ({}),
+        );
+        expect(response.status).toBe(status ?? 200);
+        expect(response.headers.get('X-A')).toBe('action');
+        expect(response.headers.getSetCookie()).toEqual(['a=1', 'b=2']);
+        await expect(response.json()).resolves.toEqual({ saved: true });
+      },
+    );
+
+    it.each([
+      ['read', (response: Response) => response.text()],
+      ['locked', (response: Response) => response.body?.getReader()],
+    ])('leaves a result whose body is %s as it is', async (_name, use) => {
+      const save = defineHandler.withValidator({})(() => ({ saved: true }));
+      const response = await post(
+        async (c) => {
+          c.status(503);
+          const saved = (await save(c)) as Response;
+          await use(saved);
+          return saved;
+        },
+        () => ({}),
+      );
+      expect(response.status).toBe(200);
+    });
+
+    it('answers 400 with a result that its middleware stored for the loader', async () => {
+      const save = defineHandler.withValidator({})(() => ({ issues: [slotIssue] }));
+      const response = await post(
+        defineHandler(
+          async (c, next) => {
+            c.set('stored' as never, (await save(c)) as never);
+            await next();
+          },
+          (c) => {
+            c.status(400);
+            return c.get('stored' as never);
+          },
+        ),
+        (c) => c.get('stored' as never),
+      );
+      expect(response.status).toBe(400);
+      await expect(response.json()).resolves.toEqual({ issues: [slotIssue] });
+    });
+
+    it('leaves the response of another handler that Hono sends as it is', async () => {
+      const other = defineHandler(
+        async (_c, next) => {
+          await next();
+        },
+        () => ({ other: true }),
+      );
+      const save = defineHandler.withValidator({})(() => ({ saved: true }));
+      const response = await post(
+        async (c) => {
+          await other(c);
+          c.status(503);
+          return save(c);
+        },
+        () => ({}),
+      );
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toEqual({ other: true });
+    });
+
+    it.each([
+      ['a validated handler', defineHandler.withValidator({})(() => ({ down: true }))],
+      [
+        'a handler whose middleware edits headers',
+        defineHandler(
+          async (c, next) => {
+            await next();
+            c.header('X-A', 'middleware');
+          },
+          () => ({ down: true }),
+        ),
+      ],
+      [
+        'a handler whose middleware edits headers and clones the response',
+        defineHandler(
+          async (c, next) => {
+            await next();
+            c.header('X-A', 'middleware');
+            c.res.clone();
+          },
+          () => ({ down: true }),
+        ),
+      ],
+    ])('renders the page when its middleware stores the result of %s', async (_name, lookup) => {
+      const response = await post(
+        defineHandler(
+          async (c, next) => {
+            c.status(503);
+            c.set('stored' as never, (await lookup(c)) as never);
+            await next();
+          },
+          () => undefined,
+        ),
+        (c) => c.get('stored' as never),
+      );
+      expect(response.status).toBe(503);
+      expect((await json<PageResponse>(response)).props).toEqual({ down: true });
+    });
+  });
 
   it('keeps validated API handlers on ordinary JSON', async () => {
     const handler = defineHandler.withValidator({})(() => ({ date: new Date('2026-11-08') }));

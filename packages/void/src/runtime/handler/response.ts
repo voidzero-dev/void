@@ -1,9 +1,4 @@
-/**
- * Tracks responses created by convertReturnValue (as opposed to responses
- * explicitly constructed by user code). Used by handlePageGet to decide
- * whether a Response should be passed through or unwrapped as page props.
- */
-const convertedResponses = new WeakSet<Response>();
+import { convertedResponses } from './converted-responses.ts';
 
 /** Returns true if the value is a Response that was created by convertReturnValue. */
 export function isConvertedResponse(value: unknown): boolean {
