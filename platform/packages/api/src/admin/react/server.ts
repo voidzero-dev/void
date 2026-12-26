@@ -40,7 +40,7 @@ export async function renderAdminPage(
     errors: null,
     head: {
       title: formatPlatformPageTitle(title, platformName),
-      htmlAttrs: { lang: 'en', 'data-astryx-theme': 'neutral' },
+      htmlAttrs: { lang: 'en', 'data-nkzw': 'auto' },
       meta: [
         // oxlint-disable-next-line unicorn/text-encoding-identifier-case -- HTML declares the canonical UTF-8 encoding label.
         { charset: 'utf-8' },

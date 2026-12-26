@@ -1,6 +1,6 @@
 /** @jsxImportSource react */
 
-import { Button } from '@astryxdesign/core/Button';
+import { Button } from '@nkzw/design';
 import { useRouter } from '@void/react';
 import { useCallback } from 'react';
 import { useFateClient } from 'react-fate';
@@ -49,7 +49,9 @@ export function SearchForm({
         initialValue={initialValue}
         initialSelection={initialSelection}
       />
-      <Button type="submit" label="Search" />
+      <Button type="submit" variant="primary">
+        Search
+      </Button>
     </form>
   );
 }

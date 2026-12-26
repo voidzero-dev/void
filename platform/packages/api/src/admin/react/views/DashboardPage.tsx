@@ -1,22 +1,15 @@
 /** @jsxImportSource react */
 
-import { Skeleton } from '@astryxdesign/core/Skeleton';
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHeader,
-  TableHeaderCell,
-  TableRow,
-} from '@astryxdesign/core/Table';
-import { Heading, Text } from '@astryxdesign/core/Text';
+import { Shimmer } from '@nkzw/design';
 import { Link } from '@void/react';
+import { FolderKanban, Rocket, Users } from 'lucide-react';
 import { Component, Suspense, useSyncExternalStore } from 'react';
 import type { ReactElement, ReactNode } from 'react';
 import { useListView, useRequest, useView } from 'react-fate';
 import type { Deferred, ViewRef } from 'react-fate';
 import { DashboardView, dashboardRequest, TopProjectView, pageMode } from '../../fate/views.ts';
 import { AdminCard } from './AdminCard.tsx';
+import { AdminTable } from './AdminTable.tsx';
 import { DeploymentTable } from './DeploymentTable.tsx';
 import { formatDateTime, formatNumber } from './format.ts';
 import { Layout } from './Layout.tsx';
@@ -64,18 +57,18 @@ function TopProjectsWidget({
 }) {
   const [projects] = useListView({ items: { node: TopProjectView } }, topProjects);
   return projects.length > 0 ? (
-    <Table className="void-admin-top-projects-table" hasHover>
-      <TableHeader>
-        <TableRow>
-          <TableHeaderCell>#</TableHeaderCell>
-          <TableHeaderCell>Project</TableHeaderCell>
-          <TableHeaderCell>Owner</TableHeaderCell>
-          <TableHeaderCell>Requests</TableHeaderCell>
-          <TableHeaderCell>Bandwidth</TableHeaderCell>
-          <TableHeaderCell>Last Seen</TableHeaderCell>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
+    <AdminTable className="void-admin-top-projects-table">
+      <thead>
+        <tr>
+          <th>#</th>
+          <th>Project</th>
+          <th>Owner</th>
+          <th>Requests</th>
+          <th>Bandwidth</th>
+          <th>Last Seen</th>
+        </tr>
+      </thead>
+      <tbody>
         {projects.map(({ node }, index) => (
           <TopProjectTableRow
             key={node.id}
@@ -85,10 +78,10 @@ function TopProjectsWidget({
             tz={tz}
           />
         ))}
-      </TableBody>
-    </Table>
+      </tbody>
+    </AdminTable>
   ) : (
-    <Text type="supporting">No recent project traffic in the last hour.</Text>
+    <span className="nkzw-hint">No recent project traffic in the last hour.</span>
   );
 }
 
@@ -105,9 +98,9 @@ function TopProjectTableRow({
 }) {
   const project = useView(TopProjectView, projectRef);
   return (
-    <TableRow>
-      <TableCell>{index + 1}</TableCell>
-      <TableCell>
+    <tr>
+      <td>{index + 1}</td>
+      <td>
         <div className="void-admin-top-project">
           <div className="void-admin-top-project-heading">
             <Link
@@ -123,8 +116,8 @@ function TopProjectTableRow({
             <ProjectUrlLink url={project.url ?? `https://${project.slug}.${siteDomain}`} />
           </div>
         </div>
-      </TableCell>
-      <TableCell>
+      </td>
+      <td>
         {project.owner_login ? (
           <Link className="void-admin-resource-link" href={`/admin/users/${project.user_id}`}>
             {project.owner_login}
@@ -132,11 +125,11 @@ function TopProjectTableRow({
         ) : (
           '-'
         )}
-      </TableCell>
-      <TableCell>{formatNumber(project.requests)}</TableCell>
-      <TableCell>{formatBytes(project.bandwidthBytes)}</TableCell>
-      <TableCell>{formatDateTime(project.lastSeen, tz)}</TableCell>
-    </TableRow>
+      </td>
+      <td>{formatNumber(project.requests)}</td>
+      <td>{formatBytes(project.bandwidthBytes)}</td>
+      <td>{formatDateTime(project.lastSeen, tz)}</td>
+    </tr>
   );
 }
 
@@ -149,7 +142,7 @@ class TrafficBoundary extends Component<{ children: ReactNode }, { failed: boole
 
   render() {
     return this.state.failed ? (
-      <Text type="supporting">Traffic data is unavailable.</Text>
+      <span className="nkzw-hint">Traffic data is unavailable.</span>
     ) : (
       this.props.children
     );
@@ -168,8 +161,12 @@ function DeferredTopProjects({
   const mounted = useSyncExternalStore(subscribeToClientRender, isClientRender, isServerRender);
   const fallback = (
     <div className="void-admin-card-loading">
-      <Skeleton width="100%" height={48} />
-      <Skeleton width="100%" height={48} index={1} />
+      <Shimmer loading style={{ width: '100%', height: 48 }}>
+        {null}
+      </Shimmer>
+      <Shimmer loading style={{ width: '100%', height: 48 }}>
+        {null}
+      </Shimmer>
     </div>
   );
   if (!mounted) {
@@ -194,23 +191,29 @@ export function DashboardPage({ platformName, username, healthCheckNames }: Dash
   }
   return (
     <Layout platformName={platformName} title="Dashboard" username={username}>
-      <Heading level={1}>Dashboard</Heading>
+      <h1>Dashboard</h1>
       <SystemStatusCard checkNames={healthCheckNames} />
       <div className="void-admin-metrics">
-        <AdminCard title="Users" href="/admin/users">
-          <Text type="display-3" display="block" hasTabularNumbers>
-            {formatNumber(dashboard.userCount)}
-          </Text>
+        <AdminCard
+          title="Users"
+          titleIcon={<Users size={17} aria-hidden="true" />}
+          href="/admin/users"
+        >
+          <span className="void-metric">{formatNumber(dashboard.userCount)}</span>
         </AdminCard>
-        <AdminCard title="Projects" href="/admin/projects">
-          <Text type="display-3" display="block" hasTabularNumbers>
-            {formatNumber(dashboard.projectCount)}
-          </Text>
+        <AdminCard
+          title="Projects"
+          titleIcon={<FolderKanban size={17} aria-hidden="true" />}
+          href="/admin/projects"
+        >
+          <span className="void-metric">{formatNumber(dashboard.projectCount)}</span>
         </AdminCard>
-        <AdminCard title="Deployments" href="/admin/deployments">
-          <Text type="display-3" display="block" hasTabularNumbers>
-            {formatNumber(dashboard.deploymentCount)}
-          </Text>
+        <AdminCard
+          title="Deployments"
+          titleIcon={<Rocket size={17} aria-hidden="true" />}
+          href="/admin/deployments"
+        >
+          <span className="void-metric">{formatNumber(dashboard.deploymentCount)}</span>
         </AdminCard>
       </div>
       <PageStack className="void-admin-dashboard-sections">

@@ -1,15 +1,8 @@
 /** @jsxImportSource react */
 
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHeader,
-  TableHeaderCell,
-  TableRow,
-} from '@astryxdesign/core/Table';
 import { Link } from '@void/react';
 import type { Project } from '../../../types.ts';
+import { AdminTable } from './AdminTable.tsx';
 import { formatDateTime } from './format.ts';
 import { ProjectUrlLink } from './ProjectUrlLink.tsx';
 
@@ -32,29 +25,29 @@ export function ProjectsTable({
 }) {
   return (
     <>
-      <Table className="void-admin-projects-table" hasHover>
-        <TableHeader>
-          <TableRow>
-            <TableHeaderCell>Name</TableHeaderCell>
-            <TableHeaderCell>URL</TableHeaderCell>
-            <TableHeaderCell>Owner</TableHeaderCell>
-            <TableHeaderCell>Type</TableHeaderCell>
-            <TableHeaderCell>Created</TableHeaderCell>
-            <TableHeaderCell>Last Deploy</TableHeaderCell>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
+      <AdminTable className="void-admin-projects-table">
+        <thead>
+          <tr>
+            <th>Name</th>
+            <th>URL</th>
+            <th>Owner</th>
+            <th>Type</th>
+            <th>Created</th>
+            <th>Last Deploy</th>
+          </tr>
+        </thead>
+        <tbody>
           {projects.map((p) => (
-            <TableRow key={p.id}>
-              <TableCell>
+            <tr key={p.id}>
+              <td>
                 <Link className="void-admin-resource-link" href={`/admin/projects/${p.id}`}>
                   {p.slug}
                 </Link>
-              </TableCell>
-              <TableCell>
+              </td>
+              <td>
                 <ProjectUrlLink url={p.url ?? `https://${p.slug}.${siteDomain}`} />
-              </TableCell>
-              <TableCell>
+              </td>
+              <td>
                 {p.owner_login ? (
                   <Link className="void-admin-resource-link" href={`/admin/users/${p.user_id}`}>
                     {p.owner_login}
@@ -62,10 +55,10 @@ export function ProjectsTable({
                 ) : (
                   '-'
                 )}
-              </TableCell>
-              <TableCell>{p.type}</TableCell>
-              <TableCell>{formatDateTime(p.created_at, tz)}</TableCell>
-              <TableCell>
+              </td>
+              <td>{p.type}</td>
+              <td>{formatDateTime(p.created_at, tz)}</td>
+              <td>
                 {p.last_deploy ? (
                   <>
                     <span
@@ -76,7 +69,10 @@ export function ProjectsTable({
                         borderRadius: '50%',
                         marginRight: 10,
                         verticalAlign: 'middle',
-                        background: p.last_deploy_status === 'failed' ? '#dc2626' : '#16a34a',
+                        background:
+                          p.last_deploy_status === 'failed'
+                            ? 'var(--nkzw-danger)'
+                            : 'var(--nkzw-success)',
                       }}
                     />
                     {p.last_deploy_id ? (
@@ -90,11 +86,11 @@ export function ProjectsTable({
                 ) : (
                   '-'
                 )}
-              </TableCell>
-            </TableRow>
+              </td>
+            </tr>
           ))}
-        </TableBody>
-      </Table>
+        </tbody>
+      </AdminTable>
       {projects.length === 0 && (
         <p>
           <em>No projects found.</em>

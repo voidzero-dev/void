@@ -1,10 +1,11 @@
 /** @jsxImportSource react */
 
-import { Badge } from '@astryxdesign/core/Badge';
-import { Banner } from '@astryxdesign/core/Banner';
-import { Button } from '@astryxdesign/core/Button';
+import { Button } from '@nkzw/design';
+import { Link } from '@void/react';
 import { FormTextArea } from './FormControls.tsx';
+import { Notice } from './Notice.tsx';
 import { SectionStack } from './SectionStack.tsx';
+import { StatusBadge } from './StatusBadge.tsx';
 
 type PublicGate = Readonly<{
   on: boolean;
@@ -83,7 +84,7 @@ export function ProjectZeroTrustSection({
           <>
             <span>Desired: {protection(state?.desired_protected)}</span>
             <span>Effective: {protection(state?.effective_protected)}</span>
-            <Badge
+            <StatusBadge
               label={state?.state ?? 'not initialized'}
               variant={
                 state?.state === 'error'
@@ -99,11 +100,11 @@ export function ProjectZeroTrustSection({
         )}
       </div>
       {state?.last_error && (
-        <Banner status="error" title="Last error" description={state.last_error} />
+        <Notice status="error" title="Last error" description={state.last_error} />
       )}
       {gate.request && (
         <SectionStack as="div" className="void-admin-security-request">
-          <Banner
+          <Notice
             status="info"
             title="Public request"
             description={gate.copy ?? gate.request.state}
@@ -127,18 +128,16 @@ export function ProjectZeroTrustSection({
                   data-confirm="Approve this public request? Anyone can reach the project hostnames without signing in."
                 >
                   <input type="hidden" name="protected" value="false" />
-                  <Button type="submit" label="Approve request" variant="destructive" />
+                  <Button type="submit" variant="quiet" tone="danger">
+                    Approve request
+                  </Button>
                 </form>
               )}
               <form method="post" action={`/admin/projects/${projectId}/zero-trust`}>
                 <input type="hidden" name="protected" value="true" />
-                <Button
-                  type="submit"
-                  label={
-                    gate.request.state === 'waiting_approval' ? 'Reject request' : 'Cancel request'
-                  }
-                  variant="secondary"
-                />
+                <Button type="submit" variant="quiet">
+                  {gate.request.state === 'waiting_approval' ? 'Reject request' : 'Cancel request'}
+                </Button>
               </form>
             </>
           ) : (
@@ -160,30 +159,29 @@ export function ProjectZeroTrustSection({
               />
               <Button
                 type="submit"
-                label={state?.desired_protected ? 'Make project public' : 'Protect project'}
-                variant={state?.desired_protected ? 'destructive' : 'primary'}
-              />
+                variant={state?.desired_protected ? 'quiet' : 'primary'}
+                tone={state?.desired_protected ? 'danger' : 'neutral'}
+              >
+                {state?.desired_protected ? 'Make project public' : 'Protect project'}
+              </Button>
             </form>
           )}
           <form method="post" action={`/admin/projects/${projectId}/zero-trust/reconcile`}>
-            <Button type="submit" label="Reconcile" variant="secondary" />
+            <Button type="submit" variant="quiet">
+              Reconcile
+            </Button>
           </form>
         </div>
       ) : (
         <SectionStack as="div">
           <p>{unavailableReason(zeroTrust)}</p>
-          <Button
-            href={REVIEW}
-            label={
-              zeroTrust.operation
-                ? 'View status'
-                : !zeroTrust.configured || !zeroTrust.enabled
-                  ? 'Configure Zero Trust'
-                  : 'Review configuration'
-            }
-            variant="secondary"
-            size="sm"
-          />
+          <Link href={REVIEW} className="nkzw-button" data-variant="quiet" data-size="small">
+            {zeroTrust.operation
+              ? 'View status'
+              : !zeroTrust.configured || !zeroTrust.enabled
+                ? 'Configure Zero Trust'
+                : 'Review configuration'}
+          </Link>
         </SectionStack>
       )}
       {gate.request && gate.bypassable && zeroTrust.available && (
@@ -194,7 +192,9 @@ export function ProjectZeroTrustSection({
           data-confirm="Bypass the scan? The project goes public without a clean security scan and without a check that fixed findings are really fixed. Every installation admin is told, and the reason is kept on record."
         >
           <FormTextArea label="Reason for bypassing the scan" name="reason" required width={420} />
-          <Button type="submit" label="Bypass scan" variant="destructive" />
+          <Button type="submit" variant="quiet" tone="danger">
+            Bypass scan
+          </Button>
         </SectionStack>
       )}
     </SectionStack>

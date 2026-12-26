@@ -1,4 +1,4 @@
-import { DropdownMenu } from '@astryxdesign/core/DropdownMenu';
+import { Button, DropdownMenu } from '@nkzw/design';
 import { CircleUserRound, LogOut } from 'lucide-react';
 import { useRef } from 'react';
 import logoDark from '../assets/logos/void-dark.svg';
@@ -24,21 +24,21 @@ export default function AppHeader({ accountMenuLabel }: AppHeaderProps) {
 
       <div className="dashboard-account">
         <DropdownMenu
-          alignment="end"
-          button={{
-            label: accountMenuLabel,
-            variant: 'ghost',
-            tooltip: accountMenuLabel,
-            icon: <CircleUserRound aria-hidden="true" className="dashboard-account-icon" />,
-          }}
-          hasChevron={false}
+          label={accountMenuLabel}
+          align="end"
+          trigger={
+            <Button variant="quiet" icon={<CircleUserRound className="dashboard-account-icon" />}>
+              {accountMenuLabel}
+            </Button>
+          }
           items={[
             {
               label: 'Logout',
-              icon: <LogOut aria-hidden="true" className="dashboard-account-icon" />,
-              onClick: () => logoutForm.current?.requestSubmit(),
+              value: 'logout',
+              icon: <LogOut className="dashboard-account-icon" />,
             },
           ]}
+          action={() => logoutForm.current?.requestSubmit()}
         />
         {/* Menu items can't be form buttons, so the item submits this form. Logout is a POST so
             another site can't sign someone out with a link. */}

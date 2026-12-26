@@ -1,9 +1,8 @@
 /** @jsxImportSource react */
 
-import { Badge } from '@astryxdesign/core/Badge';
-import { Button } from '@astryxdesign/core/Button';
-import { Heading } from '@astryxdesign/core/Text';
+import { Button } from '@nkzw/design';
 import type { PlatformLoginConfiguration } from '@void/platform';
+import { Link } from '@void/react';
 import { useRequest, useView } from 'react-fate';
 import { AuthSettingsView, authSettingsRequest } from '../../fate/views.ts';
 import type { AdminPageProps } from '../page-utils.ts';
@@ -12,6 +11,7 @@ import { CodeBlock } from './CodeBlock.tsx';
 import { Layout } from './Layout.tsx';
 import { PageStack } from './PageStack.tsx';
 import { SectionStack } from './SectionStack.tsx';
+import { StatusBadge } from './StatusBadge.tsx';
 
 const HOME = '/admin/config/auth';
 const LOGIN_KINDS = [
@@ -32,7 +32,7 @@ export function AuthSettingsPage({ path, platformName, username }: AdminPageProp
     <Layout platformName={platformName} title="Authentication settings" username={username}>
       <PageStack className="void-admin-auth-settings">
         <SectionStack as="header" className="void-admin-auth-intro">
-          <Heading level={1}>Authentication</Heading>
+          <h1>Authentication</h1>
           <p>Manage how people reach the platform and sign in.</p>
         </SectionStack>
 
@@ -42,7 +42,7 @@ export function AuthSettingsPage({ path, platformName, username }: AdminPageProp
             titleId="platform-protection-heading"
             description="Control access to the platform before visitors reach a login page."
             headerAccessory={
-              <Badge
+              <StatusBadge
                 label={
                   data.protection ? 'Cloudflare Access enabled' : 'Cloudflare Access not enabled'
                 }
@@ -91,7 +91,9 @@ export function AuthSettingsPage({ path, platformName, username }: AdminPageProp
               preserved; you will sign in again.
             </p>
             <form method="post" action={`${HOME}/initialize`}>
-              <Button type="submit" label="Initialize settings" />
+              <Button type="submit" variant="primary">
+                Initialize settings
+              </Button>
             </form>
           </AdminCard>
         ) : (
@@ -102,7 +104,7 @@ export function AuthSettingsPage({ path, platformName, username }: AdminPageProp
                   title="Login verified"
                   titleId="verified-login-heading"
                   description="Review this identity before linking or enabling the tested method."
-                  headerAccessory={<Badge label="Ready to review" variant="success" />}
+                  headerAccessory={<StatusBadge label="Ready to review" variant="success" />}
                 >
                   <dl className="void-admin-auth-identity">
                     <div>
@@ -127,13 +129,9 @@ export function AuthSettingsPage({ path, platformName, username }: AdminPageProp
                       >
                         <input type="hidden" name="revision" defaultValue={tested.revision} />
                         <input type="hidden" name="testId" defaultValue={tested.id} />
-                        <Button
-                          type="submit"
-                          label={
-                            action === 'link' ? 'Link to my account' : 'Enable tested configuration'
-                          }
-                          variant={action === 'link' ? 'secondary' : 'primary'}
-                        />
+                        <Button type="submit" variant={action === 'link' ? 'quiet' : 'primary'}>
+                          {action === 'link' ? 'Link to my account' : 'Enable tested configuration'}
+                        </Button>
                       </form>
                     ))}
                   </div>
@@ -147,7 +145,7 @@ export function AuthSettingsPage({ path, platformName, username }: AdminPageProp
                 titleId="login-methods-heading"
                 description="Choose the identity providers people can use to sign in."
                 headerAccessory={
-                  <Badge
+                  <StatusBadge
                     label={`${data.methods.filter((method) => method.enabled).length} active`}
                     variant="neutral"
                   />
@@ -160,13 +158,13 @@ export function AuthSettingsPage({ path, platformName, username }: AdminPageProp
                         <div className="void-admin-auth-method-info">
                           <div className="void-admin-auth-method-title">
                             <strong>{method.label}</strong>
-                            <Badge
+                            <StatusBadge
                               label={method.enabled ? 'Enabled' : 'Disabled'}
                               variant={method.enabled ? 'success' : 'neutral'}
                             />
                             {'activeRevision' in method &&
                               method.activeRevision !== method.revision && (
-                                <Badge label="Pending configuration" variant="warning" />
+                                <StatusBadge label="Pending configuration" variant="warning" />
                               )}
                           </div>
                           <span className="void-admin-auth-method-type">
@@ -175,22 +173,21 @@ export function AuthSettingsPage({ path, platformName, username }: AdminPageProp
                           </span>
                         </div>
                         <div className="void-admin-auth-actions">
-                          <Button
+                          <Link
                             href={`${HOME}/connections/${encodeURIComponent(method.id)}`}
-                            label="Edit"
-                            variant="secondary"
-                            size="sm"
-                          />
+                            className="nkzw-button"
+                            data-variant="quiet"
+                            data-size="small"
+                          >
+                            Edit
+                          </Link>
                           <form
                             method="post"
                             action={`${HOME}/connections/${encodeURIComponent(method.id)}/test`}
                           >
-                            <Button
-                              type="submit"
-                              label="Test login"
-                              variant="secondary"
-                              size="sm"
-                            />
+                            <Button type="submit" variant="quiet" size="small">
+                              Test login
+                            </Button>
                           </form>
                           {method.enabled && 'revision' in method && (
                             <form
@@ -198,12 +195,9 @@ export function AuthSettingsPage({ path, platformName, username }: AdminPageProp
                               action={`${HOME}/connections/${encodeURIComponent(method.id)}/disable`}
                             >
                               <input type="hidden" name="revision" defaultValue={method.revision} />
-                              <Button
-                                type="submit"
-                                label="Disable and revoke sessions"
-                                variant="destructive"
-                                size="sm"
-                              />
+                              <Button type="submit" variant="quiet" tone="danger" size="small">
+                                Disable and revoke sessions
+                              </Button>
                             </form>
                           )}
                         </div>
@@ -217,13 +211,15 @@ export function AuthSettingsPage({ path, platformName, username }: AdminPageProp
                   <h3>Add a login method</h3>
                   <div className="void-admin-auth-actions">
                     {LOGIN_KINDS.map(({ kind, label }) => (
-                      <Button
+                      <Link
                         key={kind}
                         href={`${HOME}/new?kind=${kind}`}
-                        label={label}
-                        variant="secondary"
-                        size="sm"
-                      />
+                        className="nkzw-button"
+                        data-variant="quiet"
+                        data-size="small"
+                      >
+                        {label}
+                      </Link>
                     ))}
                   </div>
                 </SectionStack>
@@ -237,7 +233,9 @@ export function AuthSettingsPage({ path, platformName, username }: AdminPageProp
             titleId="account-access-heading"
             description="Set the signup policy, invite people, and manage individual grants on Access."
           >
-            <Button href="/admin/signup-control" label="Manage access" variant="secondary" />
+            <Link href="/admin/signup-control" className="nkzw-button" data-variant="quiet">
+              Manage access
+            </Link>
           </AdminCard>
         </section>
       </PageStack>

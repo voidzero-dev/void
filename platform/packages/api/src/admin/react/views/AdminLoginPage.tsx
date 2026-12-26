@@ -19,9 +19,8 @@ export function AdminLoginPage({
         {providers.map(({ id, label }, index) => (
           <a
             key={id}
-            className={
-              index === 0 ? 'void-auth-button void-auth-button-primary' : 'void-auth-button'
-            }
+            className="nkzw-button"
+            data-variant={index === 0 ? 'primary' : undefined}
             href={`/admin/login/${encodeURIComponent(id)}`}
           >
             Sign in with {label}

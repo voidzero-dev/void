@@ -13,7 +13,7 @@ beforeAll(async () => {
 });
 afterAll(teardownEnv);
 
-test('an administrator can enable, grant and revoke a binding with the Astryx selectors', async () => {
+test('an administrator can enable, grant and revoke a binding with the project and resource selectors', async () => {
   await clearTables(env.db);
   env.PLATFORM_INSTALLATION_ID = 'example';
   env.PLATFORM_BINDING_SERVICE = 'api';
@@ -57,8 +57,7 @@ test('an administrator can enable, grant and revoke a binding with the Astryx se
     expect(await page.content()).not.toContain('PRIVATE_KEY');
     await page.getByRole('combobox', { name: 'Project', exact: true }).fill('example-pro');
     await page.getByRole('option', { name: /example-project/ }).click();
-    await page.getByText('Approved resource', { exact: true }).click();
-    await page.getByRole('option', { name: /repository/ }).click();
+    await page.getByLabel('Approved resource', { exact: true }).selectOption({ index: 1 });
     await page.getByLabel('Binding name').fill('REPO');
     await submit('Grant access', 'grant');
     await page.getByText('REPO', { exact: true }).waitFor();

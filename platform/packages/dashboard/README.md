@@ -10,7 +10,7 @@ mode app. The administrator UI is served by the API Worker.
   stored in an httpOnly `__Host-void_token` cookie, which apps on a shared parent domain
   can't set. Middleware validates the token with `GET /me`.
 - **Styling** - Dashboard-local CSS, fonts, assets, and React components in `ui/`,
-  with Astryx's neutral theme for buttons, stacks, and the account menu.
+  with `@nkzw/design` for buttons, stacks, and the account menu.
 
 ## Pages
 

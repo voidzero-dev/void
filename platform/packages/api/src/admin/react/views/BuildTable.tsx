@@ -1,47 +1,31 @@
 /** @jsxImportSource react */
 
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHeader,
-  TableHeaderCell,
-  TableRow,
-} from '@astryxdesign/core/Table';
 import { Link } from '@void/react';
-import type { CSSProperties } from 'react';
 import { ACTIVE_BUILD_STATUSES } from '../../../build-status.ts';
 import type { Build } from '../../../types.ts';
+import { AdminTable } from './AdminTable.tsx';
 import { formatDateTime, parseUtcDate } from './format.ts';
-
-const STATUS_SYMBOL: Record<Build['status'], string> = {
-  queued: '○ queued',
-  starting: '● starting',
-  building: '● building',
-  deploying: '● deploying',
-  complete: '✓ complete',
-  failed: '✗ failed',
-  cancelled: '⊘ cancelled',
-};
+import { StatusBadge } from './StatusBadge.tsx';
 
 function isActive(status: Build['status']): boolean {
   return (ACTIVE_BUILD_STATUSES as ReadonlyArray<Build['status']>).includes(status);
 }
 
-function statusColor(status: Build['status']): CSSProperties | undefined {
-  switch (status) {
-    case 'complete':
-      return { color: '#16a34a', fontWeight: 600 };
-    case 'failed':
-    case 'cancelled':
-      return { color: '#dc2626' };
-    case 'starting':
-    case 'building':
-    case 'deploying':
-      return { color: '#ca8a04', fontWeight: 600 };
-    default:
-      return undefined;
-  }
+export function BuildStatus({ status }: { status: Build['status'] }) {
+  return (
+    <StatusBadge
+      label={status}
+      variant={
+        status === 'complete'
+          ? 'success'
+          : status === 'failed' || status === 'cancelled'
+            ? 'error'
+            : isActive(status)
+              ? 'warning'
+              : 'neutral'
+      }
+    />
+  );
 }
 
 function duration(build: Build): string {
@@ -69,44 +53,44 @@ export function BuildTable({ builds, tz }: { builds: ReadonlyArray<Build>; tz?: 
     );
   }
   return (
-    <Table hasHover>
-      <TableHeader>
-        <TableRow>
-          <TableHeaderCell>ID</TableHeaderCell>
-          <TableHeaderCell>Status</TableHeaderCell>
-          <TableHeaderCell>Executor</TableHeaderCell>
-          <TableHeaderCell>Instance</TableHeaderCell>
-          <TableHeaderCell>Commit</TableHeaderCell>
-          <TableHeaderCell>Branch</TableHeaderCell>
-          <TableHeaderCell>Started</TableHeaderCell>
-          <TableHeaderCell>Duration</TableHeaderCell>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
+    <AdminTable>
+      <thead>
+        <tr>
+          <th>ID</th>
+          <th>Status</th>
+          <th>Executor</th>
+          <th>Instance</th>
+          <th>Commit</th>
+          <th>Branch</th>
+          <th>Started</th>
+          <th>Duration</th>
+        </tr>
+      </thead>
+      <tbody>
         {builds.map((b) => {
           const active = isActive(b.status);
           return (
-            <TableRow key={b.id} className={active ? 'build-active' : undefined}>
-              <TableCell>
+            <tr key={b.id} className={active ? 'build-active' : undefined}>
+              <td>
                 <Link className="void-admin-resource-link" href={`/admin/builds/${b.id}`}>
                   {b.id}
                 </Link>
-              </TableCell>
-              <TableCell>
-                <span style={statusColor(b.status)}>{STATUS_SYMBOL[b.status] ?? b.status}</span>
-              </TableCell>
-              <TableCell>{b.executor}</TableCell>
-              <TableCell>{b.instance_type ?? '-'}</TableCell>
-              <TableCell>{b.commit_sha ? b.commit_sha.slice(0, 7) : '-'}</TableCell>
-              <TableCell>{b.branch ?? '-'}</TableCell>
-              <TableCell>{b.started_at ? formatDateTime(b.started_at, tz) : '-'}</TableCell>
-              <TableCell>
+              </td>
+              <td>
+                <BuildStatus status={b.status} />
+              </td>
+              <td>{b.executor}</td>
+              <td>{b.instance_type ?? '-'}</td>
+              <td>{b.commit_sha ? b.commit_sha.slice(0, 7) : '-'}</td>
+              <td>{b.branch ?? '-'}</td>
+              <td>{b.started_at ? formatDateTime(b.started_at, tz) : '-'}</td>
+              <td>
                 <span suppressHydrationWarning>{duration(b)}</span>
-              </TableCell>
-            </TableRow>
+              </td>
+            </tr>
           );
         })}
-      </TableBody>
-    </Table>
+      </tbody>
+    </AdminTable>
   );
 }

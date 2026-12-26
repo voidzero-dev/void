@@ -12,9 +12,7 @@
     "typecheck": "tsrs --noEmit"
   },
   "dependencies": {
-    "@astryxdesign/core": "catalog:",
-    "@astryxdesign/theme-neutral": "catalog:",
-    "@stylexjs/stylex": "catalog:",
+    "@nkzw/design": "catalog:",
     "@void/edge": "workspace:*",
     "@void/platform": "workspace:*",
     "hono": "catalog:",

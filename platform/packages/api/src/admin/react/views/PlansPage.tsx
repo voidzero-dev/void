@@ -1,15 +1,6 @@
 /** @jsxImportSource react */
 
-import { Button } from '@astryxdesign/core/Button';
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHeader,
-  TableHeaderCell,
-  TableRow,
-} from '@astryxdesign/core/Table';
-import { useToast } from '@astryxdesign/core/Toast';
+import { Button, Notification } from '@nkzw/design';
 import {
   PLAN_EDITABLE_LIMIT_KEYS,
   PLAN_LIMIT_FIELDS,
@@ -27,6 +18,7 @@ import type { AiLoggingMode, PlanAiLoggingSettings } from '../../../ai-logging-p
 import { PlansView, plansRequest, pageMode } from '../../fate/views.ts';
 import type { AdminPlanPreview, AdminPlanProgress } from '../../plans.ts';
 import type { AdminPageProps } from '../page-utils.ts';
+import { AdminTable } from './AdminTable.tsx';
 import { FormCheckbox, FormNumberInput, FormSelector, FormTextInput } from './FormControls.tsx';
 import { Layout } from './Layout.tsx';
 import { PageStack } from './PageStack.tsx';
@@ -79,28 +71,33 @@ function usePlans(path: string) {
   return data;
 }
 
-function usePlanConfirmation(path: string) {
-  const toast = useToast();
+function PlanConfirmation({ path }: { path: string }) {
+  const [dismissed, setDismissed] = useState(false);
+  const notice = new URL(path, 'https://admin.invalid').searchParams.get('notice');
+  const message =
+    notice === 'plan-saved'
+      ? 'Plan saved.'
+      : notice === 'plan-removed'
+        ? 'Plan removed.'
+        : notice === 'plans-updated'
+          ? 'Account updates complete.'
+          : null;
   useEffect(() => {
-    const url = new URL(window.location.href);
-    interface PlanNotices {
-      [notice: string]: string | undefined;
-    }
-    const messages: PlanNotices = {
-      'plan-saved': 'Plan saved.',
-      'plan-removed': 'Plan removed.',
-      'plans-updated': 'Account updates complete.',
-    };
-    const notice = url.searchParams.get('notice') ?? '';
-    const message = Object.hasOwn(messages, notice) ? messages[notice] : undefined;
     if (!message) {
       return;
     }
+    const url = new URL(window.location.href);
     url.searchParams.delete('notice');
     url.searchParams.delete('revision');
     window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash);
-    toast({ body: message, isAutoHide: true, autoHideDuration: 4000 });
-  }, [path, toast]);
+    const timeout = setTimeout(() => setDismissed(true), 4000);
+    return () => clearTimeout(timeout);
+  }, [message]);
+  return message && !dismissed ? (
+    <Notification tone="success" onDismiss={() => setDismissed(true)}>
+      {message}
+    </Notification>
+  ) : null;
 }
 function PlanAction({
   action,
@@ -123,22 +120,26 @@ function PlanAction({
       {archived !== undefined && (
         <input type="hidden" name="archived" defaultValue={String(archived)} />
       )}
-      <Button type="submit" label={label} variant="secondary" />
+      <Button type="submit" variant="quiet">
+        {label}
+      </Button>
     </form>
   );
 }
 
 export function PlansPage({ path, platformName, username }: AdminPageProps) {
-  usePlanConfirmation(path);
   const { catalog, accounts, aiLogging, securityCaps, securityAudits } = usePlans(path);
   const pending = catalog.reconciliation && !catalog.reconciliation.complete;
   const publishPending = aiLogging.publish && !aiLogging.publish.complete;
   return (
     <Layout platformName={platformName} username={username} title="Plans">
+      <PlanConfirmation key={path} path={path} />
       <SectionStack>
         <div className="void-admin-plan-heading">
           <h1>Plans</h1>
-          <Button href={`${HOME}/new`} label="Add plan" />
+          <Link href={`${HOME}/new`} className="nkzw-button" data-variant="primary">
+            Add plan
+          </Link>
         </div>
         <p>
           Default for new accounts:{' '}
@@ -158,7 +159,9 @@ export function PlansPage({ path, platformName, username }: AdminPageProps) {
           )}
           <form method="post" action={`${HOME}/resume`}>
             <input type="hidden" name="revision" defaultValue={catalog.revision} />
-            <Button type="submit" label="Continue account updates" />
+            <Button type="submit" variant="primary">
+              Continue account updates
+            </Button>
           </form>
         </SectionStack>
       )}
@@ -172,68 +175,69 @@ export function PlansPage({ path, platformName, username }: AdminPageProps) {
           {aiLogging.publish?.error && <p role="alert">{aiLogging.publish.error}</p>}
           <form method="post" action={`${HOME}/resume`}>
             <input type="hidden" name="revision" defaultValue={catalog.revision} />
-            <Button type="submit" label="Continue AI logging publish" />
+            <Button type="submit" variant="primary">
+              Continue AI logging publish
+            </Button>
           </form>
         </SectionStack>
       )}
-      <Table>
-        <TableHeader>
-          <TableRow>
-            <TableHeaderCell>Plan</TableHeaderCell>
-            <TableHeaderCell>Status</TableHeaderCell>
-            <TableHeaderCell>Accounts</TableHeaderCell>
-            <TableHeaderCell>Monthly requests</TableHeaderCell>
-            <TableHeaderCell>Build size</TableHeaderCell>
-            <TableHeaderCell>AI Gateway logging</TableHeaderCell>
-            {securityAudits && <TableHeaderCell>Security scan cap</TableHeaderCell>}
-            <TableHeaderCell>Actions</TableHeaderCell>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
+      <AdminTable>
+        <thead>
+          <tr>
+            <th>Plan</th>
+            <th>Status</th>
+            <th>Accounts</th>
+            <th>Monthly requests</th>
+            <th>Build size</th>
+            <th>AI Gateway logging</th>
+            {securityAudits && <th>Security scan cap</th>}
+            <th>Actions</th>
+          </tr>
+        </thead>
+        <tbody>
           {catalog.plans.map((plan) => (
-            <TableRow key={plan.id}>
-              <TableCell>
+            <tr key={plan.id}>
+              <td>
                 <Link className="void-admin-resource-link" href={`${HOME}/${plan.id}/edit`}>
                   {plan.name}
                 </Link>
                 <div>
                   <code>{plan.id}</code>
                 </div>
-              </TableCell>
-              <TableCell>
+              </td>
+              <td>
                 {plan.archived
                   ? 'Archived'
                   : plan.id === catalog.defaultPlanId
                     ? 'Default'
                     : 'Active'}
-              </TableCell>
-              <TableCell>{accounts.find((a) => a.planId === plan.id)?.count ?? 0}</TableCell>
-              <TableCell>{limit(plan.limits.requestsPerMonth)}</TableCell>
-              <TableCell>
-                {plan.buildInstanceType === 'standard-3' ? 'Standard' : 'Large'}
-              </TableCell>
-              <TableCell>{aiLoggingLabels[aiLoggingMode(aiLogging.modes, plan.id)]}</TableCell>
+              </td>
+              <td>{accounts.find((a) => a.planId === plan.id)?.count ?? 0}</td>
+              <td>{limit(plan.limits.requestsPerMonth)}</td>
+              <td>{plan.buildInstanceType === 'standard-3' ? 'Standard' : 'Large'}</td>
+              <td>{aiLoggingLabels[aiLoggingMode(aiLogging.modes, plan.id)]}</td>
               {securityAudits && (
-                <TableCell>{securityCapLabel(planSecurityCap(securityCaps, plan.id))}</TableCell>
+                <td>{securityCapLabel(planSecurityCap(securityCaps, plan.id))}</td>
               )}
-              <TableCell>
-                <Button
+              <td>
+                <Link
                   href={`${HOME}/${plan.id}/edit`}
-                  label="Edit"
-                  variant="secondary"
-                  size="sm"
-                />
-              </TableCell>
-            </TableRow>
+                  className="nkzw-button"
+                  data-variant="quiet"
+                  data-size="small"
+                >
+                  Edit
+                </Link>
+              </td>
+            </tr>
           ))}
-        </TableBody>
-      </Table>
+        </tbody>
+      </AdminTable>
     </Layout>
   );
 }
 
 export function PlanEditPage({ path, platformName, username }: AdminPageProps) {
-  usePlanConfirmation(path);
   const {
     catalog,
     accounts,
@@ -254,6 +258,7 @@ export function PlanEditPage({ path, platformName, username }: AdminPageProps) {
       username={username}
       title={plan ? `Edit ${plan.name}` : 'Add plan'}
     >
+      <PlanConfirmation key={path} path={path} />
       <h1>{plan ? `Edit ${plan.name}` : 'Add plan'}</h1>
       {pending ? (
         <p>
@@ -417,7 +422,9 @@ export function PlanEditPage({ path, platformName, username }: AdminPageProps) {
                 options={catalog.plans.map((p) => ({ value: p.id, label: `${p.name} (${p.id})` }))}
               />
             )}
-            <Button type="submit" label="Review changes" />
+            <Button type="submit" variant="primary">
+              Review changes
+            </Button>
           </PageStack>
           {plan && (
             <PageStack>
@@ -479,7 +486,9 @@ export function PlanEditPage({ path, platformName, username }: AdminPageProps) {
                         .map((p) => ({ value: p.id, label: `${p.name} (${p.id})` })),
                     ]}
                   />
-                  <Button type="submit" label="Review removal" variant="destructive" />
+                  <Button type="submit" variant="quiet" tone="danger">
+                    Review removal
+                  </Button>
                 </SectionStack>
               </SectionStack>
             </PageStack>
@@ -609,24 +618,24 @@ export function PlanPreviewPage({
         <p>
           <strong>{preview.affectedAccounts}</strong> existing accounts affected.
         </p>
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHeaderCell>Setting</TableHeaderCell>
-              <TableHeaderCell>Current</TableHeaderCell>
-              <TableHeaderCell>Proposed</TableHeaderCell>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
+        <AdminTable>
+          <thead>
+            <tr>
+              <th>Setting</th>
+              <th>Current</th>
+              <th>Proposed</th>
+            </tr>
+          </thead>
+          <tbody>
             {changes.map((row) => (
-              <TableRow key={row.label}>
-                <TableHeaderCell>{row.label}</TableHeaderCell>
-                <TableCell>{row.before}</TableCell>
-                <TableCell>{row.after}</TableCell>
-              </TableRow>
+              <tr key={row.label}>
+                <th>{row.label}</th>
+                <td>{row.before}</td>
+                <td>{row.after}</td>
+              </tr>
             ))}
-          </TableBody>
-        </Table>
+          </tbody>
+        </AdminTable>
         {preview.warnings.map((warning) => (
           <p key={warning} role="alert">
             {warning}
@@ -667,10 +676,14 @@ export function PlanPreviewPage({
           <input type="hidden" name="body" defaultValue={JSON.stringify(preview.body)} />
           <Button
             type="submit"
-            label="Apply changes"
-            variant={preview.action === 'remove' ? 'destructive' : 'primary'}
-          />
-          <Button href={HOME} label="Cancel" variant="secondary" />
+            variant={preview.action === 'remove' ? 'quiet' : 'primary'}
+            tone={preview.action === 'remove' ? 'danger' : 'neutral'}
+          >
+            Apply changes
+          </Button>
+          <Link href={HOME} className="nkzw-button" data-variant="quiet">
+            Cancel
+          </Link>
         </form>
       </SectionStack>
     </Layout>
@@ -784,7 +797,9 @@ export function PlanProgressPage({
           <form method="post" action={`${HOME}/resume`}>
             <input type="hidden" name="revision" defaultValue={state.revision} />
             {target && <input type="hidden" name="id" defaultValue={target} />}
-            <Button type="submit" label="Continue account updates" isDisabled={running} />
+            <Button type="submit" disabled={running} variant="primary">
+              Continue account updates
+            </Button>
           </form>
         )}
         <p>

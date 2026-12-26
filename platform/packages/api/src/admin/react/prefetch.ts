@@ -46,15 +46,11 @@ export function prefetchAdminData(client: AdminFateClient, url: URL) {
   }
 }
 
-// Astryx places a ClickableCard's anchor alongside its visible content.
 function pointerTarget(event: PointerEvent) {
-  const target = (event.target as Element).closest('a[href], .void-admin-metrics .void-admin-card');
-  if (event.relatedTarget instanceof Node && target?.contains(event.relatedTarget)) {
-    return null;
-  }
-  return target instanceof HTMLAnchorElement
-    ? target
-    : target?.querySelector<HTMLAnchorElement>('a[href]');
+  const target = (event.target as Element).closest<HTMLAnchorElement>('a[href]');
+  return event.relatedTarget instanceof Node && target?.contains(event.relatedTarget)
+    ? null
+    : target;
 }
 
 export function useAdminPrefetch(client: AdminFateClient) {

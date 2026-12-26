@@ -1,65 +1,49 @@
 /** @jsxImportSource react */
 
-import { Badge } from '@astryxdesign/core/Badge';
-import { Banner } from '@astryxdesign/core/Banner';
-import { Button } from '@astryxdesign/core/Button';
-import { useClipboard } from '@astryxdesign/core/hooks';
-import { InputGroup } from '@astryxdesign/core/InputGroup';
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHeader,
-  TableHeaderCell,
-  TableRow,
-} from '@astryxdesign/core/Table';
-import { Heading } from '@astryxdesign/core/Text';
-import { TextInput } from '@astryxdesign/core/TextInput';
+import { Button, CopyButton, Field, TextField } from '@nkzw/design';
 import type { PlatformSignupAllowlistEntry } from '@void/platform';
 import { Link } from '@void/react';
-import { Check, Copy } from 'lucide-react';
-import { createElement, useState } from 'react';
-import type { FocusEvent } from 'react';
 import { useRequest, useView } from 'react-fate';
 import { SignupView, signupRequest } from '../../fate/views.ts';
 import type { AdminPageProps } from '../page-utils.ts';
 import { AdminCard } from './AdminCard.tsx';
+import { AdminTable } from './AdminTable.tsx';
 import { formatDateTime } from './format.ts';
 import { FormCheckbox, FormSelector, FormTextArea, FormTextInput } from './FormControls.tsx';
 import { Layout } from './Layout.tsx';
+import { Notice } from './Notice.tsx';
 import { PageStack } from './PageStack.tsx';
 import { Pagination } from './Pagination.tsx';
 import { SectionStack } from './SectionStack.tsx';
+import { StatusBadge } from './StatusBadge.tsx';
 
 function BooleanBadge({ value }: { value: boolean }) {
-  return <Badge label={value ? 'Yes' : 'No'} variant={value ? 'success' : 'neutral'} />;
+  return <StatusBadge label={value ? 'Yes' : 'No'} variant={value ? 'success' : 'neutral'} />;
 }
 
 function CopyValue({ label, value }: { label: string; value: string }) {
-  const { copy, isCopied } = useClipboard({ announce: `${label} copied` });
-  const [failed, setFailed] = useState(false);
   return (
-    <div className="void-admin-access-copy-value">
-      <InputGroup label={label}>
-        <TextInput
-          label=""
-          isReadOnly
-          value={value}
-          onFocus={(event: FocusEvent<HTMLInputElement>) => event.currentTarget.select()}
-        />
-        <Button
-          type="button"
-          label={`${isCopied ? 'Copied' : 'Copy'} ${label}`}
-          tooltip={isCopied ? 'Copied' : 'Copy'}
-          icon={createElement(isCopied ? Check : Copy, { size: 16, 'aria-hidden': true })}
-          isIconOnly
-          variant="ghost"
-          size="sm"
-          onClick={async () => setFailed(!(await copy(value)))}
-        />
-      </InputGroup>
-      {failed && <span role="status">Select the value to copy it manually.</span>}
-    </div>
+    <Field label={label}>
+      {(control) => (
+        <div className="void-admin-access-copy-value" role="group" aria-label={label}>
+          <TextField
+            {...control}
+            value={value}
+            readOnly
+            onFocus={(event) => event.currentTarget.select()}
+          />
+          <CopyButton
+            text={value}
+            variant="quiet"
+            iconOnly
+            size="small"
+            copiedLabel={'Copied ' + label}
+          >
+            {'Copy ' + label}
+          </CopyButton>
+        </div>
+      )}
+    </Field>
   );
 }
 
@@ -82,15 +66,15 @@ function GrantFields({ entry }: { entry: PlatformSignupAllowlistEntry }) {
 
 function DeliveryBadge({ status }: { status: string | null }) {
   if (status === 'sent') {
-    return <Badge label="Sent" variant="success" />;
+    return <StatusBadge label="Sent" variant="success" />;
   }
   if (status === 'failed') {
-    return <Badge label="Failed" variant="error" />;
+    return <StatusBadge label="Failed" variant="error" />;
   }
   if (status === 'unavailable') {
-    return <Badge label="Email off" variant="neutral" />;
+    return <StatusBadge label="Email off" variant="neutral" />;
   }
-  return <Badge label="Not recorded" variant="neutral" />;
+  return <StatusBadge label="Not recorded" variant="neutral" />;
 }
 
 export function SignupControlPage({ path, platformName, username }: AdminPageProps) {
@@ -125,7 +109,7 @@ export function SignupControlPage({ path, platformName, username }: AdminPagePro
     <Layout platformName={platformName} title="Access" username={username}>
       <PageStack className="void-admin-access-page">
         <SectionStack as="header" className="void-admin-access-intro">
-          <Heading level={1}>Access</Heading>
+          <h1>Access</h1>
           <p>Decide who can join this platform and manage invitations and individual grants.</p>
         </SectionStack>
 
@@ -135,7 +119,7 @@ export function SignupControlPage({ path, platformName, username }: AdminPagePro
             titleId="access-policy-heading"
             description="These rules decide who can create an account, and Void checks them again each time someone signs in."
             headerAccessory={
-              <Badge
+              <StatusBadge
                 label={
                   mode === 'public'
                     ? 'Public'
@@ -148,7 +132,7 @@ export function SignupControlPage({ path, platformName, username }: AdminPagePro
             }
           >
             {refusedAtNextSignIn.total > 0 && (
-              <Banner
+              <Notice
                 status="warning"
                 title={`${refusedAtNextSignIn.total} existing ${refusedAtNextSignIn.total === 1 ? 'account is' : 'accounts are'} no longer admitted`}
                 description={
@@ -171,7 +155,7 @@ export function SignupControlPage({ path, platformName, username }: AdminPagePro
             {methods
               .filter((method) => method.companySignupOff)
               .map((method) => (
-                <Banner
+                <Notice
                   key={method.id}
                   status="warning"
                   title={`Company signup through ${method.label} is off`}
@@ -252,7 +236,9 @@ export function SignupControlPage({ path, platformName, username }: AdminPagePro
                   Existing people the new rules no longer admit lose access at their next sign-in.
                   If a change would do that, you&apos;ll see who before it&apos;s saved.
                 </p>
-                <Button type="submit" label="Save signup policy" />
+                <Button type="submit" variant="primary">
+                  Save signup policy
+                </Button>
               </SectionStack>
             ) : (
               <SectionStack as="div" className="void-admin-access-form">
@@ -274,11 +260,9 @@ export function SignupControlPage({ path, platformName, username }: AdminPagePro
                       : 'open to anyone with an enabled login'}
                     .
                   </p>
-                  <Button
-                    type="submit"
-                    label={enabled ? 'Open signup' : 'Restrict signup'}
-                    variant="secondary"
-                  />
+                  <Button type="submit" variant="quiet">
+                    {enabled ? 'Open signup' : 'Restrict signup'}
+                  </Button>
                 </SectionStack>
               </SectionStack>
             )}
@@ -297,7 +281,7 @@ export function SignupControlPage({ path, platformName, username }: AdminPagePro
                   : 'Create an invitation for each email address. Since email is off, share the platform link below yourself.'
             }
             headerAccessory={
-              <Badge
+              <StatusBadge
                 label={emailEnabled ? 'Email enabled' : 'Email not enabled'}
                 variant={emailEnabled ? 'success' : 'neutral'}
               />
@@ -328,10 +312,9 @@ export function SignupControlPage({ path, platformName, username }: AdminPagePro
                   Each person must sign in with a login method that supplies the same verified email
                   address.
                 </p>
-                <Button
-                  type="submit"
-                  label={emailEnabled ? 'Invite and email' : 'Create invitations'}
-                />
+                <Button type="submit" variant="primary">
+                  {emailEnabled ? 'Invite and email' : 'Create invitations'}
+                </Button>
               </SectionStack>
             )}
             <SectionStack as="div" className="void-admin-access-share">
@@ -372,12 +355,14 @@ export function SignupControlPage({ path, platformName, username }: AdminPagePro
               <FormTextArea
                 label="Pattern"
                 name="pattern"
-                placeholder="username, person@example.com, *@company.com"
+                placeholder="alex, alex@example.org, *@example.org"
                 required
                 width={360}
               />
               <FormTextInput label="Note" name="note" placeholder="Optional" width={180} />
-              <Button type="submit" label="Add grant" />
+              <Button type="submit" variant="primary">
+                Add grant
+              </Button>
             </form>
             {connections.length > 0 && (
               <form
@@ -406,7 +391,9 @@ export function SignupControlPage({ path, platformName, username }: AdminPagePro
                   width={340}
                 />
                 <FormTextInput label="Note" name="note" placeholder="Optional" width={180} />
-                <Button type="submit" label="Add identity" />
+                <Button type="submit" variant="primary">
+                  Add identity
+                </Button>
               </form>
             )}
             <p>
@@ -414,49 +401,51 @@ export function SignupControlPage({ path, platformName, username }: AdminPagePro
               including case. Email is not inferred or linked.
             </p>
             <div className="void-admin-access-table">
-              <Table hasHover>
-                <TableHeader>
-                  <TableRow>
-                    <TableHeaderCell>Type</TableHeaderCell>
-                    <TableHeaderCell>Grant</TableHeaderCell>
-                    <TableHeaderCell>Note</TableHeaderCell>
-                    <TableHeaderCell>Accepted</TableHeaderCell>
-                    <TableHeaderCell>Deployed</TableHeaderCell>
-                    <TableHeaderCell>Actions</TableHeaderCell>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
+              <AdminTable>
+                <thead>
+                  <tr>
+                    <th>Type</th>
+                    <th>Grant</th>
+                    <th>Note</th>
+                    <th>Accepted</th>
+                    <th>Deployed</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
                   {directEntries.map((entry) => (
-                    <TableRow
+                    <tr
                       key={
                         entry.type === 'identity'
                           ? `${entry.type}-${entry.connectionId}-${entry.subject}`
                           : `${entry.type}-${entry.pattern}`
                       }
                     >
-                      <TableCell>{entry.type}</TableCell>
-                      <TableCell>
+                      <td>{entry.type}</td>
+                      <td>
                         {entry.type === 'identity'
                           ? `${entry.connectionId}: ${entry.subject}`
                           : entry.pattern}
-                      </TableCell>
-                      <TableCell>{entry.note || '—'}</TableCell>
-                      <TableCell>
+                      </td>
+                      <td>{entry.note || '—'}</td>
+                      <td>
                         <BooleanBadge value={entry.accepted} />
-                      </TableCell>
-                      <TableCell>
+                      </td>
+                      <td>
                         <BooleanBadge value={entry.deployed} />
-                      </TableCell>
-                      <TableCell>
+                      </td>
+                      <td>
                         <form method="post" action="/admin/signup-control/delete">
                           <GrantFields entry={entry} />
-                          <Button type="submit" label="Remove" variant="destructive" size="sm" />
+                          <Button type="submit" variant="quiet" tone="danger" size="small">
+                            Remove
+                          </Button>
                         </form>
-                      </TableCell>
-                    </TableRow>
+                      </td>
+                    </tr>
                   ))}
-                </TableBody>
-              </Table>
+                </tbody>
+              </AdminTable>
             </div>
             {directEntries.length === 0 && <p>No direct grants yet.</p>}
           </AdminCard>
@@ -474,25 +463,25 @@ export function SignupControlPage({ path, platformName, username }: AdminPagePro
             }
           >
             <div className="void-admin-access-table">
-              <Table hasHover className="void-admin-invitations-table">
-                <TableHeader>
-                  <TableRow>
-                    <TableHeaderCell>Email</TableHeaderCell>
-                    <TableHeaderCell>Access</TableHeaderCell>
-                    <TableHeaderCell>Email delivery</TableHeaderCell>
-                    <TableHeaderCell>Invited by</TableHeaderCell>
-                    <TableHeaderCell>Created</TableHeaderCell>
-                    <TableHeaderCell>Accepted</TableHeaderCell>
-                    <TableHeaderCell>Revoked</TableHeaderCell>
-                    <TableHeaderCell>Actions</TableHeaderCell>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
+              <AdminTable className="void-admin-invitations-table">
+                <thead>
+                  <tr>
+                    <th>Email</th>
+                    <th>Access</th>
+                    <th>Email delivery</th>
+                    <th>Invited by</th>
+                    <th>Created</th>
+                    <th>Accepted</th>
+                    <th>Revoked</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
                   {invitations.map((invitation) => (
-                    <TableRow key={invitation.id}>
-                      <TableCell>{invitation.email}</TableCell>
-                      <TableCell>
-                        <Badge
+                    <tr key={invitation.id}>
+                      <td>{invitation.email}</td>
+                      <td>
+                        <StatusBadge
                           label={invitation.status}
                           variant={
                             invitation.status === 'pending'
@@ -502,18 +491,18 @@ export function SignupControlPage({ path, platformName, username }: AdminPagePro
                                 : 'success'
                           }
                         />
-                      </TableCell>
-                      <TableCell>
+                      </td>
+                      <td>
                         <DeliveryBadge status={invitation.email_delivery_status} />
-                      </TableCell>
-                      <TableCell>{invitation.invited_by_login ?? invitation.invited_by}</TableCell>
-                      <TableCell>
+                      </td>
+                      <td>{invitation.invited_by_login ?? invitation.invited_by}</td>
+                      <td>
                         {invitation.created_at ? formatDateTime(invitation.created_at, tz) : '—'}
-                      </TableCell>
-                      <TableCell>
+                      </td>
+                      <td>
                         {invitation.accepted_at ? formatDateTime(invitation.accepted_at, tz) : '—'}
-                      </TableCell>
-                      <TableCell>
+                      </td>
+                      <td>
                         {invitation.revoked_at ? (
                           <>
                             {formatDateTime(invitation.revoked_at, tz)} by{' '}
@@ -522,30 +511,29 @@ export function SignupControlPage({ path, platformName, username }: AdminPagePro
                         ) : (
                           '—'
                         )}
-                      </TableCell>
-                      <TableCell>
+                      </td>
+                      <td>
                         {invitation.status === 'pending' && (
                           <form method="post" action="/admin/invitations/revoke">
                             <input type="hidden" name="id" defaultValue={invitation.id} />
-                            <Button type="submit" label="Revoke" variant="destructive" size="sm" />
+                            <Button type="submit" variant="quiet" tone="danger" size="small">
+                              Revoke
+                            </Button>
                           </form>
                         )}
                         {invitation.status === 'accepted' && invitation.hasSignupGrant && (
                           <form method="post" action="/admin/signup-control/delete">
                             <GrantFields entry={{ type: 'email', pattern: invitation.email }} />
-                            <Button
-                              type="submit"
-                              label="Remove signup grant"
-                              variant="destructive"
-                              size="sm"
-                            />
+                            <Button type="submit" variant="quiet" tone="danger" size="small">
+                              Remove signup grant
+                            </Button>
                           </form>
                         )}
-                      </TableCell>
-                    </TableRow>
+                      </td>
+                    </tr>
                   ))}
-                </TableBody>
-              </Table>
+                </tbody>
+              </AdminTable>
             </div>
             {invitations.length === 0 && <p>No invitations yet.</p>}
           </AdminCard>

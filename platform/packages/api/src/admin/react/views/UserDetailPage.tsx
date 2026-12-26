@@ -1,18 +1,11 @@
 /** @jsxImportSource react */
 
-import { Button } from '@astryxdesign/core/Button';
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHeader,
-  TableHeaderCell,
-  TableRow,
-} from '@astryxdesign/core/Table';
+import { Avatar, Button, Progress } from '@nkzw/design';
 import { Link } from '@void/react';
 import { useRequest, useView } from 'react-fate';
 import { UserDetailView, userDetailRequest, pageMode } from '../../fate/views.ts';
 import type { AdminPageProps } from '../page-utils.ts';
+import { AdminTable } from './AdminTable.tsx';
 import {
   formatLimit,
   formatNumber,
@@ -23,6 +16,17 @@ import {
 import { FormSelector, FormTextInput } from './FormControls.tsx';
 import { Layout } from './Layout.tsx';
 import { SectionStack } from './SectionStack.tsx';
+import { StatusBadge } from './StatusBadge.tsx';
+
+function UsageLimit({ label, used, limit }: { label: string; used: number; limit: number }) {
+  // Keep the exact count visible even over quota. A zero limit means unlimited.
+  const summary = label + ': ' + formatNumber(used) + ' / ' + formatLimit(limit);
+  return limit > 0 ? (
+    <Progress label={summary} value={used} max={limit} showValue={false} />
+  ) : (
+    <p>{summary}</p>
+  );
+}
 
 export function UserDetailPage({ path, platformName, username }: AdminPageProps) {
   const { userDetail: ref } = useRequest(userDetailRequest(path), {
@@ -37,34 +41,40 @@ export function UserDetailPage({ path, platformName, username }: AdminPageProps)
   return (
     <Layout platformName={platformName} title={user.login} username={username}>
       <SectionStack>
-        <h1>{user.login}</h1>
+        <h1 className="void-person">
+          <Avatar decorative variant="color" name={user.login} />
+          {user.login}
+        </h1>
 
-        <Table className="void-admin-detail-table">
-          <TableBody>
-            <TableRow>
-              <TableHeaderCell>ID</TableHeaderCell>
-              <TableCell>{user.id}</TableCell>
-            </TableRow>
-            <TableRow>
-              <TableHeaderCell>Provider</TableHeaderCell>
-              <TableCell>{user.provider}</TableCell>
-            </TableRow>
-            <TableRow>
-              <TableHeaderCell>Email</TableHeaderCell>
-              <TableCell>{user.email ?? '-'}</TableCell>
-            </TableRow>
-            <TableRow>
-              <TableHeaderCell>Status</TableHeaderCell>
-              <TableCell>
-                {user.suspended_reason ? `suspended: ${user.suspended_reason}` : 'active'}
-              </TableCell>
-            </TableRow>
-            <TableRow>
-              <TableHeaderCell>Created</TableHeaderCell>
-              <TableCell>{formatDateTime(user.created_at, tz)}</TableCell>
-            </TableRow>
-          </TableBody>
-        </Table>
+        <AdminTable className="void-admin-detail-table">
+          <tbody>
+            <tr>
+              <th>ID</th>
+              <td>{user.id}</td>
+            </tr>
+            <tr>
+              <th>Provider</th>
+              <td>{user.provider}</td>
+            </tr>
+            <tr>
+              <th>Email</th>
+              <td>{user.email ?? '-'}</td>
+            </tr>
+            <tr>
+              <th>Status</th>
+              <td>
+                <StatusBadge
+                  label={user.suspended_reason ? `suspended: ${user.suspended_reason}` : 'active'}
+                  variant={user.suspended_reason ? 'warning' : 'success'}
+                />
+              </td>
+            </tr>
+            <tr>
+              <th>Created</th>
+              <td>{formatDateTime(user.created_at, tz)}</td>
+            </tr>
+          </tbody>
+        </AdminTable>
       </SectionStack>
 
       <SectionStack>
@@ -84,7 +94,9 @@ export function UserDetailPage({ path, platformName, username }: AdminPageProps)
               { value: 'admin', label: 'Administrator' },
             ]}
           />
-          <Button type="submit" label="Save role" />
+          <Button type="submit" variant="primary">
+            Save role
+          </Button>
         </form>
       </SectionStack>
 
@@ -104,122 +116,123 @@ export function UserDetailPage({ path, platformName, username }: AdminPageProps)
               label: plan.archived ? `${plan.name} (archived)` : plan.name,
             }))}
           />
-          <Button type="submit" label="Update" />
+          <Button type="submit" variant="primary">
+            Update
+          </Button>
         </form>
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHeaderCell>Limit</TableHeaderCell>
-              <TableHeaderCell>Value</TableHeaderCell>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            <TableRow>
-              <TableCell>Requests / month</TableCell>
-              <TableCell>{formatLimit(limits.requestsPerMonth)}</TableCell>
-            </TableRow>
-            <TableRow>
-              <TableCell>CPU ms / request</TableCell>
-              <TableCell>{formatLimit(limits.cpuMsPerRequest)}</TableCell>
-            </TableRow>
-            <TableRow>
-              <TableCell>Sub-requests / invocation</TableCell>
-              <TableCell>{formatLimit(limits.subRequestsPerInvocation)}</TableCell>
-            </TableRow>
-            <TableRow>
-              <TableCell>Deploys / day</TableCell>
-              <TableCell>
+        <AdminTable>
+          <thead>
+            <tr>
+              <th>Limit</th>
+              <th>Value</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Requests / month</td>
+              <td>{formatLimit(limits.requestsPerMonth)}</td>
+            </tr>
+            <tr>
+              <td>CPU ms / request</td>
+              <td>{formatLimit(limits.cpuMsPerRequest)}</td>
+            </tr>
+            <tr>
+              <td>Sub-requests / invocation</td>
+              <td>{formatLimit(limits.subRequestsPerInvocation)}</td>
+            </tr>
+            <tr>
+              <td>Deploys / day</td>
+              <td>
                 {deploysToday} / {formatLimit(limits.deploysPerDay)}
-              </TableCell>
-            </TableRow>
-            <TableRow>
-              <TableCell>Projects</TableCell>
-              <TableCell>{formatLimit(limits.maxProjects)}</TableCell>
-            </TableRow>
-            <TableRow>
-              <TableCell>D1, KV, R2 and Queue resources / project</TableCell>
-              <TableCell>{formatLimit(limits.resourcesPerProject)}</TableCell>
-            </TableRow>
-            <TableRow>
-              <TableCell>AI neurons / month</TableCell>
-              <TableCell>{formatLimit(limits.aiNeuronsPerMonth)}</TableCell>
-            </TableRow>
-            <TableRow>
-              <TableCell>Workflow definitions / project</TableCell>
-              <TableCell>{formatLimit(limits.workflowsPerProject)}</TableCell>
-            </TableRow>
-            <TableRow>
-              <TableCell>Recurring Workflow schedules / project</TableCell>
-              <TableCell>{formatLimit(limits.workflowSchedulesPerProject)}</TableCell>
-            </TableRow>
-            <TableRow>
-              <TableCell>Concurrent Workflow instances / project</TableCell>
-              <TableCell>{formatLimit(limits.workflowMaxConcurrentInstances)}</TableCell>
-            </TableRow>
-            <TableRow>
-              <TableCell>Browser Run seconds / month</TableCell>
-              <TableCell>{formatLimit(limits.browserRuntimeSecondsPerMonth)}</TableCell>
-            </TableRow>
-            <TableRow>
-              <TableCell>Retained deployments</TableCell>
-              <TableCell>{formatLimit(limits.retainedDeployments)}</TableCell>
-            </TableRow>
-            <TableRow>
-              <TableCell>AI Gateway logging default</TableCell>
-              <TableCell>
+              </td>
+            </tr>
+            <tr>
+              <td>Projects</td>
+              <td>{formatLimit(limits.maxProjects)}</td>
+            </tr>
+            <tr>
+              <td>D1, KV, R2 and Queue resources / project</td>
+              <td>{formatLimit(limits.resourcesPerProject)}</td>
+            </tr>
+            <tr>
+              <td>AI neurons / month</td>
+              <td>{formatLimit(limits.aiNeuronsPerMonth)}</td>
+            </tr>
+            <tr>
+              <td>Workflow definitions / project</td>
+              <td>{formatLimit(limits.workflowsPerProject)}</td>
+            </tr>
+            <tr>
+              <td>Recurring Workflow schedules / project</td>
+              <td>{formatLimit(limits.workflowSchedulesPerProject)}</td>
+            </tr>
+            <tr>
+              <td>Concurrent Workflow instances / project</td>
+              <td>{formatLimit(limits.workflowMaxConcurrentInstances)}</td>
+            </tr>
+            <tr>
+              <td>Browser Run seconds / month</td>
+              <td>{formatLimit(limits.browserRuntimeSecondsPerMonth)}</td>
+            </tr>
+            <tr>
+              <td>Retained deployments</td>
+              <td>{formatLimit(limits.retainedDeployments)}</td>
+            </tr>
+            <tr>
+              <td>AI Gateway logging default</td>
+              <td>
                 {aiLogging.planMode ?? 'inherit'}
                 {aiLogging.planKnown
                   ? ''
                   : ` (plan not in catalog; uses ${aiLogging.defaultPlanId})`}
-              </TableCell>
-            </TableRow>
-          </TableBody>
-        </Table>
+              </td>
+            </tr>
+          </tbody>
+        </AdminTable>
       </SectionStack>
 
       <SectionStack>
         <h2>Current Usage (since {formatAbsoluteDate(usage.billingPeriodStart)})</h2>
-        <p>
-          Requests: {formatNumber(usage.totalRequests)} / {formatLimit(limits.requestsPerMonth)}
-        </p>
-        <p>
-          Deploys today: {formatNumber(deploysToday)} / {formatLimit(limits.deploysPerDay)}
-        </p>
+        <div className="void-usage">
+          <UsageLimit label="Requests" used={usage.totalRequests} limit={limits.requestsPerMonth} />
+          <UsageLimit label="Deploys today" used={deploysToday} limit={limits.deploysPerDay} />
+          <UsageLimit
+            label="Browser Run (seconds)"
+            used={usage.totalBrowserRuntimeSeconds}
+            limit={limits.browserRuntimeSecondsPerMonth}
+          />
+        </div>
         <p>Bandwidth: {formatBytes(usage.totalBandwidth)}</p>
-        <p>
-          Browser Run: {formatNumber(usage.totalBrowserRuntimeSeconds)} s /{' '}
-          {formatLimit(limits.browserRuntimeSecondsPerMonth)}
-        </p>
         {usage.projects.length > 1 && (
           <SectionStack>
             <h3>Per Project</h3>
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHeaderCell>Project</TableHeaderCell>
-                  <TableHeaderCell>Requests</TableHeaderCell>
-                  <TableHeaderCell>Bandwidth</TableHeaderCell>
-                  <TableHeaderCell>Browser Run</TableHeaderCell>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
+            <AdminTable>
+              <thead>
+                <tr>
+                  <th>Project</th>
+                  <th>Requests</th>
+                  <th>Bandwidth</th>
+                  <th>Browser Run</th>
+                </tr>
+              </thead>
+              <tbody>
                 {usage.projects.map((p) => (
-                  <TableRow key={p.projectId}>
-                    <TableCell>
+                  <tr key={p.projectId}>
+                    <td>
                       <Link
                         className="void-admin-resource-link"
                         href={`/admin/projects/${p.projectId}`}
                       >
                         {p.slug}
                       </Link>
-                    </TableCell>
-                    <TableCell>{formatNumber(p.requests)}</TableCell>
-                    <TableCell>{formatBytes(p.bandwidthBytes)}</TableCell>
-                    <TableCell>{formatNumber(p.browserRuntimeSeconds)} s</TableCell>
-                  </TableRow>
+                    </td>
+                    <td>{formatNumber(p.requests)}</td>
+                    <td>{formatBytes(p.bandwidthBytes)}</td>
+                    <td>{formatNumber(p.browserRuntimeSeconds)} s</td>
+                  </tr>
                 ))}
-              </TableBody>
-            </Table>
+              </tbody>
+            </AdminTable>
           </SectionStack>
         )}
       </SectionStack>
@@ -231,7 +244,9 @@ export function UserDetailPage({ path, platformName, username }: AdminPageProps)
           action={`/admin/users/${user.id}/sign-out`}
           data-confirm={`Sign "${user.login}" out everywhere? Their browser, CLI and connected-app sessions end. Project deploy tokens keep working.`}
         >
-          <Button type="submit" label="Sign out everywhere" variant="destructive" />
+          <Button type="submit" variant="quiet" tone="danger">
+            Sign out everywhere
+          </Button>
         </form>
       </SectionStack>
 
@@ -239,7 +254,9 @@ export function UserDetailPage({ path, platformName, username }: AdminPageProps)
         <h2>Suspension</h2>
         {user.suspended_reason ? (
           <form method="post" action={`/admin/users/${user.id}/unsuspend`}>
-            <Button type="submit" label="Unsuspend" />
+            <Button type="submit" variant="primary">
+              Unsuspend
+            </Button>
           </form>
         ) : (
           <SectionStack
@@ -255,7 +272,9 @@ export function UserDetailPage({ path, platformName, username }: AdminPageProps)
               initialValue="admin_suspended"
               placeholder="Reason..."
             />
-            <Button type="submit" label="Suspend" variant="destructive" />
+            <Button type="submit" variant="quiet" tone="danger">
+              Suspend
+            </Button>
           </SectionStack>
         )}
       </SectionStack>
@@ -263,28 +282,28 @@ export function UserDetailPage({ path, platformName, username }: AdminPageProps)
       <SectionStack>
         <h2>Projects ({projects.length})</h2>
         {projects.length > 0 ? (
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHeaderCell>Name</TableHeaderCell>
-                <TableHeaderCell>Type</TableHeaderCell>
-                <TableHeaderCell>Created</TableHeaderCell>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
+          <AdminTable>
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th>Type</th>
+                <th>Created</th>
+              </tr>
+            </thead>
+            <tbody>
               {projects.map((p) => (
-                <TableRow key={p.id}>
-                  <TableCell>
+                <tr key={p.id}>
+                  <td>
                     <Link className="void-admin-resource-link" href={`/admin/projects/${p.id}`}>
                       {p.slug}
                     </Link>
-                  </TableCell>
-                  <TableCell>{p.type}</TableCell>
-                  <TableCell>{formatDateTime(p.created_at, tz)}</TableCell>
-                </TableRow>
+                  </td>
+                  <td>{p.type}</td>
+                  <td>{formatDateTime(p.created_at, tz)}</td>
+                </tr>
               ))}
-            </TableBody>
-          </Table>
+            </tbody>
+          </AdminTable>
         ) : (
           <p>
             <em>No projects.</em>
@@ -299,7 +318,9 @@ export function UserDetailPage({ path, platformName, username }: AdminPageProps)
           action={`/admin/users/${user.id}/delete`}
           data-confirm={`Permanently delete user "${user.login}" and all ${projects.length} project(s)? This cannot be undone.`}
         >
-          <Button type="submit" label="Delete User" variant="destructive" />
+          <Button type="submit" variant="quiet" tone="danger">
+            Delete User
+          </Button>
         </form>
       </SectionStack>
     </Layout>

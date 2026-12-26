@@ -1,12 +1,12 @@
 /** @jsxImportSource react */
 
-import { Button } from '@astryxdesign/core/Button';
-import { Table, TableBody, TableCell, TableHeaderCell, TableRow } from '@astryxdesign/core/Table';
 import { Link } from '@void/react';
 import { useRequest, useView } from 'react-fate';
 import { BuildDetailView, buildDetailRequest, pageMode } from '../../fate/views.ts';
 import type { AdminPageProps } from '../page-utils.ts';
+import { AdminTable } from './AdminTable.tsx';
 import { BuildLogs } from './BuildLogs.tsx';
+import { BuildStatus } from './BuildTable.tsx';
 import { formatDateTime } from './format.ts';
 import { Layout } from './Layout.tsx';
 import { SectionStack } from './SectionStack.tsx';
@@ -25,42 +25,44 @@ export function BuildDetailPage({ path, platformName, username }: AdminPageProps
       <SectionStack>
         <h1>Build {build.id}</h1>
 
-        <Table className="void-admin-detail-table">
-          <TableBody>
-            <TableRow>
-              <TableHeaderCell>Status</TableHeaderCell>
-              <TableCell>{build.status}</TableCell>
-            </TableRow>
-            <TableRow>
-              <TableHeaderCell>Project</TableHeaderCell>
-              <TableCell>
+        <AdminTable className="void-admin-detail-table">
+          <tbody>
+            <tr>
+              <th>Status</th>
+              <td>
+                <BuildStatus status={build.status} />
+              </td>
+            </tr>
+            <tr>
+              <th>Project</th>
+              <td>
                 <Link
                   className="void-admin-resource-link"
                   href={`/admin/projects/${build.project_id}`}
                 >
                   {build.project_id}
                 </Link>
-              </TableCell>
-            </TableRow>
-            <TableRow>
-              <TableHeaderCell>Executor</TableHeaderCell>
-              <TableCell>{build.executor}</TableCell>
-            </TableRow>
-            <TableRow>
-              <TableHeaderCell>Instance Type</TableHeaderCell>
-              <TableCell>{build.instance_type ?? '-'}</TableCell>
-            </TableRow>
-            <TableRow>
-              <TableHeaderCell>Commit</TableHeaderCell>
-              <TableCell>{build.commit_sha ? build.commit_sha.slice(0, 7) : '-'}</TableCell>
-            </TableRow>
-            <TableRow>
-              <TableHeaderCell>Branch</TableHeaderCell>
-              <TableCell>{build.branch ?? '-'}</TableCell>
-            </TableRow>
-            <TableRow>
-              <TableHeaderCell>Deployment</TableHeaderCell>
-              <TableCell>
+              </td>
+            </tr>
+            <tr>
+              <th>Executor</th>
+              <td>{build.executor}</td>
+            </tr>
+            <tr>
+              <th>Instance Type</th>
+              <td>{build.instance_type ?? '-'}</td>
+            </tr>
+            <tr>
+              <th>Commit</th>
+              <td>{build.commit_sha ? build.commit_sha.slice(0, 7) : '-'}</td>
+            </tr>
+            <tr>
+              <th>Branch</th>
+              <td>{build.branch ?? '-'}</td>
+            </tr>
+            <tr>
+              <th>Deployment</th>
+              <td>
                 {build.deployment_id ? (
                   <Link
                     className="void-admin-resource-link"
@@ -71,15 +73,15 @@ export function BuildDetailPage({ path, platformName, username }: AdminPageProps
                 ) : (
                   '-'
                 )}
-              </TableCell>
-            </TableRow>
+              </td>
+            </tr>
             {build.error ? (
-              <TableRow>
-                <TableHeaderCell>Error</TableHeaderCell>
-                <TableCell>
+              <tr>
+                <th>Error</th>
+                <td>
                   <span
                     style={{
-                      color: 'red',
+                      color: 'var(--nkzw-danger)',
                       maxWidth: '600px',
                       display: 'inline-block',
                       wordBreak: 'break-word',
@@ -87,29 +89,27 @@ export function BuildDetailPage({ path, platformName, username }: AdminPageProps
                   >
                     {build.error}
                   </span>
-                </TableCell>
-              </TableRow>
+                </td>
+              </tr>
             ) : null}
-            <TableRow>
-              <TableHeaderCell>Exit Code</TableHeaderCell>
-              <TableCell>{build.exit_code ?? '-'}</TableCell>
-            </TableRow>
-            <TableRow>
-              <TableHeaderCell>Started</TableHeaderCell>
-              <TableCell>{build.started_at ? formatDateTime(build.started_at, tz) : '-'}</TableCell>
-            </TableRow>
-            <TableRow>
-              <TableHeaderCell>Completed</TableHeaderCell>
-              <TableCell>
-                {build.completed_at ? formatDateTime(build.completed_at, tz) : '-'}
-              </TableCell>
-            </TableRow>
-            <TableRow>
-              <TableHeaderCell>Created</TableHeaderCell>
-              <TableCell>{formatDateTime(build.created_at, tz)}</TableCell>
-            </TableRow>
-          </TableBody>
-        </Table>
+            <tr>
+              <th>Exit Code</th>
+              <td>{build.exit_code ?? '-'}</td>
+            </tr>
+            <tr>
+              <th>Started</th>
+              <td>{build.started_at ? formatDateTime(build.started_at, tz) : '-'}</td>
+            </tr>
+            <tr>
+              <th>Completed</th>
+              <td>{build.completed_at ? formatDateTime(build.completed_at, tz) : '-'}</td>
+            </tr>
+            <tr>
+              <th>Created</th>
+              <td>{formatDateTime(build.created_at, tz)}</td>
+            </tr>
+          </tbody>
+        </AdminTable>
       </SectionStack>
 
       {build.executor === 'container' ? (
@@ -118,14 +118,15 @@ export function BuildDetailPage({ path, platformName, username }: AdminPageProps
         <SectionStack>
           <h2>Build Logs</h2>
           {build.logs_url ? (
-            <Button
-              as="a"
-              href={build.logs_url}
+            <a
               target="_blank"
               rel="noopener noreferrer"
-              label="View logs on GitHub ↗"
-              variant="secondary"
-            />
+              href={build.logs_url}
+              className="nkzw-button"
+              data-variant="quiet"
+            >
+              View logs on GitHub ↗
+            </a>
           ) : (
             <p>
               <em>No external logs available.</em>

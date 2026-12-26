@@ -1,11 +1,12 @@
 /** @jsxImportSource react */
 
-import { Link } from '@astryxdesign/core/Link';
+import { ArrowUpRight } from 'lucide-react';
 
 export function ProjectUrlLink({ url }: { url: string }) {
   return (
-    <Link as="a" className="void-admin-url" href={url} isExternalLink hasUnderline tooltip={url}>
-      {url.replace(/^https:\/\//, '')}
-    </Link>
+    <a className="void-admin-url" href={url} title={url} target="_blank" rel="noopener noreferrer">
+      <span>{url.replace(/^https:\/\//, '')}</span>
+      <ArrowUpRight size={14} aria-hidden="true" />
+    </a>
   );
 }

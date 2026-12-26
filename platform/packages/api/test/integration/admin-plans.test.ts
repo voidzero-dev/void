@@ -534,22 +534,25 @@ describe('administrator plan dashboard', () => {
       );
       await page.locator('input[name="name"]').fill('Starter');
       await page.locator('input[name="requestsPerMonth"]').fill('1000');
-      await page.getByText('Largest Sandbox', { exact: true }).click();
-      await page.getByRole('option', { name: 'standard-2', exact: true }).click();
+      await page
+        .getByLabel('Largest Sandbox', { exact: true })
+        .selectOption({ label: 'standard-2' });
       await page.getByRole('button', { name: 'Review changes', exact: true }).click();
       await page.getByRole('heading', { name: 'Review plan change', exact: true }).waitFor();
       expect((await readPlanCatalog(env.db)).revision).toBe(0);
       expect(await page.locator('body').innerText()).toContain('31 existing accounts affected');
       await page.getByRole('button', { name: 'Apply changes', exact: true }).click();
       await page.getByRole('heading', { name: 'Edit Starter', exact: true }).waitFor();
-      const confirmation = page.locator('.astryx-toast').filter({ hasText: 'Plan saved.' });
+      const confirmation = page
+        .locator('.nkzw-notification')
+        .filter({ has: page.getByRole('status').filter({ hasText: 'Plan saved.' }) });
       await confirmation.waitFor();
       expect(await page.locator('input[name="requestsPerMonth"]').inputValue()).toBe('1000');
       expect(
         (await readPlanCatalog(env.db)).plans.find((plan) => plan.id === 'free'),
       ).toMatchObject({ sandboxMaxInstanceType: 'standard-2' });
       expect(new URL(page.url()).pathname).toBe(`${home}/free/edit`);
-      expect(new URL(page.url()).search).toBe('');
+      await expect.poll(() => new URL(page.url()).search).toBe('');
       const toastBox = (await confirmation.boundingBox())!;
       expect(toastBox.x + toastBox.width / 2).toBeCloseTo(page.viewportSize()!.width / 2, 0);
       expect(toastBox.y).toBeLessThan(64);
@@ -563,9 +566,7 @@ describe('administrator plan dashboard', () => {
       await page.setViewportSize({ width: 1280, height: 720 });
       await page.reload();
       await page.locator('[data-hydrated="true"]').waitFor();
-      expect(await page.locator('.astryx-toast').filter({ hasText: 'Plan saved.' }).count()).toBe(
-        0,
-      );
+      expect(await page.getByRole('status').filter({ hasText: 'Plan saved.' }).count()).toBe(0);
       expect(syncs).toEqual([
         expect.objectContaining({ processed: 6, complete: true, revision: 1 }),
       ]);

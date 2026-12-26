@@ -1,29 +1,21 @@
 /** @jsxImportSource react */
 
-import { Badge } from '@astryxdesign/core/Badge';
-import { Banner } from '@astryxdesign/core/Banner';
-import { Button } from '@astryxdesign/core/Button';
-import { RadioList, RadioListItem } from '@astryxdesign/core/RadioList';
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHeader,
-  TableHeaderCell,
-  TableRow,
-} from '@astryxdesign/core/Table';
-import { Heading } from '@astryxdesign/core/Text';
+import { Button, RadioGroup } from '@nkzw/design';
+import { Link } from '@void/react';
 import { useState } from 'react';
 import { useRequest, useView } from 'react-fate';
 import { ZeroTrustView, zeroTrustRequest } from '../../fate/views.ts';
 import type { AdminPageProps } from '../page-utils.ts';
 import { AdminCard } from './AdminCard.tsx';
+import { AdminTable } from './AdminTable.tsx';
 import { formatDateTime } from './format.ts';
 import { FormCheckbox, FormTextInput } from './FormControls.tsx';
 import { Layout } from './Layout.tsx';
+import { Notice } from './Notice.tsx';
 import { PageStack } from './PageStack.tsx';
 import { Pagination } from './Pagination.tsx';
 import { SectionStack } from './SectionStack.tsx';
+import { StatusBadge } from './StatusBadge.tsx';
 
 const HOME = '/admin/zero-trust';
 const GATE_ON_COPY = 'Turn off "Scan before a project goes public" first (Security → Settings).';
@@ -108,7 +100,7 @@ export function ZeroTrustPage({ path, platformName, username }: AdminPageProps) 
     <Layout platformName={platformName} title="Zero Trust" username={username}>
       <PageStack className="void-admin-zero-trust">
         <SectionStack as="header" className="void-admin-zero-trust-intro">
-          <Heading level={1}>Project Zero Trust</Heading>
+          <h1>Project Zero Trust</h1>
           <p>
             Void manages a wildcard Cloudflare Access application for protected projects and
             exact-host bypass applications for public exceptions. The Cloudflare API token is
@@ -117,14 +109,14 @@ export function ZeroTrustPage({ path, platformName, username }: AdminPageProps) 
         </SectionStack>
 
         {lastError && (
-          <Banner role="alert" status="error" title="Last error" description={lastError} />
+          <Notice role="alert" status="error" title="Last error" description={lastError} />
         )}
 
         <section aria-labelledby="zero-trust-status-heading">
           <AdminCard
             title="Status"
             titleId="zero-trust-status-heading"
-            headerAccessory={<Badge label={badge.label} variant={badge.variant} />}
+            headerAccessory={<StatusBadge label={badge.label} variant={badge.variant} />}
           >
             <dl className="void-admin-zero-trust-details">
               <div>
@@ -159,12 +151,14 @@ export function ZeroTrustPage({ path, platformName, username }: AdminPageProps) 
               </div>
             </dl>
             {enabled && !checked && (
-              <Button
+              <Link
                 href={`${HOME}?check=1`}
-                label="Check with Cloudflare"
-                variant="secondary"
-                size="sm"
-              />
+                className="nkzw-button"
+                data-variant="quiet"
+                data-size="small"
+              >
+                Check with Cloudflare
+              </Link>
             )}
           </AdminCard>
         </section>
@@ -175,30 +169,32 @@ export function ZeroTrustPage({ path, platformName, username }: AdminPageProps) 
               title="Public requests"
               titleId="zero-trust-approvals-heading"
               description="These projects stay protected until you approve or reject their request."
-              headerAccessory={<Badge label={String(waitingApproval.total)} variant="warning" />}
+              headerAccessory={
+                <StatusBadge label={String(waitingApproval.total)} variant="warning" />
+              }
             >
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHeaderCell>Project</TableHeaderCell>
-                    <TableHeaderCell>Requested</TableHeaderCell>
-                    <TableHeaderCell>Decision</TableHeaderCell>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
+              <AdminTable>
+                <thead>
+                  <tr>
+                    <th>Project</th>
+                    <th>Requested</th>
+                    <th>Decision</th>
+                  </tr>
+                </thead>
+                <tbody>
                   {waitingApproval.requests.map((request) => {
                     const action = `/admin/projects/${encodeURIComponent(request.projectId)}/zero-trust`;
                     return (
-                      <TableRow key={request.projectId}>
-                        <TableCell>
+                      <tr key={request.projectId}>
+                        <td>
                           <a
                             href={`/admin/projects/${encodeURIComponent(request.projectId)}#zero-trust`}
                           >
                             {request.slug}
                           </a>
-                        </TableCell>
-                        <TableCell>{formatDateTime(request.requestedAt)}</TableCell>
-                        <TableCell>
+                        </td>
+                        <td>{formatDateTime(request.requestedAt)}</td>
+                        <td>
                           <div className="void-admin-zero-trust-actions">
                             <form
                               method="post"
@@ -206,24 +202,23 @@ export function ZeroTrustPage({ path, platformName, username }: AdminPageProps) 
                               data-confirm={`Make ${request.slug} public? Anyone can reach its hostnames without signing in.`}
                             >
                               <input type="hidden" name="protected" value="false" />
-                              <Button
-                                type="submit"
-                                label="Approve"
-                                variant="destructive"
-                                size="sm"
-                              />
+                              <Button type="submit" variant="quiet" tone="danger" size="small">
+                                Approve
+                              </Button>
                             </form>
                             <form method="post" action={action}>
                               <input type="hidden" name="protected" value="true" />
-                              <Button type="submit" label="Reject" variant="secondary" size="sm" />
+                              <Button type="submit" variant="quiet" size="small">
+                                Reject
+                              </Button>
                             </form>
                           </div>
-                        </TableCell>
-                      </TableRow>
+                        </td>
+                      </tr>
                     );
                   })}
-                </TableBody>
-              </Table>
+                </tbody>
+              </AdminTable>
               <Pagination
                 page={waitingApproval.page}
                 totalPages={waitingApproval.totalPages}
@@ -236,28 +231,28 @@ export function ZeroTrustPage({ path, platformName, username }: AdminPageProps) 
         <section aria-labelledby="zero-trust-projects-heading">
           <AdminCard title="Project states" titleId="zero-trust-projects-heading">
             {projects.length > 0 ? (
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHeaderCell>Desired</TableHeaderCell>
-                    <TableHeaderCell>Effective</TableHeaderCell>
-                    <TableHeaderCell>State</TableHeaderCell>
-                    <TableHeaderCell>Projects</TableHeaderCell>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
+              <AdminTable>
+                <thead>
+                  <tr>
+                    <th>Desired</th>
+                    <th>Effective</th>
+                    <th>State</th>
+                    <th>Projects</th>
+                  </tr>
+                </thead>
+                <tbody>
                   {projects.map((entry) => (
-                    <TableRow
+                    <tr
                       key={`${entry.desiredProtected}:${entry.effectiveProtected}:${entry.state}`}
                     >
-                      <TableCell>{entry.desiredProtected ? 'protected' : 'public'}</TableCell>
-                      <TableCell>{entry.effectiveProtected ? 'protected' : 'public'}</TableCell>
-                      <TableCell>{entry.state}</TableCell>
-                      <TableCell>{entry.count}</TableCell>
-                    </TableRow>
+                      <td>{entry.desiredProtected ? 'protected' : 'public'}</td>
+                      <td>{entry.effectiveProtected ? 'protected' : 'public'}</td>
+                      <td>{entry.state}</td>
+                      <td>{entry.count}</td>
+                    </tr>
                   ))}
-                </TableBody>
-              </Table>
+                </tbody>
+              </AdminTable>
             ) : (
               <p>No project protection state has been recorded.</p>
             )}
@@ -333,21 +328,27 @@ export function ZeroTrustPage({ path, platformName, username }: AdminPageProps) 
                 />
               )}
               {choosesExistingProjects && (
-                <RadioList
-                  label="Existing projects"
-                  description="Applies when Zero Trust is enabled. Later changes use per-project overrides."
-                  size="sm"
-                  htmlName="existingProjects"
-                  value={existingProjects}
-                  onChange={(value: string) =>
-                    setExistingProjects(value === 'public' ? 'public' : 'protected')
-                  }
-                >
-                  <RadioListItem value="protected" label="Protect existing projects" />
-                  <RadioListItem value="public" label="Keep existing projects public" />
-                </RadioList>
+                <>
+                  <RadioGroup
+                    label="Existing projects"
+                    name="existingProjects"
+                    value={existingProjects}
+                    onChange={(value: string) =>
+                      setExistingProjects(value === 'public' ? 'public' : 'protected')
+                    }
+                    options={[
+                      { value: 'protected', label: 'Protect existing projects' },
+                      { value: 'public', label: 'Keep existing projects public' },
+                    ]}
+                  />
+                  <p>
+                    Applies when Zero Trust is enabled. Later changes use per-project overrides.
+                  </p>
+                </>
               )}
-              <Button type="submit" label="Save and reconcile" />
+              <Button type="submit" variant="primary">
+                Save and reconcile
+              </Button>
             </SectionStack>
           </AdminCard>
         </section>
@@ -357,7 +358,9 @@ export function ZeroTrustPage({ path, platformName, username }: AdminPageProps) 
             <AdminCard title="Maintenance" titleId="zero-trust-maintenance-heading">
               <div className="void-admin-zero-trust-actions">
                 <form method="post" action={`${HOME}/reconcile`}>
-                  <Button type="submit" label="Reconcile drift" variant="secondary" />
+                  <Button type="submit" variant="quiet">
+                    Reconcile drift
+                  </Button>
                 </form>
                 {(enabled || operation) && (
                   <form
@@ -365,12 +368,9 @@ export function ZeroTrustPage({ path, platformName, username }: AdminPageProps) 
                     action={`${HOME}/disable`}
                     data-confirm="Remove Void-managed Access protection? Apps may become public or be blocked by account-wide Default-Deny."
                   >
-                    <Button
-                      type="submit"
-                      label={enabled ? 'Disable Zero Trust' : 'Cancel setup and clean up'}
-                      variant="destructive"
-                      isDisabled={publicGate}
-                    />
+                    <Button type="submit" disabled={publicGate} variant="quiet" tone="danger">
+                      {enabled ? 'Disable Zero Trust' : 'Cancel setup and clean up'}
+                    </Button>
                   </form>
                 )}
                 {publicGate && <p>{GATE_ON_COPY}</p>}

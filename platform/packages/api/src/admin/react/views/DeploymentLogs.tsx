@@ -1,7 +1,6 @@
 /** @jsxImportSource react */
 
-import { Button } from '@astryxdesign/core/Button';
-import { Selector } from '@astryxdesign/core/Selector';
+import { Button } from '@nkzw/design';
 import { DISCONNECTED_REQUEST_OUTCOMES, isRecord } from '@void/deploy-core';
 import { useEffect, useState } from 'react';
 import { useFateClient, useView } from 'react-fate';
@@ -12,6 +11,7 @@ import {
   deploymentLogsRequest,
 } from '../../fate/views.ts';
 import { CopyButton } from './CopyButton.tsx';
+import { ChoiceField } from './FormControls.tsx';
 import { SearchTypeahead } from './SearchTypeahead.tsx';
 import { SectionStack } from './SectionStack.tsx';
 
@@ -30,11 +30,11 @@ interface LogLevelColors {
 }
 
 const LEVEL_COLORS: LogLevelColors = {
-  error: '#dc2626',
-  warn: '#d97706',
-  info: '#6b7280',
-  log: '#6b7280',
-  debug: '#9ca3af',
+  error: 'var(--nkzw-danger)',
+  warn: 'var(--nkzw-orange-text)',
+  info: 'var(--nkzw-muted)',
+  log: 'var(--nkzw-muted)',
+  debug: 'var(--nkzw-muted)',
 };
 
 function formatMessage(message: unknown): string {
@@ -112,16 +112,23 @@ function logMessages(entry: LogEntry) {
 export function LogRow({ entry }: { entry: LogEntry }) {
   const messages = logMessages(entry);
   const statusCode = Number.parseInt(entry.status ?? '', 10);
-  const statusColor = statusCode >= 500 ? '#dc2626' : statusCode >= 400 ? '#d97706' : '#16a34a';
+  const statusColor =
+    statusCode >= 500
+      ? 'var(--nkzw-danger)'
+      : statusCode >= 400
+        ? 'var(--nkzw-orange-text)'
+        : 'var(--nkzw-success)';
   const outcomeColor =
     entry.outcome === 'ok'
-      ? '#16a34a'
+      ? 'var(--nkzw-success)'
       : DISCONNECTED_REQUEST_OUTCOMES.includes(entry.outcome)
-        ? '#6b7280'
-        : '#dc2626';
+        ? 'var(--nkzw-muted)'
+        : 'var(--nkzw-danger)';
   return (
-    <div style={{ padding: '4px 0', borderBottom: '1px solid #eee', fontSize: '0.8rem' }}>
-      <span style={{ color: '#999', marginRight: '8px' }}>
+    <div
+      style={{ padding: '4px 0', borderBottom: '1px solid var(--nkzw-border)', fontSize: '0.8rem' }}
+    >
+      <span style={{ color: 'var(--nkzw-muted)', marginRight: '8px' }}>
         {new Date(entry.timestamp).toLocaleTimeString()}
       </span>
       {entry.method && (
@@ -143,8 +150,8 @@ export function LogRow({ entry }: { entry: LogEntry }) {
             style={{
               margin: '0',
               padding: '8px',
-              background: '#f9fafb',
-              border: '1px solid #e5e7eb',
+              background: 'var(--nkzw-canvas)',
+              border: '1px solid var(--nkzw-border)',
               borderRadius: 'var(--radius-inner)',
               fontSize: '0.78rem',
               overflowX: 'auto',
@@ -156,7 +163,7 @@ export function LogRow({ entry }: { entry: LogEntry }) {
               <div key={index}>
                 <span
                   style={{
-                    color: LEVEL_COLORS[message.level] ?? '#6b7280',
+                    color: LEVEL_COLORS[message.level] ?? 'var(--nkzw-muted)',
                     fontWeight: 600,
                     textTransform: 'uppercase',
                     width: 50,
@@ -277,7 +284,7 @@ export function DeploymentLogs({
     <SectionStack>
       <h2>Runtime Logs</h2>
       <div className="void-admin-inline-form">
-        <Selector
+        <ChoiceField
           id="log-since"
           label="Time"
           value={since}
@@ -291,13 +298,15 @@ export function DeploymentLogs({
         <Button
           type="button"
           id="load-logs-btn"
-          label="Load"
           onClick={() => {
             setMode('history');
             setReload((value) => value + 1);
           }}
-        />
-        <Selector
+          variant="primary"
+        >
+          Load
+        </Button>
+        <ChoiceField
           id="log-count"
           label="Count"
           value={String(count)}
@@ -326,27 +335,31 @@ export function DeploymentLogs({
           type="button"
           id="live-tail-btn"
           style={{ marginLeft: 'auto' }}
-          label={tailing ? 'Stop Tail' : 'Live Tail'}
-          variant={tailing ? 'destructive' : 'secondary'}
           onClick={() => setMode(tailing ? 'paused' : 'tail')}
-        />
+          variant="quiet"
+          tone={tailing ? 'danger' : 'neutral'}
+        >
+          {tailing ? 'Stop Tail' : 'Live Tail'}
+        </Button>
       </div>
       {minimal && (
-        <p id="runtime-logs-notice" style={{ color: '#6b7280', fontSize: '0.8rem' }}>
+        <p id="runtime-logs-notice" style={{ color: 'var(--nkzw-muted)', fontSize: '0.8rem' }}>
           {MINIMAL_RUNTIME_LOGS_NOTICE}
         </p>
       )}
       <div id="log-entries">
         {error ? (
-          <p style={{ color: 'red', fontSize: '0.8rem' }}>Failed to load logs: {error}</p>
+          <p style={{ color: 'var(--nkzw-danger)', fontSize: '0.8rem' }}>
+            Failed to load logs: {error}
+          </p>
         ) : tailing && visible.length === 0 ? (
-          <p style={{ color: '#999', fontSize: '0.8rem' }}>
+          <p style={{ color: 'var(--nkzw-muted)', fontSize: '0.8rem' }}>
             Polling for new events... New logs may take up to 2 minutes to appear.
           </p>
         ) : entries === null ? (
-          <p style={{ color: '#999', fontSize: '0.8rem' }}>Loading logs...</p>
+          <p style={{ color: 'var(--nkzw-muted)', fontSize: '0.8rem' }}>Loading logs...</p>
         ) : visible.length === 0 ? (
-          <p style={{ color: '#999', fontSize: '0.8rem' }}>
+          <p style={{ color: 'var(--nkzw-muted)', fontSize: '0.8rem' }}>
             No logs found{query ? ' matching filter' : ' for this time range'}. New logs may take up
             to 2 minutes to appear.
           </p>

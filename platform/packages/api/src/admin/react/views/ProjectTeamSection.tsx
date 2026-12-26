@@ -1,18 +1,11 @@
 /** @jsxImportSource react */
 
-import { Button } from '@astryxdesign/core/Button';
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHeader,
-  TableHeaderCell,
-  TableRow,
-} from '@astryxdesign/core/Table';
+import { Button } from '@nkzw/design';
 import { useMemo, useState } from 'react';
 import type { ProjectMemberRole } from '../../../types.ts';
 import { AdminEntityTypeahead } from './AdminEntityTypeahead.tsx';
 import type { AdminEntitySuggestion } from './AdminEntityTypeahead.tsx';
+import { AdminTable } from './AdminTable.tsx';
 import { formatDateTime } from './format.ts';
 import { FormSelector } from './FormControls.tsx';
 import { PageStack } from './PageStack.tsx';
@@ -61,18 +54,18 @@ export function ProjectTeamSection({
         <h2>Team members ({members.length + 1})</h2>
         <p>Add an existing platform user to this project with the selected role.</p>
         <div className="void-admin-team-table-scroll">
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHeaderCell>User</TableHeaderCell>
-                <TableHeaderCell>Role</TableHeaderCell>
-                <TableHeaderCell>Joined</TableHeaderCell>
-                <TableHeaderCell>Actions</TableHeaderCell>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              <TableRow>
-                <TableCell>
+          <AdminTable>
+            <thead>
+              <tr>
+                <th>User</th>
+                <th>Role</th>
+                <th>Joined</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>
                   {owner ? (
                     <a className="void-admin-resource-link" href={`/admin/users/${owner.id}`}>
                       {owner.login}
@@ -80,30 +73,31 @@ export function ProjectTeamSection({
                   ) : (
                     'Owner account unavailable'
                   )}
-                </TableCell>
-                <TableCell>Owner</TableCell>
-                <TableCell>—</TableCell>
-                <TableCell>
-                  <Button
-                    as="a"
+                </td>
+                <td>Owner</td>
+                <td>—</td>
+                <td>
+                  <a
                     href="#owner-transfer"
-                    label="Transfer ownership"
-                    variant="secondary"
-                    size="sm"
-                  />
-                </TableCell>
-              </TableRow>
+                    className="nkzw-button"
+                    data-variant="quiet"
+                    data-size="small"
+                  >
+                    Transfer ownership
+                  </a>
+                </td>
+              </tr>
               {members.map(({ user, role, createdAt }) => (
-                <TableRow key={user.id}>
-                  <TableCell>
+                <tr key={user.id}>
+                  <td>
                     <a className="void-admin-resource-link" href={`/admin/users/${user.id}`}>
                       {user.login}
                     </a>
                     {user.email && <span className="void-admin-team-email">{user.email}</span>}
-                  </TableCell>
-                  <TableCell>{role}</TableCell>
-                  <TableCell>{formatDateTime(createdAt, tz)}</TableCell>
-                  <TableCell>
+                  </td>
+                  <td>{role}</td>
+                  <td>{formatDateTime(createdAt, tz)}</td>
+                  <td>
                     <div className="void-admin-team-actions">
                       <form
                         method="post"
@@ -116,21 +110,25 @@ export function ProjectTeamSection({
                           initialValue={role}
                           width={160}
                         />
-                        <Button type="submit" label="Save role" size="sm" />
+                        <Button type="submit" variant="primary" size="small">
+                          Save role
+                        </Button>
                       </form>
                       <form
                         method="post"
                         action={`/admin/projects/${projectId}/team/${user.id}/remove`}
                         data-confirm={`Remove ${user.login} from this project?`}
                       >
-                        <Button type="submit" label="Remove" variant="destructive" size="sm" />
+                        <Button type="submit" variant="quiet" tone="danger" size="small">
+                          Remove
+                        </Button>
                       </form>
                     </div>
-                  </TableCell>
-                </TableRow>
+                  </td>
+                </tr>
               ))}
-            </TableBody>
-          </Table>
+            </tbody>
+          </AdminTable>
         </div>
       </SectionStack>
 
@@ -155,7 +153,9 @@ export function ProjectTeamSection({
             initialValue="reader"
             width={180}
           />
-          <Button type="submit" label="Add member" isDisabled={!selected} />
+          <Button type="submit" disabled={!selected} variant="primary">
+            Add member
+          </Button>
         </form>
       </SectionStack>
 
@@ -167,38 +167,40 @@ export function ProjectTeamSection({
             <code>void project team accept &lt;invitation-id&gt;</code>.
           </p>
           <div className="void-admin-team-table-scroll">
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHeaderCell>Email</TableHeaderCell>
-                  <TableHeaderCell>Role</TableHeaderCell>
-                  <TableHeaderCell>Invitation ID</TableHeaderCell>
-                  <TableHeaderCell>Expires</TableHeaderCell>
-                  <TableHeaderCell>Action</TableHeaderCell>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
+            <AdminTable>
+              <thead>
+                <tr>
+                  <th>Email</th>
+                  <th>Role</th>
+                  <th>Invitation ID</th>
+                  <th>Expires</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody>
                 {invitations.map((invitation) => (
-                  <TableRow key={invitation.id}>
-                    <TableCell>{invitation.email}</TableCell>
-                    <TableCell>{invitation.role}</TableCell>
-                    <TableCell>
+                  <tr key={invitation.id}>
+                    <td>{invitation.email}</td>
+                    <td>{invitation.role}</td>
+                    <td>
                       <code>{invitation.id}</code>
-                    </TableCell>
-                    <TableCell>{formatDateTime(invitation.expiresAt, tz)}</TableCell>
-                    <TableCell>
+                    </td>
+                    <td>{formatDateTime(invitation.expiresAt, tz)}</td>
+                    <td>
                       <form
                         method="post"
                         action={`/admin/projects/${projectId}/team/invitations/${invitation.id}/revoke`}
                         data-confirm={`Revoke the invitation for ${invitation.email}?`}
                       >
-                        <Button type="submit" label="Revoke" variant="destructive" size="sm" />
+                        <Button type="submit" variant="quiet" tone="danger" size="small">
+                          Revoke
+                        </Button>
                       </form>
-                    </TableCell>
-                  </TableRow>
+                    </td>
+                  </tr>
                 ))}
-              </TableBody>
-            </Table>
+              </tbody>
+            </AdminTable>
           </div>
         </SectionStack>
       )}

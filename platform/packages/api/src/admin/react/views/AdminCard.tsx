@@ -1,9 +1,7 @@
 /** @jsxImportSource react */
 
-import { Card } from '@astryxdesign/core/Card';
-import { ClickableCard } from '@astryxdesign/core/ClickableCard';
-import { Layout, LayoutContent, LayoutFooter, LayoutHeader } from '@astryxdesign/core/Layout';
-import { Heading, Text } from '@astryxdesign/core/Text';
+import { Box } from '@nkzw/design';
+import { Link } from '@void/react';
 import { ChevronRight } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { SectionStack } from './SectionStack.tsx';
@@ -29,62 +27,34 @@ export function AdminCard({
   children?: ReactNode;
   footer?: ReactNode;
 }) {
+  const Heading = headingLevel === 2 ? 'h2' : 'h3';
   const content = (
-    <Layout
-      height="auto"
-      header={
-        <LayoutHeader hasDivider padding={0}>
-          <div className="void-admin-card-heading">
-            <div className="void-admin-card-title">
-              <Heading level={headingLevel} id={titleId}>
-                {titleIcon ? (
-                  <span className="void-admin-card-label">
-                    {titleIcon}
-                    {title}
-                  </span>
-                ) : (
-                  title
-                )}
-              </Heading>
-              {headerAccessory}
-              {href && (
-                <ChevronRight className="void-admin-card-arrow" size={18} aria-hidden="true" />
-              )}
-            </div>
-          </div>
-        </LayoutHeader>
-      }
-      content={
-        ((description !== null && description !== undefined) ||
-          (children !== null && children !== undefined)) && (
-          <LayoutContent>
-            <SectionStack as="div" className="void-admin-card-content">
-              {description !== null && description !== undefined && (
-                <Text as="p" type="body">
-                  {description}
-                </Text>
-              )}
-              {children}
-            </SectionStack>
-          </LayoutContent>
-        )
-      }
-      footer={
-        footer !== null &&
-        footer !== undefined && (
-          <LayoutFooter hasDivider className="void-admin-card-footer">
-            {footer}
-          </LayoutFooter>
-        )
-      }
-    />
+    <Box className="void-admin-card">
+      <header className="void-admin-card-title">
+        <Heading id={titleId} className="void-admin-card-label">
+          {titleIcon}
+          {title}
+        </Heading>
+        {headerAccessory}
+        {href && <ChevronRight className="void-admin-card-arrow" size={17} aria-hidden="true" />}
+      </header>
+      {((description !== undefined && description !== null) ||
+        (children !== undefined && children !== null)) && (
+        <SectionStack as="div" className="void-admin-card-content">
+          {description !== undefined && description !== null && <p>{description}</p>}
+          {children}
+        </SectionStack>
+      )}
+      {footer !== undefined && footer !== null && (
+        <footer className="void-admin-card-footer">{footer}</footer>
+      )}
+    </Box>
   );
-  if (href) {
-    return (
-      <ClickableCard className="void-admin-card" label={title} href={href}>
-        {content}
-      </ClickableCard>
-    );
-  }
-  return <Card className="void-admin-card">{content}</Card>;
+  return href ? (
+    <Link className="void-card-link" aria-label={title} href={href}>
+      {content}
+    </Link>
+  ) : (
+    content
+  );
 }

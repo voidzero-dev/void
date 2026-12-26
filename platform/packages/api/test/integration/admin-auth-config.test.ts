@@ -68,7 +68,7 @@ describe('browser authentication configuration', () => {
     const html = await response.text();
     expect(html).toContain('Platform authentication requires an uncached database connection.');
     expect(html).toMatch(
-      /<form\b(?=[^>]*method="post")(?=[^>]*action="\/admin\/logout")[^>]*>[\s\S]*?<button\b(?=[^>]*class="[^"]*astryx-button)(?=[^>]*type="submit")[^>]*>[\s\S]*?Sign in again[\s\S]*?<\/button>/,
+      /<form\b(?=[^>]*method="post")(?=[^>]*action="\/admin\/logout")[^>]*>[\s\S]*?<button\b(?=[^>]*class="[^"]*nkzw-button)(?=[^>]*type="submit")[^>]*>[\s\S]*?Sign in again[\s\S]*?<\/button>/,
     );
     expect(html).not.toContain('Return to settings');
   });
@@ -124,10 +124,14 @@ describe('browser authentication configuration', () => {
     expect(html).toContain('Login methods');
     expect(html).toContain('Manage access');
     expect(html).toContain('href="/admin/signup-control"');
-    expect(html).not.toContain('name="mode" value="public"');
+    expect(html).not.toMatch(
+      /<select[^>]*name="mode"[^>]*>[^]*?<option value="public" selected=""/,
+    );
     const accessPage = await (await request('/admin/signup-control')).text();
     expect(accessPage).toContain('Signup policy');
-    expect(accessPage).toContain('name="mode" value="public"');
+    expect(accessPage).toMatch(
+      /<select[^>]*name="mode"[^>]*>[^]*?<option value="public" selected=""/,
+    );
     expect(html).not.toContain(env.GITHUB_CLIENT_SECRET);
     expect(html).not.toContain(env.GOOGLE_CLIENT_SECRET);
     const editor = await (await request(`${home}/connections/google`)).text();

@@ -126,7 +126,7 @@ export function BuildLogs({ build, path }: { build: Build; path: string }) {
             : lines.map((line, index) => (
                 <span
                   key={line.seq}
-                  style={{ color: line.stream === 'stderr' ? '#dc2626' : 'inherit' }}
+                  style={{ color: line.stream === 'stderr' ? 'var(--nkzw-danger)' : 'inherit' }}
                 >
                   {index > 0 && '\n'}
                   {line.line}

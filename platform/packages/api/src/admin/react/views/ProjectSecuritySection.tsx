@@ -1,20 +1,13 @@
 /** @jsxImportSource react */
 
-import { Badge } from '@astryxdesign/core/Badge';
-import { Button } from '@astryxdesign/core/Button';
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHeader,
-  TableHeaderCell,
-  TableRow,
-} from '@astryxdesign/core/Table';
+import { Button } from '@nkzw/design';
 import type { ReactNode } from 'react';
 import type { loadProjectSecurity } from '../../security-data.ts';
+import { AdminTable } from './AdminTable.tsx';
 import { formatDateTime } from './format.ts';
 import { FormCheckbox, FormSelector, FormTextInput } from './FormControls.tsx';
 import { SectionStack } from './SectionStack.tsx';
+import { StatusBadge } from './StatusBadge.tsx';
 
 type ProjectSecurity = NonNullable<Awaited<ReturnType<typeof loadProjectSecurity>>>;
 type Gate = Readonly<{ request: Readonly<{ state: string }> | null; copy: string | null }>;
@@ -25,13 +18,13 @@ export function usd(value: number | null | undefined, none = '-'): string {
 
 export function TableHead({ labels }: { labels: ReadonlyArray<string> }) {
   return (
-    <TableHeader>
-      <TableRow>
+    <thead>
+      <tr>
         {labels.map((label) => (
-          <TableHeaderCell key={label}>{label}</TableHeaderCell>
+          <th key={label}>{label}</th>
         ))}
-      </TableRow>
-    </TableHeader>
+      </tr>
+    </thead>
   );
 }
 
@@ -94,7 +87,7 @@ export function ProjectSecuritySection({
       <div className="void-admin-project-zero-trust-state">
         <span>Scans apply: {security.policy.applies ? 'yes' : 'no'}</span>
         <span>{security.policy.reason}</span>
-        <Badge
+        <StatusBadge
           label={urgent.count > 0 ? `${urgent.count} urgent` : 'no urgent findings'}
           variant={urgent.count > 0 ? 'error' : 'success'}
         />
@@ -124,7 +117,9 @@ export function ProjectSecuritySection({
             { value: 'never', label: 'Never scan (a scan before it goes public still runs)' },
           ]}
         />
-        <Button type="submit" label="Set scan rule" variant="secondary" />
+        <Button type="submit" variant="quiet">
+          Set scan rule
+        </Button>
       </ProjectForm>
 
       <ProjectForm projectId={projectId} path="model">
@@ -168,7 +163,9 @@ export function ProjectSecuritySection({
           submitValue="yes"
           initialValue={model.noticeAccepted}
         />
-        <Button type="submit" label="Set model" variant="secondary" />
+        <Button type="submit" variant="quiet">
+          Set model
+        </Button>
       </ProjectForm>
 
       {budget && (
@@ -185,7 +182,9 @@ export function ProjectSecuritySection({
             placeholder="50"
             width={320}
           />
-          <Button type="submit" label="Set limit" variant="secondary" />
+          <Button type="submit" variant="quiet">
+            Set limit
+          </Button>
         </ProjectForm>
       )}
 
@@ -193,52 +192,52 @@ export function ProjectSecuritySection({
       {security.scans.length === 0 ? (
         <p>No scans yet.</p>
       ) : (
-        <Table>
+        <AdminTable>
           <TableHead labels={['Status', 'Coverage', 'Model', 'Metered', 'When']} />
-          <TableBody>
+          <tbody>
             {security.scans.map((scan) => (
-              <TableRow key={scan.id}>
-                <TableCell>
+              <tr key={scan.id}>
+                <td>
                   {scan.status}
                   {scanStatusText(scan)}
-                </TableCell>
-                <TableCell>{scan.coverageLabel ?? '-'}</TableCell>
-                <TableCell>{scan.model ?? '-'}</TableCell>
-                <TableCell>{usd(scan.meteredUsd)}</TableCell>
-                <TableCell>{formatDateTime(scan.createdAt, tz)}</TableCell>
-              </TableRow>
+                </td>
+                <td>{scan.coverageLabel ?? '-'}</td>
+                <td>{scan.model ?? '-'}</td>
+                <td>{usd(scan.meteredUsd)}</td>
+                <td>{formatDateTime(scan.createdAt, tz)}</td>
+              </tr>
             ))}
-          </TableBody>
-        </Table>
+          </tbody>
+        </AdminTable>
       )}
       <form
         method="post"
         action={`/admin/projects/${projectId}/security/rescan`}
         data-confirm="Run a full security scan of the live deployment? It uses the scan budget."
       >
-        <Button type="submit" label="Rescan" variant="secondary" size="sm" />
+        <Button type="submit" variant="quiet" size="small">
+          Rescan
+        </Button>
       </form>
 
       <h3>Bypass history</h3>
       {security.bypasses.length === 0 ? (
         <p>No bypasses.</p>
       ) : (
-        <Table>
+        <AdminTable>
           <TableHead labels={['Who', 'When', 'Reason', 'Request then', 'Deployment']} />
-          <TableBody>
+          <tbody>
             {security.bypasses.map((bypass) => (
-              <TableRow key={bypass.id}>
-                <TableCell>{bypassActor(bypass)}</TableCell>
-                <TableCell>
-                  {bypass.createdAt ? formatDateTime(bypass.createdAt, tz) : '-'}
-                </TableCell>
-                <TableCell>{bypass.reason}</TableCell>
-                <TableCell>{bypass.requestState}</TableCell>
-                <TableCell>{bypass.deploymentId}</TableCell>
-              </TableRow>
+              <tr key={bypass.id}>
+                <td>{bypassActor(bypass)}</td>
+                <td>{bypass.createdAt ? formatDateTime(bypass.createdAt, tz) : '-'}</td>
+                <td>{bypass.reason}</td>
+                <td>{bypass.requestState}</td>
+                <td>{bypass.deploymentId}</td>
+              </tr>
             ))}
-          </TableBody>
-        </Table>
+          </tbody>
+        </AdminTable>
       )}
     </SectionStack>
   );
