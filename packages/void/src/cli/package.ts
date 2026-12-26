@@ -519,7 +519,7 @@ export function buildVoidManifest(opts: {
   framework?: string;
   revalidate?: number | Record<string, number>;
   pages?: Array<{ pattern: string; revalidate?: number }>;
-  /** From `listPageMiddleware()`. */
+  /** From `listPageMiddleware()`, for an app that takes stored pages. */
   pageMiddleware?: Array<Array<string>>;
   pathRevalidate?: Record<string, number>;
   vars?: Record<string, string>;

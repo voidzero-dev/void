@@ -43,6 +43,8 @@ import {
 import { writeFileAtomic } from './shared/atomic-write.ts';
 import type { BuiltAppCalls } from './shared/built-app-calls.ts';
 import { recordBuiltAppCalls } from './shared/built-app-calls.ts';
+import { recordBuiltMiddleware } from './shared/built-middleware.ts';
+import type { BuiltMiddleware } from './shared/built-middleware.ts';
 import { isPrivateProjectFile } from './shared/cloudflare-asset-ignore.ts';
 import { CLOUDFLARE_DEPLOY_BUILD_ENV } from './shared/env.ts';
 import {
@@ -208,6 +210,8 @@ export function cloudflare(options: {
   sandboxClassName?: string;
   /** Which apps the Worker built in this environment lets call it. */
   appCallGate?: (environment: BuildEnvironment | undefined) => BuiltAppCalls | undefined;
+  /** The middleware of the Worker built in this environment. */
+  builtMiddleware?: (environment: BuildEnvironment | undefined) => BuiltMiddleware | undefined;
   finalizeAssets?: (
     clientDir: string,
     environment: BuildEnvironment | undefined,
@@ -514,6 +518,10 @@ export function cloudflare(options: {
           rmSync(originalSourcesPath, { force: true });
         }
         recordBuiltAppCalls(destination, options.appCallGate?.(builder.environments[environment]));
+        const middleware = options.builtMiddleware?.(builder.environments[environment]);
+        if (middleware) {
+          recordBuiltMiddleware(destination, middleware);
+        }
         if (worker.assetsDir) {
           mkdirSync(client, { recursive: true });
           cpSync(worker.assetsDir, client, { recursive: true });

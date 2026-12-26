@@ -50,6 +50,20 @@ it('starts the app for every file unless the platform sends files itself', async
   expect(await appFirst()).toEqual(['/**']);
   expect(await appFirst({ filesFirst: true })).toEqual(rules);
 });
+it('carries the middleware that the build recorded, and not the files that are there now', async () => {
+  await mkdir(join(root, 'pages'), { recursive: true });
+  await mkdir(join(root, 'middleware'), { recursive: true });
+  await writeFile(join(root, 'pages/index.tsx'), 'export default () => null;');
+  await writeFile(join(root, 'pages/index.server.ts'), 'export const revalidate = 60;');
+  await writeFile(join(root, 'middleware/01.now.ts'), "export const paths = ['/now'];");
+  const listed = async () => (await prepareDeployArtifact(root)).artifact.manifest.pageMiddleware;
+  expect(await listed()).toBeUndefined();
+  await writeFile(
+    join(root, 'dist/server.middleware.json'),
+    JSON.stringify({ files: [{ file: 'middleware/01.then.ts' }], guarded: ['/own/:id'] }),
+  );
+  expect(await listed()).toEqual([['/**'], ['/own/:id', '/own/:id/']]);
+});
 it('packages real Worker and asset bytes without credentials or provider calls', async () => {
   const result = await prepareDeployArtifact(root);
   expect(Buffer.from(result.artifact.workerFiles!['index.js'], 'base64').toString()).toContain(

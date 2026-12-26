@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import type { AppCallGate } from '@void/deploy-core';
 import { join } from 'pathslash';
-import { findBuildFolder, listPageMiddleware } from '../app-files.ts';
+import { findBuildFolder } from '../app-files.ts';
 import { analyzeApplicationSync } from '../application-analysis.ts';
 import { analyzeApplication } from '../application-routing.ts';
 import {
@@ -25,6 +25,7 @@ import { appCallGate, appCallTargets } from '../router/app-callers.ts';
 import { hasEmailHandlers } from '../router/email.ts';
 import { largeSandboxWarning, sandboxDefaultInstanceType } from '../sandbox/config.ts';
 import { deployedAppCalls } from '../shared/built-app-calls.ts';
+import { listPageMiddleware, readBuiltMiddleware } from '../shared/built-middleware.ts';
 import { resolveRemoteMode } from '../shared/env.ts';
 import { workerOriginalSourcesPath } from '../shared/original-sources.ts';
 import { buildEnv } from '../shared/untrusted-env.ts';
@@ -420,14 +421,17 @@ export async function runFullDeploy(
     },
   );
 
-  const middlewareNote = isFrameworkMode
+  const builtMiddleware = isFrameworkMode
     ? undefined
-    : noteMiddlewareStarts({
-        scan: routeScan,
-        config: voidConfig,
-        clientDir: outputDir,
-        source: paths.sourceRelative,
-      });
+    : readBuiltMiddleware(join(distDir, workerDirName));
+  const middlewareNote =
+    builtMiddleware &&
+    noteMiddlewareStarts({
+      middleware: builtMiddleware,
+      pages: routeScan.pages,
+      config: voidConfig,
+      clientDir: outputDir,
+    });
   if (middlewareNote) {
     log.info(middlewareNote);
   }
@@ -494,7 +498,7 @@ export async function runFullDeploy(
       ssr: isSsr || hasRoutes || hasMiddleware || hasWebSockets || authEnabled,
       framework: isFrameworkMode ? detected.name : undefined,
       revalidate,
-      pageMiddleware: isFrameworkMode ? undefined : listPageMiddleware(routeScan),
+      pageMiddleware: builtMiddleware && listPageMiddleware(builtMiddleware),
       vars: voidConfig.worker?.vars,
       queues,
       prerender: uniquePrerenderPaths,

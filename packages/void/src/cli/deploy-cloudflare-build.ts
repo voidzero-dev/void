@@ -16,6 +16,7 @@ import type { detectFramework } from '../plugin-inference.ts';
 import { appCallEntryPoints } from '../router/app-call-entry-points.ts';
 import type { AppCallEntryPoint } from '../router/app-call-entry-points.ts';
 import { readBuiltAppCalls } from '../shared/built-app-calls.ts';
+import { readBuiltMiddleware } from '../shared/built-middleware.ts';
 import { PRIVATE_PROJECT_FILES } from '../shared/cloudflare-asset-ignore.ts';
 import {
   CLOUDFLARE_DEPLOY_BUILD_ENV,
@@ -24,7 +25,7 @@ import {
 } from '../shared/env.ts';
 import { CLOUDFLARE_PRESERVE_BINDINGS_BUILD_ENV } from '../shared/version-metadata.ts';
 import { workerAssetFiles } from '../shared/worker-assets.ts';
-import { resolveDistDir } from './build-output-dir.ts';
+import { resolveDistDir, resolveWorkerDirName } from './build-output-dir.ts';
 import { prepareCfBuildOutput, prepareCfFrameworkBuildOutput } from './cf-build-output.ts';
 import type { CfBuildOutput } from './cf-build-output.ts';
 import { record } from './cf-config-migrate.ts';
@@ -565,16 +566,17 @@ export async function buildCloudflareWorker(input: {
     return output;
   };
   await native?.output.verifySettings?.();
-  if (!detectedFramework) {
-    const { paths, scan } = await analyzeApplication(root, {
-      config: voidConfig,
-      environment: 'prod',
-    });
+  const distDir = resolveDistDir(root);
+  const builtMiddleware = detectedFramework
+    ? undefined
+    : readBuiltMiddleware(join(distDir, resolveWorkerDirName(distDir)));
+  if (builtMiddleware) {
+    const { scan } = await analyzeApplication(root, { config: voidConfig, environment: 'prod' });
     const note = noteMiddlewareStarts({
-      scan,
+      middleware: builtMiddleware,
+      pages: scan.pages,
       config: voidConfig,
-      clientDir: join(resolveDistDir(root), 'client'),
-      source: paths.sourceRelative,
+      clientDir: join(distDir, 'client'),
     });
     if (note) {
       log.info(note);

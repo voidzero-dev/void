@@ -2,7 +2,6 @@ import { existsSync, readFileSync } from 'node:fs';
 import { createDeployArtifact } from '@void/deploy-core';
 import type { DeployArtifact, DeployManifest } from '@void/deploy-core';
 import { resolve, join } from 'pathslash';
-import { listPageMiddleware } from './app-files.ts';
 import { analyzeApplication } from './application-routing.ts';
 import { hasApiRoutes, hasDocumentRoutes } from './asset-routing.ts';
 import { resolveDistDir, resolveWorkerDirName } from './cli/build-output-dir.ts';
@@ -39,6 +38,7 @@ import { collectRevalidate } from './isr-config.ts';
 import { appCallTargets, frameworkAppCallsRefusal } from './router/app-callers.ts';
 import { hasEmailHandlers } from './router/email.ts';
 import { deployedAppCalls } from './shared/built-app-calls.ts';
+import { listPageMiddleware, readBuiltMiddleware } from './shared/built-middleware.ts';
 import { hasWorkerReadiness } from './shared/worker-readiness.ts';
 import { validateSsrEntry } from './ssr/entry.ts';
 import { managedWorkflowDefinitions } from './workflows/config.ts';
@@ -201,6 +201,7 @@ export async function prepareDeployArtifact(
   const clientDir = join(dist, 'client');
   const { paths, dialect, bindings, authEnabled, scan } = analysis;
   const { gate, webSockets: websockets } = deployedAppCalls(workerDir, analysis);
+  const builtMiddleware = readBuiltMiddleware(workerDir);
   const liveConfig = bindings.needsLive
     ? resolveAppLiveBindingConfig(root, analysis, sandboxConfig?.className)
     : undefined;
@@ -254,7 +255,7 @@ export async function prepareDeployArtifact(
         websockets.length > 0 ||
         authEnabled,
       revalidate: collectRevalidate(config, pages ? scan.pages : null),
-      pageMiddleware: listPageMiddleware(scan),
+      pageMiddleware: builtMiddleware && listPageMiddleware(builtMiddleware),
       assetConfig: resolveDeployedAssetConfig(workerDir, options.filesFirst === true, {
         isSsr: ssr,
         hasPages: pages,

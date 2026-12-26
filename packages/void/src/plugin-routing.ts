@@ -81,6 +81,7 @@ import type { VoidAuthRuntimeOptions } from './runtime/auth/better-auth-shared.t
 import type { AppFileList } from './runtime/routing/files.ts';
 import { writeFileAtomic } from './shared/atomic-write.ts';
 import type { BuiltAppCalls } from './shared/built-app-calls.ts';
+import type { BuiltMiddleware } from './shared/built-middleware.ts';
 import { cloudflareAssetIgnore } from './shared/cloudflare-asset-ignore.ts';
 import { DIRECTORY_MIDDLEWARE_FILES } from './shared/convention-files.ts';
 import { CLOUDFLARE_DEPLOY_BUILD_ENV, loadLocalEnv } from './shared/env.ts';
@@ -114,6 +115,8 @@ const LOAD_ID_FILTER =
 export type RoutingPluginApi = {
   /** Which apps the compiled route table lets call this one. */
   appCallGate(): BuiltAppCalls | undefined;
+  /** The middleware in the compiled route table. */
+  builtMiddleware(): BuiltMiddleware | undefined;
   /**
    * Writes the complete file list into each folder with a copy of the built server. A native
    * Cloudflare build also passes the Worker's asset settings, which get the rules made from it.
@@ -687,6 +690,21 @@ export function routingPlugin(
     return { ...(gate ?? { callers: {}, appCallRoutes: [] }), webSockets };
   }
 
+  function compiledMiddleware(): BuiltMiddleware | undefined {
+    if (!scan) {
+      return undefined;
+    }
+    return {
+      files: scan.middleware.map(({ filePath, paths: covered }) => ({
+        file: paths.sourceRelative(`middleware/${filePath}`),
+        ...(covered && { paths: covered }),
+      })),
+      guarded: fileOwners().flatMap(({ pattern, ownMiddleware }) =>
+        ownMiddleware ? [pattern] : [],
+      ),
+    };
+  }
+
   function resolveCurrentAssetRoutingPolicy(): AssetRoutingPolicy {
     const { pages, routes, websockets = [], middleware } = completedScan();
     return resolveAssetRoutingPolicy({
@@ -1084,7 +1102,11 @@ export function routingPlugin(
 
   return {
     name: 'void:routing',
-    api: { appCallGate: compiledAppCallGate, finalizeFileList },
+    api: {
+      appCallGate: compiledAppCallGate,
+      builtMiddleware: compiledMiddleware,
+      finalizeFileList,
+    },
     enforce: 'pre',
     configResolved(config) {
       resolvedConfig = config;

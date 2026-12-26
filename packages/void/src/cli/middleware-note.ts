@@ -6,6 +6,7 @@ import { readFingerprintedFiles } from '../client-asset-manifest.ts';
 import type { VoidConfig } from '../config.ts';
 import { collectPages } from '../isr-config.ts';
 import type { ScanResult } from '../router/scan.ts';
+import type { BuiltMiddleware } from '../shared/built-middleware.ts';
 
 /** The patterns of the pages that are stored after they render. */
 function listStoredPages(pages: ScanResult['pages'], config: VoidConfig): Array<string> {
@@ -87,24 +88,21 @@ export function describeMiddlewareStarts(options: {
   return lines.join('\n');
 }
 
-/** The same for an app that was just built. `source` names a file in `middleware/`. */
+/** The same for the build that is deployed. */
 export function noteMiddlewareStarts(options: {
-  scan: Pick<ScanResult, 'middleware' | 'pages'>;
+  middleware: BuiltMiddleware;
+  pages: ScanResult['pages'];
   config: VoidConfig;
   clientDir: string;
-  source: (path: string) => string;
 }): string | undefined {
-  const { clientDir, config, scan, source } = options;
+  const { clientDir, config, middleware, pages } = options;
   const builtFiles = [...readFingerprintedFiles(clientDir)];
   return describeMiddlewareStarts({
-    middleware: scan.middleware.map(({ filePath, paths }) => ({
-      file: source(`middleware/${filePath}`),
-      ...(paths && { paths }),
-    })),
+    middleware: middleware.files,
     builtFiles,
     buildFolder: findBuildFolder(
       builtFiles.map((path) => ({ path, source: path, fingerprinted: true })),
     ),
-    storedPages: listStoredPages(scan.pages, config),
+    storedPages: listStoredPages(pages, config),
   });
 }

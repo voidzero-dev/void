@@ -1370,6 +1370,7 @@ export function voidPlugin(options?: {
       ...cloudflareOptions,
       sandboxClassName: sandboxConfig?.className,
       appCallGate: (environment) => routesOf(environment)?.api.appCallGate(),
+      builtMiddleware: (environment) => routesOf(environment)?.api.builtMiddleware(),
       finalizeAssets(clientDir, environment, assets, workerDirs) {
         // The client instance recorded this build's immutable asset files.
         routesOf(environment)?.api.finalizeFileList(clientDir, workerDirs, assets);

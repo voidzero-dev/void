@@ -1,6 +1,9 @@
 /** Stored pages behind middleware, on a Void platform: the same cases as on native Cloudflare. */
+import { rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
+import { deployToFakePlatform } from '../../../../../packages/void/test/helpers/deploy-to-fake-platform.ts';
 import { writeFileRoutingApp } from '../../../../../packages/void/test/helpers/file-routing.ts';
 import {
   checkStoredPages,
@@ -44,5 +47,22 @@ describe('stored pages on a platform', () => {
   it('says at the deploy that middleware runs for stored pages', () => {
     const output = stripVTControlCharacters(deployed.sent.output).replaceAll(/\s+/g, ' ');
     expect(output).toContain('also run for 8 stored pages, and each one starts the app.');
+  });
+
+  it('goes by the middleware in the build when the files change after it', async () => {
+    const built = deployed.sent.manifest.pageMiddleware;
+    expect(built).toContainEqual(['/gate/**']);
+    await rm(join(fixture.root, 'middleware/04.gate.ts'));
+    await writeFile(
+      join(fixture.root, 'middleware/01.name.ts'),
+      'export default (c, next) => next();',
+    );
+    const again = await deployToFakePlatform(fixture.root, { filesFirst: true, skipBuild: true });
+    expect(again.manifest.pageMiddleware).toEqual(built);
+    expect(again.output).toContain('middleware/04.gate.ts');
+    // An app that an older Void built takes no stored pages.
+    await rm(join(fixture.root, 'dist/ssr.middleware.json'));
+    const older = await deployToFakePlatform(fixture.root, { filesFirst: true, skipBuild: true });
+    expect(older.manifest).not.toHaveProperty('pageMiddleware');
   });
 });
