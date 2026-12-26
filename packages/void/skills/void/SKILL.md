@@ -32,7 +32,10 @@ Choose the relevant page under that docs root.
 - For static files and Worker routing on Cloudflare, see `guide/edge/static-assets.md`.
   Void can serve copied public files directly. Use middleware or a route when server code must run.
   Direct Cloudflare and Void platform deploys default `text/*` assets, including `.txt` and `.md`, to UTF-8.
-- To scope a global middleware file to a path or section, export a literal `paths` array. See `guide/server-routing.md#protecting-a-pages-section`.
+- To scope a global middleware file to a path or section, export a literal `paths` array. Put `!` before a path to leave it out, as in
+  `['/**', '!/assets/**']`. See `guide/server-routing.md#global-middleware`.
+- Middleware also runs for pages cached with `revalidate`; the loader doesn't. Don't cache a page whose
+  content depends on the visitor. See `guide/edge/revalidation.md#middleware-and-cached-pages`.
 - For tests, read `guide/testing.md`. Import `createTestEnv()` from `void/testing` for functions
   that need local bindings or a test user. For HTTP requests through middleware, routes,
   pages or Better Auth, run `vp build` first and use `createTestApp()` from `void/testing`.

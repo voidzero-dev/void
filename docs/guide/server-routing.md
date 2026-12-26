@@ -250,6 +250,19 @@ export default defineMiddleware(async (c, next) => {
 });
 ```
 
+To limit a file to some paths, export `paths`. Put `!` before a path to leave it out:
+
+```ts
+// middleware/01.logging.ts
+export const paths = ['/**', '!/assets/**'];
+```
+
+Without `paths`, middleware runs for every request, including each script, style and image, and starts your app each time. `/assets/` is the folder for the files that the build makes, unless you set Vite's `assetsDir`. `void deploy` tells you when middleware covers those files or [cached pages](./edge/revalidation.md#middleware-and-cached-pages), and which line skips the files.
+
+- An entry is an exact path or a folder ending in `/**`, with or without `!`. The order doesn't matter, and `!` always wins within a file. Other middleware files aren't affected.
+- Leaving out a folder makes it public if this file is your sign-in check. That's fine for scripts of a public page, but it also covers anything you put in `public/assets/`.
+- A URL that could be read in more than one way, such as one with a doubled or an encoded slash, still runs the middleware.
+
 Cron jobs, queue batches and Void's other `/__void` endpoints don't go through global middleware or your routes, so a sign-in redirect or a catch-all route can't answer them. To log or time a job, [do it in the handler](./jobs.md#logging-and-timing).
 
 In development, Vite serves its own files and your source modules, such as `/src/main.tsx`, without running middleware. Source modules in a folder that a route, redirect or header rule covers go through it, as do requests for pages, API routes and every other path.
@@ -308,7 +321,7 @@ A signed-out visitor gets a `401`. If a page also requires a particular permissi
 
 Configured rewrites run before application middleware. If several URLs lead to a protected page, check access in its [loader](./pages-routing/loaders.md) and every [action](./pages-routing/actions-and-forms.md), including named actions. A `_middleware` file under `pages/` never protects a page. Void warns about it during development and build.
 
-Keep private content out of public assets and [prerendered output](./edge/prerendering.md). Disable [shared ISR](./edge/revalidation.md) for protected URLs and any rewrite sources that serve them.
+Keep private content out of public assets and [prerendered output](./edge/prerendering.md). Middleware also runs before a [cached page](./edge/revalidation.md#middleware-and-cached-pages), but every visitor it lets through gets the same copy. Set the page's `revalidate` to `0` if its content depends on who asks.
 
 ### Directory middleware
 

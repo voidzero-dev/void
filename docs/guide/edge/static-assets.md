@@ -103,7 +103,7 @@ You can override caching headers or add your own for any static asset path using
 
 On a direct Cloudflare deployment and on a Void platform, a file is sent without starting your app, with the headers from your rules. The app starts first only for:
 
-- paths that `middleware/` covers. A middleware file without `paths` covers every file, so export [`paths`](../server-routing.md#global-middleware) where you can. With `paths`, a URL with a `%` in it also starts the app, so that no spelling of a path skips the check. The same goes for a doubled slash.
+- paths that `middleware/` covers. A middleware file without `paths` covers every file, so export [`paths`](../server-routing.md#global-middleware) where you can, or leave out the build's folder with `['/**', '!/assets/**']`. With `paths`, a URL with a `%` in it also starts the app, so that no spelling of a path skips the check. The same goes for a doubled slash.
 - files that a page or route with its own middleware also matches. When the build can't tell whether a handler has middleware, because another file or a helper makes it, it assumes so.
 - on a direct Cloudflare deployment, the sources of redirects and rewrites.
 - pages of a static build that have server code.

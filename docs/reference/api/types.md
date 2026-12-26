@@ -199,6 +199,7 @@ In a file under `middleware/`, declare `export const paths` as a nonempty array 
 - `/account` matches that path exactly.
 - `/account/**` matches `/account` and every path below it.
 - `/**` matches every path.
+- `!` before any of these leaves the path or folder out, as in `['/**', '!/assets/**']`. It wins over the other entries of the same file, whatever their order. A list needs at least one entry without `!`.
 
 Single-segment route parameters such as `[id]` and `~[username]` work in both exact and subtree patterns. Void tests the same decoded path the router uses on each dispatch, including rewrites. Each file runs at most once per dispatch. Files that omit `paths` run on every request through the global middleware chain.
 
