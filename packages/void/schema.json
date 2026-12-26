@@ -190,7 +190,7 @@
         },
         "subdomains": {
           "type": "boolean",
-          "description": "Also answer every <name>.<project>.<domain>, one level below the project's own hostname, with the same routes, middleware and files. Needs a public project on a Void platform with a domain and a certificate for these names. Omitted or false means off."
+          "description": "Also answer every <name>.<project>.<domain>, one level below the project's own hostname, with the same routes, middleware, files and protection. Needs a Void platform with a domain and a certificate for these names. Omitted or false means off."
         },
         "trailingSlash": {
           "type": "boolean",

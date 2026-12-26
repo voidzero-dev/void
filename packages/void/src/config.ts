@@ -67,8 +67,8 @@ export type RoutingConfig = {
   alwaysUseHttps?: boolean | undefined;
   /**
    * Also answer every `<name>.<project>.<domain>`, one level below the project's own hostname, with
-   * the same routes, middleware and files. Needs a public project on a Void platform with a domain
-   * and a certificate for these names. Omitted means off.
+   * the same routes, middleware, files and protection. Needs a Void platform with a domain and a
+   * certificate for these names. Omitted means off.
    */
   subdomains?: boolean | undefined;
   /** Disable ISR and edge prerendering, including per-page policies. Static output is unaffected. */

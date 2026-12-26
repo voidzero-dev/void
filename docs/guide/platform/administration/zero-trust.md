@@ -74,7 +74,7 @@ Installation administrators can do the same from the project page in the adminis
 
 Deploys and rollbacks wait until a project's protection change is finished. If one is refused, run `void project zero-trust status` to see why; the owner or a project administrator can run `void project zero-trust reconcile` before you try again. A protected project can have up to 100 custom domains.
 
-A project with [`routing.subdomains`](../../edge/subdomains.md) also answers names one level below its own. Access doesn't cover those, so only a public project can have them. When you protect such a project, its names close with it. On an account without Default-Deny they can stay open for up to a minute after the command finishes, until every location has the new route. Deploys and rollbacks with the setting are refused while the project is protected.
+A project with [`routing.subdomains`](../../edge/subdomains.md) also answers names one level below its own, with the same protection. When you protect it, they ask for a sign-in before its own address does. When you make it public, they close for a moment and then open. In a protected project they use one of the 100 places, so it can have up to 99 custom domains.
 
 ## Approve Public Projects
 
@@ -119,11 +119,12 @@ A protected project asks visitors to sign in with one of the identity providers 
 
 Protection follows the project to every hostname it answers on:
 
-| Hostname                                  | Protected project | Public project |
-| ----------------------------------------- | ----------------- | -------------- |
-| `<slug>.<your domain>`                    | Sign-in required  | Open to anyone |
-| The project's `workers.dev` testing URL   | Sign-in required  | Open to anyone |
-| Custom domains, such as `app.example.com` | Sign-in required  | Open to anyone |
+| Hostname                                                                             | Protected project | Public project |
+| ------------------------------------------------------------------------------------ | ----------------- | -------------- |
+| `<slug>.<your domain>`                                                               | Sign-in required  | Open to anyone |
+| The project's `workers.dev` testing URL                                              | Sign-in required  | Open to anyone |
+| Custom domains, such as `app.example.com`                                            | Sign-in required  | Open to anyone |
+| `<name>.<slug>.<your domain>`, with [`routing.subdomains`](../../edge/subdomains.md) | Sign-in required  | Open to anyone |
 
 On a public project, the app's own sign-in applies. On a protected one, apps that use Void auth with no `auth.ts` or `auth.providers` sign in the visitor Access verified. Apps with auth of their own keep it either way.
 
@@ -199,12 +200,12 @@ An app that verifies `Cf-Access-Jwt-Assertion` itself receives the placeholder, 
 
 Void creates and owns these self-hosted applications in your Zero Trust organization:
 
-| Application                 | Covers                                                                                                                                                                                 | Policy                                                                   | Exists                                                   |
-| --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ | -------------------------------------------------------- |
-| Shared project application  | `*.<your domain>` and this installation's `workers.dev` testing URLs                                                                                                                   | Your selected policies and identity providers                            | Once for protected-app configurations                    |
-| Public app management check | A reserved, unused dispatch check path                                                                                                                                                 | Deny Everyone; verifies management permissions without opening hostnames | Once, instead of the shared wildcard in public-only mode |
-| Public exception            | One public project's `<slug>.<your domain>` and `workers.dev` testing URL, and `*.<slug>.<your domain>` while its live deployment has [`routing.subdomains`](../../edge/subdomains.md) | A Bypass policy for Everyone, named `Void project is public`             | One for each public project                              |
-| Custom domain application   | All managed custom domains of one project                                                                                                                                              | Company policies for protected projects; Bypass for public ones          | One for each project with managed custom domains         |
+| Application                 | Covers                                                                                                                                                                                 | Policy                                                                   | Exists                                                                                                 |
+| --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------ |
+| Shared project application  | `*.<your domain>` and this installation's `workers.dev` testing URLs                                                                                                                   | Your selected policies and identity providers                            | Once for protected-app configurations                                                                  |
+| Public app management check | A reserved, unused dispatch check path                                                                                                                                                 | Deny Everyone; verifies management permissions without opening hostnames | Once, instead of the shared wildcard in public-only mode                                               |
+| Public exception            | One public project's `<slug>.<your domain>` and `workers.dev` testing URL, and `*.<slug>.<your domain>` while its live deployment has [`routing.subdomains`](../../edge/subdomains.md) | A Bypass policy for Everyone, named `Void project is public`             | One for each public project                                                                            |
+| Custom domain application   | All managed custom domains of one project, and `*.<slug>.<your domain>` for a protected project whose live deployment has [`routing.subdomains`](../../edge/subdomains.md)             | Company policies for protected projects; Bypass for public ones          | One for each project with managed custom domains, and each protected project with `routing.subdomains` |
 
 Installations configured through the installer also manage public custom-domain
 rules. Their custom-domain application changes policy when a project switches
@@ -229,6 +230,7 @@ The number of applications Void needs is:
 
 ```text
 1 + public projects + projects with managed custom domains
+  + other protected projects with routing.subdomains
 ```
 
 The first application is the shared company policy or the public-app management check. For example, 40 projects with 10 public projects and 5 projects with managed custom domains need 1 + 10 + 5 = 16 applications. Void can inspect up to 20,000 Access applications in the account.
@@ -289,7 +291,7 @@ Protection changes can temporarily return a 403. If a step fails, a protected pr
 
 Protecting or making a project public usually finishes before the command returns. If it is still running or reports an error, inspect `void project zero-trust status`, fix the reported cause, and run `void project zero-trust reconcile`.
 
-Platform-wide changes run in steps. During initial setup, custom domains stay public until Void reaches their project. During disable, hostnames can become public at different times. Follow progress with `void platform zero-trust status`.
+Platform-wide changes run in steps. During initial setup, custom domains and the names of `routing.subdomains` stay public until Void reaches their project. During disable, hostnames can become public at different times. Follow progress with `void platform zero-trust status`.
 
 A new custom domain becomes reachable only after its project’s protection is ready.
 

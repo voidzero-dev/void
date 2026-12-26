@@ -1,17 +1,23 @@
 ---
-description: 'Let one public app answer every name one level below its own address, for example for live previews.'
+description: 'Let one app answer every name one level below its own address, for example for a team, a customer or a live preview.'
 ---
 
 # Subdomains
 
-A project on a Void platform has one address, such as `previews.example.app`. With `routing.subdomains`, it also answers every name one level below it: `x7k2.previews.example.app`, `red-panda.previews.example.app` and any other. Use it to give each preview, workspace or customer page an origin of its own, without a project for each.
+A project on a Void platform has one address, such as `previews.example.app`. With `routing.subdomains`, it also answers every name one level below it: `x7k2.previews.example.app`, `red-panda.previews.example.app` and any other. Use it to give each team, customer or preview an origin of its own, without a project for each.
+
+The names get the same protection as the project:
+
+| Project   | Its own address           | Its names                                                       |
+| --------- | ------------------------- | --------------------------------------------------------------- |
+| Public    | Open                      | Open                                                            |
+| Protected | Cloudflare Access sign-in | Cloudflare Access sign-in, with the same policies and providers |
 
 ## Turn It On
 
-Three things have to be in place:
+Two things have to be in place:
 
 - The project is on a [Void platform](../self-hosted-platform.md) with a domain. In your own Cloudflare account, create a proxied DNS record for `*.previews.example.com`, order a certificate for it, and add the route `*.previews.example.com/*` to `cloudflare.routes` instead.
-- The project is [public](../platform/administration/zero-trust.md#project-overrides). Cloudflare Access doesn't cover names two levels deep, so a protected project can't have them.
 - A certificate covers `*.previews.example.app`. A platform administrator [orders it once](../platform/installation/domains.md#project-subdomains).
 
 Then add the setting and deploy:
@@ -24,7 +30,7 @@ export default defineConfig({
 });
 ```
 
-`void deploy` checks all three before it builds, and says what is missing. When it's done, it shows the names:
+`void deploy` checks both before it builds, and says what is missing. When it's done, it shows the names:
 
 ```text
 ┌ https://previews.example.app
@@ -56,7 +62,13 @@ export default defineMiddleware(async (c, next) => {
 
 `loadPreview` stands for your own code. Match the names, as above, and let every other address through: the app also answers its own address, custom domains, a `workers.dev` testing URL, and the build when it prerenders pages.
 
-Anyone can make up a name, so answer 404 for the ones you don't know. To decide who may see a preview, check the visitor here too: names are as public as the project.
+Anyone can make up a name, so answer 404 for the ones you don't know. On a public project the names are public too, so check the visitor here if not everyone may see a page.
+
+### On a Protected Project
+
+Visitors sign in through Access on each name, and the app gets the same [identity](../platform/administration/zero-trust.md#what-your-app-receives) as on its own address. A visitor who is signed in to one name is sent through Access once for each new one, normally without a prompt.
+
+That trip doesn't work in a frame in every browser. If another app shows the names in a frame, such as a preview next to its editor, use a public project that checks its visitors itself.
 
 On `void dev`, open `http://x7k2.localhost:5173`. It reaches the app without any setup.
 
@@ -64,6 +76,8 @@ On `void dev`, open `http://x7k2.localhost:5173`. It reaches the app without any
 
 ::: warning
 The app serves its own routes on these names too. If it shows pages nobody reviewed, such as generated code or something a user wrote, answer the names before any other route, as the middleware above does. Otherwise such a page can call the app's own API on its own origin.
+
+Use a public project for such pages. On a protected one, a page runs with the visitor's Access sign-in on its own origin, so every route the app also serves there answers the page as that visitor.
 :::
 
 A content policy limits what such a page can do. Set one policy for everything, with a `/*` rule in [`routing.headers`](./headers.md):
@@ -96,13 +110,14 @@ Names under the same domain are the same _site_ for a browser. A page on one of 
 
 ## How the Names Behave
 
-| Address                                         | Answer                                                 |
-| ----------------------------------------------- | ------------------------------------------------------ |
-| `x7k2.previews.example.app`                     | The app. HTTP redirects to HTTPS                       |
-| `a.b.previews.example.app`                      | 404. Names are one level deep                          |
-| `x7k2.www.example.com`, below a custom domain   | Nothing. Only the project's platform address has names |
-| Any name after a deploy without the setting     | 404, within about a minute                             |
-| Any name after the project is protected/deleted | Blocked by Access or 404, both within about a minute   |
+| Address                                       | Answer                                                 |
+| --------------------------------------------- | ------------------------------------------------------ |
+| `x7k2.previews.example.app`                   | The app. HTTP redirects to HTTPS                       |
+| `a.b.previews.example.app`                    | 404. Names are one level deep                          |
+| `x7k2.www.example.com`, below a custom domain | Nothing. Only the project's platform address has names |
+| Any name after a deploy without the setting   | 404, within about a minute                             |
+| Any name after the project is protected       | A sign-in, like the project's own address              |
+| Any name after the project is deleted         | Blocked by Access or 404, within about a minute        |
 
 - **No shared cache.** Every request reaches the app. [Revalidation](./revalidation.md) and the edge cache for files only apply to the project's own address.
 - **Usage.** Requests to these names count toward the [plan](../platform/administration/plans.md) of the project's owner, like requests to its own address. On a plan with a monthly limit, a flood of requests can use it up, and Void then stops all of that owner's projects. Give the project an owner of its own to keep it apart.

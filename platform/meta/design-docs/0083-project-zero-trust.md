@@ -29,12 +29,14 @@ holding its name is Void's own replacement and is adopted:
 
 - one wildcard application for the project domain and workers.dev project
   origins (limited to the installation's ingress prefix);
-- one bypass per public project for its exact host, and for `*.<slug>.<domain>` while the
-  deployment its routes serve has `routing.subdomains`. The shared `*.<domain>` doesn't reach
-  names two levels deep, so without this an account with Default-Deny blocks them, and any other
-  account leaves them open. That is why only a public project may have the setting;
+- one bypass per public project for its exact host;
 - one exact application per protected project with custom domains (at most
-  100 domains).
+  100 domains);
+- `*.<slug>.<domain>` for a project whose routed deployment has `routing.subdomains`. The shared
+  `*.<domain>` doesn't reach names two levels deep, so a public project lists it in its bypass and a
+  protected one in its protected application, which it then has without custom domains too. The
+  names leave one application before they join the other: two never claim one destination, and
+  protecting a project makes its names ask for a sign-in before its own host does.
 
 Footprint: 1 + public projects + protected projects with custom domains,
 against the account's Access application limit (500 by default; Cloudflare can
@@ -147,11 +149,14 @@ this check. First-domain activation is an API handoff: the operation saves its
 target, prepares bypasses, updates the wildcard and protected routes, and only
 then publishes `PLATFORM_APPLICATION_KEY`.
 
-A route switch to a deployment with `routing.subdomains` adds the wildcard to the bypass before the
-route, and one without it removes the wildcard after (`openProjectSubdomains`). Compensation and
-recovery do the same for the committed deployment. The setting lives in the deployment's manifest:
-reconciliation reads the deployment in cutover, else the committed one. The wildcard may not cover
-the API, dashboard, proxy or email gateway hostname.
+A route switch (`switchProjectProtection`) adds the names before the new route, whose audiences
+then include them. A public project's bypass drops them after a switch to a deployment without the
+setting. A protected application keeps them until the switch is committed
+(`releaseProjectSubdomains`), because deleting it earlier would change the audience a failed switch
+restores. Its name is saved before the switch, outside that transaction, like every other create.
+Compensation and recovery do the same for the committed deployment. The setting lives in the
+deployment's manifest: reconciliation reads the deployment in cutover, else the committed one. The
+names may not cover the API, dashboard, proxy or email gateway hostname.
 
 ## Operations and retries
 
