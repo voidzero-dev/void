@@ -16,7 +16,6 @@ import type { HandlerLeaf, LoaderValidationOptions } from '../runtime/handler/co
 import {
   applyContextToActionResult,
   contextResponseInit,
-  convertedPageValue,
 } from '../runtime/handler/context-response.ts';
 import type { CloudBindings, CloudContext } from '../runtime/handler/index.ts';
 import { isConvertedResponse } from '../runtime/handler/response.ts';
@@ -883,16 +882,6 @@ interface FormValidationErrors {
   [key: string]: string;
 }
 
-/** Whether a 400 body is withValidator's, not a custom one such as `{ issues: zodError.issues }`. */
-function isValidationErrorBody(body: unknown): boolean {
-  const issues = (body as ValidationErrorBody | null)?.issues;
-  return (
-    Array.isArray(issues) &&
-    issues.length > 0 &&
-    issues.every((issue) => typeof issue?.slot === 'string' && Array.isArray(issue.issues))
-  );
-}
-
 /** Flatten withValidator's { issues: [{ slot, issues: [{ message, path }] }] } into { field: message } */
 export function flattenValidationErrors(body: unknown): FormValidationErrors {
   const errors: Record<string, string> = {};
@@ -1457,20 +1446,17 @@ async function runPageMutation(
       if (status >= 300 && status < 400) {
         return response;
       }
-      // Only a withValidator issues body becomes field errors; other 400s pass through
-      if (status === 400) {
-        // A converted value is read as it was returned. Reading its body would lock it for a
-        // copy that middleware stored for the loader.
-        const body: unknown =
-          convertedPageValue(response) ??
-          (await response
-            .clone()
-            .json()
-            .catch(() => null));
-        if (isValidationErrorBody(body)) {
+      // Only a withValidator issues body becomes field errors; other 400s pass through.
+      // A value a handler returned isn't one: withValidator answers its own Response.
+      if (status === 400 && !isConvertedResponse(result)) {
+        const body: unknown = await result
+          .clone()
+          .json()
+          .catch(() => null);
+        if (Array.isArray((body as ValidationErrorBody | null)?.issues)) {
           return respondWithErrors(flattenValidationErrors(body));
         }
-        return response;
+        return result;
       }
       // 204 (void from withValidator) — fall through to re-run GET
       if (status !== 204) {

@@ -413,6 +413,8 @@ describe('handlePageGet', () => {
       ['a slot without nested issues', [{ slot: 'body' }]],
       ['one other issue', [slotIssue, { message: 'Taken' }]],
       ['a null issue', [null]],
+      ['strings under a slot', [{ slot: 'morning', issues: ['Already booked'] }]],
+      ['null under a slot', [{ slot: 'body', issues: [null] }]],
     ])('keeps a custom 400 body with %s', async (_name, issues) => {
       const save = defineHandler.withValidator({})((c) => {
         c.status(400);
@@ -425,7 +427,46 @@ describe('handlePageGet', () => {
       expect(loader).not.toHaveBeenCalled();
     });
 
-    it('answers with the status on c from a handler whose middleware edits headers', async () => {
+    it.each([409, 303, 400])(
+      'keeps the %s of a response that reuses a converted body',
+      async (status) => {
+        const save = defineHandler.withValidator({})(() => ({
+          issues: [slotIssue],
+          toJSON: () => ({ error: 'invalid' }),
+        }));
+        const loader = vi.fn(() => ({}));
+        const response = await post(async (c) => {
+          c.header('X-A', 'action');
+          const saved = (await save(c)) as Response;
+          return new Response(saved.body, { status, headers: saved.headers });
+        }, loader);
+        expect(response.status).toBe(status);
+        expect(response.headers.has('X-A')).toBe(false);
+        await expect(response.json()).resolves.toEqual({ error: 'invalid' });
+        expect(loader).not.toHaveBeenCalled();
+      },
+    );
+
+    it('answers with the status on c from a handler with middleware', async () => {
+      const save = defineHandler(
+        async (_c, next) => {
+          await next();
+        },
+        () => ({ saved: true }),
+      );
+      const response = await post(
+        (c) => {
+          c.status(201);
+          return save(c);
+        },
+        () => ({}),
+      );
+      expect(response.status).toBe(201);
+      await expect(response.json()).resolves.toEqual({ saved: true });
+    });
+
+    // Hono copies the response for `c.header()`, and a copy answers as on main.
+    it('leaves the result of a handler whose middleware edits headers as it is', async () => {
       const save = defineHandler(
         async (c, next) => {
           await next();
@@ -442,7 +483,7 @@ describe('handlePageGet', () => {
         (c) => save(c),
         () => ({}),
       );
-      expect(response.status).toBe(400);
+      expect(response.status).toBe(200);
       expect(response.headers.get('Content-Type')).toBe('application/json');
       expect(response.headers.get('X-A')).toBe('middleware');
       expect(response.headers.getSetCookie()).toEqual(['a=1', 'b=2']);
@@ -489,7 +530,7 @@ describe('handlePageGet', () => {
       expect(response.status).toBe(200);
     });
 
-    it('renders the errors when the loader returns the result the action answered with', async () => {
+    it('answers 400 with a result that its middleware stored for the loader', async () => {
       const save = defineHandler.withValidator({})(() => ({ issues: [slotIssue] }));
       const response = await post(
         defineHandler(
@@ -505,9 +546,7 @@ describe('handlePageGet', () => {
         (c) => c.get('stored' as never),
       );
       expect(response.status).toBe(400);
-      const page = await json<PageResponse>(response);
-      expect(page.errors).toEqual({ name: 'Required' });
-      expect(page.props).toEqual({ issues: [slotIssue] });
+      await expect(response.json()).resolves.toEqual({ issues: [slotIssue] });
     });
 
     it('leaves the response of another handler that Hono sends as it is', async () => {

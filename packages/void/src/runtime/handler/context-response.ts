@@ -1,9 +1,6 @@
 import type { Context } from 'hono';
 import { convertedResponses } from './converted-responses.ts';
-import { convertReturnValue } from './response.ts';
-
-/** The values converted on a page request, by the body of their response, which a copy keeps. */
-const pageValues = new WeakMap<ReadableStream, unknown>();
+import { convertReturnValue, isConvertedResponse } from './response.ts';
 
 export interface ContextResponseInit {
   status: number;
@@ -38,11 +35,7 @@ export function convertHandlerResult(c: Context, value: unknown): Response {
     return value;
   }
   if (c.isPageRequest?.()) {
-    const response = convertReturnValue(value);
-    if (response.body) {
-      pageValues.set(response.body, value);
-    }
-    return response;
+    return convertReturnValue(value);
   }
   let response: Response;
   if (value === null || value === undefined) {
@@ -60,18 +53,14 @@ export function convertHandlerResult(c: Context, value: unknown): Response {
   return response;
 }
 
-/** The value a response was converted from on a page request, unless a copy lost its body. */
-export function convertedPageValue(response: Response): unknown {
-  return response.body ? pageValues.get(response.body) : undefined;
-}
-
 /**
- * A page action's converted result with the status and headers on `c`. A copy that isn't
- * recognized, such as one made after `clone()`, stays without them, as before they applied.
+ * A page action's converted result with the status and headers on `c`. Only the Response
+ * that the conversion made: a copy, which Hono makes for `c.header()` and an action can
+ * make with `new Response(result.body, init)`, stays as it is, as before they applied.
  */
 export function applyContextToActionResult(c: Context, result: Response): Response {
   const body = result.body;
-  if (!body || !pageValues.has(body) || result.bodyUsed || body.locked) {
+  if (!body || !isConvertedResponse(result) || result.bodyUsed || body.locked) {
     return result;
   }
   const init = contextResponseInit(c);
@@ -88,7 +77,7 @@ export function applyContextToActionResult(c: Context, result: Response): Respon
   }
   const response = new Response(body, { status: init.status, headers });
   // Once finalized, Hono sends `c.res` and ignores what a handler without middleware returns.
-  if (c.finalized && c.res.body === body) {
+  if (c.finalized && c.res === result) {
     c.res = response;
     return c.res;
   }
