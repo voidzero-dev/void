@@ -102,14 +102,48 @@ export async function verifyPlatformHealth(
     }
     return response;
   };
+  // An edge can still serve the previous Worker after Cloudflare confirms activation.
+  // Only wait for that exact version of this installation. Keep the other probes running.
+  let reportRollout = context?.onProgress;
+  const readVersionedHealth = async (label: string, url: string) => {
+    const read = async () =>
+      (await request(label, url)).json<{
+        installationId?: unknown;
+        platformVersion?: unknown;
+        usageProtocolVersion?: unknown;
+        emailProtocolVersion?: unknown;
+      } | null>();
+    let body = await read();
+    const previous = context?.previousVersion;
+    const stillPrevious = () =>
+      body?.installationId === installationId && body.platformVersion === previous;
+    if (!previous || previous === platformVersion || !stillPrevious()) {
+      return body;
+    }
+    reportRollout?.(
+      `Waiting for Cloudflare to propagate platform version ${platformVersion} (currently serving ${previous})…`,
+    );
+    reportRollout = undefined;
+    const failure = new Error(
+      `platform: ${label} timed out waiting for version ${platformVersion} after 60 seconds. Last observed version: ${previous}.`,
+    );
+    const timeout = setTimeout(() => controller.abort(failure), 60_000);
+    try {
+      do {
+        await delay(2000, undefined, { signal });
+        body = await read();
+      } while (stillPrevious());
+      return body;
+    } finally {
+      clearTimeout(timeout);
+    }
+  };
   const verifyDiscovery = async () => {
-    const discovery = await request('Discovery check', `${apiUrl}/.well-known/void-platform`);
-    const body = await discovery.json<{
-      installationId?: unknown;
-      platformVersion?: unknown;
-      usageProtocolVersion?: unknown;
-    }>();
-    if (body.installationId !== installationId) {
+    const body = await readVersionedHealth(
+      'Discovery check',
+      `${apiUrl}/.well-known/void-platform`,
+    );
+    if (body?.installationId !== installationId) {
       throw new Error(
         'platform: Deployed API discovery identity does not match this installation.',
       );
@@ -124,12 +158,7 @@ export async function verifyPlatformHealth(
     }
   };
   const verifyEmailGateway = async (origin: string) => {
-    const emailGateway = await request('Email gateway health check', origin + '/health');
-    const identity = await emailGateway.json<{
-      installationId?: unknown;
-      platformVersion?: unknown;
-      emailProtocolVersion?: unknown;
-    } | null>();
+    const identity = await readVersionedHealth('Email gateway health check', origin + '/health');
     if (
       identity?.installationId !== installationId ||
       identity.platformVersion !== platformVersion ||
@@ -153,6 +182,8 @@ export async function verifyPlatformHealth(
       context?.emailGatewayUrl ? verifyEmailGateway(context.emailGatewayUrl) : undefined,
     ]);
   } catch (error) {
+    // Aborting an in-flight delay or response body can mask the rollout timeout.
+    signal.throwIfAborted();
     controller.abort();
     throw error;
   }
