@@ -217,7 +217,6 @@ describe('names one level below a project', () => {
 
   it.each([
     ['a project without the setting', 'x.plain.example.app'],
-    ['a protected project', 'x.guarded.example.app'],
     ['an unknown project', 'x.nobody.example.app'],
     ['a reserved platform label', 'x.api.example.app'],
     ['a private preview', 'x.preview-abc.example.app'],
@@ -303,6 +302,7 @@ describe('content policy on those names', () => {
     ['maintenance', 'x.previews.example.app/?test=maintenance', 503],
     ['a failed routing read', 'x.previews.example.app/?test=routing-error', 500],
     ['a broken routing record', 'x.broken.example.app/', 503],
+    ['a protected project without a sign-in', 'x.guarded.example.app/', 403],
     ['a suspended project', 'x.suspended.example.app/', 429],
     ['a project over its limit', 'x.limited.example.app/', 429],
     ['a failed file read', 'x.ruled-site.example.app/logo.svg?test=file-error', 503],

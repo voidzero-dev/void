@@ -818,8 +818,7 @@ const dispatcher = {
       return createErrorResponse(request, 404, 'Not Found');
     }
     if (subdomainSlug) {
-      // Access doesn't cover names two levels deep, so a protected project has none.
-      if (!routing.subdomains || routing.zeroTrust || privatePreview) {
+      if (!routing.subdomains || privatePreview) {
         return createErrorResponse(request, 404, 'Not Found', {
           'Cache-Control': 'public, max-age=30',
         });
