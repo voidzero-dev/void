@@ -9,6 +9,30 @@ type HeadElementDescriptor = {
   attrs: Record<string, string>;
 };
 
+/** What {@link linkUrls} gave when each managed link was marked or inserted. */
+const loadedUrls = new WeakMap<Element, string>();
+
+function resolveUrl(url: string): string {
+  try {
+    return new URL(url, document.baseURI).href;
+  } catch {
+    return url;
+  }
+}
+
+/**
+ * The absolute URLs a link loads from the current document URL. The browser resolves them when
+ * the link is inserted, and doesn't load it again when a navigation changes the document URL.
+ */
+function linkUrls({ attrs: { href, imagesrcset } }: HeadElementDescriptor): string {
+  // In a srcset, a URL starts the value or follows a comma, and can't end with one.
+  const images = imagesrcset?.replaceAll(
+    /(^|,)(\s*)([^\s,](?:\S*[^\s,])?)/g,
+    (_match, comma: string, space: string, url: string) => comma + space + resolveUrl(url),
+  );
+  return `${href ? resolveUrl(href) : ''}\n${images ?? ''}`;
+}
+
 function elementDescriptorSignature(descriptor: HeadElementDescriptor): string {
   const attrs = Object.entries(descriptor.attrs).sort(([a], [b]) => a.localeCompare(b));
   return `${encodeURIComponent(descriptor.tag)}:${attrs
@@ -16,17 +40,14 @@ function elementDescriptorSignature(descriptor: HeadElementDescriptor): string {
     .join('&')}`;
 }
 
-function elementSignature(el: Element): string {
+function elementDescriptor(el: Element): HeadElementDescriptor {
   const attrs: Record<string, string> = {};
   for (const attr of Array.from(el.attributes)) {
     if (attr.name !== ATTR) {
       attrs[attr.name] = attr.value;
     }
   }
-  return elementDescriptorSignature({
-    tag: el.tagName.toLowerCase() as HeadElementDescriptor['tag'],
-    attrs,
-  });
+  return { tag: el.tagName.toLowerCase() as HeadElementDescriptor['tag'], attrs };
 }
 
 function createHeadElement(descriptor: HeadElementDescriptor): Element {
@@ -178,12 +199,13 @@ function mergeClientHead(
   };
 }
 
-function render(): void {
+function render(navigated = false): void {
   reconcileHead(
     mergeClientHead(
       loaderHead,
       overrides.map((record) => record.head),
     ),
+    navigated,
   );
 }
 
@@ -207,7 +229,7 @@ export function initClientHead(head: HeadConfig | undefined): void {
 export function applyClientHead(head: HeadConfig | undefined): void {
   loaderHead = head;
   started = true;
-  render();
+  render(true);
 }
 
 /**
@@ -291,6 +313,7 @@ function markServerHead(head: HeadDescriptor | undefined): void {
       );
       if (el) {
         el.setAttribute(ATTR, '');
+        loadedUrls.set(el, linkUrls(linkDescriptor(entry)));
       }
     }
   }
@@ -298,12 +321,16 @@ function markServerHead(head: HeadDescriptor | undefined): void {
 
 /**
  * Reconcile the managed head tags and title to a descriptor.
- * Preserves existing managed tags when their final attributes are unchanged.
+ * Preserves existing managed tags when their final attributes are unchanged. After a navigation,
+ * a link must also still resolve to the URLs it loaded. An override's update skips that check:
+ * Back and shallow visits change the document URL while the same page stays on screen.
  */
-function reconcileHead(head: HeadDescriptor | undefined): void {
+function reconcileHead(head: HeadDescriptor | undefined, navigated: boolean): void {
   const existing = new Map<string, Array<Element>>();
   for (const el of document.head.querySelectorAll(`[${ATTR}]`)) {
-    const signature = elementSignature(el);
+    const descriptor = elementDescriptor(el);
+    const urls = navigated ? (loadedUrls.get(el) ?? linkUrls(descriptor)) : '';
+    const signature = `${elementDescriptorSignature(descriptor)}\n${urls}`;
     const elements = existing.get(signature);
     if (elements) {
       elements.push(el);
@@ -314,7 +341,8 @@ function reconcileHead(head: HeadDescriptor | undefined): void {
 
   const desiredElements: Array<Element> = [];
   for (const descriptor of head ? collectDesiredHeadElements(head) : []) {
-    const signature = elementDescriptorSignature(descriptor);
+    const urls = navigated ? linkUrls(descriptor) : '';
+    const signature = `${elementDescriptorSignature(descriptor)}\n${urls}`;
     const elements = existing.get(signature);
     const preserved = elements?.shift();
     if (elements && elements.length === 0) {
@@ -323,18 +351,29 @@ function reconcileHead(head: HeadDescriptor | undefined): void {
     desiredElements.push(preserved ?? createHeadElement(descriptor));
   }
 
-  for (const elements of existing.values()) {
-    for (const el of elements) {
-      el.remove();
-    }
+  // Where the managed tags start, for when none of them survive. Appending the new ones instead
+  // would put a page's stylesheet after the layout's, which changes which rules win.
+  const stale = [...existing.values()].flat();
+  let start: Node | null = document.head.querySelector(`[${ATTR}]`);
+  while (start && stale.includes(start as Element)) {
+    start = start.nextSibling;
+  }
+  for (const el of stale) {
+    el.remove();
   }
 
-  let cursor = document.head.querySelector(`[${ATTR}]`) as Node | null;
+  const first = document.head.querySelector(`[${ATTR}]`) ?? start;
+  let previous: Element | null = null;
   for (const el of desiredElements) {
-    if (el !== cursor) {
-      document.head.insertBefore(el, cursor);
+    // Compare elements only: the server's line breaks don't put an unchanged tag out of place, and
+    // moving a preload or stylesheet link loads it again.
+    if (el !== (previous ? previous.nextElementSibling : first)) {
+      // Insert right after the previous tag. Any node that follows it, even a line break, can open
+      // a framework's range, which is removed with everything in it.
+      document.head.insertBefore(el, previous ? previous.nextSibling : first);
+      loadedUrls.set(el, linkUrls(elementDescriptor(el)));
     }
-    cursor = el.nextSibling;
+    previous = el;
   }
 
   document.title = head?.title ?? '';
