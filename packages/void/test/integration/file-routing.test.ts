@@ -428,7 +428,11 @@ const makeUp = {
   name: 'make-up',
   // Vite adds a query to a stylesheet of a link.
   resolveId: (id) => (id.split('?')[0] in made ? import.meta.dirname + id : undefined),
-  load: (id) => made[id.slice(import.meta.dirname.length).split('?')[0]],
+  load: (id) =>
+    // Vite also asks for the URL itself when no plugin resolves it.
+    id === '/made/loaded.ts'
+      ? 'console.log("file loaded")'
+      : made[id.slice(import.meta.dirname.length).split('?')[0]],
 };
 export default defineConfig({ plugins: [voidPlugin(), voidReact(), emit, makeUp] });
 `,
@@ -488,6 +492,7 @@ const madeUpFiles: Array<FileRoutingCase> = [
     status: 200,
     body: 'file made',
   },
+  { path: '/made/loaded.ts', init: asked('script'), status: 200, body: 'file loaded' },
   { path: '/made/start.ts', init: asked('document'), status: 200, body: 'page any' },
   { path: '/made/missing.ts', init: asked('script'), status: 200, body: 'page any' },
 ];

@@ -35,7 +35,7 @@ import type {
 } from './plugin-cloudflare-config.ts';
 import type { D1PreviewIds } from './plugin-cloudflare-config.ts';
 import { D1_PREVIEW_FILE, withLocalPreviewBindings } from './plugin-cloudflare-preview.ts';
-import { isVitestServer } from './plugin-dev-config.ts';
+import { isViteModule, isVitestServer } from './plugin-dev-config.ts';
 import {
   SANDBOX_DEV_UNAVAILABLE_BINDING,
   SANDBOX_DOCKER_UNAVAILABLE_MESSAGE,
@@ -55,6 +55,9 @@ import { recordWorkerReadiness } from './shared/worker-readiness.ts';
 export type { WorkerConfig, AuxiliaryWorkerConfig } from './plugin-cloudflare-config.ts';
 
 const buildRoot = new AsyncLocalStorage<string>();
+
+/** What Vite reads in the query of a file, which it then answers with a module. */
+const VITE_QUERY = /([?&])(?:(?:import|url|raw|inline|no-inline|worker|sharedworker)=?(?:&|$))+/;
 
 /**
  * Vitest runs tests in Node.js, in a Vite server of its own that turns off dependency
@@ -400,6 +403,24 @@ export function cloudflare(options: {
         assertAssetSymlinksInside(source);
       }
       userConfig.publicDir = source;
+    },
+    configureServer(server) {
+      // This runs after the Cloudflare plugin has sent the browser's requests to the Worker, so it
+      // sees the files that the Worker asks for. With a query such as `?import`, Vite answers for an
+      // image that doesn't exist, which a page may have.
+      server.middlewares.use((req, _res, next) => {
+        const { url = '/' } = req;
+        if (!VITE_QUERY.test(url)) {
+          next();
+          return;
+        }
+        void isViteModule(server, url).then((isModule) => {
+          if (!isModule) {
+            req.url = url.replace(VITE_QUERY, '$1').replace(/[?&]$/, '');
+          }
+          next();
+        });
+      });
     },
   };
   let finalizeAssets: (() => void) | undefined;

@@ -37,6 +37,29 @@ export function isVitestServer(config: {
   return false;
 }
 
+/**
+ * Whether Vite has a module or a file at a URL, also one that a plugin makes up and no file has. A
+ * query such as `?import` doesn't say so: a page can answer that URL too.
+ */
+export async function isViteModule(server: ViteDevServer, url: string): Promise<boolean> {
+  const { moduleGraph, pluginContainer } = server.environments.client;
+  try {
+    // As Vite asks its plugins, without the timestamp of a hot update.
+    const id = decodeURI(url)
+      .replace(/\bt=\d{13}&?/, '')
+      .replace(/[?&]$/, '');
+    if ((await moduleGraph.getModuleByUrl(id)) || (await pluginContainer.resolveId(id))) {
+      return true;
+    }
+    // A plugin can have only `load`. Vite's own answers for every image, whether there is one or not.
+    const [path] = id.split('?');
+    return !server.config.assetsInclude(path) && (await pluginContainer.load(path)) !== null;
+  } catch {
+    // The URL isn't valid, or a plugin refuses it.
+    return false;
+  }
+}
+
 const listeningCallbacks = new WeakMap<
   NonNullable<ViteDevServer['httpServer']>,
   Array<() => void>

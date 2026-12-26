@@ -15,6 +15,9 @@ import { readConfig } from '../../src/config.ts';
 const ROOT = join(import.meta.dirname, '..', '..', '..', '..');
 
 const revalidated = 'export const revalidate = 60;\nexport const loader = () => ({});\n';
+const route = `import { defineHandler } from 'void';
+export const GET = defineHandler((c) => c.text('from a route'));
+`;
 const page = 'export default function Page() { return <h1>A page</h1>; }\n';
 
 /** Builds an app with an ISR cache and returns a function that requests a path from its preview. */
@@ -23,9 +26,12 @@ async function startIsrApp(files: Record<string, string>) {
   onTestFinished(playground.cleanup);
   const config = renderVoidConfig({
     target: 'cloudflare',
+    routing: { notFound: 'single-page-application' },
     cloudflare: { kv_namespaces: [{ binding: 'ISR_CACHE', id: 'a'.repeat(32) }] },
   });
-  for (const [file, source] of Object.entries({ 'void.config.ts': config, ...files })) {
+  // With these, the assets binding answers every missing file with HTML.
+  const shell = { 'void.config.ts': config, 'public/index.html': '<h1>Shell</h1>' };
+  for (const [file, source] of Object.entries({ ...shell, ...files })) {
     await mkdir(dirname(join(playground.root, file)), { recursive: true });
     await writeFile(join(playground.root, file), source);
   }
@@ -57,6 +63,8 @@ it.each(['assets', 'my files'])(
     const { root, request, expectCached } = await startIsrApp({
       'pages/[...slug].tsx': page,
       'pages/[...slug].server.ts': revalidated,
+      'routes/[tenant]/[name].json.ts': route,
+      [`routes/${assetsDir}/feed.xml.ts`]: route,
       'vite.config.ts': `import { voidReact } from '@void/react/plugin';
 import { defineConfig } from 'vite-plus';
 import { voidPlugin } from 'void';
@@ -65,6 +73,10 @@ export default defineConfig({ environments: { client: { build: { assetsDir: '${a
     });
     await expectCached('/guide');
     await expectCached('/v1.2');
+    await expectCached(encodeURI(`/${assetsDir}/feed.xml`));
+    // Only a route whose own path is in the folder answers there.
+    const missing = await request(encodeURI(`/${assetsDir}/catalog.json`));
+    expect(missing.status).toBe(404);
     const scripts = await readdir(join(root, 'dist/client', assetsDir));
     const script = encodeURI(`/${assetsDir}/${scripts.find((file) => file.endsWith('.js'))!}`);
     for (let i = 0; i < 2; i++) {

@@ -18,13 +18,15 @@ import { readConfig } from '../../src/config.ts';
 
 const repository = join(import.meta.dirname, '..', '..', '..', '..');
 
-/** A page that needs its script, its style and a module of the app to pass. */
+/** A page that needs its script, a module and a style of the app, and two that a plugin makes up. */
 const counter = (label: string, source: string) => `import { useState } from 'react';
 import '${source}/button.css';
+import '${source}/button.made.css';
 import { step } from '${source}/step.js';
+import { made } from '${source}/step.made.js';
 export default function Page() {
   const [count, setCount] = useState(0);
-  return <button onClick={() => setCount(count + step)}>${label} {count}</button>;
+  return <button onClick={() => setCount(count + step * made)}>${label} {count}</button>;
 }
 `;
 
@@ -50,14 +52,16 @@ export const action = (c) => c.json({ acted: true });
   'public/clip.mp4': 'video',
   // Two pages match this one.
   'public/docs/clip.mp4': 'video',
-  // Reports each read of the video by the Node dev server.
-  'report-reads.mjs': `import fs from 'node:fs/promises';
+  // Reports each read of the video by the dev server. Vite streams it, and Void's Node server doesn't.
+  'report-reads.mjs': `import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
-const { open } = fs;
-fs.open = (file, ...options) => {
-  if (String(file).endsWith('clip.mp4')) console.log('READ clip.mp4');
-  return open(file, ...options);
-};
+for (const [module, name] of [[fs, 'createReadStream'], [fs.promises, 'open']]) {
+  const read = module[name];
+  module[name] = (file, ...options) => {
+    if (String(file).endsWith('clip.mp4')) console.log('READ clip.mp4');
+    return read(file, ...options);
+  };
+}
 syncBuiltinESMExports();
 `,
   'middleware/01.sign-in.ts': `import { defineMiddleware } from 'void';
@@ -110,9 +114,22 @@ describe.each(targets)('scripts beside catch-all pages on %s', (target) => {
       `import { voidReact } from '@void/react/plugin';
 import { defineConfig } from 'vite-plus';
 import { voidPlugin } from 'void';
+// Makes up modules in src/ that no file has, as plugins for CSS in TypeScript do.
+const made = {
+  name: 'made',
+  enforce: 'pre',
+  resolveId: (id) =>
+    id.includes('.made.') ? import.meta.dirname + '/src/' + id.split('/').pop() : undefined,
+  load: (id) =>
+    id.endsWith('.made.css')
+      ? 'button { cursor: wait }'
+      : id.endsWith('.made.js')
+        ? 'export const made = 1;'
+        : undefined,
+};
 export default defineConfig({
   ${build},
-  plugins: [voidPlugin(), voidReact()],
+  plugins: [made, voidPlugin(), voidReact()],
 });
 `,
     );
@@ -156,7 +173,7 @@ export default defineConfig({
               ...process.env,
               VOID_INSPECTOR_PORT: 'false',
               PORT: String(port),
-              ...(target === 'node' && { NODE_OPTIONS: '--import=./report-reads.mjs' }),
+              ...(mode === 'dev' && { NODE_OPTIONS: '--import=./report-reads.mjs' }),
             },
           },
         );
@@ -197,9 +214,11 @@ export default defineConfig({
           const button = tab.getByRole('button', { name: label });
           await button.click({ timeout: 10_000 });
           await expect.poll(() => button.textContent(), { message: mode }).toBe(`${label} 1`);
-          expect(await button.evaluate((element) => getComputedStyle(element).color), mode).toBe(
-            'rgb(1, 2, 3)',
-          );
+          const style = await button.evaluate((element) => {
+            const { color, cursor } = getComputedStyle(element);
+            return { color, cursor };
+          });
+          expect(style, mode).toEqual({ color: 'rgb(1, 2, 3)', cursor: 'wait' });
           await tab.close();
         }
       }
@@ -232,11 +251,32 @@ export default defineConfig({
   });
 
   it('lets a page answer an image tag when no file has the URL', async () => {
+    // The queries are the ones that Vite gives a meaning, which don't say that there is a file.
+    const queries = [
+      '',
+      'import',
+      'import=',
+      'import=x',
+      'url',
+      'raw',
+      'inline',
+      'worker',
+      't=1',
+      'v=1',
+    ];
     for (const { mode, base } of servers) {
-      const headers = { 'Sec-Fetch-Dest': 'image' };
-      const image = await fetch(`${base}/og/ada.png`, { headers });
-      expect(image.status, mode).toBe(200);
-      expect(await image.text(), mode).toBe('image');
+      for (const [path, kind] of [
+        ['og/ada.png', 'image'],
+        ['og/ada.js', 'script'],
+        ['og/ada.txt', 'script'],
+      ]) {
+        for (const query of queries) {
+          const url = `${base}/${path}?${query}`;
+          const image = await fetch(url, { headers: { 'Sec-Fetch-Dest': kind } });
+          expect(image.status, `${mode}: ${kind} ${url}`).toBe(200);
+          expect(await image.text(), `${mode}: ${kind} ${url}`).toBe('image');
+        }
+      }
     }
   });
 
@@ -298,7 +338,7 @@ export default defineConfig({
     },
   );
 
-  it.runIf(target === 'node')('reads a public file once in dev', async () => {
+  it.runIf(target !== 'platform')('looks once for a file that two pages match in dev', async () => {
     const { base, output } = servers.find(({ mode }) => mode === 'dev')!;
     const reads = () => output().split('READ clip.mp4').length - 1;
     for (const path of ['clip.mp4', 'docs/clip.mp4']) {

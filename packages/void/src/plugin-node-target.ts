@@ -2,11 +2,12 @@ import { existsSync } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { pathToFileURL } from 'node:url';
-import { decodeFilePath, matchLiteralPattern, replaceNotFound } from '@void/edge';
+import { matchLiteralPattern, replaceNotFound } from '@void/edge';
 import { dirname, join, relative, resolve } from 'pathslash';
 import { isFileServingAllowed } from 'vite';
 import type { Plugin } from 'vite';
 import { findVoidDependentPackages } from './installed-packages.ts';
+import { isViteModule } from './plugin-dev-config.ts';
 import type { RoutingPluginApi } from './plugin-routing.ts';
 import { DEV_ASSET_ROUTING_EXCLUSIONS } from './plugin-worker-environment.ts';
 import { PRECOMPRESSED_ASSET_DIR, precompressAssets } from './precompress-assets.ts';
@@ -303,25 +304,20 @@ export function nodeTargetPlugin(
       // The app asks this binding for files, as it asks `dist/client` in production.
       const assetsFor = (publicFiles: AssetBinding): AssetBinding => ({
         async fetch(request) {
-          const { pathname, search, searchParams } = new URL(request.url);
-          const inVite = new Response(null, { status: 404, statusText: FILE_IN_VITE });
           if (!isPageResource(request)) {
             return publicFiles.fetch(request);
           }
-          // Vite adds `?import` to a file that a module imports, and answers with a module.
-          if (searchParams.get('import') === '') {
+          const { pathname, search, searchParams } = new URL(request.url);
+          const inVite = new Response(null, { status: 404, statusText: FILE_IN_VITE });
+          // A module that imports a file from `public/` gets a module.
+          if (searchParams.has('import') && (await isViteModule(server, pathname + search))) {
             return inVite;
           }
           const file = await publicFiles.fetch(request);
-          if (file.status !== 404) {
-            return file;
-          }
-          // A plugin can make up a file that isn't on disk. As Vite does, ask without the timestamp
-          // of a hot update.
-          const id =
-            decodeFilePath(pathname) + search.replace(/\bt=\d{13}&?/, '').replace(/[?&]$/, '');
-          const { pluginContainer } = server.environments.client;
-          return (await isOnDisk(request)) || (await pluginContainer.resolveId(id)) ? inVite : file;
+          return file.status === 404 &&
+            ((await isOnDisk(request)) || (await isViteModule(server, pathname + search)))
+            ? inVite
+            : file;
         },
       });
       // Middleware runs BEFORE Vite's built-in middleware so API routes
