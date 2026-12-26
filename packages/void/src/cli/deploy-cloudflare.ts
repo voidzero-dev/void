@@ -176,7 +176,7 @@ export async function runCloudflareDeploy(
     log.error(
       [
         'deploy: routing.subdomains needs a Void platform with a domain.',
-        'In your own Cloudflare account, add a route such as "*.my-app.example.com/*" to cloudflare.routes and order a certificate for "*.my-app.example.com". Then remove routing.subdomains and retry.',
+        'In your own Cloudflare account, create a proxied DNS record for "*.my-app.example.com", order a certificate for it, and add the route "*.my-app.example.com/*" to cloudflare.routes. Then remove routing.subdomains and retry.',
       ].join('\n'),
     );
     return exit(1);
