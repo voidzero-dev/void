@@ -580,6 +580,30 @@ describe.each(['native', 'managed'] as const)('%s Sandbox lifecycle', (target) =
   );
 
   it.runIf(target === 'managed')(
+    'still deletes a replaced copy when the object restarts during the delete',
+    async () => {
+      const id = 'delete-restarts';
+      const last = await saveFiles(id);
+      await size(id, 'standard-1', idleOptions);
+      await step(id, 'close', 'delete,platform');
+      const idle = request(`/idle/${id}`).catch(() => {});
+      await step(id, 'reached', 'delete,platform');
+      await call(`/restart/${id}`);
+      // The delete that was under way fails with the object.
+      await step(id, 'fail', 'delete,platform');
+      await step(id, 'open', 'delete,platform');
+      await idle;
+      await delay(20);
+      await call(`/stop/${id}`);
+      await call(`/stop/${id}`);
+      expect(await call(`/has/${id}/${last}`)).toBe(false);
+      expect(await startsOf(id)).toEqual([]);
+      await size(id, 'standard-1', idleOptions);
+      expect(await startsOf(id)).toEqual([expect.stringMatching(/^snap-/)]);
+    },
+  );
+
+  it.runIf(target === 'managed')(
     'never runs a command in a container that started after the one it was for',
     async () => {
       const id = 'late-command';
@@ -1407,7 +1431,10 @@ const control = {
   },
   authorizeSnapshot: async (id, snapshotImage) =>
     platform.snapshots.get(id) === snapshotImage ? { ok: true } : { ok: false, reason: 'snapshot_unavailable' },
-  deleteSnapshot: async (id) => ({ ok: platform.snapshots.delete(id) }),
+  deleteSnapshot: async (id) => {
+    await gate('platform', 'delete');
+    return { ok: platform.snapshots.delete(id) };
+  },
 };
 export class Managed extends stubbed(SandboxController, (env) => ({
   ...env, __VOID_SANDBOX_IMAGE: image, __VOID_SANDBOX_CONTROL: control,

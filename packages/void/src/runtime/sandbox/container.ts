@@ -295,7 +295,7 @@ type SandboxIdleSnapshot = { id: string; seed?: string; failedDiskMb?: number };
 // The `snapshot` option the running container started from. It can change
 // while the container runs; an idle snapshot descends from this one.
 const SEED_KEY = '__voidSandboxSeed';
-// Snapshots this sandbox doesn't use, which the next stop discards.
+// Snapshots this sandbox doesn't use, to discard after the next save or stop.
 const DISCARD_KEY = '__voidSandboxDiscard';
 // Whether output the app reads counts as use, as well as what holds the
 // sandbox. Off until it's known that Workers RPC sends a process's output
@@ -988,6 +988,9 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
         }
       });
     await save.done;
+    // Right away: until it's gone, the last copy counts toward the project's limits, and the
+    // next save of another sandbox can be refused.
+    await this.#retryDiscards();
   }
   async #saveFiles(run: SandboxRun, save: SandboxIdleSave): Promise<void> {
     await this.#retryDiscards();
@@ -1007,8 +1010,8 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
       }
     } finally {
       if (this.#saving !== save && save.copy) {
-        // A stop may have tried before the platform recorded it.
-        await this.#discard(save.copy);
+        // Again: a stop may have tried before the platform recorded it.
+        await this.#setDiscards([...(await this.#discards()), save.copy]);
       }
     }
   }
@@ -1051,28 +1054,20 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
       : this.ctx.storage.delete(DISCARD_KEY));
   }
   /**
-   * Discards a snapshot this sandbox no longer uses. One the runtime can't
-   * discard now is kept and retried at the next stop, so it doesn't keep
-   * counting toward the platform's limits.
+   * Discards the snapshots this sandbox doesn't use. Each stays on the list until
+   * that's done, so one the runtime can't discard now, or a restart in between,
+   * doesn't leave it counting toward the platform's limits.
    */
-  async #discard(id: string): Promise<void> {
-    try {
-      await this.discardSnapshot(id);
-    } catch (error) {
-      console.warn('[void/sandbox] snapshot discard failed; retrying later', error);
-      await this.#setDiscards([...(await this.#discards()), id]);
-    }
-  }
   async #retryDiscards(): Promise<void> {
-    const discards = await this.#discards();
     // The sandbox may be about to point to the copy it's saving.
-    const due = discards.filter((id) => id !== this.#saving?.copy);
-    if (!due.length) {
-      return;
-    }
-    await this.#setDiscards(discards.filter((id) => !due.includes(id)));
+    const due = (await this.#discards()).filter((id) => id !== this.#saving?.copy);
     for (const id of due) {
-      await this.#discard(id);
+      try {
+        await this.discardSnapshot(id);
+        await this.#setDiscards((await this.#discards()).filter((discard) => discard !== id));
+      } catch (error) {
+        console.warn('[void/sandbox] snapshot discard failed; retrying later', error);
+      }
     }
   }
 
@@ -1095,11 +1090,7 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
           const lastActivity = this.#lastActivity;
           await this.#snapshotBeforeIdleStop(run);
           // A write can finish and the sandbox go idle again while the snapshot commits.
-          if (run.over) {
-            await this.#retryDiscards();
-            return;
-          }
-          if (lastActivity !== this.#lastActivity || !this.#idle()) {
+          if (run.over || lastActivity !== this.#lastActivity || !this.#idle()) {
             return;
           }
         }
