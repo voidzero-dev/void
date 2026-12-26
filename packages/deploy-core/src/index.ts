@@ -411,6 +411,11 @@ export type DeployManifest = {
   redirectRules?: Array<RedirectRule>;
   /** Omitted values inherit the platform default; preserve explicit false. */
   alwaysUseHttps?: boolean;
+  /**
+   * Also answer every `<name>.<project>.<domain>`, one level deep. Platforms without the
+   * `subdomains` capability ignore it.
+   */
+  subdomains?: boolean;
   fallbackRules?: Array<RedirectRule>;
   websocket?: WebSocketManifestMeta;
   sandbox?: SandboxManifestMeta;

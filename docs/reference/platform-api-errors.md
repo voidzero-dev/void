@@ -94,12 +94,15 @@ These failures pass on their own. Wait, then send the same request again.
 
 ## Deploys and Rollbacks
 
-| Code                     | Status | When                                                                                                |
-| ------------------------ | ------ | --------------------------------------------------------------------------------------------------- |
-| `worker_modules_missing` | 409    | Some uploaded Worker modules expired. `missing` lists them; upload them and deploy again            |
-| `deploy_build_inactive`  | 403    | The build behind this deploy token has finished or been canceled. Start a new build                 |
-| `destructive_rollback`   | 400    | The rollback would undo migrations. `destructiveMigrations` lists them; confirm to roll back anyway |
-| `deployment_not_found`   | 404    | The deployment isn't part of this project                                                           |
+| Code                       | Status     | When                                                                                                |
+| -------------------------- | ---------- | --------------------------------------------------------------------------------------------------- |
+| `worker_modules_missing`   | 409        | Some uploaded Worker modules expired. `missing` lists them; upload them and deploy again            |
+| `deploy_build_inactive`    | 403        | The build behind this deploy token has finished or been canceled. Start a new build                 |
+| `destructive_rollback`     | 400        | The rollback would undo migrations. `destructiveMigrations` lists them; confirm to roll back anyway |
+| `deployment_not_found`     | 404        | The deployment isn't part of this project                                                           |
+| `subdomains_unavailable`   | 409        | The project can't have names below its own, for example on a platform without a domain              |
+| `certificate_missing`      | 409        | No certificate covers the project's names. A platform administrator can order one                   |
+| `certificate_check_failed` | 409 or 503 | The platform's token can't read certificates (409), or Cloudflare didn't answer (503)               |
 
 ## Secrets and Feature Flags
 

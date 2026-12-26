@@ -135,6 +135,7 @@ export {
   platformHealthHostname,
   platformProjectHostname,
   platformProjectHostnames,
+  platformProjectSubdomains,
   matchesPlatformProjectIngressBindings,
   platformProjectIngressBindings,
   platformProjectIngressName,

@@ -563,6 +563,20 @@ export class ZeroTrustCloudflareClient {
     return this.verifyApplication(application, spec);
   }
 
+  /** Update an application Void recorded, or answer null when it doesn't exist. */
+  async updateApplication(
+    spec: AccessApplicationSpec,
+    current: Readonly<{ id: string | null; name: string | null }>,
+  ): Promise<ManagedAccessApplication | null> {
+    const { application } = await this.locateOwnedApplication(current.id, current.name);
+    return application
+      ? this.ensureApplication(spec, {
+          id: text(application.id, 'application id'),
+          name: current.name,
+        })
+      : null;
+  }
+
   async inspectApplication(
     application: ManagedAccessApplication,
     spec: AccessApplicationSpec,

@@ -24,6 +24,8 @@ export function printDeploySuccess(published = true): void {
 }
 
 type DeploySummaryDetails = {
+  /** The names below the project's own hostname, when `routing.subdomains` is on. */
+  subdomains?: string;
   workerName?: string;
   workers?: number;
   assets?: number;
@@ -80,6 +82,9 @@ function counted(count: number, text: string): string {
  */
 export function formatDeploySummary(details: DeploySummaryDetails): string {
   const rows: Array<[label: string, value: string]> = [];
+  if (details.subdomains) {
+    rows.push(['Names', pc.bold(details.subdomains)]);
+  }
   if (details.typeLabel) {
     rows.push(['Type', details.typeLabel]);
   }

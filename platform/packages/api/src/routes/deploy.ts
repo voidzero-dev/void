@@ -69,6 +69,7 @@ import { createDeployLogger } from '../observability/logger.ts';
 import type { DeployLogger } from '../observability/logger.ts';
 import { ProjectAccessDeniedError, projectAccessErrorResponse } from '../project-access.ts';
 import { ProjectRequiresNormalizationError, requireNormalizedProject } from '../project-state.ts';
+import { inspectProjectSubdomains } from '../project-subdomains.ts';
 import { presignAssetPut } from '../r2-presign.ts';
 import {
   checkStoredWorkerModule,
@@ -1121,6 +1122,24 @@ app.get('/:id/deployments/:deploymentId/events', projectAccess('read'), async (c
     );
   }
   return context.json(deploymentEventPage(operation, since));
+});
+
+// Asked before the build by a deploy with `routing.subdomains`: the names it would answer, or why not.
+app.get('/:id/deploy/subdomains', projectAccess('deploy'), async (context) => {
+  const { project } = context.get('projectAccess');
+  if (project.status === 'deleting') {
+    return projectDeleting(
+      context,
+      410,
+      'Wait for deletion to finish before creating a replacement.',
+    );
+  }
+  const inspected = await inspectProjectSubdomains(context.env, context.get('db'), project);
+  if ('refusal' in inspected) {
+    const { status, code, message } = inspected.refusal;
+    return apiError(context, status, code, message);
+  }
+  return context.json(inspected);
 });
 
 // Deploy preflight — returns which assets need uploading based on diff with last deploy

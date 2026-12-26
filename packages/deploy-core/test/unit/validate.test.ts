@@ -162,6 +162,17 @@ describe('migration execution mode', () => {
   });
 });
 
+describe('subdomains', () => {
+  it.each([true, false, undefined])('accepts %s', (subdomains) => {
+    expect(validateManifestShape({ version: 3, bindings: {}, subdomains })).toBeNull();
+  });
+  it.each(['true', 1, null, {}])('rejects non-boolean %s', (subdomains) => {
+    expect(validateManifestShape({ version: 3, bindings: {}, subdomains })).toContain(
+      'subdomains must be a boolean',
+    );
+  });
+});
+
 describe('alwaysUseHttps', () => {
   it.each([true, false, undefined])('accepts %s', (alwaysUseHttps) => {
     expect(validateManifestShape({ version: 3, bindings: {}, alwaysUseHttps })).toBeNull();
