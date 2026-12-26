@@ -2,15 +2,8 @@ import type { Context } from 'hono';
 import { convertedResponses } from './converted-responses.ts';
 import { convertReturnValue } from './response.ts';
 
-type PageHandlerKind = 'loader' | 'action';
-
-/**
- * The status `c` gave a converted response, by its body, which a header edit's copy keeps.
- * shortcut: `c.res.clone()` swaps the body, so a later copy isn't recognized; track copies if needed.
- */
-const contextStatuses = new WeakMap<ReadableStream, number>();
-
-const runningPageHandlers = new WeakMap<Context, PageHandlerKind>();
+/** The values converted on a page request, by the body of their response, which a copy keeps. */
+const pageValues = new WeakMap<ReadableStream, unknown>();
 
 export interface ContextResponseInit {
   status: number;
@@ -31,48 +24,25 @@ export function contextResponseInit(c: Context): ContextResponseInit {
   return { status: response.status, headers: new Headers(response.headers) };
 }
 
-/** Runs a page's loader or action with its middleware, for `convertsPageProps()`. */
-export async function withPageHandlerKind<T>(
-  c: Context,
-  kind: PageHandlerKind,
-  run: () => Promise<T>,
-): Promise<T> {
-  const outer = runningPageHandlers.get(c);
-  runningPageHandlers.set(c, kind);
-  try {
-    return await run();
-  } finally {
-    if (outer) {
-      runningPageHandlers.set(c, outer);
-    } else {
-      runningPageHandlers.delete(c);
-    }
-  }
-}
-
-/**
- * On a page request, a converted value may become the page's props, also when app middleware
- * stores it for the loader. The page response takes its status from `c`. With that status on
- * the props too, a middleware header edit, which copies the response, makes them look like an
- * error response. Only an action's result is a response of its own.
- */
-function convertsPageProps(c: Context): boolean {
-  const kind = runningPageHandlers.get(c);
-  return kind ? kind === 'loader' : c.isPageRequest?.() === true;
-}
-
-/** True when the response's status came from `c`, not from a response a handler built. */
-export function hasContextStatus(response: Response): boolean {
-  return response.body !== null && contextStatuses.get(response.body) === response.status;
-}
-
 /**
  * convertReturnValue() for a value a handler returned: the status and headers set on `c`
- * apply, as they do to `c.json()`, except for page props. null/undefined stay 204.
+ * apply, as they do to `c.json()`. null/undefined stay 204.
+ *
+ * Not on a page request, where the value may become the page's props, also when middleware
+ * stores it for the loader. The page response takes its status from `c`. With that status on
+ * the props too, a middleware header edit, which copies the response, makes them look like an
+ * error response. A page action's own result gets them in applyContextToActionResult().
  */
 export function convertHandlerResult(c: Context, value: unknown): Response {
-  if (value instanceof Response || convertsPageProps(c)) {
-    return convertReturnValue(value);
+  if (value instanceof Response) {
+    return value;
+  }
+  if (c.isPageRequest?.()) {
+    const response = convertReturnValue(value);
+    if (response.body) {
+      pageValues.set(response.body, value);
+    }
+    return response;
   }
   let response: Response;
   if (value === null || value === undefined) {
@@ -85,10 +55,42 @@ export function convertHandlerResult(c: Context, value: unknown): Response {
     const { status, headers } = contextResponseInit(c);
     converted.headers.forEach((headerValue, name) => headers.set(name, headerValue));
     response = new Response(converted.body, { status, headers });
-    if (response.body) {
-      contextStatuses.set(response.body, status);
-    }
   }
   convertedResponses.add(response);
+  return response;
+}
+
+/** The value a response was converted from on a page request, unless a copy lost its body. */
+export function convertedPageValue(response: Response): unknown {
+  return response.body ? pageValues.get(response.body) : undefined;
+}
+
+/**
+ * A page action's converted result with the status and headers on `c`. A copy that isn't
+ * recognized, such as one made after `clone()`, stays without them, as before they applied.
+ */
+export function applyContextToActionResult(c: Context, result: Response): Response {
+  const body = result.body;
+  if (!body || !pageValues.has(body) || result.bodyUsed || body.locked) {
+    return result;
+  }
+  const init = contextResponseInit(c);
+  const headers = new Headers(result.headers);
+  let changed = init.status !== result.status;
+  init.headers.forEach((value, name) => {
+    if (!result.headers.has(name)) {
+      headers.append(name, value);
+      changed = true;
+    }
+  });
+  if (!changed) {
+    return result;
+  }
+  const response = new Response(body, { status: init.status, headers });
+  // Once finalized, Hono sends `c.res` and ignores what a handler without middleware returns.
+  if (c.finalized && c.res.body === body) {
+    c.res = response;
+    return c.res;
+  }
   return response;
 }

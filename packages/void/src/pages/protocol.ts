@@ -14,9 +14,9 @@ import type { HTTPException } from 'hono/http-exception';
 import { executeComposedHandler, getHandlerComposition } from '../runtime/handler/composition.ts';
 import type { HandlerLeaf, LoaderValidationOptions } from '../runtime/handler/composition.ts';
 import {
+  applyContextToActionResult,
   contextResponseInit,
-  hasContextStatus,
-  withPageHandlerKind,
+  convertedPageValue,
 } from '../runtime/handler/context-response.ts';
 import type { CloudBindings, CloudContext } from '../runtime/handler/index.ts';
 import { isConvertedResponse } from '../runtime/handler/response.ts';
@@ -549,7 +549,7 @@ async function runLoader(
   if (!handler) {
     return render({});
   }
-  const run = () =>
+  return withLoaderRequestKind(c, () =>
     runPageHandler(handler, c, async (leaf) => {
       let result: unknown;
       let validatedQuery: ValidatedPageQuery | undefined;
@@ -583,16 +583,17 @@ async function runLoader(
         throw error;
       }
       if (result instanceof Response && !isConvertedResponse(result)) {
-        // An action can store a converted response, whose status is not the loader's answer.
-        const status = hasContextStatus(result) ? 200 : result.status;
-        if (status === 404 && !result.headers.get('Content-Disposition')?.includes('attachment')) {
+        if (
+          result.status === 404 &&
+          !result.headers.get('Content-Disposition')?.includes('attachment')
+        ) {
           const recovered = await recover?.(undefined, result, validatedQuery);
           if (recovered) {
             return recovered;
           }
         }
         const contentType = result.headers.get('content-type') || '';
-        if (status >= 300 || !contentType.includes('application/json')) {
+        if (result.status >= 300 || !contentType.includes('application/json')) {
           return result;
         }
       }
@@ -607,8 +608,8 @@ async function runLoader(
         throw error;
       }
       return render(props, validatedQuery);
-    });
-  return withLoaderRequestKind(c, () => withPageHandlerKind(c, 'loader', run));
+    }),
+  );
 }
 
 export function isPageResponseError(error: unknown): error is Pick<HTTPException, 'getResponse'> {
@@ -1450,25 +1451,30 @@ async function runPageMutation(
 
     // Handle Response results (from withValidator or explicit redirect)
     if (result instanceof Response) {
-      const status = result.status;
+      const response = applyContextToActionResult(c, result);
+      const status = response.status;
       // Redirect
       if (status >= 300 && status < 400) {
-        return result;
+        return response;
       }
       // Only a withValidator issues body becomes field errors; other 400s pass through
       if (status === 400) {
-        const body: unknown = await result
-          .clone()
-          .json()
-          .catch(() => null);
+        // A converted value is read as it was returned. Reading its body would lock it for a
+        // copy that middleware stored for the loader.
+        const body: unknown =
+          convertedPageValue(response) ??
+          (await response
+            .clone()
+            .json()
+            .catch(() => null));
         if (isValidationErrorBody(body)) {
           return respondWithErrors(flattenValidationErrors(body));
         }
-        return result;
+        return response;
       }
       // 204 (void from withValidator) — fall through to re-run GET
       if (status !== 204) {
-        return result;
+        return response;
       }
     } else if (resultTargetId !== undefined) {
       const headers = pageResponseHeaders(c, {
@@ -1488,9 +1494,7 @@ async function runPageMutation(
   }
 
   try {
-    return await withPageHandlerKind(c, 'action', () =>
-      runPageHandler(mutationHandler ?? (() => undefined), c, respondToAction),
-    );
+    return await runPageHandler(mutationHandler ?? (() => undefined), c, respondToAction);
   } catch (e) {
     // Action middleware may throw ValidationError before the response exists. One
     // from the re-render, or after the response is set, is not turned into errors.

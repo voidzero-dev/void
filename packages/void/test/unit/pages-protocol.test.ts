@@ -425,10 +425,13 @@ describe('handlePageGet', () => {
       expect(loader).not.toHaveBeenCalled();
     });
 
-    it('answers with the status on c from a handler that has middleware', async () => {
+    it('answers with the status on c from a handler whose middleware edits headers', async () => {
       const save = defineHandler(
-        async (_c, next) => {
+        async (c, next) => {
           await next();
+          c.header('X-A', 'middleware');
+          c.header('Set-Cookie', 'a=1', { append: true });
+          c.header('Set-Cookie', 'b=2', { append: true });
         },
         (c) => {
           c.status(400);
@@ -440,7 +443,91 @@ describe('handlePageGet', () => {
         () => ({}),
       );
       expect(response.status).toBe(400);
+      expect(response.headers.get('Content-Type')).toBe('application/json');
+      expect(response.headers.get('X-A')).toBe('middleware');
+      expect(response.headers.getSetCookie()).toEqual(['a=1', 'b=2']);
       await expect(response.json()).resolves.toEqual({ issues: [] });
+    });
+
+    it.each([201, undefined] as const)(
+      'answers with the headers on c and status %s',
+      async (status) => {
+        const save = defineHandler.withValidator({})(() => ({ saved: true }));
+        const response = await post(
+          (c) => {
+            c.header('X-A', 'action');
+            c.header('Set-Cookie', 'a=1', { append: true });
+            c.header('Set-Cookie', 'b=2', { append: true });
+            if (status) {
+              c.status(status);
+            }
+            return save(c);
+          },
+          () => ({}),
+        );
+        expect(response.status).toBe(status ?? 200);
+        expect(response.headers.get('X-A')).toBe('action');
+        expect(response.headers.getSetCookie()).toEqual(['a=1', 'b=2']);
+        await expect(response.json()).resolves.toEqual({ saved: true });
+      },
+    );
+
+    it.each([
+      ['read', (response: Response) => response.text()],
+      ['locked', (response: Response) => response.body?.getReader()],
+    ])('leaves a result whose body is %s as it is', async (_name, use) => {
+      const save = defineHandler.withValidator({})(() => ({ saved: true }));
+      const response = await post(
+        async (c) => {
+          c.status(503);
+          const saved = (await save(c)) as Response;
+          await use(saved);
+          return saved;
+        },
+        () => ({}),
+      );
+      expect(response.status).toBe(200);
+    });
+
+    it('renders the errors when the loader returns the result the action answered with', async () => {
+      const save = defineHandler.withValidator({})(() => ({ issues: [slotIssue] }));
+      const response = await post(
+        defineHandler(
+          async (c, next) => {
+            c.set('stored' as never, (await save(c)) as never);
+            await next();
+          },
+          (c) => {
+            c.status(400);
+            return c.get('stored' as never);
+          },
+        ),
+        (c) => c.get('stored' as never),
+      );
+      expect(response.status).toBe(400);
+      const page = await json<PageResponse>(response);
+      expect(page.errors).toEqual({ name: 'Required' });
+      expect(page.props).toEqual({ issues: [slotIssue] });
+    });
+
+    it('leaves the response of another handler that Hono sends as it is', async () => {
+      const other = defineHandler(
+        async (_c, next) => {
+          await next();
+        },
+        () => ({ other: true }),
+      );
+      const save = defineHandler.withValidator({})(() => ({ saved: true }));
+      const response = await post(
+        async (c) => {
+          await other(c);
+          c.status(503);
+          return save(c);
+        },
+        () => ({}),
+      );
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toEqual({ other: true });
     });
 
     it.each([
@@ -451,6 +538,17 @@ describe('handlePageGet', () => {
           async (c, next) => {
             await next();
             c.header('X-A', 'middleware');
+          },
+          () => ({ down: true }),
+        ),
+      ],
+      [
+        'a handler whose middleware edits headers and clones the response',
+        defineHandler(
+          async (c, next) => {
+            await next();
+            c.header('X-A', 'middleware');
+            c.res.clone();
           },
           () => ({ down: true }),
         ),
