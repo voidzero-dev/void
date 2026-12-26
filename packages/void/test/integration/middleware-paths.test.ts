@@ -71,7 +71,7 @@ export default { plugins: [voidPlugin(), voidReact()] };`,
 
     const rules = await readRules();
     expect(rules).toEqual(expect.arrayContaining(['/account', '/account/*']));
-    expect(rules.filter((rule) => /^\/(?:\*|assets)/.test(rule))).toEqual(['/*%*']);
+    expect(rules.filter((rule) => /^\/(?:\*|assets)/.test(rule))).toEqual(['/*%*', '/*//*']);
 
     await write(
       'src/paths.typecheck.ts',
