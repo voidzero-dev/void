@@ -783,7 +783,8 @@ export function createWebSocketDurableObject(
       if (decision instanceof Response) {
         return decision;
       }
-      if (stored.app && !this.#opening.has(stored)) {
+      // The hook can finish after its deadline but before the alarm clears the reservation.
+      if (stored.app && (this.#opening.get(stored) ?? 0) <= Date.now()) {
         return new Response('onBeforeConnect took over a minute.', {
           status: 503,
           headers: { 'Retry-After': '60' },

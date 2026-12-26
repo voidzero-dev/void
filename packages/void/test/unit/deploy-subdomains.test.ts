@@ -170,16 +170,33 @@ describe('void deploy with routing.subdomains', () => {
     expect(requests).not.toContain('POST /projects');
   });
 
-  it("shows the platform's refusal as it is, before the build", async () => {
-    const message =
-      'No certificate covers *.previews.example.app. A platform administrator can order one: https://void.cloud/guide/platform/installation/domains#project-subdomains. Nothing was changed.';
-    servePlatform({ refusal: { status: 409, body: { error: 'certificate_missing', message } } });
-    await writeProject({ subdomains: true });
+  it.each([true, false])(
+    'reports what changed before certificate refusal (project exists: %s)',
+    async (projectExists) => {
+      const message =
+        'No certificate covers *.previews.example.app. A platform administrator can order one: https://void.cloud/guide/platform/installation/domains#project-subdomains.';
+      servePlatform({
+        projectExists,
+        refusal: { status: 409, body: { error: 'certificate_missing', message } },
+      });
+      await writeProject({ subdomains: true });
 
-    const error = await deploy().catch((thrown: unknown) => thrown as Error);
+      const error = await deploy().catch((thrown: unknown) => thrown as Error);
 
-    expect((error as Error).message.split('\n')[0]).toBe(message);
-    expect(await built()).toBe(false);
-    expect(deployed).toBeUndefined();
-  });
+      expect((error as Error).message.split('\n')[0]).toBe(message);
+      if (!projectExists) {
+        expect(requests).toContain('POST /projects');
+        expect(JSON.parse(await readFile(join(root, '.void/project.json'), 'utf8'))).toMatchObject({
+          projectId: 'proj_1',
+          slug: 'previews',
+        });
+        expect(stripVTControlCharacters(output)).toContain('Created and linked to previews');
+      } else {
+        expect(requests).not.toContain('POST /projects');
+        expect(output).not.toContain('Created and linked');
+      }
+      expect(await built()).toBe(false);
+      expect(deployed).toBeUndefined();
+    },
+  );
 });

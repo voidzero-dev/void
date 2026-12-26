@@ -197,7 +197,18 @@ function fakePipelinesApi({
       .flat()
       .map(({ name }) => name);
   const sinkConfig = () => store.sinks[0]?.body.config as SinkConfig;
-  return { calls, cloudflare, names, sinkConfig, store, writesWith: () => writesWith };
+  const loseNextReply = (call: string) => {
+    loseReply = call;
+  };
+  return {
+    calls,
+    cloudflare,
+    loseNextReply,
+    names,
+    sinkConfig,
+    store,
+    writesWith: () => writesWith,
+  };
 }
 
 async function uploadedPipelines(cloudflare: ReturnType<typeof mockCfApi>) {
@@ -515,6 +526,27 @@ it.each(['PATCH sinks', 'POST pipelines update_tables'])(
   },
 );
 
+it('restores the old R2 key after losing the reply to a pipeline repair', async () => {
+  const user = await createTestUser(env.db);
+  const project = await createTestProject(env.db, user.id, 'shop');
+  const { calls, loseNextReply, store, writesWith } = fakePipelinesApi();
+  expect(await deploy(project, user)).toMatchObject({ done: true });
+  const original = writesWith()?.credentials;
+
+  store.pipelines.length = 0;
+  loseNextReply('POST pipelines');
+  const rotated = platform({ R2_SECRET_ACCESS_KEY: 'new-secret' });
+  expect(await deploy(project, user, 'EVENTS', rotated)).toMatchObject({ done: false });
+  expect(writesWith()?.credentials.secret_access_key).toBe('new-secret');
+
+  // The administrator rolls back the key without redeploying the app.
+  await runHourly(platform());
+  expect(writesWith()?.credentials).toEqual(original);
+  calls.length = 0;
+  await runHourly(platform());
+  expect(calls).toEqual([]);
+});
+
 it.each(['pipelines', 'sinks', 'streams'])(
   'deletes the other parts when %s are already gone',
   async (goneBeforeDelete) => {
@@ -643,6 +675,9 @@ it('changes nothing after a newer deploy went live with a pipeline that was read
 
   expect(calls.filter((call) => !call.startsWith('GET'))).toEqual([]);
   expect(sinkConfig()).toEqual(live);
+  calls.length = 0;
+  await runHourly(platform());
+  expect(calls).toEqual([]);
   expect(await deploy(project, user)).toMatchObject({ done: true });
 });
 

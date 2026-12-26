@@ -315,6 +315,9 @@ export function toProjectArgs(input: CliInput): ProjectArgs {
     case 'security':
       return toSecurityArgs(input);
     case 'durable-objects':
+      if (values.project !== undefined && !base.projectSlug.trim()) {
+        throw new Error('project: --project requires a value.');
+      }
       return action === 'delete'
         ? {
             subcommand,

@@ -324,13 +324,18 @@ describe('private SandboxControl authority', () => {
     });
   });
 
-  it('refuses a controller from before requests were objects', async () => {
+  it('only accepts stop notifications from controllers using positional arguments', async () => {
     const { control, counter } = setup();
     for (const action of ['reserve', 'started', 'heartbeat'] as const) {
       const older = control[action].bind(control) as (...args: Array<unknown>) => Promise<unknown>;
       expect(await older('instance', 'run', false)).toEqual({ ok: false, reason: 'unavailable' });
       expect(counter[action]).not.toHaveBeenCalled();
     }
+    await control.stopped(run.instance, run.generation);
+    expect(counter.stopped).toHaveBeenCalledWith(
+      JSON.stringify(['project', 'deployment', run.instance]),
+      run.generation,
+    );
   });
 
   it('uses the new plan on heartbeat and denies manually suspended owners', async () => {

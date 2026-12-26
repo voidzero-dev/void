@@ -1,7 +1,8 @@
 /** @jsxImportSource react */
 
-import { browserPageLogo, browserPageStyles } from '@void/platform/browser-page';
+import { Box } from '@nkzw/design';
 import type { ReactNode } from 'react';
+import { VoidLogo } from './VoidLogo.tsx';
 
 export function AuthPage({
   platformName,
@@ -12,16 +13,14 @@ export function AuthPage({
 }) {
   return (
     <main className="void-auth-page">
-      <style>{browserPageStyles}</style>
       <div className="void-auth-container">
         <div className="void-auth-brand">
-          <span className="void-auth-logo" dangerouslySetInnerHTML={{ __html: browserPageLogo }} />
-          <span className="void-auth-divider" aria-hidden="true" />
+          <VoidLogo />
           <span>{platformName}</span>
         </div>
-        <section className="void-auth-card" aria-labelledby="void-auth-title">
+        <Box className="void-auth-card" aria-labelledby="void-auth-title">
           {children}
-        </section>
+        </Box>
       </div>
     </main>
   );

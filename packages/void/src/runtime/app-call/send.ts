@@ -16,7 +16,7 @@ import { stripAtVoidEdge } from '@void/edge/void-header-strip';
 import type { AppName } from '../../app-names.ts';
 import { DEV_ACCESS_EMAIL } from '../auth/dispatch-access.ts';
 import { readRuntimeEnv } from '../env/current.ts';
-import { waitUntil } from '../request-local.ts';
+import { onWorkerd, waitUntil } from '../request-local.ts';
 import { readAppCallScope } from './state.ts';
 import type { AppCallScope } from './state.ts';
 
@@ -103,15 +103,20 @@ async function openAppSocket(opening: Promise<Response>, signal: AbortSignal): P
   try {
     return await within(signal, () => opening);
   } catch (error) {
-    waitUntil(
-      opening.then(
-        ({ webSocket }) => {
-          webSocket?.accept();
-          webSocket?.close(1001, 'The caller gave up');
-        },
-        () => {},
-      ),
+    const cleanup = opening.then(
+      ({ webSocket }) => {
+        webSocket?.accept();
+        webSocket?.close(1001, 'The caller gave up');
+      },
+      () => {},
     );
+    // Only workerd needs to keep the invocation alive. Test runs drain waitUntil()
+    // before returning, and a stand-in may never answer.
+    if (onWorkerd()) {
+      waitUntil(cleanup);
+    } else {
+      void cleanup.catch(() => {});
+    }
     throw error;
   }
 }
@@ -141,14 +146,15 @@ export async function sendAppCall(
   using headersTimeout = deadline(init?.signal ? Number.POSITIVE_INFINITY : DEFAULT_TIMEOUT_MS);
   const limit = init?.signal ?? headersTimeout;
   const signal = typeof input === 'string' ? limit : AbortSignal.any([input.signal, limit]);
-  const socket = isWebSocketUpgrade({
-    headers: new Headers(init?.headers ?? (typeof input === 'string' ? undefined : input.headers)),
-  });
+  const headers = new Headers(
+    init?.headers ?? (typeof input === 'string' ? undefined : input.headers),
+  );
+  const socket = isWebSocketUpgrade({ headers });
   // Never followed: `fetch` on `void dev` would send who the call is for to wherever it leads, and
   // through a binding any redirect, even to another site, would call that path on the callee.
   const source = new Request(
     typeof input === 'string' ? new URL(input, 'https://app-call.invalid') : input,
-    { ...init, signal: socket ? null : signal, redirect: 'manual' },
+    { ...init, headers, signal: socket ? null : signal, redirect: 'manual' },
   );
   const url = new URL(source.url);
   const request = new Request(

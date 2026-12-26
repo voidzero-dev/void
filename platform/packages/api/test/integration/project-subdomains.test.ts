@@ -754,7 +754,7 @@ describe('refusals before anything changes', () => {
       status: 409,
       error: 'certificate_missing',
       message:
-        'No certificate covers *.previews.example.app. A platform administrator can order one: https://void.cloud/guide/platform/installation/domains#project-subdomains. Nothing was changed.',
+        'No certificate covers *.previews.example.app. A platform administrator can order one: https://void.cloud/guide/platform/installation/domains#project-subdomains.',
     });
   });
 
@@ -783,6 +783,70 @@ describe('refusals before anything changes', () => {
       status: 503,
       error: 'certificate_check_failed',
     });
+  });
+
+  it.each([false, true])(
+    'returns a receipt without rechecking certificates (worker: %s)',
+    async (worker) => {
+      const certificate = vi.fn<() => Response>();
+      const send = vi.fn(async () => {});
+      const fixture = await platform({
+        worker,
+        certificate,
+        zeroTrust: false,
+        bindings: { PLATFORM_INSTALLATION_ID: undefined, DEPLOYMENTS_QUEUE: { send } },
+      });
+      const deploy = async (key: string) => {
+        const response = await app.fetch(
+          new Request(`http://localhost/projects/${fixture.project.id}/deploy`, {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${fixture.user.jwt}`,
+              'Content-Type': 'application/json',
+              'x-void-deploy-idempotency-key': key,
+            },
+            body: JSON.stringify(fixture.deployBody(true)),
+          }),
+          fixture.bindings,
+        );
+        await response.body?.cancel();
+        return response;
+      };
+
+      const first = await deploy('original');
+      expect(first.status).toBe(200);
+      const id = first.headers.get('x-void-deployment-id');
+      expect(id).toMatch(/^dpl_/);
+      certificate
+        .mockClear()
+        .mockImplementation(() => new Response('unavailable', { status: 502 }));
+      const retry = await deploy('original');
+      expect(retry.status).toBe(200);
+      expect(retry.headers.get('x-void-deployment-id')).toBe(id);
+      expect(certificate).not.toHaveBeenCalled();
+      expect(send).toHaveBeenCalledTimes(1);
+      expect((await deploy('fresh')).status).toBe(503);
+    },
+  );
+
+  it('refuses to reopen names on rollback after their certificate is removed', async () => {
+    const certificate = vi.fn<() => Response>();
+    const fixture = await platform({ certificate });
+    const withNames = await fixture.deploy(true);
+    const without = await fixture.deploy(false);
+    certificate.mockImplementation(() => Response.json({ success: true, result: [] }));
+    fixture.steps.length = 0;
+
+    const response = await fixture.send('/rollback', { deploymentId: withNames });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ error: 'certificate_missing' });
+    expect(fixture.steps).toEqual([]);
+    expect((await fixture.live())?.id).toBe(without);
+    await expectSettled(fixture, false);
+
+    certificate.mockReset();
+    await fixture.rollback(withNames);
+    await expectSettled(fixture, true);
   });
 
   it('checks the certificate only when a deploy turns the setting on', async () => {

@@ -26,6 +26,8 @@ Choose the relevant page under that docs root.
   To let machines hold a WebSocket into a protected app, put a small public app in front and pass
   the connection on with `callApp()` and an `upgrade` header, to a `.ws.ts` file with `allowApps`.
   Connections close within an hour, so the client must reconnect.
+  After removing or reassigning a WebSocket caller, rebuild the receiving app with `void deploy`
+  so rooms enforce the change on existing connections.
   To show another app's live topics, relay them with `defineLiveStream({ relay })` rather than
   polling or copying them. For a separate upstream stream per viewer with their own credentials,
   see `forwardLiveStream` in `guide/live.md`.

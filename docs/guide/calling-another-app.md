@@ -377,6 +377,8 @@ Everything else is what `front-door` says: the path, so `ctx.params.computer` to
 
 ### What Ends a Connection
 
+If you remove `front-door` from `workshop`'s `callers` or point it at another project, run `void deploy` in `workshop` without `--skip-build`. The room checks existing connections against the permissions built into its Worker when it wakes up.
+
 | When                                                   | What happens                                                                                                                                                                                                                                               |
 | ------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | It has been open for 45 to 60 minutes                  | `workshop` closes it with `1012`. The computer reconnects, and every check runs again.                                                                                                                                                                     |

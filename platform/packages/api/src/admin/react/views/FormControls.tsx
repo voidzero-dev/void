@@ -1,16 +1,8 @@
 /** @jsxImportSource react */
 
-import { CheckboxInput } from '@astryxdesign/core/CheckboxInput';
-import { NumberInput } from '@astryxdesign/core/NumberInput';
-import { Selector } from '@astryxdesign/core/Selector';
-import { TextArea } from '@astryxdesign/core/TextArea';
-import { TextInput } from '@astryxdesign/core/TextInput';
-import { useCallback, useLayoutEffect, useRef } from 'react';
-import type { InputHTMLAttributes, TextareaHTMLAttributes } from 'react';
+import { Checkbox, Field, NumberInput, Select, Textarea, TextField } from '@nkzw/design';
 import { useResettableState } from '../use-resettable-state.ts';
-
-// Astryx forwards native validation attributes, but its field prop types omit them.
-
+import { SearchTypeahead } from './SearchTypeahead.tsx';
 export function FormTextInput({
   label,
   name,
@@ -38,21 +30,23 @@ export function FormTextInput({
 }) {
   const [value, setValue] = useResettableState(initialValue);
   return (
-    <TextInput
-      label={label}
-      htmlName={name}
-      value={value}
-      onChange={setValue}
-      // Astryx forwards the type to the native input but its type union omits url.
-      type={type}
-      isRequired={required}
-      {...({ required, maxLength } satisfies InputHTMLAttributes<HTMLInputElement>)}
-      placeholder={placeholder}
-      description={description}
-      isReadOnly={isReadOnly}
-      autoComplete={autoComplete}
-      width={width}
-    />
+    <Field label={label} description={description}>
+      {(control) => (
+        <TextField
+          {...control}
+          name={name}
+          value={value}
+          onChange={(e) => setValue(e.currentTarget.value)}
+          type={type}
+          required={required}
+          maxLength={maxLength}
+          placeholder={placeholder}
+          readOnly={isReadOnly}
+          autoComplete={autoComplete}
+          style={{ width }}
+        />
+      )}
+    </Field>
   );
 }
 
@@ -72,46 +66,82 @@ export function FormTextArea({
   width?: number;
 }) {
   const [value, setValue] = useResettableState(initialValue);
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const resizeToFit = useCallback(() => {
-    const textarea = textareaRef.current;
-    if (textarea) {
-      textarea.style.height = 'auto';
-      if (textarea.value) {
-        textarea.style.height = `${textarea.scrollHeight}px`;
-      }
-    }
-  }, []);
-  useLayoutEffect(resizeToFit, [value, resizeToFit]);
-  useLayoutEffect(() => {
-    const textarea = textareaRef.current;
-    if (!textarea) {
-      return;
-    }
-    let width = textarea.clientWidth;
-    const observer = new ResizeObserver(() => {
-      if (textarea.clientWidth !== width) {
-        width = textarea.clientWidth;
-        resizeToFit();
-      }
-    });
-    observer.observe(textarea);
-    return () => observer.disconnect();
-  }, [resizeToFit]);
   return (
-    <TextArea
-      ref={textareaRef}
-      containerClassName="void-admin-autogrow-textarea"
-      label={label}
-      htmlName={name}
-      value={value}
-      onChange={setValue}
-      isRequired={required}
-      {...({ required } satisfies TextareaHTMLAttributes<HTMLTextAreaElement>)}
-      placeholder={placeholder}
-      rows={1}
-      width={width}
-    />
+    <Field label={label}>
+      {(control) => (
+        <Textarea
+          {...control}
+          autoGrow
+          rows={1}
+          name={name}
+          value={value}
+          onChange={(e) => setValue(e.currentTarget.value)}
+          required={required}
+          placeholder={placeholder}
+          style={{ width }}
+        />
+      )}
+    </Field>
+  );
+}
+
+type Choice = { value: string; label: string };
+export function ChoiceField({
+  label,
+  name,
+  options,
+  value,
+  onChange,
+  width,
+  hasSearch,
+  id,
+}: {
+  label: string;
+  name?: string;
+  options: ReadonlyArray<Choice | string>;
+  value: string;
+  onChange: (value: string) => void;
+  width?: number;
+  hasSearch?: boolean;
+  id?: string;
+}) {
+  const items = options.map((item) =>
+    typeof item === 'string' ? { label: item, value: item } : item,
+  );
+  return (
+    <div style={{ width, maxWidth: '100%' }}>
+      <Field label={label} id={id}>
+        {(control) =>
+          hasSearch ? (
+            <>
+              <input type="hidden" name={name} value={value} />
+              <SearchTypeahead
+                label={label}
+                id={control.id}
+                selectionOnly
+                initialValue={items.find((item) => item.value === value)?.label}
+                suggestions={items.map((item) => ({ id: item.value, label: item.label }))}
+                onChange={onChange}
+                width={width}
+              />
+            </>
+          ) : (
+            <Select {...control} name={name} value={value} onChange={onChange}>
+              {!items.some((item) => item.value === value) && (
+                <option value="" disabled>
+                  Choose…
+                </option>
+              )}
+              {items.map((item) => (
+                <option key={item.value} value={item.value}>
+                  {item.label}
+                </option>
+              ))}
+            </Select>
+          )
+        }
+      </Field>
+    </div>
   );
 }
 
@@ -132,9 +162,9 @@ export function FormSelector({
 }) {
   const [value, setValue] = useResettableState(initialValue);
   return (
-    <Selector
+    <ChoiceField
       label={label}
-      htmlName={name}
+      name={name}
       options={options}
       value={value}
       onChange={setValue}
@@ -157,10 +187,13 @@ export function FormCheckbox({
 }) {
   const [checked, setChecked] = useResettableState(initialValue);
   return (
-    <>
-      <CheckboxInput label={label} value={checked} onChange={setChecked} />
-      {checked && <input type="hidden" name={name} value={submitValue} />}
-    </>
+    <Checkbox
+      name={name}
+      value={submitValue}
+      label={label}
+      checked={checked}
+      onChange={setChecked}
+    />
   );
 }
 
@@ -184,21 +217,34 @@ export function FormNumberInput({
   /** Unit text shown at the end of the input, e.g. `minutes`. */
   units?: string;
 }) {
-  const [value, setValue] = useResettableState(initialValue);
+  const [value, setValue] = useResettableState(initialValue === null ? '' : String(initialValue));
   return (
-    <NumberInput
-      label={label}
-      htmlName={name}
-      value={value}
-      onChange={setValue}
-      min={min}
-      max={max}
-      isRequired={required}
-      {...({ required } satisfies InputHTMLAttributes<HTMLInputElement>)}
-      isIntegerOnly
-      hasClear
-      width={width}
-      units={units}
-    />
+    <Field label={label}>
+      {(control) => (
+        <div className="void-number">
+          <NumberInput
+            {...control}
+            name={name}
+            value={value}
+            required={required}
+            signed={min < 0}
+            onChange={(event) => {
+              const input = event.currentTarget;
+              setValue(input.value);
+              const number = Number(input.value);
+              input.setCustomValidity(
+                input.value && number < min
+                  ? 'Minimum: ' + min
+                  : max !== undefined && number > max
+                    ? 'Maximum: ' + max
+                    : '',
+              );
+            }}
+            style={{ width }}
+          />
+          {units && <span className="nkzw-hint">{units}</span>}
+        </div>
+      )}
+    </Field>
   );
 }

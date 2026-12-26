@@ -14,7 +14,7 @@ import { assertDeploymentCanProceed } from '../deploy/guards.ts';
 import { projects, resources } from '../schema.ts';
 import type { DeployManifest, Resource } from '../types.ts';
 import { ensureHyperdriveCachingDisabled } from './cloudflare-api.ts';
-import { pipelineStorageBinding } from './pipelines.ts';
+import { forgetPipelineStorageKey, pipelineStorageBinding } from './pipelines.ts';
 import type { PipelineStorageKey } from './pipelines.ts';
 import {
   nothingToFinish,
@@ -347,6 +347,12 @@ async function ensureReservedResource<Kind extends ReservedResourceKind>(
     finish !== nothingToFinish ||
     row.metadata.bucket !== provisioning.pipelineStorage?.bucket
   ) {
+    if (kind === 'pipeline' && row.metadata.ready === true) {
+      // A repair may change the sink's key even if the transaction below rolls back.
+      // Leave the hourly refresh enough information to reconcile it in that case.
+      await assertDeploymentCanProceed(db, deploymentId, projectId);
+      await forgetPipelineStorageKey(db, row.id);
+    }
     // Serialize the first create with project deletion. A lost commit leaves either a ready
     // row or a reservation that the next deploy inspects before trying to create again.
     const refusal = await db.transaction(async (tx) => {

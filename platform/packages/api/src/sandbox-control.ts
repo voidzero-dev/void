@@ -382,7 +382,12 @@ export class SandboxControl extends WorkerEntrypoint<
     return deleteSandboxSnapshot(db, this.env, identity, id);
   }
 
-  async stopped({ instance, generation }: SandboxRunIdentity): Promise<void> {
+  async stopped(
+    ...[run, legacyGeneration]: [SandboxRunIdentity] | [string, string]
+  ): Promise<void> {
+    // Controllers deployed before sizes still need to release runs across an upgrade.
+    const { instance, generation } =
+      typeof run === 'string' ? { instance: run, generation: legacyGeneration } : run;
     const identity = this.identity();
     if (!identity || !validIdentifier(instance) || !validIdentifier(generation)) {
       throw new Error('Invalid Sandbox controller identity.');

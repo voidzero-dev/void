@@ -1,6 +1,6 @@
 /** @jsxImportSource react */
-import { Button } from '@astryxdesign/core/Button';
-import { Selector } from '@astryxdesign/core/Selector';
+
+import { Button } from '@nkzw/design';
 import { useState } from 'react';
 import { useRequest, useView } from 'react-fate';
 import { BindingsView, bindingsRequest } from '../../fate/views.ts';
@@ -8,7 +8,7 @@ import type { AdminPageProps } from '../page-utils.ts';
 import { AdminCard } from './AdminCard.tsx';
 import { AdminEntityTypeahead } from './AdminEntityTypeahead.tsx';
 import type { AdminEntitySuggestion } from './AdminEntityTypeahead.tsx';
-import { FormTextInput } from './FormControls.tsx';
+import { ChoiceField, FormTextInput } from './FormControls.tsx';
 import { Layout } from './Layout.tsx';
 import { PageStack } from './PageStack.tsx';
 import { SectionStack } from './SectionStack.tsx';
@@ -49,14 +49,13 @@ export function BindingsPage({ path, platformName, username }: AdminPageProps) {
                 }
               >
                 {enabled ? (
-                  <Button
-                    type="submit"
-                    variant="destructive"
-                    label="Disable and revoke all"
-                    size="sm"
-                  />
+                  <Button type="submit" variant="quiet" tone="danger" size="small">
+                    Disable and revoke all
+                  </Button>
                 ) : (
-                  <Button type="submit" label="Enable project bindings" />
+                  <Button type="submit" variant="primary">
+                    Enable project bindings
+                  </Button>
                 )}
               </form>
             </>
@@ -84,9 +83,9 @@ export function BindingsPage({ path, platformName, username }: AdminPageProps) {
                   onChange={setProject}
                 />
                 <input type="hidden" name="projectId" value={project?.id ?? ''} />
-                <Selector
+                <ChoiceField
                   label="Approved resource"
-                  htmlName="resourceId"
+                  name="resourceId"
                   value={resourceId}
                   onChange={setResourceId}
                   options={resources.map((item) => ({
@@ -111,7 +110,9 @@ export function BindingsPage({ path, platformName, username }: AdminPageProps) {
                   required
                   width={320}
                 />
-                <Button type="submit" label="Grant access" isDisabled={!project || !resource} />
+                <Button type="submit" disabled={!project || !resource} variant="primary">
+                  Grant access
+                </Button>
               </SectionStack>
             </form>
           </AdminCard>
@@ -141,7 +142,9 @@ export function BindingsPage({ path, platformName, username }: AdminPageProps) {
                   {resources.find((item) => item.id === grant.resourceId)?.name ??
                     'Resource removed'}
                 </span>
-                <Button type="submit" label="Revoke" size="sm" variant="destructive" />
+                <Button type="submit" variant="quiet" tone="danger" size="small">
+                  Revoke
+                </Button>
               </form>
             ))}
           </AdminCard>

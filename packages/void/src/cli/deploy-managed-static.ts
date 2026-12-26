@@ -160,15 +160,13 @@ export async function runStaticDeploy(
   const manifest = buildStaticManifest({
     appType: preset.appType,
     alwaysUseHttps: alwaysUseHttps ?? routing?.alwaysUseHttps,
+    subdomains: Boolean(subdomains),
     hashedAssetsPrefix: hashedAssetsPrefix ?? 'assets',
     headerRules,
     redirectRules,
     fallbackRules,
     notFound: notFound ?? routing?.notFound,
   });
-  if (subdomains) {
-    manifest.subdomains = true;
-  }
   cliLog?.info('package_end', {
     mode: 'static',
     durationMs: Date.now() - packageStartedAt,

@@ -268,6 +268,14 @@ export async function deleteProjectPipeline(
   ]);
 }
 
+/** Commit this before changing Cloudflare so a lost reply leaves the key unknown. */
+export async function forgetPipelineStorageKey(db: Db, id: string): Promise<void> {
+  await db
+    .update(resources)
+    .set({ metadata: sql`${resources.metadata} - 'storageKey'` })
+    .where(eq(resources.id, id));
+}
+
 /**
  * Gives every project's sink the platform's current R2 key. A sink keeps the key it was created
  * with, so files would stop when an administrator replaces the key. Each row holds a hash of the key
@@ -301,10 +309,7 @@ export async function refreshPipelineStorageKeys(
       if (!sink || !pipeline) {
         throw new Error('Cloudflare no longer has the project’s sink or pipeline.');
       }
-      await db
-        .update(resources)
-        .set({ metadata: sql`${resources.metadata} - 'storageKey'` })
-        .where(eq(resources.id, id));
+      await forgetPipelineStorageKey(db, id);
       await replaceStorageKey(api, env.CF_ACCOUNT_ID, key, sink, pipeline);
       await db
         .update(resources)

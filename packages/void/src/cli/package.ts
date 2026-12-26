@@ -491,6 +491,17 @@ function toMigrationsManifest(
   };
 }
 
+function baseManifest(opts: Pick<DeployManifest, 'alwaysUseHttps' | 'subdomains'>): DeployManifest {
+  const manifest: DeployManifest = { version: 3, assetManifestVersion: 2, bindings: {} };
+  if (opts.alwaysUseHttps !== undefined) {
+    manifest.alwaysUseHttps = opts.alwaysUseHttps;
+  }
+  if (opts.subdomains) {
+    manifest.subdomains = true;
+  }
+  return manifest;
+}
+
 /**
  * Build a Void-app deploy manifest from the inferred bindings + per-feature
  * inputs. Pure shape transformation: reads no files, has no I/O.
@@ -520,6 +531,7 @@ export function buildVoidManifest(opts: {
   hashedAssetsPrefix?: string;
   headerRules?: Array<HeaderRule>;
   alwaysUseHttps?: boolean;
+  subdomains?: boolean;
   storage?: StorageConfig;
   redirectRules?: Array<DevRedirectRule>;
   fallbackRules?: Array<DevRedirectRule>;
@@ -557,10 +569,7 @@ export function buildVoidManifest(opts: {
   } = opts;
   const resolvedDialect = dialect ?? 'sqlite';
 
-  const manifest: DeployManifest = { version: 3, assetManifestVersion: 2, bindings: {} };
-  if (opts.alwaysUseHttps !== undefined) {
-    manifest.alwaysUseHttps = opts.alwaysUseHttps;
-  }
+  const manifest = baseManifest(opts);
   if (opts.workflows?.length) {
     requireManifestVersion(manifest, WORKFLOWS_MANIFEST_VERSION);
     manifest.workflows = [...opts.workflows];
@@ -785,6 +794,7 @@ export function buildStaticManifest(opts: {
   hashedAssetsPrefix?: string;
   headerRules?: Array<HeaderRule>;
   alwaysUseHttps?: boolean;
+  subdomains?: boolean;
   redirectRules?: Array<DevRedirectRule>;
   fallbackRules?: Array<DevRedirectRule>;
   /** Explicit `routing.notFound` — overrides the appType-inferred handling. */
@@ -810,11 +820,8 @@ export function buildStaticManifest(opts: {
     html_handling === undefined ? assetConfig : { ...assetConfig, html_handling };
 
   const manifest: DeployManifest = {
-    version: 3,
-    assetManifestVersion: 2,
-    bindings: {},
+    ...baseManifest(opts),
     type: appType,
-    ...(opts.alwaysUseHttps !== undefined ? { alwaysUseHttps: opts.alwaysUseHttps } : {}),
     assetConfig: resolvedAssetConfig,
   };
 
@@ -857,6 +864,7 @@ export function buildFrameworkManifest(opts: {
   hashedAssetsPrefix?: string;
   headerRules?: Array<HeaderRule>;
   alwaysUseHttps?: boolean;
+  subdomains?: boolean;
   storage?: StorageConfig;
   redirectRules?: Array<DevRedirectRule>;
   fallbackRules?: Array<DevRedirectRule>;
@@ -867,10 +875,7 @@ export function buildFrameworkManifest(opts: {
   const po = opts.packageOptions;
   const dialect = opts.dialect ?? 'sqlite';
 
-  const manifest: DeployManifest = { version: 3, assetManifestVersion: 2, bindings: {} };
-  if (opts.alwaysUseHttps !== undefined) {
-    manifest.alwaysUseHttps = opts.alwaysUseHttps;
-  }
+  const manifest = baseManifest(opts);
   if (opts.bindings.needsR2 && opts.storage?.locationHint) {
     manifest.storage = opts.storage;
     requireManifestVersion(manifest, STORAGE_MANIFEST_VERSION);

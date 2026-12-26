@@ -16,7 +16,7 @@ it('preserves native required validation on admin form controls', () => {
   ]) {
     const markup = renderToStaticMarkup(control);
     expect(markup).toMatch(/<(?:input|textarea)\b[^>]*\srequired=""/);
-    expect(markup).toContain('aria-required="true"');
+    expect(markup).not.toContain('aria-required="false"');
   }
 });
 

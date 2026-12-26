@@ -1,15 +1,9 @@
 /** @jsxImportSource react */
 
-import { Button } from '@astryxdesign/core/Button';
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHeader,
-  TableHeaderCell,
-  TableRow,
-} from '@astryxdesign/core/Table';
+import { Button } from '@nkzw/design';
+import { Link } from '@void/react';
 import type { previewOperatorProjectOwner } from '../../../operator/tenant-service.ts';
+import { AdminTable } from './AdminTable.tsx';
 import { Layout } from './Layout.tsx';
 import { SectionStack } from './SectionStack.tsx';
 type Preview = Awaited<ReturnType<typeof previewOperatorProjectOwner>>;
@@ -44,34 +38,34 @@ export function ProjectOwnerPreviewPage({
           {convergenceOnly ? 'Converge Ownership State' : 'Transfer Ownership'}:{' '}
           {result.target.slug}
         </h1>
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHeaderCell>Account</TableHeaderCell>
-              <TableHeaderCell>User</TableHeaderCell>
-              <TableHeaderCell>Plan</TableHeaderCell>
-              <TableHeaderCell>Status</TableHeaderCell>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            <TableRow>
-              <TableHeaderCell>Current owner</TableHeaderCell>
-              <TableCell>
+        <AdminTable>
+          <thead>
+            <tr>
+              <th>Account</th>
+              <th>User</th>
+              <th>Plan</th>
+              <th>Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th>Current owner</th>
+              <td>
                 {result.currentOwner.login} (<code>{result.currentOwner.id}</code>)
-              </TableCell>
-              <TableCell>{result.currentOwner.plan}</TableCell>
-              <TableCell>{suspensionLabel(result.currentOwner)}</TableCell>
-            </TableRow>
-            <TableRow>
-              <TableHeaderCell>New owner</TableHeaderCell>
-              <TableCell>
+              </td>
+              <td>{result.currentOwner.plan}</td>
+              <td>{suspensionLabel(result.currentOwner)}</td>
+            </tr>
+            <tr>
+              <th>New owner</th>
+              <td>
                 {result.newOwner.login} (<code>{result.newOwner.id}</code>)
-              </TableCell>
-              <TableCell>{result.newOwner.plan}</TableCell>
-              <TableCell>{suspensionLabel(result.newOwner)}</TableCell>
-            </TableRow>
-          </TableBody>
-        </Table>
+              </td>
+              <td>{result.newOwner.plan}</td>
+              <td>{suspensionLabel(result.newOwner)}</td>
+            </tr>
+          </tbody>
+        </AdminTable>
 
         {convergenceOnly ? (
           <p>
@@ -150,12 +144,16 @@ export function ProjectOwnerPreviewPage({
             className="void-admin-team-actions"
           >
             <input type="hidden" name="userId" defaultValue={userId} />
-            <Button
-              type="submit"
-              label={convergenceOnly ? 'Apply Convergence' : 'Apply Ownership Transfer'}
-              variant="destructive"
-            />
-            <Button href={`/admin/projects/${projectId}`} label="Cancel" variant="secondary" />
+            <Button type="submit" variant="quiet" tone="danger">
+              {convergenceOnly ? 'Apply Convergence' : 'Apply Ownership Transfer'}
+            </Button>
+            <Link
+              href={`/admin/projects/${projectId}`}
+              className="nkzw-button"
+              data-variant="quiet"
+            >
+              Cancel
+            </Link>
           </form>
         ) : (
           <p>
