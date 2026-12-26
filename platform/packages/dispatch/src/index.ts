@@ -546,18 +546,32 @@ function hashedAssetCacheKey(routing: RoutingEntry, url: URL, source?: 'recent')
   return new Request(key);
 }
 
-/** Set a policy that no cache in front of dispatch may get around with a header meant for it. */
+/** The headers besides `Cache-Control` that tell a browser or a shared cache what to keep. */
+const OTHER_CACHE_POLICY_HEADERS = [
+  'CDN-Cache-Control',
+  'Cloudflare-CDN-Cache-Control',
+  'Surrogate-Control',
+  'Expires',
+] as const;
+
+/** Set a policy that no cache may get around with another header. */
 function enforceCachePolicy(headers: Headers, policy: string): void {
   headers.set('Cache-Control', policy);
-  headers.delete('CDN-Cache-Control');
-  headers.delete('Cloudflare-CDN-Cache-Control');
-  headers.delete('Surrogate-Control');
+  for (const name of OTHER_CACHE_POLICY_HEADERS) {
+    headers.delete(name);
+  }
 }
 
-/** Whether a miss has no policy that app code chose. Cloudflare's own 404 page has the default one. */
+/**
+ * Whether app code chose no policy for a miss. Pass the Worker's own response: a header rule isn't
+ * the app's choice. Cloudflare's own 404 page has the default `Cache-Control`.
+ */
 function hasDefaultPolicy(miss: Response): boolean {
   const policy = miss.headers.get('Cache-Control');
-  return !policy || policy === CLIENT_REVALIDATE_CACHE_CONTROL;
+  return (
+    (!policy || policy === CLIENT_REVALIDATE_CACHE_CONTROL) &&
+    !OTHER_CACHE_POLICY_HEADERS.some((name) => miss.headers.has(name))
+  );
 }
 
 /** The cache only saves work, so a lookup that fails or stalls is a miss. */
