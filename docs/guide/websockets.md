@@ -482,8 +482,8 @@ A room keeps its storage through restarts, deploys and rollbacks, on your own Cl
 
 On a Void platform:
 
-- Removing a route makes its rooms inactive. Adding it back with the same [name](#move-a-route-while-keeping-its-state) restores their data. Deleting the project deletes it.
-- A project can have 32 Durable Object classes. Each WebSocket route counts as one, as do [`void/live`](./live.md) and each class in [`durable-objects/`](./durable-state.md). Removed classes count too, because they keep their storage.
+- Removing a route makes its rooms inactive. Adding it back with the same [name](#move-a-route-while-keeping-its-state) restores their data. To delete the data for good, [delete the class](./durable-state.md#delete-a-class-you-no-longer-use).
+- A project can have 32 Durable Object classes. Each WebSocket route counts as one, as do [`void/live`](./live.md) and each class in [`durable-objects/`](./durable-state.md). Removed classes count until you [delete them](./durable-state.md#delete-a-class-you-no-longer-use).
 
 ::: warning Upgrading a Void platform
 Earlier platform releases started every room empty on each deploy. After you upgrade the platform, the first deploy of an app does that one last time. Until the platform removes the previous deployment, you can [roll back](./deployment.md#logs-and-rollback) to it to reach its rooms.

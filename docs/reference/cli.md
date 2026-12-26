@@ -75,6 +75,7 @@ Use this page as a command reference. If you are setting up a project for the fi
 | `void project requests`                                    | Show recent requests (status, timing, path, user agent)                       |
 | `void project rollback`                                    | Roll back to a previous deployment                                            |
 | `void project cancel`                                      | Cancel an active deployment                                                   |
+| `void project durable-objects`                             | List Durable Object classes and delete unused ones (Void platform)            |
 | `void project zero-trust`                                  | Inspect or override project Zero Trust protection, or bypass a security scan  |
 | `void project security`                                    | Review findings and scans, set model and budget, scan, check code pre-deploy  |
 | `void project purge-cache`                                 | Purge all cached pages (Void platform)                                        |
@@ -3149,6 +3150,33 @@ void project security open [--project <name>] [--json]
 | ------------------ | ----------------------------- |
 | `--project <name>` | Project name override         |
 | `--json`           | Print machine-readable output |
+
+#### `void project durable-objects list` {#void-project-durable-objects-list}
+
+List classes, show which are unused, and how many the project can have.
+
+```
+void project durable-objects list [--project <name>] [--json]
+```
+
+| Option             | Description                   |
+| ------------------ | ----------------------------- |
+| `--project <name>` | Project name override         |
+| `--json`           | Print machine-readable output |
+
+#### `void project durable-objects delete` {#void-project-durable-objects-delete}
+
+Permanently delete a class the live deployment does not use, with all its data. Older deployments that use it can no longer be rolled back to. There is no undo.
+
+```
+void project durable-objects delete <class> [--yes] [--project <name>] [--json]
+```
+
+| Option             | Description                                 |
+| ------------------ | ------------------------------------------- |
+| `--yes`            | Skip the confirmation prompt (needed in CI) |
+| `--project <name>` | Project name override                       |
+| `--json`           | Print machine-readable output               |
 
 #### `void project logs` {#void-project-logs}
 

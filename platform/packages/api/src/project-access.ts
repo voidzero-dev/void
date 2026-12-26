@@ -16,8 +16,8 @@ export type ProjectAccess = Readonly<{
 const PROJECT_ROLE_CAPABILITIES = {
   reader: ['read'],
   collaborator: ['read', 'deploy', 'configure'],
-  admin: ['read', 'deploy', 'configure', 'settings', 'members'],
-  owner: ['read', 'deploy', 'configure', 'settings', 'members', 'delete'],
+  admin: ['read', 'deploy', 'configure', 'settings', 'members', 'delete-data'],
+  owner: ['read', 'deploy', 'configure', 'settings', 'members', 'delete-data', 'delete'],
 } as const satisfies Record<ProjectRole, ReadonlyArray<ProjectCapability>>;
 
 // These messages describe requirements, not the caller's role or private project data.
@@ -31,6 +31,8 @@ export const PROJECT_PERMISSION_MESSAGES = {
     'Changing project settings requires the admin or owner role. Ask a project admin or owner to update your access.',
   members:
     'Managing project members and invitations requires the admin or owner role. Ask a project admin or owner to update your access.',
+  'delete-data':
+    'Deleting stored data requires the admin or owner role. Ask a project admin or owner.',
   delete: 'Only the project owner can delete this project. Ask the owner to delete it.',
   tokens:
     'Only the project owner can manage deploy tokens. Ask the owner to create or manage a token.',

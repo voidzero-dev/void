@@ -197,13 +197,43 @@ If you already moved the file, `void info` also shows resources recorded in `voi
 
 Typed state works in local development, on Void platforms, and in direct Cloudflare deploys of native Void apps. Use `void deploy` for a Void platform or `void deploy --platform cloudflare` for your own Cloudflare account.
 
-On a Void platform, each class keeps its storage across deployments and rollbacks. A rollback restores the class code and keeps the current stored data. Removing a definition makes the class inactive; adding it again with the same resource name restores access to its data. Deleting the project deletes its Durable Object storage.
+On a Void platform, each class keeps its storage across deployments and rollbacks. A rollback restores the class code and keeps the current stored data. Removing a definition makes the class inactive; adding it again with the same resource name restores access to its data. The data stays until you [delete the class](#delete-a-class-you-no-longer-use) or the project.
 
-A project supports up to 32 Durable Object classes. Each [WebSocket route](./websockets.md) counts as one, and so does [`void/live`](./live.md). Removed classes count too, because they keep their storage. Keep resource names and instance names stable to preserve data. Upgrade an older Void installation before deploying an app that uses custom Durable Objects.
+A project supports up to 32 Durable Object classes. Each [WebSocket route](./websockets.md) counts as one, and so does [`void/live`](./live.md). Removed classes count until you [delete them](#delete-a-class-you-no-longer-use). Keep resource names and instance names stable to preserve data. Upgrade an older Void installation before deploying an app that uses custom Durable Objects.
 
 Custom Durable Object modules are not supported in meta-frameworks or on Node.js, Bun, and Deno.
 
 This is separate from [typed WebSocket routes](./websockets.md), which also run in SQLite-backed Durable Objects and [keep their storage](./websockets.md#room-storage) across deploys.
+
+### Delete a class you no longer use
+
+Say you removed `durable-objects/cart.ts` and deployed. On a Void platform, find what it left behind:
+
+```sh
+void project durable-objects list
+```
+
+```text
+  class                  from               status   last deployed   rollback targets
+● CounterDurableObject   durable-objects/   in use   2 hours ago
+○ CartDurableObject      durable-objects/   unused   3 days ago      1 deployment
+
+  shop uses 2 of 32 classes. Unused classes keep their data until you delete them.
+```
+
+Delete the unused class and everything it stored:
+
+```sh
+void project durable-objects delete CartDurableObject
+```
+
+::: warning This can't be undone
+You also lose rollback to every older deployment that uses the class, because each one needs that storage to run. The prompt lists them before you confirm.
+:::
+
+Only the project owner and project administrators can delete a class, and only once the live deployment no longer uses it. If you add the class back later, it starts empty.
+
+If you've used all 32 and want to replace a class the live app still uses, deploy without it first. Then delete it and deploy the new one. [Command reference](../reference/cli/project.md#void-project-durable-objects)
 
 ## Native Durable Object classes
 

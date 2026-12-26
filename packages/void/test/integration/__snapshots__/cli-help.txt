@@ -129,6 +129,8 @@
 │  Trust protection                                                            │
 │  void project security <command>    Review security audit findings and       │
 │  settings                                                                    │
+│  void project durable-objects <command> List Durable Object classes and      │
+│  delete unused ones                                                          │
 │  void project logs                  Show runtime logs from the deployed      │
 │  project                                                                     │
 │  void project analytics [command]   Show page views, top pages, referrers,   │
@@ -4560,6 +4562,8 @@ https://void.cloud
 │  Trust protection                                                            │
 │  security <command>                 Review security audit findings and       │
 │  settings                                                                    │
+│  durable-objects <command>          List Durable Object classes and delete   │
+│  unused ones                                                                 │
 │  logs                               Show runtime logs from the deployed      │
 │  project                                                                     │
 │  analytics [command]                Show page views, top pages, referrers,   │
@@ -5250,6 +5254,71 @@ https://void.cloud
 │  --json                             Print machine-readable output  │
 │                                                                    │
 ╰────────────────────────────────────────────────────────────────────╯
+
+=== void help project durable-objects (exit 0)
+--- stdout
+╭─void project durable-objects─────────────────────────────────────────────────╮
+│                                                                              │
+│  List the Durable Object classes a Void platform stores for a project, and   │
+│  permanently delete ones the live deployment no longer uses.                 │
+│                                                                              │
+│  Usage                                                                       │
+│    void project durable-objects <command>                                    │
+│                                                                              │
+│  Commands                                                                    │
+│  list                               List classes, show which are unused,     │
+│  and how many the project can have                                           │
+│  delete <class>                     Permanently delete an unused class and   │
+│  its data (admin or owner)                                                   │
+│                                                                              │
+│  Options                                                                     │
+│  --project <name>                   Project name override                    │
+│  --json                             Print machine-readable output            │
+│                                                                              │
+│  Examples                                                                    │
+│  void project durable-objects list  Find classes the app no longer uses      │
+│  void project durable-objects delete LobbyWs Delete one and everything it    │
+│  stored                                                                      │
+│                                                                              │
+│  Run `void help project durable-objects <command>` for command-specific      │
+│  help.                                                                       │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+
+=== void help project durable-objects list (exit 0)
+--- stdout
+╭─void project durable-objects list──────────────────────────────────────────╮
+│                                                                            │
+│  List classes, show which are unused, and how many the project can have.   │
+│                                                                            │
+│  Usage                                                                     │
+│    void project durable-objects list [--project <name>] [--json]           │
+│                                                                            │
+│  Options                                                                   │
+│  --project <name>                   Project name override                  │
+│  --json                             Print machine-readable output          │
+│                                                                            │
+╰────────────────────────────────────────────────────────────────────────────╯
+
+=== void help project durable-objects delete (exit 0)
+--- stdout
+╭─void project durable-objects delete──────────────────────────────────────────╮
+│                                                                              │
+│  Permanently delete a class the live deployment does not use, with all its   │
+│  data. Older deployments that use it can no longer be rolled back to. There  │
+│   is no undo.                                                                │
+│                                                                              │
+│  Usage                                                                       │
+│    void project durable-objects delete <class> [--yes] [--project <name>]    │
+│  [--json]                                                                    │
+│                                                                              │
+│  Options                                                                     │
+│  --yes                              Skip the confirmation prompt (needed in  │
+│   CI)                                                                        │
+│  --project <name>                   Project name override                    │
+│  --json                             Print machine-readable output            │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
 
 === void help project logs (exit 0)
 --- stdout

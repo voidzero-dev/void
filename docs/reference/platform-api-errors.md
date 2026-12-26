@@ -104,6 +104,19 @@ These failures pass on their own. Wait, then send the same request again.
 | `certificate_missing`      | 409        | No certificate covers the project's names. A platform administrator can order one                   |
 | `certificate_check_failed` | 409 or 503 | The platform's token can't read certificates (409), or Cloudflare didn't answer (503)               |
 
+## Durable Object Classes
+
+Read `GET /projects/:id/durable-objects/:className/deletion` before you delete a class. It lists what the delete removes, with a `confirmation`. Send that back as `DELETE /projects/:id/durable-objects/:className?confirmation=…`.
+
+| Code                                   | Status | When                                                                                                                                                      |
+| -------------------------------------- | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `durable_object_class_in_use`          | 409    | The live deployment uses the class, or an unfinished Workflow run is on an older deployment that does. `deployment` names that older deployment           |
+| `durable_object_class_not_found`       | 404    | The project has no such class, or it was already deleted                                                                                                  |
+| `durable_object_confirmation_required` | 400    | The delete has no `confirmation`                                                                                                                          |
+| `durable_object_deletion_changed`      | 409    | The class or the deployments that use it changed since you read the `confirmation`. Nothing was deleted. Read it again                                    |
+| `durable_object_deletion_canceled`     | 409    | The class was deployed again before its data was deleted, so the data was kept. `retiredDeployments` lists deployments that still can't be rolled back to |
+| `project_requires_normalization`       | 409    | The project doesn't record which deployment is live. A platform operator must run `void platform project normalize`                                       |
+
 ## Secrets and Feature Flags
 
 | Code                        | Status | When                                                                                             |

@@ -37,6 +37,7 @@ import {
   terminateBuildsForProject,
 } from '../db.ts';
 import type { Db, ProjectCleanupJobInput } from '../db.ts';
+import { runRetiredDeploymentCleanup } from '../deploy/retired-deployment.ts';
 import { drainProjectEmailAdmissions } from '../email/admission.ts';
 import { emailDomainRoutes, emailZoneConnections } from '../email/connection-schema.ts';
 import { requestEmailDomainRemove, runEmailOperation } from '../email/connection-service.ts';
@@ -83,7 +84,7 @@ import {
   findContainerApplication,
   perDeployContainerApplicationName,
 } from './containers.ts';
-import { deleteManagedDurableObject } from './durable-objects.ts';
+import { deleteManagedDurableObject, finishDurableObjectDeletion } from './durable-objects.ts';
 import { runEmailDestinationCleanup } from './email-destination-cleanup.ts';
 import { RESOURCE_DRIVERS } from './resource-drivers.ts';
 import { deleteSandboxController, isManagedSandbox } from './sandbox-controller.ts';
@@ -151,6 +152,8 @@ const RETRYABLE_CLEANUP_JOB_KINDS = [
   'cf-resource',
   'worker',
   'worker-bundle',
+  'retired-deployment',
+  'durable-object-storage',
   'project-assets',
   'routing-key',
   'routing-put',
@@ -314,6 +317,29 @@ async function executeCleanupJob(
     default:
       throw new Error(`unknown cleanup job kind: ${String((job as { kind: string }).kind)}`);
   }
+}
+
+/**
+ * Run a job the scheduled runner claimed. `'removed'` means the job already deleted its own row,
+ * so the caller must leave the table alone.
+ */
+async function executeDueCleanupJob(
+  db: Db,
+  env: ApiEnv['Bindings'],
+  job: ProjectCleanupJobInput,
+): Promise<UnfinishedCleanupJob | 'removed' | undefined> {
+  if (job.kind === 'durable-object-storage') {
+    // It deletes its row under the project lock. A class can be added back and deleted again, so
+    // by now the same target may hold a newer deletion. The other kinds name something that never
+    // comes back once deleted, such as one deployment or a deleted project's resource.
+    await finishDurableObjectDeletion(env, db, job.project_id, jobValue(job, 'cfId'));
+    return 'removed';
+  }
+  if (job.kind === 'retired-deployment') {
+    await runRetiredDeploymentCleanup(env, db, job.project_id, jobValue(job, 'deploymentId'));
+    return;
+  }
+  return executeCleanupJob(env, job);
 }
 
 /** Cleanup jobs run at once, by a deletion and by the scheduled retry runner. */
@@ -1032,7 +1058,13 @@ export async function reconcileProjectCleanupJobs(
         not(r2BucketJobFilter),
       ),
     )
-    .orderBy(asc(projectCleanupJobs.created_at), asc(projectCleanupJobs.target))
+    // A failed job goes behind the jobs that were due before its retry, so jobs that keep failing
+    // can't take every run.
+    .orderBy(
+      asc(projectCleanupJobs.next_attempt_at),
+      asc(projectCleanupJobs.created_at),
+      asc(projectCleanupJobs.target),
+    )
     .limit(50);
   // At most one stepped job per run: a step makes up to CLEANUP_CALLS_PER_STEP Cloudflare
   // calls, and runs come every two minutes.
@@ -1074,7 +1106,10 @@ export async function reconcileProjectCleanupJobs(
         return;
       }
       try {
-        const unfinished = await executeCleanupJob(env, job);
+        const unfinished = await executeDueCleanupJob(db, env, job);
+        if (unfinished === 'removed') {
+          return;
+        }
         if (unfinished) {
           await db
             .update(projectCleanupJobs)
