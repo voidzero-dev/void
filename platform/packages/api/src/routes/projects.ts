@@ -90,7 +90,6 @@ import { userActor } from '../project-audit.ts';
 import { MAX_SLUG_LENGTH, heldProjectNameMessage, projectNameError } from '../project-names.ts';
 import { encryptProjectSecret, decryptProjectSecret } from '../project-secrets.ts';
 import { ProjectRequiresNormalizationError, requireNormalizedProject } from '../project-state.ts';
-import { protectedSubdomainsMessage } from '../project-subdomains.ts';
 import { projectWithUrl } from '../project-url.ts';
 import {
   CloudflareApiError,
@@ -143,9 +142,13 @@ import { retargetOpenPublicRequest } from '../security/public-gate.ts';
 import type { Build, DeployManifest, Project, ProjectRole, User } from '../types.ts';
 import { ZeroTrustUnavailableError, zeroTrustNotReadyMessage } from '../zero-trust/errors.ts';
 import { lockZeroTrustConfiguration } from '../zero-trust/lock.ts';
-import { initializeNewProjectZeroTrust } from '../zero-trust/project.ts';
 import {
-  resolveProjectZeroTrustRouting,
+  checkpointProjectSubdomains,
+  initializeNewProjectZeroTrust,
+  releaseProjectSubdomains,
+  switchProjectProtection,
+} from '../zero-trust/project.ts';
+import {
   resolveProjectZeroTrustRoutingForPublication,
   withProjectZeroTrustRouting,
 } from '../zero-trust/routing.ts';
@@ -1092,6 +1095,12 @@ const app = new Hono<ApiEnv>()
             ? (JSON.parse(unlockedTarget.manifest) as DeployManifest)
             : null;
           await rollbackLimits(context, context.get('db'), rollbackLease.ownerPlan, targetManifest);
+          await checkpointProjectSubdomains(
+            context.env,
+            context.get('db'),
+            projectId,
+            targetManifest,
+          );
           hostsMovedBeforeLock = true;
           await reconcileManagedDurableObjects(
             context.env,
@@ -1218,24 +1227,36 @@ const app = new Hono<ApiEnv>()
           const existingEntry = existingRouting
             ? (JSON.parse(existingRouting) as { suspended?: string })
             : null;
-          const zeroTrust = await resolveProjectZeroTrustRouting(tx, projectId).catch(
-            (error: unknown) => {
-              const message = zeroTrustNotReadyMessage(error);
-              throw message
-                ? new RollbackError(apiError(context, 409, 'zero_trust_not_ready', message))
-                : error;
-            },
-          );
-          const subdomainsMessage = protectedSubdomainsMessage(
+          const outgoing = lockedProject.active_deployment_id
+            ? await getDeployment(tx, lockedProject.active_deployment_id)
+            : null;
+          const outgoingManifest = outgoing?.manifest
+            ? (JSON.parse(outgoing.manifest) as DeployManifest)
+            : null;
+          const { zeroTrust, afterRouting } = await switchProjectProtection(
+            context.env,
+            tx,
+            projectId,
             manifest,
-            zeroTrust,
-            lockedProject.slug,
-          );
-          if (subdomainsMessage) {
-            throw new RollbackError(
-              apiError(context, 409, 'subdomains_need_public_project', subdomainsMessage),
-            );
-          }
+            {
+              undo: {
+                outgoing: outgoingManifest,
+                record: (undo) => externalUndo.push(async () => undo()),
+              },
+            },
+          ).catch((error: unknown) => {
+            const message = zeroTrustNotReadyMessage(error);
+            throw message
+              ? new RollbackError(apiError(context, 409, 'zero_trust_not_ready', message))
+              : error;
+          });
+          // What a failed rollback puts back on the outgoing deployment's routes.
+          const outgoingZeroTrust =
+            zeroTrust && (manifest?.subdomains || outgoingManifest?.subdomains)
+              ? await resolveProjectZeroTrustRoutingForPublication(tx, projectId, {
+                  next: outgoingManifest,
+                })
+              : zeroTrust;
           const targetType =
             manifest?.type ??
             (manifest?.framework
@@ -1363,12 +1384,6 @@ const app = new Hono<ApiEnv>()
           // before the transaction releases the project lock.
           // The controller switch below restarts running Sandboxes on the
           // target's image; a failed rollback puts the outgoing one back.
-          const outgoing = outgoingDeploymentId
-            ? await getDeployment(tx, outgoingDeploymentId)
-            : null;
-          const outgoingManifest = outgoing?.manifest
-            ? (JSON.parse(outgoing.manifest) as DeployManifest)
-            : null;
           const restoreSandboxController = await prepareSandboxControllerRestore(
             context.env,
             tx,
@@ -1379,7 +1394,7 @@ const app = new Hono<ApiEnv>()
             externalUndo.push(restoreSandboxController);
           }
           try {
-            const afterRouting = await reconcileManagedResources(
+            await reconcileManagedResources(
               context.env,
               tx,
               projectId,
@@ -1387,7 +1402,7 @@ const app = new Hono<ApiEnv>()
               manifest ?? null,
               (undo) => externalUndo.push(async () => undo()),
               undefined,
-              { verifyHosts: true, outgoing: outgoingManifest },
+              { verifyHosts: true },
             );
             await putRouting(projectRouteKey(lockedProject), routingJson);
 
@@ -1591,7 +1606,7 @@ const app = new Hono<ApiEnv>()
             const compensationErrors: Array<unknown> = [];
             for (const undo of externalUndo.reverse()) {
               try {
-                await undo(zeroTrust);
+                await undo(outgoingZeroTrust);
               } catch (compensationError) {
                 compensationErrors.push(compensationError);
               }
@@ -1892,6 +1907,8 @@ const app = new Hono<ApiEnv>()
     if (leaseReleaseError) {
       throw leaseReleaseError;
     }
+    // After a success and a failure: either can leave names no route has any more.
+    await releaseProjectSubdomains(context.env, context.get('db'), projectId);
     if (rollbackErrorResponse) {
       return rollbackErrorResponse;
     }

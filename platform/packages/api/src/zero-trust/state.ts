@@ -5,7 +5,7 @@ import {
 } from '@void/platform';
 import { and, eq, isNotNull, or, sql } from 'drizzle-orm';
 import type { Db, DbOrTx } from '../db.ts';
-import { getDomainsByProjectId, getRoutedDeployment } from '../db.ts';
+import { getDomainsByProjectId, routedDeploymentManifest } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { decryptPlatformCredential } from '../project-secrets.ts';
 import { projectZeroTrust } from '../schema.ts';
@@ -21,6 +21,14 @@ import type { ZeroTrustConfiguration } from './configuration.ts';
 import { errorMessage, ZeroTrustUnavailableError } from './errors.ts';
 
 export const MAX_ZERO_TRUST_CUSTOM_DOMAINS_PER_PROJECT = 100;
+
+/**
+ * An Access application takes 100 destinations. In a protected project's one, the names of
+ * `routing.subdomains` use one of them.
+ */
+export function projectCustomDomainLimit(protectedSubdomains: boolean): number {
+  return MAX_ZERO_TRUST_CUSTOM_DOMAINS_PER_PROJECT - (protectedSubdomains ? 1 : 0);
+}
 
 export function installationId(env: ApiEnv['Bindings']): string {
   return env.PLATFORM_INSTALLATION_ID ?? 'installation';
@@ -229,47 +237,43 @@ function assertOutsidePlatformHostnames(
   }
 }
 
-/**
- * The platform hostnames of a project, with the wildcard for the names below its own when
- * `subdomains` is set. Only a public project's exception may list the wildcard.
- */
-export async function projectPlatformDestinations(
-  env: ApiEnv['Bindings'],
-  db: Db,
-  project: Pick<Project, 'id' | 'slug'>,
-  subdomains: boolean,
-): Promise<ReadonlyArray<string>> {
-  const application = readPlatformApplication(
-    await resolveZeroTrustApplicationEnvironment(env, db),
-  );
-  const wildcard = subdomains ? platformProjectSubdomains(project, application) : null;
-  const platform = [
-    ...new Set(platformProjectHostnames(project, application)),
-    ...(wildcard ? [wildcard] : []),
-  ];
-  assertOutsidePlatformHostnames(env, platform);
-  return platform;
-}
+/** The hostnames an Access application of the project lists. */
+export type ProjectDestinations = Readonly<{
+  platform: ReadonlyArray<string>;
+  custom: ReadonlyArray<string>;
+  /**
+   * `*.<project>.<domain>` while the routed deployment has `routing.subdomains`. The shared
+   * `*.<domain>` covers one level, so a public project lists it in its exception and a protected
+   * one in its protected application. It must leave one before it joins the other.
+   */
+  subdomains: ReadonlyArray<string>;
+}>;
 
 export async function projectDestinations(
   env: ApiEnv['Bindings'],
   db: Db,
   project: Pick<Project, 'id' | 'slug' | 'active_deployment_id'>,
   protectedProject: boolean,
-  verifiedDomainId?: string,
-): Promise<{ platform: ReadonlyArray<string>; custom: ReadonlyArray<string> }> {
-  const routed = protectedProject ? null : await getRoutedDeployment(db, project);
-  const platform = await projectPlatformDestinations(
-    env,
-    db,
-    project,
-    !!routed?.manifest && (JSON.parse(routed.manifest) as DeployManifest).subdomains === true,
+  options: Readonly<{
+    verifiedDomainId?: string;
+    /** The deployment a route switch is about to serve; otherwise the routed one is read. */
+    next?: Pick<DeployManifest, 'subdomains'> | null;
+  }> = {},
+): Promise<ProjectDestinations> {
+  const application = readPlatformApplication(
+    await resolveZeroTrustApplicationEnvironment(env, db),
   );
+  const next =
+    options.next === undefined ? await routedDeploymentManifest(db, project) : options.next;
+  const wildcard = next?.subdomains ? platformProjectSubdomains(project, application) : null;
+  const subdomains = wildcard ? [wildcard] : [];
+  const platform = [...new Set(platformProjectHostnames(project, application))];
+  assertOutsidePlatformHostnames(env, [...platform, ...subdomains]);
   if (
     !protectedProject &&
     !(await readZeroTrustConfigurationStrict(db))?.managePublicCustomDomains
   ) {
-    return { platform, custom: [] };
+    return { platform, custom: [], subdomains };
   }
   const custom = [
     ...new Set(
@@ -278,18 +282,21 @@ export async function projectDestinations(
         // its freshly verified domain while the durable row is still pending.
         .filter(
           (domain) =>
-            protectedProject || domain.status === 'active' || domain.id === verifiedDomainId,
+            protectedProject ||
+            domain.status === 'active' ||
+            domain.id === options.verifiedDomainId,
         )
         .map((domain) => domain.hostname),
     ),
   ];
-  if (custom.length > MAX_ZERO_TRUST_CUSTOM_DOMAINS_PER_PROJECT) {
+  const limit = projectCustomDomainLimit(protectedProject && subdomains.length > 0);
+  if (custom.length > limit) {
     throw new ZeroTrustUnavailableError(
-      `Project Zero Trust supports at most ${MAX_ZERO_TRUST_CUSTOM_DOMAINS_PER_PROJECT} custom domains per project.`,
+      `Project Zero Trust supports at most ${limit} custom domains for this project.`,
     );
   }
   assertOutsidePlatformHostnames(env, custom);
-  return { platform, custom };
+  return { platform, custom, subdomains };
 }
 
 /**

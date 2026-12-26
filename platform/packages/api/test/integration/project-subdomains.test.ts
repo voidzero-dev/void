@@ -14,7 +14,7 @@ import { getDeployment, getProject } from '../../src/db.ts';
 import type { ApiEnv } from '../../src/env.ts';
 import app from '../../src/index.ts';
 import { settleDeploymentForSandboxDrain } from '../../src/routes/deploy.ts';
-import { deployments, projects, projectZeroTrust } from '../../src/schema.ts';
+import { deployments, domains, projects, projectZeroTrust } from '../../src/schema.ts';
 import {
   configurePlatformZeroTrust,
   disablePlatformZeroTrust,
@@ -67,6 +67,7 @@ afterEach(() => {
 });
 
 type Failure = { at: number; applied: boolean };
+type Audiences = { audiences: ReadonlyArray<{ hostname: string; audience: string }> };
 
 /**
  * One public project on a platform with Zero Trust, in front of a stateful Cloudflare Access. Every
@@ -85,6 +86,8 @@ async function platform(
   const applications = new Map<string, Record<string, unknown>>();
   const steps: Array<string> = [];
   const zoneReads: Array<string> = [];
+  const duplicates: Array<string> = [];
+  let onStep: (() => void) | undefined;
   let failure: Failure | undefined;
   let nextApplication = 1;
 
@@ -95,15 +98,33 @@ async function platform(
       throw new TypeError(`injected failure at ${name}`);
     }
     const result = await apply();
+    onStep?.();
     if (fails) {
       throw new TypeError(`injected lost answer at ${name}`);
     }
     return result;
   };
+  /** Void must never give one destination to two applications: Cloudflare may refuse it. */
+  const assertUnclaimed = (body: Record<string, unknown>, id?: string) => {
+    for (const [otherId, other] of applications) {
+      const shared = destinations(body).filter((uri) => destinations(other).includes(uri));
+      if (otherId !== id && shared.length > 0) {
+        duplicates.push(...shared);
+      }
+    }
+  };
   const destinations = (application: Record<string, unknown> | undefined) =>
     ((application?.destinations ?? []) as Array<{ uri: string }>).map(({ uri }) => uri);
   const exception = () =>
     [...applications.values()].find((entry) => String(entry.name).includes('-public-'));
+  /** What Access does with an address: lets everyone in, asks for a sign-in, or doesn't know it. */
+  const atAccess = (uri: string): 'open' | 'sign-in' | 'none' => {
+    const application = [...applications.values()].find((entry) =>
+      destinations(entry).includes(uri),
+    );
+    const [policy] = (application?.policies ?? []) as Array<{ decision?: string }>;
+    return application ? (policy?.decision === 'bypass' ? 'open' : 'sign-in') : 'none';
+  };
 
   const access = async (url: URL, init?: RequestInit): Promise<Response> => {
     const path = url.pathname.split('/access/')[1] ?? '';
@@ -125,6 +146,7 @@ async function platform(
     }
     if (path === 'apps' && init?.method === 'POST') {
       return step(`access: create ${describeDestinations()}`, () => {
+        assertUnclaimed(body);
         const id = `app-${nextApplication++}`;
         const application = { ...body, id, aud: `aud-${id}` };
         applications.set(id, application);
@@ -141,6 +163,7 @@ async function platform(
     }
     if (init?.method === 'PUT') {
       return step(`access: ${describeDestinations()}`, () => {
+        assertUnclaimed(body, id);
         const application = { ...body, id, aud: previous.aud };
         applications.set(id, application);
         return ok(application);
@@ -279,6 +302,21 @@ async function platform(
       throw new Error((await response.json<{ message?: string }>()).message ?? 'failed');
     }
   };
+  /** Who a protected route asks for on the names, and whether that application is at Access. */
+  const protection = async () => {
+    const raw = await env.ROUTING.get(project.slug);
+    const route = raw ? (JSON.parse(raw) as { subdomains?: boolean; zeroTrust?: Audiences }) : null;
+    const entry = route?.zeroTrust?.audiences.find(({ hostname }) => hostname === NAMES);
+    const application = [...applications.values()].find((candidate) =>
+      destinations(candidate).includes(NAMES),
+    );
+    return {
+      access: atAccess(NAMES),
+      route: route?.subdomains === true,
+      checked: route?.zeroTrust !== undefined,
+      sameAudience: entry !== undefined && entry.audience === application?.aud,
+    };
+  };
   /** What a visitor to a name meets: Access has to let them in, and the route has to answer. */
   const names = async () => {
     const raw = await env.ROUTING.get(project.slug);
@@ -310,6 +348,12 @@ async function platform(
     deploy,
     rollback,
     names,
+    protection,
+    atAccess,
+    duplicates,
+    watch(check: () => void) {
+      onStep = check;
+    },
     live,
     protect: (protectedProject: boolean) =>
       setProjectZeroTrustProtection(bindings, env.db, project.id, protectedProject),
@@ -664,18 +708,6 @@ describe('refusals before anything changes', () => {
     expect((await fixture.send('/deploy/subdomains', undefined, token)).status).toBe(200);
   });
 
-  it('refuses a protected project', async () => {
-    const fixture = await platform();
-    await fixture.protect(true);
-
-    expect(await refusal(fixture)).toEqual({
-      status: 409,
-      error: 'subdomains_need_public_project',
-      message:
-        "routing.subdomains needs a public project, and previews is protected. Access doesn't cover names two levels deep, so anyone could open them. Put them on a public project of their own.",
-    });
-  });
-
   it.each([
     ['no certificate', () => Response.json({ success: true, result: [] })],
     [
@@ -790,21 +822,6 @@ describe('refusals before anything changes', () => {
     });
   });
 
-  it('refuses a rollback of a protected project before it changes anything', async () => {
-    const fixture = await platform();
-    const withNames = await fixture.deploy(true);
-    const without = await fixture.deploy(false);
-    await fixture.protect(true);
-
-    fixture.steps.length = 0;
-    const response = await fixture.send('/rollback', { deploymentId: withNames });
-
-    expect(response.status).toBe(409);
-    expect(await response.json()).toMatchObject({ error: 'subdomains_need_public_project' });
-    expect(fixture.steps).toEqual([]);
-    expect((await fixture.live())?.id).toBe(without);
-  });
-
   it('tells a public project whose exception is not settled to reconcile, not that it is protected', async () => {
     const fixture = await platform();
     const withNames = await fixture.deploy(true);
@@ -822,23 +839,285 @@ describe('refusals before anything changes', () => {
       message: expect.stringContaining('void project zero-trust reconcile'),
     });
   });
+});
 
-  it('refuses a deploy when the project is protected while it runs', async () => {
+describe('the names of a protected project', () => {
+  const PROTECTED = { access: 'sign-in', route: true, checked: true, sameAudience: true };
+  const CLOSED = { access: 'none', route: false, checked: true, sameAudience: false };
+
+  async function protectedPlatform() {
     const fixture = await platform();
-    const without = await fixture.deploy(false);
+    await fixture.deploy(false);
+    await fixture.protect(true);
+    return fixture;
+  }
+
+  /** Runs at every Access and route write: no name may be easier to open than the project's own address. */
+  function watchProtection(fixture: Fixture): Array<string> {
+    const broken: Array<string> = [];
+    fixture.watch(() => {
+      // Dispatch may still use the public route for a minute, so Access has to ask on the names by
+      // the time it asks on the project's own address.
+      if (fixture.atAccess(OWN) !== 'open' && fixture.atAccess(NAMES) !== 'sign-in') {
+        broken.push(fixture.steps.at(-1) ?? '');
+      }
+    });
+    return broken;
+  }
+
+  it('ask for a sign-in before the route has them, and go when no route has them', async () => {
+    const fixture = await protectedPlatform();
+
+    expect(await fixture.record(() => fixture.deploy(true))).toEqual([
+      `access: create ${NAMES}`,
+      'route: with names',
+    ]);
+    expect(await fixture.protection()).toEqual(PROTECTED);
+    const [application] = [...fixture.applications.values()].filter((entry) =>
+      String(entry.name).includes('-protected-'),
+    );
+    expect(application).toMatchObject({
+      http_only_cookie_attribute: true,
+      allowed_idps: ['idp-1'],
+      policies: [{ id: 'policy-1', precedence: 1 }],
+    });
+
+    expect(await fixture.record(() => fixture.deploy(false))).toEqual([
+      'route: plain',
+      `access: delete ${NAMES}`,
+    ]);
+    expect(await fixture.protection()).toEqual(CLOSED);
+  });
+
+  it('share the application with custom domains, which keep it afterwards', async () => {
+    const fixture = await platform();
+    await fixture.deploy(false);
+    await env.db.insert(domains).values({
+      id: 'dom_previews',
+      project_id: fixture.project.id,
+      hostname: 'www.example.com',
+      cf_hostname_id: 'cf-previews',
+      status: 'pending',
+    });
+    await fixture.protect(true);
+
+    expect(await fixture.record(() => fixture.deploy(true))).toEqual([
+      `access: www.example.com ${NAMES}`,
+      'route: with names',
+    ]);
+    expect(await fixture.protection()).toEqual(PROTECTED);
+    expect(await fixture.record(() => fixture.deploy(false))).toEqual([
+      'route: plain',
+      'access: www.example.com',
+    ]);
+    expect(fixture.atAccess('www.example.com')).toBe('sign-in');
+  });
+
+  it('follow a rollback and going forward again', async () => {
+    const fixture = await protectedPlatform();
+    const without = await fixture.live();
+    const withNames = await fixture.deploy(true);
+
+    await fixture.rollback(without!.id);
+    expect(await fixture.protection()).toEqual(CLOSED);
+    await fixture.rollback(withNames);
+    expect(await fixture.protection()).toEqual(PROTECTED);
+  });
+
+  it('never answer without a sign-in once the project is protected', async () => {
+    const fixture = await platform();
+    await fixture.deploy(true);
+    const broken = watchProtection(fixture);
+
+    expect(await fixture.record(() => fixture.protect(true))).toEqual([
+      `access: ${OWN}`,
+      `access: create ${NAMES}`,
+      'route: with names',
+      `access: delete ${OWN}`,
+    ]);
+
+    expect(broken).toEqual([]);
+    expect(await fixture.protection()).toEqual(PROTECTED);
+  });
+
+  it('are open again after the project is public', async () => {
+    const fixture = await platform();
+    await fixture.deploy(true);
+    await fixture.protect(true);
+
+    expect(await fixture.record(() => fixture.protect(false))).toEqual([
+      `access: create ${OWN}`,
+      'route: with names',
+      `access: delete ${NAMES}`,
+      `access: ${OWN} ${NAMES}`,
+    ]);
+
+    await expectSettled(fixture, true);
+    expect(fixture.duplicates).toEqual([]);
+  });
+
+  it('get a changed policy, and follow Zero Trust off and on', async () => {
+    const fixture = await protectedPlatform();
+    await fixture.deploy(true);
+
+    await disablePlatformZeroTrust(fixture.bindings, env.db);
+    expect([...fixture.applications.values()]).toEqual([]);
+    expect(await fixture.protection()).toMatchObject({ access: 'none', checked: false });
+
+    await fixture.configure('protected');
+    expect(await fixture.protection()).toEqual(PROTECTED);
+  });
+
+  it('go with a deleted project', async () => {
+    const fixture = await protectedPlatform();
+    await fixture.deploy(true);
+
+    const response = await app.fetch(
+      new Request(`http://localhost/projects/${fixture.project.id}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${fixture.user.jwt}` },
+      }),
+      fixture.bindings,
+    );
+
+    expect(response.status).toBe(200);
+    expect(await fixture.protection()).toMatchObject({ access: 'none', route: false });
+  });
+
+  it('are protected when the project is protected while a deploy turns them on', async () => {
+    const fixture = await platform();
+    await fixture.deploy(false);
     const put = env.ROUTING.put.bind(env.ROUTING);
+    let protectedNow = false;
     vi.spyOn(env.ROUTING, 'put').mockImplementation(async (key, value, putOptions) => {
       await put(key, value, putOptions);
-      if (key.startsWith('cutover-intent:')) {
+      if (key.startsWith('cutover-ready:') && !protectedNow) {
+        protectedNow = true;
         await fixture.protect(true);
       }
     });
 
-    await expect(fixture.deploy(true)).rejects.toThrow('needs a public project');
+    await fixture.deploy(true);
 
-    expect((await fixture.live())?.id).toBe(without);
-    expect(await fixture.names()).toMatchObject({ access: false, route: false });
+    expect(await fixture.protection()).toEqual(PROTECTED);
   });
+
+  it('leave room for 99 custom domains', async () => {
+    const fixture = await protectedPlatform();
+    await env.db.insert(domains).values(
+      Array.from({ length: 100 }, (_, index) => ({
+        id: `dom_${index}`,
+        project_id: fixture.project.id,
+        hostname: `www${index}.example.com`,
+        cf_hostname_id: `cf-${index}`,
+        status: 'pending' as const,
+      })),
+    );
+
+    const response = await fixture.send('/deploy/subdomains');
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({
+      error: 'subdomains_unavailable',
+      message: expect.stringContaining('at most 99 custom domains'),
+    });
+  });
+
+  const changes: ReadonlyArray<{
+    name: string;
+    prepare: (fixture: Fixture) => Promise<() => Promise<unknown>>;
+  }> = [
+    {
+      name: 'protecting the project',
+      prepare: async (fixture) => {
+        await fixture.deploy(true);
+        return () => fixture.protect(true);
+      },
+    },
+    {
+      name: 'making it public',
+      prepare: async (fixture) => {
+        await fixture.deploy(true);
+        await fixture.protect(true);
+        return () => fixture.protect(false);
+      },
+    },
+    {
+      name: 'a deploy that turns the names on',
+      prepare: async (fixture) => {
+        await fixture.deploy(false);
+        await fixture.protect(true);
+        return () => fixture.deploy(true);
+      },
+    },
+    {
+      name: 'a deploy that turns them off',
+      prepare: async (fixture) => {
+        await fixture.deploy(true);
+        await fixture.protect(true);
+        return () => fixture.deploy(false);
+      },
+    },
+    {
+      name: 'a rollback that turns them on',
+      prepare: async (fixture) => {
+        const withNames = await fixture.deploy(true);
+        await fixture.deploy(false);
+        await fixture.protect(true);
+        return () => fixture.rollback(withNames);
+      },
+    },
+    {
+      name: 'a rollback that turns them off',
+      prepare: async (fixture) => {
+        const without = await fixture.deploy(false);
+        await fixture.deploy(true);
+        await fixture.protect(true);
+        return () => fixture.rollback(without);
+      },
+    },
+  ];
+
+  it.each(changes.flatMap((change) => [false, true].map((applied) => ({ ...change, applied }))))(
+    'stay behind the sign-in when $name breaks halfway, and a retry finishes it (after taking effect: $applied)',
+    async ({ name, prepare, applied }) => {
+      for (let at = 0; ; at += 1) {
+        await reset();
+        const fixture = await platform();
+        const change = await prepare(fixture);
+        const wasPublic = name === 'protecting the project';
+        const becomesPublic = name === 'making it public';
+
+        const reached = await fixture.breakAt({ at, applied }, change);
+        const state = await fixture.protection();
+        if (!wasPublic && !becomesPublic) {
+          expect(state.checked, `the route after a failure at step ${at}`).toBe(true);
+        }
+        if (fixture.atAccess(OWN) !== 'open') {
+          // Asked for on the project's own address: the names ask too, or don't answer.
+          expect(state.access === 'sign-in' || !state.route || state.checked).toBe(true);
+        }
+        const deployment = await fixture.live();
+        const has = (deployment?.manifest ?? '').includes('"subdomains":true');
+        if (state.checked && has) {
+          // The live deployment keeps its names: the route checks the application Access has.
+          expect(state, `the names after a failure at step ${at}`).toEqual(PROTECTED);
+        }
+
+        await change();
+        const committed = (await fixture.live())!.manifest!.includes('"subdomains":true');
+        if (becomesPublic) {
+          await expectSettled(fixture, true);
+        } else {
+          expect(await fixture.protection()).toEqual(committed ? PROTECTED : CLOSED);
+        }
+        expect(fixture.duplicates).toEqual([]);
+        if (!reached) {
+          return;
+        }
+      }
+    },
+  );
 });
 
 it('refuses a private preview, which has no names of its own', async () => {

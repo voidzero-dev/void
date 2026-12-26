@@ -24,7 +24,6 @@ import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import type { InvocationBudget } from '../invocation-budget.ts';
 import type { DeployLogger } from '../observability/logger.ts';
-import { protectedSubdomainsMessage } from '../project-subdomains.ts';
 import { removeQueueConsumer } from '../provisioning/cloudflare-api.ts';
 import { reconcileManagedResources } from '../provisioning/reconcile.ts';
 import { queueRouteKey } from '../routing-records.ts';
@@ -43,7 +42,11 @@ import type {
 } from '../types.ts';
 import { collectWorkerModules } from '../worker-modules.ts';
 import { pinnedWorkflowDeployments } from '../workflow-retention.ts';
-import { resolveProjectZeroTrustRouting } from '../zero-trust/routing.ts';
+import {
+  checkpointProjectSubdomains,
+  releaseProjectSubdomains,
+  switchProjectProtection,
+} from '../zero-trust/project.ts';
 import { assertDeploymentCanProceed } from './guards.ts';
 import type { PreviousDeployManifest } from './persisted-manifest.ts';
 import { commitCutoverLive, cutoverIntentKey, cutoverReadyKey } from './recovery.ts';
@@ -164,6 +167,7 @@ export async function publishStaticDeployment(input: {
     input.cutoverProtected = true;
     input.currentStatus = 'cutover';
   }
+  await checkpointProjectSubdomains(context.env, context.get('db'), projectId, manifest);
   const dispatchWorkerName = context.env.DISPATCH_WORKER_NAME ?? 'void-dispatch';
   const projectResources = await getProjectResources(context.get('db'), projectId);
   await withProjectCutoverFence(deployment.id, async () => {
@@ -191,11 +195,12 @@ export async function publishStaticDeployment(input: {
     const existingEntry = existingRouting
       ? (JSON.parse(existingRouting) as { suspended?: string })
       : null;
-    const zeroTrust = await resolveProjectZeroTrustRouting(txDb, projectId);
-    const subdomainsMessage = protectedSubdomainsMessage(manifest, zeroTrust, project.slug);
-    if (subdomainsMessage) {
-      throw new Error(subdomainsMessage);
-    }
+    const { zeroTrust, afterRouting } = await switchProjectProtection(
+      context.env,
+      txDb,
+      projectId,
+      manifest,
+    );
     const routingJson = buildStaticRoutingJson({
       privatePreview: Boolean(project.preview_client_id),
       projectId,
@@ -211,7 +216,7 @@ export async function publishStaticDeployment(input: {
       zeroTrust,
     });
     const cutoverDomains = await getDomainsByProjectId(txDb, projectId);
-    const afterRouting = await reconcileManagedResources(
+    await reconcileManagedResources(
       context.env,
       txDb,
       projectId,
@@ -355,6 +360,7 @@ export async function publishStaticDeployment(input: {
     workers: 0,
   });
   await finishSecurityScanEnqueue(context.env, context.get('db'), securityScan);
+  await releaseProjectSubdomains(context.env, context.get('db'), projectId);
   await recheckPublicRequestBestEffort(context.env, context.get('db'), project.id, 'a deploy');
   await finishOrphanSweep();
 }

@@ -1,5 +1,6 @@
+import type { ProjectZeroTrustRouting } from '@void/edge';
 import type { Db } from '../db.ts';
-import { getProject, mayHaveSubdomainException } from '../db.ts';
+import { getProject, mayHaveSubdomainsAtAccess } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { requireProjectCapability } from '../project-access.ts';
 import { installationAdminActor, userActor } from '../project-audit.ts';
@@ -32,6 +33,8 @@ import type { RecordProjectErrors } from './lock.ts';
 import {
   publishProjectZeroTrustRoutingLocked,
   requiredRoutingBudget,
+  resolveProjectZeroTrustRouting,
+  resolveProjectZeroTrustRoutingForPublication,
   routingProtection,
 } from './routing.ts';
 import type { RoutingBudget } from './routing.ts';
@@ -42,12 +45,12 @@ import {
   initialProjectProtection,
   projectApplicationReference,
   projectDestinations,
-  projectPlatformDestinations,
   projectZeroTrustAvailable,
   putProjectState,
   sameConfiguration,
   updateProjectState,
 } from './state.ts';
+import type { ProjectDestinations } from './state.ts';
 
 /**
  * The operation a reconciled row completes. A public row is complete once its
@@ -211,13 +214,9 @@ async function checkpointProjectReconciliation(
         'Choose company identity providers and policies in Admin → Zero Trust before protecting a project.',
       );
     }
-    const destinations = await projectDestinations(
-      env,
-      lockedDb,
-      project,
-      desired,
-      options?.verifiedDomainId,
-    );
+    const destinations = await projectDestinations(env, lockedDb, project, desired, {
+      verifiedDomainId: options?.verifiedDomainId,
+    });
     const values: Partial<typeof projectZeroTrust.$inferInsert> = {
       desired_protected: desired,
       status: 'reconciling',
@@ -228,8 +227,8 @@ async function checkpointProjectReconciliation(
       values.bypass_application_name = await applicationName(env, `public-${project.id}`);
     }
     if (
-      (desired || configuration.managePublicCustomDomains) &&
-      destinations.custom.length > 0 &&
+      ((destinations.custom.length > 0 && (desired || configuration.managePublicCustomDomains)) ||
+        (destinations.subdomains.length > 0 && desired)) &&
       !existing?.protected_application_name
     ) {
       values.protected_application_name = await applicationName(env, `protected-${project.id}`);
@@ -265,15 +264,17 @@ async function checkpointProjectReconciliation(
 /**
  * Public transition, under the project lock: ensure the bypass, publish every
  * route without enforcement, mark the project effectively public, then delete
- * its protected custom-domain application. It needs no wildcard application.
+ * its protected application. It needs no wildcard application.
+ *
+ * The names of `routing.subdomains` leave the protected application before they join the bypass, so
+ * two applications never claim them. In between they are closed.
  */
 async function reconcilePublicProjectLocked(
   env: ApiEnv['Bindings'],
   lockedDb: Db,
   project: Project,
   current: ProjectZeroTrust,
-  platformDestinations: ReadonlyArray<string>,
-  customDestinations: ReadonlyArray<string>,
+  destinations: ProjectDestinations,
   client: ZeroTrustCloudflareClient,
   configuration: ZeroTrustConfiguration,
   routingBudget?: RoutingBudget,
@@ -281,36 +282,52 @@ async function reconcilePublicProjectLocked(
   if (!current.bypass_application_name) {
     throw new Error('The project public application checkpoint is missing.');
   }
-  const bypass = await client.ensureApplication(
-    {
-      name: current.bypass_application_name,
-      destinations: platformDestinations,
-      policies: bypassPolicy('Void project is public'),
-    },
-    projectApplicationReference(current, 'bypass'),
-  );
-  await updateProjectState(lockedDb, project.id, {
-    bypass_application_id: bypass.id,
-    bypass_application_name: bypass.name,
-  });
-  let publicCustom: ManagedAccessApplication | null = null;
-  if (configuration.managePublicCustomDomains && customDestinations.length) {
+  const bypassName = current.bypass_application_name;
+  const putBypass = async (subdomains: ReadonlyArray<string>) => {
+    const bypass = await client.ensureApplication(
+      {
+        name: bypassName,
+        destinations: [...destinations.platform, ...subdomains],
+        policies: bypassPolicy('Void project is public'),
+      },
+      projectApplicationReference(current, 'bypass'),
+    );
+    await updateProjectState(lockedDb, project.id, {
+      bypass_application_id: bypass.id,
+      bypass_application_name: bypass.name,
+    });
+  };
+  const putPublicCustom = async (): Promise<ManagedAccessApplication> => {
     if (!current.protected_application_name) {
       throw new Error('The custom-domain Access checkpoint is missing.');
     }
-    publicCustom = await client.ensureApplication(
+    const application = await client.ensureApplication(
       {
         name: current.protected_application_name,
-        destinations: customDestinations,
+        destinations: destinations.custom,
         policies: bypassPolicy('Void project is public'),
       },
       projectApplicationReference(current, 'protected'),
     );
     await updateProjectState(lockedDb, project.id, {
-      protected_application_id: publicCustom.id,
-      protected_application_name: publicCustom.name,
-      protected_application_audience: publicCustom.audience,
+      protected_application_id: application.id,
+      protected_application_name: application.name,
+      protected_application_audience: application.audience,
     });
+    return application;
+  };
+  const keepsCustom = configuration.managePublicCustomDomains && destinations.custom.length > 0;
+  const mayHoldSubdomains =
+    destinations.subdomains.length > 0 && current.protected_application_name !== null;
+  let publicCustom: ManagedAccessApplication | null = null;
+  if (keepsCustom && mayHoldSubdomains) {
+    publicCustom = await putPublicCustom();
+  }
+  // Without custom domains to keep, the protected application goes at the end, and the names after.
+  const subdomainsLast = mayHoldSubdomains && !keepsCustom;
+  await putBypass(subdomainsLast ? [] : destinations.subdomains);
+  if (keepsCustom) {
+    publicCustom ??= await putPublicCustom();
   }
   if (!(await publishProjectZeroTrustRoutingLocked(env, lockedDb, project, null, routingBudget))) {
     const pending = await getProjectZeroTrustState(lockedDb, project.id);
@@ -322,6 +339,9 @@ async function reconcilePublicProjectLocked(
   const row = await updateProjectState(lockedDb, project.id, { effective_protected: false });
   if (!publicCustom) {
     await client.deleteApplication(row.protected_application_id, row.protected_application_name);
+  }
+  if (subdomainsLast) {
+    await putBypass(destinations.subdomains);
   }
   return updateProjectState(lockedDb, project.id, {
     effective_protected: false,
@@ -368,7 +388,7 @@ async function reconcileProjectZeroTrustLocked(
     lockedDb,
     project,
     existing.desired_protected,
-    options?.verifiedDomainId,
+    { verifiedDomainId: options?.verifiedDomainId },
   );
 
   return recordErrors(async () => {
@@ -379,23 +399,35 @@ async function reconcileProjectZeroTrustLocked(
         lockedDb,
         project,
         row,
-        destinations.platform,
-        destinations.custom,
+        destinations,
         client,
         configuration,
         options?.routingBudget,
       );
     }
 
+    // The names leave the public exception before the protected application takes them. Then they
+    // ask for a sign-in before the project's own address does, never after.
+    if (destinations.subdomains.length > 0 && row.bypass_application_name) {
+      await client.updateApplication(
+        {
+          name: row.bypass_application_name,
+          destinations: destinations.platform,
+          policies: bypassPolicy('Void project is public'),
+        },
+        projectApplicationReference(row, 'bypass'),
+      );
+    }
     let protectedApplication: ManagedAccessApplication | null = null;
-    if (destinations.custom.length > 0) {
+    const protectedDestinations = [...destinations.custom, ...destinations.subdomains];
+    if (protectedDestinations.length > 0) {
       if (!row.protected_application_name) {
         throw new Error('The project protected application checkpoint is missing.');
       }
       protectedApplication = await client.ensureApplication(
         {
           name: row.protected_application_name,
-          destinations: destinations.custom,
+          destinations: protectedDestinations,
           allowedIdentityProviderIds: configuration.identityProviderIds,
           policies: reusablePolicyReferences(configuration.policyIds),
         },
@@ -567,7 +599,7 @@ async function ensureProjectBypassLocked(
   const bypass = await client.ensureApplication(
     {
       name: row.bypass_application_name,
-      destinations: destinations.platform,
+      destinations: [...destinations.platform, ...destinations.subdomains],
       policies: bypassPolicy('Void project is public'),
     },
     projectApplicationReference(row, 'bypass'),
@@ -582,68 +614,97 @@ async function ensureProjectBypassLocked(
   });
 }
 
+/**
+ * Save the name of the application that will protect `next`'s names, before the route switch that
+ * creates it. A create whose answer is lost is only found again by a name committed earlier. Call it
+ * outside the switch's transaction, once a deployment is in cutover: a protection change after that
+ * reads its setting and creates the application itself.
+ */
+export async function checkpointProjectSubdomains(
+  env: ApiEnv['Bindings'],
+  db: Db,
+  projectId: string,
+  next: DeployManifest | null,
+): Promise<void> {
+  if (!next?.subdomains) {
+    return;
+  }
+  await withProjectZeroTrustLock(db, projectId, async (lockedDb) => {
+    const row = await getProjectZeroTrustState(lockedDb, projectId);
+    if (row?.desired_protected && !row.protected_application_name) {
+      await updateProjectState(lockedDb, projectId, {
+        protected_application_name: await applicationName(env, `protected-${projectId}`),
+      });
+    }
+  });
+}
+
+type SubdomainsUndo = Readonly<{
+  outgoing: DeployManifest | null;
+  record: (restore: () => Promise<void>) => void;
+}>;
+
 async function nothingToClose(): Promise<void> {}
 
 /**
- * Keep a public project's exception in step with a route switch to `next`, whose
- * `routing.subdomains` decides whether it lists `*.<project>.<domain>`. The caller holds the project
- * lock. Opens the names now, before the new route, and returns the step that closes them, to run
- * after it. Either way the route alone never decides: a failure leaves names that answer 404.
+ * Make Access match `next`'s `routing.subdomains` in a route switch. The caller holds the project
+ * lock. The names join the application that fits the project now, before the new route: the public
+ * exception, or the protected application with its sign-in. Returns the step to run after the route,
+ * which takes them out of the public exception when `next` doesn't have the setting.
+ *
+ * A failure on either side leaves names that answer 404, or ask for a sign-in first. A protected
+ * application keeps them until `releaseProjectSubdomains`. `undo` puts the public exception back for
+ * `outgoing` when a rollback fails.
  *
  * A project that never used the setting makes no Access request. One that turned it off writes the
- * exception on every switch until its older deployments with the setting are gone. `undo` puts the
- * exception back for `outgoing` when a rollback fails.
+ * exception on every switch until its older deployments with the setting are gone.
  */
 export async function openProjectSubdomains(
   env: ApiEnv['Bindings'],
   lockedDb: Db,
   projectId: string,
   next: DeployManifest | null,
-  undo?: Readonly<{
-    outgoing: DeployManifest | null;
-    record: (restore: () => Promise<void>) => void;
-  }>,
+  undo?: SubdomainsUndo,
 ): Promise<() => Promise<void>> {
   const opens = next?.subdomains === true;
-  if (!opens && !(await mayHaveSubdomainException(lockedDb, projectId))) {
+  if (!opens && !(await mayHaveSubdomainsAtAccess(lockedDb, projectId))) {
     return nothingToClose;
   }
   await lockZeroTrustConfiguration(lockedDb, 'shared');
-  const [configuration, project, row] = [
-    await readZeroTrustConfigurationStrict(lockedDb),
-    await getProject(lockedDb, projectId),
-    await getProjectZeroTrustState(lockedDb, projectId),
-  ];
-  const name = row?.bypass_application_name;
-  if (
-    !configuration ||
-    configuration.operation?.kind === 'disable' ||
-    !project ||
-    !row ||
-    row.desired_protected ||
-    !name
-  ) {
-    // No exception to change: Access is off, or the project is protected and its route says so.
+  const configuration = await readZeroTrustConfigurationStrict(lockedDb);
+  const project = await getProject(lockedDb, projectId);
+  const row = await getProjectZeroTrustState(lockedDb, projectId);
+  if (!configuration || configuration.operation?.kind === 'disable' || !project || !row) {
+    return nothingToClose;
+  }
+  if (row.desired_protected) {
+    // Until the project is protected, its reconciliation owns the application.
+    if (opens && row.effective_protected) {
+      await protectProjectSubdomains(env, lockedDb, project, row, configuration, next);
+    }
+    return nothingToClose;
+  }
+  const name = row.bypass_application_name;
+  // While the project is still becoming public, the protected application may hold the names.
+  if (!name || (opens && row.status !== 'ready')) {
     return nothingToClose;
   }
   // Read everything before the first Access request, so a restore needs no database.
   const client = await clientForConfiguration(env, configuration);
-  const own = await projectPlatformDestinations(env, lockedDb, project, false);
-  const withSubdomains =
-    opens || undo?.outgoing?.subdomains
-      ? await projectPlatformDestinations(env, lockedDb, project, true)
-      : own;
-  const put = (subdomains: boolean) =>
+  const { platform, subdomains } = await projectDestinations(env, lockedDb, project, false, {
+    next: opens ? next : (undo?.outgoing ?? null),
+  });
+  const put = (open: boolean) =>
     client.ensureApplication(
       {
         name,
-        destinations: subdomains ? withSubdomains : own,
+        destinations: open ? [...platform, ...subdomains] : platform,
         policies: bypassPolicy('Void project is public'),
       },
       projectApplicationReference(row, 'bypass'),
     );
-  const change = async (subdomains: boolean) => {
-    const { id } = await put(subdomains);
+  const change = async (open: boolean) => {
+    const { id } = await put(open);
     if (id !== row.bypass_application_id) {
       await updateProjectState(lockedDb, projectId, { bypass_application_id: id });
     }
@@ -656,6 +717,120 @@ export async function openProjectSubdomains(
   }
   await change(true);
   return nothingToClose;
+}
+
+async function protectProjectSubdomains(
+  env: ApiEnv['Bindings'],
+  lockedDb: Db,
+  project: Project,
+  row: ProjectZeroTrust,
+  configuration: ZeroTrustConfiguration,
+  next: DeployManifest,
+): Promise<void> {
+  if (!row.protected_application_name) {
+    throw new ZeroTrustUnavailableError(
+      'The project was protected while its route was changing. Try again.',
+    );
+  }
+  const { custom, subdomains } = await projectDestinations(env, lockedDb, project, true, { next });
+  const client = await clientForConfiguration(env, configuration);
+  const application = await client.ensureApplication(
+    {
+      name: row.protected_application_name,
+      destinations: [...custom, ...subdomains],
+      allowedIdentityProviderIds: configuration.identityProviderIds,
+      policies: reusablePolicyReferences(configuration.policyIds),
+    },
+    projectApplicationReference(row, 'protected'),
+  );
+  await updateProjectState(lockedDb, project.id, {
+    protected_application_id: application.id,
+    protected_application_audience: application.audience,
+  });
+}
+
+/**
+ * What a route switch to `next` needs from Zero Trust, under the project lock: its names at Access
+ * and the protection its route carries. `restoreCommitted` fails closed instead of waiting for a
+ * reconciliation, as the publication resolver does.
+ */
+export async function switchProjectProtection(
+  env: ApiEnv['Bindings'],
+  lockedDb: Db,
+  projectId: string,
+  next: DeployManifest | null,
+  options: Readonly<{ restoreCommitted?: boolean; undo?: SubdomainsUndo }> = {},
+): Promise<{ zeroTrust: ProjectZeroTrustRouting | null; afterRouting: () => Promise<void> }> {
+  const resolve = () =>
+    options.restoreCommitted
+      ? resolveProjectZeroTrustRoutingForPublication(lockedDb, projectId, { next })
+      : resolveProjectZeroTrustRouting(lockedDb, projectId, next);
+  // Refuse before the first Access request. An application created here has a new audience.
+  const zeroTrust = await resolve();
+  const afterRouting = await openProjectSubdomains(env, lockedDb, projectId, next, options.undo);
+  return { zeroTrust: zeroTrust && next?.subdomains ? await resolve() : zeroTrust, afterRouting };
+}
+
+/**
+ * Take the names out of a protected application once no route has them, and delete it when it
+ * protects no custom domain either. This waits until the switch is committed: deleting the
+ * application earlier would change the audience a failed switch has to restore. Until then the names
+ * ask for a sign-in and answer 404, so a failure here is only logged and the next switch or
+ * reconciliation tries again.
+ */
+export async function releaseProjectSubdomains(
+  env: ApiEnv['Bindings'],
+  db: Db,
+  projectId: string,
+): Promise<void> {
+  try {
+    if (!(await getProjectZeroTrustState(db, projectId))?.protected_application_name) {
+      return;
+    }
+    await withProjectZeroTrustLock(db, projectId, async (lockedDb) => {
+      const configuration = await readZeroTrustConfigurationStrict(lockedDb);
+      const project = await getProject(lockedDb, projectId);
+      const row = await getProjectZeroTrustState(lockedDb, projectId);
+      if (
+        !configuration ||
+        configuration.operation?.kind === 'disable' ||
+        project?.status !== 'active' ||
+        !row?.desired_protected ||
+        !row.effective_protected ||
+        !row.protected_application_name
+      ) {
+        return;
+      }
+      const { custom, subdomains } = await projectDestinations(env, lockedDb, project, true);
+      if (
+        subdomains.length > 0 ||
+        (custom.length > 0 && !(await mayHaveSubdomainsAtAccess(lockedDb, projectId)))
+      ) {
+        return;
+      }
+      const client = await clientForConfiguration(env, configuration);
+      if (custom.length > 0) {
+        await client.updateApplication(
+          {
+            name: row.protected_application_name,
+            destinations: custom,
+            allowedIdentityProviderIds: configuration.identityProviderIds,
+            policies: reusablePolicyReferences(configuration.policyIds),
+          },
+          projectApplicationReference(row, 'protected'),
+        );
+        return;
+      }
+      await client.deleteApplication(row.protected_application_id, row.protected_application_name);
+      await updateProjectState(lockedDb, projectId, {
+        protected_application_id: null,
+        protected_application_name: null,
+        protected_application_audience: null,
+      });
+    });
+  } catch (error) {
+    console.error('[subdomains] could not release the names of a project', { projectId, error });
+  }
 }
 
 /**
@@ -691,8 +866,7 @@ export async function reconcilePublicProjectForOperation(
         lockedDb,
         project,
         row,
-        destinations.platform,
-        destinations.custom,
+        destinations,
         client,
         configuration,
         routingBudget,

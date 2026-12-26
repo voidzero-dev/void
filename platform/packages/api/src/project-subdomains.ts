@@ -1,14 +1,13 @@
 import { CloudflareApiError, hasActiveCertificateForHostname } from '@void/deploy-cloudflare/api';
-import type { ProjectZeroTrustRouting } from '@void/edge';
 import { platformProjectSubdomains, readPlatformApplication } from '@void/platform';
 import { platformCloudflareApi } from './cloudflare-client.ts';
-import { getDeployment } from './db.ts';
+import { getDeployment, getDomainsByProjectId } from './db.ts';
 import type { Db } from './db.ts';
 import type { ApiEnv } from './env.ts';
 import type { DeployManifest, Project } from './types.ts';
 import { zeroTrustNotReadyMessage } from './zero-trust/errors.ts';
 import { resolveProjectZeroTrustRouting } from './zero-trust/routing.ts';
-import { platformHostnameUnder } from './zero-trust/state.ts';
+import { platformHostnameUnder, projectCustomDomainLimit } from './zero-trust/state.ts';
 
 const DOMAINS_GUIDE = 'https://void.cloud/guide/platform/installation/domains';
 
@@ -17,25 +16,10 @@ type SubdomainRefusal = Readonly<{
   code:
     | 'certificate_check_failed'
     | 'certificate_missing'
-    | 'subdomains_need_public_project'
     | 'subdomains_unavailable'
     | 'zero_trust_not_ready';
   message: string;
 }>;
-
-/**
- * Why a deployment with `routing.subdomains` can't be routed under this protection, or null. Access
- * covers one level, so only a public project may have these names.
- */
-export function protectedSubdomainsMessage(
-  manifest: Pick<DeployManifest, 'subdomains'> | null,
-  zeroTrust: ProjectZeroTrustRouting | null,
-  slug: string,
-): string | null {
-  return manifest?.subdomains && zeroTrust
-    ? `routing.subdomains needs a public project, and ${slug} is protected. Access doesn't cover names two levels deep, so anyone could open them. Put them on a public project of their own.`
-    : null;
-}
 
 /**
  * Check that a project can answer `*.<project>.<domain>` before a deploy with `routing.subdomains`
@@ -55,7 +39,7 @@ export async function inspectProjectSubdomains(
   if (project.preview_client_id) {
     return refuse(
       'subdomains_unavailable',
-      "routing.subdomains doesn't work in a private preview. It needs a public project.",
+      "routing.subdomains doesn't work in a private preview. Publish the app to a project of its own.",
     );
   }
   const hostname = platformProjectSubdomains(project, readPlatformApplication(env));
@@ -65,9 +49,9 @@ export async function inspectProjectSubdomains(
       `routing.subdomains needs a Void platform with a domain, and this one serves projects on workers.dev. A platform administrator can add a domain: ${DOMAINS_GUIDE}`,
     );
   }
-  let zeroTrust: ProjectZeroTrustRouting | null;
+  let protectedProject: boolean;
   try {
-    zeroTrust = await resolveProjectZeroTrustRouting(db, project.id);
+    protectedProject = (await resolveProjectZeroTrustRouting(db, project.id)) !== null;
   } catch (error) {
     const message = zeroTrustNotReadyMessage(error);
     if (!message) {
@@ -75,13 +59,13 @@ export async function inspectProjectSubdomains(
     }
     return refuse('zero_trust_not_ready', message);
   }
-  const protectedMessage = protectedSubdomainsMessage(
-    { subdomains: true },
-    zeroTrust,
-    project.slug,
-  );
-  if (protectedMessage) {
-    return refuse('subdomains_need_public_project', protectedMessage);
+  const domainLimit = projectCustomDomainLimit(protectedProject);
+  const domains = protectedProject ? (await getDomainsByProjectId(db, project.id)).length : 0;
+  if (domains > domainLimit) {
+    return refuse(
+      'subdomains_unavailable',
+      `A protected project with routing.subdomains can have at most ${domainLimit} custom domains, and ${project.slug} has ${domains}. Remove one first.`,
+    );
   }
   const platformHostname = platformHostnameUnder(env, hostname);
   if (platformHostname) {

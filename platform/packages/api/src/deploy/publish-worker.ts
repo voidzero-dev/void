@@ -32,7 +32,6 @@ import type { DeploymentRunBudget } from '../invocation-budget.ts';
 import { createIsrStore } from '../isr-store.ts';
 import type { DeployLogger } from '../observability/logger.ts';
 import { resolvePlanLimits, workflowScheduleLimitError } from '../plans.ts';
-import { protectedSubdomainsMessage } from '../project-subdomains.ts';
 import { addQueueConsumer, removeQueueConsumer } from '../provisioning/cloudflare-api.ts';
 import {
   deleteContainerApplicationIdempotent,
@@ -68,7 +67,11 @@ import type {
 import { collectWorkerModules } from '../worker-modules.ts';
 import type { WorkerModule } from '../worker-upload.ts';
 import { pinnedWorkflowDeployments } from '../workflow-retention.ts';
-import { resolveProjectZeroTrustRouting } from '../zero-trust/routing.ts';
+import {
+  checkpointProjectSubdomains,
+  releaseProjectSubdomains,
+  switchProjectProtection,
+} from '../zero-trust/project.ts';
 import { clearIsrCache, serializePrerenderHeaders, packIsrValue } from './cache.ts';
 import {
   SUPERSEDED_BUILD_ERROR_MESSAGE,
@@ -183,6 +186,7 @@ export async function publishWorkerDeployment(input: {
     input.cutoverProtected = true;
     input.currentStatus = 'cutover';
   }
+  await checkpointProjectSubdomains(context.env, context.get('db'), projectId, manifest);
 
   input.currentStep = 'queue_setup';
   markPhase('queue_setup');
@@ -522,11 +526,12 @@ export async function publishWorkerDeployment(input: {
     const existingEntry = existingRouting
       ? (JSON.parse(existingRouting) as { suspended?: string })
       : null;
-    const zeroTrust = await resolveProjectZeroTrustRouting(txDb, projectId);
-    const subdomainsMessage = protectedSubdomainsMessage(manifest, zeroTrust, project.slug);
-    if (subdomainsMessage) {
-      throw new Error(subdomainsMessage);
-    }
+    const { zeroTrust, afterRouting } = await switchProjectProtection(
+      context.env,
+      txDb,
+      projectId,
+      manifest,
+    );
     const appCalls = await publishAppCallRouting(context.env, project, manifest);
     const routingJson = buildRoutingJson({
       privatePreview: Boolean(project.preview_client_id),
@@ -548,7 +553,7 @@ export async function publishWorkerDeployment(input: {
       appCalls,
     });
     const cutoverDomains = await getDomainsByProjectId(txDb, projectId);
-    const afterRouting = await reconcileManagedResources(
+    await reconcileManagedResources(
       context.env,
       txDb,
       projectId,
@@ -787,6 +792,7 @@ export async function publishWorkerDeployment(input: {
     workerFiles,
     originalSources,
   );
+  await releaseProjectSubdomains(context.env, context.get('db'), projectId);
   await recheckPublicRequestBestEffort(context.env, context.get('db'), project.id, 'a deploy');
   await finishOrphanSweep();
 }

@@ -21,7 +21,7 @@ import {
   migrationRenames,
   projectMigrations,
 } from '../schema.ts';
-import type { Deployment, DeploymentStatus, Project } from '../types.ts';
+import type { DeployManifest, Deployment, DeploymentStatus, Project } from '../types.ts';
 import type { Db } from './client.ts';
 import { getProject } from './projects.ts';
 
@@ -457,12 +457,20 @@ export async function getRoutedDeployment(
     : getLatestLiveDeployment(db, project.id);
 }
 
+export async function routedDeploymentManifest(
+  db: Db,
+  project: Pick<Project, 'id' | 'active_deployment_id'>,
+): Promise<DeployManifest | null> {
+  const routed = await getRoutedDeployment(db, project);
+  return routed?.manifest ? (JSON.parse(routed.manifest) as DeployManifest) : null;
+}
+
 /**
- * Whether a deployment that `routing.subdomains` applied to can have left its Access exception
+ * Whether a deployment that `routing.subdomains` applied to can have left its names at Access
  * behind: a retained one was live, and an unfinished or the newest one may have failed in cutover.
  * It stays true after a project turns the setting off, until no retained deployment has it.
  */
-export async function mayHaveSubdomainException(db: Db, projectId: string): Promise<boolean> {
+export async function mayHaveSubdomainsAtAccess(db: Db, projectId: string): Promise<boolean> {
   const [row] = await db
     .select({ id: deployments.id })
     .from(deployments)

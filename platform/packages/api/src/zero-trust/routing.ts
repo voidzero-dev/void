@@ -1,7 +1,13 @@
 import type { ProjectZeroTrustRouting } from '@void/edge';
 import { and, eq, gt } from 'drizzle-orm';
 import type { Db, DbOrTx } from '../db.ts';
-import { getDomainsByProjectId, getRoutedDeployment, getUser } from '../db.ts';
+import {
+  getDomainsByProjectId,
+  getProject,
+  getRoutedDeployment,
+  getUser,
+  routedDeploymentManifest,
+} from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { resolvePlanLimits } from '../plans.ts';
 import { computeDispatchLimits } from '../routing-limits.ts';
@@ -70,17 +76,42 @@ function managedProtectedApplication(
     : null;
 }
 
+/** The deployment a route switch is about to serve. Without it, the routed deployment is read. */
+export type NextDeployment = Pick<DeployManifest, 'subdomains'> | null;
+
+/**
+ * The names of `routing.subdomains`, which the project's own application protects. The shared
+ * application's `*.<domain>` covers one level, so without an entry here dispatch refuses them.
+ */
+async function protectedSubdomainHostnames(
+  db: Db,
+  projectId: string,
+  configuration: ZeroTrustConfiguration,
+  next: NextDeployment | undefined,
+): Promise<ReadonlyArray<string>> {
+  const project = await getProject(db, projectId);
+  const deployment =
+    next === undefined && project ? await routedDeploymentManifest(db, project) : next;
+  return project && deployment?.subdomains
+    ? (configuration.wildcardApplication?.destinations ?? []).flatMap((hostname) =>
+        hostname.startsWith('*.') ? [`*.${project.slug}${hostname.slice(1)}`] : [],
+      )
+    : [];
+}
+
 export async function resolveProjectZeroTrustRouting(
   db: DbOrTx,
   projectId: string,
+  next?: NextDeployment,
 ): Promise<ProjectZeroTrustRouting | null> {
-  return readProjectZeroTrustRouting(db, projectId, false);
+  return readProjectZeroTrustRouting(db, projectId, false, next);
 }
 
 async function readProjectZeroTrustRouting(
   db: DbOrTx,
   projectId: string,
   allowReconcilingPublic: boolean,
+  next: NextDeployment | undefined,
 ): Promise<ProjectZeroTrustRouting | null> {
   await lockZeroTrustConfiguration(db, 'shared');
   const [configuration, row] = await Promise.all([
@@ -115,10 +146,13 @@ async function readProjectZeroTrustRouting(
   if (!row.effective_protected) {
     throw new ZeroTrustUnavailableError('Project Zero Trust is still reconciling.');
   }
-  const protectedApplication = managedProtectedApplication(
-    row,
-    (await getDomainsByProjectId(db as Db, projectId)).map((domain) => domain.hostname),
-  );
+  if (!row.protected_application_id) {
+    return routingProtection(configuration, null);
+  }
+  const protectedApplication = managedProtectedApplication(row, [
+    ...(await getDomainsByProjectId(db as Db, projectId)).map((domain) => domain.hostname),
+    ...(await protectedSubdomainHostnames(db, projectId, configuration, next)),
+  ]);
   return routingProtection(configuration, protectedApplication);
 }
 
@@ -136,13 +170,13 @@ const DENY_ALL_ROUTING: ProjectZeroTrustRouting = { teamDomain: '', audiences: [
 export async function resolveProjectZeroTrustRoutingForPublication(
   db: DbOrTx,
   projectId: string,
-  options: Readonly<{ retryable?: boolean }> = {},
+  options: Readonly<{ retryable?: boolean; next?: NextDeployment }> = {},
 ): Promise<ProjectZeroTrustRouting | null> {
   try {
     // A durable bypass makes PUBLIC intent safe even while paginated cleanup
     // is unfinished. Reintroducing a deny marker behind its routing cursor
     // would strand already-completed keys. Deploys retain the stricter gate.
-    return await readProjectZeroTrustRouting(db, projectId, true);
+    return await readProjectZeroTrustRouting(db, projectId, true, options.next);
   } catch (error) {
     if (
       !(error instanceof ZeroTrustUnavailableError) &&

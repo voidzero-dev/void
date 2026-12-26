@@ -14,6 +14,8 @@ import {
   getDomainByHostname,
   getDomainByHostnameOrCfHostnameId,
   deleteDomain,
+  getProject,
+  routedDeploymentManifest,
 } from '../db.ts';
 import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
@@ -35,12 +37,12 @@ import { reconcileProjectZeroTrustDomains } from '../zero-trust/project.ts';
 import {
   getProjectZeroTrustState,
   markProjectCustomDomainsChanged,
-  MAX_ZERO_TRUST_CUSTOM_DOMAINS_PER_PROJECT,
+  projectCustomDomainLimit,
 } from '../zero-trust/state.ts';
 import { projectDeleting, requireProjectRouteCapability } from './project-access.ts';
 
 const ORPHAN_ADOPTION_MIN_AGE_MS = 60_000;
-const DOMAIN_LIMIT_MESSAGE = `Protected projects support at most ${MAX_ZERO_TRUST_CUSTOM_DOMAINS_PER_PROJECT} custom domains.`;
+const DOMAIN_LIMIT_MESSAGE = `Protected projects support at most ${projectCustomDomainLimit(false)} custom domains, and ${projectCustomDomainLimit(true)} with routing.subdomains.`;
 
 // Whitelist of CF status codes the create-hostname route surfaces to the
 // caller. See the catch block on `createCustomHostname` for the full
@@ -100,8 +102,11 @@ async function protectedProjectReachedDomainLimit(db: Db, projectId: string): Pr
   if (!zeroTrust?.desired_protected) {
     return false;
   }
+  const project = await getProject(db, projectId);
+  const routed = project && (await routedDeploymentManifest(db, project));
   return (
-    (await getDomainsByProjectId(db, projectId)).length >= MAX_ZERO_TRUST_CUSTOM_DOMAINS_PER_PROJECT
+    (await getDomainsByProjectId(db, projectId)).length >=
+    projectCustomDomainLimit(routed?.subdomains === true)
   );
 }
 

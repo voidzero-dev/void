@@ -52,10 +52,7 @@ import { deployments, projects } from '../schema.ts';
 import { enqueueSecurityScanInTx } from '../security/enqueue.ts';
 import type { SecurityScanEnqueued } from '../security/enqueue.ts';
 import type { DeployManifest, Deployment, Project } from '../types.ts';
-import {
-  resolveProjectZeroTrustRouting,
-  resolveProjectZeroTrustRoutingForPublication,
-} from '../zero-trust/routing.ts';
+import { openProjectSubdomains, switchProjectProtection } from '../zero-trust/project.ts';
 import {
   PROJECT_DELETING_ERROR_MESSAGE,
   SUPERSEDED_BUILD_ERROR_MESSAGE,
@@ -370,9 +367,13 @@ export async function replayDeploymentCutover(
   // Restoring committed code must not wait for Zero Trust reconciliation. The
   // publication resolver fails closed, as deploy compensation does. Promoting
   // a new deployment keeps the strict readiness gate.
-  const zeroTrust = options.restoreCommitted
-    ? await resolveProjectZeroTrustRoutingForPublication(db, project.id)
-    : await resolveProjectZeroTrustRouting(db, project.id);
+  const { zeroTrust, afterRouting } = await switchProjectProtection(
+    env,
+    db,
+    project.id,
+    manifest,
+    options,
+  );
   const hasAssets = deploymentAssetCount(deployment) > 0;
   const routingJson = isStatic
     ? buildStaticRoutingJson({
@@ -429,7 +430,7 @@ export async function replayDeploymentCutover(
     ? await resolveCutoverProxyToken(env, workerName, project.id)
     : null;
 
-  const afterRouting = await reconcileManagedResources(
+  await reconcileManagedResources(
     env,
     db,
     project.id,
@@ -510,16 +511,10 @@ export async function clearProjectExternalState(
   const resources = await getProjectResources(db, project.id);
   const queueNames = await persistedQueueNames(db, project.id);
 
-  const afterRouting = await reconcileManagedResources(
-    env,
-    db,
-    project.id,
-    null,
-    null,
-    undefined,
-    undefined,
-    { verifyHosts },
-  );
+  await reconcileManagedResources(env, db, project.id, null, null, undefined, undefined, {
+    verifyHosts,
+  });
+  const afterRouting = await openProjectSubdomains(env, db, project.id, null);
   await env.ROUTING.delete(projectRouteKey(project));
   await reconcileProjectDomainRoutes(env, domains, null);
   await afterRouting();

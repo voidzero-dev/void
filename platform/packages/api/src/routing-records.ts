@@ -42,7 +42,7 @@ export type RoutingEntry = Readonly<{
   // List identity encodes the pre-vs-post-asset semantic.
   redirectRules?: ReadonlyArray<RedirectRule>;
   alwaysUseHttps?: boolean;
-  /** Dispatch also serves this route on every `<name>.<slug>.<domain>` while the project is public. */
+  /** Dispatch also serves this route, with its protection, on every `<name>.<slug>.<domain>`. */
   subdomains?: boolean;
   fallbackRules?: ReadonlyArray<RedirectRule>;
   // Per-pathname allowlist of query params that are part of the ISR variant
