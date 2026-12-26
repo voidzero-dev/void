@@ -106,7 +106,7 @@ const dispatchFixture = `
 const appWorker = `
   let renders = 0;
   export default {
-    async fetch(request) {
+    async fetch(request, env, ctx) {
       const url = new URL(request.url);
       const test = url.searchParams.get('test');
       if (test === 'throw') throw new Error('app failed');
@@ -116,8 +116,17 @@ const appWorker = `
       if (test === 'stalled-text') {
         const { readable, writable } = new FixedLengthStream(100);
         const writer = writable.getWriter();
-        writer.write(new TextEncoder().encode('Assets')).catch(() => {});
-        return new Response(readable, { headers: { 'Content-Type': 'text/plain' } });
+        // Slow, not dead: the runtime itself cancels a response that can never finish.
+        const text = new TextEncoder().encode('x'.repeat(50));
+        ctx.waitUntil((async () => {
+          await writer.write(text);
+          await new Promise((resolve) => setTimeout(resolve, 1_000));
+          await writer.write(text);
+          await writer.close();
+        })().catch(() => {}));
+        return new Response(readable, {
+          headers: { 'Content-Type': 'text/plain', 'Content-Length': '100' },
+        });
       }
       if (test === 'app-500') return new Response('Internal Server Error', { status: 500 });
       if (test === 'app-redirect') return new Response(null, { status: 302, headers: { Location: '/login' } });
