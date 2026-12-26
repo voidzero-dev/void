@@ -471,6 +471,7 @@ export async function runFullDeploy(
     {
       bindings,
       alwaysUseHttps: voidConfig.routing?.alwaysUseHttps,
+      subdomains: Boolean(subdomains),
       storage: voidConfig.storage,
       cloudflareSettings: resolveManagedCloudflareSettings(voidConfig, bindings),
       database: typeof voidConfig.database === 'object' ? voidConfig.database : undefined,
@@ -502,9 +503,6 @@ export async function runFullDeploy(
   );
   if (skipMigrations) {
     manifest.migrationMode = 'skip';
-  }
-  if (subdomains) {
-    manifest.subdomains = true;
   }
   const workerDir = join(distDir, workerDirName);
   if (isFrameworkMode) {

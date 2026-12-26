@@ -154,6 +154,7 @@ export async function prepareDeployArtifact(
     const manifest = buildStaticManifest({
       appType: preset.appType,
       alwaysUseHttps: config.routing?.alwaysUseHttps,
+      subdomains: config.routing?.subdomains,
       hashedAssetsPrefix: 'assets',
       notFound: config.routing?.notFound,
       ...rules,
@@ -220,6 +221,7 @@ export async function prepareDeployArtifact(
       bindings,
       cloudflareSettings: resolveManagedCloudflareSettings(config, bindings),
       alwaysUseHttps: config.routing?.alwaysUseHttps,
+      subdomains: config.routing?.subdomains,
       storage: config.storage,
       database: typeof config.database === 'object' ? config.database : undefined,
       vars: config.worker?.vars,
