@@ -11,7 +11,7 @@ import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { appCallDevUrlVariable } from '@void/deploy-core';
-import type { SandboxInstanceType } from '@void/deploy-core';
+import type { AppCallGate, SandboxInstanceType } from '@void/deploy-core';
 import { isClientManifest } from '@void/edge';
 import { basename, dirname, join, relative } from 'pathslash';
 import pc from 'picocolors';
@@ -53,7 +53,7 @@ import { scanMisplacedPageMiddleware } from './pages/scan.ts';
 import { readProjectPaths } from './project-paths.ts';
 import { onProjectChange } from './project/index.ts';
 import { readDeployBuildQueueNames } from './queues/cloudflare-names.ts';
-import { appCallers, appCallTargets } from './router/app-callers.ts';
+import { appCallers, appCallGate, appCallTargets } from './router/app-callers.ts';
 import {
   compileRouteTable,
   compileBrowserClient,
@@ -106,6 +106,8 @@ const LOAD_ID_FILTER =
   /^virtual:void-(routes|client-worker(?::(react|vue|svelte|solid))?|client-browser(?::(react|vue|svelte|solid))?)$/;
 
 type RoutingPluginApi = {
+  /** Which apps the compiled route table lets call this one. */
+  appCallGate(): AppCallGate | undefined;
   finalizeCloudflareAssets(clientDir: string, assetsDir: string, assets: AssetConfig): void;
 };
 
@@ -658,6 +660,15 @@ export function routingPlugin(
     return scan;
   }
 
+  function compiledAppCallGate(): AppCallGate | undefined {
+    return options.appCalls?.callers
+      ? appCallGate(options.appCalls, completedScan().routes, {
+          auth: compileOptions.auth !== null,
+          webSockets: completedScan().websockets,
+        })
+      : undefined;
+  }
+
   function resolveCurrentAssetRoutingPolicy(): AssetRoutingPolicy {
     const { pages, routes, websockets = [], middleware } = completedScan();
     return resolveAssetRoutingPolicy({
@@ -927,7 +938,7 @@ export function routingPlugin(
 
   return {
     name: 'void:routing',
-    api: { finalizeCloudflareAssets },
+    api: { appCallGate: compiledAppCallGate, finalizeCloudflareAssets },
     enforce: 'pre',
     configResolved(config) {
       resolvedConfig = config;

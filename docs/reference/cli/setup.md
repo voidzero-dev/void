@@ -12,13 +12,13 @@ void info
 void info --json
 ```
 
-List each Durable State, WebSocket, and Workflow with its source file, resource name, Worker class, and binding. `void info` works offline. The JSON output also includes each WebSocket’s route.
+List each Durable State, WebSocket, and Workflow with its source file, resource name, Worker class, and binding. `void info` works offline. The JSON output also includes each WebSocket’s route. In an app with [`callers`](../config.md#callers), `Called by` lists every route other apps can call, by app, with its method and file.
 
 Before moving a deployed definition, copy the suggested `name` into its helper so the new file still uses the same resource. See [Durable State](../../guide/durable-state.md#rename-a-file-while-keeping-its-state), [moving a WebSocket route or renaming its parameters](../../guide/websockets.md#move-a-route-while-keeping-its-state), and [Workflow names](../../guide/workflows.md#names-and-bindings).
 
 Resources recorded in `void.lock.json` without a matching definition appear separately. Adopt a suggested name only after identifying the resource you moved. If Void cannot suggest a name, restore its original source and inspect it before moving it again.
 
-`--json` returns `resources` and `recordedResources`. Current entries contain `file`, `definition`, `name`, `nameSource` (`inferred` or `explicit`), `className`, `bindingName`, and an optional `route`. Recorded entries contain `className` and `bindingName`, with `name` and `definition` when a matching name is available.
+`--json` returns `calledBy`, `resources` and `recordedResources`. A `calledBy` entry contains `app`, `method` (`WebSocket` for a WebSocket route), `path` and `file`. Current entries contain `file`, `definition`, `name`, `nameSource` (`inferred` or `explicit`), `className`, `bindingName`, and an optional `route`. Recorded entries contain `className` and `bindingName`, with `name` and `definition` when a matching name is available.
 
 ## `void migrate` {#void-migrate}
 

@@ -172,6 +172,16 @@ export async function runCloudflareDeploy(
     return exit(1);
   }
 
+  if (voidConfig.routing?.subdomains) {
+    log.error(
+      [
+        'deploy: routing.subdomains needs a Void platform with a domain.',
+        'In your own Cloudflare account, create a proxied DNS record for "*.my-app.example.com", order a certificate for it, and add the route "*.my-app.example.com/*" to cloudflare.routes. Then remove routing.subdomains and retry.',
+      ].join('\n'),
+    );
+    return exit(1);
+  }
+
   const appCallsRefusal = frameworkAppCallsRefusal(root, voidConfig);
   if (appCallsRefusal) {
     log.error(appCallsRefusal.message);

@@ -6,6 +6,7 @@ import {
   AI_SEARCH_MANIFEST_VERSION,
   ANALYTICS_AND_MEDIA_MANIFEST_VERSION,
   APP_CALLS_MANIFEST_VERSION,
+  APP_CALL_SOCKETS_MANIFEST_VERSION,
   ARTIFACTS_MANIFEST_VERSION,
   BROWSER_MANIFEST_VERSION,
   DURABLE_OBJECTS_MANIFEST_VERSION,
@@ -599,6 +600,9 @@ export function validateManifestShape(manifest: unknown): string | null {
   if (manifest.alwaysUseHttps !== undefined && typeof manifest.alwaysUseHttps !== 'boolean') {
     return 'invalid manifest shape: alwaysUseHttps must be a boolean';
   }
+  if (manifest.subdomains !== undefined && typeof manifest.subdomains !== 'boolean') {
+    return 'invalid manifest shape: subdomains must be a boolean';
+  }
 
   const redirectRulesError = validateRoutingRules(manifest.redirectRules, 'redirectRules');
   if (redirectRulesError) {
@@ -889,15 +893,24 @@ const APP_CALL_METHODS: ReadonlySet<unknown> = new Set([
   'OPTIONS',
 ]);
 
-/** `apps`, `callers` and `appCallRoutes` (record 0105): names, project slugs and routes. */
+/** `apps`, `callers` and the routes other apps can call (record 0105). */
 function validateAppCalls(
-  manifest: Readonly<{ apps?: unknown; callers?: unknown; appCallRoutes?: unknown }>,
+  manifest: Readonly<{
+    apps?: unknown;
+    callers?: unknown;
+    appCallRoutes?: unknown;
+    appCallSocketRoutes?: unknown;
+  }>,
   version: number,
   boundNames: ReadonlySet<unknown>,
 ): string | null {
-  for (const key of ['apps', 'callers', 'appCallRoutes'] as const) {
-    if (manifest[key] !== undefined && version < APP_CALLS_MANIFEST_VERSION) {
-      return `invalid manifest shape: ${key} requires manifest version ${APP_CALLS_MANIFEST_VERSION} or later`;
+  for (const key of ['apps', 'callers', 'appCallRoutes', 'appCallSocketRoutes'] as const) {
+    const since =
+      key === 'appCallSocketRoutes'
+        ? APP_CALL_SOCKETS_MANIFEST_VERSION
+        : APP_CALLS_MANIFEST_VERSION;
+    if (manifest[key] !== undefined && version < since) {
+      return `invalid manifest shape: ${key} requires manifest version ${since} or later`;
     }
   }
   for (const key of ['apps', 'callers'] as const) {
@@ -931,29 +944,32 @@ function validateAppCalls(
       }
     }
   }
-  const { callers, appCallRoutes } = manifest;
-  if (appCallRoutes === undefined) {
-    return null;
-  }
-  if (!isRecord(callers)) {
-    return 'invalid manifest shape: appCallRoutes requires callers';
-  }
-  if (!Array.isArray(appCallRoutes) || appCallRoutes.length > MAX_APP_CALL_ROUTES) {
-    return `invalid manifest shape: appCallRoutes must be an array of at most ${MAX_APP_CALL_ROUTES} routes`;
-  }
-  for (const route of appCallRoutes) {
-    if (
-      !isRecord(route) ||
-      Object.keys(route).some((field) => !['pattern', 'methods', 'apps'].includes(field)) ||
-      typeof route.pattern !== 'string' ||
-      !route.pattern.startsWith('/') ||
-      (route.methods !== undefined &&
-        (!Array.isArray(route.methods) ||
-          !route.methods.every((method) => APP_CALL_METHODS.has(method)))) ||
-      !Array.isArray(route.apps) ||
-      !route.apps.every((app) => typeof app === 'string' && Object.hasOwn(callers, app))
-    ) {
-      return 'invalid manifest shape: appCallRoutes entries must have a route pattern, HTTP methods, and apps named in callers';
+  const { callers } = manifest;
+  for (const key of ['appCallRoutes', 'appCallSocketRoutes'] as const) {
+    const routes = manifest[key];
+    if (routes === undefined) {
+      continue;
+    }
+    if (!isRecord(callers)) {
+      return `invalid manifest shape: ${key} requires callers`;
+    }
+    if (!Array.isArray(routes) || routes.length > MAX_APP_CALL_ROUTES) {
+      return `invalid manifest shape: ${key} must be an array of at most ${MAX_APP_CALL_ROUTES} routes`;
+    }
+    for (const route of routes) {
+      if (
+        !isRecord(route) ||
+        Object.keys(route).some((field) => !['pattern', 'methods', 'apps'].includes(field)) ||
+        typeof route.pattern !== 'string' ||
+        !route.pattern.startsWith('/') ||
+        (route.methods !== undefined &&
+          (!Array.isArray(route.methods) ||
+            !route.methods.every((method) => APP_CALL_METHODS.has(method)))) ||
+        !Array.isArray(route.apps) ||
+        !route.apps.every((app) => typeof app === 'string' && Object.hasOwn(callers, app))
+      ) {
+        return `invalid manifest shape: ${key} entries must have a route pattern, HTTP methods, and apps named in callers`;
+      }
     }
   }
   return null;

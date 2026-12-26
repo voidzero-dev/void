@@ -584,6 +584,8 @@ const app = new Hono<ApiEnv>()
     context.json({
       acceptsExecutionPlans: true,
       skipMigrations: true,
+      // Dispatch answers `<name>.<project>.<domain>` for a deployment with `routing.subdomains`.
+      subdomains: true,
       d1ReadReplication: true,
       browserRun: true,
       originalSources: true,
@@ -593,6 +595,8 @@ const app = new Hono<ApiEnv>()
       workerSettings: true,
       // Manifest v13.
       rateLimits: true,
+      // Manifest v19.
+      appCallSockets: true,
       // flagship, images, artifacts and workersAi: one field per PLATFORM_FEATURES deployCapability.
       ...deployCapabilities(context.env),
       migrationProtocolVersion: 2,

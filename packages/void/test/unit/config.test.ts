@@ -178,6 +178,23 @@ describe('routing.alwaysUseHttps', () => {
   });
 });
 
+describe('routing.subdomains', () => {
+  it.each([true, false, undefined])('preserves %s', (subdomains) => {
+    expect(validateConfig({ routing: { subdomains } }).routing?.subdomains).toBe(subdomains);
+  });
+  it.each(['true', 1, null, {}])('rejects non-boolean %s', (subdomains) => {
+    expect(() => validateConfig({ routing: { subdomains } })).toThrow(
+      '"routing.subdomains" in void.json must be a boolean.',
+    );
+  });
+  it.each(['node', 'bun', 'deno'])('needs a Void platform, not target %s', (target) => {
+    expect(() => validateConfig({ target, routing: { subdomains: true } })).toThrow(
+      `"routing.subdomains" in void.json needs a Void platform with a domain. It is not available with target: "${target}".`,
+    );
+    expect(() => validateConfig({ target, routing: { subdomains: false } })).not.toThrow();
+  });
+});
+
 describe('routing.typedRoutes', () => {
   it.each([true, false, undefined])('preserves %s', async (typedRoutes) => {
     await setup(JSON.stringify({ routing: { typedRoutes } }));
