@@ -961,7 +961,6 @@ describe('operator tenant mutations', () => {
       apiService: 'void-api',
       counters: env.SANDBOX_CONCURRENCY_COUNTER,
       tailConsumers: [{ service: 'void-tail' }],
-      logDeploymentId: origin.id,
       identity: {
         projectId: project.id,
         deploymentId: origin.id,
@@ -995,6 +994,11 @@ describe('operator tenant mutations', () => {
         .get(controller)
         ?.bindings.find((binding) => binding.name === '__VOID_USER_ID')?.text,
     ).toBe(target.id);
+    // The upload that follows the owner still sends its logs to the project.
+    expect(cf.state.hostScripts.get(controller)?.metadata).toMatchObject({
+      tags: [`void-project:user-${project.slug}`],
+      tail_consumers: [{ service: 'void-tail' }],
+    });
     expect(revoked).toEqual([[`account:${owner.id}`, project.id, origin.id]]);
 
     // Deleting the project before any other deploy removes the controller.
@@ -1042,7 +1046,6 @@ describe('operator tenant mutations', () => {
       apiService: 'void-api',
       counters: env.SANDBOX_CONCURRENCY_COUNTER,
       tailConsumers: [{ service: 'void-tail' }],
-      logDeploymentId: origin.id,
       identity: {
         projectId: project.id,
         deploymentId: origin.id,

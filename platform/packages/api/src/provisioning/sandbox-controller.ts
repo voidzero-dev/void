@@ -5,7 +5,7 @@ import { deleteDispatchScript } from '../cf-api.ts';
 import { platformCloudflareApi } from '../cloudflare-client.ts';
 import { DEFAULT_DISPATCH_NAMESPACE, SANDBOX_CONTROLLER_COMPATIBILITY_DATE } from '../constants.ts';
 import type { Db } from '../db.ts';
-import { projectLogTags, projectTailConsumers } from '../deploy/shared.ts';
+import { projectTailConsumers } from '../deploy/shared.ts';
 import type { ApiEnv } from '../env.ts';
 import { getProjectDeploymentWorkerName } from '../naming.ts';
 import type { SandboxConcurrencyCounter } from '../sandbox-concurrency-counter.ts';
@@ -228,7 +228,6 @@ export async function provisionProjectSandboxController(input: {
     apiService: input.apiService,
     counters: input.counters,
     tailConsumers: input.tailConsumers,
-    logDeploymentId: input.deploymentId,
     identity: {
       projectId: input.projectId,
       deploymentId: controller,
@@ -305,7 +304,6 @@ export async function provisionDeploymentSandboxController(
     apiService: input.apiService,
     counters: input.counters,
     tailConsumers: input.tailConsumers,
-    logDeploymentId: input.deploymentId,
     identity: {
       projectId: input.projectId,
       deploymentId: input.deploymentId,
@@ -467,7 +465,6 @@ export async function prepareSandboxControllerRestore(
       apiService: env.SANDBOX_CONTROL_SERVICE ?? 'void-api',
       counters: env.SANDBOX_CONCURRENCY_COUNTER,
       tailConsumers: projectTailConsumers(env),
-      logDeploymentId: deployment.id,
       identity: {
         projectId,
         deploymentId: controller,
@@ -691,8 +688,6 @@ export async function provisionSandboxController(input: {
   apiService: string;
   counters: SandboxCounterNamespace;
   tailConsumers: SandboxTailConsumers;
-  /** The deployment the controller's logs are filed under: the one it serves live. */
-  logDeploymentId: string;
   identity: SandboxControllerIdentity;
   sandbox: NonNullable<DeployManifest['sandbox']>;
 }): Promise<void> {
@@ -705,10 +700,6 @@ export async function provisionSandboxController(input: {
     identity.deploymentId,
     sandbox.containerName,
   );
-  const logSettings = {
-    tags: projectLogTags(`user-${identity.slug}`, input.logDeploymentId),
-    tail_consumers: input.tailConsumers,
-  };
   let settings = await readSettings(accountId, apiToken, workerName);
   if (settings) {
     assertOwnership(settings, identity.projectId, identity.deploymentId);
@@ -728,7 +719,11 @@ export async function provisionSandboxController(input: {
       main_module: 'index.js',
       compatibility_date: SANDBOX_CONTROLLER_COMPATIBILITY_DATE,
       compatibility_flags: ['nodejs_compat'],
-      ...logSettings,
+      // Only with an upload: changing either on its own also restarts the
+      // running Durable Objects. No deployment tag, since the controller
+      // outlives the deployment that uploaded it.
+      tags: [`void-project:user-${identity.slug}`],
+      tail_consumers: input.tailConsumers,
       bindings: [
         {
           type: 'durable_object_namespace',
@@ -797,13 +792,6 @@ export async function provisionSandboxController(input: {
         'Sandbox controller configuration differs after upload. Retry the deployment.',
       );
     }
-  } else {
-    // These belong to the script, not to a version of its code, so changing
-    // them needs no upload, which would restart the running containers.
-    await cfFetch(`${workerUrl(accountId, workerName)}/script-settings`, apiToken, {
-      method: 'PATCH',
-      body: JSON.stringify(logSettings),
-    });
   }
   await cfFetch(`${workerUrl(accountId, workerName)}/subdomain`, apiToken, {
     method: 'POST',

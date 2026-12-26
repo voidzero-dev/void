@@ -58,7 +58,6 @@ describe('provider request timeouts', () => {
       apiService: 'void-api',
       counters: {} as never,
       tailConsumers: [{ service: 'void-tail' }],
-      logDeploymentId: 'deployment',
       identity: { projectId: 'project', deploymentId: 'deployment', userId: 'user', slug: 'app' },
       sandbox: {
         bindingName: 'SANDBOX',

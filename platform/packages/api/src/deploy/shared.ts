@@ -12,14 +12,6 @@ export function projectTailConsumers(env: Pick<ApiEnv['Bindings'], 'TAIL_SERVICE
 }
 
 /**
- * Script tags that tell the tail Worker whose logs it reads, for Workers whose
- * name doesn't say. `logProject` is `user-<slug>`.
- */
-export function projectLogTags(logProject: string, deploymentId: string): Array<string> {
-  return [`void-project:${logProject}`, `void-deployment:${deploymentId}`];
-}
-
-/**
  * Observability metadata for a project Worker upload. Minimal runtime logs
  * turn Workers Logs off; the tail consumer still records request rows.
  */
