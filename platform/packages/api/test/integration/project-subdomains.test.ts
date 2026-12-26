@@ -14,7 +14,13 @@ import { getDeployment, getProject } from '../../src/db.ts';
 import type { ApiEnv } from '../../src/env.ts';
 import app from '../../src/index.ts';
 import { settleDeploymentForSandboxDrain } from '../../src/routes/deploy.ts';
-import { deployments, domains, projects, projectZeroTrust } from '../../src/schema.ts';
+import {
+  deployments,
+  domains,
+  projects,
+  projectZeroTrust,
+  securityScans,
+} from '../../src/schema.ts';
 import {
   configurePlatformZeroTrust,
   disablePlatformZeroTrust,
@@ -39,6 +45,7 @@ import {
   teardownEnv,
 } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
+import { saveSecurityPolicy, securityBindings } from './security-fixtures.ts';
 
 const OWN = 'previews.example.app';
 const NAMES = '*.previews.example.app';
@@ -1094,6 +1101,58 @@ describe('the names of a protected project', () => {
     await reconcileProjectZeroTrust(fixture.bindings, env.db, fixture.project.id);
 
     expect(fixture.atAccess(NAMES)).toBe('sign-in');
+  });
+
+  it('get no application from a deploy that is still building', async () => {
+    const fixture = await protectedPlatform();
+    const building = await createTestDeployment(env.db, fixture.project.id, 'uploading');
+    await env.db
+      .update(deployments)
+      .set({ manifest: JSON.stringify(fixture.deployBody(true).manifest) })
+      .where(eq(deployments.id, building.id));
+
+    // The build can still fail before cutover, and then nothing would take the names out again.
+    await reconcileProjectZeroTrust(fixture.bindings, env.db, fixture.project.id);
+
+    expect(fixture.atAccess(NAMES)).toBe('none');
+  });
+
+  it('keep their place among the custom domains while a deploy turns them off', async () => {
+    const fixture = await platform();
+    await fixture.deploy(true);
+    await fixture.protect(true);
+    await addDomains(fixture, 99);
+    await dieInCutover(fixture, false);
+
+    const response = await fixture.send('/domains', { hostname: 'hundredth.example.com' });
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({
+      error: 'domain_limit_reached',
+      message: 'Protected projects with routing.subdomains support at most 99 custom domains.',
+    });
+  });
+
+  it("don't change that a protected project's deploys are not scanned", async () => {
+    const { PLATFORM_CAPABILITIES, SECURITY_SCAN_SCHEDULER } = securityBindings(env);
+    const fixture = await platform({
+      worker: true,
+      bindings: { PLATFORM_CAPABILITIES, SECURITY_SCAN_SCHEDULER },
+    });
+    await saveSecurityPolicy(env, { mode: 'public' });
+    await fixture.deploy(true);
+    await fixture.protect(true);
+    await env.db.delete(securityScans);
+
+    const without = await fixture.deploy(false);
+
+    const scans = await env.db
+      .select()
+      .from(securityScans)
+      .where(eq(securityScans.deployment_id, without));
+    expect(scans.map(({ status, status_reason }) => [status, status_reason])).toEqual([
+      ['skipped', 'protected'],
+    ]);
   });
 
   it('say which limit a rollback to them would exceed', async () => {

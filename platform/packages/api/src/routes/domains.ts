@@ -15,7 +15,7 @@ import {
   getDomainByHostnameOrCfHostnameId,
   deleteDomain,
   getProject,
-  routedDeploymentManifest,
+  mayServeSubdomains,
 } from '../db.ts';
 import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
@@ -107,8 +107,7 @@ async function reachedProtectedDomainLimit(db: Db, projectId: string): Promise<n
     return null;
   }
   const project = await getProject(db, projectId);
-  const routed = project && (await routedDeploymentManifest(db, project));
-  const limit = projectCustomDomainLimit(routed?.subdomains === true);
+  const limit = projectCustomDomainLimit(!!project && (await mayServeSubdomains(db, project)));
   return (await getDomainsByProjectId(db, projectId)).length >= limit ? limit : null;
 }
 

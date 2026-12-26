@@ -806,6 +806,9 @@ export async function repairProjectSubdomains(
   projectId: string,
 ): Promise<void> {
   try {
+    if (!(await getProjectZeroTrustState(db, projectId))?.protected_application_name) {
+      return;
+    }
     const project = await getProject(db, projectId);
     if (project && !(await mayServeSubdomains(db, project))) {
       await markUnusedProjectSubdomains(db, projectId, null);

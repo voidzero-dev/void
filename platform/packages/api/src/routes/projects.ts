@@ -1338,9 +1338,9 @@ const app = new Hono<ApiEnv>()
           await requestRotationIfReplacingUntrustedCode(tx, projectId, target.id);
           outgoingDeploymentId = lockedProject.active_deployment_id;
           await setActiveDeployment(tx, projectId, target.id);
-          await markUnusedProjectSubdomains(tx, projectId, manifest);
           // An open public request follows the live deployment (spec §5.5, edge #73).
           await retargetOpenPublicRequest(tx, projectId, target.id);
+          await markUnusedProjectSubdomains(tx, projectId, manifest);
 
           const snapshottedRoutingKeys = new Set<string>();
           const snapshotRoutingKey = async (key: string): Promise<void> => {

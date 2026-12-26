@@ -133,12 +133,13 @@ export async function commitCutoverLive(
     await requestRotationIfReplacingUntrustedCode(tx, projectId, deploymentId);
     await setActiveDeployment(tx, projectId, deploymentId);
     await markDeploymentRetained(tx, deploymentId, true);
-    await markUnusedProjectSubdomains(tx, projectId, input.manifest);
     const scan = await enqueueSecurityScanInTx(tx, input.env, {
       projectId,
       deploymentId,
       trigger: 'deploy',
     });
+    // After the scan is queued: it skips a protected project only while the project is settled.
+    await markUnusedProjectSubdomains(tx, projectId, input.manifest);
     return { scan, outgoingId: lockedProject.active_deployment_id };
   });
 

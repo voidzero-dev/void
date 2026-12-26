@@ -467,7 +467,8 @@ export async function routedDeploymentManifest(
 
 /**
  * Whether a route of the project may serve `routing.subdomains`, now or once a running switch ends:
- * the committed deployment, one in cutover or being undone, or the target of a rollback.
+ * the committed deployment, one in cutover or being undone, or the target of a rollback. A deployment
+ * that is still building doesn't count: when it fails, nothing settles the project afterwards.
  */
 export async function mayServeSubdomains(
   db: Db,
@@ -480,6 +481,8 @@ export async function mayServeSubdomains(
   if (switching?.source === 'rollback-lease' && switching.manifest) {
     const { targetDeploymentId } = JSON.parse(switching.manifest) as { targetDeploymentId: string };
     switching = await getDeployment(db, targetDeploymentId);
+  } else if (switching?.status !== 'cutover' && switching?.status !== 'compensating') {
+    switching = null;
   }
   return [committed, switching].some(
     (deployment) =>
