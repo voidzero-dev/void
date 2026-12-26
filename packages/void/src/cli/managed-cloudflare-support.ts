@@ -21,8 +21,8 @@ import { configuredVectorizeIndexes } from './vectorize-indexes.ts';
  * A key missing from this table is refused, so a new Wrangler key never ships silently.
  * `docs/reference/cloudflare-platform-support.md` renders this table; a test keeps them equal.
  *
- * A key the platform applies also carries its `platform` entry here, so its capability check,
- * its manifest fields and the manifest version it needs can't drift apart.
+ * A key the platform applies also carries its `platform` entry here, so its capability check and
+ * its manifest fields can't drift apart. `manifest-field-versions.ts` has the fields' versions.
  */
 export type ManagedCloudflareKeyStatus =
   | 'supported'
