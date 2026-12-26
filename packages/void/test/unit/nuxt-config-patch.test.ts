@@ -96,6 +96,7 @@ it.each([
   ['the preset in the spelling of the Nitro docs', "nitro: { preset: 'cloudflare_module' }"],
   ['empty Nitro and Vite options', 'nitro: {}, vite: {}'],
   ['Cloudflare options without the dev ones', 'nitro: { cloudflare: { nodeCompat: true } }'],
+  ['bundler options for the server', 'nitro: { rollupConfig: { plugins: [] } }'],
   [
     'empty dev options and lists',
     'nitro: { modules: [], cloudflare: { dev: {} } }, vite: { plugins: [] }',
@@ -153,6 +154,14 @@ it.each([
   ['a static site', config('nitro: { static: true }')],
   ['a root for Nitro', config("nitro: { rootDir: './backend' }")],
   ['another output folder', config("nitro: { output: { dir: './dist' } }")],
+  ['another server entry', config("nitro: { entry: './server.ts' }")],
+  ['a Nitro config to extend', config("nitro: { extends: './base' }")],
+  [
+    'another file name for the server entry',
+    config("nitro: { rollupConfig: { output: { entryFileNames: 'worker.mjs' } } }"),
+  ],
+  ['another input for the bundler', config("nitro: { rollupConfig: { input: './server.ts' } }")],
+  ['bundler options in a variable', config('nitro: { rollupConfig }', 'const rollupConfig = {}\n')],
   ['Nitro options in a variable', config('nitro', 'const nitro = {}\n')],
   ['Cloudflare options in a variable', config('nitro: { cloudflare }', 'const cloudflare = {}\n')],
   ['dev options in a variable', config('nitro: { cloudflare: { dev } }', 'const dev = {}\n')],

@@ -3654,7 +3654,11 @@ jobs:
   ])('%s, with the packages of the Cloudflare adapter', async (_, config) => {
     const root = await mkdtemp(join(tmpdir(), 'void-init-'));
     try {
-      await writeFrameworkApp(root, ASTRO, { config });
+      // These options are for other commands than Astro.
+      await writeFrameworkApp(root, ASTRO, {
+        config,
+        build: 'tool --config a.json --outdir src/gen && astro build',
+      });
       mockSelect.mockResolvedValueOnce('none');
       mockConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
 
@@ -3721,6 +3725,15 @@ jobs:
       },
     ],
     ['a script passes another root to Astro', { build: 'astro check && astro build --root site' }],
+    ['a script passes another output folder to Astro', { build: 'astro build --outDir build' }],
+    [
+      'a script passes that folder on to the one that runs Astro',
+      { build: 'npm run compile -- --out-dir=build', scripts: { compile: 'astro build' } },
+    ],
+    [
+      'a script passes another config after other shell syntax',
+      { build: 'astro build --base "/a&b" 2>&1 \\\n  --config site.config.mjs' },
+    ],
     ['it has no config file', { config: '' }],
     [
       'its adapter is not in the standard form',
@@ -3752,10 +3765,16 @@ jobs:
         ...app.devDependencies,
         void: expect.any(String),
       });
-      expect(mockNote).toHaveBeenCalledWith(
-        expect.stringContaining(ASTRO_CONFIG.trimEnd()),
-        'Manual Astro config step',
-      );
+      for (const text of [
+        ASTRO_CONFIG.trimEnd(),
+        // The setup alone leaves the Worker where the app's own options put it.
+        'Void deploys `dist/server/entry.mjs` and `dist/client`.\nRemove options that move or rename them',
+      ]) {
+        expect(mockNote).toHaveBeenCalledWith(
+          expect.stringContaining(text),
+          'Manual Astro config step',
+        );
+      }
     } finally {
       await rm(root, { recursive: true, force: true });
     }
@@ -3823,6 +3842,9 @@ jobs:
       // A file in `layers` is no layer.
       await mkdir(join(root, 'layers'));
       await writeFile(join(root, 'layers', 'README.md'), '');
+      // Nitro does not load these files.
+      await writeFile(join(root, '.nitrorc.example'), '');
+      await writeFile(join(root, 'nitro.config.ts.bak'), '');
       mockSelect.mockResolvedValueOnce('none');
       mockConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
 
@@ -3930,6 +3952,10 @@ jobs:
       'a script runs the CLI as a module',
       { build: 'node node_modules/nuxt/bin/nuxt.mjs build site' },
     ],
+    [
+      'a script runs the CLI in a list of commands in quotes',
+      { build: 'sh -c "set -e;nuxt build --preset=vercel"' },
+    ],
     ['a script sets another preset for the server', { build: 'SERVER_PRESET=bun nuxt build' }],
     ['a script adds a layer', { build: 'nuxt build --extends=./base' }],
     ['a script adds a layer by the short option', { build: 'nuxt build -ebase' }],
@@ -3961,6 +3987,12 @@ jobs:
         devDependencies: { wrangler: '2.9.0' },
       },
     ],
+    // Nitro merges the options of these files into the ones of the Nuxt config.
+    ['it has a config file for Nitro', { file: 'nitro.config.ts' }],
+    ['it has a config file for Nitro in another format', { file: 'nitro.config.json5' }],
+    ['it has an rc file for Nitro', { file: '.nitrorc' }],
+    // macOS and Windows find a file under a name in another case.
+    ['it has a config file for Nitro in another case', { file: 'Nitro.config.ts' }],
     ['it has no config file', { config: '' }],
     [
       'its compatibility date leaves nuxt dev without the bindings',
@@ -3998,10 +4030,17 @@ jobs:
         ...app.devDependencies,
         void: expect.any(String),
       });
-      expect(mockNote).toHaveBeenCalledWith(
-        expect.stringContaining(NUXT_CONFIG.trimEnd()),
-        'Manual Nuxt config step',
-      );
+      for (const text of [
+        NUXT_CONFIG.trimEnd(),
+        // The setup alone keeps the app's own options, which decide where, from what and whether Nitro
+        // builds the server.
+        'Void deploys `.output/server/index.mjs` and `.output/public`.\nRemove options that make Nitro build them elsewhere, from another entry\nor not at all, such as `output`, `entry`, `rollupConfig.input` or\n`static`, from the config, `nitro.config.*` and `.nitrorc`.',
+      ]) {
+        expect(mockNote).toHaveBeenCalledWith(
+          expect.stringContaining(text),
+          'Manual Nuxt config step',
+        );
+      }
     } finally {
       await rm(root, { recursive: true, force: true });
     }
@@ -4254,6 +4293,9 @@ jobs:
         // A JavaScript config cannot have the line that types the options of the module.
         'The `import type`\nline is for a TypeScript config',
         ANALOG_CONFIG.trimEnd(),
+        // The setup alone keeps the app's own options, which decide where, from what and whether Nitro
+        // builds the server.
+        'Void deploys `dist/analog/server/index.mjs` and `dist/analog/public`.\nRemove options that make Nitro build them elsewhere, from another entry\nor not at all, such as `output`, `entry`, `rollupConfig.input` or\n`static`, from the config, `nitro.config.*` and `.nitrorc`.',
       ]) {
         expect(mockNote).toHaveBeenCalledWith(
           expect.stringContaining(text),

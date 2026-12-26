@@ -1,6 +1,7 @@
 import MagicString from 'magic-string';
 import { parseSync } from 'vite';
 import { calls, entries, prepend, usesName } from './astro-config-patch.ts';
+import { keepsServerOutput } from './nuxt-config-patch.ts';
 import { lineIndent, unwrap } from './vite-config-patch.ts';
 import type { Node } from './vite-config-patch.ts';
 
@@ -89,7 +90,6 @@ export function patchAnalogConfig(filePath: string, code: string): string | unde
   const i18nKeys = keysOf(optionKeys?.get('i18n'));
   const nitro = optionKeys?.get('nitro');
   const nitroKeys = keysOf(nitro);
-  const bundlerKeys = keysOf(nitroKeys?.get('rollupConfig'));
   const dev = nitroKeys?.get('cloudflareDev');
   const devKeys = keysOf(dev);
   const preset = nitroKeys?.get('preset')?.value;
@@ -101,13 +101,10 @@ export function patchAnalogConfig(filePath: string, code: string): string | unde
     !optionKeys ||
     !i18nKeys ||
     !nitroKeys ||
-    !bundlerKeys ||
     !devKeys ||
-    // Void deploys `dist/analog/server/index.mjs` of this folder. These keys move the server,
-    // replace or rename its entry, load Nitro options from another config, or build no server.
+    // Void deploys `dist/analog/server/index.mjs` of this folder.
     ['static', 'workspaceRoot'].some((key) => optionKeys.has(key)) ||
-    ['static', 'rootDir', 'output', 'entry', 'extends'].some((key) => nitroKeys.has(key)) ||
-    ['input', 'output'].some((key) => bundlerKeys.has(key)) ||
+    !keepsServerOutput(nitroKeys) ||
     // With one of these keys, Analog runs a worker for each language, in a Node.js server only.
     // Without the workers, visitors can get each other's language.
     (['loader', 'workers'].some((key) => i18nKeys.has(key)) &&
