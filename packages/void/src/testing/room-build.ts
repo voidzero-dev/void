@@ -50,6 +50,7 @@ function compileRoomWorker(app: ApplicationAnalysis): string {
           `import { _prepareEnv as prepareEnv } from ${resolve('#self/env')};`,
         ]
       : ['const prepareEnv = async () => {};']),
+    "import { AsyncLocalStorage } from 'node:async_hooks';",
     "import { WorkerEntrypoint } from 'cloudflare:workers';",
     `import { __getWebSocketRoute, __registerWebSocketRoutes, __separateUser, buildWebSocketInstanceId, createWebSocketDurableObject, forwardWebSocketRequest } from ${resolve('#self/runtime/ws-server')};`,
     `import { getRoom } from ${resolve('void/ws/server')};`,
@@ -61,6 +62,8 @@ function compileRoomWorker(app: ApplicationAnalysis): string {
 const instances = new Map();
 // The test names each connection. The name rides in the attachment, which hibernation keeps.
 const tokenOf = (webSocket) => webSocket.deserializeAttachment()?.__voidTestToken;
+// The name of the connection being opened, for the one socket the room accepts for it.
+const connecting = new AsyncLocalStorage();
 const reviveDates = (_key, value) =>
   value && typeof value === 'object' && typeof value.$date === 'string' ? new Date(value.$date) : value;
 // Stands in for Better Auth: the test names the user and session. The room never sees the
@@ -79,6 +82,11 @@ function instrument(Base, binding) {
     #errors = [];
     constructor(state, env) {
       super(state, env);
+      const accept = state.acceptWebSocket.bind(state);
+      state.acceptWebSocket = (webSocket, tags) => {
+        webSocket.serializeAttachment({ ...webSocket.deserializeAttachment(), __voidTestToken: connecting.getStore() });
+        accept(webSocket, tags);
+      };
       instances.set(state.id.toString(), { binding, id: state.id });
     }
     async fetch(request) {
@@ -90,15 +98,7 @@ function instrument(Base, binding) {
       }
       const forwarded = new Request(request, { headers });
       if (auth) authOf.set(forwarded, JSON.parse(decodeURIComponent(auth), reviveDates));
-      const before = new Set(this.state.getWebSockets().map((webSocket) => webSocket.deserializeAttachment()?.id));
-      const response = await super.fetch(forwarded);
-      for (const webSocket of this.state.getWebSockets()) {
-        const attachment = webSocket.deserializeAttachment();
-        if (attachment && !before.has(attachment.id)) {
-          webSocket.serializeAttachment({ ...attachment, __voidTestToken: token });
-        }
-      }
-      return response;
+      return connecting.run(token, () => super.fetch(forwarded));
     }
     async #track(fn) {
       this.#inFlight++;

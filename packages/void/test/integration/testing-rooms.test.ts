@@ -339,6 +339,18 @@ describe('TestEnv.room()', () => {
     expect((await entry.connect({ caller: { app: 'someone' } })).response?.status).toBe(403);
   });
 
+  it('keeps connections that open at the same time apart', async () => {
+    const entry = t.room('/testing-entry');
+    const computers = await Promise.all(
+      Array.from({ length: 6 }, () => entry.connect({ caller: { app: 'front-door' } })),
+    );
+    await Promise.all(computers.map((computer) => computer.send({ type: 'who' })));
+    for (const computer of computers) {
+      expect(computer.received).toEqual([{ app: 'front-door' }]);
+      await computer.close();
+    }
+  });
+
   it('returns the onBeforeConnect response', async () => {
     const lobby = t.room('/testing/[room]', { params: { room: 'lobby' } });
     const rejected = await lobby.connect({ request: new Request('https://example.com/?banned') });
