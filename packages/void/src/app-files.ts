@@ -87,7 +87,9 @@ export function createAppFileList(options: {
           fingerprinted &&
           cachedByDefault[all.files[path]] &&
           buildFolder !== undefined &&
-          path.startsWith(buildFolder)
+          path.startsWith(buildFolder) &&
+          // A page in the folder would answer for this file if the app didn't know it.
+          !options.owners.some(({ pattern }) => matchSegmentPattern(pattern, path))
         ),
     );
   }
