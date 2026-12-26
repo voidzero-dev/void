@@ -15,7 +15,7 @@ const { savePlatformConnection } = await import('../../src/cli/platform-registry
 
 const NAMES = '*.previews.example.app';
 const CERTIFICATE_WARNING =
-  "This Void platform isn't allowed to check certificates. The project's names open only if a certificate covers *.previews.example.app.";
+  "Cloudflare didn't let this Void platform check certificates. The project's names open only if a certificate covers *.previews.example.app.";
 let root: string;
 let output: string;
 let requests: Array<string>;
@@ -152,7 +152,7 @@ describe('void deploy with routing.subdomains', () => {
     expect(output).not.toContain('certificate');
   });
 
-  it("warns before the build when the platform isn't allowed to check the certificate", async () => {
+  it("warns before the build when the platform couldn't check the certificate", async () => {
     servePlatform({ certificateWarning: CERTIFICATE_WARNING });
     await writeProject({ subdomains: true });
 

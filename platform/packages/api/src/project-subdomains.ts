@@ -43,9 +43,9 @@ export async function subdomainsDomainLimitMessage(
 /**
  * Check that a project can answer `*.<project>.<domain>` before a deploy with `routing.subdomains`
  * changes anything. The certificate is checked only when the live deployment lacks the setting: an
- * administrator orders it, so it is also their permission to turn the setting on. A platform whose
- * token can't read certificates answers with `certificateWarning` instead of refusing, since
- * without a certificate the names don't open: dispatch sends plain HTTP to HTTPS.
+ * administrator orders it, so it is also their permission to turn the setting on. When Cloudflare
+ * doesn't let the platform's token read certificates, the answer has a `certificateWarning` instead
+ * of a refusal: without a certificate the names don't open, and dispatch sends plain HTTP to HTTPS.
  */
 export async function inspectProjectSubdomains(
   env: ApiEnv['Bindings'],
@@ -108,19 +108,12 @@ export async function inspectProjectSubdomains(
     }
   } catch (error) {
     console.error('[subdomains] certificate check failed', { projectId: project.id, error });
-    const status = error instanceof CloudflareApiError ? error.status : undefined;
-    if (status === 403) {
-      return {
-        hostname,
-        certificateWarning: `This Void platform isn't allowed to check certificates. The project's names open only if a certificate covers ${hostname}. A platform administrator can give the runtime token SSL and Certificates: Read on the zone: ${DOMAINS_GUIDE}#project-subdomains.`,
-      };
-    }
-    // Every Worker deploy fails with a token Cloudflare doesn't accept, so this isn't about one permission.
-    return status === 401
-      ? refuse(
-          'certificate_check_failed',
-          `The certificate for ${hostname} could not be checked, because Cloudflare doesn't accept this Void platform's runtime token. A platform administrator has to replace the token.`,
-        )
+    // Cloudflare answers 403 for a missing permission and for an invalid token alike.
+    return error instanceof CloudflareApiError && (error.status === 401 || error.status === 403)
+      ? {
+          hostname,
+          certificateWarning: `Cloudflare didn't let this Void platform check certificates. The project's names open only if a certificate covers ${hostname}. A platform administrator can check that the runtime token is valid and has SSL and Certificates: Read on the zone: ${DOMAINS_GUIDE}#project-subdomains.`,
+        }
       : refuse(
           'certificate_check_failed',
           `The certificate for ${hostname} could not be checked. Try again.`,

@@ -1358,7 +1358,10 @@ describe('registered OAuth applications', () => {
     const cloudflare = globalThis.fetch;
     vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) =>
       new URL(input instanceof Request ? input.url : input).pathname.endsWith('/certificate_packs')
-        ? Response.json({ success: false, errors: [{ code: 10_000 }] }, { status: 403 })
+        ? Response.json(
+            { success: false, errors: [{ code: 9109, message: 'Invalid access token' }] },
+            { status: 403 },
+          )
         : cloudflare(input, init),
     );
     const { headers, flowId } = await approvedHeaders(token.access_token, project.slug, prepared);
