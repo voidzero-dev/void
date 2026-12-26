@@ -54,7 +54,7 @@ import {
   recordRuntimeCredentials,
   stripUntrustedVoidResponseHeaders,
 } from './void-header-boundary.ts';
-import { intentionalNotFoundRequests } from './worker.ts';
+import { intentionalNotFoundRequests, markMissingPath } from './worker.ts';
 // Imported only by a worker entry with `callers`: the native `VoidAppCall` entrypoint, and on
 // `void dev` the check of calls from other dev servers.
 export { serveAppCall } from '../app-call/admit.ts';
@@ -560,6 +560,7 @@ export function createRoutingRuntime(
       if (origin === 'miss' || origin === 'rewritten-miss') {
         // A deploy can add what is missing, so no rule may make this last.
         replaceCachePolicy(c.res.headers, 'no-store');
+        markMissingPath(c.req.raw);
       }
       if (options.managedDispatch && c.req.method === 'GET' && /\/[^/]+\.[^/]+$/.test(c.req.path)) {
         // Only the router's final miss may be replaced by a retained asset in dispatch.
@@ -966,6 +967,7 @@ export function createModuleLoader<T>(load: () => Promise<T>, cache = true): () 
 }
 export {
   createAssetFallback,
+  isMissingPath,
   withMissingPathPages,
   createWorkerFetch,
   filterInternalBindings,

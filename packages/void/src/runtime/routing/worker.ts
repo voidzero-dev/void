@@ -29,6 +29,13 @@ import type { VoidRuntimeEntry } from './void-header-boundary.ts';
 // Native Void routing records intentional 404s before Hono wraps HEAD responses.
 export const intentionalNotFoundRequests: WeakSet<Request> = new WeakSet();
 
+const missingPaths = new WeakSet<Request>();
+/** Records that no route or page answered a request, so its 404 isn't one that the app chose. */
+export const markMissingPath = (request: Request): void => {
+  missingPaths.add(request);
+};
+export const isMissingPath = (request: Request): boolean => missingPaths.has(request);
+
 export type { AssetBinding } from '../env/bindings.ts';
 export type RuntimeEnvironment = Record<string, unknown> & { ASSETS?: AssetBinding };
 export type AssetFallbackOptions = MissingPathPages & {
@@ -111,7 +118,7 @@ export function createAssetFallback(
     if (asset.status !== 404) {
       return asset;
     }
-    if (!requestsMissingPage(request) || answersData(response)) {
+    if (!requestsMissingPage(request, !isMissingPath(request)) || answersData(response)) {
       return response;
     }
     const page = await fetchMissingPathPage(env.ASSETS, request, response, options);
@@ -145,7 +152,10 @@ export function withMissingPathPages(
       !intentionalNotFoundRequests.has(request) &&
       !missingFiles.has(request);
     return (
-      (isMissing && env.ASSETS && requestsMissingPage(request) && !answersData(response)
+      (isMissing &&
+      env.ASSETS &&
+      requestsMissingPage(request, !isMissingPath(request)) &&
+      !answersData(response)
         ? await fetchMissingPathPage(env.ASSETS, request, response, pages)
         : undefined) ?? response
     );

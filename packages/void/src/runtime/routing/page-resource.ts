@@ -27,9 +27,10 @@ export const requestsErrorPage = (request: Request): boolean =>
   !isApiRequest(request) && requestsPage(request);
 
 /**
- * Whether a request that nothing answers gets the app's page for that. Below `/api`, only someone who
- * opens the URL in a browser does.
+ * Whether a request with a 404 gets the app's page for a missing path. When a route answered 404
+ * itself, and below `/api`, only someone who opens the URL in a browser does.
  */
-export const requestsMissingPage = (request: Request): boolean =>
+export const requestsMissingPage = (request: Request, isAnswered: boolean): boolean =>
   requestsPage(request) &&
-  (!isApiRequest(request) || request.headers.get('accept')?.includes('text/html') === true);
+  (!(isAnswered || isApiRequest(request)) ||
+    request.headers.get('accept')?.includes('text/html') === true);

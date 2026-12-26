@@ -496,6 +496,9 @@ const api = {
   'routes/api/hello.ts': `import { defineHandler } from 'void';
 export const GET = defineHandler((c) => c.text('route hello'));
 `,
+  'routes/item/[id].ts': `import { defineHandler } from 'void';
+export const GET = defineHandler((c) => c.text('no item', 404));
+`,
   'vite.config.ts': `import { voidPlugin } from 'void';
 export default { plugins: [voidPlugin()] };
 `,
@@ -512,6 +515,19 @@ const missing = (body: string, status: number): Array<FileRoutingCase> => [
   { path: '/u/john.doe', status, body },
   { path: '/old-script.js', status, body, cache: 'no-store' },
 ];
+const itemRequests: Array<Pick<FileRoutingCase, 'path' | 'init'>> = [
+  { path: '/item/1.js' },
+  { path: '/item/1' },
+  { path: '/item/1', init: { headers: { Accept: '*/*' } } },
+  { path: '/item/1', init: asked('empty') },
+  {
+    path: '/item/1',
+    init: { headers: { 'Sec-Fetch-Dest': 'document', Accept: 'text/html,*/*;q=0.8' } },
+  },
+];
+/** A route that answers 404 itself keeps that answer. */
+const ownNotFound = itemRequests.map((request) => ({ ...request, status: 404, body: 'no item' }));
+
 /** Who gets a plain 404 instead. */
 const refused: Array<FileRoutingCase> = [
   ...['empty', 'image', 'script', 'style'].map((kind) => ({
@@ -595,6 +611,7 @@ describe.each(['cloudflare', 'node'] as const)('a path without a file on %s', (t
       { path: '/api/hello', status: 200, body: 'route hello' },
       { path: '/settings', status: 200, rule: 'page' },
       ...missing('shell', 200),
+      ...ownNotFound,
       ...refused,
     ]);
   });
@@ -622,6 +639,7 @@ describe.each(['cloudflare', 'node'] as const)('a path without a file on %s', (t
     checkCases(servers, [
       { path: '/docs/a/b', status: 404, body: 'closest docs' },
       ...missing('closest root', 404),
+      ...ownNotFound,
       ...refused,
     ]);
   });

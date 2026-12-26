@@ -43,6 +43,8 @@ type NodeTarget = 'node' | 'bun' | 'deno';
 type HonoApp = {
   fetch: (request: Request) => Promise<Response>;
   __voidIsDirectoryDenial?: (request: Request) => boolean;
+  /** Whether no route or page answered a request, so its 404 isn't one that the app chose. */
+  isMissingPath?: (request: Request) => boolean;
   /** Whether a path is in the build's folder, where no page answers a missing file. */
   isBuildFile?: (pathname: string) => boolean;
 };
@@ -105,10 +107,11 @@ function honoMiddleware(
         const rendered =
           response.headers.get('content-type')?.includes('text/html') ||
           response.headers.has('X-VoidPages');
-        if (isFile || !rendered) {
+        if (isFile || (!rendered && app.isMissingPath?.(request))) {
           if (!isFile) {
             // Vite decides from `Accept` who gets an SPA's shell.
-            const asksForPage = requestsMissingPage(request) && !app.isBuildFile?.(url.pathname);
+            const asksForPage =
+              requestsMissingPage(request, false) && !app.isBuildFile?.(url.pathname);
             req.headers.accept = asksForPage ? 'text/html' : 'application/octet-stream';
             if (asksForPage) {
               res.setHeaders(replaceNotFound(response, new Response(), 200).headers);
@@ -332,6 +335,7 @@ export function nodeTargetPlugin(
             __voidFiles: AppFiles;
             __voidServeNode(request: Request, env: { ASSETS: AssetBinding }): Promise<Response>;
             __voidIsDirectoryDenial?: HonoApp['__voidIsDirectoryDenial'];
+            __voidIsMissingPath: HonoApp['isMissingPath'];
           };
           const assets = assetsFor(createNodeAssets(publicUrl, mod.__voidFileList));
           return {
@@ -339,6 +343,7 @@ export function nodeTargetPlugin(
             // Node server and Workers do (record 0103).
             fetch: (request: Request) => mod.__voidServeNode(request, { ASSETS: assets }),
             __voidIsDirectoryDenial: mod.__voidIsDirectoryDenial,
+            isMissingPath: mod.__voidIsMissingPath,
             isBuildFile: mod.__voidFiles.isBuildFile,
           };
         }, isOnDisk),

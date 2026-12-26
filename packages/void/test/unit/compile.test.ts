@@ -1046,7 +1046,7 @@ describe('default-target dev parity', () => {
         fallbackRules,
       },
     );
-    expect(code).toContain('app.notFound(__createSsrFallback(');
+    expect(code).toContain('trackNotFound(__createSsrFallback(');
     expect(code).toContain('nodeTarget: true');
     expect(code).toContain('"source":"/docs/*"');
   });

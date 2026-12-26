@@ -698,7 +698,7 @@ export function compileRouteTable(
   }
   if (options.nodeTarget) {
     lines.push(
-      `export { isDirectoryDenial as __voidIsDirectoryDenial } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
+      `export { isDirectoryDenial as __voidIsDirectoryDenial, isMissingPath as __voidIsMissingPath } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
     );
   }
 
@@ -722,16 +722,13 @@ export function compileRouteTable(
   const trackAssetMisses = options.nodeTarget
     ? options.missingPath !== undefined
     : !managedDispatch || Boolean(pages || ssr);
-  const registerNotFound = (handler: string): void => {
-    const tracked = trackAssetMisses ? `__routingRuntime.trackNotFound(${handler})` : handler;
-    lines.push(`app.notFound(${tracked});`);
+  // Who answers next has to know that nothing here did: a platform can find the file in another
+  // deployment, and Vite can have it in dev.
+  const registerNotFound = (handler?: string): void => {
+    const args = trackAssetMisses ? (handler ?? '') : `${handler ?? 'undefined'}, false`;
+    lines.push(`app.notFound(__routingRuntime.trackNotFound(${args}));`);
   };
-  if (trackAssetMisses) {
-    lines.push('app.notFound(__routingRuntime.trackNotFound());');
-  } else if (managedDispatch) {
-    // Dispatch can then find the file in another deployment. The SPA shell still replaces any 404.
-    lines.push('app.notFound(__routingRuntime.trackNotFound(undefined, false));');
-  }
+  registerNotFound();
   if (
     pages &&
     (scan.pages.pages.length > 0 ||
