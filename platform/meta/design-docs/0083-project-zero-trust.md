@@ -29,7 +29,10 @@ holding its name is Void's own replacement and is adopted:
 
 - one wildcard application for the project domain and workers.dev project
   origins (limited to the installation's ingress prefix);
-- one exact-host bypass per public project;
+- one bypass per public project for its exact host, and for `*.<slug>.<domain>` while the
+  deployment its routes serve has `routing.subdomains`. The shared `*.<domain>` doesn't reach
+  names two levels deep, so without this an account with Default-Deny blocks them, and any other
+  account leaves them open. That is why only a public project may have the setting;
 - one exact application per protected project with custom domains (at most
   100 domains).
 
@@ -143,6 +146,12 @@ API (request URL on configure, `AUTH_REDIRECT_URI`), `PROXY_URL`, or `EMAIL_GATE
 this check. First-domain activation is an API handoff: the operation saves its
 target, prepares bypasses, updates the wildcard and protected routes, and only
 then publishes `PLATFORM_APPLICATION_KEY`.
+
+A route switch to a deployment with `routing.subdomains` adds the wildcard to the bypass before the
+route, and one without it removes the wildcard after (`openProjectSubdomains`). Compensation and
+recovery do the same for the committed deployment. The setting lives in the deployment's manifest:
+reconciliation reads the deployment in cutover, else the committed one. The wildcard may not cover
+the API, dashboard, proxy or email gateway hostname.
 
 ## Operations and retries
 
