@@ -32,7 +32,7 @@ const control = {
   started: async () => ({ ok: true }),
   heartbeat: async () => ({ ok: true }),
   stopped: async () => {},
-  reserveSnapshot: async (snapshotImage, replaces) => {
+  reserveSnapshot: async ({ image: snapshotImage, replaces }) => {
     platform.replaced.push(['reserve', replaces ?? null]);
     // Like the platform, the snapshot being replaced doesn't count.
     const counted = [...platform.snapshots.keys()].filter((id) => id !== replaces).length;
@@ -41,7 +41,7 @@ const control = {
       : { ok: true, reservation: snapshotImage };
   },
   // Like the platform, a repeated commit returns the first one's outcome.
-  commitSnapshot: async (reservation, snapshot, replaces) => {
+  commitSnapshot: async ({ reservation, snapshot, replaces }) => {
     platform.replaced.push(['commit', replaces ?? null]);
     platform.commits.push(snapshot?.id ?? null);
     // Over the storage limit, the platform refuses the snapshot and deletes it.

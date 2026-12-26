@@ -130,13 +130,13 @@ describe('trusted Sandbox lifecycle', () => {
       }),
     );
     expect(f.control.reserve).toHaveBeenCalledOnce();
-    expect(f.control.started).toHaveBeenCalledWith(
-      'namespace-instance',
-      expect.any(String),
-      true,
-      false,
-      'lite',
-    );
+    expect(f.control.started).toHaveBeenCalledWith({
+      instance: 'namespace-instance',
+      generation: expect.any(String),
+      reused: true,
+      internet: false,
+      instanceType: 'lite',
+    });
     expect(f.data.get('__voidSandboxLease')).toMatchObject({ phase: 'running' });
   });
   it('reports the internet access it starts with on every admission call', async () => {
@@ -144,25 +144,25 @@ describe('trusted Sandbox lifecycle', () => {
     await f.controller.configure({ enableInternet: true });
     await f.start();
     await f.controller.alarm();
-    expect(f.control.reserve).toHaveBeenCalledWith(
-      'namespace-instance',
-      expect.any(String),
-      true,
-      'lite',
-    );
-    expect(f.control.started).toHaveBeenCalledWith(
-      'namespace-instance',
-      expect.any(String),
-      true,
-      true,
-      'lite',
-    );
-    expect(f.control.heartbeat).toHaveBeenCalledWith(
-      'namespace-instance',
-      expect.any(String),
-      true,
-      'lite',
-    );
+    expect(f.control.reserve).toHaveBeenCalledWith({
+      instance: 'namespace-instance',
+      generation: expect.any(String),
+      internet: true,
+      instanceType: 'lite',
+    });
+    expect(f.control.started).toHaveBeenCalledWith({
+      instance: 'namespace-instance',
+      generation: expect.any(String),
+      reused: true,
+      internet: true,
+      instanceType: 'lite',
+    });
+    expect(f.control.heartbeat).toHaveBeenCalledWith({
+      instance: 'namespace-instance',
+      generation: expect.any(String),
+      internet: true,
+      instanceType: 'lite',
+    });
     expect(f.container.start).toHaveBeenCalledWith(
       expect.objectContaining({ enableInternet: true }),
     );
@@ -174,29 +174,29 @@ describe('trusted Sandbox lifecycle', () => {
       return { ok: true };
     });
     await f.start();
-    expect(f.control.reserve).toHaveBeenCalledWith(
-      'namespace-instance',
-      expect.any(String),
-      false,
-      'lite',
-    );
+    expect(f.control.reserve).toHaveBeenCalledWith({
+      instance: 'namespace-instance',
+      generation: expect.any(String),
+      internet: false,
+      instanceType: 'lite',
+    });
     expect(f.container.start).toHaveBeenCalledWith(
       expect.objectContaining({ enableInternet: false }),
     );
     await f.controller.alarm();
-    expect(f.control.heartbeat).toHaveBeenCalledWith(
-      'namespace-instance',
-      expect.any(String),
-      false,
-      'lite',
-    );
+    expect(f.control.heartbeat).toHaveBeenCalledWith({
+      instance: 'namespace-instance',
+      generation: expect.any(String),
+      internet: false,
+      instanceType: 'lite',
+    });
   });
   it("reports and starts at the deployment's size in numbers when the app picks none", async () => {
     const f = fixture();
     const instanceType = { vcpu: 1, memoryMib: 8192, diskMb: 10_000 };
     Object.assign(f.env, { __VOID_SANDBOX_INSTANCE: JSON.stringify(instanceType) });
     await f.start();
-    expect(f.control.reserve.mock.calls[0][3]).toEqual(instanceType);
+    expect(f.control.reserve.mock.calls[0][0].instanceType).toEqual(instanceType);
     expect(f.container.start).toHaveBeenCalledWith(
       expect.objectContaining({ instance: instanceType }),
     );
@@ -209,12 +209,12 @@ describe('trusted Sandbox lifecycle', () => {
       return { ok: true };
     });
     await f.start();
-    expect(f.control.reserve.mock.calls[0][3]).toBe('basic');
+    expect(f.control.reserve.mock.calls[0][0].instanceType).toBe('basic');
     expect(f.container.start).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ instance: 'basic' }),
     );
     await f.controller.alarm();
-    expect(f.control.heartbeat.mock.calls[0][3]).toBe('basic');
+    expect(f.control.heartbeat.mock.calls[0][0].instanceType).toBe('basic');
   });
   it('never restarts a container at a size its run was not admitted with', async () => {
     const f = fixture();
@@ -239,7 +239,7 @@ describe('trusted Sandbox lifecycle', () => {
     const resumed = new SandboxController(f.ctx as never, f.env as never);
     await resumed.configure({ instanceType: 'standard-4' });
     await resumed.invoke('exec', [['true']]);
-    expect(f.control.heartbeat.mock.calls[0][3]).toBeUndefined();
+    expect(f.control.heartbeat.mock.calls[0][0].instanceType).toBeUndefined();
   });
   it('tells the app when the platform turns off Sandbox internet access', async () => {
     const f = fixture();
@@ -397,7 +397,10 @@ describe('trusted Sandbox lifecycle', () => {
       admittedAt: expect.any(Number),
     });
     await f.controller.alarm();
-    expect(f.control.stopped).toHaveBeenLastCalledWith('namespace-instance', generation);
+    expect(f.control.stopped).toHaveBeenLastCalledWith({
+      instance: 'namespace-instance',
+      generation,
+    });
     expect(f.data.size).toBe(0);
   });
   it('reconciles interrupted startup before granting another lease', async () => {
@@ -406,7 +409,10 @@ describe('trusted Sandbox lifecycle', () => {
     f.container.running = true;
     await f.start();
     expect(f.container.destroy).toHaveBeenCalledOnce();
-    expect(f.control.stopped).toHaveBeenCalledWith('namespace-instance', 'orphan');
+    expect(f.control.stopped).toHaveBeenCalledWith({
+      instance: 'namespace-instance',
+      generation: 'orphan',
+    });
     expect(f.container.running).toBe(true);
   });
   it('reapplies inactivity settings and retains the running lease after DO restart', async () => {
@@ -453,12 +459,12 @@ describe('trusted Sandbox lifecycle', () => {
     });
     await resumed.invoke('exec', [['true']]);
     // The platform refuses an unreported value while the policy is on.
-    expect(f.control.heartbeat).toHaveBeenCalledWith(
-      'namespace-instance',
-      expect.any(String),
-      undefined,
-      'lite',
-    );
+    expect(f.control.heartbeat).toHaveBeenCalledWith({
+      instance: 'namespace-instance',
+      generation: expect.any(String),
+      internet: undefined,
+      instanceType: 'lite',
+    });
     expect(f.container.start).toHaveBeenLastCalledWith(
       expect.objectContaining({ enableInternet: false }),
     );
