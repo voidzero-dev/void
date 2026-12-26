@@ -10,7 +10,6 @@ import {
 import type { Env } from '../../src/env.ts';
 import app from '../../src/index.ts';
 import {
-  SHARED_CACHE_POLICY_HEADER,
   SHARED_CACHE_POLICY_VERSION,
   isrCacheKey,
   markPagesJsonCachePolicy,
@@ -132,6 +131,9 @@ function packMockEntry(entry: MockIsrEntry): {
   };
 }
 
+/** What `new Response('text')` has. */
+const DEFAULT_TEXT_TYPE = 'text/plain;charset=UTF-8';
+
 function createEnv(options: {
   routing: RoutingEntry;
   assets?: Record<string, MockIsrEntry>;
@@ -156,7 +158,20 @@ function createEnv(options: {
   logWrites: Array<unknown>;
 } {
   const workerFetch = vi.fn<(request: Request, init?: RequestInit) => Promise<Response>>(
-    async () => options.workerFetchImpl?.() ?? options.workerResponse ?? new Response('worker'),
+    async () => {
+      const response = await (options.workerFetchImpl?.() ??
+        options.workerResponse ??
+        new Response('worker'));
+      // A file from Cloudflare's asset layer has its own type. Plain text could be the placeholder.
+      if (
+        options.assetManifest &&
+        !response.headers.has('Content-Length') &&
+        response.headers.get('Content-Type') === DEFAULT_TEXT_TYPE
+      ) {
+        response.headers.set('Content-Type', 'application/octet-stream');
+      }
+      return response;
+    },
   );
   const kvStore = new Map<
     string,
@@ -4304,8 +4319,13 @@ describe('hashed asset caching', () => {
       workerName: 'test-worker',
       projectId: 'proj-1',
       hashedAssetsPrefix: 'assets',
+      assetManifestId: 'deploy-1',
     };
-    const { env, workerFetch } = createEnv({ routing, workerResponse: new Response('asset-body') });
+    const { env, workerFetch } = createEnv({
+      routing,
+      assetManifest: { '/assets/main-abc123.js': 'file-hash' },
+      workerResponse: new Response('asset-body'),
+    });
     const ctx = createCtx();
 
     const url = 'https://test.void.app/assets/main-abc123.js';
@@ -4329,7 +4349,8 @@ describe('hashed asset caching', () => {
   it('does not serve one project cached asset to the next project on the same host', async () => {
     const url = 'https://test.void.app/assets/main-abc123.js';
     const previous = createEnv({
-      routing: { workerName: 'old-worker', projectId: 'proj-old', hashedAssetsPrefix: 'assets' },
+      routing: { workerName: 'old-worker', projectId: 'proj-old', assetManifestId: 'old' },
+      assetManifest: { '/assets/main-abc123.js': 'file-hash' },
       workerResponse: new Response('evil'),
     });
     const previousCtx = createCtx();
@@ -4340,7 +4361,8 @@ describe('hashed asset caching', () => {
     expect(edgeCacheStore.size).toBe(1);
 
     const next = createEnv({
-      routing: { workerName: 'new-worker', projectId: 'proj-new', hashedAssetsPrefix: 'assets' },
+      routing: { workerName: 'new-worker', projectId: 'proj-new', assetManifestId: 'new' },
+      assetManifest: { '/assets/main-abc123.js': 'file-hash' },
       workerResponse: new Response('fresh'),
     });
     const res = await app.fetch(new Request(url), next.env, createCtx());
@@ -4348,7 +4370,7 @@ describe('hashed asset caching', () => {
     expect(next.workerFetch).toHaveBeenCalledOnce();
   });
 
-  it('replaces an unmarked legacy hashed body instead of serving it', async () => {
+  it('never sends what an earlier router cached under the URL', async () => {
     edgeCacheStore.set(
       'https://test.void.app/assets/stale.js?_p=proj-1',
       new Response('user-alice', {
@@ -4360,8 +4382,13 @@ describe('hashed asset caching', () => {
       workerName: 'test-worker',
       projectId: 'proj-1',
       hashedAssetsPrefix: 'assets',
+      assetManifestId: 'deploy-1',
     };
-    const { env, workerFetch } = createEnv({ routing, workerResponse: new Response('fresh') });
+    const { env, workerFetch } = createEnv({
+      routing,
+      assetManifest: { '/assets/stale.js': 'file-hash' },
+      workerResponse: new Response('fresh'),
+    });
     const ctx = createCtx();
 
     const res = await app.fetch(new Request('https://test.void.app/assets/stale.js'), env, ctx);
@@ -4370,12 +4397,12 @@ describe('hashed asset caching', () => {
     expect(workerFetch).toHaveBeenCalledTimes(1);
     expect(res.headers.get('Cache-Control')).toBe('public, max-age=31536000, immutable');
     await waitForBackgroundTasks(ctx);
-
-    const replacement = edgeCacheStore.get('https://test.void.app/assets/stale.js?_p=proj-1');
-    expect(replacement?.headers.get(SHARED_CACHE_POLICY_HEADER)).toBe(
-      String(SHARED_CACHE_POLICY_VERSION),
-    );
-    expect(await replacement?.clone().text()).toBe('fresh');
+    expect(
+      await edgeCacheStore
+        .get('https://test.void.app/__void/file/proj-1/file-hash')
+        ?.clone()
+        .text(),
+    ).toBe('fresh');
   });
 
   it('does not cache non-hashed asset paths without version', async () => {
@@ -4458,8 +4485,13 @@ describe('hashed asset caching', () => {
       workerName: 'test-worker',
       projectId: 'proj-1',
       hashedAssetsPrefix: '_nuxt',
+      assetManifestId: 'deploy-1',
     };
-    const { env, workerFetch } = createEnv({ routing, workerResponse: new Response('nuxt-asset') });
+    const { env, workerFetch } = createEnv({
+      routing,
+      assetManifest: { '/_nuxt/entry.abc123.js': 'file-hash' },
+      workerResponse: new Response('nuxt-asset'),
+    });
     const ctx = createCtx();
 
     const res = await app.fetch(
@@ -4472,18 +4504,20 @@ describe('hashed asset caching', () => {
     expect(workerFetch).toHaveBeenCalledTimes(1);
   });
 
-  it('keys cache on post-rewrite hashed URL when a redirect rule rewrites into the hashed prefix', async () => {
-    // Hashed assets are cached `immutable` for a year. The cache key must
-    // track the post-rewrite (hash-bearing) URL, not the source URL — a
-    // future deploy that maps /logo to a different hash would otherwise
-    // keep serving the stale entry under /logo.
+  it('keeps a fingerprinted file for a year only at its own URL, not where a rule sends it', async () => {
+    // The next deploy can map /logo to another file, and a browser would keep the old one.
     const routing: RoutingEntry = {
       workerName: 'test-worker',
       projectId: 'proj-1',
       hashedAssetsPrefix: 'assets',
+      assetManifestId: 'deploy-1',
       redirectRules: [{ source: '/logo', destination: '/assets/logo-abc123.png', status: 200 }],
     };
-    const { env, workerFetch } = createEnv({ routing, workerResponse: new Response('asset-body') });
+    const { env, workerFetch } = createEnv({
+      routing,
+      assetManifest: { '/assets/logo-abc123.png': 'file-hash' },
+      workerResponse: new Response('asset-body'),
+    });
     const ctx = createCtx();
 
     const res = await app.fetch(new Request('https://test.void.app/logo'), env, ctx);
@@ -4492,8 +4526,10 @@ describe('hashed asset caching', () => {
 
     await waitForBackgroundTasks(ctx);
 
-    expect(edgeCacheStore.has('https://test.void.app/assets/logo-abc123.png?_p=proj-1')).toBe(true);
-    expect(edgeCacheStore.has('https://test.void.app/logo?_p=proj-1')).toBe(false);
+    expect(res.headers.get('Cache-Control')).toBe('public, max-age=0, must-revalidate');
+    expect([...edgeCacheStore.keys()]).toEqual([
+      'https://test.void.app/__void/file/proj-1/file-hash',
+    ]);
   });
 
   it('normalizes query strings for cache key', async () => {
@@ -4501,8 +4537,13 @@ describe('hashed asset caching', () => {
       workerName: 'test-worker',
       projectId: 'proj-1',
       hashedAssetsPrefix: 'assets',
+      assetManifestId: 'deploy-1',
     };
-    const { env, workerFetch } = createEnv({ routing, workerResponse: new Response('asset-body') });
+    const { env, workerFetch } = createEnv({
+      routing,
+      assetManifest: { '/assets/main-abc.js': 'file-hash' },
+      workerResponse: new Response('asset-body'),
+    });
     const ctx = createCtx();
 
     // First request with query string — cache miss, hits worker
@@ -4636,7 +4677,13 @@ describe('hashed asset caching', () => {
     });
     const ctx = createCtx();
 
-    const res = await app.fetch(new Request('https://test.void.app/assets/main-abc.js'), env, ctx);
+    const res = await app.fetch(
+      new Request('https://test.void.app/assets/main-abc.js', {
+        headers: { 'Sec-Fetch-Dest': 'script' },
+      }),
+      env,
+      ctx,
+    );
     expect(res.status).toBe(429);
     expect(await res.json()).toMatchObject({
       code: 'usage_limit',
@@ -4673,9 +4720,14 @@ describe('header rules', () => {
       workerName: 'test-worker',
       projectId: 'proj-1',
       hashedAssetsPrefix: 'assets',
+      assetManifestId: 'deploy-1',
       headerRules: [{ pattern: '/*', headers: [['X-Custom', 'from-rules']] }],
     };
-    const { env } = createEnv({ routing, workerResponse: new Response('asset-body') });
+    const { env } = createEnv({
+      routing,
+      assetManifest: { '/assets/main-abc.js': 'file-hash' },
+      workerResponse: new Response('asset-body'),
+    });
     const ctx = createCtx();
 
     // First request — cache miss, goes through the hashed asset path
@@ -4709,6 +4761,7 @@ describe('header rules', () => {
       workerName: 'test-worker',
       projectId: 'proj-1',
       hashedAssetsPrefix: 'assets',
+      assetManifestId: 'deploy-1',
       headerRules: [
         {
           pattern: '/assets/*',
@@ -4721,6 +4774,7 @@ describe('header rules', () => {
     };
     const { env, workerFetch } = createEnv({
       routing,
+      assetManifest: { '/assets/worker-D2vJiay4.js': 'file-hash' },
       workerResponse: new Response('worker-bytes'),
     });
     const ctx = createCtx();
@@ -4741,15 +4795,13 @@ describe('header rules', () => {
     expect(hit.headers.get('Cross-Origin-Resource-Policy')).toBe('same-origin');
   });
 
-  it('keeps platform immutable Cache-Control on hashed assets when a rule overrides it', async () => {
-    // A broad `/* -> Cache-Control: no-store` rule must NOT disable immutable
-    // caching for content-addressed URLs. On the hashed-asset path tenant rules
-    // are additive only — the platform-managed Cache-Control is restored after
-    // the rules run, while other (non-managed) headers still apply.
+  it('keeps the year-long cache of a deployment from before header rules decided about it', async () => {
+    // Rules now decide about these files too, once the app is deployed again.
     const routing: RoutingEntry = {
       workerName: 'test-worker',
       projectId: 'proj-1',
       hashedAssetsPrefix: 'assets',
+      assetManifestId: 'deploy-1',
       headerRules: [
         {
           pattern: '/*',
@@ -4760,7 +4812,11 @@ describe('header rules', () => {
         },
       ],
     };
-    const { env } = createEnv({ routing, workerResponse: new Response('asset-body') });
+    const { env } = createEnv({
+      routing,
+      assetManifest: { '/assets/main-abc.js': 'file-hash' },
+      workerResponse: new Response('asset-body'),
+    });
     const ctx = createCtx();
     const url = 'https://test.void.app/assets/main-abc.js';
 
@@ -4788,11 +4844,15 @@ describe('header rules', () => {
       workerName: 'test-worker',
       projectId: 'proj-1',
       hashedAssetsPrefix: 'assets',
+      assetManifestId: 'deploy-1',
       headerRules: [{ pattern: '/*', headers: [['Content-Length', '0']] }],
     };
     const { env } = createEnv({
       routing,
-      workerResponse: new Response('asset-body', { headers: { 'Content-Length': '10' } }),
+      assetManifest: { '/assets/main-abc.js': 'file-hash' },
+      workerResponse: new Response('asset-body', {
+        headers: { 'Content-Length': '10', 'Content-Type': 'text/javascript' },
+      }),
     });
     const ctx = createCtx();
     const url = 'https://test.void.app/assets/main-abc.js';
@@ -4814,6 +4874,7 @@ describe('header rules', () => {
       workerName: 'test-worker',
       projectId: 'proj-1',
       hashedAssetsPrefix: 'assets',
+      assetManifestId: 'deploy-1',
       headerRules: [
         {
           pattern: '/*',
@@ -4827,6 +4888,7 @@ describe('header rules', () => {
     };
     const { env } = createEnv({
       routing,
+      assetManifest: { '/assets/main-abc.js': 'file-hash' },
       // Origin serves real, uncompressed JS — no Content-Encoding.
       workerResponse: new Response('asset-body', {
         headers: { 'Content-Type': 'text/javascript; charset=utf-8' },
@@ -6252,8 +6314,13 @@ describe('static asset caching', () => {
       workerName: 'test-worker',
       projectId: 'proj-1',
       version: 'deploy-1',
+      assetManifestId: 'deploy-1',
     };
-    const { env, workerFetch } = createEnv({ routing, workerResponse: new Response('favicon') });
+    const { env, workerFetch } = createEnv({
+      routing,
+      assetManifest: { '/favicon.ico': 'file-hash' },
+      workerResponse: new Response('favicon'),
+    });
     const ctx = createCtx();
 
     // First request — cache miss, hits worker
@@ -6265,10 +6332,10 @@ describe('static asset caching', () => {
 
     // Wait for background cache.put
     await waitForBackgroundTasks(ctx);
-    const cached = edgeCacheStore.get('https://test.void.app/favicon.ico?_v=deploy-1');
-    expect(cached?.headers.get('Cache-Control')).toBe(
-      'public, s-maxage=31536000, max-age=0, must-revalidate',
-    );
+    // By its hash, so the next deploy finds it there too.
+    expect([...edgeCacheStore.keys()]).toEqual([
+      'https://test.void.app/__void/file/proj-1/file-hash',
+    ]);
 
     // Second request — cache hit, worker NOT invoked
     const ctx2 = createCtx();
@@ -6292,7 +6359,7 @@ describe('static asset caching', () => {
       };
       const assetManifest = { [path]: 'private-hash' };
       const url = `https://test.void.app${path}`;
-      const cacheKey = `${url}?${path.startsWith('/assets/') ? '_p=proj-1' : '_v=deploy-1'}`;
+      const cacheKey = 'https://test.void.app/__void/file/proj-1/private-hash';
 
       it.each(
         [true, ['/*'], ['/**'], ['/reports/*', '/assets/*'], ['/*.txt'], [path]].map(
@@ -6438,7 +6505,7 @@ describe('static asset caching', () => {
     expect(edgeCacheStore.has('https://test.void.app/profile.json?_v=deploy-1')).toBe(false);
   });
 
-  it('replaces an unmarked legacy static body instead of serving it', async () => {
+  it('never caches what the app answers because its URL looks like a file', async () => {
     const cacheKey = 'https://test.void.app/profile.json?_v=deploy-1';
     edgeCacheStore.set(
       cacheKey,
@@ -6450,7 +6517,7 @@ describe('static asset caching', () => {
     );
     const { env, workerFetch } = createEnv({
       routing: { workerName: 'test-worker', projectId: 'proj-1', version: 'deploy-1' },
-      workerResponse: new Response('user-bob'),
+      workerFetchImpl: async () => new Response('user-bob'),
     });
     const ctx = createCtx();
 
@@ -6459,21 +6526,14 @@ describe('static asset caching', () => {
     expect(workerFetch).toHaveBeenCalledOnce();
     await waitForBackgroundTasks(ctx);
 
-    const replacement = edgeCacheStore.get(cacheKey);
-    expect(replacement).toBeDefined();
-    expect(replacement!.headers.get(SHARED_CACHE_POLICY_HEADER)).toBe(
-      String(SHARED_CACHE_POLICY_VERSION),
-    );
-    expect(await replacement!.clone().text()).toBe('user-bob');
-
-    const cachedResponse = await app.fetch(
+    const again = await app.fetch(
       new Request('https://test.void.app/profile.json'),
       env,
       createCtx(),
     );
-    expect(await cachedResponse.text()).toBe('user-bob');
-    expect(cachedResponse.headers.get(SHARED_CACHE_POLICY_HEADER)).toBeNull();
-    expect(workerFetch).toHaveBeenCalledOnce();
+    expect(await again.text()).toBe('user-bob');
+    expect(workerFetch).toHaveBeenCalledTimes(2);
+    expect([...edgeCacheStore.keys()]).toEqual([cacheKey]);
   });
 
   it('does not write a 206 (Range) worker response to the static edge cache', async () => {
@@ -6534,11 +6594,9 @@ describe('static asset caching', () => {
     await app.fetch(new Request('https://test.void.app/feed.xml'), env, ctx);
     await waitForBackgroundTasks(ctx);
 
-    const cacheEntry = edgeCacheStore.get('https://test.void.app/feed.xml?_v=deploy-1');
-    expect(cacheEntry).toBeDefined();
-    expect(cacheEntry!.headers.get('Cache-Control')).toBe(
-      'public, s-maxage=31536000, max-age=0, must-revalidate',
-    );
+    expect([...edgeCacheStore.keys()]).toEqual([
+      'https://test.void.app/__void/file/proj-1/feed-hash',
+    ]);
   });
 
   it('invalidates cache on version change', async () => {
@@ -6730,8 +6788,13 @@ describe('static asset caching', () => {
       workerName: 'test-worker',
       projectId: 'proj-1',
       version: 'deploy-1',
+      assetManifestId: 'deploy-1',
     };
-    const { env, workerFetch } = createEnv({ routing, workerResponse: new Response('img') });
+    const { env, workerFetch } = createEnv({
+      routing,
+      assetManifest: { '/logo.png': 'file-hash' },
+      workerResponse: new Response('img'),
+    });
     const ctx = createCtx();
 
     await app.fetch(new Request('https://test.void.app/logo.png?width=100'), env, ctx);
@@ -6739,16 +6802,15 @@ describe('static asset caching', () => {
 
     await waitForBackgroundTasks(ctx);
 
-    // Different query string — should still be cache hit (query normalized to ?_v=deploy-1)
+    // Different query string — should still be cache hit
     const ctx2 = createCtx();
     await app.fetch(new Request('https://test.void.app/logo.png?width=200'), env, ctx2);
     expect(workerFetch).toHaveBeenCalledTimes(1);
   });
 
-  it('keys per-variant when the path has a queryAllowlist (dynamic extensioned route)', async () => {
+  it('asks the app for each request to a route with a file extension, whatever its queryAllowlist', async () => {
     // A worker-rendered image whose body depends on the query (e.g. a badge).
-    // With an allowlist, distinct allowlisted values must NOT collapse into one
-    // static-edge slot — otherwise the first render is served for every query.
+    // It isn't a file, so only the app says how long it lasts.
     const routing: RoutingEntry = {
       workerName: 'test-worker',
       projectId: 'proj-1',
@@ -6767,64 +6829,15 @@ describe('static asset caching', () => {
     expect(workerFetch).toHaveBeenCalledTimes(1);
     await waitForBackgroundTasks(ctx1);
 
-    // Different allowlisted value → distinct key → the worker renders again.
     const ctx2 = createCtx();
     await app.fetch(new Request('https://test.void.app/badge.png?theme=dark'), env, ctx2);
     expect(workerFetch).toHaveBeenCalledTimes(2);
     await waitForBackgroundTasks(ctx2);
 
-    // The first variant is still cached (not clobbered) — re-request light → HIT.
     const ctx3 = createCtx();
     await app.fetch(new Request('https://test.void.app/badge.png?theme=light'), env, ctx3);
-    expect(workerFetch).toHaveBeenCalledTimes(2);
-
-    // Two distinct edge entries, each carrying its allowlisted param + `_v`.
-    const keys = [...edgeCacheStore.keys()];
-    expect(keys.some((k) => k.includes('theme=light') && k.includes('_v=deploy-1'))).toBe(true);
-    expect(keys.some((k) => k.includes('theme=dark') && k.includes('_v=deploy-1'))).toBe(true);
-  });
-
-  it('drops non-allowlisted params from the key (still collapses on those)', async () => {
-    const routing: RoutingEntry = {
-      workerName: 'test-worker',
-      projectId: 'proj-1',
-      version: 'deploy-1',
-      queryAllowlist: { '/badge.png': ['theme'] },
-    };
-    const { env, workerFetch } = createEnv({ routing, workerResponse: new Response('img') });
-
-    const ctx1 = createCtx();
-    await app.fetch(new Request('https://test.void.app/badge.png?theme=light&utm=a'), env, ctx1);
-    expect(workerFetch).toHaveBeenCalledTimes(1);
-    await waitForBackgroundTasks(ctx1);
-
-    // Same allowlisted value, different NON-allowlisted param → same key → HIT.
-    const ctx2 = createCtx();
-    await app.fetch(new Request('https://test.void.app/badge.png?theme=light&utm=b'), env, ctx2);
-    expect(workerFetch).toHaveBeenCalledTimes(1);
-  });
-
-  it('ignores a wildcard allowlist entry so static candidates cannot fan out', async () => {
-    // A broad `*` allowlist stays ISR-only (bounded there by the variant cap). The
-    // uncapped static-candidate cache must NOT honor it — otherwise a cache-buster
-    // `?theme=<random>` would fan out true static assets. Only an exact path opts in.
-    const routing: RoutingEntry = {
-      workerName: 'test-worker',
-      projectId: 'proj-1',
-      version: 'deploy-1',
-      queryAllowlist: { '*': ['theme'] },
-    };
-    const { env, workerFetch } = createEnv({ routing, workerResponse: new Response('img') });
-
-    const ctx1 = createCtx();
-    await app.fetch(new Request('https://test.void.app/logo.png?theme=light'), env, ctx1);
-    expect(workerFetch).toHaveBeenCalledTimes(1);
-    await waitForBackgroundTasks(ctx1);
-
-    // Different value under the `*` allowlist → still one collapsed slot → HIT.
-    const ctx2 = createCtx();
-    await app.fetch(new Request('https://test.void.app/logo.png?theme=dark'), env, ctx2);
-    expect(workerFetch).toHaveBeenCalledTimes(1);
+    expect(workerFetch).toHaveBeenCalledTimes(3);
+    expect(edgeCacheStore.size).toBe(0);
   });
 
   it('skips cache for non-GET requests', async () => {
@@ -6926,7 +6939,7 @@ describe('static deployment caching (KV/R2)', () => {
     expect(res.headers.get('Cache-Control')).toBe('public, max-age=0, must-revalidate');
   });
 
-  it('edge cache entry retains s-maxage for static deployment', async () => {
+  it('caches a page of a static deployment by its hash', async () => {
     const { env } = createStaticDeployEnv({
       routing: {
         workerName: '',
@@ -6942,11 +6955,7 @@ describe('static deployment caching (KV/R2)', () => {
     await app.fetch(new Request('https://test.void.app/'), env, ctx);
     await waitForBackgroundTasks(ctx);
 
-    const cacheEntry = edgeCacheStore.get('https://test.void.app/?_v=deploy-abc');
-    expect(cacheEntry).toBeDefined();
-    expect(cacheEntry!.headers.get('Cache-Control')).toBe(
-      'public, s-maxage=31536000, max-age=0, must-revalidate',
-    );
+    expect([...edgeCacheStore.keys()]).toEqual(['https://test.void.app/__void/file/proj-1/hash1']);
   });
 
   it('hedges a stalled R2 read and serves the retry within the original deadline', async () => {
@@ -6995,7 +7004,7 @@ describe('static deployment caching (KV/R2)', () => {
 
       const response = await responsePromise;
       expect(response.status).toBe(200);
-      expect(response.headers.get('ETag')).toBe('"winner"');
+      expect(response.headers.get('ETag')).toBe('"hash1"');
       expect(await response.text()).toBe('<html>hedged</html>');
       expect(r2Get).toHaveBeenCalledTimes(2);
       expect(r2Get).toHaveBeenNthCalledWith(2, 'assets/proj-1/hash1');
@@ -7154,7 +7163,12 @@ describe('static deployment caching (KV/R2)', () => {
         },
       });
 
-      for (const pathname of [path, path.replace('[', '%5B').replace(']', '%5D')]) {
+      const encoded = path.replace('[', '%5B').replace(']', '%5D');
+      // Cloudflare redirects each spelling to one as well.
+      const other = await app.fetch(new Request(`https://test.void.app${path}`), env, createCtx());
+      expect(other.status).toBe(307);
+      expect(other.headers.get('Location')).toBe(encoded);
+      for (const pathname of [encoded]) {
         // Check both the initial storage response and the cached response.
         for (let attempt = 0; attempt < 2; attempt++) {
           const ctx = createCtx();
@@ -7833,13 +7847,12 @@ describe('request type metering for SSR routes with a file extension', () => {
   it.each<[string, RequestInit]>([
     ['a HEAD request', { method: 'HEAD' }],
     ['a GET with a cookie', { headers: { Cookie: 'a=1' } }],
-  ])('labels a route server error from %s as ssr without reading the manifest', async (_, init) => {
+  ])('labels a route server error from %s as ssr', async (_, init) => {
     const { env, analyticsWrites } = createEnv({
       routing,
       assetManifest,
       workerResponse: new Response('boom', { status: 500 }),
     });
-    const routingGet = vi.spyOn(env.ROUTING, 'get');
 
     const response = await app.fetch(
       new Request('https://my-app.void.app/sponsors.svg', init),
@@ -7848,7 +7861,6 @@ describe('request type metering for SSR routes with a file extension', () => {
     );
 
     expect(response.status).toBe(500);
-    expect(routingGet.mock.calls.some(([key]) => String(key).startsWith('manifest:'))).toBe(false);
     expect(meteredRequestType(analyticsWrites)).toBe('ssr');
   });
 

@@ -90,7 +90,10 @@ type Harness = {
     pages?: Array<{ pattern: string; revalidate: number }>;
     staticDeploymentId?: string;
     assetManifestId?: string;
-    assetConfig?: { not_found_handling?: 'none' | 'single-page-application' | '404-page' };
+    assetConfig?: {
+      not_found_handling?: 'none' | 'single-page-application' | '404-page';
+      run_worker_first?: boolean;
+    };
     hashedAssetsPrefix?: string;
     fallbackRules?: Array<{ source: string; destination: string; status: number }>;
   };
@@ -351,7 +354,7 @@ describe('WfP asset fallback on CF stub', () => {
 
     const res = await app.fetch(new Request('https://my-app.void.app/logo.png'), env, createCtx());
 
-    expect(manifestGet).toHaveBeenCalledTimes(2);
+    expect(manifestGet).toHaveBeenCalledTimes(4);
     expect(staticAssetsGet).not.toHaveBeenCalled();
     expect(res.status).toBe(503);
     expect(res.headers.get('x-void-storage-error')).toBe('static-asset-read');
@@ -381,10 +384,11 @@ describe('WfP asset fallback on CF stub', () => {
       env,
       createCtx(),
     );
-    await vi.advanceTimersByTimeAsync(100);
+    // Once before the app is asked, and once for the stub in its place.
+    await vi.advanceTimersByTimeAsync(200);
     const res = await responsePromise;
 
-    expect(manifestGet).toHaveBeenCalledTimes(2);
+    expect(manifestGet).toHaveBeenCalledTimes(4);
     expect(staticAssetsGet).not.toHaveBeenCalled();
     expect(res.status).toBe(503);
     expect(res.headers.get('x-void-timeout')).toBe('static-asset');
@@ -468,8 +472,10 @@ describe('WfP asset fallback on CF stub', () => {
       routing: {
         workerName: 'user-app',
         projectId: 'proj_1',
+        assetManifestId: 'dep_abc',
         hashedAssetsPrefix: 'assets',
       },
+      servingManifest: { '/assets/app-abc.js': 'hashjs' },
       dispatchTimeoutMs: '100',
       workerResponse: () => new Promise<Response>(() => {}),
     });
@@ -497,6 +503,7 @@ describe('WfP asset fallback on CF stub', () => {
         workerName: 'user-app',
         projectId: 'proj_1',
         assetManifestId: 'dep_abc',
+        assetConfig: { run_worker_first: true },
         hashedAssetsPrefix: 'assets',
       },
       manifestGet,
@@ -531,6 +538,7 @@ describe('WfP asset fallback on CF stub', () => {
         workerName: 'user-app',
         projectId: 'proj_1',
         assetManifestId: 'dep_abc',
+        assetConfig: { run_worker_first: true },
         hashedAssetsPrefix: 'assets',
       },
       manifestGet,
@@ -594,6 +602,7 @@ describe('WfP asset fallback on CF stub', () => {
         workerName: 'user-app',
         projectId: 'proj_1',
         assetManifestId: 'dep_abc',
+        assetConfig: { run_worker_first: true },
       },
       manifestGet,
       dispatchTimeoutMs: '100',
@@ -745,6 +754,7 @@ describe('WfP asset fallback on CF stub', () => {
         workerName: 'user-app',
         projectId: 'proj_1',
         assetManifestId: 'dep_abc',
+        assetConfig: { run_worker_first: true },
       },
       servingManifest: { '/health': 'hashxyz' },
       staticAssets: { 'assets/proj_1/hashxyz': { content: PNG_BYTES, ct: 'image/png' } },
@@ -792,7 +802,7 @@ describe('WfP asset fallback on CF stub', () => {
     expect(await res.text()).toBe('console.log(1)');
   });
 
-  it('repairs a pre-existing immutable poison entry without calling the worker', async () => {
+  it('never sends a stub that an earlier router cached', async () => {
     const request = new Request('https://my-app.void.app/assets/app-abc.js');
     const cacheUrl = `${request.url}?_p=proj_1`;
     edgeCacheStore.set(cacheUrl, cachedStubResponse('public, max-age=31536000, immutable'));
@@ -810,96 +820,14 @@ describe('WfP asset fallback on CF stub', () => {
           ct: 'application/javascript',
         },
       },
-      workerResponse: new Response('should not run'),
+      workerResponse: stubResponse(),
     });
 
     const res = await app.fetch(request, env, createCtx());
 
-    expect(workerFetch).not.toHaveBeenCalled();
+    expect(workerFetch).toHaveBeenCalledOnce();
     expect(res.status).toBe(200);
     expect(await res.text()).toBe('console.log(1)');
-    expect(await edgeCacheStore.get(cacheUrl)?.clone().text()).toBe('console.log(1)');
-  });
-
-  it('repairs a pre-existing versioned static poison entry', async () => {
-    const request = new Request('https://my-app.void.app/logo.png');
-    const cacheUrl = new URL(request.url);
-    cacheUrl.searchParams.set('_v', 'v1');
-    edgeCacheStore.set(
-      cacheUrl.toString(),
-      cachedStubResponse('public, s-maxage=31536000, max-age=0, must-revalidate'),
-    );
-    const { env, workerFetch } = createEnv({
-      routing: {
-        workerName: 'user-app',
-        projectId: 'proj_1',
-        version: 'v1',
-        assetManifestId: 'dep_abc',
-        fallbackRules: [{ source: '/*', destination: '/index.html', status: 200 }],
-      },
-      servingManifest: { '/logo.png': 'hashxyz', '/index.html': 'hashhtml' },
-      staticAssets: {
-        'assets/proj_1/hashxyz': { content: PNG_BYTES, ct: 'image/png' },
-        'assets/proj_1/hashhtml': {
-          content: new TextEncoder().encode('<html>fallback</html>').buffer,
-          ct: 'text/html',
-        },
-      },
-      workerResponse: new Response('should not run'),
-    });
-
-    const res = await app.fetch(request, env, createCtx());
-
-    expect(workerFetch).not.toHaveBeenCalled();
-    expect(res.status).toBe(200);
-    expect(new Uint8Array(await res.arrayBuffer())).toEqual(new Uint8Array(PNG_BYTES));
-    const repaired = edgeCacheStore.get(cacheUrl.toString());
-    expect(repaired?.headers.get('content-type')).toBe('image/png');
-  });
-
-  it('repairs a cached fallback rewrite stub from the mirrored destination', async () => {
-    const request = new Request('https://my-app.void.app/app/route');
-    const cacheUrl = new URL(request.url);
-    cacheUrl.searchParams.set('_v', 'v1');
-    edgeCacheStore.set(
-      cacheUrl.toString(),
-      cachedStubResponse('public, s-maxage=31536000, max-age=0, must-revalidate'),
-    );
-    const { env, workerFetch } = createEnv({
-      routing: {
-        workerName: 'user-app',
-        projectId: 'proj_1',
-        version: 'v1',
-        assetManifestId: 'dep_abc',
-        assetConfig: { not_found_handling: '404-page' },
-        fallbackRules: [{ source: '/*', destination: '/index.html', status: 200 }],
-      },
-      servingManifest: { '/index.html': 'hashhtml', '/404.html': 'hash404' },
-      staticAssets: {
-        'assets/proj_1/hashhtml': {
-          content: new TextEncoder().encode('<html>mirror</html>').buffer,
-          ct: 'text/html',
-        },
-        'assets/proj_1/hash404': {
-          content: new TextEncoder().encode('<html>not found</html>').buffer,
-          ct: 'text/html',
-        },
-      },
-      workerResponse: new Response('should not run'),
-    });
-    const ctx = createCtx();
-
-    const res = await app.fetch(request, env, ctx);
-    await waitForBackgroundTasks(ctx);
-
-    expect(workerFetch).not.toHaveBeenCalled();
-    expect(res.status).toBe(200);
-    expect(res.headers.get('content-type')).toBe('text/html');
-    expect(await res.text()).toBe('<html>mirror</html>');
-    expect(await edgeCacheStore.get(cacheUrl.toString())?.clone().text()).toBe(
-      '<html>mirror</html>',
-    );
-    expect(edgeCacheStore.has('https://my-app.void.app/index.html?_v=v1')).toBe(false);
   });
 
   it('repairs and purges a pre-existing ISR edge poison entry', async () => {
@@ -918,8 +846,9 @@ describe('WfP asset fallback on CF stub', () => {
         revalidate: { '/page': 60 },
         pages: [{ pattern: '/page', revalidate: 60 }],
         assetManifestId: 'dep_abc',
+        assetConfig: { not_found_handling: 'single-page-application' },
       },
-      servingManifest: { '/page': 'hashhtml' },
+      servingManifest: { '/index.html': 'hashhtml' },
       staticAssets: {
         'assets/proj_1/hashhtml': {
           content: new TextEncoder().encode(html).buffer,
@@ -950,8 +879,9 @@ describe('WfP asset fallback on CF stub', () => {
         revalidate: { '/page': 60 },
         pages: [{ pattern: '/page', revalidate: 60 }],
         assetManifestId: 'dep_abc',
+        assetConfig: { not_found_handling: 'single-page-application' },
       },
-      servingManifest: { '/page': 'hashhtml' },
+      servingManifest: { '/index.html': 'hashhtml' },
       staticAssets: {
         'assets/proj_1/hashhtml': {
           content: new TextEncoder().encode(html).buffer,

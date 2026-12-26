@@ -39,13 +39,20 @@ export function hasProtectedPageActionContentType(response: Response): boolean {
   );
 }
 
-/** Decides alone how long an answer is cached. Some caches read a header of their own first. */
+/** Headers besides `Cache-Control` that say how long to keep an answer. Some caches read one first. */
+export const OTHER_CACHE_POLICY_HEADERS: ReadonlyArray<string> = [
+  'CDN-Cache-Control',
+  'Cloudflare-CDN-Cache-Control',
+  'Surrogate-Control',
+  'Expires',
+];
+
+/** Makes `policy` the only one that says how long an answer is kept. */
 export function replaceCachePolicy(headers: Headers, policy: string): void {
   headers.set('Cache-Control', policy);
-  headers.delete('CDN-Cache-Control');
-  headers.delete('Cloudflare-CDN-Cache-Control');
-  headers.delete('Surrogate-Control');
-  headers.delete('Expires');
+  for (const name of OTHER_CACHE_POLICY_HEADERS) {
+    headers.delete(name);
+  }
 }
 
 /** Result-only action replies, including field errors, must stay uncached after header rules. */

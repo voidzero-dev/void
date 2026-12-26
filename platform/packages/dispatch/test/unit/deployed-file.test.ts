@@ -1,0 +1,424 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
+import { resolveAssetFilePolicies } from '../../../api/src/asset-segments/file-policies.ts';
+import app from '../../src/index.ts';
+import {
+  createAssetStore,
+  createAssetStoreEnv,
+  fakeAssetHash,
+  writeShardedDeployment,
+} from '../asset-index-fixture.ts';
+import { createMockExecutionContext, waitForBackgroundTasks } from '../execution-context.ts';
+
+const PROJECT = 'proj-files';
+const YEAR = 'public, max-age=31536000, immutable';
+const ASK_AGAIN = 'public, max-age=0, must-revalidate';
+const SITE = {
+  '/index.html': '<h1>home</h1>',
+  '/404.html': '<h1>missing</h1>',
+  '/about.html': '<h1>about</h1>',
+  '/docs/404.html': '<h1>missing doc</h1>',
+  '/robots.txt': 'robots',
+  '/captions.vtt': 'WEBVTT',
+  '/LICENSE': 'license',
+  '/assets/app-1a2b.js': 'export const app = 1;',
+  '/assets/list.json': '[]',
+  '/assets/hero-7c.riv': 'riv',
+};
+const FINGERPRINTED = new Set(['/assets/app-1a2b.js', '/assets/old-9z.js']);
+const headerRules = [
+  { pattern: '/robots.txt', headers: [['Cache-Control', 'public, max-age=60']] },
+  {
+    pattern: '/assets/*',
+    headers: [
+      ['X-Rule', 'assets'],
+      ['CDN-Cache-Control', 'public, max-age=31536000'],
+      ['Content-Encoding', 'gzip'],
+    ],
+  },
+  { pattern: '/about', headers: [['X-Rule', 'about']] },
+  { pattern: '/assets/*.riv', headers: [['Content-Type', 'application/rive']] },
+] as Array<{ pattern: string; headers: Array<[string, string]> }>;
+
+const edgeCache = new Map<string, Response>();
+let sequence = 0;
+
+beforeEach(() => {
+  edgeCache.clear();
+  vi.stubGlobal('caches', {
+    default: {
+      match: async (key: Request) => edgeCache.get(key.url)?.clone(),
+      put: async (key: Request, response: Response) => {
+        edgeCache.set(key.url, new Response(await response.arrayBuffer(), response));
+      },
+      delete: async (key: Request) => edgeCache.delete(key.url),
+    },
+  });
+  for (const level of ['log', 'warn', 'error'] as const) {
+    vi.spyOn(console, level).mockImplementation(() => {});
+  }
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+/** A deployment as the API stores it for a CLI that says which files are fingerprinted. */
+function deploy(
+  store: ReturnType<typeof createAssetStore>,
+  files: Readonly<Record<string, string>>,
+  rules = headerRules,
+): string {
+  const id = `files-${++sequence}`;
+  const manifest = Object.fromEntries(
+    Object.keys(files).map((path) => [
+      path,
+      { hash: path, size: 1, fingerprinted: FINGERPRINTED.has(path) },
+    ]),
+  );
+  const policies = resolveAssetFilePolicies(manifest, { headerRules: rules });
+  writeShardedDeployment(store, PROJECT, id, files, { shards: 5, policies });
+  return id;
+}
+
+function createApp(
+  routing: Readonly<Record<string, unknown>> = {},
+  answer: () => Response = () => new Response('app'),
+) {
+  const store = createAssetStore();
+  const id = deploy(store, SITE);
+  const worker = vi.fn(answer);
+  const { env, kvReads } = createAssetStoreEnv(
+    store,
+    {
+      projectId: PROJECT,
+      workerName: 'user-app',
+      assetManifestId: id,
+      version: id,
+      type: 'void',
+      ssr: true,
+      hashedAssetsPrefix: 'assets',
+      headerRules,
+      ...routing,
+      assetConfig: {
+        not_found_handling: 'none',
+        // Cloudflare's asset layer never has the bytes here, so they come from storage.
+        run_worker_first: ['/account/*'],
+        ...(routing.assetConfig as object | undefined),
+      },
+    },
+    worker,
+  );
+  const get = async (path: string, init?: RequestInit) => {
+    const ctx = createMockExecutionContext();
+    const response = await app.fetch(new Request(`https://app.void.app${path}`, init), env, ctx);
+    await waitForBackgroundTasks(ctx);
+    return response;
+  };
+  return { env, get, id, kvReads, store, worker };
+}
+
+const asked = (kind: string) => ({ headers: { 'Sec-Fetch-Dest': kind } });
+
+describe('a deployment that stores what its files are sent with', () => {
+  it('sends a file with its stored headers to every visitor', async () => {
+    const { get, worker } = createApp();
+    for (const headers of [{}, { Cookie: 'session=1' }, { Authorization: 'Bearer token' }] as Array<
+      Record<string, string>
+    >) {
+      const script = await get('/assets/app-1a2b.js', { headers });
+      expect(await script.text()).toBe(SITE['/assets/app-1a2b.js']);
+      expect(script.headers.get('Cache-Control')).toBe(YEAR);
+      expect(script.headers.get('X-Rule')).toBe('assets');
+      expect(script.headers.get('Content-Encoding')).toBeNull();
+      expect((await get('/assets/list.json', { headers })).headers.get('Cache-Control')).toBe(
+        ASK_AGAIN,
+      );
+      expect((await get('/robots.txt', { headers })).headers.get('Cache-Control')).toBe(
+        'public, max-age=60',
+      );
+      expect((await get('/about', { headers })).headers.get('X-Rule')).toBe('about');
+    }
+    // Once for each of the four files, to ask Cloudflare's asset layer for its bytes.
+    expect(worker).toHaveBeenCalledTimes(4);
+  });
+
+  it('answers with a 304 for a file that did not change, for every visitor', async () => {
+    const { get } = createApp();
+    for (const [path, cache] of [
+      ['/assets/app-1a2b.js', YEAR],
+      ['/assets/list.json', ASK_AGAIN],
+    ] as const) {
+      const etag = `"${fakeAssetHash(SITE[path])}"`;
+      for (const visitor of [{}, { Cookie: 'session=1' }] as Array<Record<string, string>>) {
+        const again = await get(path, { headers: { ...visitor, 'If-None-Match': etag } });
+        expect([again.status, await again.text()]).toEqual([304, '']);
+        expect(again.headers.get('Cache-Control')).toBe(cache);
+      }
+    }
+  });
+
+  it('gives a rewritten URL no year either in a 304, a part or a HEAD', async () => {
+    const { get } = createApp(
+      {
+        redirectRules: [{ source: '/latest.js', destination: '/assets/app-1a2b.js', status: 200 }],
+      },
+      () =>
+        new Response('exp', {
+          status: 206,
+          headers: { 'Content-Range': 'bytes 0-2/21', 'Content-Length': '3' },
+        }),
+    );
+    const etag = `"${fakeAssetHash(SITE['/assets/app-1a2b.js'])}"`;
+    for (const [init, status] of [
+      [{ headers: { 'If-None-Match': etag } }, 304],
+      [{ headers: { 'If-None-Match': etag, Range: 'bytes=0-2' } }, 304],
+      [{ headers: { Range: 'bytes=0-2' } }, 206],
+      [{ method: 'HEAD' }, 200],
+    ] as Array<[RequestInit, number]>) {
+      const response = await get('/latest.js', init);
+      expect(response.status).toBe(status);
+      expect(response.headers.get('Cache-Control')).toBe(ASK_AGAIN);
+    }
+  });
+
+  it('sends a file when the edge cache fails', async () => {
+    const { get } = createApp();
+    vi.stubGlobal('caches', {
+      default: {
+        match: async () => {
+          throw new Error('cache unavailable');
+        },
+        put: async () => {},
+      },
+    });
+    expect(await (await get('/robots.txt')).text()).toBe('robots');
+  });
+
+  it('goes by the index, also for a deployment that names no folder', async () => {
+    const { get, worker } = createApp(
+      { hashedAssetsPrefix: undefined },
+      () => new Response('page'),
+    );
+    expect((await get('/assets/app-1a2b.js')).headers.get('Cache-Control')).toBe(YEAR);
+    worker.mockClear();
+    // Nothing says that this is the build's folder, so the app answers and keeps its policy.
+    const missing = await get('/assets/gone.js');
+    expect(await missing.text()).toBe('page');
+    expect(missing.headers.get('Cache-Control')).toBeNull();
+    expect(worker).toHaveBeenCalledOnce();
+  });
+
+  it('asks again with the ETag, and refuses other methods', async () => {
+    const { get } = createApp();
+    const etag = `"${fakeAssetHash(SITE['/robots.txt'])}"`;
+    expect((await get('/robots.txt')).headers.get('ETag')).toBe(etag);
+    for (const header of [etag, `W/${etag}`, `"other", ${etag}`]) {
+      const again = await get('/robots.txt', { headers: { 'If-None-Match': header } });
+      expect(again.status).toBe(304);
+      expect(again.headers.get('Cache-Control')).toBe('public, max-age=60');
+    }
+    const head = await get('/robots.txt', { method: 'HEAD' });
+    expect([head.status, await head.text(), head.headers.get('Content-Length')]).toEqual([
+      200,
+      '',
+      '6',
+    ]);
+    expect((await get('/robots.txt', { method: 'POST' })).status).toBe(405);
+  });
+
+  it('leads to the one URL of a page, but sends the file that a rule names', async () => {
+    const { get } = createApp({
+      redirectRules: [
+        { source: '/legal', destination: '/about.html', status: 200 },
+        { source: '/latest.js', destination: '/assets/app-1a2b.js', status: 200 },
+      ],
+    });
+    const redirect = await get('/about.html?a=1');
+    expect([redirect.status, redirect.headers.get('Location')]).toEqual([307, '/about?a=1']);
+    const named = await get('/legal');
+    expect([named.status, await named.text()]).toEqual([200, SITE['/about.html']]);
+    const script = await get('/latest.js');
+    expect(await script.text()).toBe(SITE['/assets/app-1a2b.js']);
+    expect(script.headers.get('Cache-Control')).toBe(ASK_AGAIN);
+    expect(script.headers.get('CDN-Cache-Control')).toBeNull();
+  });
+
+  it('answers a missing build file itself, and no cache may keep that', async () => {
+    const { get, worker } = createApp();
+    for (const path of ['/assets/gone.js', '/assets/gone', '/%61ssets/gone.js']) {
+      for (const init of [
+        asked('document'),
+        { headers: { Cookie: 'session=1' } },
+        { method: 'HEAD' },
+      ]) {
+        const response = await get(path, init);
+        expect(response.status).toBe(404);
+        expect(response.headers.get('Cache-Control')).toBe('no-store');
+        expect(response.headers.get('CDN-Cache-Control')).toBeNull();
+      }
+    }
+    expect(worker).not.toHaveBeenCalled();
+  });
+
+  it('knows the whole name of a nested build folder', async () => {
+    const { get } = createApp({ hashedAssetsPrefix: 'blog/static' });
+    expect(await (await get('/blog/release.v2')).text()).toBe('app');
+    expect((await get('/blog/static/gone.js')).status).toBe(404);
+  });
+
+  it('asks each time whether the deployment has a file', async () => {
+    const { get } = createApp();
+    expect((await get('/assets/app-1a2b.js')).status).toBe(200);
+    // The deploy was undone. Its bytes are still in the edge cache.
+    const undone = createApp({ assetManifestId: 'files-before', version: 'files-before' });
+    writeShardedDeployment(
+      undone.store,
+      PROJECT,
+      'files-before',
+      { '/index.html': 'before' },
+      {
+        shards: 5,
+        policies: resolveAssetFilePolicies(
+          { '/index.html': { hash: 'before', size: 6, fingerprinted: false } },
+          { headerRules: [] },
+        ),
+      },
+    );
+    expect((await undone.get('/assets/app-1a2b.js')).status).toBe(404);
+  });
+
+  it('asks a framework about a missing file, which its own route can have', async () => {
+    const { get, worker } = createApp(
+      { type: 'framework' },
+      () => new Response('from a route', { headers: { 'Cache-Control': 'max-age=30' } }),
+    );
+    const response = await get('/assets/report.json');
+    expect(await response.text()).toBe('from a route');
+    expect(response.headers.get('Cache-Control')).toBe('max-age=30');
+    expect(worker).toHaveBeenCalledOnce();
+  });
+
+  it('sends the type that Cloudflare gives a file, and none for a name without one', async () => {
+    const { get } = createApp();
+    expect((await get('/captions.vtt')).headers.get('Content-Type')).toBe(
+      'text/vtt; charset=utf-8',
+    );
+    expect((await get('/LICENSE')).headers.get('Content-Type')).toBeNull();
+    // A rule can say it, for every visitor.
+    for (const headers of [{}, { Cookie: 'session=1' }] as Array<Record<string, string>>) {
+      const file = await get('/assets/hero-7c.riv', { headers });
+      expect(file.headers.get('Content-Type')).toBe('application/rive');
+    }
+  });
+
+  it('leaves another missing path, and every path the app sees first, to the app', async () => {
+    const { get, worker } = createApp();
+    for (const path of ['/pricing', '/account/me', '/old-script.js', '/api/items']) {
+      expect(await (await get(path)).text()).toBe('app');
+    }
+    expect(worker).toHaveBeenCalledTimes(4);
+  });
+
+  it.each([
+    ['single-page-application', '/settings/profile', 200, '/index.html'],
+    ['404-page', '/settings/profile', 404, '/404.html'],
+    ['404-page', '/docs/v2/intro', 404, '/docs/404.html'],
+  ] as const)('answers with %s for %s', async (handling, path, status, page) => {
+    const { get, worker } = createApp({ assetConfig: { not_found_handling: handling } });
+    for (const init of [asked('document'), asked('iframe'), {}]) {
+      const response = await get(path, init);
+      expect([response.status, await response.text()]).toEqual([status, SITE[page]]);
+      expect(response.headers.get('Cache-Control')).toBe('no-store');
+      expect(response.headers.get('ETag')).toBeNull();
+    }
+    for (const kind of ['script', 'image', 'empty']) {
+      const response = await get(path, asked(kind));
+      expect([response.status, await response.text()]).toEqual([404, 'Not Found']);
+    }
+    // Only for the bytes of the page.
+    expect(worker).toHaveBeenCalledTimes(1);
+  });
+
+  it('sends the fingerprinted files of a recent deployment, and only those', async () => {
+    const { get, id, store, worker } = createApp();
+    const previous = deploy(store, { '/assets/old-9z.js': 'old', '/assets/old.json': 'old' }, [
+      { pattern: '/assets/*', headers: [['X-Rule', 'of the old version']] },
+    ]);
+    const recent = `recent-deployments/${PROJECT}.json`;
+    store.r2.set(recent, JSON.stringify({ deployments: [id, previous] }));
+    for (let visit = 0; visit < 2; visit++) {
+      const script = await get('/assets/old-9z.js');
+      expect([script.status, await script.text()]).toEqual([200, 'old']);
+      expect(script.headers.get('Cache-Control')).toBe(YEAR);
+      // A file keeps the headers it was deployed with.
+      expect(script.headers.get('X-Rule')).toBe('of the old version');
+      // What was found once needs no list.
+      store.r2.delete(recent);
+    }
+    store.r2.set(recent, JSON.stringify({ deployments: [id, previous] }));
+    expect((await get('/assets/old.json')).status).toBe(404);
+    expect(worker).not.toHaveBeenCalled();
+  });
+
+  it('lets the app answer when the list of files cannot be read', async () => {
+    const { env, get } = createApp();
+    const read = env.ROUTING.get.bind(env.ROUTING) as (key: string) => Promise<string | null>;
+    env.ROUTING.get = (async (key: string) => {
+      if (key.startsWith('manifest:')) {
+        throw new Error('KV unavailable');
+      }
+      return read(key);
+    }) as unknown as typeof env.ROUTING.get;
+    expect(await (await get('/pricing')).text()).toBe('app');
+    expect(await (await get('/robots.txt')).text()).toBe('app');
+  });
+
+  it('lets the app answer when reading the list takes too long', async () => {
+    const { env, get } = createApp();
+    const read = env.ROUTING.get.bind(env.ROUTING) as (key: string) => Promise<string | null>;
+    env.ROUTING.get = (async (key: string) =>
+      key.startsWith('manifest:')
+        ? new Promise(() => {})
+        : read(key)) as unknown as typeof env.ROUTING.get;
+    vi.useFakeTimers();
+    try {
+      const answers = [get('/robots.txt'), get('/account/a.txt')];
+      await vi.advanceTimersByTimeAsync(2000);
+      for (const answer of answers) {
+        expect(await (await answer).text()).toBe('app');
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("never takes Cloudflare's stub for a file, also without its length", async () => {
+    const stub = 'Assets have not yet been deployed to this script.\n';
+    const { get } = createApp(
+      {},
+      () =>
+        new Response(new Response(stub).body, {
+          headers: { 'Content-Type': 'text/plain' },
+        }),
+    );
+    for (let visit = 0; visit < 2; visit++) {
+      expect(await (await get('/robots.txt')).text()).toBe('robots');
+    }
+  });
+
+  it("sends part of a file from Cloudflare's asset layer", async () => {
+    const { get } = createApp(
+      {},
+      () =>
+        new Response('rob', {
+          status: 206,
+          headers: { 'Content-Range': 'bytes 0-2/6', 'Content-Length': '3', ETag: '"theirs"' },
+        }),
+    );
+    const part = await get('/robots.txt', { headers: { Range: 'bytes=0-2' } });
+    expect([part.status, await part.text()]).toEqual([206, 'rob']);
+    expect(part.headers.get('Content-Range')).toBe('bytes 0-2/6');
+    expect(part.headers.get('ETag')).toBe(`"${fakeAssetHash('robots')}"`);
+    expect(edgeCache.size).toBe(0);
+  });
+});
