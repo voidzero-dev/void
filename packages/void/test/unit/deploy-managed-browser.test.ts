@@ -205,7 +205,9 @@ it('checks support for several sandbox images before the build, and sends their 
   );
   expect(await pathExists(join(root, 'built'))).toBe(false);
   // An app with one image needs no such platform, and sends what it sent before.
-  expect((await deploy({ instanceType: 'basic' }, true)).sandbox).not.toHaveProperty('images');
+  const one = await deploy({ instanceType: 'basic' }, true);
+  expect(one.sandbox).not.toHaveProperty('images');
+  expect(one.version).toBe(3);
 
   requireCapability.mockReset();
   upload.mockClear();
@@ -214,6 +216,7 @@ it('checks support for several sandbox images before the build, and sends their 
     python: reference('python'),
     browser: reference('browser'),
   });
+  expect(manifest.version).toBe(20);
   expect(validateManifestShape(manifest)).toBeNull();
 
   // Every image without one is named at once.

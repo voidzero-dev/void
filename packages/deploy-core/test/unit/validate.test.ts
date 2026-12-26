@@ -21,8 +21,8 @@ it.each<[unknown, string | null]>([
   ],
   [[sandboxImage], 'sandbox.images must be an object'],
 ])('checks the sandbox images %j', (images, message) => {
-  const error = validateManifestShape({
-    version: 3,
+  const manifest = {
+    version: 20,
     bindings: {},
     sandbox: {
       bindingName: 'SANDBOX',
@@ -31,7 +31,12 @@ it.each<[unknown, string | null]>([
       image: sandboxImage,
       images,
     },
-  });
+  };
+  const error = validateManifestShape(manifest);
+  // A platform that accepts an older version doesn't know the field.
+  expect(validateManifestShape({ ...manifest, version: 19 })).toContain(
+    'sandbox.images requires manifest version 20',
+  );
   if (message === null) {
     expect(error).toBeNull();
   } else {
