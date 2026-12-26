@@ -1,4 +1,3 @@
-import { requestsPage } from '@void/edge';
 import { isApiPath } from './request-type.ts';
 
 const DEFAULT_FONT_STACK =
@@ -89,7 +88,7 @@ function renderDefaultErrorPage(status: number, title: string, maintenance = fal
 
 export function createMaintenanceResponse(request: Request): Response {
   const headers = new Headers({ 'Cache-Control': 'no-store', 'Retry-After': '30' });
-  if (!requestsErrorPage(request)) {
+  if (!shouldServeHtmlErrorPage(request)) {
     return new Response(request.method === 'HEAD' ? null : 'Platform disabled', {
       status: 503,
       headers,
@@ -105,9 +104,26 @@ export function createMaintenanceResponse(request: Request): Response {
   );
 }
 
-/** Whether a request gets an HTML error page. A client of an API never does. */
-export function requestsErrorPage(request: Request): boolean {
-  return !isApiPath(new URL(request.url).pathname) && requestsPage(request);
+export function shouldServeHtmlErrorPage(request: Request): boolean {
+  if (request.method !== 'GET' && request.method !== 'HEAD') {
+    return false;
+  }
+
+  const url = new URL(request.url);
+  if (isApiPath(url.pathname)) {
+    return false;
+  }
+  if (/\/[^/]+\.[^/]+$/.test(url.pathname)) {
+    return false;
+  }
+
+  const destination = request.headers.get('sec-fetch-dest');
+  if (destination && destination !== 'document' && destination !== 'empty') {
+    return false;
+  }
+
+  const accept = request.headers.get('accept');
+  return !accept || accept.includes('text/html') || accept.includes('*/*');
 }
 
 export function createErrorResponse(
@@ -116,7 +132,7 @@ export function createErrorResponse(
   title: string,
   headers?: HeadersInit,
 ): Response {
-  if (!requestsErrorPage(request)) {
+  if (!shouldServeHtmlErrorPage(request)) {
     return new Response(title, { status, headers });
   }
 

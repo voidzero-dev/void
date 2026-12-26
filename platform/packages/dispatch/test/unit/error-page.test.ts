@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vite-plus/test';
-import { createErrorResponse, createMaintenanceResponse } from '../../src/error-page.ts';
+import {
+  createErrorResponse,
+  createMaintenanceResponse,
+  shouldServeHtmlErrorPage,
+} from '../../src/error-page.ts';
 
 describe('dispatch default error pages', () => {
   it('offers a manual retry on an uncached maintenance document', async () => {
@@ -20,13 +24,13 @@ describe('dispatch default error pages', () => {
   });
 
   it.each([
-    ['/api/write', 'GET', 'document'],
-    ['/assets/app.js', 'GET', 'script'],
-    ['/form', 'POST', 'document'],
-    ['/json', 'GET', 'empty'],
-  ])('keeps maintenance responses machine-readable for %s (%s)', async (path, method, kind) => {
+    ['/api/write', 'GET', 'text/html'],
+    ['/assets/app.js', 'GET', '*/*'],
+    ['/form', 'POST', 'text/html'],
+    ['/json', 'GET', 'application/json'],
+  ])('keeps maintenance responses machine-readable for %s (%s)', async (path, method, accept) => {
     const response = createMaintenanceResponse(
-      new Request(`https://example.com${path}`, { method, headers: { 'Sec-Fetch-Dest': kind } }),
+      new Request(`https://example.com${path}`, { method, headers: { Accept: accept } }),
     );
     expect(response.status).toBe(503);
     expect(response.headers.get('Content-Type')).not.toContain('text/html');
@@ -51,11 +55,10 @@ describe('dispatch default error pages', () => {
   });
 
   it('keeps asset requests as plain text', async () => {
-    const request = new Request('https://example.com/missing.css', {
-      headers: { 'Sec-Fetch-Dest': 'style' },
-    });
+    const request = new Request('https://example.com/missing.css');
     const response = createErrorResponse(request, 404, 'Not Found');
 
+    expect(shouldServeHtmlErrorPage(request)).toBe(false);
     expect(response.status).toBe(404);
     expect(response.headers.get('content-type')).not.toContain('text/html');
     await expect(response.text()).resolves.toBe('Not Found');
@@ -65,6 +68,7 @@ describe('dispatch default error pages', () => {
     const request = new Request('https://example.com/api/missing');
     const response = createErrorResponse(request, 500, 'Internal Server Error');
 
+    expect(shouldServeHtmlErrorPage(request)).toBe(false);
     expect(response.status).toBe(500);
     expect(response.headers.get('content-type')).not.toContain('text/html');
     await expect(response.text()).resolves.toBe('Internal Server Error');
