@@ -65,7 +65,7 @@ import { MANAGED_DEPLOY_BUILD_ENV } from './deploy-transport.ts';
 import type { GitDeployMetadata } from './git-metadata.ts';
 import type { CliLogger } from './log-file.ts';
 import { resolveManagedCloudflareSettings } from './managed-cloudflare-support.ts';
-import { noteMiddlewareStarts } from './middleware-note.ts';
+import { noteMiddlewareStarts, warnSkippedMiddleware } from './middleware-note.ts';
 import { createSpinner } from './output.ts';
 import {
   collectAndHashAssets,
@@ -405,35 +405,38 @@ export async function runFullDeploy(
   const s = withDeployEstimate(createSpinner(), progress);
   const onProgress = (msg: string) => s.message(msg);
 
-  const assetConfig = resolveDeployedAssetConfig(
-    join(distDir, workerDirName),
-    !isFrameworkMode && (await client.sendsFilesFirst()),
-    {
-      isSsr,
-      hasPages,
-      hasApiRoutes,
-      hasDocumentRoutes,
-      hasMiddleware,
-      hasWebSockets: routeScanHasDocumentRoutes(webSockets),
-      authEnabled,
-      liveEnabled: liveConfig !== undefined,
-      notFound: voidConfig.routing?.notFound,
-    },
-  );
+  const sendsFilesFirst = !isFrameworkMode && (await client.sendsFilesFirst());
+  const assetConfig = resolveDeployedAssetConfig(join(distDir, workerDirName), sendsFilesFirst, {
+    isSsr,
+    hasPages,
+    hasApiRoutes,
+    hasDocumentRoutes,
+    hasMiddleware,
+    hasWebSockets: routeScanHasDocumentRoutes(webSockets),
+    authEnabled,
+    liveEnabled: liveConfig !== undefined,
+    notFound: voidConfig.routing?.notFound,
+  });
 
   const builtMiddleware = isFrameworkMode
     ? undefined
     : readBuiltMiddleware(join(distDir, workerDirName));
-  const middlewareNote =
-    builtMiddleware &&
-    noteMiddlewareStarts({
+  if (builtMiddleware) {
+    const deployed = {
       middleware: builtMiddleware,
       pages: routeScan.pages,
       config: voidConfig,
       clientDir: outputDir,
-    });
-  if (middlewareNote) {
-    log.info(middlewareNote);
+      runsForStoredPages: sendsFilesFirst,
+    };
+    const note = noteMiddlewareStarts(deployed);
+    if (note) {
+      log.info(note);
+    }
+    const warning = sendsFilesFirst ? undefined : warnSkippedMiddleware(deployed);
+    if (warning) {
+      log.warn(warning);
+    }
   }
 
   // Preflight: hash assets and check which ones changed. The upload reads

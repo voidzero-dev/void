@@ -89,6 +89,8 @@ Void stores the page as your loader and component made it. Headers that middlewa
 
 On a Void platform, a page that no middleware covers is sent without starting your app. One that middleware covers starts it. To keep pages fast, export [`paths`](../server-routing.md#global-middleware) from each middleware file and leave out what it doesn't need. `void deploy` prints how many cached pages and built files your middleware covers.
 
+A Void platform that hasn't been upgraded still sends cached pages without running middleware. `void deploy` warns about it. Ask its administrator to run `void platform upgrade`, or set `revalidate = 0` on pages that need a check.
+
 If middleware replaces the page's body, a Void platform can't store the page, and it renders each time. A direct Cloudflare deployment stores it before middleware changes it.
 
 ## Per-response TTL override

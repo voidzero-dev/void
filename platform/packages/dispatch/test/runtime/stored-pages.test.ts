@@ -49,6 +49,17 @@ describe('stored pages on a platform', () => {
     expect(output).toContain('also run for 8 stored pages, and each one starts the app.');
   });
 
+  it('warns when the platform is too old to run middleware for stored pages', async () => {
+    const { output } = await deployToFakePlatform(fixture.root, {
+      filesFirst: false,
+      skipBuild: true,
+    });
+    const text = stripVTControlCharacters(output).replaceAll(/[\s│]+/g, ' ');
+    // The nine that middleware/ covers, and the one with a check of its own.
+    expect(text).toContain('sends 9 stored pages without running middleware, checks included.');
+    expect(text).not.toContain('each one starts the app');
+  });
+
   it('goes by the middleware in the build when the files change after it', async () => {
     const built = deployed.sent.manifest.pageMiddleware;
     expect(built).toContainEqual(['/gate/**']);

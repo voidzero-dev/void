@@ -577,6 +577,7 @@ export async function buildCloudflareWorker(input: {
       pages: scan.pages,
       config: voidConfig,
       clientDir: join(distDir, 'client'),
+      runsForStoredPages: true,
     });
     if (note) {
       log.info(note);

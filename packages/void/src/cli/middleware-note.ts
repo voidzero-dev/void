@@ -1,4 +1,4 @@
-import { EVERY_PATH, middlewarePathMatcher } from '@void/edge';
+import { anyMiddlewareMatcher, EVERY_PATH, middlewarePathMatcher } from '@void/edge';
 import type { MiddlewarePathList } from '@void/edge';
 import { resolvePageTtl } from '@void/isr/core';
 import { findBuildFolder } from '../app-files.ts';
@@ -6,6 +6,7 @@ import { readFingerprintedFiles } from '../client-asset-manifest.ts';
 import type { VoidConfig } from '../config.ts';
 import { collectPages } from '../isr-config.ts';
 import type { ScanResult } from '../router/scan.ts';
+import { listPageMiddleware } from '../shared/built-middleware.ts';
 import type { BuiltMiddleware } from '../shared/built-middleware.ts';
 
 /** The patterns of the pages that are stored after they render. */
@@ -94,8 +95,10 @@ export function noteMiddlewareStarts(options: {
   pages: ScanResult['pages'];
   config: VoidConfig;
   clientDir: string;
+  /** Not on a platform from before that. See `warnSkippedMiddleware`. */
+  runsForStoredPages: boolean;
 }): string | undefined {
-  const { clientDir, config, middleware, pages } = options;
+  const { clientDir, config, middleware, pages, runsForStoredPages } = options;
   const builtFiles = [...readFingerprintedFiles(clientDir)];
   return describeMiddlewareStarts({
     middleware: middleware.files,
@@ -103,6 +106,22 @@ export function noteMiddlewareStarts(options: {
     buildFolder: findBuildFolder(
       builtFiles.map((path) => ({ path, source: path, fingerprinted: true })),
     ),
-    storedPages: listStoredPages(pages, config),
+    storedPages: runsForStoredPages ? listStoredPages(pages, config) : [],
   });
+}
+
+/** A platform from before stored pages went through the app sends them without its middleware. */
+export function warnSkippedMiddleware(options: {
+  middleware: BuiltMiddleware;
+  pages: ScanResult['pages'];
+  config: VoidConfig;
+}): string | undefined {
+  const covers = anyMiddlewareMatcher(listPageMiddleware(options.middleware));
+  const skipped = listStoredPages(options.pages, options.config).filter((pattern) =>
+    covers(examplePath(pattern)),
+  ).length;
+  return skipped > 0
+    ? `deploy: This Void platform sends ${count(skipped, 'stored page')} without running middleware, checks included. ` +
+        'Ask its administrator to upgrade with `void platform upgrade`, or set `revalidate = 0` on pages that need a check.'
+    : undefined;
 }
