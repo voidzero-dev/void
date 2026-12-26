@@ -147,6 +147,14 @@ function samePolicies(actualValue: unknown, expected: ReadonlyArray<ObjectValue>
   });
 }
 
+/**
+ * Whether visitors sign in: the selected company policies are referenced by ID, while Void's own
+ * Bypass and Deny ones are inline.
+ */
+function asksForSignIn(spec: AccessApplicationSpec): boolean {
+  return spec.policies.some((policy) => typeof policy.id === 'string');
+}
+
 function applicationConfigurationDrift(
   application: ObjectValue,
   spec: AccessApplicationSpec,
@@ -166,6 +174,9 @@ function applicationConfigurationDrift(
     application.session_duration !== '12h' ||
     // Cloudflare defaults it on; only an explicit false (a dashboard change) is drift.
     application.http_only_cookie_attribute === false ||
+    // Its default is `none`, so a missing value is drift. `strict` is too: Access's own sign-in
+    // redirects can loop with it.
+    (asksForSignIn(spec) && application.same_site_cookie_attribute !== 'lax') ||
     !sameDestinations(application, specDestinations(spec), spec.publicHealthHostname) ||
     idpsDrifted ||
     !samePolicies(application.policies, spec.policies)
@@ -380,6 +391,7 @@ export class ZeroTrustCloudflareClient {
       // A project's own scripts must not read the Access token: it is valid on every project
       // behind the same application.
       http_only_cookie_attribute: true,
+      ...(asksForSignIn(spec) ? { same_site_cookie_attribute: 'lax' } : {}),
       ...(spec.allowedIdentityProviderIds
         ? {
             allowed_idps: [...spec.allowedIdentityProviderIds],
@@ -549,6 +561,20 @@ export class ZeroTrustCloudflareClient {
       }
     }
     return this.verifyApplication(application, spec);
+  }
+
+  /** Update an application Void recorded, or answer null when it doesn't exist. */
+  async updateApplication(
+    spec: AccessApplicationSpec,
+    current: Readonly<{ id: string | null; name: string | null }>,
+  ): Promise<ManagedAccessApplication | null> {
+    const { application } = await this.locateOwnedApplication(current.id, current.name);
+    return application
+      ? this.ensureApplication(spec, {
+          id: text(application.id, 'application id'),
+          name: current.name,
+        })
+      : null;
   }
 
   async inspectApplication(

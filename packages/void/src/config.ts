@@ -65,6 +65,12 @@ export type RoutingConfig = {
   trailingSlash?: boolean | undefined;
   /** Redirect HTTP to HTTPS with a 308. Requires the Cloudflare target. Omitted means off. */
   alwaysUseHttps?: boolean | undefined;
+  /**
+   * Also answer every `<name>.<project>.<domain>`, one level below the project's own hostname, with
+   * the same routes, middleware, files and protection. Needs a Void platform with a domain and a
+   * certificate for these names. Omitted means off.
+   */
+  subdomains?: boolean | undefined;
   /** Disable ISR and edge prerendering, including per-page policies. Static output is unaffected. */
   isr?: boolean | undefined;
   /** Type-check URL strings in links, navigation, and rewrites against the app's routes. Omitted means off. */
@@ -724,6 +730,14 @@ function validateConfigObject(obj: unknown): VoidConfig {
     if (routing.alwaysUseHttps === true && isNodeTarget(obj.target as VoidConfig['target'])) {
       throw new Error(
         `config: "routing.alwaysUseHttps" in ${CONFIG_FILE} requires target: "cloudflare". It is not available with target: "${obj.target}".`,
+      );
+    }
+    if (routing.subdomains !== undefined && typeof routing.subdomains !== 'boolean') {
+      throw new Error(`config: "routing.subdomains" in ${CONFIG_FILE} must be a boolean.`);
+    }
+    if (routing.subdomains === true && isNodeTarget(obj.target as VoidConfig['target'])) {
+      throw new Error(
+        `config: "routing.subdomains" in ${CONFIG_FILE} needs a Void platform with a domain. It is not available with target: "${obj.target}".`,
       );
     }
     if (routing.typedRoutes !== undefined && typeof routing.typedRoutes !== 'boolean') {

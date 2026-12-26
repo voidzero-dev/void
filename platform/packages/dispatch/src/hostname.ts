@@ -1,5 +1,8 @@
 import { SITE_DOMAIN } from './constants.ts';
 
+/** Lowercase alphanumeric with dashes, no leading or trailing dash. */
+const PROJECT_LABEL = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/;
+
 /**
  * Extract the project slug from a hostname.
  * Returns null if the hostname doesn't match the expected pattern.
@@ -23,10 +26,28 @@ export function extractSlug(hostname: string, baseHostname: string = SITE_DOMAIN
     return null;
   }
 
-  // Validate slug format: lowercase alphanumeric + dashes, no leading/trailing dash
-  if (!/^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/.test(slug)) {
+  if (!PROJECT_LABEL.test(slug)) {
     return null;
   }
 
   return slug;
+}
+
+/**
+ * Extract the project slug from a name one level below a project's own hostname.
+ * Returns null for any other shape, including a deeper name.
+ *
+ * Examples:
+ *   "x.my-app.void.app" → "my-app"
+ *   "my-app.void.app" → null
+ *   "a.b.my-app.void.app" → null
+ */
+export function extractSubdomainSlug(
+  hostname: string,
+  baseHostname: string = SITE_DOMAIN,
+): string | null {
+  const dot = hostname.indexOf('.');
+  return PROJECT_LABEL.test(hostname.slice(0, Math.max(dot, 0)))
+    ? extractSlug(hostname.slice(dot + 1), baseHostname)
+    : null;
 }

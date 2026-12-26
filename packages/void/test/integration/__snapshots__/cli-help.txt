@@ -23,7 +23,7 @@
 │  void migrate                       Update project configuration             │
 │                                                                              │
 │  void info                          Inspect persistent resource names in     │
-│  this project without deploying                                              │
+│  this project, and the routes other apps can call, without deploying         │
 │    --json                           Write structured JSON to stdout          │
 │                                                                              │
 │  void connect [url]                 Connect to Cloudflare or a Void          │
@@ -307,7 +307,8 @@ https://void.cloud
 --- stdout
 ╭─void info────────────────────────────────────────────────────────────────────╮
 │                                                                              │
-│  Inspect persistent resource names in this project without deploying.        │
+│  Inspect persistent resource names in this project, and the routes other     │
+│  apps can call, without deploying.                                           │
 │                                                                              │
 │  Usage                                                                       │
 │    void info [--json]                                                        │

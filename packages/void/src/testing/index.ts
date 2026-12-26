@@ -156,6 +156,7 @@ type Resources = {
   r2: Array<string>;
   migrations: Array<MigrationEntry>;
   auth?: { root: string; configPath: string | null };
+  emailFrom?: string | undefined;
 };
 
 type Bindings = {
@@ -200,6 +201,7 @@ function detectResources(
     r2: names('r2_buckets', app.bindings.needsR2 ? (app.bindingNames?.r2 ?? 'STORAGE') : undefined),
     migrations: sqlite ? app.migrations : [],
     auth: migratedD1 && app.authEnabled ? { root, configPath: app.authConfigPath } : undefined,
+    emailFrom: config.email?.from,
   };
 }
 
@@ -310,7 +312,11 @@ export async function createTestEnv(options: TestEnvOptions = {}): Promise<TestE
     : undefined;
   const bindings: Bindings = { d1: new Map(), kv: [], r2: [] };
   const env: Record<string, unknown> = {};
-  const miniflare = await createMiniflare(resources, options.rooms === true, options.vars);
+  const vars = {
+    ...(resources.emailFrom ? { __VOID_EMAIL_FROM: resources.emailFrom } : {}),
+    ...options.vars,
+  };
+  const miniflare = await createMiniflare(resources, options.rooms === true, vars);
   let rooms: Awaited<ReturnType<typeof createRoomDriver>> | undefined;
   let baseline: D1Baseline | undefined;
   const migrateD1 = async (database: D1Database) => {
@@ -346,7 +352,7 @@ export async function createTestEnv(options: TestEnvOptions = {}): Promise<TestE
       throw error;
     }
   }
-  Object.assign(env, options.vars);
+  Object.assign(env, vars);
   // Hidden from `env` like the platform's `__VOID_APP_*` bindings; `callApp()` reads them.
   const runtimeEnv = Object.create(env) as Record<string, unknown>;
   for (const [name, handler] of Object.entries(options.apps ?? {})) {

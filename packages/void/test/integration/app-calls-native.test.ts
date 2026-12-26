@@ -196,6 +196,18 @@ export const allowApps = ['dashboard'];
 export const GET = defineHandler((c) => c.json({ catchAll: c.req.path }));
 `,
     'routes/docs/[...].ts': report,
+    'routes/computers/[computer].ws.ts': `import { defineRoom } from 'void/ws';
+import { getCaller } from 'void';
+import { getUser } from 'void/auth';
+const anything = { '~standard': { version: 1, vendor: 'test', validate: (value) => ({ value }) } };
+export const allowApps = ['dashboard'];
+export default defineRoom({
+  messages: { client: anything, server: anything },
+  async onMessage(ctx) {
+    await ctx.connection.send({ caller: getCaller(), user: ctx.user, getUser: getUser() });
+  },
+});
+`,
     // Sets a cookie of its own and reports what it would take for its client.
     'routes/api/client.ts': `import { defineHandler } from 'void';
 export const allowApps = ['dashboard'];
@@ -566,7 +578,32 @@ describe('the VoidAppCall entrypoint of a built Worker', () => {
     await expectRefused(await app.fetch('/api/retired', { caller: dashboard() }));
   });
 
-  it('refuses a WebSocket upgrade', async () => {
+  it('opens a WebSocket on a route file with allowApps, as the app alone', async () => {
+    const upgrade = { upgrade: 'websocket' };
+    const response = await app.fetch('/computers/mac', {
+      headers: upgrade,
+      caller: dashboard(),
+    });
+    expect(response.status).toBe(101);
+    const socket = response.webSocket!;
+    const answer = new Promise((resolve) => {
+      socket.addEventListener('message', ({ data }) => resolve(JSON.parse(String(data))));
+    });
+    socket.accept();
+    socket.send('1');
+    // `appCallUsers` signs in a person a call is for, and there is none.
+    expect(await answer).toEqual({ caller: { app: 'dashboard' }, user: null, getUser: null });
+    socket.close(1000);
+    await expectRefused(
+      await app.fetch('/computers/mac', { headers: upgrade, caller: dashboard(KNOWN) }),
+    );
+    await expectRefused(
+      await app.fetch('/computers/mac', { headers: upgrade, caller: { app: 'feeds' } }),
+    );
+    expect((await app.fetch('/computers/mac', { headers: upgrade })).status).toBe(403);
+  });
+
+  it('refuses a WebSocket on an HTTP route, whatever its allowApps', async () => {
     await expectRefused(
       await app.fetch('/api/notifications', {
         headers: { upgrade: 'websocket', connection: 'Upgrade' },

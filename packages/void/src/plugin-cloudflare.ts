@@ -8,6 +8,7 @@ import {
 import { convertToWranglerConfig } from '@cloudflare/config';
 import { cloudflare as cloudflareV2 } from '@cloudflare/vite-plugin';
 import type { PluginConfig } from '@cloudflare/vite-plugin';
+import type { AppCallGate } from '@void/deploy-core';
 import { dirname, isAbsolute, join, relative, resolve } from 'pathslash';
 import type { BuildEnvironment, Plugin } from 'vite';
 import { isDockerReachable } from './cli/container-image.ts';
@@ -40,6 +41,7 @@ import {
   SANDBOX_DOCKER_UNAVAILABLE_MESSAGE,
 } from './runtime/sandbox/dev.ts';
 import { writeFileAtomic } from './shared/atomic-write.ts';
+import { recordBuiltAppCalls } from './shared/built-app-calls.ts';
 import { CLOUDFLARE_DEPLOY_BUILD_ENV } from './shared/env.ts';
 import {
   collectOriginalSources,
@@ -192,6 +194,8 @@ export function cloudflare(options: {
   localQueueProducers?: LocalQueueProducers;
   /** The Sandbox Durable Object class, when the app uses `void/sandbox`. */
   sandboxClassName?: string;
+  /** Which apps the Worker built in this environment lets call it. */
+  appCallGate?: (environment: BuildEnvironment | undefined) => AppCallGate | undefined;
   finalizeAssets?: (
     clientDir: string,
     environment: BuildEnvironment | undefined,
@@ -474,6 +478,7 @@ export function cloudflare(options: {
         } else {
           rmSync(originalSourcesPath, { force: true });
         }
+        recordBuiltAppCalls(destination, options.appCallGate?.(builder.environments[environment]));
         if (worker.assetsDir) {
           mkdirSync(client, { recursive: true });
           cpSync(worker.assetsDir, client, { recursive: true });

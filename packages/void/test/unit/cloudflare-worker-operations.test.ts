@@ -296,6 +296,12 @@ describe('uploads', () => {
       true,
     );
     try {
+      const assets = getWorkerAssetsDir(prepared.directory);
+      const text = '→ × –';
+      await mkdir(join(assets, 'docs/guides'), { recursive: true });
+      await writeFile(join(assets, 'llms.txt'), text);
+      await writeFile(join(assets, 'docs/guides/start.md'), text);
+      await writeFile(join(assets, 'sitemap.xml'), '<urlset/>');
       const { result, requests } = run(
         uploadRoute({
           settings: [
@@ -321,7 +327,7 @@ describe('uploads', () => {
       expect(requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
         `GET ${SCRIPTS}/settings`,
         `POST ${SCRIPTS}/assets-upload-session`,
-        ...Array(5).fill(`POST /accounts/${ACCOUNT}/workers/assets/upload`),
+        ...Array(8).fill(`POST /accounts/${ACCOUNT}/workers/assets/upload`),
         `POST ${WORKERS}/versions`,
       ]);
       const { request, body } = uploadBody(requests);
@@ -361,26 +367,38 @@ describe('uploads', () => {
         size: html.byteLength,
       });
       expect(Object.keys(manifest).sort()).toEqual([
+        '/docs/guides/start.md',
         '/image.png',
         '/index.html',
+        '/llms.txt',
         '/module.js',
         '/opaque.unknown',
+        '/sitemap.xml',
         '/style.css',
       ]);
-      const types = new Map<string, string>();
+      const files = new Map<string, File>();
       for (const upload of requests) {
         if (!upload.path.endsWith('/assets/upload')) {
           continue;
         }
         for (const [hash, file] of upload.form!.entries()) {
-          types.set(hash, (file as File).type);
+          files.set(hash, file as File);
         }
       }
-      expect(types.get(manifest['/index.html'].hash)).toBe('text/html; charset=utf-8');
-      expect(types.get(manifest['/style.css'].hash)).toBe('text/css; charset=utf-8');
-      expect(types.get(manifest['/module.js'].hash)).toBe('text/javascript; charset=utf-8');
-      expect(types.get(manifest['/image.png'].hash)).toBe('image/png');
-      expect(types.get(manifest['/opaque.unknown'].hash)).toBe('application/null');
+      for (const [path, type] of [
+        ['/llms.txt', 'text/plain; charset=utf-8'],
+        ['/docs/guides/start.md', 'text/markdown; charset=utf-8'],
+      ]) {
+        const file = files.get(manifest[path].hash);
+        expect(file?.type, path).toBe(type);
+        expect(await file!.text()).toBe(Buffer.from(text).toString('base64'));
+      }
+      expect(files.get(manifest['/index.html'].hash)?.type).toBe('text/html; charset=utf-8');
+      expect(files.get(manifest['/style.css'].hash)?.type).toBe('text/css; charset=utf-8');
+      expect(files.get(manifest['/module.js'].hash)?.type).toBe('text/javascript; charset=utf-8');
+      expect(files.get(manifest['/sitemap.xml'].hash)?.type).toBe('application/xml');
+      expect(files.get(manifest['/image.png'].hash)?.type).toBe('image/png');
+      expect(files.get(manifest['/opaque.unknown'].hash)?.type).toBe('application/null');
     } finally {
       await prepared.dispose();
     }

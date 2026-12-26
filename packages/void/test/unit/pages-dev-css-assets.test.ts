@@ -661,24 +661,35 @@ export default __vite__css;`;
     ]);
   });
 
-  it('skips optimized deps and continues collecting route CSS', async () => {
+  it('collects CSS from optimized dependencies before route overrides', async () => {
     const collector = createCollector({
       modules: {
         '/src/page.ts': {
           id: '/root/src/page.ts',
-          code:
-            'import __vite__cjsImport0_react from "/node_modules/.vite/deps/react.js?v=123";' +
-            'import "/src/page.css";',
+          code: 'import "/node_modules/.vite/deps/theme.js?v=123"; import "/src/page.css";',
         },
+        '/node_modules/.vite/deps/theme.js?v=123': {
+          id: '/root/node_modules/.vite/deps/theme.js?v=123',
+          code: 'import "/node_modules/theme/site.css"; import("/src/lazy.css");',
+        },
+        '/node_modules/theme/site.css': { id: '/root/node_modules/theme/site.css' },
         '/src/page.css': { id: '/root/src/page.css' },
       },
-      transforms: { '/src/page.css?inline=': 'export default ".page{}"' },
+      transforms: {
+        '/node_modules/theme/site.css?inline=': 'export default ".theme{}"',
+        '/src/page.css?inline=': 'export default ".page{}"',
+      },
     });
 
     const body = await collector.collect([['/src/page.ts']]);
 
-    expect(collector.transformCalls).not.toContain('/node_modules/.vite/deps/react.js?v=123');
+    expect(collector.transformCalls).not.toContain('/src/lazy.css');
     expect(body.assets).toEqual([
+      {
+        url: '/node_modules/theme/site.css',
+        id: '/root/node_modules/theme/site.css',
+        css: '.theme{}',
+      },
       { url: '/src/page.css', id: '/root/src/page.css', css: '.page{}' },
     ]);
   });

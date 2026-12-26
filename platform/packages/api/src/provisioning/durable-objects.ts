@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { apiPath } from '@void/deploy-cloudflare/api';
 import type { CloudflareApiAnswer } from '@void/deploy-cloudflare/api';
 import { mapPool, retry, sleep, within } from '@void/deploy-core/async';
+import { APP_SOCKET_TAG } from '@void/edge/app-call';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import {
   assetIndexLocations,
@@ -385,7 +386,9 @@ function idle(env: Env, projectId: string, className: string, create = false): I
         ENTRY,
         new Blob(
           [
-            `import {DurableObject} from 'cloudflare:workers';\nexport class ${className} extends DurableObject {fetch(){return new Response('Durable Object is inactive',{status:503});}webSocketMessage(socket){socket.close(1012,'Durable Object is inactive');}}\nexport default {fetch(){return new Response(null,{status:404});}};`,
+            // Closes the connections other apps left in a removed room, as the SDK's own does
+            // (`createTombstoneDurableObject`). Their timer is what wakes a quiet one.
+            `import {DurableObject} from 'cloudflare:workers';\nexport class ${className} extends DurableObject {constructor(ctx,env){super(ctx,env);const sockets=ctx.getWebSockets('${APP_SOCKET_TAG}');for(const socket of sockets)if(socket.readyState===1)socket.close(1012,'Durable Object is inactive');if(sockets.length)ctx.waitUntil(ctx.storage.deleteAlarm());}alarm(){}fetch(){return new Response('Durable Object is inactive',{status:503});}webSocketMessage(socket){socket.close(1012,'Durable Object is inactive');}}\nexport default {fetch(){return new Response(null,{status:404});}};`,
           ],
           { type: 'application/javascript+module' },
         ),

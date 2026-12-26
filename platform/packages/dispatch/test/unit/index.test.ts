@@ -8,7 +8,7 @@ import {
   clearAnalyticsSettingCache,
 } from '../../src/analytics-setting.ts';
 import type { Env } from '../../src/env.ts';
-import app from '../../src/index.ts';
+import app, { PreviewDispatcher } from '../../src/index.ts';
 import {
   SHARED_CACHE_POLICY_HEADER,
   SHARED_CACHE_POLICY_VERSION,
@@ -7316,6 +7316,16 @@ describe('static asset content-type normalization', () => {
     expect(res.headers.get('Content-Type')).toBe('text/markdown; charset=utf-8');
   });
 
+  it('preserves the charset stored with an existing XML asset', async () => {
+    const contentType = 'application/xml; charset=iso-8859-1';
+    const env = createContentTypeEnv({
+      manifest: { '/feed.xml': '!hash_xml' },
+      r2Assets: { hash_xml: { body: '<feed/>', contentType } },
+    });
+    const res = await app.fetch(new Request('https://test.void.app/feed.xml'), env, createCtx());
+    expect(res.headers.get('Content-Type')).toBe(contentType);
+  });
+
   it('honors an explicit stored content type that is not octet-stream', async () => {
     const env = createContentTypeEnv({
       manifest: { '/guide/page.md': 'hash_md' },
@@ -8124,7 +8134,9 @@ describe('page-view fields on the usage row', () => {
   ): Promise<{ response: Response; row: Row }> {
     const { env, analyticsWrites } = createEnv(options);
     const ctx = createCtx();
-    const response = await app.fetch(request, env, ctx, privatePreview);
+    const response = await (privatePreview
+      ? new PreviewDispatcher(ctx, env).fetch(request)
+      : app.fetch(request, env, ctx));
     await waitForBackgroundTasks(ctx);
     expect(analyticsWrites).toHaveLength(1);
     return { response, row: analyticsWrites[0] as Row };

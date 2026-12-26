@@ -171,8 +171,15 @@ export function syncTypeInProjectTsconfig(
     return false;
   }
   const files = Array.isArray(tsconfig.files) ? tsconfig.files : [];
-  const others = files.filter((file) => file !== declaration);
-  tsconfig.files = existsSync(join(outDir, declaration)) ? [...others, declaration] : others;
+  const hasDeclaration = files.includes(declaration);
+  const declarationExists = existsSync(join(outDir, declaration));
+  if (declarationExists && !hasDeclaration) {
+    tsconfig.files = [...files, declaration];
+  } else if (!declarationExists && hasDeclaration) {
+    tsconfig.files = files.filter((file) => file !== declaration);
+  } else if (!Array.isArray(tsconfig.files)) {
+    tsconfig.files = files;
+  }
   if (declaration === 'auth.d.ts') {
     syncAuthSchemaPath(tsconfig, outDir);
   }
