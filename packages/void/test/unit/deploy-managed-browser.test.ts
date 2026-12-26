@@ -1,11 +1,12 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
 import { isWorkerManifestWithFlags, validateManifestShape } from '@void/deploy-core';
 import type { SandboxInstanceType } from '@void/deploy-core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { pathExists } from '../../../../test/path-exists.ts';
-import type { PlatformClient } from '../../src/cli/client.ts';
+import type { PlatformCapability, PlatformClient } from '../../src/cli/client.ts';
 import { runFrameworkDeploy } from '../../src/cli/deploy-managed-framework.ts';
 import { runFullDeploy } from '../../src/cli/deploy-managed-full.ts';
 import type { VoidConfig } from '../../src/config.ts';
@@ -568,10 +569,40 @@ describe.each(['void', 'framework'] as const)('managed %s deployment', (kind) =>
       'void platform upgrade --dynamic-workers',
       15,
     ],
-  ] as const)(
+    [
+      'Vectorize',
+      'vectorize',
+      {
+        vectorize: [
+          {
+            binding: 'PRODUCTS',
+            index_name: 'products',
+            dimensions: 768,
+            metric: 'cosine',
+            metadata_indexes: { category: 'string' },
+          },
+        ],
+      },
+      {
+        vectorize: [
+          {
+            name: 'PRODUCTS',
+            indexName: 'products',
+            dimensions: 768,
+            metric: 'cosine',
+            metadataIndexes: { category: 'string' },
+          },
+        ],
+      },
+      'void platform upgrade --vectorize',
+      17,
+    ],
+  ] satisfies ReadonlyArray<
+    [string, PlatformCapability, VoidConfig['cloudflare'], object, string, number]
+  >)(
     'sends %s only to a platform that enables it',
     async (_label, capability, cloudflare, bindings, upgrade, version) => {
-      const manifest = await deployedManifest(kind, { cloudflare: structuredClone(cloudflare) });
+      const manifest = await deployedManifest(kind, { cloudflare });
       expect(manifest).toMatchObject({ version, bindings });
       expect(validateManifestShape(manifest)).toBeNull();
       expect(requireCapability).toHaveBeenCalledExactlyOnceWith(capability, expect.any(String));
@@ -579,18 +610,177 @@ describe.each(['void', 'framework'] as const)('managed %s deployment', (kind) =>
       upload.mockClear();
       lackCapability(capability);
       await expect(
-        deployedManifest(
-          kind,
-          { cloudflare: structuredClone(cloudflare), inference: { build: buildMarker } },
-          undefined,
-          false,
-        ),
+        deployedManifest(kind, { cloudflare, inference: { build: buildMarker } }, undefined, false),
       ).rejects.toThrow(upgrade);
       expect(await pathExists(join(root, 'built'))).toBe(false);
       expect(upload).not.toHaveBeenCalled();
     },
   );
 });
+
+describe.each(['void', 'framework'] as const)('managed %s deployment with a pipeline', (kind) => {
+  const storageRoute = "import { storage } from 'void/storage'; export const GET = () => storage;";
+  const events = { binding: 'EVENTS', stream: 'a-stream-of-my-own' };
+
+  it('sends the binding name, never the stream, in manifest v17', async () => {
+    const manifest = await deployedManifest(
+      kind,
+      { cloudflare: { pipelines: [events] } },
+      storageRoute,
+    );
+    expect(manifest).toMatchObject({ version: 18, bindings: { pipeline: 'EVENTS' } });
+    expect(JSON.stringify(manifest)).not.toContain('a-stream-of-my-own');
+    expect(validateManifestShape(manifest)).toBeNull();
+    expect(requireCapability).toHaveBeenCalledExactlyOnceWith('pipelines', expect.any(String));
+  });
+
+  it.each([
+    ['it is not a list', { binding: 'EVENTS' }, 'must be an array'],
+    ['an entry has no binding', [{ binding: undefined }], 'entry 1 needs a `binding`'],
+    ['one of two entries has no binding', [events, {}], 'entry 2 needs a `binding`'],
+  ])('stops with or without a build when %s', async (_case, pipelines, message) => {
+    const config = { cloudflare: { pipelines }, inference: { build: buildMarker } } as VoidConfig;
+    for (const skipBuild of [true, false]) {
+      await expect(deployedManifest(kind, config, storageRoute, skipBuild)).rejects.toThrow(
+        message,
+      );
+    }
+    expect(await pathExists(join(root, 'built'))).toBe(false);
+    expect(upload).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['the platform does not enable it', [events], storageRoute, 'upgrade --pipelines'],
+    ['the app declares two', [events, { binding: 'CLICKS' }], storageRoute, 'only one entry'],
+    ['the app has no storage', [events], undefined, 'doesn’t use storage'],
+  ])('stops before building when %s', async (_case, pipelines, route, message) => {
+    if (message.includes('upgrade')) {
+      lackCapability('pipelines');
+    }
+    await expect(
+      deployedManifest(
+        kind,
+        { cloudflare: { pipelines }, inference: { build: buildMarker } },
+        route,
+        false,
+      ),
+    ).rejects.toThrow(message);
+    expect(await pathExists(join(root, 'built'))).toBe(false);
+  });
+});
+
+it('gives every binding of one Vectorize index the same settings', async () => {
+  const index = {
+    index_name: 'products',
+    dimensions: 768,
+    metric: 'cosine',
+    metadata_indexes: { category: 'string' },
+  };
+  const deploy = (...others: Array<object>) =>
+    deployedManifest('void', {
+      cloudflare: { vectorize: [{ binding: 'PRODUCTS', ...index }, ...others] },
+    } as VoidConfig);
+  const manifest = await deploy(
+    { binding: 'FILTERED', ...index },
+    { binding: 'BOUND', index_name: 'products' },
+  );
+  const settings = {
+    indexName: 'products',
+    dimensions: 768,
+    metric: 'cosine',
+    metadataIndexes: { category: 'string' },
+  };
+  expect(manifest.bindings.vectorize).toEqual(
+    ['PRODUCTS', 'FILTERED', 'BOUND'].map((name) => ({ name, ...settings })),
+  );
+  expect(validateManifestShape(manifest)).toBeNull();
+  await expect(deploy({ binding: 'OTHER', ...index, metric: 'euclidean' })).rejects.toThrow(
+    'different settings',
+  );
+});
+
+it('treats empty `metadata_indexes` like none', async () => {
+  const index = { index_name: 'products', dimensions: 768, metric: 'cosine' };
+  const manifest = await deployedManifest('void', {
+    cloudflare: {
+      vectorize: [
+        { binding: 'PRODUCTS', ...index, metadata_indexes: {} },
+        { binding: 'AGAIN', ...index },
+      ],
+    },
+  } as VoidConfig);
+  const settings = { indexName: 'products', dimensions: 768, metric: 'cosine' };
+  expect(manifest.bindings.vectorize).toEqual([
+    { name: 'PRODUCTS', ...settings },
+    { name: 'AGAIN', ...settings },
+  ]);
+});
+
+it.each(['void', 'framework'] as const)(
+  'limits an index name to 46 characters before it builds a %s app',
+  async (kind) => {
+    const deploy = (length: number, build?: string) =>
+      deployedManifest(
+        kind,
+        {
+          cloudflare: {
+            vectorize: [
+              {
+                binding: 'PRODUCTS',
+                index_name: 'p'.repeat(length),
+                dimensions: 768,
+                metric: 'cosine',
+              },
+            ],
+          },
+          ...(build ? { inference: { build } } : {}),
+        },
+        undefined,
+        build === undefined,
+      );
+    const refused = await deploy(47, buildMarker).catch(String);
+    expect(refused).toContain(`"${'p'.repeat(47)}"`);
+    expect(refused).toContain('46');
+    expect(await pathExists(join(root, 'built'))).toBe(false);
+    expect(upload).not.toHaveBeenCalled();
+    expect(validateManifestShape(await deploy(46))).toBeNull();
+  },
+);
+
+it('names what a Vectorize entry needs before a platform can create its index', async () => {
+  const deploy = (entry: object) =>
+    deployedManifest(
+      'void',
+      {
+        cloudflare: { vectorize: [{ binding: 'PRODUCTS', index_name: 'products', ...entry }] },
+        inference: { build: buildMarker },
+      },
+      undefined,
+      false,
+    );
+  await expect(deploy({})).rejects.toThrow('needs `dimensions` and `metric`');
+  await expect(deploy({ dimensions: 768 })).rejects.toThrow('`metric` must be "cosine"');
+  expect(await pathExists(join(root, 'built'))).toBe(false);
+});
+
+it.each([
+  ['no index name', { binding: 'PRODUCTS' }, '"PRODUCTS" needs an `index_name`'],
+  ['an empty index name', { binding: 'PRODUCTS', index_name: '' }, '"PRODUCTS" needs an'],
+  ['no binding', { index_name: 'products' }, 'entry 2 needs a `binding`'],
+])(
+  'stops for a Vectorize entry with %s, with or without a build',
+  async (_case, entry, message) => {
+    const valid = { binding: 'OTHER', index_name: 'other', dimensions: 768, metric: 'cosine' };
+    // As when an environment variable is unset.
+    const vectorize = [valid, { dimensions: 768, metric: 'cosine', ...entry }];
+    const config = { cloudflare: { vectorize }, inference: { build: buildMarker } } as VoidConfig;
+    for (const skipBuild of [true, false]) {
+      await expect(deployedManifest('void', config, undefined, skipBuild)).rejects.toThrow(message);
+    }
+    expect(await pathExists(join(root, 'built'))).toBe(false);
+    expect(upload).not.toHaveBeenCalled();
+  },
+);
 
 // The build already put its live class in the Worker, so the manifest can't take another one from
 // the platform.
@@ -611,5 +801,66 @@ it('names the live class the build exported, not the active deployment’s', asy
   expect(manifest.live).toMatchObject({
     bindingName: 'VOID_LIVE',
     className: 'VoidLiveStreamDurableObject',
+  });
+});
+
+describe('the summary of what other apps may call', () => {
+  const config: VoidConfig = { callers: { 'front-door': 'front-door', reports: 'reports' } };
+  const route = "export const allowApps = ['front-door'];\nexport const POST = () => 'ok';";
+
+  it.each([
+    ['removed', (file: string) => rm(file)],
+    ['edited', (file: string) => writeFile(file, route.replace('front-door', 'reports'))],
+  ])('says what was uploaded when the route file is %s meanwhile', async (_how, change) => {
+    upload.mockImplementationOnce(async () => {
+      await change(join(root, 'routes/index.ts'));
+      return { event: 'done', deployment: 'dep', url: 'https://app.test', workers: 1, assets: 0 };
+    });
+    let printed = '';
+    const write = vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+      printed += String(chunk);
+      return true;
+    });
+    try {
+      await deployedManifest('void', config, route);
+    } finally {
+      write.mockRestore();
+    }
+    printed = stripVTControlCharacters(printed);
+    expect(printed).toContain('Called by  front-door');
+    expect(printed).toContain('POST  /');
+    expect(printed).not.toContain('reports');
+  });
+});
+
+describe('a WebSocket route that other apps open', () => {
+  const files = {
+    'package.json': '{"name":"workshop"}',
+    'routes/computers.ws.ts':
+      "import { defineRoom } from 'void/ws';\nexport const allowApps = ['front-door'];\nexport default defineRoom({ messages: {} });",
+  };
+  const config: VoidConfig = {
+    callers: { 'front-door': 'front-door' },
+    inference: { build: buildMarker },
+  };
+
+  it('stops before the build on a platform that predates it', async () => {
+    await writeProjectFiles({ ...files, 'void.json': JSON.stringify(config) });
+    lackCapability('appCallSockets');
+    await expect(runFullDeploy(root, project, client, config)).rejects.toThrow(
+      'void platform upgrade',
+    );
+    expect(await pathExists(join(root, 'built'))).toBe(false);
+  });
+
+  it('asks nothing of the platform when no app may open one', async () => {
+    const people = files['routes/computers.ws.ts'].replace(/export const allowApps.*\n/, '');
+    await writeProjectFiles({
+      ...files,
+      'routes/computers.ws.ts': people,
+      'void.json': JSON.stringify(config),
+    });
+    await runFullDeploy(root, project, client, config).catch(() => {});
+    expect(requireCapability).not.toHaveBeenCalledWith('appCallSockets', expect.anything());
   });
 });

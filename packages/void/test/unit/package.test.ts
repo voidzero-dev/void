@@ -198,7 +198,10 @@ describe('buildVoidManifest', () => {
     expect(withStorage.durableObjects).toEqual(durable.durableObjects);
   });
   it('raises the manifest version to the newest feature the app uses', () => {
-    const cloudflareSettings = resolveManagedCloudflareSettings({}, { needsBrowser: true });
+    const cloudflareSettings = resolveManagedCloudflareSettings(
+      {},
+      { needsBrowser: true, needsR2: false },
+    );
     const browser = buildVoidManifest({ bindings: makeBindings(), cloudflareSettings });
     expect(browser.version).toBe(6);
     expect(browser.bindings.browser).toBe('BROWSER');

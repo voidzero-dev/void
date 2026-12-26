@@ -746,6 +746,8 @@ export async function runInstalledPlatformCommand(
           accountId: manifest.account.id,
           applicationDomain: deployment.application.baseDomain,
           aiSearch: plan.deployment.capabilities.aiSearch === true,
+          pipelines: plan.deployment.capabilities.pipelines === true,
+          vectorize: plan.deployment.capabilities.vectorize === true,
           artifacts: plan.deployment.capabilities.artifacts === true,
           credential,
           customDomains: plan.deployment.capabilities.customDomains,

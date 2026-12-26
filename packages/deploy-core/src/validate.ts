@@ -1,17 +1,20 @@
 import { APP_NAME_PATTERN, PROJECT_SLUG_PATTERN, appCallBindingName } from './app-calls.ts';
 import { FLAGS_BINDING, isWorkerManifestWithFlags } from './flags.ts';
-import type { RateLimitManifestBinding } from './index.ts';
+import type { RateLimitManifestBinding, VectorizeManifestBinding } from './index.ts';
 import { isRecord } from './is-record.ts';
 import {
   AI_SEARCH_MANIFEST_VERSION,
   ANALYTICS_AND_MEDIA_MANIFEST_VERSION,
   APP_CALLS_MANIFEST_VERSION,
+  APP_CALL_SOCKETS_MANIFEST_VERSION,
   ARTIFACTS_MANIFEST_VERSION,
   BROWSER_MANIFEST_VERSION,
   DURABLE_OBJECTS_MANIFEST_VERSION,
   FLAGS_MANIFEST_VERSION,
   IMAGES_MANIFEST_VERSION,
+  PIPELINES_MANIFEST_VERSION,
   RATE_LIMITS_MANIFEST_VERSION,
+  VECTORIZE_MANIFEST_VERSION,
   WORKER_LOADERS_MANIFEST_VERSION,
   WORKER_SETTINGS_MANIFEST_VERSION,
   WORKFLOWS_MANIFEST_VERSION,
@@ -22,6 +25,11 @@ import {
 import { isSandboxPlatformImage, sandboxImageNamesError } from './sandbox-images.ts';
 import { isSandboxInstanceType, SANDBOX_INSTANCE_TYPE_RULE } from './sandbox-size.ts';
 import { isR2LocationHint } from './storage.ts';
+import {
+  isVectorizeIndexName,
+  MAX_PLATFORM_VECTORIZE_INDEX_NAME,
+  vectorizeSettingsProblem,
+} from './vectorize.ts';
 import { isWorkflowSettings } from './workflows.ts';
 
 export const MANIFEST_REDIRECT_RULE_STATUSES: ReadonlySet<number> = new Set([
@@ -227,6 +235,7 @@ export function validateManifestShape(manifest: unknown): string | null {
     ['versionMetadata', WORKER_SETTINGS_MANIFEST_VERSION],
     ['aiSearch', AI_SEARCH_MANIFEST_VERSION],
     ['media', ANALYTICS_AND_MEDIA_MANIFEST_VERSION],
+    ['pipeline', PIPELINES_MANIFEST_VERSION],
   ] as const) {
     const name = bindings[key];
     if (name === undefined) {
@@ -300,6 +309,12 @@ export function validateManifestShape(manifest: unknown): string | null {
       isWorkerLoaderManifestBinding,
       '{ name }, with a valid binding name',
     ],
+    [
+      'vectorize',
+      VECTORIZE_MANIFEST_VERSION,
+      isVectorizeManifestBinding,
+      '{ name, indexName, dimensions, metric, metadataIndexes }, with a valid binding name and an index name of 2 to 46 lowercase letters, digits, "-" and "_" that starts with a letter and ends with a letter or digit',
+    ],
   ] as const) {
     const entries = bindings[key];
     if (entries === undefined) {
@@ -324,6 +339,10 @@ export function validateManifestShape(manifest: unknown): string | null {
     if (new Set(names).size !== names.length || names.some((name) => others.has(name))) {
       return `invalid manifest shape: bindings.${key} names must be unique among bindings and vars`;
     }
+  }
+
+  if (bindings.pipeline !== undefined && !(Array.isArray(bindings.r2) && bindings.r2.length)) {
+    return 'invalid manifest shape: bindings.pipeline requires an R2 binding';
   }
 
   if (manifest.queues !== undefined) {
@@ -599,6 +618,9 @@ export function validateManifestShape(manifest: unknown): string | null {
 
   if (manifest.alwaysUseHttps !== undefined && typeof manifest.alwaysUseHttps !== 'boolean') {
     return 'invalid manifest shape: alwaysUseHttps must be a boolean';
+  }
+  if (manifest.subdomains !== undefined && typeof manifest.subdomains !== 'boolean') {
+    return 'invalid manifest shape: subdomains must be a boolean';
   }
 
   const redirectRulesError = validateRoutingRules(manifest.redirectRules, 'redirectRules');
@@ -904,15 +926,24 @@ const APP_CALL_METHODS: ReadonlySet<unknown> = new Set([
   'OPTIONS',
 ]);
 
-/** `apps`, `callers` and `appCallRoutes` (record 0105): names, project slugs and routes. */
+/** `apps`, `callers` and the routes other apps can call (record 0105). */
 function validateAppCalls(
-  manifest: Readonly<{ apps?: unknown; callers?: unknown; appCallRoutes?: unknown }>,
+  manifest: Readonly<{
+    apps?: unknown;
+    callers?: unknown;
+    appCallRoutes?: unknown;
+    appCallSocketRoutes?: unknown;
+  }>,
   version: number,
   boundNames: ReadonlySet<unknown>,
 ): string | null {
-  for (const key of ['apps', 'callers', 'appCallRoutes'] as const) {
-    if (manifest[key] !== undefined && version < APP_CALLS_MANIFEST_VERSION) {
-      return `invalid manifest shape: ${key} requires manifest version ${APP_CALLS_MANIFEST_VERSION} or later`;
+  for (const key of ['apps', 'callers', 'appCallRoutes', 'appCallSocketRoutes'] as const) {
+    const since =
+      key === 'appCallSocketRoutes'
+        ? APP_CALL_SOCKETS_MANIFEST_VERSION
+        : APP_CALLS_MANIFEST_VERSION;
+    if (manifest[key] !== undefined && version < since) {
+      return `invalid manifest shape: ${key} requires manifest version ${since} or later`;
     }
   }
   for (const key of ['apps', 'callers'] as const) {
@@ -946,29 +977,32 @@ function validateAppCalls(
       }
     }
   }
-  const { callers, appCallRoutes } = manifest;
-  if (appCallRoutes === undefined) {
-    return null;
-  }
-  if (!isRecord(callers)) {
-    return 'invalid manifest shape: appCallRoutes requires callers';
-  }
-  if (!Array.isArray(appCallRoutes) || appCallRoutes.length > MAX_APP_CALL_ROUTES) {
-    return `invalid manifest shape: appCallRoutes must be an array of at most ${MAX_APP_CALL_ROUTES} routes`;
-  }
-  for (const route of appCallRoutes) {
-    if (
-      !isRecord(route) ||
-      Object.keys(route).some((field) => !['pattern', 'methods', 'apps'].includes(field)) ||
-      typeof route.pattern !== 'string' ||
-      !route.pattern.startsWith('/') ||
-      (route.methods !== undefined &&
-        (!Array.isArray(route.methods) ||
-          !route.methods.every((method) => APP_CALL_METHODS.has(method)))) ||
-      !Array.isArray(route.apps) ||
-      !route.apps.every((app) => typeof app === 'string' && Object.hasOwn(callers, app))
-    ) {
-      return 'invalid manifest shape: appCallRoutes entries must have a route pattern, HTTP methods, and apps named in callers';
+  const { callers } = manifest;
+  for (const key of ['appCallRoutes', 'appCallSocketRoutes'] as const) {
+    const routes = manifest[key];
+    if (routes === undefined) {
+      continue;
+    }
+    if (!isRecord(callers)) {
+      return `invalid manifest shape: ${key} requires callers`;
+    }
+    if (!Array.isArray(routes) || routes.length > MAX_APP_CALL_ROUTES) {
+      return `invalid manifest shape: ${key} must be an array of at most ${MAX_APP_CALL_ROUTES} routes`;
+    }
+    for (const route of routes) {
+      if (
+        !isRecord(route) ||
+        Object.keys(route).some((field) => !['pattern', 'methods', 'apps'].includes(field)) ||
+        typeof route.pattern !== 'string' ||
+        !route.pattern.startsWith('/') ||
+        (route.methods !== undefined &&
+          (!Array.isArray(route.methods) ||
+            !route.methods.every((method) => APP_CALL_METHODS.has(method)))) ||
+        !Array.isArray(route.apps) ||
+        !route.apps.every((app) => typeof app === 'string' && Object.hasOwn(callers, app))
+      ) {
+        return `invalid manifest shape: ${key} entries must have a route pattern, HTTP methods, and apps named in callers`;
+      }
     }
   }
   return null;
@@ -1017,6 +1051,29 @@ function isAnalyticsEngineManifestBinding(
     isApplicationBindingName(value.name) &&
     typeof value.dataset === 'string' &&
     /^[\w-]{1,64}$/.test(value.dataset)
+  );
+}
+
+const VECTORIZE_FIELDS: ReadonlySet<string> = new Set([
+  'name',
+  'indexName',
+  'dimensions',
+  'metric',
+  'metadataIndexes',
+]);
+
+function isVectorizeManifestBinding(value: unknown): value is VectorizeManifestBinding {
+  return (
+    isRecord(value) &&
+    Object.keys(value).every((key) => VECTORIZE_FIELDS.has(key)) &&
+    typeof value.name === 'string' &&
+    isApplicationBindingName(value.name) &&
+    isVectorizeIndexName(value.indexName, MAX_PLATFORM_VECTORIZE_INDEX_NAME) &&
+    vectorizeSettingsProblem({
+      dimensions: value.dimensions,
+      metric: value.metric,
+      metadataIndexes: value.metadataIndexes,
+    }) === undefined
   );
 }
 

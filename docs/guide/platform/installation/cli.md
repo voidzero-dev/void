@@ -42,7 +42,7 @@ Review the proposed changes and the list of [credentials](./credentials.md#void-
 
 ## Install the platform {#install-and-configure-login}
 
-If you want to [enable email](./credentials.md#enable-email), [enable Artifacts](./credentials.md#enable-artifacts), [enable AI Search](./credentials.md#enable-ai-search), [limit runtime logs](#runtime-logs), or [choose an R2 storage location](#choose-a-default-storage-location), review those settings before applying the plan.
+If you want to [enable email](./credentials.md#enable-email), [enable Artifacts](./credentials.md#enable-artifacts), [enable AI Search](./credentials.md#enable-ai-search), [enable Vectorize](./credentials.md#enable-vectorize), [enable Pipelines](./credentials.md#enable-pipelines), [limit runtime logs](#runtime-logs), or [choose an R2 storage location](#choose-a-default-storage-location), review those settings before applying the plan.
 
 Run the command printed by the preview, or select the saved plan interactively.
 

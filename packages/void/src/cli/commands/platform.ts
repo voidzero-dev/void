@@ -64,6 +64,16 @@ const installFeatureOptions = {
     type: 'boolean',
     description: 'Let projects load code as Dynamic Workers, unmetered',
   },
+  vectorize: {
+    type: 'boolean',
+    description:
+      'Give projects Vectorize indexes of their own, unmetered. Needs Account → Vectorize → Write on the runtime token',
+  },
+  pipelines: {
+    type: 'boolean',
+    description:
+      'Let up to 20 projects send events to files in their own storage with Basin Pipelines, unmetered. Needs Account → Pipelines → Write on the runtime token',
+  },
 } as const satisfies Record<string, CliOption>;
 
 /** Optional platform features, as `upgrade` and `repair` turn them on for an installation. */
@@ -109,6 +119,15 @@ const installedFeatureOptions = {
   'dynamic-workers': {
     type: 'boolean',
     description: 'Let projects load code as Dynamic Workers; omission keeps the saved setting',
+  },
+  vectorize: {
+    type: 'boolean',
+    description: 'Give projects Vectorize indexes of their own; omission keeps the saved setting',
+  },
+  pipelines: {
+    type: 'boolean',
+    description:
+      'Let up to 20 projects send events to files in their own storage with Basin Pipelines; omission keeps the saved setting',
   },
 } as const satisfies Record<string, CliOption>;
 

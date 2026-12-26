@@ -68,6 +68,12 @@ export type RoutingConfig = {
   trailingSlash?: boolean | undefined;
   /** Redirect HTTP to HTTPS with a 308. Requires the Cloudflare target. Omitted means off. */
   alwaysUseHttps?: boolean | undefined;
+  /**
+   * Also answer every `<name>.<project>.<domain>`, one level below the project's own hostname, with
+   * the same routes, middleware, files and protection. Needs a Void platform with a domain and a
+   * certificate for these names. Omitted means off.
+   */
+  subdomains?: boolean | undefined;
   /** Disable ISR and edge prerendering, including per-page policies. Static output is unaffected. */
   isr?: boolean | undefined;
   /** Type-check URL strings in links, navigation, and rewrites against the app's routes. Omitted means off. */
@@ -243,6 +249,19 @@ export type CloudflareConfig = Record<string, unknown> & {
       >
     | undefined;
   addresses?: Array<string> | undefined;
+  vectorize?:
+    // Only names what Void and Wrangler read, so a shared constant or an interface fits.
+    | ReadonlyArray<{
+        binding: string;
+        index_name: string;
+        remote?: boolean | undefined;
+        /** Values per vector. With `metric`, Void creates the index if it doesn't exist. */
+        dimensions?: number | undefined;
+        metric?: 'cosine' | 'euclidean' | 'dot-product' | undefined;
+        /** Metadata properties to filter by, up to 10. Covers vectors added after the property. */
+        metadata_indexes?: Readonly<Record<string, 'string' | 'number' | 'boolean'>> | undefined;
+      }>
+    | undefined;
 };
 
 /** Shape of the Void project config. All fields optional. */
@@ -742,6 +761,14 @@ function validateConfigObject(obj: unknown): VoidConfig {
     if (routing.alwaysUseHttps === true && isNodeTarget(obj.target as VoidConfig['target'])) {
       throw new Error(
         `config: "routing.alwaysUseHttps" in ${CONFIG_FILE} requires target: "cloudflare". It is not available with target: "${obj.target}".`,
+      );
+    }
+    if (routing.subdomains !== undefined && typeof routing.subdomains !== 'boolean') {
+      throw new Error(`config: "routing.subdomains" in ${CONFIG_FILE} must be a boolean.`);
+    }
+    if (routing.subdomains === true && isNodeTarget(obj.target as VoidConfig['target'])) {
+      throw new Error(
+        `config: "routing.subdomains" in ${CONFIG_FILE} needs a Void platform with a domain. It is not available with target: "${obj.target}".`,
       );
     }
     if (routing.typedRoutes !== undefined && typeof routing.typedRoutes !== 'boolean') {

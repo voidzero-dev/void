@@ -28,7 +28,14 @@ export type InvitationStatus = 'pending' | 'accepted' | 'revoked';
 export type InvitationEmailDeliveryStatus = 'sent' | 'failed' | 'unavailable';
 export type ProjectMemberRole = 'reader' | 'collaborator' | 'admin';
 export type ProjectRole = ProjectMemberRole | 'owner';
-export type ProjectCapability = 'read' | 'deploy' | 'configure' | 'settings' | 'members' | 'delete';
+export type ProjectCapability =
+  | 'read'
+  | 'deploy'
+  | 'configure'
+  | 'settings'
+  | 'members'
+  | 'delete-data'
+  | 'delete';
 export type ProjectInvitationStatus = 'pending' | 'accepted' | 'declined' | 'revoked' | 'expired';
 export type ProjectAccessEventAction =
   | 'invited'

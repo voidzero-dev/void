@@ -53,6 +53,25 @@ describe('materializeCloudflareConfig', () => {
     expect(await pathExists(join(root, 'void.lock.json'))).toBe(false);
   });
 
+  it('gives tools a stand-in stream but keeps the one in the lock file', async () => {
+    await config("export default { cloudflare: { pipelines: [{ binding: 'EVENTS' }] } };\n");
+    const written = async (path: string) => JSON.parse(await readFile(path, 'utf8')) as object;
+    const path = materializeCloudflareConfig(root);
+    const standIn = { pipelines: [{ binding: 'EVENTS', stream: 'void-platform-stream' }] };
+    expect(await written(path)).toEqual(standIn);
+    persistCloudflareConfig(root);
+    expect(await pathExists(join(root, 'void.lock.json'))).toBe(false);
+
+    const source = { pipelines: [{ binding: 'EVENTS' }] };
+    const resolved = { pipelines: [{ binding: 'EVENTS', stream: 'real' }] };
+    const lock = { version: 1, source, resolved, text: `${JSON.stringify(resolved, null, 2)}\n` };
+    await writeFile(join(root, 'void.lock.json'), JSON.stringify(lock));
+    expect(readCloudflareConfig(root)).toEqual(resolved);
+    expect(await written(materializeCloudflareConfig(root))).toEqual(resolved);
+    persistCloudflareConfig(root);
+    expect(await written(join(root, 'void.lock.json'))).toEqual(lock);
+  });
+
   it('retains provisioned fields while explicit authored changes win', async () => {
     await config('export default { cloudflare: { name: "app", vars: { FOO: "old" } } };\n');
     const path = materializeCloudflareConfig(root);

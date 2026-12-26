@@ -58,7 +58,7 @@ import { intentionalNotFoundRequests } from './worker.ts';
 // `void dev` the check of calls from other dev servers.
 export { serveAppCall } from '../app-call/admit.ts';
 export { enterDevAppCall } from '../app-call/dev-entry.ts';
-export { appCallRouteGate, grantAppCalls } from '../app-call/route-gate.ts';
+export { appCallRouteGate, grantAppCalls, grantAppSockets } from '../app-call/route-gate.ts';
 export { appCallEntry } from '../app-call/entry.ts';
 import type { AppCallEntry, DevAppCallEntry } from '../app-call/entry.ts';
 import { isRoutingRuleExempt } from './rule-exemption.ts';
@@ -100,7 +100,7 @@ export async function serveNodeRequest(
       appCalls?.record(appCall);
     }
     const stripped = stripUntrustedVoidResponseHeaders(await app.fetch(entry.request, env), env);
-    return appCalls?.answer(appCall, stripped) ?? stripped;
+    return appCalls?.answer(appCall, stripped, request) ?? stripped;
   });
 }
 // Generated routes take Hono from here. Importing it by file path instead gives a dev Worker a
@@ -959,8 +959,8 @@ export function createModuleLoader<T>(load: () => Promise<T>, cache = true): () 
 }
 export {
   createAssetFallback,
+  createBindingFilter,
   createWorkerFetch,
-  filterInternalBindings,
   prerenderPathsResponse,
 } from './worker.ts';
 export { hasRuntimeCredential } from './void-header-boundary.ts';

@@ -999,6 +999,8 @@ export const projectCleanupJobs = pgTable(
         | 'cf-resource'
         | 'worker'
         | 'worker-bundle'
+        | 'retired-deployment'
+        | 'durable-object-storage'
         | 'project-assets'
         | 'routing-key'
         | 'routing-put'
@@ -1091,6 +1093,8 @@ export const resources = pgTable(
         | 'flagship'
         | 'artifacts'
         | 'ai-search'
+        | 'vectorize'
+        | 'pipeline'
       >(),
     cf_id: text('cf_id').notNull(),
     binding_name: text('binding_name').notNull(),

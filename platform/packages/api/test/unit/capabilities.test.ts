@@ -21,6 +21,8 @@ describe('platform capabilities', () => {
       media: false,
       webSearch: false,
       dynamicWorkers: false,
+      vectorize: false,
+      pipelines: false,
     });
   });
 

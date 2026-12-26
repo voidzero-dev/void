@@ -206,6 +206,37 @@ the same service-token pair:
 origin is insufficient for a workflow that calls the proxy. Use distinct pairs
 in the two entries when the Access policies require them.
 
+## `void project durable-objects` {#void-project-durable-objects}
+
+See which Durable Object classes a Void platform stores for a project, and permanently delete ones the app no longer uses:
+
+```sh
+void project durable-objects list [--project <name>] [--json]
+void project durable-objects delete <class> [--yes] [--project <name>] [--json]
+```
+
+A project can have 32 classes: one for each WebSocket route, one for `void/live`, and one for each class in `durable-objects/`. A class you remove keeps its data and its place until you delete it. [Walkthrough](../../guide/durable-state.md#delete-a-class-you-no-longer-use)
+
+`list` marks each class `in use` or `unused` by the live deployment. **Last deployed** is when a deployment with the class last went live, or `never` if every deploy with it failed. **Rollback targets** counts the older deployments you give up by deleting it. Any project member can run it.
+
+`delete` permanently deletes a class and all its data. Older deployments that use the class can no longer be rolled back to. It requires the owner or project administrator role, and asks you to type the class name. Scripts and `--json` need `--yes`. Project deploy credentials can't delete classes.
+
+Void deletes only what you confirmed. If a deploy or rollback used the class again while the prompt was open, even one that failed, nothing is deleted and the prompt shows you the new state. With `--yes`, the command stops instead, so run it again.
+
+Void refuses to delete a class while:
+
+- The live deployment uses it. Remove it from the app and deploy first.
+- A deploy or rollback is running.
+- An unfinished Workflow run is on an older deployment that uses it. A run that just finished can still count for up to two hours.
+
+`list` leaves out a class whose deploy failed before Cloudflare created it. It holds no data and doesn't count toward the 32. Deploying it again creates it, and `delete` with its name removes anything the failed deploy left behind.
+
+If Cloudflare fails to delete the data, the class still stops counting toward the 32, and the platform tries again every hour. With `--json`, `storage` is then `"pending"` instead of `"deleted"`.
+
+If the project doesn't record which deployment is live, both commands stop and name the `void platform project normalize` command for a platform operator to run.
+
+These commands are hosted-only. On your own Cloudflare account, delete a class with a [Durable Object migration](https://developers.cloudflare.com/durable-objects/reference/durable-objects-migrations/).
+
 ## `void project logs` {#void-project-logs}
 
 ```

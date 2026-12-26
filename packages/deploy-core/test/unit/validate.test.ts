@@ -189,6 +189,17 @@ describe('migration execution mode', () => {
   });
 });
 
+describe('subdomains', () => {
+  it.each([true, false, undefined])('accepts %s', (subdomains) => {
+    expect(validateManifestShape({ version: 3, bindings: {}, subdomains })).toBeNull();
+  });
+  it.each(['true', 1, null, {}])('rejects non-boolean %s', (subdomains) => {
+    expect(validateManifestShape({ version: 3, bindings: {}, subdomains })).toContain(
+      'subdomains must be a boolean',
+    );
+  });
+});
+
 describe('alwaysUseHttps', () => {
   it.each([true, false, undefined])('accepts %s', (alwaysUseHttps) => {
     expect(validateManifestShape({ version: 3, bindings: {}, alwaysUseHttps })).toBeNull();
@@ -428,6 +439,77 @@ describe('Worker Loader bindings', () => {
   });
 });
 
+// Vectorize indexes require manifest v17, so platforms that wouldn't create them refuse the app.
+describe('Vectorize bindings', () => {
+  const products = { name: 'PRODUCTS', indexName: 'products', dimensions: 768, metric: 'cosine' };
+
+  it('requires manifest v17', () => {
+    const bindings = {
+      vectorize: [{ ...products, metadataIndexes: { category: 'string', price: 'number' } }],
+    };
+    expect(validateManifestShape({ version: 16, bindings })).toContain('version 17');
+    expect(validateManifestShape({ version: 17, bindings })).toBeNull();
+  });
+  it.each([
+    ['no indexes', []],
+    ['a reserved name', [{ ...products, name: '__VOID_PROXY' }]],
+    ['the name of an app-to-app call', [{ ...products, name: '__VOID_APP_INBOX' }]],
+    // With the project's ID in front, Cloudflare's 64 characters leave 46.
+    ['an index name that is too long', [{ ...products, indexName: 'a'.repeat(47) }]],
+    ['an index name with capitals', [{ ...products, indexName: 'Products' }]],
+    ['an index name that ends in a hyphen', [{ ...products, indexName: 'products-' }]],
+    ['an index name of one letter', [{ ...products, indexName: 'p' }]],
+    ['no index name beside a valid entry', [products, { ...products, indexName: undefined }]],
+    ['too few dimensions', [{ ...products, dimensions: 31 }]],
+    ['too many dimensions', [{ ...products, dimensions: 1537 }]],
+    ['another metric', [{ ...products, metric: 'manhattan' }]],
+    ['another metadata type', [{ ...products, metadataIndexes: { at: 'date' } }]],
+    ['a metadata property with a quote', [{ ...products, metadataIndexes: { 'a"b': 'string' } }]],
+    [
+      'a metadata property that starts with $',
+      [{ ...products, metadataIndexes: { $a: 'string' } }],
+    ],
+    ['an unnamed metadata property', [{ ...products, metadataIndexes: { '': 'string' } }]],
+    ['an unknown option', [{ ...products, preset: 'x' }]],
+  ])('rejects %s', (_case, vectorize) => {
+    expect(validateManifestShape({ version: 17, bindings: { vectorize } })).toContain(
+      'bindings.vectorize must be',
+    );
+  });
+  it('binds an index under several names', () => {
+    const bind = (other: object) =>
+      validateManifestShape({
+        version: 17,
+        bindings: { vectorize: [products, { ...products, ...other }] },
+      });
+    expect(bind({ name: 'AGAIN' })).toBeNull();
+    expect(bind({ indexName: 'other' })).toContain('names must be unique');
+    expect(bind({ name: 'OTHER', indexName: 'a'.repeat(46) })).toBeNull();
+  });
+});
+
+// A pipeline requires manifest v18, so platforms that wouldn't create one refuse the app.
+describe('Basin Pipelines binding', () => {
+  it('requires manifest v18 and a bucket for its files', () => {
+    const bindings = { r2: ['STORAGE'], pipeline: 'EVENTS' };
+    expect(validateManifestShape({ version: 17, bindings })).toContain('version 18');
+    expect(validateManifestShape({ version: 18, bindings })).toBeNull();
+    expect(validateManifestShape({ version: 18, bindings: { pipeline: 'EVENTS' } })).toContain(
+      'requires an R2 binding',
+    );
+    expect(
+      validateManifestShape({ version: 18, bindings: { r2: ['EVENTS'], pipeline: 'EVENTS' } }),
+    ).toContain('must be unique');
+    // App-to-app calls bind names like this one.
+    expect(
+      validateManifestShape({
+        version: 18,
+        bindings: { r2: ['STORAGE'], pipeline: '__VOID_APP_INBOX' },
+      }),
+    ).toContain('bindings.pipeline must be');
+  });
+});
+
 // Every binding's name has to be known to the others, or a second one could silently replace it.
 describe('Names shared by bindings', () => {
   it.each([
@@ -435,6 +517,11 @@ describe('Names shared by bindings', () => {
     ['Analytics Engine', { analyticsEngine: [{ name: 'TAKEN', dataset: 'events' }] }],
     ['Media', { media: 'TAKEN' }],
     ['Dynamic Workers', { workerLoaders: [{ name: 'TAKEN' }] }],
+    [
+      'Vectorize',
+      { vectorize: [{ name: 'TAKEN', indexName: 'products', dimensions: 768, metric: 'cosine' }] },
+    ],
+    ['Basin Pipelines', { r2: ['STORAGE'], pipeline: 'TAKEN' }],
   ])('keeps other bindings from taking the name of %s', (_kind, bindings) => {
     expect(
       validateManifestShape({
@@ -806,6 +893,22 @@ describe('app-to-app calls', () => {
         callers: { dashboard: { project: 'dashboard' } },
       }),
     ).toContain('callers requires manifest version 16');
+    const sockets = {
+      bindings: {},
+      callers: { 'front-door': { project: 'front-door' } },
+      appCallSocketRoutes: [{ pattern: '/computers/:computer', apps: ['front-door'] }],
+    };
+    expect(validateManifestShape({ version: 16, ...sockets })).toContain(
+      'appCallSocketRoutes requires manifest version 19',
+    );
+    expect(validateManifestShape({ version: 19, ...sockets })).toBeNull();
+    expect(
+      validateManifestShape({
+        version: 19,
+        ...sockets,
+        appCallSocketRoutes: [{ pattern: '/computers/:computer', apps: ['someone'] }],
+      }),
+    ).toContain('appCallSocketRoutes entries');
     expect(validateManifestShape({ version: 15, bindings: {}, appCallRoutes: [] })).toContain(
       'appCallRoutes requires manifest version 16',
     );

@@ -1,5 +1,6 @@
 import type { AppCallRoute, CallerProject } from './app-calls.ts';
 import type { SandboxInstanceType } from './sandbox-size.ts';
+import type { VectorizeIndexSettings } from './vectorize.ts';
 import type { WorkflowDefinition } from './workflows.ts';
 export { isWorkflowSettings, type WorkflowDefinition, type WorkflowSettings } from './workflows.ts';
 import type { StorageConfig } from './storage.ts';
@@ -22,18 +23,29 @@ export {
   AI_SEARCH_MANIFEST_VERSION,
   ANALYTICS_AND_MEDIA_MANIFEST_VERSION,
   APP_CALLS_MANIFEST_VERSION,
+  APP_CALL_SOCKETS_MANIFEST_VERSION,
   ARTIFACTS_MANIFEST_VERSION,
   BROWSER_MANIFEST_VERSION,
   DURABLE_OBJECTS_MANIFEST_VERSION,
   FLAGS_MANIFEST_VERSION,
   IMAGES_MANIFEST_VERSION,
+  PIPELINES_MANIFEST_VERSION,
   RATE_LIMITS_MANIFEST_VERSION,
   STORAGE_MANIFEST_VERSION,
+  VECTORIZE_MANIFEST_VERSION,
   WORKER_LOADERS_MANIFEST_VERSION,
   WORKER_SETTINGS_MANIFEST_VERSION,
   WORKFLOWS_MANIFEST_VERSION,
   SUPPORTED_MANIFEST_VERSIONS,
 } from './manifest-version.ts';
+
+export {
+  isVectorizeIndexName,
+  MAX_PLATFORM_VECTORIZE_INDEX_NAME,
+  MAX_VECTORIZE_METADATA_INDEXES,
+  type VectorizeIndexSettings,
+  vectorizeSettingsProblem,
+} from './vectorize.ts';
 
 export {
   FLAGS_BINDING,
@@ -318,6 +330,13 @@ export type RateLimitManifestBinding = {
   scope?: 'global';
 };
 
+/** A Vectorize binding, with the settings to create its index from. */
+export type VectorizeManifestBinding = VectorizeIndexSettings & {
+  name: string;
+  /** The app's own name for the index. */
+  indexName: string;
+};
+
 export type DeployManifest = {
   version: number;
   /** D1 provisioning preferences. Omitted preserves existing replication; false disables it. */
@@ -371,6 +390,16 @@ export type DeployManifest = {
     media?: string;
     /** Worker Loader bindings. Requires manifest version 15 or later. */
     workerLoaders?: Array<{ name: string }>;
+    /**
+     * Vectorize bindings, each to an index the platform creates for the project under `indexName`.
+     * Requires manifest version 17 or later.
+     */
+    vectorize?: Array<VectorizeManifestBinding>;
+    /**
+     * Basin Pipelines binding name. The platform writes its events to files in the project's R2
+     * bucket, so it needs one. Requires manifest version 18 or later.
+     */
+    pipeline?: string;
   };
   migrations?: {
     dialect: 'sqlite' | 'postgresql' | 'mysql';
@@ -408,6 +437,11 @@ export type DeployManifest = {
   redirectRules?: Array<RedirectRule>;
   /** Omitted values inherit the platform default; preserve explicit false. */
   alwaysUseHttps?: boolean;
+  /**
+   * Also answer every `<name>.<project>.<domain>`, one level deep. Platforms without the
+   * `subdomains` capability ignore it.
+   */
+  subdomains?: boolean;
   fallbackRules?: Array<RedirectRule>;
   websocket?: WebSocketManifestMeta;
   sandbox?: SandboxManifestMeta;
@@ -430,6 +464,11 @@ export type DeployManifest = {
    * that grants a name are left off: they can only refuse. Requires manifest version 16 or later.
    */
   appCallRoutes?: Array<AppCallRoute>;
+  /**
+   * The same for the Worker's WebSocket routes, which only a call that opens a WebSocket can reach.
+   * Unset when no app may open one. Requires manifest version 19 or later.
+   */
+  appCallSocketRoutes?: Array<AppCallRoute>;
 };
 
 /** An app a Worker calls: the platform project's slug. */

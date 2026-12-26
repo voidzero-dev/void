@@ -220,13 +220,15 @@ describe('project secrets API', () => {
     'EVENTS',
     'MEDIA',
     'LOADER',
+    'PRODUCTS',
+    'ORDERS',
     'FLAGS',
   ])('refuses %s, which the live app uses as a binding', async (name) => {
     const user = await createTestUser(env.db);
     const project = await createTestProject(env.db, user.id, 'secret-binding-app');
     const deployment = await createTestDeployment(env.db, project.id, 'live');
     const manifest: DeployManifest = {
-      version: 15,
+      version: 18,
       type: 'void',
       bindings: {
         d1: ['DB'],
@@ -238,6 +240,8 @@ describe('project secrets API', () => {
         analyticsEngine: [{ name: 'EVENTS', dataset: 'signups' }],
         media: 'MEDIA',
         workerLoaders: [{ name: 'LOADER' }],
+        vectorize: [{ name: 'PRODUCTS', indexName: 'products', dimensions: 768, metric: 'cosine' }],
+        pipeline: 'ORDERS',
         flagship: true,
       },
       queues: [{ name: 'mail', bindingName: 'QUEUE_MAIL' }],

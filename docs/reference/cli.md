@@ -75,6 +75,7 @@ Use this page as a command reference. If you are setting up a project for the fi
 | `void project requests`                                    | Show recent requests (status, timing, path, user agent)                       |
 | `void project rollback`                                    | Roll back to a previous deployment                                            |
 | `void project cancel`                                      | Cancel an active deployment                                                   |
+| `void project durable-objects`                             | List Durable Object classes and delete unused ones (Void platform)            |
 | `void project zero-trust`                                  | Inspect or override project Zero Trust protection, or bypass a security scan  |
 | `void project security`                                    | Review findings and scans, set model and budget, scan, check code pre-deploy  |
 | `void project purge-cache`                                 | Purge all cached pages (Void platform)                                        |
@@ -175,7 +176,7 @@ void migrate
 
 ### `void info` {#void-info}
 
-Inspect persistent resource names in this project without deploying.
+Inspect persistent resource names in this project, and the routes other apps can call, without deploying.
 
 ```
 void info [--json]
@@ -2526,40 +2527,42 @@ Install or resume a Void platform with a domain, or workers.dev for testing.
 void platform install [options]
 ```
 
-| Option                                    | Description                                                                                                                    |
-| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| `--auth-config <path>`                    | Read login methods and signup policy from nonsecret JSON with environment secret references                                    |
-| `--login-methods <methods>`               | Comma-separated github, google, oidc, or cloudflare-access login methods                                                       |
-| `--access-protection`                     | Protect platform UI and APIs with Cloudflare Access                                                                            |
-| `--no-access-protection`                  | Skip Cloudflare Access protection                                                                                              |
-| `--app-access <public\|platform\|custom>` | Choose public apps, reuse platform Access, or select separate app policies                                                     |
-| `--hyperdrive <create\|id>`               | Create Hyperdrive or use the specified existing configuration                                                                  |
-| `--name <slug>`                           | Installation name                                                                                                              |
-| `--workers-dev`                           | Use workers.dev for testing. Add a domain later.                                                                               |
-| `--display-name <name>`                   | Human-readable platform name                                                                                                   |
-| `--account <id>`                          | Cloudflare account id                                                                                                          |
-| `--application-domain <domain>`           | Base domain for applications                                                                                                   |
-| `--zone <domain>`                         | Cloudflare zone containing the app domain                                                                                      |
-| `--dedicated-zone`                        | Allow zone-wide application catch-all routes                                                                                   |
-| `--no-dedicated-zone`                     | Skip zone-wide application catch-all routes                                                                                    |
-| `--custom-domains`                        | Let projects add their own domains (requires --dedicated-zone)                                                                 |
-| `--security-audits`                       | Allow security audits. Needs Cloudflare Containers and Workers AI; it turns nothing on until an administrator sets a scan mode |
-| `--images`                                | Let projects bind Cloudflare Images, metered by plan                                                                           |
-| `--artifacts`                             | Give each project its own Cloudflare Artifacts namespace. Needs Account → Artifacts → Write on the runtime token               |
-| `--ai-search`                             | Let up to 100 projects bind Cloudflare AI Search, unmetered. Needs Account → AI Search → Write on the runtime token            |
-| `--analytics-engine`                      | Let projects write to Analytics Engine datasets of their own, unmetered                                                        |
-| `--media`                                 | Let projects bind Cloudflare Media Transformations, unmetered                                                                  |
-| `--web-search`                            | Let projects search the web through the platform AI Gateway, unmetered                                                         |
-| `--dynamic-workers`                       | Let projects load code as Dynamic Workers, unmetered                                                                           |
-| `--control-plane-domain <domain>`         | Optional API hostname                                                                                                          |
-| `--no-control-plane-domain`               | Use the default workers.dev API hostname                                                                                       |
-| `--dashboard-url <origin>`                | HTTPS origin of a separately deployed dashboard                                                                                |
-| `--plan`                                  | Print the exact plan without changing Cloudflare                                                                               |
-| `--resume`                                | Resume the matching local installation                                                                                         |
-| `--runtime <path>`                        | Deploy an integrity-checked runtime directory instead of the package                                                           |
-| `--runtime-logs <full\|minimal>`          | minimal keeps request URLs, console and exception messages out of runtime logs                                                 |
-| `--yes`                                   | Acknowledge changes without an interactive prompt                                                                              |
-| `--storage-location <hint\|automatic>`    | Default R2 location hint for new project buckets (apac, eeur, enam, weur, wnam, oc)                                            |
+| Option                                    | Description                                                                                                                                             |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--auth-config <path>`                    | Read login methods and signup policy from nonsecret JSON with environment secret references                                                             |
+| `--login-methods <methods>`               | Comma-separated github, google, oidc, or cloudflare-access login methods                                                                                |
+| `--access-protection`                     | Protect platform UI and APIs with Cloudflare Access                                                                                                     |
+| `--no-access-protection`                  | Skip Cloudflare Access protection                                                                                                                       |
+| `--app-access <public\|platform\|custom>` | Choose public apps, reuse platform Access, or select separate app policies                                                                              |
+| `--hyperdrive <create\|id>`               | Create Hyperdrive or use the specified existing configuration                                                                                           |
+| `--name <slug>`                           | Installation name                                                                                                                                       |
+| `--workers-dev`                           | Use workers.dev for testing. Add a domain later.                                                                                                        |
+| `--display-name <name>`                   | Human-readable platform name                                                                                                                            |
+| `--account <id>`                          | Cloudflare account id                                                                                                                                   |
+| `--application-domain <domain>`           | Base domain for applications                                                                                                                            |
+| `--zone <domain>`                         | Cloudflare zone containing the app domain                                                                                                               |
+| `--dedicated-zone`                        | Allow zone-wide application catch-all routes                                                                                                            |
+| `--no-dedicated-zone`                     | Skip zone-wide application catch-all routes                                                                                                             |
+| `--custom-domains`                        | Let projects add their own domains (requires --dedicated-zone)                                                                                          |
+| `--security-audits`                       | Allow security audits. Needs Cloudflare Containers and Workers AI; it turns nothing on until an administrator sets a scan mode                          |
+| `--images`                                | Let projects bind Cloudflare Images, metered by plan                                                                                                    |
+| `--artifacts`                             | Give each project its own Cloudflare Artifacts namespace. Needs Account → Artifacts → Write on the runtime token                                        |
+| `--ai-search`                             | Let up to 100 projects bind Cloudflare AI Search, unmetered. Needs Account → AI Search → Write on the runtime token                                     |
+| `--analytics-engine`                      | Let projects write to Analytics Engine datasets of their own, unmetered                                                                                 |
+| `--media`                                 | Let projects bind Cloudflare Media Transformations, unmetered                                                                                           |
+| `--web-search`                            | Let projects search the web through the platform AI Gateway, unmetered                                                                                  |
+| `--dynamic-workers`                       | Let projects load code as Dynamic Workers, unmetered                                                                                                    |
+| `--vectorize`                             | Give projects Vectorize indexes of their own, unmetered. Needs Account → Vectorize → Write on the runtime token                                         |
+| `--pipelines`                             | Let up to 20 projects send events to files in their own storage with Basin Pipelines, unmetered. Needs Account → Pipelines → Write on the runtime token |
+| `--control-plane-domain <domain>`         | Optional API hostname                                                                                                                                   |
+| `--no-control-plane-domain`               | Use the default workers.dev API hostname                                                                                                                |
+| `--dashboard-url <origin>`                | HTTPS origin of a separately deployed dashboard                                                                                                         |
+| `--plan`                                  | Print the exact plan without changing Cloudflare                                                                                                        |
+| `--resume`                                | Resume the matching local installation                                                                                                                  |
+| `--runtime <path>`                        | Deploy an integrity-checked runtime directory instead of the package                                                                                    |
+| `--runtime-logs <full\|minimal>`          | minimal keeps request URLs, console and exception messages out of runtime logs                                                                          |
+| `--yes`                                   | Acknowledge changes without an interactive prompt                                                                                                       |
+| `--storage-location <hint\|automatic>`    | Default R2 location hint for new project buckets (apac, eeur, enam, weur, wnam, oc)                                                                     |
 
 #### `void platform upgrade` {#void-platform-upgrade}
 
@@ -2583,6 +2586,8 @@ void platform upgrade [id] [options]
 | `--media`                              | Let projects bind Cloudflare Media Transformations; omission keeps the saved setting                                                        |
 | `--web-search`                         | Let projects search the web through the platform AI Gateway; omission keeps the saved setting                                               |
 | `--dynamic-workers`                    | Let projects load code as Dynamic Workers; omission keeps the saved setting                                                                 |
+| `--vectorize`                          | Give projects Vectorize indexes of their own; omission keeps the saved setting                                                              |
+| `--pipelines`                          | Let up to 20 projects send events to files in their own storage with Basin Pipelines; omission keeps the saved setting                      |
 | `--control-plane-domain <hostname>`    | Use the first Custom Domain attached to the API Worker as its login and API origin                                                          |
 | `--runtime-logs <full\|minimal>`       | minimal keeps request URLs, console and exception messages out of runtime logs; omission keeps the saved setting                            |
 | `--bindings <file>`                    | Replace the approved project binding catalog from a JSON file. Use [] to remove all resources.                                              |
@@ -2614,22 +2619,24 @@ Reconcile drift using the installation ownership manifest, or change the login s
 void platform repair [id] [options]
 ```
 
-| Option                     | Description                                                                                    |
-| -------------------------- | ---------------------------------------------------------------------------------------------- |
-| `--plan`                   | Print the exact plan without making changes                                                    |
-| `--runtime <path>`         | Deploy an integrity-checked runtime directory instead of the package                           |
-| `--dashboard-url <origin>` | Configure a separately deployed dashboard; omission keeps its saved origin                     |
-| `--custom-domains`         | Turn on project custom domains; omission keeps the saved setting                               |
-| `--security-audits`        | Allow security audits (needs Containers and Workers AI); omission keeps the saved setting      |
-| `--images`                 | Let projects bind Cloudflare Images; omission keeps the saved setting                          |
-| `--artifacts`              | Give each project its own Cloudflare Artifacts namespace; omission keeps the saved setting     |
-| `--ai-search`              | Let up to 100 projects bind Cloudflare AI Search, unmetered; omission keeps the saved setting  |
-| `--analytics-engine`       | Let projects write to Analytics Engine datasets of their own; omission keeps the saved setting |
-| `--media`                  | Let projects bind Cloudflare Media Transformations; omission keeps the saved setting           |
-| `--web-search`             | Let projects search the web through the platform AI Gateway; omission keeps the saved setting  |
-| `--dynamic-workers`        | Let projects load code as Dynamic Workers; omission keeps the saved setting                    |
-| `--auth-config <path>`     | While first administrator setup is pending, replace its login settings (install file format)   |
-| `--yes`                    | Acknowledge non-interactive Cloudflare changes                                                 |
+| Option                     | Description                                                                                                            |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `--plan`                   | Print the exact plan without making changes                                                                            |
+| `--runtime <path>`         | Deploy an integrity-checked runtime directory instead of the package                                                   |
+| `--dashboard-url <origin>` | Configure a separately deployed dashboard; omission keeps its saved origin                                             |
+| `--custom-domains`         | Turn on project custom domains; omission keeps the saved setting                                                       |
+| `--security-audits`        | Allow security audits (needs Containers and Workers AI); omission keeps the saved setting                              |
+| `--images`                 | Let projects bind Cloudflare Images; omission keeps the saved setting                                                  |
+| `--artifacts`              | Give each project its own Cloudflare Artifacts namespace; omission keeps the saved setting                             |
+| `--ai-search`              | Let up to 100 projects bind Cloudflare AI Search, unmetered; omission keeps the saved setting                          |
+| `--analytics-engine`       | Let projects write to Analytics Engine datasets of their own; omission keeps the saved setting                         |
+| `--media`                  | Let projects bind Cloudflare Media Transformations; omission keeps the saved setting                                   |
+| `--web-search`             | Let projects search the web through the platform AI Gateway; omission keeps the saved setting                          |
+| `--dynamic-workers`        | Let projects load code as Dynamic Workers; omission keeps the saved setting                                            |
+| `--vectorize`              | Give projects Vectorize indexes of their own; omission keeps the saved setting                                         |
+| `--pipelines`              | Let up to 20 projects send events to files in their own storage with Basin Pipelines; omission keeps the saved setting |
+| `--auth-config <path>`     | While first administrator setup is pending, replace its login settings (install file format)                           |
+| `--yes`                    | Acknowledge non-interactive Cloudflare changes                                                                         |
 
 #### `void platform disable` {#void-platform-disable}
 
@@ -3146,6 +3153,33 @@ void project security open [--project <name>] [--json]
 | ------------------ | ----------------------------- |
 | `--project <name>` | Project name override         |
 | `--json`           | Print machine-readable output |
+
+#### `void project durable-objects list` {#void-project-durable-objects-list}
+
+List classes, show which are unused, and how many the project can have.
+
+```
+void project durable-objects list [--project <name>] [--json]
+```
+
+| Option             | Description                   |
+| ------------------ | ----------------------------- |
+| `--project <name>` | Project name override         |
+| `--json`           | Print machine-readable output |
+
+#### `void project durable-objects delete` {#void-project-durable-objects-delete}
+
+Permanently delete a class the live deployment does not use, with all its data. Older deployments that use it can no longer be rolled back to. There is no undo.
+
+```
+void project durable-objects delete <class> [--yes] [--project <name>] [--json]
+```
+
+| Option             | Description                                 |
+| ------------------ | ------------------------------------------- |
+| `--yes`            | Skip the confirmation prompt (needed in CI) |
+| `--project <name>` | Project name override                       |
+| `--json`           | Print machine-readable output               |
 
 #### `void project logs` {#void-project-logs}
 

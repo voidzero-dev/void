@@ -19,7 +19,7 @@ import type { SegmentParams } from '../runtime/routing/segment-params.ts';
 import { DEFAULT_SANDBOX_CLASS_NAME } from '../sandbox/config.ts';
 import { readModuleExports } from '../shared/module-exports.ts';
 import { parseRouteSegment } from '../shared/route-segment.ts';
-import { grantedAppCalls } from './app-callers.ts';
+import { grantedAppCalls, webSocketRouteMeta } from './app-callers.ts';
 import { ISR_BUILD_ID_PLACEHOLDER } from './isr-build-id.ts';
 import type { ScanResult } from './scan.ts';
 
@@ -328,7 +328,7 @@ export function compileRouteTable(
   if (options.appCallers) {
     lines.push(
       `export const __voidAppCallers = ${JSON.stringify(options.appCallers)};`,
-      `import { appCallRouteGate as __appCallRouteGate, grantAppCalls as __grantAppCalls } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
+      `import { appCallRouteGate as __appCallRouteGate, grantAppCalls as __grantAppCalls, grantAppSockets as __grantAppSockets } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
     );
   }
   // The dev server's check of calls from other dev servers. A production build never emits it.
@@ -528,12 +528,13 @@ export function compileRouteTable(
   for (let i = 0; i < webSockets.length; i++) {
     const route = webSockets[i];
     const forward = `(c) => __forwardWebSocketRequest(c.req.raw, c.env, __voidWebSocketRoutes[${i}])`;
+    const apps = options.appCallers ? grantedAppCalls(options.appCallers, route) : [];
     lines.push(
       `const __wsHandler${i} = ${wrapWithDirectoryMiddleware(route.filePath, forward)};`,
-      `app.all(${JSON.stringify(route.pattern)}, __markRouteHandler((c, next) => {`,
+      `app.all(${JSON.stringify(route.pattern)}, ${apps.length > 0 ? '__grantAppSockets(' : ''}__markRouteHandler((c, next) => {`,
       '  if (!__isWebSocketUpgrade(c)) return next();',
       `  return __wsHandler${i}(c);`,
-      '}, __isWebSocketUpgrade));',
+      `}, __isWebSocketUpgrade)${apps.length > 0 ? `, ${JSON.stringify(apps)})` : ''});`,
     );
   }
   if (webSockets.length > 0) {
@@ -591,33 +592,19 @@ export function compileRouteTable(
   lines.push('');
 
   if (webSockets.length > 0) {
+    const roomRoute = (route: (typeof webSockets)[number]) =>
+      webSocketRouteMeta(route, options.appCallers);
     for (let i = 0; i < webSockets.length; i++) {
       const route = webSockets[i];
       lines.push(
         `export const ${route.className} = __createWebSocketDurableObject(websocket${i}, ${JSON.stringify(
-          {
-            pattern: route.pattern,
-            params: route.params,
-            className: route.className,
-            bindingName: route.bindingName,
-            mode: route.mode,
-            ...(route.name !== undefined && { name: route.name }),
-          },
+          roomRoute(route),
         )}, ${auth ? '__voidAuthOptions' : 'undefined'}, ${auth ? '__resolveVoidAuthState' : 'undefined'});`,
       );
     }
     lines.push(
       '',
-      `const __voidWebSocketRoutes = ${JSON.stringify(
-        webSockets.map((route) => ({
-          pattern: route.pattern,
-          params: route.params,
-          className: route.className,
-          bindingName: route.bindingName,
-          mode: route.mode,
-          ...(route.name !== undefined && { name: route.name }),
-        })),
-      )};`,
+      `const __voidWebSocketRoutes = ${JSON.stringify(webSockets.map(roomRoute))};`,
       '',
     );
   }
@@ -1675,8 +1662,8 @@ export const ${className} = ${workflow ? `__createWorkflowEntrypoint(${resourceC
   // Discovery reads route metadata in a build-time worker without remote
   // secrets. Readiness and application requests must still validate at boot.
   const exactNames = isr ? INTERNAL_BINDING_EXACT_NAMES : [];
-  const filterBindingsHelper = `import { filterInternalBindings as __filterBindings, createWorkerFetch as __createWorkerFetch${appCalls ? ', appCallEntry as __appCallEntry' : ''} } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};
-const __filterInternalBindings = (env) => __filterBindings(env, ${JSON.stringify(INTERNAL_BINDING_PREFIXES)}, ${JSON.stringify(exactNames)});
+  const filterBindingsHelper = `import { createBindingFilter as __createBindingFilter, createWorkerFetch as __createWorkerFetch${appCalls ? ', appCallEntry as __appCallEntry' : ''} } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};
+const __filterInternalBindings = __createBindingFilter(${JSON.stringify(INTERNAL_BINDING_PREFIXES)}, ${JSON.stringify(exactNames)});
 `;
 
   const assetHelper = compileAssetFallbackHelper(assetsDir, serveSpaFallback, notFound);

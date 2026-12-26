@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { closeSync, existsSync, openSync, readFileSync, readSync, readdirSync } from 'node:fs';
 import {
   APP_CALLS_MANIFEST_VERSION,
+  APP_CALL_SOCKETS_MANIFEST_VERSION,
   FLAGS_MANIFEST_VERSION,
   DURABLE_OBJECTS_MANIFEST_VERSION,
   WORKFLOWS_MANIFEST_VERSION,
@@ -578,6 +579,10 @@ export function buildVoidManifest(opts: {
     requireManifestVersion(manifest, APP_CALLS_MANIFEST_VERSION);
     manifest.callers = opts.appCallGate.callers;
     manifest.appCallRoutes = opts.appCallGate.appCallRoutes;
+    if (opts.appCallGate.appCallSocketRoutes) {
+      requireManifestVersion(manifest, APP_CALL_SOCKETS_MANIFEST_VERSION);
+      manifest.appCallSocketRoutes = opts.appCallGate.appCallSocketRoutes;
+    }
   }
   if (bindings.needsAuth) {
     manifest.auth = true;

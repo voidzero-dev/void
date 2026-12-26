@@ -62,6 +62,15 @@ export async function runProjectCommand(root: string, args: ProjectArgs): Promis
     const { runProjectSecurityCommand } = await import('./project-security.ts');
     return runProjectSecurityCommand(root, args);
   }
+  if (args.subcommand === 'durable-objects') {
+    if (cloudflare) {
+      throw new Error(
+        'project: Durable Object classes are listed and deleted here only for projects hosted on a Void platform.',
+      );
+    }
+    const { runProjectDurableObjectsCommand } = await import('./project-durable-objects.ts');
+    return runProjectDurableObjectsCommand(root, args);
+  }
   if (args.subcommand === 'logs') {
     const { runLogsCommand } = await import('./logs.ts');
     return runLogsCommand(

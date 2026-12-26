@@ -11,7 +11,8 @@
  *   other text vars         kept
  *   rate limiters           the same limits, with counts of their own
  *   hyperdrive, artifacts,  left out (named in `dropped`)
- *   AI Search, media,
+ *   AI Search, Vectorize, pipelines,
+ *   media,
  *   Worker Loaders, sandbox,
  *   assets, cron, consumers
  */
@@ -135,6 +136,13 @@ export function planSecurityRuntimeCopy(
       // Nor its real search indexes.
       case 'ai-search':
         dropped.push(`${resource.bindingName} (AI Search)`);
+        break;
+      // Its events would land in the live project's bucket.
+      case 'pipeline':
+        dropped.push(`${resource.bindingName} (pipeline)`);
+        break;
+      case 'vectorize':
+        dropped.push(`${resource.bindingName} (Vectorize)`);
         break;
     }
   }
