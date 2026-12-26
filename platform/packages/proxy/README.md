@@ -35,8 +35,8 @@ Project requests use these authentication paths:
 | HTTPS           | Local development  | `Authorization: Bearer <session>`, a platform session (`void_s_…`) with deploy access to the project                                                                                               |
 | HTTPS           | Managed prerender  | `Authorization: Bearer <credential>`, a project credential (`void_p_…`) with the `bindings` scope                                                                                                  |
 
-The API checks bearers against its session and credential store.
-Every bearer goes to the API's `POST /internal/authorize-proxy`, signed
+The proxy cannot check a bearer itself: it holds no root key and no session
+store. Every bearer goes to the API's `POST /internal/authorize-proxy`, signed
 with `x-void-proxy-internal` over the exact request body. The API answers with
 a grant or a refusal `{ error, message }`, which the proxy relays with its
 status (401 `invalid_token` or `session_revoked`; 403 `forbidden`,
@@ -75,12 +75,10 @@ oversized bodies and 408 for timeouts.
 The proxy's `PLATFORM_PROXY_KEY` secret is `ProxyKeyring.serialize(root)`: the
 three keys the proxy needs (`proxy-token`, `proxy-internal`, `ai-usage`),
 each derived from the platform root (`JWT_SECRET`) by HKDF with its own salt
-and info. New installations keep the root key on the API.
-
-Existing hosted proxies can derive the same keys from their `JWT_SECRET`
-binding until you [migrate the proxy](../../meta/operations.md#secrets).
-A configured `PLATFORM_PROXY_KEY` always takes precedence. If it is invalid
-or both bindings are missing, the proxy returns HTTP 503.
+and info. The root itself stays with the API, so a proxy compromise cannot
+mint sessions, credentials or other platform signatures. The proxy never reads
+`JWT_SECRET`; if `PLATFORM_PROXY_KEY` is missing or invalid, it returns
+HTTP 503.
 
 ### Project tokens
 
@@ -103,7 +101,8 @@ isolate caches a floor for 15 seconds and reads KV with `cacheTtl: 30`, so with
 KV propagation a raised floor rejects older tokens everywhere within about 105
 seconds.
 
-The proxy forwards generation-0 tokens to `authorize-proxy`, which accepts them
+The proxy cannot check a legacy generation-0 token, because its MAC is under
+the root key. It forwards such a token to `authorize-proxy`, which accepts it
 only while the project's floor is unset and a token rotation is pending. A
 platform migration requests that rotation for every project that still has a
 generation-0 Worker, so these tokens stop working once each project rotates.
@@ -217,9 +216,7 @@ All handler actions are validated again at the platform boundary. MIME is capped
 ### Health
 
 `GET /health` returns binding presence for `ai`, `kv`, `proxyKey`, `api`, `sendEmail`,
-`browser`, `images`, and `emailDomain`. `proxyKey` is `false` while the proxy derives
-its keys from `JWT_SECRET` because `PLATFORM_PROXY_KEY` is not set; such a proxy still
-needs [migrating](../../meta/operations.md#secrets).
+`browser`, `images`, and `emailDomain`.
 
 ## Source Layout
 

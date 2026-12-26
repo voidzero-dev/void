@@ -259,10 +259,7 @@ interface GatewayOptions {
  * share it, so `void/ai` and an app's own binding meter and log the same way.
  */
 export async function projectGatewayOptions(
-  env: Pick<
-    ProxyEnv['Bindings'],
-    'ROUTING' | 'PLATFORM_PROXY_KEY' | 'JWT_SECRET' | 'AI_GATEWAY_ID'
-  >,
+  env: Pick<ProxyEnv['Bindings'], 'ROUTING' | 'PLATFORM_PROXY_KEY' | 'AI_GATEWAY_ID'>,
   projectId: string,
   value: unknown,
 ): Promise<
