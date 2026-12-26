@@ -443,6 +443,25 @@ describe('Vectorize bindings', () => {
       'bindings.vectorize must be',
     );
   });
+  it.each([
+    { dimensions: 384 },
+    { metric: 'euclidean' },
+    { metadataIndexes: { category: 'number' } },
+    { metadataIndexes: undefined },
+  ])('rejects conflicting settings for an alias of the same index: %j', (settings) => {
+    const first = { ...products, metadataIndexes: { category: 'string' } };
+    const vectorize = [first, { ...first, name: 'AGAIN', ...settings }];
+    expect(validateManifestShape({ version: 17, bindings: { vectorize } })).toContain(
+      'different settings for index "products"',
+    );
+  });
+  it('ignores the order of metadata properties when comparing aliases', () => {
+    const vectorize = [
+      { ...products, metadataIndexes: { category: 'string', price: 'number' } },
+      { ...products, name: 'AGAIN', metadataIndexes: { price: 'number', category: 'string' } },
+    ];
+    expect(validateManifestShape({ version: 17, bindings: { vectorize } })).toBeNull();
+  });
   it('binds an index under several names', () => {
     const bind = (other: object) =>
       validateManifestShape({
@@ -450,8 +469,9 @@ describe('Vectorize bindings', () => {
         bindings: { vectorize: [products, { ...products, ...other }] },
       });
     expect(bind({ name: 'AGAIN' })).toBeNull();
+    expect(bind({ name: 'AGAIN', metadataIndexes: {} })).toBeNull();
     expect(bind({ indexName: 'other' })).toContain('names must be unique');
-    expect(bind({ name: 'OTHER', indexName: 'a'.repeat(46) })).toBeNull();
+    expect(bind({ name: 'OTHER', indexName: 'a'.repeat(46), dimensions: 384 })).toBeNull();
   });
 });
 

@@ -1,4 +1,5 @@
 import { APP_NAME_PATTERN, PROJECT_SLUG_PATTERN, appCallBindingName } from './app-calls.ts';
+import { canonicalJson } from './canonical-json.ts';
 import { FLAGS_BINDING, isWorkerManifestWithFlags } from './flags.ts';
 import type { RateLimitManifestBinding, VectorizeManifestBinding } from './index.ts';
 import { isRecord } from './is-record.ts';
@@ -322,14 +323,29 @@ export function validateManifestShape(manifest: unknown): string | null {
     if (version < minimum) {
       return `invalid manifest shape: bindings.${key} requires manifest version ${minimum} or later`;
     }
-    if (
-      !Array.isArray(entries) ||
-      entries.length === 0 ||
-      !entries.every((entry): entry is { name: string } => isEntry(entry))
-    ) {
-      return `invalid manifest shape: bindings.${key} must be a non-empty array of ${shape}`;
+    const invalid = `invalid manifest shape: bindings.${key} must be a non-empty array of ${shape}`;
+    if (!Array.isArray(entries) || entries.length === 0) {
+      return invalid;
     }
-    const names = entries.map(({ name }) => name);
+    const names: Array<string> = [];
+    const settingsByIndex =
+      key === 'vectorize' && entries.length > 1 ? new Map<string, string>() : undefined;
+    for (const entry of entries) {
+      if (!isEntry(entry)) {
+        return invalid;
+      }
+      names.push(entry.name);
+      // Provisioning creates each Vectorize index once, even when several bindings name it.
+      if (settingsByIndex && 'indexName' in entry) {
+        const { indexName, dimensions, metric, metadataIndexes = {} } = entry;
+        const settings = canonicalJson({ dimensions, metric, metadataIndexes });
+        const previous = settingsByIndex.get(indexName);
+        if (previous !== undefined && previous !== settings) {
+          return `invalid manifest shape: bindings.vectorize has different settings for index "${indexName}"`;
+        }
+        settingsByIndex.set(indexName, settings);
+      }
+    }
     const others = otherBindingNames(manifest, { ...bindings, [key]: undefined });
     const durable = isRecord(manifest.durableObjects) ? manifest.durableObjects.bindings : [];
     for (const binding of Array.isArray(durable) ? durable : []) {
