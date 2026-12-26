@@ -874,6 +874,24 @@ describe('a connection that ends', () => {
     await leavesNothing('stalled');
   });
 
+  it('refuses a late onBeforeConnect even before the alarm runs', async () => {
+    await control('hold=on');
+    const opening = connect('stalled-late');
+    try {
+      await expect.poll(placesTaken).toBe(1);
+      await control('clock=61000');
+      await control('hold=off');
+      const { response } = await opening;
+      expect(response.status).toBe(503);
+      expect(response.headers.get('Retry-After')).toBe('60');
+      expect((await hookRuns()).map(({ hook }) => hook)).toEqual(['onBeforeConnect']);
+      await leavesNothing('stalled-late');
+    } finally {
+      await control('hold=off');
+      await control('clock=0');
+    }
+  });
+
   it('gives up its place when the room restarted while it was opening', async () => {
     await control('hold=on');
     try {
