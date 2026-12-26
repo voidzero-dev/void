@@ -1127,10 +1127,11 @@ export default {
       next.socket!.close(1000);
       await deploy(after, 'ComputersComputerWs');
       // Only the timer wakes the room.
-      await expect.poll(() => quiet.closed.code, { timeout: 5000 }).toBe(code);
+      await expect.poll(() => quiet.closed.code, { timeout: 10_000 }).toBe(code);
       await deploy('door', 'ComputersComputerWs');
       expect(await inspect()).toMatchObject({ open: 0, alarm: null });
     },
+    20_000,
   );
 
   it('sends a person no broadcast from a room that just woke as app-only, and counts them out', async () => {

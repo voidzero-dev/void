@@ -114,3 +114,21 @@ it('holds a place for as long as its connection can last, and no longer', async 
   vi.advanceTimersByTime(11 * MINUTE);
   expect(await report('another', 1)).toBe(true);
 });
+
+it('refuses to start with an onRequest that the build could not see', () => {
+  const room = (onRequest: (() => Response) | undefined, apps?: Record<string, string>) => () =>
+    createWebSocketDurableObject(
+      defineRoom({ messages: { client: schema, server: schema }, onRequest }),
+      {
+        pattern: '/computers/:computer',
+        params: ['computer'],
+        className: 'ComputersWs',
+        bindingName: 'ComputersWs',
+        ...(apps && { apps }),
+      },
+    );
+  const answer = () => new Response();
+  expect(room(answer, {})).toThrow("'/computers/:computer' has allowApps and onRequest");
+  expect(room(undefined, {})).not.toThrow();
+  expect(room(answer)).not.toThrow();
+});
