@@ -10,6 +10,7 @@ vi.mock('../../src/cli/void-home.ts', () => import('../helpers/temp-void-home.ts
 isolateVoidHome();
 
 const { runDeploy } = await import('../../src/cli/deploy.ts');
+const { savePlatformConnection } = await import('../../src/cli/platform-registry.ts');
 
 const NAMES = '*.previews.example.app';
 let root: string;
@@ -55,7 +56,12 @@ function servePlatform({
           deployed = JSON.parse(String(init?.body)) as typeof deployed;
           return new Response(
             `${JSON.stringify({ event: 'done', deployment: 'dpl_1', url: 'https://previews.example.app', urls: ['https://previews.example.app'], assets: 1, workers: 0 })}\n`,
-            { headers: { 'Content-Type': 'application/x-ndjson' } },
+            {
+              headers: {
+                'Content-Type': 'application/x-ndjson',
+                'X-Void-Deployment-Id': 'dpl_1',
+              },
+            },
           );
         default:
           return Response.json({ error: 'not_found', message: 'Not found.' }, { status: 404 });
@@ -92,6 +98,15 @@ beforeEach(async () => {
   output = '';
   requests = [];
   deployed = undefined;
+  savePlatformConnection({
+    accountId: null,
+    apiUrl: 'https://api.test',
+    applicationDomain: 'example.app',
+    displayName: 'Test platform',
+    installationId: null,
+    kind: 'connected',
+    proxyUrl: 'https://proxy.test',
+  });
   vi.stubEnv('VOID_TOKEN', 'token');
   vi.stubEnv('VOID_API_URL', 'https://api.test');
   vi.stubEnv('GITHUB_ACTIONS', '');
