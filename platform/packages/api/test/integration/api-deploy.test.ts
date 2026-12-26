@@ -1558,6 +1558,34 @@ describe('POST /projects/:id/deploy', () => {
     expect(await history()).toEqual({ deployments: [b, a] });
   });
 
+  it('announces a deploy also when the list cannot be read at first', async () => {
+    const { project, deploy, history } = await createDeployedProject('unread-list');
+    const a = await deploy('a');
+    const get = env.STATIC_ASSETS_R2.get.bind(env.STATIC_ASSETS_R2);
+    let failed = false;
+    vi.spyOn(env.STATIC_ASSETS_R2, 'get').mockImplementation(
+      async (...request: Parameters<typeof get>) => {
+        if (request[0].startsWith('recent-deployments/') && !failed) {
+          failed = true;
+          throw new Error('get: internal error');
+        }
+        return await get(...request);
+      },
+    );
+    const put = env.ROUTING.put.bind(env.ROUTING);
+    let atCutover: unknown;
+    vi.spyOn(env.ROUTING, 'put').mockImplementation(async (key, value, options) => {
+      if (key === project.slug) {
+        atCutover ??= await history();
+      }
+      await put(key, value, options);
+    });
+    const b = await deploy('b');
+    expect(failed).toBe(true);
+    expect(atCutover).toMatchObject({ deployments: [a], pending: b });
+    expect(await history()).toEqual({ deployments: [b, a] });
+  });
+
   it('forgets the target of a rollback that fails', async () => {
     const { project, deploy, rollBackTo, history } = await createDeployedProject('failed-rollback');
     const oldest = await deploy('0');

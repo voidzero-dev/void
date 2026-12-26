@@ -34,6 +34,8 @@ export default defineConfig({
 
 Header rules apply to static assets, SSR pages, and API responses, including hashed assets served from cache.
 
+On a Void platform, a file keeps the headers of the version it was deployed with, also when a page from before a deploy asks for a file that only [an earlier version](./static-assets.md#void-platform-deployments) has.
+
 On a Void platform, a rule can't change how a file's bytes are described: `Content-Encoding`, `Content-Length`, `Content-Range`, `Accept-Ranges`, and `Transfer-Encoding`.
 
 Header rules do not apply to ISR cache responses.
