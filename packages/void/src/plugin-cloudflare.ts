@@ -34,7 +34,7 @@ import type {
 } from './plugin-cloudflare-config.ts';
 import type { D1PreviewIds } from './plugin-cloudflare-config.ts';
 import { D1_PREVIEW_FILE, withLocalPreviewBindings } from './plugin-cloudflare-preview.ts';
-import { isVitestServer } from './plugin-dev-config.ts';
+import { isBrowserModule, isVitestServer } from './plugin-dev-config.ts';
 import {
   SANDBOX_DEV_UNAVAILABLE_BINDING,
   SANDBOX_DOCKER_UNAVAILABLE_MESSAGE,
@@ -389,6 +389,22 @@ export function cloudflare(options: {
         assertAssetSymlinksInside(source);
       }
       userConfig.publicDir = source;
+    },
+    configureServer(server) {
+      // This runs after the Cloudflare plugin has sent the browser's requests to the Worker, so
+      // it only sees the Worker's own. `hasFile()` asks with a `HEAD`, as a document.
+      server.middlewares.use(async (req, res, next) => {
+        const { url = '/' } = req;
+        if (req.method !== 'HEAD' || req.headers['sec-fetch-dest'] !== 'document') {
+          next();
+        } else if (await isBrowserModule(server, url)) {
+          res.end();
+        } else {
+          // Vite doesn't look for a public file when the URL has a query such as `?import`.
+          req.url = url.split('?')[0];
+          next();
+        }
+      });
     },
   };
   const output: Plugin = {

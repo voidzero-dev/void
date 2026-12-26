@@ -14,11 +14,10 @@ export function isBuildFile(method: string, path: string, assetsPath: string | u
   return assetsPath !== undefined && path.startsWith(assetsPath) && asksForFile(method, path);
 }
 
-/** Whether there is a file at a URL. Vite only looks for one when a document asks, and never transforms it. */
+/** Whether there is a file at a URL. When a document asks, Vite looks for one and doesn't transform it. */
 export async function hasFile(assets: AssetBinding, request: Request): Promise<boolean> {
-  const { origin, pathname } = new URL(request.url);
   const headers = { 'Sec-Fetch-Dest': 'document' };
-  const response = await assets.fetch(new Request(origin + pathname, { method: 'HEAD', headers }));
+  const response = await assets.fetch(new Request(request.url, { method: 'HEAD', headers }));
   // With `notFound: 'single-page-application'`, a missing file answers with the app's HTML.
   const isHtml = response.headers.get('Content-Type')?.startsWith('text/html');
   return response.status === 404 ? response.statusText === FILE_IN_VITE : !isHtml;

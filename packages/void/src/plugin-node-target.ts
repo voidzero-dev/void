@@ -7,6 +7,7 @@ import { dirname, isAbsolute, join, relative, resolve } from 'pathslash';
 import { isFileServingAllowed } from 'vite';
 import type { Plugin } from 'vite';
 import { findVoidDependentPackages } from './installed-packages.ts';
+import { isBrowserModule } from './plugin-dev-config.ts';
 import { PRECOMPRESSED_ASSET_DIR, precompressAssets } from './precompress-assets.ts';
 import { readProjectPaths } from './project-paths.ts';
 import { FILE_IN_VITE, isPageResource } from './runtime/routing/build-file.ts';
@@ -252,23 +253,16 @@ export function nodeTargetPlugin(
 
     configureServer(server) {
       const isViteFile = async (request: Request) => {
-        const { root, publicDir } = server.config;
-        const { pathname, searchParams } = new URL(request.url);
-        // Vite adds `?import` to a public file that a module imports, and answers with a module.
-        const isImport =
-          searchParams.get('import') === '' &&
-          ['script', null].includes(request.headers.get('Sec-Fetch-Dest'));
-        for (const directory of isImport ? [root, publicDir] : [root]) {
-          try {
-            const file = resolve(directory, '.' + decodeURIComponent(pathname));
-            if (isFileServingAllowed(server.config, file) && (await stat(file)).isFile()) {
-              return true;
-            }
-          } catch {
-            // Not in this directory.
-          }
+        const { pathname, search } = new URL(request.url);
+        if (await isBrowserModule(server, pathname + search)) {
+          return true;
         }
-        return false;
+        try {
+          const file = resolve(server.config.root, '.' + decodeURIComponent(pathname));
+          return isFileServingAllowed(server.config, file) && (await stat(file)).isFile();
+        } catch {
+          return false;
+        }
       };
       // The Pages fallback needs the same public-file lookup as production before
       // deciding whether a URL belongs to a dynamic page.

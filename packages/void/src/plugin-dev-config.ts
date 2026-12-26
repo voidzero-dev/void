@@ -37,6 +37,20 @@ export function isVitestServer(config: {
   return false;
 }
 
+/**
+ * Whether Vite's client module graph has this URL. Vite adds each module that another one imports
+ * before the browser asks for it, also one that a plugin makes up, which no file has.
+ */
+export async function isBrowserModule(server: ViteDevServer, url: string): Promise<boolean> {
+  try {
+    const { moduleGraph } = server.environments.client;
+    return (await moduleGraph.getModuleByUrl(decodeURI(url))) !== undefined;
+  } catch {
+    // The URL isn't valid, or a plugin refuses it.
+    return false;
+  }
+}
+
 const listeningCallbacks = new WeakMap<
   NonNullable<ViteDevServer['httpServer']>,
   Array<() => void>
