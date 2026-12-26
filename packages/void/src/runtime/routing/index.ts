@@ -948,11 +948,15 @@ function routeResponse(c: Context, value: unknown): Response {
  * Calls a route's handler. A handler with middleware or a validator converts its value without
  * `c`, so its parts run here, one level at a time. A wrapper around one, such as a Proxy, is called.
  */
-// oxlint-disable-next-line quality/no-unknown-returns -- App handlers can return arbitrary values for routeResponse to normalize.
-function callRouteHandler(c: CloudContext, handler: HandlerLeaf, self?: unknown): unknown {
+function callRouteHandler(
+  c: CloudContext,
+  handler: HandlerLeaf,
+  call: HandlerLeaf = (context) => handler(context),
+  // oxlint-disable-next-line quality/no-unknown-returns -- App handlers can return arbitrary values for routeResponse to normalize.
+): unknown {
   const own = getHandlerComposition(handler)?.own;
   if (!own || own.handler !== handler) {
-    return handler.call(self, c);
+    return call(c);
   }
   // Middleware that doesn't await `next()` answers only if the handler is done by then, so each
   // case waits as often as calling the handler does.
@@ -976,7 +980,10 @@ export function createHttpRouteHandler(
     const routes = await load();
     const response = routeResponse(
       c,
-      await callRouteHandler(c as CloudContext, routes[method], routes),
+      // Called on the module to keep `this`. A handler's own `call` property rules out `.call()`.
+      await callRouteHandler(c as CloudContext, routes[method], (context) =>
+        routes[method](context),
+      ),
     );
     return markRouteResponse(c, response, inherited);
   });

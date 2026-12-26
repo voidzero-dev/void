@@ -106,6 +106,29 @@ describe('typed HTTP execution', () => {
     await expect(response.json()).resolves.toEqual({ ok: true });
   });
 
+  it.each([
+    ['with its own `call` property', Object.assign(() => ({ ok: true }), { call: 'x' })],
+    ['without `Function.prototype`', Object.setPrototypeOf(() => ({ ok: true }), null)],
+    [
+      'with its own `call` property after middleware',
+      defineHandler(
+        async (_c, next) => {
+          await next();
+        },
+        Object.assign(() => ({ ok: true }), { call: 'x' }),
+      ),
+    ],
+  ])('calls a handler %s', async (_name, handler) => {
+    const app = new Hono();
+    app.get(
+      '/call',
+      createHttpRouteHandler(async () => ({ GET: handler }), 'GET'),
+    );
+    const response = await app.request('/call');
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ ok: true });
+  });
+
   it('calls a wrapper around an exported composed handler', async () => {
     const app = new Hono();
     const composed = defineHandler(
