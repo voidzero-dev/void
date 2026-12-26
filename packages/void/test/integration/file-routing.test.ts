@@ -48,6 +48,10 @@ export const GET = defineHandler((c) => c.text('route ' + c.req.param('name')));
   'public/account/welcome.txt': 'file welcome',
   'public/@me/notes.txt': 'file notes',
   'public/ruled.txt': 'file ruled',
+  'public/moved.txt': 'file moved',
+  'public/.env': 'SECRET=1',
+  'public/draft.txt': 'file draft',
+  'public/.assetsignore': 'draft.txt',
 };
 
 type FileRoutingCase = {
@@ -94,6 +98,11 @@ const cases: Array<FileRoutingCase> = [
   { path: '/@scope/pkg.txt', status: 307, location: '/%40scope/pkg.txt' },
   { path: '//robots.txt', status: 307, location: '/robots.txt' },
   { path: '/ROBOTS.TXT', status: 200, body: 'page any' },
+  // Files that no deploy sends.
+  { path: '/.env', status: 200, body: 'page any' },
+  { path: '/draft.txt', status: 200, body: 'page any' },
+  { path: '/.assetsignore', status: 200, body: 'page any' },
+  { path: '/moved.txt', status: 302, location: '/robots.txt' },
   // Other methods.
   { path: '/robots.txt', init: { method: 'HEAD' }, status: 200, type: 'text/plain; charset=utf-8' },
   { path: '/robots.txt', init: { method: 'POST' }, status: 405 },
@@ -249,7 +258,9 @@ function checkCases(
           expect(body).not.toContain(expected.lacks);
         }
         if (expected.location !== undefined) {
-          expect(response.headers.get('Location')).toBe(expected.location);
+          // A page's redirect has the whole URL.
+          const location = response.headers.get('Location')?.replace(servers.get(mode)!, '');
+          expect(location).toBe(expected.location);
         }
         if (expected.type !== undefined) {
           // Vite writes no space before the charset.
@@ -278,6 +289,7 @@ describe.each(['cloudflare', 'node'] as const)('files, routes and pages on %s', 
         '/help': ['X-Rule: moved'],
       },
       rewrites: { '/legal': '/terms.html' },
+      redirects: { '/moved.txt': '/robots.txt' },
     },
   });
   const { servers } = app;
@@ -336,6 +348,109 @@ describe.each(['cloudflare', 'node'] as const)('files, routes and pages on %s', 
   });
 });
 
+/** Files at the URLs of routes and pages that check who asks, each in another way. */
+const checks: Record<string, string> = {
+  'src/guard.ts': `import { defineHandler, defineMiddleware } from 'void';
+export const auth = defineMiddleware(async (c, next) => {
+  if (!c.req.header('X-Signed-In')) return c.text('sign in to ' + c.req.param('name'), 401);
+  await next();
+});
+export const guard = (handler) => defineHandler(auth, handler);
+export const GET = defineHandler(auth, (c) => c.text('route'));
+export const loader = defineHandler(auth, () => ({}));
+`,
+  'middleware/01.shout.ts': `import { defineMiddleware } from 'void';
+export const paths = ['/shout/**'];
+export default defineMiddleware(async (c, next) => {
+  c.header('X-Early', 'yes');
+  await next();
+  c.res = new Response((await c.res.text()).toUpperCase(), c.res);
+});
+`,
+  'routes/direct/[name].ts': `import { defineHandler } from 'void';
+import { auth } from '../../src/guard.ts';
+export const GET = defineHandler(auth, (c) => c.text('route'));
+`,
+  'routes/exported/[name].ts': `export { GET } from '../../src/guard.ts';\n`,
+  'routes/imported/[name].ts': `import { GET } from '../../src/guard.ts';\nexport { GET };\n`,
+  'routes/wrapped/[name].ts': `import { guard } from '../../src/guard.ts';
+export const GET = guard((c) => c.text('route'));
+`,
+  'routes/namespace/[name].ts': `import * as v from 'void';
+import { auth } from '../../src/guard.ts';
+export const GET = v.defineHandler(auth, (c) => c.text('route'));
+`,
+  'routes/team/_middleware.ts': `import { defineMiddleware } from 'void';
+export default defineMiddleware(async (c, next) => {
+  await next();
+  c.header('X-Rule', 'team');
+});
+`,
+  'routes/team/[org]/[file].ts': `import { defineHandler } from 'void';
+export const GET = defineHandler((c) => c.text('route'));
+`,
+  'pages/index.tsx': page('home'),
+  'pages/account/[name].tsx': page('account'),
+  'pages/account/[name].server.ts': `export { loader } from '../../src/guard.ts';\n`,
+  'pages/emitted/[name].tsx': page('emitted'),
+  'pages/emitted/[name].server.ts': `import { defineHandler } from 'void';
+import { auth } from '../../src/guard.ts';
+export const loader = defineHandler(auth, () => ({}));
+`,
+  // Middleware for every page, which only logs.
+  'pages/[...slug].tsx': page('any'),
+  'pages/[...slug].server.ts': `import { defineHandler } from 'void';
+export const loader = defineHandler(async (c, next) => {
+  await next();
+  c.header('X-Rule', 'logged');
+}, () => ({}));
+`,
+  'vite.config.ts': `import { voidReact } from '@void/react/plugin';
+import { defineConfig } from 'vite-plus';
+import { voidPlugin } from 'void';
+const emit = {
+  name: 'emit',
+  applyToEnvironment: (environment) => environment.name === 'client',
+  generateBundle() {
+    this.emitFile({ type: 'asset', fileName: 'emitted/data.json', source: '"file emitted"' });
+  },
+};
+export default defineConfig({ plugins: [voidPlugin(), voidReact(), emit] });
+`,
+  'public/favicon.ico': 'file icon',
+  'public/shout/a.txt': 'file shout',
+  'public/team/void/a.txt': 'file team',
+  'public/account/b.html': 'file html',
+  ...Object.fromEntries(
+    ['direct', 'exported', 'imported', 'wrapped', 'namespace', 'account'].map((folder) => [
+      `public/${folder}/a.txt`,
+      `file ${folder}`,
+    ]),
+  ),
+};
+
+const checkedFiles: Array<FileRoutingCase> = [
+  ...['direct', 'exported', 'imported', 'wrapped', 'namespace', 'account'].flatMap((folder) => [
+    { path: `/${folder}/a.txt`, status: 401, body: 'sign in to a.txt' },
+    { path: `/${folder}/a.txt`, init: signedIn, status: 200, body: `file ${folder}` },
+  ]),
+  { path: '/direct/a.txt', init: { method: 'HEAD' }, status: 401 },
+  { path: '/direct/%61.txt', status: 401 },
+  { path: '/direct//a.txt', status: 307, location: '/direct/a.txt' },
+  { path: '/direct/b.txt', init: signedIn, status: 200, body: 'route' },
+  // The redirect to a file's own URL would say that it exists.
+  { path: '/account/b.html', status: 401 },
+  { path: '/account/b', status: 401 },
+  { path: '/account/b.html', init: signedIn, status: 307, location: '/account/b' },
+  { path: '/account/b', init: signedIn, status: 200, body: 'file html' },
+  // Middleware that lets everyone through.
+  { path: '/team/void/a.txt', status: 200, body: 'file team', rule: 'team', cache: REVALIDATE },
+  { path: '/favicon.ico', status: 200, body: 'file icon', rule: 'logged', cache: REVALIDATE },
+  { path: '/other', status: 200, body: 'page any', rule: 'logged' },
+  // Middleware that changes the file. Its headers are about other bytes.
+  { path: '/shout/a.txt', status: 200, body: 'FILE SHOUT', cache: null },
+];
+
 const asked = (destination: string) => ({ headers: { 'Sec-Fetch-Dest': destination } });
 
 const api = {
@@ -372,6 +487,49 @@ const refused: Array<FileRoutingCase> = [
   { path: '/assets/old.js', status: 404, cache: 'no-store' },
   { path: '/assets/old', init: asked('document'), status: 404, cache: 'no-store' },
 ];
+
+describe.each(['cloudflare', 'node'] as const)('files behind a route on %s', (target) => {
+  const app = serveApp(target, { files: checks, routing: {} });
+  checkCases(app.servers, checkedFiles);
+
+  it('checks a file that a build plugin wrote, and names it in a conflict', async () => {
+    const url = `${app.servers.get('production')}/emitted/data.json`;
+    const refused = await fetch(url);
+    expect(refused.status).toBe(401);
+    await refused.text();
+    expect(await (await fetch(url, signedIn)).text()).toBe('"file emitted"');
+    await rm(join(app.root, 'pages/emitted'), { recursive: true });
+    await writeFile(join(app.root, 'pages/emitted.json.tsx'), page('conflict'));
+    await writeFile(
+      join(app.root, 'vite.config.ts'),
+      checks['vite.config.ts'].replace('emitted/data.json', 'emitted.json'),
+    );
+    await expect(
+      execFileAsync('vp', ['build'], { cwd: app.root, stdio: 'pipe', timeout: 60_000 }),
+    ).rejects.toThrow('dist/client/emitted.json, which a build plugin wrote');
+  });
+
+  describe('with trailingSlash', () => {
+    const { servers } = serveApp(target, {
+      files: {
+        'src/guard.ts': checks['src/guard.ts'],
+        'pages/index.tsx': page('home'),
+        'pages/account/[name].tsx': page('account'),
+        'pages/account/[name].server.ts': checks['pages/account/[name].server.ts'],
+        'public/account/a.txt': 'file account',
+      },
+      routing: { trailingSlash: true },
+    });
+    checkCases(servers, [
+      { path: '/account/a.txt', status: 401, body: 'sign in to a.txt' },
+      { path: '/account/a.txt', init: signedIn, status: 200, body: 'file account' },
+      { path: '/account/ada', status: 301, location: '/account/ada/' },
+      { path: '/account/ada/', status: 401 },
+      { path: '/account/ada/', init: signedIn, status: 200, body: 'page account' },
+      { path: '/logo.png', status: 404, cache: 'no-store' },
+    ]);
+  });
+});
 
 describe.each(['cloudflare', 'node'] as const)('a path without a file on %s', (target) => {
   describe('in a single-page app', () => {

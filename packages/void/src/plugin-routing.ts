@@ -19,7 +19,6 @@ import {
   FILE_LIST_MODULE,
   FILE_LIST_OUTPUT,
   findPathConflict,
-  findSkippedCheck,
   findBuildFolder,
   listPublicFiles,
   renderFileListModule,
@@ -417,7 +416,6 @@ export function routingPlugin(
     bindingNames: options.bindingNames,
     csp: options.csp || undefined,
     fileListModule: FILE_LIST_MODULE,
-    htmlHandling: htmlHandling !== undefined,
   };
 
   // Vite's defaults until `configResolved` reads the real values; null when `publicDir: false`.
@@ -709,24 +707,18 @@ export function routingPlugin(
         source: routeSource(filePath),
         answersGet: false,
       })),
-      ...routes.map(({ pattern, filePath, methods, guarded }) => {
-        const directoryGuard = directoryMiddleware?.chains[filePath]?.at(-1);
-        return {
-          pattern,
-          source: routeSource(filePath),
-          answersGet: methods.length === 0 || methods.includes('GET'),
-          guard: directoryGuard
-            ? routeSource(directoryGuard)
-            : guarded
-              ? routeSource(filePath)
-              : undefined,
-        };
-      }),
-      ...pages.pages.map(({ pattern, componentPath, serverPath, guarded }) => ({
+      ...routes.map(({ pattern, filePath, methods, ownMiddleware }) => ({
+        pattern,
+        source: routeSource(filePath),
+        answersGet: methods.length === 0 || methods.includes('GET'),
+        ownMiddleware:
+          ownMiddleware === true || (directoryMiddleware?.chains[filePath]?.length ?? 0) > 0,
+      })),
+      ...pages.pages.map(({ pattern, componentPath, ownMiddleware }) => ({
         pattern,
         source: pageSource(componentPath),
         answersGet: true,
-        guard: guarded && serverPath ? pageSource(serverPath) : undefined,
+        ownMiddleware: ownMiddleware === true,
       })),
     ];
   }
@@ -734,7 +726,12 @@ export function routingPlugin(
   /** The files in `public/` that a deploy sends. */
   function publicFiles(): Array<AppFile> {
     const dir = publicDir;
-    if (!dir || !existsSync(dir)) {
+    // A Node.js build of an app without pages has no client output to copy them to.
+    const isCopied =
+      compileOptions.dev ||
+      (resolvedConfig?.environments?.client?.build.copyPublicDir !== false &&
+        (!options.target || existsSync(pagesDir)));
+    if (!dir || !isCopied || !existsSync(dir)) {
       return [];
     }
     const ignored = cloudflareAssetIgnore(dir);
@@ -785,11 +782,9 @@ export function routingPlugin(
   }
 
   function assertPublicFilesFit(): void {
-    const files = publicFiles();
-    const owners = fileOwners();
-    const problem = findPathConflict(files, owners) ?? findSkippedCheck(files, owners);
-    if (problem) {
-      throw new Error(problem);
+    const conflict = findPathConflict(publicFiles(), fileOwners(), htmlHandling);
+    if (conflict) {
+      throw new Error(conflict);
     }
   }
 
@@ -833,12 +828,12 @@ export function routingPlugin(
       files.push(
         copied.get(path) ?? {
           path,
-          source: relative(root, clientDir) + path,
+          source: `${relative(root, clientDir)}${path}, which a build plugin wrote`,
           fingerprinted: fingerprinted.has(path),
         },
       );
     }
-    const conflict = findPathConflict(files, fileOwners());
+    const conflict = findPathConflict(files, fileOwners(), htmlHandling);
     if (conflict) {
       throw new Error(conflict);
     }
@@ -868,6 +863,8 @@ export function routingPlugin(
         headerRules: rules.headerRules,
         htmlHandling,
         ...appFirstPatterns(internal),
+        routed: list.routed,
+        buildFolder: list.buildFolder?.path,
         httpFolder: options.routing?.alwaysUseHttps ? (list.buildFolder?.path ?? '') : undefined,
       });
       if (plan.problem) {
@@ -1644,7 +1641,8 @@ export function routingPlugin(
         const headersPath = join(publicDir, '_headers');
         const publicFolder = normalizePath(publicDir);
         onProjectChange(devServer, ({ event, path }) => {
-          if (event !== 'change' && isInDirectory(path, publicFolder)) {
+          const isListed = event !== 'change' || path === `${publicFolder}/.assetsignore`;
+          if (isListed && isInDirectory(path, publicFolder)) {
             for (const env of Object.values(devServer.environments)) {
               invalidateRouteModule(env);
             }

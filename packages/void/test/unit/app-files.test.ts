@@ -6,13 +6,12 @@ import { describe, expect, it } from 'vite-plus/test';
 import {
   createAppFileList,
   findPathConflict,
-  findSkippedCheck,
   findBuildFolder,
   listPublicFiles,
 } from '../../src/app-files.ts';
 import type { AppFile, FileOwner } from '../../src/app-files.ts';
 import { mergeRoutingRules } from '../../src/cli/headers.ts';
-import { exportsHandlerMiddleware } from '../../src/shared/handler-middleware.ts';
+import { mayHaveOwnMiddleware } from '../../src/shared/handler-middleware.ts';
 import { analyzeModuleExports } from '../../src/shared/module-exports.ts';
 
 const publicFile = (path: string): AppFile => ({
@@ -25,11 +24,10 @@ const builtFile = (path: string): AppFile => ({
   source: `dist/client${path}`,
   fingerprinted: true,
 });
-const owner = (pattern: string, source: string, guard?: string): FileOwner => ({
+const owner = (pattern: string, source: string): FileOwner => ({
   pattern,
   source,
   answersGet: true,
-  guard,
 });
 
 describe('resolveDeployFiles', () => {
@@ -212,80 +210,79 @@ Files now answer before routes and pages. Remove or rename one of them.`);
   });
 });
 
-describe('findSkippedCheck', () => {
-  it('names the file, the page with the check and the middleware path to use', () => {
-    const guarded = owner(
-      '/private/:name',
-      'pages/private/[name].tsx',
-      'pages/private/[name].server.ts',
-    );
-    expect(findSkippedCheck([publicFile('/private/report.pdf')], [guarded]))
-      .toBe(`public/private/report.pdf would skip the sign-in check in pages/private/[name].server.ts
+it('finds no conflict where html_handling keeps the names apart', () => {
+  const files = [publicFile('/about.html')];
+  const owners = [owner('/about', 'pages/about.tsx')];
+  expect(findPathConflict(files, owners)).toContain('/about has two answers:');
+  expect(findPathConflict(files, owners, 'none')).toBeUndefined();
+});
 
-Files now answer before routes and pages. Move the check to middleware/:
-  export const paths = ['/private/**']
-or move the file out of public/.`);
-    const root = owner('/:slug{.+}', 'pages/[...slug].tsx', 'pages/[...slug].server.ts');
-    const files = ['/a.txt', '/b/c.html', '/d.txt'].map(publicFile);
-    const message = findSkippedCheck(files, [root]);
-    expect(message).toContain('public/a.txt and 2 more would skip');
-    expect(message).toContain("paths = ['/**']");
+describe('files that a route or page also matches', () => {
+  const routedFiles = (paths: Array<string>, owners: Array<FileOwner>) =>
+    createAppFileList({
+      files: [...paths.map(publicFile), builtFile('/private/x-1.js')],
+      buildFolder: undefined,
+      owners,
+      headerRules: [],
+      revalidated: () => false,
+      omitFingerprinted: true,
+    }).routed;
+  const checked = (pattern: string) => ({ ...owner(pattern, 'x'), ownMiddleware: true });
+
+  it('lists those whose route or page can have middleware', () => {
+    const files = ['/private/a.txt', '/private/page.html', '/open/a.txt', '/icon.svg'];
+    expect(routedFiles(files, [checked('/private/:name')])).toEqual([
+      '/private/a.txt',
+      '/private/page.html',
+    ]);
+    expect(routedFiles(files, [checked('/private/:name/')])).toHaveLength(2);
+    expect(routedFiles(files, [checked('/:slug{.+}')])).toEqual(files);
+    expect(routedFiles(files, [owner('/:slug{.+}', 'x')])).toBeUndefined();
   });
 
-  it('asks only the route that answers the file today', () => {
-    const guarded = owner('/:slug{.+}', 'pages/[...slug].tsx', 'pages/[...slug].server.ts');
-    const files = [publicFile('/docs/a.png')];
-    expect(findSkippedCheck(files, [owner('/docs/:name', 'pages/docs/[name].tsx'), guarded])).toBe(
-      undefined,
-    );
-    const posts = { ...owner('/docs/:name', 'routes/docs/[name].ts'), answersGet: false };
-    expect(findSkippedCheck(files, [posts, guarded])).toContain('[...slug].server.ts');
+  it('asks only the one that answers a GET there', () => {
+    const page = checked('/:slug{.+}');
+    expect(routedFiles(['/docs/a.png'], [owner('/docs/:name', 'x'), page])).toBeUndefined();
+    const post = { ...owner('/docs/:name', 'x'), answersGet: false };
+    expect(routedFiles(['/docs/a.png'], [post, page])).toEqual(['/docs/a.png']);
   });
 });
 
-describe('exportsHandlerMiddleware', () => {
+describe('mayHaveOwnMiddleware', () => {
   const H = `import { defineHandler } from 'void';\n`;
+  const own = `export const loader = defineHandler(auth, () => 1);`;
   it.each<[string, string, boolean]>([
-    ['a check before the loader', `${H}export const loader = defineHandler(auth, () => 1);`, true],
-    ['two checks', `${H}export const loader = defineHandler(a, b, () => 1);`, true],
-    ['a list of checks', `${H}export const loader = defineHandler(...checks, () => 1);`, true],
+    ['middleware before the loader', `${H}${own}`, true],
+    ['a list of middleware', `${H}export const loader = defineHandler(...all, () => 1);`, true],
     ['a type assertion', `${H}export const loader = defineHandler(a, () => 1) as never;`, true],
     [
-      'an export list',
-      `${H}const load = defineHandler(a, () => 1);\nexport { load as loader };`,
+      'a namespace',
+      `import * as v from 'void';\nexport const loader = v.defineHandler(a, b);`,
       true,
     ],
+    ['another file', `export { loader } from './shared';`, true],
+    ['every export of another file', `export * from './shared';`, true],
+    ['an import', `import { loader } from './shared';\nexport { loader };`, true],
+    ['a helper', `import { guard } from './guard';\nexport const loader = guard(() => 1);`, true],
+    ['a helper inside', `${H}export const loader = defineHandler(guard(() => 1));`, true],
     [
-      'another local name',
-      `import { defineHandler as h } from 'void/handler';\nexport const loader = h(a, () => 1);`,
+      'an imported handler',
+      `${H}import f from './f';\nexport const loader = defineHandler(f);`,
       true,
     ],
-    ['no check', `${H}export const loader = defineHandler(() => 1);`, false],
-    [
-      'only the action',
-      `${H}export const loader = () => 1;\nexport const action = defineHandler(a, () => 1);`,
-      false,
-    ],
+    ['a function', `export async function loader() {}`, false],
+    ['a function by name', `function load() {}\nexport { load as loader };`, false],
+    ['a handler alone', `${H}export const loader = defineHandler(async () => 1);`, false],
+    ['a handler by name', `${H}const f = () => 1;\nexport const loader = defineHandler(f);`, false],
     [
       'a validator',
-      `${H}export const loader = defineHandler.withValidator({ query })(() => 1);`,
+      `${H}export const loader = defineHandler.withValidator({ q })(() => 1);`,
       false,
     ],
-    [
-      'another defineHandler',
-      `import { defineHandler } from './own';\nexport const loader = defineHandler(a, b);`,
-      false,
-    ],
-  ])('sees %s', (_name, source, guarded) => {
-    expect(exportsHandlerMiddleware(analyzeModuleExports('page.server.ts', source), 'loader')).toBe(
-      guarded,
-    );
-  });
-
-  it('reads the default export of a route', () => {
-    const source = `${H}export default defineHandler(a, () => 1);`;
-    expect(exportsHandlerMiddleware(analyzeModuleExports('route.ts', source), 'default')).toBe(
-      true,
+    ['only an action', `${H}export const action = defineHandler(a, () => 1);`, false],
+  ])('sees %s', (_name, source, expected) => {
+    expect(mayHaveOwnMiddleware(analyzeModuleExports('page.server.ts', source), 'loader')).toBe(
+      expected,
     );
   });
 });

@@ -19,7 +19,7 @@ import type { StandardSchemaV1 } from '../../standard-schema.ts';
 import type { ClientAssetTags } from './assets.ts';
 import { markPageResponse } from './cache-policy-source.ts';
 import type { ErrorRenderer } from './errors.ts';
-import { fetchRequestedFile } from './files.ts';
+import { fetchRequestedFile, hasRoutedFile, sendRoutedFile, takeRoutedFile } from './files.ts';
 import type { AppFiles } from './files.ts';
 import type { RoutingRule, RoutingRuntime } from './index.ts';
 import { markStaticAsset } from './static-asset-marker.ts';
@@ -253,7 +253,8 @@ function exposedPageQuery(mod: PageModule) {
 
 export function createPageGetHandler(options: PageRouteOptions): (c: Context) => Promise<Response> {
   const handler = markRouteHandler(async (context: Context) => {
-    if (!preparePageRequest(context, options)) {
+    const sendFile = takeRoutedFile(context);
+    if (!sendFile && !preparePageRequest(context, options)) {
       return context.notFound();
     }
     let mod: PageModule;
@@ -267,6 +268,9 @@ export function createPageGetHandler(options: PageRouteOptions): (c: Context) =>
       };
     }
     try {
+      if (sendFile) {
+        return await sendRoutedFile(context, mod.loader, sendFile);
+      }
       return await handlePageGet(
         mod.loader,
         mod.head,
@@ -295,6 +299,15 @@ export function createPageGetHandler(options: PageRouteOptions): (c: Context) =>
   pageGetOptions.set(handler, options);
   pageHandlers.set(handler, options);
   return handler;
+}
+
+/**
+ * With `trailingSlash`, a page is at `/private/:name/` and a file without the slash. This sends the
+ * file through the page's own middleware.
+ */
+export function createPageFileHandler(options: PageRouteOptions): MiddlewareHandler {
+  const get = createPageGetHandler(options);
+  return (c, next) => (hasRoutedFile(c) ? get(c) : next());
 }
 
 /** Build-only rendering bypasses application middleware and serializes no request data. */

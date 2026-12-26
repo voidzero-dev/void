@@ -28,6 +28,8 @@ export default function Page() {
 }
 `;
 
+const page = (label: string) => `export default function Page() { return <p>${label}</p>; }\n`;
+
 const sources: Record<string, string> = {
   'pages/[...slug].tsx': counter('Root', '../src'),
   'pages/[...slug].server.ts': `export const action = (c) => c.json({ method: c.req.method });\n`,
@@ -114,8 +116,14 @@ export default defineConfig({
 });
 `,
     );
+    const files = {
+      ...sources,
+      // A page that is itself in the assets folder.
+      [`pages/${assets}/notes/[file].tsx`]: page('Note'),
+      [`pages/${assets}/notes/[file].server.ts`]: sources['pages/[...slug].server.ts'],
+    };
     await Promise.all(
-      Object.entries(sources).map(async ([file, source]) => {
+      Object.entries(files).map(async ([file, source]) => {
         await write(file, source);
       }),
     );
@@ -261,7 +269,7 @@ export default defineConfig({
   it("keeps a page's actions in the assets folder", async () => {
     for (const { mode, base } of servers) {
       for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) {
-        const action = await fetch(`${base}/${assets}/note.md`, {
+        const action = await fetch(`${base}/${assets}/notes/note.md`, {
           method,
           headers: { Origin: base },
         });
@@ -271,11 +279,11 @@ export default defineConfig({
     }
   });
 
-  it('keeps a page in the assets folder whose last path segment has no extension', async () => {
+  it('answers a path in the assets folder only from a page inside it', async () => {
     for (const { mode, base } of servers) {
       const draft = await fetch(`${base}/${assets}/.draft/edit`);
-      expect(draft.status, mode).toBe(200);
-      expect(await draft.text(), mode).toContain('<button>Root');
+      expect(draft.status, mode).toBe(404);
+      await draft.text();
     }
   });
 

@@ -109,16 +109,17 @@ export function resolveDeployFiles(
 export type DeployFileMatch = Readonly<{ name: string } | { redirect: string }>;
 
 /**
- * Finds the file for a request's path as Cloudflare does with its default `html_handling`:
- * `about.html` answers at `/about` and `docs/index.html` at `/docs/`, and other spellings of them,
- * of encoded characters and of slashes redirect there.
+ * Finds the file for a request's path as Cloudflare does: by default `about.html` answers at `/about`
+ * and `docs/index.html` at `/docs/`. Other spellings of them, of encoded characters and of slashes
+ * redirect there.
  */
 export function findDeployFile(
   files: DeployFileList['files'],
   pathname: string,
+  htmlHandling?: AssetConfig['html_handling'],
 ): DeployFileMatch | undefined {
   const path = decodeFilePath(pathname).replaceAll(/\/+/g, '/');
-  const match = matchDeployFile(files, path, true);
+  const match = matchDeployFile(files, path, htmlHandling, true);
   if (match === undefined) {
     return undefined;
   }
@@ -132,47 +133,36 @@ export function findDeployFile(
 function matchDeployFile(
   files: DeployFileList['files'],
   path: string,
+  htmlHandling: AssetConfig['html_handling'],
   redirects: boolean,
 ): DeployFileMatch | undefined {
   const has = (name: string): boolean => Object.hasOwn(files, name);
-  const redirect = (name: string, target: string): DeployFileMatch | undefined => {
-    if (!redirects || !has(name) || has(target)) {
+  const listed = has(path) ? { name: path } : undefined;
+  // A page's own name redirects, so only then does an exact name come last.
+  if (htmlHandling === 'none' || (listed && !path.endsWith('.html'))) {
+    return listed;
+  }
+  const matchHtml = (name: string): DeployFileMatch | undefined => {
+    const answered = answeredName(name, htmlHandling);
+    if (!has(name) || answered === path) {
+      return has(name) ? { name } : undefined;
+    }
+    if (!redirects || has(answered)) {
       return undefined;
     }
-    const match = matchDeployFile(files, target, false);
-    return match && 'name' in match && match.name === name ? { redirect: target } : undefined;
+    const match = matchDeployFile(files, answered, htmlHandling, false);
+    return match && 'name' in match && match.name === name ? { redirect: answered } : undefined;
   };
-  const listed = has(path) ? { name: path } : undefined;
-  const directory = path.replace(/\/index(?:\.html)?$/, '');
-  if (directory !== path) {
-    const other =
-      redirect(`${directory}/index.html`, `${directory}/`) ??
-      redirect(`${directory}.html`, directory);
-    return path.endsWith('.html') || !listed
-      ? (other ?? listed ?? matchHtmlFile(has, path, redirect))
-      : listed;
-  }
-  if (path.endsWith('/')) {
-    const index = `${path}index.html`;
-    return has(index) ? { name: index } : redirect(`${path.slice(0, -1)}.html`, path.slice(0, -1));
-  }
-  if (path.endsWith('.html')) {
-    const page = path.slice(0, -'.html'.length);
-    const other = redirect(path, page) ?? redirect(`${page}/index.html`, `${page}/`);
-    if (other) {
-      return other;
-    }
-  }
-  return listed ?? matchHtmlFile(has, path, redirect);
-}
-
-/** The HTML file that a path without an extension names. */
-function matchHtmlFile(
-  has: (name: string) => boolean,
-  path: string,
-  redirect: (name: string, target: string) => DeployFileMatch | undefined,
-): DeployFileMatch | undefined {
-  return has(`${path}.html`)
-    ? { name: `${path}.html` }
-    : redirect(`${path}/index.html`, `${path}/`);
+  const directory = path.replace(/\/(?:index(?:\.html)?)?$/, '');
+  const page = path.replace(/\.html$/, '');
+  const isFolder = directory !== path;
+  return (
+    (isFolder
+      ? (matchHtml(`${directory}/index.html`) ?? matchHtml(`${directory}.html`))
+      : (matchHtml(`${page}.html`) ?? matchHtml(`${page}/index.html`))) ??
+    listed ??
+    // A file can be named `a.html.html`.
+    matchHtml(`${path}.html`) ??
+    matchHtml(`${path}/index.html`)
+  );
 }

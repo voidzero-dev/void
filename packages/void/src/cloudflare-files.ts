@@ -27,11 +27,11 @@ export const fitsRunWorkerFirst = (rules: ReadonlyArray<string>): boolean =>
 const INTERNAL_PATHS = ['/__void', '/__void/*', '/.vite/*'];
 
 /**
- * Other spellings of a path. Cloudflare compares rules with the URL as it was sent, so without
- * these a request for `/%61ccount/report.pdf` would learn from Cloudflare whether the file exists,
+ * A path with an encoded character. Cloudflare compares rules with the URL as it was sent, so without
+ * this a request for `/%61ccount/report.pdf` would learn from Cloudflare whether the file exists,
  * before middleware for `/account/**` could refuse it.
  */
-const OTHER_SPELLINGS = ['/*%*', '//*', '/*//*'];
+const ENCODED_PATHS = '/*%*';
 
 /** The rules for the paths that a pattern can match. Matching too much only runs the app. */
 function appFirstRules(pattern: string): Array<string> {
@@ -58,15 +58,18 @@ function planAppFirstPaths(options: {
   middleware: ReadonlyArray<string> | null;
   /** Other patterns that come before files: redirects, rewrites and pages that need the app. */
   patterns: ReadonlyArray<string>;
+  /** The URLs of files that a route's or page's own middleware runs for. */
+  routedUrls: ReadonlyArray<string>;
 }): Array<string> | null {
-  const { middleware, patterns } = options;
+  const { middleware, patterns, routedUrls } = options;
   if (middleware === null) {
     return ['/**'];
   }
   const rules = new Set([
     ...INTERNAL_PATHS,
-    ...(middleware.length > 0 ? OTHER_SPELLINGS : []),
+    ...(middleware.length + routedUrls.length > 0 ? [ENCODED_PATHS] : []),
     ...[...middleware, ...patterns].flatMap(appFirstRules),
+    ...routedUrls,
   ]);
   const prefixes = [...rules].flatMap((rule) => (rule.endsWith('*') ? [rule.slice(0, -1)] : []));
   // Cloudflare refuses a rule that another one already covers.
@@ -77,6 +80,31 @@ function planAppFirstPaths(options: {
     return ['/**'];
   }
   return fitsRunWorkerFirst(needed) ? needed : null;
+}
+
+/** Every spelling of each file, which only runs the app for a few more paths: `/about*`. */
+function routedFileRules(
+  files: ReadonlyArray<string>,
+  htmlHandling: AssetConfig['html_handling'],
+): Array<string> {
+  return files.map((path) =>
+    path.endsWith('.html')
+      ? `${answeredPath(path, htmlHandling).replace(/(.)\/$/, '$1')}*`
+      : answeredPath(path, htmlHandling),
+  );
+}
+
+/** One rule for each folder at the root, where there are too many files to name. */
+function routedFolderRules(
+  files: ReadonlyArray<string>,
+  buildFolder: string | undefined,
+): Array<string> {
+  const folders = files.map((path) => {
+    const folder = path.slice(0, path.indexOf('/', 1) + 1);
+    const holdsScripts = buildFolder?.startsWith(folder) === true;
+    return folder === '' || holdsScripts ? answeredPath(path) : `${answeredPath(folder)}*`;
+  });
+  return [...new Set(folders)];
 }
 
 type HeadersFileRule = Readonly<{
@@ -211,13 +239,14 @@ const urlsOf = (list: DeployFileList, htmlHandling: AssetConfig['html_handling']
 function redirectedUrls(
   files: ReadonlyArray<Readonly<{ path: string }>>,
   rules: ReadonlyArray<HeaderRule>,
+  htmlHandling: AssetConfig['html_handling'],
 ): ListedUrls {
   const names = Object.fromEntries(files.map(({ path }) => [path, 0]));
   const paths = rules.flatMap(({ pattern }) => {
     const path = decodeFilePath(pattern);
     const match =
       !/[*:]/.test(path) &&
-      findDeployFile(names, path.split('/').map(encodeURIComponent).join('/'));
+      findDeployFile(names, path.split('/').map(encodeURIComponent).join('/'), htmlHandling);
     return match && 'redirect' in match ? [path] : [];
   });
   const listed = [...new Set(paths)].map((path) => ({ path, fingerprinted: false }));
@@ -272,6 +301,9 @@ export function planCloudflareFiles(options: {
   middleware: ReadonlyArray<string> | null;
   /** Other patterns that come before files: redirects, rewrites and pages that need the app. */
   appFirst: ReadonlyArray<string>;
+  /** Files that a route's or page's own middleware runs for. */
+  routed?: ReadonlyArray<string>;
+  buildFolder?: string;
   /**
    * With `routing.alwaysUseHttps`, the build's folder. Only the files there skip its redirect, so none
    * do when it is empty.
@@ -279,11 +311,15 @@ export function planCloudflareFiles(options: {
   httpFolder?: string;
 }): CloudflareFilePlan {
   const { files, headerRules, htmlHandling, middleware, appFirst, httpFolder } = options;
+  const { buildFolder, routed = [] } = options;
   const rules = planHeaderRules([
     ...urlsOf(resolveDeployFiles(files, headerRules, htmlHandling), htmlHandling),
-    ...redirectedUrls(files, headerRules),
+    ...redirectedUrls(files, headerRules, htmlHandling),
   ]);
-  const appFirstPaths = planAppFirstPaths({ middleware, patterns: appFirst });
+  const plan = (routedUrls: Array<string>) =>
+    planAppFirstPaths({ middleware, patterns: appFirst, routedUrls });
+  const appFirstPaths =
+    plan(routedFileRules(routed, htmlHandling)) ?? plan(routedFolderRules(routed, buildFolder));
   const headers = (rules ?? []).map(renderHeadersRule).join('');
   if (rules === null || appFirstPaths === null) {
     return {

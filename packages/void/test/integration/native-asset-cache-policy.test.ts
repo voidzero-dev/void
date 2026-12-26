@@ -559,7 +559,7 @@ describe('files that Cloudflare sends itself, in real Workers', () => {
   });
 
   it('still sends other paths to the Worker', async () => {
-    for (const path of ['/', '/api/x', '/static', '/account/x', '/%61ccount/x', '//account/x']) {
+    for (const path of ['/', '/api/x', '/static', '/account/x', '/%61ccount/x']) {
       const response = await bypass!.dispatchFetch(`https://app.test${path}`);
       expect(response.headers.get('x-void-worker')).toBe('1');
       await response.arrayBuffer();

@@ -1,16 +1,20 @@
 import { isCallExpression, isIdentifier, moduleExportName } from './ast.ts';
 import type {
+  AstFunctionDeclaration,
   AstImportDeclaration,
+  AstImportNamespaceSpecifier,
   AstImportSpecifier,
+  AstMemberExpression,
   AstNode,
   AstVariableDeclaration,
 } from './ast.ts';
 import type { ModuleExports } from './module-exports.ts';
 import { unwrapStaticExpression } from './static-exports.ts';
 
-/** The names a module gives `defineHandler`, whatever it imports it as. */
-function defineHandlerNames(body: ReadonlyArray<AstNode>): Set<string> {
+/** What a module calls `defineHandler`, and the namespaces it can be in. */
+function defineHandlerNames(body: ReadonlyArray<AstNode>) {
   const names = new Set<string>();
+  const namespaces = new Set<string>();
   for (const statement of body) {
     if (statement.type !== 'ImportDeclaration') {
       continue;
@@ -20,7 +24,9 @@ function defineHandlerNames(body: ReadonlyArray<AstNode>): Set<string> {
       continue;
     }
     for (const specifier of specifiers ?? []) {
-      if (
+      if (specifier.type === 'ImportNamespaceSpecifier') {
+        namespaces.add((specifier as AstImportNamespaceSpecifier).local.name);
+      } else if (
         specifier.type === 'ImportSpecifier' &&
         moduleExportName((specifier as AstImportSpecifier).imported) === 'defineHandler'
       ) {
@@ -28,16 +34,41 @@ function defineHandlerNames(body: ReadonlyArray<AstNode>): Set<string> {
       }
     }
   }
-  return names;
+  /** Whether a call is to `defineHandler()`, or to what `defineHandler.withValidator()` returns. */
+  return function isDefineHandler(callee: AstNode | undefined): boolean {
+    if (isIdentifier(callee)) {
+      return names.has(callee.name);
+    }
+    if (isCallExpression(callee)) {
+      return isDefineHandler(callee.callee);
+    }
+    if (callee?.type !== 'MemberExpression') {
+      return false;
+    }
+    const { object, property } = callee as AstMemberExpression;
+    return (
+      isDefineHandler(object) ||
+      (isIdentifier(object) &&
+        namespaces.has(object.name) &&
+        isIdentifier(property) &&
+        property.name === 'defineHandler')
+    );
+  };
 }
 
-/** The value of a top-level `const`, `let` or `var`, exported or not. */
+/** The value of a top-level variable or function, exported or not. */
 function topLevelValue(body: ReadonlyArray<AstNode>, name: string): AstNode | undefined {
   for (const statement of body) {
     const declaration =
       statement.type === 'ExportNamedDeclaration'
         ? (statement.declaration as AstNode | null | undefined)
         : statement;
+    if (declaration?.type === 'FunctionDeclaration') {
+      const { id } = declaration as AstFunctionDeclaration;
+      if (isIdentifier(id) && id.name === name) {
+        return declaration;
+      }
+    }
     if (declaration?.type !== 'VariableDeclaration') {
       continue;
     }
@@ -50,37 +81,42 @@ function topLevelValue(body: ReadonlyArray<AstNode>, name: string): AstNode | un
   return undefined;
 }
 
+const isFunction = (node: AstNode | undefined): boolean =>
+  node !== undefined &&
+  ['ArrowFunctionExpression', 'FunctionExpression', 'FunctionDeclaration'].includes(node.type);
+
 /**
- * Whether an export is `defineHandler(middleware, handler)`, as far as the source shows. A check
- * inside the handler, or in a helper that calls `defineHandler()`, can't be seen.
+ * Whether a handler can have middleware of its own, as `defineHandler(middleware, handler)` does. Only
+ * a function in the file, alone or as `defineHandler(fn)`, surely has none. One that another file or a
+ * helper made can have some, and the app finds out when it runs.
  */
-export function exportsHandlerMiddleware(module: ModuleExports, name: string): boolean {
+export function mayHaveOwnMiddleware(module: ModuleExports, name: string): boolean {
   const body = module.program.body ?? [];
-  const handlers = defineHandlerNames(body);
-  return module.exports.some(({ name: exported, typeOnly, form }) => {
-    if (typeOnly || exported !== name || handlers.size === 0) {
+  const isDefineHandler = defineHandlerNames(body);
+  const resolve = (node: AstNode | undefined): AstNode | undefined => {
+    const value = unwrapStaticExpression(node);
+    return isIdentifier(value) ? unwrapStaticExpression(topLevelValue(body, value.name)) : value;
+  };
+  const exported = module.exports.filter((item) => !item.typeOnly && item.name === name);
+  if (exported.length === 0) {
+    return module.starSources.length > 0;
+  }
+  return exported.some(({ form }) => {
+    if (form.type === 'function') {
       return false;
     }
-    let value: AstNode | undefined;
-    if (form.type === 'variable') {
-      value = form.init;
-    } else if (form.type === 'default') {
-      value = form.declaration;
-    } else if (form.type === 'specifier' && form.source === undefined) {
-      value = form.local;
+    const value =
+      form.type === 'variable'
+        ? resolve(form.init)
+        : form.type === 'default'
+          ? resolve(form.declaration)
+          : form.type === 'specifier' && form.source === undefined
+            ? resolve(form.local)
+            : undefined;
+    if (isCallExpression(value) && isDefineHandler(value.callee)) {
+      const [handler, ...others] = value.arguments ?? [];
+      return others.length > 0 || !isFunction(resolve(handler));
     }
-    value = unwrapStaticExpression(value);
-    if (isIdentifier(value)) {
-      value = unwrapStaticExpression(topLevelValue(body, value.name));
-    }
-    if (
-      !isCallExpression(value) ||
-      !isIdentifier(value.callee) ||
-      !handlers.has(value.callee.name)
-    ) {
-      return false;
-    }
-    const parameters = value.arguments ?? [];
-    return parameters.length > 1 || parameters[0]?.type === 'SpreadElement';
+    return !isFunction(value);
   });
 }

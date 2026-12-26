@@ -35,16 +35,7 @@ describe('planCloudflareFiles', () => {
         middleware: ['/account/**'],
       }),
     ).toEqual({
-      runWorkerFirst: [
-        '/__void',
-        '/__void/*',
-        '/.vite/*',
-        '/*%*',
-        '//*',
-        '/*//*',
-        '/account',
-        '/account/*',
-      ],
+      runWorkerFirst: ['/__void', '/__void/*', '/.vite/*', '/*%*', '/account', '/account/*'],
       headers: `/*
   x-frame-options: DENY
 /assets/*
@@ -105,6 +96,26 @@ describe('planCloudflareFiles', () => {
     ]);
   });
 
+  it('sends the app the files that a route or page has to let through', () => {
+    const spellings = ['/__void', '/__void/*', '/.vite/*', '/*%*'];
+    const routed = ['/favicon.ico', '/private/page.html', '/docs/index.html'];
+    expect(plan({ routed }).runWorkerFirst).toEqual([
+      ...spellings,
+      '/favicon.ico',
+      '/private/page*',
+      '/docs*',
+    ]);
+    // Too many to name: their folder, unless that has the scripts.
+    const many = (folder: string) => Array.from({ length: 98 }, (_, i) => `/${folder}/${i}.txt`);
+    const buildFolder = '/assets/';
+    expect(plan({ routed: ['/a.txt', ...many('private')], buildFolder }).runWorkerFirst).toEqual([
+      ...spellings,
+      '/a.txt',
+      '/private/*',
+    ]);
+    expect(plan({ routed: many('assets'), buildFolder }).runWorkerFirst).toEqual(['/**']);
+  });
+
   it('sends every path to the app, and says why, when 100 rules are too few', () => {
     const redirects = (count: number) => Array.from({ length: count }, (_, i) => `/old/${i}`);
     expect(plan({ appFirst: redirects(97) })).toMatchObject({ runWorkerFirst: { length: 100 } });
@@ -158,7 +169,11 @@ describe('planCloudflareFiles', () => {
     const headerRules = [{ pattern: '/about', headers: [['X-Rule', 'a'] as [string, string]] }];
     const files = [{ path: '/about.html', fingerprinted: false }];
     expect(plan({ files, headerRules }).headers).toBe('/about\n  x-rule: a\n');
-    expect(plan({ files, headerRules, htmlHandling: 'force-trailing-slash' }).headers).toBe('');
+    const page = [{ pattern: '/about/', headers: headerRules[0].headers }];
+    expect(plan({ files, headerRules: page, htmlHandling: 'none' }).headers).toBe('');
+    expect(plan({ files, headerRules: page, htmlHandling: 'force-trailing-slash' }).headers).toBe(
+      '/about/\n  x-rule: a\n',
+    );
     expect(plan({ files, headerRules, htmlHandling: 'none' }).headers).toBe('');
   });
 });

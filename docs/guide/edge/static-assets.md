@@ -22,7 +22,9 @@ So `public/docs/logo.png` is served beside `pages/docs/[...slug].tsx`, and the p
 - Files answer `GET` and `HEAD`. Other methods get `405`.
 - Anything missing in the build's own folder is a `404` that browsers don't keep. A page or route answers there only if it is in that folder, such as `pages/assets/[id].tsx`. One that matches every path, such as `pages/[...slug].tsx`, doesn't.
 
-A check that a page or route makes itself doesn't cover a file at its URL. The build stops when the check is an argument of `defineHandler()` or in a `_middleware` file. It can't see a check inside a loader or handler. Put checks for files in [`middleware/`](../server-routing.md#global-middleware), or keep the files out of `public/`.
+A page or route with a parameter can match a file's URL and have middleware of its own, as an argument of `defineHandler()` or in a `_middleware` file. That middleware runs first, and the file is sent when it lets the request through. So `pages/private/[name].server.ts` with `defineHandler(auth, loader)` also protects `public/private/report.pdf`.
+
+A check inside a loader, a handler or a layout doesn't cover files, because the file is sent instead of running it. Put such a check in [`middleware/`](../server-routing.md#global-middleware), or keep the files out of `public/`.
 
 In development, your project's source files belong to Vite, so a script or image tag can load them. In a framework app, the framework decides the order.
 
@@ -104,7 +106,8 @@ You can override caching headers or add your own for any static asset path using
 
 On a direct Cloudflare deployment, Cloudflare sends a file without starting your Worker, with the headers from your rules. The Worker starts first only for:
 
-- paths that `middleware/` covers. A middleware file without `paths` covers every file, so export [`paths`](../server-routing.md#global-middleware) where you can. With `paths`, a URL with a `%` or a doubled slash in it also starts the Worker, so that no spelling of a path skips the check.
+- paths that `middleware/` covers. A middleware file without `paths` covers every file, so export [`paths`](../server-routing.md#global-middleware) where you can. With `paths`, a URL with a `%` in it also starts the Worker, so that no spelling of a path skips the check.
+- files that a page or route with its own middleware also matches. When the build can't tell whether a handler has middleware, because another file or a helper makes it, it assumes so.
 - the sources of redirects and rewrites.
 - pages of a static build that have server code.
 

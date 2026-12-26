@@ -63,7 +63,7 @@ export { appCallEntry } from '../app-call/entry.ts';
 import type { AppCallEntry, DevAppCallEntry } from '../app-call/entry.ts';
 import { isRoutingRuleExempt } from './rule-exemption.ts';
 export { createErrorRenderer } from './errors.ts';
-import { middlewarePathMatcher } from './files.ts';
+import { middlewarePathMatcher, sendRoutedFile, takeRoutedFile } from './files.ts';
 export { createAppFiles, createFileServer } from './files.ts';
 
 /**
@@ -587,6 +587,11 @@ export function createRoutingRuntime(
       trackAssetMisses ||= keepsNotFound;
       return (c) => {
         const explicit = explicitNotFound.has(c);
+        const sendFile = explicit ? undefined : takeRoutedFile(c);
+        if (sendFile) {
+          // The router found no route or page for this file after all.
+          return sendFile();
+        }
         const response = handler(c);
         if (explicit) {
           return response;
@@ -924,12 +929,18 @@ export function createHttpRouteHandler(
     // handler's response, so it isn't the handler's own. Reading `c.res` here
     // would create Hono's response early and let middleware headers win.
     const inherited = c.newResponse(null).headers.has('cache-control');
-    const response = convertReturnValue(await (await load())[method](c as CloudContext));
+    const handler = (await load())[method];
+    const sendFile = takeRoutedFile(c);
+    if (sendFile) {
+      return sendRoutedFile(c, handler, sendFile);
+    }
+    const response = convertReturnValue(await handler(c as CloudContext));
     return markRouteResponse(c, response, inherited);
   });
 }
 
 export {
+  createPageFileHandler,
   createPageGetHandler,
   createPageErrorHandler,
   createStaticNotFound,

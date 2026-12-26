@@ -3,10 +3,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Hono } from 'hono';
+import type { Context } from 'hono';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vite-plus/test';
+import { defineHandler } from '../../src/runtime/handler/index.ts';
 import { createAppFiles, createFileServer } from '../../src/runtime/routing/files.ts';
 import type { AppFileList } from '../../src/runtime/routing/files.ts';
-import { createRoutingRuntime } from '../../src/runtime/routing/index.ts';
+import { createHttpRouteHandler, createRoutingRuntime } from '../../src/runtime/routing/index.ts';
 import { createNodeAssets, readNodeFileList } from '../../src/runtime/routing/node-files.ts';
 
 vi.mock('node:fs/promises', async (load) => {
@@ -44,6 +46,9 @@ beforeAll(async () => {
     ['client/.env', 'SECRET=1'],
     ['client/added.xml', '<added/>'],
     ['client/.vite/manifest.json', '{}'],
+    ['client/.vite/late.json', '{}'],
+    ['client/.npmrc', 'token'],
+    ['client/_headers', '/*'],
     ['client/assets/x-1.js', 'script()'],
     ['br/assets/x-1.js', 'compressed'],
   ]) {
@@ -71,7 +76,11 @@ function createApp(files: AppFileList = list) {
     }
   });
   app.use(createAppFiles(files).handler(routing));
-  app.all('*', (c) => c.text('page'));
+  const route = { default: (c: Pick<Context, 'text'>) => c.text('page') };
+  app.all(
+    '*',
+    createHttpRouteHandler(async () => route, 'default'),
+  );
   return (path: string, init?: RequestInit) => app.fetch(request(path, init), { ASSETS: assets });
 }
 
@@ -82,10 +91,13 @@ describe('createNodeAssets', () => {
     expect(first.headers.get('Content-Type')).toBe('text/plain; charset=utf-8');
     expect(first.headers.get('Content-Length')).toBe('5');
     expect(await first.text()).toBe('hello');
-    const headers = { 'If-None-Match': `"other", ${first.headers.get('ETag')}` };
-    const second = await assets.fetch(request('/a.txt', { headers }));
-    expect(second.status).toBe(304);
-    expect(second.body).toBeNull();
+    const etag = first.headers.get('ETag')!;
+    for (const tag of [etag, `"other", ${etag}`, etag.replace('W/', ''), '*']) {
+      const headers = { 'If-None-Match': tag };
+      const second = await assets.fetch(request('/a.txt', { headers }));
+      expect(second.status, tag).toBe(304);
+      expect(second.body).toBeNull();
+    }
     // Browsers show such a file only when it has no type, as on Cloudflare.
     const license = await assets.fetch(request('/LICENSE'));
     expect(license.headers.has('Content-Type')).toBe(false);
@@ -143,17 +155,24 @@ describe('createNodeAssets', () => {
     }
   });
 
-  it('sends the compressed variant to a client that takes it', async () => {
+  it('sends the compressed variant of a file that is still whole', async () => {
     const variants = new Map([
       ['br', pathToFileURL(`${join(directory, 'br')}/`)],
       ['gzip', pathToFileURL(`${join(directory, 'none')}/`)],
     ]);
     const assets = createNodeAssets(url, list, variants);
-    const get = async (headers: Record<string, string>) => {
-      const response = await assets.fetch(request('/assets/x-1.js', { headers }));
-      expect(response.headers.get('Vary')).toBe('Accept-Encoding');
+    const get = async (headers: Record<string, string>, change = (file: Response) => file) => {
+      const asked = request('/assets/x-1.js', { headers });
+      const file = await assets.fetch(asked);
+      expect(file.headers.get('Vary')).toBe('Accept-Encoding');
+      expect(file.headers.get('Content-Encoding')).toBeNull();
+      const response = await assets.finish(asked, change(file));
       return [response.headers.get('Content-Encoding'), await response.text()];
     };
+    const br = { 'Accept-Encoding': 'br' };
+    // Middleware can add a header, or send something else.
+    expect(await get(br, (file) => new Response(file.body, file))).toEqual(['br', 'compressed']);
+    expect(await get(br, () => new Response('maintenance'))).toEqual([null, 'maintenance']);
     expect(await get({ 'Accept-Encoding': 'gzip, br' })).toEqual(['br', 'compressed']);
     expect(await get({ 'Accept-Encoding': 'br;q=0, *;q=0' })).toEqual([null, 'script()']);
     expect(await get({ 'Accept-Encoding': 'br', Range: 'bytes=0-5' })).toEqual([null, 'script']);
@@ -167,6 +186,10 @@ describe('createNodeAssets', () => {
     const response = await createApp(files)('/added.xml');
     expect(await response.text()).toBe('<added/>');
     expect(response.headers.get('Cache-Control')).toBe('no-store');
+    // These came after the build too, and no deploy sends them.
+    for (const path of ['/.npmrc', '/_headers', '/.vite/late.json']) {
+      expect(await (await createApp(files)(path)).text(), path).toBe('page');
+    }
     // A single executable has no folder.
     expect(readNodeFileList(null, list, [])).toBe(list);
   });
@@ -221,11 +244,65 @@ describe('the file handler', () => {
   });
 });
 
+describe('a file at the URL of a route', () => {
+  const open401 = async (c: Context, next: () => Promise<void>) => {
+    if (!c.req.header('X-Signed-In')) {
+      return c.text(`sign in for ${c.req.param('name')}`, 401);
+    }
+    await next();
+    c.header('X-Checked', 'yes');
+    return undefined;
+  };
+  const handler = vi.fn((c: Context) => c.text('route'));
+  const send = async (GET: unknown, path: string, headers: Record<string, string> = {}) => {
+    const files = { ...list, files: { ...list.files, '/p/a.txt': 0, '/p/b.html': 0 } };
+    const app = new Hono();
+    const routing = createRoutingRuntime(app, { nodeTarget: true });
+    app.use(routing.contextMiddleware);
+    app.use(createAppFiles({ ...files, routed: ['/p/a.txt', '/p/b.html'] }).handler(routing));
+    app.get(
+      '/p/:name',
+      createHttpRouteHandler(async () => ({ GET }) as never, 'GET'),
+    );
+    app.notFound(routing.trackNotFound());
+    const ASSETS = { fetch: async () => new Response('file') };
+    const response = await app.fetch(request(path, { headers }), { ASSETS });
+    return [response.status, await response.text(), response.headers.get('X-Checked')];
+  };
+
+  it.each([
+    ['defineHandler', () => defineHandler(open401 as never, handler as never)],
+    [
+      'nested defineHandler',
+      () => defineHandler(open401 as never, defineHandler(handler as never) as never),
+    ],
+  ])('runs the middleware of %s, and then sends the file', async (_name, make) => {
+    const GET = make();
+    expect(await send(GET, '/p/a.txt')).toEqual([401, 'sign in for a.txt', null]);
+    expect(await send(GET, '/p/a.txt', { 'X-Signed-In': '1' })).toEqual([200, 'file', 'yes']);
+    // Where the file's other name redirects can't tell a stranger that it exists.
+    expect((await send(GET, '/p/b.html'))[0]).toBe(401);
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  it('sends the file at once when the route has no middleware, or when none matches', async () => {
+    expect(await send(handler, '/p/a.txt')).toEqual([200, 'file', null]);
+    expect(await send(defineHandler(handler as never), '/p/a.txt')).toEqual([200, 'file', null]);
+    expect(await send(defineHandler(open401 as never, handler as never), '/a.txt')).toEqual([
+      200,
+      'file',
+      null,
+    ]);
+    expect(handler).not.toHaveBeenCalled();
+  });
+});
+
 describe('createFileServer', () => {
   it('answers without the app unless middleware or a rule covers the path', async () => {
     const files = createAppFiles({
       ...list,
-      files: { ...list.files, '/@me/x.txt': 0, '/moved.txt': 0 },
+      files: { ...list.files, '/@me/x.txt': 0, '/moved.txt': 0, '/asked.txt': 0 },
+      routed: ['/asked.txt'],
     });
     const assets = { fetch: async () => new Response('file') };
     const serve = createFileServer(files, {
@@ -234,9 +311,13 @@ describe('createFileServer', () => {
     });
     const answered = await serve(request('/a.txt'), assets);
     expect(answered?.headers.get('Cache-Control')).toBe('public, max-age=0, must-revalidate');
-    for (const path of ['/%40me/x.txt', '/@me/x.txt', '/@me%2Fx.txt', '/moved.txt', '/none']) {
+    for (const path of ['/%40me/x.txt', '/@me/x.txt', '/@me%2Fx.txt', '/moved.txt', '/asked.txt']) {
       expect(await serve(request(path), assets), path).toBeNull();
     }
+    expect(await serve(request('/none'), assets)).toBeNull();
+    // Some clients offer HTTP/2 on every plain request.
+    const upgrade = { headers: { Upgrade: 'h2c' } };
+    expect(await serve(request('/a.txt', upgrade), assets)).not.toBeNull();
     const everything = createFileServer(files, { middlewarePaths: null });
     expect(await everything(request('/a.txt'), assets)).toBeNull();
   });

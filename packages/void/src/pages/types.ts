@@ -20,8 +20,8 @@ export type PageDefinition = {
   serverPath: string | null;
   /** HTTP methods exported by server handler */
   methods: Array<string>;
-  /** Whether `defineHandler()` runs middleware before the loader. */
-  guarded?: boolean;
+  /** Whether the handler of a `GET` can have middleware of its own, as `defineHandler()` adds it. */
+  ownMiddleware?: boolean;
   /** Component ID used in page object, e.g. "users/[id]" */
   componentId: string;
   /** Edge caching revalidate TTL in seconds, from .server.ts export */

@@ -1,5 +1,6 @@
 import { readdirSync, statSync } from 'node:fs';
 import {
+  answeredPath,
   decodeFilePath,
   findDeployFile,
   FINGERPRINTED_CACHE_CONTROL,
@@ -25,8 +26,8 @@ export type FileOwner = Readonly<{
   source: string;
   /** Whether it answers `GET`, as a file does. */
   answersGet: boolean;
-  /** The source of a check that runs before it and doesn't cover files. */
-  guard?: string | undefined;
+  /** Whether it can have middleware of its own, which then runs before a file at its URL too. */
+  ownMiddleware?: boolean;
 }>;
 
 /** Every file under `dir`, following links as Vite does when it copies the folder. */
@@ -90,8 +91,11 @@ export function createAppFileList(options: {
         ),
     );
   }
+  const routed = findRoutedFiles(options.files, options.owners, htmlHandling);
   return {
     ...resolveDeployFiles(files, headerRules, htmlHandling),
+    ...(htmlHandling !== undefined && { htmlHandling }),
+    ...(routed.length > 0 && { routed }),
     ...(buildFolder !== undefined && {
       buildFolder: {
         path: buildFolder,
@@ -120,10 +124,13 @@ const withoutTrailingSlash = (path: string): string =>
 const SHOWN_CONFLICTS = 5;
 
 /** Finds the file that a path leads to, and the path it answers at. */
-function createFileLocator(files: ReadonlyArray<AppFile>) {
+function createFileLocator(
+  files: ReadonlyArray<AppFile>,
+  htmlHandling: AssetConfig['html_handling'],
+) {
   const positions = Object.fromEntries(files.map(({ path }, index) => [path, index]));
   const locate = (pathname: string): { path: string; file: AppFile } | undefined => {
-    const match = findDeployFile(positions, pathname);
+    const match = findDeployFile(positions, pathname, htmlHandling);
     return match && 'redirect' in match
       ? locate(match.redirect)
       : match && { path: decodeFilePath(pathname), file: files[positions[match.name]] };
@@ -135,8 +142,9 @@ function createFileLocator(files: ReadonlyArray<AppFile>) {
 export function findPathConflict(
   files: ReadonlyArray<AppFile>,
   owners: ReadonlyArray<FileOwner>,
+  htmlHandling?: AssetConfig['html_handling'],
 ): string | undefined {
-  const locate = createFileLocator(files);
+  const locate = createFileLocator(files, htmlHandling);
   const conflicts = owners
     .filter(({ pattern }) => isStatic(pattern))
     .flatMap(({ pattern, source }) => {
@@ -158,43 +166,29 @@ export function findPathConflict(
 }
 
 /**
- * Why a file in `public/` can't be deployed beside a route or page with a parameter: it would answer
- * without the check that runs before that route or page.
+ * The files that a route or page with a parameter also matches, and whose own middleware has to run
+ * before the file is sent. The build's fingerprinted files aren't among them.
  */
-export function findSkippedCheck(
-  files: ReadonlyArray<AppFile>,
+function findRoutedFiles(
+  files: ReadonlyArray<Pick<AppFile, 'path' | 'fingerprinted'>>,
   owners: ReadonlyArray<FileOwner>,
-): string | undefined {
-  const locate = createFileLocator(files);
-  const skipped = new Map<FileOwner, Array<AppFile>>();
-  if (owners.some(({ guard }) => guard !== undefined)) {
-    for (const file of files) {
-      const own = locate(file.path.split('/').map(encodeURIComponent).join('/'))?.path;
-      // The route or page that answers today, at the file's name or where it redirects.
-      const owner = [file.path, own ?? file.path]
-        .map((path) =>
-          owners.find(
-            ({ answersGet, pattern }) => answersGet && matchSegmentPattern(pattern, path),
-          ),
-        )
-        .find((candidate) => candidate?.guard !== undefined);
-      if (owner) {
-        skipped.set(owner, [...(skipped.get(owner) ?? []), file]);
-      }
-    }
+  htmlHandling: AssetConfig['html_handling'],
+): Array<string> {
+  if (!owners.some(({ ownMiddleware }) => ownMiddleware)) {
+    return [];
   }
-  const [first] = skipped;
-  if (!first) {
-    return undefined;
-  }
-  const [{ guard, pattern }, [file, ...others]] = first;
-  const segments = pattern.split('/');
-  const parameter = segments.findIndex((segment) => !isStatic(segment));
-  const subtree = `${segments.slice(0, parameter).join('/')}/**`;
-  const rest = others.length > 0 ? ` and ${others.length} more` : '';
-  return `${file.source}${rest} would skip the sign-in check in ${guard}
-
-Files now answer before routes and pages. Move the check to middleware/:
-  export const paths = ['${subtree}']
-or move the file out of public/.`;
+  const answering = owners.filter(({ answersGet }) => answersGet);
+  return files.flatMap(({ path, fingerprinted }) => {
+    // At the file's own name, and where that redirects.
+    const spellings = [path, decodeFilePath(answeredPath(path, htmlHandling))];
+    const isRouted = spellings.some((spelling) => {
+      const unslashed = spelling.replace(/\/$/, '');
+      const owner = answering.find(({ pattern }) =>
+        // With `trailingSlash`, a page has a slash that the file lacks.
+        matchSegmentPattern(pattern, pattern.endsWith('/') ? `${unslashed}/` : spelling),
+      );
+      return owner?.ownMiddleware === true;
+    });
+    return !fingerprinted && isRouted ? [path] : [];
+  });
 }

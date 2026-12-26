@@ -124,6 +124,8 @@ export function readNodeFileList(
     ...list,
     policies: [...list.policies, ...policies],
     files: Object.fromEntries([...Object.entries(list.files), ...shifted]),
+    // The build couldn't compare these with the routes and pages, so the router does it.
+    routed: [...(list.routed ?? []), ...added],
     notFoundPages: list.notFoundPages?.concat(added.filter((path) => path.endsWith('/404.html'))),
   };
 }

@@ -9,7 +9,7 @@ import type { QueueDefinition } from '../queues/scan.ts';
 import type { AstNode } from '../shared/ast.ts';
 import { listRouteFiles } from '../shared/convention-files.ts';
 import { isDeclarationFile, SCRIPT_EXTENSIONS } from '../shared/file-extensions.ts';
-import { exportsHandlerMiddleware } from '../shared/handler-middleware.ts';
+import { mayHaveOwnMiddleware } from '../shared/handler-middleware.ts';
 import { readModuleExports } from '../shared/module-exports.ts';
 import { parseRouteSegment } from '../shared/route-segment.ts';
 import { staticExports, staticLiteral, unwrapStaticExpression } from '../shared/static-exports.ts';
@@ -139,14 +139,14 @@ export async function scanRoutes(
         );
       }
       const allowApps = readAllowApps(join(paths.routesDir, route.filePath), route.filePath);
-      const guarded = exportsHandlerMiddleware(
+      const ownMiddleware = mayHaveOwnMiddleware(
         readModuleExports(join(paths.routesDir, route.filePath)),
         methods.length === 0 ? 'default' : 'GET',
       );
       return {
         ...route,
         methods,
-        ...(guarded && { guarded }),
+        ...(ownMiddleware && { ownMiddleware }),
         ...(allowApps && { allowApps }),
       };
     })
