@@ -447,6 +447,42 @@ describe('handlePageGet', () => {
       },
     );
 
+    it.each([204, 304, 103])('leaves the result as it is after c.status(%s)', async (status) => {
+      const save = defineHandler.withValidator({})(() => ({ saved: true }));
+      const response = await post(
+        (c) => {
+          c.status(status as 204);
+          c.header('X-A', 'action');
+          return save(c);
+        },
+        () => ({}),
+      );
+      expect(response.status).toBe(200);
+      expect(response.headers.has('X-A')).toBe(false);
+      await expect(response.json()).resolves.toEqual({ saved: true });
+    });
+
+    it('answers what main answers when a handler it called and dropped set 204', async () => {
+      const dropped = defineHandler(
+        async (_c, next) => {
+          await next();
+        },
+        (c) => {
+          c.status(204);
+          return null;
+        },
+      );
+      const save = defineHandler.withValidator({})(() => ({ saved: true }));
+      const response = await post(
+        async (c) => {
+          await dropped(c);
+          return save(c);
+        },
+        () => ({}),
+      );
+      expect(response.status).toBe(204);
+    });
+
     it('answers with the status on c from a handler with middleware', async () => {
       const save = defineHandler(
         async (_c, next) => {

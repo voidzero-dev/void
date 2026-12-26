@@ -57,25 +57,32 @@ export function convertHandlerResult(c: Context, value: unknown): Response {
  * A page action's converted result with the status and headers on `c`. Only the Response
  * that the conversion made: a copy, which Hono makes for `c.header()` and an action can
  * make with `new Response(result.body, init)`, stays as it is, as before they applied.
+ * So does the result when the status on `c` can't carry its body.
  */
 export function applyContextToActionResult(c: Context, result: Response): Response {
   const body = result.body;
   if (!body || !isConvertedResponse(result) || result.bodyUsed || body.locked) {
     return result;
   }
-  const init = contextResponseInit(c);
-  const headers = new Headers(result.headers);
-  let changed = init.status !== result.status;
-  init.headers.forEach((value, name) => {
-    if (!result.headers.has(name)) {
-      headers.append(name, value);
-      changed = true;
+  let response: Response;
+  try {
+    const init = contextResponseInit(c);
+    const headers = new Headers(result.headers);
+    let changed = init.status !== result.status;
+    init.headers.forEach((value, name) => {
+      if (!result.headers.has(name)) {
+        headers.append(name, value);
+        changed = true;
+      }
+    });
+    if (!changed) {
+      return result;
     }
-  });
-  if (!changed) {
+    response = new Response(body, { status: init.status, headers });
+  } catch {
+    // The status on `c` is one Response rejects for a body, such as 204 or 103.
     return result;
   }
-  const response = new Response(body, { status: init.status, headers });
   // Once finalized, Hono sends `c.res` and ignores what a handler without middleware returns.
   if (c.finalized && c.res === result) {
     c.res = response;
