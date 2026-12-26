@@ -710,10 +710,11 @@ runtime joins the two sockets, so neither the caller nor dispatch runs code whil
 - **1,000 per calling app and route.** An instance of the room's own class counts them, with one
   total per room, so clients that reconnect after a restart replace their own. A connection has its
   place from before its hooks run, and gives it back as soon as it closes, before `onClose` and
-  whether or not the client answers. All totals are one stored value, and each carries a rising
-  number, so one that arrives late is ignored. `void/live`'s counter doesn't fit: it keeps a row per
-  connection, reads them all when it wakes, and asks each connection's own object whether it's still
-  there.
+  whether or not the client answers. One that is still in `onBeforeConnect` after a minute loses it.
+  A room that restarts can't say so, and its places stay taken until it's used again or its timer
+  goes. All totals are one stored value, and each carries a rising number, so one that arrives late is
+  ignored. `void/live`'s counter doesn't fit: it keeps a row per connection, reads them all when it
+  wakes, and asks each connection's own object whether it's still there.
 - **A caller that gives up** while the callee is accepting closes the socket when it arrives.
   A signal passed to the binding would stay attached to the open connection.
 
@@ -725,7 +726,8 @@ after it when the build adds the first `allowApps`.
 
 The build records `callers` and both route lists as it compiled them, beside the Worker. The manifest,
 the platform check and the deploy summary read that record, since a build can write route files and put
-them back.
+them back. A platform deploy allows only the callers that the record and `callers` in the config both
+give the same project, so removing one also works with `--skip-build`.
 
 ### Local dev and tests
 

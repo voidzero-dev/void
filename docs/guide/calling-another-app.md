@@ -397,9 +397,9 @@ When people already use a file, give the apps a new one instead of adding `allow
 
 ### Limits and Cost
 
-- One app can hold 1,000 connections to each WebSocket file. The next one gets a `429` with `Retry-After`. A place is free as soon as its connection ends, before `onClose` runs. When a message is over 32 MiB, the connection ends without `onClose`.
+- One app can hold 1,000 connections to each WebSocket file. The next one gets a `429` with `Retry-After`. A place is free as soon as its connection ends, before `onClose` runs. When a room restarts, such as after a deploy, a place can stay taken for up to an hour, unless the room is used again. When a message is over 32 MiB, the connection ends without `onClose`.
 - Each connection counts as one request to each app. The room sleeps while nothing is said, so an idle connection isn't billed for duration.
-- `callApp()` gives up after 5 seconds, or when your `signal` does. That covers opening only: a `signal` never closes an open connection.
+- `callApp()` gives up after 5 seconds, or when your `signal` does. That covers opening only: a `signal` never closes an open connection. When `onBeforeConnect` takes over a minute, the connection is refused with a `503`.
 - What `onBeforeConnect` answers instead comes back as the `Response`. When `onConnect` throws, or Void can't reach its count of open connections, that's a `500`, as when a route throws on a plain call. The door's `catch` sees none of these.
 - A room with `allowApps` can't set a Durable Object alarm with `ctx.storage.setAlarm()`. Void uses it to close connections on time.
 - A request to the door that doesn't ask for a WebSocket gets a `426`, after `workshop` has run its hooks for it and closed it again. To skip that, check `c.req.header('upgrade')` in the door first.
