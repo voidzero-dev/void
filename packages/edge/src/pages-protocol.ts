@@ -45,6 +45,7 @@ export function replaceCachePolicy(headers: Headers, policy: string): void {
   headers.delete('CDN-Cache-Control');
   headers.delete('Cloudflare-CDN-Cache-Control');
   headers.delete('Surrogate-Control');
+  headers.delete('Expires');
 }
 
 /** Result-only action replies, including field errors, must stay uncached after header rules. */

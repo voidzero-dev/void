@@ -59,6 +59,8 @@ A tab opened before a deploy may request a JavaScript chunk after the new versio
 
 In an app with middleware or routes outside `/api`, but without Pages or SSR, the current deployment must be built with a version of Void that supports this. After a rollback to an older build, such an app doesn't find files from newer deployments.
 
+A file of an earlier version keeps the headers it was deployed with. A header rule that you add in a later version doesn't change them, and doesn't stop the file from being found.
+
 Such a tab gets `404` in an app with Pages, SSR, middleware or routes outside `/api` that you build with `vp build` and deploy with `void deploy --skip-build`, because that build doesn't mark missing files for the platform.
 
 Your app still answers first for a path that runs it, so middleware can refuse a file from another deployment like any other.

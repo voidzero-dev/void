@@ -302,6 +302,32 @@ describe('hashed assets of another recent deployment', () => {
     },
   );
 
+  it.each(
+    [
+      ['CDN-Cache-Control', 'public, max-age=30'],
+      ['Cloudflare-CDN-Cache-Control', 'public, max-age=30'],
+      ['Surrogate-Control', 'max-age=30'],
+      ['Expires', 'Thu, 01 Jan 2099 00:00:00 GMT'],
+    ].flatMap(([name, value]) => visitors.map((headers) => ({ name, value, headers }))),
+  )('keeps $name of a 404 only when a Worker app chose it, for $headers', async (row) => {
+    const { name, value, headers } = row;
+    const ask = async (chosen: Record<string, string>, ruled: Record<string, string>) => {
+      const { env } = createEnv({
+        routing: {
+          ...workerRouting('new'),
+          type: 'framework',
+          headerRules: [{ pattern: '/assets/*', headers: Object.entries(ruled) }],
+        },
+        workerResponse: () => new Response('missing', { status: 404, headers: chosen }),
+      });
+      const response = await get(env, '/assets/gone-abc123.js', headers);
+      expect(response.status).toBe(404);
+      return [response.headers.get(name), response.headers.get('Cache-Control')];
+    };
+    expect(await ask({ [name]: value }, { 'X-Rule': '1' })).toEqual([value, null]);
+    expect(await ask({}, { [name]: value })).toEqual([null, 'no-store']);
+  });
+
   it('keeps the policy of a 404 that a fallback rule reached', async () => {
     const { env, workerFetch } = createEnv({
       routing: {
