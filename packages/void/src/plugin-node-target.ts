@@ -43,7 +43,6 @@ const VITE_PATHS = DEV_ASSET_ROUTING_EXCLUSIONS.map((rule) => rule.slice(1));
 type NodeTarget = 'node' | 'bun' | 'deno';
 type HonoApp = {
   fetch: (request: Request) => Promise<Response>;
-  __voidIsDirectoryDenial?: (request: Request) => boolean;
   /** Whether no route or page answered a request, so its 404 isn't one that the app chose. */
   isMissingPath?: (request: Request) => boolean;
   /** Whether a path is in the build's folder, where no page answers a missing file. */
@@ -101,14 +100,16 @@ function honoMiddleware(
 
       const response = await app.fetch(request);
 
-      // Preserve rendered not-found pages and Pages navigation payloads. In dev, unhandled
-      // requests still fall through so Vite can serve assets and dev resources.
-      if (isOnDisk && response.status === 404 && !app.__voidIsDirectoryDenial?.(request)) {
-        const isFile = response.statusText === FILE_IN_VITE || (await isOnDisk(request));
+      // In dev, Vite answers what nothing in the app did. A 404 that the app chose stays, and so does
+      // its not-found page unless Vite has a file there.
+      if (isOnDisk && response.status === 404) {
+        const inVite = response.statusText === FILE_IN_VITE;
+        const isMissing = !inVite && app.isMissingPath?.(request) === true;
+        const isFile = inVite || (isMissing && (await isOnDisk(request)));
         const rendered =
           response.headers.get('content-type')?.includes('text/html') ||
           response.headers.has('X-VoidPages');
-        if (isFile || (!rendered && app.isMissingPath?.(request))) {
+        if (isFile || (isMissing && !rendered)) {
           if (!isFile) {
             // Vite decides from `Accept` who gets an SPA's shell.
             const asksForPage =
@@ -330,7 +331,6 @@ export function nodeTargetPlugin(
             __voidFileList: AppFileList;
             __voidFiles: AppFiles;
             __voidServeNode(request: Request, env: { ASSETS: AssetBinding }): Promise<Response>;
-            __voidIsDirectoryDenial?: HonoApp['__voidIsDirectoryDenial'];
             __voidIsMissingPath: HonoApp['isMissingPath'];
           };
           const assets = assetsFor(createNodeAssets(publicUrl, mod.__voidFileList));
@@ -338,7 +338,6 @@ export function nodeTargetPlugin(
             // Nothing stands in front of the dev server, so it enters the runtime as the built
             // Node server and Workers do (record 0103).
             fetch: (request: Request) => mod.__voidServeNode(request, { ASSETS: assets }),
-            __voidIsDirectoryDenial: mod.__voidIsDirectoryDenial,
             isMissingPath: mod.__voidIsMissingPath,
             isBuildFile: mod.__voidFiles.isBuildFile,
           };
@@ -356,13 +355,7 @@ export function nodeTargetPlugin(
           if (!appPromise) {
             const entryUrl = pathToFileURL(entryPath).href;
             appPromise = import(/* @vite-ignore */ entryUrl).then(
-              (m: {
-                default: HonoApp;
-                __voidIsDirectoryDenial?: HonoApp['__voidIsDirectoryDenial'];
-              }) => ({
-                fetch: (request) => m.default.fetch(request),
-                __voidIsDirectoryDenial: m.__voidIsDirectoryDenial,
-              }),
+              (m: { default: HonoApp }) => m.default,
               () => null,
             );
           }

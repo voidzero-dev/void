@@ -698,7 +698,7 @@ export function compileRouteTable(
   }
   if (options.nodeTarget) {
     lines.push(
-      `export { isDirectoryDenial as __voidIsDirectoryDenial, isMissingPath as __voidIsMissingPath } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
+      `export { isMissingPath as __voidIsMissingPath } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
     );
   }
 
@@ -1906,7 +1906,6 @@ export function compileNodeApp(
 
   return `import { createNodeAssets as __createNodeAssets } from ${JSON.stringify(NODE_FILES_PATH)};
 import { __voidCollectPrerenderPaths, __voidFileList, __voidRenderStaticNotFound, __voidServeFile, __voidServeNode } from "virtual:void-routes";
-export { __voidIsDirectoryDenial } from "virtual:void-routes";
 import { Hono, prerenderPathsResponse as __prerenderPathsResponse } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};
 ${envSchemaImport}
 // dist/client. A bundle without a URL, such as a single executable, supplies its own ASSETS.
