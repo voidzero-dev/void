@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 // The preflight hook is synchronous, so its edit lands before the answer.
 import { writeFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { Server } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -9,6 +10,7 @@ import { stripVTControlCharacters } from 'node:util';
 import { ASSET_SEGMENT_TARGET_BYTES, DEPLOY_UPLOAD_URLS_BATCH_LIMIT } from '@void/deploy-core';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 import { pathExists } from '../../../../test/path-exists.ts';
+import { PlatformClient } from '../../src/cli/client.ts';
 import { deployTimingsPath, readDeployHistory } from '../../src/cli/deploy-timings.ts';
 import { runDeploy } from '../../src/cli/deploy.ts';
 import { Buffer } from '../../src/cli/node-buffer.ts';
@@ -84,6 +86,31 @@ async function linkFakePlatform(
   }
   return { fake, site };
 }
+
+it('gives each fake platform an address of its own, also when a port comes up again', async () => {
+  const visit = async () => {
+    const fake = await startFakePlatform({ scenario: successScenario() });
+    await new PlatformClient('fake-token', { apiUrl: fake.url }).getProject(fake.projectId);
+    await fake.close();
+    return fake;
+  };
+  const earlier = await visit();
+  // Only the first call, so the one inside is the real one.
+  const again = vi.spyOn(Server.prototype, 'listen').mockImplementationOnce(function (
+    this: Server,
+    ...args: Array<unknown>
+  ) {
+    const { port, hostname: host } = new URL(earlier.url);
+    return this.listen({ port: Number(port), host }, args.at(-1) as () => void);
+  });
+  const later = await visit().finally(() => again.mockRestore());
+  // The CLI remembers the earlier one, so at its address it wouldn't ask what this one supports.
+  expect(later.requests).toEqual([
+    'GET /.well-known/void-platform',
+    `GET /projects/${later.projectId}`,
+  ]);
+  expect(later.url).not.toBe(earlier.url);
+});
 
 it('deploys a static site to the fake platform', async () => {
   const { fake, site } = await linkFakePlatform(successScenario());
