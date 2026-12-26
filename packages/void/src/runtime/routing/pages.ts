@@ -257,20 +257,18 @@ export function createPageGetHandler(options: PageRouteOptions): (c: Context) =>
     if (!sendFile && !preparePageRequest(context, options)) {
       return context.notFound();
     }
-    let mod: PageModule;
+    const load = async (): Promise<PageModule> =>
+      options.load ? options.load() : { head: options.head };
     try {
-      mod = options.load ? await options.load() : { head: options.head };
-    } catch (error) {
-      mod = {
+      if (sendFile) {
+        // Without its module, the page's check can't run, so the file isn't sent either.
+        return await sendRoutedFile(context, (await load()).loader, sendFile);
+      }
+      const mod = await load().catch((error: unknown): PageModule => ({
         loader: () => {
           throw error;
         },
-      };
-    }
-    try {
-      if (sendFile) {
-        return await sendRoutedFile(context, mod.loader, sendFile);
-      }
+      }));
       return await handlePageGet(
         mod.loader,
         mod.head,
