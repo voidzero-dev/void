@@ -1670,8 +1670,8 @@ export const ${className} = ${workflow ? `__createWorkflowEntrypoint(${resourceC
   // Discovery reads route metadata in a build-time worker without remote
   // secrets. Readiness and application requests must still validate at boot.
   const exactNames = isr ? INTERNAL_BINDING_EXACT_NAMES : [];
-  const filterBindingsHelper = `import { filterInternalBindings as __filterBindings, createWorkerFetch as __createWorkerFetch${appCalls ? ', appCallEntry as __appCallEntry' : ''} } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};
-const __filterInternalBindings = (env) => __filterBindings(env, ${JSON.stringify(INTERNAL_BINDING_PREFIXES)}, ${JSON.stringify(exactNames)});
+  const filterBindingsHelper = `import { createBindingFilter as __createBindingFilter, createWorkerFetch as __createWorkerFetch${appCalls ? ', appCallEntry as __appCallEntry' : ''} } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};
+const __filterInternalBindings = __createBindingFilter(${JSON.stringify(INTERNAL_BINDING_PREFIXES)}, ${JSON.stringify(exactNames)});
 `;
 
   const assetHelper = compileAssetFallbackHelper(assetsDir, serveSpaFallback, notFound);

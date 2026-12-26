@@ -244,14 +244,10 @@ export function createAssetFallback(
 }
 
 /** Hide platform capabilities without copying bindings or changing application bindings. */
-export function filterInternalBindings<E extends Record<string, unknown>>(
+function filterInternalBindings<E extends RuntimeEnvironment>(
   env: E,
-  prefixes: Array<string>,
-  exactNames: Array<string> = [],
+  hidden: (key: string | symbol) => boolean,
 ): E {
-  const hidden = (key: string | symbol): boolean =>
-    typeof key === 'string' &&
-    (prefixes.some((prefix) => key.startsWith(prefix)) || exactNames.includes(key));
   return new Proxy(env, {
     get: (target, prop, receiver) =>
       // oxlint-disable-next-line quality/no-reflect-get -- Forward the receiver for user binding getters.
@@ -261,6 +257,29 @@ export function filterInternalBindings<E extends Record<string, unknown>>(
     getOwnPropertyDescriptor: (target, prop) =>
       hidden(prop) ? undefined : Reflect.getOwnPropertyDescriptor(target, prop),
   });
+}
+
+/**
+ * The filter a Worker's entry gives the app its env through. The same env always gives the same
+ * filtered env, so what is kept for that object, such as the Better Auth instances, lasts from
+ * one request to the next.
+ */
+export function createBindingFilter(
+  prefixes: Array<string>,
+  exactNames: Array<string> = [],
+): (env: RuntimeEnvironment) => RuntimeEnvironment {
+  const hidden = (key: string | symbol): boolean =>
+    typeof key === 'string' &&
+    (prefixes.some((prefix) => key.startsWith(prefix)) || exactNames.includes(key));
+  const filteredEnvs = new WeakMap<RuntimeEnvironment, RuntimeEnvironment>();
+  return (env) => {
+    let filtered = filteredEnvs.get(env);
+    if (!filtered) {
+      filtered = filterInternalBindings(env, hidden);
+      filteredEnvs.set(env, filtered);
+    }
+    return filtered;
+  };
 }
 
 export type WorkerFetchOptions = {
