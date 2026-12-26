@@ -382,11 +382,11 @@ export const PUT = defineHandler(async (c) => {
 });
 ```
 
-`waitUntil()` works in any code that runs during a request: a helper, a page loader, a cron job, a queue consumer, a WebSocket hook or a Durable Object method. It throws outside a request.
+`waitUntil()` works in any code that runs during a request: a helper, a page loader, a cron job, a queue consumer, a WebSocket hook or a Durable Object method. It throws [outside a request](./request-state.md#outside-a-request).
 
 - **The work starts when you create the promise.** It runs alongside the response body, not after it. To start something only once a write has finished, await the write first, as above.
 - **A failure is logged** as `[void] waitUntil() work failed:` and never reaches the response.
-- **Limits.** On Cloudflare, every entry point hands the promise to the invocation's own `waitUntil`: the request's or job's `ctx` in Void apps and framework apps, and the Durable Object's state in rooms, durable state and workflows. Workers stops that work 30 seconds after the response ends or the client leaves. On the Node, Bun and Deno targets, the work runs in the server process, and work still running when the process exits is lost.
+- **Limits.** On Cloudflare, every entry point hands the promise to the invocation's own `waitUntil`: the request's or job's `ctx` in Void apps and framework apps, and the object's own `ctx` in rooms, Durable Objects and workflows. Workers stops that work 30 seconds after the response ends or the client leaves. On the Node, Bun and Deno targets, the work runs in the server process, and work still running when the process exits is lost.
 - **Prerendering.** When Void prerenders its own pages, work from `getPrerenderPaths()` and from each page finishes before the build moves on. Work started while the body streams, and work in a framework's prerendered pages (Astro, SvelteKit), isn't waited for.
 - **Tests.** [`testEnv.run()`](./testing.md#background-work) waits for the work.
 - **Nuxt, Nitro and SvelteKit.** In server routes, import it from `void/handler`.

@@ -98,6 +98,7 @@ One request is one invocation of your Worker:
 | HTTP: middleware, route handlers, page loaders | One per incoming request. Rewrites and fallbacks share it. |
 | Page rendering and `defer()` streaming         | Its page request, while chunks stream.                     |
 | [WebSocket rooms](./websockets.md)             | The upgrade, and each message and close, on their own.     |
+| [Durable Objects](./durable-state.md)          | One per method call, `fetch`, alarm and WebSocket event.   |
 | [Cron jobs](./jobs.md)                         | One per run.                                               |
 | [Queue consumers](./queues.md)                 | One per batch.                                             |
 | [Inbound email](./email/receiving.md)          | One per message.                                           |
@@ -105,7 +106,7 @@ One request is one invocation of your Worker:
 
 ## Outside a request {#outside-a-request}
 
-`.get()` and `.set()` throw when no request is running, such as at module top level, in `void.config.ts` or in a build script:
+`.get()` and `.set()` throw when no request is running, such as at module top level, in `void.config.ts`, in a build script, or in a listener on a WebSocket your code opened:
 
 ```txt
 Error: requestLocal.get() ran outside a request. Requests begin when Void receives an HTTP request, cron run, queue batch, email, WebSocket message or Durable Object call. In tests, call it inside testEnv.run().
