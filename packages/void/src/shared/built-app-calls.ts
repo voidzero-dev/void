@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, rmSync } from 'node:fs';
-import type { AppCallGate } from '@void/deploy-core';
+import type { AppCallGate, AppCallRoute } from '@void/deploy-core';
+import type { VoidConfig } from '../config.ts';
 import { writeFileAtomic } from './atomic-write.ts';
 
 /** Beside the Worker directory, so no deploy uploads it as a module. */
@@ -21,4 +22,37 @@ export function recordBuiltAppCalls(workerDir: string, gate: AppCallGate | undef
 export function readBuiltAppCalls(workerDir: string): AppCallGate | undefined {
   const path = builtAppCallsPath(workerDir);
   return existsSync(path) ? (JSON.parse(readFileSync(path, 'utf8')) as AppCallGate) : undefined;
+}
+
+/**
+ * What a deploy to a platform allows: a caller that the Worker was built with, and that `callers`
+ * still gives the same project. So removing one takes effect without a new build. `scanned` answers
+ * for an output from before builds recorded this.
+ */
+export function deployedAppCalls(
+  workerDir: string,
+  config: Pick<VoidConfig, 'callers'>,
+  scanned: () => AppCallGate | undefined,
+): AppCallGate | undefined {
+  const built = readBuiltAppCalls(workerDir);
+  if (!built) {
+    return scanned();
+  }
+  const callers = Object.fromEntries(
+    Object.entries(built.callers).filter(([app, { project }]) => config.callers?.[app] === project),
+  );
+  if (Object.keys(callers).length === 0) {
+    return undefined;
+  }
+  const allowed = (routes: ReadonlyArray<AppCallRoute> = []) =>
+    routes.map((route) => ({
+      ...route,
+      apps: route.apps.filter((app) => Object.hasOwn(callers, app)),
+    }));
+  const sockets = allowed(built.appCallSocketRoutes);
+  return {
+    callers,
+    appCallRoutes: allowed(built.appCallRoutes),
+    ...(sockets.some(({ apps }) => apps.length > 0) && { appCallSocketRoutes: sockets }),
+  };
 }

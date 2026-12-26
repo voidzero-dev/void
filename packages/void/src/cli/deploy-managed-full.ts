@@ -22,7 +22,7 @@ import {
 import { appCallEntryPoints } from '../router/app-call-entry-points.ts';
 import { appCallGate, appCallTargets } from '../router/app-callers.ts';
 import { hasEmailHandlers } from '../router/email.ts';
-import { readBuiltAppCalls } from '../shared/built-app-calls.ts';
+import { deployedAppCalls } from '../shared/built-app-calls.ts';
 import { resolveRemoteMode } from '../shared/env.ts';
 import { workerOriginalSourcesPath } from '../shared/original-sources.ts';
 import { buildEnv } from '../shared/untrusted-env.ts';
@@ -161,8 +161,9 @@ export async function runFullDeploy(
   const distDir = resolveDistDir(root, fwPreset, frameworkBuildCmd);
   const workerDirName = resolveWorkerDirName(distDir, fwPreset, frameworkBuildCmd);
   // Again for what was built: the build can write route files.
-  const builtAppCalls = readBuiltAppCalls(join(distDir, workerDirName));
-  await requireAppCallSockets(builtAppCalls);
+  const appCallsFrom = (scanned: () => AppCallGate | undefined) =>
+    deployedAppCalls(join(distDir, workerDirName), voidConfig, scanned);
+  await requireAppCallSockets(appCallsFrom(() => undefined));
 
   // Detect non-default assetsDir from Vite client manifest for _headers generation
   let assetsPrefix = 'assets';
@@ -448,9 +449,9 @@ export async function runFullDeploy(
     log.warn(fallbackWarning);
   }
 
-  // An output from before builds recorded it has nothing to read.
-  const appCalls =
-    builtAppCalls ?? appCallGate(voidConfig, routeScan.routes, { auth: authEnabled, webSockets });
+  const appCalls = appCallsFrom(() =>
+    appCallGate(voidConfig, routeScan.routes, { auth: authEnabled, webSockets }),
+  );
   const manifest = assembleVoidManifest(
     pageScan,
     isFrameworkMode,

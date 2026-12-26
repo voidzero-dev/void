@@ -5,6 +5,7 @@
 import { mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
+import { validateManifestShape } from '@void/deploy-core';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 import { execFileAsync } from '../../../../test/child-process.ts';
 import { createPackageFixtureDir } from '../../../../test/fixture-dir.ts';
@@ -95,14 +96,15 @@ const preflight = vi.fn(async () => ({ needed: [], skipped: 0 }));
 const requireCapability = vi.fn(async (_capability: string, _unavailable: string) => {});
 const client = { preflight, requireCapability } as unknown as PlatformClient;
 
-async function deploy(): Promise<string> {
+async function deploy(skipBuild = false): Promise<string> {
   let printed = '';
   const write = vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
     printed += String(chunk);
     return true;
   });
   try {
-    await runFullDeploy(root, { projectId: 'proj_test', slug: 'inbox' }, client, readConfig(root));
+    const project = { projectId: 'proj_test', slug: 'inbox' };
+    await runFullDeploy(root, project, client, readConfig(root), undefined, skipBuild);
   } finally {
     write.mockRestore();
   }
@@ -125,6 +127,59 @@ it('sends and prints what the build compiled, not the files it put back', async 
   // An artifact prepared from the same output says the same.
   const { artifact } = await prepareDeployArtifact(root);
   expect(artifact.manifest).toMatchObject({ appCallRoutes: [{ apps: ['reports'] }] });
+}, 120_000);
+
+it('allows no more than the config does now, when the build is skipped', async () => {
+  const both =
+    "export const allowApps = ['dashboard', 'reports'];\nexport const GET = () => new Response('ok');\n";
+  await writeProject({
+    'routes/api.ts': both,
+    'staged/api.ts': both,
+    'routes/feed.ws.ts': room("export const allowApps = ['reports'];"),
+    'staged/feed.ws.ts': room("export const allowApps = ['reports'];"),
+  });
+  await execFileAsync('node', ['build.mjs'], {
+    cwd: root,
+    env: { ...process.env, VOID_DEPLOY_BUILD: '1' },
+  });
+  const redeploy = async (callers: string) => {
+    upload.mockClear();
+    requireCapability.mockClear();
+    await writeFile(join(root, 'void.config.ts'), `export default { ${callers} };`);
+    const printed = await deploy(true);
+    const { manifest } = upload.mock.calls[0][0];
+    const { artifact } = await prepareDeployArtifact(root);
+    expect(artifact.manifest).toMatchObject({ version: manifest.version });
+    expect([artifact.manifest.callers, artifact.manifest.appCallRoutes]).toEqual([
+      manifest.callers,
+      manifest.appCallRoutes,
+    ]);
+    expect(validateManifestShape(manifest)).toBeNull();
+    return { manifest, printed };
+  };
+
+  const same = await redeploy("callers: { dashboard: 'dashboard', reports: 'reports' }");
+  expect(same.manifest.appCallSocketRoutes).toMatchObject([{ apps: ['reports'] }]);
+  expect(same.printed).toContain('reports');
+
+  // Removed, and its name given to another project: the Worker still knows it as the old one.
+  for (const callers of [
+    "callers: { dashboard: 'dashboard' }",
+    "callers: { dashboard: 'dashboard', reports: 'other-reports' }",
+  ]) {
+    const { manifest, printed } = await redeploy(callers);
+    expect(manifest.callers).toEqual({ dashboard: { project: 'dashboard' } });
+    expect(manifest.appCallRoutes).toMatchObject([{ pattern: '/api', apps: ['dashboard'] }]);
+    expect(manifest.appCallSocketRoutes).toBeUndefined();
+    expect(printed).toContain('Called by  dashboard');
+    expect(printed).not.toContain('reports');
+  }
+
+  const none = await redeploy('');
+  expect(none.manifest.callers).toBeUndefined();
+  expect(none.manifest.appCallRoutes).toBeUndefined();
+  expect(none.printed).not.toContain('Called by');
+  expect(requireCapability).not.toHaveBeenCalledWith('appCallSockets', expect.anything());
 }, 120_000);
 
 it('stops before anything is uploaded when the build adds the first allowApps to a WebSocket file', async () => {

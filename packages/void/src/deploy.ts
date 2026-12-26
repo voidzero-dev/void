@@ -36,7 +36,7 @@ import { readConfig, isNodeTarget } from './config.ts';
 import { collectRevalidate } from './isr-config.ts';
 import { appCallGate, appCallTargets, frameworkAppCallsRefusal } from './router/app-callers.ts';
 import { hasEmailHandlers } from './router/email.ts';
-import { readBuiltAppCalls } from './shared/built-app-calls.ts';
+import { deployedAppCalls } from './shared/built-app-calls.ts';
 import { hasWorkerReadiness } from './shared/worker-readiness.ts';
 import { validateSsrEntry } from './ssr/entry.ts';
 import { managedWorkflowDefinitions } from './workflows/config.ts';
@@ -231,9 +231,9 @@ export async function prepareDeployArtifact(
       durableObjects: analysis.durableObjects,
       workflows: managedWorkflowDefinitions(config.cloudflare, analysis.workflows),
       apps: appCallTargets(config),
-      appCallGate:
-        readBuiltAppCalls(workerDir) ??
+      appCallGate: deployedAppCalls(workerDir, config, () =>
         appCallGate(config, scan.routes, { auth: authEnabled, webSockets: websockets }),
+      ),
       ssr:
         ssr ||
         scan.routes.length > 0 ||
