@@ -43,6 +43,7 @@ import {
   clientForConfiguration,
   getProjectZeroTrustState,
   initialProjectProtection,
+  markProjectCustomDomainsChanged,
   projectApplicationReference,
   projectDestinations,
   projectZeroTrustAvailable,
@@ -775,8 +776,8 @@ export async function switchProjectProtection(
  * Take the names out of a protected application once no route has them, and delete it when it
  * protects no custom domain either. This waits until the switch is committed: deleting the
  * application earlier would change the audience a failed switch has to restore. Until then the names
- * ask for a sign-in and answer 404, so a failure here is only logged and the next switch or
- * reconciliation tries again.
+ * ask for a sign-in and answer 404, so a failure here doesn't fail the switch. It leaves the project to
+ * the hourly repair.
  */
 export async function releaseProjectSubdomains(
   env: ApiEnv['Bindings'],
@@ -830,6 +831,12 @@ export async function releaseProjectSubdomains(
     });
   } catch (error) {
     console.error('[subdomains] could not release the names of a project', { projectId, error });
+    await markProjectCustomDomainsChanged(db, projectId).catch((markError: unknown) =>
+      console.error('[subdomains] could not leave the names to the hourly repair', {
+        projectId,
+        error: markError,
+      }),
+    );
   }
 }
 

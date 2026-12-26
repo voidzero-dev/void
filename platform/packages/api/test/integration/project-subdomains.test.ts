@@ -660,10 +660,10 @@ describe('a change that breaks halfway', () => {
         await fixture.deploy(true);
 
         const reached = await fixture.breakAt({ at, applied }, () => fixture.protect(true));
-        const names = await fixture.names();
-        // Access may only still list the names while the route also belongs to a public project, or
-        // once the route answers 404.
-        expect(names.route && !names.access).toBe(false);
+        // The names may be open only while the project's own address still is.
+        if (fixture.atAccess(OWN) !== 'open') {
+          expect(fixture.atAccess(NAMES)).toBe('sign-in');
+        }
 
         await reconcilePendingProjectZeroTrust(fixture.bindings, env.db);
         expect(await fixture.names()).toMatchObject({ access: false, route: false });
@@ -1105,6 +1105,8 @@ describe('the names of a protected project', () => {
         }
 
         await change();
+        // A switch that committed doesn't fail over what it leaves behind: the hourly repair does it.
+        await reconcilePendingProjectZeroTrust(fixture.bindings, env.db);
         const committed = (await fixture.live())!.manifest!.includes('"subdomains":true');
         if (becomesPublic) {
           await expectSettled(fixture, true);
