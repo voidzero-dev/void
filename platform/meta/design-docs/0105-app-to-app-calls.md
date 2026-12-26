@@ -691,9 +691,9 @@ runtime joins the two sockets, so neither the caller nor dispatch runs code whil
 
 - **Entry points.** Only a `.ws.ts` file with `allowApps` takes one, and it takes the listed apps
   and nobody else, for any request: anyone who can sign in could otherwise pose as the app's client.
-  The build stops when it finds an `onRequest` there, which never runs. A rewrite in the callee can't lead a
-  call to any other room. Before this,
-  `allowApps` in such a file was ignored.
+  The build stops when it finds an `onRequest` there, which never runs, and the room itself does when
+  the hook comes from another file. A rewrite in the callee can't lead a call to any other room.
+  Before this, `allowApps` in such a file was ignored.
 - **Two checks, as for plain calls.** Dispatch matches `appCallSocketRoutes`, a routing-entry field of
   its own, since an older dispatch would read WebSocket routes in `appCallRoutes` as HTTP ones. The
   callee's route gate checks the handler its router matched.
@@ -705,20 +705,27 @@ runtime joins the two sockets, so neither the caller nor dispatch runs code whil
   app: an app that `callers` or `allowApps` no longer grants, and people from before the file had
   `allowApps`. The room asks the same of each new connection, since a Worker from before a deploy can
   reach a room from after it. The timer catches what that can't: a caller that was suspended or
-  deleted.
+  deleted. The class that replaces a removed room, on Cloudflare or a platform, closes them too when
+  their timer or a message wakes it. The timer goes with the last connection.
 - **1,000 per calling app and route.** An instance of the room's own class counts them, with one
   total per room, so clients that reconnect after a restart replace their own. A connection has its
-  place from before its hooks run, and one place through all of them. All totals are one
-  stored value, and each carries a rising number, so one that arrives late is ignored. `void/live`'s
-  counter doesn't fit: it keeps a row per connection, reads them all when it wakes, and asks each
-  connection's own object whether it's still there.
+  place from before its hooks run, and gives it back as soon as it closes, before `onClose` and
+  whether or not the client answers. All totals are one stored value, and each carries a rising
+  number, so one that arrives late is ignored. `void/live`'s counter doesn't fit: it keeps a row per
+  connection, reads them all when it wakes, and asks each connection's own object whether it's still
+  there.
 - **A caller that gives up** while the callee is accepting closes the socket when it arrives.
   A signal passed to the binding would stay attached to the open connection.
 
 An older callee build lists no `appCallSocketRoutes`, so it takes none. A busy room can run such a
 build for minutes after the Worker has the new one, and would take the app for a visitor. So the
 Worker first asks the room, over an RPC that only newer rooms have, and answers 503 without it.
-Manifest version 19 makes an older platform refuse the deploy, and the CLI stops before the build.
+Manifest version 19 makes an older platform refuse the deploy, and the CLI stops before the build, or
+after it when the build adds the first `allowApps`.
+
+The build records `callers` and both route lists as it compiled them, beside the Worker. The manifest,
+the platform check and the deploy summary read that record, since a build can write route files and put
+them back.
 
 ### Local dev and tests
 

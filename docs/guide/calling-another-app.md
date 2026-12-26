@@ -358,7 +358,7 @@ export default defineRoom({
 });
 ```
 
-On a WebSocket file, `allowApps` means these apps and nobody else. A signed-in person who opens `/computers/build-mac-07`, as a page or as a WebSocket, gets a `403`, so nobody can pose as a computer. An `onRequest` in such a file never runs, and the build stops when it finds one. That's different from an HTTP route, where `allowApps` adds apps to the people who can already use it. A room without `allowApps`, an HTTP route, a page and a live stream all refuse a WebSocket from another app, and a plain call to a WebSocket file is refused too.
+On a WebSocket file, `allowApps` means these apps and nobody else. A signed-in person who opens `/computers/build-mac-07`, as a page or as a WebSocket, gets a `403`, so nobody can pose as a computer. An `onRequest` in such a file never runs, and the build stops when it finds one. The build can't see into another file, so one that comes from there stops the Worker from starting instead, with the same message. That's different from an HTTP route, where `allowApps` adds apps to the people who can already use it. A room without `allowApps`, an HTTP route, a page and a live stream all refuse a WebSocket from another app, and a plain call to a WebSocket file is refused too.
 
 Send a computer work from any `workshop` code with a [room action](./websockets.md#server-side-actions):
 
@@ -383,6 +383,7 @@ Everything else is what `front-door` says: the path, so `ctx.params.computer` to
 | `workshop` deploys or rolls back                       | A quiet connection stays open. A busy one drops within about 5 minutes.                                                                                                                                                                                    |
 | `workshop` removes `front-door` and deploys            | New connections are refused within about a minute. An open one closes with `1008` before its next message is read, and within 5 minutes if it's busy. A quiet one that nobody uses closes within the hour. `onClose` still runs.                           |
 | `workshop` adds `allowApps` to a file people use       | New people get a `403` within about a minute. Someone already connected is closed with `1008` when the room next wakes, before it reads or sends them anything, and within 5 minutes if it's busy. `onClose` still runs, and `getCaller()` returns `null`. |
+| `workshop` removes the file                            | New connections are refused. An open one closes with `1012` when it next sends something or its time is up. `onClose` doesn't run, as its code is gone.                                                                                                    |
 | Either project is suspended or `front-door` is deleted | New connections are refused. Open ones stay until their time is up.                                                                                                                                                                                        |
 | The computer goes away                                 | `onClose` runs. If it left while connecting, the half-open side is closed too.                                                                                                                                                                             |
 
@@ -396,7 +397,7 @@ When people already use a file, give the apps a new one instead of adding `allow
 
 ### Limits and Cost
 
-- One app can hold 1,000 connections to each WebSocket file. The next one gets a `429` with `Retry-After`. A connection that ends without `onClose` running, as when a message is over 32 MiB, keeps its place for up to an hour.
+- One app can hold 1,000 connections to each WebSocket file. The next one gets a `429` with `Retry-After`. A place is free as soon as its connection ends, before `onClose` runs. When a message is over 32 MiB, the connection ends without `onClose`.
 - Each connection counts as one request to each app. The room sleeps while nothing is said, so an idle connection isn't billed for duration.
 - `callApp()` gives up after 5 seconds, or when your `signal` does. That covers opening only: a `signal` never closes an open connection.
 - What `onBeforeConnect` answers instead comes back as the `Response`. When `onConnect` throws, or Void can't reach its count of open connections, that's a `500`, as when a route throws on a plain call. The door's `catch` sees none of these.
