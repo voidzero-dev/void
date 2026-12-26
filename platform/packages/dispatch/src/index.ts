@@ -622,7 +622,13 @@ async function maybeServeWfpAssetFallback(opts: {
   fallbackPathname?: string;
   /** For a hashed asset, see `resolveDeploymentAsset`. */
   findRecent?: () => Promise<Response | null>;
-}): Promise<{ response: Response; failureKind?: FailureKind; pathname: string }> {
+}): Promise<{
+  response: Response;
+  failureKind?: FailureKind;
+  pathname: string;
+  /** Dispatch gave up on the app's answer and wrote this one. */
+  timedOut?: true;
+}> {
   const startedAt = opts.deadline?.startedAt ?? Date.now();
   const timeoutMs = opts.deadline?.timeoutMs ?? opts.timeoutMs ?? 10_000;
   if (isEventStreamResponse(opts.response)) {
@@ -658,6 +664,7 @@ async function maybeServeWfpAssetFallback(opts: {
         return {
           response: timeoutResponse(503, 'dispatch'),
           pathname: opts.pathname,
+          timedOut: true,
         };
       }
       return {
@@ -712,7 +719,8 @@ const dispatcher = {
     outcome: DispatchOutcome = {},
   ): Promise<Response> {
     env = await resolvePlatformApplicationEnvironment(env);
-    outcome.subdomain = isProjectSubdomain(request, env);
+    const subdomainSlug = projectSubdomainSlug(request, env);
+    outcome.subdomain = subdomainSlug !== null;
     // Record 0103: dispatch checks the one credential it reads, then strips every credential and
     // every header a Void hop asserts. Dispatch sets its own after this, so app code only sees the
     // copies dispatch verified and never a secret.
@@ -773,7 +781,9 @@ const dispatcher = {
       return createErrorResponse(request, 404, 'Not Found');
     }
 
-    const selected = await resolveProjectHostname(url.hostname, env);
+    const selected: Awaited<ReturnType<typeof resolveProjectHostname>> = subdomainSlug
+      ? { slug: subdomainSlug, workersDev: false }
+      : await resolveProjectHostname(url.hostname, env);
     const slug = selected.slug;
     if (selected.workersDev && !selected.projectId) {
       return createErrorResponse(request, 404, 'Not Found');
@@ -787,7 +797,7 @@ const dispatcher = {
       },
     );
     let previewRoute = privatePreview;
-    if (!routingRaw && !privatePreview && !selected.subdomain && slug?.startsWith('preview-')) {
+    if (!routingRaw && !privatePreview && !subdomainSlug && slug?.startsWith('preview-')) {
       routingRaw = await env.ROUTING.get(previewRouteKey(routingKey), { cacheTtl: 60 });
       previewRoute = true;
     }
@@ -807,7 +817,7 @@ const dispatcher = {
     if (selected.projectId && selected.projectId !== routing.projectId) {
       return createErrorResponse(request, 404, 'Not Found');
     }
-    if (selected.subdomain) {
+    if (subdomainSlug) {
       // Access doesn't cover names two levels deep, so a protected project has none.
       if (!routing.subdomains || routing.zeroTrust || privatePreview) {
         return createErrorResponse(request, 404, 'Not Found', {
@@ -848,11 +858,11 @@ const dispatcher = {
     }
     // Anyone can make up a project's subdomains, so they would fill the shared caches, and an app
     // that caches one by mistake would show it to others. Every request there reaches the app.
-    const usesSharedCache = !selected.subdomain;
+    const usesSharedCache = !subdomainSlug;
     // Only a GET outside a preview and a project's subdomains can be a page view. Start the
     // setting read now so it has usually finished by the time `meter()` runs.
     const analyticsSetting =
-      request.method === 'GET' && !previewRoute && !routing.privatePreview && !selected.subdomain
+      request.method === 'GET' && !previewRoute && !routing.privatePreview && !subdomainSlug
         ? readAnalyticsSetting(env.ROUTING, routing.projectId)
         : undefined;
 
@@ -996,9 +1006,9 @@ const dispatcher = {
     const meterStaticAssetFailure = (kind: FailureKind) =>
       meter(staticAssetFailureResponse(kind), kind);
     // Every return of an answer the app's code or files gave. The rest are dispatch's own.
-    const meterAppAnswer = (response: Response, failureKind?: FailureKind) => {
-      outcome.answeredByApp = !failureKind && !response.headers.has('X-Void-Timeout');
-      return meter(response, failureKind);
+    const meterAppAnswer = (response: Response) => {
+      outcome.answeredByApp = true;
+      return meter(response);
     };
 
     // The user's worker blew the dispatch budget. It returned nothing, so it
@@ -1929,6 +1939,7 @@ const dispatcher = {
       );
       let isEventStream = isEventStreamResponse(response);
       let responseFailureKind: FailureKind | undefined;
+      let timedOut: true | undefined;
 
       // Safety net for CF asset dedupe poisoning (WC-4511). See
       // meta/design-docs/0066. Pre-check gates body read so non-asset
@@ -1944,6 +1955,7 @@ const dispatcher = {
           findRecent: hashedAssetRequest && !workerFirst ? findRecentAsset : undefined,
         });
         response = assetFallbackResult.response;
+        ({ timedOut } = assetFallbackResult);
         responseFailureKind = assetFallbackResult.failureKind;
         isEventStream = isEventStreamResponse(response);
       }
@@ -2035,6 +2047,7 @@ const dispatcher = {
               deadline: workerDeadline,
             });
             response = assetFallbackResult.response;
+            ({ timedOut } = assetFallbackResult);
             responseFailureKind = assetFallbackResult.failureKind;
             isEventStream = isEventStreamResponse(response);
           }
@@ -2176,10 +2189,10 @@ const dispatcher = {
       }
 
       // `meter()` strips `x-void-page-data` with every other asserted response header.
-      return meterAppAnswer(
-        applyHeaderRules(response, pathname, routing.headerRules),
-        responseFailureKind,
-      );
+      const answer = applyHeaderRules(response, pathname, routing.headerRules);
+      return responseFailureKind || timedOut
+        ? meter(answer, responseFailureKind)
+        : meterAppAnswer(answer);
     } catch (err) {
       if (err instanceof DispatchTimeoutError) {
         if (err.label === 'static-asset') {
@@ -2383,23 +2396,20 @@ const dispatcher = {
  */
 const SUBDOMAIN_ANSWER_POLICY = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
 
-function isProjectSubdomain(request: Request, env: Env): boolean {
-  return extractSubdomainSlug(new URL(request.url).hostname, env.BASE_HOSTNAME) !== null;
+function projectSubdomainSlug(request: Request, env: Env): string | null {
+  return extractSubdomainSlug(new URL(request.url).hostname, env.BASE_HOSTNAME);
 }
 
 export default {
   ...dispatcher,
-  async fetch(
-    request: Request,
-    env: Env,
-    ctx: ExecutionContext,
-    privatePreview = false,
-  ): Promise<Response> {
-    const outcome: DispatchOutcome = { subdomain: isProjectSubdomain(request, env) };
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    const outcome: DispatchOutcome = {};
     let response: Response;
     try {
-      response = await dispatcher.fetch(request, env, ctx, privatePreview, outcome);
+      response = await dispatcher.fetch(request, env, ctx, false, outcome);
     } catch (error) {
+      // Unset when reading the platform's own state failed, before dispatch looked at the name.
+      outcome.subdomain ??= projectSubdomainSlug(request, env) !== null;
       if (!outcome.subdomain) {
         throw error;
       }

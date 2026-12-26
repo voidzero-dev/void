@@ -64,7 +64,7 @@ const dispatchFixture = `
         const response = await dispatch.fetch(request, {
           BASE_HOSTNAME: 'example.app',
           ...(test === 'maintenance' ? { PLATFORM_TRAFFIC_STATE: 'staging' } : {}),
-          ...(test === 'timeout' ? { DISPATCH_TIMEOUT_MS: '100' } : {}),
+          ...(test === 'timeout' || test === 'stalled-text' ? { DISPATCH_TIMEOUT_MS: '100' } : {}),
           ROUTING: {
             get: async (key, options) => {
               if (!key.startsWith('manifest:') && !key.startsWith('__void') && !key.includes('analytics')) keys.push(key);
@@ -112,6 +112,15 @@ const appWorker = `
       if (test === 'throw') throw new Error('app failed');
       if (test === 'timeout') await new Promise((resolve) => setTimeout(resolve, 2_000));
       if (test === 'not-modified') return new Response(null, { status: 304, headers: { ETag: '"1"' } });
+      if (test === 'timeout-header') return new Response('app', { headers: { 'X-Void-Timeout': 'mine' } });
+      if (test === 'stalled-text') {
+        const { readable, writable } = new FixedLengthStream(100);
+        const writer = writable.getWriter();
+        writer.write(new TextEncoder().encode('Assets')).catch(() => {});
+        return new Response(readable, { headers: { 'Content-Type': 'text/plain' } });
+      }
+      if (test === 'app-500') return new Response('Internal Server Error', { status: 500 });
+      if (test === 'app-redirect') return new Response(null, { status: 302, headers: { Location: '/login' } });
       if (test === 'app-404') return new Response('missing', { status: 404 });
       const headers = {
         'Content-Type': url.pathname.endsWith('.js') ? 'text/javascript' : 'text/html',
@@ -281,6 +290,7 @@ describe('content policy on those names', () => {
     ['an encoded reserved path', 'x.previews.example.app/%5F%5Fvoid/x', 404],
     ['an app that throws', 'x.previews.example.app/unknown?test=throw', 500],
     ['an app that never answers', 'x.previews.example.app/?test=timeout', 503],
+    ['a short text answer that stalls', 'x.previews.example.app/?test=stalled-text', 503],
     ['maintenance', 'x.previews.example.app/?test=maintenance', 503],
     ['a failed routing read', 'x.previews.example.app/?test=routing-error', 500],
     ['a broken routing record', 'x.broken.example.app/', 503],
@@ -301,6 +311,7 @@ describe('content policy on those names', () => {
       "default-src 'nonce-app'",
     );
     expect(policy(await visit('https://x.previews.example.app/?test=app-404'))).toBeNull();
+    expect(policy(await visit('https://x.previews.example.app/?test=timeout-header'))).toBeNull();
     expect(policy(await visit('https://x.site.example.app/'))).toBeNull();
   });
 
@@ -313,7 +324,12 @@ describe('content policy on those names', () => {
     expect((await visit('https://previews.example.app/x?test=throw')).status).toBe(599);
   });
 
+  // The guide tells authors that one rule covers every answer of the app, so none may be missing.
   it.each([
+    ['a preview', 'ruled', '/', 200],
+    ['a preview with a policy of its own', 'ruled', '/?test=own-policy', 200],
+    ['an error page of the app', 'ruled', '/?test=app-500', 500],
+    ['a redirect of the app', 'ruled', '/?test=app-redirect', 302],
     ['a file', 'ruled-site', '/logo.svg', 200],
     ['the home page', 'ruled-site', '/', 200],
     ['a fingerprinted file', 'ruled-site', '/assets/app-1234.js', 200],

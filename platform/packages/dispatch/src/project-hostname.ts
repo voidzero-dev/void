@@ -5,27 +5,18 @@ import {
 } from '@void/platform';
 import { readProjectAlias } from '@voidcloud/api/routing-records';
 import type { Env } from './env.ts';
-import { extractSlug, extractSubdomainSlug } from './hostname.ts';
+import { extractSlug } from './hostname.ts';
 
 export async function resolveProjectHostname(
   hostname: string,
   env: Env,
-): Promise<{
-  slug: string | null;
-  projectId?: string;
-  workersDev: boolean;
-  /** The hostname is a name one level below the project's own (`routing.subdomains`). */
-  subdomain?: true;
-}> {
+): Promise<{ slug: string | null; projectId?: string; workersDev: boolean }> {
   const application = readPlatformApplication(env);
   const isWorkersDev =
     !!application.workersDev &&
     hostname.endsWith(`.${application.workersDev.subdomain}.workers.dev`);
   if (!isWorkersDev) {
-    const subdomainSlug = extractSubdomainSlug(hostname, env.BASE_HOSTNAME);
-    return subdomainSlug
-      ? { slug: subdomainSlug, workersDev: false, subdomain: true }
-      : { slug: extractSlug(hostname, env.BASE_HOSTNAME), workersDev: false };
+    return { slug: extractSlug(hostname, env.BASE_HOSTNAME), workersDev: false };
   }
   const raw = await env.ROUTING.get(platformWorkersDevAliasKey(hostname));
   const project = raw ? readProjectAlias(raw) : null;
