@@ -269,7 +269,7 @@ describe('files that a route or page also matches', () => {
     };
     expect(findUncheckedFiles(files, [wrapped, checked('/open/:name')])).toEqual([
       expect.stringMatching(
-        /^public\/private\/a\.txt and 1 more is sent without a check in routes\/private\/\[name\]\.ts/,
+        /^public\/private\/a\.txt and 1 more are sent before the handler of routes\/private\/\[name\]\.ts/,
       ),
     ]);
     expect(findUncheckedFiles([builtFile('/private/x-1.js')], [wrapped])).toEqual([]);

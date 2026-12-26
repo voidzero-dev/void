@@ -792,9 +792,9 @@ export function routingPlugin(
   }
 
   const warnedFiles = new Set<string>();
-  /** Each environment of a build scans the app, so a line is printed once. */
-  function warnUncheckedFiles(): void {
-    for (const line of findUncheckedFiles(publicFiles(), fileOwners(), htmlHandling)) {
+  /** A build that renders pages lists its files again after that, so a line is printed once. */
+  function warnUncheckedFiles(files: ReadonlyArray<AppFile>): void {
+    for (const line of findUncheckedFiles(files, fileOwners(), htmlHandling)) {
       if (!warnedFiles.has(line)) {
         warnedFiles.add(line);
         (resolvedConfig?.logger ?? console).warn(`[void] ${line}`);
@@ -851,6 +851,7 @@ export function routingPlugin(
     if (conflict) {
       throw new Error(conflict);
     }
+    warnUncheckedFiles(files);
     const rules = fileRules(clientDir);
     const list: AppFileList = {
       ...appFileList(files, findBuildFolder(files), rules, internal),
@@ -1230,7 +1231,6 @@ export function routingPlugin(
         warnCspBuild();
         if (!compileOptions.dev) {
           assertPublicFilesFit();
-          warnUncheckedFiles();
           const misplacedMiddleware = completedScan().pages.misplacedMiddleware ?? [];
           if (this.meta.watchMode && existsSync(pagesDir)) {
             this.addWatchFile(pagesDir);

@@ -224,7 +224,7 @@ export function findUncheckedFiles(
     }
   }
   return [...found].map(([owner, [first, ...others]]) => {
-    const names = others.length > 0 ? `${first} and ${others.length} more` : first;
-    return `${names} is sent without a check in ${owner}, if there is one: its handler comes from another function or file. Pass the check to \`defineHandler(check, handler)\`, or put it in \`middleware/\`.`;
+    const names = others.length > 0 ? `${first} and ${others.length} more are` : `${first} is`;
+    return `${names} sent before the handler of ${owner} runs, and the build can't tell what that handler checks. Pass a check to \`defineHandler(check, handler)\`, or put it in \`middleware/\`. Then it runs for the file too.`;
   });
 }
