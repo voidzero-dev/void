@@ -442,6 +442,13 @@ describe('ProxyR2Bucket', () => {
       const body = JSON.parse(String(call[1].body));
       expect(body.keys).toEqual(['a.txt', 'b.txt']);
     });
+
+    it('resolves for an empty array without sending a request', async () => {
+      const r2 = connectBucket({ delete: async () => {} });
+
+      await expect(r2.delete([])).resolves.toBeUndefined();
+      expect(globalThis.fetch).not.toHaveBeenCalled();
+    });
   });
 
   describe('list()', () => {
