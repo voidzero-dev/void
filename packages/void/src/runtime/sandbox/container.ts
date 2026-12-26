@@ -307,18 +307,22 @@ const RELAY_BACKLOG_BYTES = 16 * 1024 * 1024;
 const utf8 = new TextEncoder();
 const OPTIONS_KEY = '__voidSandboxOptions';
 const ACTIVITY_KEY = '__voidSandboxActivity';
-// The snapshot `snapshotOnIdle` took before the last idle stop, with the
-// `snapshot` option its files descend from.
+// The snapshot `snapshotOnIdle` took before the last idle stop.
 const IDLE_SNAPSHOT_KEY = '__voidSandboxIdleSnapshot';
-// `image` is the name of the one its files came from, unless it's the default. A deploy can
-// change what the name stands for: a snapshot has its own image, so that doesn't matter.
+// The same for files of a named image. Releases up to 1.21 don't look here, so going back to one
+// can't replace them.
+const NAMED_IDLE_SNAPSHOT_KEY = '__voidSandboxNamedIdleSnapshot';
+// `seed` is what its files descend from, as in `SEED_KEY`. A deploy can change what an image name
+// stands for: a snapshot has its own image, so that doesn't matter.
 // `failedDiskMb` is the largest disk it didn't restore on. It may need a larger one.
-type SandboxIdleSnapshot = { id: string; seed?: string; image?: string; failedDiskMb?: number };
-// The `snapshot` option the running container started from. It can change
-// while the container runs; an idle snapshot descends from this one.
+type SandboxIdleSnapshot = { id: string; seed?: string; failedDiskMb?: number };
+type SandboxSavedCopy = { key: string; saved: SandboxIdleSnapshot };
+// What the running container started from: a `snapshot` id, `image/<name>`, or nothing for the
+// default image. The options can change while it runs; an idle snapshot descends from this one.
+// Releases up to 1.21 compare it with their `snapshot` option. No snapshot id has a slash, so they
+// never restore a named image's files as the default's, and each of their starts resets it.
 const SEED_KEY = '__voidSandboxSeed';
-// The name of the image the running container started from, unless it's the default.
-const IMAGE_KEY = '__voidSandboxImage';
+const IMAGE_SEED = 'image/';
 // Snapshots this sandbox doesn't use, to discard after the next save or stop.
 const DISCARD_KEY = '__voidSandboxDiscard';
 // Whether output the app reads counts as use, as well as what holds the
@@ -329,7 +333,7 @@ const OUTPUT_IS_ACTIVITY = false;
 /** What a container starts from. `image` is the reference, unknown for a snapshot on native. */
 type SandboxStartSource = {
   image?: string | undefined;
-  snapshot?: { id: string; idle?: SandboxIdleSnapshot };
+  snapshot?: { id: string; copy?: SandboxSavedCopy };
 };
 
 /** The images a deployment lists: each name's reference. */
@@ -460,20 +464,17 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
   #lastActivity: number | undefined;
   #savedActivity: number | undefined;
   #seed: string | undefined;
-  #image: string | undefined;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.#ready = ctx.blockConcurrencyWhile(async () => {
-      const [options, seed, image, activity] = await Promise.all([
+      const [options, seed, activity] = await Promise.all([
         ctx.storage.get<SandboxOptions>(OPTIONS_KEY),
         ctx.storage.get<string>(SEED_KEY),
-        ctx.storage.get<string>(IMAGE_KEY),
         ctx.storage.get<unknown>(ACTIVITY_KEY),
       ]);
       this.#options = options ?? {};
       this.#seed = seed;
-      this.#image = image;
       // After a restart the stored time is the best record of use: the alarm
       // saves the time while anything holds the sandbox, so it trails the
       // lost one by at most one alarm. A restart has ended every hold.
@@ -779,10 +780,10 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
   protected get images(): SandboxImageReferences {
     return this.container.images;
   }
-  /** The image this start names, or `undefined` for the default however it's written. */
-  get #startImageName(): string | undefined {
-    const { image } = this.#startOptions;
-    return image === DEFAULT_SANDBOX_IMAGE_NAME ? undefined : image;
+  /** What this start's files descend from, as in `SEED_KEY`. The default has none however it's written. */
+  get #startSeed(): string | undefined {
+    const { image = DEFAULT_SANDBOX_IMAGE_NAME, snapshot } = this.#startOptions;
+    return snapshot ?? (image === DEFAULT_SANDBOX_IMAGE_NAME ? undefined : IMAGE_SEED + image);
   }
   #checkImage(name: string = DEFAULT_SANDBOX_IMAGE_NAME): void {
     const { images } = this;
@@ -825,17 +826,19 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
     const { image: name, snapshot: explicit, snapshotOnIdle } = this.#startOptions;
     // A deploy can have changed the list since `configure()` checked the name.
     this.#checkImage(name);
-    const idle = snapshotOnIdle
-      ? await this.ctx.storage.get<SandboxIdleSnapshot>(IDLE_SNAPSHOT_KEY)
+    const seed = this.#startSeed;
+    const copy = snapshotOnIdle
+      ? (await this.#savedCopies()).find(({ saved }) => saved.seed === seed)
       : undefined;
-    if (idle && idle.seed === explicit && idle.image === this.#startImageName) {
-      const allowed = await this.allowSnapshot(idle.id);
+    if (copy) {
+      const { id, failedDiskMb = 0 } = copy.saved;
+      const allowed = await this.allowSnapshot(id);
       if (allowed) {
         // Cloudflare takes up to a minute to say so again.
-        if (diskMb <= (idle.failedDiskMb ?? 0)) {
+        if (diskMb <= failedDiskMb) {
           throw this.#diskTooSmall(diskMb);
         }
-        return { image: allowed.image, snapshot: { id: idle.id, idle } };
+        return { image: allowed.image, snapshot: { id, copy } };
       }
     }
     if (!explicit) {
@@ -868,8 +871,7 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
     await this.initialize();
   }
   async #startContainer(run: SandboxRun): Promise<void> {
-    const { snapshot: seed } = this.#startOptions;
-    const image = this.#startImageName;
+    const seed = this.#startSeed;
     const { diskMb } = sandboxSize(this.startInstanceType);
     const source = this.container.running ? undefined : await this.#startSource(diskMb);
     run.check();
@@ -878,12 +880,6 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
       await (seed === undefined
         ? this.ctx.storage.delete(SEED_KEY)
         : this.ctx.storage.put(SEED_KEY, seed));
-    }
-    if (source && this.#image !== image) {
-      this.#image = image;
-      await (image === undefined
-        ? this.ctx.storage.delete(IMAGE_KEY)
-        : this.ctx.storage.put(IMAGE_KEY, image));
     }
     if (source) {
       run.check();
@@ -896,15 +892,15 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
       run.check();
       if (this.container.running) {
         // It came up, and failed later, such as in initialization.
-        throw snapshot?.idle ? this.#notRestored(error) : error;
+        throw snapshot?.copy ? this.#notRestored(error) : error;
       }
       const reason = await this.#refusalReason();
       run.check();
       // Only a copy that's gone gives way to an empty sandbox. Any other
       // failure keeps the saved files, and says how to go on without them.
-      if (snapshot?.idle && reason && /snapshot .*not found/i.test(reason)) {
+      if (snapshot?.copy && reason && /snapshot .*not found/i.test(reason)) {
         console.warn('[void/sandbox] the saved files are gone; starting without them', reason);
-        await this.#forgetIdleSnapshot();
+        await this.#forgetSavedCopies([snapshot.copy]);
         await this.#retryDiscards();
         return this.#startContainer(run);
       }
@@ -916,16 +912,16 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
         throw refused(reason);
       }
       if (snapshot && reason && /disk too small/i.test(reason)) {
-        if (snapshot.idle) {
-          const idle: SandboxIdleSnapshot = { ...snapshot.idle, failedDiskMb: diskMb };
-          await this.ctx.storage.put(IDLE_SNAPSHOT_KEY, idle);
+        if (snapshot.copy) {
+          const { key, saved } = snapshot.copy;
+          await this.ctx.storage.put(key, { ...saved, failedDiskMb: diskMb });
           throw this.#diskTooSmall(diskMb);
         }
         throw refused(
           `This snapshot needs more than ${diskMb / 1000} GB of disk. Ask for a larger instanceType.`,
         );
       }
-      if (snapshot?.idle) {
+      if (snapshot?.copy) {
         throw this.#notRestored(reason);
       }
       if (snapshot) {
@@ -1019,7 +1015,7 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
     const stopping = (async () => {
       if (discardFiles) {
         // First, so they can't come back when the stop fails halfway.
-        await this.#forgetIdleSnapshot();
+        await this.#forgetSavedCopies(await this.#savedCopies());
       }
       await previous?.catch(() => {});
       await this.stopContainer();
@@ -1073,19 +1069,20 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
   }
   async #saveFiles(run: SandboxRun, save: SandboxIdleSave): Promise<void> {
     await this.#retryDiscards();
-    save.replaces = (await this.ctx.storage.get<SandboxIdleSnapshot>(IDLE_SNAPSHOT_KEY))?.id;
+    const last = await this.#savedCopies();
     run.check();
+    const seed = this.#seed;
+    save.replaces = (last.find(({ saved }) => saved.seed === seed) ?? last[0])?.saved.id;
     try {
       const { id } = await this.takeSnapshot({ name: 'void-idle' }, save);
       const discards = (await this.#discards()).filter((discard) => discard !== id);
       if (this.#saving === save) {
+        const target = seed?.startsWith(IMAGE_SEED) ? NAMED_IDLE_SNAPSHOT_KEY : IDLE_SNAPSHOT_KEY;
+        const copy: SandboxIdleSnapshot = seed === undefined ? { id } : { id, seed };
         await Promise.all([
-          this.ctx.storage.put(IDLE_SNAPSHOT_KEY, {
-            id,
-            ...(this.#seed !== undefined && { seed: this.#seed }),
-            ...(this.#image !== undefined && { image: this.#image }),
-          } satisfies SandboxIdleSnapshot),
-          this.#setDiscards([...discards, ...(save.replaces ? [save.replaces] : [])]),
+          this.ctx.storage.put(target, copy),
+          ...last.flatMap(({ key }) => (key === target ? [] : this.ctx.storage.delete(key))),
+          this.#setDiscards([...discards, ...last.map(({ saved }) => saved.id)]),
         ]);
       }
     } finally {
@@ -1111,16 +1108,28 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
     });
   }
 
-  /** Stops restoring the idle snapshot. The next `#retryDiscards()` discards it. */
-  async #forgetIdleSnapshot(): Promise<void> {
-    const [idle, discards] = await Promise.all([
-      this.ctx.storage.get<SandboxIdleSnapshot>(IDLE_SNAPSHOT_KEY),
-      this.#discards(),
-    ]);
-    if (idle) {
+  /**
+   * The saved files, normally one copy: a save replaces the last one, whatever
+   * image that came from. After going back to a release from before named images
+   * and forward again there can be two, each image's own. The first key is also
+   * the one that release writes, so its copy is the newer when both match.
+   */
+  async #savedCopies(): Promise<Array<SandboxSavedCopy>> {
+    const copies = await Promise.all(
+      [IDLE_SNAPSHOT_KEY, NAMED_IDLE_SNAPSHOT_KEY].map(async (key) => ({
+        key,
+        saved: await this.ctx.storage.get<SandboxIdleSnapshot>(key),
+      })),
+    );
+    return copies.flatMap(({ key, saved }) => (saved ? [{ key, saved }] : []));
+  }
+  /** Stops restoring these. The next `#retryDiscards()` discards them. */
+  async #forgetSavedCopies(copies: ReadonlyArray<SandboxSavedCopy>): Promise<void> {
+    if (copies.length) {
+      const discards = await this.#discards();
       await Promise.all([
-        this.ctx.storage.delete(IDLE_SNAPSHOT_KEY),
-        this.#setDiscards([...discards, idle.id]),
+        ...copies.map(({ key }) => this.ctx.storage.delete(key)),
+        this.#setDiscards([...discards, ...copies.map(({ saved }) => saved.id)]),
       ]);
     }
   }

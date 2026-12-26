@@ -246,8 +246,9 @@ image since doesn't matter. The proposal refused such a snapshot. That lost file
 was updated, and on native, where each deploy builds the Dockerfile again, it could have lost them
 at every deploy. The cost: such a sandbox keeps its image's old tools until it's destroyed.
 
-- The platform authorizes a restore by project, state and expiry. It returns the `image` it stored, which the controller needs for the entrypoint and the helper.
-- An idle snapshot is saved with the name of its image, from `sandbox.images`, unless it's the default. A start that names another image skips it but keeps it, until the next idle stop replaces it.
+- The platform authorizes a restore by project, state and expiry. It returns the `image` it stored, which the controller needs for the entrypoint and the helper. Controllers from 1.21 use their own image for both and send it, so they only get a snapshot of that image.
+- An idle snapshot is saved with what its files descend from: a `snapshot` id, `image/<name>` for an image from `sandbox.images`, or nothing for the default. A start that asks for something else skips it but keeps it, until the next idle stop replaces it.
+- Files of a named image have their own storage key. Releases up to 1.21 know only the default image and the first key. An app that goes back to one can't restore a named image's files as the default's or replace them. After it goes forward again, each image finds its own newest files, and the next idle stop leaves one copy again.
 
 Both phases were built together. Where the code differs from the proposal:
 
