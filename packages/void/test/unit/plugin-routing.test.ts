@@ -1559,7 +1559,7 @@ describe('routingPlugin files on native Cloudflare', () => {
     ],
     [
       'a route in the build folder',
-      INTERNAL,
+      [...INTERNAL, '/assets/*'],
       async (root) => {
         await mkdir(join(root, 'routes', 'assets'));
         await writeFile(

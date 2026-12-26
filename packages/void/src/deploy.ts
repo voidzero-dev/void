@@ -4,12 +4,12 @@ import type { DeployArtifact, DeployManifest } from '@void/deploy-core';
 import { resolve, join } from 'pathslash';
 import { listPageMiddleware } from './app-files.ts';
 import { analyzeApplication } from './application-routing.ts';
-import { resolveAssetConfig, hasApiRoutes, hasDocumentRoutes } from './asset-routing.ts';
+import { hasApiRoutes, hasDocumentRoutes } from './asset-routing.ts';
 import { resolveDistDir, resolveWorkerDirName } from './cli/build-output-dir.ts';
 import { prepareCfBuildOutput as prepareInternalCfBuildOutput } from './cli/cf-build-output.ts';
 import { assertDeploySchemaDriftFree } from './cli/deploy-drift.ts';
 import {
-  readBuiltAssetConfig,
+  resolveDeployedAssetConfig,
   resolveDeployWorkerMain,
   resolveDeployWranglerCompat,
   assertWorkerMainUploaded,
@@ -99,9 +99,19 @@ export type PreparedDeployArtifact = {
   warnings: Array<string>;
 };
 
+export type PrepareDeployArtifactOptions = {
+  /**
+   * Whether the platform that the artifact is for has `filesFirst` in its `GET /capabilities`. It then
+   * sends files without starting the app. Without this, every file starts the app, as an older
+   * platform needs.
+   */
+  filesFirst?: boolean | undefined;
+};
+
 /** Package an already-built app for managed deployment, without platform credentials. */
 export async function prepareDeployArtifact(
   root: string = process.cwd(),
+  options: PrepareDeployArtifactOptions = {},
 ): Promise<PreparedDeployArtifact> {
   root = resolve(root);
   const authoredConfig = readConfig(root);
@@ -244,19 +254,17 @@ export async function prepareDeployArtifact(
         authEnabled,
       revalidate: collectRevalidate(config, pages ? scan.pages : null),
       pageMiddleware: listPageMiddleware(scan),
-      assetConfig:
-        readBuiltAssetConfig(workerDir) ??
-        resolveAssetConfig({
-          isSsr: ssr,
-          hasPages: pages,
-          hasApiRoutes: hasApiRoutes(scan.routes) || hasApiRoutes(websockets) || authEnabled,
-          hasDocumentRoutes: hasDocumentRoutes(scan.routes),
-          hasMiddleware: scan.middleware.length > 0,
-          hasWebSockets: hasDocumentRoutes(websockets),
-          authEnabled,
-          liveEnabled: liveConfig !== undefined,
-          notFound: config.routing?.notFound,
-        }),
+      assetConfig: resolveDeployedAssetConfig(workerDir, options.filesFirst === true, {
+        isSsr: ssr,
+        hasPages: pages,
+        hasApiRoutes: hasApiRoutes(scan.routes) || hasApiRoutes(websockets) || authEnabled,
+        hasDocumentRoutes: hasDocumentRoutes(scan.routes),
+        hasMiddleware: scan.middleware.length > 0,
+        hasWebSockets: hasDocumentRoutes(websockets),
+        authEnabled,
+        liveEnabled: liveConfig !== undefined,
+        notFound: config.routing?.notFound,
+      }),
       options: {
         bindingNames: analysis.bindingNames,
         compatibilityDate: compat?.compatibilityDate,

@@ -1,6 +1,8 @@
 import { execSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'pathslash';
+import { resolveAssetConfig } from '../asset-routing.ts';
+import type { AssetRoutingInputs } from '../asset-routing.ts';
 import { findEnvFile } from '../codegen/env-types.ts';
 import { isNodeTarget } from '../config.ts';
 import type { DatabaseDialect, VoidConfig } from '../config.ts';
@@ -153,7 +155,7 @@ export function resolveDeployWorkerMain(
  * Who answers which path, as the build worked it out: the paths that the app must see before their
  * file, and what answers a missing one.
  */
-export function readBuiltAssetConfig(buildOutputDir: string): AssetConfig | undefined {
+function readBuiltAssetConfig(buildOutputDir: string): AssetConfig | undefined {
   const path = join(buildOutputDir, 'wrangler.json');
   if (!existsSync(path)) {
     return undefined;
@@ -164,6 +166,20 @@ export function readBuiltAssetConfig(buildOutputDir: string): AssetConfig | unde
       not_found_handling: assets.not_found_handling,
       run_worker_first: assets.run_worker_first,
     }
+  );
+}
+
+/**
+ * Which paths the app sees before their file on a platform. One that sends files itself takes the
+ * short list from the build. An older one sends files with their header rules only through the app.
+ */
+export function resolveDeployedAssetConfig(
+  buildOutputDir: string,
+  filesFirst: boolean,
+  inputs: AssetRoutingInputs,
+): AssetConfig {
+  return (
+    (filesFirst ? readBuiltAssetConfig(buildOutputDir) : undefined) ?? resolveAssetConfig(inputs)
   );
 }
 

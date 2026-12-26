@@ -7,7 +7,6 @@ import { analyzeApplication } from '../application-routing.ts';
 import {
   hasApiRoutes as routeScanHasApiRoutes,
   hasDocumentRoutes as routeScanHasDocumentRoutes,
-  resolveAssetConfig,
 } from '../asset-routing.ts';
 import { readFingerprintedFiles } from '../client-asset-manifest.ts';
 import { isNodeTarget } from '../config.ts';
@@ -37,7 +36,7 @@ import type { PlatformClient } from './client.ts';
 import { buildOrExit, runDeployBuild } from './deploy-build.ts';
 import { assertDeploySchemaDriftFree } from './deploy-drift.ts';
 import {
-  readBuiltAssetConfig,
+  resolveDeployedAssetConfig,
   resolveFullDeployBuildCommand,
   log,
   resolveManagedSandboxConfig,
@@ -75,7 +74,7 @@ import {
 import { formatProjectCommand } from './preset.ts';
 import type { FrameworkPreset } from './preset.ts';
 import type { ProjectConfig } from './project.ts';
-import type { AssetConfig, DeployManifest } from './types.ts';
+import type { DeployManifest } from './types.ts';
 import { resolveAppLiveBindingConfig } from './wrangler.ts';
 import type { WrapperFeatures } from './wrapper.ts';
 import { needsWrapper } from './wrapper.ts';
@@ -405,14 +404,10 @@ export async function runFullDeploy(
   const s = withDeployEstimate(createSpinner(), progress);
   const onProgress = (msg: string) => s.message(msg);
 
-  const built =
-    !isFrameworkMode && (await client.sendsFilesFirst())
-      ? readBuiltAssetConfig(join(distDir, workerDirName))
-      : undefined;
-  // An older platform sends files only through the app when a rule covers every path.
-  const assetConfig: AssetConfig =
-    built ??
-    resolveAssetConfig({
+  const assetConfig = resolveDeployedAssetConfig(
+    join(distDir, workerDirName),
+    !isFrameworkMode && (await client.sendsFilesFirst()),
+    {
       isSsr,
       hasPages,
       hasApiRoutes,
@@ -422,7 +417,8 @@ export async function runFullDeploy(
       authEnabled,
       liveEnabled: liveConfig !== undefined,
       notFound: voidConfig.routing?.notFound,
-    });
+    },
+  );
 
   const middlewareNote = isFrameworkMode
     ? undefined

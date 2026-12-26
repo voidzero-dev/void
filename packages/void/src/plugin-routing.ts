@@ -899,12 +899,13 @@ export function routingPlugin(
         middleware: paths.middleware,
         appFirst: [
           ...paths.appFirst,
+          // A platform answers a missing file of the build itself. `void deploy --skip-build` can also
+          // use a build for Cloudflare, so every build says which routes and pages are in the folder.
+          ...(list.buildFolder?.patterns ?? []),
           ...(managed
-            ? [
-                ...(assets.not_found_handling === 'none' ? [] : ['/api', '/api/*']),
-                // A platform answers a missing file of the build itself.
-                ...(list.buildFolder?.patterns ?? []),
-              ]
+            ? assets.not_found_handling === 'none'
+              ? []
+              : ['/api', '/api/*']
             : (compileOptions.redirectRules ?? []).map(({ source }) => source)),
         ],
         routed: [
