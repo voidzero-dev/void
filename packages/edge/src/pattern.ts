@@ -467,6 +467,15 @@ export function matchPatternCaptures(
 }
 
 /**
+ * `matchPattern` for a list of rules that many paths are compared with. The caller keeps the parsed
+ * pattern, since a list can be longer than the cache that every other caller shares.
+ */
+export function patternMatcher(pattern: string): (pathname: string) => boolean {
+  const compiled = compile(pattern);
+  return (pathname) => compiled.error === undefined && matches(compiled, pathname);
+}
+
+/**
  * Match a pattern against a pathname (boolean form). Malformed patterns yield
  * `false` rather than throwing (see `matchPatternCaptures`).
  */

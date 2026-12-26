@@ -1,5 +1,5 @@
 import type { AssetConfig, HeaderRule } from '@void/deploy-core';
-import { matchPattern } from './pattern.ts';
+import { patternMatcher } from './pattern.ts';
 
 /** For a file whose name changes with its content. */
 export const FINGERPRINTED_CACHE_CONTROL = 'public, max-age=31536000, immutable';
@@ -38,22 +38,35 @@ export function isInFolder(path: string, folder: string): boolean {
   return path.startsWith(folder) && path !== folder;
 }
 
-/** The headers that rules give a path, by lower-case name. The last matching rule wins for each. */
-export function resolveHeaderRules(
+type RuleHeaders = Map<string, [name: string, value: string]>;
+
+/** Reads header rules once, for many paths. See `resolveHeaderRules()`. */
+export function headerRuleResolver(
   rules: ReadonlyArray<HeaderRule>,
-  pathname: string,
-): Map<string, [name: string, value: string]> {
-  const path = decodeFilePath(pathname);
-  const headers = new Map<string, [string, string]>();
-  for (const rule of rules) {
-    if (matchPattern(decodeFilePath(rule.pattern), path)) {
-      for (const [name, value] of rule.headers) {
-        headers.set(name.toLowerCase(), [name, value]);
+): (pathname: string) => RuleHeaders {
+  const matchers = rules.map(({ pattern, headers }) => ({
+    headers,
+    matches: patternMatcher(decodeFilePath(pattern)),
+  }));
+  return (pathname) => {
+    const path = decodeFilePath(pathname);
+    const resolved: RuleHeaders = new Map();
+    for (const { headers, matches } of matchers) {
+      if (matches(path)) {
+        for (const [name, value] of headers) {
+          resolved.set(name.toLowerCase(), [name, value]);
+        }
       }
     }
-  }
-  return headers;
+    return resolved;
+  };
 }
+
+/** The headers that rules give a path, by lower-case name. The last matching rule wins for each. */
+export const resolveHeaderRules = (
+  rules: ReadonlyArray<HeaderRule>,
+  pathname: string,
+): RuleHeaders => headerRuleResolver(rules)(pathname);
 
 /** The URL path a file answers at, which header rules match: `/about` for `about.html`. */
 export function answeredPath(path: string, htmlHandling?: AssetConfig['html_handling']): string {
@@ -86,11 +99,12 @@ export function resolveDeployFiles(
   const policies: Array<FilePolicy> = [];
   const positions = new Map<string, number>();
   const listed: Array<[string, number]> = [];
+  const headersOf = headerRuleResolver(rules);
   for (const { path, fingerprinted } of files) {
     const headers = new Map([
       ['cache-control', fingerprinted ? FINGERPRINTED_CACHE_CONTROL : PUBLIC_FILE_CACHE_CONTROL],
     ]);
-    for (const [name, [, value]] of resolveHeaderRules(rules, answeredPath(path, htmlHandling))) {
+    for (const [name, [, value]] of headersOf(answeredPath(path, htmlHandling))) {
       headers.set(name, value);
     }
     const policy = [...headers].sort(([a], [b]) => (a < b ? -1 : 1));
