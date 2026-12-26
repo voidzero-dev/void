@@ -176,6 +176,17 @@ describe('createNodeAssets', () => {
     expect(await get({ 'Accept-Encoding': 'gzip, br' })).toEqual(['br', 'compressed']);
     expect(await get({ 'Accept-Encoding': 'br;q=0, *;q=0' })).toEqual([null, 'script()']);
     expect(await get({ 'Accept-Encoding': 'br', Range: 'bytes=0-5' })).toEqual([null, 'script']);
+    // HEAD says what GET would send.
+    const [body, head] = await Promise.all(
+      ['GET', 'HEAD'].map(async (method) => {
+        const asked = request('/assets/x-1.js', { method, headers: br });
+        return assets.finish(asked, await assets.fetch(asked));
+      }),
+    );
+    expect([...head.headers]).toEqual([...body.headers]);
+    expect(head.headers.get('Content-Length')).toBe(String('compressed'.length));
+    expect(await head.text()).toBe('');
+    await body.text();
   });
 
   it('adds files that a script put in the output after the build', async () => {

@@ -1,0 +1,192 @@
+/**
+ * An app on a platform, as close to a real one as a test gets: the built CLI deploys it, the API's own
+ * code turns what the CLI sent into the routing record and the index of files, and the real dispatch
+ * Worker answers in front of the app's Worker and Cloudflare's asset layer.
+ */
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { dirname, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { rolldown } from 'rolldown';
+import { deployToFakePlatform } from '../../../../../packages/void/test/helpers/deploy-to-fake-platform.ts';
+import type { SentDeployment } from '../../../../../packages/void/test/helpers/deploy-to-fake-platform.ts';
+import {
+  assetIndexKvEntries,
+  buildDeploymentAssetIndex,
+} from '../../../api/src/asset-segments/deployment-index.ts';
+import { resolveAssetFilePolicies } from '../../../api/src/asset-segments/file-policies.ts';
+import { buildRoutingJson, buildStaticRoutingJson } from '../../../api/src/routing.ts';
+
+const PROJECT = 'proj_deployedapp';
+const SLUG = 'deployed-app';
+const DEPLOYMENT = 'dpl_1';
+
+type LocalPlatform = {
+  ready: Promise<unknown>;
+  dispatchFetch(
+    url: string,
+    init?: { method?: string; headers?: Record<string, string>; redirect?: 'manual' },
+  ): Promise<Response>;
+  getKVNamespace(
+    binding: string,
+    worker: string,
+  ): Promise<{ put(key: string, value: string): Promise<void> }>;
+  getR2Bucket(
+    binding: string,
+    worker: string,
+  ): Promise<{ put(key: string, value: Uint8Array): Promise<object> }>;
+  dispose(): Promise<void>;
+};
+type MiniflareModule = {
+  Miniflare: new (options: Record<string, unknown>) => LocalPlatform;
+  convertV4MiniflareOptions: (options: Record<string, unknown>) => Record<string, unknown>;
+};
+export async function listFiles(dir: string, prefix = ''): Promise<Array<string>> {
+  const entries = await readdir(join(dir, prefix), { withFileTypes: true });
+  const nested = await Promise.all(
+    entries.map((entry) => {
+      const path = prefix ? `${prefix}/${entry.name}` : entry.name;
+      return entry.isDirectory() ? listFiles(dir, path) : [path];
+    }),
+  );
+  return nested.flat();
+}
+
+export async function bundleDispatch(): Promise<string> {
+  const build = await rolldown({
+    input: fileURLToPath(new URL('./fixtures/built-files/dispatch.ts', import.meta.url).href),
+    external: [/^cloudflare:/, /^node:/],
+    platform: 'neutral',
+  });
+  try {
+    const { output } = await build.generate({ format: 'esm', codeSplitting: false });
+    return output[0].code;
+  } finally {
+    await build.close();
+  }
+}
+
+export type DeployedApp = {
+  origin: string;
+  /** Asks the platform for a path of the app. */
+  ask: (
+    path: string,
+    init?: { method?: string; headers?: Record<string, string> },
+  ) => Promise<Response>;
+  sent: SentDeployment;
+  stop: () => Promise<void>;
+};
+
+/** Deploys the app in `root` and serves it. */
+export async function startDeployedApp(root: string): Promise<DeployedApp> {
+  const sent = await deployToFakePlatform(root, { filesFirst: true });
+  const { manifest } = sent;
+  const workerDir = join(root, 'dist/ssr');
+  // Cloudflare's asset layer has what the CLI uploads, which isn't everything in the output.
+  const clientDir = join(root, 'dist/uploaded');
+  const files = Object.keys(sent.assetManifest).map((path) => path.slice(1));
+  await Promise.all(
+    files.map(async (file) => {
+      await mkdir(dirname(join(clientDir, file)), { recursive: true });
+      const bytes = await readFile(join(root, 'dist/client', file));
+      await writeFile(join(clientDir, file), new Uint8Array(bytes));
+    }),
+  );
+  const assets = Object.fromEntries(
+    Object.entries(sent.assetManifest).map(([path, { blake3, size, ...rest }]) => [
+      path,
+      { hash: blake3, size, ...rest },
+    ]),
+  );
+  const require = createRequire(import.meta.url);
+  const miniflarePath = createRequire(require.resolve('wrangler')).resolve('miniflare');
+  const { Miniflare, convertV4MiniflareOptions } = (await import(
+    pathToFileURL(miniflarePath).href
+  )) as MiniflareModule;
+  const modules = await Promise.all(
+    (await listFiles(workerDir))
+      .filter((file) => /\.m?js$/.test(file))
+      // The entry comes first.
+      .sort((a, b) => Number(b === 'index.js') - Number(a === 'index.js'))
+      .map(async (file) => ({
+        type: 'ESModule',
+        path: join(workerDir, file),
+        contents: await readFile(join(workerDir, file), 'utf8'),
+      })),
+  );
+  const platform = new Miniflare(
+    convertV4MiniflareOptions({
+      workers: [
+        {
+          name: 'dispatch',
+          modules: true,
+          script: await bundleDispatch(),
+          compatibilityDate: '2026-02-12',
+          kvNamespaces: ['ROUTING', 'STATIC_ASSETS'],
+          r2Buckets: ['STATIC_ASSETS_R2'],
+          serviceBindings: { app: 'app' },
+        },
+        {
+          name: 'app',
+          modulesRoot: workerDir,
+          modules,
+          compatibilityDate: manifest.compatibilityDate,
+          // What the API gives a Worker that asks for none.
+          compatibilityFlags: manifest.compatibilityFlags ?? ['nodejs_compat'],
+          bindings: { __PROJECT_ID: PROJECT, __VOID_ACCESS_IDENTITY: '2' },
+          assets: {
+            directory: clientDir,
+            binding: 'ASSETS',
+            run_worker_first: manifest.assetConfig?.run_worker_first,
+            routerConfig: { has_user_worker: true },
+            assetConfig: { not_found_handling: manifest.assetConfig?.not_found_handling },
+          },
+        },
+      ],
+    }),
+  );
+  await platform.ready;
+  const [routing, bucket] = await Promise.all([
+    platform.getKVNamespace('ROUTING', 'dispatch'),
+    platform.getR2Bucket('STATIC_ASSETS_R2', 'dispatch'),
+  ]);
+  const locations = new Map<string, { key: string; offset: number; size: number }>();
+  await Promise.all(
+    files.map(async (file) => {
+      const asset = assets[`/${file}`];
+      const key = `asset-segments/${PROJECT}/${asset.hash}`;
+      locations.set(asset.hash, { key, offset: 0, size: asset.size });
+      await bucket.put(key, new Uint8Array(await readFile(join(clientDir, file))));
+    }),
+  );
+  const index = buildDeploymentAssetIndex(
+    assets,
+    locations,
+    resolveAssetFilePolicies(assets, manifest),
+  );
+  const isStatic = manifest.type === 'static' || manifest.type === 'spa';
+  const common = { projectId: PROJECT, userId: 'user_1', deploymentId: DEPLOYMENT, manifest };
+  await Promise.all([
+    ...assetIndexKvEntries(DEPLOYMENT, index).map(async ([key, value]) => routing.put(key, value)),
+    routing.put(
+      SLUG,
+      isStatic
+        ? buildStaticRoutingJson({ ...common, assetConfig: manifest.assetConfig ?? {} })
+        : buildRoutingJson({
+            ...common,
+            workerName: 'app',
+            dispatchLimits: null,
+            assetManifestId: DEPLOYMENT,
+            assetConfig: manifest.assetConfig,
+          }),
+    ),
+  ]);
+  const origin = `https://${SLUG}.void.app`;
+  return {
+    origin,
+    ask: async (path, init) =>
+      platform.dispatchFetch(origin + path, { redirect: 'manual', ...init }),
+    sent,
+    stop: async () => platform.dispose(),
+  };
+}

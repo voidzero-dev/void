@@ -3,22 +3,18 @@
  * versions of a real Pages app, each deployed by the built CLI and served behind Cloudflare's asset
  * layer with the rules that deploy sent, and the real dispatch Worker in front.
  */
-import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { cp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import type { DeployManifest } from '@void/deploy-core';
 import { recentAssetDeploymentsKey } from '@voidcloud/api/routing-records';
-import { rolldown } from 'rolldown';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vite-plus/test';
-import { savePlatformConnection } from '../../../../../packages/void/src/cli/platform-registry.ts';
-import {
-  startFakePlatform,
-  successScenario,
-} from '../../../../../packages/void/test/helpers/fake-platform.ts';
+import { deployToFakePlatform } from '../../../../../packages/void/test/helpers/deploy-to-fake-platform.ts';
 import { createIsolatedPlayground } from '../../../../../test/integration-helpers.ts';
 import type { IsolatedPlayground } from '../../../../../test/integration-helpers.ts';
+import { bundleDispatch, listFiles } from './deployed-app.ts';
 
 const workspaceRoot = fileURLToPath(new URL('../../../../../', import.meta.url).href);
 const PROJECT = 'proj_builtfiles';
@@ -44,22 +40,13 @@ type MiniflareModule = {
 };
 type Version = 'v1' | 'v2';
 type WorkerFile = { type: string; path: string; contents: string };
-type DeployedManifest = {
-  type?: string;
-  ssr?: boolean;
-  hashedAssetsPrefix?: string;
-  headerRules?: Array<{ pattern: string; headers: Array<[string, string]> }>;
-  assetConfig: { run_worker_first?: Array<string>; not_found_handling?: string };
-  compatibilityDate?: string;
-  compatibilityFlags?: Array<string>;
-};
 type BuiltApp = {
   clientDir: string;
   /** Every deployed file, from its URL path to its bytes. */
   files: Map<string, Uint8Array>;
   modulesRoot: string;
   modules: Array<WorkerFile>;
-  manifest: DeployedManifest;
+  manifest: DeployManifest;
 };
 
 /** Counts the requests that reach the app's own Worker, and answers how many did. */
@@ -131,17 +118,17 @@ const RULE_CASES: Array<{
     publicFile: NO_CACHE,
   },
   {
-    rule: 'a different rule and a later default for a :name, which the router reads as text',
+    rule: 'a different rule and a later default for a :name',
     type: 'ttf',
-    fingerprinted: NO_CACHE,
-    publicFile: NO_CACHE,
+    fingerprinted: IMMUTABLE,
+    publicFile: IMMUTABLE,
   },
   {
-    rule: 'a different rule and a later default for a decoded name, which the router never matches',
+    rule: 'a different rule and a later default for a name with a space',
     name: 'my case',
     type: 'apng',
-    fingerprinted: NO_CACHE,
-    publicFile: NO_CACHE,
+    fingerprinted: IMMUTABLE,
+    publicFile: IMMUTABLE,
   },
 ];
 const HEADER_RULES = `{
@@ -176,76 +163,9 @@ let dispatchCode: string;
 let platform: LocalPlatform;
 const built = {} as Record<Version, BuiltApp>;
 
-async function listFiles(dir: string, prefix = ''): Promise<Array<string>> {
-  const entries = await readdir(join(dir, prefix), { withFileTypes: true });
-  const nested = await Promise.all(
-    entries.map((entry) => {
-      const path = prefix ? `${prefix}/${entry.name}` : entry.name;
-      return entry.isDirectory() ? listFiles(dir, path) : [path];
-    }),
-  );
-  return nested.flat();
-}
-
-/** Deploys the app to a stand-in for the platform's API, and returns the manifest it was sent. */
-async function deployToFakePlatform(cwd: string): Promise<DeployedManifest> {
-  const api = await startFakePlatform({
-    scenario: { ...successScenario(), workerModuleStore: {} },
-    timeScale: 0.001,
-  });
-  try {
-    await mkdir(join(cwd, '.void'), { recursive: true });
-    await writeFile(
-      join(cwd, '.void/project.json'),
-      JSON.stringify({ projectId: api.projectId, slug: api.projectSlug, platformUrl: api.url }),
-    );
-    const registry = join(cwd, '.void/registry');
-    savePlatformConnection(
-      {
-        accountId: null,
-        apiUrl: api.url,
-        applicationDomain: 'void.test',
-        displayName: 'Fake platform',
-        installationId: null,
-        kind: 'connected',
-        proxyUrl: api.url,
-      },
-      registry,
-    );
-    await new Promise<void>((resolve, reject) => {
-      const cli = join(workspaceRoot, 'packages/void/dist/cli/cli.mjs');
-      const child = spawn(process.execPath as string, [cli, 'deploy', '--platform', 'void'], {
-        cwd,
-        env: {
-          ...process.env,
-          NODE_ENV: 'production',
-          VOID_API_URL: api.url,
-          VOID_TOKEN: 'fake-token',
-          VOID_PLATFORM_REGISTRY_DIR: registry,
-        },
-        stdio: ['ignore', 'pipe', 'pipe'],
-      });
-      let output = '';
-      child.stdout.on('data', (chunk: Buffer) => (output += chunk.toString()));
-      child.stderr.on('data', (chunk: Buffer) => (output += chunk.toString()));
-      child.on('error', reject);
-      child.on('close', (code) => {
-        if (code === 0) {
-          resolve();
-        } else {
-          reject(new Error(`void deploy exited with ${String(code)}\n${output}`));
-        }
-      });
-    });
-    const [request] = api.deployRequests as Array<{ manifest: DeployedManifest }>;
-    return request.manifest;
-  } finally {
-    await api.close();
-  }
-}
-
 async function buildVersion(version: Version): Promise<BuiltApp> {
-  const manifest = await deployToFakePlatform(playground.root);
+  // As an older platform and the deployments on it: no headers per file, and the app sees every path.
+  const { manifest } = await deployToFakePlatform(playground.root, { filesFirst: false });
   const dist = join(playground.root, 'deployed', version);
   await cp(join(playground.root, 'dist'), dist, { recursive: true });
   const clientDir = join(dist, 'client');
@@ -278,20 +198,6 @@ async function buildVersion(version: Version): Promise<BuiltApp> {
   };
 }
 
-async function bundleDispatch(): Promise<string> {
-  const build = await rolldown({
-    input: fileURLToPath(new URL('./fixtures/built-files/dispatch.ts', import.meta.url).href),
-    external: [/^cloudflare:/, /^node:/],
-    platform: 'neutral',
-  });
-  try {
-    const { output } = await build.generate({ format: 'esm', codeSplitting: false });
-    return output[0].code;
-  } finally {
-    await build.close();
-  }
-}
-
 /** Both versions deployed and nothing cached yet; v1 is live. */
 async function startPlatform(): Promise<void> {
   platform = new miniflare.Miniflare(
@@ -316,9 +222,9 @@ async function startPlatform(): Promise<void> {
           assets: {
             directory: app.clientDir,
             binding: 'ASSETS',
-            run_worker_first: app.manifest.assetConfig.run_worker_first,
+            run_worker_first: app.manifest.assetConfig?.run_worker_first,
             routerConfig: { has_user_worker: true },
-            assetConfig: { not_found_handling: app.manifest.assetConfig.not_found_handling },
+            assetConfig: { not_found_handling: app.manifest.assetConfig?.not_found_handling },
           },
         })),
       ],
