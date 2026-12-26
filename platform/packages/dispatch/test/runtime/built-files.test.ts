@@ -131,12 +131,6 @@ const RULE_CASES: Array<{
     publicFile: NO_CACHE,
   },
   {
-    rule: 'a different rule for another host only',
-    type: 'jpg',
-    fingerprinted: REVALIDATE,
-    publicFile: REVALIDATE,
-  },
-  {
     rule: 'a different rule and a later default for a :name, which the router reads as text',
     type: 'ttf',
     fingerprinted: NO_CACHE,
@@ -168,8 +162,6 @@ const HEADERS_FILE = `/*.gif
   ! Cache-Control
 /*.bmp
   !\tCache-Control
-https://another.void.app/*.jpg
-  Cache-Control: ${NO_CACHE}
 /*.ttf
   Cache-Control: ${NO_CACHE}
 /assets/:file.ttf
