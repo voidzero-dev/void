@@ -1,5 +1,6 @@
 /** Stored pages behind middleware, on a Void platform: the same cases as on native Cloudflare. */
-import { afterAll, beforeAll, describe } from 'vite-plus/test';
+import { stripVTControlCharacters } from 'node:util';
+import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import { writeFileRoutingApp } from '../../../../../packages/void/test/helpers/file-routing.ts';
 import {
   checkStoredPages,
@@ -27,4 +28,9 @@ describe('stored pages on a platform', () => {
   });
 
   checkStoredPages(() => deployed);
+
+  it('says at the deploy that middleware runs for stored pages', () => {
+    const output = stripVTControlCharacters(deployed.sent.output).replaceAll(/\s+/g, ' ');
+    expect(output).toContain('also run for 8 stored pages, and each one starts the app.');
+  });
 });

@@ -61,6 +61,7 @@ import { MANAGED_DEPLOY_BUILD_ENV } from './deploy-transport.ts';
 import type { GitDeployMetadata } from './git-metadata.ts';
 import type { CliLogger } from './log-file.ts';
 import { resolveManagedCloudflareSettings } from './managed-cloudflare-support.ts';
+import { noteMiddlewareStarts } from './middleware-note.ts';
 import { createSpinner } from './output.ts';
 import {
   collectAndHashAssets,
@@ -390,6 +391,18 @@ export async function runFullDeploy(
       liveEnabled: liveConfig !== undefined,
       notFound: voidConfig.routing?.notFound,
     });
+
+  const middlewareNote = isFrameworkMode
+    ? undefined
+    : noteMiddlewareStarts({
+        scan: routeScan,
+        config: voidConfig,
+        clientDir: outputDir,
+        source: paths.sourceRelative,
+      });
+  if (middlewareNote) {
+    log.info(middlewareNote);
+  }
 
   // Preflight: hash assets and check which ones changed. The upload reads
   // the needed ones from `assetPaths` and checks they still match.

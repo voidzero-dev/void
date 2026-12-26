@@ -6,6 +6,8 @@ import { savePlatformConnection } from '../../src/cli/platform-registry.ts';
 import { startFakePlatform, successScenario } from './fake-platform.ts';
 
 export type SentDeployment = {
+  /** What `void deploy` printed. */
+  output: string;
   manifest: DeployManifest;
   assetManifest: Record<
     string,
@@ -41,7 +43,7 @@ export async function deployToFakePlatform(
       },
       registry,
     );
-    await new Promise<void>((resolve, reject) => {
+    const output = await new Promise<string>((resolve, reject) => {
       const cli = join(import.meta.dirname, '../../dist/cli/cli.mjs');
       const child = spawn(
         process.execPath,
@@ -64,13 +66,13 @@ export async function deployToFakePlatform(
       child.on('error', reject);
       child.on('close', (code) => {
         if (code === 0) {
-          resolve();
+          resolve(output);
         } else {
           reject(new Error(`void deploy exited with ${String(code)}\n${output}`));
         }
       });
     });
-    return api.deployRequests[0] as SentDeployment;
+    return { ...(api.deployRequests[0] as Omit<SentDeployment, 'output'>), output };
   } finally {
     await api.close();
   }
