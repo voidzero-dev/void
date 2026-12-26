@@ -93,6 +93,8 @@ export default defineRoom({ onRequest() { return new Response(); } });`;
     ['spread in, then removed', '...shared, onRequest: undefined', false],
     ['removed, then spread in', 'onRequest: undefined, ...shared', true],
     ['spread in, then removed by a spread', '...shared, ...none', false],
+    ['null', 'onRequest: null', false],
+    ['void 0', '...shared, onRequest: void 0', false],
     ['under a quoted name', "'onRequest': shared.onRequest", true],
     // The room says it when it starts.
     ['spread in from another file', '...imported', false],

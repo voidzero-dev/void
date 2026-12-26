@@ -226,7 +226,12 @@ export function readResourceDefinition<Helper extends string>(
       if (typeof name !== 'string') {
         continue;
       }
-      if (isStaticUndefined(property.value as AstNode | undefined)) {
+      const value = resolve(property.value as AstNode | undefined);
+      if (
+        isStaticUndefined(value) ||
+        staticLiteral(value) === null ||
+        (value?.type === 'UnaryExpression' && value.operator === 'void')
+      ) {
         set.delete(name);
       } else {
         set.add(name);
