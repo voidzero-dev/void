@@ -304,6 +304,15 @@ describe.each(['native', 'managed'] as const)('%s Sandbox lifecycle', (target) =
     ]);
   });
 
+  it('starts at one size when the app asks for another during a failed restore', async () => {
+    await size('resize-during-start', 'standard-1', idleOptions);
+    const { snapshot } = (await call('/idle/resize-during-start')) as { snapshot: string };
+    await call(`/need-disk/resize-during-start/${snapshot},5000`);
+    expect(await size('resize-during-start', 'basic', idleOptions)).toMatchObject({
+      sizes: ['standard-1', 'basic', 'basic'],
+    });
+  });
+
   it('replaces an idle snapshot kept for a larger disk at the next idle stop', async () => {
     await size('replaced-disk', 'standard-1', idleOptions);
     const large = (await call('/idle/replaced-disk')) as { snapshot: string };
@@ -665,6 +674,10 @@ export function stubbed(Base, envFor = (env) => env) {
       if (this.ctx.id.name === 'change-during-start') {
         // Another getSandbox() clears the seed while this start waits for authorization.
         await this.configure({ inactivityTimeoutMs: 1, snapshotOnIdle: true });
+      }
+      if (this.ctx.id.name === 'resize-during-start') {
+        const instanceType = 'standard-4';
+        await this.configure({ inactivityTimeoutMs: 1, snapshotOnIdle: true, instanceType });
       }
       return super.allowSnapshot(id);
     }

@@ -739,10 +739,13 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
       throw new Error('Sandbox startup was cancelled.');
     }
   }
-  async #start(epoch: number, withoutIdle = false): Promise<void> {
+  async #start(
+    epoch: number,
+    instance: SandboxInstanceType = this.startInstanceType,
+    withoutIdle = false,
+  ): Promise<void> {
     // configure() can change the requested seed and size while authorization is pending.
     const seed = this.#options.snapshot;
-    const instance = this.startInstanceType;
     const { diskMb } = sandboxSize(instance);
     const snapshot = this.container.running
       ? undefined
@@ -776,7 +779,7 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
       // no capacity. Only a start without the idle snapshot shows whether the
       // snapshot was at fault: if that start fails too, the snapshot is kept.
       console.warn('[void/sandbox] idle snapshot did not restore; starting without it', error);
-      await this.#start(epoch, true);
+      await this.#start(epoch, instance, true);
       // It may only need a larger disk, so it's kept for a start that has one,
       // and not tried again on this disk or a smaller one.
       await this.ctx.storage.put(IDLE_SNAPSHOT_KEY, { ...snapshot.idle, failedDiskMb: diskMb });
