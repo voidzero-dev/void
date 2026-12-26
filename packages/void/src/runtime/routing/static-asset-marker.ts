@@ -71,11 +71,8 @@ export function dropReplacedFileHeaders(c: Context): void {
   if (!mark || sendsStaticAssetBody(c)) {
     return;
   }
-  const replaced = ![200, 206, 304].includes(c.res.status);
   for (const [name, value] of mark.headers) {
-    // Middleware that only rewrites the file's text keeps how it was encoded and is cached.
-    const describesBytes = name !== 'cache-control' && name !== 'content-encoding';
-    if (value !== null && (replaced || describesBytes) && c.res.headers.get(name) === value) {
+    if (value !== null && c.res.headers.get(name) === value) {
       c.res.headers.delete(name);
     }
   }

@@ -8,6 +8,7 @@ import type { HeaderRule } from '@void/edge';
 import { parseAccept } from 'hono/utils/accept';
 import mime from 'mime';
 import { join, relative } from 'pathslash';
+import { PRIVATE_PROJECT_FILES } from '../../shared/private-project-files.ts';
 import type { AssetBinding } from '../env/bindings.ts';
 import type { AppFileList } from './files.ts';
 
@@ -81,6 +82,11 @@ function acceptedEncodings(header: string | null, available: Iterable<string>): 
     .sort((a, b) => quality(b) - quality(a));
 }
 
+/** Files that no deploy uploads, as a pattern: private ones, Cloudflare's rules and build records. */
+const NEVER_SERVED = new RegExp(
+  `/(?:${PRIVATE_PROJECT_FILES.map((name) => name.replaceAll('.', String.raw`\.`).replaceAll('*', '[^/]*')).join('|')}|\\.DS_Store)(?:/|$)|^/(?:\\.vite/|\\.assetsignore$|_headers$|_redirects$)`,
+);
+
 /** Files that were added to the output after the build, which its list can't have. */
 function listAddedFiles(directory: string, list: AppFileList): Array<string> {
   if (!existsSync(directory)) {
@@ -94,7 +100,7 @@ function listAddedFiles(directory: string, list: AppFileList): Array<string> {
   return readdirSync(directory, { recursive: true, withFileTypes: true })
     .filter((entry) => !entry.isDirectory())
     .map((entry) => `/${relative(directory, join(entry.parentPath, entry.name))}`)
-    .filter((path) => !known.has(path));
+    .filter((path) => !known.has(path) && !NEVER_SERVED.test(path));
 }
 
 /** The build's list with the files that are in `directory` now. */
@@ -128,6 +134,24 @@ function fileContentType(name: string): string | null {
   return type?.startsWith('text/') ? `${type}; charset=utf-8` : type;
 }
 
+type NodeAssets = AssetBinding & {
+  /**
+   * The last step before an answer is sent. The app gets each file as it is, so middleware can read
+   * and change it. One that is still whole is sent compressed, when the browser accepts that.
+   */
+  finish: (request: Request, response: Response) => Promise<Response>;
+};
+
+type SentFile = Readonly<{
+  path: string;
+  start: number;
+  end: number;
+  variants: Map<string, string>;
+}>;
+
+/** Bun reads a file itself, and then knows its length. It drops `Content-Length` for a stream. */
+type BunRuntime = { file: (path: string) => { slice: (start: number, end: number) => Blob } };
+
 /**
  * An ASSETS binding that answers as Cloudflare's does, and only for names the build knows, so the
  * disk never decides what is a file.
@@ -136,7 +160,7 @@ export function createNodeAssets(
   directory: URL | null,
   list: AppFileList,
   precompressed: ReadonlyMap<string, URL> = new Map(),
-): AssetBinding {
+): NodeAssets {
   const root = directory && fileURLToPath(directory);
   const files = {
     ...list.files,
@@ -148,7 +172,35 @@ export function createNodeAssets(
       return existsSync(path) ? [[encoding, path] as const] : [];
     }),
   );
+  const sent = new WeakMap<ReadableStream, SentFile>();
+  const { Bun } = globalThis as { Bun?: BunRuntime };
   return {
+    async finish(request, response) {
+      const file = response.body && sent.get(response.body);
+      if (!file) {
+        return response;
+      }
+      const { path, start, end, variants } = file;
+      for (const encoding of acceptedEncodings(
+        request.headers.get('Accept-Encoding'),
+        variants.keys(),
+      )) {
+        const variant = variants.get(encoding) ?? '';
+        const compressed = await stat(variant).catch(() => null);
+        if (compressed) {
+          const answer = new Response(
+            Bun
+              ? Bun.file(variant).slice(0, compressed.size)
+              : readFileRange(variant, 0, compressed.size),
+            response,
+          );
+          answer.headers.set('Content-Encoding', encoding);
+          answer.headers.set('Content-Length', String(compressed.size));
+          return answer;
+        }
+      }
+      return Bun ? new Response(Bun.file(path).slice(start, end), response) : response;
+    },
     async fetch(request) {
       const { pathname, search } = new URL(request.url);
       let match = findDeployFile(files, pathname);
@@ -166,8 +218,8 @@ export function createNodeAssets(
         return new Response(null, { status: 307, headers });
       }
       const { name } = match;
-      let path = root + name.slice(1);
-      let file = await stat(path).catch(() => null);
+      const path = root + name.slice(1);
+      const file = await stat(path).catch(() => null);
       if (!file?.isFile()) {
         return new Response('Not Found', { status: 404 });
       }
@@ -180,26 +232,19 @@ export function createNodeAssets(
         ETag: `W/"${file.size.toString(36)}-${Math.trunc(file.mtimeMs).toString(36)}"`,
       });
       const range = request.headers.get('Range');
-      if (encoded.size > 0 && name.startsWith('/assets/')) {
+      const variants = new Map(
+        name.startsWith('/assets/')
+          ? [...encoded].map(([encoding, folder]) => [encoding, folder + name.slice(1)] as const)
+          : [],
+      );
+      if (variants.size > 0) {
         headers.set('Vary', 'Accept-Encoding');
-        for (const encoding of range
-          ? []
-          : acceptedEncodings(request.headers.get('Accept-Encoding'), encoded.keys())) {
-          const variant = `${encoded.get(encoding)}${name.slice(1)}`;
-          const compressed = await stat(variant).catch(() => null);
-          if (compressed) {
-            path = variant;
-            file = compressed;
-            headers.set('Content-Encoding', encoding);
-            break;
-          }
-        }
       }
       const known = request.headers.get('If-None-Match');
-      const etag = headers.get('ETag');
-      if (known !== null && known.split(',').some((tag) => ['*', etag].includes(tag.trim()))) {
+      const etag = headers.get('ETag')?.slice('W/'.length);
+      const tags = known?.split(',').map((tag) => tag.trim().replace(/^W\//, '')) ?? [];
+      if (tags.some((tag) => tag === '*' || tag === etag)) {
         headers.delete('Content-Type');
-        headers.delete('Content-Encoding');
         return new Response(null, { status: 304, headers });
       }
       const { size } = file;
@@ -218,10 +263,17 @@ export function createNodeAssets(
       if (partial) {
         headers.set('Content-Range', `bytes ${start}-${end - 1}/${size}`);
       }
-      return new Response(
-        request.method === 'HEAD' || start === end ? null : readFileRange(path, start, end),
-        { status: partial ? 206 : 200, headers },
-      );
+      const body =
+        request.method === 'HEAD' || start === end ? null : readFileRange(path, start, end);
+      if (body) {
+        sent.set(body, {
+          path,
+          start,
+          end,
+          variants: partial ? new Map<string, string>() : variants,
+        });
+      }
+      return new Response(body, { status: partial ? 206 : 200, headers });
     },
   };
 }

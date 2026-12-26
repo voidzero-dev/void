@@ -1923,7 +1923,8 @@ ${envMiddleware}app.post("/__void/prerender-paths", async (c) => {
 app.get("/__void/static-not-found", (c) => c.env?.__VOID_PRERENDER === "1" ? __voidRenderStaticNotFound(c.req.raw, { ...c.env, ASSETS: assetsFor(c) }) : c.notFound());
 app.all("*", async (c) => {
   const ASSETS = assetsFor(c);
-  return (await __voidServeFile(c.req.raw, ASSETS)) ?? __voidServeNode(c.req.raw, { ...c.env, ASSETS });
+  const response = (await __voidServeFile(c.req.raw, ASSETS)) ?? (await __voidServeNode(c.req.raw, { ...c.env, ASSETS }));
+  return clientAssets.finish(c.req.raw, response);
 });
 export default app;`;
 }
