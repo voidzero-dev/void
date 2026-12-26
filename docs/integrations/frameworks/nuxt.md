@@ -11,7 +11,7 @@ Use Void with [Nuxt](https://nuxt.com/) for resource detection, typed database q
 
 In an existing Nuxt 4 app, [`void init`](../../reference/cli/setup.md#void-init) does steps 2 to 4 for you. Of step 3, it leaves the `@schema` alias and the `externals` entry for Nuxt 4.6.0 to you, and names the alias as a next step when the app has a schema. It edits a Nuxt config in the standard form: `export default defineNuxtConfig({ ... })` with Nuxt’s own helper, where `nitro` and `vite` are unset or objects, `nitro.preset` is unset or `cloudflare-module`, and `nitro.modules` and `vite.plugins` are unset or arrays.
 
-For any other config, and for an app without a config file, init prints the config for you to apply. It does the same when it cannot tell that this config alone sets the app up for Cloudflare:
+For any other config, such as one that sets `nitro` or its `rollupConfig` through a variable, and for an app without a config file, init prints the config for you to apply. It does the same when it cannot tell that this config alone sets the app up for Cloudflare:
 
 - The config has overrides such as `$production`, layers (`extends`, `theme`, or a folder in `layers/`), another root (`rootDir`, `workspaceDir`), or another bundler or server builder (`builder`, `server`).
 - A `compatibilityDate`, for Nuxt or in `nitro`, is before `2025-07-15` or in another form than `YYYY-MM-DD` or `latest`.
@@ -61,7 +61,7 @@ export default defineNuxtConfig({
 });
 ```
 
-Void deploys the server in `.output/server/index.mjs` and the files in `.output/public`. If Nitro options move or rename them, such as `output`, or replace the server’s entry, such as `entry` or `rollupConfig.input`, remove these options from this config, `nitro.config.*` and `.nitrorc`.
+Void deploys the server in `.output/server/index.mjs` and the files in `.output/public`. If your app has options that make Nitro build them elsewhere, from another entry or not at all, such as `output`, `entry`, `rollupConfig.input` or `static`, remove these options from this config, `nitro.config.*` and `.nitrorc`.
 
 Use `void/nitro` to access `void/db` and `@schema` from server routes. Keep the top-level `@schema` alias for `nuxi typecheck`. Nuxt requires `compatibilityDate` of `2025-07-15` or later for local Cloudflare bindings.
 

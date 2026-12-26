@@ -2456,15 +2456,16 @@ function noteManualViteConfigSetup(configPath: string): void {
 }
 
 /**
- * The end of a manual step. The setup alone does not let Void deploy an app whose own options move
- * or rename the build output, or replace the server's entry, which the build may not report.
+ * The end of a manual step. The setup alone does not let Void deploy an app whose own options decide
+ * where the build output goes, what the server is built from or that there is none. The build may
+ * succeed all the same.
  */
 function keepDeployedOutput(name: 'astro' | 'nuxt' | 'analog'): string {
   const { workerDir, workerMain, assetsDir } = FRAMEWORK_PRESETS[name];
   const options =
     name === 'astro'
       ? 'move or rename them, such as `outDir` or\n`build.serverEntry`, from the config and scripts'
-      : "move or rename them, or replace the server's entry,\nsuch as `output`, `entry` or `rollupConfig.input` for Nitro, from the\nconfig, `nitro.config.*` and `.nitrorc`";
+      : 'make Nitro build them elsewhere, from another entry\nor not at all, such as `output`, `entry`, `rollupConfig.input` or\n`static`, from the config, `nitro.config.*` and `.nitrorc`';
   return (
     `\n\nVoid deploys \`${workerDir}/${workerMain}\` and \`${assetsDir}\`.\n` +
     `Remove options that ${options}.`

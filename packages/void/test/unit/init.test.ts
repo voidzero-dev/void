@@ -4032,8 +4032,9 @@ jobs:
       });
       for (const text of [
         NUXT_CONFIG.trimEnd(),
-        // The setup alone keeps the app's own options, which can move the server or replace its entry.
-        "Void deploys `.output/server/index.mjs` and `.output/public`.\nRemove options that move or rename them, or replace the server's entry,\nsuch as `output`, `entry` or `rollupConfig.input` for Nitro",
+        // The setup alone keeps the app's own options, which decide where, from what and whether Nitro
+        // builds the server.
+        'Void deploys `.output/server/index.mjs` and `.output/public`.\nRemove options that make Nitro build them elsewhere, from another entry\nor not at all, such as `output`, `entry`, `rollupConfig.input` or\n`static`, from the config, `nitro.config.*` and `.nitrorc`.',
       ]) {
         expect(mockNote).toHaveBeenCalledWith(
           expect.stringContaining(text),
@@ -4292,8 +4293,9 @@ jobs:
         // A JavaScript config cannot have the line that types the options of the module.
         'The `import type`\nline is for a TypeScript config',
         ANALOG_CONFIG.trimEnd(),
-        // The setup alone keeps the app's own options, which can move the server or replace its entry.
-        "Void deploys `dist/analog/server/index.mjs` and `dist/analog/public`.\nRemove options that move or rename them, or replace the server's entry,\nsuch as `output`, `entry` or `rollupConfig.input` for Nitro",
+        // The setup alone keeps the app's own options, which decide where, from what and whether Nitro
+        // builds the server.
+        'Void deploys `dist/analog/server/index.mjs` and `dist/analog/public`.\nRemove options that make Nitro build them elsewhere, from another entry\nor not at all, such as `output`, `entry`, `rollupConfig.input` or\n`static`, from the config, `nitro.config.*` and `.nitrorc`.',
       ]) {
         expect(mockNote).toHaveBeenCalledWith(
           expect.stringContaining(text),

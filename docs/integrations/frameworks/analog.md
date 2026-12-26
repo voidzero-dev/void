@@ -13,7 +13,7 @@ Use Analog 2.4 or a later 2.x release with Vite 8.4.2 or a later 8.x release. Th
 
 In an existing Analog app, [`void init`](../../reference/cli/setup.md#void-init) does steps 2 to 4 for you. It edits a Vite config in the standard form: `export default defineConfig(...)` with the helper of Vite or Vitest, around the config object or an arrow function that returns it, as in a new Analog app. Its `plugins` is an array with one `analog()` call, where the options and `nitro` are unset or objects, `nitro.preset` is unset or `cloudflare-module`, and `nitro.modules` is unset or an array.
 
-For any other config, and for an app without a config file, init prints the config of step 3 for you to apply. It does the same when it cannot tell that this config alone sets the app up for Cloudflare:
+For any other config, such as one that sets `nitro` or its `rollupConfig` through a variable, and for an app without a config file, init prints the config of step 3 for you to apply. It does the same when it cannot tell that this config alone sets the app up for Cloudflare:
 
 - The config has another root (`root`, or `workspaceRoot` in `analog()`), or builds no server, or builds it elsewhere or from another entry: `static` in `analog()`, `static`, `rootDir`, `output`, `entry` or `extends` in `nitro`, or `input` or `output` in `nitro.rollupConfig`.
 - The config sets `i18n.loader` or `i18n.workers`, and `workers` is not `false`. Analog then keeps the languages of your visitors apart in workers, which it builds for a Node.js server only.
@@ -62,7 +62,7 @@ export default defineConfig({
 });
 ```
 
-Void deploys the server in `dist/analog/server/index.mjs` and the files in `dist/analog/public`. If Nitro options move or rename them, such as `output`, or replace the server’s entry, such as `entry` or `rollupConfig.input`, remove these options from this config, `nitro.config.*` and `.nitrorc`.
+Void deploys the server in `dist/analog/server/index.mjs` and the files in `dist/analog/public`. If your app has options that make Nitro build them elsewhere, from another entry or not at all, such as `output`, `entry`, `rollupConfig.input` or `static`, remove these options from this config, `nitro.config.*` and `.nitrorc`.
 
 The `void/nitro` module gives Analog API routes and page server loads your app's `void/db` and `@schema`. The type import adds `cloudflareDev` to the Nitro options that TypeScript knows. Leave it out of a JavaScript config.
 
