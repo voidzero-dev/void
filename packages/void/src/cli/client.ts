@@ -471,6 +471,7 @@ export type PlatformCapability =
   | 'media'
   | 'dynamicWorkers'
   | 'rateLimits'
+  | 'sandboxImages'
   | 'sandboxSizes'
   | 'workersAi'
   | 'workerSettings';

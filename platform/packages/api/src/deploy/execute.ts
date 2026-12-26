@@ -6,6 +6,7 @@ import {
   validateManifestShape,
   isSandboxRegistryImage,
   isWorkerManifestWithFlags,
+  SANDBOX_NODE_IMAGE,
   sandboxSizeLimitError,
 } from '@void/deploy-core';
 import type { PlatformCapabilityName } from '@void/platform';
@@ -505,7 +506,7 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
   }
   if (
     incomingManifest.sandbox &&
-    incomingManifest.sandbox.image !== 'cloudflare/debian-trixie' &&
+    incomingManifest.sandbox.image !== SANDBOX_NODE_IMAGE &&
     !isSandboxRegistryImage(incomingManifest.sandbox.image)
   ) {
     return deployRejected(

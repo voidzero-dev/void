@@ -266,16 +266,13 @@ export type SandboxMigrationMeta = {
   deletedClasses?: ReadonlyArray<string>;
 };
 
-/** Named images under the Durable Object scheduling policy must be digest-pinned. */
-export function isSandboxRegistryImage(image: string): boolean {
-  return /^registry\.cloudflare\.com\/[^/@\s]+\/[^@\s]+@sha256:[a-f\d]{64}$/.test(image);
-}
-
 export type SandboxManifestMeta = {
   bindingName: string;
   className: string;
   containerName: string;
   image: string;
+  /** The images besides the default, by name. Absent when the app lists none. */
+  images?: Readonly<Record<string, string>>;
   instanceType?: SandboxInstanceType;
   maxInstances?: number;
   migrations?: ReadonlyArray<SandboxMigrationMeta>;
@@ -545,6 +542,14 @@ export { deployArtifactDigest } from './artifact-digest.ts';
 export { hex, sha256Hex } from './digest.ts';
 export { errorMessage } from './error-message.ts';
 export { isRecord } from './is-record.ts';
+export {
+  DEFAULT_SANDBOX_IMAGE_NAME,
+  isSandboxPlatformImage,
+  isSandboxRegistryImage,
+  SANDBOX_NODE_IMAGE,
+  sandboxImageNamesError,
+  sortedSandboxImageNames,
+} from './sandbox-images.ts';
 export {
   DEFAULT_SANDBOX_INSTANCE_TYPE,
   DEFAULT_SANDBOX_MAX_INSTANCE_TYPE,

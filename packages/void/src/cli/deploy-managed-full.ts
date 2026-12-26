@@ -20,7 +20,11 @@ import {
 } from '../prerender.ts';
 import { appCallGate, appCallTargets } from '../router/app-callers.ts';
 import { hasEmailHandlers } from '../router/email.ts';
-import { largeSandboxWarning, sandboxDefaultInstanceType } from '../sandbox/config.ts';
+import {
+  largeSandboxWarning,
+  sandboxDefaultInstanceType,
+  sandboxImageNames,
+} from '../sandbox/config.ts';
 import { resolveRemoteMode } from '../shared/env.ts';
 import { workerOriginalSourcesPath } from '../shared/original-sources.ts';
 import { buildEnv } from '../shared/untrusted-env.ts';
@@ -105,6 +109,13 @@ export async function runFullDeploy(
     await client.requireCapability(platform.capability, platform.unavailable);
   }
   if (preBuildBindings.needsSandbox) {
+    const images = sandboxImageNames(voidConfig).length;
+    if (images > 0) {
+      await client.requireCapability(
+        'sandboxImages',
+        `deploy: This Void platform runs one Sandbox image per app, and void.config.ts lists ${images + 1}. Ask its administrator to upgrade with \`void platform upgrade\`.`,
+      );
+    }
     if (typeof sandboxDefaultInstanceType(voidConfig) !== 'string') {
       await client.requireCapability(
         'sandboxSizes',
@@ -550,7 +561,10 @@ export async function runFullDeploy(
       migrations: result.migrations,
       cronJobs: schedules.length,
       queues: queues.length,
-      sandboxInstanceType: sandboxConfig && sandboxDefaultInstanceType(voidConfig),
+      sandbox: sandboxConfig && {
+        images: sandboxImageNames(voidConfig),
+        instanceType: sandboxDefaultInstanceType(voidConfig),
+      },
       prerenderedPages: uniquePrerenderPaths.length,
       ssr: isSsr,
       revalidate,

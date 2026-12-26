@@ -1,4 +1,5 @@
-import { deadline, sleep } from '@void/deploy-core/async';
+import { SANDBOX_NODE_IMAGE } from '@void/deploy-core';
+import { deadline, mapPool, sleep } from '@void/deploy-core/async';
 import {
   CF_API_BASE,
   cfFetch,
@@ -7,18 +8,29 @@ import {
 } from './cloudflare-api.ts';
 
 /** Custom images need a prepared snapshot before a native container can start. */
-export async function prepareContainerImage(
+export async function prepareContainerImages(
   accountId: string,
   apiToken: string,
-  image: string,
+  images: ReadonlyArray<string>,
 ): Promise<void> {
-  if (image === 'cloudflare/debian-trixie') {
-    return;
-  }
   using signal = deadline(15 * 60_000, {
     reason: () =>
       new Error('Cloudflare Container image preparation timed out. Retry the deployment.'),
   });
+  const custom = new Set(images.filter((image) => image !== SANDBOX_NODE_IMAGE));
+  await mapPool(
+    custom,
+    async (image, _index, stop) => prepareContainerImage(accountId, apiToken, image, stop),
+    { concurrency: custom.size, signal },
+  );
+}
+
+async function prepareContainerImage(
+  accountId: string,
+  apiToken: string,
+  image: string,
+  signal: AbortSignal,
+): Promise<void> {
   for (;;) {
     const result = await cfFetch<{ image: string; status: string }>(
       `${CF_API_BASE}/${accountId}/containers/image-preparations`,
@@ -36,7 +48,9 @@ export async function prepareContainerImage(
       return;
     }
     if (result.status !== 'pending') {
-      throw new Error('Cloudflare Container image preparation failed. Retry the deployment.');
+      throw new Error(
+        `Cloudflare Container image preparation failed for ${image}. Retry the deployment.`,
+      );
     }
     await sleep(2000, signal);
   }

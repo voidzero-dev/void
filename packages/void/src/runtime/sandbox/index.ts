@@ -1,4 +1,5 @@
 import type { Files } from '@cloudflare/sandbox';
+import type { SandboxImageName } from '../../app-names.ts';
 import { withoutUnsetOptions } from '../../shared/unset-options.ts';
 import { getRawRuntimeEnv } from '../env/raw.ts';
 import { requireRuntimeBinding } from '../env/runtime.ts';
@@ -27,6 +28,7 @@ import { SANDBOX_DEV_UNAVAILABLE_BINDING } from './dev.ts';
 // oxlint-disable-next-line import/export -- The resolver misses the sandbox package's conditional exports.
 export * from '@cloudflare/sandbox';
 export type {
+  SandboxImageName,
   SandboxInstanceType,
   SandboxOptions,
   SandboxExecOptions,
@@ -95,6 +97,11 @@ function rethrowSandboxError(error: unknown): never {
   if (/Unsupported Sandbox (operation|option): snapshot/.test(message)) {
     throw new SandboxUnavailableError(SNAPSHOTS_UNSUPPORTED);
   }
+  if (/Unsupported Sandbox option: image\b/.test(message)) {
+    throw new SandboxUnavailableError(
+      'This Void platform runs one Sandbox image per app. Upgrade it and redeploy.',
+    );
+  }
   if (/Unsupported Sandbox option: instanceType/.test(message)) {
     throw new SandboxUnavailableError(
       "This Void platform doesn't support a size for each Sandbox. Upgrade it and redeploy.",
@@ -111,7 +118,7 @@ function rethrowSandboxError(error: unknown): never {
   }
   if (message.includes('VOID_SANDBOX_snapshot_unavailable')) {
     throw new SandboxUnavailableError(
-      "This Sandbox snapshot can't be restored here. It may have been deleted or expired, belong to another project, come from a different image, or need a larger disk.",
+      "This Sandbox snapshot can't be restored here. It may have been deleted or expired, belong to another project, need a larger disk, or have an image that's gone.",
     );
   }
   if (message.includes('VOID_SANDBOX_unavailable: internet_disabled')) {

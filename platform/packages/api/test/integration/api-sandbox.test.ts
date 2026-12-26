@@ -64,6 +64,7 @@ const SANDBOX_IMAGE_V1 =
 
 function buildSandboxManifest(overrides?: {
   image?: string;
+  images?: Record<string, string>;
   containerName?: string;
   instanceType?: unknown;
 }): Record<string, unknown> {
@@ -76,6 +77,7 @@ function buildSandboxManifest(overrides?: {
       className: 'Sandbox',
       containerName: overrides?.containerName ?? 'void-sandbox',
       image: overrides?.image ?? SANDBOX_IMAGE_V1,
+      ...(overrides?.images && { images: overrides.images }),
       instanceType: overrides?.instanceType ?? 'lite',
       maxInstances: 20,
       migrations: [{ tag: 'sandbox-v1', newSqliteClasses: ['Sandbox'] }],
@@ -1350,6 +1352,93 @@ describe('project Sandbox controller', () => {
     ]);
     expect(await reserve(live)).toEqual({ ok: true, instanceTypeChecked: true });
     expect(await reserve(older)).toEqual({ ok: false, reason: 'unavailable' });
+  });
+
+  it('gives the controller the listed images, and takes them away with a deploy or rollback', async () => {
+    const user = await createTestUser(env.db, 'sb-images', 'github', undefined, 'pro');
+    const project = await createTestProject(env.db, user.id, 'sb-images');
+    const named = (name: string, digit = 'b') =>
+      `registry.cloudflare.com/account/${name}@sha256:${digit.repeat(64)}`;
+    let failing = '';
+    const prepared: Array<string> = [];
+    const cf = mockCfApi({
+      prepareContainerImage: (_url, init) => {
+        const { image } = JSON.parse(String(init?.body)) as { image: string };
+        prepared.push(image);
+        const status = image === failing ? 'error' : 'ready';
+        return Response.json({ success: true, result: { image, status } });
+      },
+    });
+    const deployed = async (manifest?: Record<string, unknown>) =>
+      getDoneEvent(await readAllEvents(await deploy(project.id, user.jwt, manifest)))?.deployment;
+    const uploads = () =>
+      cf.mock.calls.filter(
+        ([url, init]) =>
+          String(url).includes('/workers/scripts/void-sb-') &&
+          (init as RequestInit | undefined)?.method === 'PUT',
+      ).length;
+    const plain = await deployed();
+    const controller = sandboxControllerWorkerName(project.id, plain!);
+    const live = () => {
+      const { metadata, bindings } = cf.state.hostScripts.get(controller)!;
+      const list = (bindings as Array<{ name: string; text?: string }>).find(
+        ({ name }) => name === '__VOID_SANDBOX_IMAGES',
+      )?.text;
+      return { containers: metadata.containers, list };
+    };
+    expect(live()).toEqual({
+      containers: [expect.objectContaining({ images: { default: SANDBOX_IMAGE_V1 } })],
+      list: undefined,
+    });
+
+    // Cloudflare's own Node image has no reference, so only the list has it.
+    const images = { python: named('python'), node: 'cloudflare/debian-trixie' };
+    const several = await deployed(buildSandboxManifest({ images }));
+    expect(live()).toEqual({
+      containers: [
+        expect.objectContaining({
+          images: { default: SANDBOX_IMAGE_V1, python: named('python') },
+        }),
+      ],
+      list: JSON.stringify({ node: images.node, python: images.python }),
+    });
+    expect(prepared).toContain(named('python'));
+    expect(prepared).not.toContain('cloudflare/debian-trixie');
+
+    // Another order is the same list, so it restarts nothing.
+    const before = uploads();
+    const reordered = { node: images.node, python: images.python };
+    expect(await deployed(buildSandboxManifest({ images: reordered }))).toBeDefined();
+    expect(uploads()).toBe(before);
+
+    // Without a list, the names must be gone although the default is the same.
+    expect(await deployed()).toBeDefined();
+    expect(live()).toEqual({
+      containers: [expect.objectContaining({ images: { default: SANDBOX_IMAGE_V1 } })],
+      list: undefined,
+    });
+
+    // A rollback whose image is gone changes nothing, and works once it's back.
+    failing = named('python');
+    const settled = uploads();
+    expect((await rollback(project.id, user.jwt, several!)).status).not.toBe(200);
+    expect(live().list).toBeUndefined();
+    expect(uploads()).toBe(settled);
+    failing = '';
+    expect((await rollback(project.id, user.jwt, several!)).status).toBe(200);
+    expect(live().list).toBe(JSON.stringify({ node: images.node, python: images.python }));
+  });
+
+  it.each([
+    [{ default: SANDBOX_IMAGE_V1 }, "can't list an image named default"],
+    [{ python: 'docker.io/python:3' }, 'sandbox.images.python must be a digest-pinned'],
+  ])('refuses the images %j', async (images, message) => {
+    const user = await createTestUser(env.db, 'sb-bad-images', 'github', undefined, 'pro');
+    const project = await createTestProject(env.db, user.id, 'sb-bad-images');
+    mockCfApi();
+    const res = await deploy(project.id, user.jwt, buildSandboxManifest({ images }));
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ message: expect.stringContaining(message) });
   });
 
   // A running container restarts whenever its controller's image changes, so

@@ -58,7 +58,7 @@ const control = {
     return platform.overLimit && snapshot ? { ok: false, reason: 'snapshots' } : { ok: true };
   },
   authorizeSnapshot: async (id, snapshotImage) =>
-    platform.snapshots.get(id) === snapshotImage ? { ok: true } : { ok: false, reason: 'snapshot_unavailable' },
+    platform.snapshots.get(id) === snapshotImage ? { ok: true, image: snapshotImage } : { ok: false, reason: 'snapshot_unavailable' },
   deleteSnapshot: async (id) => {
     platform.deleted.push(id);
     return platform.snapshots.delete(id) ? { ok: true } : { ok: false, reason: 'snapshot_unavailable' };
@@ -111,7 +111,7 @@ export class SandboxService extends Service {
   overLimit(value) { platform.overLimit = value; }
   dropReply() { platform.dropReply = true; }
   forget(id) { platform.snapshots.delete(id); }
-  // As after an image change: the record still counts but no longer restores.
+  // As on an older platform after an image change: the record still counts but is refused.
   retag(id) { platform.snapshots.set(id, 'registry.example/app@sha256:0'); }
   limit(value) { platform.limit = value; }
 }

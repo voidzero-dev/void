@@ -54,12 +54,16 @@ describe('deployment summaries', () => {
   });
 
   it('names the size of a sandbox whose code picks none', () => {
-    expect(summary({ assets: 1, sandboxInstanceType: 'basic' })).toBe(
+    expect(summary({ assets: 1, sandbox: { images: [], instanceType: 'basic' } })).toBe(
       'Assets   1 file\nSandbox  basic unless the code picks a size',
     );
     const own = { vcpu: 0.5, memoryMib: 8192, diskMb: 10_500 };
-    expect(summary({ sandboxInstanceType: own })).toBe(
+    expect(summary({ sandbox: { images: [], instanceType: own } })).toBe(
       'Sandbox  0.5 vCPU, 8 GiB, 10500 MB unless the code picks a size',
+    );
+    // As in the deploy box, with the app's images on the first line.
+    expect(summary({ sandbox: { images: ['python', 'browser'], instanceType: 'basic' } })).toBe(
+      'Sandbox  default, python, browser\n         basic unless the code picks a size',
     );
   });
 

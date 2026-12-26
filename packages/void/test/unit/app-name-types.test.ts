@@ -122,13 +122,39 @@ export const refused: AllowApps = ['inbox'];
     expect(error).toBeNull();
   });
 
+  it('limits getSandbox images to default and the listed names', async () => {
+    const root = await createRoot();
+    await mkdir(join(root, '.void'));
+    await writeFile(
+      join(root, '.void/app-names.d.ts'),
+      generateAppNameTypes({
+        sandbox: {
+          images: { python: { image: './python.Dockerfile' }, browser: { image: './b' } },
+        },
+      })!,
+    );
+    const source = (image: string) =>
+      `import type { SandboxImageName } from ${JSON.stringify(appNamesModule)};
+declare function getSandbox(id: string, options: { image?: SandboxImageName | undefined }): void;
+getSandbox('a', { image: 'python' });
+getSandbox('a', { image: 'default' });
+getSandbox('a', { image: undefined });
+getSandbox('a', { image: ${image} });
+`;
+    expect(await typecheck(root, source("'browser'"))).toBeNull();
+    expect(await typecheck(root, source("'pyton'"))).toContain(`Did you mean '"python"'?`);
+    expect(generateAppNameTypes({ sandbox: true })).toBeNull();
+    expect(generateAppNameTypes({ sandbox: { images: {} } })).toBeNull();
+  });
+
   it('accepts any name before types are generated', async () => {
     const root = await createRoot();
     const error = await typecheck(
       root,
-      `import type { AllowApps, AppName } from ${JSON.stringify(appNamesModule)};
+      `import type { AllowApps, AppName, SandboxImageName } from ${JSON.stringify(appNamesModule)};
 declare function callApp(name: AppName): void;
 callApp('anything');
+export const image: SandboxImageName = 'anything';
 export const allowApps: AllowApps = ['whoever'];
 `,
     );

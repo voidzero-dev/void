@@ -19,6 +19,7 @@ import {
   isSupportedManifestVersion,
   unsupportedManifestVersionMessage,
 } from './manifest-version.ts';
+import { isSandboxPlatformImage, sandboxImageNamesError } from './sandbox-images.ts';
 import { isSandboxInstanceType, SANDBOX_INSTANCE_TYPE_RULE } from './sandbox-size.ts';
 import { isR2LocationHint } from './storage.ts';
 import { isWorkflowSettings } from './workflows.ts';
@@ -717,6 +718,20 @@ export function validateManifestShape(manifest: unknown): string | null {
     }
     if (isLocalImageReference(image)) {
       return 'invalid manifest shape: sandbox.image must be a registry image reference';
+    }
+    if (sandbox.images !== undefined) {
+      if (!isRecord(sandbox.images)) {
+        return 'invalid manifest shape: sandbox.images must be an object';
+      }
+      const namesError = sandboxImageNamesError(Object.keys(sandbox.images));
+      if (namesError) {
+        return `invalid manifest shape: sandbox.images ${namesError}`;
+      }
+      for (const [name, reference] of Object.entries(sandbox.images)) {
+        if (!isSandboxPlatformImage(reference)) {
+          return `invalid manifest shape: sandbox.images.${name} must be a digest-pinned Cloudflare registry image of at most 400 characters`;
+        }
+      }
     }
     if (sandbox.instanceType !== undefined && !isSandboxInstanceType(sandbox.instanceType)) {
       return `invalid manifest shape: sandbox.instanceType ${SANDBOX_INSTANCE_TYPE_RULE}`;

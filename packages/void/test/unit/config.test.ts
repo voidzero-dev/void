@@ -28,7 +28,11 @@ import {
   countSplats,
 } from '../../src/config.ts';
 import { voidWarn } from '../../src/log.ts';
-import { largeSandboxWarning, resolveSandboxConfig } from '../../src/sandbox/config.ts';
+import {
+  largeSandboxWarning,
+  resolveSandboxConfig,
+  sandboxContainerConfig,
+} from '../../src/sandbox/config.ts';
 
 const warnMock = vi.mocked(voidWarn);
 
@@ -520,6 +524,82 @@ describe('readConfig', () => {
         'registry.cloudflare.com/account/code-sandbox@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
       instanceType: 'standard-1',
     });
+    await cleanup();
+  });
+
+  it('resolves each listed sandbox image like the default', () => {
+    const digest = `@sha256:${'a'.repeat(64)}`;
+    const python = `registry.cloudflare.com/account/python${digest}`;
+    const config = resolveSandboxConfig(
+      {
+        sandbox: {
+          image: './node.Dockerfile',
+          images: {
+            python: {
+              image: './sandboxes/python.Dockerfile',
+              imageBuildContext: '.',
+              platformImage: python,
+            },
+            pinned: { image: python },
+          },
+        },
+      },
+      '/app',
+    );
+    expect(config.images).toEqual({
+      python: {
+        image: '/app/sandboxes/python.Dockerfile',
+        imageBuildContext: '/app',
+        platformImage: python,
+      },
+      pinned: { image: python, platformImage: python },
+    });
+    expect(sandboxContainerConfig(config).images).toEqual({
+      default: { dockerfile: '/app/node.Dockerfile' },
+      python: { dockerfile: '/app/sandboxes/python.Dockerfile', build_context: '/app' },
+      pinned: { image: python },
+    });
+    expect(() =>
+      resolveSandboxConfig({ sandbox: { images: { python: { image: 'python:3' } } } }, '/app'),
+    ).toThrow('sandbox.images.python.image must be a Dockerfile');
+    // An app that lists none gets the container it had.
+    expect(sandboxContainerConfig(resolveSandboxConfig({ sandbox: true }, '/app')).images).toEqual({
+      default: { dockerfile: expect.stringMatching(/sandbox\.Dockerfile$/) },
+    });
+  });
+
+  it.each([
+    [
+      { default: { image: './a' } },
+      "can't list an image named default. The default image is sandbox.image.",
+    ],
+    [{ Python: { image: './a' } }, 'has the name "Python". A name starts with a lowercase letter'],
+    [{ ['p'.repeat(33)]: { image: './a' } }, 'up to 32 lowercase letters, digits and hyphens.'],
+    [{ python: {} }, '"sandbox.images.python.image" in void.json is required.'],
+    [{ python: { image: '' } }, '"sandbox.images.python.image" in void.json is required.'],
+    [{ python: './a' }, '"sandbox.images.python" in void.json must be an object with an image.'],
+    [{ python: { image: 1 } }, '"sandbox.images.python.image" in void.json must be a string.'],
+    [
+      { python: { image: './a', instanceType: 'lite' } },
+      "Unknown key 'sandbox.images.python.instanceType'",
+    ],
+    [[], '"sandbox.images" in void.json must be an object.'],
+  ])('refuses the sandbox images %j', async (images, message) => {
+    await setup(JSON.stringify({ sandbox: { images } }));
+    expect(() => readConfig(tmpDir)).toThrow(message);
+    await cleanup();
+  });
+
+  it('takes up to 10 sandbox images with the default', async () => {
+    const images = (count: number) =>
+      Object.fromEntries(Array.from({ length: count }, (_, i) => [`image-${i}`, { image: './a' }]));
+    await setup(JSON.stringify({ sandbox: { images: images(9) } }));
+    expect(readConfig(tmpDir).sandbox).toEqual({ images: images(9) });
+    await cleanup();
+    await setup(JSON.stringify({ sandbox: { images: images(10) } }));
+    expect(() => readConfig(tmpDir)).toThrow(
+      '"sandbox.images" in void.json lists 11 images with the default. An app can have up to 10.',
+    );
     await cleanup();
   });
 
