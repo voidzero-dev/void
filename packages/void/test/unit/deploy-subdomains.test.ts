@@ -10,9 +10,12 @@ vi.mock('../../src/cli/void-home.ts', () => import('../helpers/temp-void-home.ts
 isolateVoidHome();
 
 const { runDeploy } = await import('../../src/cli/deploy.ts');
+const { runRollbackCommand } = await import('../../src/cli/rollback.ts');
 const { savePlatformConnection } = await import('../../src/cli/platform-registry.ts');
 
 const NAMES = '*.previews.example.app';
+const CERTIFICATE_WARNING =
+  "This Void platform isn't allowed to check certificates. The project's names open only if a certificate covers *.previews.example.app.";
 let root: string;
 let output: string;
 let requests: Array<string>;
@@ -21,6 +24,7 @@ let deployed: { manifest: Record<string, unknown> } | undefined;
 type FakePlatform = {
   capabilities?: Record<string, unknown>;
   refusal?: { status: number; body: object };
+  certificateWarning?: string;
   projectExists?: boolean;
 };
 
@@ -28,6 +32,7 @@ type FakePlatform = {
 function servePlatform({
   capabilities = { subdomains: true },
   refusal,
+  certificateWarning,
   projectExists = true,
 }: FakePlatform = {}): void {
   const project = { id: 'proj_1', slug: 'previews', role: 'owner', status: 'active' };
@@ -49,7 +54,14 @@ function servePlatform({
         case 'GET /projects/proj_1/deploy/subdomains':
           return refusal
             ? Response.json(refusal.body, { status: refusal.status })
-            : Response.json({ hostname: NAMES });
+            : Response.json({ hostname: NAMES, certificateWarning });
+        case 'GET /projects/proj_1/deployments':
+          return Response.json({
+            activeDeploymentId: 'dpl_2',
+            deployments: ['dpl_1', 'dpl_2'].map((id) => ({ id, status: 'live', retained: true })),
+          });
+        case 'POST /projects/proj_1/rollback':
+          return Response.json({ ok: true, deploymentId: 'dpl_1', certificateWarning });
         case 'POST /projects/proj_1/deploy/preflight':
           return Response.json({ needed: [], total: 1, skipped: 1 });
         case 'POST /projects/proj_1/deploy':
@@ -86,6 +98,11 @@ async function writeProject(routing: object | undefined): Promise<void> {
   }
 }
 
+/** What the terminal shows, with wrapped lines joined and the frame left out. */
+const terminalText = () =>
+  stripVTControlCharacters(output)
+    .replaceAll(/[│┌└├]/g, ' ')
+    .replaceAll(/\s+/g, ' ');
 const deploy = () => runDeploy(root, { platform: 'void', projectSlug: 'previews' });
 const built = () =>
   readFile(join(root, 'built')).then(
@@ -132,6 +149,20 @@ describe('void deploy with routing.subdomains', () => {
 
     expect(deployed?.manifest.subdomains).toBe(true);
     expect(stripVTControlCharacters(output)).toMatch(/Names\s+\*\.previews\.example\.app/);
+    expect(output).not.toContain('certificate');
+  });
+
+  it("warns before the build when the platform isn't allowed to check the certificate", async () => {
+    servePlatform({ certificateWarning: CERTIFICATE_WARNING });
+    await writeProject({ subdomains: true });
+
+    await deploy();
+
+    expect(deployed?.manifest.subdomains).toBe(true);
+    const lines = terminalText();
+    expect(lines.split(CERTIFICATE_WARNING)).toHaveLength(2);
+    expect(lines.indexOf(CERTIFICATE_WARNING)).toBeLessThan(lines.indexOf('node build.mjs'));
+    expect(lines).toMatch(/Names \*\.previews\.example\.app · certificate not checked/);
   });
 
   it.each([undefined, { subdomains: false }])(
@@ -197,6 +228,25 @@ describe('void deploy with routing.subdomains', () => {
       }
       expect(await built()).toBe(false);
       expect(deployed).toBeUndefined();
+    },
+  );
+});
+
+describe('void project rollback to a deployment with routing.subdomains', () => {
+  it.each([CERTIFICATE_WARNING, undefined])(
+    'shows what the platform says about the certificate: %s',
+    async (certificateWarning) => {
+      servePlatform({ certificateWarning });
+      await mkdir(join(root, '.void'));
+      await writeFile(
+        join(root, '.void/project.json'),
+        JSON.stringify({ projectId: 'proj_1', slug: 'previews', platformUrl: 'https://api.test' }),
+      );
+
+      await runRollbackCommand(root, 'dpl_1');
+
+      expect(terminalText()).toContain('Rolled back to dpl_1.');
+      expect(terminalText().includes(CERTIFICATE_WARNING)).toBe(certificateWarning !== undefined);
     },
   );
 });
