@@ -340,14 +340,17 @@ describe('trusted Sandbox lifecycle', () => {
         }),
     );
     const start = f.start();
-    const rejected = expect(start).rejects.toThrow('startup was cancelled');
+    const rejected = expect(start).rejects.toThrow('stopped before the operation ran');
     await vi.waitFor(() => expect(f.control.reserve).toHaveBeenCalled());
     await f.controller.destroy();
-    const second = expect(f.start()).rejects.toThrow('startup was cancelled');
     admitted();
-    await Promise.all([rejected, second]);
+    await rejected;
     expect(f.container.start).not.toHaveBeenCalled();
-    expect(f.control.reserve).toHaveBeenCalledOnce();
+    expect(f.data.has('__voidSandboxLease')).toBe(false);
+    // The next operation starts a run of its own.
+    f.control.reserve.mockResolvedValue({ ok: true });
+    await f.start();
+    expect(f.container.start).toHaveBeenCalledOnce();
   });
   it('kills a container whose workspace preparation fails before confirming billing', async () => {
     const f = fixture();
