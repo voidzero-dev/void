@@ -12,12 +12,12 @@ import type { VoidConfig } from '../config.ts';
 import { collectMigrations } from '../migrations/collect.ts';
 import { SqliteMigrationError } from '../migrations/sqlite-validation.ts';
 import type { detectFramework } from '../plugin-inference.ts';
+import { PRIVATE_PROJECT_FILES } from '../shared/cloudflare-asset-ignore.ts';
 import {
   CLOUDFLARE_DEPLOY_BUILD_ENV,
   CLOUDFLARE_QUEUE_NAMES_BUILD_ENV,
   CLOUDFLARE_WORKER_NAME_BUILD_ENV,
 } from '../shared/env.ts';
-import { PRIVATE_PROJECT_FILES } from '../shared/private-project-files.ts';
 import { CLOUDFLARE_PRESERVE_BINDINGS_BUILD_ENV } from '../shared/version-metadata.ts';
 import { workerAssetFiles } from '../shared/worker-assets.ts';
 import { prepareCfBuildOutput, prepareCfFrameworkBuildOutput } from './cf-build-output.ts';

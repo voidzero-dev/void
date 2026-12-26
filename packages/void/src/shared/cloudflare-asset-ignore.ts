@@ -3,6 +3,8 @@ import ignore from 'ignore';
 import { join } from 'pathslash';
 import { PRIVATE_PROJECT_FILES } from './private-project-files.ts';
 
+export { PRIVATE_PROJECT_FILES };
+
 const privateProjectMatcher = ignore().add(PRIVATE_PROJECT_FILES);
 
 /** Whether a slash-separated path relative to an asset directory is a private project file. */
