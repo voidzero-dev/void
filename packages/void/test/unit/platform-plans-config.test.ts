@@ -275,6 +275,38 @@ describe('platform config plans', () => {
     );
     expect(bodies).toHaveLength(2);
   });
+  it('picks a Sandbox size limit interactively', async () => {
+    const catalog = createDefaultPlanCatalog('standard');
+    const bodies: Array<unknown> = [];
+    vi.stubGlobal('process', { ...process, stdin: { ...process.stdin, isTTY: true } });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        if (init?.method === 'GET') {
+          return Response.json({ catalog, accounts: [] });
+        }
+        bodies.push(JSON.parse(init!.body as string));
+        return Response.json({ dryRun: true, expectedRevision: 0, catalog });
+      }),
+    );
+    vi.mocked(select)
+      .mockResolvedValueOnce('sandboxMaxInstanceType')
+      .mockResolvedValueOnce('standard-2');
+    await runPlatformPlansConfig(parsePlatformPlansArgs(['plans', 'set', 'standard', '--plan']));
+    expect(select).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        options: expect.arrayContaining([
+          { value: 'sandboxMaxInstanceType', label: 'Largest Sandbox: standard-4' },
+        ]),
+      }),
+    );
+    expect(select).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ initialValue: 'standard-4' }),
+    );
+    expect(bodies).toEqual([{ sandboxMaxInstanceType: 'standard-2', dryRun: true }]);
+  });
   it('refuses a Sandbox size limit on a platform that would drop it', async () => {
     const file = join(directory, 'plan.json');
     await writeFile(file, JSON.stringify({ name: 'Team', sandboxMaxInstanceType: 'standard-2' }));
