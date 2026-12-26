@@ -13,10 +13,15 @@ function isFetchEvent(event: TraceItem['event']): event is TraceItemFetchEventIn
   return event !== null && 'request' in event;
 }
 
+/** Each project's Sandbox controller runs in its own Worker with this prefix. */
+const SANDBOX_CONTROLLER_PREFIX = 'void-sb-';
+
 /**
  * Parse versioned or legacy worker script names.
  * Versioned: "user-{slug}-dpl_{id}" → projectKey "user-{slug}", deployId "dpl_{id}"
  * Legacy: "user-{slug}" → projectKey "user-{slug}", deployId ""
+ * Durable Object hosts ("void-do-*") and Sandbox controllers ("void-sb-*"): the
+ *   `void-project:` and `void-deployment:` script tags the API gave them.
  * Platform dispatch: "void-dispatch" / "void-dispatch-staging" →
  *   projectKey "__platform-dispatch" / "__platform-dispatch-staging"
  *   (reserved prefix so admin tooling can surface relay errors without
@@ -27,7 +32,7 @@ export function parseScriptName(
   platformDispatchWorkerName?: string,
   scriptTags?: ReadonlyArray<string>,
 ): { projectKey: string; deployId: string } | null {
-  if (scriptName.startsWith('void-do-')) {
+  if (scriptName.startsWith('void-do-') || scriptName.startsWith(SANDBOX_CONTROLLER_PREFIX)) {
     const project = scriptTags?.find((tag) => /^void-project:user-[a-z0-9-]+$/.test(tag));
     const deployment = scriptTags?.find((tag) => /^void-deployment:dpl_[a-zA-Z0-9_]+$/.test(tag));
     return project && deployment
@@ -121,6 +126,12 @@ export default {
     for (const event of events) {
       const scriptName = event.scriptName;
       if (!scriptName) {
+        continue;
+      }
+      // A controller runs for every Sandbox call and heartbeat. Rows without a
+      // message would crowd the app's own out of `void project logs`, and the
+      // app already receives the errors its calls throw.
+      if (scriptName.startsWith(SANDBOX_CONTROLLER_PREFIX) && event.logs.length === 0) {
         continue;
       }
 
