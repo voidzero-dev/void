@@ -49,6 +49,10 @@ export const GET = defineHandler((c) => c.text('route ' + c.req.param('name')));
   'public/@me/notes.txt': 'file notes',
   'public/ruled.txt': 'file ruled',
   'public/moved.txt': 'file moved',
+  'public/old.htm': 'file htm',
+  'public/BIG.HTML': 'file big',
+  // Answers only where nothing else does.
+  'public/_redirects': '/v/* /robots.txt 200',
   'public/.env': 'SECRET=1',
   'public/draft.txt': 'file draft',
   'public/.assetsignore': 'draft.txt',
@@ -98,6 +102,10 @@ const cases: Array<FileRoutingCase> = [
   { path: '/@scope/pkg.txt', status: 307, location: '/%40scope/pkg.txt' },
   { path: '//robots.txt', status: 307, location: '/robots.txt' },
   { path: '/ROBOTS.TXT', status: 200, body: 'page any' },
+  // Only `.html` has a URL without the ending.
+  { path: '/old.htm', status: 200, body: 'file htm', type: 'text/html; charset=utf-8' },
+  { path: '/BIG.HTML', status: 200, body: 'file big', type: 'text/html; charset=utf-8' },
+  { path: '/v/1.2', status: 200, body: 'page any' },
   // Files that no deploy sends.
   { path: '/.env', status: 200, body: 'page any' },
   { path: '/draft.txt', status: 200, body: 'page any' },
@@ -369,9 +377,10 @@ export const loader = defineHandler(auth, () => ({}));
   'middleware/01.shout.ts': `import { defineMiddleware } from 'void';
 export const paths = ['/shout/**'];
 export default defineMiddleware(async (c, next) => {
-  c.header('X-Early', 'yes');
+  c.header('X-Early', 'kept');
   await next();
   c.res = new Response((await c.res.text()).toUpperCase(), c.res);
+  c.header('X-Rule', c.res.headers.get('X-Early') ?? 'lost');
 });
 `,
   'routes/direct/[name].ts': `import { defineHandler } from 'void';
@@ -395,6 +404,24 @@ export default defineMiddleware(async (c, next) => {
 `,
   'routes/team/[org]/[file].ts': `import { defineHandler } from 'void';
 export const GET = defineHandler((c) => c.text('route'));
+`,
+  'src/refuse.ts': `import { defineMiddleware } from 'void';
+export const refuse = defineMiddleware(async (c, next) => {
+  if (!c.req.header('X-Signed-In')) return c.notFound();
+  await next();
+});
+`,
+  'middleware/02.members.ts': `export const paths = ['/members/**', '/assets/members/**', '/src/refuse.ts'];
+export { refuse as default } from '../src/refuse.ts';
+`,
+  'routes/closed/[name].ts': `import { defineHandler } from 'void';
+import { refuse } from '../../src/refuse.ts';
+export const GET = defineHandler(refuse, (c) => c.text('route'));
+`,
+  'pages/hidden/[name].tsx': page('hidden'),
+  'pages/hidden/[name].server.ts': `import { defineHandler } from 'void';
+import { refuse } from '../../src/refuse.ts';
+export const loader = defineHandler(refuse, () => ({}));
 `,
   'pages/index.tsx': page('home'),
   'pages/account/[name].tsx': page('account'),
@@ -440,6 +467,13 @@ export default defineConfig({ plugins: [voidPlugin(), voidReact(), emit, makeUp]
   'public/shout/a.txt': 'file shout',
   'public/team/void/a.txt': 'file team',
   'public/account/b.html': 'file html',
+  'public/assets/pub.txt': 'file assets',
+  ...Object.fromEntries(
+    ['closed', 'hidden', 'members', 'assets/members'].map((folder) => [
+      `public/${folder}/a.txt`,
+      `file ${folder}`,
+    ]),
+  ),
   ...Object.fromEntries(
     ['direct', 'exported', 'imported', 'wrapped', 'namespace', 'account'].map((folder) => [
       `public/${folder}/a.txt`,
@@ -470,7 +504,14 @@ const checkedFiles: Array<FileRoutingCase> = [
   { path: '/favicon.ico', init: asked('image'), status: 200, body: 'file icon', rule: 'logged' },
   { path: '/other', status: 200, body: 'page any', rule: 'logged' },
   // Middleware that changes the file. Its headers are about other bytes.
-  { path: '/shout/a.txt', status: 200, body: 'FILE SHOUT', cache: null },
+  { path: '/shout/a.txt', status: 200, body: 'FILE SHOUT', cache: null, rule: 'kept' },
+  // A check that refuses with `c.notFound()`, in a route, a page and `middleware/`.
+  ...['closed', 'hidden', 'members', 'assets/members'].flatMap((folder) => [
+    { path: `/${folder}/a.txt`, status: 404, lacks: 'file' },
+    { path: `/${folder}/a.txt`, init: signedIn, status: 200, body: `file ${folder}` },
+  ]),
+  // The page's own middleware also runs for a public file in the build's folder.
+  { path: '/assets/pub.txt', status: 200, body: 'file assets', rule: 'logged' },
 ];
 
 /** Files that a Vite plugin makes up, as a page in dev loads them. A build bundles them. */
@@ -493,7 +534,12 @@ const madeUpFiles: Array<FileRoutingCase> = [
     body: 'file made',
   },
   { path: '/made/loaded.ts', init: asked('script'), status: 200, body: 'file loaded' },
+  // Code fetches a `.wasm` file, for example.
+  { path: '/made/start.ts', init: asked('empty'), status: 200, body: 'file made' },
+  { path: '/made/missing.ts', init: asked('empty'), status: 200, body: 'page any' },
   { path: '/made/start.ts', init: asked('document'), status: 200, body: 'page any' },
+  // Middleware can refuse a file of the project too.
+  { path: '/src/refuse.ts', init: asked('script'), status: 404, lacks: 'defineMiddleware' },
   { path: '/made/missing.ts', init: asked('script'), status: 200, body: 'page any' },
 ];
 
@@ -591,6 +637,34 @@ describe.each(['cloudflare', 'node'] as const)('files behind a route on %s', (ta
     ]);
   });
 });
+
+describe.each(['cloudflare', 'node'] as const)(
+  'a page in the folder of the build on %s',
+  (target) => {
+    const app = serveApp(target, {
+      files: {
+        'middleware/01.log.ts': 'export default (c, next) => next();\n',
+        'pages/index.tsx': page('home'),
+        'pages/assets/[id].tsx': page('asset'),
+      },
+      routing: {},
+    });
+
+    it('answers for its own URLs, not for a script', async () => {
+      const base = app.servers.get('production')!;
+      const scripts = await readdir(join(app.root, 'dist/client/assets'));
+      expect(scripts.length).toBeGreaterThan(0);
+      for (const script of scripts) {
+        const response = await fetch(`${base}/assets/${script}`);
+        expect(await response.text(), script).not.toContain('<!doctype');
+        expect(response.headers.get('Cache-Control'), script).toBe(
+          'public, max-age=31536000, immutable',
+        );
+      }
+      expect(await (await fetch(`${base}/assets/v1.2`)).text()).toContain('page asset');
+    });
+  },
+);
 
 describe.each(['cloudflare', 'node'] as const)('a path without a file on %s', (target) => {
   describe('in a single-page app', () => {

@@ -351,14 +351,14 @@ export default defineConfig({
   });
 
   it.runIf(target !== 'platform')(
-    'serves a file in dev again when middleware asks twice',
+    'keeps the refusal of middleware that read the file first in dev',
     async () => {
       const { base } = servers.find(({ mode }) => mode === 'dev')!;
       const video = await fetch(`${base}/clip.mp4`, {
         headers: { 'Sec-Fetch-Dest': 'video', 'X-Ask-Again': '1' },
       });
-      expect(video.status).toBe(200);
-      expect(await video.text()).toBe('video');
+      expect(video.status).toBe(404);
+      expect(await video.text()).not.toBe('video');
     },
   );
 

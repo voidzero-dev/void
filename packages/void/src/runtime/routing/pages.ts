@@ -460,12 +460,14 @@ export async function renderDirectoryNotFound(
 /**
  * What the ASSETS binding has at a URL that no listed file and no route has: the shell of an app that
  * asks for one with `routing.notFound`, a file added to the output after the build, and in dev a file
- * that only Vite knows.
+ * that only Vite knows. Nothing when app code called `c.notFound()`, which can be a check that refuses
+ * the file at this URL.
  */
 async function fetchUnlistedFile(c: Context, routing: RoutingRuntime): Promise<Response | null> {
-  const assets = isBuildRecord(c.req.path)
-    ? undefined
-    : (c.env as RuntimeEnvironment | undefined)?.ASSETS;
+  const assets =
+    routing.isHandlerNotFound(c) || isBuildRecord(c.req.path)
+      ? undefined
+      : (c.env as RuntimeEnvironment | undefined)?.ASSETS;
   const response = assets && (await fetchRequestedFile(assets, c, routing));
   return response && response.status !== 404
     ? markStaticAsset(c, new Response(response.body, response))
@@ -552,11 +554,7 @@ export function createSsrFallback(options: {
       path.startsWith('/api/') ||
       (destination && destination !== 'document' && destination !== 'empty')
     ) {
-      const { method } = c.req;
-      // Files answer only GET and HEAD, and the route may have read the body of other requests.
-      const ownNotFound =
-        options.routing.isHandlerNotFound(c) && method !== 'GET' && method !== 'HEAD';
-      const file = ownNotFound ? null : await fetchUnlistedFile(c, options.routing);
+      const file = await fetchUnlistedFile(c, options.routing);
       if (file) {
         return file;
       }
@@ -578,13 +576,7 @@ export function createAssetNotFound(options: {
   fallbackRules?: Array<RoutingRule>;
 }): (c: Context) => Promise<Response> {
   return async (c) => {
-    const { method, path } = c.req;
-    // In an SPA, the binding answers a missing path with index.html, which must not replace an
-    // API's own 404. Outside `/api`, a route such as `/[slug]` also matches the app's files.
-    const mayBeFile =
-      !options.routing.isHandlerNotFound(c) ||
-      (!isApiPath(path) && (method === 'GET' || method === 'HEAD'));
-    if (!options.nodeTarget && mayBeFile) {
+    if (!options.nodeTarget) {
       const file = await fetchUnlistedFile(c, options.routing);
       if (file) {
         return file;
