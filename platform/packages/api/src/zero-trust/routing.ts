@@ -1,13 +1,7 @@
 import type { ProjectZeroTrustRouting } from '@void/edge';
 import { and, eq, gt } from 'drizzle-orm';
 import type { Db, DbOrTx } from '../db.ts';
-import {
-  getActiveDeployment,
-  getDeployment,
-  getDomainsByProjectId,
-  getLatestLiveDeployment,
-  getUser,
-} from '../db.ts';
+import { getDomainsByProjectId, getRoutedDeployment, getUser } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { resolvePlanLimits } from '../plans.ts';
 import { computeDispatchLimits } from '../routing-limits.ts';
@@ -274,23 +268,14 @@ export async function publishProjectZeroTrustRoutingLocked(
   // Cutover publishes before committing the project pointer. Read its target
   // once under the project lock so metadata changes can accompany that route,
   // but cannot republish a stale previous deployment from KV.
-  const [activeDeployment, owner] = await Promise.all([
-    getActiveDeployment(db, project.id),
+  const [routeDeployment, owner] = await Promise.all([
+    getRoutedDeployment(db, project),
     getUser(db, project.user_id),
   ]);
   if (!owner) {
     throw new ZeroTrustUnavailableError('Project owner is unavailable.');
   }
-  const routeDeployment =
-    activeDeployment?.status === 'cutover'
-      ? activeDeployment
-      : project.active_deployment_id
-        ? await getDeployment(db, project.active_deployment_id)
-        : await getLatestLiveDeployment(db, project.id);
-  const expectedDeploymentId =
-    activeDeployment?.status === 'cutover'
-      ? activeDeployment.id
-      : (project.active_deployment_id ?? routeDeployment?.id);
+  const expectedDeploymentId = routeDeployment?.id ?? project.active_deployment_id;
   const manifest = routeDeployment?.manifest
     ? (JSON.parse(routeDeployment.manifest) as DeployManifest)
     : null;

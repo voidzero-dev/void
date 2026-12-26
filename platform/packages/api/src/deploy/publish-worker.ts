@@ -32,6 +32,7 @@ import type { DeploymentRunBudget } from '../invocation-budget.ts';
 import { createIsrStore } from '../isr-store.ts';
 import type { DeployLogger } from '../observability/logger.ts';
 import { resolvePlanLimits, workflowScheduleLimitError } from '../plans.ts';
+import { protectedSubdomainsMessage } from '../project-subdomains.ts';
 import { addQueueConsumer, removeQueueConsumer } from '../provisioning/cloudflare-api.ts';
 import {
   deleteContainerApplicationIdempotent,
@@ -522,6 +523,10 @@ export async function publishWorkerDeployment(input: {
       ? (JSON.parse(existingRouting) as { suspended?: string })
       : null;
     const zeroTrust = await resolveProjectZeroTrustRouting(txDb, projectId);
+    const subdomainsMessage = protectedSubdomainsMessage(manifest, zeroTrust, project.slug);
+    if (subdomainsMessage) {
+      throw new Error(subdomainsMessage);
+    }
     const appCalls = await publishAppCallRouting(context.env, project, manifest);
     const routingJson = buildRoutingJson({
       privatePreview: Boolean(project.preview_client_id),
@@ -543,7 +548,7 @@ export async function publishWorkerDeployment(input: {
       appCalls,
     });
     const cutoverDomains = await getDomainsByProjectId(txDb, projectId);
-    await reconcileManagedResources(
+    const afterRouting = await reconcileManagedResources(
       context.env,
       txDb,
       projectId,
@@ -563,6 +568,7 @@ export async function publishWorkerDeployment(input: {
         await putTrackedRouting(domainKey, routingJson);
       }
     }
+    await afterRouting();
 
     input.currentStep = 'cron_setup';
     markPhase('cron_sync');

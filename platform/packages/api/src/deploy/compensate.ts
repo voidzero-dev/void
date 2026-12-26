@@ -511,7 +511,7 @@ export async function recoverFailedDeployment(input: {
             const committedActive = lockedProject.active_deployment_id
               ? await getDeployment(tx, lockedProject.active_deployment_id)
               : null;
-            await reconcileManagedResources(
+            const afterRouting = await reconcileManagedResources(
               context.env,
               tx,
               projectId,
@@ -523,6 +523,8 @@ export async function recoverFailedDeployment(input: {
               undefined,
               { verifyHosts: true },
             );
+            // The routes are back on the committed deployment already, or never left it.
+            await afterRouting();
             if (!routingSwitched) {
               return 'failed';
             }

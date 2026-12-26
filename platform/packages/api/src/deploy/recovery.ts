@@ -429,7 +429,7 @@ export async function replayDeploymentCutover(
     ? await resolveCutoverProxyToken(env, workerName, project.id)
     : null;
 
-  await reconcileManagedResources(
+  const afterRouting = await reconcileManagedResources(
     env,
     db,
     project.id,
@@ -441,6 +441,7 @@ export async function replayDeploymentCutover(
   );
   await env.ROUTING.put(projectRouteKey(project), routingJson);
   await reconcileProjectDomainRoutes(env, domains, routingJson);
+  await afterRouting();
   if (!isStatic && manifest.schedules?.length) {
     if (!proxyToken) {
       throw new Error('cutover recovery requires the Worker proxy token for schedules');
@@ -509,11 +510,19 @@ export async function clearProjectExternalState(
   const resources = await getProjectResources(db, project.id);
   const queueNames = await persistedQueueNames(db, project.id);
 
-  await reconcileManagedResources(env, db, project.id, null, null, undefined, undefined, {
-    verifyHosts,
-  });
+  const afterRouting = await reconcileManagedResources(
+    env,
+    db,
+    project.id,
+    null,
+    null,
+    undefined,
+    undefined,
+    { verifyHosts },
+  );
   await env.ROUTING.delete(projectRouteKey(project));
   await reconcileProjectDomainRoutes(env, domains, null);
+  await afterRouting();
   await clearCronScheduler(env, project.id);
   const dispatchWorkerName = env.DISPATCH_WORKER_NAME ?? 'void-dispatch';
   for (const queueName of queueNames) {

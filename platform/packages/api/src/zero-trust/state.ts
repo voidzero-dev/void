@@ -1,11 +1,15 @@
-import { platformProjectHostnames, readPlatformApplication } from '@void/platform';
+import {
+  platformProjectHostnames,
+  platformProjectSubdomains,
+  readPlatformApplication,
+} from '@void/platform';
 import { and, eq, isNotNull, or, sql } from 'drizzle-orm';
 import type { Db, DbOrTx } from '../db.ts';
-import { getDomainsByProjectId } from '../db.ts';
+import { getDomainsByProjectId, getRoutedDeployment } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { decryptPlatformCredential } from '../project-secrets.ts';
 import { projectZeroTrust } from '../schema.ts';
-import type { Project, ProjectZeroTrust } from '../types.ts';
+import type { DeployManifest, Project, ProjectZeroTrust } from '../types.ts';
 import { resolveZeroTrustApplicationEnvironment } from './application.ts';
 import { ZeroTrustCloudflareClient } from './cloudflare.ts';
 import {
@@ -181,30 +185,86 @@ export async function updateProjectState(
   return row;
 }
 
-export async function projectDestinations(
+function urlHostnames(values: ReadonlyArray<string | undefined>): ReadonlyArray<string> {
+  return values.flatMap((value) =>
+    !!value && URL.canParse(value) ? [new URL(value).hostname.toLowerCase()] : [],
+  );
+}
+
+type PlatformAddressEnv = Pick<
+  ApiEnv['Bindings'],
+  'AUTH_REDIRECT_URI' | 'DASHBOARD_URL' | 'PROXY_URL' | 'EMAIL_GATEWAY_ORIGIN'
+>;
+
+/** A platform hostname that `wildcard` covers at any depth, or null. */
+export function platformHostnameUnder(env: PlatformAddressEnv, wildcard: string): string | null {
+  const suffix = wildcard.slice(1).toLowerCase();
+  return (
+    urlHostnames([
+      env.AUTH_REDIRECT_URI,
+      env.DASHBOARD_URL,
+      env.PROXY_URL,
+      env.EMAIL_GATEWAY_ORIGIN,
+    ]).find((hostname) => hostname.endsWith(suffix)) ?? null
+  );
+}
+
+function assertOutsidePlatformHostnames(
+  env: PlatformAddressEnv,
+  values: ReadonlyArray<string>,
+): void {
+  const reserved = new Set(
+    urlHostnames([env.AUTH_REDIRECT_URI, env.PROXY_URL, env.EMAIL_GATEWAY_ORIGIN]),
+  );
+  if (
+    values.some((hostname) =>
+      hostname.startsWith('*.')
+        ? platformHostnameUnder(env, hostname) !== null
+        : reserved.has(hostname.toLowerCase()),
+    )
+  ) {
+    throw new ZeroTrustUnavailableError(
+      'The project hostname overlaps a platform API, proxy, or email endpoint. Choose another hostname.',
+    );
+  }
+}
+
+/**
+ * The platform hostnames of a project, with the wildcard for the names below its own when
+ * `subdomains` is set. Only a public project's exception may list the wildcard.
+ */
+export async function projectPlatformDestinations(
   env: ApiEnv['Bindings'],
   db: Db,
   project: Pick<Project, 'id' | 'slug'>,
-  protectedProject: boolean,
-  verifiedDomainId?: string,
-): Promise<{ platform: ReadonlyArray<string>; custom: ReadonlyArray<string> }> {
+  subdomains: boolean,
+): Promise<ReadonlyArray<string>> {
   const application = readPlatformApplication(
     await resolveZeroTrustApplicationEnvironment(env, db),
   );
-  const platform = [...new Set(platformProjectHostnames(project, application))];
-  const reserved = new Set(
-    [env.AUTH_REDIRECT_URI, env.PROXY_URL, env.EMAIL_GATEWAY_ORIGIN].flatMap((value) =>
-      !!value && URL.canParse(value) ? [new URL(value).hostname.toLowerCase()] : [],
-    ),
+  const wildcard = subdomains ? platformProjectSubdomains(project, application) : null;
+  const platform = [
+    ...new Set(platformProjectHostnames(project, application)),
+    ...(wildcard ? [wildcard] : []),
+  ];
+  assertOutsidePlatformHostnames(env, platform);
+  return platform;
+}
+
+export async function projectDestinations(
+  env: ApiEnv['Bindings'],
+  db: Db,
+  project: Pick<Project, 'id' | 'slug' | 'active_deployment_id'>,
+  protectedProject: boolean,
+  verifiedDomainId?: string,
+): Promise<{ platform: ReadonlyArray<string>; custom: ReadonlyArray<string> }> {
+  const routed = protectedProject ? null : await getRoutedDeployment(db, project);
+  const platform = await projectPlatformDestinations(
+    env,
+    db,
+    project,
+    !!routed?.manifest && (JSON.parse(routed.manifest) as DeployManifest).subdomains === true,
   );
-  const checkHostnames = (values: ReadonlyArray<string>) => {
-    if (values.some((hostname) => reserved.has(hostname.toLowerCase()))) {
-      throw new ZeroTrustUnavailableError(
-        'The project hostname overlaps a platform API, proxy, or email endpoint. Choose another hostname.',
-      );
-    }
-  };
-  checkHostnames(platform);
   if (
     !protectedProject &&
     !(await readZeroTrustConfigurationStrict(db))?.managePublicCustomDomains
@@ -228,7 +288,7 @@ export async function projectDestinations(
       `Project Zero Trust supports at most ${MAX_ZERO_TRUST_CUSTOM_DOMAINS_PER_PROJECT} custom domains per project.`,
     );
   }
-  checkHostnames(custom);
+  assertOutsidePlatformHostnames(env, custom);
   return { platform, custom };
 }
 

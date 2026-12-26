@@ -63,6 +63,7 @@ import type { DeployLogger } from '../observability/logger.ts';
 import { resolvePlanLimits, resourceLimitError, workflowScheduleLimitError } from '../plans.ts';
 import { ProjectAccessDeniedError, projectAccessErrorResponse } from '../project-access.ts';
 import { ProjectRequiresNormalizationError, requireNormalizedProject } from '../project-state.ts';
+import { inspectProjectSubdomains } from '../project-subdomains.ts';
 import {
   DurableObjectHostsNotInPlaceError,
   finishAfterHostMoves,
@@ -534,6 +535,14 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
       throw error;
     }
     return deployRejected(context, 409, 'zero_trust_not_ready', message);
+  }
+  // Admission decides. The queued run checks protection again under the cutover lock.
+  if (incomingManifest.subdomains && !context.get('deploymentExecution')) {
+    const inspected = await inspectProjectSubdomains(context.env, context.get('db'), project);
+    if ('refusal' in inspected) {
+      const { status, code, message } = inspected.refusal;
+      return deployRejected(context, status, code, message);
+    }
   }
   if (incomingManifest.sandbox) {
     try {

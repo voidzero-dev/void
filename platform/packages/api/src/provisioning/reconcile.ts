@@ -5,6 +5,7 @@ import type { ApiEnv } from '../env.ts';
 import { InvocationBudget } from '../invocation-budget.ts';
 import { resources as resourceTable } from '../schema.ts';
 import type { DeployManifest } from '../types.ts';
+import { openProjectSubdomains } from '../zero-trust/project.ts';
 import { reconcileManagedDurableObjects, verifyManagedDurableObjects } from './durable-objects.ts';
 import { reconcileProjectSandboxController } from './sandbox-controller.ts';
 import { applyWorkflowSettings, prepareWorkflowSettingsChange } from './workflows.ts';
@@ -12,7 +13,9 @@ import { applyWorkflowSettings, prepareWorkflowSettingsChange } from './workflow
 /**
  * Caller holds the project's cutover lock for the provider writes and tracks their undo on rollback.
  * With `verifyHosts`, Durable Object hosts are only checked: a restore
- * moved them outside the lock beforehand.
+ * moved them outside the lock beforehand. `outgoing` is the deployment a rollback replaces.
+ *
+ * Returns the step to run once the project's routes are switched.
  */
 export async function reconcileManagedResources(
   env: ApiEnv['Bindings'],
@@ -22,8 +25,11 @@ export async function reconcileManagedResources(
   manifest: DeployManifest | null,
   recordUndo?: (undo: () => Promise<void>) => void,
   deadline?: number,
-  { verifyHosts = false }: { verifyHosts?: boolean } = {},
-) {
+  {
+    verifyHosts = false,
+    outgoing = null,
+  }: { verifyHosts?: boolean; outgoing?: DeployManifest | null } = {},
+): Promise<() => Promise<void>> {
   // Reserve as much time for restoring earlier provider writes as they took.
   const workflowDeadline =
     deadline === undefined ? undefined : Math.floor((Date.now() + deadline) / 2);
@@ -38,9 +44,16 @@ export async function reconcileManagedResources(
     });
   }
   await reconcileProjectSandboxController(env, db, projectId, deploymentId, manifest);
+  const closeSubdomains = await openProjectSubdomains(
+    env,
+    db,
+    projectId,
+    manifest,
+    recordUndo && { outgoing, record: recordUndo },
+  );
   const workflows = resources.filter((resource) => resource.type === 'workflow');
   if (!workflows.length) {
-    return;
+    return closeSubdomains;
   }
   const project = recordUndo ? await getProject(db, projectId) : null;
   const active = project?.active_deployment_id
@@ -85,4 +98,5 @@ export async function reconcileManagedResources(
     recordUndo?.(() => applyWorkflowSettings(env, projectId, resource, before, undefined, !before));
     await apply();
   }
+  return closeSubdomains;
 }

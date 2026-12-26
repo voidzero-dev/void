@@ -24,6 +24,7 @@ import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import type { InvocationBudget } from '../invocation-budget.ts';
 import type { DeployLogger } from '../observability/logger.ts';
+import { protectedSubdomainsMessage } from '../project-subdomains.ts';
 import { removeQueueConsumer } from '../provisioning/cloudflare-api.ts';
 import { reconcileManagedResources } from '../provisioning/reconcile.ts';
 import { queueRouteKey } from '../routing-records.ts';
@@ -191,6 +192,10 @@ export async function publishStaticDeployment(input: {
       ? (JSON.parse(existingRouting) as { suspended?: string })
       : null;
     const zeroTrust = await resolveProjectZeroTrustRouting(txDb, projectId);
+    const subdomainsMessage = protectedSubdomainsMessage(manifest, zeroTrust, project.slug);
+    if (subdomainsMessage) {
+      throw new Error(subdomainsMessage);
+    }
     const routingJson = buildStaticRoutingJson({
       privatePreview: Boolean(project.preview_client_id),
       projectId,
@@ -206,7 +211,7 @@ export async function publishStaticDeployment(input: {
       zeroTrust,
     });
     const cutoverDomains = await getDomainsByProjectId(txDb, projectId);
-    await reconcileManagedResources(
+    const afterRouting = await reconcileManagedResources(
       context.env,
       txDb,
       projectId,
@@ -226,6 +231,7 @@ export async function publishStaticDeployment(input: {
         await putTrackedRouting(domainKey, routingJson);
       }
     }
+    await afterRouting();
 
     input.currentStep = 'cron_setup';
     markPhase('cron_sync');

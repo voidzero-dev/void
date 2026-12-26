@@ -90,6 +90,7 @@ import { userActor } from '../project-audit.ts';
 import { MAX_SLUG_LENGTH, heldProjectNameMessage, projectNameError } from '../project-names.ts';
 import { encryptProjectSecret, decryptProjectSecret } from '../project-secrets.ts';
 import { ProjectRequiresNormalizationError, requireNormalizedProject } from '../project-state.ts';
+import { protectedSubdomainsMessage } from '../project-subdomains.ts';
 import { projectWithUrl } from '../project-url.ts';
 import {
   CloudflareApiError,
@@ -888,6 +889,16 @@ const app = new Hono<ApiEnv>()
       if (manifest.sandbox && (!isManagedSandbox(manifest) || preCheck.admission_protocol < 3)) {
         return sandboxRedeployRequired(context);
       }
+      if (manifest.subdomains) {
+        const message = protectedSubdomainsMessage(
+          manifest,
+          await resolveProjectZeroTrustRoutingForPublication(context.get('db'), projectId),
+          project.slug,
+        );
+        if (message) {
+          return apiError(context, 409, 'subdomains_need_public_project', message);
+        }
+      }
     }
 
     // A committed rollback lease blocks deploys and other rollbacks while
@@ -1225,6 +1236,16 @@ const app = new Hono<ApiEnv>()
                 : error;
             },
           );
+          const subdomainsMessage = protectedSubdomainsMessage(
+            manifest,
+            zeroTrust,
+            lockedProject.slug,
+          );
+          if (subdomainsMessage) {
+            throw new RollbackError(
+              apiError(context, 409, 'subdomains_need_public_project', subdomainsMessage),
+            );
+          }
           const targetType =
             manifest?.type ??
             (manifest?.framework
@@ -1355,22 +1376,20 @@ const app = new Hono<ApiEnv>()
           const outgoing = outgoingDeploymentId
             ? await getDeployment(tx, outgoingDeploymentId)
             : null;
+          const outgoingManifest = outgoing?.manifest
+            ? (JSON.parse(outgoing.manifest) as DeployManifest)
+            : null;
           const restoreSandboxController = await prepareSandboxControllerRestore(
             context.env,
             tx,
             projectId,
-            outgoing && {
-              id: outgoing.id,
-              manifest: outgoing.manifest
-                ? (JSON.parse(outgoing.manifest) as DeployManifest)
-                : null,
-            },
+            outgoing && { id: outgoing.id, manifest: outgoingManifest },
           );
           if (restoreSandboxController) {
             externalUndo.push(restoreSandboxController);
           }
           try {
-            await reconcileManagedResources(
+            const afterRouting = await reconcileManagedResources(
               context.env,
               tx,
               projectId,
@@ -1378,7 +1397,7 @@ const app = new Hono<ApiEnv>()
               manifest ?? null,
               (undo) => externalUndo.push(async () => undo()),
               undefined,
-              { verifyHosts: true },
+              { verifyHosts: true, outgoing: outgoingManifest },
             );
             await putRouting(projectRouteKey(lockedProject), routingJson);
 
@@ -1429,6 +1448,7 @@ const app = new Hono<ApiEnv>()
                 await putRouting(domainRouteKey(domain.hostname), routingJson);
               }
             }
+            await afterRouting();
 
             // Update queue routing. Rewrite every queue route that target
             // binds AND delete any queue route left over from older

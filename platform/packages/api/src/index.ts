@@ -591,6 +591,8 @@ const app = new Hono<ApiEnv>()
       workerSettings: true,
       // Manifest v13.
       rateLimits: true,
+      // Dispatch answers `<name>.<project>.<domain>` for a deployment with `routing.subdomains`.
+      subdomains: true,
       // flagship, images, artifacts and workersAi: one field per PLATFORM_FEATURES deployCapability.
       ...deployCapabilities(context.env),
       migrationProtocolVersion: 2,

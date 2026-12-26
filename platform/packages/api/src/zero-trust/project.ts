@@ -1,5 +1,5 @@
 import type { Db } from '../db.ts';
-import { getProject } from '../db.ts';
+import { getProject, mayHaveSubdomainException } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { requireProjectCapability } from '../project-access.ts';
 import { installationAdminActor, userActor } from '../project-audit.ts';
@@ -21,13 +21,13 @@ import type {
   GateStep,
   PublicRequestRow,
 } from '../security/public-gate.ts';
-import type { Project, ProjectZeroTrust } from '../types.ts';
+import type { DeployManifest, Project, ProjectZeroTrust } from '../types.ts';
 import type { ZeroTrustCloudflareClient } from './cloudflare.ts';
 import { bypassPolicy, reusablePolicyReferences } from './cloudflare.ts';
 import { readZeroTrustConfigurationStrict } from './configuration.ts';
 import type { ManagedAccessApplication, ZeroTrustConfiguration } from './configuration.ts';
 import { ZeroTrustUnavailableError } from './errors.ts';
-import { withProjectZeroTrustLock } from './lock.ts';
+import { lockZeroTrustConfiguration, withProjectZeroTrustLock } from './lock.ts';
 import type { RecordProjectErrors } from './lock.ts';
 import {
   publishProjectZeroTrustRoutingLocked,
@@ -42,6 +42,7 @@ import {
   initialProjectProtection,
   projectApplicationReference,
   projectDestinations,
+  projectPlatformDestinations,
   projectZeroTrustAvailable,
   putProjectState,
   sameConfiguration,
@@ -579,6 +580,81 @@ async function ensureProjectBypassLocked(
     status,
     last_error: null,
   });
+}
+
+async function nothingToClose(): Promise<void> {}
+
+/**
+ * Keep a public project's exception in step with a route switch to `next`, whose
+ * `routing.subdomains` decides whether it lists `*.<project>.<domain>`. The caller holds the project
+ * lock. Opens the names now, before the new route, and returns the step that closes them, to run
+ * after it. Either way the route alone never decides: a failure leaves names that answer 404.
+ *
+ * A project that doesn't use the setting makes no Access request. `undo` puts the exception back
+ * for `outgoing` when a rollback fails.
+ */
+export async function openProjectSubdomains(
+  env: ApiEnv['Bindings'],
+  lockedDb: Db,
+  projectId: string,
+  next: DeployManifest | null,
+  undo?: Readonly<{
+    outgoing: DeployManifest | null;
+    record: (restore: () => Promise<void>) => void;
+  }>,
+): Promise<() => Promise<void>> {
+  const opens = next?.subdomains === true;
+  if (!opens && !(await mayHaveSubdomainException(lockedDb, projectId))) {
+    return nothingToClose;
+  }
+  await lockZeroTrustConfiguration(lockedDb, 'shared');
+  const [configuration, project, row] = [
+    await readZeroTrustConfigurationStrict(lockedDb),
+    await getProject(lockedDb, projectId),
+    await getProjectZeroTrustState(lockedDb, projectId),
+  ];
+  const name = row?.bypass_application_name;
+  if (
+    !configuration ||
+    configuration.operation?.kind === 'disable' ||
+    !project ||
+    !row ||
+    row.desired_protected ||
+    !name
+  ) {
+    // No exception to change: Access is off, or the project is protected and its route says so.
+    return nothingToClose;
+  }
+  // Read everything before the first Access request, so a restore needs no database.
+  const client = await clientForConfiguration(env, configuration);
+  const own = await projectPlatformDestinations(env, lockedDb, project, false);
+  const withSubdomains =
+    opens || undo?.outgoing?.subdomains
+      ? await projectPlatformDestinations(env, lockedDb, project, true)
+      : own;
+  const put = (subdomains: boolean) =>
+    client.ensureApplication(
+      {
+        name,
+        destinations: subdomains ? withSubdomains : own,
+        policies: bypassPolicy('Void project is public'),
+      },
+      projectApplicationReference(row, 'bypass'),
+    );
+  const change = async (subdomains: boolean) => {
+    const { id } = await put(subdomains);
+    if (id !== row.bypass_application_id) {
+      await updateProjectState(lockedDb, projectId, { bypass_application_id: id });
+    }
+  };
+  undo?.record(async () => {
+    await put(undo.outgoing?.subdomains === true);
+  });
+  if (!opens) {
+    return () => change(false);
+  }
+  await change(true);
+  return nothingToClose;
 }
 
 /**
