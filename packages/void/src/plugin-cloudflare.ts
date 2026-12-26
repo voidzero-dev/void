@@ -52,6 +52,9 @@ import { recordWorkerReadiness } from './shared/worker-readiness.ts';
 
 export type { WorkerConfig, AuxiliaryWorkerConfig } from './plugin-cloudflare-config.ts';
 
+/** Tells other plugins where a build leaves the files of each environment, once `config` has run. */
+export type OutputDirectoriesPlugin = Plugin<{ outputDirectories: ReadonlyMap<string, string> }>;
+
 const buildRoot = new AsyncLocalStorage<string>();
 
 /**
@@ -334,9 +337,10 @@ export function cloudflare(options: {
       }
     },
   };
-  const directories: Plugin = {
+  const directories: OutputDirectoriesPlugin = {
     name: 'void:cloudflare-output-directories',
     enforce: 'post',
+    api: { outputDirectories },
     config(userConfig, environment) {
       const environmentNames = [
         options.viteEnvironment.name ?? 'ssr',

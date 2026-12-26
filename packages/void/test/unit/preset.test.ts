@@ -283,6 +283,8 @@ describe('detectPreset — strictBackend', () => {
     expect(message).toContain('"appType": "static"');
     expect(message).toContain('"appType": "void"');
     expect(message).toContain('"build"');
+    // VitePress would load the vite.config.ts that the message asks for, and voidPlugin() stops there.
+    expect(message).toContain('`vite: { configFile: false }` in your VitePress config');
   });
 
   it('detects an SSR entry as a backend source too', async () => {
