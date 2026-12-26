@@ -56,6 +56,7 @@ export {
 } from './pages-protocol.ts';
 export { redirectToHttps } from './https.ts';
 export {
+  STORED_PAGE_PATH,
   VoidHeader,
   type VoidHeaderDirection,
   type VoidHeaderLevel,

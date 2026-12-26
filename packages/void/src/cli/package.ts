@@ -507,6 +507,8 @@ export function buildVoidManifest(opts: {
   framework?: string;
   revalidate?: number | Record<string, number>;
   pages?: Array<{ pattern: string; revalidate?: number }>;
+  /** From `listPageMiddleware()`. */
+  pageMiddleware?: Array<Array<string>>;
   pathRevalidate?: Record<string, number>;
   vars?: Record<string, string>;
   queues?: Array<QueueMeta>;
@@ -647,6 +649,10 @@ export function buildVoidManifest(opts: {
 
   if (pages && pages.length > 0) {
     manifest.pages = pages;
+  }
+
+  if (opts.pageMiddleware && revalidate) {
+    manifest.pageMiddleware = opts.pageMiddleware;
   }
 
   if (pathRevalidate && Object.keys(pathRevalidate).length > 0) {

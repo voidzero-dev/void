@@ -28,6 +28,8 @@ export type RoutingEntry = Readonly<{
   ssr?: boolean;
   revalidate?: number | Record<string, number>;
   pages?: ReadonlyArray<{ pattern: string; revalidate?: number }>;
+  /** See `DeployManifest.pageMiddleware`. Absent for an app that can't take a stored page. */
+  pageMiddleware?: ReadonlyArray<ReadonlyArray<string>>;
   // RAW per-path `routing.revalidate` OBJECT config (pages mode). Resolved at
   // the edge against the real request path for a matched inherit-eligible page
   // (a `pages` entry with no baked `revalidate`) — honors per-path `0` opt-outs
@@ -161,6 +163,7 @@ function isRoutingEntry(value: Record<string, unknown>): value is RoutingEntry {
     type,
     revalidate,
     pages,
+    pageMiddleware,
     pathRevalidate,
     limits,
     headerRules,
@@ -194,6 +197,8 @@ function isRoutingEntry(value: Record<string, unknown>): value is RoutingEntry {
     ) &&
     (revalidate === undefined || typeof revalidate === 'number' || isNumberMap(revalidate)) &&
     (pages === undefined || (Array.isArray(pages) && pages.every(isPage))) &&
+    (pageMiddleware === undefined ||
+      (Array.isArray(pageMiddleware) && pageMiddleware.every(isStringArray))) &&
     (pathRevalidate === undefined || isNumberMap(pathRevalidate)) &&
     (limits === undefined || isNumberMap(limits)) &&
     (headerRules === undefined ||

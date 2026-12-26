@@ -1,7 +1,9 @@
 import { errorMessage } from '@void/deploy-core';
+import { VoidHeader } from '@void/edge';
 import { isrCacheKey } from '@void/isr';
 import {
   isSharedCacheableResponse,
+  pageToStore,
   resolveRevalidateTtl,
   SHARED_CACHE_POLICY_VERSION,
 } from '@void/isr/core';
@@ -330,6 +332,7 @@ export async function publishWorkerDeployment(input: {
     const slugHost = platformProjectHostname(project, application);
     const isrStore = createIsrStore(context.env.STATIC_ASSETS_R2);
 
+    const takesStoredPages = manifest.pageMiddleware !== undefined;
     await prewarmPages({
       targets: prerenderPages,
       runSignal: input.budget?.uploads.signal,
@@ -349,7 +352,13 @@ export async function publishWorkerDeployment(input: {
           { planLimits: input.planLimits, manifestLimits: manifest.limits },
           'prewarm',
         );
-        const response = await userWorker.fetch(new Request(url, { signal }));
+        const response = await userWorker.fetch(
+          new Request(url, {
+            signal,
+            headers: takesStoredPages ? { [VoidHeader.PageHeaders.name]: '1' } : {},
+          }),
+        );
+        const page = pageToStore(response, takesStoredPages);
         // Mirror dispatch's live-miss / background write gate so prewarm
         // cannot seed an entry the edge would refuse. A render that opts
         // out — `x-revalidate: 0` (→ effectiveTtl 0) or `Cache-Control:
@@ -361,7 +370,9 @@ export async function publishWorkerDeployment(input: {
         // (parity with the dispatch write sites — no partial/redirect body).
         const effectiveTtl = resolveRevalidateTtl(response, ttl);
         if (
+          page &&
           isSharedCacheableResponse(response) &&
+          isSharedCacheableResponse(page) &&
           effectiveTtl > 0 &&
           (manifest.type !== 'framework' ||
             response.headers.get('content-type')?.toLowerCase().split(';', 1)[0]?.trim() ===
@@ -372,8 +383,8 @@ export async function publishWorkerDeployment(input: {
           // keyed on the request hostname, so without this the warmed
           // bytes are a permanent cold miss (see @void/isr `isrCacheKey`).
           const key = isrCacheKey(projectId, deployment.id, slugHost, pathname);
-          const headers = serializePrerenderHeaders(response);
-          const body = await response.arrayBuffer();
+          const headers = serializePrerenderHeaders(page);
+          const body = await page.arrayBuffer();
           const packed = packIsrValue(headers, body);
           await isrStore.put(key, packed, {
             // `c` (createdAt) + `t` (ttl) are REQUIRED by dispatch's

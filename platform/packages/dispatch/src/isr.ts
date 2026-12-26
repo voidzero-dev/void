@@ -24,6 +24,7 @@ export {
   isrCacheResponse,
   isStale,
   normalizePageDataForJsonCache,
+  pageToStore,
   packIsrValue,
   resolvePageTtl,
   resolvePathTtl,

@@ -16,6 +16,8 @@ import { handlePageGet, handlePageMutation, recoverPageFailure } from '../../pag
 import { installPageRequestKind, isPageDataRequest } from '../../pages/request-kind.ts';
 import { decodePagePath } from '../../pages/url.ts';
 import type { StandardSchemaV1 } from '../../standard-schema.ts';
+import { runStorableHandler } from '../handler/composition.ts';
+import type { CloudContext } from '../handler/index.ts';
 import type { ClientAssetTags } from './assets.ts';
 import { markPageResponse } from './cache-policy-source.ts';
 import type { ErrorRenderer } from './errors.ts';
@@ -23,6 +25,7 @@ import { fetchRequestedFile, hasRoutedFile, sendRoutedFile, takeRoutedFile } fro
 import type { AppFiles } from './files.ts';
 import type { RoutingRule, RoutingRuntime } from './index.ts';
 import { isApiPath } from './page-resource.ts';
+import { answerFromPageStore } from './page-store.ts';
 import { markStaticAsset } from './static-asset-marker.ts';
 import { isBuildRecord } from './worker.ts';
 import type { RuntimeEnvironment } from './worker.ts';
@@ -265,21 +268,30 @@ export function createPageGetHandler(options: PageRouteOptions): (c: Context) =>
         // Without its module, the page's check can't run, so the file isn't sent either.
         return await sendRoutedFile(context, (await load()).loader, sendFile);
       }
-      const mod = await load().catch((error: unknown): PageModule => ({
-        loader: () => {
-          throw error;
-        },
-      }));
-      return await handlePageGet(
-        mod.loader,
-        mod.head,
-        context as PageGetArguments[2],
-        options.componentId,
-        options.render,
-        options.assets,
-        options.headConfig ?? undefined,
-        { ...withBoundaryHeads(options), ...exposedPageQuery(mod) },
-      );
+      let isLoaded = true;
+      const mod = await load().catch((error: unknown): PageModule => {
+        isLoaded = false;
+        return {
+          loader: () => {
+            throw error;
+          },
+        };
+      });
+      const run = () =>
+        handlePageGet(
+          mod.loader,
+          mod.head,
+          context as PageGetArguments[2],
+          options.componentId,
+          options.render,
+          options.assets,
+          options.headConfig ?? undefined,
+          { ...withBoundaryHeads(options), ...exposedPageQuery(mod) },
+        );
+      // Without its module, the page's check can't run, so a stored copy isn't sent either.
+      return await (isLoaded
+        ? runStorableHandler(context as CloudContext, mod.loader, run)
+        : run());
     } catch (error) {
       const response = await recoverPageFailure(
         error,
@@ -557,8 +569,10 @@ export function createSsrFallback(options: {
     if (typeof render !== 'function') {
       throw new Error('ssr: Invalid entry. Export render(c, assetTags).');
     }
-    return options.routing.preserveNotFound(
-      await render(c, await options.assets(c.req.raw, c.env, undefined, requestNonce(c))),
+    return answerFromPageStore(c, async () =>
+      options.routing.preserveNotFound(
+        await render(c, await options.assets(c.req.raw, c.env, undefined, requestNonce(c))),
+      ),
     );
   };
 }

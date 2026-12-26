@@ -25,7 +25,12 @@ type LocalPlatform = {
   ready: Promise<unknown>;
   dispatchFetch(
     url: string,
-    init?: { method?: string; headers?: Record<string, string>; redirect?: 'manual' },
+    init?: {
+      method?: string;
+      headers?: Record<string, string>;
+      redirect?: 'manual';
+      body?: string;
+    },
   ): Promise<Response>;
   getKVNamespace(
     binding: string,
@@ -71,7 +76,7 @@ export type DeployedApp = {
   /** Asks the platform for a path of the app. */
   ask: (
     path: string,
-    init?: { method?: string; headers?: Record<string, string> },
+    init?: { method?: string; headers?: Record<string, string>; body?: string },
   ) => Promise<Response>;
   sent: SentDeployment;
   stop: () => Promise<void>;

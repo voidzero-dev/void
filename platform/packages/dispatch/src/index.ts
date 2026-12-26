@@ -1,6 +1,7 @@
 import { errorMessage } from '@void/deploy-core';
 import { readText, within } from '@void/deploy-core/async';
 import {
+  anyMiddlewareMatcher,
   OTHER_CACHE_POLICY_HEADERS,
   PUBLIC_FILE_CACHE_CONTROL,
   replaceCachePolicy,
@@ -10,6 +11,7 @@ import {
   PAGES_BUILD_HEADER,
   PAGES_PROTOCOL_VERSION,
   redirectToHttps,
+  STORED_PAGE_PATH,
   VoidHeader,
 } from '@void/edge';
 import { appCallErrorResponse } from '@void/edge/app-call';
@@ -72,6 +74,7 @@ import {
   isrCacheResponse,
   isrEdgeCacheKey,
   isrEdgeCacheKeyJson,
+  pageToStore,
   hasCurrentPagesJsonCachePolicy,
   hasCurrentSharedCachePolicy,
   hasSharedCacheOptOut,
@@ -207,8 +210,10 @@ function jsonCacheResponse(
   pageData: string,
   ttl: number,
   state: 'HIT' | 'MISS',
-  build: string | null,
+  source: Headers,
 ): Response {
+  const build = source.get(PAGES_BUILD_HEADER);
+  const path = source.get(VoidHeader.PagePath.name);
   const response = new Response(pageData, {
     headers: {
       'content-type': 'application/json',
@@ -216,6 +221,7 @@ function jsonCacheResponse(
       'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
       // Kept with the payload, so a client from another build skips this entry.
       ...(build ? { [PAGES_BUILD_HEADER]: build } : {}),
+      ...(path ? { [VoidHeader.PagePath.name]: path } : {}),
       Vary: 'X-VoidPages, X-VoidPages-Version',
       'Cache-Control': `public, s-maxage=${ttl}, max-age=0, must-revalidate`,
       'x-isr-cache': state,
@@ -239,10 +245,54 @@ async function populateJsonEdgeCache(
   if (!pageData) {
     return;
   }
-  await cache.put(
-    cacheKey,
-    jsonCacheResponse(pageData, ttl, state, response.headers.get(PAGES_BUILD_HEADER)),
+  await cache.put(cacheKey, jsonCacheResponse(pageData, ttl, state, response.headers));
+}
+
+/** A page as the edge cache keeps it. */
+function sharedPageCopy(page: Response, ttl: number): Response {
+  const headers = new Headers(page.headers);
+  headers.set('x-isr-cache', 'HIT');
+  headers.set('Cache-Control', `public, s-maxage=${ttl}, max-age=0, must-revalidate`);
+  markSharedCachePolicy(headers);
+  headers.delete('set-cookie');
+  headers.delete('x-void-page-data');
+  return new Response(page.clone().body, { status: page.status, headers });
+}
+
+/**
+ * Lets the app's middleware decide about a stored page. The page is the body of a request below
+ * `/__void/`, which no visitor can send, and the app answers it as the visitor's own request, with
+ * the page in place of rendering one. Null when the app doesn't know the request.
+ */
+async function handOverStoredPage(
+  worker: Fetcher,
+  request: Request,
+  page: Response,
+  signal: AbortSignal,
+): Promise<Response | null> {
+  const url = new URL(request.url);
+  url.pathname = STORED_PAGE_PATH + url.pathname;
+  const headers = new Headers(request.headers);
+  headers.delete(VoidHeader.PageHeaders.name);
+  headers.set(VoidHeader.StoredPage.name, JSON.stringify([...page.headers]));
+  const answer = await worker.fetch(
+    new Request(url, {
+      method: 'POST',
+      // A redirect from middleware is for the visitor.
+      redirect: 'manual',
+      headers,
+      body: page.body,
+      cf: request.cf,
+      signal,
+      // @ts-expect-error -- duplex required for streaming bodies in CF Workers
+      duplex: 'half',
+    }),
   );
+  if (answer.headers.get(VoidHeader.StoredPage.name) === '1') {
+    return answer;
+  }
+  await answer.body?.cancel();
+  return null;
 }
 
 type SharedIsrEntry = Readonly<{
@@ -909,6 +959,20 @@ const dispatcher = {
       );
     }
 
+    // The app's middleware runs before a stored page, and the app says which headers of an answer are
+    // the page's own. An app from before that leaves both to the router.
+    const takesStoredPages = routing.pageMiddleware !== undefined;
+    if (
+      takesStoredPages &&
+      request.method === 'GET' &&
+      (routing.revalidate || routing.pages?.length) &&
+      !shouldBypassIsr(request)
+    ) {
+      workerRequest = rebuildRequest(workerRequest, workerRequest.url, (headers) =>
+        headers.set(VoidHeader.PageHeaders.name, '1'),
+      );
+    }
+
     // A deployed file answers before the page cache and the app, except where the deploy says that
     // the app sees the request first.
     const appFirst = workerRunsBeforeAssets(routing, pathname);
@@ -1036,6 +1100,16 @@ const dispatcher = {
           jsonKey: jsonCacheKey,
         };
         sharedIsrEntry = isrEntry;
+        // Null when the app doesn't take the copy, as an app from before the cutover doesn't.
+        const sendStoredPage = async (copy: Response): Promise<Response | null> => {
+          const stored = clientRevalidateResponse(copy);
+          const answer = anyMiddlewareMatcher(routing.pageMiddleware ?? [])(pathname)
+            ? await within(dispatchDeadline(workerTimeoutMs, 'dispatch'), (signal) =>
+                handOverStoredPage(getWorker(env, routing), workerRequest, stored, signal),
+              )
+            : stored;
+          return answer && applyHeaderRules(answer, pathname, routing.headerRules);
+        };
 
         // Pages protocol: check JSON edge cache, fall through on miss
         if (isPagesRequest) {
@@ -1058,8 +1132,11 @@ const dispatcher = {
               request.headers.get(PAGES_BUILD_HEADER),
             )
           ) {
-            requestType = 'isr';
-            return meter(clientRevalidateResponse(jsonEntry));
+            const answer = await sendStoredPage(jsonEntry);
+            if (answer) {
+              requestType = 'isr';
+              return meter(answer);
+            }
           }
           // Miss — fall through to general dispatch (worker returns JSON for X-VoidPages)
         } else {
@@ -1090,7 +1167,10 @@ const dispatcher = {
                 repairResult.failureKind,
               );
             }
-            return meter(clientRevalidateResponse(edgeCached));
+            const answer = await sendStoredPage(edgeCached);
+            if (answer) {
+              return meter(answer);
+            }
           }
           if (edgeCached) {
             await cache.delete(cacheKey);
@@ -1164,7 +1244,10 @@ const dispatcher = {
             if (!stale) {
               ctx.waitUntil(cache.put(cacheKey, cacheResponse.clone()));
             }
-            return meter(clientRevalidateResponse(cacheResponse));
+            const answer = await sendStoredPage(cacheResponse);
+            if (answer) {
+              return meter(answer);
+            }
           }
 
           // Cache miss: render via worker, cache in background
@@ -1254,6 +1337,7 @@ const dispatcher = {
             return meter(workerResponse);
           }
           const ttl = resolveRevalidateTtl(workerResponse, isrTtl);
+          const page = pageToStore(workerResponse, takesStoredPages);
           // Only a full 200 may enter the shared full-response cache. `.ok` is
           // 200–299 (INCLUDING 206 Partial Content), which would poison the entry.
           // Also gate on the POST-fallback pathname: a fallback that rewrote the
@@ -1272,9 +1356,11 @@ const dispatcher = {
           // user-configured rewrite to a private endpoint must not be able to poison
           // the page key just by omitting Cache-Control.
           if (
+            page &&
             !unlisted &&
             ttl > 0 &&
             isSharedCacheableResponse(workerResponse) &&
+            isSharedCacheableResponse(page) &&
             (routing.type !== 'framework' || isHtmlResponse(workerResponse)) &&
             !isApiPath(effectiveMissPathname) &&
             (!missFallbackApplied ||
@@ -1292,38 +1378,30 @@ const dispatcher = {
                 isrDeploymentId,
                 url.hostname,
                 pathname,
-                workerResponse,
+                page,
                 ttl,
                 isrOriginalUrlVariant,
               ),
             );
-            ctx.waitUntil(populateJsonEdgeCache(cache, jsonCacheKey, workerResponse, ttl, 'HIT'));
-            const cacheHeaders = new Headers(workerResponse.headers);
-            cacheHeaders.set(
-              'Cache-Control',
-              `public, s-maxage=${ttl}, max-age=0, must-revalidate`,
-            );
-            cacheHeaders.set('x-isr-cache', 'MISS');
-            markSharedCachePolicy(cacheHeaders);
-            cacheHeaders.delete('x-void-page-data');
-            cacheHeaders.delete('set-cookie');
+            ctx.waitUntil(populateJsonEdgeCache(cache, jsonCacheKey, page, ttl, 'HIT'));
             // Later requests read this copy from the edge, so it is stored as a HIT;
             // only this client response reports the MISS.
-            const edgeHeaders = new Headers(cacheHeaders);
-            edgeHeaders.set('x-isr-cache', 'HIT');
-            const cacheResponse = new Response(workerResponse.clone().body, {
-              status: workerResponse.status,
-              headers: edgeHeaders,
-            });
-            ctx.waitUntil(cache.put(cacheKey, cacheResponse.clone()));
+            ctx.waitUntil(cache.put(cacheKey, sharedPageCopy(page, ttl)));
+            if (page !== workerResponse) {
+              void page.body?.cancel();
+            }
 
-            const clientHeaders = new Headers(cacheHeaders);
+            const clientHeaders = new Headers(workerResponse.headers);
+            clientHeaders.set('x-isr-cache', 'MISS');
             clientHeaders.set('Cache-Control', CLIENT_REVALIDATE_CACHE_CONTROL);
             const clientResponse = new Response(workerResponse.body, {
               status: workerResponse.status,
               headers: clientHeaders,
             });
-            return meter(clientResponse, workerResponseFailureKind);
+            return meter(
+              applyHeaderRules(clientResponse, pathname, routing.headerRules),
+              workerResponseFailureKind,
+            );
           }
           if (
             workerResponse.status === 200 &&
@@ -1334,7 +1412,10 @@ const dispatcher = {
           ) {
             ctx.waitUntil(purgePoisonedIsrEntry());
           }
-          return meter(workerResponse, workerResponseFailureKind);
+          return meter(
+            applyHeaderRules(workerResponse, pathname, routing.headerRules),
+            workerResponseFailureKind,
+          );
         }
       }
     }
@@ -1531,6 +1612,7 @@ const dispatcher = {
         );
         // Config TTL is the gatekeeper — worker x-revalidate can reduce but not enable ISR
         const isrTtl = configTtl > 0 ? resolveRevalidateTtl(response, configTtl) : 0;
+        const page = isrTtl > 0 ? pageToStore(response, takesStoredPages) : null;
         // Only a full 200 is cacheable — `.ok` (200–299) would let a 206 poison the entry.
         // `pathname` is the POST-fallback pathname, so the SSR path check below
         // already skips a fallback that rewrote to `/api` — the same `/api` exclusion
@@ -1553,8 +1635,9 @@ const dispatcher = {
         // request recomputes — but it is still a wasted KV write and a defense-in-depth
         // gap, so the gate is correct as both consistency and hardening.)
         if (
-          isrTtl > 0 &&
+          page &&
           isSharedCacheableResponse(response) &&
+          isSharedCacheableResponse(page) &&
           routing.ssr &&
           !isApiPath(pathname) &&
           !hasExtension(pathname) &&
@@ -1570,7 +1653,7 @@ const dispatcher = {
               isrDeploymentId,
               url.hostname,
               pathname,
-              response,
+              page,
               isrTtl,
               originalUrlVariant,
             ),
@@ -1582,8 +1665,11 @@ const dispatcher = {
             originalUrlVariant,
           );
           ctx.waitUntil(
-            populateJsonEdgeCache(applicationEdgeCache, jsonCacheKey, response, isrTtl, 'HIT'),
+            populateJsonEdgeCache(applicationEdgeCache, jsonCacheKey, page, isrTtl, 'HIT'),
           );
+        }
+        if (page !== response) {
+          void page?.body?.cancel();
         }
       }
 
@@ -2111,9 +2197,12 @@ async function revalidateInBackground(
     // page key ONLY when its TARGET is the winning EXACT declared literal ISR page
     // and the render is HTML; any other target (a dotted shell, an undeclared
     // extensionless `/graphql`) is not shared-cached and must not overwrite the entry.
+    const page = pageToStore(response, routing.pageMiddleware !== undefined);
     if (
+      page &&
       ttl > 0 &&
       isSharedCacheableResponse(response) &&
+      isSharedCacheableResponse(page) &&
       (routing.type !== 'framework' || isHtmlResponse(response)) &&
       !isApiPath(effectiveBgPathname) &&
       (!fallbackResult.applied ||
@@ -2130,24 +2219,12 @@ async function revalidateInBackground(
         routing.version ?? 'legacy',
         host,
         pathname,
-        response,
+        page,
         ttl,
         originalUrl,
       );
-      const headers = new Headers(response.headers);
-      headers.set('x-isr-cache', 'HIT');
-      headers.set('Cache-Control', `public, s-maxage=${ttl}, max-age=0, must-revalidate`);
-      markSharedCachePolicy(headers);
-      headers.delete('set-cookie');
-      headers.delete('x-void-page-data');
-      await cache.put(
-        cacheKey,
-        new Response(response.clone().body, {
-          status: response.status,
-          headers,
-        }),
-      );
-      await populateJsonEdgeCache(cache, jsonCacheKey, response, ttl, 'HIT');
+      await cache.put(cacheKey, sharedPageCopy(page, ttl));
+      await populateJsonEdgeCache(cache, jsonCacheKey, page, ttl, 'HIT');
       return true;
     } else if (
       !isApiPath(effectiveBgPathname) &&

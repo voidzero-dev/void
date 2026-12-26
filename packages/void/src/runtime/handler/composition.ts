@@ -1,4 +1,5 @@
 import type { StandardSchemaV1 } from '../../standard-schema.ts';
+import { answerFromPageStore } from '../routing/page-store.ts';
 // Internal: not part of the package exports. `defineHandler(middleware..., leaf)`
 // records its middleware and leaf here so page loaders and actions can build the
 // page response inside the middleware chain, as route handlers do.
@@ -62,9 +63,22 @@ export async function executeComposedHandler(
         c.res = response;
       }
     } else {
-      c.res = await endpoint();
+      c.res = await answerFromPageStore(c, endpoint);
     }
   };
   await dispatch();
   return c.res;
+}
+
+/**
+ * Runs a page's or route's handler, with a stored copy of the page in place of its last step.
+ * `defineHandler()` puts that step after the middleware it was given. Any other handler has none that
+ * could run before a stored copy.
+ */
+export function runStorableHandler(
+  c: CloudContext,
+  handler: unknown,
+  run: () => Promise<Response>,
+): Promise<Response> {
+  return getHandlerComposition(handler)?.middlewares.length ? run() : answerFromPageStore(c, run);
 }

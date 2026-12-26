@@ -1,0 +1,288 @@
+import { expect, it, vi } from 'vite-plus/test';
+import type { FileRoutingApp, FileRoutingServer } from './file-routing.ts';
+
+/** A page whose text changes each time it renders. */
+const rendered = (seconds: number, handler = '() => ({ id: crypto.randomUUID() })') => ({
+  tsx: `export default function Page({ id }) { return <main>render {id}</main>; }\n`,
+  server: `import { defineHandler } from 'void';
+import { signedIn } from '%/src/signed-in.ts';
+export const revalidate = ${seconds};
+export const loader = defineHandler(${handler});
+void signedIn;
+`,
+});
+
+function page(path: string, seconds = 60, handler?: string): Record<string, string> {
+  const { tsx, server } = rendered(seconds, handler);
+  const up = '../'.repeat(path.split('/').length).slice(0, -1);
+  return { [`pages/${path}.tsx`]: tsx, [`pages/${path}.server.ts`]: server.replace('%', up) };
+}
+
+/** Pages that are stored, behind every kind of middleware. */
+export const storedPagesApp: FileRoutingApp & { cloudflare: Record<string, unknown> } = {
+  files: {
+    'src/signed-in.ts': `import { defineMiddleware } from 'void';
+export const signedIn = defineMiddleware(async (c, next) => {
+  if (!c.req.header('X-Name')) return c.text('sign in', 401);
+  c.header('X-Own', c.req.header('X-Name'));
+  await next();
+});
+`,
+    'middleware/01.name.ts': `import { defineMiddleware } from 'void';
+export const paths = ['/named/**', '/late/**'];
+export default defineMiddleware(async (c, next) => {
+  const name = c.req.header('X-Name') ?? 'nobody';
+  c.header('X-Before', name);
+  await next();
+  c.header('X-After', name);
+});
+`,
+    'middleware/02.cookie.ts': `import { defineMiddleware } from 'void';
+export const paths = ['/cookie/**'];
+export default defineMiddleware(async (c, next) => {
+  if (c.req.header('X-Name')) c.header('Set-Cookie', 'name=' + c.req.header('X-Name'));
+  await next();
+});
+`,
+    'middleware/03.private.ts': `import { defineMiddleware } from 'void';
+export const paths = ['/private/**'];
+export default defineMiddleware(async (c, next) => {
+  c.header('Cache-Control', 'private');
+  await next();
+});
+`,
+    'middleware/04.gate.ts': `export const paths = ['/gate/**'];
+export { signedIn as default } from '../src/signed-in.ts';
+`,
+    'middleware/05.shout.ts': `import { defineMiddleware } from 'void';
+export const paths = ['/shout/**'];
+export default defineMiddleware(async (c, next) => {
+  await next();
+  c.res = new Response((await c.res.text()).replace('render', c.req.header('X-Name') ?? 'none'), c.res);
+});
+`,
+    'middleware/06.language.ts': `import { defineMiddleware } from 'void';
+export const paths = ['/language'];
+export default defineMiddleware((c) => c.rewrite('/in/' + (c.req.header('X-Name') ?? 'en')));
+`,
+    'middleware/07.away.ts': `import { defineMiddleware } from 'void';
+export const paths = ['/away/**', '/broken/**'];
+export default defineMiddleware(async (c, next) => {
+  if (c.req.header('X-Name')) return next();
+  if (c.req.path.startsWith('/away/')) return c.redirect('/plain');
+  throw new Error('no name');
+});
+`,
+    ...page('plain'),
+    ...page('away/[id]'),
+    ...page('broken/[id]'),
+    ...page('named/[id]'),
+    ...page('late/[id]', 1),
+    ...page('cookie/[id]'),
+    ...page('private/[id]'),
+    ...page('gate/[id]'),
+    ...page('shout/[id]'),
+    'pages/in/[id].tsx':
+      'export default function Page({ id, language }) { return <main>render {id} {language}</main>; }\n',
+    'pages/in/[id].server.ts': `import { defineHandler } from 'void';
+export const revalidate = 60;
+export const loader = defineHandler((c) => ({ id: crypto.randomUUID(), language: 'in ' + c.req.param('id') }));
+`,
+    ...page('own/[id]', 60, 'signedIn, () => ({ id: crypto.randomUUID() })'),
+    'routes/stamp/[id].ts': `import { defineHandler } from 'void';
+import { signedIn } from '../../src/signed-in.ts';
+export const GET = defineHandler(signedIn, (c) => c.html('<main>render ' + crypto.randomUUID() + '</main>'));
+`,
+  },
+  routing: {
+    revalidate: { '/stamp/*': 60, '/language': 60 },
+    rewrites: { '/alias': '/named/alias' },
+  },
+  // Only a local Worker needs the binding named. A deploy adds it.
+  cloudflare: { kv_namespaces: [{ binding: 'ISR_CACHE', id: 'a'.repeat(32) }] },
+};
+
+type StoredPageAnswer = Readonly<{
+  status: number;
+  /** Which render of the page this is. */
+  render: string | undefined;
+  body: string;
+  headers: Headers;
+  /** How the store answered. Null without it. */
+  store: string | null;
+}>;
+
+/** The same visitors get the same pages and headers on every target. */
+export function checkStoredPages(findServer: () => FileRoutingServer): void {
+  const get = async (
+    path: string,
+    name?: string,
+    init: { method?: string; headers?: Record<string, string> } = {},
+  ): Promise<StoredPageAnswer> => {
+    const { ask } = findServer();
+    const response = await ask(path, {
+      ...init,
+      redirect: 'manual',
+      headers: { ...(name && { 'X-Name': name }), ...init.headers },
+    });
+    const body = await response.text();
+    return {
+      status: response.status,
+      render: /[\da-f]{8}-[\da-f-]{27}/.exec(body)?.[0],
+      body,
+      headers: response.headers,
+      store: response.headers.get('X-ISR-Cache'),
+    };
+  };
+  /** Asks until the store has the page, and returns the stored answer. */
+  const storedAnswer = async (path: string, name?: string): Promise<StoredPageAnswer> => {
+    await get(path, name);
+    return vi.waitFor(
+      async () => {
+        const answer = await get(path, name);
+        expect(answer.store, path).toBe('HIT');
+        return answer;
+      },
+      { timeout: 5000 },
+    );
+  };
+
+  it('gives each visitor the headers of middleware, and none of another visitor', async () => {
+    const first = await storedAnswer('/named/a', 'ada');
+    expect(first.headers.get('X-Before')).toBe('ada');
+    const second = await get('/named/a', 'bob');
+    expect([second.store, second.render]).toEqual(['HIT', first.render]);
+    expect(second.headers.get('X-Before')).toBe('bob');
+    expect(second.headers.get('X-After')).toBe('bob');
+    const third = await get('/named/a');
+    expect(third.headers.get('X-Before')).toBe('nobody');
+    expect(third.headers.get('Cache-Control')).toBe('public, max-age=0, must-revalidate');
+    for (const name of ['Void-Page-Headers', 'Void-Stored-Page', 'Void-Page-Path']) {
+      expect(third.headers.has(name), name).toBe(false);
+    }
+  });
+
+  it('answers a client navigation from the store, after middleware', async () => {
+    const { body, render } = await storedAnswer('/named/json', 'ada');
+    const build = /"build":"([^"]+)"/.exec(body)?.[1];
+    const data = await get('/named/json', 'bob', {
+      headers: {
+        'X-VoidPages': 'true',
+        'X-VoidPages-Version': '2',
+        ...(build && { 'X-VoidPages-Build': build }),
+      },
+    });
+    expect(data.headers.get('Content-Type')).toContain('application/json');
+    expect([data.store, data.render]).toEqual(['HIT', render]);
+    expect(data.headers.get('X-Before')).toBe('bob');
+  });
+
+  it('keeps a cookie that middleware sets out of the store', async () => {
+    const own = await get('/cookie/a', 'ada');
+    expect(own.headers.get('Set-Cookie')).toContain('name=ada');
+    const stored = await storedAnswer('/cookie/a');
+    expect(stored.headers.has('Set-Cookie')).toBe(false);
+    const other = await get('/cookie/a', 'bob');
+    expect(other.headers.getSetCookie()).toEqual(['name=bob']);
+    expect(other.headers.get('Cache-Control')).toContain('private');
+    expect(other.render).toBe(stored.render);
+  });
+
+  it('stores no page that middleware makes private', async () => {
+    const renders = [await get('/private/a'), await get('/private/a'), await get('/private/a')];
+    expect(new Set(renders.map(({ render }) => render)).size).toBe(3);
+    expect(renders[2].headers.get('Cache-Control')).toBe('private');
+  });
+
+  it.each(['/gate/a', '/own/a', '/stamp/a'])(
+    'asks the check of %s before it sends the stored page',
+    async (path) => {
+      const stored = await storedAnswer(path, 'ada');
+      expect(stored.headers.get('X-Own')).toBe('ada');
+      const refused = await get(path);
+      expect([refused.status, refused.body]).toEqual([401, 'sign in']);
+      const other = await get(path, 'bob');
+      expect([other.status, other.render]).toEqual([200, stored.render]);
+      expect(other.headers.get('X-Own')).toBe('bob');
+    },
+  );
+
+  it('lets middleware redirect or throw instead of sending the stored page', async () => {
+    await storedAnswer('/away/a', 'ada');
+    const away = await get('/away/a');
+    expect(away.status).toBe(302);
+    expect(new URL(away.headers.get('Location') ?? '', 'https://app.test').pathname).toBe('/plain');
+    await storedAnswer('/broken/a', 'ada');
+    const broken = await get('/broken/a');
+    expect([broken.status, broken.render]).toEqual([500, undefined]);
+  });
+
+  it('lets middleware read and replace the page', async () => {
+    for (const name of ['ada', 'bob', 'ada']) {
+      const answer = await get('/shout/a', name);
+      expect(answer.body).toContain(`>${name}`);
+      expect(answer.render).toBeDefined();
+    }
+  });
+
+  it('sends a stored page only for the page that middleware picks', async () => {
+    const english = await storedAnswer('/language');
+    expect(english.body).toContain('in en');
+    const german = await get('/language', 'de');
+    expect(german.body).toContain('in de');
+    expect((await get('/language')).render).toBe(english.render);
+  });
+
+  it('stores a page that a rule rewrites to apart from the page at its own URL', async () => {
+    const alias = await storedAnswer('/alias', 'ada');
+    const own = await storedAnswer('/named/alias', 'ada');
+    expect(own.render).not.toBe(alias.render);
+    expect((await get('/alias', 'bob')).headers.get('X-Before')).toBe('bob');
+  });
+
+  it('refreshes an old page in the background, without the headers of the visitor', async () => {
+    const old = await storedAnswer('/late/a', 'ada');
+    await new Promise((resolve) => {
+      setTimeout(resolve, 1200);
+    });
+    expect((await get('/late/a', 'bob')).headers.get('X-Before')).toBe('bob');
+    await expect
+      .poll(async () => (await get('/late/a', 'cleo')).render, { timeout: 5000 })
+      .not.toBe(old.render);
+    const next = await get('/late/a');
+    expect(next.headers.get('X-Before')).toBe('nobody');
+  });
+
+  it('answers HEAD, Range and a visitor with a cookie as a rendered page', async () => {
+    await storedAnswer('/named/b', 'ada');
+    const head = await get('/named/b', 'bob', { method: 'HEAD' });
+    expect([head.status, head.body, head.headers.get('X-Before')]).toEqual([200, '', 'bob']);
+    const part = await get('/named/b', 'bob', { headers: { Range: 'bytes=0-3' } });
+    expect([part.status, part.store]).toEqual([200, null]);
+    const signedIn = await get('/named/b', 'bob', { headers: { Cookie: 'a=b' } });
+    expect([signedIn.status, signedIn.store]).toEqual([200, null]);
+  });
+
+  it('takes no page from a visitor', async () => {
+    const stored = await storedAnswer('/named/c', 'ada');
+    const headers = {
+      'Void-Stored-Page': JSON.stringify([['content-type', 'text/html']]),
+      'Void-Page-Headers': '1',
+      'Content-Type': 'text/html',
+    };
+    for (const path of ['/__void/stored-page/named/c', '/named/c']) {
+      const { ask } = findServer();
+      const forged = await ask(path, {
+        method: 'POST',
+        headers,
+        redirect: 'manual',
+        body: 'FORGED',
+      });
+      expect(await forged.text(), path).not.toContain('FORGED');
+      expect(forged.status, path).toBeGreaterThanOrEqual(400);
+    }
+    const asked = await get('/named/c', 'bob', { headers });
+    expect(asked.render).toBe(stored.render);
+    expect(asked.headers.has('Void-Page-Headers')).toBe(false);
+  });
+}

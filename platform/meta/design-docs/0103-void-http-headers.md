@@ -122,16 +122,19 @@ follow a redirect and treat it as a failure.
 
 Asserted (`Void-`):
 
-| Today                                                         | After                      | Direction        | Set by → read by                          |
-| ------------------------------------------------------------- | -------------------------- | ---------------- | ----------------------------------------- |
-| `Void-Access-Email`, `-Sub`, `-Name`, `-Project`, `-Audience` | unchanged                  | request          | dispatch → `getAccessIdentity()`          |
-| `X-Void-Original-URL`                                         | `Void-Original-URL`        | request          | dispatch, edge Worker → `c.originalUrl()` |
-| `X-Void-Preview-URL`                                          | `Void-Preview-URL`         | request          | dispatch → API preview entrypoint         |
-| `x-void-auth-session`                                         | `Void-Session`             | request          | Worker → WebSocket Durable Object         |
-| `x-void-sandbox-port`                                         | `Void-Sandbox-Port`        | request          | Worker → Sandbox Durable Object           |
-| `X-Void-No-Match`                                             | `Void-No-Match`            | response         | runtime → dispatch fallback               |
-| `X-Void-Asset-Miss`                                           | `Void-Asset-Miss`          | response         | runtime → dispatch retained assets        |
-| `x-void-shared-cache-policy`                                  | `Void-Shared-Cache-Policy` | response, stored | ISR and dispatch Cache API entries        |
+| Today                                                         | After                      | Direction        | Set by → read by                                                       |
+| ------------------------------------------------------------- | -------------------------- | ---------------- | ---------------------------------------------------------------------- |
+| `Void-Access-Email`, `-Sub`, `-Name`, `-Project`, `-Audience` | unchanged                  | request          | dispatch → `getAccessIdentity()`                                       |
+| `X-Void-Original-URL`                                         | `Void-Original-URL`        | request          | dispatch, edge Worker → `c.originalUrl()`                              |
+| `X-Void-Preview-URL`                                          | `Void-Preview-URL`         | request          | dispatch → API preview entrypoint                                      |
+| `x-void-auth-session`                                         | `Void-Session`             | request          | Worker → WebSocket Durable Object                                      |
+| `x-void-sandbox-port`                                         | `Void-Sandbox-Port`        | request          | Worker → Sandbox Durable Object                                        |
+| `X-Void-No-Match`                                             | `Void-No-Match`            | response         | runtime → dispatch fallback                                            |
+| `X-Void-Asset-Miss`                                           | `Void-Asset-Miss`          | response         | runtime → dispatch retained assets                                     |
+| `Void-Stored-Page`                                            | unchanged                  | both             | dispatch → runtime: a stored page's headers. Runtime → dispatch: taken |
+| `Void-Page-Headers`                                           | unchanged                  | both             | dispatch asks, runtime lists the page's own headers                    |
+| `Void-Page-Path`                                              | unchanged                  | both             | the page that a stored copy is of, after a rewrite in middleware       |
+| `x-void-shared-cache-policy`                                  | `Void-Shared-Cache-Policy` | response, stored | ISR and dispatch Cache API entries                                     |
 
 Credentials (`X-Void-Auth-`). The rule is one header per secret:
 

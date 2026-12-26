@@ -7,6 +7,7 @@ import {
   VoidHeader,
 } from '@void/edge';
 import type { MissingPathPages } from '@void/edge';
+import type { StoredPageStep } from '@void/isr/core';
 import type { ExecutionContext } from 'hono';
 import { getPath } from 'hono/utils/url';
 import type { AppCallEntry, DevAppCallEntry } from '../app-call/entry.ts';
@@ -16,6 +17,7 @@ import type { WaitUntilHost } from '../request-scope.ts';
 import type { AppFiles } from './files.ts';
 import { isVoidInternalPath } from './internal-path.ts';
 import { requestsMissingPage } from './page-resource.ts';
+import { serveForPlatform, serveWithPageCache } from './page-store.ts';
 import { withPrerender } from './prerender-context.ts';
 import {
   enterVoidRuntime,
@@ -182,7 +184,7 @@ export type WorkerFetchOptions = {
       context: ExecutionContext,
     ) => Response | Promise<Response>;
   };
-  files: Pick<AppFiles, 'answers' | 'isBuildFile'>;
+  files: Pick<AppFiles, 'isBuildFile'>;
   assets: ReturnType<typeof createAssetFallback>;
   withRawEnv: (env: RuntimeEnvironment, fn: () => Promise<Response>) => Promise<Response>;
   withRuntimeEnv: (
@@ -228,7 +230,8 @@ export type WorkerFetchOptions = {
       request: Request,
       env: RuntimeEnvironment,
       ctx: ExecutionContext,
-      render: (request: Request) => Promise<Response>,
+      render: () => Promise<Response>,
+      page: StoredPageStep,
     ) => Promise<Response | null>;
   };
 };
@@ -285,6 +288,10 @@ export function createWorkerFetch(
             options.appCalls?.record(appCall);
           }
           const userEnv = options.filterBindings(env);
+          // The entry deletes these unless a platform's router stripped the visitor's own.
+          const fromPlatform =
+            request.headers.has(VoidHeader.StoredPage.name) ||
+            request.headers.has(VoidHeader.PageHeaders.name);
           const render = async (req: Request): Promise<Response> =>
             options.assets(req, env, await options.app.fetch(req, userEnv, ctx), (page) =>
               options.app.fetch(page, userEnv, ctx),
@@ -318,12 +325,13 @@ export function createWorkerFetch(
           if (discovery) {
             return prerenderPathsResponse(() => options.collectPrerenderPaths(request, env, ctx));
           }
+          if (fromPlatform) {
+            return serveForPlatform(request, render);
+          }
           if (isVoidInternalPath(getPath(request))) {
             return options.internalRoute(request, url.pathname, userEnv, ctx);
           }
-          // After the Void endpoints that tools and the platform call above, and
-          // before ISR, so a cached page is never served over HTTP. The
-          // build-time prerender runner fetches localhost, which is never redirected.
+          // After the Void endpoints that tools and the platform call above. The build-time prerender runner fetches localhost, which is never redirected.
           // Only pages link to the build's files, and those already moved to HTTPS.
           if (options.alwaysUseHttps && !options.files.isBuildFile(url.pathname)) {
             const redirect = redirectToHttps(request);
@@ -331,19 +339,12 @@ export function createWorkerFetch(
               return redirect;
             }
           }
-          if (
-            options.isr &&
-            env.ISR_CACHE &&
-            // Files have their own cache policy, so a page's never stores one.
-            !options.files.answers(request) &&
-            !isWebSocketUpgrade(request)
-          ) {
-            const cached = await options.isr.handle(request, env, ctx, render);
-            if (cached) {
-              return cached;
-            }
-          }
-          return render(request);
+          const { isr } = options;
+          return isr && env.ISR_CACHE && !isWebSocketUpgrade(request)
+            ? serveWithPageCache(request, render, (asked, page, renderPage) =>
+                isr.handle(asked, env, ctx, renderPage, page),
+              )
+            : render(request);
         },
         ctx,
       ),

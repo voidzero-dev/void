@@ -9,6 +9,7 @@ import {
   protectPageActionResultCache,
   resolveHeaderRules,
   substituteParams,
+  VoidHeader,
 } from '@void/edge';
 import type { Context, ErrorHandler, Hono, MiddlewareHandler, Next, NotFoundHandler } from 'hono';
 import type { TypedResponse } from 'hono';
@@ -33,6 +34,7 @@ import {
   requestSessionCookies,
   withSessionCookie,
 } from '../auth/response.ts';
+import { runStorableHandler } from '../handler/composition.ts';
 import { VoidAssetRewriteError } from '../handler/index.ts';
 import type { CloudContext } from '../handler/index.ts';
 import { convertReturnValue } from '../handler/response.ts';
@@ -67,6 +69,7 @@ import type { AppCallEntry, DevAppCallEntry } from '../app-call/entry.ts';
 import { isRoutingRuleExempt } from './rule-exemption.ts';
 export { createErrorRenderer } from './errors.ts';
 import { sendRoutedFile, takeRoutedFile } from './files.ts';
+import { keepPageStore } from './page-store.ts';
 export { createAppFiles, createFileServer } from './files.ts';
 
 /**
@@ -461,6 +464,7 @@ export function createRoutingRuntime(
         }
         const request = new Request(rewriteUrl.toString(), c.req.raw);
         rememberOriginal(request, c);
+        keepPageStore(c.req.raw, request, originalUrls.get(request));
         keepActionQuery(c.req.raw, request, search);
         if (destination === rule.destination) {
           namedByRule.add(request);
@@ -529,6 +533,7 @@ export function createRoutingRuntime(
       }
       const request = new Request(url.toString(), c.req.raw);
       rememberOriginal(request, c);
+      keepPageStore(c.req.raw, request);
       keepActionQuery(c.req.raw, request, search);
       return dispatch(request, c, `c.rewrite -> ${path} (middleware)`);
     };
@@ -550,6 +555,10 @@ export function createRoutingRuntime(
     dropReplacedFileHeaders(c);
     c.res = pagesRedirectResponse(c.req.raw, c.res);
     protectPageActionResultCache(c.res.headers);
+    if (c.res.headers.has(VoidHeader.IsrCache.name) && c.res.headers.has('Set-Cookie')) {
+      // Middleware gave this visitor a cookie, beside a page that anyone may have.
+      c.res.headers.set('Cache-Control', 'private, max-age=0, must-revalidate');
+    }
     if (c.res.status === 404) {
       const origin = originOf(c, c.res);
       const isMissingFile = origin === 'missing-file' || origin === 'rewritten-missing-file';
@@ -910,7 +919,9 @@ export function createHttpRouteHandler(
     if (sendFile) {
       return sendRoutedFile(c, handler, sendFile);
     }
-    const response = convertReturnValue(await handler(c as CloudContext));
+    const response = await runStorableHandler(c as CloudContext, handler, async () =>
+      convertReturnValue(await handler(c as CloudContext)),
+    );
     return markRouteResponse(c, response, inherited);
   });
 }

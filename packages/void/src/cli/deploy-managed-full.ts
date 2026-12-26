@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'pathslash';
-import { findBuildFolder } from '../app-files.ts';
+import { findBuildFolder, listPageMiddleware } from '../app-files.ts';
 import { analyzeApplicationSync } from '../application-analysis.ts';
 import { analyzeApplication } from '../application-routing.ts';
 import {
@@ -452,6 +452,7 @@ export async function runFullDeploy(
       ssr: isSsr || hasRoutes || hasMiddleware || hasWebSockets || authEnabled,
       framework: isFrameworkMode ? detected.name : undefined,
       revalidate,
+      pageMiddleware: isFrameworkMode ? undefined : listPageMiddleware(routeScan),
       vars: voidConfig.worker?.vars,
       queues,
       prerender: uniquePrerenderPaths,

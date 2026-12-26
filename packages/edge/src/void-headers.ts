@@ -27,6 +27,9 @@ export type VoidHeaderLevel = 'asserted' | 'credential' | 'protocol' | 'standard
 
 export type VoidHeaderDirection = 'request' | 'response' | 'both';
 
+/** Where dispatch hands an app the stored copy of the page at the path that follows. */
+export const STORED_PAGE_PATH = '/__void/stored-page';
+
 /** The Void component that checks a credential. */
 export type VoidHeaderReader = 'runtime' | 'dev-server' | 'dispatch' | 'proxy' | 'api';
 
@@ -209,6 +212,21 @@ export const VoidHeader = {
     direction: 'response',
     public: false,
   },
+  /**
+   * The path of the page in a stored copy, when middleware rewrote the request to another one. Only
+   * that page may be sent from the copy.
+   */
+  PagePath: { name: 'Void-Page-Path', level: 'asserted', direction: 'both', public: false },
+  /**
+   * Dispatch hands the app its stored copy of a page as the body of a request, with the copy's headers
+   * here. The app says with `1` that it understood.
+   */
+  StoredPage: { name: 'Void-Stored-Page', level: 'asserted', direction: 'both', public: false },
+  /**
+   * Dispatch asks with `1` which headers are the page's own, before middleware added any. The app
+   * answers with a list of them when the page can be stored.
+   */
+  PageHeaders: { name: 'Void-Page-Headers', level: 'asserted', direction: 'both', public: false },
   /** Admission stamp on shared Cache API entries. */
   SharedCachePolicy: {
     name: 'x-void-shared-cache-policy',

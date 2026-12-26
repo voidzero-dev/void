@@ -1,5 +1,5 @@
-import { Hono } from 'hono';
-import type { Context, MiddlewareHandler } from 'hono';
+import { Context, Hono } from 'hono';
+import type { MiddlewareHandler } from 'hono';
 import { etag } from 'hono/etag';
 import { HTTPException } from 'hono/http-exception';
 import { matchedRoutes } from 'hono/route';
@@ -31,6 +31,7 @@ import type {
   RoutingRule,
   RoutingRuntime,
 } from '../../src/runtime/routing/index.ts';
+import { answerFromPageStore } from '../../src/runtime/routing/page-store.ts';
 import {
   createAssetNotFound,
   createPageGetHandler,
@@ -936,6 +937,12 @@ describe('Void header boundary', () => {
   });
 });
 
+/** An app whose page asks for its stored copy at its last step. */
+const storableApp = {
+  fetch: async (request: Request) =>
+    answerFromPageStore(new Context(request), async () => new Response('rendered')),
+};
+
 describe('typed Worker fetch execution', () => {
   it('proves the actual named metadata version and never echoes requested override or private metadata', async () => {
     const fetch = worker({ versionMetadataBinding: '__VOID_VERSION_METADATA' });
@@ -1168,6 +1175,7 @@ describe('typed Worker fetch execution', () => {
     const handle = vi.fn(async () => new Response('cache'));
     const env: RuntimeEnvironment = { ISR_CACHE: {}, PUBLIC: 'yes' };
     const fetch = worker({
+      app: storableApp,
       isr: { deploymentId: () => 'deploy-one', handle },
     });
     expect(await (await fetch(new Request('https://one.test/app'), env, context)).text()).toBe(
@@ -2662,6 +2670,7 @@ describe('native HTTPS policy', () => {
     const handle = vi.fn(async () => new Response('cache'));
     const fetch = worker({
       alwaysUseHttps,
+      app: storableApp,
       isr: { deploymentId: () => 'd', handle },
     });
     const response = await fetch(new Request(url), { ISR_CACHE: {} }, context);

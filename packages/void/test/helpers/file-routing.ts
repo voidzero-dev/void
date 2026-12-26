@@ -477,6 +477,8 @@ export type FileRoutingApp = {
   /** `routing` of `void.config.ts`. Not its type, which the platform's tests can't load. */
   routing: Record<string, unknown>;
   output?: 'static';
+  /** `cloudflare` of `void.config.ts`. */
+  cloudflare?: Record<string, unknown>;
   /** The client output of an app without pages, which a Node.js build leaves to the app. */
   nodeClient?: Record<string, string>;
 };
@@ -723,7 +725,7 @@ export async function writeFileRoutingApp(
   }
   const files = {
     ...app.files,
-    'void.config.ts': `export default ${JSON.stringify({ target, routing: app.routing, output: app.output })};\n`,
+    'void.config.ts': `export default ${JSON.stringify({ target, routing: app.routing, output: app.output, cloudflare: app.cloudflare })};\n`,
   };
   for (const [file, content] of Object.entries(files)) {
     await mkdir(dirname(join(fixture.root, file)), { recursive: true });

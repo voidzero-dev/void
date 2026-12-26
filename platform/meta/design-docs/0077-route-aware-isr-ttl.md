@@ -47,6 +47,34 @@ response cache opt-outs and the shared page-cache policy also constrain reads
 and writes. Do not repair only the write path: an earlier cached response can
 be served before the application runs.
 
+## Middleware runs before a stored page
+
+A stored page saves rendering it and nothing else, so middleware for its path runs first, on every
+target. The copy takes the place of the page's last step: after `middleware/`, and after the
+middleware that `defineHandler()` or a `_middleware` file gives the page or route.
+
+- **Native Cloudflare.** The Worker asks its own store at that step, in
+  [`page-store.ts`](../../../packages/void/src/runtime/routing/page-store.ts).
+- **A platform.** Dispatch has the store. Where `pageMiddleware` in the manifest covers the path, it
+  sends the copy to the app as the body of a `POST` below `/__void/stored-page`, with the visitor's
+  headers and the copy's in `Void-Stored-Page`. The app runs the visitor's request and answers from
+  the copy. Any other path is answered without the app.
+
+The app takes a copy only with that header, which dispatch strips from every visitor and the runtime
+deletes unless a dispatch that strips it is in front (record 0103). The path alone means nothing.
+
+What is stored is the page before middleware added anything. The app lists the page's own headers in
+`Void-Page-Headers` when dispatch or the prewarm asks. It lists none when middleware replaced the body,
+and then nothing is stored. The answer as sent decides whether the page may be stored: a cookie,
+`Cache-Control: private` or `Vary` from middleware says that it was made for one visitor.
+
+A rewrite in middleware can pick another page for the same URL. The copy says which page it is of in
+`Void-Page-Path`, and is sent only when middleware picks that page again.
+
+An app whose manifest has no `pageMiddleware` was built before this. Dispatch then answers with the
+stored page itself and stores the whole answer, as it did. A stale routing record can also name an app
+that doesn't know the request. It answers without `Void-Stored-Page`, and dispatch renders the page.
+
 ## Compatibility and verification
 
 The ordered page table is an additive manifest field. Keep the flat map for

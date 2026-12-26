@@ -2,6 +2,7 @@ import { readdirSync, statSync } from 'node:fs';
 import {
   answeredPath,
   decodeFilePath,
+  EVERY_PATH,
   findDeployFile,
   FINGERPRINTED_CACHE_CONTROL,
   matchSegmentPattern,
@@ -9,6 +10,7 @@ import {
 } from '@void/edge';
 import type { AssetConfig, HeaderRule } from '@void/edge';
 import { join } from 'pathslash';
+import type { ScanResult } from './router/scan.ts';
 import type { AppFileList } from './runtime/routing/files.ts';
 import type { OwnMiddleware } from './shared/handler-middleware.ts';
 import { parseRouteSegment } from './shared/route-segment.ts';
@@ -227,4 +229,31 @@ export function findUncheckedFiles(
     const names = others.length > 0 ? `${first} and ${others.length} more are` : `${first} is`;
     return `${names} sent before the handler of ${owner} runs, and the build can't tell what that handler checks. Pass a check to \`defineHandler(check, handler)\`, or put it in \`middleware/\`. Then it runs for the file too.`;
   });
+}
+
+/**
+ * The paths of each middleware that runs before a stored page: the files in `middleware/`, and the
+ * pages and routes whose own middleware does, or may, where the build can't tell. A platform's router
+ * has a page's copy, and lets the app decide about it on these paths.
+ */
+export function listPageMiddleware({
+  middleware,
+  pages,
+  routes,
+  directoryMiddleware,
+}: Pick<ScanResult, 'middleware' | 'pages' | 'routes' | 'directoryMiddleware'>): Array<
+  Array<string>
+> {
+  const guarded = [
+    ...routes.filter(
+      ({ filePath, ownMiddleware }) =>
+        ownMiddleware !== undefined || (directoryMiddleware?.chains[filePath]?.length ?? 0) > 0,
+    ),
+    ...pages.pages.filter(({ ownMiddleware }) => ownMiddleware !== undefined),
+  ].map(({ pattern }) => pattern);
+  return [
+    ...middleware.map(({ paths = EVERY_PATH }) => [...paths]),
+    // A page with `trailingSlash` answers at the URL with the slash.
+    ...(guarded.length > 0 ? [guarded.flatMap((pattern) => [pattern, `${pattern}/`])] : []),
+  ];
 }

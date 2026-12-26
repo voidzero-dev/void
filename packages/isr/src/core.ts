@@ -1,4 +1,9 @@
-import { hasAccessIdentityHeaders, matchLiteralPattern, matchSegmentPattern } from '@void/edge';
+import {
+  hasAccessIdentityHeaders,
+  matchLiteralPattern,
+  matchSegmentPattern,
+  VoidHeader,
+} from '@void/edge';
 
 /**
  * Bump when a cached response accepted by an older writer can no longer be
@@ -72,6 +77,22 @@ export type IsrCacheEntry = Readonly<{
   headers: Record<string, string>;
   createdAt: number;
   ttl: number;
+}>;
+
+/**
+ * For an app that asks for the stored page only once its middleware let the request through. The
+ * page is stored as it left its handler, so nothing that middleware added for one visitor is in it.
+ * Whether it may be stored depends on the answer that was sent: middleware can say that it's private.
+ */
+export type StoredPageStep = Readonly<{
+  /** The path of the page that answers. Middleware can have rewritten the request to it. */
+  path: string;
+  /** The visitor's URL, when a routing rule rewrote it. */
+  originalUrl: URL | null;
+  /** The answer that was sent, or null when there was none. */
+  sent: Promise<Response | null>;
+  /** Renders the page again through the whole app. */
+  refresh: (request: Request) => Promise<{ page: Response | undefined; sent: Response }>;
 }>;
 
 const PAGE_DATA_SCRIPT_RE =
@@ -384,6 +405,34 @@ export function hasSharedCacheOptOut(response: Response): boolean {
     const directive = part.split('=', 1)[0]?.trim().toLowerCase();
     return directive === 'private' || directive === 'no-store' || directive === 'no-cache';
   });
+}
+
+/** Headers that the app or a platform's router sent as a list, in a header of its own. */
+export function readHeaderList(value: string): Headers {
+  const headers = new Headers();
+  const list: unknown = JSON.parse(value);
+  for (const pair of Array.isArray(list) ? list : []) {
+    if (Array.isArray(pair) && typeof pair[0] === 'string' && typeof pair[1] === 'string') {
+      headers.append(pair[0], pair[1]);
+    }
+  }
+  return headers;
+}
+
+/**
+ * What a platform may store of an app's answer: the page as it left its handler, without the headers
+ * that middleware added for one visitor. Null when the app says that there is none, such as after
+ * middleware replaced the page. An app that doesn't `takesStoredPages` never says, and its whole
+ * answer is stored.
+ */
+export function pageToStore(answer: Response, takesStoredPages: boolean): Response | null {
+  if (!takesStoredPages) {
+    return answer;
+  }
+  const own = answer.headers.get(VoidHeader.PageHeaders.name);
+  return own === null
+    ? null
+    : new Response(answer.clone().body, { status: answer.status, headers: readHeaderList(own) });
 }
 
 /** Return whether a complete render may be persisted in the shared ISR cache. */

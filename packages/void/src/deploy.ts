@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { createDeployArtifact } from '@void/deploy-core';
 import type { DeployArtifact, DeployManifest } from '@void/deploy-core';
 import { resolve, join } from 'pathslash';
+import { listPageMiddleware } from './app-files.ts';
 import { analyzeApplication } from './application-routing.ts';
 import { resolveAssetConfig, hasApiRoutes, hasDocumentRoutes } from './asset-routing.ts';
 import { resolveDistDir, resolveWorkerDirName } from './cli/build-output-dir.ts';
@@ -239,6 +240,7 @@ export async function prepareDeployArtifact(
         websockets.length > 0 ||
         authEnabled,
       revalidate: collectRevalidate(config, pages ? scan.pages : null),
+      pageMiddleware: listPageMiddleware(scan),
       assetConfig:
         readBuiltAssetConfig(workerDir) ??
         resolveAssetConfig({
