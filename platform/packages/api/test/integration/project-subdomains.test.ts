@@ -537,6 +537,33 @@ describe('the names of a public project with routing.subdomains', () => {
   });
 });
 
+/** Leave behind what a deploy does whose process dies after it switched the route. */
+async function dieInCutover(fixture: Fixture, subdomains: boolean): Promise<string> {
+  const abandoned = await createTestDeployment(env.db, fixture.project.id, 'pending');
+  await env.db
+    .update(deployments)
+    .set({
+      status: 'cutover',
+      updated_at: '2020-01-01T00:00:00.000Z',
+      manifest: JSON.stringify(fixture.deployBody(subdomains).manifest),
+    })
+    .where(eq(deployments.id, abandoned.id));
+  await env.ROUTING.put(
+    `cutover-intent:${abandoned.id}`,
+    JSON.stringify({ projectId: fixture.project.id, ownerId: 'dead-owner', buildId: null }),
+  );
+  await env.ROUTING.put(
+    'previews',
+    JSON.stringify({
+      projectId: fixture.project.id,
+      staticDeploymentId: abandoned.id,
+      version: abandoned.id,
+      ...(subdomains ? { subdomains: true } : {}),
+    }),
+  );
+  return abandoned.id;
+}
+
 describe('a change that breaks halfway', () => {
   const changes: ReadonlyArray<{
     name: string;
@@ -614,29 +641,7 @@ describe('a change that breaks halfway', () => {
     async (abandonedHasNames) => {
       const fixture = await platform();
       const committed = await fixture.deploy(!abandonedHasNames);
-      // The process died after it switched the route, with Access open for whichever side needs it.
-      const abandoned = await createTestDeployment(env.db, fixture.project.id, 'pending');
-      await env.db
-        .update(deployments)
-        .set({
-          status: 'cutover',
-          updated_at: '2020-01-01T00:00:00.000Z',
-          manifest: JSON.stringify(fixture.deployBody(abandonedHasNames).manifest),
-        })
-        .where(eq(deployments.id, abandoned.id));
-      await env.ROUTING.put(
-        `cutover-intent:${abandoned.id}`,
-        JSON.stringify({ projectId: fixture.project.id, ownerId: 'dead-owner', buildId: null }),
-      );
-      await env.ROUTING.put(
-        'previews',
-        JSON.stringify({
-          projectId: fixture.project.id,
-          staticDeploymentId: abandoned.id,
-          version: abandoned.id,
-          ...(abandonedHasNames ? { subdomains: true } : {}),
-        }),
-      );
+      const abandoned = await dieInCutover(fixture, abandonedHasNames);
       // A reconcile meanwhile follows the deployment in cutover, so Access matches the dead one.
       await reconcileProjectZeroTrust(fixture.bindings, env.db, fixture.project.id);
       expect(await fixture.names()).toMatchObject({
@@ -644,7 +649,7 @@ describe('a change that breaks halfway', () => {
         route: abandonedHasNames,
       });
 
-      await settleDeploymentForSandboxDrain(fixture.bindings, env.db, abandoned.id);
+      await settleDeploymentForSandboxDrain(fixture.bindings, env.db, abandoned);
 
       expect((await fixture.live())?.id).toBe(committed);
       await expectSettled(fixture, !abandonedHasNames);
@@ -1002,10 +1007,111 @@ describe('the names of a protected project', () => {
     expect(await fixture.protection()).toEqual(PROTECTED);
   });
 
-  it('leave room for 99 custom domains', async () => {
-    const fixture = await protectedPlatform();
-    await env.db.insert(domains).values(
-      Array.from({ length: 100 }, (_, index) => ({
+  /** Fail the next deploy after its route switch, and run `meanwhile` just before that. */
+  function failCutover(meanwhile: () => Promise<unknown>): void {
+    const put = env.ROUTING.put.bind(env.ROUTING);
+    let failed = false;
+    vi.spyOn(env.ROUTING, 'put').mockImplementation(async (key, value, putOptions) => {
+      if (key.startsWith('cutover-ready:') && !failed) {
+        failed = true;
+        await meanwhile();
+        throw new Error('injected failure before the commit');
+      }
+      await put(key, value, putOptions);
+    });
+  }
+
+  it.each(['a reconcile', 'protecting the project'])(
+    'come back with the live deployment when %s runs during a deploy without them that fails',
+    async (change) => {
+      const fixture = await platform();
+      const withNames = await fixture.deploy(true);
+      if (change === 'a reconcile') {
+        await fixture.protect(true);
+      }
+      failCutover(() =>
+        change === 'a reconcile'
+          ? reconcileProjectZeroTrust(fixture.bindings, env.db, fixture.project.id)
+          : fixture.protect(true),
+      );
+
+      await expect(fixture.deploy(false)).rejects.toThrow('injected failure before the commit');
+
+      expect((await fixture.live())?.id).toBe(withNames);
+      expect(await fixture.protection()).toEqual(PROTECTED);
+      // The project isn't stuck: the next deploy goes through.
+      await fixture.deploy(false);
+      expect(await fixture.protection()).toEqual(CLOSED);
+    },
+  );
+
+  it.each([true, false])(
+    'follow the live deployment after a deploy that died in cutover (it had the names: %s)',
+    async (abandonedHasNames) => {
+      const fixture = await platform();
+      const committed = await fixture.deploy(!abandonedHasNames);
+      await fixture.protect(true);
+      const abandoned = await dieInCutover(fixture, abandonedHasNames);
+      await reconcileProjectZeroTrust(fixture.bindings, env.db, fixture.project.id);
+
+      await expect(
+        settleDeploymentForSandboxDrain(fixture.bindings, env.db, abandoned),
+      ).resolves.toEqual({ state: 'terminal' });
+
+      expect((await fixture.live())?.id).toBe(committed);
+      // What the dead deploy left at Access goes with the hourly repair.
+      await reconcilePendingProjectZeroTrust(fixture.bindings, env.db);
+      expect(await fixture.protection()).toEqual(abandonedHasNames ? CLOSED : PROTECTED);
+    },
+  );
+
+  it('keep their application while a rollback to them is running', async () => {
+    const fixture = await platform();
+    const withNames = await fixture.deploy(true);
+    await fixture.protect(true);
+    await fixture.deploy(false);
+    const lease = await createTestDeployment(
+      env.db,
+      fixture.project.id,
+      'pending',
+      'rollback-lease',
+    );
+    await env.db
+      .update(deployments)
+      .set({
+        manifest: JSON.stringify({
+          version: 1,
+          targetDeploymentId: withNames,
+          state: 'running',
+          ownerId: 'owner',
+        }),
+      })
+      .where(eq(deployments.id, lease.id));
+
+    await reconcileProjectZeroTrust(fixture.bindings, env.db, fixture.project.id);
+
+    expect(fixture.atAccess(NAMES)).toBe('sign-in');
+  });
+
+  it('say which limit a rollback to them would exceed', async () => {
+    const fixture = await platform();
+    const withNames = await fixture.deploy(true);
+    await fixture.deploy(false);
+    await fixture.protect(true);
+    await addDomains(fixture, 100);
+
+    const response = await fixture.send('/rollback', { deploymentId: withNames });
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({
+      error: 'subdomains_unavailable',
+      message: expect.stringContaining('Remove one first'),
+    });
+  });
+
+  const addDomains = (fixture: Fixture, count: number) =>
+    env.db.insert(domains).values(
+      Array.from({ length: count }, (_, index) => ({
         id: `dom_${index}`,
         project_id: fixture.project.id,
         hostname: `www${index}.example.com`,
@@ -1013,6 +1119,10 @@ describe('the names of a protected project', () => {
         status: 'pending' as const,
       })),
     );
+
+  it('leave room for 99 custom domains', async () => {
+    const fixture = await protectedPlatform();
+    await addDomains(fixture, 100);
 
     const response = await fixture.send('/deploy/subdomains');
 

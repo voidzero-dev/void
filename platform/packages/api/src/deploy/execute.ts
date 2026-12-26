@@ -85,6 +85,7 @@ import {
 import { blobWorkerModule } from '../worker-upload.ts';
 import type { WorkerModule } from '../worker-upload.ts';
 import { zeroTrustNotReadyMessage } from '../zero-trust/errors.ts';
+import { markUnusedProjectSubdomains } from '../zero-trust/project.ts';
 import { resolveProjectZeroTrustRouting } from '../zero-trust/routing.ts';
 import {
   PROJECT_DELETING_ERROR_MESSAGE,
@@ -1101,6 +1102,7 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
           await requestRotationIfReplacingUntrustedCode(tx, projectId, protectedDeployment.id);
           await setActiveDeployment(tx, projectId, protectedDeployment.id);
           await markDeploymentRetained(tx, protectedDeployment.id, true);
+          await markUnusedProjectSubdomains(tx, projectId, cutoverManifest);
           // New code went live inside this admission: it is scanned (spec §6.1, edge #41).
           recoveredSecurityScan = await enqueueSecurityScanInTx(tx, context.env, {
             projectId,

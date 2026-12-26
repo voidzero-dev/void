@@ -90,6 +90,7 @@ import { userActor } from '../project-audit.ts';
 import { MAX_SLUG_LENGTH, heldProjectNameMessage, projectNameError } from '../project-names.ts';
 import { encryptProjectSecret, decryptProjectSecret } from '../project-secrets.ts';
 import { ProjectRequiresNormalizationError, requireNormalizedProject } from '../project-state.ts';
+import { subdomainsDomainLimitMessage } from '../project-subdomains.ts';
 import { projectWithUrl } from '../project-url.ts';
 import {
   CloudflareApiError,
@@ -145,7 +146,8 @@ import { lockZeroTrustConfiguration } from '../zero-trust/lock.ts';
 import {
   checkpointProjectSubdomains,
   initializeNewProjectZeroTrust,
-  releaseProjectSubdomains,
+  markUnusedProjectSubdomains,
+  repairProjectSubdomains,
   switchProjectProtection,
 } from '../zero-trust/project.ts';
 import {
@@ -892,6 +894,11 @@ const app = new Hono<ApiEnv>()
       if (manifest.sandbox && (!isManagedSandbox(manifest) || preCheck.admission_protocol < 3)) {
         return sandboxRedeployRequired(context);
       }
+      const domainLimitMessage =
+        manifest.subdomains && (await subdomainsDomainLimitMessage(context.get('db'), project));
+      if (domainLimitMessage) {
+        return apiError(context, 409, 'subdomains_unavailable', domainLimitMessage);
+      }
     }
 
     // A committed rollback lease blocks deploys and other rollbacks while
@@ -1331,6 +1338,7 @@ const app = new Hono<ApiEnv>()
           await requestRotationIfReplacingUntrustedCode(tx, projectId, target.id);
           outgoingDeploymentId = lockedProject.active_deployment_id;
           await setActiveDeployment(tx, projectId, target.id);
+          await markUnusedProjectSubdomains(tx, projectId, manifest);
           // An open public request follows the live deployment (spec §5.5, edge #73).
           await retargetOpenPublicRequest(tx, projectId, target.id);
 
@@ -1907,8 +1915,7 @@ const app = new Hono<ApiEnv>()
     if (leaseReleaseError) {
       throw leaseReleaseError;
     }
-    // After a success and a failure: either can leave names no route has any more.
-    await releaseProjectSubdomains(context.env, context.get('db'), projectId);
+    await repairProjectSubdomains(context.env, context.get('db'), projectId);
     if (rollbackErrorResponse) {
       return rollbackErrorResponse;
     }

@@ -52,7 +52,11 @@ import { deployments, projects } from '../schema.ts';
 import { enqueueSecurityScanInTx } from '../security/enqueue.ts';
 import type { SecurityScanEnqueued } from '../security/enqueue.ts';
 import type { DeployManifest, Deployment, Project } from '../types.ts';
-import { openProjectSubdomains, switchProjectProtection } from '../zero-trust/project.ts';
+import {
+  markUnusedProjectSubdomains,
+  openProjectSubdomains,
+  switchProjectProtection,
+} from '../zero-trust/project.ts';
 import {
   PROJECT_DELETING_ERROR_MESSAGE,
   SUPERSEDED_BUILD_ERROR_MESSAGE,
@@ -90,6 +94,7 @@ export async function commitCutoverLive(
     cutoverOwnerId: string;
     deployBuild: string | undefined;
     projectType: Project['type'];
+    manifest: DeployManifest;
     env: Pick<ApiEnv['Bindings'], 'PLATFORM_CAPABILITIES' | 'STATIC_ASSETS_R2'>;
   }>,
 ): Promise<SecurityScanEnqueued | null> {
@@ -128,6 +133,7 @@ export async function commitCutoverLive(
     await requestRotationIfReplacingUntrustedCode(tx, projectId, deploymentId);
     await setActiveDeployment(tx, projectId, deploymentId);
     await markDeploymentRetained(tx, deploymentId, true);
+    await markUnusedProjectSubdomains(tx, projectId, input.manifest);
     const scan = await enqueueSecurityScanInTx(tx, input.env, {
       projectId,
       deploymentId,
@@ -514,6 +520,7 @@ export async function clearProjectExternalState(
   await reconcileManagedResources(env, db, project.id, null, null, undefined, undefined, {
     verifyHosts,
   });
+  await markUnusedProjectSubdomains(db, project.id, null);
   const afterRouting = await openProjectSubdomains(env, db, project.id, null);
   await env.ROUTING.delete(projectRouteKey(project));
   await reconcileProjectDomainRoutes(env, domains, null);

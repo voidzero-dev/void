@@ -44,7 +44,7 @@ import { collectWorkerModules } from '../worker-modules.ts';
 import { pinnedWorkflowDeployments } from '../workflow-retention.ts';
 import {
   checkpointProjectSubdomains,
-  releaseProjectSubdomains,
+  repairProjectSubdomains,
   switchProjectProtection,
 } from '../zero-trust/project.ts';
 import { assertDeploymentCanProceed } from './guards.ts';
@@ -259,6 +259,7 @@ export async function publishStaticDeployment(input: {
     cutoverOwnerId,
     deployBuild,
     projectType: type,
+    manifest,
     env: context.env,
   });
   input.cutoverCommitted = true;
@@ -360,7 +361,7 @@ export async function publishStaticDeployment(input: {
     workers: 0,
   });
   await finishSecurityScanEnqueue(context.env, context.get('db'), securityScan);
-  await releaseProjectSubdomains(context.env, context.get('db'), projectId);
+  await repairProjectSubdomains(context.env, context.get('db'), projectId);
   await recheckPublicRequestBestEffort(context.env, context.get('db'), project.id, 'a deploy');
   await finishOrphanSweep();
 }

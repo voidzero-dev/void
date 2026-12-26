@@ -5,7 +5,7 @@ import {
 } from '@void/platform';
 import { and, eq, isNotNull, or, sql } from 'drizzle-orm';
 import type { Db, DbOrTx } from '../db.ts';
-import { getDomainsByProjectId, routedDeploymentManifest } from '../db.ts';
+import { getDomainsByProjectId, mayServeSubdomains, routedDeploymentManifest } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { decryptPlatformCredential } from '../project-secrets.ts';
 import { projectZeroTrust } from '../schema.ts';
@@ -263,9 +263,15 @@ export async function projectDestinations(
   const application = readPlatformApplication(
     await resolveZeroTrustApplicationEnvironment(env, db),
   );
-  const next =
-    options.next === undefined ? await routedDeploymentManifest(db, project) : options.next;
-  const wildcard = next?.subdomains ? platformProjectSubdomains(project, application) : null;
+  // A public exception opens the names, so it follows the route exactly. A protected application
+  // only asks for a sign-in, and deleting it would lose the audience a failed switch restores.
+  const listsSubdomains =
+    options.next !== undefined
+      ? options.next?.subdomains
+      : protectedProject
+        ? await mayServeSubdomains(db, project)
+        : (await routedDeploymentManifest(db, project))?.subdomains;
+  const wildcard = listsSubdomains ? platformProjectSubdomains(project, application) : null;
   const subdomains = wildcard ? [wildcard] : [];
   const platform = [...new Set(platformProjectHostnames(project, application))];
   assertOutsidePlatformHostnames(env, [...platform, ...subdomains]);

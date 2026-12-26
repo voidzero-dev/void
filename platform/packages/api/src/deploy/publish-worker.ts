@@ -69,7 +69,7 @@ import type { WorkerModule } from '../worker-upload.ts';
 import { pinnedWorkflowDeployments } from '../workflow-retention.ts';
 import {
   checkpointProjectSubdomains,
-  releaseProjectSubdomains,
+  repairProjectSubdomains,
   switchProjectProtection,
 } from '../zero-trust/project.ts';
 import { clearIsrCache, serializePrerenderHeaders, packIsrValue } from './cache.ts';
@@ -604,6 +604,7 @@ export async function publishWorkerDeployment(input: {
     cutoverOwnerId,
     deployBuild,
     projectType: manifest.type ?? (manifest.framework ? 'framework' : 'void'),
+    manifest,
     env: context.env,
   });
   input.cutoverCommitted = true;
@@ -792,7 +793,7 @@ export async function publishWorkerDeployment(input: {
     workerFiles,
     originalSources,
   );
-  await releaseProjectSubdomains(context.env, context.get('db'), projectId);
+  await repairProjectSubdomains(context.env, context.get('db'), projectId);
   await recheckPublicRequestBestEffort(context.env, context.get('db'), project.id, 'a deploy');
   await finishOrphanSweep();
 }

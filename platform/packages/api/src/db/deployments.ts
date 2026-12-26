@@ -466,6 +466,29 @@ export async function routedDeploymentManifest(
 }
 
 /**
+ * Whether a route of the project may serve `routing.subdomains`, now or once a running switch ends:
+ * the committed deployment, one in cutover or being undone, or the target of a rollback.
+ */
+export async function mayServeSubdomains(
+  db: Db,
+  project: Pick<Project, 'id' | 'active_deployment_id'>,
+): Promise<boolean> {
+  const committed = project.active_deployment_id
+    ? await getDeployment(db, project.active_deployment_id)
+    : await getLatestLiveDeployment(db, project.id);
+  let switching = await getActiveDeployment(db, project.id);
+  if (switching?.source === 'rollback-lease' && switching.manifest) {
+    const { targetDeploymentId } = JSON.parse(switching.manifest) as { targetDeploymentId: string };
+    switching = await getDeployment(db, targetDeploymentId);
+  }
+  return [committed, switching].some(
+    (deployment) =>
+      !!deployment?.manifest &&
+      (JSON.parse(deployment.manifest) as DeployManifest).subdomains === true,
+  );
+}
+
+/**
  * Whether a deployment that `routing.subdomains` applied to can have left its names at Access
  * behind: a retained one was live, and an unfinished or the newest one may have failed in cutover.
  * It stays true after a project turns the setting off, until no retained deployment has it.

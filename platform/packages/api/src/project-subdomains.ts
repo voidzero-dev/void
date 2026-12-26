@@ -7,7 +7,11 @@ import type { ApiEnv } from './env.ts';
 import type { DeployManifest, Project } from './types.ts';
 import { zeroTrustNotReadyMessage } from './zero-trust/errors.ts';
 import { resolveProjectZeroTrustRouting } from './zero-trust/routing.ts';
-import { platformHostnameUnder, projectCustomDomainLimit } from './zero-trust/state.ts';
+import {
+  getProjectZeroTrustState,
+  platformHostnameUnder,
+  projectCustomDomainLimit,
+} from './zero-trust/state.ts';
 
 const DOMAINS_GUIDE = 'https://void.cloud/guide/platform/installation/domains';
 
@@ -20,6 +24,21 @@ type SubdomainRefusal = Readonly<{
     | 'zero_trust_not_ready';
   message: string;
 }>;
+
+/** Why a protected project has too many custom domains for `routing.subdomains`, or null. */
+export async function subdomainsDomainLimitMessage(
+  db: Db,
+  project: Pick<Project, 'id' | 'slug'>,
+): Promise<string | null> {
+  if (!(await getProjectZeroTrustState(db, project.id))?.desired_protected) {
+    return null;
+  }
+  const limit = projectCustomDomainLimit(true);
+  const count = (await getDomainsByProjectId(db, project.id)).length;
+  return count > limit
+    ? `A protected project with routing.subdomains can have at most ${limit} custom domains, and ${project.slug} has ${count}. Remove one first.`
+    : null;
+}
 
 /**
  * Check that a project can answer `*.<project>.<domain>` before a deploy with `routing.subdomains`
@@ -49,9 +68,8 @@ export async function inspectProjectSubdomains(
       `routing.subdomains needs a Void platform with a domain, and this one serves projects on workers.dev. A platform administrator can add a domain: ${DOMAINS_GUIDE}`,
     );
   }
-  let protectedProject: boolean;
   try {
-    protectedProject = (await resolveProjectZeroTrustRouting(db, project.id)) !== null;
+    await resolveProjectZeroTrustRouting(db, project.id);
   } catch (error) {
     const message = zeroTrustNotReadyMessage(error);
     if (!message) {
@@ -59,13 +77,9 @@ export async function inspectProjectSubdomains(
     }
     return refuse('zero_trust_not_ready', message);
   }
-  const domainLimit = projectCustomDomainLimit(protectedProject);
-  const domains = protectedProject ? (await getDomainsByProjectId(db, project.id)).length : 0;
-  if (domains > domainLimit) {
-    return refuse(
-      'subdomains_unavailable',
-      `A protected project with routing.subdomains can have at most ${domainLimit} custom domains, and ${project.slug} has ${domains}. Remove one first.`,
-    );
+  const domainLimitMessage = await subdomainsDomainLimitMessage(db, project);
+  if (domainLimitMessage) {
+    return refuse('subdomains_unavailable', domainLimitMessage);
   }
   const platformHostname = platformHostnameUnder(env, hostname);
   if (platformHostname) {

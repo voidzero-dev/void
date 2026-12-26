@@ -44,7 +44,11 @@ import type {
   DeploymentStatus,
 } from '../types.ts';
 import type { WorkerModule } from '../worker-upload.ts';
-import { openProjectSubdomains, releaseProjectSubdomains } from '../zero-trust/project.ts';
+import {
+  markUnusedProjectSubdomains,
+  openProjectSubdomains,
+  repairProjectSubdomains,
+} from '../zero-trust/project.ts';
 import {
   resolveProjectZeroTrustRoutingForPublication,
   withProjectZeroTrustRouting,
@@ -526,6 +530,7 @@ export async function recoverFailedDeployment(input: {
               { verifyHosts: true },
             );
             // The routes are back on the committed deployment already, or never left it.
+            await markUnusedProjectSubdomains(tx, projectId, committedManifest);
             const closeSubdomains = await openProjectSubdomains(
               context.env,
               tx,
@@ -575,7 +580,7 @@ export async function recoverFailedDeployment(input: {
         );
       }
       if (failedInRestore) {
-        await releaseProjectSubdomains(context.env, context.get('db'), projectId);
+        await repairProjectSubdomains(context.env, context.get('db'), projectId);
         // The restore has committed. A stale marker is private to this terminal
         // deployment, so a KV failure must not block the next deployment.
         await deleteCutoverMarkers();

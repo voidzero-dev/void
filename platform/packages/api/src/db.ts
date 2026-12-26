@@ -76,6 +76,7 @@ export {
   getPendingDeploymentOperation,
   getRoutedDeployment,
   mayHaveSubdomainsAtAccess,
+  mayServeSubdomains,
   routedDeploymentManifest,
   cancelDeployment,
   setActiveDeployment,
