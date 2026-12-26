@@ -283,7 +283,7 @@ export default defineAuth({
 });
 ```
 
-Void merges the object over `defaults`, one top-level option at a time. Don't open a connection in it.
+Void merges the object over `defaults`, one top-level option at a time. Don't open a connection in it, or in anything it calls, such as a `pool` function or a plugin's `init`. Export a function from `auth.ts` instead.
 
 The function doesn't receive the request itself. Read per-request values in hooks, for example from `ctx.request` or `ctx.headers`.
 
