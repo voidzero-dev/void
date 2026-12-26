@@ -395,6 +395,29 @@ describe.each(['cloudflare', 'node'] as const)(
   },
 );
 
+describe.each(['cloudflare', 'node'] as const)("Vite's base on %s", (target) => {
+  const { servers } = serveApp(target, {
+    files: {
+      'pages/index.tsx': page('home'),
+      'public/notes.txt': 'file notes',
+      'vite.config.ts': `import { voidReact } from '@void/react/plugin';
+import { defineConfig } from 'vite-plus';
+import { voidPlugin } from 'void';
+export default defineConfig({ base: '/app/', plugins: [voidPlugin(), voidReact()] });
+`,
+    },
+    routing: {},
+  });
+
+  it('serves public files below it in dev, where pages link to them', async () => {
+    const base = servers.get('dev')!;
+    const file = await fetch(`${base}/app/notes.txt`);
+    expect([file.status, await file.text()]).toEqual([200, 'file notes']);
+    const missing = await fetch(`${base}/app/gone.txt`);
+    expect(missing.status).toBe(404);
+  });
+});
+
 describe.each(['cloudflare', 'node'] as const)('scripts in another folder on %s', (target) => {
   describe.each([
     ['the root', `build: { assetsDir: '' }`],

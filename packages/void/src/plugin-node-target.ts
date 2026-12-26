@@ -286,18 +286,26 @@ export function nodeTargetPlugin(
     },
 
     configureServer(server) {
-      const isOnDisk = async (request: Request) => {
+      const { base, publicDir, root } = server.config;
+      const isFileIn = async (folder: string, path: string) => {
         try {
-          const file = resolve(
-            server.config.root,
-            '.' + decodeURIComponent(new URL(request.url).pathname),
-          );
+          const file = resolve(folder, '.' + decodeURIComponent(path));
           return isFileServingAllowed(server.config, file) && (await stat(file)).isFile();
         } catch {
           return false;
         }
       };
-      const { publicDir } = server.config;
+      const isOnDisk = async (request: Request) => {
+        const { pathname } = new URL(request.url);
+        if (base === '/' || !pathname.startsWith(base)) {
+          return isFileIn(root, pathname);
+        }
+        // Only Vite answers below its base, also for files in `public/`.
+        const path = pathname.slice(base.length - 1);
+        return (
+          (await isFileIn(root, path)) || (publicDir !== '' && (await isFileIn(publicDir, path)))
+        );
+      };
       const publicUrl = publicDir ? pathToFileURL(`${publicDir}/`) : null;
       // The app asks this binding for files, as it asks `dist/client` in production.
       const assetsFor = (publicFiles: AssetBinding): AssetBinding => ({
