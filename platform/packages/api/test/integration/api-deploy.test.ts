@@ -1680,6 +1680,9 @@ describe('POST /projects/:id/deploy', () => {
       const cf = mockCfApi();
       const put = vi.spyOn(env.STATIC_ASSETS_R2, 'put');
 
+      // Which paths the app sees before the router sends a file, or a stored page.
+      const run_worker_first = ['/**', '!/assets/**'];
+      const pageMiddleware = [['/**', '!/assets/**'], ['/own/:id']];
       // Omitted type and workerMain are accepted on the wire. Persist the
       // Worker identity so asset fallback settings cannot make rollback static.
       const first = await app.fetch(
@@ -1689,7 +1692,9 @@ describe('POST /projects/:id/deploy', () => {
             version: 3,
             bindings: {},
             ...(framework ? { framework } : {}),
-            assetConfig: { not_found_handling: notFoundHandling },
+            assetConfig: { not_found_handling: notFoundHandling, run_worker_first },
+            revalidate: 60,
+            pageMiddleware,
           },
         }),
         env,
@@ -1735,7 +1740,12 @@ describe('POST /projects/:id/deploy', () => {
       expect(await (await env.STATIC_ASSETS_R2.get(historyKey))?.json()).toEqual({
         deployments: [original.deployment, latest.deployment],
       });
-      expect(await env.ROUTING.get(project.slug, 'json')).toMatchObject({ workerName, type });
+      expect(await env.ROUTING.get(project.slug, 'json')).toMatchObject({
+        workerName,
+        type,
+        assetConfig: { run_worker_first },
+        pageMiddleware,
+      });
       expect((await getProject(env.db, project.id))?.type).toBe(type);
       expect(workerUploads()).toBe(uploadsBeforeRollback);
       // Only the asset packs (design doc 0099) live under the bundle prefix.
