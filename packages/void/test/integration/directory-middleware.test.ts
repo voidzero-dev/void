@@ -328,7 +328,7 @@ export const OPTIONS = c => c.json(c.get("calls"));`,
     );
   });
 
-  it('keeps a compressed HEAD denial and lets an independent replacement fall through', async () => {
+  it('keeps a HEAD denial that is compressed or replaced', async () => {
     await withServer(
       async (write) => {
         await write(
@@ -364,8 +364,8 @@ export default async (c, next) => {
         expect(compressed.headers.get('x-denied')).toBe('yes');
         expect(await compressed.text()).toBe('');
         const replacement = await load('/hidden/replacement.txt', head);
-        expect(replacement.status).toBe(200);
-        expect(replacement.headers.get('x-denied')).toBeNull();
+        expect(replacement.status).toBe(404);
+        expect(replacement.headers.get('x-denied')).toBe('yes');
       },
     );
   });
