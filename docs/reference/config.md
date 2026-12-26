@@ -541,6 +541,18 @@ routing: {
 }
 ```
 
+#### `routing.subdomains`
+
+Also answer every `<name>.<project>.<domain>`, one level below the project's own address, with the same routes, middleware and files. Omitted or `false` means off.
+
+```ts
+routing: {
+  subdomains: true,
+}
+```
+
+It needs a public project on a Void platform with a domain, and a certificate for these names. `void deploy` checks before it builds. Other targets and direct Cloudflare deployments refuse the setting. See [Subdomains](../guide/edge/subdomains.md), above all [before you show pages nobody reviewed](../guide/edge/subdomains.md#unreviewed-pages).
+
 #### `routing.trailingSlash`
 
 Give Pages URLs a trailing slash and prerender them as directory indexes. For example, `/posts/` produces `posts/index.html`; `/posts` redirects to `/posts/`.

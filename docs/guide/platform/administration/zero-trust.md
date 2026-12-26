@@ -74,6 +74,8 @@ Installation administrators can do the same from the project page in the adminis
 
 Deploys and rollbacks wait until a project's protection change is finished. If one is refused, run `void project zero-trust status` to see why; the owner or a project administrator can run `void project zero-trust reconcile` before you try again. A protected project can have up to 100 custom domains.
 
+A project with [`routing.subdomains`](../../edge/subdomains.md) also answers names one level below its own. Access doesn't cover those, so only a public project can have them. When you protect such a project, its names close with it. On an account without Default-Deny they can stay open for up to a minute after the command finishes, until every location has the new route. Deploys and rollbacks with the setting are refused while the project is protected.
+
 ## Approve Public Projects
 
 With public approval set to `admin`, only installation administrators can make a protected project public. When a project owner or project administrator runs `void project zero-trust public`, Void saves a public request and the project stays protected. Use this on installations where anyone in your company can sign in and publish.
@@ -197,12 +199,12 @@ An app that verifies `Cf-Access-Jwt-Assertion` itself receives the placeholder, 
 
 Void creates and owns these self-hosted applications in your Zero Trust organization:
 
-| Application                 | Covers                                                                    | Policy                                                                   | Exists                                                   |
-| --------------------------- | ------------------------------------------------------------------------- | ------------------------------------------------------------------------ | -------------------------------------------------------- |
-| Shared project application  | `*.<your domain>` and this installation's `workers.dev` testing URLs      | Your selected policies and identity providers                            | Once for protected-app configurations                    |
-| Public app management check | A reserved, unused dispatch check path                                    | Deny Everyone; verifies management permissions without opening hostnames | Once, instead of the shared wildcard in public-only mode |
-| Public exception            | One public project's `<slug>.<your domain>` and `workers.dev` testing URL | A Bypass policy for Everyone, named `Void project is public`             | One for each public project                              |
-| Custom domain application   | All managed custom domains of one project                                 | Company policies for protected projects; Bypass for public ones          | One for each project with managed custom domains         |
+| Application                 | Covers                                                                                                                                                                                 | Policy                                                                   | Exists                                                   |
+| --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ | -------------------------------------------------------- |
+| Shared project application  | `*.<your domain>` and this installation's `workers.dev` testing URLs                                                                                                                   | Your selected policies and identity providers                            | Once for protected-app configurations                    |
+| Public app management check | A reserved, unused dispatch check path                                                                                                                                                 | Deny Everyone; verifies management permissions without opening hostnames | Once, instead of the shared wildcard in public-only mode |
+| Public exception            | One public project's `<slug>.<your domain>` and `workers.dev` testing URL, and `*.<slug>.<your domain>` while its live deployment has [`routing.subdomains`](../../edge/subdomains.md) | A Bypass policy for Everyone, named `Void project is public`             | One for each public project                              |
+| Custom domain application   | All managed custom domains of one project                                                                                                                                              | Company policies for protected projects; Bypass for public ones          | One for each project with managed custom domains         |
 
 Installations configured through the installer also manage public custom-domain
 rules. Their custom-domain application changes policy when a project switches

@@ -55,6 +55,9 @@ Choose the relevant page under that docs root.
   timing in the handler. See `guide/jobs.md#logging-and-timing`.
 - For work a response shouldn't wait for, use `waitUntil()` from `void`, which works on every
   target and in tests. See `guide/server-routing.md#background-work`.
+- To answer names one level below a project's own on a Void platform, such as live previews, read
+  `guide/edge/subdomains.md` and set `routing.subdomains`. If the app shows pages nobody reviewed,
+  answer those names in middleware before any other route.
 - For a Content Security Policy, set `csp` in `void.config.ts` and pass `useNonce()` to inline
   `<style>` or `<script>` tags in components. See `guide/pages-routing/content-security-policy.md`.
 - Before changing a column on a D1 table that other tables reference, read "Table rebuilds on D1" in
