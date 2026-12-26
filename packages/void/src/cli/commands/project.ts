@@ -433,6 +433,11 @@ const analyticsCommand = refuseRepeatedOptions(
   }),
 );
 
+const durableObjectOptions = {
+  project: { ...projectOption.project, once: true },
+  ...jsonOption,
+} as const;
+
 const durableObjectsCommand = defineCommand({
   description: 'List Durable Object classes and delete unused ones',
   summary:
@@ -440,7 +445,7 @@ const durableObjectsCommand = defineCommand({
   subcommands: {
     list: defineCommand({
       description: 'List classes, show which are unused, and how many the project can have',
-      options: projectJsonOptions,
+      options: durableObjectOptions,
       run: runProject,
     }),
     delete: defineCommand({
@@ -450,7 +455,7 @@ const durableObjectsCommand = defineCommand({
       args: ['<class>'],
       options: {
         yes: { type: 'boolean', description: 'Skip the confirmation prompt (needed in CI)' },
-        ...projectJsonOptions,
+        ...durableObjectOptions,
       },
       run: runProject,
     }),
