@@ -81,15 +81,21 @@ function passesToFallback(c: Context, options: PageRouteOptions): boolean {
   );
 }
 
+/** Whether there is a dev file, for the next page that matches the same request. */
+const devFiles = new WeakMap<Request, boolean>();
+
 /** Whether a file answers instead of the page. In dev, a page answers when the server has no such file. */
 async function leavesToFile(c: Context, options: PageRouteOptions): Promise<boolean> {
   const assets = (c.env as RuntimeEnvironment | undefined)?.ASSETS;
   // With `trailingSlash`, the fallback looks for the file, and redirects to the page's own URL.
   const mayBeDevFile =
     options.leavesDevFiles && !options.trailingSlash && isPageResource(c.req.raw);
-  return assets && mayBeDevFile
-    ? hasFile(assets, c.req.raw)
-    : isBuildFile(c.req.method, c.req.path, options.assetsPath);
+  if (!assets || !mayBeDevFile) {
+    return isBuildFile(c.req.method, c.req.path, options.assetsPath);
+  }
+  const isFile = devFiles.get(c.req.raw) ?? (await hasFile(assets, c.req.raw));
+  devFiles.set(c.req.raw, isFile);
+  return isFile;
 }
 
 // Hono's trie matcher cannot match a named catch-all followed by a literal slash.
