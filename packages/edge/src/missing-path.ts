@@ -31,30 +31,23 @@ export type MissingPathPages = Readonly<{
   notFoundPages?: ReadonlyArray<string> | undefined;
 }>;
 
-// These describe the app's own 404, not the page that replaces it.
-const REPLACED_HEADERS = new Set([
-  'cache-control',
-  'content-encoding',
-  'content-length',
-  'content-type',
-  'etag',
-  'last-modified',
-  'transfer-encoding',
-]);
+/** Headers about an answer's bytes. The page has its own, and nothing else of it is for this URL. */
+const BYTE_HEADERS = ['content-encoding', 'content-length', 'content-type', 'transfer-encoding'];
+/** Validators of the app's own 404. */
+const VALIDATORS = ['etag', 'last-modified'];
 
 /**
  * Sends an HTML page in place of the app's 404, with the headers that rules and middleware set. A
  * deploy can add what is missing, so no cache may keep the page.
  */
 export function replaceNotFound(notFound: Response, page: Response, status: number): Response {
-  const response = new Response(page.body, { status, headers: page.headers });
-  for (const [name, value] of notFound.headers) {
-    if (name === 'set-cookie') {
-      // A cookie from `public/_headers` can be on the page already.
-      if (!page.headers.getSetCookie().includes(value)) {
-        response.headers.append(name, value);
-      }
-    } else if (!REPLACED_HEADERS.has(name)) {
+  const response = new Response(page.body, { status, headers: notFound.headers });
+  for (const name of [...BYTE_HEADERS, ...VALIDATORS]) {
+    response.headers.delete(name);
+  }
+  for (const name of BYTE_HEADERS) {
+    const value = page.headers.get(name);
+    if (value !== null) {
       response.headers.set(name, value);
     }
   }
