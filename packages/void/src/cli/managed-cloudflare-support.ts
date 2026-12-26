@@ -1,17 +1,4 @@
-import {
-  AI_SEARCH_MANIFEST_VERSION,
-  ANALYTICS_AND_MEDIA_MANIFEST_VERSION,
-  ARTIFACTS_MANIFEST_VERSION,
-  BROWSER_MANIFEST_VERSION,
-  IMAGES_MANIFEST_VERSION,
-  MAX_PLATFORM_VECTORIZE_INDEX_NAME,
-  PIPELINES_MANIFEST_VERSION,
-  RATE_LIMITS_MANIFEST_VERSION,
-  VECTORIZE_MANIFEST_VERSION,
-  WORKER_LOADERS_MANIFEST_VERSION,
-  WORKER_SETTINGS_MANIFEST_VERSION,
-  isRecord,
-} from '@void/deploy-core';
+import { MAX_PLATFORM_VECTORIZE_INDEX_NAME, isRecord } from '@void/deploy-core';
 import type { DeployManifest } from '@void/deploy-core';
 import type { VoidConfig } from '../config.ts';
 import type { InferredBindings } from '../inference/walk.ts';
@@ -82,8 +69,6 @@ type ManagedCloudflareKeyPlatform = {
   readonly capability: PlatformCapability;
   /** The deploy error from a platform without that capability, thrown before the build. */
   readonly unavailable: string;
-  /** The oldest manifest version that carries the key, so an older platform refuses it. */
-  readonly manifestVersion: number;
   /** The manifest fields for this app, or `undefined` when it doesn't use the key. */
   readonly resolve: (
     config: VoidConfig,
@@ -99,7 +84,6 @@ function workerSetting(
   return {
     capability: 'workerSettings',
     unavailable: `deploy: This Void platform cannot apply ${setting} from void.config.ts. Ask its administrator to upgrade with \`void platform upgrade\`.`,
-    manifestVersion: WORKER_SETTINGS_MANIFEST_VERSION,
     resolve,
   };
 }
@@ -141,7 +125,6 @@ const SUPPORT = {
       capability: 'workersAi',
       unavailable:
         'deploy: This Void platform does not enable Workers AI, which `cloudflare.ai` in void.config.ts binds. Ask its administrator to enable AI or upgrade with `void platform upgrade`, or deploy with `void deploy --platform cloudflare`.',
-      manifestVersion: WORKER_SETTINGS_MANIFEST_VERSION,
       resolve(config) {
         const workersAi = configuredBinding(config, 'ai');
         return workersAi === undefined ? undefined : { bindings: { workersAi } };
@@ -159,7 +142,6 @@ const SUPPORT = {
       capability: 'aiSearch',
       unavailable:
         'deploy: This Void platform does not enable AI Search, which `cloudflare.ai_search_namespaces` in void.config.ts binds. Ask its administrator to run `void platform upgrade --ai-search`, or deploy with `void deploy --platform cloudflare`.',
-      manifestVersion: AI_SEARCH_MANIFEST_VERSION,
       resolve(config) {
         const [name, ...others] = configuredBindings(config, 'ai_search_namespaces');
         if (others.length > 0) {
@@ -180,7 +162,6 @@ const SUPPORT = {
       capability: 'analyticsEngine',
       unavailable:
         'deploy: This Void platform does not enable Analytics Engine, which `cloudflare.analytics_engine_datasets` in void.config.ts binds. Ask its administrator to run `void platform upgrade --analytics-engine`, or deploy with `void deploy --platform cloudflare`.',
-      manifestVersion: ANALYTICS_AND_MEDIA_MANIFEST_VERSION,
       resolve(config) {
         const entries: unknown = config.cloudflare?.analytics_engine_datasets;
         // Wrangler names the dataset after the binding when it isn't set.
@@ -200,7 +181,6 @@ const SUPPORT = {
       capability: 'artifacts',
       unavailable:
         'deploy: This Void platform does not enable Cloudflare Artifacts, which `cloudflare.artifacts` in void.config.ts binds. Ask its administrator to run `void platform upgrade --artifacts`, or deploy with `void deploy --platform cloudflare`.',
-      manifestVersion: ARTIFACTS_MANIFEST_VERSION,
       resolve(config) {
         const artifacts = configuredBindings(config, 'artifacts');
         return artifacts.length ? { bindings: { artifacts } } : undefined;
@@ -219,7 +199,6 @@ const SUPPORT = {
       capability: 'browserRun',
       unavailable:
         'deploy: This Void platform does not support Browser Run, which void/image renders with. Ask its administrator to upgrade with `void platform upgrade`, or set `inference.bindings.browser: false` in void.config.ts if the app renders only with a third-party renderer.',
-      manifestVersion: BROWSER_MANIFEST_VERSION,
       // `cloudflare.browser` when configured, otherwise the inferred name for an app that imports
       // `void/image`.
       resolve(config, bindings) {
@@ -279,7 +258,6 @@ const SUPPORT = {
       capability: 'images',
       unavailable:
         'deploy: This Void platform does not enable Cloudflare Images, which `cloudflare.images` in void.config.ts binds. Ask its administrator to enable Images, or deploy with `void deploy --platform cloudflare`.',
-      manifestVersion: IMAGES_MANIFEST_VERSION,
       resolve(config) {
         const images = configuredBinding(config, 'images');
         return images === undefined ? undefined : { bindings: { images } };
@@ -317,7 +295,6 @@ const SUPPORT = {
       capability: 'media',
       unavailable:
         'deploy: This Void platform does not enable Media Transformations, which `cloudflare.media` in void.config.ts binds. Ask its administrator to run `void platform upgrade --media`, or deploy with `void deploy --platform cloudflare`.',
-      manifestVersion: ANALYTICS_AND_MEDIA_MANIFEST_VERSION,
       resolve(config) {
         const media = configuredBinding(config, 'media');
         return media === undefined ? undefined : { bindings: { media } };
@@ -347,7 +324,6 @@ const SUPPORT = {
       capability: 'pipelines',
       unavailable:
         'deploy: This Void platform does not enable Basin Pipelines, which `cloudflare.pipelines` in void.config.ts binds. Ask its administrator to run `void platform upgrade --pipelines`, or deploy with `void deploy --platform cloudflare`.',
-      manifestVersion: PIPELINES_MANIFEST_VERSION,
       resolve(config, { needsR2 }) {
         const entries = configuredBindingEntries(config.cloudflare ?? {}, 'pipelines');
         const [pipeline, ...others] = entries;
@@ -401,7 +377,6 @@ const SUPPORT = {
       capability: 'rateLimits',
       unavailable:
         'deploy: This Void platform cannot apply cloudflare.ratelimits from void.config.ts. Ask its administrator to upgrade with `void platform upgrade`.',
-      manifestVersion: RATE_LIMITS_MANIFEST_VERSION,
       resolve(config) {
         const rateLimits: unknown = config.cloudflare?.ratelimits;
         return Array.isArray(rateLimits) && rateLimits.length
@@ -449,7 +424,6 @@ const SUPPORT = {
       capability: 'vectorize',
       unavailable:
         'deploy: This Void platform does not enable Vectorize, which `cloudflare.vectorize` in void.config.ts binds. Ask its administrator to run `void platform upgrade --vectorize`, or deploy with `void deploy --platform cloudflare`.',
-      manifestVersion: VECTORIZE_MANIFEST_VERSION,
       resolve(config) {
         const vectorize = configuredVectorizeIndexes(
           config.cloudflare ?? {},
@@ -484,7 +458,6 @@ const SUPPORT = {
       capability: 'dynamicWorkers',
       unavailable:
         'deploy: This Void platform does not enable Dynamic Workers, which `cloudflare.worker_loaders` in void.config.ts binds. Ask its administrator to run `void platform upgrade --dynamic-workers`, or deploy with `void deploy --platform cloudflare`.',
-      manifestVersion: WORKER_LOADERS_MANIFEST_VERSION,
       resolve(config) {
         const workerLoaders = configuredBindings(config, 'worker_loaders').map((name) => ({
           name,

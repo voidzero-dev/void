@@ -439,8 +439,8 @@ export type DeployManifest = {
   /** Omitted values inherit the platform default; preserve explicit false. */
   alwaysUseHttps?: boolean;
   /**
-   * Also answer every `<name>.<project>.<domain>`, one level deep. Platforms without the
-   * `subdomains` capability ignore it.
+   * Also answer every `<name>.<project>.<domain>`, one level deep. New builds that set it use
+   * manifest version 19 or later, because older platforms ignore it. Saved builds can have it on 3.
    */
   subdomains?: boolean;
   fallbackRules?: Array<RedirectRule>;
