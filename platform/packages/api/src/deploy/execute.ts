@@ -209,6 +209,7 @@ const BINDING_CAPABILITIES = [
   ['analyticsEngine', 'analyticsEngine'],
   ['media', 'media'],
   ['workerLoaders', 'dynamicWorkers'],
+  ['vectorize', 'vectorize'],
 ] as const satisfies ReadonlyArray<
   readonly [keyof DeployManifest['bindings'], PlatformCapabilityName]
 >;

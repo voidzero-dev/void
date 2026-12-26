@@ -512,6 +512,14 @@ describe('managed `void deploy` with cloudflare settings it cannot honor', () =>
     ],
     [{ media: { binding: 'MEDIA' } }, 'cloudflare.media binding MEDIA'],
     [{ worker_loaders: [{ binding: 'LOADER' }] }, 'cloudflare.worker_loaders binding LOADER'],
+    [
+      {
+        vectorize: [
+          { binding: 'PRODUCTS', index_name: 'products', dimensions: 768, metric: 'cosine' },
+        ],
+      },
+      'cloudflare.vectorize binding PRODUCTS',
+    ],
     [{ browser: { binding: 'BROWSER' } }, 'cloudflare.browser binding BROWSER'],
     [{ ai: { binding: 'AI' } }, 'cloudflare.ai binding AI'],
     [{ version_metadata: { binding: 'VERSION' } }, 'cloudflare.version_metadata binding VERSION'],

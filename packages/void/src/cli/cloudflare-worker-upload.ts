@@ -59,6 +59,7 @@ import {
 } from './cloudflare-upload-bindings.ts';
 import type { ContainerImagePush } from './container-image.ts';
 import { log } from './output.ts';
+import { checkVectorizeIndexes } from './vectorize-indexes.ts';
 
 type BuildOutput = Awaited<ReturnType<typeof readBuildOutput>>;
 type BuildOutputExports = NonNullable<ParsedBuildOutputWorkerConfig['exports']>;
@@ -1228,6 +1229,8 @@ export async function uploadCloudflareWorkerVersion(
   const { api, accountId, output, workerName, deploy } = upload;
   const worker = await readCloudflareBuildOutputWorker(output, workerName);
   const { config } = worker;
+  // Refuses before the first write below.
+  const createIndexes = await checkVectorizeIndexes(api, accountId, output.vectorizeIndexes);
   // Void writes this file: one JSON object of secret names to values.
   // oxlint-disable-next-line typescript/no-unsafe-assignment -- typed once, at the parse.
   const explicitSecrets: Record<string, string> = upload.secretsFilePath
@@ -1266,6 +1269,7 @@ export async function uploadCloudflareWorkerVersion(
     upload.signal,
   );
   const unreadableAiSearch = await ensureAiSearchNamespaces(api, accountId, worker.bindings);
+  await createIndexes();
   const jwt = await uploadBuildOutputAssets(api, accountId, output, workerName);
   const body = await encodeWorkerVersionBody({
     mainModule: worker.mainModule,

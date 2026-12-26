@@ -4,7 +4,9 @@ import {
   ARTIFACTS_MANIFEST_VERSION,
   BROWSER_MANIFEST_VERSION,
   IMAGES_MANIFEST_VERSION,
+  MAX_PLATFORM_VECTORIZE_INDEX_NAME,
   RATE_LIMITS_MANIFEST_VERSION,
+  VECTORIZE_MANIFEST_VERSION,
   WORKER_LOADERS_MANIFEST_VERSION,
   WORKER_SETTINGS_MANIFEST_VERSION,
   isRecord,
@@ -13,6 +15,7 @@ import type { DeployManifest } from '@void/deploy-core';
 import type { VoidConfig } from '../config.ts';
 import type { InferredBindings } from '../inference/walk.ts';
 import type { PlatformCapability } from './client.ts';
+import { configuredVectorizeIndexes } from './vectorize-indexes.ts';
 
 /**
  * How a Void platform deploy treats each `cloudflare` key in `void.config.ts`.
@@ -407,7 +410,30 @@ const SUPPORT = {
     status: 'supported',
     note: 'String values, merged with [`worker.vars`](./config.md#worker). Deploys skip the `__VOID_*` variables Void writes for local development.',
   },
-  vectorize: { status: 'refused' },
+  vectorize: {
+    status: 'per-project',
+    note: 'Indexes of the project’s own, when the platform enables Vectorize. Needs `dimensions` and `metric`. See [Vectorize](../guide/vectorize.md#void-platform).',
+    platform: {
+      capability: 'vectorize',
+      unavailable:
+        'deploy: This Void platform does not enable Vectorize, which `cloudflare.vectorize` in void.config.ts binds. Ask its administrator to run `void platform upgrade --vectorize`, or deploy with `void deploy --platform cloudflare`.',
+      manifestVersion: VECTORIZE_MANIFEST_VERSION,
+      resolve(config) {
+        const vectorize = configuredVectorizeIndexes(
+          config.cloudflare ?? {},
+          MAX_PLATFORM_VECTORIZE_INDEX_NAME,
+        ).map(({ binding, indexName, settings }) => {
+          if (!settings) {
+            throw new Error(
+              `deploy: A Void platform creates the Vectorize index "${indexName}" for your project, so its entry in cloudflare.vectorize in void.config.ts needs \`dimensions\` and \`metric\`.`,
+            );
+          }
+          return { name: binding, indexName, ...settings };
+        });
+        return vectorize.length ? { bindings: { vectorize } } : undefined;
+      },
+    },
+  },
   version_metadata: {
     status: 'supported',
     platform: workerSetting('cloudflare.version_metadata', (config) => {

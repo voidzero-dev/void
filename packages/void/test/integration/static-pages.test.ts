@@ -157,6 +157,16 @@ it('runs a Dynamic Worker while prerendering', async () => {
   expect(page).toContain('Made at build time');
 });
 
+it('names a Vectorize binding that a prerendered page calls', async () => {
+  // Vectorize has no local version, so the build has to say more than "undefined".
+  await expect(
+    prerenderAboutPage(
+      { vectorize: [{ binding: 'PRODUCTS', index_name: 'products' }] },
+      `async (c) => ({ content: String((await c.env.PRODUCTS.query([1])).count) })`,
+    ),
+  ).rejects.toThrow('PRODUCTS needs to be run remotely');
+});
+
 it('deploys prerendered flag fallbacks as a static site when feature flags are available', async () => {
   const { root, cleanup } = await createIsolatedPlayground(ROOT, PLAYGROUND);
   onTestFinished(cleanup);

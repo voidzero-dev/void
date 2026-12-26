@@ -18,7 +18,7 @@ describe('manifest version', () => {
     );
   });
   // Versions ship out of order when the changes that need them do.
-  it.each([17, 18])('asks for a platform upgrade for version %i, which it skipped', (version) => {
+  it.each([18])('asks for a platform upgrade for version %i, which it skipped', (version) => {
     expect(validateManifestShape({ version, bindings: {} })).toBe(
       `This Void platform does not support deploy manifest version ${version}. Ask its administrator to upgrade the platform runtime with \`void platform upgrade\`.`,
     );
@@ -412,6 +412,55 @@ describe('Worker Loader bindings', () => {
   });
 });
 
+// Vectorize indexes require manifest v17, so platforms that wouldn't create them refuse the app.
+describe('Vectorize bindings', () => {
+  const products = { name: 'PRODUCTS', indexName: 'products', dimensions: 768, metric: 'cosine' };
+
+  it('requires manifest v17', () => {
+    const bindings = {
+      vectorize: [{ ...products, metadataIndexes: { category: 'string', price: 'number' } }],
+    };
+    expect(validateManifestShape({ version: 16, bindings })).toContain('version 17');
+    expect(validateManifestShape({ version: 17, bindings })).toBeNull();
+  });
+  it.each([
+    ['no indexes', []],
+    ['a reserved name', [{ ...products, name: '__VOID_PROXY' }]],
+    ['the name of an app-to-app call', [{ ...products, name: '__VOID_APP_INBOX' }]],
+    // With the project's ID in front, Cloudflare's 64 characters leave 46.
+    ['an index name that is too long', [{ ...products, indexName: 'a'.repeat(47) }]],
+    ['an index name with capitals', [{ ...products, indexName: 'Products' }]],
+    ['an index name that ends in a hyphen', [{ ...products, indexName: 'products-' }]],
+    ['an index name of one letter', [{ ...products, indexName: 'p' }]],
+    ['no index name beside a valid entry', [products, { ...products, indexName: undefined }]],
+    ['too few dimensions', [{ ...products, dimensions: 31 }]],
+    ['too many dimensions', [{ ...products, dimensions: 1537 }]],
+    ['another metric', [{ ...products, metric: 'manhattan' }]],
+    ['another metadata type', [{ ...products, metadataIndexes: { at: 'date' } }]],
+    ['a metadata property with a quote', [{ ...products, metadataIndexes: { 'a"b': 'string' } }]],
+    [
+      'a metadata property that starts with $',
+      [{ ...products, metadataIndexes: { $a: 'string' } }],
+    ],
+    ['an unnamed metadata property', [{ ...products, metadataIndexes: { '': 'string' } }]],
+    ['an unknown option', [{ ...products, preset: 'x' }]],
+  ])('rejects %s', (_case, vectorize) => {
+    expect(validateManifestShape({ version: 17, bindings: { vectorize } })).toContain(
+      'bindings.vectorize must be',
+    );
+  });
+  it('binds an index under several names', () => {
+    const bind = (other: object) =>
+      validateManifestShape({
+        version: 17,
+        bindings: { vectorize: [products, { ...products, ...other }] },
+      });
+    expect(bind({ name: 'AGAIN' })).toBeNull();
+    expect(bind({ indexName: 'other' })).toContain('names must be unique');
+    expect(bind({ name: 'OTHER', indexName: 'a'.repeat(46) })).toBeNull();
+  });
+});
+
 // Every binding's name has to be known to the others, or a second one could silently replace it.
 describe('Names shared by bindings', () => {
   it.each([
@@ -419,6 +468,10 @@ describe('Names shared by bindings', () => {
     ['Analytics Engine', { analyticsEngine: [{ name: 'TAKEN', dataset: 'events' }] }],
     ['Media', { media: 'TAKEN' }],
     ['Dynamic Workers', { workerLoaders: [{ name: 'TAKEN' }] }],
+    [
+      'Vectorize',
+      { vectorize: [{ name: 'TAKEN', indexName: 'products', dimensions: 768, metric: 'cosine' }] },
+    ],
   ])('keeps other bindings from taking the name of %s', (_kind, bindings) => {
     expect(
       validateManifestShape({

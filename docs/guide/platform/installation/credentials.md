@@ -164,6 +164,19 @@ Never add an AI Search **service token** to the platform's Cloudflare account. W
 A project that binds AI Search can run models through any AI Gateway in the platform's Cloudflare account, including the platform's own. Those calls use any provider keys and credits the gateway has. They don't count toward the project's AI limit, and they work even if the platform has AI off. Cloudflare has no setting to prevent it, so turn AI Search on only if you accept that, and keep other gateways that hold provider keys in another account.
 :::
 
+## Enable Vectorize {#enable-vectorize}
+
+[Vectorize](/guide/vectorize#void-platform) adds **Account → Vectorize → Write** to the runtime token. The platform uses it to create and delete each project's indexes. Apps get no Cloudflare token.
+
+Add the permission to the runtime token in Cloudflare, then run:
+
+```sh
+VOID_PLATFORM_RUNTIME_CLOUDFLARE_API_TOKEN=your-runtime-token \
+void platform upgrade your-installation-id --vectorize
+```
+
+The command stops if the token can't reach Vectorize. It can't tell Read from Write, so make sure the token has Write.
+
 ## R2 Upload Credentials
 
 `void deploy --platform void` uploads your app's static files straight to R2 instead of through the platform API. The API signs short-lived upload links for them with an R2 key pair.

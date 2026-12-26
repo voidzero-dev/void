@@ -1,5 +1,6 @@
 import type { AppCallRoute, CallerProject } from './app-calls.ts';
 import type { SandboxInstanceType } from './sandbox-size.ts';
+import type { VectorizeIndexSettings } from './vectorize.ts';
 import type { WorkflowDefinition } from './workflows.ts';
 export { isWorkflowSettings, type WorkflowDefinition, type WorkflowSettings } from './workflows.ts';
 import type { StorageConfig } from './storage.ts';
@@ -30,11 +31,20 @@ export {
   IMAGES_MANIFEST_VERSION,
   RATE_LIMITS_MANIFEST_VERSION,
   STORAGE_MANIFEST_VERSION,
+  VECTORIZE_MANIFEST_VERSION,
   WORKER_LOADERS_MANIFEST_VERSION,
   WORKER_SETTINGS_MANIFEST_VERSION,
   WORKFLOWS_MANIFEST_VERSION,
   SUPPORTED_MANIFEST_VERSIONS,
 } from './manifest-version.ts';
+
+export {
+  isVectorizeIndexName,
+  MAX_PLATFORM_VECTORIZE_INDEX_NAME,
+  MAX_VECTORIZE_METADATA_INDEXES,
+  type VectorizeIndexSettings,
+  vectorizeSettingsProblem,
+} from './vectorize.ts';
 
 export {
   FLAGS_BINDING,
@@ -322,6 +332,13 @@ export type RateLimitManifestBinding = {
   scope?: 'global';
 };
 
+/** A Vectorize binding, with the settings to create its index from. */
+export type VectorizeManifestBinding = VectorizeIndexSettings & {
+  name: string;
+  /** The app's own name for the index. */
+  indexName: string;
+};
+
 export type DeployManifest = {
   version: number;
   /** D1 provisioning preferences. Omitted preserves existing replication; false disables it. */
@@ -375,6 +392,11 @@ export type DeployManifest = {
     media?: string;
     /** Worker Loader bindings. Requires manifest version 15 or later. */
     workerLoaders?: Array<{ name: string }>;
+    /**
+     * Vectorize bindings, each to an index the platform creates for the project under `indexName`.
+     * Requires manifest version 17 or later.
+     */
+    vectorize?: Array<VectorizeManifestBinding>;
   };
   migrations?: {
     dialect: 'sqlite' | 'postgresql' | 'mysql';

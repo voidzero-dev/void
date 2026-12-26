@@ -470,6 +470,7 @@ export type PlatformCapability =
   | 'browserRun'
   | 'images'
   | 'media'
+  | 'vectorize'
   | 'dynamicWorkers'
   | 'rateLimits'
   | 'sandboxSizes'

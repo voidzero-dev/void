@@ -3,23 +3,28 @@ import {
   isDefinitiveCloudflareRefusal,
 } from '@void/deploy-cloudflare/api';
 import { createDeployIntent, isR2LocationHint } from '@void/deploy-core';
+import type { DeployResource } from '@void/deploy-core';
 import { ACCESS_IDENTITY_BINDING } from '@void/edge';
 import type { AppCallBindingProps } from '@void/edge/app-call';
 import { ACCESS_IDENTITY_DISPATCH_STRIPS } from '@void/edge/void-header-strip';
 import { eq } from 'drizzle-orm';
 import { getProjectResources, createResource } from '../db.ts';
 import type { Db } from '../db.ts';
+import { assertDeploymentCanProceed } from '../deploy/guards.ts';
 import { projects, resources } from '../schema.ts';
 import type { DeployManifest, Resource } from '../types.ts';
+import { ensureHyperdriveCachingDisabled } from './cloudflare-api.ts';
 import {
-  aiSearchNamespaceExists,
-  createAiSearchNamespace,
-  ensureHyperdriveCachingDisabled,
-} from './cloudflare-api.ts';
-import { RESOURCE_DRIVERS } from './resource-drivers.ts';
+  nothingToFinish,
+  RESERVED_RESOURCE_DRIVERS,
+  RESOURCE_DRIVERS,
+} from './resource-drivers.ts';
 import type {
   EnsuredDeployResources,
   EnsuredResourceKind,
+  FinishReservedResource,
+  ReservedDeployResources,
+  ReservedResourceKind,
   ResourceProvisioning,
 } from './resource-drivers.ts';
 
@@ -34,7 +39,8 @@ export type WorkerBinding = Readonly<{
     | 'hyperdrive'
     | 'flagship'
     | 'artifacts'
-    | 'ai_search_namespace';
+    | 'ai_search_namespace'
+    | 'vectorize';
   name: string;
   id?: string;
   namespace_id?: string;
@@ -42,6 +48,7 @@ export type WorkerBinding = Readonly<{
   /** Artifacts or AI Search namespace. Cloudflare creates an Artifacts one with its first repository. */
   namespace?: string;
   bucket_name?: string;
+  index_name?: string;
   queue_name?: string;
   queue_id?: string;
   service?: string;
@@ -70,8 +77,8 @@ export async function provisionBindings(
     projectSlug: string;
     /** Token the Worker presents to the proxy. Framework reads it as `__VOID_PROXY_TOKEN`. */
     proxyToken: string;
-    /** Immutable deployment identity for signed inbound email receipts. */
-    deploymentId?: string;
+    /** The running deployment. Signed inbound email receipts carry it too. */
+    deploymentId: string;
     /**
      * Platform mail domain for this environment (`EMAIL_SENDER_DOMAIN` on
      * the api worker — `mail.void.cloud` in production,
@@ -101,9 +108,26 @@ export async function provisionBindings(
   const provisioning: ResourceProvisioning = { accountId, apiToken, projectId, locationHint };
   const tasks: Array<Promise<WorkerBinding>> = [];
 
+  // Check every saved one before anything is created, so a refused deploy leaves nothing behind.
+  const saved = await inspectReservedResources(provisioning, existing, plan.resources);
+  // Several bindings can name one Vectorize index, which is provisioned once.
+  const reserved = new Map<string, Promise<Resource>>();
+  const bindReserved = async <Kind extends ReservedResourceKind>(
+    kind: Kind,
+    resource: ReservedDeployResources[Kind],
+  ): Promise<WorkerBinding> => {
+    const driver = RESERVED_RESOURCE_DRIVERS[kind];
+    const key = `${kind}:${driver.rowName(resource)}`;
+    const row =
+      reserved.get(key) ??
+      ensureReservedResource(db, platform.deploymentId, provisioning, saved, kind, resource);
+    reserved.set(key, row);
+    return driver.binding(await row, resource);
+  };
+
   for (const resource of plan.resources) {
-    if (resource.type === 'ai-search') {
-      tasks.push(ensureAiSearch(db, provisioning, existing, resource.bindingName));
+    if (resource.type === 'ai-search' || resource.type === 'vectorize') {
+      tasks.push(bindReserved(resource.type, resource));
       continue;
     }
     // The database endpoint provisions Hyperdrive (`void db set-url`); a deploy only binds it.
@@ -112,9 +136,9 @@ export async function provisionBindings(
         (r) => r.type === 'hyperdrive' && r.binding_name === resource.bindingName,
       );
       if (!found) {
-        throw new Error(
-          `Hyperdrive not provisioned for binding "${resource.bindingName}". Run \`void db set-url\` first.`,
-        );
+        const missing = `Hyperdrive not provisioned for binding "${resource.bindingName}". Run \`void db set-url\` first.`;
+        tasks.push(Promise.reject(new Error(missing)));
+        continue;
       }
       tasks.push(
         ensureHyperdriveCachingDisabled(accountId, apiToken, found.cf_id).then(
@@ -130,6 +154,9 @@ export async function provisionBindings(
     tasks.push(ensureResource(db, provisioning, existing, resource.type, resource));
   }
 
+  // Wait for every task, also after one failed. The deploy gives up its lease when this throws, and a
+  // task still running could change what a newer deploy has made live.
+  await Promise.allSettled(tasks);
   const bindings = await Promise.all(tasks);
 
   // Always inject proxy bindings — used by AI, revalidation, email, and future
@@ -152,9 +179,6 @@ export async function provisionBindings(
     { type: 'plain_text', name: '__VOID_PROJECT_SLUG', text: platform.projectSlug },
   );
   if (manifest.emailProtocolVersion === 1) {
-    if (!platform.deploymentId) {
-      throw new Error('email delivery requires a deployment identity');
-    }
     bindings.push({
       type: 'plain_text',
       name: '__VOID_EMAIL_DEPLOYMENT_ID',
@@ -215,60 +239,101 @@ export async function provisionBindings(
   return bindings;
 }
 
-/**
- * Reserve the project's one namespace before Cloudflare can create it. Teardown can then
- * find it even if the create reply never arrives. A binding rename keeps the same indexes.
- */
-async function ensureAiSearch(
-  db: Db,
-  { accountId, apiToken, projectId }: ResourceProvisioning,
-  existing: ReadonlyArray<Resource>,
-  name: string,
-): Promise<WorkerBinding> {
-  const found = existing.find((row) => row.type === 'ai-search');
-  const namespace = found?.cf_id ?? projectId.replace('_', '-');
-  const binding = { type: 'ai_search_namespace', name, namespace } as const;
-  if (found?.metadata.namespaceReady === true) {
-    return binding;
-  }
-  const row = found ?? (await createResource(db, projectId, 'ai-search', namespace, 'ai-search'));
+type SavedReservedResource = Readonly<{
+  row: Resource;
+  /** Undefined when an earlier deploy saved the row but never created the object. */
+  finish: FinishReservedResource | undefined;
+}>;
 
-  // Serialize the first create with project deletion. A lost commit leaves either a ready
-  // row or a reservation that the next deploy checks before trying to create again.
-  const refusal = await db.transaction(async (tx) => {
-    const [project] = await tx
-      .select({ status: projects.status })
-      .from(projects)
-      .where(eq(projects.id, projectId))
-      .for('share');
-    if (project?.status !== 'active') {
-      throw new Error('Deployment canceled.');
-    }
-    if (!found || !(await aiSearchNamespaceExists(accountId, apiToken, namespace))) {
-      try {
-        await createAiSearchNamespace(accountId, apiToken, namespace, projectId);
-      } catch (error) {
-        // Only a definitive refusal of the first attempt proves there is nothing to clean up.
-        if (
-          !found &&
-          error instanceof Error &&
-          (isDefinitiveCloudflareRefusal(error) || isDefinitiveCloudflareRefusal(error.cause))
-        ) {
-          await tx.delete(resources).where(eq(resources.id, row.id));
-          return error;
+async function inspectReservedResources(
+  provisioning: ResourceProvisioning,
+  existing: ReadonlyArray<Resource>,
+  planned: ReadonlyArray<DeployResource>,
+): Promise<ReadonlyArray<SavedReservedResource>> {
+  const inspect = async <Kind extends ReservedResourceKind>(
+    kind: Kind,
+    resource: ReservedDeployResources[Kind],
+  ) => {
+    const driver = RESERVED_RESOURCE_DRIVERS[kind];
+    const rowName = driver.rowName(resource);
+    const row = existing.find((entry) => entry.type === kind && entry.binding_name === rowName);
+    return row ? [{ row, finish: await driver.inspect(provisioning, row, resource) }] : [];
+  };
+  const found = await Promise.all(
+    planned.map((resource) =>
+      resource.type === 'ai-search' || resource.type === 'vectorize'
+        ? inspect(resource.type, resource)
+        : [],
+    ),
+  );
+  return found.flat();
+}
+
+/**
+ * Saves the row of a resource named after the project before Cloudflare can create it. Teardown and
+ * the next deploy can then find it even if the create reply never arrives.
+ */
+async function ensureReservedResource<Kind extends ReservedResourceKind>(
+  db: Db,
+  deploymentId: string,
+  provisioning: ResourceProvisioning,
+  saved: ReadonlyArray<SavedReservedResource>,
+  kind: Kind,
+  resource: ReservedDeployResources[Kind],
+): Promise<Resource> {
+  const driver = RESERVED_RESOURCE_DRIVERS[kind];
+  const { projectId } = provisioning;
+  const rowName = driver.rowName(resource);
+  const found = saved.find(({ row }) => row.type === kind && row.binding_name === rowName);
+  let finish = found?.finish;
+  const row =
+    found?.row ??
+    (await createResource(
+      db,
+      projectId,
+      kind,
+      driver.cloudflareName(projectId, resource),
+      rowName,
+    ));
+
+  if (row.metadata.ready !== true || finish !== nothingToFinish) {
+    // Serialize the first create with project deletion. A lost commit leaves either a ready
+    // row or a reservation that the next deploy inspects before trying to create again.
+    const refusal = await db.transaction(async (tx) => {
+      // Admitting another deploy waits for this lock, so this one stays the project's only deploy.
+      await tx
+        .select({ id: projects.id })
+        .from(projects)
+        .where(eq(projects.id, projectId))
+        .for('share');
+      await assertDeploymentCanProceed(tx, deploymentId, projectId);
+      if (!finish) {
+        try {
+          finish = await driver.create(provisioning, row.cf_id, resource);
+        } catch (error) {
+          // Only a definitive refusal of the first attempt proves there is nothing to clean up.
+          if (
+            !found &&
+            error instanceof Error &&
+            (isDefinitiveCloudflareRefusal(error) || isDefinitiveCloudflareRefusal(error.cause))
+          ) {
+            await tx.delete(resources).where(eq(resources.id, row.id));
+            return error;
+          }
+          throw error;
         }
-        throw error;
       }
+      await finish();
+      await tx
+        .update(resources)
+        .set({ metadata: { ...row.metadata, ready: true } })
+        .where(eq(resources.id, row.id));
+    });
+    if (refusal) {
+      throw refusal;
     }
-    await tx
-      .update(resources)
-      .set({ metadata: { ...row.metadata, namespaceReady: true } })
-      .where(eq(resources.id, row.id));
-  });
-  if (refusal) {
-    throw refusal;
   }
-  return binding;
+  return row;
 }
 
 async function ensureResource<Kind extends EnsuredResourceKind>(

@@ -1732,6 +1732,140 @@ describe('direct Flagship preflight', () => {
   );
 });
 
+describe('direct Vectorize preflight', () => {
+  const products = {
+    binding: 'PRODUCTS',
+    index_name: 'products',
+    dimensions: 1024,
+    metric: 'cosine',
+  };
+
+  /** Deploys an app with a pending PostgreSQL migration to an account that has `products` in 768. */
+  async function deployVectorize(vectorize: unknown) {
+    vi.stubEnv('DATABASE_URL', 'postgresql://prod.example/app');
+    const root = await makeProject({
+      'package.json': '{"name":"catalog","dependencies":{"void":"*"}}',
+      'void.config.ts':
+        'export default ' +
+        JSON.stringify({
+          database: 'pg',
+          cloudflare: {
+            name: 'catalog',
+            account_id: 'fixture-account',
+            hyperdrive: [{ binding: 'HYPERDRIVE', id: 'c'.repeat(32) }],
+            vectorize,
+          },
+        }),
+      'routes/index.ts': "export const GET = (c) => c.env.DB.prepare('SELECT 1').first();",
+      'db/migrations/0000_init.sql': 'CREATE TABLE notes (id integer primary key);',
+    });
+    const asked: Array<string> = [];
+    const server = createServer((request, response) => {
+      asked.push(`${request.method} ${request.url!.split('/vectorize/v2/indexes')[1]}`);
+      const missing = !request.url!.endsWith('/products');
+      response.statusCode = missing ? 404 : 200;
+      response.setHeader('content-type', 'application/json');
+      response.end(
+        JSON.stringify({
+          success: !missing,
+          errors: missing ? [{ code: 3000, message: 'vectorize.index.not_found' }] : [],
+          messages: [],
+          result: missing ? null : { config: { dimensions: 768, metric: 'cosine' } },
+        }),
+      );
+    });
+    await new Promise<void>((done) => {
+      server.listen(0, '127.0.0.1', done);
+    });
+    const { port } = server.address() as { port: number };
+    const { deps, trace } = harness();
+    const defaultRunner = deps.runCloudflare;
+    // The real check, against a local API.
+    deps.runCloudflare = (operation, options) =>
+      operation.type === 'vectorize.check'
+        ? executeCloudflareOperation(operation, {
+            root,
+            accountId: 'fixture-account',
+            apiBaseUrl: `http://127.0.0.1:${port}/client/v4`,
+            apiToken: 'synthetic-token',
+            capture: true,
+          })
+        : defaultRunner(operation, options);
+    let error: unknown;
+    const { stdout, stderr } = await captureDeployStreams(async () => {
+      try {
+        await runCloudflareDeploy(root, { provision: true }, silentCliLog, deps);
+      } catch (thrown) {
+        error = thrown;
+      }
+    });
+    await new Promise((done) => {
+      server.close(done);
+    });
+    return { asked, trace, output: stdout + stderr + String(error), stopped: error !== undefined };
+  }
+
+  /** Only reads: no build, migration, upload or new resource. */
+  const READS = ['wrangler:whoami', 'wrangler:deployments'];
+
+  it('refuses a conflict with an existing index before any change', async () => {
+    const deployed = await deployVectorize([
+      { ...products, binding: 'NEW', index_name: 'new' },
+      products,
+    ]);
+    expect(deployed.output).toContain('created with 768 dimensions');
+    expect(deployed.trace).toEqual(READS);
+    expect(deployed.asked).toEqual(['GET /new', 'GET /products']);
+  });
+
+  it.each([
+    ['without an index name', [{ ...products, index_name: undefined }], 'needs an `index_name`'],
+    ['that share a binding', [products, products], 'lists the binding "PRODUCTS" twice'],
+    [
+      'that contradict each other',
+      [products, { ...products, binding: 'AGAIN', dimensions: 768 }],
+      '"products" has entries with different settings',
+    ],
+    [
+      'with a name Cloudflare refuses',
+      [{ ...products, index_name: 'Products Index!' }],
+      '"Products Index!" isn’t a valid `index_name`',
+    ],
+    [
+      'with a name that ends in a hyphen',
+      [{ ...products, index_name: 'products-' }],
+      '"products-" isn’t a valid `index_name`',
+    ],
+    [
+      'with a name over 64 characters',
+      [{ ...products, index_name: 'p'.repeat(65) }],
+      'isn’t a valid `index_name`',
+    ],
+  ])('refuses entries %s before it asks Cloudflare anything', async (_case, entries, message) => {
+    const deployed = await deployVectorize(entries);
+    expect(deployed.output).toContain(message);
+    expect(deployed.trace).toEqual([]);
+    expect(deployed.asked).toEqual([]);
+  });
+
+  it.each([
+    ['of 64 characters', { ...products, index_name: `${'p'.repeat(62)}_9` }],
+    // Void doesn't create this one, so whether it exists is up to Cloudflare.
+    ['of any kind without settings', { binding: 'BOUND', index_name: 'Old-Index-' }],
+  ])('accepts an index name %s', async (_case, entry) => {
+    expect(await deployVectorize([entry])).toMatchObject({ stopped: false });
+  });
+
+  it('migrates and uploads once the check passes', async () => {
+    const deployed = await deployVectorize([{ ...products, dimensions: 768 }]);
+    expect(deployed).toMatchObject({ stopped: false, asked: ['GET /products'] });
+    expect(deployed.trace.indexOf('postgres-migrate')).toBeGreaterThan(-1);
+    expect(deployed.trace.indexOf('postgres-migrate')).toBeLessThan(
+      deployed.trace.indexOf('upload'),
+    );
+  });
+});
+
 /** No-schema (nothing-to-gate) env-insensitive facts. */
 const NO_SCHEMA_FACTS: SelfHostSchemaFacts = { hasSchema: false, serverKeys: [], requiredKeys: [] };
 

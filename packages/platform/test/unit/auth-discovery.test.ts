@@ -30,6 +30,7 @@ const base = {
     media: false,
     webSearch: false,
     dynamicWorkers: false,
+    vectorize: false,
   },
 };
 const modern = {
