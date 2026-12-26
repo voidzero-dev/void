@@ -287,6 +287,22 @@ describe('trusted Sandbox capacity and metering', () => {
   });
 });
 
+describe('Sandbox snapshots in use', () => {
+  it('names what a running sandbox started from until it stops', async () => {
+    const { counter } = makeCounter();
+    for (const id of ['from-snapshot', 'from-image']) {
+      await counter.reserve(id, 'run', 0, ATTRIBUTION);
+    }
+    expect(await counter.snapshotsInUse()).toEqual([]);
+    await counter.started('from-snapshot', 'run', 0, 'snap-1');
+    await counter.started('from-image', 'run', 0);
+    await counter.heartbeat('from-snapshot', 'run', 0);
+    expect(await counter.snapshotsInUse()).toEqual(['snap-1']);
+    await counter.stopped('from-snapshot', 'run');
+    expect(await counter.snapshotsInUse()).toEqual([]);
+  });
+});
+
 describe('Sandbox stop recovery', () => {
   it('persists confirmed stop before publishing and never bills retry delay', async () => {
     let fail = true;

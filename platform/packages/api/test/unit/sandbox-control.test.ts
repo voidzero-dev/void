@@ -175,7 +175,10 @@ describe('private SandboxControl authority', () => {
       JSON.stringify(['project', 'deployment', 'instance']),
       'run',
       0,
+      undefined,
     );
+    await control.started({ ...run, reused: true, snapshot: 'snap-1' });
+    expect(counter.started).toHaveBeenLastCalledWith(expect.any(String), 'run', 0, 'snap-1');
     // The identity still comes only from the private binding.
     const anonymous = setup({});
     expect(await anonymous.control.started({ ...run, reused: true })).toEqual({
@@ -396,7 +399,8 @@ describe('private SandboxControl authority', () => {
 
   it("reserves a snapshot only with run authority, within the plan's snapshot count", async () => {
     const { control } = setup();
-    expect(await control.reserveSnapshot({ image: 'image' })).toEqual({
+    const origin = { parent: 'snap-1', diskMb: 4000 };
+    expect(await control.reserveSnapshot({ image: 'image', ...origin })).toEqual({
       ok: true,
       reservation: 'r',
     });
@@ -406,6 +410,7 @@ describe('private SandboxControl authority', () => {
       'image',
       10,
       undefined,
+      origin,
     );
     const row = authority();
     row.owner.suspended_reason = 'abuse';

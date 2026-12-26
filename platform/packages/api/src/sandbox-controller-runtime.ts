@@ -1,4 +1,4 @@
-import { DEFAULT_SANDBOX_INSTANCE_TYPE, SANDBOX_NODE_IMAGE } from '@void/deploy-core';
+import { DEFAULT_SANDBOX_INSTANCE_TYPE, SANDBOX_NODE_IMAGE, sandboxSize } from '@void/deploy-core';
 import { within } from '@void/deploy-core/async';
 import { RpcTarget, WorkerEntrypoint } from 'cloudflare:workers';
 import {
@@ -18,6 +18,7 @@ import type {
   SandboxInstanceType,
   SandboxRun,
   SandboxSnapshot,
+  SandboxStartSource,
   SandboxSnapshotOptions,
 } from 'void/_sandbox-container';
 import type { SandboxControlResult as Admission } from './sandbox-concurrency-counter.ts';
@@ -48,8 +49,8 @@ type ControllerEnv = {
 };
 /**
  * The controller's admission record for one run. `internet` and `instanceType`
- * are what the platform admitted the run with. `image` is what its container
- * started from. `admittedAt` is the last successful admission check.
+ * are what the platform admitted the run with. `image` and `snapshot` are what
+ * its container started from. `admittedAt` is the last successful admission check.
  */
 type Lease = {
   generation: string;
@@ -58,6 +59,8 @@ type Lease = {
   internet?: boolean;
   instanceType?: SandboxInstanceType;
   image?: string | undefined;
+  /** Null for a container that started from its image. */
+  snapshot?: string | null | undefined;
   admittedAt?: number;
 };
 const LEASE_KEY = '__voidSandboxLease';
@@ -75,7 +78,7 @@ const ADMISSION_GRACE_MS = SANDBOX_HEARTBEAT_MS * 2;
 // The helper binary, fetched once per isolate.
 let helperBytes: Uint8Array<ArrayBuffer> | undefined;
 
-const DENIALS = new Set(['concurrency', 'runtime_budget', 'snapshots', 'snapshot_unavailable']);
+const DENIALS = new Set(['concurrency', 'runtime_budget', 'snapshot_unavailable']);
 function denied(reason: string, message?: string): Error {
   // App SDKs before this reason map any `VOID_SANDBOX_unavailable` message to
   // SandboxUnavailableError, so they still get the documented error.
@@ -84,6 +87,9 @@ function denied(reason: string, message?: string): Error {
   }
   if (reason === 'instance_type') {
     return new Error(`VOID_SANDBOX_unavailable: instance_type: ${message}`);
+  }
+  if (reason === 'snapshots') {
+    return new Error(`VOID_SANDBOX_snapshots: ${message}`);
   }
   return new Error(`VOID_SANDBOX_${DENIALS.has(reason) ? reason : 'unavailable'}`);
 }
@@ -170,8 +176,8 @@ export default class SandboxDefaultEntrypoint extends SandboxService {
  */
 export class SandboxController extends SandboxContainer<ControllerEnv> {
   #finishing: Promise<void> | undefined;
-  // What the current run was admitted with, and its image once it's known.
-  #admitted: Pick<Lease, 'internet' | 'instanceType' | 'image'> = {};
+  // What the current run was admitted with, and what it starts from once that's known.
+  #admitted: Pick<Lease, 'internet' | 'instanceType' | 'image' | 'snapshot'> = {};
 
   async #lease(): Promise<Lease | undefined> {
     return this.ctx.storage.get<Lease>(LEASE_KEY);
@@ -185,6 +191,7 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
       internet: lease.internet,
       instanceType: lease.instanceType,
       image: lease.image,
+      snapshot: lease.snapshot,
       admittedAt: lease.admittedAt,
     } satisfies Lease);
   }
@@ -209,7 +216,11 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
     try {
       result = await bounded(
         method === 'started'
-          ? this.env.__VOID_SANDBOX_CONTROL.started({ ...run, reused })
+          ? this.env.__VOID_SANDBOX_CONTROL.started({
+              ...run,
+              reused,
+              snapshot: this.#admitted.snapshot ?? undefined,
+            })
           : this.env.__VOID_SANDBOX_CONTROL[method](run),
       );
     } catch (error) {
@@ -241,12 +252,13 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
   }
   // The lease holds it. A start saves its lease once it's admitted, so only a
   // container that restarts within an admitted run needs a write of its own.
-  protected override async beforeBoot(image: string | undefined): Promise<void> {
+  protected override async beforeBoot(source: SandboxStartSource): Promise<void> {
     const { run } = this;
-    this.#admitted = { ...this.#admitted, image };
+    const started = { image: source.image, snapshot: source.snapshot?.id ?? null };
+    this.#admitted = { ...this.#admitted, ...started };
     const lease = await this.#lease();
     if (lease?.phase === 'running') {
-      await this.#saveLease(run, { ...lease, image });
+      await this.#saveLease(run, { ...lease, ...started });
     }
   }
   // Only an admitted run's values, never the app's options: a container can
@@ -313,10 +325,17 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
   ): Promise<SandboxSnapshot> {
     const { run } = this;
     const control = this.env.__VOID_SANDBOX_CONTROL;
-    const image = (await this.#lease())?.image ?? this.images.default;
-    const reserved = await bounded(control.reserveSnapshot({ image, replaces: save?.replaces }));
+    const lease = await this.#lease();
+    const reserved = await bounded(
+      control.reserveSnapshot({
+        image: lease?.image ?? this.images.default,
+        replaces: save?.replaces,
+        parent: lease?.snapshot,
+        diskMb: sandboxSize(lease?.instanceType ?? this.instanceType).diskMb,
+      }),
+    );
     if (!reserved.ok) {
-      throw denied(reserved.reason);
+      throw denied(reserved.reason, 'message' in reserved ? reserved.message : undefined);
     }
     const { reservation } = reserved;
     let snapshot: SandboxSnapshot;
@@ -334,7 +353,7 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
       bounded(control.commitSnapshot({ reservation, snapshot, replaces: save?.replaces }));
     const committed = await commit().catch(commit);
     if (!committed.ok) {
-      throw denied(committed.reason);
+      throw denied(committed.reason, 'message' in committed ? committed.message : undefined);
     }
     return snapshot;
   }
@@ -365,9 +384,9 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
       throw denied('unavailable');
     }
     if (lease.phase === 'pending') {
-      const { image } = this.#admitted;
+      const { image, snapshot } = this.#admitted;
       const admitted = await this.#admit('started', lease);
-      await this.#saveLease(run, { ...admitted, image, phase: 'running' });
+      await this.#saveLease(run, { ...admitted, image, snapshot, phase: 'running' });
     }
   }
   protected override async beforeUse(): Promise<void> {

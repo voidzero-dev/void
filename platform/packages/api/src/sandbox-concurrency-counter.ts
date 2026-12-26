@@ -23,14 +23,13 @@ export type SandboxUsageAttribution = Readonly<{
 /** What the platform answers a Sandbox controller: admission and snapshot checks alike. */
 export type SandboxControlResult =
   | { ok: true }
-  | { ok: false; reason: 'instance_type'; message: string }
+  | { ok: false; reason: 'instance_type' | 'snapshots'; message: string }
   | {
       ok: false;
       reason:
         | 'concurrency'
         | 'runtime_budget'
         | 'unavailable'
-        | 'snapshots'
         | 'snapshot_unavailable'
         | 'internet_disabled'
         | 'redeploy';
@@ -42,6 +41,8 @@ type Entry = {
   /** Only a confirmed container start begins billing. Reservations are unbilled. */
   startedAt?: number;
   meteredThrough?: number;
+  /** The snapshot its container started from, which must stay while it runs. */
+  snapshot?: string | undefined;
   /** Persist before publishing, so a queue outage cannot bill time after stop. */
   stoppedAt?: number;
 };
@@ -302,7 +303,12 @@ export class SandboxConcurrencyCounter extends DurableObject<ApiEnv['Bindings']>
     });
   }
 
-  async started(id: string, generation: string, limit: number): Promise<SandboxControlResult> {
+  async started(
+    id: string,
+    generation: string,
+    limit: number,
+    snapshot?: string,
+  ): Promise<SandboxControlResult> {
     return this.serialize(async () => {
       const entries = await this.getEntries();
       const current = entries[id];
@@ -313,11 +319,20 @@ export class SandboxConcurrencyCounter extends DurableObject<ApiEnv['Bindings']>
         return { ok: false, reason: 'concurrency' };
       }
       if (current.startedAt === undefined) {
-        entries[id] = { ...current, startedAt: Date.now() };
+        entries[id] = { ...current, startedAt: Date.now(), snapshot };
         await this.saveEntries(entries);
       }
       return { ok: true };
     });
+  }
+
+  /** The snapshots this account's running Sandboxes started from. */
+  async snapshotsInUse(): Promise<Array<string>> {
+    return this.serialize(async () =>
+      Object.values(await this.getEntries()).flatMap(({ snapshot, stoppedAt }) =>
+        snapshot !== undefined && stoppedAt === undefined ? [snapshot] : [],
+      ),
+    );
   }
 
   async heartbeat(id: string, generation: string, limit: number): Promise<SandboxControlResult> {

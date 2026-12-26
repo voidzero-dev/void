@@ -25,19 +25,20 @@ import { WorkerEntrypoint, RpcTarget } from 'cloudflare:workers';
 import { SandboxService as Service, SandboxController } from ${JSON.stringify(join(root, 'platform/packages/api/src/sandbox-controller-runtime.ts'))};
 export { default } from ${JSON.stringify(join(root, 'platform/packages/api/src/sandbox-controller-runtime.ts'))};
 // The platform's snapshot records, shared by every sandbox in this isolate.
-const platform = { snapshots: new Map(), expired: new Set(), deleted: [], commits: [], replaced: [], full: false, overLimit: false, dropReply: false, limit: Infinity, taken: 0 };
+const platform = { snapshots: new Map(), expired: new Set(), deleted: [], commits: [], replaced: [], origins: [], started: [], full: false, overLimit: false, dropReply: false, limit: Infinity, taken: 0 };
 const image = 'registry.example/app@sha256:1';
 const control = {
   reserve: async () => ({ ok: true }),
-  started: async () => ({ ok: true }),
+  started: async ({ snapshot }) => { platform.started.push(snapshot ?? null); return { ok: true }; },
   heartbeat: async () => ({ ok: true }),
   stopped: async () => {},
-  reserveSnapshot: async ({ image: snapshotImage, replaces }) => {
+  reserveSnapshot: async ({ image: snapshotImage, replaces, parent, diskMb }) => {
+    platform.origins.push({ parent, diskMb });
     platform.replaced.push(['reserve', replaces ?? null]);
     // Like the platform, the snapshot being replaced doesn't count.
     const counted = [...platform.snapshots.keys()].filter((id) => id !== replaces).length;
     return platform.full || counted >= platform.limit
-      ? { ok: false, reason: 'snapshots' }
+      ? { ok: false, reason: 'snapshots', message: 'This project has 10 of the 10 Sandbox snapshots its plan allows.' }
       : { ok: true, reservation: snapshotImage };
   },
   // Like the platform, a repeated commit returns the first one's outcome.
@@ -53,7 +54,7 @@ const control = {
       platform.dropReply = false;
       throw new Error('connection lost');
     }
-    return platform.overLimit && snapshot ? { ok: false, reason: 'snapshots' } : { ok: true };
+    return platform.overLimit && snapshot ? { ok: false, reason: 'snapshots', message: 'This project uses 20 GB.' } : { ok: true };
   },
   authorizeSnapshot: async (id) => {
     const image = platform.snapshots.get(id);
@@ -257,9 +258,11 @@ export default { async fetch(request, env) {
   it('reports a full snapshot quota as a Sandbox limit', async () => {
     await call('/full/x/on');
     try {
+      // The app gets what the platform says about the limit.
       expect(await call('/snapshot/quota')).toMatchObject({
         error: 'SandboxLimitError',
         reason: 'snapshots',
+        message: 'This project has 10 of the 10 Sandbox snapshots its plan allows.',
       });
     } finally {
       await call('/full/x/off');
@@ -335,6 +338,27 @@ export default { async fetch(request, env) {
       ['commit', idle],
     ]);
     expect(after.snapshots).not.toContain(idle);
+  });
+
+  it('tells the platform what each run started from, and what each snapshot is built on', async () => {
+    const seen = async () =>
+      (await call('/platform')) as {
+        started: Array<string | null>;
+        origins: Array<{ parent: string | null; diskMb: number }>;
+        taken: number;
+      };
+    await call('/idle-run/origins');
+    await call('/idle/origins');
+    const first = await seen();
+    expect(first.started.at(-1)).toBeNull();
+    // From an image, on the 2 GB disk of a lite Sandbox.
+    expect(first.origins.at(-1)).toEqual({ parent: null, diskMb: 2000 });
+    const saved = `snap-${first.taken}`;
+    await call('/idle-run/origins');
+    await call('/idle/origins');
+    const second = await seen();
+    expect(second.started.at(-1)).toBe(saved);
+    expect(second.origins.at(-1)).toEqual({ parent: saved, diskMb: 2000 });
   });
 
   it('keeps the new idle snapshot, and replaces the old one, when its commit reply was lost', async () => {

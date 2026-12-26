@@ -1,6 +1,6 @@
 {
-  "id": "f19f2aa1-b5d0-418b-b6dd-dd0fb6b49a13",
-  "prevId": "af598a43-9223-4ad9-b8ba-656e60a35f68",
+  "id": "0aa569b7-4f31-454e-8514-4b4652f5cea2",
+  "prevId": "f19f2aa1-b5d0-418b-b6dd-dd0fb6b49a13",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -6177,6 +6177,25 @@
           "primaryKey": false,
           "notNull": false
         },
+        "disk_mb": {
+          "name": "disk_mb",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "parent_snapshot_id": {
+          "name": "parent_snapshot_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "parent_known": {
+          "name": "parent_known",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
         "state": {
           "name": "state",
           "type": "text",
@@ -6195,6 +6214,12 @@
           "type": "timestamp",
           "primaryKey": false,
           "notNull": false
+        },
+        "delete_after": {
+          "name": "delete_after",
+          "type": "timestamp",
+          "primaryKey": false,
+          "notNull": false
         }
       },
       "indexes": {
@@ -6209,6 +6234,21 @@
             },
             {
               "expression": "state",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "sandbox_snapshots_parent": {
+          "name": "sandbox_snapshots_parent",
+          "columns": [
+            {
+              "expression": "parent_snapshot_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"

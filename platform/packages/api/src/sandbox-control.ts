@@ -31,6 +31,7 @@ import {
 } from './sandbox-snapshots.ts';
 import type {
   SandboxSnapshotAuthorization,
+  SandboxSnapshotOrigin,
   SandboxSnapshotReservation,
 } from './sandbox-snapshots.ts';
 import { deployments, projects, users } from './schema.ts';
@@ -56,6 +57,14 @@ type SandboxRunRequest = SandboxRunIdentity & {
   internet?: boolean | undefined;
   /** Its size. Unknown for a run from before sizes. */
   instanceType?: SandboxInstanceType | undefined;
+};
+
+/** What a controller reports once a run's container is up. */
+type SandboxStartedRun = SandboxRunRequest & {
+  /** Its reservation was made within the reuse window. */
+  reused: boolean;
+  /** The snapshot it started from. */
+  snapshot?: string | undefined;
 };
 
 /**
@@ -200,15 +209,17 @@ export class SandboxControl extends WorkerEntrypoint<
     internet,
     instanceType,
     reused,
-  }: SandboxRunRequest & {
-    action: 'reserve' | 'started' | 'heartbeat';
-    reused?: boolean;
-  }): Promise<SandboxControlResult> {
+    snapshot,
+  }: Partial<SandboxStartedRun> &
+    SandboxRunRequest & {
+      action: 'reserve' | 'started' | 'heartbeat';
+    }): Promise<SandboxControlResult> {
     const identity = this.identity();
     if (
       !identity ||
       !validIdentifier(instance) ||
       !validIdentifier(generation) ||
+      (snapshot !== undefined && !validIdentifier(snapshot)) ||
       (instanceType !== undefined && !isSandboxInstanceType(instanceType))
     ) {
       return unavailable;
@@ -221,7 +232,7 @@ export class SandboxControl extends WorkerEntrypoint<
     const id = this.instanceId(identity, instance);
     if (action === 'started' && reused === true) {
       // `reserve` just checked the plan's size and concurrency limits (0 means no limit).
-      return counter.started(id, generation, 0);
+      return counter.started(id, generation, 0, snapshot);
     }
     const authority = await this.authorize(identity);
     if (!authority.ok) {
@@ -242,7 +253,9 @@ export class SandboxControl extends WorkerEntrypoint<
           userId: identity.userId,
           slug: authority.slug,
         })
-      : counter[action](id, generation, limit);
+      : action === 'started'
+        ? counter.started(id, generation, limit, snapshot)
+        : counter.heartbeat(id, generation, limit);
   }
 
   /** Reserves capacity for a run that is about to start. */
@@ -257,7 +270,7 @@ export class SandboxControl extends WorkerEntrypoint<
    * the next heartbeat checks authority again. `internet` is checked on
    * every call.
    */
-  started(run: SandboxRunRequest & { reused: boolean }): Promise<SandboxControlResult> {
+  started(run: SandboxStartedRun): Promise<SandboxControlResult> {
     return this.admit({ ...run, action: 'started' });
   }
 
@@ -294,12 +307,20 @@ export class SandboxControl extends WorkerEntrypoint<
   async reserveSnapshot({
     image,
     replaces,
-  }: {
+    parent,
+    diskMb,
+  }: SandboxSnapshotOrigin & {
     image: string;
     replaces?: string | undefined;
   }): Promise<SandboxSnapshotReservation> {
     const identity = this.identity();
-    if (!identity || !validImage(image) || (replaces !== undefined && !validIdentifier(replaces))) {
+    if (
+      !identity ||
+      !validImage(image) ||
+      (replaces !== undefined && !validIdentifier(replaces)) ||
+      (parent !== undefined && parent !== null && !validIdentifier(parent)) ||
+      (diskMb !== undefined && !Number.isSafeInteger(diskMb))
+    ) {
       return { ok: false, reason: 'unavailable' };
     }
     const authority = await this.authorize(identity);
@@ -313,13 +334,14 @@ export class SandboxControl extends WorkerEntrypoint<
       image,
       authority.plan.limits.sandboxMaxSnapshots,
       replaces,
+      { parent, diskMb },
     );
   }
 
   /**
    * Records the snapshot taken for a reservation (or drops the reservation
    * when it failed), within the project's snapshot storage. The snapshot it
-   * `replaces` doesn't count, and stays until the controller deletes it. A
+   * `replaces` stops counting, and stays until the controller deletes it. A
    * repeated commit returns the first one's outcome.
    */
   async commitSnapshot({

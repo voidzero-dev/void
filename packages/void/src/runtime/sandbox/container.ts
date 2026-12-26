@@ -327,7 +327,7 @@ const DISCARD_KEY = '__voidSandboxDiscard';
 const OUTPUT_IS_ACTIVITY = false;
 
 /** What a container starts from. `image` is the reference, unknown for a snapshot on native. */
-type SandboxStartSource = {
+export type SandboxStartSource = {
   image?: string | undefined;
   snapshot?: { id: string; idle?: SandboxIdleSnapshot };
 };
@@ -794,8 +794,8 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
       );
     }
   }
-  /** Runs before the container starts, with its image's reference where that's known. */
-  protected async beforeBoot(_image: string | undefined): Promise<void> {}
+  /** Runs before the container starts. */
+  protected async beforeBoot(_source: SandboxStartSource): Promise<void> {}
 
   /** Resolves with the run once its container is ready. */
   protected async ensureRunning(): Promise<SandboxRun> {
@@ -887,7 +887,7 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
     }
     if (source) {
       run.check();
-      await this.beforeBoot(source.image);
+      await this.beforeBoot(source);
     }
     const snapshot = source?.snapshot;
     try {
@@ -1065,8 +1065,7 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
         }
       });
     await save.done;
-    // Right away: until it's gone, the last copy counts toward the project's limits, and the
-    // next save of another sandbox can be refused.
+    // Not only at the stop, which the app puts off for as long as it uses the sandbox.
     await this.#retryDiscards();
   }
   async #saveFiles(run: SandboxRun, save: SandboxIdleSave): Promise<void> {

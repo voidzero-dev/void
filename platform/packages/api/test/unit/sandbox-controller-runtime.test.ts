@@ -425,6 +425,7 @@ describe('trusted Sandbox lifecycle', () => {
       internet: false,
       instanceType: 'lite',
       image: 'registry.cloudflare.com/account/sandbox@sha256:digest',
+      snapshot: null,
       admittedAt: expect.any(Number),
     });
     await f.controller.alarm();

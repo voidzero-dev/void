@@ -42,8 +42,15 @@ beforeAll(async () => {
 afterAll(async () => {
   await teardownEnv();
 });
+/** Snapshots that running sandboxes started from. */
+const inUse = new Set<string>();
 beforeEach(async () => {
   await clearTables(env.db);
+  inUse.clear();
+  env.SANDBOX_CONCURRENCY_COUNTER = {
+    idFromName: (name: string) => name,
+    get: () => ({ snapshotsInUse: async () => [...inUse] }),
+  } as unknown as TestEnv['SANDBOX_CONCURRENCY_COUNTER'];
 });
 afterEach(() => {
   vi.restoreAllMocks();
@@ -59,12 +66,24 @@ async function owner(slug = 'snap') {
   return { projectId: project.id, deploymentId: 'dep_1', userId: user.id, jwt: user.jwt };
 }
 
-/** Answers snapshot deletes with `status`, recording each id. */
-function snapshotApi(status: (id: string) => number = () => 200) {
+/** Lets the deletes that wait for their next try go at once, as an hour later. */
+const later = () => env.db.update(sandboxSnapshots).set({ delete_after: null });
+
+/** Answers snapshot deletes with `status`, recording each id, and lookups with `parents`. */
+function snapshotApi(
+  status: (id: string) => number = () => 200,
+  parents: Record<string, string | null> = {},
+) {
   const deleted: Array<string> = [];
   vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(input instanceof Request ? input.url : input);
     const match = /\/containers\/snapshots\/([^/]+)$/.exec(url.pathname);
+    const parent = match && init?.method === 'GET' ? parents[decodeURIComponent(match[1])] : null;
+    if (match && init?.method === 'GET') {
+      return parent === undefined
+        ? cfError('SNAPSHOT_NOT_FOUND', 404, 1000)
+        : cfSuccess({ parent_snapshot_id: parent });
+    }
     if (!match || init?.method !== 'DELETE') {
       throw new Error(`Unexpected request ${init?.method} ${url.pathname}`);
     }
@@ -76,12 +95,54 @@ function snapshotApi(status: (id: string) => number = () => 200) {
   return deleted;
 }
 
-async function take(identity: Awaited<ReturnType<typeof owner>>, id: string, size = GB) {
-  const reserved = await reserveSandboxSnapshot(env.db, identity, IMAGE, 10);
+async function take(
+  identity: Awaited<ReturnType<typeof owner>>,
+  id: string,
+  size = GB,
+  { replaces, max = 20 * GB, ...origin }: TakeOptions = {},
+) {
+  const reserved = await reserveSandboxSnapshot(env.db, identity, IMAGE, 0, replaces, origin);
   if (!reserved.ok) {
     throw new Error('reserve denied');
   }
-  return commitSandboxSnapshot(env.db, env, identity, reserved.reservation, { id, size }, 20 * GB);
+  const { reservation } = reserved;
+  return commitSandboxSnapshot(env.db, env, identity, reservation, { id, size }, max, replaces);
+}
+type TakeOptions = {
+  parent?: string | null;
+  diskMb?: number;
+  replaces?: string;
+  max?: number;
+};
+/** Each recorded snapshot's state. */
+const states = async (): Promise<Record<string, string>> =>
+  Object.fromEntries(
+    (await env.db.select().from(sandboxSnapshots)).map((row) => [
+      row.snapshot_id ?? 'reserved',
+      row.state,
+    ]),
+  );
+/** A sandbox's saves, each built on the one before. Returns their ids, oldest first. */
+async function saveChain(
+  identity: Awaited<ReturnType<typeof owner>>,
+  name: string,
+  count: number,
+  size = GB,
+  diskMb = 4000,
+) {
+  const ids: Array<string> = [];
+  for (let index = 1; index <= count; index++) {
+    const parent = ids.at(-1);
+    const id = `${name}-${index}`;
+    expect(
+      await take(identity, id, size, { parent: parent ?? null, diskMb, replaces: parent }),
+    ).toEqual({ ok: true });
+    if (parent) {
+      await deleteSandboxSnapshot(env.db, env, identity, parent);
+    }
+    ids.push(id);
+  }
+  return ids;
 }
 
 describe('Sandbox snapshot store', () => {
@@ -89,7 +150,7 @@ describe('Sandbox snapshot store', () => {
     const identity = await owner();
     await take(identity, 'snap-1');
     expect(await reserveSandboxSnapshot(env.db, identity, IMAGE, 2)).toMatchObject({ ok: true });
-    expect(await reserveSandboxSnapshot(env.db, identity, IMAGE, 2)).toEqual({
+    expect(await reserveSandboxSnapshot(env.db, identity, IMAGE, 2)).toMatchObject({
       ok: false,
       reason: 'snapshots',
     });
@@ -109,7 +170,10 @@ describe('Sandbox snapshot store', () => {
     const identity = await owner();
     const deleted = snapshotApi();
     expect(await take(identity, 'snap-1', 15 * GB)).toEqual({ ok: true });
-    expect(await take(identity, 'snap-2', 6 * GB)).toEqual({ ok: false, reason: 'snapshots' });
+    expect(await take(identity, 'snap-2', 6 * GB)).toMatchObject({
+      ok: false,
+      reason: 'snapshots',
+    });
     expect(deleted).toEqual(['snap-2']);
     // Its row stays `deleting` long enough for a retried commit to read the
     // denial. Cloudflare confirmed the delete, so the sweep doesn't repeat it.
@@ -171,12 +235,12 @@ describe('Sandbox snapshot store', () => {
     expect(await commit('snap-1', 10 * GB)).toEqual([{ ok: true }, { ok: true }]);
     // One over the storage limit stays refused, whether Cloudflare deleted it
     // at once or can't yet. Its row waits for the sweep either way.
-    expect(await commit('snap-2', 10 * GB)).toEqual([
+    expect(await commit('snap-2', 10 * GB)).toMatchObject([
       { ok: false, reason: 'snapshots' },
       { ok: false, reason: 'snapshots' },
     ]);
     snapshotApi(() => 409);
-    expect(await commit('snap-3', 10 * GB)).toEqual([
+    expect(await commit('snap-3', 10 * GB)).toMatchObject([
       { ok: false, reason: 'snapshots' },
       { ok: false, reason: 'snapshots' },
     ]);
@@ -206,7 +270,7 @@ describe('Sandbox snapshot store', () => {
       { id: 'idle-1', size: 10 * GB },
       15 * GB,
     );
-    expect(await reserveSandboxSnapshot(env.db, identity, IMAGE, 1)).toEqual({
+    expect(await reserveSandboxSnapshot(env.db, identity, IMAGE, 1)).toMatchObject({
       ok: false,
       reason: 'snapshots',
     });
@@ -231,9 +295,13 @@ describe('Sandbox snapshot store', () => {
       .orderBy(sandboxSnapshots.snapshot_id);
     // The sandbox can still restore the first one until it has saved the second one's id.
     expect(rows).toEqual([
-      { id: 'idle-1', state: 'ready' },
+      { id: 'idle-1', state: 'replaced' },
       { id: 'idle-2', state: 'ready' },
     ]);
+    expect(await reserveSandboxSnapshot(env.db, identity, IMAGE, 2)).toMatchObject({ ok: true });
+    // Restored after all, because the sandbox never learned about the second: it counts again.
+    expect(await authorizeSandboxSnapshot(env.db, identity, 'idle-1')).toMatchObject({ ok: true });
+    expect(await states()).toMatchObject({ 'idle-1': 'ready' });
   });
 
   it('drops a reservation whose snapshot failed', async () => {
@@ -296,6 +364,10 @@ describe('Sandbox snapshot store', () => {
     expect((await authorizeSandboxSnapshot(env.db, identity, 'snap-1')).ok).toBe(false);
 
     busy = false;
+    // It waits for the next hour, so it can't take the place of others in this one.
+    await sweepSandboxSnapshots(env.db, env);
+    expect(deleted).toEqual(['snap-1']);
+    await later();
     await sweepSandboxSnapshots(env.db, env);
     expect(deleted).toEqual(['snap-1', 'snap-1']);
     expect(await env.db.select().from(sandboxSnapshots)).toEqual([]);
@@ -358,5 +430,200 @@ describe('Sandbox snapshot store', () => {
     await sweepSandboxSnapshots(env.db, env);
     expect(deleted).toEqual(['snap-1']);
     expect(await env.db.select().from(sandboxSnapshots)).toEqual([]);
+  });
+});
+
+describe('Sandbox snapshots built on others', () => {
+  it('counts what a copy is built on, once, and never more than its disk', async () => {
+    const identity = await owner();
+    snapshotApi();
+    // 141 bytes on top of 3 GB still are 3 GB of files.
+    await take(identity, 'base', 3 * GB, { parent: null, diskMb: 8000 });
+    expect(await take(identity, 'small', 141, { parent: 'base', max: 3 * GB + 141 })).toEqual({
+      ok: true,
+    });
+    // Two more sandboxes from the same one share it.
+    expect(await take(identity, 'other', GB, { parent: 'base', max: 4 * GB + 141 })).toEqual({
+      ok: true,
+    });
+    expect(await take(identity, 'full', GB, { parent: 'base', max: 5 * GB })).toEqual({
+      ok: false,
+      reason: 'snapshots',
+      message:
+        "This project uses 4 GB of the 5 GB its plan allows for Sandbox snapshots, and this one doesn't fit. To free space, delete snapshots with deleteSandboxSnapshot(), or destroy() Sandboxes whose saved files you don't need.",
+    });
+    // What copies are built on counts after its own delete, too.
+    await deleteSandboxSnapshot(env.db, env, identity, 'base');
+    expect(await take(identity, 'full-2', GB, { parent: 'base', max: 5 * GB })).toMatchObject({
+      ok: false,
+    });
+  });
+
+  it("doesn't fill the limit by saving the same sandbox again and again", async () => {
+    const identity = await owner();
+    snapshotApi();
+    // 30 saves that each rewrite 1 GB, on a 4 GB disk: they count as 4 GB, not as 30.
+    await saveChain(identity, 'daily', 30);
+    expect(await take(identity, 'rest', 16 * GB, { parent: null })).toEqual({ ok: true });
+    expect(await take(identity, 'more', 1, { parent: null })).toMatchObject({ ok: false });
+  });
+
+  it('counts a copy from before disk sizes were stored by its chain alone', async () => {
+    const identity = await owner();
+    snapshotApi();
+    await take(identity, 'old', 15 * GB);
+    expect(await take(identity, 'new', 6 * GB)).toMatchObject({ ok: false });
+  });
+
+  it('renews everything a restored copy is built on, and keeps it past its own expiry', async () => {
+    const identity = await owner();
+    const deleted = snapshotApi();
+    await saveChain(identity, 'kept', 3);
+    await take(identity, 'template', GB, { parent: null });
+    await take(identity, 'from-template', GB, { parent: 'template' });
+    const expire = async (...ids: Array<string>) => {
+      for (const id of ids) {
+        await env.db
+          .update(sandboxSnapshots)
+          .set({ expires_at: sql`now() - interval '1 minute'` })
+          .where(eq(sandboxSnapshots.snapshot_id, id));
+      }
+    };
+    await expire('kept-1', 'kept-2', 'template');
+    await sweepSandboxSnapshots(env.db, env);
+    // An expired template doesn't restore by itself anymore, but its row stays for the copy.
+    expect(await states()).toEqual({
+      'kept-1': 'deleting',
+      'kept-2': 'deleting',
+      'kept-3': 'ready',
+      template: 'deleting',
+      'from-template': 'ready',
+    });
+    await authorizeSandboxSnapshot(env.db, identity, 'kept-3');
+    const rows = await env.db
+      .select({
+        id: sandboxSnapshots.snapshot_id,
+        renewed: sql<boolean>`${sandboxSnapshots.expires_at} > now() + interval '29 days'`,
+      })
+      .from(sandboxSnapshots)
+      .orderBy(sandboxSnapshots.snapshot_id);
+    expect(rows).toEqual([
+      { id: 'from-template', renewed: true },
+      { id: 'kept-1', renewed: true },
+      { id: 'kept-2', renewed: true },
+      { id: 'kept-3', renewed: true },
+      { id: 'template', renewed: false },
+    ]);
+    // Once the last copy is gone, the expired row goes too.
+    await expire('from-template');
+    await sweepSandboxSnapshots(env.db, env);
+    expect(Object.keys(await states()).sort()).toEqual(['kept-1', 'kept-2', 'kept-3']);
+    expect(deleted).toEqual([]);
+  });
+
+  it('deletes a chain from its newest copy, and frees each one it was built on', async () => {
+    const identity = await owner();
+    const alive = new Map<string, string | undefined>();
+    // Like Cloudflare, refuses to delete one that another is built on.
+    const deleted = snapshotApi((id) => {
+      if ([...alive.values()].includes(id)) {
+        return 409;
+      }
+      alive.delete(id);
+      return 200;
+    });
+    const ids = await saveChain(identity, 'long', 30, 1);
+    ids.forEach((id, index) => alive.set(id, ids[index - 1]));
+    const newestFirst = [...ids].reverse();
+    // Nothing was asked of Cloudflare for the ones that others are built on.
+    expect(deleted).toEqual([]);
+    await deleteSandboxSnapshot(env.db, env, identity, 'long-30');
+    expect(deleted).toEqual(['long-30']);
+    await sweepSandboxSnapshots(env.db, env);
+    expect(deleted).toEqual(newestFirst.slice(0, 26));
+    await sweepSandboxSnapshots(env.db, env);
+    expect(deleted).toEqual(newestFirst);
+    expect(await states()).toEqual({});
+  });
+
+  it("doesn't let copies that can't be deleted yet block the others", async () => {
+    const identity = await owner();
+    // 30 that Cloudflare refuses, for a copy the platform doesn't know, newer than the others.
+    const deleted = snapshotApi((id) => (id.startsWith('stuck') ? 409 : 200));
+    for (const [name, count] of [
+      ['free', 3],
+      ['stuck', 30],
+    ] as const) {
+      for (let index = 0; index < count; index++) {
+        await take(identity, `${name}-${index}`, 1, { parent: null });
+      }
+    }
+    await env.db.update(sandboxSnapshots).set({ state: 'deleting' });
+    await sweepSandboxSnapshots(env.db, env);
+    expect(deleted.filter((id) => id.startsWith('free'))).toEqual([]);
+    await sweepSandboxSnapshots(env.db, env);
+    expect(deleted.filter((id) => id.startsWith('free'))).toHaveLength(3);
+    // A sweep asks for at most 25.
+    expect(deleted).toHaveLength(33);
+    expect(Object.keys(await states())).toHaveLength(30);
+  });
+
+  it('keeps a snapshot at Cloudflare while a sandbox starts or runs from it', async () => {
+    const identity = await owner();
+    const deleted = snapshotApi();
+    await take(identity, 'template', GB, { parent: null });
+    await authorizeSandboxSnapshot(env.db, identity, 'template');
+    // The container is still coming up, so the counter doesn't know it yet.
+    expect(await deleteSandboxSnapshot(env.db, env, identity, 'template')).toEqual({ ok: true });
+    expect((await authorizeSandboxSnapshot(env.db, identity, 'template')).ok).toBe(false);
+    inUse.add('template');
+    await later();
+    await sweepSandboxSnapshots(env.db, env);
+    expect(deleted).toEqual([]);
+    // It's saved: the copy keeps the template from then on.
+    await take(identity, 'saved', 1, { parent: 'template', diskMb: 4000 });
+    inUse.clear();
+    await later();
+    await sweepSandboxSnapshots(env.db, env);
+    expect(deleted).toEqual([]);
+    await deleteSandboxSnapshot(env.db, env, identity, 'saved');
+    await sweepSandboxSnapshots(env.db, env);
+    expect(deleted).toEqual(['saved', 'template']);
+  });
+
+  it('keeps what a snapshot in progress is built on', async () => {
+    const identity = await owner();
+    const deleted = snapshotApi();
+    await take(identity, 'template', GB, { parent: null });
+    const origin = { parent: 'template', diskMb: 4000 };
+    await reserveSandboxSnapshot(env.db, identity, IMAGE, 0, undefined, origin);
+    await deleteSandboxSnapshot(env.db, env, identity, 'template');
+    expect(deleted).toEqual([]);
+  });
+
+  it('asks Cloudflare what older snapshots are built on, a few in each sweep', async () => {
+    const identity = await owner();
+    const ids = Array.from({ length: 30 }, (_, index) => `old-${index}`);
+    const parents: Record<string, string | null> = {};
+    for (const [index, id] of ids.entries()) {
+      await take(identity, id, 1);
+      parents[id] = ids[index - 1] ?? null;
+    }
+    // One that Cloudflare doesn't know anymore.
+    delete parents['old-29'];
+    await env.db
+      .update(sandboxSnapshots)
+      .set({ created_at: sql`${sandboxSnapshots.created_at} - interval '2 hours'` });
+    snapshotApi(undefined, parents);
+    const known = async () =>
+      (await env.db.select().from(sandboxSnapshots)).filter((row) => row.parent_known);
+    await sweepSandboxSnapshots(env.db, env);
+    expect(await known()).toHaveLength(25);
+    await sweepSandboxSnapshots(env.db, env);
+    const learned = await known();
+    expect(learned).toHaveLength(30);
+    expect(
+      Object.fromEntries(learned.map((row) => [row.snapshot_id, row.parent_snapshot_id])),
+    ).toEqual({ ...parents, 'old-29': null });
   });
 });
