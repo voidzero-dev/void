@@ -4,9 +4,8 @@ import {
   FLAGS_BINDING,
   MIGRATION_CLASSIFIER_VERSION,
   validateManifestShape,
-  isSandboxRegistryImage,
+  isSandboxPlatformImage,
   isWorkerManifestWithFlags,
-  SANDBOX_NODE_IMAGE,
   sandboxSizeLimitError,
 } from '@void/deploy-core';
 import type { PlatformCapabilityName } from '@void/platform';
@@ -508,11 +507,7 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
       'Managed Sandboxes require an updated Void runtime. Upgrade void, rebuild the app, and deploy again.',
     );
   }
-  if (
-    incomingManifest.sandbox &&
-    incomingManifest.sandbox.image !== SANDBOX_NODE_IMAGE &&
-    !isSandboxRegistryImage(incomingManifest.sandbox.image)
-  ) {
+  if (incomingManifest.sandbox && !isSandboxPlatformImage(incomingManifest.sandbox.image)) {
     return deployRejected(
       context,
       400,

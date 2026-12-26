@@ -363,7 +363,7 @@ function validateSandboxImages(images: unknown): void {
           `config: Unknown key '${option}.${key}' in ${CONFIG_FILE}. Valid: ${SANDBOX_IMAGE_KEYS.join(', ')}.`,
         );
       }
-      if (typeof value !== 'string') {
+      if (value !== undefined && typeof value !== 'string') {
         throw new Error(`config: "${option}.${key}" in ${CONFIG_FILE} must be a string.`);
       }
     }

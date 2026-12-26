@@ -607,6 +607,14 @@ describe('readConfig', () => {
     await cleanup();
   });
 
+  it('takes a sandbox image whose platformImage is not set, as from the environment', () => {
+    const resolved = (python: object) =>
+      resolveSandboxConfig(validateConfig({ sandbox: { images: { python } } }), '/app').images;
+    expect(resolved({ image: './python.Dockerfile', platformImage: undefined })).toEqual(
+      resolved({ image: './python.Dockerfile' }),
+    );
+  });
+
   it('takes up to 10 sandbox images with the default', async () => {
     const images = (count: number) =>
       Object.fromEntries(Array.from({ length: count }, (_, i) => [`image-${i}`, { image: './a' }]));
