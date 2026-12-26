@@ -287,9 +287,9 @@ describe('admin security pages', () => {
             .evaluate((node) => node.getClientRects().length);
         await open('');
         const concurrency = (await page
-          .getByRole('spinbutton', { name: 'Scans at once' })
+          .getByRole('textbox', { name: 'Scans at once' })
           .boundingBox())!;
-        const timeout = (await page.getByRole('spinbutton', { name: 'Timeout' }).boundingBox())!;
+        const timeout = (await page.getByRole('textbox', { name: 'Timeout' }).boundingBox())!;
         if (width === 1280) {
           // Side by side on a wide screen; on a phone the row wraps and the inputs stack.
           expect(timeout.y).toBeCloseTo(concurrency.y, 0);

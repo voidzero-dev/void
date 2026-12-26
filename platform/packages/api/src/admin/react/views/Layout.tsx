@@ -1,15 +1,15 @@
 /** @jsxImportSource react */
 
-import { AppShell } from '@astryxdesign/core/AppShell';
-import { Badge } from '@astryxdesign/core/Badge';
-import { Banner } from '@astryxdesign/core/Banner';
-import { Button } from '@astryxdesign/core/Button';
-import { DropdownMenu } from '@astryxdesign/core/DropdownMenu';
-import { SideNav, SideNavItem, SideNavSection } from '@astryxdesign/core/SideNav';
-import { TopNav, TopNavHeading } from '@astryxdesign/core/TopNav';
-import { SharedContext, useNavigation, useRouter } from '@void/react';
+import { Avatar, Badge, Button, DropdownMenu } from '@nkzw/design';
+import { Link, SharedContext, useNavigation, useRouter } from '@void/react';
 import {
   Plug,
+  KeyRound,
+  Menu,
+  X,
+  ChevronDown,
+  PanelLeftOpen,
+  PanelLeftClose,
   FolderKanban,
   Activity,
   LayoutDashboard,
@@ -28,6 +28,7 @@ import { useContext, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { formatPlatformPageTitle } from '../../../platform-identity.ts';
 import type { SecurityChrome } from '../../security-data.ts';
+import { Notice } from './Notice.tsx';
 import { PageStack } from './PageStack.tsx';
 import { VoidLogo } from './VoidLogo.tsx';
 
@@ -77,173 +78,144 @@ export function Layout({
     return () => document.removeEventListener('submit', onSubmit, true);
   }, []);
 
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const toggle = useRef<HTMLButtonElement>(null);
+
+  const groups = [
+    { label: 'Overview', items: [['Dashboard', '/admin/', LayoutDashboard]] },
+    {
+      label: 'Applications',
+      items: [
+        ['Connected apps', '/admin/connected-apps', LockKeyhole],
+        ['Projects', '/admin/projects', FolderKanban],
+        ['Deployments', '/admin/deployments', Rocket],
+        ...(selfHosted ? [['Project bindings', '/admin/bindings', Plug] as const] : []),
+      ],
+    },
+    {
+      label: 'People',
+      items: [
+        ['Users', '/admin/users', Users],
+        ['Access', '/admin/signup-control', KeyRound],
+      ],
+    },
+    {
+      label: 'Platform',
+      items: [
+        ['Platform status', '/admin/status', Activity],
+        ['Plans', '/admin/config/plans', SlidersHorizontal],
+        ['Authentication', '/admin/config/auth', ShieldCheck],
+        ['Email', '/admin/email', Mail],
+        ...(securityChrome ? [['Security', '/admin/security', ShieldAlert] as const] : []),
+        ['Zero Trust', '/admin/zero-trust', ShieldLock],
+        ['CLI Versions', '/admin/cli-versions', Terminal],
+      ],
+    },
+  ] as const;
+
   return (
-    <AppShell
+    <div
       className="void-admin-shell"
-      height="auto"
-      contentPadding={6}
-      mobileNav={{ breakpoint: 'lg' }}
-      topNav={
-        <TopNav
-          label="Platform administration"
-          heading={
-            <TopNavHeading
-              className="void-admin-brand"
-              logo={<VoidLogo />}
-              heading={platformName}
-            />
+      data-collapsed={collapsed}
+      onKeyDown={(event) => {
+        if (event.key === 'Escape' && mobileOpen) {
+          setMobileOpen(false);
+          toggle.current?.focus();
+        }
+      }}
+    >
+      <a className="void-skip" href="#admin-content">
+        Skip to content
+      </a>
+      <header className="void-top">
+        <Button
+          ref={toggle}
+          className="void-mobile"
+          aria-controls="admin-sections"
+          aria-expanded={mobileOpen}
+          onClick={() => setMobileOpen(!mobileOpen)}
+          variant="quiet"
+          iconOnly
+          icon={mobileOpen ? <X /> : <Menu />}
+        >
+          Admin sections
+        </Button>
+        <Link className="void-admin-brand" href="/admin/">
+          <VoidLogo />
+          <span>{platformName}</span>
+        </Link>
+        <DropdownMenu
+          align="end"
+          label={username ?? 'Account'}
+          trigger={
+            <Button variant="quiet" className="void-account">
+              <Avatar decorative variant="color" size="small" name={username ?? 'Account'} />
+              <span>{username ?? 'Account'}</span>
+              <ChevronDown size={14} />
+            </Button>
           }
-          endContent={
-            <>
-              <DropdownMenu
-                button={{ label: username ?? 'Account', variant: 'ghost' }}
-                alignment="end"
-                items={[
-                  {
-                    label: 'Log out',
-                    icon: LogOut,
-                    onClick: () => logoutForm.current?.requestSubmit(),
-                  },
-                ]}
-              />
-              {/* Menu items can't be form buttons, so the item submits this form. Logout is a
-                  POST so another site can't sign an administrator out with a link. */}
-              <form ref={logoutForm} method="post" action="/admin/logout" hidden />
-            </>
-          }
+          items={[{ label: 'Log out', value: 'logout', icon: <LogOut size={16} /> }]}
+          action={() => logoutForm.current?.requestSubmit()}
         />
-      }
-      sideNav={
-        <SideNav
-          aria-label="Admin sections"
-          collapsible={{
-            isCollapsed: collapsed,
-            onCollapsedChange: (next: boolean) => {
-              isSideNavCollapsed = next;
-              setCollapsed(next);
-            },
+        <form ref={logoutForm} method="post" action="/admin/logout" hidden />
+      </header>
+      <nav id="admin-sections" aria-label="Admin sections" data-open={mobileOpen}>
+        {groups.map((group) => (
+          <section key={group.label}>
+            <h2>{group.label}</h2>
+            {group.items.map(([label, href, Icon]) => {
+              const selected =
+                path === href ||
+                (href !== '/admin/' && path.startsWith(href + '/')) ||
+                (label === 'Access' && path.startsWith('/admin/invitations')) ||
+                (label === 'Deployments' && path.startsWith('/admin/builds/'));
+              return (
+                <Link
+                  key={href}
+                  href={href}
+                  title={label}
+                  aria-label={label}
+                  aria-current={selected ? 'page' : undefined}
+                  onClick={() => setMobileOpen(false)}
+                >
+                  <Icon aria-hidden="true" size={18} strokeWidth={selected ? 2 : 1.75} />
+                  <span>{label}</span>
+                  {label === 'Security' && !!securityChrome?.unseenBypasses && (
+                    <Badge>{securityChrome.unseenBypasses}</Badge>
+                  )}
+                </Link>
+              );
+            })}
+          </section>
+        ))}
+        <Button
+          variant="quiet"
+          className="void-collapse"
+          size="small"
+          icon={collapsed ? <PanelLeftOpen /> : <PanelLeftClose />}
+          iconOnly={collapsed}
+          onClick={() => {
+            isSideNavCollapsed = !collapsed;
+            setCollapsed(!collapsed);
           }}
         >
-          <SideNavSection title="Overview">
-            <SideNavItem
-              label="Dashboard"
-              icon={LayoutDashboard}
-              href="/admin/"
-              isSelected={path === '/admin/'}
+          {collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+        </Button>
+      </nav>
+      <main id="admin-content">
+        <PageStack className="void-admin-content">
+          {securityChrome?.banners.map((banner) => (
+            <Notice
+              key={banner.text}
+              role="alert"
+              status={banner.status}
+              title={banner.text}
+              endContent={<Link href={banner.href}>Open Security</Link>}
             />
-          </SideNavSection>
-          <SideNavSection title="Applications">
-            <SideNavItem
-              label="Connected apps"
-              icon={LockKeyhole}
-              href="/admin/connected-apps"
-              isSelected={path.startsWith('/admin/connected-apps')}
-            />
-            <SideNavItem
-              label="Projects"
-              icon={FolderKanban}
-              href="/admin/projects"
-              isSelected={path.startsWith('/admin/projects')}
-            />
-            <SideNavItem
-              label="Deployments"
-              icon={Rocket}
-              href="/admin/deployments"
-              isSelected={path.startsWith('/admin/deployments')}
-            />
-            {selfHosted && (
-              <SideNavItem
-                label="Project bindings"
-                icon={Plug}
-                href="/admin/bindings"
-                isSelected={path === '/admin/bindings'}
-              />
-            )}
-          </SideNavSection>
-          <SideNavSection title="People">
-            <SideNavItem
-              label="Users"
-              icon={Users}
-              href="/admin/users"
-              isSelected={path.startsWith('/admin/users')}
-            />
-            <SideNavItem
-              label="Access"
-              icon={LockKeyhole}
-              href="/admin/signup-control"
-              isSelected={
-                path.startsWith('/admin/signup-control') || path.startsWith('/admin/invitations')
-              }
-            />
-          </SideNavSection>
-          <SideNavSection title="Platform">
-            <SideNavItem
-              label="Platform status"
-              icon={Activity}
-              href="/admin/status"
-              isSelected={path === '/admin/status'}
-            />
-            <SideNavItem
-              label="Plans"
-              icon={SlidersHorizontal}
-              href="/admin/config/plans"
-              isSelected={path.startsWith('/admin/config/plans')}
-            />
-            <SideNavItem
-              label="Authentication"
-              icon={ShieldCheck}
-              href="/admin/config/auth"
-              isSelected={path.startsWith('/admin/config/auth')}
-            />
-            <SideNavItem
-              label="Email"
-              icon={Mail}
-              href="/admin/email"
-              isSelected={path.startsWith('/admin/email')}
-            />
-            {securityChrome && (
-              <SideNavItem
-                label="Security"
-                icon={ShieldAlert}
-                href="/admin/security"
-                isSelected={path.startsWith('/admin/security')}
-                endContent={
-                  securityChrome.unseenBypasses > 0 ? (
-                    <Badge label={String(securityChrome.unseenBypasses)} variant="warning" />
-                  ) : undefined
-                }
-              />
-            )}
-            <SideNavItem
-              label="Zero Trust"
-              icon={ShieldLock}
-              href="/admin/zero-trust"
-              isSelected={path === '/admin/zero-trust'}
-            />
-            <SideNavItem
-              label="CLI Versions"
-              icon={Terminal}
-              href="/admin/cli-versions"
-              isSelected={path === '/admin/cli-versions'}
-            />
-          </SideNavSection>
-        </SideNav>
-      }
-    >
-      <PageStack className="void-admin-content">
-        {securityChrome?.banners.map((banner) => (
-          <Banner
-            key={banner.text}
-            role="alert"
-            status={banner.status}
-            title={banner.text}
-            endContent={
-              <Button href={banner.href} label="Open Security" variant="secondary" size="sm" />
-            }
-          />
-        ))}
-        {children}
-      </PageStack>
-    </AppShell>
+          ))}
+          {children}
+        </PageStack>
+      </main>
+    </div>
   );
 }

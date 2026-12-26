@@ -1,29 +1,21 @@
 /** @jsxImportSource react */
 
-import { Badge } from '@astryxdesign/core/Badge';
-import { Button } from '@astryxdesign/core/Button';
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHeader,
-  TableHeaderCell,
-  TableRow,
-} from '@astryxdesign/core/Table';
-import { Heading } from '@astryxdesign/core/Text';
+import { Button } from '@nkzw/design';
 import { useRequest, useView } from 'react-fate';
 import type { Invitation } from '../../../types.ts';
 import { InvitationsView, invitationsRequest } from '../../fate/views.ts';
 import type { AdminPageProps } from '../page-utils.ts';
+import { AdminTable } from './AdminTable.tsx';
 import { formatDateTime } from './format.ts';
 import { FormTextArea } from './FormControls.tsx';
 import { Layout } from './Layout.tsx';
 import { Pagination } from './Pagination.tsx';
 import { SectionStack } from './SectionStack.tsx';
+import { StatusBadge } from './StatusBadge.tsx';
 
-function StatusBadge({ status }: { status: Invitation['status'] }) {
+function InvitationBadge({ status }: { status: Invitation['status'] }) {
   return (
-    <Badge
+    <StatusBadge
       label={status}
       variant={status === 'pending' ? 'warning' : status === 'revoked' ? 'error' : 'neutral'}
     />
@@ -40,7 +32,7 @@ export function InvitationsPage({ path, platformName, username }: AdminPageProps
   return (
     <Layout platformName={platformName} title="Invitations" username={username}>
       <SectionStack>
-        <Heading level={1}>Invitations</Heading>
+        <h1>Invitations</h1>
 
         <form method="post" action="/admin/invitations/send" className="void-admin-inline-form">
           <FormTextArea
@@ -50,32 +42,34 @@ export function InvitationsPage({ path, platformName, username }: AdminPageProps
             required
             width={360}
           />
-          <Button type="submit" label="Send Invites" />
+          <Button type="submit" variant="primary">
+            Send Invites
+          </Button>
         </form>
 
-        <Table hasHover>
-          <TableHeader>
-            <TableRow>
-              <TableHeaderCell>Email</TableHeaderCell>
-              <TableHeaderCell>Status</TableHeaderCell>
-              <TableHeaderCell>Invited By</TableHeaderCell>
-              <TableHeaderCell>Sent</TableHeaderCell>
-              <TableHeaderCell>Accepted At</TableHeaderCell>
-              <TableHeaderCell>Revoked</TableHeaderCell>
-              <TableHeaderCell>Actions</TableHeaderCell>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
+        <AdminTable>
+          <thead>
+            <tr>
+              <th>Email</th>
+              <th>Status</th>
+              <th>Invited By</th>
+              <th>Sent</th>
+              <th>Accepted At</th>
+              <th>Revoked</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody>
             {invitations.map((inv) => (
-              <TableRow key={inv.id}>
-                <TableCell>{inv.email}</TableCell>
-                <TableCell>
-                  <StatusBadge status={inv.status} />
-                </TableCell>
-                <TableCell>{inv.invited_by_login ?? inv.invited_by}</TableCell>
-                <TableCell>{inv.created_at ? formatDateTime(inv.created_at, tz) : '-'}</TableCell>
-                <TableCell>{inv.accepted_at ? formatDateTime(inv.accepted_at, tz) : '-'}</TableCell>
-                <TableCell>
+              <tr key={inv.id}>
+                <td>{inv.email}</td>
+                <td>
+                  <InvitationBadge status={inv.status} />
+                </td>
+                <td>{inv.invited_by_login ?? inv.invited_by}</td>
+                <td>{inv.created_at ? formatDateTime(inv.created_at, tz) : '-'}</td>
+                <td>{inv.accepted_at ? formatDateTime(inv.accepted_at, tz) : '-'}</td>
+                <td>
                   {inv.revoked_at ? (
                     <>
                       {formatDateTime(inv.revoked_at, tz)} by{' '}
@@ -84,8 +78,8 @@ export function InvitationsPage({ path, platformName, username }: AdminPageProps
                   ) : (
                     '-'
                   )}
-                </TableCell>
-                <TableCell>
+                </td>
+                <td>
                   {inv.status === 'pending' && (
                     <form
                       method="post"
@@ -93,14 +87,16 @@ export function InvitationsPage({ path, platformName, username }: AdminPageProps
                       style={{ display: 'inline' }}
                     >
                       <input type="hidden" name="id" defaultValue={inv.id} />
-                      <Button type="submit" label="Revoke" variant="destructive" size="sm" />
+                      <Button type="submit" variant="quiet" tone="danger" size="small">
+                        Revoke
+                      </Button>
                     </form>
                   )}
-                </TableCell>
-              </TableRow>
+                </td>
+              </tr>
             ))}
-          </TableBody>
-        </Table>
+          </tbody>
+        </AdminTable>
 
         {invitations.length === 0 && (
           <p>

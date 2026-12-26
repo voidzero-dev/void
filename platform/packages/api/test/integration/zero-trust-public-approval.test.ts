@@ -217,8 +217,8 @@ describe('zeroTrust.publicApproval', () => {
     );
     expect(page.status).toBe(200);
     const html = await page.text();
-    expect(html).toContain('title="51"');
-    expect(html.replaceAll('<!-- -->', '')).toContain('<span>3 / 3</span>');
+    expect(html).toMatch(/>Public requests<\/h2><span\b[^>]*>51<\/span>/);
+    expect(html.replaceAll('<!-- -->', '')).toContain('>3 / 3<');
     expect(html).toContain('href="/admin/zero-trust?page=2"');
     expect(html).toContain(`>${later[49]}<`);
     expect(html).not.toContain(`>${later[38]}<`);

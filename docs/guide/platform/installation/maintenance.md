@@ -238,6 +238,8 @@ void platform upgrade [id]
 
 An upgrade validates the runtime, applies supported pending migrations, deploys the Workers, and checks their health. Existing Worker secrets are preserved.
 
+If the API or email gateway still reports the previous version during rollout, Void retries that check every two seconds for up to a minute. Leave the command running while Cloudflare rolls out the new version.
+
 Install, upgrade, and repair also publish saved [AI Gateway logging](/reference/cli/platform-users#ai-gateway-logging) settings. Affected projects may show `pending` for about 2 minutes afterward, including projects returning to `inherit`. Check progress with `void platform project show <project-id>`.
 
 Queue consumers run under the plan's CPU and subrequest limits. After upgrading from a release that did not apply them, run `void platform system backfill-queue-tokens --plan`, then without `--plan`, repeating with `--cursor` until the result is `complete`. Until then, each existing queue gets its limits at its project's next deploy or plan change.

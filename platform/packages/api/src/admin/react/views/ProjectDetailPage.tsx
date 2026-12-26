@@ -1,18 +1,11 @@
 /** @jsxImportSource react */
 
-import { Button } from '@astryxdesign/core/Button';
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHeader,
-  TableHeaderCell,
-  TableRow,
-} from '@astryxdesign/core/Table';
+import { Button } from '@nkzw/design';
 import { Link } from '@void/react';
 import { useRequest, useView } from 'react-fate';
 import { ProjectDetailView, projectDetailRequest, pageMode } from '../../fate/views.ts';
 import type { AdminPageProps } from '../page-utils.ts';
+import { AdminTable } from './AdminTable.tsx';
 import { BuildTable } from './BuildTable.tsx';
 import { DeploymentTable } from './DeploymentTable.tsx';
 import { formatAiLoggingStatus, formatDateTime } from './format.ts';
@@ -52,25 +45,25 @@ export function ProjectDetailPage({ path, platformName, username }: AdminPagePro
       <SectionStack>
         <h1>{project.slug}</h1>
 
-        <Table className="void-admin-detail-table">
-          <TableBody>
-            <TableRow>
-              <TableHeaderCell>ID</TableHeaderCell>
-              <TableCell>{project.id}</TableCell>
-            </TableRow>
-            <TableRow>
-              <TableHeaderCell>Name</TableHeaderCell>
-              <TableCell>{project.slug}</TableCell>
-            </TableRow>
-            <TableRow>
-              <TableHeaderCell>URL</TableHeaderCell>
-              <TableCell>
+        <AdminTable className="void-admin-detail-table">
+          <tbody>
+            <tr>
+              <th>ID</th>
+              <td>{project.id}</td>
+            </tr>
+            <tr>
+              <th>Name</th>
+              <td>{project.slug}</td>
+            </tr>
+            <tr>
+              <th>URL</th>
+              <td>
                 <ProjectUrlLink url={deployUrl} />
-              </TableCell>
-            </TableRow>
-            <TableRow>
-              <TableHeaderCell>Custom Domain</TableHeaderCell>
-              <TableCell>
+              </td>
+            </tr>
+            <tr>
+              <th>Custom Domain</th>
+              <td>
                 {domains.length > 0 ? (
                   domains.map((d) => (
                     <span key={d.id}>
@@ -80,11 +73,11 @@ export function ProjectDetailPage({ path, platformName, username }: AdminPagePro
                 ) : (
                   <>—</>
                 )}
-              </TableCell>
-            </TableRow>
-            <TableRow>
-              <TableHeaderCell>Owner</TableHeaderCell>
-              <TableCell>
+              </td>
+            </tr>
+            <tr>
+              <th>Owner</th>
+              <td>
                 {owner ? (
                   <Link className="void-admin-resource-link" href={`/admin/users/${owner.id}`}>
                     {owner.login}
@@ -92,49 +85,49 @@ export function ProjectDetailPage({ path, platformName, username }: AdminPagePro
                 ) : (
                   project.user_id
                 )}
-              </TableCell>
-            </TableRow>
-            <TableRow>
-              <TableHeaderCell>Type</TableHeaderCell>
-              <TableCell>{project.type}</TableCell>
-            </TableRow>
-            <TableRow>
-              <TableHeaderCell>Email</TableHeaderCell>
-              <TableCell>
+              </td>
+            </tr>
+            <tr>
+              <th>Type</th>
+              <td>{project.type}</td>
+            </tr>
+            <tr>
+              <th>Email</th>
+              <td>
                 <Link className="void-admin-resource-link" href={`/admin/email/${project.id}`}>
                   usage, limits, destinations
                 </Link>
-              </TableCell>
-            </TableRow>
-            <TableRow>
-              <TableHeaderCell>AI Gateway logging</TableHeaderCell>
-              <TableCell>{formatAiLoggingStatus(aiLogging)}</TableCell>
-            </TableRow>
-            <TableRow>
-              <TableHeaderCell>Created</TableHeaderCell>
-              <TableCell>{formatDateTime(project.created_at, tz)}</TableCell>
-            </TableRow>
-          </TableBody>
-        </Table>
+              </td>
+            </tr>
+            <tr>
+              <th>AI Gateway logging</th>
+              <td>{formatAiLoggingStatus(aiLogging)}</td>
+            </tr>
+            <tr>
+              <th>Created</th>
+              <td>{formatDateTime(project.created_at, tz)}</td>
+            </tr>
+          </tbody>
+        </AdminTable>
       </SectionStack>
 
       <SectionStack>
         <h2>Resources ({resources.length})</h2>
         {resources.length > 0 ? (
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHeaderCell>Type</TableHeaderCell>
-                <TableHeaderCell>Binding</TableHeaderCell>
-                <TableHeaderCell>CF ID</TableHeaderCell>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
+          <AdminTable>
+            <thead>
+              <tr>
+                <th>Type</th>
+                <th>Binding</th>
+                <th>CF ID</th>
+              </tr>
+            </thead>
+            <tbody>
               {resources.map((r) => (
-                <TableRow key={r.id}>
-                  <TableCell>{r.type === 'flagship' ? 'Feature flags' : r.type}</TableCell>
-                  <TableCell>{r.binding_name}</TableCell>
-                  <TableCell>
+                <tr key={r.id}>
+                  <td>{r.type === 'flagship' ? 'Feature flags' : r.type}</td>
+                  <td>{r.binding_name}</td>
+                  <td>
                     {cfAccountId && (r.type === 'd1' || r.type === 'kv' || r.type === 'r2') ? (
                       <a
                         href={
@@ -152,11 +145,11 @@ export function ProjectDetailPage({ path, platformName, username }: AdminPagePro
                     ) : (
                       r.cf_id
                     )}
-                  </TableCell>
-                </TableRow>
+                  </td>
+                </tr>
               ))}
-            </TableBody>
-          </Table>
+            </tbody>
+          </AdminTable>
         ) : (
           <p>
             <em>No resources provisioned.</em>
@@ -213,7 +206,9 @@ export function ProjectDetailPage({ path, platformName, username }: AdminPagePro
           action={`/admin/projects/${project.id}/delete`}
           data-confirm={`Permanently delete project "${project.slug}" and all its resources? This cannot be undone.`}
         >
-          <Button type="submit" label="Delete Project" variant="destructive" />
+          <Button type="submit" variant="quiet" tone="danger">
+            Delete Project
+          </Button>
         </form>
       </SectionStack>
     </Layout>

@@ -22,7 +22,6 @@ update:
     - '@astrojs/cloudflare'
 
 allowBuilds:
-  '@astryxdesign/core': false
   '@parcel/watcher': false
   '@prisma/engines': false
   better-sqlite3: false
@@ -52,9 +51,6 @@ catalog:
   wrangler: ^4.176.1
   oauth4webapi: ^3.8.9
   openapi-typescript: ^7.13.0
-  '@astryxdesign/core': 0.7.30
-  '@astryxdesign/theme-neutral': 0.7.30
-  '@stylexjs/stylex': 0.19.2
   '@angular/build': ^22.3.2
   # Adapter 15 removes configPath and changes the build output layout used by Void's Astro preset.
   '@astrojs/cloudflare': ^14.4.11
@@ -65,6 +61,7 @@ catalog:
   '@cloudflare/test-server': 0.3.1
   '@cloudflare/vite-plugin': 2.2.1
   '@cloudflare/workers-auth': ^0.20.4
+  '@nkzw/design': 1.4.1
   '@nkzw/fate': 3.3.0
   '@vitejs/plugin-react': ^6.3.1
   '@vitejs/plugin-rsc': ^0.5.41

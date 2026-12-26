@@ -389,7 +389,11 @@ still releases container capacity when Postgres is unavailable.
 
 ## Admin UI
 
-The admin surface is built into this worker under `/admin/*`.
+The admin surface is built into this worker under `/admin/*`. Use `@nkzw/design`
+for controls and the shared views in `src/admin/react/views/` for cards, tables and
+forms. The browser build includes the styles and fonts. Both Worker builds skip
+the font imports when rendering the same components on the server.
+
 For installed platforms, System Status probes the proxy through the private
 `PLATFORM_PROXY` service binding while the installer separately verifies its public
 URL. The binding is attached only during enabled cutover, after the proxy exists,

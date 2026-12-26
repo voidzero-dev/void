@@ -1,10 +1,6 @@
 /** @jsxImportSource react */
 
-import { LayerProvider } from '@astryxdesign/core/Layer';
-import { LinkProvider } from '@astryxdesign/core/Link';
-import { Theme } from '@astryxdesign/core/theme';
-import { neutralTheme } from '@astryxdesign/theme-neutral/built';
-import { Link, useShared } from '@void/react';
+import { useShared } from '@void/react';
 import { useMemo } from 'react';
 import type { ReactNode } from 'react';
 import { FateClient } from 'react-fate';
@@ -18,25 +14,6 @@ type AdminShared = {
   adminFateSnapshot?: Parameters<ReturnType<typeof createAdminFateClient>['hydrate']>[0];
   adminPageUrl?: string;
 };
-
-/** Appearance and navigation work in both a page and its Suspense fallback. */
-export function AdminUiProviders({
-  children,
-  prefetch,
-}: {
-  children: ReactNode;
-  prefetch?: ReturnType<typeof useAdminPrefetch>;
-}) {
-  return (
-    <Theme theme={neutralTheme}>
-      <div className="void-admin-toast-provider" {...prefetch}>
-        <LayerProvider toast={{ position: 'topEnd', maxVisible: 3 }}>
-          <LinkProvider component={Link}>{children}</LinkProvider>
-        </LayerProvider>
-      </div>
-    </Theme>
-  );
-}
 
 export function AdminProviders({ children }: { children: ReactNode }) {
   const shared = useShared<AdminShared>();
@@ -65,7 +42,7 @@ export function AdminProviders({ children }: { children: ReactNode }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session]);
   return (
-    <AdminUiProviders prefetch={useAdminPrefetch(fate)}>
+    <div {...useAdminPrefetch(fate)}>
       <FateClient client={fate} key={session}>
         <AdminFateErrorBoundary
           key={shared.adminPageUrl}
@@ -74,6 +51,6 @@ export function AdminProviders({ children }: { children: ReactNode }) {
           {children}
         </AdminFateErrorBoundary>
       </FateClient>
-    </AdminUiProviders>
+    </div>
   );
 }

@@ -1,19 +1,12 @@
 /** @jsxImportSource react */
 
-import { Banner } from '@astryxdesign/core/Banner';
-import { Button } from '@astryxdesign/core/Button';
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHeader,
-  TableHeaderCell,
-  TableRow,
-} from '@astryxdesign/core/Table';
+import { Button } from '@nkzw/design';
 import { Link } from '@void/react';
 import { UserX } from 'lucide-react';
 import type { RefusedAccounts } from '../../../auth/identities.ts';
+import { AdminTable } from './AdminTable.tsx';
 import { Layout } from './Layout.tsx';
+import { Notice } from './Notice.tsx';
 import { SectionStack } from './SectionStack.tsx';
 
 /** Shown before an Access change that existing accounts would no longer pass at sign-in. */
@@ -42,41 +35,45 @@ export function SignupChangeReviewPage({
       <SectionStack>
         <h1>Review access change</h1>
         {changed && <p>The affected accounts changed. Review the updated list before saving.</p>}
-        <Banner
+        <Notice
           status="warning"
           title={`${refused.total} existing ${refused.total === 1 ? 'account' : 'accounts'} will lose access`}
           description={`${change} leaves nothing that admits ${refused.total === 1 ? 'this account' : 'these accounts'}. Void refuses each one at its next sign-in, then ends its sessions and revokes the project deploy tokens it created. Add a direct grant first to keep someone.`}
         />
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHeaderCell>Account</TableHeaderCell>
-              <TableHeaderCell>Email</TableHeaderCell>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
+        <AdminTable>
+          <thead>
+            <tr>
+              <th>Account</th>
+              <th>Email</th>
+            </tr>
+          </thead>
+          <tbody>
             {refused.accounts.map((account) => (
-              <TableRow key={account.id}>
-                <TableCell>
+              <tr key={account.id}>
+                <td>
                   <span className="void-admin-access-refused-account">
                     <UserX size={16} aria-hidden />
                     <Link className="void-admin-resource-link" href={`/admin/users/${account.id}`}>
                       {account.login}
                     </Link>
                   </span>
-                </TableCell>
-                <TableCell>{account.email ?? '—'}</TableCell>
-              </TableRow>
+                </td>
+                <td>{account.email ?? '—'}</td>
+              </tr>
             ))}
-          </TableBody>
-        </Table>
+          </tbody>
+        </AdminTable>
         {more > 0 && <p>And {more} more.</p>}
         <form method="post" action={action} className="void-admin-team-actions">
           {fields.map(([name, value], index) => (
             <input key={`${name}:${index}`} type="hidden" name={name} defaultValue={value} />
           ))}
-          <Button type="submit" label="Save anyway" variant="destructive" />
-          <Button href={returnTo} label="Cancel" variant="secondary" />
+          <Button type="submit" variant="quiet" tone="danger">
+            Save anyway
+          </Button>
+          <Link href={returnTo} className="nkzw-button" data-variant="quiet">
+            Cancel
+          </Link>
         </form>
       </SectionStack>
     </Layout>

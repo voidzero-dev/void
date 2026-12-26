@@ -10,6 +10,7 @@
   ],
   "build": { "command": "node scripts/build-worker.mjs" },
   "alias": {
+    "#styles/style": "./src/admin/react/worker-styles.ts",
     "void:sandbox-controller-source": "./dist/sandbox-controller-source.ts",
     "void:security-scanner-controller-source": "./dist/security-scanner-controller-source.ts",
     "@void/react/pages-server": "../../../packages/react/src/runtime/pages-server.ts",

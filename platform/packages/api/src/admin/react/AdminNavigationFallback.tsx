@@ -1,10 +1,8 @@
 /** @jsxImportSource react */
 
-import { Skeleton } from '@astryxdesign/core/Skeleton';
-import { Heading } from '@astryxdesign/core/Text';
+import { Shimmer } from '@nkzw/design';
 import { useNavigation } from '@void/react';
 import type { PageObject } from 'void/pages-protocol';
-import { AdminUiProviders } from './AdminProviders.tsx';
 import { matchAdminRoute } from './pages.ts';
 import type { AdminPageId } from './pages.ts';
 import { Layout } from './views/Layout.tsx';
@@ -49,19 +47,25 @@ export function AdminNavigationFallback({ initialPageData }: { initialPageData: 
     typeof initialPageData.props.username === 'string' ? initialPageData.props.username : undefined;
 
   return (
-    <AdminUiProviders>
-      <Layout title={title} platformName={platformName} username={username}>
-        <SectionStack as="div" className="void-admin-loading" role="status" aria-live="polite">
-          <Heading level={1}>{title}</Heading>
-          <span className="void-admin-sr-only">Loading {title.toLowerCase()}…</span>
-          <SectionStack as="div" className="void-admin-loading-lines" aria-hidden="true">
-            <Skeleton width="32%" height={24} />
-            <Skeleton width="100%" height={48} index={1} />
-            <Skeleton width="100%" height={48} index={2} />
-            <Skeleton width="78%" height={48} index={3} />
-          </SectionStack>
+    <Layout title={title} platformName={platformName} username={username}>
+      <SectionStack as="div" className="void-admin-loading" role="status" aria-live="polite">
+        <h1>{title}</h1>
+        <span className="void-admin-sr-only">Loading {title.toLowerCase()}…</span>
+        <SectionStack as="div" className="void-admin-loading-lines" aria-hidden="true">
+          <Shimmer loading style={{ width: '32%', height: 24 }}>
+            {null}
+          </Shimmer>
+          <Shimmer loading style={{ width: '100%', height: 48 }}>
+            {null}
+          </Shimmer>
+          <Shimmer loading style={{ width: '100%', height: 48 }}>
+            {null}
+          </Shimmer>
+          <Shimmer loading style={{ width: '78%', height: 48 }}>
+            {null}
+          </Shimmer>
         </SectionStack>
-      </Layout>
-    </AdminUiProviders>
+      </SectionStack>
+    </Layout>
   );
 }

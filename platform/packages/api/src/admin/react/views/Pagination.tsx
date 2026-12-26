@@ -1,6 +1,7 @@
 /** @jsxImportSource react */
 
-import { Button } from '@astryxdesign/core/Button';
+import { Pagination as PageLinks } from '@nkzw/design';
+import { useRouter } from '@void/react';
 
 /** `baseUrl` may carry a query (list filters); only `page` changes. */
 function pageHref(baseUrl: string, page: number): string {
@@ -18,24 +19,34 @@ export function Pagination({
   totalPages: number;
   baseUrl: string;
 }) {
-  if (totalPages <= 1) {
-    return <></>;
-  }
-  return (
-    <nav aria-label="Pagination" className="void-admin-pagination">
-      {page > 1 ? (
-        <Button href={pageHref(baseUrl, page - 1)} label="Previous" variant="secondary" />
-      ) : (
-        <Button label="Previous" variant="secondary" isDisabled />
-      )}
-      <span>
-        {page} / {totalPages}
-      </span>
-      {page < totalPages ? (
-        <Button href={pageHref(baseUrl, page + 1)} label="Next" variant="secondary" />
-      ) : (
-        <Button label="Next" variant="secondary" isDisabled />
-      )}
-    </nav>
-  );
+  const router = useRouter();
+  return totalPages > 1 ? (
+    <div
+      onClick={(event) => {
+        if (
+          event.defaultPrevented ||
+          event.button !== 0 ||
+          event.metaKey ||
+          event.ctrlKey ||
+          event.altKey ||
+          event.shiftKey
+        ) {
+          return;
+        }
+        const link = (event.target as Element).closest('a');
+        if (link) {
+          event.preventDefault();
+          void router.visit(link.pathname + link.search);
+        }
+      }}
+    >
+      <PageLinks
+        label="Pagination"
+        page={page}
+        pages={totalPages}
+        scrubbable={false}
+        href={(next) => pageHref(baseUrl, next)}
+      />
+    </div>
+  ) : null;
 }

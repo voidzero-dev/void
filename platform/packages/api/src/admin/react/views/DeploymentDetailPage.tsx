@@ -1,15 +1,15 @@
 /** @jsxImportSource react */
 
-import { Button } from '@astryxdesign/core/Button';
-import { Table, TableBody, TableCell, TableHeaderCell, TableRow } from '@astryxdesign/core/Table';
+import { Button } from '@nkzw/design';
 import { Link } from '@void/react';
 import { useRequest, useView } from 'react-fate';
 import { DeploymentDetailView, deploymentDetailRequest, pageMode } from '../../fate/views.ts';
 import type { AdminPageProps } from '../page-utils.ts';
+import { AdminTable } from './AdminTable.tsx';
 import { CopyButton } from './CopyButton.tsx';
 import { DeploymentLogs } from './DeploymentLogs.tsx';
 import { DeploymentManifestCard } from './DeploymentManifestCard.tsx';
-import { displayStatus } from './DeploymentTable.tsx';
+import { DeploymentStatus, displayStatus } from './DeploymentTable.tsx';
 import { formatDateTime } from './format.ts';
 import { Layout } from './Layout.tsx';
 import { SectionStack } from './SectionStack.tsx';
@@ -25,16 +25,6 @@ export function DeploymentDetailPage({ path, platformName, username }: AdminPage
   const { deployment, project, canCancel, tz } = pageData;
   const { manifest, manifestJson } = pageData;
   const status = displayStatus(deployment, project?.active_deployment_id);
-  const statusStyle =
-    status === 'live'
-      ? { color: '#16a34a', fontWeight: 600 }
-      : status === 'retained'
-        ? { color: '#16a34a' }
-        : status === 'evicted'
-          ? { color: '#888' }
-          : status === 'failed'
-            ? { color: '#dc2626' }
-            : undefined;
   return (
     <Layout platformName={platformName} title={`Deployment ${deployment.id}`} username={username}>
       <h1>Deployment {deployment.id}</h1>
@@ -47,7 +37,9 @@ export function DeploymentDetailPage({ path, platformName, username }: AdminPage
             action={`/admin/deployments/${deployment.id}/cancel`}
             data-confirm={`Cancel deployment "${deployment.id}"?`}
           >
-            <Button type="submit" label="Cancel Deploy" variant="destructive" />
+            <Button type="submit" variant="quiet" tone="danger">
+              Cancel Deploy
+            </Button>
           </form>
         </SectionStack>
       )}
@@ -63,13 +55,13 @@ export function DeploymentDetailPage({ path, platformName, username }: AdminPage
           </SectionStack>
         )}
 
-      <Table className="void-admin-detail-table">
-        <TableBody>
-          <TableRow>
-            <TableHeaderCell>ID</TableHeaderCell>
-            <TableCell>{deployment.id}</TableCell>
-            <TableHeaderCell>Project</TableHeaderCell>
-            <TableCell>
+      <AdminTable className="void-admin-detail-table">
+        <tbody>
+          <tr>
+            <th>ID</th>
+            <td>{deployment.id}</td>
+            <th>Project</th>
+            <td>
               {project ? (
                 <Link className="void-admin-resource-link" href={`/admin/projects/${project.id}`}>
                   {project.slug}
@@ -77,36 +69,35 @@ export function DeploymentDetailPage({ path, platformName, username }: AdminPage
               ) : (
                 deployment.project_id
               )}
-            </TableCell>
-          </TableRow>
-          <TableRow>
-            <TableHeaderCell>Status</TableHeaderCell>
-            <TableCell style={statusStyle}>{status}</TableCell>
-            <TableHeaderCell>Source</TableHeaderCell>
-            <TableCell>{deployment.source ?? '-'}</TableCell>
-          </TableRow>
-          <TableRow>
-            <TableHeaderCell>Commit</TableHeaderCell>
-            <TableCell>{deployment.commit ?? '-'}</TableCell>
-            <TableHeaderCell>Created</TableHeaderCell>
-            <TableCell>{formatDateTime(deployment.created_at, tz)}</TableCell>
-          </TableRow>
-          <TableRow>
-            <TableHeaderCell>Deployed</TableHeaderCell>
-            <TableCell>
-              {deployment.deployed_at ? formatDateTime(deployment.deployed_at, tz) : '-'}
-            </TableCell>
-            <TableHeaderCell>Type</TableHeaderCell>
-            <TableCell>{project?.type ?? '-'}</TableCell>
-          </TableRow>
-          <TableRow>
-            <TableHeaderCell>CLI Version</TableHeaderCell>
-            <TableCell>{deployment.cli_version ?? '-'}</TableCell>
-            <TableHeaderCell />
-            <TableCell />
-          </TableRow>
-        </TableBody>
-      </Table>
+            </td>
+          </tr>
+          <tr>
+            <th>Status</th>
+            <td>
+              <DeploymentStatus status={status} />
+            </td>
+            <th>Source</th>
+            <td>{deployment.source ?? '-'}</td>
+          </tr>
+          <tr>
+            <th>Commit</th>
+            <td>{deployment.commit ?? '-'}</td>
+            <th>Created</th>
+            <td>{formatDateTime(deployment.created_at, tz)}</td>
+          </tr>
+          <tr>
+            <th>Deployed</th>
+            <td>{deployment.deployed_at ? formatDateTime(deployment.deployed_at, tz) : '-'}</td>
+            <th>Type</th>
+            <td>{project?.type ?? '-'}</td>
+          </tr>
+          <tr>
+            <th>CLI Version</th>
+            <td>{deployment.cli_version ?? '-'}</td>
+            <th /> <td />
+          </tr>
+        </tbody>
+      </AdminTable>
 
       {manifest && <DeploymentManifestCard manifest={manifest} manifestJson={manifestJson} />}
 

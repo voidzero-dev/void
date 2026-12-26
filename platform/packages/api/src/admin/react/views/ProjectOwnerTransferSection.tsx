@@ -1,6 +1,6 @@
 /** @jsxImportSource react */
 
-import { Button } from '@astryxdesign/core/Button';
+import { Button } from '@nkzw/design';
 import { useState } from 'react';
 import { AdminEntityTypeahead } from './AdminEntityTypeahead.tsx';
 import type { AdminEntitySuggestion } from './AdminEntityTypeahead.tsx';
@@ -24,7 +24,9 @@ export function ProjectOwnerTransferSection({ projectId }: { projectId: string }
       >
         <AdminEntityTypeahead label="New owner" selected={selected} onChange={setSelected} />
         <input type="hidden" name="userId" value={selected?.id ?? ''} />
-        <Button type="submit" label="Preview Transfer" isDisabled={!selected} />
+        <Button type="submit" disabled={!selected} variant="primary">
+          Preview Transfer
+        </Button>
       </SectionStack>
     </SectionStack>
   );

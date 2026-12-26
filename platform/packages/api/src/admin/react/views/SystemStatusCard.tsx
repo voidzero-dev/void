@@ -1,6 +1,6 @@
 /** @jsxImportSource react */
 
-import { Tooltip } from '@astryxdesign/core/Tooltip';
+import { Tooltip } from '@nkzw/design';
 import { Check, Minus, X } from 'lucide-react';
 import { useEffect, useMemo, useSyncExternalStore } from 'react';
 import { useFateClient, useView } from 'react-fate';
@@ -111,7 +111,7 @@ export function SystemStatusCard({ checkNames }: { checkNames: ReadonlyArray<str
                   <Minus size={16} />
                 ) : null}
               </span>
-              <Tooltip content={detail} isEnabled={!!detail} hasHoverIndication={false}>
+              <Tooltip content={detail} disabled={!detail}>
                 <span className="void-admin-health-service" tabIndex={detail ? 0 : undefined}>
                   <span className="void-admin-health-label">{label}</span>
                   {detail && <span className="void-admin-health-detail">{detail}</span>}
