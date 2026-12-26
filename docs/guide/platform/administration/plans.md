@@ -156,7 +156,7 @@ You can also choose it on the plan's page in the dashboard. Every plan starts at
 
 A larger Sandbox fails to start with `SandboxLimitError`, and a deploy whose `sandbox.instanceType` is larger stops. Lowering the limit also stops larger Sandboxes that already run, within about 30 seconds.
 
-A plan with any value other than `standard-4` blocks a [rollback](../installation/maintenance.md#upgrade-the-platform) to a runtime from before this limit, which would ignore it.
+A plan with any value other than `standard-4` blocks a [rollback](../installation/maintenance.md#upgrade-the-platform) to a runtime from before this limit, which would ignore it. Apps with a `sandbox.instanceType` [in numbers](../../sandboxes.md#sizes) don't block it, but until you upgrade again, they can deploy only with a named size, and moving one to another owner or rolling back to a deployment with numbers fails.
 
 ### Workflow limits
 
