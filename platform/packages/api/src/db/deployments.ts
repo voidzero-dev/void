@@ -460,6 +460,7 @@ export async function getRoutedDeployment(
 /**
  * Whether a deployment that `routing.subdomains` applied to can have left its Access exception
  * behind: a retained one was live, and an unfinished or the newest one may have failed in cutover.
+ * It stays true after a project turns the setting off, until no retained deployment has it.
  */
 export async function mayHaveSubdomainException(db: Db, projectId: string): Promise<boolean> {
   const [row] = await db

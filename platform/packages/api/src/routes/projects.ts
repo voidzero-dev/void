@@ -889,16 +889,6 @@ const app = new Hono<ApiEnv>()
       if (manifest.sandbox && (!isManagedSandbox(manifest) || preCheck.admission_protocol < 3)) {
         return sandboxRedeployRequired(context);
       }
-      if (manifest.subdomains) {
-        const message = protectedSubdomainsMessage(
-          manifest,
-          await resolveProjectZeroTrustRoutingForPublication(context.get('db'), projectId),
-          project.slug,
-        );
-        if (message) {
-          return apiError(context, 409, 'subdomains_need_public_project', message);
-        }
-      }
     }
 
     // A committed rollback lease blocks deploys and other rollbacks while

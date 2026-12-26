@@ -14,7 +14,7 @@ import { getDeployment, getProject } from '../../src/db.ts';
 import type { ApiEnv } from '../../src/env.ts';
 import app from '../../src/index.ts';
 import { settleDeploymentForSandboxDrain } from '../../src/routes/deploy.ts';
-import { deployments, projects } from '../../src/schema.ts';
+import { deployments, projects, projectZeroTrust } from '../../src/schema.ts';
 import {
   configurePlatformZeroTrust,
   disablePlatformZeroTrust,
@@ -803,6 +803,24 @@ describe('refusals before anything changes', () => {
     expect(await response.json()).toMatchObject({ error: 'subdomains_need_public_project' });
     expect(fixture.steps).toEqual([]);
     expect((await fixture.live())?.id).toBe(without);
+  });
+
+  it('tells a public project whose exception is not settled to reconcile, not that it is protected', async () => {
+    const fixture = await platform();
+    const withNames = await fixture.deploy(true);
+    await fixture.deploy(false);
+    await env.db
+      .update(projectZeroTrust)
+      .set({ status: 'reconciling', bypass_application_id: null })
+      .where(eq(projectZeroTrust.project_id, fixture.project.id));
+
+    const response = await fixture.send('/rollback', { deploymentId: withNames });
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({
+      error: 'zero_trust_not_ready',
+      message: expect.stringContaining('void project zero-trust reconcile'),
+    });
   });
 
   it('refuses a deploy when the project is protected while it runs', async () => {

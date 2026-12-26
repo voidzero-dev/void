@@ -590,8 +590,9 @@ async function nothingToClose(): Promise<void> {}
  * lock. Opens the names now, before the new route, and returns the step that closes them, to run
  * after it. Either way the route alone never decides: a failure leaves names that answer 404.
  *
- * A project that doesn't use the setting makes no Access request. `undo` puts the exception back
- * for `outgoing` when a rollback fails.
+ * A project that never used the setting makes no Access request. One that turned it off writes the
+ * exception on every switch until its older deployments with the setting are gone. `undo` puts the
+ * exception back for `outgoing` when a rollback fails.
  */
 export async function openProjectSubdomains(
   env: ApiEnv['Bindings'],
