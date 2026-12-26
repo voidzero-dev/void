@@ -267,9 +267,25 @@ export default defineAuth(({ defaults }) => ({
 
 `defaults` already includes Void's conventions. Extend it explicitly instead of expecting a deep merge.
 
-### One config per origin {#config-per-origin}
+### Object or function {#config-per-origin}
 
-Void builds one Better Auth instance for each origin your app serves and reuses it for later requests. The function runs when that instance is built and receives `defaults`, `env`, `dialect` and `origin`, the site address such as `https://example.com`. It receives no request, since one visitor's request would decide the config for everyone after them. Read per-request values in hooks, for example from `ctx.request` or `ctx.headers`.
+`auth.ts` can export a function, as above, or a plain object. The difference is how often Void sets up Better Auth.
+
+**A function runs for each request.** It receives `defaults`, `env`, `dialect` and `origin`, the site address such as `https://example.com`. It may open a connection, such as a `pg` pool for `secondaryStorage`, because on Workers a connection works only in the request that opened it. Keep the function cheap, since every request waits for it.
+
+**A plain object is set up once.** Void builds one Better Auth instance for each origin your app serves, and later requests in the same Worker isolate reuse it. An app without an `auth.ts` works this way too. Export an object when you don't need the values above:
+
+```ts
+import { defineAuth } from 'void/auth';
+
+export default defineAuth({
+  trustedOrigins: ['https://example.com'],
+});
+```
+
+Void merges the object over `defaults`, one top-level option at a time. Don't open a connection in it.
+
+The function doesn't receive the request itself. Read per-request values in hooks, for example from `ctx.request` or `ctx.headers`.
 
 An `auth.ts` that read `request` stops type-checking and throws when it runs. Use `origin` instead:
 
