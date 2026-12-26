@@ -388,7 +388,10 @@ Enable and configure Cloudflare Sandboxes. Importing from `void/sandbox` enables
 | `image`             | `string`             | Packaged Node.js Dockerfile |
 | `imageBuildContext` | `string`             | Directory of `image`        |
 | `platformImage`     | `string`             | `cloudflare/debian-trixie`  |
+| `images`            | `object`             | None                        |
 | `instanceType`      | `string` or `object` | `lite`                      |
+
+`images` lists up to nine more images by name, such as `{ "python": { "image": "./python.Dockerfile" } }`. Each takes `image`, which is required, `imageBuildContext` and `platformImage`. Code [picks one](../guide/sandboxes.md#images) with `getSandbox(id, { image: 'python' })`. The name `default` is the top-level `image`.
 
 `instanceType` is the size of a Sandbox whose code doesn't [pick one](../guide/sandboxes.md#sizes): `lite`, `basic`, `standard-1` through `standard-4`, or your own numbers, such as `{ "vcpu": 1, "memoryMib": 8192, "diskMb": 10000 }`. The smallest is 0.0625 vCPU, 256 MiB and 2,000 MB. On a managed platform, the plan can limit it.
 
