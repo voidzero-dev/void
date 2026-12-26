@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { pathToFileURL } from 'node:url';
-import { matchLiteralPattern, replaceNotFound } from '@void/edge';
+import { decodeFilePath, matchLiteralPattern, replaceNotFound } from '@void/edge';
 import { dirname, join, relative, resolve } from 'pathslash';
 import { isFileServingAllowed } from 'vite';
 import type { Plugin } from 'vite';
@@ -53,7 +53,7 @@ type HonoApp = {
  */
 function honoMiddleware(
   getApp: () => Promise<HonoApp | null>,
-  isViteFile?: (request: Request) => Promise<boolean>,
+  isOnDisk?: (request: Request) => Promise<boolean>,
 ) {
   return async (req: IncomingMessage, res: ServerResponse, next: (err?: unknown) => void) => {
     try {
@@ -100,8 +100,8 @@ function honoMiddleware(
 
       // Preserve rendered not-found pages and Pages navigation payloads. In dev, unhandled
       // requests still fall through so Vite can serve assets and dev resources.
-      if (isViteFile && response.status === 404 && !app.__voidIsDirectoryDenial?.(request)) {
-        const isFile = await isViteFile(request);
+      if (isOnDisk && response.status === 404 && !app.__voidIsDirectoryDenial?.(request)) {
+        const isFile = response.statusText === FILE_IN_VITE || (await isOnDisk(request));
         const rendered =
           response.headers.get('content-type')?.includes('text/html') ||
           response.headers.has('X-VoidPages');
@@ -284,15 +284,13 @@ export function nodeTargetPlugin(
     },
 
     configureServer(server) {
-      const isViteFile = async (request: Request) => {
+      const isOnDisk = async (request: Request) => {
         try {
-          const { pathname, searchParams } = new URL(request.url);
-          // Vite adds `?import` to a file that a module imports, and answers with a module.
-          const isImport = searchParams.get('import') === '' && isPageResource(request);
-          const file = resolve(server.config.root, '.' + decodeURIComponent(pathname));
-          return (
-            isImport || (isFileServingAllowed(server.config, file) && (await stat(file)).isFile())
+          const file = resolve(
+            server.config.root,
+            '.' + decodeURIComponent(new URL(request.url).pathname),
           );
+          return isFileServingAllowed(server.config, file) && (await stat(file)).isFile();
         } catch {
           return false;
         }
@@ -302,10 +300,25 @@ export function nodeTargetPlugin(
       // The app asks this binding for files, as it asks `dist/client` in production.
       const assetsFor = (publicFiles: AssetBinding): AssetBinding => ({
         async fetch(request) {
-          if (isPageResource(request) && (await isViteFile(request))) {
-            return new Response(null, { status: 404, statusText: FILE_IN_VITE });
+          const { pathname, search, searchParams } = new URL(request.url);
+          const inVite = new Response(null, { status: 404, statusText: FILE_IN_VITE });
+          if (!isPageResource(request)) {
+            return publicFiles.fetch(request);
           }
-          return publicFiles.fetch(request);
+          // Vite adds `?import` to a file that a module imports, and answers with a module.
+          if (searchParams.get('import') === '') {
+            return inVite;
+          }
+          const file = await publicFiles.fetch(request);
+          if (file.status !== 404) {
+            return file;
+          }
+          // A plugin can make up a file that isn't on disk. As Vite does, ask without the timestamp
+          // of a hot update.
+          const id =
+            decodeFilePath(pathname) + search.replace(/\bt=\d{13}&?/, '').replace(/[?&]$/, '');
+          const { pluginContainer } = server.environments.client;
+          return (await isOnDisk(request)) || (await pluginContainer.resolveId(id)) ? inVite : file;
         },
       });
       // Middleware runs BEFORE Vite's built-in middleware so API routes
@@ -328,7 +341,7 @@ export function nodeTargetPlugin(
             __voidIsDirectoryDenial: mod.__voidIsDirectoryDenial,
             isBuildFile: mod.__voidFiles.isBuildFile,
           };
-        }, isViteFile),
+        }, isOnDisk),
       );
     },
 

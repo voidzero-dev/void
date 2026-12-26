@@ -233,8 +233,9 @@ function serveApp(
 function checkCases(
   servers: ReadonlyMap<'dev' | 'production', string>,
   table: ReadonlyArray<FileRoutingCase>,
+  modes: ReadonlyArray<'dev' | 'production'> = ['production', 'dev'],
 ): void {
-  describe.each(['production', 'dev'] as const)('in %s', (mode) => {
+  describe.each(modes)('in %s', (mode) => {
     it.each(
       table.map((entry) => ({
         ...entry,
@@ -421,7 +422,15 @@ const emit = {
     this.emitFile({ type: 'asset', fileName: 'emitted/data.json', source: '"file emitted"' });
   },
 };
-export default defineConfig({ plugins: [voidPlugin(), voidReact(), emit] });
+// Files in the project that only this plugin knows.
+const made = { '/made/theme.css': 'main { color: teal }', '/made/start.ts': 'console.log("file made")' };
+const makeUp = {
+  name: 'make-up',
+  // Vite adds a query to a stylesheet of a link.
+  resolveId: (id) => (id.split('?')[0] in made ? import.meta.dirname + id : undefined),
+  load: (id) => made[id.slice(import.meta.dirname.length).split('?')[0]],
+};
+export default defineConfig({ plugins: [voidPlugin(), voidReact(), emit, makeUp] });
 `,
   'public/favicon.ico': 'file icon',
   'public/shout/a.txt': 'file shout',
@@ -434,6 +443,8 @@ export default defineConfig({ plugins: [voidPlugin(), voidReact(), emit] });
     ]),
   ),
 };
+
+const asked = (destination: string) => ({ headers: { 'Sec-Fetch-Dest': destination } });
 
 const checkedFiles: Array<FileRoutingCase> = [
   ...['direct', 'exported', 'imported', 'wrapped', 'namespace', 'account'].flatMap((folder) => [
@@ -452,12 +463,34 @@ const checkedFiles: Array<FileRoutingCase> = [
   // Middleware that lets everyone through.
   { path: '/team/void/a.txt', status: 200, body: 'file team', rule: 'team', cache: REVALIDATE },
   { path: '/favicon.ico', status: 200, body: 'file icon', rule: 'logged', cache: REVALIDATE },
+  { path: '/favicon.ico', init: asked('image'), status: 200, body: 'file icon', rule: 'logged' },
   { path: '/other', status: 200, body: 'page any', rule: 'logged' },
   // Middleware that changes the file. Its headers are about other bytes.
   { path: '/shout/a.txt', status: 200, body: 'FILE SHOUT', cache: null },
 ];
 
-const asked = (destination: string) => ({ headers: { 'Sec-Fetch-Dest': destination } });
+/** Files that a Vite plugin makes up, as a page in dev loads them. A build bundles them. */
+const madeUpFiles: Array<FileRoutingCase> = [
+  {
+    path: '/made/theme.css',
+    init: { headers: { 'Sec-Fetch-Dest': 'style', Accept: 'text/css,*/*;q=0.1' } },
+    status: 200,
+    body: 'teal',
+    // A module that adds the style has this.
+    lacks: 'import',
+  },
+  { path: '/made/start.ts', init: asked('script'), status: 200, body: 'file made' },
+  { path: '/made/start.ts?t=1766700000000', init: asked('script'), status: 200, body: 'file made' },
+  // Plain HTTP to another host, where the browser doesn't say what it needs.
+  {
+    path: '/made/start.ts',
+    init: { headers: { Referer: 'http://192.0.2.1/other' } },
+    status: 200,
+    body: 'file made',
+  },
+  { path: '/made/start.ts', init: asked('document'), status: 200, body: 'page any' },
+  { path: '/made/missing.ts', init: asked('script'), status: 200, body: 'page any' },
+];
 
 const api = {
   'routes/api/hello.ts': `import { defineHandler } from 'void';
@@ -497,6 +530,7 @@ const refused: Array<FileRoutingCase> = [
 describe.each(['cloudflare', 'node'] as const)('files behind a route on %s', (target) => {
   const app = serveApp(target, { files: checks, routing: {} });
   checkCases(app.servers, checkedFiles);
+  checkCases(app.servers, madeUpFiles, ['dev']);
 
   it('checks a file that a build plugin wrote, and names it in a conflict', async () => {
     const url = `${app.servers.get('production')}/emitted/data.json`;
