@@ -311,7 +311,9 @@ void project logs --filter void/sandbox
 ```
 
 - **Native Cloudflare:** the Sandbox runs in your app's Worker, so its entries are in that Worker's logs. `void project logs` shows them live and keeps no history.
-- **Managed platform:** the entries are in your app's log history, under the deployment that was live. They start with the first deploy after a platform upgrade that supports them. Older deployments that [keep their own Sandboxes](#state-persistence) log nothing. With [minimal runtime logs](./platform/installation/cli.md#runtime-logs), an entry shows only its level, so `--filter` can't find it.
+- **Managed platform:** the entries are in your app's log history. They belong to the project, not to one deployment, so `--deployment` and `void platform deployment logs` leave them out. A background check that crashes shows as an entry without a message; drop `--filter` to see it. With [minimal runtime logs](./platform/installation/cli.md#runtime-logs), an entry shows only its level, so `--filter` can't find it.
+
+On a platform upgraded from a release without these entries, an app's Sandboxes start logging when a deploy next updates their controller. That's the first deploy after an upgrade that changes the controller, or one that changes the Sandbox image or default size. Other deploys leave the controller alone, because updating it restarts running Sandboxes. Older deployments that [keep their own Sandboxes](#state-persistence) log nothing.
 
 ## Configuration
 
