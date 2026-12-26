@@ -225,11 +225,32 @@ export default defineConfig({
   });
 
   it('lets a page answer an image tag when no file has the URL', async () => {
+    // The queries are the ones that Vite gives a meaning, which don't say that there is a file.
+    const queries = [
+      '',
+      'import',
+      'import=',
+      'import=x',
+      'url',
+      'raw',
+      'inline',
+      'worker',
+      't=1',
+      'v=1',
+    ];
     for (const { mode, base } of servers) {
-      const headers = { 'Sec-Fetch-Dest': 'image' };
-      const image = await fetch(`${base}/og/ada.png`, { headers });
-      expect(image.status, mode).toBe(200);
-      expect(await image.text(), mode).toBe('image');
+      for (const [path, kind] of [
+        ['og/ada.png', 'image'],
+        ['og/ada.js', 'script'],
+        ['og/ada.txt', 'script'],
+      ]) {
+        for (const query of queries) {
+          const url = `${base}/${path}?${query}`;
+          const image = await fetch(url, { headers: { 'Sec-Fetch-Dest': kind } });
+          expect(image.status, `${mode}: ${kind} ${url}`).toBe(200);
+          expect(await image.text(), `${mode}: ${kind} ${url}`).toBe('image');
+        }
+      }
     }
   });
 

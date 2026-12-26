@@ -17,7 +17,7 @@ import { decodePagePath } from '../../pages/url.ts';
 import type { StandardSchemaV1 } from '../../standard-schema.ts';
 import type { AssetBinding } from '../env/bindings.ts';
 import type { ClientAssetTags } from './assets.ts';
-import { FILE_IN_VITE, isBuildFile, isPageResource } from './build-file.ts';
+import { FILE_IN_VITE, hasFile, isBuildFile, isPageResource } from './build-file.ts';
 import { markPageResponse } from './cache-policy-source.ts';
 import type { ErrorRenderer } from './errors.ts';
 import type { RoutingContext, RoutingRule, RoutingRuntime } from './index.ts';
@@ -81,21 +81,15 @@ function passesToFallback(c: Context, options: PageRouteOptions): boolean {
   );
 }
 
-/** What the first matching page found in dev, for the next page and the fallback, which takes it. */
-const devLookups = new WeakMap<Request, Response>();
-
 /** Whether a file answers instead of the page. In dev, a page answers when the server has no such file. */
 async function leavesToFile(c: Context, options: PageRouteOptions): Promise<boolean> {
   const assets = (c.env as RuntimeEnvironment | undefined)?.ASSETS;
   // With `trailingSlash`, the fallback looks for the file, and redirects to the page's own URL.
   const mayBeDevFile =
     options.leavesDevFiles && !options.trailingSlash && isPageResource(c.req.raw);
-  if (!assets || !mayBeDevFile) {
-    return isBuildFile(c.req.method, c.req.path, options.assetsPath);
-  }
-  const response = devLookups.get(c.req.raw) ?? (await fetchStaticAsset(assets, c.req.raw));
-  devLookups.set(c.req.raw, response);
-  return response.status !== 404 || response.statusText === FILE_IN_VITE;
+  return assets && mayBeDevFile
+    ? hasFile(assets, c.req.raw)
+    : isBuildFile(c.req.method, c.req.path, options.assetsPath);
 }
 
 // Hono's trie matcher cannot match a named catch-all followed by a literal slash.
@@ -540,15 +534,13 @@ export function createPagesFallback(
       return c.text('Not Found', 404);
     }
     const assets = (c.env as RuntimeEnvironment | undefined)?.ASSETS;
-    const found = devLookups.get(c.req.raw);
-    devLookups.delete(c.req.raw);
     // A loader that called `c.notFound()` already claimed this URL. Serving a
     // static file that happens to share the path would turn its bytes into the
     // loader's return value, so answer from the not-found path instead.
     const assetResponse: Response = handlesPageLoaderNotFound(c)
       ? new Response('Not Found', { status: 404 })
       : assets && typeof assets.fetch === 'function'
-        ? (found ?? (await fetchRequestedAsset(assets, c, options.routing)))
+        ? await fetchRequestedAsset(assets, c, options.routing)
         : options.routing.markNoMatch(c.req.raw, new Response('Not Found', { status: 404 }));
     if (answer === 'page-slash') {
       // Directory indexes may be served without a redirect by the asset binding.

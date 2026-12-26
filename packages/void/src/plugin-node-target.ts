@@ -252,17 +252,23 @@ export function nodeTargetPlugin(
 
     configureServer(server) {
       const isViteFile = async (request: Request) => {
-        try {
-          const { pathname, searchParams } = new URL(request.url);
-          // Vite adds `?import` to a file that a module imports, and answers with a module.
-          const isImport = searchParams.get('import') === '' && isPageResource(request);
-          const file = resolve(server.config.root, '.' + decodeURIComponent(pathname));
-          return (
-            isImport || (isFileServingAllowed(server.config, file) && (await stat(file)).isFile())
-          );
-        } catch {
-          return false;
+        const { root, publicDir } = server.config;
+        const { pathname, searchParams } = new URL(request.url);
+        // Vite adds `?import` to a public file that a module imports, and answers with a module.
+        const isImport =
+          searchParams.get('import') === '' &&
+          ['script', null].includes(request.headers.get('Sec-Fetch-Dest'));
+        for (const directory of isImport ? [root, publicDir] : [root]) {
+          try {
+            const file = resolve(directory, '.' + decodeURIComponent(pathname));
+            if (isFileServingAllowed(server.config, file) && (await stat(file)).isFile()) {
+              return true;
+            }
+          } catch {
+            // Not in this directory.
+          }
         }
+        return false;
       };
       // The Pages fallback needs the same public-file lookup as production before
       // deciding whether a URL belongs to a dynamic page.
