@@ -86,6 +86,36 @@ export default defineRoom({ onRequest() { return new Response(); } });`;
       "'computers/[computer].ws.ts' has allowApps and onRequest",
     );
   });
+
+  it.each([
+    ['spread in', '...shared', true],
+    ['spread in through another object', '...nested', true],
+    ['spread in, then removed', '...shared, onRequest: undefined', false],
+    ['removed, then spread in', 'onRequest: undefined, ...shared', true],
+    ['spread in, then removed by a spread', '...shared, ...none', false],
+    ['under a quoted name', "'onRequest': shared.onRequest", true],
+    // The room says it when it starts.
+    ['spread in from another file', '...imported', false],
+  ])('sees an onRequest that is %s', async (_how, options, refused) => {
+    const root = await createRoot();
+    await createRoute(
+      root,
+      'computers.ws.ts',
+      `import { defineRoom } from 'void/ws';
+import { imported } from '../src/shared';
+const shared = { onRequest() { return new Response(); } };
+const nested = { ...shared };
+const none = { onRequest: undefined };
+export const allowApps = ['front-door'];
+export default defineRoom({ ${options} });`,
+    );
+    const scan = () => scanWebSocketRoutesSync(root);
+    if (refused) {
+      expect(scan).toThrow("'computers.ws.ts' has allowApps and onRequest");
+    } else {
+      expect(scan()).toHaveLength(1);
+    }
+  });
 });
 
 describe('WebSocket resource names', () => {

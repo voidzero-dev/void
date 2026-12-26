@@ -16,7 +16,13 @@ export function readResourceDefinition<Helper extends string>(
   filename: string,
   module: 'void/ws' | 'void/durable' | 'void/workflows',
   helpers: ReadonlyArray<Helper>,
-): { helper: Helper; options?: AstNode; name?: string } | null {
+): {
+  helper: Helper;
+  options?: AstNode;
+  /** Options with a value, as far as the source shows: spreads included, and the last one wins. */
+  setOptions: ReadonlySet<string>;
+  name?: string;
+} | null {
   const isWorkflow = module === 'void/workflows';
   const analysis = readModuleExports(filename);
   const { program } = analysis;
@@ -200,6 +206,36 @@ export function readResourceDefinition<Helper extends string>(
     return name;
   }
 
+  function readSetOptions(
+    options: AstNode | undefined,
+    set = new Set<string>(),
+    seen = new Set<AstNode>(),
+  ): Set<string> {
+    options = resolve(options);
+    if (!isObjectExpression(options) || seen.has(options)) {
+      return set;
+    }
+    seen.add(options);
+    for (const property of options.properties ?? []) {
+      if (property.type === 'SpreadElement') {
+        readSetOptions(property.argument as AstNode | undefined, set, seen);
+        continue;
+      }
+      const key = property.key as AstNode | undefined;
+      const name = !property.computed && isIdentifier(key) ? key.name : staticLiteral(key);
+      if (typeof name !== 'string') {
+        continue;
+      }
+      if (isStaticUndefined(property.value as AstNode | undefined)) {
+        set.delete(name);
+      } else {
+        set.add(name);
+      }
+    }
+    seen.delete(options);
+    return set;
+  }
+
   function resourceCall(node: AstNode | undefined) {
     const call = resolve(node);
     if (!isCallExpression(call)) {
@@ -252,5 +288,9 @@ export function readResourceDefinition<Helper extends string>(
     return null;
   }
   const name = readName(definition.options).value;
-  return { ...definition, ...(name === undefined ? {} : { name }) };
+  return {
+    ...definition,
+    setOptions: readSetOptions(definition.options),
+    ...(name === undefined ? {} : { name }),
+  };
 }

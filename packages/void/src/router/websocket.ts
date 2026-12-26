@@ -1,6 +1,7 @@
 import { join } from 'pathslash';
 import { readProjectPaths } from '../project-paths.ts';
 import type { ProjectPaths } from '../project-paths.ts';
+import { appOnlyOnRequestError } from '../shared/app-only-websocket.ts';
 import { isIdentifier, isLiteral, isObjectExpression } from '../shared/ast.ts';
 import type { AstNode, AstProperty } from '../shared/ast.ts';
 import { listRouteFiles } from '../shared/convention-files.ts';
@@ -102,7 +103,7 @@ export function detectWebSocketDefinition(absPath: string): WebSocketSourceInfo 
   return {
     mode: definition.helper === 'defineRoom' ? 'room' : 'socket',
     hasAuthGate: hasHook('onBeforeConnect'),
-    ...(hasHook('onRequest') && { hasOnRequest: true }),
+    ...(definition.setOptions.has('onRequest') && { hasOnRequest: true }),
     ...(definition.name === undefined ? {} : { name: definition.name }),
   };
 }
@@ -116,9 +117,7 @@ function buildWebSocketRoute(
   const info = detectWebSocketDefinition(join(paths.routesDir, filePath));
   const allowApps = readAllowApps(join(paths.routesDir, filePath), filePath);
   if (allowApps && info?.hasOnRequest) {
-    throw new Error(
-      `websocket: '${filePath}' has allowApps and onRequest. With allowApps, only the listed apps can use the file, and only to open a WebSocket, so onRequest never runs. Move it to an HTTP route.`,
-    );
+    throw appOnlyOnRequestError(filePath);
   }
   const className =
     info?.name === undefined

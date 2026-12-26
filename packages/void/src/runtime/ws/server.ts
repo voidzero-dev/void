@@ -7,6 +7,7 @@ import {
 } from '@void/edge/app-call';
 import type { DeliveredAppCall } from '@void/edge/app-call';
 import { DurableObject as CloudflareDurableObject } from 'cloudflare:workers';
+import { appOnlyOnRequestError } from '../../shared/app-only-websocket.ts';
 import type { StandardSchemaV1 } from '../../standard-schema.ts';
 import { readAppCallScope, recordAppCallScope } from '../app-call/state.ts';
 import type { VoidAuthEnv, VoidAuthRuntimeOptions } from '../auth/better-auth-shared.ts';
@@ -457,6 +458,9 @@ export function createWebSocketDurableObject(
     throw new Error(
       'ws: name must be statically discoverable in the route definition. Run void info to inspect this route.',
     );
+  }
+  if (route.apps && definition.onRequest) {
+    throw appOnlyOnRequestError(route.pattern);
   }
   const instanceRoute = { ...route, key: definition.key };
 
