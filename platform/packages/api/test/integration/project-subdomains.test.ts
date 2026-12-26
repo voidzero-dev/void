@@ -889,7 +889,9 @@ describe('the names of a protected project', () => {
 
     expect(await fixture.record(() => fixture.deploy(false))).toEqual([
       'route: plain',
+      // The repair takes the names out and writes the route once more, unchanged.
       `access: delete ${NAMES}`,
+      'route: plain',
     ]);
     expect(await fixture.protection()).toEqual(CLOSED);
   });
@@ -914,6 +916,7 @@ describe('the names of a protected project', () => {
     expect(await fixture.record(() => fixture.deploy(false))).toEqual([
       'route: plain',
       'access: www.example.com',
+      'route: plain',
     ]);
     expect(fixture.atAccess('www.example.com')).toBe('sign-in');
   });
