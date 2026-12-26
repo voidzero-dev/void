@@ -112,7 +112,7 @@ Before the project's first deploy with the setting:
 3. Order a certificate for `*.previews.example.app` **and nothing else**. With other names on it, such as `*.example.app`, it would start serving every app. If a CAA record on the domain limits who may issue certificates, choose an issuer it allows.
 4. When it is **Active**, open the same app again. If an app stops opening, delete the new certificate.
 5. Give the platform's runtime token **SSL and Certificates: Read** on the zone. A token created for project custom domains has Edit already, which is enough.
-6. Check the [plan](../administration/plans.md) of the project's owner. Anyone can send requests to these names, and on a plan with a monthly limit they can use up what all of that owner's projects share.
+6. Check the [plan](../administration/plans.md) of the project's owner. Anyone can send requests to these names, and on a plan with a monthly limit they can use up what all of that owner's projects share. On a plan without one, nothing stops them and your Cloudflare bill grows.
 
 The project must be public, because Cloudflare Access covers one level. While its live deployment has the setting, Void adds `*.previews.example.app` to the project's [public exception](../administration/zero-trust.md#access-applications-void-creates), and removes it when that ends. Everything under the project's name is then outside Access and Default-Deny, including hostnames you create there yourself. If you protect your apps with an Access application Void doesn't manage, these names are outside it as well.
 

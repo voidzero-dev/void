@@ -10,7 +10,7 @@ A project on a Void platform has one address, such as `previews.example.app`. Wi
 
 Three things have to be in place:
 
-- The project is on a [Void platform](../self-hosted-platform.md) with a domain. In your own Cloudflare account, use `cloudflare.routes` and a certificate instead.
+- The project is on a [Void platform](../self-hosted-platform.md) with a domain. In your own Cloudflare account, create a proxied DNS record for `*.previews.example.com`, order a certificate for it, and add the route `*.previews.example.com/*` to `cloudflare.routes` instead.
 - The project is [public](../platform/administration/zero-trust.md#project-overrides). Cloudflare Access doesn't cover names two levels deep, so a protected project can't have them.
 - A certificate covers `*.previews.example.app`. A platform administrator [orders it once](../platform/installation/domains.md#project-subdomains).
 
@@ -38,23 +38,27 @@ The app's routes, middleware and files apply to every name, as they do to its ow
 
 ```ts [middleware/01.preview.ts]
 import { defineMiddleware } from 'void';
+import { loadPreview } from '../lib/previews';
 
-const OWN = 'previews.example.app';
+// On `void dev`, the names end in `.localhost`.
+const NAMES = import.meta.env.DEV ? '.localhost' : '.previews.example.app';
 
 export default defineMiddleware(async (c, next) => {
   const { hostname } = new URL(c.req.url);
-  if (hostname === OWN) {
+  if (!hostname.endsWith(NAMES)) {
     return next();
   }
-  const name = hostname.split('.')[0];
+  const name = hostname.slice(0, -NAMES.length);
   const page = await loadPreview(name, c.req.path);
   return page ? c.html(page) : c.text('No such preview', 404);
 });
 ```
 
-`loadPreview` stands for your own code. Anyone can make up a name, so answer 404 for the ones you don't know. To decide who may see a preview, check the visitor here too: names are as public as the project.
+`loadPreview` stands for your own code. Match the names, as above, and let every other address through: the app also answers its own address, custom domains, a `workers.dev` testing URL, and the build when it prerenders pages.
 
-On `void dev`, open `http://x7k2.localhost:5173`. It reaches the app without any setup, but its hostname ends in `localhost`, so compare with that while you develop.
+Anyone can make up a name, so answer 404 for the ones you don't know. To decide who may see a preview, check the visitor here too: names are as public as the project.
+
+On `void dev`, open `http://x7k2.localhost:5173`. It reaches the app without any setup.
 
 ## Before You Show Pages Nobody Reviewed {#unreviewed-pages}
 
@@ -62,21 +66,31 @@ On `void dev`, open `http://x7k2.localhost:5173`. It reaches the app without any
 The app serves its own routes on these names too. If it shows pages nobody reviewed, such as generated code or something a user wrote, answer the names before any other route, as the middleware above does. Otherwise such a page can call the app's own API on its own origin.
 :::
 
-A content policy limits what such a page can do. Set it in two places, because your code doesn't run for every answer:
-
-- **What your code answers:** add the header in the middleware.
-- **Files:** the platform sends the files of your build without running your code. Add a rule for them in [`routing.headers`](./headers.md). A `/*` rule reaches every file on these names, including `304` and `404` answers. It also replaces the same header on what your code answers, so use a pattern such as `/assets/*` if the two need different policies.
+A content policy limits what such a page can do. Set one policy for everything, with a `/*` rule in [`routing.headers`](./headers.md):
 
 ```ts [void.config.ts]
+import { defineConfig } from 'void/config';
+
 export default defineConfig({
   routing: {
     subdomains: true,
-    headers: { '/*': ["Content-Security-Policy: default-src 'self'; frame-src 'none'"] },
+    headers: {
+      '/*': [
+        "Content-Security-Policy: sandbox allow-scripts; default-src 'self' 'unsafe-inline'; frame-src 'none'",
+      ],
+    },
   },
 });
 ```
 
-Void adds a strict policy to what the platform itself answers on these names, such as errors and the reserved `/__void` paths, so a page can't use one of those to get around yours. Cloudflare answers paths under `/cdn-cgi/` itself, before Void, and no policy of yours applies there. So don't let such a page frame its own origin or open it in a window: leave `'self'` out of `frame-src`, and add a `sandbox` directive without `allow-popups` if the page doesn't need them.
+The rule reaches every answer of the app: the previews, "No such preview", the error page when your code fails, redirects and files. It replaces a policy your code sets, and the app's own pages get it too, so an app with unreviewed pages should serve nothing else.
+
+A page can set cookies for the whole domain, and the browser then sends them to your other apps under `example.app`. Only the `sandbox` directive stops that, and it isn't right for every page:
+
+- **Pages that don't need storage or an origin of their own,** such as generated static pages: use `sandbox allow-scripts`, as above. Their scripts can't use cookies or `localStorage`, and files they load with CORS, such as module scripts, need an `Access-Control-Allow-Origin` header.
+- **Live development pages and apps that use storage:** they need `sandbox allow-scripts allow-same-origin`, and can set such cookies. Give the cookies of your other apps on the domain names that start with `__Host-`, which a page on another name can't set. Keep `'self'` out of `frame-src`, and don't add `allow-popups`: Cloudflare answers paths under `/cdn-cgi/` before Void, without your policy, and the page could otherwise frame or open one of them to get around it. Add `worker-src 'none'` unless the page needs workers, because a service worker can make up pages that have no policy.
+
+Void adds a strict policy to what the platform itself answers on these names, such as errors and the reserved `/__void` paths.
 
 Names under the same domain are the same _site_ for a browser. A page on one of them can send requests to your other apps with the visitor's cookies, so those apps need their usual protection against cross-site requests. Use a new random name for each preview: a service worker or stored data from an old one stays with its name.
 
