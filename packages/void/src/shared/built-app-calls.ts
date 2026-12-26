@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs';
-import type { AppCallGate, AppCallRoute } from '@void/deploy-core';
+import type { AppCallGate } from '@void/deploy-core';
 import type { VoidConfig } from '../config.ts';
 import { writeFileAtomic } from './atomic-write.ts';
 
@@ -26,8 +26,7 @@ export function readBuiltAppCalls(workerDir: string): AppCallGate | undefined {
 
 /**
  * What a deploy to a platform allows: a caller that the Worker was built with, and that `callers`
- * still gives the same project. So removing one takes effect without a new build. `scanned` answers
- * for an output from before builds recorded this.
+ * still gives the same project. `scanned` answers for an output from before builds recorded this.
  */
 export function deployedAppCalls(
   workerDir: string,
@@ -41,18 +40,24 @@ export function deployedAppCalls(
   const callers = Object.fromEntries(
     Object.entries(built.callers).filter(([app, { project }]) => config.callers?.[app] === project),
   );
+  // Dispatch checks new connections. A waking room checks its compiled grants instead.
+  for (const route of built.appCallSocketRoutes ?? []) {
+    const removed = route.apps.find((app) => !Object.hasOwn(callers, app));
+    if (removed !== undefined) {
+      throw new Error(
+        `deploy: Rebuild the Worker to revoke WebSocket access for "${removed}" on ${route.pattern}. Run \`void deploy\` without \`--skip-build\` so the room also closes existing connections.`,
+      );
+    }
+  }
   if (Object.keys(callers).length === 0) {
     return undefined;
   }
-  const allowed = (routes: ReadonlyArray<AppCallRoute> = []) =>
-    routes.map((route) => ({
-      ...route,
-      apps: route.apps.filter((app) => Object.hasOwn(callers, app)),
-    }));
-  const sockets = allowed(built.appCallSocketRoutes);
   return {
     callers,
-    appCallRoutes: allowed(built.appCallRoutes),
-    ...(sockets.some(({ apps }) => apps.length > 0) && { appCallSocketRoutes: sockets }),
+    appCallRoutes: built.appCallRoutes.map((route) => ({
+      ...route,
+      apps: route.apps.filter((app) => Object.hasOwn(callers, app)),
+    })),
+    ...(built.appCallSocketRoutes && { appCallSocketRoutes: built.appCallSocketRoutes }),
   };
 }

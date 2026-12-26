@@ -83,6 +83,7 @@ async function writeProject(changed: Partial<typeof files>): Promise<void> {
 
 beforeEach(async () => {
   upload.mockClear();
+  preflight.mockClear();
   requireCapability.mockReset();
   root = await createPackageFixtureDir(packageRoot, 'app-calls-built-');
   await mkdir(join(root, 'node_modules'));
@@ -130,6 +131,13 @@ it('sends and prints what the build compiled, not the files it put back', async 
   expect(artifact.manifest).toMatchObject({ appCallRoutes: [{ apps: ['reports'] }] });
 }, 120_000);
 
+async function buildWorker() {
+  await execFileAsync('node', ['build.mjs'], {
+    cwd: root,
+    env: { ...process.env, VOID_DEPLOY_BUILD: '1' },
+  });
+}
+
 it('keeps a build without callers closed when the config later adds one', async () => {
   const feed = room("export const allowApps = ['reports'];");
   await writeProject({
@@ -137,10 +145,7 @@ it('keeps a build without callers closed when the config later adds one', async 
     'routes/feed.ws.ts': feed,
     'staged/feed.ws.ts': feed,
   });
-  await execFileAsync('node', ['build.mjs'], {
-    cwd: root,
-    env: { ...process.env, VOID_DEPLOY_BUILD: '1' },
-  });
+  await buildWorker();
   await writeFile(join(root, 'void.config.ts'), files['void.config.ts']);
   const printed = await deploy(true);
   const { artifact } = await prepareDeployArtifact(root);
@@ -151,19 +156,35 @@ it('keeps a build without callers closed when the config later adds one', async 
   expect(printed).not.toContain('Called by');
 }, 120_000);
 
-it('allows no more than the config does now, when the build is skipped', async () => {
+it('requires a rebuild when a room would resume a removed or reassigned caller', async () => {
+  const feed = room("export const allowApps = ['reports'];");
+  await writeProject({ 'routes/feed.ws.ts': feed, 'staged/feed.ws.ts': feed });
+  await buildWorker();
+  for (const callers of [{ dashboard: 'dashboard' }, { reports: 'other-reports' }, {}]) {
+    await writeFile(join(root, 'void.config.ts'), `export default ${JSON.stringify({ callers })};`);
+    await expect(deploy(true)).rejects.toThrow(/rebuild.*reports/i);
+    await expect(prepareDeployArtifact(root)).rejects.toThrow(/rebuild.*reports/i);
+  }
+  expect(preflight).not.toHaveBeenCalled();
+  expect(upload).not.toHaveBeenCalled();
+
+  await writeFile(join(root, 'void.config.ts'), files['void.config.ts']);
+  await deploy(true);
+  expect(upload.mock.calls[0][0].manifest.appCallSocketRoutes).toMatchObject([
+    { apps: ['reports'] },
+  ]);
+}, 120_000);
+
+it('can restrict HTTP callers without rebuilding', async () => {
   const both =
     "export const allowApps = ['dashboard', 'reports'];\nexport const GET = () => new Response('ok');\n";
   await writeProject({
     'routes/api.ts': both,
     'staged/api.ts': both,
-    'routes/feed.ws.ts': room("export const allowApps = ['reports'];"),
-    'staged/feed.ws.ts': room("export const allowApps = ['reports'];"),
+    'routes/feed.ws.ts': room(''),
+    'staged/feed.ws.ts': room(''),
   });
-  await execFileAsync('node', ['build.mjs'], {
-    cwd: root,
-    env: { ...process.env, VOID_DEPLOY_BUILD: '1' },
-  });
+  await buildWorker();
   const redeploy = async (callers: string) => {
     upload.mockClear();
     requireCapability.mockClear();
@@ -181,7 +202,6 @@ it('allows no more than the config does now, when the build is skipped', async (
   };
 
   const same = await redeploy("callers: { dashboard: 'dashboard', reports: 'reports' }");
-  expect(same.manifest.appCallSocketRoutes).toMatchObject([{ apps: ['reports'] }]);
   expect(same.printed).toContain('reports');
 
   // Removed, and its name given to another project: the Worker still knows it as the old one.
