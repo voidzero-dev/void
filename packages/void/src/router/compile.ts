@@ -735,14 +735,10 @@ export function compileRouteTable(
     lines.push('');
   }
 
-  const trackAssetMisses = options.nodeTarget
-    ? options.missingPath !== undefined
-    : !managedDispatch || Boolean(pages || ssr);
   // Who answers next has to know that nothing here did: a platform can find the file in another
   // deployment, and Vite can have it in dev.
-  const registerNotFound = (handler?: string): void => {
-    const args = trackAssetMisses ? (handler ?? '') : `${handler ?? 'undefined'}, false`;
-    lines.push(`app.notFound(__routingRuntime.trackNotFound(${args}));`);
+  const registerNotFound = (handler = ''): void => {
+    lines.push(`app.notFound(__routingRuntime.trackNotFound(${handler}));`);
   };
   registerNotFound();
   if (
@@ -1463,8 +1459,10 @@ export function compileAssetFallbackHelper(
   notFound: NotFoundHandling = 'none',
   notFoundPages?: string,
 ): string {
-  const answers = JSON.stringify({ serveSpaFallback, notFound });
-  const settings = notFoundPages ? `{ ...${answers}, notFoundPages: ${notFoundPages} }` : answers;
+  // Only Void's own entry has the list of the app's pages.
+  const settings = notFoundPages
+    ? `{ ...${JSON.stringify({ serveSpaFallback, notFound })}, notFoundPages: ${notFoundPages} }`
+    : JSON.stringify({ serveSpaFallback, notFound, isFramework: true });
   return `import { createAssetFallback as __createAssetFallback } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};
 const serveWithAssets = __createAssetFallback(${settings});
 `;

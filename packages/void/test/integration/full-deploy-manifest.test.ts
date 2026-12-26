@@ -489,11 +489,13 @@ describe('managed deployment manifests (built Worker)', () => {
       expect(script).toEqual({ status: 404, missing: '1', shell: false });
       // The build's folder never answers with the shell.
       expect(await ask('/assets/customer.js', 'text/html')).toEqual(script);
-      for (const path of ['/deep/link', '/api/gone', '/item/1.js']) {
-        expect(await ask(path, 'text/html'), path).toMatchObject({ status: 200, shell: true });
-      }
+      expect(await ask('/deep/link', 'text/html')).toMatchObject({ status: 200, shell: true });
+      // A route or middleware that answers 404 keeps that answer, as on every other target.
       for (const path of ['/api/gone', '/item/1.js', '/assets/private-abcdefgh.js']) {
-        expect(await ask(path, '*/*'), path).toEqual({ status: 404, missing: null, shell: false });
+        for (const accept of ['text/html', '*/*']) {
+          const answer = await ask(path, accept);
+          expect(answer, path).toEqual({ status: 404, missing: null, shell: false });
+        }
       }
     } finally {
       await runtime.dispose();

@@ -22,6 +22,7 @@ import type { ErrorRenderer } from './errors.ts';
 import { fetchRequestedFile, hasRoutedFile, sendRoutedFile, takeRoutedFile } from './files.ts';
 import type { AppFiles } from './files.ts';
 import type { RoutingRule, RoutingRuntime } from './index.ts';
+import { isApiPath } from './page-resource.ts';
 import { markStaticAsset } from './static-asset-marker.ts';
 import { isBuildRecord } from './worker.ts';
 import type { RuntimeEnvironment } from './worker.ts';
@@ -369,8 +370,6 @@ export function createPageMutationHandler(
   return markRouteHandler(mutationHandler);
 }
 
-const isApiPath = (path: string) => path === '/api' || path.startsWith('/api/');
-
 /** What the Pages fallback consults before it renders the not-found page. */
 export type PagesFallbackRouting = {
   routing: RoutingRuntime;
@@ -510,12 +509,9 @@ export function createPagesFallback(
       url.pathname = options.trailingSlash ? `${path}/` : path.slice(0, -1);
       return Response.redirect(url.href, 301);
     }
-    return options.routing.markNoMatch(
-      c.req.raw,
-      await (answer === 'page' && options.pageNotFound
-        ? options.pageNotFound(c)
-        : options.errors.serveCustomPage(c, 404, 'Not Found')),
-    );
+    return answer === 'page' && options.pageNotFound
+      ? options.pageNotFound(c)
+      : options.errors.serveCustomPage(c, 404, 'Not Found');
   };
 }
 
@@ -554,7 +550,7 @@ export function createSsrFallback(options: {
       if (file) {
         return file;
       }
-      return options.routing.markNoMatch(c.req.raw, new Response('Not Found', { status: 404 }));
+      return new Response('Not Found', { status: 404 });
     }
     const mod = await options.load();
     const render = typeof mod.render === 'function' ? mod.render : mod.default;
@@ -581,6 +577,6 @@ export function createAssetNotFound(options: {
     const fallback = options.fallbackRules
       ? await options.routing.applyFallback(c, options.fallbackRules)
       : undefined;
-    return fallback ?? options.routing.markNoMatch(c.req.raw, c.newResponse('Not Found', 404));
+    return fallback ?? c.newResponse('Not Found', 404);
   };
 }

@@ -46,7 +46,6 @@ import {
   createAssetFallback,
   createWorkerFetch,
   filterInternalBindings,
-  intentionalNotFoundRequests,
 } from '../../src/runtime/routing/worker.ts';
 import type { RuntimeEnvironment } from '../../src/runtime/routing/worker.ts';
 import type { StandardSchemaV1 } from '../../src/standard-schema.ts';
@@ -626,7 +625,7 @@ describe('typed HTTP execution', () => {
   });
   it('merges header rules in order after recursive fallback and stops fallback cycles', async () => {
     const app = new Hono();
-    const runtime = createRoutingRuntime(app, { nodeTarget: true, dev: true });
+    const runtime = createRoutingRuntime(app, { managedDispatch: true, dev: true });
     app.use(runtime.contextMiddleware);
     app.use(
       runtime.headerMiddleware([
@@ -635,13 +634,15 @@ describe('typed HTTP execution', () => {
       ]),
     );
     app.notFound(
-      async (c) =>
-        (await runtime.applyFallback(c, [
-          { source: '/a', destination: '/b', status: 200 },
-          { source: '/b', destination: '/a', status: 200 },
-        ])) ?? runtime.markNoMatch(c.req.raw, new Response('missing', { status: 404 })),
+      runtime.trackNotFound(
+        async (c) =>
+          (await runtime.applyFallback(c, [
+            { source: '/a', destination: '/b', status: 200 },
+            { source: '/b', destination: '/a', status: 200 },
+          ])) ?? new Response('missing', { status: 404 }),
+      ),
     );
-    const response = await app.fetch(new Request('https://app.test/a'));
+    const response = await app.fetch(new Request('https://app.test/a'), {}, context);
     expect(response.status).toBe(404);
     // Only the destination's rules apply, as in edge routing and platform dispatch.
     expect(response.headers.get('x-rule')).toBe('one');
@@ -700,8 +701,10 @@ describe('static page at a redirected path', () => {
   ): Promise<string> => {
     const app = new Hono();
     const managedDispatch = env.__VOID_ACCESS_IDENTITY !== undefined;
-    app.use(createRoutingRuntime(app, { managedDispatch }).contextMiddleware);
+    const routing = createRoutingRuntime(app, { managedDispatch });
+    app.use(routing.contextMiddleware);
     app.use(middleware);
+    app.notFound(routing.trackNotFound());
     const response = await worker({ app })(
       new Request(url, { headers }),
       { ...env, ASSETS },
@@ -773,7 +776,7 @@ describe('static page at a redirected path', () => {
     const request = new Request('https://app.test/admin.html', {
       headers: { 'X-Void-Original-URL': 'https://app.test/login' },
     });
-    const response = await createAssetFallback()(
+    const response = await createAssetFallback({ isFramework: true })(
       request,
       { ASSETS },
       new Response(null, { status: 404 }),
@@ -813,15 +816,19 @@ describe('static page at a redirected path', () => {
     expect(await Promise.all(answers)).toEqual(['200 page at /admin', '307 /admin', '307 /admin']);
   });
 
-  it('keeps an intentional 404 for the page', async () => {
-    const hide: MiddlewareHandler = async (c, next) => {
-      if (c.req.path !== '/admin') {
-        return next();
-      }
-      intentionalNotFoundRequests.add(c.req.raw);
-      return c.text('hidden', 404);
-    };
-    expect(await get(hide, 'https://app.test/admin.html')).toBe('404 hidden');
+  it('keeps a 404 that middleware answers for the page', async () => {
+    const app = new Hono();
+    const routing = createRoutingRuntime(app);
+    app.use(routing.contextMiddleware);
+    app.use(async (c, next) => (c.req.path === '/admin' ? c.text('hidden', 404) : next()));
+    app.notFound(routing.trackNotFound());
+    const assets = createAssetFallback();
+    const response = await worker({ app, assets })(
+      new Request('https://app.test/admin.html'),
+      { ASSETS },
+      context,
+    );
+    expect([response.status, await response.text()]).toEqual([404, 'hidden']);
   });
 });
 
@@ -1196,7 +1203,7 @@ describe('typed asset fallthrough', () => {
       const path = new URL(request.url).pathname;
       return new Response(path);
     });
-    const serve = createAssetFallback();
+    const serve = createAssetFallback({ isFramework: true });
     const post = new Request('https://app.test/mutate', { method: 'POST', body: 'body' });
     await post.text();
     const intentional = new Response('missing', { status: 404 });
@@ -2109,14 +2116,16 @@ describe('typed Pages and SSR execution', () => {
 
   it('tries Pages assets before fallbacks and distinguishes files, API requests and unknown documents', async () => {
     const app = new Hono();
-    const routing = createRoutingRuntime(app, { nodeTarget: true });
+    const routing = createRoutingRuntime(app, { nodeTarget: true, managedDispatch: true });
     app.use(routing.contextMiddleware);
     app.notFound(
-      createPagesFallback({
-        routing,
-        errors: createErrorRenderer({ projectRoot: '/project', homeDir: '/home' }),
-        fallbackRules: [{ source: '/old', destination: '/new', status: 200 }],
-      }),
+      routing.trackNotFound(
+        createPagesFallback({
+          routing,
+          errors: createErrorRenderer({ projectRoot: '/project', homeDir: '/home' }),
+          fallbackRules: [{ source: '/old', destination: '/new', status: 200 }],
+        }),
+      ),
     );
     app.get('/new', (c) => c.text('fallback'));
     const env = {
@@ -2131,7 +2140,7 @@ describe('typed Pages and SSR execution', () => {
     const doc = await app.fetch(new Request('https://app.test/missing'), env);
     expect(doc.headers.get('X-Void-No-Match')).toBe('1');
     const file = await app.fetch(new Request('https://app.test/file.css'), env);
-    expect(file.headers.has('X-Void-No-Match')).toBe(false);
+    expect(file.headers.get('X-Void-No-Match')).toBe('1');
     const api = await app.fetch(new Request('https://app.test/api/missing'), env);
     expect(await api.text()).toBe('Not Found');
     expect(api.headers.has('X-Void-No-Match')).toBe(false);

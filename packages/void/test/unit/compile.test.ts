@@ -358,6 +358,8 @@ it('lets a managed platform apply fallback rules to misses, not to c.notFound()'
 
   expect(await noMatch('/hidden')).toBeNull();
   expect(await noMatch('/missing')).toBe('1');
+  expect(await noMatch('/old.txt')).toBe('1');
+  expect(await noMatch('/api/missing')).toBeNull();
 });
 
 it('applies no fallback rule to a c.notFound() in Pages and SSR apps', async () => {
@@ -1630,7 +1632,7 @@ describe('typed runtime metadata wiring', () => {
     expect(managed).not.toContain('const __routingRules');
     // It only marks a miss for the router, which applies the rules and serves the files.
     expect(managed).not.toContain('__createAssetNotFound(');
-    expect(managed).toContain('app.notFound(__routingRuntime.trackNotFound(undefined, false));');
+    expect(managed).toContain('app.notFound(__routingRuntime.trackNotFound());');
   });
   it('looks rewrite destinations up in static assets', () => {
     const rewrite = [{ source: '/', destination: '/index.html', status: 200, force: true }];

@@ -22,8 +22,8 @@ export function createManagedFallbackWorker(
       (c) => renderDirectoryNotFound(c, errors),
     ),
   );
-  if (pages) {
-    worker.notFound(createPagesFallback({ errors, routing }));
-  }
+  worker.notFound(
+    routing.trackNotFound(pages ? createPagesFallback({ errors, routing }) : undefined),
+  );
   return (request: Request) => worker.fetch(request);
 }

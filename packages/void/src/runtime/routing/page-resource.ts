@@ -20,17 +20,17 @@ export function isPageResource(request: Request): boolean {
   );
 }
 
-const isApiRequest = ({ url }: Request): boolean => /^\/api(?:\/|$)/.test(new URL(url).pathname);
+export const isApiPath = (path: string): boolean => path === '/api' || path.startsWith('/api/');
+const isApiRequest = ({ url }: Request): boolean => isApiPath(new URL(url).pathname);
 
 /** Whether a request gets an HTML error page. A client of an API never does. */
 export const requestsErrorPage = (request: Request): boolean =>
   !isApiRequest(request) && requestsPage(request);
 
 /**
- * Whether a request with a 404 gets the app's page for a missing path. When a route answered 404
- * itself, and below `/api`, only someone who opens the URL in a browser does.
+ * Whether a request that nothing answers gets the app's page for that. Below `/api`, only someone who
+ * opens the URL in a browser does.
  */
-export const requestsMissingPage = (request: Request, isAnswered: boolean): boolean =>
+export const requestsMissingPage = (request: Request): boolean =>
   requestsPage(request) &&
-  (!(isAnswered || isApiRequest(request)) ||
-    request.headers.get('accept')?.includes('text/html') === true);
+  (!isApiRequest(request) || request.headers.get('accept')?.includes('text/html') === true);

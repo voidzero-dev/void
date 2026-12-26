@@ -13,7 +13,6 @@ import type { AppCallEntry, DevAppCallEntry } from '../app-call/entry.ts';
 import type { AppCallScope } from '../app-call/state.ts';
 import type { AssetBinding } from '../env/bindings.ts';
 import type { WaitUntilHost } from '../request-scope.ts';
-import { missingFiles } from './files.ts';
 import type { AppFiles } from './files.ts';
 import { isVoidInternalPath } from './internal-path.ts';
 import { requestsMissingPage } from './page-resource.ts';
@@ -26,19 +25,18 @@ import {
 } from './void-header-boundary.ts';
 import type { VoidRuntimeEntry } from './void-header-boundary.ts';
 
-// Native Void routing records intentional 404s before Hono wraps HEAD responses.
-export const intentionalNotFoundRequests: WeakSet<Request> = new WeakSet();
-
-const missingPaths = new WeakSet<Request>();
-/** Records that no route or page answered a request, so its 404 isn't one that the app chose. */
-export const markMissingPath = (request: Request): void => {
-  missingPaths.add(request);
-};
-export const isMissingPath = (request: Request): boolean => missingPaths.has(request);
+/**
+ * Requests that nothing answered: for a missing file of the build, or for any other path. A 404 of a
+ * request that isn't here is the app's own.
+ */
+export const unanswered: WeakMap<Request, 'file' | 'path'> = new WeakMap();
+export const isMissingPath = (request: Request): boolean => unanswered.get(request) === 'path';
 
 export type { AssetBinding } from '../env/bindings.ts';
 export type RuntimeEnvironment = Record<string, unknown> & { ASSETS?: AssetBinding };
 export type AssetFallbackOptions = MissingPathPages & {
+  /** The app is a framework's, which doesn't record what it left unanswered. Any 404 can be a miss. */
+  isFramework?: boolean;
   notFound?: 'none' | '404-page' | 'single-page-application';
 };
 /** Whether a path is in `.vite/`, where the build keeps its manifest. Only the app reads that. */
@@ -74,11 +72,11 @@ export function createAssetFallback(
   response: Response,
   runApp?: (request: Request) => Response | Promise<Response>,
 ) => Promise<Response> {
+  const isMiss = (request: Request, { status }: Response): boolean =>
+    status === 404 && (options.isFramework === true || isMissingPath(request));
   return async (request, env, response, runApp) => {
     if (
-      response.status !== 404 ||
-      intentionalNotFoundRequests.has(request) ||
-      missingFiles.has(request) ||
+      !isMiss(request, response) ||
       !env.ASSETS ||
       isBuildRecord(new URL(request.url).pathname) ||
       (request.method !== 'GET' && request.method !== 'HEAD')
@@ -92,7 +90,7 @@ export function createAssetFallback(
       // for that path decides too. A redirect back to the asked path would loop, so it doesn't count.
       const page = new Request(asset.url, request);
       const answer = await runApp(page);
-      const missed = answer.status === 404 && !intentionalNotFoundRequests.has(page);
+      const missed = isMiss(page, answer);
       // Pages sends a redirect for its client as a 200 with the redirect's status in a header.
       const status = Number(answer.headers.get(VoidHeader.PagesRedirect.name) ?? answer.status);
       const location = [301, 302, 303, 307, 308].includes(status) && answer.headers.get('location');
@@ -118,7 +116,7 @@ export function createAssetFallback(
     if (asset.status !== 404) {
       return asset;
     }
-    if (!requestsMissingPage(request, !isMissingPath(request)) || answersData(response)) {
+    if (!requestsMissingPage(request)) {
       return response;
     }
     const page = await fetchMissingPathPage(env.ASSETS, request, response, options);
@@ -136,10 +134,6 @@ export function createAssetFallback(
   };
 }
 
-/** Whether a route answered 404 itself, for a client that isn't a browser. */
-const answersData = (notFound: Response): boolean =>
-  notFound.headers.get('content-type')?.includes('json') === true;
-
 /** Adds the pages for missing paths on a server whose app already knows every file. */
 export function withMissingPathPages(
   app: Pick<WorkerFetchOptions['app'], 'fetch'>,
@@ -147,18 +141,15 @@ export function withMissingPathPages(
 ): Pick<WorkerFetchOptions['app'], 'fetch'> {
   const fetch: WorkerFetchOptions['app']['fetch'] = async (request, env, context) => {
     const response = await app.fetch(request, env, context);
-    const isMissing =
-      response.status === 404 &&
-      !intentionalNotFoundRequests.has(request) &&
-      !missingFiles.has(request);
-    return (
-      (isMissing &&
-      env.ASSETS &&
-      requestsMissingPage(request, !isMissingPath(request)) &&
-      !answersData(response)
-        ? await fetchMissingPathPage(env.ASSETS, request, response, pages)
-        : undefined) ?? response
-    );
+    if (
+      response.status !== 404 ||
+      !isMissingPath(request) ||
+      !env.ASSETS ||
+      !requestsMissingPage(request)
+    ) {
+      return response;
+    }
+    return (await fetchMissingPathPage(env.ASSETS, request, response, pages)) ?? response;
   };
   return { fetch };
 }

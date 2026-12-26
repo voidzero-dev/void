@@ -13,7 +13,7 @@ import { DEV_ASSET_ROUTING_EXCLUSIONS } from './plugin-worker-environment.ts';
 import { PRECOMPRESSED_ASSET_DIR, precompressAssets } from './precompress-assets.ts';
 import { readProjectPaths } from './project-paths.ts';
 import type { AssetBinding } from './runtime/env/bindings.ts';
-import type { AppFileList, AppFiles } from './runtime/routing/files.ts';
+import type { AppFileList } from './runtime/routing/files.ts';
 import { createNodeAssets } from './runtime/routing/node-files.ts';
 import {
   FILE_IN_VITE,
@@ -45,8 +45,6 @@ type HonoApp = {
   fetch: (request: Request) => Promise<Response>;
   /** Whether no route or page answered a request, so its 404 isn't one that the app chose. */
   isMissingPath?: (request: Request) => boolean;
-  /** Whether a path is in the build's folder, where no page answers a missing file. */
-  isBuildFile?: (pathname: string) => boolean;
 };
 
 /**
@@ -112,8 +110,7 @@ function honoMiddleware(
         if (isFile || (isMissing && !rendered)) {
           if (!isFile) {
             // Vite decides from `Accept` who gets an SPA's shell.
-            const asksForPage =
-              requestsMissingPage(request, false) && !app.isBuildFile?.(url.pathname);
+            const asksForPage = requestsMissingPage(request);
             req.headers.accept = asksForPage ? 'text/html' : 'application/octet-stream';
             if (asksForPage) {
               res.setHeaders(replaceNotFound(response, new Response(), 200).headers);
@@ -329,7 +326,6 @@ export function nodeTargetPlugin(
         honoMiddleware(async () => {
           const mod = (await server.ssrLoadModule('virtual:void-routes')) as {
             __voidFileList: AppFileList;
-            __voidFiles: AppFiles;
             __voidServeNode(request: Request, env: { ASSETS: AssetBinding }): Promise<Response>;
             __voidIsMissingPath: HonoApp['isMissingPath'];
           };
@@ -339,7 +335,6 @@ export function nodeTargetPlugin(
             // Node server and Workers do (record 0103).
             fetch: (request: Request) => mod.__voidServeNode(request, { ASSETS: assets }),
             isMissingPath: mod.__voidIsMissingPath,
-            isBuildFile: mod.__voidFiles.isBuildFile,
           };
         }, isOnDisk),
       );

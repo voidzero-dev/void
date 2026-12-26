@@ -46,9 +46,6 @@ export type AppFileList = DeployFileList &
     ignored?: ReadonlyArray<string>;
   }>;
 
-/** Requests for a file of the build that doesn't exist, which no page and no other file answers. */
-export const missingFiles: WeakSet<Request> = new WeakSet();
-
 const FINGERPRINTED_POLICY: FilePolicy = [['cache-control', FINGERPRINTED_CACHE_CONTROL]];
 const REWRITTEN_POLICY: FilePolicy = [['cache-control', PUBLIC_FILE_CACHE_CONTROL]];
 
@@ -217,8 +214,7 @@ export function createAppFiles(list: AppFileList, options: { dev?: boolean } = {
     if (!isBuildFile(pathname)) {
       return undefined;
     }
-    missingFiles.add(request);
-    return routing.markMiss(c, c.text('Not Found', 404, { 'Cache-Control': 'no-store' }));
+    return routing.markMissingFile(c, c.text('Not Found', 404, { 'Cache-Control': 'no-store' }));
   };
   return {
     answers,

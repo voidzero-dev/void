@@ -38,6 +38,7 @@ import { convertReturnValue } from '../handler/response.ts';
 import { getRequestScope, openRequest } from '../request-scope.ts';
 import { ASSET_EXTENSIONS } from './assets.ts';
 import { markRouteResponse, markRuleCachePolicy } from './cache-policy-source.ts';
+import { isApiPath } from './page-resource.ts';
 import { markRouteHandler } from './pages.ts';
 import { toUrlString } from './route-url.ts';
 import { stripSegmentParams } from './segment-params.ts';
@@ -54,7 +55,7 @@ import {
   recordRuntimeCredentials,
   stripUntrustedVoidResponseHeaders,
 } from './void-header-boundary.ts';
-import { intentionalNotFoundRequests, markMissingPath } from './worker.ts';
+import { unanswered } from './worker.ts';
 // Imported only by a worker entry with `callers`: the native `VoidAppCall` entrypoint, and on
 // `void dev` the check of calls from other dev servers.
 export { serveAppCall } from '../app-call/admit.ts';
@@ -146,7 +147,7 @@ export type RoutingRuntime = {
   requestContext: AsyncLocalStorage<RequestContextStore>;
   contextMiddleware: MiddlewareHandler;
   /** `keepsNotFound`: whether the asset fallback leaves the app's intentional 404s alone. */
-  trackNotFound: (handler?: NotFoundHandler, keepsNotFound?: boolean) => NotFoundHandler;
+  trackNotFound: (handler?: NotFoundHandler) => NotFoundHandler;
   preserveNotFound: (response: Response) => Response;
   /** Whether a route, loader or middleware called `c.notFound()` for this request. */
   isHandlerNotFound: (context: Context) => boolean;
@@ -158,9 +159,8 @@ export type RoutingRuntime = {
   applyFallback: (context: Context, rules: Array<RoutingRule>) => Promise<Response | undefined>;
   /** Whether `applyFallback` would answer this request with one of `rules`. */
   answersWithFallback: (context: Context, rules: Array<RoutingRule>) => boolean;
-  markNoMatch: (request: Request, response: Response) => Response;
-  /** Marks a 404 as one that another answer, such as a file of a recent deployment, may replace. */
-  markMiss: (context: Context, response: Response) => Response;
+  /** Marks the 404 for a missing file of the build. A platform can find it in another deployment. */
+  markMissingFile: (context: Context, response: Response) => Response;
   onError: (handler: ErrorHandler) => void;
   directoryMiddleware: (
     guards: ReadonlyArray<readonly [file: string, handler: DirectoryGuard]>,
@@ -172,7 +172,13 @@ export type RoutingRuntime = {
 const directoryDenials = new WeakSet<Request>();
 export const isDirectoryDenial = (request: Request): boolean => directoryDenials.has(request);
 
-type NotFoundOrigin = 'miss' | 'rewritten-miss' | 'guard' | 'endpoint';
+type NotFoundOrigin =
+  | 'miss'
+  | 'rewritten-miss'
+  | 'missing-file'
+  | 'rewritten-missing-file'
+  | 'guard'
+  | 'endpoint';
 
 // Match Hono's default response for apps that do not install a Pages error handler.
 const defaultDirectoryError: ErrorHandler = (error, c) => {
@@ -209,8 +215,6 @@ export function createRoutingRuntime(
   // Requests a handler answered with `c.notFound()`. Fallback rules leave that 404 alone.
   const handlerNotFound = new WeakSet<Request>();
   const namedByRule = new WeakSet<Request>();
-  let trackAssetMisses = false;
-  let trackDirectoryDenials = false;
   let middlewareDiagnostic = options.middlewareDiagnostic;
   const intentionalResponses = new WeakSet<Response>();
   const responseOrigins = new WeakMap<Context, WeakMap<Response, NotFoundOrigin>>();
@@ -389,17 +393,13 @@ export function createRoutingRuntime(
       // The enclosing response may depend on auth even if middleware clones or replaces it.
       authDependentRequests.add(c.req.raw);
     }
-    if (response.status === 404 && (trackAssetMisses || trackDirectoryDenials)) {
-      if (isDirectoryDenial(request)) {
-        markOrigin(c, response, 'guard');
-        intentionalResponses.add(response);
-      } else if (trackAssetMisses && intentionalNotFoundRequests.has(request)) {
-        intentionalResponses.add(response);
-        if (trackDirectoryDenials) {
-          markOrigin(c, response, 'endpoint');
-        }
+    if (response.status === 404) {
+      const missing = unanswered.get(request);
+      if (missing) {
+        markOrigin(c, response, missing === 'file' ? 'rewritten-missing-file' : 'rewritten-miss');
       } else {
-        markOrigin(c, response, 'rewritten-miss');
+        intentionalResponses.add(response);
+        markOrigin(c, response, isDirectoryDenial(request) ? 'guard' : 'endpoint');
       }
     }
     return response;
@@ -487,25 +487,19 @@ export function createRoutingRuntime(
     if (options.segmentParams) {
       stripSegmentParams(c, options.segmentParams);
     }
-    if (directoryDenials.delete(c.req.raw)) {
-      intentionalNotFoundRequests.delete(c.req.raw);
-    }
-    if (trackAssetMisses) {
-      intentionalNotFoundRequests.delete(c.req.raw);
-    }
-    if (trackAssetMisses || options.nodeTarget || options.managedDispatch) {
-      const notFound = c.notFound.bind(c);
-      // Hono calls its fallback directly when the router runs out of handlers.
-      replaceContextMethod(c, 'notFound', () => {
-        explicitNotFound.add(c);
-        handlerNotFound.add(c.req.raw);
-        try {
-          return notFound();
-        } finally {
-          explicitNotFound.delete(c);
-        }
-      });
-    }
+    directoryDenials.delete(c.req.raw);
+    unanswered.delete(c.req.raw);
+    const notFound = c.notFound.bind(c);
+    // Hono calls its fallback directly when the router runs out of handlers.
+    replaceContextMethod(c, 'notFound', () => {
+      explicitNotFound.add(c);
+      handlerNotFound.add(c.req.raw);
+      try {
+        return notFound();
+      } finally {
+        explicitNotFound.delete(c);
+      }
+    });
     if (options.managedDispatch && !originalUrls.has(c.req.raw)) {
       const original = readDispatchOriginalUrl(c.req.raw);
       if (original) {
@@ -557,37 +551,40 @@ export function createRoutingRuntime(
     protectPageActionResultCache(c.res.headers);
     if (c.res.status === 404) {
       const origin = originOf(c, c.res);
-      if (origin === 'miss' || origin === 'rewritten-miss') {
+      const isMissingFile = origin === 'missing-file' || origin === 'rewritten-missing-file';
+      const isMissingPath = origin === 'miss' || origin === 'rewritten-miss';
+      if (isMissingFile || isMissingPath) {
         // A deploy can add what is missing, so no rule may make this last.
         replaceCachePolicy(c.res.headers, 'no-store');
-        markMissingPath(c.req.raw);
-      }
-      if (options.managedDispatch && c.req.method === 'GET' && /\/[^/]+\.[^/]+$/.test(c.req.path)) {
-        // Only the router's final miss may be replaced by a retained asset in dispatch.
-        // Explicit notFound(), directory denials and middleware replacements keep their responses.
-        if (origin === 'miss' && !c.isRewritten()) {
-          c.header('X-Void-Asset-Miss', '1');
-        } else if (c.res.headers.has('X-Void-Asset-Miss')) {
-          c.header('X-Void-Asset-Miss', undefined);
-        }
+        // Hono's final HEAD copy keeps this request object.
+        unanswered.set(c.req.raw, isMissingFile ? 'file' : 'path');
       }
       if (origin === 'guard') {
-        // Hono's final HEAD copy retains this request object.
         directoryDenials.add(c.req.raw);
-        intentionalNotFoundRequests.add(c.req.raw);
-        c.header('X-Void-No-Match', undefined);
       }
-      if (trackAssetMisses && origin !== 'miss' && origin !== 'rewritten-miss') {
-        intentionalNotFoundRequests.add(c.req.raw);
+      if (options.managedDispatch) {
+        // A platform's fallback rules answer for a path that nothing has, as the app's do elsewhere. It
+        // looks for a missing file in other deployments, unless middleware sent the request elsewhere.
+        const { method, path } = c.req;
+        const isFileRequest = method === 'GET' && /\/[^/]+\.[^/]+$/.test(path);
+        const mayBeFile = (origin === 'missing-file' || origin === 'miss') && !c.isRewritten();
+        c.res.headers.delete('X-Void-No-Match');
+        c.res.headers.delete('X-Void-Asset-Miss');
+        if (isMissingPath && (method === 'GET' || method === 'HEAD') && !isApiPath(path)) {
+          c.res.headers.set('X-Void-No-Match', '1');
+        }
+        if (isFileRequest && mayBeFile) {
+          c.res.headers.set('X-Void-Asset-Miss', '1');
+        }
       }
     }
   };
   return {
     requestContext,
     contextMiddleware,
-    trackNotFound: (handler = (c) => c.text('404 Not Found', 404), keepsNotFound = true) => {
-      trackAssetMisses ||= keepsNotFound;
-      return (c) => {
+    trackNotFound:
+      (handler = (c) => c.text('404 Not Found', 404)) =>
+      (c) => {
         const explicit = explicitNotFound.has(c);
         const sendFile = explicit ? undefined : takeRoutedFile(c);
         if (sendFile) {
@@ -604,16 +601,15 @@ export function createRoutingRuntime(
           }
           return miss;
         });
-      };
-    },
+      },
     preserveNotFound: (response) => {
-      if (trackAssetMisses && response.status === 404) {
+      if (response.status === 404) {
         intentionalResponses.add(response);
       }
       return response;
     },
-    markMiss: (c, response) => {
-      markOrigin(c, response, 'miss');
+    markMissingFile: (c, response) => {
+      markOrigin(c, response, 'missing-file');
       return response;
     },
     isHandlerNotFound: (c) => handlerNotFound.has(c.req.raw),
@@ -632,7 +628,6 @@ export function createRoutingRuntime(
           middlewareDiagnostic ??= message;
         }
       }
-      trackDirectoryDenials = true;
       return async (c) => {
         const originalNotFound = c.notFound;
         const denyNotFound = () => notFound(c);
@@ -825,8 +820,6 @@ export function createRoutingRuntime(
       !handlerNotFound.has(c.req.raw) &&
       !isRoutingRuleExempt() &&
       matchRule(rules, new URL(c.req.url), false) !== undefined,
-    markNoMatch: (request, response) =>
-      handlerNotFound.has(request) ? response : markNoMatch(request, response),
   };
 }
 
@@ -899,26 +892,6 @@ function keepActionQuery(from: Request, to: Request, destinationSearch: string):
   } else if (hasActionKey(from)) {
     markActionKey(to);
   }
-}
-
-export function markNoMatch(request: Request, response: Response): Response {
-  const url = new URL(request.url);
-  if (
-    response.status !== 404 ||
-    (request.method !== 'GET' && request.method !== 'HEAD') ||
-    url.pathname === '/api' ||
-    url.pathname.startsWith('/api/') ||
-    /\/[^/]+\.[^/]+$/.test(url.pathname)
-  ) {
-    return response;
-  }
-  const headers = new Headers(response.headers);
-  headers.set('X-Void-No-Match', '1');
-  return new Response(response.body, {
-    status: response.status,
-    statusText: response.statusText,
-    headers,
-  });
 }
 
 export function createHttpRouteHandler(
