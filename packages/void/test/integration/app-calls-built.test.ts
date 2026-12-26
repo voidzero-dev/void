@@ -60,12 +60,12 @@ const files = {
   'staged/api.ts': route('reports', 'POST'),
   'staged/feed.ws.ts': '',
   'build.mjs': `import { spawnSync } from 'node:child_process';
-import { copyFileSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 const names = ['api.ts', 'feed.ws.ts'];
-const first = names.map((name) => readFileSync('routes/' + name));
+const first = names.map((name) => existsSync('routes/' + name) && readFileSync('routes/' + name));
 for (const name of names) copyFileSync('staged/' + name, 'routes/' + name);
 const { status } = spawnSync('vp', ['build'], { stdio: 'inherit', shell: process.platform === 'win32' });
-names.forEach((name, index) => writeFileSync('routes/' + name, first[index]));
+names.forEach((name, index) => first[index] ? writeFileSync('routes/' + name, first[index]) : rmSync('routes/' + name));
 process.exit(status ?? 1);
 `,
 };
@@ -129,6 +129,33 @@ it('sends and prints what the build compiled, not the files it put back', async 
   // An artifact prepared from the same output says the same.
   const { artifact } = await prepareDeployArtifact(root);
   expect(artifact.manifest).toMatchObject({ appCallRoutes: [{ apps: ['reports'] }] });
+}, 120_000);
+
+it('packages the room class compiled with a generated WebSocket grant', async () => {
+  await writeProject({ 'staged/feed.ws.ts': room("export const allowApps = ['reports'];") });
+  await rm(join(root, 'routes/feed.ws.ts'));
+  await deploy();
+  const { artifact } = await prepareDeployArtifact(root);
+  for (const manifest of [upload.mock.calls[0][0].manifest, artifact.manifest]) {
+    expect(manifest.appCallSocketRoutes).toEqual([{ pattern: '/feed', apps: ['reports'] }]);
+    expect(manifest.websocket).toMatchObject({
+      classes: ['FeedWs'],
+      routes: [{ pattern: '/feed', className: 'FeedWs', mode: 'room' }],
+    });
+    expect(validateManifestShape(manifest)).toBeNull();
+  }
+
+  // An older build recorded only the grants, and the generated file is gone.
+  const metadata = join(root, 'dist/ssr.app-calls.json');
+  const built = JSON.parse(await readFile(metadata, 'utf8')) as { webSockets?: unknown };
+  delete built.webSockets;
+  await writeFile(metadata, JSON.stringify(built));
+  upload.mockClear();
+  preflight.mockClear();
+  await expect(deploy(true)).rejects.toThrow('Missing the room for /feed');
+  await expect(prepareDeployArtifact(root)).rejects.toThrow('Missing the room for /feed');
+  expect(preflight).not.toHaveBeenCalled();
+  expect(upload).not.toHaveBeenCalled();
 }, 120_000);
 
 async function buildWorker() {

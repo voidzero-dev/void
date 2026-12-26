@@ -34,7 +34,7 @@ import { findStaticOutputProblem } from './cli/static-output.ts';
 import { resolveAppLiveBindingConfig } from './cli/wrangler.ts';
 import { readConfig, isNodeTarget } from './config.ts';
 import { collectRevalidate } from './isr-config.ts';
-import { appCallGate, appCallTargets, frameworkAppCallsRefusal } from './router/app-callers.ts';
+import { appCallTargets, frameworkAppCallsRefusal } from './router/app-callers.ts';
 import { hasEmailHandlers } from './router/email.ts';
 import { deployedAppCalls } from './shared/built-app-calls.ts';
 import { hasWorkerReadiness } from './shared/worker-readiness.ts';
@@ -186,7 +186,8 @@ export async function prepareDeployArtifact(
   const dist = resolveDistDir(root);
   const workerDir = join(dist, resolveWorkerDirName(dist));
   const clientDir = join(dist, 'client');
-  const { paths, dialect, bindings, authEnabled, scan, websockets } = analysis;
+  const { paths, dialect, bindings, authEnabled, scan } = analysis;
+  const { gate, webSockets: websockets } = deployedAppCalls(workerDir, analysis);
   const liveConfig = bindings.needsLive
     ? resolveAppLiveBindingConfig(root, analysis, sandboxConfig?.className)
     : undefined;
@@ -231,9 +232,7 @@ export async function prepareDeployArtifact(
       durableObjects: analysis.durableObjects,
       workflows: managedWorkflowDefinitions(config.cloudflare, analysis.workflows),
       apps: appCallTargets(config),
-      appCallGate: deployedAppCalls(workerDir, config, () =>
-        appCallGate(config, scan.routes, { auth: authEnabled, webSockets: websockets }),
-      ),
+      appCallGate: gate,
       ssr:
         ssr ||
         scan.routes.length > 0 ||

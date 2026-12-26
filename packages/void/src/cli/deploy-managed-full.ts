@@ -231,10 +231,7 @@ export async function runFullDeploy(
   const analysis = await analyzeApplication(root, { config: voidConfig, environment: 'prod' });
   const { paths, dialect, bindings, authEnabled, scan: routeScan } = analysis;
   // Check the same grants we send, including the source fallback for older builds.
-  const webSockets = analysis.websockets;
-  const appCalls = deployedAppCalls(join(distDir, workerDirName), voidConfig, () =>
-    appCallGate(voidConfig, routeScan.routes, { auth: authEnabled, webSockets }),
-  );
+  const { gate: appCalls, webSockets } = deployedAppCalls(join(distDir, workerDirName), analysis);
   await requireAppCallSockets(appCalls);
 
   if (isFrameworkMode && authEnabled) {

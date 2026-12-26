@@ -11,7 +11,7 @@ import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { appCallDevUrlVariable } from '@void/deploy-core';
-import type { AppCallGate, SandboxInstanceType } from '@void/deploy-core';
+import type { SandboxInstanceType } from '@void/deploy-core';
 import { isClientManifest } from '@void/edge';
 import { basename, dirname, join, relative } from 'pathslash';
 import pc from 'picocolors';
@@ -74,6 +74,7 @@ import type { ScanResult } from './router/scan.ts';
 import type { DevAppCallTargets } from './runtime/app-call/apps.ts';
 import type { VoidAuthRuntimeOptions } from './runtime/auth/better-auth-shared.ts';
 import { writeFileAtomic } from './shared/atomic-write.ts';
+import type { BuiltAppCalls } from './shared/built-app-calls.ts';
 import { cloudflareAssetIgnore } from './shared/cloudflare-asset-ignore.ts';
 import { collectFiles } from './shared/collect-files.ts';
 import { DIRECTORY_MIDDLEWARE_FILES } from './shared/convention-files.ts';
@@ -107,7 +108,7 @@ const LOAD_ID_FILTER =
 
 type RoutingPluginApi = {
   /** Which apps the compiled route table lets call this one. */
-  appCallGate(): AppCallGate | undefined;
+  appCallGate(): BuiltAppCalls | undefined;
   finalizeCloudflareAssets(clientDir: string, assetsDir: string, assets: AssetConfig): void;
 };
 
@@ -660,13 +661,16 @@ export function routingPlugin(
     return scan;
   }
 
-  function compiledAppCallGate(): AppCallGate | undefined {
-    return options.appCalls?.callers
-      ? appCallGate(options.appCalls, completedScan().routes, {
-          auth: compileOptions.auth !== null,
-          webSockets: completedScan().websockets,
-        })
-      : undefined;
+  function compiledAppCallGate(): BuiltAppCalls | undefined {
+    if (!scan) {
+      return undefined;
+    }
+    const webSockets = scan.websockets ?? [];
+    const gate = appCallGate(options.appCalls ?? {}, scan.routes, {
+      auth: compileOptions.auth !== null,
+      webSockets,
+    });
+    return { ...(gate ?? { callers: {}, appCallRoutes: [] }), webSockets };
   }
 
   function resolveCurrentAssetRoutingPolicy(): AssetRoutingPolicy {
