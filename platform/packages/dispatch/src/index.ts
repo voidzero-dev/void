@@ -2389,11 +2389,16 @@ function isProjectSubdomain(request: Request, env: Env): boolean {
 
 export default {
   ...dispatcher,
-  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+  async fetch(
+    request: Request,
+    env: Env,
+    ctx: ExecutionContext,
+    privatePreview = false,
+  ): Promise<Response> {
     const outcome: DispatchOutcome = { subdomain: isProjectSubdomain(request, env) };
     let response: Response;
     try {
-      response = await dispatcher.fetch(request, env, ctx, false, outcome);
+      response = await dispatcher.fetch(request, env, ctx, privatePreview, outcome);
     } catch (error) {
       if (!outcome.subdomain) {
         throw error;
