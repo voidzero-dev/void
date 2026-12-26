@@ -17,11 +17,23 @@ function isFetchEvent(event: TraceItem['event']): event is TraceItemFetchEventIn
 const SANDBOX_CONTROLLER_PREFIX = 'void-sb-';
 
 /**
+ * A controller runs for every Sandbox call and heartbeat, and rows that say
+ * nothing would crowd the app's own out of `void project logs`. A call's error
+ * reaches the app, but nobody waits for an alarm, so one that fails is kept.
+ */
+function isQuietSandboxEvent({ event, logs, outcome }: TraceItem): boolean {
+  const failedAlarm = event !== null && 'scheduledTime' in event && outcome !== 'ok';
+  return logs.length === 0 && !failedAlarm;
+}
+
+/**
  * Parse versioned or legacy worker script names.
  * Versioned: "user-{slug}-dpl_{id}" → projectKey "user-{slug}", deployId "dpl_{id}"
  * Legacy: "user-{slug}" → projectKey "user-{slug}", deployId ""
- * Durable Object hosts ("void-do-*") and Sandbox controllers ("void-sb-*"): the
- *   `void-project:` and `void-deployment:` script tags the API gave them.
+ * Durable Object hosts ("void-do-*"): the `void-project:` and
+ *   `void-deployment:` script tags the API gave them.
+ * Sandbox controllers ("void-sb-*"): the `void-project:` tag, and no
+ *   deployment, since one controller serves them all.
  * Platform dispatch: "void-dispatch" / "void-dispatch-staging" →
  *   projectKey "__platform-dispatch" / "__platform-dispatch-staging"
  *   (reserved prefix so admin tooling can surface relay errors without
@@ -32,14 +44,18 @@ export function parseScriptName(
   platformDispatchWorkerName?: string,
   scriptTags?: ReadonlyArray<string>,
 ): { projectKey: string; deployId: string } | null {
-  if (scriptName.startsWith('void-do-') || scriptName.startsWith(SANDBOX_CONTROLLER_PREFIX)) {
-    const project = scriptTags?.find((tag) => /^void-project:user-[a-z0-9-]+$/.test(tag));
-    const deployment = scriptTags?.find((tag) => /^void-deployment:dpl_[a-zA-Z0-9_]+$/.test(tag));
-    return project && deployment
-      ? {
-          projectKey: project.slice('void-project:'.length),
-          deployId: deployment.slice('void-deployment:'.length),
-        }
+  const controller = scriptName.startsWith(SANDBOX_CONTROLLER_PREFIX);
+  if (controller || scriptName.startsWith('void-do-')) {
+    const project = scriptTags
+      ?.find((tag) => /^void-project:user-[a-z0-9-]+$/.test(tag))
+      ?.slice('void-project:'.length);
+    const deployment = controller
+      ? ''
+      : scriptTags
+          ?.find((tag) => /^void-deployment:dpl_[a-zA-Z0-9_]+$/.test(tag))
+          ?.slice('void-deployment:'.length);
+    return project && deployment !== undefined
+      ? { projectKey: project, deployId: deployment }
       : null;
   }
   const dplIndex = scriptName.lastIndexOf('-dpl_');
@@ -128,10 +144,7 @@ export default {
       if (!scriptName) {
         continue;
       }
-      // A controller runs for every Sandbox call and heartbeat. Rows without a
-      // message would crowd the app's own out of `void project logs`, and the
-      // app already receives the errors its calls throw.
-      if (scriptName.startsWith(SANDBOX_CONTROLLER_PREFIX) && event.logs.length === 0) {
+      if (scriptName.startsWith(SANDBOX_CONTROLLER_PREFIX) && isQuietSandboxEvent(event)) {
         continue;
       }
 
