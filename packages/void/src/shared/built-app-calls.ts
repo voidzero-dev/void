@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import type { AppCallGate, AppCallRoute } from '@void/deploy-core';
 import type { VoidConfig } from '../config.ts';
 import { writeFileAtomic } from './atomic-write.ts';
@@ -11,14 +11,14 @@ const builtAppCallsPath = (workerDir: string) => `${workerDir.replace(/\/+$/, ''
  * checks and prints this: a build can write route files, and put them back, around its compilation.
  */
 export function recordBuiltAppCalls(workerDir: string, gate: AppCallGate | undefined): void {
-  if (gate) {
-    writeFileAtomic(builtAppCallsPath(workerDir), JSON.stringify(gate));
-  } else {
-    rmSync(builtAppCallsPath(workerDir), { force: true });
-  }
+  // An empty gate is authoritative. Only older builds need the source fallback.
+  writeFileAtomic(
+    builtAppCallsPath(workerDir),
+    JSON.stringify(gate ?? { callers: {}, appCallRoutes: [] }),
+  );
 }
 
-/** What `recordBuiltAppCalls` wrote, or `undefined` for a Worker without `callers`. */
+/** What `recordBuiltAppCalls` wrote, or `undefined` for a build without metadata. */
 export function readBuiltAppCalls(workerDir: string): AppCallGate | undefined {
   const path = builtAppCallsPath(workerDir);
   return existsSync(path) ? (JSON.parse(readFileSync(path, 'utf8')) as AppCallGate) : undefined;

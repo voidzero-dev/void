@@ -83,6 +83,7 @@ async function writeProject(changed: Partial<typeof files>): Promise<void> {
 
 beforeEach(async () => {
   upload.mockClear();
+  requireCapability.mockReset();
   root = await createPackageFixtureDir(packageRoot, 'app-calls-built-');
   await mkdir(join(root, 'node_modules'));
   await symlink(packageRoot, join(root, 'node_modules/void'), 'junction');
@@ -127,6 +128,27 @@ it('sends and prints what the build compiled, not the files it put back', async 
   // An artifact prepared from the same output says the same.
   const { artifact } = await prepareDeployArtifact(root);
   expect(artifact.manifest).toMatchObject({ appCallRoutes: [{ apps: ['reports'] }] });
+}, 120_000);
+
+it('keeps a build without callers closed when the config later adds one', async () => {
+  const feed = room("export const allowApps = ['reports'];");
+  await writeProject({
+    'void.config.ts': 'export default {};',
+    'routes/feed.ws.ts': feed,
+    'staged/feed.ws.ts': feed,
+  });
+  await execFileAsync('node', ['build.mjs'], {
+    cwd: root,
+    env: { ...process.env, VOID_DEPLOY_BUILD: '1' },
+  });
+  await writeFile(join(root, 'void.config.ts'), files['void.config.ts']);
+  const printed = await deploy(true);
+  const { artifact } = await prepareDeployArtifact(root);
+  for (const manifest of [upload.mock.calls[0][0].manifest, artifact.manifest]) {
+    expect(manifest.callers).toBeUndefined();
+    expect(manifest.appCallSocketRoutes).toBeUndefined();
+  }
+  expect(printed).not.toContain('Called by');
 }, 120_000);
 
 it('allows no more than the config does now, when the build is skipped', async () => {
