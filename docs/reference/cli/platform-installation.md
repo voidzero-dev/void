@@ -36,6 +36,7 @@ void platform install [options] [--yes]
 | `--media`                                 | Let projects bind [Media Transformations](../../guide/video.md#void-platform)                                 |
 | `--web-search`                            | Let projects [search the web](../../guide/ai.md#web-search) through the platform's AI Gateway                 |
 | `--dynamic-workers`                       | Let projects load code as [Dynamic Workers](../../guide/dynamic-workers.md#void-platform)                     |
+| `--vectorize`                             | Give projects [Vectorize](../../guide/vectorize.md#void-platform) indexes of their own                        |
 | `--runtime-logs <full\|minimal>`          | `minimal` keeps request URLs and log and exception messages out of runtime logs                               |
 | `--storage-location <hint\|automatic>`    | Default location hint for new project R2 buckets; `automatic` clears it                                       |
 | `--control-plane-domain <domain>`         | Optional API custom hostname; defaults to `workers.dev`                                                       |
@@ -76,9 +77,9 @@ Use these commands to recover, update, pause, or remove an installation:
 
 ```sh
 void platform discover [--account <id>] [--installation <id-or-name>]
-void platform upgrade [id] [--runtime <path>] [--control-plane-domain <hostname>] [--dashboard-url <origin>] [--custom-domains] [--security-audits] [--images] [--artifacts] [--ai-search] [--analytics-engine] [--media] [--web-search] [--dynamic-workers] [--runtime-logs <full|minimal>] [--bindings <file>] [--outbound <on|off>] [--outbound-deny <list>] [--storage-location <hint|automatic>] [--plan] [--yes]
+void platform upgrade [id] [--runtime <path>] [--control-plane-domain <hostname>] [--dashboard-url <origin>] [--custom-domains] [--security-audits] [--images] [--artifacts] [--ai-search] [--analytics-engine] [--media] [--web-search] [--vectorize] [--dynamic-workers] [--runtime-logs <full|minimal>] [--bindings <file>] [--outbound <on|off>] [--outbound-deny <list>] [--storage-location <hint|automatic>] [--plan] [--yes]
 void platform rollback [id] --runtime <earlier-path> [--from-runtime <current-path>] [--plan] [--yes]
-void platform repair [id] [--runtime <path>] [--dashboard-url <origin>] [--custom-domains] [--security-audits] [--images] [--artifacts] [--ai-search] [--analytics-engine] [--media] [--web-search] [--dynamic-workers] [--auth-config <path>] [--plan] [--yes]
+void platform repair [id] [--runtime <path>] [--dashboard-url <origin>] [--custom-domains] [--security-audits] [--images] [--artifacts] [--ai-search] [--analytics-engine] [--media] [--web-search] [--vectorize] [--dynamic-workers] [--auth-config <path>] [--plan] [--yes]
 void platform disable [id] [--plan] [--yes]
 void platform enable [id] [--runtime <path>] [--plan] [--yes]
 void platform uninstall [id] [--plan] [--purge-data | --purge-resources] [--yes]
@@ -102,6 +103,7 @@ Use the installation slug shown beside its name in `void platform list`. Install
 - **`--media`** lets projects bind [Media Transformations](../../guide/video.md#void-platform). It's free while the binding is in beta. After that, it shares the account's Images allowance.
 - **`--web-search`** adds `websearch()` to the [Workers AI binding](../../guide/ai.md#web-search). It needs AI Gateway credits or a search provider's key on the platform's gateway. A thousand searches cost $0.25 to $7, depending on the provider the app picks. Projects can't use another gateway or name a stored key. The gateway doesn't show which project made a search, and searches don't count toward a project's AI limit. Cloudflare always stores the text of a search in the gateway's log, so projects whose [AI logging](../../guide/platform/administration/projects.md#ai-logging) is `off` or `metadata` can't search.
 - **`--dynamic-workers`** lets projects load code as [Dynamic Workers](../../guide/dynamic-workers.md#void-platform). The account's Workers Paid plan includes 1,000 a month, then each costs $0.002 a day. The [outbound network policy](../../guide/platform/administration/operations.md#outbound-network-policy) checks their requests too.
+- **`--vectorize`** gives projects [Vectorize](../../guide/vectorize.md#void-platform) indexes of their own. The runtime token needs [**Account → Vectorize → Write**](../../guide/platform/installation/credentials.md#enable-vectorize). An account can have 50,000 indexes on Workers Paid. Projects share the account's allowance, and Cloudflare [bills past it](https://developers.cloudflare.com/vectorize/platform/pricing/).
 
 `upgrade --runtime-logs <full|minimal>` changes what runtime logs record; without it, upgrades keep the current setting. See [Choose what runtime logs record](../../guide/platform/installation/cli.md#runtime-logs).
 

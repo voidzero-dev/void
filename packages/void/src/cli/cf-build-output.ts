@@ -34,6 +34,8 @@ import { cloudflareAssetIgnore, isPrivateProjectFile } from '../shared/cloudflar
 import { codeUpdateStrategy, migrateBuiltWranglerConfig, record } from './cf-config-migrate.ts';
 import { buildContainerImage } from './container-image.ts';
 import { readGeneratedWranglerConfigFile } from './generated-wrangler-config.ts';
+import { configuredVectorizeIndexes } from './vectorize-indexes.ts';
+import type { ConfiguredVectorizeIndex } from './vectorize-indexes.ts';
 import { WORKER_CONDITIONS } from './worker-conditions.ts';
 
 export interface CfBuildOutput {
@@ -46,6 +48,8 @@ export interface CfBuildOutput {
    */
   forwardAssetRedirects?: boolean;
   codeUpdateStrategy?: ReturnType<typeof codeUpdateStrategy>;
+  /** Vectorize indexes to create before the upload. cf's build format has no field for them. */
+  vectorizeIndexes?: ReadonlyArray<ConfiguredVectorizeIndex>;
   verifySettings?: () => Promise<void>;
   activeSecrets?: {
     versionId: string;
@@ -249,7 +253,9 @@ export async function prepareCfBuildOutput(
   ) {
     return null;
   }
-  const strategy = codeUpdateStrategy(record(record(raw.env)?.production) ?? raw);
+  const production = record(record(raw.env)?.production) ?? raw;
+  const strategy = codeUpdateStrategy(production);
+  const vectorizeIndexes = configuredVectorizeIndexes(production);
   const config = migrateBuiltWranglerConfig(raw);
   if (!config.worker) {
     throw new Error('Void did not produce a Worker configuration.');
@@ -312,6 +318,7 @@ export async function prepareCfBuildOutput(
     return {
       directory,
       codeUpdateStrategy: strategy,
+      vectorizeIndexes,
       ...(typeof assetsDirectory === 'string'
         ? { assetsDirectory: resolve(source, assetsDirectory) }
         : {}),

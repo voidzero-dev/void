@@ -35,6 +35,7 @@ async function platformBindingNames(): Promise<ReadonlyArray<string>> {
     {
       projectSlug: 'my-app',
       proxyToken: 'test-proxy-token',
+      deploymentId: 'dpl_test',
       emailSenderDomain: 'mail.voidcloud.dev',
     },
   );
@@ -53,6 +54,7 @@ describe('reserved binding names cover every platform-injected binding', () => {
       {
         projectSlug: 'my-app',
         proxyToken: 'test-proxy-token',
+        deploymentId: 'dpl_test',
         emailSenderDomain: 'mail.voidcloud.dev',
       },
     );
@@ -133,12 +135,6 @@ it('pins managed email to its deployment identity and reserves that binding', as
     text: 'deploy_a',
   });
   expect(isReservedBindingName('__VOID_EMAIL_DEPLOYMENT_ID')).toBe(true);
-  await expect(
-    provisionBindings(
-      ...(args.slice(0, 6) as [(typeof args)[0], string, string, string, (typeof args)[4], string]),
-      { projectSlug: 'my-app', proxyToken: 'test-proxy-token' },
-    ),
-  ).rejects.toThrow('deployment identity');
 });
 
 it('lists every application binding a deploy provisions', async () => {
@@ -153,7 +149,7 @@ it('lists every application binding a deploy provisions', async () => {
     'proj_abc123',
     manifest,
     'void-proxy',
-    { projectSlug: 'my-app', proxyToken: 'test-proxy-token' },
+    { projectSlug: 'my-app', proxyToken: 'test-proxy-token', deploymentId: 'dpl_test' },
   );
   const names = manifestBindingNames(manifest);
   expect(

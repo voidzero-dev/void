@@ -244,6 +244,8 @@ export async function verifyPlatformRuntimeTokenPermissions(
     credential?: PlatformCredentialLabel;
     /** The shared email zone, only when platform email is on. */
     emailZoneId?: string;
+    /** Deploys create each project's Vectorize indexes with this token. */
+    vectorize?: boolean;
     zoneId: string | null;
   },
 ): Promise<void> {
@@ -297,6 +299,12 @@ export async function verifyPlatformRuntimeTokenPermissions(
       );
       aiSearchServiceToken = serviceTokens.length > 0;
     });
+  }
+
+  if (input.vectorize) {
+    await check('Account → Vectorize → Write', () =>
+      client.request(apiPath`/accounts/${input.accountId}/vectorize/v2/indexes`),
+    );
   }
 
   if (input.emailZoneId) {

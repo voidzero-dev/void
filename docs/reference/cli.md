@@ -2551,6 +2551,7 @@ void platform install [options]
 | `--media`                                 | Let projects bind Cloudflare Media Transformations, unmetered                                                                  |
 | `--web-search`                            | Let projects search the web through the platform AI Gateway, unmetered                                                         |
 | `--dynamic-workers`                       | Let projects load code as Dynamic Workers, unmetered                                                                           |
+| `--vectorize`                             | Give projects Vectorize indexes of their own, unmetered. Needs Account → Vectorize → Write on the runtime token                |
 | `--control-plane-domain <domain>`         | Optional API hostname                                                                                                          |
 | `--no-control-plane-domain`               | Use the default workers.dev API hostname                                                                                       |
 | `--dashboard-url <origin>`                | HTTPS origin of a separately deployed dashboard                                                                                |
@@ -2583,6 +2584,7 @@ void platform upgrade [id] [options]
 | `--media`                              | Let projects bind Cloudflare Media Transformations; omission keeps the saved setting                                                        |
 | `--web-search`                         | Let projects search the web through the platform AI Gateway; omission keeps the saved setting                                               |
 | `--dynamic-workers`                    | Let projects load code as Dynamic Workers; omission keeps the saved setting                                                                 |
+| `--vectorize`                          | Give projects Vectorize indexes of their own; omission keeps the saved setting                                                              |
 | `--control-plane-domain <hostname>`    | Use the first Custom Domain attached to the API Worker as its login and API origin                                                          |
 | `--runtime-logs <full\|minimal>`       | minimal keeps request URLs, console and exception messages out of runtime logs; omission keeps the saved setting                            |
 | `--bindings <file>`                    | Replace the approved project binding catalog from a JSON file. Use [] to remove all resources.                                              |
@@ -2628,6 +2630,7 @@ void platform repair [id] [options]
 | `--media`                  | Let projects bind Cloudflare Media Transformations; omission keeps the saved setting           |
 | `--web-search`             | Let projects search the web through the platform AI Gateway; omission keeps the saved setting  |
 | `--dynamic-workers`        | Let projects load code as Dynamic Workers; omission keeps the saved setting                    |
+| `--vectorize`              | Give projects Vectorize indexes of their own; omission keeps the saved setting                 |
 | `--auth-config <path>`     | While first administrator setup is pending, replace its login settings (install file format)   |
 | `--yes`                    | Acknowledge non-interactive Cloudflare changes                                                 |
 

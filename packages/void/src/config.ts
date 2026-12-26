@@ -246,6 +246,19 @@ export type CloudflareConfig = Record<string, unknown> & {
       >
     | undefined;
   addresses?: Array<string> | undefined;
+  vectorize?:
+    // Only names what Void and Wrangler read, so a shared constant or an interface fits.
+    | ReadonlyArray<{
+        binding: string;
+        index_name: string;
+        remote?: boolean | undefined;
+        /** Values per vector. With `metric`, Void creates the index if it doesn't exist. */
+        dimensions?: number | undefined;
+        metric?: 'cosine' | 'euclidean' | 'dot-product' | undefined;
+        /** Metadata properties to filter by, up to 10. Covers vectors added after the property. */
+        metadata_indexes?: Readonly<Record<string, 'string' | 'number' | 'boolean'>> | undefined;
+      }>
+    | undefined;
 };
 
 /** Shape of the Void project config. All fields optional. */

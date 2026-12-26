@@ -31,6 +31,8 @@ export type CloudflareOperation =
     } & ConfigTarget)
   | ({ type: 'd1.info'; name: string } & ConfigTarget)
   | ({ type: 'flagship.app.get'; appId: string } & ConfigTarget)
+  /** Reads the Vectorize indexes of the config, and refuses what Cloudflare can't change. */
+  | ({ type: 'vectorize.check' } & ConfigTarget)
   | ({
       type: 'flagship.flag.set';
       appId: string;

@@ -393,6 +393,7 @@ export default extendConfig(
               { text: 'Authentication', link: '/guide/auth' },
               { text: 'AI', link: '/guide/ai' },
               { text: 'AI Search', link: '/guide/ai-search' },
+              { text: 'Vectorize', link: '/guide/vectorize' },
               { text: 'Rate Limiting', link: '/guide/rate-limiting' },
               { text: 'Analytics Engine', link: '/guide/analytics-engine' },
               {
