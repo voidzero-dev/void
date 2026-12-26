@@ -90,7 +90,7 @@ import { userActor } from '../project-audit.ts';
 import { MAX_SLUG_LENGTH, heldProjectNameMessage, projectNameError } from '../project-names.ts';
 import { encryptProjectSecret, decryptProjectSecret } from '../project-secrets.ts';
 import { ProjectRequiresNormalizationError, requireNormalizedProject } from '../project-state.ts';
-import { subdomainsDomainLimitMessage } from '../project-subdomains.ts';
+import { inspectProjectSubdomains } from '../project-subdomains.ts';
 import { projectWithUrl } from '../project-url.ts';
 import {
   CloudflareApiError,
@@ -894,10 +894,12 @@ const app = new Hono<ApiEnv>()
       if (manifest.sandbox && (!isManagedSandbox(manifest) || preCheck.admission_protocol < 3)) {
         return sandboxRedeployRequired(context);
       }
-      const domainLimitMessage =
-        manifest.subdomains && (await subdomainsDomainLimitMessage(context.get('db'), project));
-      if (domainLimitMessage) {
-        return apiError(context, 409, 'subdomains_unavailable', domainLimitMessage);
+      if (manifest.subdomains) {
+        const inspected = await inspectProjectSubdomains(context.env, context.get('db'), project);
+        if ('refusal' in inspected) {
+          const { status, code, message } = inspected.refusal;
+          return apiError(context, status, code, message);
+        }
       }
     }
 

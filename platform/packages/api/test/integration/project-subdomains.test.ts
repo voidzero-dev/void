@@ -785,6 +785,26 @@ describe('refusals before anything changes', () => {
     });
   });
 
+  it('refuses to reopen names on rollback after their certificate is removed', async () => {
+    const certificate = vi.fn<() => Response>();
+    const fixture = await platform({ certificate });
+    const withNames = await fixture.deploy(true);
+    const without = await fixture.deploy(false);
+    certificate.mockImplementation(() => Response.json({ success: true, result: [] }));
+    fixture.steps.length = 0;
+
+    const response = await fixture.send('/rollback', { deploymentId: withNames });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ error: 'certificate_missing' });
+    expect(fixture.steps).toEqual([]);
+    expect((await fixture.live())?.id).toBe(without);
+    await expectSettled(fixture, false);
+
+    certificate.mockReset();
+    await fixture.rollback(withNames);
+    await expectSettled(fixture, true);
+  });
+
   it('checks the certificate only when a deploy turns the setting on', async () => {
     const fixture = await platform();
     await fixture.deploy(true);
