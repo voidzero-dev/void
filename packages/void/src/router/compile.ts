@@ -73,7 +73,7 @@ function pageRoutePattern(page: { pattern: string; catchAll: boolean }, options:
 }
 
 /** The assets folder as a URL prefix. Unset when one of `pages` is in it, or without a folder. */
-export function assetsPathBeside(
+function assetsPathBeside(
   pages: Array<{ pattern: string }>,
   assetsDir = 'assets',
 ): string | undefined {
@@ -1440,7 +1440,6 @@ export interface WorkerEntryOptions {
     bindingNames?: { d1?: string; kv?: string; r2?: string };
   };
   assetsDir?: string;
-  assetsPath?: ReturnType<typeof assetsPathBeside>;
   webSocketClasses?: Array<string>;
   /** Removed Durable Object classes, exported unless `worker.exports.ts` provides them. */
   durableObjectTombstones?: Array<string>;
@@ -1536,7 +1535,6 @@ export function compileWorkerEntry(options: WorkerEntryOptions = {}): string {
     alwaysUseHttps = false,
     remote,
     assetsDir = 'assets',
-    assetsPath,
     webSocketClasses = [],
     durableObjectTombstones = [],
     runtimeEnvPath = 'void/_env',
@@ -1709,7 +1707,7 @@ const __filterInternalBindings = (env) => __filterBindings(env, ${JSON.stringify
     staticNotFound: __voidRenderStaticNotFound,
     filterBindings: __filterInternalBindings,
     internalRoute: __voidHandleInternalRoute, devAuth: __voidDevAuth,${appCalls ? ' appCalls: __appCallEntry,' : ''}${acceptsAppCalls && dev ? ' devAppCall: __voidDevAppCall,' : ''}
-    collectPrerenderPaths: __voidCollectPrerenderPaths${alwaysUseHttps ? ', alwaysUseHttps: true' : ''}${versionMetadataBinding ? ', versionMetadataBinding: ' + JSON.stringify(versionMetadataBinding) : ''}${envSchemaModule ? ', validateEnv: _validateEnvOnce' : ''}${remotePath ? ', remoteEnv: (env) => ' + createRemoteEnvCall : ''}${hasEmail ? ', emailReceipt: __handleEmailReceipt' : ''}${isr ? ', isr: { assetsPath: ' + JSON.stringify(assetsPath) + ', deploymentId: __voidIsrDeploymentId, handle: (request, env, ctx, render) => handleIsr(request, env, ctx, { revalidate: __VOID_ISR_REVALIDATE, pages: __VOID_ISR_PAGES, pathRevalidate: __VOID_ISR_PATH_REVALIDATE, deploymentId: __voidIsrDeploymentId(env), queryAllowlist: ' + JSON.stringify(isr.queryAllowlist) + ' }, render) }' : ''}
+    collectPrerenderPaths: __voidCollectPrerenderPaths${alwaysUseHttps ? ', alwaysUseHttps: true' : ''}${versionMetadataBinding ? ', versionMetadataBinding: ' + JSON.stringify(versionMetadataBinding) : ''}${envSchemaModule ? ', validateEnv: _validateEnvOnce' : ''}${remotePath ? ', remoteEnv: (env) => ' + createRemoteEnvCall : ''}${hasEmail ? ', emailReceipt: __handleEmailReceipt' : ''}${isr ? ', isr: { assetsPath: ' + JSON.stringify(assetsPathBeside([], assetsDir)) + ', deploymentId: __voidIsrDeploymentId, handle: (request, env, ctx, render) => handleIsr(request, env, ctx, { revalidate: __VOID_ISR_REVALIDATE, pages: __VOID_ISR_PAGES, pathRevalidate: __VOID_ISR_PATH_REVALIDATE, deploymentId: __voidIsrDeploymentId(env), queryAllowlist: ' + JSON.stringify(isr.queryAllowlist) + ' }, render) }' : ''}
   })`;
   const remoteEnvSwap = remotePath
     ? `  if (env.__VOID_REMOTE === "1") env = ${createRemoteEnvCall};\n`

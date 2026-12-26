@@ -12,7 +12,7 @@ import type { AssetBinding } from '../env/bindings.ts';
 import type { WaitUntilHost } from '../request-scope.ts';
 import { createManifestLoader } from './assets.ts';
 import type { ManifestLoader } from './assets.ts';
-import { isBuildFile } from './build-file.ts';
+import { hasFile, isBuildFile } from './build-file.ts';
 import { isVoidInternalPath } from './internal-path.ts';
 import { withPrerender } from './prerender-context.ts';
 import {
@@ -421,10 +421,15 @@ export function createWorkerFetch(
               return redirect;
             }
           }
+          // A page or route can answer in the assets folder too, so only a file skips the cache.
+          const isFile =
+            isBuildFile(request.method, getPath(request), options.isr?.assetsPath) &&
+            env.ASSETS !== undefined &&
+            (await hasFile(env.ASSETS, request));
           if (
             options.isr &&
             env.ISR_CACHE &&
-            !isBuildFile(request.method, getPath(request), options.isr.assetsPath) &&
+            !isFile &&
             request.headers.get('upgrade')?.toLowerCase() !== 'websocket'
           ) {
             const cached = await options.isr.handle(request, env, ctx, render);
