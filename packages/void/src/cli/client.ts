@@ -99,7 +99,13 @@ const platformVersionProbes = new Map<string, Promise<PlatformVersionProbe>>();
  *   Access login page, or an invalid document)
  */
 type PlatformVersionProbe =
-  | { kind: 'version'; version: string; workerModuleStore: boolean; assetSegments: boolean }
+  | {
+      kind: 'version';
+      version: string;
+      installationId: string | null;
+      workerModuleStore: boolean;
+      assetSegments: boolean;
+    }
   | { kind: 'missing' }
   | { kind: 'unknown' };
 
@@ -128,6 +134,16 @@ export function isOlderPlatformVersion(version: string, minimumVersion: string):
 const UPGRADE_PLATFORM_ACTION =
   'Ask its administrator to upgrade the platform runtime with `void platform upgrade`.';
 
+/**
+ * Adds the installation's id to the `void platform upgrade` that `message` tells an administrator
+ * to run, since one with several installations has to name it.
+ */
+function nameInstallationToUpgrade(message: string, probe: PlatformVersionProbe): string {
+  return probe.kind === 'version' && probe.installationId
+    ? message.replace('`void platform upgrade', `$& ${probe.installationId}`)
+    : message;
+}
+
 function assertSupportedPlatform(apiUrl: string, probe: PlatformVersionProbe): void {
   if (probe.kind === 'unknown') {
     // Let the real request run and report its own error.
@@ -149,7 +165,7 @@ function assertSupportedPlatform(apiUrl: string, probe: PlatformVersionProbe): v
     return;
   }
   throw new Error(
-    `The Void platform at ${apiUrl} runs version ${version}, but this CLI requires ${MIN_PLATFORM_VERSION} or later. ${UPGRADE_PLATFORM_ACTION}`,
+    `The Void platform at ${apiUrl} runs version ${version}, but this CLI requires ${MIN_PLATFORM_VERSION} or later. ${nameInstallationToUpgrade(UPGRADE_PLATFORM_ACTION, probe)}`,
   );
 }
 
@@ -502,6 +518,11 @@ export type PlatformCapability =
   | 'rateLimits'
   | 'sandboxSizes'
   | 'workersAi'
+  | 'd1ReadReplication'
+  | 'flagship'
+  | 'originalSources'
+  | 'skipMigrations'
+  | 'subdomains'
   | 'workerSettings';
 
 /** `GET /projects/:id/zero-trust`. */
@@ -1044,44 +1065,40 @@ export class PlatformClient {
    */
   async requireCapability(capability: PlatformCapability, unavailable: string): Promise<void> {
     if ((await this.capabilities())?.[capability] !== true) {
-      throw new Error(unavailable);
+      throw new Error(nameInstallationToUpgrade(unavailable, await this.platformProbe()));
     }
   }
 
   /** Older servers otherwise ignore the execution mode and apply SQL anyway. */
   async requireMigrationSkipSupport(): Promise<void> {
-    if ((await this.capabilities())?.skipMigrations !== true) {
-      throw new Error(
-        'deploy: This Void platform does not support --skip-migrations. Ask its administrator to upgrade with `void platform upgrade`.',
-      );
-    }
+    await this.requireCapability(
+      'skipMigrations',
+      'deploy: This Void platform does not support --skip-migrations. Ask its administrator to upgrade with `void platform upgrade`.',
+    );
   }
 
   /** Platforms that predate the flag ignore the setting and keep replication on. */
   async requireD1ReadReplicationSupport(): Promise<void> {
-    if ((await this.capabilities())?.d1ReadReplication !== true) {
-      throw new Error(
-        'deploy: This Void platform cannot apply `database.readReplication` from void.config.ts. Ask its administrator to upgrade with `void platform upgrade`.',
-      );
-    }
+    await this.requireCapability(
+      'd1ReadReplication',
+      'deploy: This Void platform cannot apply `database.readReplication` from void.config.ts. Ask its administrator to upgrade with `void platform upgrade`.',
+    );
   }
 
   /** Older platforms accept a deploy and drop its original sources, which its maps no longer hold. */
   async requireOriginalSourcesSupport(): Promise<void> {
-    if ((await this.capabilities())?.originalSources !== true) {
-      throw new Error(
-        "deploy: This Void platform cannot keep the deployment's original sources, which Worker source maps no longer carry. Ask its administrator to upgrade with `void platform upgrade`.",
-      );
-    }
+    await this.requireCapability(
+      'originalSources',
+      "deploy: This Void platform cannot keep the deployment's original sources, which Worker source maps no longer carry. Ask its administrator to upgrade with `void platform upgrade`.",
+    );
   }
 
   /** Platforms that predate `routing.subdomains` ignore it, and its names would answer 404. */
   async requireSubdomainsSupport(): Promise<void> {
-    if ((await this.capabilities())?.subdomains !== true) {
-      throw new Error(
-        'deploy: This Void platform does not support `routing.subdomains` from void.config.ts. Ask its administrator to upgrade with `void platform upgrade`.',
-      );
-    }
+    await this.requireCapability(
+      'subdomains',
+      'deploy: This Void platform does not support `routing.subdomains` from void.config.ts. Ask its administrator to upgrade with `void platform upgrade`.',
+    );
   }
 
   /** The names a deploy with `routing.subdomains` would answer, such as `*.my-app.example.app`. */
@@ -1103,11 +1120,10 @@ export class PlatformClient {
   }
 
   async requireFlagsSupport(): Promise<void> {
-    if ((await this.capabilities())?.flagship !== true) {
-      throw new Error(
-        'deploy: Feature flags are unavailable on this Void platform. Choose a platform with feature flags enabled or configure flags for a direct Cloudflare deployment. See https://void.cloud/guide/flags.',
-      );
-    }
+    await this.requireCapability(
+      'flagship',
+      'deploy: Feature flags are unavailable on this Void platform. Choose a platform with feature flags enabled or configure flags for a direct Cloudflare deployment. See https://void.cloud/guide/flags.',
+    );
   }
 
   /** Reads the platform version from public discovery, without credentials. */
@@ -1132,6 +1148,7 @@ export class PlatformClient {
       return {
         kind: 'version',
         version: discovery.platformVersion,
+        installationId: discovery.installationId,
         workerModuleStore: discovery.workerModuleStore === true,
         assetSegments: discovery.assetSegments === true,
       };
