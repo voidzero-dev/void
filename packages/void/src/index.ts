@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { join, resolve } from 'pathslash';
 import pc from 'picocolors';
-import type { BuildEnvironmentOptions, Plugin, Rolldown } from 'vite';
+import type { BuildEnvironment, BuildEnvironmentOptions, Plugin, Rolldown } from 'vite';
 import { analyzeApplicationSync, getNativeWorkerSourceFiles } from './application-analysis.ts';
 import type { ApplicationAnalysis } from './application-analysis.ts';
 import { applyBindingOverrides } from './application-features.ts';
@@ -1336,6 +1336,11 @@ export function voidPlugin(options?: {
     appCalls: { apps: config.apps, callers: config.callers },
     onDevAssetRoutingPolicyChange: updateDevAssetRoutingPolicy,
   });
+  // Vite can create a separate plugin instance for each environment.
+  const routesOf = (environment: BuildEnvironment | undefined) =>
+    environment?.config.plugins.find((plugin) => plugin.name === routes.name) as
+      | typeof routes
+      | undefined;
 
   return [
     createCloudflareBuiltinsExternalPlugin(),
@@ -1375,20 +1380,16 @@ export function voidPlugin(options?: {
     ...cloudflare({
       ...cloudflareOptions,
       sandboxClassName: sandboxConfig?.className,
+      appCallGate: (environment) => routesOf(environment)?.api.appCallGate(),
       finalizeAssets(clientDir, environment, assets) {
-        // Vite can create a separate plugin instance for each environment. Use
-        // the client instance that recorded this build's immutable asset files.
-        if (!environment) {
-          return;
+        // The client instance recorded this build's immutable asset files.
+        if (environment) {
+          routesOf(environment)?.api.finalizeCloudflareAssets(
+            clientDir,
+            environment.config.build.assetsDir,
+            assets,
+          );
         }
-        const clientRoutes = environment.config.plugins.find(
-          (plugin) => plugin.name === routes.name,
-        ) as typeof routes | undefined;
-        clientRoutes?.api.finalizeCloudflareAssets(
-          clientDir,
-          environment.config.build.assetsDir,
-          assets,
-        );
       },
     }),
     prerenderPlugin(root, config),

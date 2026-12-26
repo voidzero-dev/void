@@ -142,7 +142,7 @@ it.each([3, 2])(
       route,
     );
     const roomState = fakeWebSocketState({
-      getWebSockets: () => [closing.webSocket, open.webSocket],
+      getWebSockets: (tag) => (tag === undefined ? [closing.webSocket, open.webSocket] : []),
     });
 
     await new DurableObject(roomState, {}).webSocketClose(closing.webSocket, 1000, 'bye', true);

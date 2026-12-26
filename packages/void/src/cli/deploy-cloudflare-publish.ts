@@ -63,7 +63,7 @@ export async function publishCloudflareWorker(input: {
     operatorWorkersDevSubdomain,
     readinessAccessOrigin,
   } = input.preflight;
-  const { d1MigrateToken, generatedConfigPath, prepareBuildOutput } = input.build;
+  const { calledBy, d1MigrateToken, generatedConfigPath, prepareBuildOutput } = input.build;
   const { workerWasMissingBeforeSecretProvisioning, initialAuthSecret, message, applyMigrations } =
     input.migration;
 
@@ -190,6 +190,7 @@ export async function publishCloudflareWorker(input: {
           }
         : undefined,
       framework: detectedFramework?.name,
+      calledBy,
       timing: input.progress?.timing(),
     },
     execution.previewUrl,

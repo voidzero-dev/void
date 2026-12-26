@@ -27,6 +27,54 @@ describe('deployment summaries', () => {
     expect(stripVTControlCharacters(chunks.join(''))).toBe('blog forged → Orange Cloud [2J\n');
   });
 
+  it('lists every way in for other apps, WebSockets first', () => {
+    const entry = (app: string, method: string, path: string) => ({ app, method, path, file: '' });
+    expect(
+      summary({
+        workerName: 'user-workshop',
+        workers: 61,
+        assets: 212,
+        unchangedAssets: 198,
+        calledBy: [
+          entry('front-door', 'WebSocket', '/computers/[computer]'),
+          entry('front-door', 'POST', '/api/github'),
+          entry('reports', 'GET', '/api/jobs'),
+        ],
+        timing: { totalMs: 38_000, phases: [] },
+      }),
+    ).toBe(`Worker     user-workshop · 61 modules
+Assets     212 files (198 unchanged, 14 uploaded)
+Called by  front-door
+             WebSocket  /computers/[computer]
+             POST       /api/github
+           reports
+             GET        /api/jobs
+Took       38s`);
+    // As on the approved page, for the usual one app.
+    expect(summary({ workers: 1, calledBy: [entry('front-door', 'POST', '/api/github')] }))
+      .toBe(`Worker     1 module
+Called by  front-door
+           POST  /api/github`);
+    expect(summary({ workers: 1, calledBy: [] })).toBe('Worker  1 module');
+  });
+
+  it('lists 180,000 ways in, as 100 apps on 300 routes of six methods have', () => {
+    const calledBy = Array.from({ length: 180_000 }, (_, index) => ({
+      app: `app-${Math.floor(index / 1800)}`,
+      method: index % 2 ? 'GET' : 'DELETE',
+      path: `/api/${index % 1800}`,
+      file: '',
+    }));
+    const lines = summary({ workers: 1, calledBy }).split('\n');
+    // The Worker, then every app and every way in.
+    expect(lines).toHaveLength(1 + 100 + 180_000);
+    expect(lines.slice(1, 4)).toEqual([
+      'Called by  app-0',
+      '             DELETE  /api/0',
+      '             GET     /api/1',
+    ]);
+  });
+
   it.each([1, 5])('uses correct nouns for %i deployed resources', (count) => {
     const suffix = count === 1 ? '' : 's';
     expect(

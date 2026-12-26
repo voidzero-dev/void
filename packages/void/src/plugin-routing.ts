@@ -53,7 +53,7 @@ import { scanMisplacedPageMiddleware } from './pages/scan.ts';
 import { readProjectPaths } from './project-paths.ts';
 import { onProjectChange } from './project/index.ts';
 import { readDeployBuildQueueNames } from './queues/cloudflare-names.ts';
-import { appCallers, appCallTargets } from './router/app-callers.ts';
+import { appCallers, appCallGate, appCallTargets } from './router/app-callers.ts';
 import {
   compileRouteTable,
   compileBrowserClient,
@@ -74,6 +74,7 @@ import type { ScanResult } from './router/scan.ts';
 import type { DevAppCallTargets } from './runtime/app-call/apps.ts';
 import type { VoidAuthRuntimeOptions } from './runtime/auth/better-auth-shared.ts';
 import { writeFileAtomic } from './shared/atomic-write.ts';
+import type { BuiltAppCalls } from './shared/built-app-calls.ts';
 import { cloudflareAssetIgnore } from './shared/cloudflare-asset-ignore.ts';
 import { collectFiles } from './shared/collect-files.ts';
 import { DIRECTORY_MIDDLEWARE_FILES } from './shared/convention-files.ts';
@@ -106,6 +107,8 @@ const LOAD_ID_FILTER =
   /^virtual:void-(routes|client-worker(?::(react|vue|svelte|solid))?|client-browser(?::(react|vue|svelte|solid))?)$/;
 
 type RoutingPluginApi = {
+  /** Which apps the compiled route table lets call this one. */
+  appCallGate(): BuiltAppCalls | undefined;
   finalizeCloudflareAssets(clientDir: string, assetsDir: string, assets: AssetConfig): void;
 };
 
@@ -658,6 +661,18 @@ export function routingPlugin(
     return scan;
   }
 
+  function compiledAppCallGate(): BuiltAppCalls | undefined {
+    if (!scan) {
+      return undefined;
+    }
+    const webSockets = scan.websockets ?? [];
+    const gate = appCallGate(options.appCalls ?? {}, scan.routes, {
+      auth: compileOptions.auth !== null,
+      webSockets,
+    });
+    return { ...(gate ?? { callers: {}, appCallRoutes: [] }), webSockets };
+  }
+
   function resolveCurrentAssetRoutingPolicy(): AssetRoutingPolicy {
     const { pages, routes, websockets = [], middleware } = completedScan();
     return resolveAssetRoutingPolicy({
@@ -927,7 +942,7 @@ export function routingPlugin(
 
   return {
     name: 'void:routing',
-    api: { finalizeCloudflareAssets },
+    api: { appCallGate: compiledAppCallGate, finalizeCloudflareAssets },
     enforce: 'pre',
     configResolved(config) {
       resolvedConfig = config;

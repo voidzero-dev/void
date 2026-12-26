@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { isRecord } from '@void/deploy-core';
 import { join } from 'pathslash';
 import { parseJsoncObject } from './cli/generated-wrangler-config.ts';
+import { withPipelineStreams } from './cli/pipeline-streams.ts';
 import { TYPED_CONFIG_FILE } from './config-loader.ts';
 import { readConfig } from './config.ts';
 import { writeFileAtomic } from './shared/atomic-write.ts';
@@ -196,9 +197,9 @@ function resolveTypedCloudflareConfig(root: string): TypedCloudflareConfig | nul
   }
   const authored = (readConfig(root).cloudflare ?? {}) as JsonObject;
   const state = readState(root);
-  const resolved = (
-    state ? mergeConfig(state.source, state.resolved, authored) : authored
-  ) as JsonObject;
+  const resolved = withPipelineStreams(
+    (state ? mergeConfig(state.source, state.resolved, authored) : authored) as JsonObject,
+  );
   const text =
     state &&
     isDeepStrictEqual(resolved, state.resolved) &&
@@ -266,10 +267,11 @@ export function persistCloudflareConfig(root: string): void {
   const text = readFileSync(path, 'utf8');
   const resolved = parseCloudflareText(text, path);
   const authored = (readConfig(root).cloudflare ?? {}) as JsonObject;
+  const unchanged = withPipelineStreams(authored);
   if (
     readState(root) ||
-    !isDeepStrictEqual(resolved, authored) ||
-    text !== `${JSON.stringify(authored, null, 2)}\n`
+    !isDeepStrictEqual(resolved, unchanged) ||
+    text !== `${JSON.stringify(unchanged, null, 2)}\n`
   ) {
     writeState(root, { version: 1, source: authored, resolved, text });
   }

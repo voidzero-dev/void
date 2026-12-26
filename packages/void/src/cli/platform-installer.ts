@@ -415,11 +415,14 @@ export async function installPlatform(
   const checkResourceCompatibility = async (
     lock: Pick<PlatformDatabaseLifecycleLock, 'assertRollbackSafe'>,
   ) => {
-    // Protocols the installed runtime or the rollback source had and the new runtime lacks.
+    // An older CLI can drop the Sandbox size marker when saving a checkpoint.
+    // Check the catalog on existing databases even when the marker is gone.
+    const checkSandboxSize = hadPriorWorkers || !!existing?.databaseSchemaDigest;
     const removed = PLATFORM_ROLLBACK_GUARDED_PROTOCOLS.filter(
       (protocol) =>
         runtime[protocol] !== 1 &&
-        (state.manifest[protocol] === 1 ||
+        ((protocol === 'sandboxSizeLimit' && checkSandboxSize) ||
+          state.manifest[protocol] === 1 ||
           dependencies.databaseRollbackSource?.manifest[protocol] === 1),
     );
     if (removed.length === 0) {

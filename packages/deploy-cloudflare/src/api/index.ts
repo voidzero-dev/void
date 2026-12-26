@@ -24,6 +24,7 @@ export {
   type CloudflareApiRetryPolicy,
   type CloudflarePaginationInit,
 } from './client.ts';
+export { hasActiveCertificateForHostname } from './certificates.ts';
 export {
   cloudflareResponseError,
   readCloudflareEnvelope,
@@ -41,6 +42,14 @@ export {
 } from './errors.ts';
 export type { CloudflareApiResult } from './schema.ts';
 export { runCloudflareUploads } from './upload-pool.ts';
+export {
+  addVectorizeMetadataIndexes,
+  createVectorizeIndex,
+  deleteVectorizeIndex,
+  inspectVectorizeIndex,
+  type InspectedVectorizeIndex,
+  type RequiredVectorizeIndex,
+} from './vectorize.ts';
 export {
   CLOUDFLARE_ASSET_UPLOAD_CONCURRENCY,
   CLOUDFLARE_UNKNOWN_ASSET_TYPE,

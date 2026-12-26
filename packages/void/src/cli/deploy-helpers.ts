@@ -196,9 +196,11 @@ export async function promptDeployProjectConfig(
   });
 
   if (action === 'create') {
-    return promptAndCreateProject(root, client, {
-      link,
-    });
+    const config = await promptAndCreateProject(root, client, { link });
+    if (link) {
+      log.step(`Linked to ${pc.blue(config.slug)}`);
+    }
+    return config;
   }
 
   // Project names are only shown after the user opts into linking.
@@ -350,8 +352,10 @@ export async function createProjectFromSlug(
   const config = { projectId: project.id, slug: project.slug };
   if (shouldLinkDeployProject(root, client.apiUrl)) {
     writeProjectConfig(root, attachSelectedPlatform(config, client.apiUrl));
+    log.step(`Created and linked to ${pc.blue(config.slug)}`);
+  } else {
+    log.step(`Created ${pc.blue(config.slug)} for this deployment. Saved destination unchanged.`);
   }
-  log.step(`Project created: ${pc.blue(config.slug)}`);
   reportProjectCreationWarnings(project);
   cliLog?.info('project_create_success', { projectId: config.projectId, slug: config.slug });
   return config;

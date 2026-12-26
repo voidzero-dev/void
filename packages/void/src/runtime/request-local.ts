@@ -21,6 +21,10 @@ export interface RequestLocal<T> {
  */
 export const REQUEST_SCOPE_SYMBOL: unique symbol = Symbol.for('void.runtimeRequestScope.v3');
 
+export function onWorkerd(): boolean {
+  return typeof navigator !== 'undefined' && navigator.userAgent === 'Cloudflare-Workers';
+}
+
 /** @internal What every copy of this module reads from the current scope. */
 export type RequestResources = Map<object, unknown>;
 

@@ -793,7 +793,10 @@ export function createVoidAuthRuntime(
    * The Better Auth instance for `request`, built once per isolate for each origin, app config,
    * database and env. Everything else it uses from a request comes from the current pass: its
    * plugins read `VoidAuthRequest.request`, and `database` reaches the request's connection
-   * itself. An `auth.ts` function runs when the instance is built.
+   * itself.
+   *
+   * An `auth.ts` function gets a new instance for each request instead. It may open a connection
+   * of its own, and in Workers only the request that opened a connection can use it.
    */
   async function createVoidAuth(
     request: Request,
@@ -801,6 +804,19 @@ export function createVoidAuthRuntime(
     runtime: VoidAuthRuntimeOptions,
     database: AuthDatabase,
   ): Promise<ReturnType<typeof betterAuth>> {
+    const build = async () => {
+      const options = await resolveVoidAuthOptions(request, env, runtime, database);
+      const auth = betterAuth<BetterAuthOptions>({
+        ...options,
+        plugins: [...(options.plugins ?? []), cookieForwarder],
+      });
+      // Keep only a settled context: another request must not wait on this one's.
+      await auth.$context;
+      return auth;
+    };
+    if (typeof runtime.userConfig === 'function') {
+      return build();
+    }
     let instances = instancesByEnv.get(env);
     if (!instances) {
       instances = isolateCache({ max: 16 });
@@ -814,16 +830,7 @@ export function createVoidAuthRuntime(
       hasOwnAuth(runtime) ? '' : platformAccessKey({ request, dev: runtime.dev === true }),
       runtime.dev !== true && cloudflareClientIp(request) !== null,
     ].join('\n');
-    return instances.get(key, async () => {
-      const options = await resolveVoidAuthOptions(request, env, runtime, database);
-      const auth = betterAuth<BetterAuthOptions>({
-        ...options,
-        plugins: [...(options.plugins ?? []), cookieForwarder],
-      });
-      // Cache only a settled context: another request must not wait on this one's.
-      await auth.$context;
-      return auth;
-    });
+    return instances.get(key, build);
   }
 
   async function resolveVoidAuthState(

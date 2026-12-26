@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto';
 import { apiPath } from '@void/deploy-cloudflare/api';
 import type { CloudflareApiAnswer } from '@void/deploy-cloudflare/api';
 import { mapPool, retry, sleep, within } from '@void/deploy-core/async';
-import { and, eq, sql } from 'drizzle-orm';
+import { APP_SOCKET_TAG } from '@void/edge/app-call';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import {
   assetIndexLocations,
   assetIndexManifest,
@@ -26,20 +27,21 @@ import { deleteDispatchScript } from '../cf-api.ts';
 import { platformCloudflareApi } from '../cloudflare-client.ts';
 import { R2_CALLS_AWAITING_HEADERS } from '../concurrency.ts';
 import { DEFAULT_DISPATCH_NAMESPACE } from '../constants.ts';
-import { getProjectResources } from '../db.ts';
+import { getDeployment, getProject, getProjectResources } from '../db.ts';
 import type { Db, DbOrTx } from '../db.ts';
 import { assertProjectNotDeleting } from '../deploy/guards.ts';
 import { projectObservability } from '../deploy/shared.ts';
 import type { ApiEnv } from '../env.ts';
 import { generateId } from '../id.ts';
 import type { InvocationBudget } from '../invocation-budget.ts';
+import { recordProjectAuditEvent, SYSTEM_ACTOR } from '../project-audit.ts';
 import {
   decryptPlatformCredential,
   deleteWorkerSecret,
   encryptPlatformCredential,
   putWorkerSecret,
 } from '../project-secrets.ts';
-import { projects, resources, deployments } from '../schema.ts';
+import { projectCleanupJobs, projects, resources, deployments } from '../schema.ts';
 import type { DeployManifest, Deployment, Resource } from '../types.ts';
 import {
   findStoredWorkerModules,
@@ -309,8 +311,54 @@ async function upload(
   }
 }
 
-/** Classes one project can have, those it removed included. */
-const MAX_PROJECT_CLASSES = 32;
+/** Classes one project can have. A class it removed counts until its storage is deleted. */
+export const MAX_PROJECT_CLASSES = 32;
+
+/**
+ * Whether a class was created. Its namespace is recorded once its Worker exists, so a row without
+ * one is left by a deploy that failed first: it holds no data and takes no place in the limit.
+ */
+export function isCreatedDurableObjectClass(resource: Pick<Resource, 'metadata'>): boolean {
+  return resource.metadata.namespaceId !== undefined;
+}
+
+/**
+ * Every class a deployment names. A deployment from before rooms and `void/live` had lasting
+ * storage lists theirs only under `websocket` and `live`.
+ */
+export function manifestDurableObjectClasses(manifest: DeployManifest | null): Set<string> {
+  return new Set([
+    ...(manifest?.durableObjects?.bindings.map(({ className }) => className) ?? []),
+    ...(manifest?.websocket?.classes ?? []),
+    ...(manifest?.live?.classes ?? []),
+  ]);
+}
+
+/** What to do about the class limit: delete a class neither the live app nor this deploy uses. */
+async function classLimitError(
+  db: Db,
+  projectId: string,
+  existing: ReadonlySet<string>,
+  added: ReadonlyArray<string>,
+  manifest: DeployManifest,
+): Promise<Error> {
+  const activeId = (await getProject(db, projectId))?.active_deployment_id;
+  const live = activeId ? await getDeployment(db, activeId) : null;
+  const used = manifestDurableObjectClasses(
+    live?.manifest ? (JSON.parse(live.manifest) as DeployManifest) : null,
+  );
+  for (const className of manifestDurableObjectClasses(manifest)) {
+    used.add(className);
+  }
+  const unused = [...existing].filter((className) => !used.has(className)).sort();
+  return new Error(
+    `This project would have ${existing.size + added.length} Durable Object classes, and the limit is ${MAX_PROJECT_CLASSES}. WebSocket routes, void/live and the classes in durable-objects/ all count. Classes you removed count too, until you delete their storage. ${
+      unused.length > 0
+        ? `These are unused: ${unused.join(', ')}. To delete one for good, run \`void project durable-objects delete <class>\`.`
+        : 'To replace a class the live app uses, deploy without it, run `void project durable-objects delete <class>`, then deploy the new one.'
+    }`,
+  );
+}
 
 type IdleWorkerUpload = { metadata: Record<string, unknown>; modules: Array<WorkerModule> };
 
@@ -338,7 +386,9 @@ function idle(env: Env, projectId: string, className: string, create = false): I
         ENTRY,
         new Blob(
           [
-            `import {DurableObject} from 'cloudflare:workers';\nexport class ${className} extends DurableObject {fetch(){return new Response('Durable Object is inactive',{status:503});}webSocketMessage(socket){socket.close(1012,'Durable Object is inactive');}}\nexport default {fetch(){return new Response(null,{status:404});}};`,
+            // Closes the connections other apps left in a removed room, as the SDK's own does
+            // (`createTombstoneDurableObject`). Their timer is what wakes a quiet one.
+            `import {DurableObject} from 'cloudflare:workers';\nexport class ${className} extends DurableObject {constructor(ctx,env){super(ctx,env);const sockets=ctx.getWebSockets('${APP_SOCKET_TAG}');for(const socket of sockets)if(socket.readyState===1)socket.close(1012,'Durable Object is inactive');if(sockets.length)ctx.waitUntil(ctx.storage.deleteAlarm());}alarm(){}fetch(){return new Response('Durable Object is inactive',{status:503});}webSocketMessage(socket){socket.close(1012,'Durable Object is inactive');}}\nexport default {fetch(){return new Response(null,{status:404});}};`,
           ],
           { type: 'application/javascript+module' },
         ),
@@ -374,18 +424,33 @@ export async function prepareManagedDurableObjects(
       (value) => value.type === 'durable-object',
     );
     const stored = new Set(
-      rows.flatMap((row) => (row.metadata.namespaceId === undefined ? [] : [row.binding_name])),
+      rows.filter(isCreatedDurableObjectClass).map(({ binding_name }) => binding_name),
     );
     const added = classes.filter(({ className }) => !stored.has(className));
     if (added.length > 0 && stored.size + added.length > MAX_PROJECT_CLASSES) {
-      throw new Error(
-        `This project would have ${stored.size + added.length} Durable Object classes, and the limit is ${MAX_PROJECT_CLASSES}. WebSocket routes, void/live and the classes in durable-objects/ all count. Classes you removed count too, because they keep their storage until the project is deleted.`,
+      throw await classLimitError(
+        tx,
+        projectId,
+        stored,
+        added.map(({ className }) => className),
+        manifest,
       );
     }
     return rows;
   };
   // Check the whole batch before creating anything, so a refused deploy creates no class.
   await db.transaction(lockClasses);
+  // A class added back after its storage was deleted must not find the old storage.
+  const deletions = await db
+    .select({ target: projectCleanupJobs.target })
+    .from(projectCleanupJobs)
+    .where(eq(projectCleanupJobs.project_id, projectId));
+  const unfinished = new Set(deletions.map(({ target }) => target));
+  for (const { worker } of classes) {
+    if (unfinished.has(durableObjectDeletionTarget(projectId, worker))) {
+      await finishDurableObjectDeletion(env, db, projectId, worker);
+    }
+  }
   const namespaces = Object.create(null) as Record<string, string>;
   for (const { className, worker } of classes) {
     // Commit a class's row before its Worker exists, so deleting the project finds the Worker.
@@ -1252,6 +1317,19 @@ export async function reconcileManagedDurableObjects(
       budget === undefined || restoreEach
         ? budget
         : budget.share((budget.remainingMs() - movedMs) / 2);
+    // Write each class's row before its upload can land: a class deletion takes the row's version
+    // as proof that the class has not run since it was reviewed. A write after the upload would
+    // be skipped when the call fails although Cloudflare applied it, and a retry then finds the
+    // host in place and moves nothing.
+    await db
+      .update(resources)
+      .set({ metadata: sql`${resources.metadata}` })
+      .where(
+        inArray(
+          resources.id,
+          batch.map(({ resource }) => resource.id),
+        ),
+      );
     const outcomes = await Promise.allSettled(
       batch.map(async ({ resource, previous, next }) => {
         recordUndo?.(() => restoreObject(env, projectId, resource, previous));
@@ -1517,4 +1595,122 @@ export async function deleteManagedDurableObject(
     worker,
     { force: true },
   );
+}
+
+function durableObjectDeletionTarget(projectId: string, worker: string): string {
+  return `durable-object-storage:${projectId}:${worker}`;
+}
+
+/**
+ * Queue the deletion of a class's storage; `finishDurableObjectDeletion` runs it. Call it under
+ * the project lock. It replaces a job already queued for the class, which names either the same
+ * storage or storage that went when the class was created again.
+ *
+ * The job has its own kind so an earlier platform release leaves it alone. That release would run
+ * a `cf-resource` job without checking whether a deploy has since taken the storage back.
+ */
+export async function queueDurableObjectDeletion(
+  tx: Db,
+  projectId: string,
+  resource: Pick<Resource, 'cf_id' | 'binding_name' | 'metadata'>,
+): Promise<void> {
+  const payload = {
+    cfId: resource.cf_id,
+    className: resource.binding_name,
+    metadata: JSON.stringify(resource.metadata),
+  };
+  await tx
+    .insert(projectCleanupJobs)
+    .values({
+      target: durableObjectDeletionTarget(projectId, resource.cf_id),
+      project_id: projectId,
+      kind: 'durable-object-storage',
+      payload,
+    })
+    .onConflictDoUpdate({
+      target: projectCleanupJobs.target,
+      set: { payload, attempts: 0, last_error: null, next_attempt_at: sql`now()` },
+    });
+}
+
+/**
+ * How a class deletion ended: Cloudflare no longer has the storage, or an earlier platform release
+ * deployed the class again first and so kept it.
+ */
+export type DurableObjectDeletionOutcome = 'deleted' | 'canceled';
+
+/**
+ * Run the recorded deletion of a class's storage, if it is still unfinished. The command that
+ * deleted the class, the hourly retry and a deploy that adds the class back all come here. The
+ * project lock keeps a retry from deleting the storage a deploy just created under the same name.
+ *
+ * The job goes only once the storage is certainly gone, or belongs to the app again. A failure
+ * keeps it. The outcome is about `storageId`, the storage the caller means, and is decided under
+ * the lock, so nothing that happens to the class afterwards changes it. Without a `storageId`,
+ * it is about whatever the job names.
+ */
+export async function finishDurableObjectDeletion(
+  env: Env,
+  db: Db,
+  projectId: string,
+  worker: string,
+  storageId?: string | null,
+): Promise<DurableObjectDeletionOutcome> {
+  return db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT id FROM projects WHERE id = ${projectId} FOR UPDATE`);
+    const isJob = eq(projectCleanupJobs.target, durableObjectDeletionTarget(projectId, worker));
+    const [job] = await tx.select().from(projectCleanupJobs).where(isJob);
+    const metadata = job
+      ? (JSON.parse(job.payload.metadata) as Record<string, unknown>)
+      : undefined;
+    // A deploy creates a class only after this has finished, so an earlier platform release
+    // deployed this one. It took the storage back, or made new storage after ours was gone.
+    const created = (await getProjectResources(tx, projectId)).find(
+      (resource) =>
+        resource.type === 'durable-object' &&
+        resource.cf_id === worker &&
+        isCreatedDurableObjectClass(resource),
+    );
+    if (!metadata || (storageId !== undefined && storageId !== (metadata.namespaceId ?? null))) {
+      // Another run finished this deletion. A job left now is about storage made since.
+      return created && created.metadata.namespaceId === storageId ? 'canceled' : 'deleted';
+    }
+    await tx.delete(projectCleanupJobs).where(isJob);
+    const { className } = job.payload;
+    if (created) {
+      if (
+        metadata.namespaceId === undefined ||
+        metadata.namespaceId === created.metadata.namespaceId
+      ) {
+        await recordProjectAuditEvent(tx, {
+          projectId,
+          actor: SYSTEM_ACTOR,
+          action: 'durable_object_deletion_canceled',
+          details: { className },
+        });
+        return 'canceled';
+      }
+      return 'deleted';
+    }
+    const held = (await readBindings(env, worker))?.find(
+      (binding) => binding.type === 'durable_object_namespace' && binding.class_name === className,
+    )?.namespace_id;
+    if (held !== undefined && metadata.namespaceId !== undefined && held !== metadata.namespaceId) {
+      // The script was created again, so the storage it held before went with the old one.
+      return 'deleted';
+    }
+    await deleteManagedDurableObject(env, projectId, {
+      cf_id: worker,
+      binding_name: className,
+      metadata,
+    });
+    // An empty list is no proof: Cloudflare can hide the bindings of a Worker that is still there,
+    // and a deploy would bind its storage once they show again.
+    if (
+      (await readBindingsUntil(env, worker, (bindings) => bindings === undefined)) !== undefined
+    ) {
+      throw new Error('Cloudflare is still deleting the Durable Object storage. Try again.');
+    }
+    return 'deleted';
+  });
 }

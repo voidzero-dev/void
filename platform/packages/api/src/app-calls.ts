@@ -220,20 +220,24 @@ export type AppCallRouting = {
   callsApps?: true;
   appCallers?: Record<string, string>;
   appCallRoutes?: AppCallRoutes;
+  appCallSocketRoutes?: AppCallRoutes;
 };
 
 /**
  * The routing entry's app-call fields for a production deployment, from the IDs its manifest
  * stores: `callsApps` when it declares apps, so dispatch issues person grants on its requests,
  * `appCallers`, each allowed project by ID with its name in `callers`, and the manifest's
- * `appCallRoutes`, which dispatch checks that name against. Every writer of a deployment's
+ * `appCallRoutes` and `appCallSocketRoutes`, which dispatch checks that name against. Every writer of a deployment's
  * routing entry (cutover, recovery and rollback) uses it, after storing the person grant key when
  * the entry makes dispatch issue grants, so a rollback also rolls back who may call.
  */
 export async function publishAppCallRouting(
   env: Readonly<{ ROUTING: KVNamespace; JWT_SECRET: string }>,
   project: Pick<Project, 'preview_client_id'>,
-  manifest: Pick<DeployManifest, 'apps' | 'callers' | 'appCallRoutes'> | null,
+  manifest: Pick<
+    DeployManifest,
+    'apps' | 'callers' | 'appCallRoutes' | 'appCallSocketRoutes'
+  > | null,
 ): Promise<AppCallRouting> {
   if (!manifest || !isProduction(project)) {
     return {};
@@ -253,5 +257,8 @@ export async function publishAppCallRouting(
     ...(callsApps ? { callsApps: true } : {}),
     ...(hasCallers ? { appCallers: callers } : {}),
     ...(hasCallers && manifest.appCallRoutes ? { appCallRoutes: manifest.appCallRoutes } : {}),
+    ...(hasCallers && manifest.appCallSocketRoutes
+      ? { appCallSocketRoutes: manifest.appCallSocketRoutes }
+      : {}),
   };
 }

@@ -216,7 +216,18 @@ export const POST = defineHandler(async (c) => {
 
 Without `image`, or with `image: 'default'`, a Sandbox starts from the default. Each listed image takes the same fields as the default: `image`, `imageBuildContext` and `platformImage`. A name starts with a lowercase letter and has up to 32 lowercase letters, digits and hyphens. Every image [needs the helper](#configuration).
 
-Your editor knows the names once `void dev` or `void prepare` has run. A name that comes from a request is checked when your code calls `getSandbox()`, before anything starts:
+Your editor knows the names once `void dev` or `void prepare` has run. A name that comes from a request is a plain string for TypeScript, so cast it:
+
+```ts
+import type { SandboxImageName } from 'void/sandbox';
+
+const { user, language } = await c.req.json<{ user: string; language: string }>();
+const sandbox = await getSandbox(`${language}-${user}`, {
+  image: language as SandboxImageName,
+});
+```
+
+`getSandbox()` checks it against the list before anything starts:
 
 ```txt
 TypeError: Unknown Sandbox image "pyton". This deployment lists default, browser and python. Add it to sandbox.images in void.config.ts.
@@ -226,7 +237,7 @@ A Sandbox keeps the image it started from until it stops. If you ask for another
 
 `void dev` builds every listed image when it starts. `void deploy --platform cloudflare` builds and pushes them all.
 
-On a Void platform, each image needs its own `platformImage`, [pushed to the platform's registry](#configuration). Cloudflare's 50 GB of image storage is for the whole account, so all projects on the platform share it. Void never deletes an image. Keep each one until no deployment you'd roll back to lists it: a rollback stops, and leaves the live app as it is, when one of its images is gone.
+On a Void platform, each image needs its own `platformImage`, [pushed to the platform's registry](#configuration). Cloudflare's 50 GB of image storage is for the whole account, so all projects on the platform share it. Void never deletes an image. Keep each one until no deployment you'd roll back to lists it: a rollback can stop when one of its images is gone, and then leaves the live app as it is. It doesn't always notice, because Cloudflare can go on using a deleted image for a while.
 
 Several images need an upgraded platform and a fresh deployment. `void deploy` stops before the build on an older platform.
 
@@ -311,7 +322,7 @@ export const PUT = defineHandler(async (c) => {
 
 A snapshot holds the files, not memory or running processes. A restored container runs its entrypoint again, so start your servers again after a restore. The `snapshot` option applies whenever that Sandbox's container starts; a container that's already running isn't replaced. If the snapshot can't be restored, for example because it was deleted, expired or needs a larger disk, the operation rejects with `SandboxUnavailableError` instead of starting an empty Sandbox.
 
-To keep a Sandbox's files across idle stops, pass `snapshotOnIdle: true`. This option is experimental. In one test on Cloudflare, saving 3 GB took 14 seconds and 5 GB took up to 20, and both finished before the Sandbox stopped. The Sandbox takes a snapshot just before it stops for inactivity, and its next start restores it. It keeps one such snapshot, replacing it on each idle stop. Crashes and usage limits don't take one. `destroy()` discards it, so the next start begins without it. With a `snapshot` option as well, that snapshot seeds the first start; after that the idle snapshot, which descends from it, takes precedence. A start restores the idle snapshot only while the `snapshot` option is still the one it descends from. Pass a different `snapshot`, or none, and the next start uses that option or the image instead, even if the container was running when you changed it. The idle snapshot is kept until the next idle stop replaces it, so passing the original `snapshot` again before then restores it. The files come back after any deploy, until the Sandbox is destroyed or your app asks for a different [image](#images). If it did, asking for the first image again before the next idle stop brings the files back. Turning `snapshotOnIdle` off keeps the last idle snapshot until `destroy()`, and turning it back on restores it.
+To keep a Sandbox's files across idle stops, pass `snapshotOnIdle: true`. This option is experimental. In one test on Cloudflare, saving 3 GB took 14 seconds and 5 GB took up to 20, and both finished before the Sandbox stopped. The Sandbox takes a snapshot just before it stops for inactivity, and its next start restores it. It keeps one such snapshot, replacing it on each idle stop. Crashes and usage limits don't take one. `destroy()` discards it, so the next start begins without it. With a `snapshot` option as well, that snapshot seeds the first start; after that the idle snapshot, which descends from it, takes precedence. A start restores the idle snapshot only while the `snapshot` option is still the one it descends from. Pass a different `snapshot`, or none, and the next start uses that option or the image instead, even if the container was running when you changed it. The idle snapshot is kept until the next idle stop replaces it, so passing the original `snapshot` again before then restores it. The files come back after a deploy, until the Sandbox is destroyed or your app asks for a different [image](#images). A deploy that renames an image or takes it off the list counts as asking for a different one. Asking for the first image again before the next idle stop brings the files back, so after a rename, put the old name back before then. Turning `snapshotOnIdle` off keeps the last idle snapshot until `destroy()`, and turning it back on restores it.
 
 When the saved files can't be restored, the start fails instead of losing them. For example, 3 GB of files don't fit on the 2 GB disk of a `lite` Sandbox:
 

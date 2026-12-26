@@ -128,6 +128,18 @@ export const GET = defineHandler(async (c) => {
 });
 `,
     'routes/api/private.ts': report,
+    'routes/computers/[computer].ws.ts': `import { defineRoom } from 'void/ws';
+import { getCaller } from 'void';
+import { getUser } from 'void/auth';
+const anything = { '~standard': { version: 1, vendor: 'test', validate: (value) => ({ value }) } };
+export const allowApps = ['dashboard'];
+export default defineRoom({
+  messages: { client: anything, server: anything },
+  async onMessage(ctx) {
+    await ctx.connection.send({ caller: getCaller(), user: ctx.user, getUser: getUser() });
+  },
+});
+`,
     // Redirects the calling app to `?to=`.
     'routes/api/moved.ts': `import { defineHandler } from 'void';
 export const allowApps = ['dashboard'];
@@ -160,6 +172,12 @@ export const GET = defineHandler((c) =>
         offline: { project: 'offline-prod' },
       },
     };`,
+    'routes/connect.ts': `import { defineHandler } from 'void';
+import { callApp } from 'void/apps';
+export const GET = defineHandler(() =>
+  callApp('inbox', '/computers/mac', { headers: { upgrade: 'websocket' } }),
+);
+`,
     // Reports what callApp() got: the callee's status and body, or the AppCallError code.
     'routes/call.ts': `import { defineHandler } from 'void';
 import { callApp } from 'void/apps';
@@ -222,6 +240,25 @@ describe('app calls between two void dev servers', () => {
         // The runtime takes the caller headers before app code runs.
         depth: null,
       },
+    });
+  });
+
+  it('passes a WebSocket on to the callee, as the app alone', async () => {
+    const socket = new WebSocket(`${dashboard.base.replace('http', 'ws')}/connect`);
+    onTestFinished(() => socket.close());
+    const answer = await new Promise((resolve, reject) => {
+      socket.addEventListener('open', () => socket.send('1'));
+      socket.addEventListener('message', ({ data }) => resolve(JSON.parse(String(data))));
+      socket.addEventListener('error', () => reject(new Error(dashboard.output().slice(-2000))));
+    });
+    // Both dev servers have a person signed in, and the connection is for neither.
+    expect(answer).toEqual({ caller: { app: 'dashboard' }, user: null, getUser: null });
+    const person = await fetch(`${dashboard.base}/connect`);
+    expect(person.status).toBe(426);
+    const direct = new WebSocket(`${inbox.base.replace('http', 'ws')}/computers/mac`);
+    await new Promise((resolve, reject) => {
+      direct.addEventListener('error', resolve);
+      direct.addEventListener('open', () => reject(new Error('A person opened the entry point.')));
     });
   });
 

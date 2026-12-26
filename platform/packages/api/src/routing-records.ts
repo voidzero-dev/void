@@ -42,6 +42,8 @@ export type RoutingEntry = Readonly<{
   // List identity encodes the pre-vs-post-asset semantic.
   redirectRules?: ReadonlyArray<RedirectRule>;
   alwaysUseHttps?: boolean;
+  /** Dispatch also serves this route, with its protection, on every `<name>.<slug>.<domain>`. */
+  subdomains?: boolean;
   fallbackRules?: ReadonlyArray<RedirectRule>;
   // Per-pathname allowlist of query params that are part of the ISR variant
   // key on a rewrite. Default (no entry / no allowlist) drops every param,
@@ -62,6 +64,8 @@ export type RoutingEntry = Readonly<{
   appCallers?: Readonly<Record<string, string>>;
   /** The deployment's routes in router order, with the `callers` names each grants (record 0105). */
   appCallRoutes?: AppCallRoutes;
+  /** The deployment's WebSocket routes, when a caller may open one (record 0105). */
+  appCallSocketRoutes?: AppCallRoutes;
 }>;
 
 export type QueueRoutingEntry = Readonly<{
@@ -171,6 +175,7 @@ function isRoutingEntry(value: Record<string, unknown>): value is RoutingEntry {
     zeroTrust,
     appCallers,
     appCallRoutes,
+    appCallSocketRoutes,
   } = value;
   return (
     typeof value.projectId === 'string' &&
@@ -189,7 +194,7 @@ function isRoutingEntry(value: Record<string, unknown>): value is RoutingEntry {
       'staticDeploymentId',
       'assetManifestId',
     ].every((key) => value[key] === undefined || typeof value[key] === 'string') &&
-    ['ssr', 'alwaysUseHttps', 'privatePreview', 'hasCrons', 'callsApps'].every(
+    ['ssr', 'alwaysUseHttps', 'subdomains', 'privatePreview', 'hasCrons', 'callsApps'].every(
       (key) => value[key] === undefined || typeof value[key] === 'boolean',
     ) &&
     (revalidate === undefined || typeof revalidate === 'number' || isNumberMap(revalidate)) &&
@@ -209,8 +214,9 @@ function isRoutingEntry(value: Record<string, unknown>): value is RoutingEntry {
     (appCallers === undefined ||
       (isRecord(appCallers) &&
         Object.values(appCallers).every((app) => typeof app === 'string'))) &&
-    (appCallRoutes === undefined ||
-      (Array.isArray(appCallRoutes) && appCallRoutes.every(isAppCallRoute)))
+    [appCallRoutes, appCallSocketRoutes].every(
+      (routes) => routes === undefined || (Array.isArray(routes) && routes.every(isAppCallRoute)),
+    )
   );
 }
 

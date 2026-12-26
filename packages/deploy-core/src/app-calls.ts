@@ -47,4 +47,6 @@ export type AppCallRoute = {
 export type AppCallGate = {
   callers: Record<string, CallerProject>;
   appCallRoutes: Array<AppCallRoute>;
+  /** The app's WebSocket routes in router order, when an app may open one. */
+  appCallSocketRoutes?: Array<AppCallRoute> | undefined;
 };
