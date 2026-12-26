@@ -10,10 +10,12 @@ const mocks = vi.hoisted(() => ({
   verified: vi.fn(),
   reserveSnapshot: vi.fn(async () => ({ ok: true, reservation: 'r' })),
   deleteSnapshot: vi.fn(async () => ({ ok: true })),
+  authorizeSnapshot: vi.fn(async () => ({ ok: true, image: 'python' })),
 }));
 vi.mock('../../src/sandbox-snapshots.ts', () => ({
   reserveSandboxSnapshot: mocks.reserveSnapshot,
   deleteSandboxSnapshot: mocks.deleteSnapshot,
+  authorizeSandboxSnapshot: mocks.authorizeSnapshot,
   isSandboxSnapshot: () => true,
 }));
 // The real SHA-256 check, with the network download stubbed.
@@ -415,6 +417,21 @@ describe('private SandboxControl authority', () => {
     });
     expect(mocks.reserveSnapshot).not.toHaveBeenCalled();
     expect(mocks.deleteSnapshot).not.toHaveBeenCalled();
+  });
+
+  it('authorizes a snapshot by its project alone, whatever image the controller sends', async () => {
+    const { control } = setup();
+    for (const image of [undefined, 'node', 'changed']) {
+      expect(await control.authorizeSnapshot('snap-1', image)).toEqual({
+        ok: true,
+        image: 'python',
+      });
+      expect(mocks.authorizeSnapshot).toHaveBeenLastCalledWith(
+        expect.anything(),
+        identity,
+        'snap-1',
+      );
+    }
   });
 
   it('allows confirmed stop after project deletion or platform/database shutdown', async () => {

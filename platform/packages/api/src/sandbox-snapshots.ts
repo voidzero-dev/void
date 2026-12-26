@@ -213,12 +213,11 @@ export async function commitSandboxSnapshot(
   return { ok: false, reason: 'snapshots' };
 }
 
-/** Allows restoring this project's ready snapshot of the same image, and renews its expiry. */
+/** Allows restoring this project's ready snapshot, and renews its expiry. */
 export async function authorizeSandboxSnapshot(
   db: Db,
   owner: SandboxSnapshotOwner,
   id: string,
-  image: string,
 ): Promise<SandboxControlResult> {
   const [row] = await db
     .update(sandboxSnapshots)
@@ -228,12 +227,11 @@ export async function authorizeSandboxSnapshot(
         eq(sandboxSnapshots.snapshot_id, id),
         eq(sandboxSnapshots.project_id, owner.projectId),
         eq(sandboxSnapshots.state, 'ready'),
-        eq(sandboxSnapshots.image, image),
         sql`${sandboxSnapshots.expires_at} > now()`,
       ),
     )
-    .returning({ id: sandboxSnapshots.id });
-  return row ? { ok: true } : { ok: false, reason: 'snapshot_unavailable' };
+    .returning({ image: sandboxSnapshots.image });
+  return row ? { ok: true, image: row.image } : { ok: false, reason: 'snapshot_unavailable' };
 }
 
 /** Deletes this project's snapshot. A delete Cloudflare can't finish yet is retried by the sweep. */

@@ -373,15 +373,19 @@ export class SandboxControl extends WorkerEntrypoint<
     );
   }
 
-  /** Whether this project may restore the snapshot into a sandbox of this image. */
-  async authorizeSnapshot(id: string, image: string): Promise<SandboxControlResult> {
+  /**
+   * Whether this project may restore the snapshot, and which image it has: a
+   * snapshot starts whatever a deploy did to that image since. Controllers
+   * still send their default image, which older platforms compare.
+   */
+  async authorizeSnapshot(id: string, _image?: string): Promise<SandboxControlResult> {
     const identity = this.identity();
     // oxlint-disable-next-line quality/no-known-value-widening -- Validate RPC arguments at runtime even when TypeScript callers see strings.
-    if (!identity || !validIdentifier(id) || !validImage(image)) {
+    if (!identity || !validIdentifier(id)) {
       return unavailable;
     }
     const db = createDb(this.env.HYPERDRIVE.connectionString);
-    return authorizeSandboxSnapshot(db, identity, id, image);
+    return authorizeSandboxSnapshot(db, identity, id);
   }
 
   /** Deletes one of this project's snapshots. */
