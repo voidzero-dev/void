@@ -293,7 +293,7 @@ A new custom domain becomes reachable only after its project’s protection is r
 
 ### Caching
 
-Requests carrying an Access token or identity bypass [ISR](/guide/edge/revalidation#cache-bypass) and the [static asset edge cache](/guide/edge/static-assets#non-hashed-assets). Protected pages render on each request, which can increase latency and request usage. Public projects keep their shared caches.
+Requests carrying an Access token or identity bypass [ISR](/guide/edge/revalidation#cache-bypass). Protected pages render on each request, which can increase latency and request usage. Public projects keep their shared caches. Files are the same for everyone who may open the project, so they come from the [edge](/guide/edge/static-assets) after the Access check.
 
 ## Recovery
 
