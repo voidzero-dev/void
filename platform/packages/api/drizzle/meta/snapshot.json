@@ -1,5 +1,5 @@
 {
-  "id": "ce9c5ff7-07d5-4db0-9b7e-7611261ab661",
+  "id": "d23c6ae3-9b37-4100-bf77-00aa46ed91b3",
   "prevId": "f19f2aa1-b5d0-418b-b6dd-dd0fb6b49a13",
   "version": "7",
   "dialect": "postgresql",
@@ -6188,13 +6188,6 @@
           "type": "text",
           "primaryKey": false,
           "notNull": false
-        },
-        "parent_known": {
-          "name": "parent_known",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": true,
-          "default": false
         },
         "state": {
           "name": "state",

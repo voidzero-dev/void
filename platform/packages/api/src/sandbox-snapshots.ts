@@ -1,6 +1,4 @@
-import { DEFAULT_SANDBOX_INSTANCE_TYPE, sandboxSize } from '@void/deploy-core';
-import type { SandboxInstanceType } from '@void/deploy-core';
-import { and, asc, desc, eq, inArray, isNotNull, lt, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNotNull, lt, sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 import type { SandboxSnapshot } from 'void/_sandbox-container';
 import type { Db } from './db/client.ts';
@@ -8,7 +6,7 @@ import type { ApiEnv } from './env.ts';
 import { CF_API_BASE, cfFetch, CloudflareApiError } from './provisioning/cloudflare-api.ts';
 import type { SandboxControllerIdentity } from './provisioning/sandbox-controller.ts';
 import type { SandboxControlResult } from './sandbox-concurrency-counter.ts';
-import { deployments, projects, sandboxSnapshots } from './schema.ts';
+import { projects, sandboxSnapshots } from './schema.ts';
 
 /** Who is asking: the identity a controller's binding props carry. */
 export type SandboxSnapshotOwner = Pick<
@@ -38,8 +36,11 @@ const DENIAL_TTL = sql`interval '1 hour'`;
 const START_GRACE = sql`interval '10 minutes'`;
 /** How long a delete that couldn't finish waits, a little less than the time between two sweeps. */
 const DELETE_RETRY = sql`interval '50 minutes'`;
-/** The most API calls a sweep makes for deletes, and for parents. */
-const SWEEP_BATCH = 25;
+/**
+ * The most deletes an hourly sweep asks for. Cloudflare allows an account's token 1,200 calls in
+ * five minutes, and deploys need theirs at the same time.
+ */
+const SWEEP_BATCH = 200;
 const MB = 1_000_000;
 
 /** Bounds a snapshot a controller reports, whose id comes from Cloudflare. */
@@ -89,7 +90,7 @@ async function lockProjectSnapshots(tx: Pick<Db, 'execute'>, projectId: string):
 
 /** What a snapshot is built on, and the disk it's taken on. */
 export type SandboxSnapshotOrigin = {
-  /** The snapshot its container started from, or null for an image. Unknown for older runs. */
+  /** The snapshot its container started from, or null for an image. Controllers from 1.21 don't say. */
   parent?: string | null | undefined;
   diskMb?: number | undefined;
 };
@@ -203,7 +204,6 @@ export async function reserveSandboxSnapshot(
       user_id: owner.userId,
       image,
       parent_snapshot_id: parent ?? null,
-      parent_known: parent !== undefined,
       disk_mb: diskMb ?? null,
       state: 'pending',
     });
@@ -406,9 +406,9 @@ type DeletableSandboxSnapshot = {
 };
 
 /**
- * Snapshots Cloudflare may be asked to delete now, newest first, so a chain goes
- * from its end. Ones that had to wait before come after those never tried, so
- * they can't keep the others from their turn.
+ * Snapshots Cloudflare may be asked to delete now, the one due longest first. A
+ * delete that couldn't finish is due again later, behind those that wait
+ * already, so none keeps the others from their turn.
  */
 async function deletableSandboxSnapshots(
   db: Db,
@@ -436,10 +436,7 @@ async function deletableSandboxSnapshots(
           only,
         ),
       )
-      .orderBy(
-        sql`${sandboxSnapshots.delete_after} ASC NULLS FIRST`,
-        desc(sandboxSnapshots.created_at),
-      )
+      .orderBy(sql`COALESCE(${sandboxSnapshots.delete_after}, ${sandboxSnapshots.created_at})`)
       .limit(limit)
   );
 }
@@ -497,87 +494,23 @@ export async function deleteProjectSandboxSnapshots(db: Db, projectId: string): 
     .where(eq(sandboxSnapshots.project_id, projectId));
 }
 
-/** The disk a deployment's Sandboxes have unless the code picks a size. Null without one. */
-function liveSandboxDiskMb(manifest: string | null): number | null {
-  const { sandbox } = JSON.parse(manifest ?? '{}') as {
-    sandbox?: { instanceType?: SandboxInstanceType };
-  };
-  return sandbox ? sandboxSize(sandbox.instanceType ?? DEFAULT_SANDBOX_INSTANCE_TYPE).diskMb : null;
-}
-
-/**
- * Learns what the snapshots from before parents were stored are built on, and
- * gives them the disk size of their app's live deployment. Those Cloudflare
- * doesn't know anymore aren't built on anything.
- */
-async function learnSandboxSnapshotParents(db: Db, env: SandboxSnapshotEnv): Promise<void> {
-  const unknown = await db
-    .select({
-      id: sandboxSnapshots.id,
-      // Never null: the condition below leaves out reservations.
-      snapshotId: sql<string>`${sandboxSnapshots.snapshot_id}`,
-      diskMb: sandboxSnapshots.disk_mb,
-      manifest: deployments.manifest,
-    })
-    .from(sandboxSnapshots)
-    .leftJoin(projects, eq(projects.id, sandboxSnapshots.project_id))
-    .leftJoin(deployments, eq(deployments.id, projects.active_deployment_id))
-    .where(
-      and(
-        eq(sandboxSnapshots.parent_known, false),
-        isNotNull(sandboxSnapshots.snapshot_id),
-        // A new snapshot can take a minute to appear.
-        sql`${sandboxSnapshots.created_at} < now() - ${PENDING_TTL}`,
-      ),
-    )
-    // At random, so ones Cloudflare keeps failing on can't take every turn.
-    .orderBy(sql`random()`)
-    .limit(SWEEP_BATCH);
-  for (const { id, snapshotId, diskMb, manifest } of unknown) {
-    let parent: string | null = null;
-    try {
-      const snapshot = await cfFetch<{ parent_snapshot_id: string | null }>(
-        cloudflareSnapshotUrl(env, snapshotId),
-        env.CF_API_TOKEN,
-      );
-      parent = snapshot.parent_snapshot_id;
-    } catch (error) {
-      if (!(error instanceof CloudflareApiError && error.status === 404)) {
-        console.error('Sandbox snapshot parent lookup failed; a later sweep retries it', {
-          snapshotId,
-          error,
-        });
-        continue;
-      }
-    }
-    await db
-      .update(sandboxSnapshots)
-      .set({
-        parent_snapshot_id: parent,
-        parent_known: true,
-        disk_mb: diskMb ?? liveSandboxDiskMb(manifest),
-      })
-      .where(eq(sandboxSnapshots.id, id));
-  }
-}
-
 /**
  * Scheduled: drops reservations that never committed and records of expired
- * snapshots, and retries deletes. A record stays while another snapshot is
- * built on it, whatever its own state and age. Anything this misses expires
- * within 30 days of its last restore.
+ * snapshots, and retries deletes. A record stays while a snapshot that hasn't
+ * expired is built on it, whatever its own state and age. Anything this misses
+ * expires within 30 days of its last restore.
  */
 export async function sweepSandboxSnapshots(db: Db, env: SandboxSnapshotEnv): Promise<void> {
-  await db.delete(sandboxSnapshots).where(
-    sql`(${sandboxSnapshots.state} = 'pending' AND ${sandboxSnapshots.created_at} < now() - ${PENDING_TTL})
-        OR (${sandboxSnapshots.state} = 'ready' AND ${sandboxSnapshots.expires_at} < now() AND NOT ${hasChild})`,
-  );
-  // One that others are built on is kept for them, but no longer counts or restores by itself.
+  await db
+    .delete(sandboxSnapshots)
+    .where(
+      sql`${sandboxSnapshots.state} = 'pending' AND ${sandboxSnapshots.created_at} < now() - ${PENDING_TTL}`,
+    );
+  // An expired one no longer counts or restores by itself, also while others are built on it.
   await db
     .update(sandboxSnapshots)
     .set({ state: 'deleting' })
     .where(and(eq(sandboxSnapshots.state, 'ready'), lt(sandboxSnapshots.expires_at, sql`now()`)));
-  await learnSandboxSnapshotParents(db, env);
   const inUse = sandboxSnapshotsInUse(env);
   for (let tried = 0; tried < SWEEP_BATCH;) {
     // Read again each time: deleting the last one built on a snapshot frees that one.
@@ -590,14 +523,18 @@ export async function sweepSandboxSnapshots(db: Db, env: SandboxSnapshotEnv): Pr
     }
     tried += deletable.length;
   }
-  // Expired records whose delete never finished can go: Cloudflare has removed them.
-  await db
-    .delete(sandboxSnapshots)
-    .where(
-      and(
-        eq(sandboxSnapshots.state, 'deleting'),
-        lt(sandboxSnapshots.expires_at, sql`now()`),
-        sql`NOT ${hasChild}`,
-      ),
-    );
+  // Cloudflare has removed the expired ones, unless a copy that hasn't expired needs them.
+  await db.execute(sql`
+    WITH RECURSIVE needed AS (
+      SELECT parent_snapshot_id AS id FROM sandbox_snapshots
+      WHERE parent_snapshot_id IS NOT NULL
+        AND (state <> 'deleting' OR expires_at IS NULL OR expires_at >= now())
+      UNION
+      SELECT parent.parent_snapshot_id FROM sandbox_snapshots parent
+      JOIN needed ON parent.snapshot_id = needed.id
+      WHERE parent.parent_snapshot_id IS NOT NULL
+    )
+    DELETE FROM sandbox_snapshots
+    WHERE state = 'deleting' AND expires_at < now()
+      AND NOT EXISTS (SELECT 1 FROM needed WHERE needed.id = sandbox_snapshots.snapshot_id)`);
 }

@@ -17,7 +17,7 @@ import {
   reserveSandboxSnapshot,
   sweepSandboxSnapshots,
 } from '../../src/sandbox-snapshots.ts';
-import { deployments, projects, sandboxSnapshots } from '../../src/schema.ts';
+import { sandboxSnapshots } from '../../src/schema.ts';
 import {
   cfError,
   cfSuccess,
@@ -69,26 +69,39 @@ async function owner(slug = 'snap') {
 /** Lets the deletes that wait for their next try go at once, as an hour later. */
 const later = () => env.db.update(sandboxSnapshots).set({ delete_after: null });
 
-/** Answers snapshot deletes with `status`, recording each id, and lookups with `parents`. */
-function snapshotApi(
-  status: (id: string) => number = () => 200,
-  parents: Record<string, string | null> = {},
-  lookupError: (id: string) => number | undefined = () => undefined,
-) {
+/** Records `count` snapshots that the app deleted, taken `minutes` ago. */
+const deleting = (
+  { projectId, deploymentId, userId }: Awaited<ReturnType<typeof owner>>,
+  name: string,
+  count: number,
+  minutes: number,
+) =>
+  env.db.insert(sandboxSnapshots).values(
+    Array.from({ length: count }, (_, index) => ({
+      id: `${name}-${index}`,
+      snapshot_id: `${name}-${index}`,
+      project_id: projectId,
+      deployment_id: deploymentId,
+      user_id: userId,
+      image: IMAGE,
+      size: 1,
+      state: 'deleting' as const,
+      created_at: sql`now() - ${minutes} * interval '1 minute'`,
+      expires_at: sql`now() + interval '30 days'`,
+    })),
+  );
+const hourLater = () =>
+  env.db.update(sandboxSnapshots).set({
+    created_at: sql`${sandboxSnapshots.created_at} - interval '1 hour'`,
+    delete_after: sql`${sandboxSnapshots.delete_after} - interval '1 hour'`,
+  });
+
+/** Answers snapshot deletes with `status`, recording each id. */
+function snapshotApi(status: (id: string) => number = () => 200) {
   const deleted: Array<string> = [];
   vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(input instanceof Request ? input.url : input);
     const match = /\/containers\/snapshots\/([^/]+)$/.exec(url.pathname);
-    const parent = match && init?.method === 'GET' ? parents[decodeURIComponent(match[1])] : null;
-    if (match && init?.method === 'GET') {
-      const failure = lookupError(decodeURIComponent(match[1]));
-      if (failure) {
-        return cfError('lookup failed', failure, 1000);
-      }
-      return parent === undefined
-        ? cfError('SNAPSHOT_NOT_FOUND', 404, 1000)
-        : cfSuccess({ parent_snapshot_id: parent });
-    }
     if (!match || init?.method !== 'DELETE') {
       throw new Error(`Unexpected request ${init?.method} ${url.pathname}`);
     }
@@ -119,16 +132,6 @@ type TakeOptions = {
   replaces?: string;
   max?: number;
 };
-/** Makes a deployment with this manifest the project's live one. */
-async function liveDeployment(projectId: string, manifest: string) {
-  await env.db
-    .insert(deployments)
-    .values({ id: 'dep_1', project_id: projectId, status: 'live', manifest });
-  await env.db
-    .update(projects)
-    .set({ active_deployment_id: 'dep_1' })
-    .where(eq(projects.id, projectId));
-}
 /** Each recorded snapshot's state. */
 const states = async (): Promise<Record<string, string>> =>
   Object.fromEntries(
@@ -577,15 +580,15 @@ describe('Sandbox snapshots built on others', () => {
       alive.delete(id);
       return 200;
     });
-    const ids = await saveChain(identity, 'long', 30, 1);
+    const ids = await saveChain(identity, 'long', 210, 1);
     ids.forEach((id, index) => alive.set(id, ids[index - 1]));
     const newestFirst = [...ids].reverse();
     // Nothing was asked of Cloudflare for the ones that others are built on.
     expect(deleted).toEqual([]);
-    await deleteSandboxSnapshot(env.db, env, identity, 'long-30');
-    expect(deleted).toEqual(['long-30']);
+    await deleteSandboxSnapshot(env.db, env, identity, 'long-210');
+    expect(deleted).toEqual(['long-210']);
     await sweepSandboxSnapshots(env.db, env);
-    expect(deleted).toEqual(newestFirst.slice(0, 26));
+    expect(deleted).toEqual(newestFirst.slice(0, 201));
     await sweepSandboxSnapshots(env.db, env);
     expect(deleted).toEqual(newestFirst);
     expect(await states()).toEqual({});
@@ -593,24 +596,49 @@ describe('Sandbox snapshots built on others', () => {
 
   it("doesn't let copies that can't be deleted yet block the others", async () => {
     const identity = await owner();
-    // 30 that Cloudflare refuses, for a copy the platform doesn't know, newer than the others.
+    // 450 that Cloudflare refuses, for a copy the platform doesn't know, older than the others.
     const deleted = snapshotApi((id) => (id.startsWith('stuck') ? 409 : 200));
-    for (const [name, count] of [
-      ['free', 3],
-      ['stuck', 30],
-    ] as const) {
-      for (let index = 0; index < count; index++) {
-        await take(identity, `${name}-${index}`, 1, { parent: null });
-      }
-    }
-    await env.db.update(sandboxSnapshots).set({ state: 'deleting' });
+    await deleting(identity, 'stuck', 450, 60);
+    await deleting(identity, 'free', 3, 0);
+    // A sweep asks for at most 200.
     await sweepSandboxSnapshots(env.db, env);
-    expect(deleted.filter((id) => id.startsWith('free'))).toEqual([]);
+    expect(deleted).toHaveLength(200);
+    await hourLater();
+    await sweepSandboxSnapshots(env.db, env);
+    expect(deleted).toHaveLength(400);
+    // By now the first ones are due again, but behind these.
+    await hourLater();
     await sweepSandboxSnapshots(env.db, env);
     expect(deleted.filter((id) => id.startsWith('free'))).toHaveLength(3);
-    // A sweep asks for at most 25.
-    expect(deleted).toHaveLength(33);
-    expect(Object.keys(await states())).toHaveLength(30);
+    expect(Object.keys(await states())).toHaveLength(450);
+  });
+
+  it("doesn't let new deletes keep the oldest from their turn", async () => {
+    const identity = await owner();
+    const deleted = snapshotApi();
+    await deleting(identity, 'oldest', 20, 60);
+    // One that Cloudflare refused an hour ago is as old as they are.
+    await env.db
+      .update(sandboxSnapshots)
+      .set({ delete_after: sql`now() - interval '30 minutes'` })
+      .where(eq(sandboxSnapshots.snapshot_id, 'oldest-19'));
+    await deleting(identity, 'new', 250, 0);
+    await sweepSandboxSnapshots(env.db, env);
+    expect(deleted.filter((id) => id.startsWith('oldest'))).toHaveLength(20);
+  });
+
+  it('drops the records of an expired chain in one sweep', async () => {
+    const identity = await owner();
+    const deleted = snapshotApi();
+    await saveChain(identity, 'expired', 5);
+    await saveChain(identity, 'live', 3);
+    await env.db
+      .update(sandboxSnapshots)
+      .set({ expires_at: sql`now() - interval '1 minute'` })
+      .where(sql`${sandboxSnapshots.snapshot_id} <> 'live-3'`);
+    await sweepSandboxSnapshots(env.db, env);
+    expect(Object.keys(await states()).sort()).toEqual(['live-1', 'live-2', 'live-3']);
+    expect(deleted).toEqual([]);
   });
 
   it('keeps a snapshot at Cloudflare while a sandbox starts or runs from it', async () => {
@@ -644,52 +672,5 @@ describe('Sandbox snapshots built on others', () => {
     await reserveSandboxSnapshot(env.db, identity, IMAGE, 0, undefined, origin);
     await deleteSandboxSnapshot(env.db, env, identity, 'template');
     expect(deleted).toEqual([]);
-  });
-
-  it('asks Cloudflare what older snapshots are built on, a few in each sweep', async () => {
-    const identity = await owner();
-    const ids = Array.from({ length: 30 }, (_, index) => `old-${index}`);
-    const parents: Record<string, string | null> = {};
-    for (const [index, id] of ids.entries()) {
-      await take(identity, id, 1);
-      parents[id] = ids[index - 1] ?? null;
-    }
-    // One that Cloudflare doesn't know anymore.
-    delete parents['old-29'];
-    // Their app runs on 4 GB disks.
-    const manifest = JSON.stringify({ sandbox: { instanceType: 'basic' } });
-    await liveDeployment(identity.projectId, manifest);
-    await env.db
-      .update(sandboxSnapshots)
-      .set({ created_at: sql`${sandboxSnapshots.created_at} - interval '2 hours'` });
-    snapshotApi(undefined, parents);
-    const known = async () =>
-      (await env.db.select().from(sandboxSnapshots)).filter((row) => row.parent_known);
-    await sweepSandboxSnapshots(env.db, env);
-    expect(await known()).toHaveLength(25);
-    await sweepSandboxSnapshots(env.db, env);
-    const learned = await known();
-    expect(learned).toHaveLength(30);
-    expect(
-      Object.fromEntries(learned.map((row) => [row.snapshot_id, row.parent_snapshot_id])),
-    ).toEqual({ ...parents, 'old-29': null });
-    expect(new Set(learned.map((row) => row.disk_mb))).toEqual(new Set([4000]));
-  });
-
-  it('learns the others when Cloudflare keeps failing on one', async () => {
-    const identity = await owner();
-    vi.spyOn(console, 'error').mockImplementation(() => {});
-    await take(identity, 'fails', 1);
-    await take(identity, 'works', 1);
-    await env.db
-      .update(sandboxSnapshots)
-      .set({ created_at: sql`${sandboxSnapshots.created_at} - interval '2 hours'` });
-    snapshotApi(undefined, { works: null }, (id) => (id === 'fails' ? 500 : undefined));
-    await sweepSandboxSnapshots(env.db, env);
-    const rows = await env.db.select().from(sandboxSnapshots);
-    expect(Object.fromEntries(rows.map((row) => [row.snapshot_id, row.parent_known]))).toEqual({
-      fails: false,
-      works: true,
-    });
   });
 });

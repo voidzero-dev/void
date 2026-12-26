@@ -1468,18 +1468,13 @@ export const sandboxSnapshots = pgTable(
     image: text('image').notNull(),
     name: text('name'),
     size: bigint('size', { mode: 'number' }),
-    /**
-     * The disk it was taken on. Its files can't be larger. A row from before this was stored gets
-     * the size its app had by then.
-     */
+    /** The disk it was taken on. Its files can't be larger. Null for a row from before this. */
     disk_mb: integer('disk_mb'),
     /**
      * Cloudflare's id of the snapshot this one is built on: it stores only what changed since.
-     * Null without one, or while `parent_known` is false.
+     * Null without one, and for a row whose controller didn't say.
      */
     parent_snapshot_id: text('parent_snapshot_id'),
-    /** False for a row from before parents were stored, until the sweep has asked Cloudflare. */
-    parent_known: boolean('parent_known').notNull().default(false),
     state: text('state').notNull().$type<'pending' | 'ready' | 'deleting'>(),
     /**
      * A newer one was recorded in its place, so it doesn't count. It can still be restored until its
