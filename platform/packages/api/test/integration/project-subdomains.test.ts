@@ -335,7 +335,8 @@ describe('the names of a public project with routing.subdomains', () => {
     const fixture = await platform();
 
     expect(await fixture.record(() => fixture.deploy(false))).toEqual(['route: plain']);
-    expect(await fixture.record(() => fixture.deploy(false))).toEqual(['route: plain']);
+    // The same app again needs no route switch either.
+    expect(await fixture.record(() => fixture.deploy(false))).toEqual([]);
     expect(fixture.zoneReads).toEqual([]);
     const route = JSON.parse((await env.ROUTING.get('previews'))!) as object;
     expect(Object.keys(route)).not.toContain('subdomains');
