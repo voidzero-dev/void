@@ -369,16 +369,19 @@ export default { async fetch(request, env) {
     expect(await call('/idle-run/wiped')).toEqual({ starts: [null, null], running: true });
   });
 
-  it('keeps the last saved files when the sandbox stops while it saves the next', async () => {
+  it('finishes a save when the sandbox stops, and starts from the new files', async () => {
     await call('/idle-run/cut-off');
     await call('/idle/cut-off');
     const { snapshots } = (await call('/platform')) as { snapshots: Array<string> };
     const saved = snapshots.at(-1)!;
     await call('/idle-run/cut-off');
     expect(await call('/stop-during-idle/cut-off')).toBeNull();
-    expect(((await call('/platform')) as { snapshots: Array<string> }).snapshots).toContain(saved);
+    const after = (await call('/platform')) as { snapshots: Array<string>; taken: number };
+    const next = 'snap-' + after.taken;
+    expect(after.snapshots).toContain(next);
+    expect(after.snapshots).not.toContain(saved);
     expect(await call('/idle-run/cut-off')).toEqual({
-      starts: [null, saved, saved],
+      starts: [null, saved, next],
       running: true,
     });
   });

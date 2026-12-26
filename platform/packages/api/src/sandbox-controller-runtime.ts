@@ -12,6 +12,7 @@ import {
   validateSandboxOptions,
 } from 'void/_sandbox-container';
 import type {
+  SandboxIdleSave,
   SandboxOptions,
   SandboxInstanceType,
   SandboxRun,
@@ -291,12 +292,12 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
   }
   protected override async takeSnapshot(
     options: SandboxSnapshotOptions,
-    replaces?: string,
+    save?: SandboxIdleSave,
   ): Promise<SandboxSnapshot> {
     const { run } = this;
     const control = this.env.__VOID_SANDBOX_CONTROL;
     const reserved = await bounded(
-      control.reserveSnapshot({ image: this.#snapshotImage, replaces }),
+      control.reserveSnapshot({ image: this.#snapshotImage, replaces: save?.replaces }),
     );
     if (!reserved.ok) {
       throw denied(reserved.reason);
@@ -310,16 +311,18 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
       await bounded(control.commitSnapshot({ reservation, snapshot: null })).catch(() => {});
       throw error;
     }
+    if (save) {
+      await this.recording(save, snapshot.id);
+    }
     // A commit can time out after the platform recorded it. A repeated commit
     // returns the first one's outcome, so retry once rather than lose a
     // snapshot that exists and counts toward the project's limits.
-    // A run that's over keeps its last saved copy: this one is discarded.
     const commit = () =>
       bounded(
         control.commitSnapshot({
           reservation,
           snapshot,
-          replaces: run.over ? undefined : replaces,
+          replaces: save?.dropped ? undefined : save?.replaces,
         }),
       );
     const committed = await commit().catch(commit);
