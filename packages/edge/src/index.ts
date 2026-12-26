@@ -81,6 +81,8 @@ export {
 } from './pattern.ts';
 export {
   applyRoutingRules,
+  resolveRewrite,
+  sendsNamedFile,
   mergeQueryIntoLocation,
   type RedirectRule,
   type RoutingRuleResult,

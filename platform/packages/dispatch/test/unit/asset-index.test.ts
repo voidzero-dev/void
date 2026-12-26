@@ -241,10 +241,9 @@ describe('static deployment with a sharded index', () => {
     const { env, kvReads } = createAssetStoreEnv(store, staticRouting(id));
 
     expect(await (await get(env, '/assets/app-1a2b.js')).text()).toBe(SITE['/assets/app-1a2b.js']);
-    expect(kvReads.map((read) => read.key)).toEqual([
-      `manifest:${id}`,
-      assetIndexShardKey(id, assetIndexShardOf('/assets/app-1a2b.js', 3)),
-    ]);
+    const keys = kvReads.map((read) => read.key);
+    expect(keys[0]).toBe(`manifest:${id}`);
+    expect(keys).toContain(assetIndexShardKey(id, assetIndexShardOf('/assets/app-1a2b.js', 3)));
     expect(kvReads[1].cacheTtl).toBe(86_400);
 
     kvReads.length = 0;
@@ -541,17 +540,16 @@ describe('hashed assets of another recent deployment', () => {
   );
 
   it.each(FALLBACKS)(
-    'reads one shard and no history for an asset the deployment has, with %s',
+    'reads only its own list, and no history, for an asset the deployment has, with %s',
     async (_fallback, page, _status, routing) => {
       const { env, kvReads, r2Reads, routedId, shardKey } = twoDeployments(page, routing);
 
       const response = await get(env, NEW_ASSET, { Cookie: 'session=1' });
 
       expect(await response.text()).toBe(`// ${NEW_ASSET}`);
-      expect(kvReads.map((read) => read.key)).toEqual([
-        `manifest:${routedId}`,
-        shardKey(NEW_ASSET),
-      ]);
+      const keys = kvReads.map((read) => read.key);
+      expect(keys).toContain(shardKey(NEW_ASSET));
+      expect(keys.filter((key) => !key.startsWith(`manifest:${routedId}`))).toEqual([]);
       expect(r2Reads).toHaveLength(1);
     },
   );

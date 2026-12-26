@@ -57,6 +57,7 @@ export const GET = defineHandler((c) => c.text('route ' + c.req.param('name')));
 export type FileRoutingCase = {
   path: string;
   init?: { method?: string; headers?: Record<string, string> };
+  /** `0` for any, where only the body matters. */
   status: number;
   /** What the answer contains, which says who gave it. */
   body?: string;
@@ -694,6 +695,95 @@ export default defineMiddleware(async (c, next) => {
   ],
 };
 
+const signIn = { status: 401, body: 'sign in' };
+
+/** Rewrites to files, with and without middleware at the file's own URL. */
+export const rewritten: FileRoutingTable = {
+  app: {
+    files: {
+      'middleware/01.guard.ts': `import { defineMiddleware } from 'void';
+export const paths = ['/guard/**', '/plans', '/manual/'];
+export default defineMiddleware(async (c, next) => {
+  if (!c.req.header('X-Signed-In')) return c.text('sign in', 401);
+  await next();
+});
+`,
+      'pages/index.tsx': page('home'),
+      ...Object.fromEntries(
+        ['', 'guard/'].flatMap((folder) =>
+          ['a b.txt', 'ü.txt', 'fresh.txt', 'page.html', 'docs/index.html'].map((name) => [
+            `public/${folder}${name}`,
+            `file ${folder}${name}`,
+          ]),
+        ),
+      ),
+      'public/plans.html': 'file plans',
+      'public/manual/index.html': 'file manual',
+    },
+    routing: {
+      headers: {
+        '/fresh.txt': ['Cache-Control: no-store'],
+        '/guard/fresh.txt': ['Cache-Control: no-store'],
+      },
+      rewrites: {
+        '/to/*': '/:splat',
+        '/space': '/a b.txt',
+        '/accent': '/ü.txt',
+        '/html': '/page.html',
+        '/folder': '/docs/index.html',
+        '/up': '/guard/../page.html',
+        '/fresh': '/fresh.txt',
+        '/guard-space': '/guard/a b.txt',
+        '/guard-accent': '/guard/ü.txt',
+        '/guard-html': '/guard/page.html',
+        '/guard-folder': '/guard/docs/index.html',
+        '/guard-up': '/docs/../guard/page.html',
+        '/guard-fresh': '/guard/fresh.txt',
+        // Middleware covers the page's URL, and the rule names its file.
+        '/named-plans': '/plans.html',
+      },
+    },
+  },
+  cases: [
+    // A rule that names the file.
+    { path: '/space', status: 200, body: 'file a b.txt' },
+    { path: '/accent', status: 200, body: 'file ü.txt' },
+    { path: '/html', status: 200, body: 'file page.html' },
+    { path: '/folder', status: 200, body: 'file docs/index.html' },
+    { path: '/up', status: 200, body: 'file page.html' },
+    { path: '/fresh', status: 200, body: 'file fresh.txt', cache: 'no-store' },
+    { path: '/named-plans', status: 200, body: 'file plans' },
+    ...[
+      ['/guard-space', 'a b.txt'],
+      ['/guard-accent', 'ü.txt'],
+      ['/guard-html', 'page.html'],
+      ['/guard-folder', 'docs/index.html'],
+      ['/guard-up', 'page.html'],
+      ['/guard-fresh', 'fresh.txt'],
+    ].flatMap(([path, name]) => [
+      { path, ...signIn },
+      { path, init: signedIn, status: 200, body: `file guard/${name}` },
+    ]),
+    { path: '/guard-fresh', init: signedIn, status: 200, cache: 'no-store' },
+    // A visitor who picks the name.
+    { path: '/to/a%20b.txt', status: 200, body: 'file a b.txt' },
+    { path: '/to/%C3%BC.txt', status: 200, body: 'file ü.txt' },
+    { path: '/to/fresh.txt', status: 200, cache: 'no-store' },
+    { path: '/to/page.html', status: 307, location: '/page' },
+    { path: '/to/docs/index.html', status: 307, location: '/docs/' },
+    { path: '/to/plans.html', status: 307, location: '/plans' },
+    { path: '/to/manual/index.html', status: 307, location: '/manual/' },
+    { path: '/to/plans', ...signIn },
+    { path: '/to/manual/', ...signIn },
+    ...['a%20b.txt', '%C3%BC.txt', 'page.html', 'page', 'docs/index.html', 'fresh.txt'].map(
+      (name) => ({ path: `/to/guard/${name}`, ...signIn }),
+    ),
+    ...['/to/docs/..%2Fguard%2Fpage.html', '/to//guard/page.html', '/to/%67uard/page.html'].map(
+      (path) => ({ path, lacks: 'file', status: 0 }),
+    ),
+  ],
+};
+
 /** Files at the URLs of WebSocket routes. Only Cloudflare and a platform have those. */
 export const sockets: FileRoutingTable = {
   app: {
@@ -796,7 +886,9 @@ export function checkFileRouting(
         headers: { Origin: origin, ...init?.headers },
       });
       const body = await response.text();
-      expect(response.status, body).toBe(expected.status);
+      if (expected.status > 0) {
+        expect(response.status, body).toBe(expected.status);
+      }
       if (expected.body !== undefined) {
         expect(body).toContain(expected.body);
       }

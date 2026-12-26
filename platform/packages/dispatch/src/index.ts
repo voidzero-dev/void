@@ -11,6 +11,7 @@ import {
   PAGES_BUILD_HEADER,
   PAGES_PROTOCOL_VERSION,
   redirectToHttps,
+  sendsNamedFile,
   STORED_PAGE_PATH,
   VoidHeader,
 } from '@void/edge';
@@ -361,10 +362,13 @@ async function applyWorkerFallbackRules(opts: {
     opts.originalUrlVariant ??
     buildVariantOriginalUrl(opts.originalRequestUrl, opts.pathname, opts.routing.queryAllowlist);
   const fallbackUrl = new URL(opts.url.toString());
-  fallbackUrl.pathname = fallback.destination;
-  const fallbackRequest = rebuildRequest(opts.dispatchReq, fallbackUrl.toString(), (headers) =>
-    headers.set('X-Void-Original-URL', fallbackHeader),
-  );
+  fallbackUrl.pathname = fallback.pathname;
+  const fallbackRequest = rebuildRequest(opts.dispatchReq, fallbackUrl.toString(), (headers) => {
+    headers.set('X-Void-Original-URL', fallbackHeader);
+    if (sendsNamedFile(fallback)) {
+      headers.set(VoidHeader.NamedFile.name, '1');
+    }
+  });
 
   return {
     response:
@@ -374,7 +378,7 @@ async function applyWorkerFallbackRules(opts: {
             dispatchDeadline(opts.deadline.timeoutMs, 'dispatch', opts.deadline.startedAt),
             (signal) => opts.worker.fetch(fallbackRequest, { signal }),
           ),
-    pathname: fallback.destination,
+    pathname: fallback.pathname,
     originalUrlVariant,
     applied: true,
   };
@@ -414,7 +418,7 @@ function resolveCachedWfpFallbackPathname(
   requestHost: string,
 ): string | undefined {
   const fallback = applyRoutingRules(pathname, routing.fallbackRules, requestHost);
-  return fallback?.type === 'rewrite' ? fallback.destination : undefined;
+  return fallback?.type === 'rewrite' ? fallback.pathname : undefined;
 }
 
 // CF's error text for WC-4511 asset dedupe poisoning. Not guaranteed
@@ -456,9 +460,8 @@ const MISSING_FILE_HEADERS = [
 ];
 
 /**
- * Whether an answer says that nothing has this path. A Void app says so itself, also when it sends its
- * shell. For another app, and one that an older Void built, it's a 404 for a build file, for which the
- * app chose no policy of its own. Takes the app's own response: a header rule isn't its choice.
+ * Whether an answer says that nothing has this path, so that no header rule may make it last. Takes
+ * the app's own response: a rule isn't its choice.
  */
 function isMissingPath(
   { headers, status }: Response,
@@ -466,16 +469,23 @@ function isMissingPath(
   isInBuild: boolean,
 ): boolean {
   const policy = headers.get('Cache-Control');
-  // Cloudflare's own 404 page has the default policy.
-  const hasDefaultPolicy =
-    (policy === null || policy === PUBLIC_FILE_CACHE_CONTROL) &&
-    !OTHER_CACHE_POLICY_HEADERS.some((name) => headers.has(name));
+  const isMarked =
+    headers.get('X-Void-No-Match') === '1' || headers.get('X-Void-Asset-Miss') === '1';
+  if (status !== 404) {
+    // A Void app sends its shell for a missing path. Another app's answer that was passed on can have
+    // the mark too, and keeps the policy it came with.
+    return isMarked && policy === 'no-store';
+  }
+  if (isMarked || policy === 'no-store') {
+    return true;
+  }
+  // A framework, and an app that an older Void built, says nothing. Then it's a missing file of the
+  // build, unless the app chose a policy. Cloudflare's own 404 page has the default one.
   return (
-    headers.get('X-Void-No-Match') === '1' ||
-    (status === 404 &&
-      (policy === 'no-store' ||
-        headers.get('X-Void-Asset-Miss') === '1' ||
-        (isInBuild && !isAppFirst && hasDefaultPolicy)))
+    isInBuild &&
+    !isAppFirst &&
+    (policy === null || policy === PUBLIC_FILE_CACHE_CONTROL) &&
+    !OTHER_CACHE_POLICY_HEADERS.some((name) => headers.has(name))
   );
 }
 
@@ -967,7 +977,7 @@ const dispatcher = {
     //     user code expects to see the actual URL the client sent.
     let originalUrlVariant: string | undefined;
     let originalUrlHeader: string | undefined;
-    let isNamedByRule = false;
+    let isNamedFile = false;
     if (routing.redirectRules?.length) {
       const result = applyRoutingRules(pathname, routing.redirectRules, url.hostname);
       if (result?.type === 'redirect') {
@@ -983,10 +993,9 @@ const dispatcher = {
         // gates and does not re-validate here.
         originalUrlHeader = request.url;
         originalUrlVariant = buildVariantOriginalUrl(request.url, pathname, routing.queryAllowlist);
-        // The list of paths that the app sees first has them as a URL does.
-        url.pathname = result.destination;
-        pathname = url.pathname;
-        isNamedByRule = result.isNamed;
+        pathname = result.pathname;
+        url.pathname = pathname;
+        isNamedFile = sendsNamedFile(result);
       }
     }
 
@@ -994,9 +1003,12 @@ const dispatcher = {
     // URL + original-URL header).
     let workerRequest = request;
     if (originalUrlHeader) {
-      workerRequest = rebuildRequest(request, url.toString(), (headers) =>
-        headers.set('X-Void-Original-URL', originalUrlHeader),
-      );
+      workerRequest = rebuildRequest(request, url.toString(), (headers) => {
+        headers.set('X-Void-Original-URL', originalUrlHeader);
+        if (isNamedFile) {
+          headers.set(VoidHeader.NamedFile.name, '1');
+        }
+      });
     }
 
     // The app's middleware runs before a stored page, and the app says which headers of an answer are
@@ -1025,7 +1037,7 @@ const dispatcher = {
       routing,
       pathname,
       isRewritten: originalUrlHeader !== undefined,
-      isNamedByRule,
+      isNamedFile,
       usesSharedCache,
       timeoutMs,
       budget,
@@ -1035,15 +1047,12 @@ const dispatcher = {
         if (!routing.workerName || workerRunsBeforeAssets(routing, path)) {
           return null;
         }
-        const response = await within(
-          dispatchDeadline(budget.remaining(), 'static-asset'),
-          (signal) =>
-            getWorker(env, routing).fetch(
-              new Request(new URL(path, url), range ? { headers: { Range: range } } : {}),
-              { signal },
-            ),
+        return within(dispatchDeadline(budget.remaining(), 'static-asset'), (signal) =>
+          getWorker(env, routing).fetch(
+            new Request(new URL(path, url), range ? { headers: { Range: range } } : {}),
+            { signal },
+          ),
         );
-        return isLikelyCfAssetStub(response) ? null : response;
       },
     };
     // Whether a deployed file is at this path, which metering needs of a path that the app answers.

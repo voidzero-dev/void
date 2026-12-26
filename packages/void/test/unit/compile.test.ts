@@ -362,6 +362,26 @@ it('lets a managed platform apply fallback rules to misses, not to c.notFound()'
   expect(await noMatch('/api/missing')).toBeNull();
 });
 
+it('drops the marks of another app from an answer that it passes on, and marks HEAD like GET', async () => {
+  const app = new Hono();
+  const routing = createRoutingRuntime(app, { managedDispatch: true });
+  app.use(routing.contextMiddleware);
+  const marks = { 'X-Void-No-Match': '1', 'X-Void-Asset-Miss': '1' };
+  app.get('/passed/:status', (c) =>
+    c.body('from another app', Number(c.req.param('status')) as 200, marks),
+  );
+  app.notFound(routing.trackNotFound());
+  const marksOf = async (path: string, method = 'GET') => {
+    const { headers } = await app.fetch(new Request(`https://app.test${path}`, { method }));
+    return Object.keys(marks).filter((name) => headers.has(name));
+  };
+  expect(await marksOf('/passed/200')).toEqual([]);
+  expect(await marksOf('/passed/404')).toEqual([]);
+  for (const method of ['GET', 'HEAD']) {
+    expect(await marksOf('/assets/old-1234.js', method), method).toEqual(Object.keys(marks));
+  }
+});
+
 it('applies no fallback rule to a c.notFound() in Pages and SSR apps', async () => {
   const fallbackRules = [{ source: '/*', destination: '/home', status: 200 }];
   const env = { ASSETS: { fetch: async () => new Response(null, { status: 404 }) } };

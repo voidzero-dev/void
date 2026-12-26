@@ -409,6 +409,143 @@ describe('a deployment that stores what its files are sent with', () => {
     }
   });
 
+  it('waits once for a list that cannot be read, and not for each page', async () => {
+    const { env, get } = createApp();
+    const read = env.ROUTING.get.bind(env.ROUTING) as (key: string) => Promise<string | null>;
+    const readList = vi.fn(() => new Promise<null>(() => {}));
+    env.ROUTING.get = (async (key: string) =>
+      key.startsWith('manifest:') ? readList() : read(key)) as unknown as typeof env.ROUTING.get;
+    vi.useFakeTimers();
+    try {
+      const first = get('/pricing');
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(await (await first).text()).toBe('app');
+      const reads = readList.mock.calls.length;
+      expect(await (await get('/pricing')).text()).toBe('app');
+      expect(readList).toHaveBeenCalledTimes(reads);
+      // And reads it again a few seconds later.
+      vi.setSystemTime(Date.now() + 5000);
+      const later = get('/pricing');
+      await vi.advanceTimersByTimeAsync(2000);
+      await later;
+      expect(readList.mock.calls.length).toBeGreaterThan(reads);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reads the parts of the list that a page needs at once', async () => {
+    const { env, get } = createApp();
+    const read = env.ROUTING.get.bind(env.ROUTING) as (key: string) => Promise<string | null>;
+    let rounds = 0;
+    let isReading = false;
+    env.ROUTING.get = (async (key: string) => {
+      if (key.startsWith('manifest:') && !isReading) {
+        isReading = true;
+        rounds++;
+        setTimeout(() => {
+          isReading = false;
+        }, 5);
+        await new Promise((resolve) => {
+          setTimeout(resolve, 5);
+        });
+      } else if (key.startsWith('manifest:')) {
+        await new Promise((resolve) => {
+          setTimeout(resolve, 5);
+        });
+      }
+      return read(key);
+    }) as unknown as typeof env.ROUTING.get;
+    expect(await (await get('/pricing')).text()).toBe('app');
+    // The size of the list, and then every part.
+    expect(rounds).toBe(2);
+  });
+
+  it('sends a small text file from the asset layer when storage fails', async () => {
+    const { env, get } = createApp(
+      {},
+      () =>
+        new Response('robots', {
+          headers: { 'Content-Type': 'text/plain', 'Content-Length': '6' },
+        }),
+    );
+    env.STATIC_ASSETS_R2.get = async () => {
+      throw new Error('R2 unavailable');
+    };
+    const response = await get('/robots.txt');
+    expect([response.status, await response.text()]).toEqual([200, 'robots']);
+  });
+
+  it("keeps the policy of another app's answer that this one passes on", async () => {
+    const { get } = createApp(
+      {},
+      () =>
+        new Response('passed on', {
+          headers: { 'X-Void-No-Match': '1', 'Cache-Control': 'public, max-age=30' },
+        }),
+    );
+    expect((await get('/pricing')).headers.get('Cache-Control')).toBe('public, max-age=30');
+  });
+
+  describe('on a static site', () => {
+    const site = (
+      fallbackRules: Array<{ source: string; destination: string; status: number }>,
+    ) => {
+      const { store, env, get } = createApp({ fallbackRules });
+      const id = deploy(
+        store,
+        {
+          ...SITE,
+          '/a b.txt': 'space',
+          '/ü.txt': 'accent',
+          '/docs/index.html': 'docs',
+          '/fresh.txt': 'fresh',
+          '/.vite/manifest.json': '{}',
+        },
+        [{ pattern: '/fresh.txt', headers: [['Cache-Control', 'no-store']] }],
+      );
+      const read = env.ROUTING.get.bind(env.ROUTING) as (key: string) => Promise<string | null>;
+      env.ROUTING.get = (async (key: string) => {
+        const value = await read(key);
+        return key.startsWith('manifest:') || key.includes('analytics') || key.startsWith('__void')
+          ? value
+          : JSON.stringify({
+              projectId: PROJECT,
+              type: 'static',
+              staticDeploymentId: id,
+              version: id,
+              hashedAssetsPrefix: 'assets',
+              assetConfig: { not_found_handling: '404-page' },
+              fallbackRules,
+            });
+      }) as unknown as typeof env.ROUTING.get;
+      return get;
+    };
+
+    it.each([
+      ['/a b.txt', 'space'],
+      ['/ü.txt', 'accent'],
+      ['/about.html', SITE['/about.html']],
+      ['/docs/index.html', 'docs'],
+      ['/assets/../ü.txt', 'accent'],
+    ])('sends %s for a fallback rule that names it', async (destination, body) => {
+      const response = await site([{ source: '/gone', destination, status: 200 }])('/gone');
+      expect([response.status, await response.text()]).toEqual([200, body]);
+    });
+
+    it('leads a visitor who picks an HTML file to its own URL', async () => {
+      const get = site([{ source: '/old/*', destination: '/:splat', status: 200 }]);
+      expect((await get('/old/about.html')).headers.get('Location')).toBe('/about');
+      expect((await get('/old/docs/index.html')).headers.get('Location')).toBe('/docs/');
+      expect((await get('/old/a%20b.txt')).status).toBe(200);
+      expect((await get('/old/fresh.txt')).headers.get('Cache-Control')).toBe('no-store');
+    });
+
+    it("keeps the build's own manifest to itself", async () => {
+      expect((await site([])('/.vite/manifest.json')).status).toBe(404);
+    });
+  });
+
   it("never takes Cloudflare's stub for a file, also without its length", async () => {
     const stub = 'Assets have not yet been deployed to this script.\n';
     const { get } = createApp(

@@ -31,7 +31,7 @@ describe('applyRoutingRules', () => {
   it('returns rewrite for status 200 rules', () => {
     const rules = [{ source: '/docs', destination: '/en/docs', status: 200 }];
     const result = applyRoutingRules('/docs', rules);
-    expect(result).toEqual({ type: 'rewrite', destination: '/en/docs', isNamed: true });
+    expect(result).toMatchObject({ type: 'rewrite', destination: '/en/docs', isNamed: true });
   });
 
   it('matches legacy * wildcard with :splat substitution', () => {
@@ -70,7 +70,11 @@ describe('applyRoutingRules', () => {
   it('supports catch-all :name* captures', () => {
     const rules = [{ source: '/files/:path*', destination: '/storage/:path', status: 200 }];
     const result = applyRoutingRules('/files/a/b/c.txt', rules);
-    expect(result).toEqual({ type: 'rewrite', destination: '/storage/a/b/c.txt', isNamed: false });
+    expect(result).toMatchObject({
+      type: 'rewrite',
+      destination: '/storage/a/b/c.txt',
+      isNamed: false,
+    });
   });
 
   // First-match-wins matches Netlify `_redirects` and Vercel `vercel.json`
@@ -92,7 +96,7 @@ describe('applyRoutingRules', () => {
       { source: '/page', destination: '/other', status: 301 },
     ];
     const result = applyRoutingRules('/page', rules);
-    expect(result).toEqual({ type: 'rewrite', destination: '/en/page', isNamed: true });
+    expect(result).toMatchObject({ type: 'rewrite', destination: '/en/page', isNamed: true });
   });
 
   it('first match wins on overlapping wildcards', () => {
@@ -172,7 +176,7 @@ describe('applyRoutingRules', () => {
 
   it('matches percent-encoded path segments literally', () => {
     const rules = [{ source: '/caf%C3%A9/*', destination: '/fr/caf%C3%A9/:splat', status: 200 }];
-    expect(applyRoutingRules('/caf%C3%A9/menu', rules)).toEqual({
+    expect(applyRoutingRules('/caf%C3%A9/menu', rules)).toMatchObject({
       type: 'rewrite',
       destination: '/fr/caf%C3%A9/menu',
       isNamed: false,

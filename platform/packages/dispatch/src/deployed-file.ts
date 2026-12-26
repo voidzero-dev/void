@@ -15,6 +15,7 @@ import {
   PUBLIC_FILE_CACHE_CONTROL,
   replaceCachePolicy,
   requestsPage,
+  sendsNamedFile,
 } from '@void/edge';
 import {
   readRecentAssetDeployments,
@@ -40,6 +41,10 @@ const BUILD_MANIFEST_LIMIT = 25 * 1024 * 1024;
 const EDGE_CACHE_TIMEOUT_MS = 500;
 /** An app knows its own files, so it doesn't wait longer for the platform's list of them. */
 const APP_INDEX_TIMEOUT_MS = 2000;
+/** How long an app answers without the list after a read of it failed, so that not every page waits. */
+const APP_INDEX_RETRY_MS = 5000;
+/** One old version whose list hangs must not hide a file that the next one has. */
+const RECENT_INDEX_TIMEOUT_MS = 2000;
 const BUILD_MANIFEST = '/.vite/manifest.json';
 /** Headers about the bytes, which no rule of an app can know. */
 const BYTE_HEADERS = [
@@ -70,11 +75,8 @@ export type DeployedFileRequest = Readonly<{
   /** After redirects and rewrites. */
   pathname: string;
   isRewritten: boolean;
-  /**
-   * Whether a rule spells out the path. A path that a visitor picked in part keeps the redirect to the
-   * file's own URL, so that middleware there decides.
-   */
-  isNamedByRule: boolean;
+  /** Whether a rule sends the HTML file at this path under its own name. */
+  isNamedFile: boolean;
   /** Not on a name below the project's own, which anyone can make up. */
   usesSharedCache: boolean;
   timeoutMs: number;
@@ -108,6 +110,9 @@ const routedDeploymentId = (routing: RoutingEntry): string | undefined =>
 const hasApp = (routing: RoutingEntry): boolean => routing.staticDeploymentId === undefined;
 
 const readsFile = ({ method }: Request): boolean => method === 'GET' || method === 'HEAD';
+
+/** Whether a path is in `.vite/`, where the build keeps its manifest for the router. */
+const isBuildRecord = (pathname: string): boolean => decodeFilePath(pathname).startsWith('/.vite/');
 
 /** Whether a path is in the folder that holds the build's files. */
 export function isBuildPath(routing: RoutingEntry, pathname: string): boolean {
@@ -148,14 +153,50 @@ export async function answerWithFile(options: DeployedFileRequest): Promise<Depl
   return { isFile: false, ...(await answerMissing(options, index, deploymentId)) };
 }
 
-function openRoutedIndex(
+const MAX_UNREADABLE_INDEXES = 1024;
+/**
+ * When to try again, by deployment, for the lists that couldn't be read. Per ROUTING binding, so each
+ * environment has its own.
+ */
+const retryIndexTimes = new WeakMap<KVNamespace, Map<string, number>>();
+function retryIndexTimesOf({ ROUTING }: Env): Map<string, number> {
+  const times = retryIndexTimes.get(ROUTING) ?? new Map<string, number>();
+  retryIndexTimes.set(ROUTING, times);
+  return times;
+}
+
+/**
+ * Reads the routed deployment's list of files. An app answers itself when that fails, and also for
+ * the next requests, which would wait for the same read. Null without a list.
+ */
+async function readRoutedIndex<T>(
   { budget, env, routing }: DeployedFileRequest,
   deploymentId: string,
-): Promise<DeploymentAssetIndex | null> {
-  const timeoutMs = hasApp(routing)
-    ? Math.min(budget.remaining(), APP_INDEX_TIMEOUT_MS)
-    : budget.remaining();
-  return openDeploymentAssetIndex(env, deploymentId, routing.projectId, timeoutMs);
+  read: (index: DeploymentAssetIndex) => Promise<T>,
+): Promise<T | null> {
+  const isApp = hasApp(routing);
+  const retryIndexAt = retryIndexTimesOf(env);
+  if (isApp && (retryIndexAt.get(deploymentId) ?? 0) > Date.now()) {
+    return null;
+  }
+  try {
+    const timeoutMs = isApp
+      ? Math.min(budget.remaining(), APP_INDEX_TIMEOUT_MS)
+      : budget.remaining();
+    const index = await openDeploymentAssetIndex(env, deploymentId, routing.projectId, timeoutMs);
+    return index && (await read(index));
+  } catch (error) {
+    const isUnreadable =
+      error instanceof StaticAssetReadError || error instanceof DispatchTimeoutError;
+    if (!isUnreadable || !isApp) {
+      throw error;
+    }
+    if (retryIndexAt.size >= MAX_UNREADABLE_INDEXES) {
+      retryIndexAt.clear();
+    }
+    retryIndexAt.set(deploymentId, Date.now() + APP_INDEX_RETRY_MS);
+    return null;
+  }
 }
 
 /** Looks a path up in the deployment's index. Null when it has none. */
@@ -163,27 +204,16 @@ async function findFile(
   options: DeployedFileRequest,
   deploymentId: string,
 ): Promise<{ index: DeploymentAssetIndex; match: DeployedFileMatch | null } | null> {
-  const { isNamedByRule, pathname, routing } = options;
+  const { isNamedFile, pathname, routing } = options;
   const htmlHandling = routing.assetConfig?.html_handling;
-  try {
-    const index = await openRoutedIndex(options, deploymentId);
-    return (
-      index && {
-        index,
-        match: await (isNamedByRule
+  return readRoutedIndex(options, deploymentId, async (index) => ({
+    index,
+    match: isBuildRecord(pathname)
+      ? null
+      : await (isNamedFile
           ? findNamedFile(index, pathname, htmlHandling)
           : index.find(pathname, htmlHandling)),
-      }
-    );
-  } catch (error) {
-    // The app answers when the platform can't read the list.
-    const isUnreadable =
-      error instanceof StaticAssetReadError || error instanceof DispatchTimeoutError;
-    if (isUnreadable && hasApp(routing)) {
-      return null;
-    }
-    throw error;
-  }
+  }));
 }
 
 /**
@@ -196,7 +226,7 @@ export async function findNamedFile(
   htmlHandling: AssetConfig['html_handling'],
 ): Promise<DeployedFileMatch | null> {
   const match = await index.find(pathname, htmlHandling);
-  if (match && 'redirect' in match && pathname.endsWith('.html')) {
+  if (match && 'redirect' in match) {
     const path = decodeFilePath(pathname);
     const asset = await index.file(path);
     return asset ? { path, asset } : match;
@@ -223,10 +253,14 @@ async function sendMatch(
 export async function isDeployedFile(options: DeployedFileRequest): Promise<boolean | undefined> {
   const { pathname, routing } = options;
   const id = routedDeploymentId(routing);
-  const index = id && (await openRoutedIndex(options, id));
-  return index
-    ? (await index.find(pathname, routing.assetConfig?.html_handling)) !== null
-    : undefined;
+  const isFile =
+    id &&
+    (await readRoutedIndex(
+      options,
+      id,
+      async (index) => (await index.find(pathname, routing.assetConfig?.html_handling)) !== null,
+    ));
+  return isFile === true || isFile === false ? isFile : undefined;
 }
 
 async function answerMissing(
@@ -269,9 +303,9 @@ async function answerMissing(
     const rule = applyRoutingRules(pathname, routing.fallbackRules, new URL(request.url).hostname);
     const match =
       rule?.type === 'rewrite' && readsFile(request)
-        ? await (rule.isNamed
-            ? findNamedFile(index, rule.destination, htmlHandling)
-            : index.find(rule.destination, htmlHandling))
+        ? await (sendsNamedFile(rule)
+            ? findNamedFile(index, rule.pathname, htmlHandling)
+            : index.find(rule.pathname, htmlHandling))
         : null;
     if (match) {
       return sendMatch({ ...options, isRewritten: true }, match, deploymentId);
@@ -351,9 +385,8 @@ export async function findRecentFile(options: DeployedFileRequest): Promise<Depl
       if (deploymentId === routedDeploymentId(routing)) {
         continue;
       }
-      const file = await findFingerprintedFile(options, deploymentId, budget.remaining()).catch(
-        () => null,
-      );
+      const timeoutMs = Math.min(budget.remaining(), RECENT_INDEX_TIMEOUT_MS);
+      const file = await findFingerprintedFile(options, deploymentId, timeoutMs).catch(() => null);
       if (file) {
         console.log(
           JSON.stringify({
@@ -541,10 +574,27 @@ async function readBytes(
   return new Response(body, { headers: stored });
 }
 
+/** Cloudflare's text in place of a file it lost. The end of it isn't documented. */
+const PLACEHOLDER = 'Assets have not yet been deployed to this script.';
+const PLACEHOLDER_SIZE_RANGE = 16;
+
 /**
- * The asset layer's copy, unless it can be the placeholder that Cloudflare has for some files. That one
- * is plain text, and has another size than the deploy stored.
+ * Whether an answer can be that placeholder instead of the file: plain text of another size than the
+ * deploy stored, or of the placeholder's own size.
  */
+function canBePlaceholder(response: Response, size: number | undefined): boolean {
+  const length = response.headers.get('Content-Length');
+  const isPlainText = response.headers.get('Content-Type')?.startsWith('text/plain') === true;
+  if (length === null || size === undefined) {
+    return isPlainText;
+  }
+  return (
+    Number(length) !== size ||
+    (isPlainText && Math.abs(size - PLACEHOLDER.length) <= PLACEHOLDER_SIZE_RANGE)
+  );
+}
+
+/** The asset layer's copy of a file, unless it can be the placeholder that Cloudflare has for some. */
 async function readWhole(
   { readFromAssetLayer, routing }: DeployedFileRequest,
   { path, asset: { segment } }: DeployedFile,
@@ -553,12 +603,7 @@ async function readWhole(
     answeredPath(path, routing.assetConfig?.html_handling),
     null,
   );
-  const length = response?.headers.get('Content-Length') ?? null;
-  const isPlainText = response?.headers.get('Content-Type')?.startsWith('text/plain') === true;
-  if (
-    response?.status === 200 &&
-    (length === null ? !isPlainText : !segment || Number(length) === segment.size)
-  ) {
+  if (response?.status === 200 && !canBePlaceholder(response, segment?.size)) {
     return response;
   }
   await response?.body?.cancel();

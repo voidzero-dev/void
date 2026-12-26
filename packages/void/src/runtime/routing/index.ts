@@ -8,6 +8,8 @@ import {
   middlewarePathMatcher,
   protectPageActionResultCache,
   resolveHeaderRules,
+  resolveRewrite,
+  sendsNamedFile,
   substituteParams,
   VoidHeader,
 } from '@void/edge';
@@ -155,8 +157,8 @@ export type RoutingRuntime = {
   preserveNotFound: (response: Response) => Response;
   /** Whether a route, loader or middleware called `c.notFound()` for this request. */
   isHandlerNotFound: (context: Context) => boolean;
-  /** Whether a routing rule names this path, instead of taking it from the visitor's URL. */
-  isNamedByRule: (context: Context) => boolean;
+  /** Whether a routing rule sends the HTML file at this path under its own name. */
+  sendsNamedFile: (context: Context) => boolean;
   requestMiddleware: MiddlewareHandler;
   routingMiddleware: (rules: Array<RoutingRule>) => MiddlewareHandler;
   headerMiddleware: (rules: Array<RoutingHeaderRule>, phase?: 'auth-error') => MiddlewareHandler;
@@ -218,7 +220,7 @@ export function createRoutingRuntime(
   const explicitNotFound = new WeakSet<Context>();
   // Requests a handler answered with `c.notFound()`. Fallback rules leave that 404 alone.
   const handlerNotFound = new WeakSet<Request>();
-  const namedByRule = new WeakSet<Request>();
+  const namedFileRequests = new WeakSet<Request>();
   let middlewareDiagnostic = options.middlewareDiagnostic;
   const intentionalResponses = new WeakSet<Response>();
   const responseOrigins = new WeakMap<Context, WeakMap<Response, NotFoundOrigin>>();
@@ -453,12 +455,11 @@ export function createRoutingRuntime(
     const match = matchRule(rules, url, true);
     if (match) {
       const { rule, params } = match;
-      const destination = substituteParams(rule.destination, params);
       if (rule.status === 200) {
-        const q = destination.indexOf('?');
+        const rewrite = resolveRewrite(rule, params);
+        const { destination, pathname, search } = rewrite;
         const rewriteUrl = new URL(c.req.url);
-        rewriteUrl.pathname = q === -1 ? destination : destination.slice(0, q);
-        const search = q === -1 ? '' : destination.slice(q);
+        rewriteUrl.pathname = pathname;
         if (search) {
           rewriteUrl.search = search;
         }
@@ -466,8 +467,8 @@ export function createRoutingRuntime(
         rememberOriginal(request, c);
         keepPageStore(c.req.raw, request, originalUrls.get(request));
         keepActionQuery(c.req.raw, request, search);
-        if (destination === rule.destination) {
-          namedByRule.add(request);
+        if (sendsNamedFile(rewrite)) {
+          namedFileRequests.add(request);
         }
         if (fallback) {
           fallbackHandled.add(request);
@@ -480,6 +481,7 @@ export function createRoutingRuntime(
           `${kind}[${rule.source}] -> ${destination} (${rule.origin || 'unknown'})`,
         );
       }
+      const destination = substituteParams(rule.destination, params);
       const location = mergeQueryIntoLocation(destination, url.search);
       return annotate(
         c.redirect(location, rule.status as RedirectStatusCode),
@@ -509,6 +511,9 @@ export function createRoutingRuntime(
       const original = readDispatchOriginalUrl(c.req.raw);
       if (original) {
         originalUrls.set(c.req.raw, original);
+        if (c.req.raw.headers.has(VoidHeader.NamedFile.name)) {
+          namedFileRequests.add(c.req.raw);
+        }
       }
     }
     c.rewrite = (destination) => {
@@ -555,6 +560,12 @@ export function createRoutingRuntime(
     dropReplacedFileHeaders(c);
     c.res = pagesRedirectResponse(c.req.raw, c.res);
     protectPageActionResultCache(c.res.headers);
+    for (const name of [VoidHeader.NoMatch.name, VoidHeader.AssetMiss.name]) {
+      // From another app's answer that this one passed on.
+      if (options.managedDispatch && c.res.headers.has(name)) {
+        c.res.headers.delete(name);
+      }
+    }
     if (c.res.headers.has(VoidHeader.IsrCache.name) && c.res.headers.has('Set-Cookie')) {
       // Middleware gave this visitor a cookie, beside a page that anyone may have.
       c.res.headers.set('Cache-Control', 'private, max-age=0, must-revalidate');
@@ -576,11 +587,10 @@ export function createRoutingRuntime(
         // A platform's fallback rules answer for a path that nothing has, as the app's do elsewhere. It
         // looks for a missing file in other deployments, unless middleware sent the request elsewhere.
         const { method, path } = c.req;
-        const isFileRequest = method === 'GET' && /\/[^/]+\.[^/]+$/.test(path);
+        const isRead = method === 'GET' || method === 'HEAD';
+        const isFileRequest = isRead && /\/[^/]+\.[^/]+$/.test(path);
         const mayBeFile = (origin === 'missing-file' || origin === 'miss') && !c.isRewritten();
-        c.res.headers.delete('X-Void-No-Match');
-        c.res.headers.delete('X-Void-Asset-Miss');
-        if (isMissingPath && (method === 'GET' || method === 'HEAD') && !isApiPath(path)) {
+        if (isMissingPath && isRead && !isApiPath(path)) {
           c.res.headers.set('X-Void-No-Match', '1');
         }
         if (isFileRequest && mayBeFile) {
@@ -596,7 +606,7 @@ export function createRoutingRuntime(
       (handler = (c) => c.text('404 Not Found', 404)) =>
       (c) => {
         const explicit = explicitNotFound.has(c);
-        const sendFile = explicit ? undefined : takeRoutedFile(c);
+        const sendFile = takeRoutedFile(c);
         if (sendFile) {
           // The router found no route or page for this file after all.
           return sendFile();
@@ -623,7 +633,7 @@ export function createRoutingRuntime(
       return response;
     },
     isHandlerNotFound: (c) => handlerNotFound.has(c.req.raw),
-    isNamedByRule: (c) => namedByRule.has(c.req.raw),
+    sendsNamedFile: (c) => namedFileRequests.has(c.req.raw),
     onError: (handler) => {
       onError = handler;
       app.onError(handler);

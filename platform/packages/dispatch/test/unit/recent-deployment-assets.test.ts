@@ -214,6 +214,26 @@ describe('hashed assets of another recent deployment', () => {
     },
   );
 
+  it('finds a file although the list of a version between hangs', async () => {
+    vi.useFakeTimers();
+    try {
+      const { env } = createEnv({
+        routing: workerRouting('new'),
+        recentDeployments: ['new', 'gone', 'old'],
+      });
+      const read = env.ROUTING.get.bind(env.ROUTING) as (key: string) => Promise<string | null>;
+      env.ROUTING.get = (async (key: string) =>
+        key === 'manifest:gone' ? new Promise(() => {}) : read(key)) as unknown as typeof read &
+        typeof env.ROUTING.get;
+      const pending = get(env, OLD_ASSET);
+      await vi.advanceTimersByTimeAsync(2000);
+      const response = await pending;
+      expect([response.status, await response.text()]).toEqual([200, 'old asset']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each<Record<string, string>>([{}, { Cookie: 'session=1' }])(
     'serves a deployment whose cutover is in progress, until it fails, with %j',
     async (headers) => {
@@ -374,14 +394,19 @@ describe('hashed assets of another recent deployment', () => {
       const { env, r2Get, workerFetch } = createEnv({
         routing: {
           ...workerRouting('new'),
-          type: 'framework',
+          // The app comes first, so the lookup starts within its time.
+          type: 'void',
+          assetConfig: { run_worker_first: ['/**'] },
           fallbackRules: [{ source: '/*', destination: '/index.html', status: 200 }],
         },
       });
       workerFetch.mockImplementation(async (request: Request) =>
         new URL(request.url).pathname === '/index.html'
           ? new Response(SHELL, { headers: { 'Content-Type': 'text/html' } })
-          : new Response('missing', { status: 404 }),
+          : new Response('missing', {
+              status: 404,
+              headers: { 'X-Void-Asset-Miss': '1', 'X-Void-No-Match': '1' },
+            }),
       );
       r2Get.mockReturnValue(new Promise<never>(() => {}));
       const pending = get({ ...env, DISPATCH_TIMEOUT_MS: '3000' }, OLD_ASSET, {

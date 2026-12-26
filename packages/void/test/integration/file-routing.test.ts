@@ -23,6 +23,7 @@ import {
   page,
   prerendered,
   REVALIDATE,
+  rewritten,
   signedIn,
   singlePage,
   sockets,
@@ -255,6 +256,18 @@ describe.each(['cloudflare', 'node'] as const)(
       }
       expect(await (await fetch(`${base}/assets/v1.2`)).text()).toContain('page asset');
     });
+
+    it.runIf(target === 'cloudflare')(
+      'answers there on a platform too, without another build',
+      async () => {
+        const { manifest } = await deployToFakePlatform(app.root, {
+          filesFirst: true,
+          skipBuild: true,
+        });
+        const rules = manifest.assetConfig?.run_worker_first as Array<string>;
+        expect(rules.some((rule) => rule === '/**' || rule === '/assets/*')).toBe(true);
+      },
+    );
   },
 );
 
@@ -318,6 +331,11 @@ describe.each(['cloudflare', 'node'] as const)('pages that the build renders on 
       expect(assetManifest['/notes.txt'].fingerprinted).toBe(false);
     },
   );
+});
+
+describe.each(['cloudflare', 'node'] as const)('rewrites to files on %s', (target) => {
+  const { servers } = serveApp(target, rewritten.app);
+  checkCases(servers, rewritten.cases);
 });
 
 describe('files at the URL of a WebSocket route on cloudflare', () => {

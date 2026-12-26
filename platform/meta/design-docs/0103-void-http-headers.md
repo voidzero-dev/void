@@ -131,6 +131,7 @@ Asserted (`Void-`):
 | `x-void-sandbox-port`                                         | `Void-Sandbox-Port`        | request          | Worker → Sandbox Durable Object                                        |
 | `X-Void-No-Match`                                             | `Void-No-Match`            | response         | runtime → dispatch fallback                                            |
 | `X-Void-Asset-Miss`                                           | `Void-Asset-Miss`          | response         | runtime → dispatch retained assets                                     |
+| `Void-Named-File`                                             | unchanged                  | request          | dispatch → runtime: a rule names the HTML file at this path            |
 | `Void-Stored-Page`                                            | unchanged                  | both             | dispatch → runtime: a stored page's headers. Runtime → dispatch: taken |
 | `Void-Page-Headers`                                           | unchanged                  | both             | dispatch asks, runtime lists the page's own headers                    |
 | `Void-Page-Path`                                              | unchanged                  | both             | the page that a stored copy is of, after a rewrite in middleware       |

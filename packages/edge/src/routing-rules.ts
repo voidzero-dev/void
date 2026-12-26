@@ -5,12 +5,51 @@ export type { RedirectRule } from '@void/deploy-core';
 
 export type RoutingRuleResult =
   | { type: 'redirect'; destination: string; status: number }
-  | {
-      type: 'rewrite';
-      destination: string;
-      /** Whether the rule spells out the destination, so that no part is from the visitor's URL. */
-      isNamed: boolean;
-    };
+  | RewriteResult;
+
+/** Where a rewrite leads. Every place that applies one reads it here, so that they agree. */
+export type RewriteResult = Readonly<{
+  type: 'rewrite';
+  /** The destination as the rule spells it, with the parts it takes from the visitor's URL. */
+  destination: string;
+  /**
+   * Its path as in any URL: encoded, and without `..`. Lists of paths and patterns are compared with
+   * this one, and never with the rule's own text.
+   */
+  pathname: string;
+  /** Its own query, or an empty string to keep the visitor's. */
+  search: string;
+  /** Whether the rule spells out the destination, so that no part is from the visitor's URL. */
+  isNamed: boolean;
+}>;
+
+/** Resolves a rule's destination, with what its source captured. */
+export function resolveRewrite(
+  rule: Pick<RedirectRule, 'destination'>,
+  params: Record<string, string>,
+): RewriteResult {
+  const destination = substituteParams(rule.destination, params);
+  const query = destination.indexOf('?');
+  const url = new URL('https://void.invalid');
+  url.pathname = query === -1 ? destination : destination.slice(0, query);
+  return {
+    type: 'rewrite',
+    destination,
+    pathname: url.pathname,
+    search: query === -1 ? '' : destination.slice(query),
+    isNamed: destination === rule.destination,
+  };
+}
+
+/**
+ * Whether a rewrite sends an HTML file under its own name, so that the visitor's URL stays.
+ * `/about.html` answers at `/about`, and a visitor who picks that name is led there, where middleware
+ * for `/about` decides. A rule that names the file has decided already.
+ */
+export const sendsNamedFile = ({
+  isNamed,
+  pathname,
+}: Pick<RewriteResult, 'isNamed' | 'pathname'>): boolean => isNamed && pathname.endsWith('.html');
 
 /**
  * Check routing rules (redirects + rewrites) against a request pathname.
@@ -59,13 +98,13 @@ export function applyRoutingRules(
       continue;
     }
 
-    const destination = substituteParams(rule.destination, params);
-
-    if (rule.status === 200) {
-      return { type: 'rewrite', destination, isNamed: destination === rule.destination };
-    }
-
-    return { type: 'redirect', destination, status: rule.status };
+    return rule.status === 200
+      ? resolveRewrite(rule, params)
+      : {
+          type: 'redirect',
+          destination: substituteParams(rule.destination, params),
+          status: rule.status,
+        };
   }
 
   return null;

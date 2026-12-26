@@ -589,6 +589,10 @@ describe('native static edge Worker routing in real Workers', () => {
     await writeFile(join(outputDir, 'about.html'), '<h1>About</h1>');
     await writeFile(join(outputDir, '404.html'), '<h1>Not found</h1>');
     await writeFile(join(outputDir, 'llms.txt'), '→ × –');
+    await writeFile(join(outputDir, 'a b.txt'), 'space');
+    await writeFile(join(outputDir, 'ü.txt'), 'accent');
+    await mkdir(join(outputDir, 'docs'));
+    await writeFile(join(outputDir, 'docs/index.html'), 'docs');
     await writeFile(join(outputDir, 'assets/guide.md'), '# → × –');
     await writeFile(join(outputDir, 'assets/app-abcdefgh.js'), 'export const value = 1;');
     await writeFile(join(outputDir, 'assets/plain.js'), 'export const value = 2;');
@@ -683,6 +687,15 @@ describe('native static edge Worker routing in real Workers', () => {
       deployStaticSite('site', 'static', {
         headers: { '/assets/*': ['X-Asset: yes', `Cache-Control: ${immutable}`] },
         redirects: { '/old': '/about' },
+        rewrites: { '/named-rewrite': '/about.html', '/moved/*': '/:splat' },
+        fallbacks: {
+          '/named-space': '/a b.txt',
+          '/named-accent': '/ü.txt',
+          '/named-html': '/about.html',
+          '/named-folder': '/docs/index.html',
+          '/named-up': '/assets/../ü.txt',
+          '/picked/*': '/:splat',
+        },
       }),
       deployStaticSite('spa', 'spa'),
       deployStaticSite('https', 'static', {
@@ -735,6 +748,30 @@ describe('native static edge Worker routing in real Workers', () => {
     expect(post.headers.has('x-void-worker')).toBe(false);
     await post.arrayBuffer();
     await expectReadiness(site!);
+  });
+
+  // `deployed-file` in dispatch has the same cases for a platform.
+  it.each([
+    ['/named-rewrite', '<h1>About</h1>'],
+    ['/named-space', 'space'],
+    ['/named-accent', 'accent'],
+    ['/named-html', '<h1>About</h1>'],
+    ['/named-folder', 'docs'],
+    ['/named-up', 'accent'],
+    ['/picked/a%20b.txt', 'space'],
+  ])('sends the file that a rule names for %s', async (path, body) => {
+    const response = await site!.dispatchFetch(`https://site.test${path}`, { redirect: 'manual' });
+    expect([response.status, await response.text()]).toEqual([200, body]);
+  });
+
+  it.each([
+    ['/picked/about.html', '/about'],
+    ['/picked/docs/index.html', '/docs/'],
+    ['/moved/about.html', '/about'],
+  ])('leads a visitor who picks an HTML file with %s to its own URL', async (path, location) => {
+    const response = await site!.dispatchFetch(`https://site.test${path}`, { redirect: 'manual' });
+    expect(response.headers.get('Location')).toBe(location);
+    await response.arrayBuffer();
   });
 
   it.each([

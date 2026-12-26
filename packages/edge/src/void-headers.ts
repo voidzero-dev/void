@@ -217,6 +217,8 @@ export const VoidHeader = {
    * that page may be sent from the copy.
    */
   PagePath: { name: 'Void-Page-Path', level: 'asserted', direction: 'both', public: false },
+  /** Dispatch, after a rewrite whose rule names an HTML file: the app sends it under that name. */
+  NamedFile: { name: 'Void-Named-File', level: 'asserted', direction: 'request', public: false },
   /**
    * Dispatch hands the app its stored copy of a page as the body of a request, with the copy's headers
    * here. The app says with `1` that it understood.

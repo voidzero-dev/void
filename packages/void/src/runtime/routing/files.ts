@@ -165,7 +165,7 @@ export function createAppFiles(list: AppFileList, options: { dev?: boolean } = {
     const request = c.req.raw;
     const { pathname, search } = new URL(request.url);
     const match = find(pathname);
-    if (options.dev && match && 'redirect' in match && !servesHtmlFile(c, routing)) {
+    if (options.dev && match && 'redirect' in match && !routing.sendsNamedFile(c)) {
       return c.redirect(match.redirect + search, 307);
     }
     // Vite only knows a file by its name on disk.
@@ -280,15 +280,6 @@ function fileRequest(
   return new Request(target, { method, headers, redirect });
 }
 
-/**
- * Cloudflare redirects `/index.html` to `/` and `/about.html` to `/about`. A rule that names such a
- * file gets the file instead, so the visitor's URL stays. Other rewrites keep the redirect, so that
- * middleware for `/about` decides about a file that the visitor picked.
- */
-function servesHtmlFile(c: Context, routing: RoutingRuntime): boolean {
-  return c.req.path.endsWith('.html') && routing.isNamedByRule(c);
-}
-
 /** Asks the binding for the file at the request's path, or for one by its `name` on disk. */
 export function fetchRequestedFile(
   assets: AssetBinding,
@@ -300,7 +291,8 @@ export function fetchRequestedFile(
     assets,
     fileRequest(
       c.req.raw,
-      name !== undefined || servesHtmlFile(c, routing) ? 'follow' : 'manual',
+      // Cloudflare redirects `/about.html` to `/about`.
+      name !== undefined || routing.sendsNamedFile(c) ? 'follow' : 'manual',
       name,
     ),
   );

@@ -10,7 +10,7 @@
  */
 import { isolateCache } from '@void/deploy-core/async';
 import type { IsolateCache } from '@void/deploy-core/async';
-import { decodeFilePath, findDeployFile } from '@void/edge';
+import { findDeployFile } from '@void/edge';
 import type { DeployFileList } from '@void/edge';
 import {
   assetIndexShardKey,
@@ -256,15 +256,14 @@ class ShardedAssetIndex implements DeploymentAssetIndex {
 
   /**
    * Run `findDeployFile` over a view of the loaded shards. A path whose shard is not loaded reads as
-   * absent and marks that shard as needed. When any was needed, load them and run again, until a run
+   * absent and marks that shard as needed, so the first run asks for every name that the path can
+   * have. Pages wait for this lookup too, so those shards load at once. Then run again, until a run
    * needs nothing new: its answer is the one the whole index would give.
    */
   async find(
     pathname: string,
     htmlHandling: AssetConfig['html_handling'],
   ): Promise<DeployedFileMatch | null> {
-    // Most requests name a file exactly: read its shard alone before asking for the rest.
-    await this.#load([assetIndexShardOf(decodeFilePath(pathname), this.#shardCount)]);
     const needed = new Set<number>();
     const view = pathView((path) => {
       const index = assetIndexShardOf(path, this.#shardCount);

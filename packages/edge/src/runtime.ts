@@ -6,7 +6,8 @@ import { redirectToHttps } from './https.ts';
 import { fetchMissingPathPage, requestsPage } from './missing-path.ts';
 import type { MissingPathPages } from './missing-path.ts';
 import { replaceCachePolicy } from './pages-protocol.ts';
-import { applyRoutingRules, mergeQueryIntoLocation } from './routing-rules.ts';
+import { applyRoutingRules, mergeQueryIntoLocation, sendsNamedFile } from './routing-rules.ts';
+import type { RewriteResult } from './routing-rules.ts';
 
 export type EdgeAssetFetcher = Readonly<{
   fetch(request: Request): Promise<Response>;
@@ -96,8 +97,8 @@ export function createStaticEdgeHandler(config: StaticEdgeConfig): StaticEdgeHan
         );
       }
       if (route?.type === 'rewrite') {
-        effectiveUrl = rewriteUrl(effectiveUrl, route.destination);
-        effectiveRequest = rewriteRequest(request, effectiveUrl, originalUrl.toString());
+        effectiveUrl = rewriteUrl(effectiveUrl, route);
+        effectiveRequest = rewriteRequest(request, effectiveUrl, originalUrl.toString(), route);
       }
 
       let response = await env.ASSETS.fetch(effectiveRequest);
@@ -108,8 +109,13 @@ export function createStaticEdgeHandler(config: StaticEdgeConfig): StaticEdgeHan
           effectiveUrl.hostname,
         );
         if (fallback?.type === 'rewrite') {
-          effectiveUrl = rewriteUrl(effectiveUrl, fallback.destination);
-          effectiveRequest = rewriteRequest(request, effectiveUrl, originalUrl.toString());
+          effectiveUrl = rewriteUrl(effectiveUrl, fallback);
+          effectiveRequest = rewriteRequest(
+            request,
+            effectiveUrl,
+            originalUrl.toString(),
+            fallback,
+          );
           response = await env.ASSETS.fetch(effectiveRequest);
         }
       }
@@ -139,16 +145,23 @@ export function createStaticEdgeHandler(config: StaticEdgeConfig): StaticEdgeHan
   };
 }
 
-function rewriteUrl(url: URL, destination: string): URL {
+function rewriteUrl(url: URL, rewrite: RewriteResult): URL {
   const rewritten = new URL(url);
-  const destinationUrl = new URL(destination, url);
-  rewritten.pathname = destinationUrl.pathname;
-  rewritten.search = destinationUrl.search || url.search;
+  rewritten.pathname = rewrite.pathname;
+  rewritten.search = rewrite.search || url.search;
   return rewritten;
 }
 
-function rewriteRequest(request: Request, url: URL, originalUrl: string): Request {
-  const rewritten = new Request(url.toString(), request);
+function rewriteRequest(
+  request: Request,
+  url: URL,
+  originalUrl: string,
+  rewrite: RewriteResult,
+): Request {
+  const rewritten = new Request(new Request(url.toString(), request), {
+    // Cloudflare redirects `/about.html` to `/about`.
+    redirect: sendsNamedFile(rewrite) ? 'follow' : 'manual',
+  });
   rewritten.headers.set('X-Void-Original-URL', originalUrl);
   return rewritten;
 }
