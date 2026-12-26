@@ -4,6 +4,12 @@ import { convertReturnValue } from './response.ts';
 
 type PageHandlerKind = 'loader' | 'action';
 
+/**
+ * The status `c` gave a converted response, by its body, which a header edit's copy keeps.
+ * shortcut: `c.res.clone()` swaps the body, so a later copy isn't recognized; track copies if needed.
+ */
+const contextStatuses = new WeakMap<ReadableStream, number>();
+
 const runningPageHandlers = new WeakMap<Context, PageHandlerKind>();
 
 export interface ContextResponseInit {
@@ -55,6 +61,11 @@ function convertsPageProps(c: Context): boolean {
   return kind ? kind === 'loader' : c.isPageRequest?.() === true;
 }
 
+/** True when the response's status came from `c`, not from a response a handler built. */
+export function hasContextStatus(response: Response): boolean {
+  return response.body !== null && contextStatuses.get(response.body) === response.status;
+}
+
 /**
  * convertReturnValue() for a value a handler returned: the status and headers set on `c`
  * apply, as they do to `c.json()`, except for page props. null/undefined stay 204.
@@ -74,6 +85,9 @@ export function convertHandlerResult(c: Context, value: unknown): Response {
     const { status, headers } = contextResponseInit(c);
     converted.headers.forEach((headerValue, name) => headers.set(name, headerValue));
     response = new Response(converted.body, { status, headers });
+    if (response.body) {
+      contextStatuses.set(response.body, status);
+    }
   }
   convertedResponses.add(response);
   return response;

@@ -425,8 +425,37 @@ describe('handlePageGet', () => {
       expect(loader).not.toHaveBeenCalled();
     });
 
-    it('renders the page when its middleware stores the result for the loader', async () => {
-      const lookup = defineHandler.withValidator({})(() => ({ down: true }));
+    it('answers with the status on c from a handler that has middleware', async () => {
+      const save = defineHandler(
+        async (_c, next) => {
+          await next();
+        },
+        (c) => {
+          c.status(400);
+          return { issues: [] };
+        },
+      );
+      const response = await post(
+        (c) => save(c),
+        () => ({}),
+      );
+      expect(response.status).toBe(400);
+      await expect(response.json()).resolves.toEqual({ issues: [] });
+    });
+
+    it.each([
+      ['a validated handler', defineHandler.withValidator({})(() => ({ down: true }))],
+      [
+        'a handler whose middleware edits headers',
+        defineHandler(
+          async (c, next) => {
+            await next();
+            c.header('X-A', 'middleware');
+          },
+          () => ({ down: true }),
+        ),
+      ],
+    ])('renders the page when its middleware stores the result of %s', async (_name, lookup) => {
       const response = await post(
         defineHandler(
           async (c, next) => {

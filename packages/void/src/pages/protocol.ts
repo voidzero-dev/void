@@ -13,7 +13,11 @@ import type { Context } from 'hono';
 import type { HTTPException } from 'hono/http-exception';
 import { executeComposedHandler, getHandlerComposition } from '../runtime/handler/composition.ts';
 import type { HandlerLeaf, LoaderValidationOptions } from '../runtime/handler/composition.ts';
-import { contextResponseInit, withPageHandlerKind } from '../runtime/handler/context-response.ts';
+import {
+  contextResponseInit,
+  hasContextStatus,
+  withPageHandlerKind,
+} from '../runtime/handler/context-response.ts';
 import type { CloudBindings, CloudContext } from '../runtime/handler/index.ts';
 import { isConvertedResponse } from '../runtime/handler/response.ts';
 import type { ClientAssetTags } from '../runtime/routing/assets.ts';
@@ -579,17 +583,16 @@ async function runLoader(
         throw error;
       }
       if (result instanceof Response && !isConvertedResponse(result)) {
-        if (
-          result.status === 404 &&
-          !result.headers.get('Content-Disposition')?.includes('attachment')
-        ) {
+        // An action can store a converted response, whose status is not the loader's answer.
+        const status = hasContextStatus(result) ? 200 : result.status;
+        if (status === 404 && !result.headers.get('Content-Disposition')?.includes('attachment')) {
           const recovered = await recover?.(undefined, result, validatedQuery);
           if (recovered) {
             return recovered;
           }
         }
         const contentType = result.headers.get('content-type') || '';
-        if (result.status >= 300 || !contentType.includes('application/json')) {
+        if (status >= 300 || !contentType.includes('application/json')) {
           return result;
         }
       }
