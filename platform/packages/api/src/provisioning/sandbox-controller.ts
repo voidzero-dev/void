@@ -1,4 +1,5 @@
 import { CLOUDFLARE_API_BASE_URL } from '@void/deploy-cloudflare/api';
+import { DEFAULT_SANDBOX_INSTANCE_TYPE, sandboxInstanceTypeText } from '@void/deploy-core';
 import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { deleteDispatchScript } from '../cf-api.ts';
 import { platformCloudflareApi } from '../cloudflare-client.ts';
@@ -645,7 +646,12 @@ async function expectedControllerText(
     ),
     (byte) => byte.toString(16).padStart(2, '0'),
   ).join('');
-  return controllerTextBindings(identity, digest, sandbox.image, sandbox.instanceType ?? 'lite');
+  return controllerTextBindings(
+    identity,
+    digest,
+    sandbox.image,
+    sandboxInstanceTypeText(sandbox.instanceType ?? DEFAULT_SANDBOX_INSTANCE_TYPE),
+  );
 }
 
 /** Whether the controller already runs this source, image, instance type and identity. */

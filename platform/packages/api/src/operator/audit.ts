@@ -152,6 +152,7 @@ function auditTarget(
       defaultPlanId: boundedString(body.planId, 64),
       archived: typeof body.archived === 'boolean' ? body.archived : undefined,
       buildInstanceType: boundedString(body.buildInstanceType, 32),
+      sandboxMaxInstanceType: boundedString(body.sandboxMaxInstanceType, 32),
       allowShortSlugs: typeof body.allowShortSlugs === 'boolean' ? body.allowShortSlugs : undefined,
       aiLogging: isAiLoggingMode(body.aiLogging) ? body.aiLogging : undefined,
       securityCap:

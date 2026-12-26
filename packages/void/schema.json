@@ -399,9 +399,27 @@
               "description": "Cloudflare managed registry image pinned by digest, containing the SDK 1.0 sandbox-shim. Defaults to Cloudflare’s managed Node.js image."
             },
             "instanceType": {
-              "type": "string",
-              "enum": ["lite", "basic", "standard-1", "standard-2", "standard-3", "standard-4"],
-              "description": "Cloudflare Container instance type."
+              "description": "Size of a sandbox whose code doesn't pick one with `getSandbox()`: a Cloudflare name, or your own numbers. Defaults to lite.",
+              "oneOf": [
+                {
+                  "type": "string",
+                  "enum": ["lite", "basic", "standard-1", "standard-2", "standard-3", "standard-4"]
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "vcpu": { "type": "number", "minimum": 0.0625, "description": "vCPUs." },
+                    "memoryMib": {
+                      "type": "integer",
+                      "minimum": 256,
+                      "description": "Memory in MiB."
+                    },
+                    "diskMb": { "type": "integer", "minimum": 2000, "description": "Disk in MB." }
+                  },
+                  "required": ["vcpu", "memoryMib", "diskMb"],
+                  "additionalProperties": false
+                }
+              ]
             }
           },
           "additionalProperties": false

@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { isWorkerManifestWithFlags, validateManifestShape } from '@void/deploy-core';
+import type { SandboxInstanceType } from '@void/deploy-core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { pathExists } from '../../../../test/path-exists.ts';
 import type { PlatformCapability, PlatformClient } from '../../src/cli/client.ts';
@@ -182,6 +183,23 @@ describe.each([
       expect(upload).not.toHaveBeenCalled();
     },
   );
+});
+
+it('checks support for sandbox sizes in numbers before the build, and only for those', async () => {
+  const deploy = (instanceType: SandboxInstanceType) =>
+    deployedManifest(
+      'void',
+      { sandbox: { instanceType }, inference: { build: buildMarker } },
+      "import 'void/sandbox'; export const GET = () => 'ok';",
+      false,
+    );
+  lackCapability('sandboxSizes');
+  await expect(deploy({ vcpu: 1, memoryMib: 8192, diskMb: 10_000 })).rejects.toThrow(
+    "This Void platform takes only Cloudflare's named Sandbox sizes, and void.config.ts sets its own. Ask its administrator to upgrade with `void platform upgrade`.",
+  );
+  expect(await pathExists(join(root, 'built'))).toBe(false);
+  await deploy('basic').catch(() => {});
+  expect(await pathExists(join(root, 'built'))).toBe(true);
 });
 
 it.each([false, true])(

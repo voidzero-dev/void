@@ -1,5 +1,5 @@
 import { fileURLToPath } from 'node:url';
-import type { AppCallGate } from '@void/deploy-core';
+import type { AppCallGate, SandboxInstanceType } from '@void/deploy-core';
 import { basename, relative } from 'pathslash';
 import { normalizePath } from 'vite';
 import type { VoidAuthProvider } from '../auth/providers.ts';
@@ -1423,7 +1423,12 @@ export interface WorkerEntryOptions {
   envSchemaModule?: { importPath: string; helperPath: string };
   sandbox?:
     | boolean
-    | { bindingName?: string; className?: string; instanceType?: string; runtimePath?: string };
+    | {
+        bindingName?: string;
+        className?: string;
+        instanceType?: SandboxInstanceType;
+        runtimePath?: string;
+      };
   /**
    * Emit an SPA-style fallback in the asset-fallthrough path: when
    * `assetConfig.not_found_handling = "none"`, the worker returns

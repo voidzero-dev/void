@@ -487,7 +487,7 @@ type ProjectZeroTrustState = {
   updated_at: string;
 };
 
-/** `/capabilities` flags that a `cloudflare` key's platform entry can require. */
+/** `/capabilities` flags that a deploy can require before it builds. */
 export type PlatformCapability =
   | 'aiSearch'
   | 'analyticsEngine'
@@ -500,6 +500,7 @@ export type PlatformCapability =
   | 'vectorize'
   | 'dynamicWorkers'
   | 'rateLimits'
+  | 'sandboxSizes'
   | 'workersAi'
   | 'workerSettings';
 

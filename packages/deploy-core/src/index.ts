@@ -1,4 +1,5 @@
 import type { AppCallRoute, CallerProject } from './app-calls.ts';
+import type { SandboxInstanceType } from './sandbox-size.ts';
 import type { VectorizeIndexSettings } from './vectorize.ts';
 import type { WorkflowDefinition } from './workflows.ts';
 export { isWorkflowSettings, type WorkflowDefinition, type WorkflowSettings } from './workflows.ts';
@@ -287,7 +288,7 @@ export type SandboxManifestMeta = {
   className: string;
   containerName: string;
   image: string;
-  instanceType?: string;
+  instanceType?: SandboxInstanceType;
   maxInstances?: number;
   migrations?: ReadonlyArray<SandboxMigrationMeta>;
   /** Written by the managed platform, never accepted from deployment clients. */
@@ -583,6 +584,20 @@ export { deployArtifactDigest } from './artifact-digest.ts';
 export { hex, sha256Hex } from './digest.ts';
 export { errorMessage } from './error-message.ts';
 export { isRecord } from './is-record.ts';
+export {
+  DEFAULT_SANDBOX_INSTANCE_TYPE,
+  DEFAULT_SANDBOX_MAX_INSTANCE_TYPE,
+  formatSandboxInstanceType,
+  isSandboxInstanceType,
+  isSandboxMaxInstanceType,
+  SANDBOX_INSTANCE_TYPE_RULE,
+  SANDBOX_SIZE_NAMES,
+  sandboxInstanceTypeText,
+  sandboxSize,
+  sandboxSizeLimitError,
+  type SandboxInstanceType,
+  type SandboxMaxInstanceType,
+} from './sandbox-size.ts';
 export { DISCONNECTED_REQUEST_OUTCOMES, NON_ERROR_REQUEST_OUTCOMES } from './request-outcome.ts';
 export { isDestructiveSql } from './destructive-sql.ts';
 export type { DestructiveSqlDialect } from './destructive-sql.ts';

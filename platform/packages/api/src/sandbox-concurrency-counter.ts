@@ -23,6 +23,7 @@ export type SandboxUsageAttribution = Readonly<{
 /** What the platform answers a Sandbox controller: admission and snapshot checks alike. */
 export type SandboxControlResult =
   | { ok: true }
+  | { ok: false; reason: 'instance_type'; message: string }
   | {
       ok: false;
       reason:

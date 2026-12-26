@@ -315,6 +315,7 @@ export async function runCloudflareDeploy(
     progress.start('publish');
     await publishCloudflareWorker({
       ...deployment,
+      voidConfig,
       progress,
       reporter,
       atomic,

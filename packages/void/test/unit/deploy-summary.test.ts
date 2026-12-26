@@ -101,6 +101,16 @@ Called by  front-door
     );
   });
 
+  it('names the size of a sandbox whose code picks none', () => {
+    expect(summary({ assets: 1, sandboxInstanceType: 'basic' })).toBe(
+      'Assets   1 file\nSandbox  basic unless the code picks a size',
+    );
+    const own = { vcpu: 0.5, memoryMib: 8192, diskMb: 10_500 };
+    expect(summary({ sandboxInstanceType: own })).toBe(
+      'Sandbox  0.5 vCPU, 8 GiB, 10500 MB unless the code picks a size',
+    );
+  });
+
   it('includes unchanged asset counts and omits unused features', () => {
     expect(summary({ workers: 1, assets: 5, unchangedAssets: 4, migrations: 0 })).toBe(
       'Worker  1 module\nAssets  5 files (4 unchanged, 1 uploaded)',

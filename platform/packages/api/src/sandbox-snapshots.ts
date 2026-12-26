@@ -71,7 +71,7 @@ async function lockProjectSnapshots(tx: Pick<Db, 'execute'>, projectId: string):
   );
 }
 
-/** Leaves out the snapshot a new one replaces, which committing the new one deletes. */
+/** Leaves out the snapshot a new one replaces, which the controller deletes next. */
 function excludeReplaced(replaces: string | undefined) {
   return replaces === undefined
     ? undefined
@@ -80,7 +80,7 @@ function excludeReplaced(replaces: string | undefined) {
 
 /**
  * Reserves a record within the project's quota (0 means unlimited). The
- * snapshot `replaces` names doesn't count: committing the new one deletes it.
+ * snapshot `replaces` names doesn't count: the controller deletes it next.
  */
 export async function reserveSandboxSnapshot(
   db: Db,
@@ -120,8 +120,9 @@ export async function reserveSandboxSnapshot(
 /**
  * Records a taken snapshot within the project's storage quota, or drops the
  * reservation when `snapshot` is null. A snapshot over the quota is deleted.
- * The snapshot `replaces` names doesn't count toward the quota, and is marked
- * for deletion in the same transaction that records the new one.
+ * The snapshot `replaces` names doesn't count toward the quota. The controller
+ * deletes it once it has saved the new one's id, so a lost answer never leaves
+ * the sandbox without a copy.
  *
  * Committing the same snapshot again returns the first commit's outcome, so
  * a controller whose commit timed out after the platform recorded it can
@@ -171,18 +172,6 @@ export async function commitSandboxSnapshot(
       })
       .where(reserved)
       .returning({ id: sandboxSnapshots.id });
-    if (row && !overQuota && replaces !== undefined && replaces !== snapshot.id) {
-      await tx
-        .update(sandboxSnapshots)
-        .set({ state: 'deleting' })
-        .where(
-          and(
-            eq(sandboxSnapshots.project_id, owner.projectId),
-            eq(sandboxSnapshots.snapshot_id, replaces),
-            eq(sandboxSnapshots.state, 'ready'),
-          ),
-        );
-    }
     return { row, overQuota };
   });
   if (!row) {

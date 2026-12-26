@@ -21,7 +21,11 @@ import type { VoidConfig } from '../config.ts';
 import type { detectFramework } from '../plugin-inference.ts';
 import { cloudflareQueueName } from '../queues/cloudflare-names.ts';
 import { appCallServiceBindings } from '../router/app-callers.ts';
-import { assertSandboxNamespaceConfig, resolveSandboxConfig } from '../sandbox/config.ts';
+import {
+  assertSandboxNamespaceConfig,
+  largeSandboxWarning,
+  resolveSandboxConfig,
+} from '../sandbox/config.ts';
 import { planWorkflows } from '../workflows/config.ts';
 import { requestedWorkflowLimits, workflowSettingsFit } from '../workflows/limits.ts';
 import type { CloudflareChildReporter } from './cloudflare-child-report.ts';
@@ -271,6 +275,10 @@ export async function preflightCloudflareWorker(input: {
     } catch (error) {
       log.error(`deploy: ${getErrorMessage(error)}`);
       return exit(1);
+    }
+    const warning = largeSandboxWarning(voidConfig);
+    if (warning) {
+      log.warn(warning);
     }
   }
 

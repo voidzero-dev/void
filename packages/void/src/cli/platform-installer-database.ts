@@ -1171,7 +1171,7 @@ async function claimPlatformDatabaseConnection(
 /** Runtime protocols whose removal the platform database must allow before a rollback. */
 export type PlatformRollbackGuardedProtocol = Extract<
   PlatformRuntimeProtocol,
-  'flagship' | 'managedWorkflows' | 'projectLimits' | 'sandboxSnapshotLimits'
+  'flagship' | 'managedWorkflows' | 'projectLimits' | 'sandboxSnapshotLimits' | 'sandboxSizeLimit'
 >;
 
 /**
@@ -1207,6 +1207,14 @@ const PLATFORM_ROLLBACK_GUARDS: Readonly<
   },
   projectLimits: { planLimits: planLimitsIntroducedBy(['projectLimits']) },
   sandboxSnapshotLimits: { planLimits: planLimitsIntroducedBy(['sandboxSnapshotLimits']) },
+  // Older runtimes read a catalog with a Sandbox size limit, but don't apply it.
+  sandboxSizeLimit: {
+    inUse: `SELECT EXISTS (SELECT 1 FROM platform_settings, LATERAL jsonb_array_elements(value->'plans') plan
+      WHERE key='plans:catalog' AND coalesce(plan->>'sandboxMaxInstanceType', 'standard-4') <> 'standard-4')
+    AS in_use`,
+    refusal:
+      'platform: A plan on this installation limits the Sandbox size, and the rollback runtime would ignore the limit. Choose a rollback runtime that supports it, or first set `sandboxMaxInstanceType` back to `standard-4` on every plan with `void platform config plans set <plan-id> --file <file>`.',
+  },
 };
 
 export const PLATFORM_ROLLBACK_GUARDED_PROTOCOLS: ReadonlyArray<PlatformRollbackGuardedProtocol> =
