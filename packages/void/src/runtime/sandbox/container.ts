@@ -7,6 +7,7 @@ import {
   sandboxSize,
 } from '@void/deploy-core';
 import type { SandboxInstanceType } from '@void/deploy-core';
+import { within } from '@void/deploy-core/async';
 import { DurableObject, RpcTarget } from 'cloudflare:workers';
 import { withoutUnsetOptions } from '../../shared/unset-options.ts';
 
@@ -303,6 +304,11 @@ const OUTPUT_IS_ACTIVITY = false;
 
 type SandboxRun = { failure?: Error };
 
+// How long to wait for Cloudflare's reason once a start has failed.
+const REFUSAL_TIMEOUT_MS = 5000;
+/** An error the SDK turns into `SandboxUnavailableError`, with this message. */
+const refused = (message: string) => new Error(`VOID_SANDBOX_unavailable: refused: ${message}`);
+
 /** Calls `done` once the body is read to the end, fails or is cancelled. */
 function untilBodyEnds(response: Response & { body: ReadableStream }, done: () => void): Response {
   const reader = response.body.getReader();
@@ -354,6 +360,8 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
   /** The size of a run whose options don't pick one. */
   protected instanceType: SandboxInstanceType = DEFAULT_SANDBOX_INSTANCE_TYPE;
   #setup: Promise<void> | undefined;
+  // The stop in progress. `running` turns false before a stop is done, so a start waits for it.
+  #stopping: Promise<void> | undefined;
   #options: SandboxOptions = {};
   #ready: Promise<void>;
   protected starting = false;
@@ -686,10 +694,10 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
   /**
    * The snapshot a start restores. With `snapshotOnIdle`, the last idle
    * snapshot wins when it descends from the current `snapshot` option, which
-   * then only seeds the first start. One from another `snapshot`, that isn't
-   * allowed now, as after an image change, or that didn't restore on a disk of
-   * this size, is skipped but kept: the next idle stop replaces it, and
-   * `getSandbox()` calls that pass other options in between don't lose it.
+   * then only seeds the first start. One from another `snapshot`, or that isn't
+   * allowed now, as after an image change, is skipped but kept: the next idle
+   * stop replaces it, and `getSandbox()` calls that pass other options in
+   * between don't lose it. One that needs a larger disk refuses the start.
    */
   async #startSnapshot(
     explicit: string | undefined,
@@ -700,12 +708,11 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
       this.#options.snapshotOnIdle && !withoutIdle
         ? await this.ctx.storage.get<SandboxIdleSnapshot>(IDLE_SNAPSHOT_KEY)
         : undefined;
-    if (
-      idle &&
-      idle.seed === explicit &&
-      diskMb > (idle.failedDiskMb ?? 0) &&
-      (await this.allowSnapshot(idle.id))
-    ) {
+    if (idle && idle.seed === explicit && (await this.allowSnapshot(idle.id))) {
+      // Cloudflare takes up to a minute to say so again.
+      if (diskMb <= (idle.failedDiskMb ?? 0)) {
+        throw this.#diskTooSmall(diskMb);
+      }
       return { id: idle.id, idle };
     }
     if (!explicit) {
@@ -762,32 +769,75 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
     try {
       await this.#boot(epoch, snapshot?.id, instance);
     } catch (error) {
-      // A container that came up restored the snapshot. Any other failure,
-      // such as initialization timing out, keeps it for the next start.
-      if (!snapshot || epoch !== this.#epoch || this.container.running) {
+      // A container that came up failed later, such as in initialization.
+      if (epoch !== this.#epoch || this.container.running) {
         throw error;
       }
-      // A snapshot the app asked for must not quietly become an empty
-      // workspace: it may be deleted, expired, from another image, larger than
-      // the disk, or, until Cloudflare confirms it, from another container
-      // application.
-      if (!snapshot.idle) {
-        console.error('[void/sandbox] snapshot did not restore', error);
+      const reason = await this.#refusalReason();
+      // Only a copy that's gone gives way to an empty sandbox. Any other
+      // failure keeps the saved files, and says how to go on without them.
+      if (snapshot?.idle && reason && /snapshot .*not found/i.test(reason)) {
+        console.warn('[void/sandbox] the saved files are gone; starting without them', reason);
+        await this.#start(epoch, instance, true);
+        await this.#dropIdleSnapshot();
+        return;
+      }
+      console.error('[void/sandbox] the container did not start', reason ?? error);
+      if (reason && /exceeds account limits/i.test(reason)) {
+        throw new Error(`VOID_SANDBOX_unavailable: instance_type: ${reason}`, { cause: error });
+      }
+      if (reason && /capacity/i.test(reason)) {
+        throw refused(reason);
+      }
+      if (snapshot && reason && /disk too small/i.test(reason)) {
+        if (snapshot.idle) {
+          const idle: SandboxIdleSnapshot = { ...snapshot.idle, failedDiskMb: diskMb };
+          await this.ctx.storage.put(IDLE_SNAPSHOT_KEY, idle);
+          throw this.#diskTooSmall(diskMb);
+        }
+        throw refused(
+          `This snapshot needs more than ${diskMb / 1000} GB of disk. Ask for a larger instanceType.`,
+        );
+      }
+      if (snapshot?.idle) {
+        throw refused(
+          `The files this Sandbox saved didn't restore${reason ? ` (${reason})` : ''}. They stay saved. Try again, or call destroy() to start empty.`,
+        );
+      }
+      if (snapshot) {
         throw new Error('VOID_SANDBOX_snapshot_unavailable', { cause: error });
       }
-      // The container may not have come up for a reason of its own, such as
-      // no capacity. Only a start without the idle snapshot shows whether the
-      // snapshot was at fault: if that start fails too, the snapshot is kept.
-      console.warn('[void/sandbox] idle snapshot did not restore; starting without it', error);
-      await this.#start(epoch, instance, true);
-      // It may only need a larger disk, so it's kept for a start that has one,
-      // and not tried again on this disk or a smaller one.
-      await this.ctx.storage.put(IDLE_SNAPSHOT_KEY, { ...snapshot.idle, failedDiskMb: diskMb });
+      throw reason ? new Error(reason, { cause: error }) : error;
+    }
+  }
+  #diskTooSmall(diskMb: number): Error {
+    return refused(
+      `The files this Sandbox saved need more than ${diskMb / 1000} GB of disk. They stay saved. Ask for a larger instanceType, or call destroy() to start empty.`,
+    );
+  }
+  /**
+   * Why Cloudflare refused a start. Only `monitor()` says, also when it's called
+   * after the container stopped. A call while the container runs would keep this
+   * Durable Object in memory. The local runtime has no reason to give.
+   */
+  async #refusalReason(): Promise<string | undefined> {
+    try {
+      await within({ ms: REFUSAL_TIMEOUT_MS }, async () => this.container.monitor());
+      return undefined;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      return /monitor\(\)|timed out/i.test(message) ? undefined : message;
     }
   }
   private async setup(epoch: number): Promise<void> {
     await this.#ready;
+    while (this.#stopping) {
+      await this.#stopping.catch(() => {});
+    }
     try {
+      if (epoch !== this.#epoch) {
+        throw new Error('Sandbox startup was cancelled.');
+      }
       await this.beforeStart();
       if (epoch !== this.#epoch) {
         throw new Error('Sandbox startup was cancelled.');
@@ -804,16 +854,40 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
     }
   }
 
-  async destroy(): Promise<void> {
+  destroy(): Promise<void> {
+    return this.#stop();
+  }
+  /** Stops the sandbox, after a stop already in progress. */
+  #stop(options: { discardFiles?: boolean } = {}): Promise<void> {
     this.#epoch++;
+    // An operation from here on needs a new start. A start in progress ends by itself.
+    if (!this.starting) {
+      this.#setup = undefined;
+    }
+    const previous = this.#stopping;
+    const stop = (async () => {
+      await previous?.catch(() => {});
+      await this.#stopContainer();
+      if (options.discardFiles) {
+        await this.#retryDiscards();
+        await this.#dropIdleSnapshot();
+      }
+    })();
+    this.#stopping = stop;
+    const done = () => {
+      if (this.#stopping === stop) {
+        this.#stopping = undefined;
+      }
+    };
+    void stop.then(done, done);
+    return stop;
+  }
+  async #stopContainer(): Promise<void> {
     if (this.container.running) {
       await this.container.destroy();
     }
     if (this.container.running) {
       throw new Error('VOID_SANDBOX_unavailable');
-    }
-    if (!this.starting) {
-      this.#setup = undefined;
     }
     await this.stopped();
     this.#lastActivity = undefined;
@@ -929,10 +1003,8 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
       throw new TypeError('Sandbox arguments must be an array.');
     }
     if (operation === 'destroy') {
-      await this.destroy();
       // Destroying a sandbox discards its files, including the idle snapshot.
-      await this.#retryDiscards();
-      await this.#dropIdleSnapshot();
+      await this.#stop({ discardFiles: true });
       return;
     }
     if (operation === 'running') {

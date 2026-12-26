@@ -104,6 +104,10 @@ function rethrowSandboxError(error: unknown): never {
   if (sizeLimit) {
     throw new SandboxLimitError('instance_type', sizeLimit[1]);
   }
+  const refusal = /VOID_SANDBOX_unavailable: refused: (.+)/.exec(message);
+  if (refusal) {
+    throw new SandboxUnavailableError(refusal[1]);
+  }
   for (const reason of ['concurrency', 'runtime_budget', 'snapshots'] as const) {
     if (message.includes(`VOID_SANDBOX_${reason}`)) {
       throw new SandboxLimitError(reason);
