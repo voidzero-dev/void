@@ -269,6 +269,25 @@ void platform zero-trust status --check
 
 This checks the shared application, including its `/health` override. For a public exception or custom-domain application, use the project's reconcile command.
 
+#### The Access Cookie Uses SameSite=Lax {#same-site}
+
+Void sets `SameSite` to `Lax` on every application that asks visitors to sign in: the shared one, those for custom domains of protected projects, and the one for the platform's API and dashboard. Any other value on the shared application counts as drift, including `Strict`, which Cloudflare warns can cause redirect loops.
+
+Links to a protected app, requests between apps on the same domain and frames on it keep working. These don't:
+
+- A protected app shown in a frame on another site.
+- Requests from another site, such as a browser `fetch` with credentials, that rely on the visitor's sign-in.
+
+Move the page that needs them to the same domain. From another Void app's server code, use [`callApp()`](../../calling-another-app.md).
+
+On a protected platform installed before this setting, `void platform zero-trust status --check` reports `drifted: true` after the upgrade until you run:
+
+```sh
+void platform zero-trust reconcile
+```
+
+Reconcile covers the applications for projects. If the platform's API and dashboard are behind Access too, the upgrade names their application and where to change the setting in Cloudflare.
+
 #### Repair Commands
 
 | Command                                                   | Scope                                 | Who can run it                           |
