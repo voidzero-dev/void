@@ -35,6 +35,7 @@ const site = {
 };
 const routes: Record<string, object | string> = {
   previews: app,
+  images: { ...app, assetManifestId: 'app-release' },
   ruled: { ...app, headerRules },
   plain: { ...app, subdomains: undefined },
   guarded: { ...app, zeroTrust: { teamDomain: '', audiences: [] } },
@@ -86,7 +87,7 @@ const dispatchFixture = `
           ISR_CACHE: env.ISR_CACHE,
           DISPATCH: { get: () => env.APP },
           ANALYTICS: {
-            writeDataPoint: ({ doubles }) => writes.push(doubles[4] ? 'row view' : 'row plain'),
+            writeDataPoint: ({ doubles, blobs }) => writes.push(doubles[4] ? 'row view' : 'row plain', blobs[1]),
           },
         }, { waitUntil: (promise) => pending.push(promise) });
         await Promise.all(pending);
@@ -176,6 +177,7 @@ beforeAll(async () => {
   }
   const store = createAssetStore();
   writeShardedDeployment(store, 'site', 'site-release', FILES);
+  writeShardedDeployment(store, 'app', 'app-release', FILES);
   for (const [key, value] of store.kv) {
     await routing.put(key, value);
   }
@@ -267,6 +269,23 @@ describe('names one level below a project', () => {
     expect(own.headers.get('X-Test-Writes')).toContain('row view');
     expect(response.headers.get('X-Test-Writes')).toContain('row plain');
     expect(response.headers.get('X-Email-Received')).toBe('none');
+  });
+
+  it('meters dynamic images on subdomains without sharing cached assets', async () => {
+    for (const host of ['images.example.app', 'one.images.example.app', 'two.images.example.app']) {
+      for (const [path, type] of [
+        ['/og.png', 'ssr'],
+        ['/logo.svg', 'static'],
+      ]) {
+        const response = await visit('https://' + host + path);
+        expect(response.status).toBe(200);
+        const writes = response.headers.get('X-Test-Writes');
+        expect(writes?.split(',')).toContain(type);
+        if (host !== 'images.example.app') {
+          expect(writes).not.toMatch(/put|match|isr/);
+        }
+      }
+    }
   });
 
   it.each([
