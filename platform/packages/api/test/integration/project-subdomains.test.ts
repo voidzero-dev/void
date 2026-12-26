@@ -785,6 +785,50 @@ describe('refusals before anything changes', () => {
     });
   });
 
+  it.each([false, true])(
+    'returns a receipt without rechecking certificates (worker: %s)',
+    async (worker) => {
+      const certificate = vi.fn<() => Response>();
+      const send = vi.fn(async () => {});
+      const fixture = await platform({
+        worker,
+        certificate,
+        zeroTrust: false,
+        bindings: { PLATFORM_INSTALLATION_ID: undefined, DEPLOYMENTS_QUEUE: { send } },
+      });
+      const deploy = async (key: string) => {
+        const response = await app.fetch(
+          new Request(`http://localhost/projects/${fixture.project.id}/deploy`, {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${fixture.user.jwt}`,
+              'Content-Type': 'application/json',
+              'x-void-deploy-idempotency-key': key,
+            },
+            body: JSON.stringify(fixture.deployBody(true)),
+          }),
+          fixture.bindings,
+        );
+        await response.body?.cancel();
+        return response;
+      };
+
+      const first = await deploy('original');
+      expect(first.status).toBe(200);
+      const id = first.headers.get('x-void-deployment-id');
+      expect(id).toMatch(/^dpl_/);
+      certificate
+        .mockClear()
+        .mockImplementation(() => new Response('unavailable', { status: 502 }));
+      const retry = await deploy('original');
+      expect(retry.status).toBe(200);
+      expect(retry.headers.get('x-void-deployment-id')).toBe(id);
+      expect(certificate).not.toHaveBeenCalled();
+      expect(send).toHaveBeenCalledTimes(1);
+      expect((await deploy('fresh')).status).toBe(503);
+    },
+  );
+
   it('refuses to reopen names on rollback after their certificate is removed', async () => {
     const certificate = vi.fn<() => Response>();
     const fixture = await platform({ certificate });

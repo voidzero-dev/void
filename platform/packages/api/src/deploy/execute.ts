@@ -47,6 +47,7 @@ import {
   dispatchDeploymentOperation,
   findDeploymentOperation,
   getDeploymentOperation,
+  inlineDeploymentInput,
   installationDeploymentAdmissionClosed,
   prepareDeploymentInput,
   recordUploadedDeploymentInput,
@@ -557,14 +558,6 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
     }
     return deployRejected(context, 409, 'zero_trust_not_ready', message);
   }
-  // Admission decides. The queued run checks protection again under the cutover lock.
-  if (incomingManifest.subdomains && !context.get('deploymentExecution')) {
-    const inspected = await inspectProjectSubdomains(context.env, context.get('db'), project);
-    if ('refusal' in inspected) {
-      const { status, code, message } = inspected.refusal;
-      return deployRejected(context, status, code, message);
-    }
-  }
   if (incomingManifest.sandbox) {
     try {
       await assertManagedSandboxEntitlement(context.env.CF_ACCOUNT_ID, context.env.CF_API_TOKEN);
@@ -865,7 +858,7 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
       size: originalSources.size,
     };
   }
-  if (uploadedInput) {
+  if (uploadedInput || (durable && incomingManifest.subdomains)) {
     // A retry of an admitted deploy gets its receipt even after the
     // operation's input cleanup deleted the upload. The precheck below
     // rejects the same key with different input.
@@ -875,12 +868,21 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
       actor.id,
       idempotencyKey,
     );
-    if (
-      existing &&
-      existing.input_digest === uploadedInput.digest &&
-      existing.build_id === (deployBuild ?? null)
-    ) {
-      return deploymentReceiptResponse(context.get('db'), existing.id);
+    if (existing) {
+      // Static and inline Worker retries can match before any certificate read or R2 write.
+      const input =
+        uploadedInput ?? (await inlineDeploymentInput(projectId, body, inlineFiles, inputOptions));
+      if (existing.input_digest === input.digest && existing.build_id === (deployBuild ?? null)) {
+        return deploymentReceiptResponse(context.get('db'), existing.id);
+      }
+    }
+  }
+  // Admission decides. The queued run checks protection again under the cutover lock.
+  if (incomingManifest.subdomains && !execution) {
+    const inspected = await inspectProjectSubdomains(context.env, context.get('db'), project);
+    if ('refusal' in inspected) {
+      const { status, code, message } = inspected.refusal;
+      return deployRejected(context, status, code, message);
     }
   }
   if (workerInput && uploadPrefix !== null && !storeInput) {
