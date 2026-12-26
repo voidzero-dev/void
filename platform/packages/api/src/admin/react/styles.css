@@ -133,6 +133,7 @@ body {
 #admin-content {
   min-width: 0;
   padding: clamp(16px, 3vw, 40px);
+  padding-top: clamp(16px, 2vw, 20px);
   scroll-margin-top: var(--bar);
 }
 .void-admin-content {
