@@ -13,6 +13,7 @@ import app from '../../src/index.ts';
 import {
   authorizeSandboxSnapshot,
   commitSandboxSnapshot,
+  countedSandboxSnapshotBytes,
   deleteSandboxSnapshot,
   reserveSandboxSnapshot,
   sweepSandboxSnapshots,
@@ -473,7 +474,7 @@ describe('Sandbox snapshots built on others', () => {
       ok: false,
       reason: 'snapshots',
       message:
-        "This project uses 4 GB of the 5 GB its plan allows for Sandbox snapshots, and this one doesn't fit. To free space, delete snapshots with deleteSandboxSnapshot(), or destroy() Sandboxes whose saved files you don't need.",
+        "This project would use 5.01 GB of the 5 GB its plan allows for Sandbox snapshots with this one. To free space, delete snapshots with deleteSandboxSnapshot(), or destroy() Sandboxes whose saved files you don't need.",
     });
     // What copies are built on counts after its own delete, too.
     await deleteSandboxSnapshot(env.db, env, identity, 'base');
@@ -514,6 +515,78 @@ describe('Sandbox snapshots built on others', () => {
       reason: 'snapshots',
       message: expect.stringContaining("didn't have enough storage left in its plan"),
     });
+  });
+
+  it('says what a project would use with a copy that replaces another', async () => {
+    const identity = await owner();
+    snapshotApi();
+    await take(identity, 'idle-1', 19 * GB, { parent: null, diskMb: 40_000 });
+    expect(
+      await take(identity, 'idle-2', 2 * GB, {
+        parent: 'idle-1',
+        diskMb: 40_000,
+        replaces: 'idle-1',
+      }),
+    ).toMatchObject({
+      ok: false,
+      message: expect.stringContaining('would use 21 GB of the 20 GB its plan allows'),
+    });
+  });
+
+  it('caps the files at each disk a chain was taken on', () => {
+    type Layer = Parameters<typeof countedSandboxSnapshotBytes>[0][number];
+    const layer = (
+      snapshot_id: string,
+      size: number,
+      disk_mb: number | null,
+      parent_snapshot_id: string | null = null,
+      row: Partial<Layer> = {},
+    ): Layer => ({
+      snapshot_id,
+      size: size * GB,
+      disk_mb,
+      parent_snapshot_id,
+      state: 'ready',
+      replaced: false,
+      ...row,
+    });
+    const count = (...rows: Array<Layer>) => countedSandboxSnapshotBytes(rows) / GB;
+    const gone = { state: 'deleting' } as const;
+
+    // 20 stops that each rewrote 0.5 GB on a 2 GB disk, then a move to a 20 GB one.
+    const history = Array.from({ length: 20 }, (_, index) =>
+      layer(`small-${index}`, 0.5, 2000, index ? `small-${index - 1}` : null, { replaced: true }),
+    );
+    const last = { ...history[19], replaced: false };
+    const moved = layer('large', 0.1, 20_000, 'small-19');
+    expect(count(...history.slice(0, 19), last)).toBe(2);
+    expect(count(...history, moved)).toBeCloseTo(2.1);
+    // Two copies of it. Deleting the older one doesn't raise what counts.
+    expect(count(...history.slice(0, 19), last, moved)).toBeCloseTo(2.1);
+    expect(count(...history.slice(0, 19), { ...last, ...gone }, moved)).toBeCloseTo(2.1);
+
+    // Moved to a smaller disk, the copy holds less than what it's built on.
+    const base = layer('base', 6, 8000);
+    const shrunk = layer('shrunk', 1, 4000, 'base');
+    expect(count(base, shrunk)).toBe(6);
+    expect(count({ ...base, ...gone }, shrunk)).toBe(4);
+    // Another copy still counts the rest of it, and deleting the smaller one changes nothing.
+    const other = layer('other', 1, 8000, 'base');
+    expect(count({ ...base, ...gone }, shrunk, other)).toBe(7);
+    expect(count({ ...base, ...gone }, other)).toBe(7);
+    expect(count({ ...base, ...gone }, shrunk, other, layer('third', 1, 8000, 'base'))).toBe(8);
+
+    // Two copies share a part of what counts for a third.
+    const middle = layer('middle', 2, 14_000, 'base');
+    const tree = [layer('tight', 4, 4000, 'middle'), layer('wide', 1, 16_000, 'middle')];
+    expect(count(base, middle, ...tree)).toBe(9);
+    expect(count(base, { ...middle, ...gone }, ...tree)).toBe(9);
+
+    // Without a stored disk there's no cap. A parent that isn't known adds nothing.
+    expect(count(layer('a', 9, null), layer('b', 1, null, 'a'))).toBe(10);
+    expect(count(layer('b', 1, 4000, 'missing'))).toBe(1);
+    expect(count(layer('a', 1, 4000, 'b'), layer('b', 1, 4000, 'a'))).toBe(2);
+    expect(count()).toBe(0);
   });
 
   it('counts a copy from before disk sizes were stored by its chain alone', async () => {

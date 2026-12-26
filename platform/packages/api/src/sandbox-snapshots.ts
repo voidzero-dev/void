@@ -108,29 +108,42 @@ type CountedSandboxSnapshot = Pick<
 
 /**
  * What a project's copies count toward its storage limit. Cloudflare stores
- * and reports only what changed since the copy before, so each copy in use
- * counts with everything it's built on, and what several share counts once. It
- * never counts for more than the disk it was taken on, because its files can't
- * be larger: the rest is history that the app can't change.
+ * and reports only what changed since the copy before, so a copy's files are
+ * those of the one it's built on and its own size, but never more than its disk
+ * held: the rest is history that the app can't change. What several copies
+ * share counts once.
  *
- * Takes the project's rows, oldest first.
+ * Takes the project's rows, oldest first, so what a copy is built on comes before it.
  */
 export function countedSandboxSnapshotBytes(rows: ReadonlyArray<CountedSandboxSnapshot>): number {
-  const byId = new Map(rows.map((row) => [row.snapshot_id, row]));
-  const counted = new Set<CountedSandboxSnapshot>();
+  /** Each layer's files, and how much of them counts already. */
+  const layers = new Map<
+    string | null,
+    { parent: string | null; files: number; counted: number }
+  >();
   let total = 0;
-  for (const copy of rows) {
-    if (copy.state !== 'ready' || copy.replaced) {
+  for (const row of rows) {
+    const parent = row.parent_snapshot_id;
+    const files = Math.min(
+      (layers.get(parent)?.files ?? 0) + (row.size ?? 0),
+      row.disk_mb === null ? Infinity : row.disk_mb * MB,
+    );
+    layers.set(row.snapshot_id, { parent, files, counted: 0 });
+    if (row.state !== 'ready' || row.replaced) {
       continue;
     }
-    let bytes = 0;
-    let layer: CountedSandboxSnapshot | undefined = copy;
-    while (layer && !counted.has(layer)) {
-      counted.add(layer);
-      bytes += layer.size ?? 0;
-      layer = layer.parent_snapshot_id === null ? undefined : byId.get(layer.parent_snapshot_id);
+    // What this copy holds of each layer, and the most of it that counts already.
+    let held = files;
+    let shared = 0;
+    for (let layer = layers.get(row.snapshot_id); layer; layer = layers.get(layer.parent)) {
+      held = Math.min(held, layer.files);
+      shared = Math.max(shared, Math.min(held, layer.counted));
+      if (layer.counted >= held) {
+        break;
+      }
+      layer.counted = held;
     }
-    total += copy.disk_mb === null ? bytes : Math.min(bytes, copy.disk_mb * MB);
+    total += files - shared;
   }
   return total;
 }
@@ -159,10 +172,10 @@ const overLimit = (limit: string) =>
     reason: 'snapshots',
     message: `This project ${limit}. To free space, delete snapshots with deleteSandboxSnapshot(), or destroy() Sandboxes whose saved files you don't need.`,
   }) as const;
-const gigabytes = (bytes: number) => Number((bytes / 1_000_000_000).toFixed(2));
-const overStorage = (used: number, max: number) =>
+const overStorage = (total: number, max: number) =>
   overLimit(
-    `uses ${gigabytes(used)} GB of the ${gigabytes(max)} GB its plan allows for Sandbox snapshots, and this one doesn't fit`,
+    // Rounded apart, so one byte over doesn't read as exactly at the limit.
+    `would use ${Math.ceil(total / 10_000_000) / 100} GB of the ${Math.floor(max / 10_000_000) / 100} GB its plan allows for Sandbox snapshots with this one`,
   );
 
 /**
@@ -265,12 +278,11 @@ export async function commitSandboxSnapshot(
     const others = (await projectSandboxSnapshots(tx, owner.projectId)).map((other) =>
       other.snapshot_id === replaces ? { ...other, replaced: true } : other,
     );
-    const used = countedSandboxSnapshotBytes(others);
     const total = countedSandboxSnapshotBytes([
       ...others,
       { ...row, snapshot_id: snapshot.id, size: snapshot.size, state: 'ready', replaced: false },
     ]);
-    const refusal = maxBytes !== 0 && total > maxBytes ? overStorage(used, maxBytes) : null;
+    const refusal = maxBytes !== 0 && total > maxBytes ? overStorage(total, maxBytes) : null;
     await tx
       .update(sandboxSnapshots)
       .set({
