@@ -172,7 +172,7 @@ it('reads a discovery document from before security audits as off', () => {
   const discovery = createPlatformDiscoveryDocument(base);
   const { securityAudits: _, ...olderCapabilities } = discovery.capabilities;
   const parsed = parsePlatformDiscoveryDocument({ ...discovery, capabilities: olderCapabilities });
-  expect(parsed).toEqual(discovery);
+  expect(parsed).toEqual({ ...discovery, unreportedCapabilities: ['securityAudits'] });
   expect(parsed.capabilities.securityAudits).toBe(false);
 });
 
