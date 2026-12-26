@@ -28,6 +28,10 @@ export function readBuiltMiddleware(workerDir: string): BuiltMiddleware | undefi
   return existsSync(path) ? (JSON.parse(readFileSync(path, 'utf8')) as BuiltMiddleware) : undefined;
 }
 
+/** A page with `trailingSlash` answers at the URL with the slash too. */
+export const withTrailingSlash = (pattern: string): Array<string> =>
+  pattern.endsWith('/') ? [pattern] : [pattern, `${pattern}/`];
+
 /**
  * The paths of each middleware that runs before a stored page. A platform's router has a page's copy,
  * and lets the app decide about it on these paths.
@@ -35,7 +39,6 @@ export function readBuiltMiddleware(workerDir: string): BuiltMiddleware | undefi
 export function listPageMiddleware({ files, guarded }: BuiltMiddleware): Array<Array<string>> {
   return [
     ...files.map(({ paths = EVERY_PATH }) => [...paths]),
-    // A page with `trailingSlash` answers at the URL with the slash.
-    ...(guarded.length > 0 ? [guarded.flatMap((pattern) => [pattern, `${pattern}/`])] : []),
+    ...(guarded.length > 0 ? [guarded.flatMap(withTrailingSlash)] : []),
   ];
 }

@@ -60,9 +60,9 @@ it('carries the middleware that the build recorded, and not the files that are t
   expect(await listed()).toBeUndefined();
   await writeFile(
     join(root, 'dist/server.middleware.json'),
-    JSON.stringify({ files: [{ file: 'middleware/01.then.ts' }], guarded: ['/own/:id'] }),
+    JSON.stringify({ files: [{ file: 'middleware/01.then.ts' }], guarded: ['/', '/own/:id'] }),
   );
-  expect(await listed()).toEqual([['/**'], ['/own/:id', '/own/:id/']]);
+  expect(await listed()).toEqual([['/**'], ['/', '/own/:id', '/own/:id/']]);
 });
 it('packages real Worker and asset bytes without credentials or provider calls', async () => {
   const result = await prepareDeployArtifact(root);

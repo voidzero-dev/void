@@ -81,6 +81,7 @@ import type { VoidAuthRuntimeOptions } from './runtime/auth/better-auth-shared.t
 import type { AppFileList } from './runtime/routing/files.ts';
 import { writeFileAtomic } from './shared/atomic-write.ts';
 import type { BuiltAppCalls } from './shared/built-app-calls.ts';
+import { withTrailingSlash } from './shared/built-middleware.ts';
 import type { BuiltMiddleware } from './shared/built-middleware.ts';
 import { cloudflareAssetIgnore } from './shared/cloudflare-asset-ignore.ts';
 import { DIRECTORY_MIDDLEWARE_FILES } from './shared/convention-files.ts';
@@ -976,7 +977,7 @@ export function routingPlugin(
               ...pages.pages
                 .filter(needsApp)
                 .flatMap(({ pattern }) =>
-                  options.routing?.trailingSlash ? [pattern, `${pattern}/`] : [pattern],
+                  options.routing?.trailingSlash ? withTrailingSlash(pattern) : [pattern],
                 ),
             ]
           : []),
