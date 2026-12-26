@@ -224,6 +224,29 @@ it('can restrict HTTP callers without rebuilding', async () => {
   expect(requireCapability).not.toHaveBeenCalledWith('appCallSockets', expect.anything());
 }, 120_000);
 
+it('checks the selected Worker for WebSocket support when skipping the build', async () => {
+  const plain = room('');
+  await writeProject({ 'routes/feed.ws.ts': plain, 'staged/feed.ws.ts': plain });
+  await buildWorker();
+  await writeFile(join(root, 'routes/feed.ws.ts'), room("export const allowApps = ['reports'];"));
+  requireCapability.mockImplementation(async (capability, unavailable) => {
+    if (capability === 'appCallSockets') {
+      throw new Error(unavailable);
+    }
+  });
+  await deploy(true);
+  expect(upload.mock.calls[0][0].manifest.appCallSocketRoutes).toBeUndefined();
+  expect(requireCapability).not.toHaveBeenCalledWith('appCallSockets', expect.anything());
+
+  // An older build with no metadata still uses the source fallback.
+  await rm(join(root, 'dist/ssr.app-calls.json'));
+  preflight.mockClear();
+  upload.mockClear();
+  await expect(deploy(true)).rejects.toThrow('void platform upgrade');
+  expect(preflight).not.toHaveBeenCalled();
+  expect(upload).not.toHaveBeenCalled();
+}, 120_000);
+
 it('stops before anything is uploaded when the build adds the first allowApps to a WebSocket file', async () => {
   await writeProject({
     'routes/feed.ws.ts': room(''),
