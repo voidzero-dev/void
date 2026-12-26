@@ -74,10 +74,10 @@ it('ignores malformed members in untyped runtime log payloads', () => {
 });
 
 it.each([
-  ['ok', '#16a34a'],
-  ['canceled', '#6b7280'],
-  ['responseStreamDisconnected', '#6b7280'],
-  ['exceededCpu', '#dc2626'],
+  ['ok', 'var(--nkzw-success)'],
+  ['canceled', 'var(--nkzw-muted)'],
+  ['responseStreamDisconnected', 'var(--nkzw-muted)'],
+  ['exceededCpu', 'var(--nkzw-danger)'],
 ])('shows the outcome %s in %s', (outcome, color) => {
   const markup = renderToStaticMarkup(createElement(LogRow, { entry: { timestamp: 0, outcome } }));
   expect(markup).toContain(`<span style="color:${color}">${outcome}</span>`);
