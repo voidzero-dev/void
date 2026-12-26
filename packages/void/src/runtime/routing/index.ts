@@ -959,8 +959,8 @@ export function createModuleLoader<T>(load: () => Promise<T>, cache = true): () 
 }
 export {
   createAssetFallback,
+  createBindingFilter,
   createWorkerFetch,
-  filterInternalBindings,
   prerenderPathsResponse,
 } from './worker.ts';
 export { hasRuntimeCredential } from './void-header-boundary.ts';
