@@ -296,7 +296,11 @@ Likewise, once a plan sets a [project](../administration/plans.md#project-limit)
 
 The release that adds [Sandbox sizes](../../sandboxes.md#sizes) changes how a Sandbox controller talks to the platform. After you upgrade to it, or roll back from it to an earlier one, each app's Sandboxes reject with `SandboxUnavailableError` until the app is deployed again.
 
-If you roll back from the release that adds [several Sandbox images](../../sandboxes.md#images) to the one with Sandbox sizes, a Sandbox that starts from saved files or a `snapshot` rejects with `SandboxUnavailableError` until the app is deployed again. Its files stay saved. An app that lists several images can't be deployed until you upgrade again.
+If you roll back from the release that adds [several Sandbox images](../../sandboxes.md#images) to the one with Sandbox sizes, a Sandbox that starts from saved files or a `snapshot` rejects with `SandboxUnavailableError` until the app is deployed again. Its files stay saved until then. An app that lists several images can't be deployed until you upgrade again, and the files saved from its named images come back then.
+
+::: warning Deploying again can delete saved files
+The earlier release restores files saved with `snapshotOnIdle` only onto the image they came from. If an app's default image has changed since, deploying the app after the rollback starts those Sandboxes empty, and their next idle stop deletes the saved files. Before you deploy such an app, set its `sandbox.platformImage` back to the image the files came from, or upgrade the platform again first.
+:::
 
 Releases from before per-project Sandbox controllers authorize a Sandbox controller only while the deployment that created it is live. After rolling back to one, an app whose recent deployments share their project's controller gets `SandboxUnavailableError` until it is deployed again. Its hourly cleanup also deletes that shared controller, which stops the project's running Sandboxes and forgets which snapshot each `snapshotOnIdle` Sandbox resumes from. Those snapshots still count toward the project's snapshot limits until they expire, 30 days later, or are deleted. After you upgrade again, the next deploy of each such app creates its controller again.
 
