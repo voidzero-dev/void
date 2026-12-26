@@ -593,6 +593,8 @@ const app = new Hono<ApiEnv>()
       originalSources: true,
       // `sandbox.instanceType` can be numbers instead of a name.
       sandboxSizes: true,
+      // `sandbox.images` lists images besides the default.
+      sandboxImages: true,
       // Manifest v10: placement, subrequest limits, version metadata and a named Workers AI binding.
       workerSettings: true,
       // Manifest v13.

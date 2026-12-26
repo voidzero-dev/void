@@ -185,6 +185,48 @@ describe.each([
   );
 });
 
+it('checks support for several sandbox images before the build, and sends their references', async () => {
+  const reference = (name: string) =>
+    `registry.cloudflare.com/account/${name}@sha256:${'a'.repeat(64)}`;
+  const images = {
+    python: { image: './python.Dockerfile', platformImage: reference('python') },
+    browser: { image: reference('browser') },
+  };
+  const deploy = (sandbox: Exclude<VoidConfig['sandbox'], boolean>, skipBuild: boolean) =>
+    deployedManifest(
+      'void',
+      { sandbox, inference: { build: buildMarker } },
+      "import 'void/sandbox'; export const GET = () => 'ok';",
+      skipBuild,
+    );
+  lackCapability('sandboxImages');
+  await expect(deploy({ images }, false)).rejects.toThrow(
+    'This Void platform runs one Sandbox image per app, and void.config.ts lists 3. Ask its administrator to upgrade with `void platform upgrade`.',
+  );
+  expect(await pathExists(join(root, 'built'))).toBe(false);
+  // An app with one image needs no such platform, and sends what it sent before.
+  expect((await deploy({ instanceType: 'basic' }, true)).sandbox).not.toHaveProperty('images');
+
+  requireCapability.mockReset();
+  upload.mockClear();
+  const manifest = await deploy({ images }, true);
+  expect(manifest.sandbox?.images).toEqual({
+    python: reference('python'),
+    browser: reference('browser'),
+  });
+  expect(validateManifestShape(manifest)).toBeNull();
+
+  // Every image without one is named at once.
+  await expect(
+    deploy(
+      { image: './node.Dockerfile', images: { ...images, extra: { image: './extra.Dockerfile' } } },
+      true,
+    ),
+  ).rejects.toThrow(
+    'These options point at local Dockerfiles: `sandbox.image`, `sandbox.images.extra.image`. Add a `platformImage`',
+  );
+});
+
 it('checks support for sandbox sizes in numbers before the build, and only for those', async () => {
   const deploy = (instanceType: SandboxInstanceType) =>
     deployedManifest(

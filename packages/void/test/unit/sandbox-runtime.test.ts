@@ -265,6 +265,18 @@ describe('Sandbox usage-limit rejections', () => {
       );
     });
   });
+  it('tells apps on an older platform to upgrade before they pick an image', async () => {
+    const service = {
+      getSandbox: vi.fn().mockRejectedValue(new TypeError('Unsupported Sandbox option: image')),
+    };
+    await envContext.run({ __VOID_SANDBOX: service }, async () => {
+      const named = getSandbox('default', { image: 'python' });
+      await expect(named).rejects.toBeInstanceOf(SandboxUnavailableError);
+      await expect(named).rejects.toThrow(
+        'This Void platform runs one Sandbox image per app. Upgrade it and redeploy.',
+      );
+    });
+  });
   it('treats an option set to undefined as left out, also on an older platform', async () => {
     const service = { getSandbox: vi.fn(async (_id: string, _options: object) => capability()) };
     await envContext.run({ __VOID_SANDBOX: service }, async () => {

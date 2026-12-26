@@ -1,4 +1,4 @@
-import { DEFAULT_SANDBOX_INSTANCE_TYPE } from '@void/deploy-core';
+import { DEFAULT_SANDBOX_INSTANCE_TYPE, SANDBOX_NODE_IMAGE } from '@void/deploy-core';
 import { within } from '@void/deploy-core/async';
 import { RpcTarget, WorkerEntrypoint } from 'cloudflare:workers';
 import {
@@ -13,6 +13,7 @@ import {
 } from 'void/_sandbox-container';
 import type {
   SandboxIdleSave,
+  SandboxImageReferences,
   SandboxOptions,
   SandboxInstanceType,
   SandboxRun,
@@ -38,14 +39,17 @@ type Control = Pick<
 type ControllerEnv = {
   SANDBOX: DurableObjectNamespace<SandboxController>;
   __VOID_SANDBOX_CONTROL: Control;
+  /** The deployment's default image. */
   __VOID_SANDBOX_IMAGE?: string;
+  /** The JSON of its other images by name, when it lists any. */
+  __VOID_SANDBOX_IMAGES?: string;
   /** The deployment's size: a name, or the JSON of its numbers. */
   __VOID_SANDBOX_INSTANCE?: string;
 };
 /**
  * The controller's admission record for one run. `internet` and `instanceType`
- * are what the platform admitted the run with. `admittedAt` is the last
- * successful admission check.
+ * are what the platform admitted the run with. `image` is what its container
+ * started from. `admittedAt` is the last successful admission check.
  */
 type Lease = {
   generation: string;
@@ -53,6 +57,7 @@ type Lease = {
   /** Missing on leases from controllers that didn't report it. */
   internet?: boolean;
   instanceType?: SandboxInstanceType;
+  image?: string | undefined;
   admittedAt?: number;
 };
 const LEASE_KEY = '__voidSandboxLease';
@@ -165,10 +170,8 @@ export default class SandboxDefaultEntrypoint extends SandboxService {
  */
 export class SandboxController extends SandboxContainer<ControllerEnv> {
   #finishing: Promise<void> | undefined;
-  // What the current run was admitted with. `configure()` can change the
-  // options while admission waits on the platform, so the container starts
-  // with what was admitted.
-  #admitted: Pick<Lease, 'internet' | 'instanceType'> = {};
+  // What the current run was admitted with, and its image once it's known.
+  #admitted: Pick<Lease, 'internet' | 'instanceType' | 'image'> = {};
 
   async #lease(): Promise<Lease | undefined> {
     return this.ctx.storage.get<Lease>(LEASE_KEY);
@@ -181,6 +184,7 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
       phase: lease.phase,
       internet: lease.internet,
       instanceType: lease.instanceType,
+      image: lease.image,
       admittedAt: lease.admittedAt,
     } satisfies Lease);
   }
@@ -221,13 +225,29 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
     return reused ? lease : { ...lease, admittedAt: Date.now() };
   }
 
-  protected override get image(): string {
-    return this.env.__VOID_SANDBOX_IMAGE === 'cloudflare/debian-trixie'
-      ? 'cloudflare/debian-trixie'
-      : this.container.images.default;
+  protected override get images(): SandboxImageReferences {
+    const { __VOID_SANDBOX_IMAGE: image, __VOID_SANDBOX_IMAGES: images = '{}' } = this.env;
+    return {
+      ...(JSON.parse(images) as SandboxImageReferences),
+      default: image ?? this.container.images.default,
+    };
   }
-  protected override get entrypoint(): Array<string> | undefined {
-    return this.image === 'cloudflare/debian-trixie' ? ['sleep', 'infinity'] : undefined;
+  // Cloudflare's own Node image isn't in the container's map.
+  protected override startImage(name: string): string {
+    return this.images[name] === SANDBOX_NODE_IMAGE ? SANDBOX_NODE_IMAGE : super.startImage(name);
+  }
+  protected override entrypoint(image: string | undefined): Array<string> | undefined {
+    return image === SANDBOX_NODE_IMAGE ? ['sleep', 'infinity'] : undefined;
+  }
+  // The lease holds it. A start saves its lease once it's admitted, so only a
+  // container that restarts within an admitted run needs a write of its own.
+  protected override async beforeBoot(image: string | undefined): Promise<void> {
+    const { run } = this;
+    this.#admitted = { ...this.#admitted, image };
+    const lease = await this.#lease();
+    if (lease?.phase === 'running') {
+      await this.#saveLease(run, { ...lease, image });
+    }
   }
   // Only an admitted run's values, never the app's options: a container can
   // also restart while an adopted run is admitted.
@@ -270,7 +290,7 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
   protected override async initialize(): Promise<void> {
     const { run } = this;
     await super.initialize();
-    if (this.env.__VOID_SANDBOX_IMAGE === 'cloudflare/debian-trixie') {
+    if ((this.#admitted.image ?? this.images.default) === SANDBOX_NODE_IMAGE) {
       helperBytes ??= await this.#helper();
       run.check();
       const result = await this.initializationOutput(
@@ -287,18 +307,14 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
       }
     }
   }
-  get #snapshotImage(): string {
-    return this.env.__VOID_SANDBOX_IMAGE ?? this.image;
-  }
   protected override async takeSnapshot(
     options: SandboxSnapshotOptions,
     save?: SandboxIdleSave,
   ): Promise<SandboxSnapshot> {
     const { run } = this;
     const control = this.env.__VOID_SANDBOX_CONTROL;
-    const reserved = await bounded(
-      control.reserveSnapshot({ image: this.#snapshotImage, replaces: save?.replaces }),
-    );
+    const image = (await this.#lease())?.image ?? this.images.default;
+    const reserved = await bounded(control.reserveSnapshot({ image, replaces: save?.replaces }));
     if (!reserved.ok) {
       throw denied(reserved.reason);
     }
@@ -322,11 +338,17 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
     }
     return snapshot;
   }
-  protected override async allowSnapshot(id: string): Promise<boolean> {
-    const result = await bounded(
-      this.env.__VOID_SANDBOX_CONTROL.authorizeSnapshot(id, this.#snapshotImage),
-    );
-    return result.ok;
+  protected override async allowSnapshot(id: string): Promise<{ image: string } | null> {
+    const result = await bounded(this.env.__VOID_SANDBOX_CONTROL.authorizeSnapshot(id));
+    if (result.ok) {
+      return { image: result.image };
+    }
+    // Only a snapshot that's gone may give way to an empty sandbox, which would replace the
+    // saved files. Any other refusal fails the start.
+    if (result.reason === 'snapshot_unavailable') {
+      return null;
+    }
+    throw denied(result.reason);
   }
   protected override async discardSnapshot(id: string): Promise<void> {
     await bounded(this.env.__VOID_SANDBOX_CONTROL.deleteSnapshot(id));
@@ -351,7 +373,9 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
       throw denied('unavailable');
     }
     if (lease.phase === 'pending') {
-      await this.#saveLease(run, { ...(await this.#admit('started', lease)), phase: 'running' });
+      const { image } = this.#admitted;
+      const admitted = await this.#admit('started', lease);
+      await this.#saveLease(run, { ...admitted, image, phase: 'running' });
     }
   }
   protected override async beforeUse(): Promise<void> {

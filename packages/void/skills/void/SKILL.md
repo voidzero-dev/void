@@ -34,7 +34,9 @@ Choose the relevant page under that docs root.
 - To keep an existing module Worker and its router on direct Cloudflare deploys, use `cloudflare.main` with no framework or Void backend. See `integrations/cloudflare.md`.
   For a custom Durable Object using Cloudflare's managed sandbox image, keep its container link and omit `images`.
 - To run commands in an isolated container, use `getSandbox()` from `void/sandbox`. Pick a size for
-  each one with `instanceType`, and handle `SandboxLimitError`. Read `guide/sandboxes.md`.
+  each one with `instanceType` and an image from `sandbox.images` with `image`, and handle
+  `SandboxLimitError`. Files saved with `snapshotOnIdle` come back after a deploy, until
+  `destroy()` or until the app asks for a different image. Renaming one counts as that. Read `guide/sandboxes.md`.
 - For named RPC entrypoints in a Void Worker, use `worker.exports.ts` as described in `integrations/cloudflare.md`.
 - For static files and Worker routing on Cloudflare, see `guide/edge/static-assets.md`.
   Void can serve copied public files directly. Use middleware or a route when server code must run.

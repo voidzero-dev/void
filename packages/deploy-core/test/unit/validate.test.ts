@@ -6,6 +6,39 @@ import {
 } from '../../src/index.ts';
 import type { DeployManifest } from '../../src/index.ts';
 
+const sandboxImage = `registry.cloudflare.com/account/app@sha256:${'a'.repeat(64)}`;
+
+it.each<[unknown, string | null]>([
+  [{}, null],
+  [{ python: sandboxImage, node: 'cloudflare/debian-trixie' }, null],
+  [{ default: sandboxImage }, "can't list an image named default"],
+  [{ 'a b': sandboxImage }, 'has the name "a b"'],
+  [{ python: 'docker.io/python:3' }, 'sandbox.images.python must be a digest-pinned'],
+  [{ python: 1 }, 'sandbox.images.python must be a digest-pinned'],
+  [
+    { python: sandboxImage.replace('/app', `/${'a'.repeat(400)}`) },
+    'registry image of at most 400 characters',
+  ],
+  [[sandboxImage], 'sandbox.images must be an object'],
+])('checks the sandbox images %j', (images, message) => {
+  const error = validateManifestShape({
+    version: 3,
+    bindings: {},
+    sandbox: {
+      bindingName: 'SANDBOX',
+      className: 'SandboxV1',
+      containerName: 'void-sandbox',
+      image: sandboxImage,
+      images,
+    },
+  });
+  if (message === null) {
+    expect(error).toBeNull();
+  } else {
+    expect(error).toContain(message);
+  }
+});
+
 describe('manifest version', () => {
   const newer = Math.max(...SUPPORTED_MANIFEST_VERSIONS) + 1;
 

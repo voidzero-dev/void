@@ -274,6 +274,33 @@ describe('trusted Sandbox lifecycle', () => {
       expect.objectContaining({ stdin: expect.any(ReadableStream) }),
     );
   });
+  it('prepares each run for its own image, not for the default', async () => {
+    const f = fixture();
+    const node = 'cloudflare/debian-trixie';
+    Object.assign(f.env, {
+      __VOID_SANDBOX_IMAGE: f.container.images.default,
+      __VOID_SANDBOX_IMAGES: JSON.stringify({ node }),
+    });
+    await f.start();
+    expect(f.control.sandboxHelper).not.toHaveBeenCalled();
+    expect(f.container.start).toHaveBeenLastCalledWith(
+      expect.not.objectContaining({ entrypoint: expect.anything() }),
+    );
+    await f.controller.destroy();
+
+    await f.controller.configure({ image: 'node' });
+    await f.start();
+    expect(f.container.start).toHaveBeenLastCalledWith(
+      expect.objectContaining({ image: node, entrypoint: ['sleep', 'infinity'] }),
+    );
+    const installs = () => f.container.exec.mock.calls.filter(([argv]) => argv[0] === 'node');
+    expect(installs()).toHaveLength(1);
+    // After a restart, the run's image comes from its lease.
+    const resumed = new SandboxController(f.ctx as never, f.env as never);
+    await resumed.invoke('exec', [['true']]);
+    expect(installs()).toHaveLength(2);
+    expect(f.data.get('__voidSandboxLease')).toMatchObject({ phase: 'running', image: node });
+  });
   it('stops before billing when helper preparation fails', async () => {
     const f = fixture();
     Object.assign(f.env, { __VOID_SANDBOX_IMAGE: 'cloudflare/debian-trixie' });
@@ -397,6 +424,7 @@ describe('trusted Sandbox lifecycle', () => {
       phase: 'stopped',
       internet: false,
       instanceType: 'lite',
+      image: 'registry.cloudflare.com/account/sandbox@sha256:digest',
       admittedAt: expect.any(Number),
     });
     await f.controller.alarm();

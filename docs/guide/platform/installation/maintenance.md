@@ -298,6 +298,8 @@ Likewise, once a plan sets a [project](../administration/plans.md#project-limit)
 
 The release that adds [Sandbox sizes](../../sandboxes.md#sizes) changes how a Sandbox controller talks to the platform. After you upgrade to it, or roll back from it to an earlier one, each app's Sandboxes reject with `SandboxUnavailableError` until the app is deployed again.
 
+If you roll back from the release that adds [several Sandbox images](../../sandboxes.md#images) to the one with Sandbox sizes, a Sandbox that starts from saved files or a `snapshot` rejects with `SandboxUnavailableError` until the app is deployed again. Its files stay saved. An app that lists several images can't be deployed until you upgrade again.
+
 Releases from before per-project Sandbox controllers authorize a Sandbox controller only while the deployment that created it is live. After rolling back to one, an app whose recent deployments share their project's controller gets `SandboxUnavailableError` until it is deployed again. Its hourly cleanup also deletes that shared controller, which stops the project's running Sandboxes and forgets which snapshot each `snapshotOnIdle` Sandbox resumes from. Those snapshots still count toward the project's snapshot limits until they expire, 30 days later, or are deleted. After you upgrade again, the next deploy of each such app creates its controller again.
 
 Earlier releases also start [WebSocket rooms](/guide/websockets#room-storage) empty on every deploy. After rolling back to one, an app keeps its rooms' data until it is deployed again. That deploy starts the rooms empty and leaves the data aside. After you upgrade again, the next deploy returns to it.

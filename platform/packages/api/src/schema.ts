@@ -1454,7 +1454,7 @@ export const sandboxDrainCheckpoints = pgTable('sandbox_drain_checkpoints', {
 /**
  * One row per snapshot reservation. Snapshot ids are bearer handles to the
  * platform's account, so a restore is allowed only for a `ready` row of the
- * same project whose image matches the deployment's.
+ * same project, with the image it was taken from.
  */
 export const sandboxSnapshots = pgTable(
   'sandbox_snapshots',

@@ -500,6 +500,7 @@ export type PlatformCapability =
   | 'vectorize'
   | 'dynamicWorkers'
   | 'rateLimits'
+  | 'sandboxImages'
   | 'sandboxSizes'
   | 'workersAi'
   | 'workerSettings';

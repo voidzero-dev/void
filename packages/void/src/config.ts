@@ -7,6 +7,7 @@ import {
   isSandboxInstanceType,
   R2_LOCATION_HINTS,
   SANDBOX_INSTANCE_TYPE_RULE,
+  sandboxImageNamesError,
 } from '@void/deploy-core';
 import type { AssetConfig, StorageConfig } from '@void/deploy-core';
 import type { RewriteDestination } from 'void/routes';
@@ -339,15 +340,38 @@ export function isWorkerCpuMs(value: unknown): value is number {
     typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= MAX_WORKER_CPU_MS
   );
 }
-const SANDBOX_STRING_KEYS = [
-  'binding',
-  'className',
-  'containerName',
-  'image',
-  'imageBuildContext',
-  'platformImage',
-];
-const SANDBOX_KEYS = [...SANDBOX_STRING_KEYS, 'instanceType'];
+const SANDBOX_IMAGE_KEYS = ['image', 'imageBuildContext', 'platformImage'];
+const SANDBOX_STRING_KEYS = ['binding', 'className', 'containerName', ...SANDBOX_IMAGE_KEYS];
+const SANDBOX_KEYS = [...SANDBOX_STRING_KEYS, 'images', 'instanceType'];
+
+function validateSandboxImages(images: unknown): void {
+  if (!isRecord(images)) {
+    throw new Error(`config: "sandbox.images" in ${CONFIG_FILE} must be an object.`);
+  }
+  const namesError = sandboxImageNamesError(Object.keys(images));
+  if (namesError) {
+    throw new Error(`config: "sandbox.images" in ${CONFIG_FILE} ${namesError}`);
+  }
+  for (const [name, image] of Object.entries(images)) {
+    const option = `sandbox.images.${name}`;
+    if (!isRecord(image)) {
+      throw new Error(`config: "${option}" in ${CONFIG_FILE} must be an object with an image.`);
+    }
+    for (const [key, value] of Object.entries(image)) {
+      if (!SANDBOX_IMAGE_KEYS.includes(key)) {
+        throw new Error(
+          `config: Unknown key '${option}.${key}' in ${CONFIG_FILE}. Valid: ${SANDBOX_IMAGE_KEYS.join(', ')}.`,
+        );
+      }
+      if (value !== undefined && typeof value !== 'string') {
+        throw new Error(`config: "${option}.${key}" in ${CONFIG_FILE} must be a string.`);
+      }
+    }
+    if (!image.image) {
+      throw new Error(`config: "${option}.image" in ${CONFIG_FILE} is required.`);
+    }
+  }
+}
 
 /**
  * Count anonymous `*` wildcards, ignoring the `*` that ends a `:name*` capture:
@@ -998,6 +1022,9 @@ function validateConfigObject(obj: unknown): VoidConfig {
       if (sandbox[key] !== undefined && typeof sandbox[key] !== 'string') {
         throw new Error(`config: "sandbox.${key}" in ${CONFIG_FILE} must be a string.`);
       }
+    }
+    if (sandbox.images !== undefined) {
+      validateSandboxImages(sandbox.images);
     }
     if (sandbox.instanceType !== undefined && !isSandboxInstanceType(sandbox.instanceType)) {
       throw new Error(

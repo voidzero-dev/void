@@ -15,6 +15,10 @@ export type SandboxSnapshotOwner = Pick<
 export type SandboxSnapshotReservation =
   | { ok: true; reservation: string }
   | Extract<SandboxControlResult, { ok: false }>;
+/** Whether a project may restore a snapshot, and the image it was taken from. */
+export type SandboxSnapshotAuthorization =
+  | { ok: true; image: string }
+  | Extract<SandboxControlResult, { ok: false }>;
 type CloudflareCredentials = Pick<ApiEnv['Bindings'], 'CF_ACCOUNT_ID' | 'CF_API_TOKEN'>;
 
 /** Cloudflare expires a snapshot this long after it's taken or last restored. */
@@ -202,13 +206,12 @@ export async function commitSandboxSnapshot(
   return { ok: false, reason: 'snapshots' };
 }
 
-/** Allows restoring this project's ready snapshot of the same image, and renews its expiry. */
+/** Allows restoring this project's ready snapshot, and renews its expiry. */
 export async function authorizeSandboxSnapshot(
   db: Db,
   owner: SandboxSnapshotOwner,
   id: string,
-  image: string,
-): Promise<SandboxControlResult> {
+): Promise<SandboxSnapshotAuthorization> {
   const [row] = await db
     .update(sandboxSnapshots)
     .set({ expires_at: sql`now() + ${SNAPSHOT_TTL}` })
@@ -217,12 +220,11 @@ export async function authorizeSandboxSnapshot(
         eq(sandboxSnapshots.snapshot_id, id),
         eq(sandboxSnapshots.project_id, owner.projectId),
         eq(sandboxSnapshots.state, 'ready'),
-        eq(sandboxSnapshots.image, image),
         sql`${sandboxSnapshots.expires_at} > now()`,
       ),
     )
-    .returning({ id: sandboxSnapshots.id });
-  return row ? { ok: true } : { ok: false, reason: 'snapshot_unavailable' };
+    .returning({ image: sandboxSnapshots.image });
+  return row ? { ok: true, image: row.image } : { ok: false, reason: 'snapshot_unavailable' };
 }
 
 /** Deletes this project's snapshot. A delete Cloudflare can't finish yet is retried by the sweep. */

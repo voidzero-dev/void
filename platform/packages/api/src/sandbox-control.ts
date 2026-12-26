@@ -29,7 +29,10 @@ import {
   isSandboxSnapshot,
   reserveSandboxSnapshot,
 } from './sandbox-snapshots.ts';
-import type { SandboxSnapshotReservation } from './sandbox-snapshots.ts';
+import type {
+  SandboxSnapshotAuthorization,
+  SandboxSnapshotReservation,
+} from './sandbox-snapshots.ts';
 import { deployments, projects, users } from './schema.ts';
 import { REASON_SANDBOX_RUNTIME_EXCEEDED } from './suspension.ts';
 
@@ -360,15 +363,18 @@ export class SandboxControl extends WorkerEntrypoint<
     );
   }
 
-  /** Whether this project may restore the snapshot into a sandbox of this image. */
-  async authorizeSnapshot(id: string, image: string): Promise<SandboxControlResult> {
+  /**
+   * Whether this project may restore the snapshot, and which image it has: a
+   * snapshot starts whatever a deploy did to that image since.
+   */
+  async authorizeSnapshot(id: string): Promise<SandboxSnapshotAuthorization> {
     const identity = this.identity();
     // oxlint-disable-next-line quality/no-known-value-widening -- Validate RPC arguments at runtime even when TypeScript callers see strings.
-    if (!identity || !validIdentifier(id) || !validImage(image)) {
-      return unavailable;
+    if (!identity || !validIdentifier(id)) {
+      return { ok: false, reason: 'unavailable' };
     }
     const db = createDb(this.env.HYPERDRIVE.connectionString);
-    return authorizeSandboxSnapshot(db, identity, id, image);
+    return authorizeSandboxSnapshot(db, identity, id);
   }
 
   /** Deletes one of this project's snapshots. */

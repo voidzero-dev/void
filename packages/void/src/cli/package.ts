@@ -355,6 +355,11 @@ function toSandboxManifest(sandbox: ResolvedSandboxConfig): SandboxManifestMeta 
     className: sandbox.className,
     containerName: sandbox.containerName,
     image: sandbox.platformImage,
+    ...(Object.keys(sandbox.images).length > 0 && {
+      images: Object.fromEntries(
+        Object.entries(sandbox.images).map(([name, { platformImage }]) => [name, platformImage]),
+      ),
+    }),
     ...(sandbox.instanceType && { instanceType: sandbox.instanceType }),
   };
 }

@@ -1,5 +1,10 @@
 import { CLOUDFLARE_API_BASE_URL } from '@void/deploy-cloudflare/api';
-import { DEFAULT_SANDBOX_INSTANCE_TYPE, sandboxInstanceTypeText } from '@void/deploy-core';
+import {
+  DEFAULT_SANDBOX_INSTANCE_TYPE,
+  SANDBOX_NODE_IMAGE,
+  sandboxInstanceTypeText,
+  sortedSandboxImageNames,
+} from '@void/deploy-core';
 import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { deleteDispatchScript } from '../cf-api.ts';
 import { platformCloudflareApi } from '../cloudflare-client.ts';
@@ -21,7 +26,7 @@ import {
   deleteContainerApplicationIdempotent,
   findContainerApplication,
   perDeployContainerApplicationName,
-  prepareContainerImage,
+  prepareContainerImages,
   tryCreateContainerApplication,
 } from './containers.ts';
 
@@ -29,6 +34,7 @@ const CONTROLLER_CLASS = 'SandboxController';
 const CONTROLLER_BINDING = 'SANDBOX';
 const OWNER_BINDING = '__VOID_SANDBOX_OWNER';
 const SANDBOX_SERVICE_BINDING = '__VOID_SANDBOX';
+const IMAGES_BINDING = '__VOID_SANDBOX_IMAGES';
 
 export type SandboxControllerIdentity = Readonly<{
   projectId: string;
@@ -621,9 +627,11 @@ interface ControllerTextBindings {
 function controllerTextBindings(
   identity: SandboxControllerIdentity,
   digest: string,
-  image: string,
-  instance: string,
+  sandbox: NonNullable<DeployManifest['sandbox']>,
 ): ControllerTextBindings {
+  const { image, images = {}, instanceType = DEFAULT_SANDBOX_INSTANCE_TYPE } = sandbox;
+  // In one order, so a deploy that only reorders the list changes nothing.
+  const [, ...names] = sortedSandboxImageNames(images);
   return {
     __VOID_SANDBOX_SOURCE: digest,
     __VOID_USER_ID: identity.userId,
@@ -631,7 +639,12 @@ function controllerTextBindings(
     __VOID_PROJECT_SLUG: identity.slug,
     __VOID_DEPLOYMENT_ID: identity.deploymentId,
     __VOID_SANDBOX_IMAGE: image,
-    __VOID_SANDBOX_INSTANCE: instance,
+    __VOID_SANDBOX_INSTANCE: sandboxInstanceTypeText(instanceType),
+    ...(names.length > 0 && {
+      [IMAGES_BINDING]: JSON.stringify(
+        Object.fromEntries(names.map((name) => [name, images[name]])),
+      ),
+    }),
   };
 }
 
@@ -646,15 +659,10 @@ async function expectedControllerText(
     ),
     (byte) => byte.toString(16).padStart(2, '0'),
   ).join('');
-  return controllerTextBindings(
-    identity,
-    digest,
-    sandbox.image,
-    sandboxInstanceTypeText(sandbox.instanceType ?? DEFAULT_SANDBOX_INSTANCE_TYPE),
-  );
+  return controllerTextBindings(identity, digest, sandbox);
 }
 
-/** Whether the controller already runs this source, image, instance type and identity. */
+/** Whether the controller already runs this source, images, instance type and identity. */
 function configurationMatches(
   settings: WorkerSettings,
   apiService: string,
@@ -669,6 +677,8 @@ function configurationMatches(
     Object.entries(expectedText).every(
       ([name, value]) => plainTextBinding(settings, name) === value,
     ) &&
+    // A deploy that lists no images must also replace a controller that does.
+    plainTextBinding(settings, IMAGES_BINDING) === expectedText[IMAGES_BINDING] &&
     control?.service === apiService &&
     control.entrypoint === 'SandboxControl'
   );
@@ -703,7 +713,8 @@ export async function provisionSandboxController(input: {
     if (settings) {
       await releasePreviousOwnerCapacity(counters, settings, identity);
     }
-    await prepareContainerImage(accountId, apiToken, sandbox.image);
+    const images = { ...sandbox.images, default: sandbox.image };
+    await prepareContainerImages(accountId, apiToken, Object.values(images));
     const create = !settings;
     const form = new FormData();
     const metadata = {
@@ -739,7 +750,9 @@ export async function provisionSandboxController(input: {
         {
           class_name: CONTROLLER_CLASS,
           name: applicationName,
-          images: sandbox.image === 'cloudflare/debian-trixie' ? {} : { default: sandbox.image },
+          images: Object.fromEntries(
+            Object.entries(images).filter(([, image]) => image !== SANDBOX_NODE_IMAGE),
+          ),
         },
       ],
     };
