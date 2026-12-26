@@ -1,4 +1,3 @@
-import { requestsPage } from '@void/edge';
 import type { Context } from 'hono';
 import { nonceAttr } from '../../pages/head.ts';
 import { requestNonce } from '../../pages/nonce.ts';
@@ -6,6 +5,7 @@ import { logPageError } from '../../pages/page-error-log.ts';
 import { requestPageErrorId } from '../../pages/page-error.ts';
 import { pageFallbackDevDetail, pageFallbackDocument } from '../../pages/page-fallback/index.ts';
 import { renderDefaultNotFoundPage } from './error-pages/index.ts';
+import { requestsErrorPage } from './page-resource.ts';
 import type { RuntimeEnvironment } from './worker.ts';
 
 type ErrorPageStatus = 404 | 500;
@@ -611,7 +611,7 @@ export function createErrorRenderer(options: ErrorRendererOptions): ErrorRendere
     error?: unknown,
     nonce?: string,
   ): Response {
-    if (!requestsPage(request)) {
+    if (!requestsErrorPage(request)) {
       return new Response(title, { status });
     }
     const html = request.method === 'HEAD' ? null : renderErrorPage(request, status, error, nonce);
@@ -628,7 +628,7 @@ export function createErrorRenderer(options: ErrorRendererOptions): ErrorRendere
     error?: unknown,
   ): Promise<Response> {
     const nonce = requestNonce(c);
-    if (status === 404 && !requestsPage(c.req.raw)) {
+    if (status === 404 && !requestsErrorPage(c.req.raw)) {
       return createErrorResponse(c.req.raw, status, fallbackText);
     }
     try {
@@ -647,7 +647,7 @@ export function createErrorRenderer(options: ErrorRendererOptions): ErrorRendere
             );
           }
           const assetCss = getErrorAssetCss(error);
-          const showOverlay = dev && status === 500 && !!error && requestsPage(c.req.raw);
+          const showOverlay = dev && status === 500 && !!error && requestsErrorPage(c.req.raw);
           if (assetCss || showOverlay) {
             const html = injectErrorAssetCss(page ?? (await response.text()), assetCss);
             const body = showOverlay

@@ -133,7 +133,7 @@ export { mutate as "action" };
       const fileListModule = join(directory, 'files.ts');
       await writeFile(
         fileListModule,
-        "export const files = { policies: [], files: {}, folders: { '/static/': [] } };",
+        "export const files = { policies: [], files: {}, buildFolder: { path: '/static/', patterns: [] } };",
       );
       await writeFile(
         routeTable,

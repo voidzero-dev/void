@@ -10,6 +10,7 @@ import { cloudflare as cloudflareV2 } from '@cloudflare/vite-plugin';
 import type { PluginConfig } from '@cloudflare/vite-plugin';
 import { dirname, isAbsolute, join, relative, resolve } from 'pathslash';
 import type { BuildEnvironment, Plugin } from 'vite';
+import { listPublicFiles } from './app-files.ts';
 import { isDockerReachable } from './cli/container-image.ts';
 import { readGeneratedWranglerConfigFile } from './cli/generated-wrangler-config.ts';
 import { bindLocalAiSearch, localAiSearchEntry, localAiSearchWorker } from './local-ai-search.ts';
@@ -40,6 +41,7 @@ import {
   SANDBOX_DOCKER_UNAVAILABLE_MESSAGE,
 } from './runtime/sandbox/dev.ts';
 import { writeFileAtomic } from './shared/atomic-write.ts';
+import { isPrivateProjectFile } from './shared/cloudflare-asset-ignore.ts';
 import { CLOUDFLARE_DEPLOY_BUILD_ENV } from './shared/env.ts';
 import {
   collectOriginalSources,
@@ -541,6 +543,12 @@ export function cloudflare(options: {
             }
             if (assetsDir && existsSync(client)) {
               cpSync(client, assetsDir, { recursive: true });
+              // No deploy uploads these, and preview sends whatever is in this folder.
+              for (const path of listPublicFiles(assetsDir)) {
+                if (isPrivateProjectFile(path.slice(1))) {
+                  rmSync(join(assetsDir, path));
+                }
+              }
             }
           }
           writeFileAtomic(

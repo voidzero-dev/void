@@ -47,7 +47,6 @@ export function getFrameworkEntry(
     getOriginalFrameworkEntry(framework, root, configuredMain, startPackage),
     isBuild,
     dialect,
-    undefined,
     notFound,
   );
 }
@@ -183,7 +182,6 @@ export function generateClassATriggerWrapper(
   original: string,
   isBuild: boolean,
   dialect: DatabaseDialect,
-  assetsDir = 'assets',
   /**
    * Resolved `assetConfig.not_found_handling`. A Class A app deploys through
    * `runFullDeploy`, which honors `routing.notFound`, so this wrapper's

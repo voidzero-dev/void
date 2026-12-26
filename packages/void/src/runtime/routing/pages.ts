@@ -23,6 +23,7 @@ import { fetchRequestedFile } from './files.ts';
 import type { AppFiles } from './files.ts';
 import type { RoutingRule, RoutingRuntime } from './index.ts';
 import { markStaticAsset } from './static-asset-marker.ts';
+import { isBuildRecord } from './worker.ts';
 import type { RuntimeEnvironment } from './worker.ts';
 
 type PageGetArguments = Parameters<typeof handlePageGet>;
@@ -449,7 +450,9 @@ export async function renderDirectoryNotFound(
  * that only Vite knows.
  */
 async function fetchUnlistedFile(c: Context, routing: RoutingRuntime): Promise<Response | null> {
-  const assets = (c.env as RuntimeEnvironment | undefined)?.ASSETS;
+  const assets = isBuildRecord(c.req.path)
+    ? undefined
+    : (c.env as RuntimeEnvironment | undefined)?.ASSETS;
   const response = assets && (await fetchRequestedFile(assets, c, routing));
   return response && response.status !== 404
     ? markStaticAsset(c, new Response(response.body, response))

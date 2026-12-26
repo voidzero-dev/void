@@ -67,7 +67,7 @@ export function assertNoPrerenderFailures(failed: PrerenderResult['failed']): vo
   throw new Error(`${failed.length} page(s) failed to prerender:\n${details}`);
 }
 
-export function outputFileForPath(path: string = 'cloudflare'): string {
+export function outputFileForPath(path: string): string {
   if (path === '/404/') {
     return '404.html';
   }

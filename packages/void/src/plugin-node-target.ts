@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { pathToFileURL } from 'node:url';
-import { matchLiteralPattern, replaceNotFound, requestsPage } from '@void/edge';
+import { matchLiteralPattern, replaceNotFound } from '@void/edge';
 import { dirname, join, relative, resolve } from 'pathslash';
 import { isFileServingAllowed } from 'vite';
 import type { Plugin } from 'vite';
@@ -14,7 +14,11 @@ import { readProjectPaths } from './project-paths.ts';
 import type { AssetBinding } from './runtime/env/bindings.ts';
 import type { AppFileList, AppFiles } from './runtime/routing/files.ts';
 import { createNodeAssets } from './runtime/routing/node-files.ts';
-import { FILE_IN_VITE, isPageResource } from './runtime/routing/page-resource.ts';
+import {
+  FILE_IN_VITE,
+  isPageResource,
+  requestsMissingPage,
+} from './runtime/routing/page-resource.ts';
 
 /** Imports that require CF bindings and are not available in Node.js mode. */
 const CF_ONLY_IMPORTS: Array<string> = [
@@ -54,9 +58,14 @@ function honoMiddleware(
   return async (req: IncomingMessage, res: ServerResponse, next: (err?: unknown) => void) => {
     try {
       // Let Vite handle its own internal requests (HMR, modules, etc.)
-      const path = req.url?.split('?', 1)[0];
+      // A proxy sends the whole URL. Not `new URL(req.url, base)`, which reads `//path` as a host.
+      const url = new URL(
+        /^https?:\/\//i.test(req.url ?? '')
+          ? (req.url ?? '')
+          : `http://${req.headers.host || 'localhost'}${req.url}`,
+      );
+      const path = url.pathname;
       if (
-        !path ||
         path.startsWith('/__') ||
         VITE_PATHS.some((pattern) => matchLiteralPattern(pattern, path))
       ) {
@@ -70,8 +79,6 @@ function honoMiddleware(
         return;
       }
 
-      // Not `new URL(req.url, base)`, which reads `//path` as a host.
-      const url = new URL(`http://${req.headers.host || 'localhost'}${req.url}`);
       const headers = new Headers();
       for (const [key, value] of Object.entries(req.headers)) {
         if (value) {
@@ -101,7 +108,7 @@ function honoMiddleware(
         if (isFile || !rendered) {
           if (!isFile) {
             // Vite decides from `Accept` who gets an SPA's shell.
-            const asksForPage = requestsPage(request) && !app.isBuildFile?.(url.pathname);
+            const asksForPage = requestsMissingPage(request) && !app.isBuildFile?.(url.pathname);
             req.headers.accept = asksForPage ? 'text/html' : 'application/octet-stream';
             if (asksForPage) {
               res.setHeaders(replaceNotFound(response, new Response(), 200).headers);

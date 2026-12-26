@@ -1,4 +1,4 @@
-import { VoidHeader } from '@void/edge';
+import { requestsPage, VoidHeader } from '@void/edge';
 
 /** The status text of a 404 from the Node dev server's asset lookup, when Vite answers after the app. */
 export const FILE_IN_VITE = 'In Vite';
@@ -18,3 +18,17 @@ export function isPageResource({ headers, method, url }: Request): boolean {
     !headers.has(VoidHeader.Pages.name)
   );
 }
+
+const isApiRequest = ({ url }: Request): boolean => /^\/api(?:\/|$)/.test(new URL(url).pathname);
+
+/** Whether a request gets an HTML error page. A client of an API never does. */
+export const requestsErrorPage = (request: Request): boolean =>
+  !isApiRequest(request) && requestsPage(request);
+
+/**
+ * Whether a request that nothing answers gets the app's page for that. Below `/api`, only someone who
+ * opens the URL in a browser does.
+ */
+export const requestsMissingPage = (request: Request): boolean =>
+  requestsPage(request) &&
+  (!isApiRequest(request) || request.headers.get('accept')?.includes('text/html') === true);

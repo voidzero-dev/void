@@ -1,9 +1,9 @@
 import {
   ACCESS_IDENTITY_BINDING,
+  decodeFilePath,
   fetchMissingPathPage,
   redirectToHttps,
   replaceNotFound,
-  requestsPage,
   VoidHeader,
 } from '@void/edge';
 import type { MissingPathPages } from '@void/edge';
@@ -16,6 +16,7 @@ import type { WaitUntilHost } from '../request-scope.ts';
 import { missingFiles } from './files.ts';
 import type { AppFiles } from './files.ts';
 import { isVoidInternalPath } from './internal-path.ts';
+import { requestsMissingPage } from './page-resource.ts';
 import { withPrerender } from './prerender-context.ts';
 import {
   enterVoidRuntime,
@@ -33,13 +34,21 @@ export type RuntimeEnvironment = Record<string, unknown> & { ASSETS?: AssetBindi
 export type AssetFallbackOptions = MissingPathPages & {
   notFound?: 'none' | '404-page' | 'single-page-application';
 };
+/** Whether a path is in `.vite/`, where the build keeps its manifest. Only the app reads that. */
+export const isBuildRecord = (pathname: string): boolean =>
+  decodeFilePath(pathname).startsWith('/.vite/');
+
+/** Whether a request opens a WebSocket. Some HTTP clients offer another protocol, such as `h2c`. */
+export const isWebSocketUpgrade = (request: Request): boolean =>
+  request.headers.get('upgrade')?.toLowerCase() === 'websocket';
+
 /**
  * Fetch the static file for a request from the `ASSETS` binding. An upgrade request gets a 404
  * without reaching the binding: no file can accept it, and in `vite dev` the binding is a Node
  * handler that crashes Miniflare when it receives an upgrade.
  */
 export async function fetchStaticAsset(assets: AssetBinding, request: Request): Promise<Response> {
-  return request.headers.has('upgrade')
+  return isWebSocketUpgrade(request)
     ? new Response('Not Found', { status: 404 })
     : assets.fetch(request);
 }
@@ -64,6 +73,7 @@ export function createAssetFallback(
       intentionalNotFoundRequests.has(request) ||
       missingFiles.has(request) ||
       !env.ASSETS ||
+      isBuildRecord(new URL(request.url).pathname) ||
       (request.method !== 'GET' && request.method !== 'HEAD')
     ) {
       return response;
@@ -101,7 +111,7 @@ export function createAssetFallback(
     if (asset.status !== 404) {
       return asset;
     }
-    if (!requestsPage(request) || answersData(response)) {
+    if (!requestsMissingPage(request) || answersData(response)) {
       return response;
     }
     const page = await fetchMissingPathPage(env.ASSETS, request, response, options);
@@ -135,7 +145,7 @@ export function withMissingPathPages(
       !intentionalNotFoundRequests.has(request) &&
       !missingFiles.has(request);
     return (
-      (isMissing && env.ASSETS && requestsPage(request) && !answersData(response)
+      (isMissing && env.ASSETS && requestsMissingPage(request) && !answersData(response)
         ? await fetchMissingPathPage(env.ASSETS, request, response, pages)
         : undefined) ?? response
     );
@@ -325,7 +335,7 @@ export function createWorkerFetch(
             env.ISR_CACHE &&
             // Files have their own cache policy, so a page's never stores one.
             !options.files.answers(request) &&
-            request.headers.get('upgrade')?.toLowerCase() !== 'websocket'
+            !isWebSocketUpgrade(request)
           ) {
             const cached = await options.isr.handle(request, env, ctx, render);
             if (cached) {

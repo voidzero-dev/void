@@ -15,12 +15,9 @@ const PAGE_DESTINATIONS: ReadonlySet<string> = new Set([
  * page. A browser says what it needs the answer for, so an image, a script or a `fetch()` gets a
  * plain answer. Without that header the page is sent, as link previews and curl expect.
  */
-export function requestsPage({ method, url, headers }: Request): boolean {
-  const { pathname } = new URL(url);
+export function requestsPage({ method, headers }: Request): boolean {
   return (
     (method === 'GET' || method === 'HEAD') &&
-    pathname !== '/api' &&
-    !pathname.startsWith('/api/') &&
     PAGE_DESTINATIONS.has(headers.get('sec-fetch-dest') ?? 'document')
   );
 }
