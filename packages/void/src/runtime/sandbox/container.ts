@@ -302,12 +302,38 @@ const DISCARD_KEY = '__voidSandboxDiscard';
 // only as the app reads it, rather than pumping it regardless.
 const OUTPUT_IS_ACTIVITY = false;
 
-type SandboxRun = { failure?: Error };
-
 // How long to wait for Cloudflare's reason once a start has failed.
 const REFUSAL_TIMEOUT_MS = 5000;
+// How long to wait for Cloudflare to confirm that a container stopped.
+const STOP_TIMEOUT_MS = 30_000;
 /** An error the SDK turns into `SandboxUnavailableError`, with this message. */
 const refused = (message: string) => new Error(`VOID_SANDBOX_unavailable: refused: ${message}`);
+
+/** Why the run of a process ended, if the lifecycle stopped it before the process exited. */
+type SandboxProcessExit = { failure?: Error | undefined };
+
+/**
+ * One run of the container. It begins with its start, or with a container that
+ * outlived its Durable Object, and it's over as soon as a stop begins.
+ *
+ * Answers can arrive after that, when a later run may already own the
+ * container. So whatever acts for a run calls `check()` after each wait, right
+ * before it writes storage or touches the container.
+ */
+export class SandboxRun {
+  /** Settles when its start is done. Unset until an operation needs it. */
+  ready?: Promise<void>;
+  starting = false;
+  over = false;
+  /** Why the lifecycle stopped it, which its processes report. */
+  failure?: Error;
+
+  check(): void {
+    if (this.over) {
+      throw this.failure ?? refused('This Sandbox stopped before the operation ran. Try again.');
+    }
+  }
+}
 
 /** Calls `done` once the body is read to the end, fails or is cancelled. */
 function untilBodyEnds(response: Response & { body: ReadableStream }, done: () => void): Response {
@@ -343,6 +369,9 @@ function untilBodyEnds(response: Response & { body: ReadableStream }, done: () =
 /**
  * Shared Sandbox lifecycle, used by native Workers and the platform controller.
  *
+ * - **One at a time**: a `SandboxRun` lasts from a start until a stop begins.
+ *   Stops run one after another, and a start waits for the one before it. A
+ *   run that's over changes nothing anymore.
  * - **In use**: every operation, process wait, response body, stdin write and
  *   WebSocket takes a hold (`#hold`) and releases it on every exit path,
  *   including the app dropping it. Process output does not count.
@@ -359,17 +388,16 @@ function untilBodyEnds(response: Response & { body: ReadableStream }, done: () =
 export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
   /** The size of a run whose options don't pick one. */
   protected instanceType: SandboxInstanceType = DEFAULT_SANDBOX_INSTANCE_TYPE;
-  #setup: Promise<void> | undefined;
-  // The stop in progress. `running` turns false before a stop is done, so a start waits for it.
+  /** The current run. */
+  protected run: SandboxRun = new SandboxRun();
+  // The last stop, while it's in progress or once it failed. `running` turns
+  // false before a stop is done, so a start waits for it, and finishes one that failed.
   #stopping: Promise<void> | undefined;
   #options: SandboxOptions = {};
   #ready: Promise<void>;
-  protected starting = false;
-  #epoch = 0;
   #holds = 0;
   #lastActivity: number | undefined;
   #savedActivity: number | undefined;
-  #run: SandboxRun = {};
   #seed: string | undefined;
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -431,7 +459,7 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
   }
 
   // Lifecycle hooks. Each runs inside the shared lifecycle; a rejection stops
-  // the sandbox.
+  // the sandbox. `run` is theirs when they're called, and can be over after a wait.
   protected async beforeStart(): Promise<void> {}
   protected async afterStart(): Promise<void> {}
   protected async beforeUse(): Promise<void> {}
@@ -456,10 +484,12 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
   protected async armAlarm(): Promise<void> {
     await this.ctx.storage.setAlarm(Date.now() + SANDBOX_HEARTBEAT_MS);
   }
-  /** Stops the sandbox, failing waits on its processes with `error`. */
-  protected async fail(error: unknown): Promise<void> {
-    this.#run.failure = error instanceof Error ? error : new Error('VOID_SANDBOX_unavailable');
-    await this.destroy().catch(() => {});
+  /** Stops a run, failing waits on its processes with `error`. */
+  protected async fail(run: SandboxRun, error: unknown): Promise<void> {
+    if (!run.over) {
+      run.failure = error instanceof Error ? error : new Error('VOID_SANDBOX_unavailable');
+      await this.#stop().catch(() => {});
+    }
   }
 
   #hold(): () => void {
@@ -676,20 +706,18 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
     return this.container.images.default;
   }
 
-  protected async ensureRunning(): Promise<void> {
-    if (!this.#setup || (!this.container.running && !this.starting)) {
-      this.starting = true;
-      this.#setup = this.setup(this.#epoch)
-        .catch((error: unknown) => {
-          this.#setup = undefined;
-          throw error;
-        })
-        .finally(() => {
-          this.starting = false;
-        });
+  /** Resolves with the run once its container is ready. */
+  protected async ensureRunning(): Promise<SandboxRun> {
+    if (this.run.ready && !this.run.starting && !this.container.running) {
+      // The container stopped by itself.
+      this.#endRun();
     }
-    await this.#setup;
+    const { run } = this;
+    run.ready ??= this.#start(run, this.#stopping);
+    await run.ready;
+    run.check();
     await this.beforeUse();
+    return run;
   }
   /**
    * The snapshot a start restores. With `snapshotOnIdle`, the last idle
@@ -702,12 +730,10 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
   async #startSnapshot(
     explicit: string | undefined,
     diskMb: number,
-    withoutIdle: boolean,
   ): Promise<{ id: string; idle?: SandboxIdleSnapshot } | undefined> {
-    const idle =
-      this.#options.snapshotOnIdle && !withoutIdle
-        ? await this.ctx.storage.get<SandboxIdleSnapshot>(IDLE_SNAPSHOT_KEY)
-        : undefined;
+    const idle = this.#options.snapshotOnIdle
+      ? await this.ctx.storage.get<SandboxIdleSnapshot>(IDLE_SNAPSHOT_KEY)
+      : undefined;
     if (idle && idle.seed === explicit && (await this.allowSnapshot(idle.id))) {
       // Cloudflare takes up to a minute to say so again.
       if (diskMb <= (idle.failedDiskMb ?? 0)) {
@@ -724,12 +750,12 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
     return { id: explicit };
   }
   async #boot(
-    epoch: number,
+    run: SandboxRun,
     snapshot: string | undefined,
     instance: SandboxInstanceType,
   ): Promise<void> {
+    run.check();
     if (!this.container.running) {
-      this.#run = {};
       this.container.start({
         ...(snapshot ? { containerSnapshot: { id: snapshot } } : { image: this.image }),
         instance,
@@ -742,24 +768,16 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
     // waits for boot; setting the timeout afterwards can lose the VM first.
     await this.container.setInactivityTimeout(this.#backstopMs);
     await this.initialize();
-    if (epoch !== this.#epoch) {
-      throw new Error('Sandbox startup was cancelled.');
-    }
   }
-  async #start(
-    epoch: number,
+  async #startContainer(
+    run: SandboxRun,
     instance: SandboxInstanceType = this.startInstanceType,
-    withoutIdle = false,
   ): Promise<void> {
     // configure() can change the requested seed and size while authorization is pending.
     const seed = this.#options.snapshot;
     const { diskMb } = sandboxSize(instance);
-    const snapshot = this.container.running
-      ? undefined
-      : await this.#startSnapshot(seed, diskMb, withoutIdle);
-    if (epoch !== this.#epoch) {
-      throw new Error('Sandbox startup was cancelled.');
-    }
+    const snapshot = this.container.running ? undefined : await this.#startSnapshot(seed, diskMb);
+    run.check();
     if (!this.container.running && this.#seed !== seed) {
       this.#seed = seed;
       await (seed === undefined
@@ -767,20 +785,22 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
         : this.ctx.storage.put(SEED_KEY, seed));
     }
     try {
-      await this.#boot(epoch, snapshot?.id, instance);
+      await this.#boot(run, snapshot?.id, instance);
     } catch (error) {
-      // A container that came up failed later, such as in initialization.
-      if (epoch !== this.#epoch || this.container.running) {
-        throw error;
+      run.check();
+      if (this.container.running) {
+        // It came up, and failed later, such as in initialization.
+        throw snapshot?.idle ? this.#notRestored(error) : error;
       }
       const reason = await this.#refusalReason();
+      run.check();
       // Only a copy that's gone gives way to an empty sandbox. Any other
       // failure keeps the saved files, and says how to go on without them.
       if (snapshot?.idle && reason && /snapshot .*not found/i.test(reason)) {
         console.warn('[void/sandbox] the saved files are gone; starting without them', reason);
-        await this.#start(epoch, instance, true);
-        await this.#dropIdleSnapshot();
-        return;
+        await this.#forgetIdleSnapshot();
+        await this.#retryDiscards();
+        return this.#startContainer(run, instance);
       }
       console.error('[void/sandbox] the container did not start', reason ?? error);
       if (reason && /exceeds account limits/i.test(reason)) {
@@ -800,15 +820,24 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
         );
       }
       if (snapshot?.idle) {
-        throw refused(
-          `The files this Sandbox saved didn't restore${reason ? ` (${reason})` : ''}. They stay saved. Try again, or call destroy() to start empty.`,
-        );
+        throw this.#notRestored(reason);
       }
       if (snapshot) {
         throw new Error('VOID_SANDBOX_snapshot_unavailable', { cause: error });
       }
       throw reason ? new Error(reason, { cause: error }) : error;
     }
+  }
+  /** The files are safe, but a start that keeps failing needs a way out. */
+  #notRestored(cause: unknown): Error {
+    const reason = cause instanceof Error ? cause.message : cause;
+    const detail =
+      reason && !String(reason).includes('VOID_SANDBOX_')
+        ? ` (${String(reason).replace(/\.$/, '')})`
+        : '';
+    return refused(
+      `The files this Sandbox saved didn't restore${detail}. They stay saved. Try again, or call destroy() to start empty.`,
+    );
   }
   #diskTooSmall(diskMb: number): Error {
     return refused(
@@ -829,84 +858,93 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
       return /monitor\(\)|timed out/i.test(message) ? undefined : message;
     }
   }
-  private async setup(epoch: number): Promise<void> {
-    await this.#ready;
-    while (this.#stopping) {
-      await this.#stopping.catch(() => {});
-    }
+  async #start(run: SandboxRun, previous: Promise<void> | undefined): Promise<void> {
+    run.starting = true;
     try {
-      if (epoch !== this.#epoch) {
-        throw new Error('Sandbox startup was cancelled.');
-      }
+      await this.#ready;
+      await previous?.catch(async () => this.#queueStop());
+      run.check();
       await this.beforeStart();
-      if (epoch !== this.#epoch) {
-        throw new Error('Sandbox startup was cancelled.');
-      }
-      await this.#start(epoch);
+      await this.#startContainer(run);
+      run.check();
       await this.afterStart();
+      run.check();
       this.#lastActivity = Date.now();
       await this.#saveActivity();
       await this.armAlarm();
     } catch (error) {
+      run.check();
       // Readiness, admission and initialization must all succeed before use.
-      await this.destroy().catch(() => {});
+      await this.#stop().catch(() => {});
       throw error;
+    } finally {
+      run.starting = false;
     }
   }
 
   destroy(): Promise<void> {
     return this.#stop();
   }
-  /** Stops the sandbox, after a stop already in progress. */
-  #stop(options: { discardFiles?: boolean } = {}): Promise<void> {
-    this.#epoch++;
-    // An operation from here on needs a new start. A start in progress ends by itself.
-    if (!this.starting) {
-      this.#setup = undefined;
-    }
-    const previous = this.#stopping;
-    const stop = (async () => {
-      await previous?.catch(() => {});
-      await this.#stopContainer();
-      if (options.discardFiles) {
-        await this.#retryDiscards();
-        await this.#dropIdleSnapshot();
-      }
-    })();
-    this.#stopping = stop;
-    const done = () => {
-      if (this.#stopping === stop) {
-        this.#stopping = undefined;
-      }
-    };
-    void stop.then(done, done);
-    return stop;
+  #endRun(): void {
+    this.run.over = true;
+    this.run = new SandboxRun();
   }
-  async #stopContainer(): Promise<void> {
+  #stop(options?: { discardFiles?: boolean }): Promise<void> {
+    this.#endRun();
+    return this.#queueStop(options);
+  }
+  /** Stops the container, after a stop already in progress. */
+  #queueStop({ discardFiles = false }: { discardFiles?: boolean } = {}): Promise<void> {
+    const previous = this.#stopping;
+    const stopping = (async () => {
+      if (discardFiles) {
+        // First, so they can't come back when the stop fails halfway.
+        await this.#forgetIdleSnapshot();
+      }
+      await previous?.catch(() => {});
+      await this.stopContainer();
+      await this.stopped();
+      this.#lastActivity = undefined;
+      this.#savedActivity = undefined;
+      await this.ctx.storage.delete(ACTIVITY_KEY);
+      await this.ctx.storage.deleteAlarm();
+      await this.#retryDiscards();
+    })();
+    this.#stopping = stopping;
+    void stopping.then(
+      () => {
+        if (this.#stopping === stopping) {
+          this.#stopping = undefined;
+        }
+      },
+      () => {},
+    );
+    return stopping;
+  }
+  protected async stopContainer(): Promise<void> {
     if (this.container.running) {
-      await this.container.destroy();
+      const reason = () =>
+        refused(
+          `Cloudflare didn't confirm within ${STOP_TIMEOUT_MS / 1000} seconds that this Sandbox stopped. Try again.`,
+        );
+      await within({ ms: STOP_TIMEOUT_MS, reason }, async () => this.container.destroy());
     }
     if (this.container.running) {
       throw new Error('VOID_SANDBOX_unavailable');
     }
-    await this.stopped();
-    this.#lastActivity = undefined;
-    this.#savedActivity = undefined;
-    await this.ctx.storage.delete(ACTIVITY_KEY);
-    await this.ctx.storage.deleteAlarm();
   }
 
   /** Keeps one idle snapshot per sandbox. A failed snapshot keeps the previous one. */
-  async #snapshotBeforeIdleStop(): Promise<void> {
+  async #snapshotBeforeIdleStop(run: SandboxRun): Promise<void> {
     await this.#retryDiscards();
     try {
-      const epoch = this.#epoch;
       const previous = await this.ctx.storage.get<SandboxIdleSnapshot>(IDLE_SNAPSHOT_KEY);
+      run.check();
       // The runtime deletes the snapshot this one replaces, where it can.
       const snapshot = await this.takeSnapshot({ name: 'void-idle' }, previous?.id);
       // The app destroyed the sandbox while the snapshot was taken, so its
       // files must not come back on the next start.
-      if (epoch !== this.#epoch) {
+      if (run.over) {
         await this.#discard(snapshot.id);
         return;
       }
@@ -920,20 +958,24 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
     }
   }
 
-  /** Stops restoring the idle snapshot and discards it. */
-  async #dropIdleSnapshot(): Promise<void> {
-    const idle = await this.ctx.storage.get<SandboxIdleSnapshot>(IDLE_SNAPSHOT_KEY);
+  /** Stops restoring the idle snapshot. The next `#retryDiscards()` discards it. */
+  async #forgetIdleSnapshot(): Promise<void> {
+    const [idle, pending = []] = await Promise.all([
+      this.ctx.storage.get<SandboxIdleSnapshot>(IDLE_SNAPSHOT_KEY),
+      this.ctx.storage.get<Array<string>>(DISCARD_KEY),
+    ]);
     if (idle) {
-      // The pointer goes first: a sandbox must never restore files it dropped.
-      await this.ctx.storage.delete(IDLE_SNAPSHOT_KEY);
-      await this.#discard(idle.id);
+      await Promise.all([
+        this.ctx.storage.delete(IDLE_SNAPSHOT_KEY),
+        this.ctx.storage.put(DISCARD_KEY, [...pending, idle.id]),
+      ]);
     }
   }
 
   /**
    * Discards a snapshot this sandbox no longer uses. One the runtime can't
-   * discard now is kept and retried at the next idle stop or destroy, so it
-   * doesn't keep counting toward the platform's limits.
+   * discard now is kept and retried at the next stop, so it doesn't keep
+   * counting toward the platform's limits.
    */
   async #discard(id: string): Promise<void> {
     try {
@@ -958,27 +1000,28 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
 
   async alarm(): Promise<void> {
     await this.#ready;
+    const { run } = this;
     try {
       // A start owns the container until it finishes or fails; boot and
       // initialization can outlast a heartbeat, and admission isn't done yet.
-      if (this.starting) {
+      if (run.starting) {
         return;
       }
-      if (!this.container.running) {
-        // Clean up after a container that stopped.
-        await this.destroy();
+      if (this.#stopping || !this.container.running) {
+        // Finish a stop that failed, or clean up after a container that stopped.
+        await this.#stop();
         return;
       }
       if (this.#idle()) {
         if (this.#options.snapshotOnIdle) {
           const lastActivity = this.#lastActivity;
-          await this.#snapshotBeforeIdleStop();
+          await this.#snapshotBeforeIdleStop(run);
           // A write can finish and the sandbox go idle again while the snapshot commits.
-          if (lastActivity !== this.#lastActivity || !this.#idle()) {
+          if (run.over || lastActivity !== this.#lastActivity || !this.#idle()) {
             return;
           }
         }
-        await this.destroy();
+        await this.#stop();
         return;
       }
       // A hold that outlasts the timeout must survive a restart, which ends
@@ -989,10 +1032,10 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
       await this.#saveActivity();
       await this.heartbeat();
     } catch (error) {
-      await this.fail(error);
+      await this.fail(run, error);
       console.error('[void/sandbox] lifecycle check failed', error);
     } finally {
-      if (this.container.running || this.starting) {
+      if (this.container.running || this.run.starting || this.#stopping) {
         await this.armAlarm();
       }
     }
@@ -1068,15 +1111,14 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
       }
       const { options, finish } = operationOptions(value);
       try {
-        await this.ensureRunning();
+        const run = await this.ensureRunning();
         const process = await this.execProcess(argv as Array<string>, {
           cwd: '/workspace',
           ...options,
         });
         void process.exitCode.then(finish, finish);
         // A process that outlives its run reports why the run ended.
-        const run = this.#run;
-        const exit: SandboxRun = {};
+        const exit: SandboxProcessExit = {};
         const record = () => {
           exit.failure = run.failure;
         };
@@ -1115,7 +1157,7 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
    */
   async #waitForExit(
     exitCode: Promise<number>,
-    exit: SandboxRun,
+    exit: SandboxProcessExit,
     released: AbortSignal,
   ): Promise<number> {
     const release = this.#hold();

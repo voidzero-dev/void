@@ -370,6 +370,151 @@ describe.each(['native', 'managed'] as const)('%s Sandbox lifecycle', (target) =
     expect(starts).toEqual([null, expect.any(String), null]);
   });
 
+  // Where a step waits for the test, or fails: the sandbox itself, or the `platform`.
+  const step = (id: string, action: 'close' | 'reached' | 'open' | 'fail', at: string) =>
+    call(`/step/${id}/${action},${at}`);
+  const stoppedError = {
+    name: 'SandboxUnavailableError',
+    message: 'This Sandbox stopped before the operation ran. Try again.',
+  };
+  const saveFiles = async (id: string) => {
+    await size(id, 'standard-1', idleOptions);
+    return ((await call(`/idle/${id}`)) as { snapshot: string }).snapshot;
+  };
+  const startsOf = async (id: string) =>
+    ((await call(`/record/${id}`)) as { starts: Array<string | null> }).starts;
+
+  it('keeps destroyed files gone when a refused start still waits for the reason', async () => {
+    const id = 'destroyed-while-asking';
+    const snapshot = await saveFiles(id);
+    await call(`/need-disk/${id}/${snapshot},5000`);
+    await step(id, 'close', 'monitor');
+    const start = size(id, 'lite', idleOptions);
+    await step(id, 'reached', 'monitor');
+    expect(await call(`/destroy/${id}`)).toBeNull();
+    await step(id, 'open', 'monitor');
+    expect(await start).toMatchObject(stoppedError);
+    // Neither refused on a small disk, nor restored on a large one.
+    expect(await size(id, 'lite', idleOptions)).toMatchObject({
+      sizes: ['standard-1', 'lite', 'lite'],
+    });
+    await call(`/crash/${id}`);
+    await size(id, 'standard-1', idleOptions);
+    expect(await startsOf(id)).toEqual([null, snapshot, null, null]);
+  });
+
+  it('starts anew right after a destroy() during a start', async () => {
+    const id = 'destroyed-while-booting';
+    await step(id, 'close', 'boot');
+    const start = size(id, 'lite');
+    await step(id, 'reached', 'boot');
+    expect(await call(`/destroy/${id}`)).toBeNull();
+    const next = size(id, 'basic');
+    await delay(20);
+    await step(id, 'open', 'boot');
+    expect(await start).toMatchObject(stoppedError);
+    expect(await next).toMatchObject({ sizes: ['lite', 'basic'] });
+    expect(await call(`/record/${id}`)).toMatchObject({ running: true });
+  });
+
+  it.each(target === 'managed' ? ['stop', 'stopped,platform'] : ['stop'])(
+    'starts after an idle stop that failed once (%s)',
+    async (at) => {
+      const id = `failed-idle-${at.length}`;
+      await size(id, 'basic', { inactivityTimeoutMs: 1 });
+      await step(id, 'close', at);
+      const stop = call(`/idle/${id}`);
+      await step(id, 'reached', at);
+      const start = size(id, 'standard-1', { inactivityTimeoutMs: 1 });
+      await delay(20);
+      await step(id, 'fail', at);
+      await step(id, 'open', at);
+      expect(await start).toMatchObject({ sizes: ['basic', 'standard-1'] });
+      await stop;
+      expect(await call(`/record/${id}`)).toMatchObject({ running: true });
+    },
+  );
+
+  it('gives up on a stop that Cloudflare never confirms', async () => {
+    const id = 'never-stops';
+    const within = async (work: Promise<unknown>) =>
+      Promise.race([work, delay(3000).then(() => 'still waiting')]);
+    await size(id, 'basic', { inactivityTimeoutMs: 1 });
+    await step(id, 'close', 'stop');
+    try {
+      const stop = call(`/idle/${id}`);
+      await step(id, 'reached', 'stop');
+      expect(await within(size(id, 'standard-1'))).toMatchObject({
+        sizes: ['basic', 'standard-1'],
+      });
+      expect(await within(stop)).toBeTypeOf('object');
+      expect(await within(call(`/destroy/${id}`))).toEqual({
+        name: 'SandboxUnavailableError',
+        message:
+          "Cloudflare didn't confirm within 30 seconds that this Sandbox stopped. Try again.",
+      });
+    } finally {
+      await step(id, 'open', 'stop');
+    }
+    expect(await call(`/destroy/${id}`)).toBeNull();
+    expect(await size(id, 'lite')).toMatchObject({ sizes: ['basic', 'standard-1', 'lite'] });
+  });
+
+  it.each(['fails', 'restarts'])(
+    'keeps destroyed files gone when the destroy() %s halfway',
+    async (how) => {
+      const id = `destroy-${how}`;
+      const snapshot = await saveFiles(id);
+      await size(id, 'standard-1', idleOptions);
+      if (how === 'fails') {
+        await step(id, 'fail', 'stop');
+        expect(await call(`/destroy/${id}`)).toMatchObject({ message: 'Network connection lost.' });
+      } else {
+        await step(id, 'close', 'stop');
+        const destroyed = call(`/destroy/${id}`);
+        await step(id, 'reached', 'stop');
+        await call(`/restart/${id}`);
+        expect(await destroyed).not.toBeNull();
+        await step(id, 'open', 'stop');
+      }
+      await size(id, 'standard-1', idleOptions);
+      expect((await startsOf(id)).at(-1)).toBeNull();
+      // The next stop still deletes the copy.
+      await call(`/destroy/${id}`);
+      expect(await call(`/has/${id}/${snapshot}`)).toBe(false);
+    },
+  );
+
+  it('says how to go on when saved files come up but the workspace fails', async () => {
+    const id = 'broken-workspace';
+    const snapshot = await saveFiles(id);
+    await call(`/fail-init/${id}`);
+    expect(await size(id, 'standard-1', idleOptions)).toMatchObject({
+      name: 'SandboxUnavailableError',
+      message:
+        "The files this Sandbox saved didn't restore (Sandbox workspace initialization failed). They stay saved. Try again, or call destroy() to start empty.",
+    });
+    await size(id, 'standard-1', idleOptions);
+    expect(await startsOf(id)).toEqual([null, snapshot, snapshot]);
+  });
+
+  it.runIf(target === 'managed')(
+    'keeps a new container running when a check of the last one is refused late',
+    async () => {
+      const id = 'late-heartbeat';
+      await size(id, 'basic');
+      await step(id, 'close', 'heartbeat,platform');
+      const alarm = call(`/check/${id}`);
+      await step(id, 'reached', 'heartbeat,platform');
+      expect(await call(`/destroy/${id}`)).toBeNull();
+      expect(await size(id, 'basic')).toMatchObject({ sizes: ['basic', 'basic'] });
+      await step(id, 'fail', 'heartbeat,platform');
+      await step(id, 'open', 'heartbeat,platform');
+      expect(await alarm).toBe(true);
+      expect(await size(id, 'basic')).toMatchObject({ sizes: ['basic', 'basic'] });
+    },
+  );
+
   it('starts at one size when the app asks for another during a failed restore', async () => {
     await size('resize-during-start', 'standard-1', idleOptions);
     const { snapshot } = (await call('/idle/resize-during-start')) as { snapshot: string };
@@ -569,8 +714,26 @@ import { sandboxSize } from ${source('packages/deploy-core/src/sandbox-size.ts')
 const instanceVcpu = (instance) => sandboxSize(instance).vcpu;
 export const platform = {
   max: 'standard-4', needsDisk: new Map(),
+  // Where a sandbox waits until the test opens the gate, and what fails there next.
+  gates: new Map(), failures: new Map(),
   snapshots: new Map(), taken: 0, broken: new Set(), running: new Set(), failInit: new Set(), down: new Set(),
 };
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+export async function gate(id, step) {
+  const key = id + '/' + step;
+  if (platform.gates.has(key)) {
+    platform.gates.set(key, 'reached');
+    while (platform.gates.has(key)) await wait(5);
+  }
+  const failures = platform.failures.get(key) ?? 0;
+  if (failures > 0) {
+    platform.failures.set(key, failures - 1);
+    throw new Error('Network connection lost.');
+  }
+}
+// The limit on a stop, shortened.
+const { setTimeout: timer } = globalThis;
+globalThis.setTimeout = (done, ms, ...rest) => timer(done, ms === 30_000 ? 300 : ms, ...rest);
 const exited = (code) => ({
   pid: 1, stdin: null, stdout: null, stderr: null, exitCode: Promise.resolve(code),
   output: async () => ({ exitCode: code, stdout: new ArrayBuffer(0), stderr: new ArrayBuffer(0) }),
@@ -610,6 +773,7 @@ export function stubbed(Base, envFor = (env) => env) {
       },
       // It settles after the container stopped, too.
       monitor: async () => {
+        await gate(this.ctx.id.name, 'monitor');
         if (this.#refusal) throw new Error(this.#refusal);
         if (this.#native.running) throw new Error('A pending monitor() would keep this object in memory.');
       },
@@ -617,6 +781,7 @@ export function stubbed(Base, envFor = (env) => env) {
       // It says it isn't running before that's done.
       destroy: async () => {
         this.#native.running = false;
+        await gate(this.ctx.id.name, 'stop');
         if (/^(restarted|discarding)$/.test(this.ctx.id.name)) await new Promise((resolve) => setTimeout(resolve, 100));
         if (this.#native.running) throw new Error('A start did not wait for this stop.');
         for (const exit of this.#exits) exit(137);
@@ -634,6 +799,7 @@ export function stubbed(Base, envFor = (env) => env) {
       },
       exec: async (argv) => {
         if (!this.#native.running) throw new Error('The container has not been started');
+        if (argv[0] === 'sh') await gate(this.ctx.id.name, 'boot');
         // Initialization fails once in a container that came up.
         if (argv[0] === 'sh' && platform.failInit.delete(this.ctx.id.name)) return exited(1);
         // A slow boot: initialization outlasts an alarm.
@@ -758,6 +924,13 @@ export function stubbed(Base, envFor = (env) => env) {
       await this.alarm();
       return { running: this.#native.running, snapshot: 'snap-' + platform.taken };
     }
+    // Test steps: close a gate, wait until it's reached, open it, or make its step fail once.
+    async step(action, key) {
+      if (action === 'close') platform.gates.set(key, 'closed');
+      if (action === 'open') platform.gates.delete(key);
+      if (action === 'fail') platform.failures.set(key, 1);
+      if (action === 'reached') while (platform.gates.get(key) !== 'reached') await wait(5);
+    }
     // A snapshot that only restores onto a disk of at least this many MB.
     needDisk(id, diskMb) { platform.needsDisk.set(id, diskMb); }
     crash() { this.#native.running = false; }
@@ -801,7 +974,19 @@ export async function handle(request, env) {
   }
   if (route === 'record') return Response.json(await probe.record());
   if (route === 'destroy') {
-    await (await getSandbox(id)).destroy();
+    try {
+      await (await getSandbox(id)).destroy();
+      return Response.json(null);
+    } catch ({ name, message }) {
+      return Response.json({ name, message });
+    }
+  }
+  if (route === 'step') {
+    const [action, step, owner = id] = value.split(',');
+    return Response.json((await probe.step(action, owner + '/' + step)) ?? null);
+  }
+  if (route === 'restart') {
+    await probe.restart().catch(() => {});
     return Response.json(null);
   }
   if (route === 'until-stopped') {
@@ -1039,7 +1224,7 @@ export default { fetch: handle };
     join(temporary, 'controller.ts'),
     `
 import { SandboxService as Service, SandboxController } from ${source('platform/packages/api/src/sandbox-controller-runtime.ts')};
-import { platform, stubbed } from './stub.ts';
+import { gate, platform, stubbed } from './stub.ts';
 import { sandboxSizeLimitError } from ${source('packages/deploy-core/src/sandbox-size.ts')};
 export { default } from ${source('platform/packages/api/src/sandbox-controller-runtime.ts')};
 const image = 'registry.example/app@sha256:1';
@@ -1051,8 +1236,9 @@ const admit = (size) => {
 const control = {
   reserve: async ({ instanceType }) => admit(instanceType),
   started: async ({ reused, instanceType }) => reused ? { ok: true } : admit(instanceType),
-  heartbeat: async ({ instanceType }) => admit(instanceType),
-  stopped: async () => {},
+  heartbeat: async ({ instanceType }) =>
+    gate('platform', 'heartbeat').then(() => admit(instanceType), () => ({ ok: false, reason: 'unavailable' })),
+  stopped: () => gate('platform', 'stopped'),
   reserveSnapshot: async () => ({ ok: true, reservation: 'r' }),
   commitSnapshot: async ({ snapshot }) => {
     if (snapshot) platform.snapshots.set(snapshot.id, image);
@@ -1068,6 +1254,7 @@ export class Managed extends stubbed(SandboxController, (env) => ({
 export class SandboxService extends Service {
   constructor(ctx, env) { super(ctx, { ...env, __VOID_SANDBOX_CONTROL: control }); }
   setMax(max) { platform.max = max; }
+  step(id, action, key) { return this.env.SANDBOX.getByName(id).step(action, key); }
   needDisk(id, snapshot, diskMb) { return this.env.SANDBOX.getByName(id).needDisk(snapshot, diskMb); }
   writeCounts(id) { return this.env.SANDBOX.getByName(id).writeCounts(); }
   crash(id) { return this.env.SANDBOX.getByName(id).crash(); }

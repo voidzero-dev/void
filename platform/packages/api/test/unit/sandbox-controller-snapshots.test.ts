@@ -106,6 +106,7 @@ export class SandboxService extends Service {
   failNext(id) { return this.stub(id).failNext(); }
   slowNext(id) { return this.stub(id).slowNext(); }
   idle(id) { return this.stub(id).idle(); }
+  stop(id) { return this.stub(id).destroy(); }
   platform() { return { ...platform, snapshots: [...platform.snapshots.keys()] }; }
   full(value) { platform.full = value; }
   overLimit(value) { platform.overLimit = value; }
@@ -169,6 +170,15 @@ export default { async fetch(request, env) {
       await new Promise((resolve) => setTimeout(resolve, 50));
       const sandbox = await getSandbox(id, { inactivityTimeoutMs: 1, snapshotOnIdle: true });
       await sandbox.destroy();
+      await idle;
+      return Response.json(null);
+    }
+    // As when the platform ends the run, which keeps the files.
+    if (route === 'stop-during-idle') {
+      await service.slowNext(id);
+      const idle = service.idle(id);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      await service.stop(id);
       await idle;
       return Response.json(null);
     }
@@ -357,6 +367,20 @@ export default { async fetch(request, env) {
     const { deleted } = (await call('/platform')) as { deleted: Array<string> };
     expect(deleted).toContain(idle);
     expect(await call('/idle-run/wiped')).toEqual({ starts: [null, null], running: true });
+  });
+
+  it('keeps the last saved files when the sandbox stops while it saves the next', async () => {
+    await call('/idle-run/cut-off');
+    await call('/idle/cut-off');
+    const { snapshots } = (await call('/platform')) as { snapshots: Array<string> };
+    const saved = snapshots.at(-1)!;
+    await call('/idle-run/cut-off');
+    expect(await call('/stop-during-idle/cut-off')).toBeNull();
+    expect(((await call('/platform')) as { snapshots: Array<string> }).snapshots).toContain(saved);
+    expect(await call('/idle-run/cut-off')).toEqual({
+      starts: [null, saved, saved],
+      running: true,
+    });
   });
 
   it("doesn't bring back files destroyed while an idle snapshot was taken", async () => {
