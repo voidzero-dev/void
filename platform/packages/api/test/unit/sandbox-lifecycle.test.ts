@@ -509,10 +509,14 @@ describe.each(['native', 'managed'] as const)('%s Sandbox lifecycle', (target) =
       expect(await next).toMatchObject({ sizes: ['standard-1', 'standard-1', 'standard-1'] });
       const { snapshot } = (await idle) as { snapshot: string };
       expect(snapshot).not.toBe(last);
-      expect(await startsOf(id)).toEqual([null, last, ending === 'destroy' ? null : snapshot]);
-      if (ending === 'destroy') {
-        expect(await call(`/has/${id}/${last}`)).toBe(false);
-        expect(await call(`/has/${id}/${snapshot}`)).toBe(false);
+      // Without an answer, the last copy is the one that counts.
+      const restored = moment === 'lost answer' ? last : snapshot;
+      expect(await startsOf(id)).toEqual([null, last, ending === 'destroy' ? null : restored]);
+      // Nothing else is left on the platform.
+      for (const copy of [last, snapshot]) {
+        expect(await call(`/has/${id}/${copy}`)).toBe(
+          target === 'managed' && ending !== 'destroy' && copy === restored,
+        );
       }
       // The save that follows works as before.
       await call(`/idle/${id}`);
@@ -555,10 +559,10 @@ describe.each(['native', 'managed'] as const)('%s Sandbox lifecycle', (target) =
   });
 
   it.runIf(target === 'managed')(
-    'finds the saved files when the object restarts before the platform answers',
+    'restores the last saved files when the object restarts before the platform answers',
     async () => {
       const id = 'save-restarts';
-      await saveFiles(id);
+      const last = await saveFiles(id);
       await size(id, 'standard-1', idleOptions);
       await step(id, 'close', 'commit,platform');
       const idle = request(`/idle/${id}`).catch(() => {});
@@ -569,9 +573,9 @@ describe.each(['native', 'managed'] as const)('%s Sandbox lifecycle', (target) =
       await call(`/stop/${id}`);
       const { sizes } = await size(id, 'standard-1', idleOptions);
       expect(sizes).toEqual(['standard-1']);
-      const [start] = await startsOf(id);
-      expect(start).toMatch(/^snap-/);
-      expect(await call(`/has/${id}/${start}`)).toBe(true);
+      expect(await startsOf(id)).toEqual([last]);
+      // The one it was recording is cleaned up.
+      expect(await call(`/has/${id}/snap-${Number(last.slice(5)) + 1}`)).toBe(false);
     },
   );
 
@@ -1395,10 +1399,9 @@ const control = {
   },
   stopped: () => gate('platform', 'stopped'),
   reserveSnapshot: async () => ({ ok: true, reservation: 'r' }),
-  // The platform deletes the replaced copy with the commit, whether or not its answer arrives.
-  commitSnapshot: async ({ snapshot, replaces }) => {
+  // The platform records the copy whether or not its answer arrives.
+  commitSnapshot: async ({ snapshot }) => {
     if (snapshot) platform.snapshots.set(snapshot.id, image);
-    if (replaces) platform.snapshots.delete(replaces);
     if (snapshot) await gate('platform', 'commit');
     return { ok: true };
   },

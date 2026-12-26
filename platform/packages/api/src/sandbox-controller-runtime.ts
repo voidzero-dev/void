@@ -306,25 +306,16 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
     let snapshot: SandboxSnapshot;
     try {
       run.check();
-      snapshot = await super.takeSnapshot(options);
+      snapshot = await super.takeSnapshot(options, save);
     } catch (error) {
       await bounded(control.commitSnapshot({ reservation, snapshot: null })).catch(() => {});
       throw error;
-    }
-    if (save) {
-      await this.recording(save, snapshot.id);
     }
     // A commit can time out after the platform recorded it. A repeated commit
     // returns the first one's outcome, so retry once rather than lose a
     // snapshot that exists and counts toward the project's limits.
     const commit = () =>
-      bounded(
-        control.commitSnapshot({
-          reservation,
-          snapshot,
-          replaces: save?.dropped ? undefined : save?.replaces,
-        }),
-      );
+      bounded(control.commitSnapshot({ reservation, snapshot, replaces: save?.replaces }));
     const committed = await commit().catch(commit);
     if (!committed.ok) {
       throw denied(committed.reason);

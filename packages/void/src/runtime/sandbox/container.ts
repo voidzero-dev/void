@@ -292,13 +292,10 @@ const ACTIVITY_KEY = '__voidSandboxActivity';
 const IDLE_SNAPSHOT_KEY = '__voidSandboxIdleSnapshot';
 // `failedDiskMb` is the largest disk it didn't restore on. It may need a larger one.
 type SandboxIdleSnapshot = { id: string; seed?: string; failedDiskMb?: number };
-// A copy that the platform was asked to record in place of that one. It stays when the answer
-// never came, so the next start asks which of the two is the saved one.
-const NEXT_IDLE_SNAPSHOT_KEY = '__voidSandboxNextIdleSnapshot';
 // The `snapshot` option the running container started from. It can change
 // while the container runs; an idle snapshot descends from this one.
 const SEED_KEY = '__voidSandboxSeed';
-// Snapshots this sandbox stopped using whose discard failed, retried later.
+// Snapshots this sandbox doesn't use, which the next stop discards.
 const DISCARD_KEY = '__voidSandboxDiscard';
 // Whether output the app reads counts as use, as well as what holds the
 // sandbox. Off until it's known that Workers RPC sends a process's output
@@ -380,16 +377,16 @@ function untilBodyEnds(response: Response & { body: ReadableStream }, done: () =
 
 /**
  * The files of an idle sandbox, being saved. This goes on when the run ends, and
- * the next start waits for it: once a platform records the new copy, it deletes
- * the last one. Only a `destroy()` drops it.
+ * the next start waits for it. Only a `destroy()` drops it.
+ *
+ * One copy always works: the new one is on the discard list until the sandbox
+ * points to it, and only then the last one goes on that list instead.
  */
 export type SandboxIdleSave = {
   /** The last saved copy, which this one replaces. */
   replaces?: string | undefined;
-  /** The new copy, once a platform is asked to record it. */
+  /** The new copy, once it's taken. */
   copy?: string;
-  /** Its copy must not come back, and replaces nothing. */
-  dropped: boolean;
   done: Promise<void>;
 };
 
@@ -498,12 +495,16 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
   protected async allowSnapshot(_id: string): Promise<boolean> {
     return true;
   }
-  /** `save` is set for an idle snapshot. A platform calls `recording()` before it records one. */
+  /** `save` is set for an idle snapshot. */
   protected async takeSnapshot(
     options: SandboxSnapshotOptions,
-    _save?: SandboxIdleSave,
+    save?: SandboxIdleSave,
   ): Promise<SandboxSnapshot> {
     const { id, size, name } = await this.container.snapshotContainer(options);
+    if (save) {
+      save.copy = id;
+      await this.#setDiscards([...(await this.#discards()), id]);
+    }
     return { id, size, ...(name === undefined ? {} : { name }) };
   }
   /** Deletes an idle snapshot that was replaced or destroyed, where the runtime can. */
@@ -757,11 +758,12 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
    * between don't lose it. One that needs a larger disk refuses the start.
    */
   async #startSnapshot(
-    run: SandboxRun,
     explicit: string | undefined,
     diskMb: number,
   ): Promise<{ id: string; idle?: SandboxIdleSnapshot } | undefined> {
-    const idle = this.#options.snapshotOnIdle ? await this.#savedSnapshot(run) : undefined;
+    const idle = this.#options.snapshotOnIdle
+      ? await this.ctx.storage.get<SandboxIdleSnapshot>(IDLE_SNAPSHOT_KEY)
+      : undefined;
     if (idle && idle.seed === explicit && (await this.allowSnapshot(idle.id))) {
       // Cloudflare takes up to a minute to say so again.
       if (diskMb <= (idle.failedDiskMb ?? 0)) {
@@ -804,9 +806,7 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
     // configure() can change the requested seed and size while authorization is pending.
     const seed = this.#options.snapshot;
     const { diskMb } = sandboxSize(instance);
-    const snapshot = this.container.running
-      ? undefined
-      : await this.#startSnapshot(run, seed, diskMb);
+    const snapshot = this.container.running ? undefined : await this.#startSnapshot(seed, diskMb);
     run.check();
     if (!this.container.running && this.#seed !== seed) {
       this.#seed = seed;
@@ -931,8 +931,7 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
   }
   #stop(options?: { discardFiles?: boolean }): Promise<void> {
     this.#endRun();
-    if (options?.discardFiles && this.#saving) {
-      this.#saving.dropped = true;
+    if (options?.discardFiles) {
       this.#saving = undefined;
     }
     return this.#queueStop(options);
@@ -977,7 +976,7 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
 
   /** Keeps one idle snapshot per sandbox. A failed snapshot keeps the previous one. */
   async #snapshotBeforeIdleStop(run: SandboxRun): Promise<void> {
-    const save: SandboxIdleSave = { dropped: false, done: Promise.resolve() };
+    const save: SandboxIdleSave = { done: Promise.resolve() };
     this.#saving = save;
     save.done = this.#saveFiles(run, save)
       .catch((error: unknown) => {
@@ -992,50 +991,26 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
   }
   async #saveFiles(run: SandboxRun, save: SandboxIdleSave): Promise<void> {
     await this.#retryDiscards();
-    save.replaces = (await this.#savedSnapshot(run))?.id;
+    save.replaces = (await this.ctx.storage.get<SandboxIdleSnapshot>(IDLE_SNAPSHOT_KEY))?.id;
     run.check();
     try {
-      // The runtime deletes the snapshot this one replaces, where it can.
       const { id } = await this.takeSnapshot({ name: 'void-idle' }, save);
-      save.copy = id;
-      if (!save.dropped) {
+      const discards = (await this.#discards()).filter((discard) => discard !== id);
+      if (this.#saving === save) {
         await Promise.all([
-          this.ctx.storage.put(IDLE_SNAPSHOT_KEY, this.#idleSnapshot(id)),
-          this.ctx.storage.delete(NEXT_IDLE_SNAPSHOT_KEY),
+          this.ctx.storage.put(
+            IDLE_SNAPSHOT_KEY,
+            this.#seed === undefined ? { id } : { id, seed: this.#seed },
+          ),
+          this.#setDiscards([...discards, ...(save.replaces ? [save.replaces] : [])]),
         ]);
       }
     } finally {
-      if (save.dropped && save.copy) {
+      if (this.#saving !== save && save.copy) {
+        // A stop may have tried before the platform recorded it.
         await this.#discard(save.copy);
       }
     }
-  }
-  /** A platform calls this right before it's asked to record the copy in place of the last one. */
-  protected async recording(save: SandboxIdleSave, id: string): Promise<void> {
-    save.copy = id;
-    if (!save.dropped) {
-      await this.ctx.storage.put(NEXT_IDLE_SNAPSHOT_KEY, this.#idleSnapshot(id));
-    }
-  }
-  /** A copy of the current files, with the `snapshot` option they descend from. */
-  #idleSnapshot(id: string): SandboxIdleSnapshot {
-    return this.#seed === undefined ? { id } : { id, seed: this.#seed };
-  }
-  /** The copy that's saved. After a lost answer, only the platform knows which one that is. */
-  async #savedSnapshot(run: SandboxRun): Promise<SandboxIdleSnapshot | undefined> {
-    const [idle, next] = await Promise.all([
-      this.ctx.storage.get<SandboxIdleSnapshot>(IDLE_SNAPSHOT_KEY),
-      this.ctx.storage.get<SandboxIdleSnapshot>(NEXT_IDLE_SNAPSHOT_KEY),
-    ]);
-    if (!next || !(await this.allowSnapshot(next.id))) {
-      return idle;
-    }
-    run.check();
-    await Promise.all([
-      this.ctx.storage.put(IDLE_SNAPSHOT_KEY, next),
-      this.ctx.storage.delete(NEXT_IDLE_SNAPSHOT_KEY),
-    ]);
-    return next;
   }
   /** Waits for the save of an earlier run. */
   async #finishSave(): Promise<void> {
@@ -1049,28 +1024,32 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
         return save.done;
       }
       // Cloudflare never answered, so the last saved copy stays.
-      save.dropped = true;
       this.#saving = undefined;
     });
   }
 
   /** Stops restoring the idle snapshot. The next `#retryDiscards()` discards it. */
   async #forgetIdleSnapshot(): Promise<void> {
-    const [idle, next, pending = []] = await Promise.all([
+    const [idle, discards] = await Promise.all([
       this.ctx.storage.get<SandboxIdleSnapshot>(IDLE_SNAPSHOT_KEY),
-      this.ctx.storage.get<SandboxIdleSnapshot>(NEXT_IDLE_SNAPSHOT_KEY),
-      this.ctx.storage.get<Array<string>>(DISCARD_KEY),
+      this.#discards(),
     ]);
-    const dropped = [idle, next].flatMap((copy) => copy?.id ?? []);
-    if (dropped.length) {
+    if (idle) {
       await Promise.all([
         this.ctx.storage.delete(IDLE_SNAPSHOT_KEY),
-        this.ctx.storage.delete(NEXT_IDLE_SNAPSHOT_KEY),
-        this.ctx.storage.put(DISCARD_KEY, [...pending, ...dropped]),
+        this.#setDiscards([...discards, idle.id]),
       ]);
     }
   }
 
+  async #discards(): Promise<Array<string>> {
+    return (await this.ctx.storage.get<Array<string>>(DISCARD_KEY)) ?? [];
+  }
+  async #setDiscards(ids: Array<string>): Promise<void> {
+    await (ids.length
+      ? this.ctx.storage.put(DISCARD_KEY, [...new Set(ids)])
+      : this.ctx.storage.delete(DISCARD_KEY));
+  }
   /**
    * Discards a snapshot this sandbox no longer uses. One the runtime can't
    * discard now is kept and retried at the next stop, so it doesn't keep
@@ -1081,18 +1060,18 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
       await this.discardSnapshot(id);
     } catch (error) {
       console.warn('[void/sandbox] snapshot discard failed; retrying later', error);
-      const pending = (await this.ctx.storage.get<Array<string>>(DISCARD_KEY)) ?? [];
-      await this.ctx.storage.put(DISCARD_KEY, [...new Set([...pending, id])]);
+      await this.#setDiscards([...(await this.#discards()), id]);
     }
   }
-
   async #retryDiscards(): Promise<void> {
-    const pending = await this.ctx.storage.get<Array<string>>(DISCARD_KEY);
-    if (!pending?.length) {
+    const discards = await this.#discards();
+    // The sandbox may be about to point to the copy it's saving.
+    const due = discards.filter((id) => id !== this.#saving?.copy);
+    if (!due.length) {
       return;
     }
-    await this.ctx.storage.delete(DISCARD_KEY);
-    for (const id of pending) {
+    await this.#setDiscards(discards.filter((id) => !due.includes(id)));
+    for (const id of due) {
       await this.#discard(id);
     }
   }
@@ -1116,7 +1095,11 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
           const lastActivity = this.#lastActivity;
           await this.#snapshotBeforeIdleStop(run);
           // A write can finish and the sandbox go idle again while the snapshot commits.
-          if (run.over || lastActivity !== this.#lastActivity || !this.#idle()) {
+          if (run.over) {
+            await this.#retryDiscards();
+            return;
+          }
+          if (lastActivity !== this.#lastActivity || !this.#idle()) {
             return;
           }
         }

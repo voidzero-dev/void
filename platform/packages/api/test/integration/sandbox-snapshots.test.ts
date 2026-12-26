@@ -229,8 +229,9 @@ describe('Sandbox snapshot store', () => {
       .select({ id: sandboxSnapshots.snapshot_id, state: sandboxSnapshots.state })
       .from(sandboxSnapshots)
       .orderBy(sandboxSnapshots.snapshot_id);
+    // The sandbox can still restore the first one until it has saved the second one's id.
     expect(rows).toEqual([
-      { id: 'idle-1', state: 'deleting' },
+      { id: 'idle-1', state: 'ready' },
       { id: 'idle-2', state: 'ready' },
     ]);
   });

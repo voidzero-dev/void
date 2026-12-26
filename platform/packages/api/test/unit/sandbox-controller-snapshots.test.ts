@@ -47,8 +47,6 @@ const control = {
     // Over the storage limit, the platform refuses the snapshot and deletes it.
     if (snapshot && !platform.overLimit) {
       platform.snapshots.set(snapshot.id, reservation);
-      // The platform marks the snapshot this one replaces for deletion.
-      if (replaces) platform.snapshots.delete(replaces);
     }
     // As when the reply is lost after the platform recorded the commit.
     if (platform.dropReply) {
