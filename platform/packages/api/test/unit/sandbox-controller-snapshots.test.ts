@@ -60,6 +60,7 @@ const control = {
     return image && !platform.expired.has(id) ? { ok: true, image } : { ok: false, reason: 'snapshot_unavailable' };
   },
   deleteSnapshot: async (id) => {
+    if (platform.failDeletes) throw new Error('connection lost');
     platform.deleted.push(id);
     return platform.snapshots.delete(id) ? { ok: true } : { ok: false, reason: 'snapshot_unavailable' };
   },
@@ -95,8 +96,10 @@ export class Native extends SandboxController {
     // The alarm stops a sandbox only once its inactivity timeout has passed,
     // and the Workers clock only moves across I/O: let that time pass first.
     await new Promise((resolve) => setTimeout(resolve, 5));
+    // Consume the alarm just as workerd does when it fires.
+    await this.ctx.storage.deleteAlarm();
     await this.alarm();
-    return this.record();
+    return { ...this.record(), armed: (await this.ctx.storage.getAlarm()) !== null };
   }
 }
 export class SandboxService extends Service {
@@ -110,6 +113,7 @@ export class SandboxService extends Service {
   platform() { return { ...platform, snapshots: [...platform.snapshots.keys()] }; }
   full(value) { platform.full = value; }
   overLimit(value) { platform.overLimit = value; }
+  failDeletes(value) { platform.failDeletes = value; }
   dropReply() { platform.dropReply = true; }
   forget(id) { platform.snapshots.delete(id); }
   // The record still counts until the clean-up, but is refused.
@@ -150,6 +154,7 @@ export default { async fetch(request, env) {
       await sandbox.run(['true']);
       return Response.json(await service.record(id));
     }
+    if (route === 'fail-deletes') return Response.json(await service.failDeletes(value === 'on') ?? null);
     if (route === 'drop-reply') return Response.json(await service.dropReply() ?? null);
     if (route === 'delete') return Response.json(await deleteSandboxSnapshot(value) ?? null);
     if (route === 'fail-next') return Response.json(await service.failNext(id) ?? null);
@@ -335,6 +340,30 @@ export default { async fetch(request, env) {
       ['commit', idle],
     ]);
     expect(after.snapshots).not.toContain(idle);
+  });
+
+  it('retries a replaced snapshot until deletion succeeds even if the sandbox stays stopped', async () => {
+    await call('/idle-run/retry');
+    await call('/idle/retry');
+    const before = (await call('/platform')) as { snapshots: Array<string> };
+    const old = before.snapshots.at(-1)!;
+    await call('/idle-run/retry');
+    await call('/fail-deletes/x/on');
+    try {
+      // Both the save and stop fail to reach the platform. The next alarm fails too.
+      for (let attempt = 0; attempt < 2; attempt++) {
+        expect(await call('/idle/retry')).toMatchObject({ running: false, armed: true });
+      }
+      const pending = (await call('/platform')) as { snapshots: Array<string> };
+      expect(pending.snapshots).toContain(old);
+      expect(pending.snapshots).toHaveLength(before.snapshots.length + 1);
+    } finally {
+      await call('/fail-deletes/x/off');
+    }
+    expect(await call('/idle/retry')).toMatchObject({ running: false, armed: false });
+    const after = (await call('/platform')) as { snapshots: Array<string> };
+    expect(after.snapshots).not.toContain(old);
+    expect(after.snapshots).toHaveLength(before.snapshots.length);
   });
 
   it('keeps the new idle snapshot, and replaces the old one, when its commit reply was lost', async () => {

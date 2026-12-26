@@ -236,6 +236,7 @@ export async function runFrameworkDeploy(
   const manifest = buildFrameworkManifest({
     frameworkName: detected.name,
     alwaysUseHttps: voidConfig.routing?.alwaysUseHttps,
+    subdomains: Boolean(subdomains),
     storage: voidConfig.storage,
     cloudflareSettings: resolveManagedCloudflareSettings(voidConfig, bindings),
     database: typeof voidConfig.database === 'object' ? voidConfig.database : undefined,
@@ -262,9 +263,6 @@ export async function runFrameworkDeploy(
   }
   if (skipMigrations) {
     manifest.migrationMode = 'skip';
-  }
-  if (subdomains) {
-    manifest.subdomains = true;
   }
   const workerFiles = collectWorkerFiles(actualWorkerDir);
   cliLog?.info('package_end', {

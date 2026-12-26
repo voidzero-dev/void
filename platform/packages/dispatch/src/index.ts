@@ -1687,11 +1687,10 @@ const dispatcher = {
     const staticCachePathname = pathname;
     // `false` only when this SSR deploy's asset manifest was read and no asset
     // answers the path. Metering reuses it to label app routes.
-    const knownStaticAsset =
-      usesSharedCache && isStaticCacheRequestEligible(request, staticCachePathname, routing)
-        ? await isKnownStaticAssetPath(env, staticCachePathname, routing, timeoutMs)
-        : undefined;
-    const isStaticCandidate = knownStaticAsset === true && !workerFirst;
+    const knownStaticAsset = isStaticCacheRequestEligible(request, staticCachePathname, routing)
+      ? await isKnownStaticAssetPath(env, staticCachePathname, routing, timeoutMs)
+      : undefined;
+    const isStaticCandidate = usesSharedCache && knownStaticAsset === true && !workerFirst;
 
     let staticCacheKey: Request | undefined;
     if (isStaticCandidate) {

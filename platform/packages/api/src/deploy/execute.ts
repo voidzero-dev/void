@@ -47,6 +47,7 @@ import {
   dispatchDeploymentOperation,
   findDeploymentOperation,
   getDeploymentOperation,
+  inlineDeploymentInput,
   installationDeploymentAdmissionClosed,
   prepareDeploymentInput,
   recordUploadedDeploymentInput,
@@ -526,21 +527,6 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
   if (incomingManifest.sandbox && !getPlatformCapabilities(context.env).sandbox) {
     return capabilityUnavailable(context, 'sandbox');
   }
-  if (incomingManifest.sandbox) {
-    const { sandboxMaxInstanceType } = await resolvePlan(context.get('db'), access.owner.plan);
-    const sizeError = sandboxSizeLimitError(
-      incomingManifest.sandbox.instanceType ?? DEFAULT_SANDBOX_INSTANCE_TYPE,
-      sandboxMaxInstanceType,
-    );
-    if (sizeError) {
-      return deployRejected(
-        context,
-        400,
-        'sandbox_size_limit_exceeded',
-        `${sizeError} Set a smaller sandbox.instanceType in void.config.ts.`,
-      );
-    }
-  }
   // Reject before any paid or slow work (Sandbox controllers, uploads,
   // migrations) when routing could not carry this project's protection yet.
   // The cutover fence repeats this check with the authoritative lock.
@@ -552,14 +538,6 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
       throw error;
     }
     return deployRejected(context, 409, 'zero_trust_not_ready', message);
-  }
-  // Admission decides. The queued run checks protection again under the cutover lock.
-  if (incomingManifest.subdomains && !context.get('deploymentExecution')) {
-    const inspected = await inspectProjectSubdomains(context.env, context.get('db'), project);
-    if ('refusal' in inspected) {
-      const { status, code, message } = inspected.refusal;
-      return deployRejected(context, status, code, message);
-    }
   }
   if (incomingManifest.sandbox) {
     try {
@@ -861,7 +839,7 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
       size: originalSources.size,
     };
   }
-  if (uploadedInput) {
+  if (uploadedInput || (durable && incomingManifest.subdomains)) {
     // A retry of an admitted deploy gets its receipt even after the
     // operation's input cleanup deleted the upload. The precheck below
     // rejects the same key with different input.
@@ -871,12 +849,21 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
       actor.id,
       idempotencyKey,
     );
-    if (
-      existing &&
-      existing.input_digest === uploadedInput.digest &&
-      existing.build_id === (deployBuild ?? null)
-    ) {
-      return deploymentReceiptResponse(context.get('db'), existing.id);
+    if (existing) {
+      // Static and inline Worker retries can match before any certificate read or R2 write.
+      const input =
+        uploadedInput ?? (await inlineDeploymentInput(projectId, body, inlineFiles, inputOptions));
+      if (existing.input_digest === input.digest && existing.build_id === (deployBuild ?? null)) {
+        return deploymentReceiptResponse(context.get('db'), existing.id);
+      }
+    }
+  }
+  // Admission decides. The queued run checks protection again under the cutover lock.
+  if (incomingManifest.subdomains && !execution) {
+    const inspected = await inspectProjectSubdomains(context.env, context.get('db'), project);
+    if ('refusal' in inspected) {
+      const { status, code, message } = inspected.refusal;
+      return deployRejected(context, status, code, message);
     }
   }
   if (workerInput && uploadPrefix !== null && !storeInput) {
@@ -931,6 +918,7 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
           maximum: number;
         }>;
       }
+    | { sandboxSizeLimit: string }
     | { resourceLimit: string }
     | { appCallProject: AppCallProjectError }
     | { missingWorkerModules: ReadonlyArray<string> };
@@ -986,7 +974,19 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
           return { conflictingFlagSecret: collision.name } as const;
         }
       }
-      const planLimits = await resolvePlanLimits(tx, lockedAccess.owner.plan);
+      const { limits: planLimits, sandboxMaxInstanceType } = await resolvePlan(
+        tx,
+        lockedAccess.owner.plan,
+      );
+      if (incomingManifest.sandbox) {
+        const sandboxSizeLimit = sandboxSizeLimitError(
+          incomingManifest.sandbox.instanceType ?? DEFAULT_SANDBOX_INSTANCE_TYPE,
+          sandboxMaxInstanceType,
+        );
+        if (sandboxSizeLimit) {
+          return { sandboxSizeLimit } as const;
+        }
+      }
       // A plan value of 0 sets no ceiling. Rollback clamps instead; see computeDispatchLimits.
       for (const [field, requested, maximum] of [
         ['limits.cpuMs', incomingManifest.limits?.cpuMs, planLimits.maxCpuMsPerRequest],
@@ -1639,6 +1639,14 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
       'worker_modules_missing',
       `${missing.length === 1 ? '1 Worker module is' : `${missing.length} Worker modules are`} no longer stored. Upload ${missing.length === 1 ? 'it' : 'them'} again.`,
       { missing },
+    );
+  }
+  if ('sandboxSizeLimit' in precheckResult) {
+    return deployRejected(
+      context,
+      400,
+      'sandbox_size_limit_exceeded',
+      `${precheckResult.sandboxSizeLimit} Set a smaller sandbox.instanceType in void.config.ts.`,
     );
   }
   if ('planLimit' in precheckResult) {

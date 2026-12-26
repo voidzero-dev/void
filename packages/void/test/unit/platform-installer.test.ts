@@ -6262,6 +6262,27 @@ describe('platform installer', () => {
     expect(deployWorker).not.toHaveBeenCalled();
   });
 
+  it('checks saved Sandbox size limits even if an older CLI dropped the checkpoint marker', async () => {
+    const { secrets, upgradedPlan, upgradeClient, upgraded } = await upgradedPlatform();
+    const current = resolvePlatformRuntime(getPlatformRuntimeDirectory());
+    const { sandboxSizeLimit: _installed, ...checkpoint } = upgraded.manifest;
+    const { sandboxSizeLimit: _target, ...withoutSizeLimit } = current.manifest;
+    const guard = vi.fn().mockRejectedValue(new Error('saved Sandbox size limit'));
+    const preflightDatabaseUpgrade = vi.fn().mockRejectedValue(new Error('reached preflight'));
+    await expect(
+      installPlatform(upgradedPlan, secrets, checkpoint, {
+        acquireDatabaseLifecycleLock,
+        upgradePreflightLock: { assertRollbackSafe: guard, preflightDatabaseUpgrade },
+        revalidateBeforeWorkerDeploy: async () => {},
+        client: upgradeClient,
+        operation: 'upgrade',
+        runtime: { ...current, manifest: withoutSizeLimit, manifestSha256: 'f'.repeat(64) },
+      }),
+    ).rejects.toThrow('saved Sandbox size limit');
+    expect(guard).toHaveBeenCalledExactlyOnceWith(['sandboxSizeLimit']);
+    expect(preflightDatabaseUpgrade).not.toHaveBeenCalled();
+  });
+
   it('checks retained flag resources before removing runtime support with feature flags disabled', async () => {
     const { secrets, upgradedPlan, upgradeClient, upgraded } = await upgradedPlatform();
     const current = resolvePlatformRuntime(getPlatformRuntimeDirectory());

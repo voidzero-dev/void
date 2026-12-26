@@ -109,16 +109,16 @@ export async function inspectProjectSubdomains(
     return error instanceof CloudflareApiError && (error.status === 401 || error.status === 403)
       ? refuse(
           'certificate_check_failed',
-          `This Void platform can't check the certificate for ${hostname}. A platform administrator has to give its runtime token SSL and Certificates: Read on the zone: ${DOMAINS_GUIDE}#project-subdomains. Nothing was changed.`,
+          `This Void platform can't check the certificate for ${hostname}. A platform administrator has to give its runtime token SSL and Certificates: Read on the zone: ${DOMAINS_GUIDE}#project-subdomains.`,
         )
       : refuse(
           'certificate_check_failed',
-          `The certificate for ${hostname} could not be checked. Nothing was changed. Try again.`,
+          `The certificate for ${hostname} could not be checked. Try again.`,
           503,
         );
   }
   return refuse(
     'certificate_missing',
-    `No certificate covers ${hostname}. A platform administrator can order one: ${DOMAINS_GUIDE}#project-subdomains. Nothing was changed.`,
+    `No certificate covers ${hostname}. A platform administrator can order one: ${DOMAINS_GUIDE}#project-subdomains.`,
   );
 }

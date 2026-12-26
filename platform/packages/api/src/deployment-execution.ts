@@ -198,6 +198,31 @@ async function writeDeploymentInputReceipt(
   await r2.put(`${prefix}receipt-void-platform-${kind}`, JSON.stringify({ createdAt: Date.now() }));
 }
 
+export async function inlineDeploymentInput(
+  projectId: string,
+  body: Record<string, unknown>,
+  files: Array<{ name: string; content: Blob }>,
+  options: DeploymentInputOptions,
+) {
+  const prefix = deploymentInputPrefix(projectId, crypto.randomUUID());
+  // Hash one module at a time so at most one extra copy of module bytes is
+  // alive beside the decoded Blobs; a near-cap request already sits close
+  // to the isolate memory limit.
+  const modules: DeploymentInput['modules'] = [];
+  for (let index = 0; index < files.length; index++) {
+    const { name, content } = files[index];
+    const digest = await sha256Hex(await content.arrayBuffer());
+    modules.push({
+      name,
+      key: `${prefix}${index}`,
+      digest,
+      type: content.type,
+      size: content.size,
+    });
+  }
+  return uploadedDeploymentInput(prefix, body, modules, options);
+}
+
 export async function prepareDeploymentInput(
   r2: R2Bucket,
   projectId: string,
@@ -205,37 +230,20 @@ export async function prepareDeploymentInput(
   files: Array<{ name: string; content: Blob }>,
   options: DeploymentInputOptions,
 ) {
-  const prefix = deploymentInputPrefix(projectId, crypto.randomUUID());
-  const input = deploymentInputRecord(body, options);
+  const prepared = await inlineDeploymentInput(projectId, body, files, options);
+  const { prefix, input } = prepared;
   try {
-    // Hash one module at a time so at most one extra copy of module bytes is
-    // alive beside the decoded Blobs; a near-cap request already sits close
-    // to the isolate memory limit.
-    const modules: DeploymentInput['modules'] = [];
-    for (let index = 0; index < files.length; index++) {
-      const { name, content } = files[index];
-      const digest = await sha256Hex(await content.arrayBuffer());
-      modules.push({
-        name,
-        key: `${prefix}${index}`,
-        digest,
-        type: content.type,
-        size: content.size,
-      });
-    }
     // The request has not answered yet, so upload the Blobs themselves in
     // parallel. Workers let at most six R2 calls wait for a response at once
     // (R2_CALLS_AWAITING_HEADERS); a larger pool would only queue inside the runtime.
     // After the first failure no new put starts, and every started put
     // settles before cleanup so none lands under the prefix after it was
     // deleted.
-    await mapPool(files, (file, index) => r2.put(modules[index].key, file.content), {
+    await mapPool(files, (file, index) => r2.put(input.modules[index].key, file.content), {
       concurrency: R2_CALLS_AWAITING_HEADERS,
     });
-    input.modules = modules;
-    const digest = await deploymentInputDigest(input);
     await writeDeploymentInputReceipt(r2, prefix, options.appType, files.length);
-    return { input, prefix, digest };
+    return prepared;
   } catch (error) {
     await paginatedR2Delete(r2, prefix).catch(() => {});
     throw error;

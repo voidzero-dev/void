@@ -194,7 +194,9 @@ export async function buildCloudflareWorker(input: {
     await deps.runBuild(buildChildEnv, input.progress);
   }, exit);
   const calledBy = appCallEntryPoints(
-    voidConfig.callers && readBuiltAppCalls(dirname(resolveGeneratedDeployConfigPathDefault(root))),
+    !detectedFramework && existsSync(deployPointerPath(root))
+      ? readBuiltAppCalls(dirname(resolveGeneratedDeployConfigPathDefault(root)))
+      : undefined,
   );
   input.progress?.start('prepare');
   log.step(withDeployStep(input.progress, 'Preparing deployment...'));

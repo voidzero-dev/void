@@ -78,6 +78,22 @@ describe('callApp() with a stand-in app', () => {
     );
   });
 
+  it('preserves a one-shot header iterator when checking for an upgrade', async () => {
+    const inbox = recording(() => new Response('ok'));
+    const env = await start({ inbox: inbox.handler });
+    const headers = new Headers({ 'content-type': 'application/json', 'x-request-id': 'abc' });
+    await env.run(() =>
+      callApp('inbox', '/api/items', {
+        method: 'POST',
+        // Fetch accepts iterables, though the DOM type only lists arrays.
+        headers: headers.entries() as unknown as HeadersInit,
+        body: '{}',
+      }),
+    );
+    expect(inbox.requests[0]?.headers.get('x-request-id')).toBe('abc');
+    expect(inbox.requests[0]?.headers.get('content-type')).toBe('application/json');
+  });
+
   it('returns a 404 from the stand-in as a response, not an error', async () => {
     const env = await start({ inbox: () => new Response('no such route', { status: 404 }) });
     const response = await env.run(() => callApp('inbox', '/api/missing'));
@@ -128,6 +144,30 @@ describe('callApp() with a stand-in app', () => {
     expect(settled).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
     expect((await call).code).toBe('timeout');
+  });
+
+  it('finishes a timed-out upgrade before the stand-in answers and closes a late socket', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    let answer!: (response: Response) => void;
+    const opening = new Promise<Response>((resolve) => {
+      answer = resolve;
+    });
+    const env = await start({ inbox: () => opening });
+    const socket = { accept: vi.fn(), close: vi.fn() };
+    let settled = false;
+    const call = appCallError(
+      env.run(() => callApp('inbox', '/feed', { headers: { Upgrade: 'websocket' } })),
+    ).finally(() => {
+      settled = true;
+    });
+    await vi.advanceTimersByTimeAsync(5000);
+    const settledBeforeAnswer = settled;
+    answer(Object.assign(new Response(), { webSocket: socket }));
+    expect((await call).code).toBe('timeout');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(settledBeforeAnswer).toBe(true);
+    expect(socket.accept).toHaveBeenCalledOnce();
+    expect(socket.close).toHaveBeenCalledWith(1001, 'The caller gave up');
   });
 
   it("uses the caller's signal instead of the default timeout", async () => {

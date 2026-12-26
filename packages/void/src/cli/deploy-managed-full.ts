@@ -116,9 +116,11 @@ export async function runFullDeploy(
       );
     }
   };
-  await requireAppCallSockets(
-    appCallGate(voidConfig, [], { auth: false, webSockets: preBuild.websockets }),
-  );
+  if (!skipBuild) {
+    await requireAppCallSockets(
+      appCallGate(voidConfig, [], { auth: false, webSockets: preBuild.websockets }),
+    );
+  }
   for (const { platform } of resolveManagedCloudflareSettings(voidConfig, preBuildBindings)) {
     await client.requireCapability(platform.capability, platform.unavailable);
   }
@@ -186,10 +188,6 @@ export async function runFullDeploy(
     : undefined;
   const distDir = resolveDistDir(root, fwPreset, frameworkBuildCmd);
   const workerDirName = resolveWorkerDirName(distDir, fwPreset, frameworkBuildCmd);
-  // Again for what was built: the build can write route files.
-  const appCallsFrom = (scanned: () => AppCallGate | undefined) =>
-    deployedAppCalls(join(distDir, workerDirName), voidConfig, scanned);
-  await requireAppCallSockets(appCallsFrom(() => undefined));
 
   // Detect non-default assetsDir from Vite client manifest for _headers generation
   let assetsPrefix = 'assets';
@@ -243,6 +241,9 @@ export async function runFullDeploy(
 
   const analysis = await analyzeApplication(root, { config: voidConfig, environment: 'prod' });
   const { paths, dialect, bindings, authEnabled, scan: routeScan } = analysis;
+  // Check the same grants we send, including the source fallback for older builds.
+  const { gate: appCalls, webSockets } = deployedAppCalls(join(distDir, workerDirName), analysis);
+  await requireAppCallSockets(appCalls);
 
   if (isFrameworkMode && authEnabled) {
     throw new Error(
@@ -279,7 +280,6 @@ export async function runFullDeploy(
   const rawJobs = analysis.jobs;
   const rawQueues = analysis.queues;
   const { schedules, queues } = toManifestSchedulesAndQueues(rawJobs, rawQueues);
-  const webSockets = analysis.websockets;
   const liveConfig = bindings.needsLive
     ? resolveAppLiveBindingConfig(root, analysis, sandboxConfig?.className)
     : undefined;
@@ -476,15 +476,13 @@ export async function runFullDeploy(
     log.warn(fallbackWarning);
   }
 
-  const appCalls = appCallsFrom(() =>
-    appCallGate(voidConfig, routeScan.routes, { auth: authEnabled, webSockets }),
-  );
   const manifest = assembleVoidManifest(
     pageScan,
     isFrameworkMode,
     {
       bindings,
       alwaysUseHttps: voidConfig.routing?.alwaysUseHttps,
+      subdomains: Boolean(subdomains),
       storage: voidConfig.storage,
       cloudflareSettings: resolveManagedCloudflareSettings(voidConfig, bindings),
       database: typeof voidConfig.database === 'object' ? voidConfig.database : undefined,
@@ -516,9 +514,6 @@ export async function runFullDeploy(
   );
   if (skipMigrations) {
     manifest.migrationMode = 'skip';
-  }
-  if (subdomains) {
-    manifest.subdomains = true;
   }
   const workerDir = join(distDir, workerDirName);
   if (isFrameworkMode) {

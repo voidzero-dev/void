@@ -60,12 +60,12 @@ const files = {
   'staged/api.ts': route('reports', 'POST'),
   'staged/feed.ws.ts': '',
   'build.mjs': `import { spawnSync } from 'node:child_process';
-import { copyFileSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 const names = ['api.ts', 'feed.ws.ts'];
-const first = names.map((name) => readFileSync('routes/' + name));
+const first = names.map((name) => existsSync('routes/' + name) && readFileSync('routes/' + name));
 for (const name of names) copyFileSync('staged/' + name, 'routes/' + name);
 const { status } = spawnSync('vp', ['build'], { stdio: 'inherit', shell: process.platform === 'win32' });
-names.forEach((name, index) => writeFileSync('routes/' + name, first[index]));
+names.forEach((name, index) => first[index] ? writeFileSync('routes/' + name, first[index]) : rmSync('routes/' + name));
 process.exit(status ?? 1);
 `,
 };
@@ -83,6 +83,8 @@ async function writeProject(changed: Partial<typeof files>): Promise<void> {
 
 beforeEach(async () => {
   upload.mockClear();
+  preflight.mockClear();
+  requireCapability.mockReset();
   root = await createPackageFixtureDir(packageRoot, 'app-calls-built-');
   await mkdir(join(root, 'node_modules'));
   await symlink(packageRoot, join(root, 'node_modules/void'), 'junction');
@@ -129,19 +131,87 @@ it('sends and prints what the build compiled, not the files it put back', async 
   expect(artifact.manifest).toMatchObject({ appCallRoutes: [{ apps: ['reports'] }] });
 }, 120_000);
 
-it('allows no more than the config does now, when the build is skipped', async () => {
+it('packages the room class compiled with a generated WebSocket grant', async () => {
+  await writeProject({ 'staged/feed.ws.ts': room("export const allowApps = ['reports'];") });
+  await rm(join(root, 'routes/feed.ws.ts'));
+  await deploy();
+  const { artifact } = await prepareDeployArtifact(root);
+  for (const manifest of [upload.mock.calls[0][0].manifest, artifact.manifest]) {
+    expect(manifest.appCallSocketRoutes).toEqual([{ pattern: '/feed', apps: ['reports'] }]);
+    expect(manifest.websocket).toMatchObject({
+      classes: ['FeedWs'],
+      routes: [{ pattern: '/feed', className: 'FeedWs', mode: 'room' }],
+    });
+    expect(validateManifestShape(manifest)).toBeNull();
+  }
+
+  // An older build recorded only the grants, and the generated file is gone.
+  const metadata = join(root, 'dist/ssr.app-calls.json');
+  const built = JSON.parse(await readFile(metadata, 'utf8')) as { webSockets?: unknown };
+  delete built.webSockets;
+  await writeFile(metadata, JSON.stringify(built));
+  upload.mockClear();
+  preflight.mockClear();
+  await expect(deploy(true)).rejects.toThrow('Missing the room for /feed');
+  await expect(prepareDeployArtifact(root)).rejects.toThrow('Missing the room for /feed');
+  expect(preflight).not.toHaveBeenCalled();
+  expect(upload).not.toHaveBeenCalled();
+}, 120_000);
+
+async function buildWorker() {
+  await execFileAsync('node', ['build.mjs'], {
+    cwd: root,
+    env: { ...process.env, VOID_DEPLOY_BUILD: '1' },
+  });
+}
+
+it('keeps a build without callers closed when the config later adds one', async () => {
+  const feed = room("export const allowApps = ['reports'];");
+  await writeProject({
+    'void.config.ts': 'export default {};',
+    'routes/feed.ws.ts': feed,
+    'staged/feed.ws.ts': feed,
+  });
+  await buildWorker();
+  await writeFile(join(root, 'void.config.ts'), files['void.config.ts']);
+  const printed = await deploy(true);
+  const { artifact } = await prepareDeployArtifact(root);
+  for (const manifest of [upload.mock.calls[0][0].manifest, artifact.manifest]) {
+    expect(manifest.callers).toBeUndefined();
+    expect(manifest.appCallSocketRoutes).toBeUndefined();
+  }
+  expect(printed).not.toContain('Called by');
+}, 120_000);
+
+it('requires a rebuild when a room would resume a removed or reassigned caller', async () => {
+  const feed = room("export const allowApps = ['reports'];");
+  await writeProject({ 'routes/feed.ws.ts': feed, 'staged/feed.ws.ts': feed });
+  await buildWorker();
+  for (const callers of [{ dashboard: 'dashboard' }, { reports: 'other-reports' }, {}]) {
+    await writeFile(join(root, 'void.config.ts'), `export default ${JSON.stringify({ callers })};`);
+    await expect(deploy(true)).rejects.toThrow(/rebuild.*reports/i);
+    await expect(prepareDeployArtifact(root)).rejects.toThrow(/rebuild.*reports/i);
+  }
+  expect(preflight).not.toHaveBeenCalled();
+  expect(upload).not.toHaveBeenCalled();
+
+  await writeFile(join(root, 'void.config.ts'), files['void.config.ts']);
+  await deploy(true);
+  expect(upload.mock.calls[0][0].manifest.appCallSocketRoutes).toMatchObject([
+    { apps: ['reports'] },
+  ]);
+}, 120_000);
+
+it('can restrict HTTP callers without rebuilding', async () => {
   const both =
     "export const allowApps = ['dashboard', 'reports'];\nexport const GET = () => new Response('ok');\n";
   await writeProject({
     'routes/api.ts': both,
     'staged/api.ts': both,
-    'routes/feed.ws.ts': room("export const allowApps = ['reports'];"),
-    'staged/feed.ws.ts': room("export const allowApps = ['reports'];"),
+    'routes/feed.ws.ts': room(''),
+    'staged/feed.ws.ts': room(''),
   });
-  await execFileAsync('node', ['build.mjs'], {
-    cwd: root,
-    env: { ...process.env, VOID_DEPLOY_BUILD: '1' },
-  });
+  await buildWorker();
   const redeploy = async (callers: string) => {
     upload.mockClear();
     requireCapability.mockClear();
@@ -159,7 +229,6 @@ it('allows no more than the config does now, when the build is skipped', async (
   };
 
   const same = await redeploy("callers: { dashboard: 'dashboard', reports: 'reports' }");
-  expect(same.manifest.appCallSocketRoutes).toMatchObject([{ apps: ['reports'] }]);
   expect(same.printed).toContain('reports');
 
   // Removed, and its name given to another project: the Worker still knows it as the old one.
@@ -180,6 +249,29 @@ it('allows no more than the config does now, when the build is skipped', async (
   expect(none.manifest.appCallRoutes).toBeUndefined();
   expect(none.printed).not.toContain('Called by');
   expect(requireCapability).not.toHaveBeenCalledWith('appCallSockets', expect.anything());
+}, 120_000);
+
+it('checks the selected Worker for WebSocket support when skipping the build', async () => {
+  const plain = room('');
+  await writeProject({ 'routes/feed.ws.ts': plain, 'staged/feed.ws.ts': plain });
+  await buildWorker();
+  await writeFile(join(root, 'routes/feed.ws.ts'), room("export const allowApps = ['reports'];"));
+  requireCapability.mockImplementation(async (capability, unavailable) => {
+    if (capability === 'appCallSockets') {
+      throw new Error(unavailable);
+    }
+  });
+  await deploy(true);
+  expect(upload.mock.calls[0][0].manifest.appCallSocketRoutes).toBeUndefined();
+  expect(requireCapability).not.toHaveBeenCalledWith('appCallSockets', expect.anything());
+
+  // An older build with no metadata still uses the source fallback.
+  await rm(join(root, 'dist/ssr.app-calls.json'));
+  preflight.mockClear();
+  upload.mockClear();
+  await expect(deploy(true)).rejects.toThrow('void platform upgrade');
+  expect(preflight).not.toHaveBeenCalled();
+  expect(upload).not.toHaveBeenCalled();
 }, 120_000);
 
 it('stops before anything is uploaded when the build adds the first allowApps to a WebSocket file', async () => {

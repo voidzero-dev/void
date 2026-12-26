@@ -98,6 +98,7 @@ async function deploy(
   jwt: string,
   manifest?: Record<string, unknown>,
   workers?: Record<string, string>,
+  idempotencyKey?: string,
 ): Promise<Response> {
   const baseManifest = manifest ?? buildSandboxManifest();
   const workerSources = workers ?? {
@@ -114,6 +115,7 @@ async function deploy(
       headers: {
         Authorization: `Bearer ${jwt}`,
         'Content-Type': 'application/json',
+        ...(idempotencyKey && { 'x-void-deploy-idempotency-key': idempotencyKey }),
       },
       body: JSON.stringify({
         manifest: { assetManifestVersion: 2, ...baseManifest },
@@ -127,7 +129,7 @@ async function deploy(
         workerFiles,
       }),
     }),
-    env,
+    idempotencyKey ? { ...env, DEPLOYMENTS_QUEUE: { send: async () => {} } } : env,
   );
 }
 
@@ -1117,6 +1119,36 @@ describe('per-deploy sandbox integration', () => {
       ),
     );
     expect(sizes).toEqual(new Set(['{"vcpu":1,"memoryMib":8192,"diskMb":10000}']));
+  });
+
+  it('returns the original deployment receipt after the plan lowers the Sandbox size limit', async () => {
+    const user = await createTestUser(env.db, 'sb-retry', 'github', undefined, 'pro');
+    const project = await createTestProject(env.db, user.id, 'sb-retry');
+    mockCfApi();
+    const manifest = buildSandboxManifest({ instanceType: 'standard-2' });
+    const submit = (key: string) => deploy(project.id, user.jwt, manifest, undefined, key);
+    const first = await submit('original');
+    await first.body?.cancel();
+    const id = first.headers.get('x-void-deployment-id');
+    expect(id).toMatch(/^dpl_/);
+    const catalog = createDefaultPlanCatalog();
+    await writePlanCatalog(
+      env.db,
+      {
+        ...catalog,
+        plans: catalog.plans.map((plan) =>
+          plan.id === 'pro' ? { ...plan, sandboxMaxInstanceType: 'basic' } : plan,
+        ),
+      },
+      {},
+    );
+    const retry = await submit('original');
+    await retry.body?.cancel();
+    expect(retry.status).toBe(200);
+    expect(retry.headers.get('x-void-deployment-id')).toBe(id);
+    const fresh = await submit('fresh');
+    expect(fresh.status).toBe(400);
+    expect(await fresh.json()).toMatchObject({ error: 'sandbox_size_limit_exceeded' });
   });
 
   it('refuses a size over the plan before provisioning anything', async () => {

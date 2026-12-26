@@ -1027,8 +1027,10 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
       this.#lastActivity = undefined;
       this.#savedActivity = undefined;
       await this.ctx.storage.delete(ACTIVITY_KEY);
-      await this.ctx.storage.deleteAlarm();
       await this.#retryDiscards();
+      if ((await this.#discards()).length === 0) {
+        await this.ctx.storage.deleteAlarm();
+      }
     })();
     this.#stopping = stopping;
     void stopping.then(
@@ -1137,8 +1139,14 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
    * doesn't leave it counting toward the platform's limits.
    */
   async #retryDiscards(): Promise<void> {
+    const discards = await this.#discards();
+    if (!discards.length) {
+      return;
+    }
     // The sandbox may be about to point to the copy it's saving.
-    const due = (await this.#discards()).filter((id) => id !== this.#saving?.copy);
+    const due = discards.filter((id) => id !== this.#saving?.copy);
+    // A stopped sandbox may never run again. Keep a retry scheduled across the RPC.
+    await this.armAlarm();
     for (const id of due) {
       try {
         await this.discardSnapshot(id);
