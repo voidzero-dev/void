@@ -5,7 +5,10 @@ import { analyzeApplicationSync } from '../application-analysis.ts';
 import { VOID_LOCK_FILE } from '../cloudflare-config.ts';
 import { readConfig } from '../config.ts';
 import { deriveDurableResourceIdentity, inferDurableResourceName } from '../durable/scan.ts';
-import { appCallEntryPoints, formatAppCallEntryPoints } from '../router/app-call-entry-points.ts';
+import {
+  formatAppCallEntryPoints,
+  scanAppCallEntryPoints,
+} from '../router/app-call-entry-points.ts';
 import type { AppCallEntryPoint } from '../router/app-call-entry-points.ts';
 import {
   deriveWebSocketClassNameFromName,
@@ -157,7 +160,7 @@ export function getProjectInfo(root: string): ProjectInfo {
   ];
   resources.sort((a, b) => a.file.localeCompare(b.file));
   return {
-    calledBy: appCallEntryPoints(analysis),
+    calledBy: scanAppCallEntryPoints(analysis),
     resources,
     recordedResources: readRecordedResources(root, resources),
   };

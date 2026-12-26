@@ -123,6 +123,7 @@ import {
 } from '../../src/cloudflare-config.ts';
 import { readConfig } from '../../src/config.ts';
 import { detectFramework } from '../../src/plugin-inference.ts';
+import { recordBuiltAppCalls } from '../../src/shared/built-app-calls.ts';
 import { hasOwnKey } from '../../src/shared/has-own-key.ts';
 import { parseProjectArgs } from '../helpers/cli-args.ts';
 import { cloudflareApiFailure, fakeCloudflareApi } from '../helpers/cloudflare-api-fake.ts';
@@ -6957,40 +6958,23 @@ describe('runCloudflareDeploy — apps service bindings', () => {
 });
 
 describe('runCloudflareDeploy — what other apps may call', () => {
-  it('is in the summary as it was built when the build writes route files', async () => {
-    const route = (app: string, method: string) =>
-      `export const allowApps = ['${app}'];\nexport const ${method} = () => new Response('ok');`;
+  it('is in the summary as it was compiled, whatever the route files say by then', async () => {
     const root = await makeProject({
       'package.json': JSON.stringify({ name: 'inbox' }),
       'void.json': JSON.stringify({ callers: { dashboard: 'dashboard', reports: 'reports' } }),
-      'routes/index.ts': route('dashboard', 'GET'),
+      'routes/index.ts': `export const allowApps = ['dashboard'];\nexport const GET = () => new Response('ok');`,
       'wrangler.jsonc': JSON.stringify({ account_id: 'acc123', name: 'inbox-prod' }, null, 2),
     });
     const { deps, exitCalls } = harness();
     const build = deps.runBuild!;
     deps.runBuild = async (...args) => {
-      await writeFile(join(root, 'routes/index.ts'), route('reports', 'POST'));
-      await writeFile(join(root, 'routes/added.ts'), route('reports', 'PUT'));
-      return await build(...args);
+      await build(...args);
+      // As Void's plugin leaves it beside the Worker (`app-calls-built.test.ts` runs a real build).
+      recordBuiltAppCalls(dirname(resolveGeneratedDeployConfigPathDefault(root)), {
+        callers: { dashboard: { project: 'dashboard' }, reports: { project: 'reports' } },
+        appCallRoutes: [{ pattern: '/api', methods: ['POST'], apps: ['reports'] }],
+      });
     };
-    const output = await captureDeployOutput(() =>
-      runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps),
-    );
-    expect(exitCalls).toEqual([]);
-    expect(output).toMatch(/Called by +reports/);
-    expect(output).toContain('POST  /');
-    expect(output).toContain('PUT   /added');
-    expect(output).not.toContain('dashboard');
-  });
-
-  it('is in the summary as it was deployed when a route file is removed meanwhile', async () => {
-    const root = await makeProject({
-      'package.json': JSON.stringify({ name: 'inbox' }),
-      'void.json': JSON.stringify({ callers: { dashboard: 'dashboard-prod' } }),
-      'routes/index.ts': `export const allowApps = ['dashboard'];\nexport const GET = () => new Response('ok');`,
-      'wrangler.jsonc': JSON.stringify({ account_id: 'acc123', name: 'inbox-prod' }, null, 2),
-    });
-    const { deps, exitCalls } = harness();
     const run = deps.runCloudflare;
     deps.runCloudflare = async (operation, options) => {
       const result = await run(operation, options);
@@ -7004,8 +6988,9 @@ describe('runCloudflareDeploy — what other apps may call', () => {
     );
     expect(await pathExists(join(root, 'routes/index.ts'))).toBe(false);
     expect(exitCalls).toEqual([]);
-    expect(output).toMatch(/Called by +dashboard/);
-    expect(output).toContain('GET  /');
+    expect(output).toMatch(/Called by +reports/);
+    expect(output).toContain('POST  /api');
+    expect(output).not.toContain('dashboard');
   });
 });
 
