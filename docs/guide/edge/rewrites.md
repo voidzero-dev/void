@@ -31,6 +31,7 @@ A request to `/docs/getting-started` serves `/en/docs/getting-started`. Other lo
 - `*` matches any characters, including `/`. Use `:splat` in the destination for the matched portion.
 - The first matching rule wins. Put specific patterns before catch-all patterns.
 - Rewrites run before static assets and application routes.
+- A rule that names an HTML file, such as `/about.html`, sends that file. Middleware that covers only `/about` doesn't run for it.
 - With [`routing.typedRoutes`](../../reference/config.md#routing-typedroutes), links accept the URLs a source matches, such as `/~ada` for `/~:username`.
 
 ## Programmatic rewrites in middleware

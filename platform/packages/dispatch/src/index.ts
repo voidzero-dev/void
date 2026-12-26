@@ -2420,7 +2420,6 @@ function isFallbackTargetCacheable(
   return isHtmlResponse(response) && matchesLiteralPage(pages, targetPathname, pathRevalidate);
 }
 
-/** Match Cloudflare's glob-only rules, with asset exclusions taking precedence. */
 /**
  * Whether the app, and not Cloudflare's asset layer in front of it, answers a path that got past the
  * platform's own files. A deploy without a manifest has no files. A deploy from an older CLI can leave
@@ -2438,6 +2437,7 @@ function appAnswersPath(
   );
 }
 
+/** Match Cloudflare's glob-only rules, with asset exclusions taking precedence. */
 function workerRunsBeforeAssets(routing: RoutingEntry, pathname: string): boolean {
   if (routing.staticDeploymentId) {
     return false;

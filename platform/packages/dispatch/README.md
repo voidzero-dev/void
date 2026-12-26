@@ -8,11 +8,11 @@ Edge router for deployed Void apps. It routes requests to user workers, serves s
 2. Read routing data from `ROUTING` KV.
 3. Reject suspended projects with `429`.
 4. Apply `redirectRules` (pre-asset) before any worker invocation. Redirects short-circuit with a `Location` header; status-200 entries are "force" rewrites that mutate `url.pathname` and continue.
-5. Serve hashed assets from edge cache when possible, honoring worker-first asset routing. A hashed asset the routed deployment does not have is served from another recent deployment of the project; see the [cutover design](../../meta/design-docs/0096-deployment-asset-skew.md).
-6. For static sites and SPAs, resolve the asset from the serving manifest. New deployments use project-scoped `STATIC_ASSETS_R2` objects. Retained manifests may still point to KV or unscoped R2. Storage reads get one delayed hedge within the existing 10-second request budget.
-7. Apply `fallbackRules` (post-asset) only when static asset resolution misses — instead of returning 404, match the pathname against fallback rules (status=200 only) and rewrite. Intended for SPA shells (`/* → /index.html`) and default-locale catch-alls. On static deployments, a matched fallback serves the resolved asset directly without dispatching to a user worker, so `X-Void-Original-URL` is never set, `c.originalUrl()` is unavailable, and the response is not ISR-cached (see the [fallback tests](./test/unit/fallback-rules.test.ts)).
+5. Look the path up in the deployment's list of files ([`deployed-file.ts`](./src/deployed-file.ts)). A file answers here, before the page cache and the Worker, with the headers that the deploy stored for it. Paths in `assetConfig.run_worker_first` go to the app first, and so do WebSocket upgrades. A file below `hashedAssetsPrefix` that this deployment does not have is looked for in the project's other recent deployments; see the [cutover design](../../meta/design-docs/0096-deployment-asset-skew.md).
+6. On a static site or SPA, a missing path is answered here too, with its `404.html`, its `index.html` or a plain `404`. So is a missing build file of an app. Storage reads get one delayed hedge within the existing 10-second request budget. An app waits at most 2 seconds for its list. After a failed read it answers its requests itself for 5 seconds.
+7. Apply `fallbackRules` only when no file is at the path — instead of returning 404, match the pathname against fallback rules (status=200 only) and rewrite. Intended for SPA shells (`/* → /index.html`) and default-locale catch-alls. On static deployments, a matched fallback serves the resolved asset directly without dispatching to a user worker, so `X-Void-Original-URL` is never set, `c.originalUrl()` is unavailable, and the response is not ISR-cached (see the [fallback tests](./test/unit/fallback-rules.test.ts)).
 8. For `/api/*`, forward to the user worker in the dispatch namespace with plan-specific CPU/subrequest limits. Foreground worker responses, including SSR and ISR cache misses, have no default wall-time deadline while the client remains connected.
-9. For SSR with ISR enabled, use the edge cache and the [platform R2 store](../api/src/isr-store.ts) for stale-while-revalidate behavior.
+9. For a page with `revalidate`, look in the edge cache and the [platform R2 store](../api/src/isr-store.ts). When the page has middleware, the copy goes to the app's Worker in a `POST` to `/__void/stored-page<path>`, and the app sends it after its middleware ran.
 10. For WfP deploys, inspect worker and cache responses for the Cloudflare asset-dedupe-poisoning stub (`Assets have not yet been deployed to this script.`). On detection, purge any poisoned cache entry and re-serve from the platform-owned mirror (`STATIC_ASSETS`/`STATIC_ASSETS_R2`). If the mirror is unavailable or incomplete, return an attributed `503` instead of passing through and caching the known-bad `200` stub. See the [asset fallback design](../../meta/design-docs/0066-wfp-asset-r2-fallback.md).
 11. Apply header rules and record usage in Analytics Engine. If `userId` is present on the routing entry, enqueue usage events as well. Platform-owned static storage failures carry a `failureKind`: they remain metered and queryable but are excluded from customer application-error emails.
 
@@ -27,7 +27,7 @@ Two rule lists exist so dispatch never has to reason about per-rule phase flags 
 - **WfP deploys with asset mirror**: same project-scoped storage and manifest format as static (manifest at `manifest:{deploymentId}`, assets at `assets/{projectId}/{hash}`). `RoutingEntry.assetManifestId` points at the manifest. CF's `ASSETS` binding remains primary — this mirror is only consulted when the CF stub is detected.
 - **ISR cache**: packed responses stored under `isr-cache/` in `STATIC_ASSETS_R2`, with edge copies in `caches.default`. The old `ISR_CACHE` KV namespace participates only in purge and cleanup. Keys include project, deployment, hostname, pathname, and any rewrite or allowlisted query variant so a direct hit to `/en/docs` and a request rewritten from `/docs → /en/docs` live in distinct slots — user code can branch on `c.isRewritten()` / `c.originalUrl()` and the cache honors that. The variant suffix is derived from `X-Void-Original-URL` via the shared helpers in [`@void/isr`](../../../packages/isr/README.md); direct hits (no rewrite, no header) use the unsuffixed key.
 - **ISR TTL resolution**: a request's TTL resolves route-aware — dispatch first-matches the path against the manifest's ordered `pages` table (`{ pattern, revalidate }`, in the framework's route order, **not** re-sorted) so a specific page shadows a broad catch-all, then falls back to the flat `revalidate` pattern→TTL map for deploys that predate `pages`. Only a positive-TTL, non-catch-all match is ISR-eligible; API routes and asset-extension paths that merely match a catch-all render live (`resolvePageTtl` / `isIsrEligiblePath` in `isr.ts`).
-- **Hashed assets**: immutable edge-cache entries keyed by host, rewritten asset path, and project ID
+- **File bytes**: edge-cache entries keyed by project and content hash, so a file that did not change stays cached across deploys
 
 ## Queue Relay
 
@@ -47,7 +47,9 @@ Lifecycle retries preserve the batch only within the Queue consumer's configured
 src/
   index.ts        # Main fetch + queue handlers
   hostname.ts     # Hostname/slug extraction
-  static.ts       # Static manifest path resolution + content types
+  deployed-file.ts # Answers with a deployed file, or for a missing one
+  asset-index.ts  # Reads a deployment's list of files
+  static.ts       # Path resolution and content types, from `@void/edge`
   isr.ts          # ISR cache packing, platform store access, edge cache keys
   routing-rules.ts # Redirect and rewrite rule matching (applyRoutingRules)
   headers.ts      # Header rule application
@@ -60,6 +62,8 @@ src/
 test/unit/
   index.test.ts
   hostname.test.ts
+  deployed-file.test.ts
+  asset-index.test.ts
   static.test.ts
   isr.test.ts
   routing-rules.test.ts
@@ -154,48 +158,33 @@ Because the failure is swallowed, the row must never be one Analytics Engine wou
 
 ## Edge Caching
 
-- **Hashed assets**: `Cache-Control: public, max-age=31536000, immutable`
-- **Versioned static assets**: `s-maxage=31536000, max-age=0, must-revalidate`
-- **ISR HTML/JSON**: edge cache backed by project-scoped R2 storage
+The edge cache holds three things:
 
-The deploy-versioned static cache accepts only uncredentialed GET requests. In
-SSR deployments, a dotted URL is cached there only when the deployment's asset
-manifest contains that exact path. Unknown legacy assets render through the
-worker without entering this shared cache. Hashed assets use their earlier
-content-addressed cache path.
+- **A file's bytes**, by project and content hash. The headers come from the deployment's list, so
+  they are never cached with the bytes. Any request may use the entry, also one with `Cookie` or
+  `Authorization`.
+- **Where a file of another recent deployment was found**, by project and path. Only a fingerprinted
+  file counts, because its name says what is in it. A file whose cutover is still in progress is not
+  remembered, and is sent with `private, max-age=60`.
+- **Stored pages** (HTML and the Pages protocol's JSON), backed by project-scoped R2 storage. Only a
+  `GET` without credentials, `Range` or EventSource semantics uses them, and an answer that says
+  `private`, `no-store` or `no-cache` is not stored.
 
-Worker-backed paths covered by `assetConfig.run_worker_first` bypass both static
-caches, including previously stored entries. Cloudflare-style `!` exclusions take
-precedence regardless of rule order. Excluded paths and static-only deployments
-retain asset caching. ISR follows its configured revalidation policies separately.
+A lookup that fails, or takes longer than half a second, counts as a miss. Names below a project's own
+hostname skip all three, because anyone can make one up.
 
-A file found in another recent deployment is cached under its own `recent` key for worker-first paths.
-Elsewhere it goes to the shared hashed asset cache, but only for a request that may use that cache. A
-signed-in one repeats the lookup. A file whose cutover is still in progress is not cached, and keeps
-its short private policy whatever the header rules say. On a worker-first path the app's Worker still
-runs and marks the miss each time, and the response stays private. Only the lookup is saved. The
-lookup has its own time budget, so with `DISPATCH_TIMEOUT_MS` the app's fallback still runs.
-
-A `GET` for a missing file below `hashedAssetsPrefix` answers `no-store`. An app's own 404 keeps its
-policy: dispatch tells it from a miss by the SDK's mark on a worker-first path, and elsewhere by a
-`Cache-Control` other than the asset layer's default. Dispatch sets this policy and the one of a pending
-file after the header rules, and removes the headers that a cache in front of it would prefer. A lookup
-of a `recent` entry that fails, or takes longer than half a second, counts as a miss.
-
-Not cached:
-
-- `/api/*`
-- non-GET requests
-- requests with `Cookie`, `Authorization`, `Range`, Pages protocol, or EventSource semantics
-- private/no-store/no-cache responses
-- SSR pages without ISR
+An answer that the router gives for a missing file, or for a missing page of a static site or SPA, is
+`no-store` whatever the header rules say, because the next deploy can add it. An app's own `404` keeps its policy.
 
 ## Tests
 
 - `test/unit/index.test.ts` — main routing behavior
+- `test/unit/deployed-file.test.ts` — which file answers a path, and what it is sent with
+- `test/runtime/file-routing.test.ts` — the SDK's table of who answers a URL, on built apps behind dispatch
+- `test/runtime/stored-pages.test.ts` — middleware before a stored page, on built apps behind dispatch
 - `test/unit/recent-deployment-assets.test.ts` — hashed assets across a cutover
 - `test/runtime/built-files.test.ts` — a built Pages app behind dispatch, across a cutover
-- `test/unit/static.test.ts` — static path resolution and serving
+- `test/unit/static.test.ts` — which file a path resolves to
 - `test/unit/isr.test.ts` — ISR cache packing and TTL behavior
 - `test/unit/routing-rules.test.ts` — redirect and rewrite rule matching
 - `test/unit/pattern.test.ts` — shared path-pattern compiler
