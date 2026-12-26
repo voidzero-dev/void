@@ -1,8 +1,14 @@
 import { chromium } from 'playwright';
 import type { Browser } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
-import { bundleFixture, dispatchSource, startRuntime } from './bundle.ts';
-import type { LocalRuntime } from './bundle.ts';
+import {
+  bundleFixture,
+  dispatchSource,
+  startRuntime,
+} from '../../../dispatch/test/runtime/bundle.ts';
+import type { LocalRuntime } from '../../../dispatch/test/runtime/bundle.ts';
+
+// This tests dispatch, but lives here because only the API integration job installs a browser.
 
 /** Dispatch on `localhost`, whose names every browser resolves to this machine. */
 const dispatchFixture = `
