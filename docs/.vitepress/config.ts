@@ -348,6 +348,7 @@ export default extendConfig(
                   { text: 'Edge Prerendering', link: '/guide/edge/prerendering' },
                   { text: 'Custom Headers', link: '/guide/edge/headers' },
                   { text: 'Redirects', link: '/guide/edge/redirects' },
+                  { text: 'Subdomains', link: '/guide/edge/subdomains' },
                   { text: 'Rewrites', link: '/guide/edge/rewrites' },
                 ],
               },

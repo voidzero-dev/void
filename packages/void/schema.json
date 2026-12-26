@@ -188,6 +188,10 @@
           "type": "boolean",
           "description": "Redirect HTTP requests to HTTPS with a permanent 308 redirect. Omitted or false means off. Requires the Cloudflare target; localhost stays on HTTP."
         },
+        "subdomains": {
+          "type": "boolean",
+          "description": "Also answer every <name>.<project>.<domain>, one level below the project's own hostname, with the same routes, middleware, files and protection. Needs a Void platform with a domain and a certificate for these names. Omitted or false means off."
+        },
         "trailingSlash": {
           "type": "boolean",
           "description": "Use trailing-slash Pages URLs and directory indexes for prerendered HTML. Omitted or false preserves URLs without trailing slashes."

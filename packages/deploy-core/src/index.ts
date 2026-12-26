@@ -22,6 +22,7 @@ export {
   AI_SEARCH_MANIFEST_VERSION,
   ANALYTICS_AND_MEDIA_MANIFEST_VERSION,
   APP_CALLS_MANIFEST_VERSION,
+  APP_CALL_SOCKETS_MANIFEST_VERSION,
   ARTIFACTS_MANIFEST_VERSION,
   BROWSER_MANIFEST_VERSION,
   DURABLE_OBJECTS_MANIFEST_VERSION,
@@ -432,6 +433,11 @@ export type DeployManifest = {
   redirectRules?: Array<RedirectRule>;
   /** Omitted values inherit the platform default; preserve explicit false. */
   alwaysUseHttps?: boolean;
+  /**
+   * Also answer every `<name>.<project>.<domain>`, one level deep. Platforms without the
+   * `subdomains` capability ignore it.
+   */
+  subdomains?: boolean;
   fallbackRules?: Array<RedirectRule>;
   websocket?: WebSocketManifestMeta;
   sandbox?: SandboxManifestMeta;
@@ -454,6 +460,11 @@ export type DeployManifest = {
    * that grants a name are left off: they can only refuse. Requires manifest version 16 or later.
    */
   appCallRoutes?: Array<AppCallRoute>;
+  /**
+   * The same for the Worker's WebSocket routes, which only a call that opens a WebSocket can reach.
+   * Unset when no app may open one. Requires manifest version 19 or later.
+   */
+  appCallSocketRoutes?: Array<AppCallRoute>;
 };
 
 /** An app a Worker calls: the platform project's slug. */

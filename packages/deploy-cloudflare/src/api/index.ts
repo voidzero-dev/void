@@ -24,6 +24,7 @@ export {
   type CloudflareApiRetryPolicy,
   type CloudflarePaginationInit,
 } from './client.ts';
+export { hasActiveCertificateForHostname } from './certificates.ts';
 export {
   cloudflareResponseError,
   readCloudflareEnvelope,

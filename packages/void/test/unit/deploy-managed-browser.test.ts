@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
 import { isWorkerManifestWithFlags, validateManifestShape } from '@void/deploy-core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { pathExists } from '../../../../test/path-exists.ts';
@@ -689,5 +690,66 @@ it('names the live class the build exported, not the active deployment’s', asy
   expect(manifest.live).toMatchObject({
     bindingName: 'VOID_LIVE',
     className: 'VoidLiveStreamDurableObject',
+  });
+});
+
+describe('the summary of what other apps may call', () => {
+  const config: VoidConfig = { callers: { 'front-door': 'front-door', reports: 'reports' } };
+  const route = "export const allowApps = ['front-door'];\nexport const POST = () => 'ok';";
+
+  it.each([
+    ['removed', (file: string) => rm(file)],
+    ['edited', (file: string) => writeFile(file, route.replace('front-door', 'reports'))],
+  ])('says what was uploaded when the route file is %s meanwhile', async (_how, change) => {
+    upload.mockImplementationOnce(async () => {
+      await change(join(root, 'routes/index.ts'));
+      return { event: 'done', deployment: 'dep', url: 'https://app.test', workers: 1, assets: 0 };
+    });
+    let printed = '';
+    const write = vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+      printed += String(chunk);
+      return true;
+    });
+    try {
+      await deployedManifest('void', config, route);
+    } finally {
+      write.mockRestore();
+    }
+    printed = stripVTControlCharacters(printed);
+    expect(printed).toContain('Called by  front-door');
+    expect(printed).toContain('POST  /');
+    expect(printed).not.toContain('reports');
+  });
+});
+
+describe('a WebSocket route that other apps open', () => {
+  const files = {
+    'package.json': '{"name":"workshop"}',
+    'routes/computers.ws.ts':
+      "import { defineRoom } from 'void/ws';\nexport const allowApps = ['front-door'];\nexport default defineRoom({ messages: {} });",
+  };
+  const config: VoidConfig = {
+    callers: { 'front-door': 'front-door' },
+    inference: { build: buildMarker },
+  };
+
+  it('stops before the build on a platform that predates it', async () => {
+    await writeProjectFiles({ ...files, 'void.json': JSON.stringify(config) });
+    lackCapability('appCallSockets');
+    await expect(runFullDeploy(root, project, client, config)).rejects.toThrow(
+      'void platform upgrade',
+    );
+    expect(await pathExists(join(root, 'built'))).toBe(false);
+  });
+
+  it('asks nothing of the platform when no app may open one', async () => {
+    const people = files['routes/computers.ws.ts'].replace(/export const allowApps.*\n/, '');
+    await writeProjectFiles({
+      ...files,
+      'routes/computers.ws.ts': people,
+      'void.json': JSON.stringify(config),
+    });
+    await runFullDeploy(root, project, client, config).catch(() => {});
+    expect(requireCapability).not.toHaveBeenCalledWith('appCallSockets', expect.anything());
   });
 });

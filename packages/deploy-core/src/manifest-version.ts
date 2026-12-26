@@ -8,7 +8,7 @@
  * platform reject the deployment instead.
  */
 export const SUPPORTED_MANIFEST_VERSIONS: ReadonlyArray<number> = [
-  3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17,
+  3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 19,
 ];
 
 /** The first version that can declare custom Durable Objects. */
@@ -56,17 +56,21 @@ export const APP_CALLS_MANIFEST_VERSION = 16;
 /** The first version that provisions per-project Vectorize indexes. */
 export const VECTORIZE_MANIFEST_VERSION = 17;
 
+/** The first version that can let other apps open WebSockets: `appCallSocketRoutes`. */
+export const APP_CALL_SOCKETS_MANIFEST_VERSION = 19;
+
 export function isSupportedManifestVersion(version: unknown): version is number {
   return typeof version === 'number' && SUPPORTED_MANIFEST_VERSIONS.includes(version);
 }
 
 /**
- * The error for a version this platform does not support. A newer version
- * comes from a client ahead of the platform, so the message asks for a
- * platform upgrade; anything else comes from an outdated client.
+ * The error for a version this platform does not support. A version above the
+ * lowest, including one skipped in the list, comes from a client ahead of the
+ * platform, so the message asks for a platform upgrade; anything else comes
+ * from an outdated client.
  */
 export function unsupportedManifestVersionMessage(version: unknown): string {
-  if (typeof version === 'number' && version > Math.max(...SUPPORTED_MANIFEST_VERSIONS)) {
+  if (Number.isInteger(version) && Number(version) > Math.min(...SUPPORTED_MANIFEST_VERSIONS)) {
     return `This Void platform does not support deploy manifest version ${version}. Ask its administrator to upgrade the platform runtime with \`void platform upgrade\`.`;
   }
   return 'Unsupported deploy manifest version. Please update void.';

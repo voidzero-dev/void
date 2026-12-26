@@ -123,6 +123,7 @@ import {
 } from '../../src/cloudflare-config.ts';
 import { readConfig } from '../../src/config.ts';
 import { detectFramework } from '../../src/plugin-inference.ts';
+import { recordBuiltAppCalls } from '../../src/shared/built-app-calls.ts';
 import { hasOwnKey } from '../../src/shared/has-own-key.ts';
 import { parseProjectArgs } from '../helpers/cli-args.ts';
 import { cloudflareApiFailure, fakeCloudflareApi } from '../helpers/cloudflare-api-fake.ts';
@@ -7090,6 +7091,43 @@ describe('runCloudflareDeploy — apps service bindings', () => {
   });
 });
 
+describe('runCloudflareDeploy — what other apps may call', () => {
+  it('is in the summary as it was compiled, whatever the route files say by then', async () => {
+    const root = await makeProject({
+      'package.json': JSON.stringify({ name: 'inbox' }),
+      'void.json': JSON.stringify({ callers: { dashboard: 'dashboard', reports: 'reports' } }),
+      'routes/index.ts': `export const allowApps = ['dashboard'];\nexport const GET = () => new Response('ok');`,
+      'wrangler.jsonc': JSON.stringify({ account_id: 'acc123', name: 'inbox-prod' }, null, 2),
+    });
+    const { deps, exitCalls } = harness();
+    const build = deps.runBuild!;
+    deps.runBuild = async (...args) => {
+      await build(...args);
+      // As Void's plugin leaves it beside the Worker (`app-calls-built.test.ts` runs a real build).
+      recordBuiltAppCalls(dirname(resolveGeneratedDeployConfigPathDefault(root)), {
+        callers: { dashboard: { project: 'dashboard' }, reports: { project: 'reports' } },
+        appCallRoutes: [{ pattern: '/api', methods: ['POST'], apps: ['reports'] }],
+      });
+    };
+    const run = deps.runCloudflare;
+    deps.runCloudflare = async (operation, options) => {
+      const result = await run(operation, options);
+      if (operation.type === 'versions.upload' || operation.type === 'worker.deploy') {
+        await rm(join(root, 'routes/index.ts'), { force: true });
+      }
+      return result;
+    };
+    const output = await captureDeployOutput(() =>
+      runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps),
+    );
+    expect(await pathExists(join(root, 'routes/index.ts'))).toBe(false);
+    expect(exitCalls).toEqual([]);
+    expect(output).toMatch(/Called by +reports/);
+    expect(output).toContain('POST  /api');
+    expect(output).not.toContain('dashboard');
+  });
+});
+
 describe('runCloudflareDeploy — apps and callers in a framework app', () => {
   it.each(
     ['@tanstack/react-start', 'astro', '@sveltejs/kit'].flatMap((dependency) =>
@@ -7186,6 +7224,34 @@ describe('runCloudflareDeploy — full Void app queues', () => {
       expect(message).toContain("Cloudflare's Always Use HTTPS setting");
     },
   );
+
+  it.each([
+    ['a Void app', {}],
+    ['a static site', { inference: { appType: 'static', outputDir: 'site' } }],
+  ])('rejects routing.subdomains for %s before account mutation', async (_name, config) => {
+    const root = await makeProject({
+      'void.json': JSON.stringify({ ...config, routing: { subdomains: true } }),
+      'site/index.html': '<h1>home</h1>',
+      'wrangler.jsonc': JSON.stringify({ account_id: 'acc123', name: 'fwapp' }, null, 2),
+    });
+    const messages: Array<string> = [];
+    const restore = log.error;
+    log.error = (message: string) => messages.push(message);
+    try {
+      const { deps, trace, wranglerArgs } = harness();
+      await expect(
+        runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps),
+      ).rejects.toBeInstanceOf(ExitError);
+      expect(trace).toEqual([]);
+      expect(wranglerArgs).toEqual([]);
+    } finally {
+      log.error = restore;
+    }
+    expect(messages.join('\n')).toContain(
+      'deploy: routing.subdomains needs a Void platform with a domain.',
+    );
+    expect(messages.join('\n')).toContain('a proxied DNS record for "*.my-app.example.com"');
+  });
 
   it('deploys a Class-A framework queue through the verified artifact', async () => {
     const root = await makeProject({

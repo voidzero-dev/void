@@ -90,6 +90,48 @@ describe('void info', () => {
     expect(await pathExists(join(root, '.void'))).toBe(false);
   });
 
+  it('lists every way in for other apps with the file that opens it', async () => {
+    const root = await project();
+    await write(root, 'void.json', JSON.stringify({ callers: { 'front-door': 'front-door' } }));
+    await write(
+      root,
+      'routes/computers/[computer].ws.ts',
+      "import { defineRoom } from 'void/ws';\nexport const allowApps = ['front-door'];\nexport default defineRoom({ messages: {} });",
+    );
+    await write(
+      root,
+      'routes/api/github.ts',
+      "export const allowApps = ['front-door'];\nexport const POST = () => new Response();",
+    );
+    await write(root, 'routes/api/private.ts', 'export const GET = () => new Response();');
+    const info = getProjectInfo(root);
+    expect(formatProjectInfo(info)).toContain(`Called by
+  front-door
+  WebSocket  /computers/[computer]  routes/computers/[computer].ws.ts
+  POST       /api/github            routes/api/github.ts`);
+    expect(info.calledBy).toHaveLength(2);
+  });
+
+  it('prints only JSON when allowApps still names an app that callers dropped', async () => {
+    const root = await project();
+    await write(root, 'void.json', JSON.stringify({ callers: { 'front-door': 'front-door' } }));
+    await write(
+      root,
+      'routes/api/github.ts',
+      "export const allowApps = ['front-door', 'retired'];\nexport const POST = () => new Response();",
+    );
+    const printed: Array<string> = [];
+    for (const method of ['log', 'warn', 'info', 'error'] as const) {
+      vi.spyOn(console, method).mockImplementation((...args) => void printed.push(args.join(' ')));
+    }
+    await runInfoCommand(root, { json: true });
+    vi.restoreAllMocks();
+    expect(printed).toHaveLength(1);
+    expect((JSON.parse(printed[0]) as { calledBy: Array<{ app: string }> }).calledBy).toMatchObject(
+      [{ app: 'front-door' }],
+    );
+  });
+
   it('preserves an inferred numeric-leading Workflow name when pinned and moved', async () => {
     const root = await project();
     const source = (options: string) => `import { defineWorkflowEntrypoint } from 'void/workflows';
@@ -241,6 +283,7 @@ export default defineWorkflowEntrypoint({ ${options} class: Report });`;
     );
     await runInfoCommand(root, { json: true });
     expect(JSON.parse(String(output.mock.calls.at(-1)?.[0]))).toEqual({
+      calledBy: [],
       resources: [],
       recordedResources: [],
     });
