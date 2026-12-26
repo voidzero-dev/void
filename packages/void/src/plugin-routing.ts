@@ -864,7 +864,9 @@ export function routingPlugin(
         writeFileSync(output, renderFileListModule(list));
       }
     }
-    if (assets && !compileOptions.managedDispatch) {
+    if (assets) {
+      const managed = compileOptions.managedDispatch === true;
+      const paths = appFirstPatterns(internal);
       const plan = planCloudflareFiles({
         files: [
           ...files.map(({ path, fingerprinted }) => ({
@@ -875,15 +877,31 @@ export function routingPlugin(
             path.endsWith('.html') ? [{ path, fingerprinted: false }] : [],
           ),
         ],
-        headerRules: rules.headerRules,
+        // A platform has the header rules, redirects and rewrites itself.
+        headerRules: managed ? [] : rules.headerRules,
         htmlHandling,
-        ...appFirstPatterns(internal),
+        middleware: paths.middleware,
+        appFirst: [
+          ...paths.appFirst,
+          ...(managed
+            ? [
+                ...(assets.not_found_handling === 'none' ? [] : ['/api', '/api/*']),
+                // A platform answers a missing file of the build itself.
+                ...(list.buildFolder?.patterns ?? []),
+              ]
+            : (compileOptions.redirectRules ?? []).map(({ source }) => source)),
+        ],
         routed: list.routed,
         buildFolder: list.buildFolder?.path,
-        httpFolder: options.routing?.alwaysUseHttps ? (list.buildFolder?.path ?? '') : undefined,
+        httpFolder:
+          options.routing?.alwaysUseHttps && !managed ? (list.buildFolder?.path ?? '') : undefined,
       });
       if (plan.problem) {
         (resolvedConfig?.logger ?? console).warn(`[void] ${plan.problem}`);
+      }
+      if (managed) {
+        assets.run_worker_first = [...plan.runWorkerFirst];
+        return;
       }
       const sendsHeaders = !cloudflareAssetIgnore(clientDir, { keepRoutingFiles: true }).ignores(
         '_headers',
@@ -909,7 +927,6 @@ export function routingPlugin(
         ? null
         : middleware.flatMap(({ paths = [] }) => paths),
       appFirst: [
-        ...(compileOptions.redirectRules ?? []).map(({ source }) => source),
         // Only a prerendered page has a file. Routes come before pages, and `/proxy/*` also answers
         // `/proxy`.
         ...(output === 'static'

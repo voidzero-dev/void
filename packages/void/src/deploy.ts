@@ -8,6 +8,7 @@ import { resolveDistDir, resolveWorkerDirName } from './cli/build-output-dir.ts'
 import { prepareCfBuildOutput as prepareInternalCfBuildOutput } from './cli/cf-build-output.ts';
 import { assertDeploySchemaDriftFree } from './cli/deploy-drift.ts';
 import {
+  readBuiltAssetConfig,
   resolveDeployWorkerMain,
   resolveDeployWranglerCompat,
   assertWorkerMainUploaded,
@@ -238,17 +239,19 @@ export async function prepareDeployArtifact(
         websockets.length > 0 ||
         authEnabled,
       revalidate: collectRevalidate(config, pages ? scan.pages : null),
-      assetConfig: resolveAssetConfig({
-        isSsr: ssr,
-        hasPages: pages,
-        hasApiRoutes: hasApiRoutes(scan.routes) || hasApiRoutes(websockets) || authEnabled,
-        hasDocumentRoutes: hasDocumentRoutes(scan.routes),
-        hasMiddleware: scan.middleware.length > 0,
-        hasWebSockets: hasDocumentRoutes(websockets),
-        authEnabled,
-        liveEnabled: liveConfig !== undefined,
-        notFound: config.routing?.notFound,
-      }),
+      assetConfig:
+        readBuiltAssetConfig(workerDir) ??
+        resolveAssetConfig({
+          isSsr: ssr,
+          hasPages: pages,
+          hasApiRoutes: hasApiRoutes(scan.routes) || hasApiRoutes(websockets) || authEnabled,
+          hasDocumentRoutes: hasDocumentRoutes(scan.routes),
+          hasMiddleware: scan.middleware.length > 0,
+          hasWebSockets: hasDocumentRoutes(websockets),
+          authEnabled,
+          liveEnabled: liveConfig !== undefined,
+          notFound: config.routing?.notFound,
+        }),
       options: {
         bindingNames: analysis.bindingNames,
         compatibilityDate: compat?.compatibilityDate,

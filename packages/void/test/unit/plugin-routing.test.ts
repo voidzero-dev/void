@@ -562,7 +562,6 @@ describe('routingPlugin', () => {
       addedRoute: 'dashboard.ts',
       policy: {
         assetConfig: expect.objectContaining({ not_found_handling: 'none' }),
-        workerFirst: true,
       },
     },
   ])(
@@ -1582,10 +1581,10 @@ describe('routingPlugin files on native Cloudflare', () => {
     expect(await cloudflareRules(root)).toContain('max-age=31536000');
   });
 
-  it('leaves a managed build to the platform', async () => {
+  it('leaves the headers of a managed build to the platform', async () => {
     vi.stubEnv('VOID_DEPLOY_PROJECT_ID', 'project-id');
     const root = await createBuildRoot();
-    expect(await runClientBuild(root)).toEqual(['/**']);
+    expect(await runClientBuild(root)).toEqual(INTERNAL);
     expect(await pathExists(headersPath(root))).toBe(false);
   });
 

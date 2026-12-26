@@ -6,7 +6,7 @@ import {
   resolveAssetRoutingPolicy,
   workerOwnsHtmlRouting,
 } from '../../src/asset-routing.ts';
-import { createAssetFallback } from '../../src/runtime/routing/worker.ts';
+import { createAssetFallback, unanswered } from '../../src/runtime/routing/worker.ts';
 
 // `not_found_handling: 'none'` → asset binding 404s on unmatched paths,
 // worker (run_worker_first) owns HTML responses.
@@ -176,8 +176,6 @@ describe('resolveAssetConfig', () => {
       }),
     ).toEqual({
       assetConfig: SPA,
-      apiWorkerFirst: false,
-      workerFirst: false,
       workerSpaFallback: false,
     });
 
@@ -190,8 +188,6 @@ describe('resolveAssetConfig', () => {
       }),
     ).toEqual({
       assetConfig: NONE,
-      apiWorkerFirst: false,
-      workerFirst: true,
       workerSpaFallback: true,
     });
 
@@ -205,8 +201,6 @@ describe('resolveAssetConfig', () => {
       }),
     ).toEqual({
       assetConfig: SPA_API,
-      apiWorkerFirst: true,
-      workerFirst: false,
       workerSpaFallback: false,
     });
 
@@ -219,14 +213,12 @@ describe('resolveAssetConfig', () => {
       }),
     ).toEqual({
       assetConfig: NONE,
-      apiWorkerFirst: false,
-      workerFirst: true,
       workerSpaFallback: false,
     });
   });
 });
 
-// `routing.notFound` overrides only `not_found_handling`; worker-first routing stays inferred.
+// `routing.notFound` says what answers a missing path. Which paths the app sees first stays inferred.
 describe('resolveAssetRoutingPolicy — routing.notFound override', () => {
   const SPA_API_WORKER_FIRST = ['/api', '/api/*', '/__void', '/__void/*'];
 
@@ -252,12 +244,10 @@ describe('resolveAssetRoutingPolicy — routing.notFound override', () => {
     });
   });
 
-  it('leaves run_worker_first and the request-trigger flags untouched', () => {
+  it('leaves run_worker_first untouched', () => {
     const inferred = resolveAssetRoutingPolicy(ssgWithApi);
     const overridden = resolveAssetRoutingPolicy({ ...ssgWithApi, notFound: '404-page' });
     expect(overridden.assetConfig.run_worker_first).toEqual(inferred.assetConfig.run_worker_first);
-    expect(overridden.apiWorkerFirst).toBe(inferred.apiWorkerFirst);
-    expect(overridden.workerFirst).toBe(inferred.workerFirst);
     // Asset-first shape: no worker-side shell fallback either way.
     expect(inferred.workerSpaFallback).toBe(false);
     expect(overridden.workerSpaFallback).toBe(false);
@@ -276,20 +266,19 @@ describe('resolveAssetRoutingPolicy — routing.notFound override', () => {
     });
   });
 
-  it('can also override the worker-first branch, which infers "none"', () => {
+  it('leaves the missing paths of an app that sees every request to that app', () => {
     const workerFirst = {
       isSsr: false,
       hasPages: true,
       hasDocumentRoutes: false,
       hasMiddleware: false,
     } as const;
-    expect(resolveAssetRoutingPolicy(workerFirst).assetConfig.not_found_handling).toBe('none');
-    expect(resolveAssetRoutingPolicy({ ...workerFirst, notFound: '404-page' }).assetConfig).toEqual(
-      {
-        not_found_handling: '404-page',
+    for (const notFound of [undefined, '404-page'] as const) {
+      expect(resolveAssetRoutingPolicy({ ...workerFirst, notFound }).assetConfig).toEqual({
+        not_found_handling: 'none',
         run_worker_first: ['/**'],
-      },
-    );
+      });
+    }
   });
 });
 
@@ -305,18 +294,15 @@ describe('resolveAssetRoutingPolicy — notFound on the worker-first SPA-fallbac
 
   it('keeps the worker-side shell fallback when notFound is unset', () => {
     const policy = resolveAssetRoutingPolicy(ssgWithMiddleware);
-    expect(policy.workerFirst).toBe(true);
-    expect(policy.assetConfig.not_found_handling).toBe('none');
+    expect(policy.assetConfig).toEqual({ not_found_handling: 'none', run_worker_first: ['/**'] });
     expect(policy.workerSpaFallback).toBe(true);
   });
 
   it('clears the worker-side shell fallback for notFound: "404-page"', () => {
     const policy = resolveAssetRoutingPolicy({ ...ssgWithMiddleware, notFound: '404-page' });
-    expect(policy.assetConfig.not_found_handling).toBe('404-page');
+    // The app sees the request first, so it answers with the 404 page itself.
+    expect(policy.assetConfig).toEqual({ not_found_handling: 'none', run_worker_first: ['/**'] });
     expect(policy.workerSpaFallback).toBe(false);
-    // Which layer sees the request first is still unchanged.
-    expect(policy.workerFirst).toBe(true);
-    expect(policy.assetConfig.run_worker_first).toEqual(['/**']);
   });
 
   it('clears it for notFound: "none" too', () => {
@@ -391,9 +377,9 @@ describe('generated serveWithAssets — routing.notFound end to end', () => {
             headers: { 'content-type': 'text/html' },
           });
         }
-        if (handling === '404-page' && opts?.has404Page !== false) {
+        if (path === '/404.html' && opts?.has404Page !== false) {
           return new Response('<html>GENERATED 404</html>', {
-            status: 404,
+            status: 200,
             headers: { 'content-type': 'text/html' },
           });
         }
@@ -422,11 +408,14 @@ describe('generated serveWithAssets — routing.notFound end to end', () => {
     const serveWithAssets = createAssetFallback({
       serveSpaFallback: policy.workerSpaFallback,
       notFound: handling,
+      // The build lists these for the app.
+      notFoundPages: inputs.notFound === '404-page' ? ['/404.html'] : [],
     });
     const accept = opts?.accept === undefined ? 'text/html' : opts.accept;
     const request = new Request(`https://app.test${opts?.path ?? '/deep/link'}`, {
       headers: accept === null ? {} : { accept },
     });
+    unanswered.set(request, 'path');
     return await serveWithAssets(
       request,
       { ASSETS: makeAssets(handling, opts) },
@@ -535,7 +524,7 @@ describe('generated serveWithAssets — routing.notFound end to end', () => {
     { label: 'SSR', isSsr: true, hasPages: false },
     { label: 'Pages', isSsr: false, hasPages: true },
   ]) {
-    it(`serves the shell at 200 for ${shape.label} + notFound: "single-page-application", with the worker fallback off`, async () => {
+    it(`serves the shell at 200 for ${shape.label} + notFound: "single-page-application"`, async () => {
       const inputs = {
         isSsr: shape.isSsr,
         hasPages: shape.hasPages,
@@ -543,7 +532,8 @@ describe('generated serveWithAssets — routing.notFound end to end', () => {
         hasMiddleware: false,
         notFound: 'single-page-application',
       } as const;
-      expect(resolveAssetRoutingPolicy(inputs).workerSpaFallback).toBe(false);
+      // The app sees the request first, so it answers with the shell itself.
+      expect(resolveAssetRoutingPolicy(inputs).workerSpaFallback).toBe(true);
       expect(await serveUnmatched(inputs)).toEqual({
         status: 200,
         body: '<html>SPA SHELL</html>',

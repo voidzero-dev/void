@@ -12,12 +12,7 @@ export type AssetRoutingInputs = {
   hasWebSockets?: boolean;
   authEnabled?: boolean;
   liveEnabled?: boolean;
-  /**
-   * `routing.notFound` from the Void config. Overrides the INFERRED
-   * `not_found_handling`. `run_worker_first`, `workerFirst` and
-   * `apiWorkerFirst` are untouched, so which layer sees a request first never
-   * changes. `workerSpaFallback` DOES follow it — see below.
-   */
+  /** `routing.notFound` from the Void config, in place of what the app's files suggest. */
   notFound?: NotFoundHandling;
   /**
    * Whether no Void platform is in front of this Worker. It then answers every path that isn't a
@@ -29,8 +24,6 @@ export type AssetRoutingInputs = {
 
 export type AssetRoutingPolicy = {
   assetConfig: AssetConfig;
-  apiWorkerFirst: boolean;
-  workerFirst: boolean;
   workerSpaFallback: boolean;
 };
 
@@ -76,51 +69,22 @@ export function resolveAssetConfig(inputs: AssetRoutingInputs): AssetConfig {
 export const VOID_INTERNAL_WORKER_FIRST: ReadonlyArray<string> = ['/__void', '/__void/*'];
 
 export function resolveAssetRoutingPolicy(inputs: AssetRoutingInputs): AssetRoutingPolicy {
-  const workerFirst = workerOwnsHtmlRouting(inputs);
-  if (inputs.native) {
+  if (inputs.native || workerOwnsHtmlRouting(inputs)) {
     return {
+      // The build replaces the list with the paths that need the app before their file.
       assetConfig: { not_found_handling: 'none', run_worker_first: ['/**'] },
-      apiWorkerFirst: false,
-      workerFirst: true,
       workerSpaFallback:
         inputs.notFound === 'single-page-application' ||
         (inputs.notFound === undefined && !inputs.isSsr && !inputs.hasPages),
     };
   }
-  const apiWorkerFirst =
-    !workerFirst && (inputs.hasApiRoutes === true || inputs.authEnabled === true);
-  const assetConfig: AssetConfig = workerFirst
-    ? { not_found_handling: 'none', run_worker_first: ['/**'] }
-    : apiWorkerFirst
-      ? {
-          not_found_handling: 'single-page-application',
-          run_worker_first: ['/api', '/api/*', ...VOID_INTERNAL_WORKER_FIRST],
-        }
-      : {
-          not_found_handling: 'single-page-application',
-          run_worker_first: [...VOID_INTERNAL_WORKER_FIRST],
-        };
-  // Explicit `routing.notFound` wins over the inferred value. Applied here (on
-  // the inputs) rather than at the call sites so dev, build, and deploy can't
-  // drift apart. `run_worker_first` is deliberately left as inferred.
-  if (inputs.notFound !== undefined) {
-    assetConfig.not_found_handling = inputs.notFound;
-  }
-  const policy: AssetRoutingPolicy = {
-    assetConfig,
-    apiWorkerFirst,
-    workerFirst,
-    // The worker-side SPA fallback replaces the SPA behavior the inferred
-    // `workerFirst` config gives up (`not_found_handling: 'none'` makes
-    // `env.ASSETS.fetch()` return a bare 404 for an unmatched navigation).
-    // `not_found_handling` still applies inside `env.ASSETS.fetch()`, so an
-    // explicit `notFound` other than `single-page-application` must turn the
-    // fallback off, or the shell would answer before that setting is consulted.
-    workerSpaFallback:
-      workerFirst &&
-      !inputs.isSsr &&
-      !inputs.hasPages &&
-      (inputs.notFound === undefined || inputs.notFound === 'single-page-application'),
+  // A platform answers a missing path of such an app itself, without starting it.
+  const hasApi = inputs.hasApiRoutes === true || inputs.authEnabled === true;
+  return {
+    assetConfig: {
+      not_found_handling: inputs.notFound ?? 'single-page-application',
+      run_worker_first: [...(hasApi ? ['/api', '/api/*'] : []), ...VOID_INTERNAL_WORKER_FIRST],
+    },
+    workerSpaFallback: false,
   };
-  return policy;
 }

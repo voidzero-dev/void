@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'pathslash';
+import { findBuildFolder } from '../app-files.ts';
 import { analyzeApplicationSync } from '../application-analysis.ts';
 import { analyzeApplication } from '../application-routing.ts';
 import {
@@ -7,6 +8,7 @@ import {
   hasDocumentRoutes as routeScanHasDocumentRoutes,
   resolveAssetConfig,
 } from '../asset-routing.ts';
+import { readFingerprintedFiles } from '../client-asset-manifest.ts';
 import { isNodeTarget } from '../config.ts';
 import type { VoidConfig } from '../config.ts';
 import { collectRevalidate } from '../isr-config.ts';
@@ -31,6 +33,7 @@ import type { PlatformClient } from './client.ts';
 import { buildOrExit, runDeployBuild } from './deploy-build.ts';
 import { assertDeploySchemaDriftFree } from './deploy-drift.ts';
 import {
+  readBuiltAssetConfig,
   resolveFullDeployBuildCommand,
   log,
   resolveManagedSandboxConfig,
@@ -149,24 +152,15 @@ export async function runFullDeploy(
   const distDir = resolveDistDir(root, fwPreset, frameworkBuildCmd);
   const workerDirName = resolveWorkerDirName(distDir, fwPreset, frameworkBuildCmd);
 
-  // Detect non-default assetsDir from Vite client manifest for _headers generation
-  let assetsPrefix = 'assets';
-  const clientManifestPath = join(distDir, 'client', '.vite', 'manifest.json');
-  if (existsSync(clientManifestPath)) {
-    const manifest = JSON.parse(readFileSync(clientManifestPath, 'utf8')) as Record<
-      string,
-      { file?: string }
-    >;
-    for (const entry of Object.values(manifest)) {
-      if (entry.file?.includes('/')) {
-        const dir = entry.file.slice(0, entry.file.indexOf('/'));
-        if (dir !== 'assets') {
-          assetsPrefix = dir;
-        }
-        break;
-      }
-    }
-  }
+  // The folder of the app's scripts. A build that Void didn't mark has Vite's default.
+  const outputDir = join(distDir, 'client');
+  const marked = readFingerprintedFiles(outputDir);
+  const assetsPrefix =
+    marked.size > 0
+      ? findBuildFolder(
+          [...marked].map((path) => ({ path, source: path, fingerprinted: true })),
+        )?.slice(1, -1)
+      : 'assets';
 
   // Class A framework mode, detected by runDeploy.
   const isFrameworkMode = detected !== null && detected !== undefined;
@@ -378,23 +372,32 @@ export async function runFullDeploy(
   const s = withDeployEstimate(createSpinner(), progress);
   const onProgress = (msg: string) => s.message(msg);
 
-  const assetConfig: AssetConfig = resolveAssetConfig({
-    isSsr,
-    hasPages,
-    hasApiRoutes,
-    hasDocumentRoutes,
-    hasMiddleware,
-    hasWebSockets: routeScanHasDocumentRoutes(webSockets),
-    authEnabled,
-    liveEnabled: liveConfig !== undefined,
-    notFound: voidConfig.routing?.notFound,
-  });
+  const built =
+    !isFrameworkMode && (await client.sendsFilesFirst())
+      ? readBuiltAssetConfig(join(distDir, workerDirName))
+      : undefined;
+  // An older platform sends files only through the app when a rule covers every path.
+  const assetConfig: AssetConfig =
+    built ??
+    resolveAssetConfig({
+      isSsr,
+      hasPages,
+      hasApiRoutes,
+      hasDocumentRoutes,
+      hasMiddleware,
+      hasWebSockets: routeScanHasDocumentRoutes(webSockets),
+      authEnabled,
+      liveEnabled: liveConfig !== undefined,
+      notFound: voidConfig.routing?.notFound,
+    });
 
   // Preflight: hash assets and check which ones changed. The upload reads
   // the needed ones from `assetPaths` and checks they still match.
   s.start('Checking for changes...');
   cliLog?.info('preflight_start', { dir: clientDir });
-  const { assetManifest, assetPaths } = await collectAndHashAssets(clientDir, onProgress);
+  const { assetManifest, assetPaths } = await collectAndHashAssets(clientDir, onProgress, {
+    hashedAssetsPrefix: assetsPrefix,
+  });
   const { needed, skipped } = await client.preflight(config.projectId, assetManifest, true);
   s.clear();
   cliLog?.info('preflight_end', {
