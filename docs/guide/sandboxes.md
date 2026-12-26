@@ -278,7 +278,7 @@ On a managed platform, snapshots belong to the project and the platform checks e
 - A Sandbox can start only from its own project's snapshot of the same image. The platform rejects any other snapshot with `SandboxUnavailableError`.
 - Snapshots need an upgraded platform and a fresh deployment. Until then, snapshot calls and options reject with `SandboxUnavailableError`.
 
-On native Cloudflare deployments, a Worker has no API token, so `deleteSandboxSnapshot()` throws `SandboxUnavailableError`. Run `cf containers snapshots delete <id>` instead, or let the snapshot expire. For the same reason, a replaced or destroyed idle snapshot stays in your account until it expires.
+On native Cloudflare deployments, a Worker has no API token, so `deleteSandboxSnapshot()` throws `SandboxUnavailableError`. Run `cf containers snapshots delete <id>` instead, or let the snapshot expire. For the same reason, a replaced or destroyed idle snapshot stays in your account until it expires. Deleting a snapshot doesn't take effect at once: in a test, Sandboxes could still start from one up to three minutes after it was gone from Cloudflare's list.
 
 ## Native and managed deployments
 
