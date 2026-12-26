@@ -63,6 +63,13 @@ function r2DeleteKeys(body: { key?: string; keys?: Array<string> }): Array<strin
 export function createBindingHandler(env: Record<string, unknown>): Hono {
   const app = new Hono();
 
+  // Hono would answer `Internal Server Error`, and the caller could not tell a constraint
+  // violation from a syntax error. The Worker's own log keeps the full error.
+  app.onError((error, c) => {
+    console.error(error);
+    return c.json({ error: error.message }, 500);
+  });
+
   // --- D1 ---
 
   app.post('/d1/query', async (c) => {
