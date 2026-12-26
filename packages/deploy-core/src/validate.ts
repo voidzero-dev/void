@@ -12,6 +12,7 @@ import {
   DURABLE_OBJECTS_MANIFEST_VERSION,
   FLAGS_MANIFEST_VERSION,
   IMAGES_MANIFEST_VERSION,
+  PIPELINES_MANIFEST_VERSION,
   RATE_LIMITS_MANIFEST_VERSION,
   VECTORIZE_MANIFEST_VERSION,
   WORKER_LOADERS_MANIFEST_VERSION,
@@ -232,6 +233,7 @@ export function validateManifestShape(manifest: unknown): string | null {
     ['versionMetadata', WORKER_SETTINGS_MANIFEST_VERSION],
     ['aiSearch', AI_SEARCH_MANIFEST_VERSION],
     ['media', ANALYTICS_AND_MEDIA_MANIFEST_VERSION],
+    ['pipeline', PIPELINES_MANIFEST_VERSION],
   ] as const) {
     const name = bindings[key];
     if (name === undefined) {
@@ -335,6 +337,10 @@ export function validateManifestShape(manifest: unknown): string | null {
     if (new Set(names).size !== names.length || names.some((name) => others.has(name))) {
       return `invalid manifest shape: bindings.${key} names must be unique among bindings and vars`;
     }
+  }
+
+  if (bindings.pipeline !== undefined && !(Array.isArray(bindings.r2) && bindings.r2.length)) {
+    return 'invalid manifest shape: bindings.pipeline requires an R2 binding';
   }
 
   if (manifest.queues !== undefined) {

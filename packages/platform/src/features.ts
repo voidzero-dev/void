@@ -19,6 +19,7 @@ export type PlatformDeployCapability =
   | 'flagship'
   | 'images'
   | 'media'
+  | 'pipelines'
   | 'vectorize'
   | 'dynamicWorkers'
   | 'workersAi';
@@ -69,7 +70,8 @@ export type PlatformDeploymentSchemaVersion =
   | 15
   | 16
   | 17
-  | 18;
+  | 18
+  | 19;
 
 /** An installation capability: a `capabilities.<name>` boolean in the deployment manifest. */
 export type PlatformFeature = PlatformDeploymentEntry &
@@ -327,6 +329,24 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
     runtimeTokenPermissions: [{ key: '64156ba5be47441096c83c7fc17c488b', type: 'edit' }],
     runtimeTokenCheck: 'Account → Vectorize → Write',
     deployCapability: 'vectorize',
+  },
+  pipelines: {
+    label: 'Basin Pipelines',
+    default: false,
+    hosted: false,
+    schemaVersion: 19,
+    runtime: {
+      protocol: 'pipelines',
+      unsupported: 'Basin Pipelines are enabled. Choose a runtime that supports them.',
+    },
+    flag: {
+      name: '--pipelines',
+      commands: ['install', 'upgrade', 'repair'],
+    },
+    // Account → Pipelines → Write. Deploys create each pipeline and project deletion removes it.
+    runtimeTokenPermissions: [{ key: 'e34111af393449539859485aa5ddd5bd', type: 'edit' }],
+    runtimeTokenCheck: 'Account → Pipelines → Write',
+    deployCapability: 'pipelines',
   },
 };
 

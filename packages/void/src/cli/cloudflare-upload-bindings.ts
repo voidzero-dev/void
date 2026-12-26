@@ -3,6 +3,7 @@ import type {
   CloudflareUnsafeWorkerBinding,
   CloudflareWorkerBinding,
 } from '@void/deploy-cloudflare/api';
+import { requirePipelineStream } from './pipeline-streams.ts';
 
 /** A binding in cf's Build Output, already validated by `@cloudflare/config`. */
 type BuildOutputBinding = NonNullable<ParsedBuildOutputWorkerConfig['env']>[string];
@@ -135,7 +136,7 @@ export function knownUploadBinding(
         ...(binding.alg === undefined ? {} : { alg: binding.alg }),
       };
     case 'pipeline':
-      return { name, type: 'pipelines', stream: binding.streamId };
+      return { name, type: 'pipelines', stream: requirePipelineStream(name, binding.streamId) };
     case 'queue':
       return {
         name,

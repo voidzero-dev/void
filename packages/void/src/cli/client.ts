@@ -496,6 +496,7 @@ export type PlatformCapability =
   | 'browserRun'
   | 'images'
   | 'media'
+  | 'pipelines'
   | 'vectorize'
   | 'dynamicWorkers'
   | 'rateLimits'

@@ -229,6 +229,56 @@ it('carries the settings of a Vectorize index through the build to both deploys'
   ]);
 }, 60_000);
 
+// A platform fills in the stream, so an app that only deploys to one has none to name.
+it('builds an app whose pipeline has no stream for a Void platform', async () => {
+  const root = await workerFixture();
+  await writeFile(
+    join(root, 'void.config.ts'),
+    "export default { cloudflare: { pipelines: [{ binding: 'EVENTS' }] } };",
+  );
+  await writeFile(
+    join(root, 'vite.config.ts'),
+    "import {voidPlugin} from 'void'; export default {plugins:[voidPlugin()]};",
+  );
+  await mkdir(join(root, 'routes'));
+  await writeFile(
+    join(root, 'routes/index.ts'),
+    "import { storage } from 'void/storage'; export const GET = async () => Response.json(await storage.list());",
+  );
+  const build = await spawnAsync('vp', ['build'], { cwd: root, encoding: 'utf8' });
+  expect(build.status, build.stdout + build.stderr).toBe(0);
+
+  const { artifact } = await prepareDeployArtifact(root);
+  expect(artifact.manifest.bindings).toMatchObject({ pipeline: 'EVENTS', r2: ['STORAGE'] });
+}, 60_000);
+
+// These two hand Void's generated config to Wrangler, which refuses a pipeline without a stream.
+it.each([
+  ['astro', 'node_modules/astro/bin/astro.mjs'],
+  ['sveltekit', 'node_modules/vite-plus/bin/vp'],
+])(
+  'builds the %s app whose pipeline has no stream',
+  async (name, bin) => {
+    const { root, cleanup } = await createIsolatedPlayground(
+      join(import.meta.dirname, '../../../..'),
+      `playground/${name}`,
+    );
+    onTestFinished(cleanup);
+    const path = join(root, 'void.config.ts');
+    const config = await readFile(path, 'utf8');
+    const pipelines = "cloudflare: { pipelines: [{ binding: 'EVENTS' }],";
+    await writeFile(path, config.replace('cloudflare: {', pipelines));
+    const build = await spawnAsync(process.execPath, [join(root, bin), 'build'], {
+      cwd: root,
+      encoding: 'utf8',
+      env: { ...process.env, ASTRO_TELEMETRY_DISABLED: '1' },
+    });
+    expect(build.status, build.stdout + build.stderr).toBe(0);
+    expect(await readFile(join(root, '.void-wrangler.jsonc'), 'utf8')).toContain('"EVENTS"');
+  },
+  120_000,
+);
+
 async function assetFixture(directory = './prebuilt') {
   const root = await workerFixture();
   const cloudflare = {

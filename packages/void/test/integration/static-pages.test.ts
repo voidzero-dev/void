@@ -167,6 +167,17 @@ it('names a Vectorize binding that a prerendered page calls', async () => {
   ).rejects.toThrow('PRODUCTS needs to be run remotely');
 });
 
+it('accepts pipeline events from a prerendered page', async () => {
+  const page = await prerenderAboutPage(
+    { pipelines: [{ binding: 'EVENTS', stream: 'events' }] },
+    `async (c) => {
+  await c.env.EVENTS.send([{ type: 'view' }]);
+  return { content: 'Sent' };
+}`,
+  );
+  expect(page).toContain('Sent');
+});
+
 it('deploys prerendered flag fallbacks as a static site when feature flags are available', async () => {
   const { root, cleanup } = await createIsolatedPlayground(ROOT, PLAYGROUND);
   onTestFinished(cleanup);

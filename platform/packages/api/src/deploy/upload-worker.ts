@@ -230,6 +230,8 @@ function uploadBinding(binding: WorkerBinding): CloudflareWorkerBinding {
       return { type: 'artifacts', name, namespace: field(binding.namespace) };
     case 'ai_search_namespace':
       return { type: 'ai_search_namespace', name, namespace: field(binding.namespace) };
+    case 'pipelines':
+      return { type: 'pipelines', name, stream: field(binding.stream) };
     case 'vectorize':
       return { type: 'vectorize', name, index_name: field(binding.index_name) };
     case 'plain_text':
@@ -378,6 +380,10 @@ export async function uploadDeploymentWorker(input: {
       proxyToken: proxyToken.token,
       emailSenderDomain: context.env.EMAIL_SENDER_DOMAIN,
       storageLocationHint: context.env.R2_LOCATION_HINT,
+      storageKey: {
+        accessKeyId: context.env.R2_ACCESS_KEY_ID,
+        secretAccessKey: context.env.R2_SECRET_ACCESS_KEY,
+      },
       deploymentId: deployment.id,
     },
   );

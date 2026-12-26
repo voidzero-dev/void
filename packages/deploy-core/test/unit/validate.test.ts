@@ -17,12 +17,6 @@ describe('manifest version', () => {
       `This Void platform does not support deploy manifest version ${newer}. Ask its administrator to upgrade the platform runtime with \`void platform upgrade\`.`,
     );
   });
-  // Versions ship out of order when the changes that need them do.
-  it.each([18])('asks for a platform upgrade for version %i, which it skipped', (version) => {
-    expect(validateManifestShape({ version, bindings: {} })).toBe(
-      `This Void platform does not support deploy manifest version ${version}. Ask its administrator to upgrade the platform runtime with \`void platform upgrade\`.`,
-    );
-  });
   it('reports a newer version before any field that depends on the version', () => {
     expect(
       validateManifestShape({
@@ -461,6 +455,28 @@ describe('Vectorize bindings', () => {
   });
 });
 
+// A pipeline requires manifest v18, so platforms that wouldn't create one refuse the app.
+describe('Basin Pipelines binding', () => {
+  it('requires manifest v18 and a bucket for its files', () => {
+    const bindings = { r2: ['STORAGE'], pipeline: 'EVENTS' };
+    expect(validateManifestShape({ version: 17, bindings })).toContain('version 18');
+    expect(validateManifestShape({ version: 18, bindings })).toBeNull();
+    expect(validateManifestShape({ version: 18, bindings: { pipeline: 'EVENTS' } })).toContain(
+      'requires an R2 binding',
+    );
+    expect(
+      validateManifestShape({ version: 18, bindings: { r2: ['EVENTS'], pipeline: 'EVENTS' } }),
+    ).toContain('must be unique');
+    // App-to-app calls bind names like this one.
+    expect(
+      validateManifestShape({
+        version: 18,
+        bindings: { r2: ['STORAGE'], pipeline: '__VOID_APP_INBOX' },
+      }),
+    ).toContain('bindings.pipeline must be');
+  });
+});
+
 // Every binding's name has to be known to the others, or a second one could silently replace it.
 describe('Names shared by bindings', () => {
   it.each([
@@ -472,6 +488,7 @@ describe('Names shared by bindings', () => {
       'Vectorize',
       { vectorize: [{ name: 'TAKEN', indexName: 'products', dimensions: 768, metric: 'cosine' }] },
     ],
+    ['Basin Pipelines', { r2: ['STORAGE'], pipeline: 'TAKEN' }],
   ])('keeps other bindings from taking the name of %s', (_kind, bindings) => {
     expect(
       validateManifestShape({

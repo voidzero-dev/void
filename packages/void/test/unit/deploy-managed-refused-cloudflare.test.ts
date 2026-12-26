@@ -512,6 +512,7 @@ describe('managed `void deploy` with cloudflare settings it cannot honor', () =>
     ],
     [{ media: { binding: 'MEDIA' } }, 'cloudflare.media binding MEDIA'],
     [{ worker_loaders: [{ binding: 'LOADER' }] }, 'cloudflare.worker_loaders binding LOADER'],
+    [{ pipelines: [{ binding: 'EVENTS' }] }, 'cloudflare.pipelines binding EVENTS'],
     [
       {
         vectorize: [

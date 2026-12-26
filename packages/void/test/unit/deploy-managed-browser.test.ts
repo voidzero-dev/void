@@ -558,6 +558,57 @@ describe.each(['void', 'framework'] as const)('managed %s deployment', (kind) =>
   );
 });
 
+describe.each(['void', 'framework'] as const)('managed %s deployment with a pipeline', (kind) => {
+  const storageRoute = "import { storage } from 'void/storage'; export const GET = () => storage;";
+  const events = { binding: 'EVENTS', stream: 'a-stream-of-my-own' };
+
+  it('sends the binding name, never the stream, in manifest v17', async () => {
+    const manifest = await deployedManifest(
+      kind,
+      { cloudflare: { pipelines: [events] } },
+      storageRoute,
+    );
+    expect(manifest).toMatchObject({ version: 18, bindings: { pipeline: 'EVENTS' } });
+    expect(JSON.stringify(manifest)).not.toContain('a-stream-of-my-own');
+    expect(validateManifestShape(manifest)).toBeNull();
+    expect(requireCapability).toHaveBeenCalledExactlyOnceWith('pipelines', expect.any(String));
+  });
+
+  it.each([
+    ['it is not a list', { binding: 'EVENTS' }, 'must be an array'],
+    ['an entry has no binding', [{ binding: undefined }], 'entry 1 needs a `binding`'],
+    ['one of two entries has no binding', [events, {}], 'entry 2 needs a `binding`'],
+  ])('stops with or without a build when %s', async (_case, pipelines, message) => {
+    const config = { cloudflare: { pipelines }, inference: { build: buildMarker } } as VoidConfig;
+    for (const skipBuild of [true, false]) {
+      await expect(deployedManifest(kind, config, storageRoute, skipBuild)).rejects.toThrow(
+        message,
+      );
+    }
+    expect(await pathExists(join(root, 'built'))).toBe(false);
+    expect(upload).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['the platform does not enable it', [events], storageRoute, 'upgrade --pipelines'],
+    ['the app declares two', [events, { binding: 'CLICKS' }], storageRoute, 'only one entry'],
+    ['the app has no storage', [events], undefined, 'doesn’t use storage'],
+  ])('stops before building when %s', async (_case, pipelines, route, message) => {
+    if (message.includes('upgrade')) {
+      lackCapability('pipelines');
+    }
+    await expect(
+      deployedManifest(
+        kind,
+        { cloudflare: { pipelines }, inference: { build: buildMarker } },
+        route,
+        false,
+      ),
+    ).rejects.toThrow(message);
+    expect(await pathExists(join(root, 'built'))).toBe(false);
+  });
+});
+
 it('gives every binding of one Vectorize index the same settings', async () => {
   const index = {
     index_name: 'products',

@@ -48,6 +48,8 @@ Choose the relevant page under that docs root.
   its keyword matches. Check results against the database before showing private content.
 - To compare embeddings from a model you choose, read `guide/vectorize.md`. Set `dimensions` and
   `metric` on `cloudflare.vectorize`, and Void creates the index. For text, prefer AI Search.
+- To collect many events and get them back as files, read `guide/pipelines.md`. On a Void
+  platform the files go to the project's storage under `pipelines/`, one `{ value }` per line.
 - To limit how often a user can call a route, read `guide/rate-limiting.md`. Declare
   `cloudflare.ratelimits` and call `limit({ key })`. It works on Cloudflare and Void platforms.
 - To record events, read `guide/analytics-engine.md`. For video thumbnails and clips, read

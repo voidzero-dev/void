@@ -110,6 +110,15 @@ Before advertising AI Search on a release that changes it, verify on a disposabl
 - With a runtime token that has no AI Search access, confirm the upgrade preflight stops and names **Account → AI Search → Write**. The preflight only lists namespaces and service tokens, so a read-only token can pass. Verify Write access by deploying a new project and deleting it.
 - Confirm the upgrade refuses an account with an AI Search service token.
 
+## Pipelines
+
+Before advertising Pipelines on a release that changes it, verify on a disposable platform with `void platform upgrade --pipelines`:
+
+- Deploy a new project that uses `void/storage` and binds a pipeline. Its first deploy creates the bucket and the sink together, which was only tested against a fake API. Confirm Cloudflare accepts the key for a bucket that new.
+- Send events and confirm a file appears under `pipelines/` in that project's bucket, and in no other.
+- Replace the R2 key with an upgrade, wait for the next hourly run, then revoke the old key. Confirm that the pipeline is still running and new files appear. Cloudflare documents that a pipeline keeps its sink's old key until it's updated, and this was only tested against a fake API.
+- Delete the project while it still sends events. Confirm its stream, sink and pipeline are gone, then its bucket and every file in it once the background cleanup has run.
+
 ## Vectorize
 
 Before advertising Vectorize on a release that changes it, verify on a disposable platform with `void platform upgrade --vectorize`:

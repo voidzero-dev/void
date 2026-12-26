@@ -75,6 +75,7 @@ import { selfHostSchemaFailureMessage } from './env-validation.ts';
 import type { SelfHostSchemaFacts } from './env-validation.ts';
 import type { CliLogger } from './log-file.ts';
 import { getErrorMessage } from './output.ts';
+import { requirePipelineStreams } from './pipeline-streams.ts';
 import { checkCloudflareProvisionDrift, provisionCloudflareResources } from './provision.ts';
 import type { ProvisionDriftEntry } from './provision.ts';
 import { configuredVectorizeIndexes } from './vectorize-indexes.ts';
@@ -262,6 +263,7 @@ export async function preflightCloudflareWorker(input: {
   if (flagshipAppId && requireFlagshipAppId(rootConfig) !== flagshipAppId) {
     throw new Error('The Cloudflare config must preserve the authored FLAGS app ID.');
   }
+  requirePipelineStreams(rootConfig);
   const createsVectorize = configuredVectorizeIndexes(rootConfig).some(({ settings }) => settings);
   if (needsSandbox) {
     try {

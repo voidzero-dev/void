@@ -8,7 +8,7 @@
  * platform reject the deployment instead.
  */
 export const SUPPORTED_MANIFEST_VERSIONS: ReadonlyArray<number> = [
-  3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 19,
+  3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19,
 ];
 
 /** The first version that can declare custom Durable Objects. */
@@ -55,6 +55,9 @@ export const APP_CALLS_MANIFEST_VERSION = 16;
 
 /** The first version that provisions per-project Vectorize indexes. */
 export const VECTORIZE_MANIFEST_VERSION = 17;
+
+/** The first version that provisions a per-project pipeline. */
+export const PIPELINES_MANIFEST_VERSION = 18;
 
 /** The first version that can let other apps open WebSockets: `appCallSocketRoutes`. */
 export const APP_CALL_SOCKETS_MANIFEST_VERSION = 19;

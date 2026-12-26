@@ -177,6 +177,23 @@ void platform upgrade your-installation-id --vectorize
 
 The command stops if the token can't reach Vectorize. It can't tell Read from Write, so make sure the token has Write.
 
+## Enable Pipelines {#enable-pipelines}
+
+[Pipelines](/guide/pipelines#void-platform) adds **Account → Pipelines → Write** to the runtime token. The platform uses it to create and delete each project's pipeline. Apps get no Cloudflare token.
+
+Add the permission to the runtime token in Cloudflare, then run:
+
+```sh
+VOID_PLATFORM_RUNTIME_CLOUDFLARE_API_TOKEN=your-runtime-token \
+void platform upgrade your-installation-id --pipelines
+```
+
+The command stops if the token can't reach Pipelines. It can't tell Read from Write, so make sure the token has Write.
+
+Cloudflare needs an R2 key to write each project's files. The platform gives it the [R2 upload credentials](#r2-upload-credentials) below, which must open **every bucket in the account**. A key limited to the assets bucket is enough for uploads, but deploys with a pipeline fail with it. Projects never see the key and can't change where their files go.
+
+If you replace that key, the platform updates each pipeline within about an hour. Keep the old key active until then, or files can stop until the update.
+
 ## R2 Upload Credentials
 
 `void deploy --platform void` uploads your app's static files straight to R2 instead of through the platform API. The API signs short-lived upload links for them with an R2 key pair.
