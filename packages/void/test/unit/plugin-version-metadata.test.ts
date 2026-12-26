@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ConfigEnv, UserConfig } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
+import { createAppFiles } from '../../src/runtime/routing/files.ts';
 import { createWorkerFetch } from '../../src/runtime/routing/worker.ts';
 import { CLOUDFLARE_DEPLOY_BUILD_ENV } from '../../src/shared/env.ts';
 import {
@@ -75,6 +76,7 @@ async function readiness(entry: string, env: Record<string, unknown>): Promise<R
   const fetch = new Function(
     '__createWorkerFetch',
     'app',
+    '__voidFiles',
     'serveWithAssets',
     '__withRawEnv',
     'withRuntimeEnv',
@@ -87,6 +89,7 @@ async function readiness(entry: string, env: Record<string, unknown>): Promise<R
   )(
     createWorkerFetch,
     { fetch: () => new Response('application') },
+    createAppFiles({ files: {}, policies: [] }),
     (_request: Request, _env: Record<string, unknown>, response: Response) => response,
     (_env: Record<string, unknown>, callback: () => Promise<Response>) => callback(),
     (_env: Record<string, unknown>, callback: () => Promise<Response>) => callback(),
