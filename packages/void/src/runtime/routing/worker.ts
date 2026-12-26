@@ -24,6 +24,13 @@ import type { VoidRuntimeEntry } from './void-header-boundary.ts';
 
 // Native Void routing records intentional 404s before Hono wraps HEAD responses.
 export const intentionalNotFoundRequests: WeakSet<Request> = new WeakSet();
+/**
+ * Why an SPA behind dispatch answered 404. An `/api` route did (`api`), or no route matched: then a
+ * fallback rule leads to the app's page (`page`) or to another path, which dispatch requests
+ * (`dispatch`), or no rule applies or one already led here (`miss`).
+ */
+export const managedSpaNotFound: WeakMap<Request, 'api' | 'dispatch' | 'page' | 'miss'> =
+  new WeakMap();
 
 export type { AssetBinding } from '../env/bindings.ts';
 export type RuntimeEnvironment = Record<string, unknown> & { ASSETS?: AssetBinding };
@@ -140,6 +147,18 @@ export async function fetchStaticAsset(assets: AssetBinding, request: Request): 
     : assets.fetch(request);
 }
 
+/** In SPA mode, the binding answers a path without a file with the page at `/`. */
+async function isAppPage(
+  asset: Response,
+  request: Request,
+  env: RuntimeEnvironment,
+): Promise<boolean> {
+  const page = await env.ASSETS?.fetch(
+    new Request(new URL('/', request.url), { method: 'HEAD', headers: request.headers }),
+  );
+  return page?.headers.get('etag') === asset.headers.get('etag');
+}
+
 // These describe the app's own 404 body, not the page that replaces it.
 const BODY_HEADERS = new Set([
   'content-encoding',
@@ -219,11 +238,18 @@ export function createAssetFallback(
         return answer;
       }
     }
-    if (asset.status !== 404) {
+    const notFound = managedSpaNotFound.get(request);
+    if (asset.status !== 404 && !(notFound === 'api' && (await isAppPage(asset, request, env)))) {
       return cachePolicy(request, env, asset);
     }
+    if (notFound === 'api' || notFound === 'dispatch') {
+      return response;
+    }
+    const servePage =
+      notFound === 'page' ||
+      (notFound === 'miss' && options.notFound === 'single-page-application');
     const accept = request.headers.get('accept') ?? '';
-    if (options.serveSpaFallback && accept.includes('text/html')) {
+    if (servePage || (options.serveSpaFallback && accept.includes('text/html'))) {
       const url = new URL('/index.html', request.url);
       const index = await env.ASSETS.fetch(new Request(url, { method: request.method }));
       if (index.status === 200) {
