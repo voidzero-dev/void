@@ -24,7 +24,8 @@ type SandboxImageConfig = {
   platformImage?: string | undefined;
 };
 
-export type SandboxConfig = Partial<SandboxImageConfig> & {
+export type SandboxConfig = Omit<SandboxImageConfig, 'image'> & {
+  image?: string | undefined;
   binding?: string | undefined;
   className?: string | undefined;
   containerName?: string | undefined;
@@ -107,7 +108,7 @@ export function sandboxImagesWithoutPlatformImage(config: VoidConfig): Array<str
 
 function resolveSandboxImage(
   option: string,
-  raw: Partial<SandboxImageConfig>,
+  raw: SandboxConfig,
   root: string,
 ): ResolvedSandboxImage {
   const image = raw.image ?? getDefaultSandboxImage();
