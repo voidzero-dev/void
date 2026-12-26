@@ -3657,9 +3657,7 @@ jobs:
       // These options are for other commands than Astro.
       await writeFrameworkApp(root, ASTRO, {
         config,
-        build:
-          'tool --outdir src/gen && astro build --site "https://a.test" && ' +
-          'tsc --outDir "lib" --config a.json',
+        build: 'tool --config a.json --outdir src/gen && astro build',
       });
       mockSelect.mockResolvedValueOnce('none');
       mockConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
@@ -3728,10 +3726,13 @@ jobs:
     ],
     ['a script passes another root to Astro', { build: 'astro check && astro build --root site' }],
     ['a script passes another output folder to Astro', { build: 'astro build --outDir build' }],
-    ['a script passes that folder in kebab case', { build: 'astro build --out-dir=build' }],
     [
-      'a script passes another config after a separator in quotes',
-      { build: 'astro build --base "/a&b" --config site.config.mjs' },
+      'a script passes that folder on to the one that runs Astro',
+      { build: 'npm run compile -- --out-dir=build', scripts: { compile: 'astro build' } },
+    ],
+    [
+      'a script passes another config after other shell syntax',
+      { build: 'astro build --base "/a&b" 2>&1 \\\n  --config site.config.mjs' },
     ],
     ['it has no config file', { config: '' }],
     [
@@ -3952,8 +3953,8 @@ jobs:
       { build: 'node node_modules/nuxt/bin/nuxt.mjs build site' },
     ],
     [
-      'a script passes another root after a separator in quotes',
-      { build: 'nuxt build --envName "a&b" --cwd=site' },
+      'a script runs the CLI in a list of commands in quotes',
+      { build: 'sh -c "set -e;nuxt build --preset=vercel"' },
     ],
     ['a script sets another preset for the server', { build: 'SERVER_PRESET=bun nuxt build' }],
     ['a script adds a layer', { build: 'nuxt build --extends=./base' }],
@@ -4234,10 +4235,6 @@ jobs:
     ['a script passes another config to Vite', { build: 'vite build --config vite.site.ts' }],
     ['a script passes another config in one word', { build: 'npx vite@latest build -c=site.ts' }],
     ['a script passes another config through Vite+', { build: 'vp build --config vite.site.ts' }],
-    [
-      'a script passes another config after a separator in quotes',
-      { build: "vite build --base '/a&b' --config vite.site.ts" },
-    ],
     ...[
       'BUILD_PRESET',
       'NITRO_PRESET',

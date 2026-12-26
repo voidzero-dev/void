@@ -75,7 +75,7 @@ import {
 import { log, confirm, isCancel, cancel, select, text } from './interactive-prompts.ts';
 import { migrateLegacyVoidConfig } from './migrate.ts';
 import { NUXT_BINDINGS_DATE, nuxtConfig, patchNuxtConfig } from './nuxt-config-patch.ts';
-import { runsOnRootNuxtConfig, splitCommands } from './nuxt-setup.ts';
+import { runsOnRootNuxtConfig } from './nuxt-setup.ts';
 import { formatDuration, formatUrl, note, printSuccess } from './output.ts';
 import { discoverPlatform, saveDiscoveredPlatform } from './platform-cmd.ts';
 import { formatProjectCommand, FRAMEWORK_PRESETS } from './preset.ts';
@@ -2572,25 +2572,23 @@ function releaseFits(root: string, name: string, range: string, spec = ''): bool
   return isIn(range) && (release === wanted || (caret === '^' && isIn(spec)));
 }
 
-/** Whether a single command in the app's scripts matches `pattern`. */
-function runsCommand(pkg: JsonObject, pattern: RegExp): boolean {
-  return Object.values(asRecord(pkg.scripts) ?? {}).some(
-    (script) =>
-      typeof script === 'string' && splitCommands(script).some((command) => pattern.test(command)),
-  );
-}
-
 /**
  * Whether init can tell that the app loads the Astro config in its root, on packages that the
- * adapter runs on. A script can pass another config, root or output folder to Astro.
+ * adapter runs on. A script can pass another config, root or output folder to Astro. Any `--outDir`
+ * counts, even for another tool: a script can pass it on to the one that runs Astro.
  */
 function canSetUpAstroAdapter(root: string): boolean {
   const pkg = readPackageJson(root) ?? {};
   const peers = astroCloudflare.peerDependencies;
   const declared = getPackageDependencies(pkg, DEPENDENCY_FIELDS);
   const fits = (name: string, range: string) => releaseFits(root, name, range, declared[name]);
+  const otherSetup = Object.values(asRecord(pkg.scripts) ?? {}).some(
+    (script) =>
+      typeof script === 'string' &&
+      /\bastro\b.*--(config|root)\b|--(outDir|out-dir)\b/s.test(script),
+  );
   return (
-    !runsCommand(pkg, /\bastro\b.*--(config|root|outDir|out-dir)\b/) &&
+    !otherSetup &&
     fits('astro', peers.astro) &&
     (!(astroCloudflare.name in declared) ||
       fits(astroCloudflare.name, `^${ASTRO_ADAPTER_MAJOR}.0.0`)) &&
@@ -2655,7 +2653,7 @@ const CLOUDFLARE_DEV_LINE = '0.2';
  * follows before any preset.
  */
 const OTHER_ANALOG_SETUP =
-  /\b(vite|vp (dev|build|preview))\b.*\s(--config|-c)\b|\b((BUILD|NITRO|SERVER)_PRESET|VERCEL|NETLIFY|CF_PAGES|NG_BUILD_LOGS_JSON)=/;
+  /\b(vite|vp (dev|build|preview))\b[^&|;]*\s(--config|-c)\b|\b((BUILD|NITRO|SERVER)_PRESET|VERCEL|NETLIFY|CF_PAGES|NG_BUILD_LOGS_JSON)=/;
 
 /**
  * Whether init can tell that the app runs on the Vite config in its root, on the Analog, Vite,
@@ -2670,8 +2668,11 @@ function canSetUpAnalog(root: string): boolean {
     releaseFits(root, name, range, spec);
   const voidVite = getVoidPeerDependencyRange('vite');
   const { vite = voidVite } = declared;
+  const otherSetup = Object.values(asRecord(pkg.scripts) ?? {}).some(
+    (script) => typeof script === 'string' && OTHER_ANALOG_SETUP.test(script),
+  );
   return (
-    !runsCommand(pkg, OTHER_ANALOG_SETUP) &&
+    !otherSetup &&
     !hasNitroConfig(root) &&
     fits('@analogjs/platform', ANALOG_RANGE) &&
     // Void loads the Vite of the app, and Analog 2 also runs on older ones. An install updates the

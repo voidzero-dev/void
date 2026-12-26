@@ -16,7 +16,8 @@ In an existing Astro app, [`void init`](../../reference/cli/setup.md#void-init) 
 For any other config, and for an app without a config file, init prints the config of step 3 for you to apply. It does the same in these cases:
 
 - The app's root or config is elsewhere, through `root` in the config or `--root` or `--config` in a script.
-- The config moves or renames the build output, through an `outDir` other than `dist`, or `server`, `client` or `serverEntry` in `build`, or a script does so with `--outDir`.
+- The config moves or renames the build output, through an `outDir` other than `dist`, or `server`, `client` or `serverEntry` in `build`.
+- A script passes `--outDir`, to Astro or to another tool such as `tsc`.
 - The Astro or `@astrojs/cloudflare` release that you have installed, or that package.json asks for, is not one that the steps below work with. Init reads a version or a caret range in package.json, and prints the step for another range, a tag such as `latest` or a catalog entry.
 
 Init reads your Astro config and no other file, and does not check `vite.environments`, which can also rename the Worker's entry. If an integration or another module of yours registers `voidPlugin()` or sets the adapter, check after init that your app gets each one once.
