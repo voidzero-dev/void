@@ -156,6 +156,17 @@ describe('migration execution mode', () => {
   });
 });
 
+describe('subdomains', () => {
+  it.each([true, false, undefined])('accepts %s', (subdomains) => {
+    expect(validateManifestShape({ version: 3, bindings: {}, subdomains })).toBeNull();
+  });
+  it.each(['true', 1, null, {}])('rejects non-boolean %s', (subdomains) => {
+    expect(validateManifestShape({ version: 3, bindings: {}, subdomains })).toContain(
+      'subdomains must be a boolean',
+    );
+  });
+});
+
 describe('alwaysUseHttps', () => {
   it.each([true, false, undefined])('accepts %s', (alwaysUseHttps) => {
     expect(validateManifestShape({ version: 3, bindings: {}, alwaysUseHttps })).toBeNull();
@@ -849,6 +860,22 @@ describe('app-to-app calls', () => {
         callers: { dashboard: { project: 'dashboard' } },
       }),
     ).toContain('callers requires manifest version 16');
+    const sockets = {
+      bindings: {},
+      callers: { 'front-door': { project: 'front-door' } },
+      appCallSocketRoutes: [{ pattern: '/computers/:computer', apps: ['front-door'] }],
+    };
+    expect(validateManifestShape({ version: 16, ...sockets })).toContain(
+      'appCallSocketRoutes requires manifest version 19',
+    );
+    expect(validateManifestShape({ version: 19, ...sockets })).toBeNull();
+    expect(
+      validateManifestShape({
+        version: 19,
+        ...sockets,
+        appCallSocketRoutes: [{ pattern: '/computers/:computer', apps: ['someone'] }],
+      }),
+    ).toContain('appCallSocketRoutes entries');
     expect(validateManifestShape({ version: 15, bindings: {}, appCallRoutes: [] })).toContain(
       'appCallRoutes requires manifest version 16',
     );

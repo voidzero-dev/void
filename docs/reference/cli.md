@@ -175,7 +175,7 @@ void migrate
 
 ### `void info` {#void-info}
 
-Inspect persistent resource names in this project without deploying.
+Inspect persistent resource names in this project, and the routes other apps can call, without deploying.
 
 ```
 void info [--json]

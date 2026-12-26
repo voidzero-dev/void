@@ -77,7 +77,7 @@ function readCliVersion(): string | null {
 const VOID_CLI_VERSION = readCliVersion();
 
 /** The oldest Void platform release this CLI supports. */
-export const MIN_PLATFORM_VERSION = '1.20.0';
+export const MIN_PLATFORM_VERSION = '1.20.1';
 
 const RELEASE_VERSION = /^(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/;
 
@@ -465,6 +465,7 @@ type ProjectZeroTrustState = {
 export type PlatformCapability =
   | 'aiSearch'
   | 'analyticsEngine'
+  | 'appCallSockets'
   | 'artifacts'
   | 'browserRun'
   | 'images'
@@ -1044,6 +1045,33 @@ export class PlatformClient {
       throw new Error(
         "deploy: This Void platform cannot keep the deployment's original sources, which Worker source maps no longer carry. Ask its administrator to upgrade with `void platform upgrade`.",
       );
+    }
+  }
+
+  /** Platforms that predate `routing.subdomains` ignore it, and its names would answer 404. */
+  async requireSubdomainsSupport(): Promise<void> {
+    if ((await this.capabilities())?.subdomains !== true) {
+      throw new Error(
+        'deploy: This Void platform does not support `routing.subdomains` from void.config.ts. Ask its administrator to upgrade with `void platform upgrade`.',
+      );
+    }
+  }
+
+  /** The names a deploy with `routing.subdomains` would answer, such as `*.my-app.example.app`. */
+  async getProjectSubdomains(projectId: string): Promise<string> {
+    try {
+      const { hostname } = await this.json<{ hostname: string }>(
+        `${this.baseUrl}/projects/${projectId}/deploy/subdomains`,
+        'Failed to check routing.subdomains',
+        { permission: 'deploy' },
+      );
+      return hostname;
+    } catch (error) {
+      // The platform's sentence says what is missing and who can add it.
+      if (error instanceof PlatformApiError && (error.status === 409 || error.status === 503)) {
+        error.message = platformErrorMessage(parsePlatformErrorBody(error.body)) ?? error.message;
+      }
+      throw error;
     }
   }
 

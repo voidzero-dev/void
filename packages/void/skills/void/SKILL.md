@@ -23,6 +23,9 @@ Choose the relevant page under that docs root.
 - For one Void app calling another, read `guide/calling-another-app.md`. Use `callApp()` from
   `void/apps` with `apps` and `callers` in `void.config.ts`, not a public endpoint, a shared
   secret or an Access service token.
+  To let machines hold a WebSocket into a protected app, put a small public app in front and pass
+  the connection on with `callApp()` and an `upgrade` header, to a `.ws.ts` file with `allowApps`.
+  Connections close within an hour, so the client must reconnect.
   To show another app's live topics, relay them with `defineLiveStream({ relay })` rather than
   polling or copying them. For a separate upstream stream per viewer with their own credentials,
   see `forwardLiveStream` in `guide/live.md`.
@@ -59,6 +62,10 @@ Choose the relevant page under that docs root.
   timing in the handler. See `guide/jobs.md#logging-and-timing`.
 - For work a response shouldn't wait for, use `waitUntil()` from `void`, which works on every
   target and in tests. See `guide/server-routing.md#background-work`.
+- To answer names one level below a project's own on a Void platform, such as one per team or preview, read
+  `guide/edge/subdomains.md` and set `routing.subdomains`. They get the project's own protection. If
+  the app shows pages nobody reviewed, use a public project and answer those names in middleware
+  before any other route.
 - For a Content Security Policy, set `csp` in `void.config.ts` and pass `useNonce()` to inline
   `<style>` or `<script>` tags in components. See `guide/pages-routing/content-security-policy.md`.
 - Before changing a column on a D1 table that other tables reference, read "Table rebuilds on D1" in

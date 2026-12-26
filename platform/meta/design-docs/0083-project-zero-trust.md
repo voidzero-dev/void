@@ -29,12 +29,17 @@ holding its name is Void's own replacement and is adopted:
 
 - one wildcard application for the project domain and workers.dev project
   origins (limited to the installation's ingress prefix);
-- one exact-host bypass per public project;
+- one bypass per public project for its exact host;
 - one exact application per protected project with custom domains (at most
-  100 domains).
+  100 domains);
+- `*.<slug>.<domain>` for a project whose routed deployment has `routing.subdomains`. The shared
+  `*.<domain>` doesn't reach names two levels deep, so a public project lists it in its bypass and a
+  protected one in its protected application, which it then has without custom domains too. The
+  names leave one application before they join the other: two never claim one destination, and
+  protecting a project makes its names ask for a sign-in before its own host does.
 
-Footprint: 1 + public projects + protected projects with custom domains,
-against the account's Access application limit (500 by default; Cloudflare can
+Footprint: 1 + public projects + protected projects with custom domains or
+`routing.subdomains`, against the account's Access application limit (500 by default; Cloudflare can
 raise it). Void reads up to 20,000 applications in
 pages of 1000. If the inventory is larger, reconciliation stops before making changes.
 
@@ -143,6 +148,18 @@ API (request URL on configure, `AUTH_REDIRECT_URI`), `PROXY_URL`, or `EMAIL_GATE
 this check. First-domain activation is an API handoff: the operation saves its
 target, prepares bypasses, updates the wildcard and protected routes, and only
 then publishes `PLATFORM_APPLICATION_KEY`.
+
+A route switch (`switchProjectProtection`) adds the names before the new route, whose audiences
+then include them. A public project's bypass drops them after a switch to a deployment without the
+setting. A protected application keeps them while any deployment the route may serve has the setting:
+the committed one, one in cutover, or a rollback's target. Dropping them during a switch could
+delete the application, and with it the audience a failed switch has to restore. The transaction
+that commits or restores marks the project instead, as removing a custom domain does. It is then
+reconciled at once, and hourly if that fails. The application's name is saved before the switch,
+outside that transaction, like every other create. Compensation and recovery do the same for the
+committed deployment. The setting lives in the
+deployment's manifest: reconciliation reads the deployment in cutover, else the committed one. The
+names may not cover the API, dashboard, proxy or email gateway hostname.
 
 ## Operations and retries
 

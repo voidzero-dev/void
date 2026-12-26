@@ -1,5 +1,5 @@
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
-import { join, relative } from 'node:path';
+import { chmod, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { basename, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vite-plus/test';
 import { execFileAsync } from '../../../../test/child-process.ts';
@@ -188,6 +188,61 @@ describe('hasDeploySchemaDrift', { timeout: driftTestTimeout }, () => {
     }
   });
 
+  it('copies the migrations and nothing else from the app', async () => {
+    const root = await createTempApp();
+    await mkdir(join(root, 'native', 'target'), { recursive: true });
+    await writeFile(join(root, 'native', 'target', 'build-output.bin'), 'large and git-ignored');
+    const listingFile = join(root, 'drift-check-files.json');
+    // The schema is loaded while the check runs, so it can record what was copied.
+    await writeFile(
+      join(root, 'db', 'schema.ts'),
+      [
+        'import { existsSync, readdirSync, writeFileSync } from "node:fs";',
+        'import { sqliteTable, text } from "drizzle-orm/sqlite-core";',
+        '',
+        `const dir = ${JSON.stringify(join(root, '.void', 'deploy-drift-check'))};`,
+        'if (existsSync(dir)) {',
+        '  const files = readdirSync(dir, { recursive: true, withFileTypes: true })',
+        '    .filter((entry) => entry.isFile())',
+        '    .map((entry) => entry.name);',
+        `  writeFileSync(${JSON.stringify(listingFile)}, JSON.stringify(files));`,
+        '}',
+        '',
+        'export const users = sqliteTable("users", { id: text("id").primaryKey() });',
+        '',
+      ].join('\n'),
+    );
+    await generateMigrations(root);
+
+    expect(hasDeploySchemaDrift(root, 'sqlite')).toBe(false);
+
+    const migrations = Object.keys(await snapshotDir(join(root, 'db', 'migrations')));
+    const copied = JSON.parse(await readFile(listingFile, 'utf8')) as Array<string>;
+    expect(copied.sort()).toEqual(
+      ['drizzle.config.json', ...migrations.map((file) => basename(file))].sort(),
+    );
+  });
+
+  it('checks a schema whose tsconfig extends one outside the app', async () => {
+    const workspace = await createTempApp();
+    const root = join(workspace, 'app');
+    await mkdir(join(root, 'db'), { recursive: true });
+    await writeSqliteSchema(root);
+    await writeFile(
+      join(workspace, 'tsconfig.base.json'),
+      JSON.stringify({ compilerOptions: { paths: { '@tables': ['./app/db/tables.ts'] } } }),
+    );
+    await writeFile(
+      join(root, 'tsconfig.json'),
+      JSON.stringify({ extends: '../tsconfig.base.json' }),
+    );
+    await rename(join(root, 'db', 'schema.ts'), join(root, 'db', 'tables.ts'));
+    await writeFile(join(root, 'db', 'schema.ts'), 'export * from "@tables";\n');
+    await generateMigrations(root);
+
+    expect(hasDeploySchemaDrift(root, 'sqlite')).toBe(false);
+  });
+
   it('links to the repair guide when SQL migrations have no Drizzle metadata', async () => {
     const root = await createTempApp();
     await writeSqliteSchema(root);
@@ -216,6 +271,24 @@ describe('hasDeploySchemaDrift', { timeout: driftTestTimeout }, () => {
       'Schema drift detected between your Drizzle schema and src/db/migrations/.',
     );
   });
+
+  // Windows has no permission bits, and root can read every file.
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'cleans up when the migrations cannot be copied',
+    async () => {
+      const root = await createTempApp();
+      await writeSqliteSchema(root);
+      await generateMigrations(root);
+      const unreadable = join(root, 'db', 'migrations', 'unreadable.sql');
+      await writeFile(unreadable, 'select 1;');
+      await chmod(unreadable, 0o000);
+
+      expect(() => hasDeploySchemaDrift(root, 'sqlite')).toThrow(
+        'Failed to check Drizzle schema drift during deploy.',
+      );
+      expect(await pathExists(join(root, '.void', 'deploy-drift-check'))).toBe(false);
+    },
+  );
 
   it('throws when drizzle-kit cannot evaluate the schema', async () => {
     const root = await createTempApp();

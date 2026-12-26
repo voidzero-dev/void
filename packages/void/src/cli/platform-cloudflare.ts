@@ -4,6 +4,7 @@ import {
   CloudflareApiError,
   cloudflareBearerAuth,
   createCloudflareApi,
+  hasActiveCertificateForHostname,
 } from '@void/deploy-cloudflare/api';
 import type {
   CloudflareApi,
@@ -890,43 +891,12 @@ export class PlatformCloudflareClient {
     return result.map(parseDnsRecord);
   }
 
-  /** Read deployed edge certificates; requesting a pack is not proof of issuance. */
-  async hasActiveCertificateForHostname(zoneId: string, hostname: string): Promise<boolean> {
-    const expected = hostname.toLowerCase().replace(/\.$/, '');
-    const covers = (value: unknown): boolean => {
-      if (!value || typeof value !== 'object' || Array.isArray(value)) {
-        return false;
-      }
-      const cert = value as Record<string, unknown>;
-      if (cert.status !== 'active' || !Array.isArray(cert.hosts)) {
-        return false;
-      }
-      if (
-        cert.expires_on !== undefined &&
-        (typeof cert.expires_on !== 'string' ||
-          !Number.isFinite(Date.parse(cert.expires_on)) ||
-          Date.parse(cert.expires_on) <= Date.now())
-      ) {
-        return false;
-      }
-      return cert.hosts.some(
-        (host) => typeof host === 'string' && host.toLowerCase().replace(/\.$/, '') === expected,
-      );
-    };
-    const packs = await this.#paginate<Record<string, unknown>>(
-      apiPath`/zones/${zoneId}/ssl/certificate_packs`,
-      { perPage: 50, maxPages: 200, query: { deploy: 'production' } },
+  hasActiveCertificateForHostname(zoneId: string, hostname: string): Promise<boolean> {
+    return hasActiveCertificateForHostname(
+      { paginate: (path, init) => this.#paginate(path, init ?? {}) },
+      zoneId,
+      hostname,
     );
-    for (const pack of packs) {
-      if (Array.isArray(pack.certificates) && pack.certificates.some(covers)) {
-        return true;
-      }
-    }
-    const custom = await this.#paginate<Record<string, unknown>>(
-      apiPath`/zones/${zoneId}/custom_certificates`,
-      { perPage: 50, maxPages: 200 },
-    );
-    return custom.some(covers);
   }
 
   async createDnsRecord(zoneId: string, name: string): Promise<CloudflareDnsRecord> {
