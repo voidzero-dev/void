@@ -114,15 +114,35 @@ the same bytes can reuse the key.
 ## Deployment index
 
 The executor writes the index before the routing switch. Its JSON is
-`{"v":1,"segments":[key,...],"files":[[path,hash,size,segment,offset],...]}`, sorted by path.
+`{"v":1,"segments":[key,...],"policies":[...],"files":[[path,hash,size,segment,offset,policy],...]}`, sorted by path.
 `segment` is `-1` for the deploy-local cache buster, whose bytes live with the deployment. The
 digest is the SHA-256 of those bytes.
 
 Dispatch never reads the R2 object. The executor also writes KV shards `manifest:{d}:{n}` of about
-512 files each, `{"v":1,"segments":[...],"files":{path:[segment,offset,size,hash]}}`, placed by
+512 files each, `{"v":1,"segments":[...],"policies":[...],"files":{path:[segment,offset,size,hash,policy]}}`, placed by
 FNV-1a of the path modulo the shard count, and a header `manifest:{d}` = `{"v":2,"shards":N}`,
 written after its shards. Dispatch keeps each deployment's shard count and its parsed shards in
 per-isolate caches, since neither key ever changes, and serves an asset with one ranged GET.
+
+A policy is what a file is sent with: `{"fingerprinted":true,"headers":[[name,value],...]}`. The API works
+it out once, when the app is deployed, from the header rules and from what the CLI says about each file:
+whether its name changes with its content, and whether `_headers` takes the one-year default away. Files
+share a policy, so there are few. A fingerprint and a cache policy are two facts: the first decides
+whether another deployment may still send the file ([0096](./0096-deployment-asset-skew.md)), the second
+what a browser does with it.
+
+Dispatch looks a path up in the routed deployment's index after redirects, rewrites and access checks,
+unless `run_worker_first` gives the path to the app, and before the page cache and the app
+(`answerWithFile` in [deployed-file.ts](../../packages/dispatch/src/deployed-file.ts)). It finds a file as
+Cloudflare does, with one URL for each, and sends the stored headers to every visitor. Nothing depends on
+what the URL looks like, on the visitor's cookies or on the app's answer. The bytes are cached by their
+hash, so a file that didn't change stays cached across deploys. They come from Cloudflare's asset layer,
+and from the segment when that layer has no usable copy.
+
+An index from before policies, or from a CLI that doesn't send fingerprints, has none. Dispatch then
+works the headers out as before: the assets folder is kept for a year whatever a rule says, and a missing
+path goes to the app. `GET /capabilities` reports `filesFirst`. Without it, the CLI keeps sending
+`run_worker_first: ["/**"]`, since an older dispatch relies on the app for its files.
 
 Deleting an index first clears `asset_index` on the row, so a deployment that stays protected,
 such as one whose stored bundle a later step fails to delete, is protected by its bindings instead

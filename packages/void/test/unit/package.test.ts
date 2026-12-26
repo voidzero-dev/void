@@ -509,6 +509,44 @@ describe('collectAndHashAssets', () => {
     expect(assetPaths.size).toBe(2);
   });
 
+  it('says which files are fingerprinted, and which of them a `! Cache-Control` line is about', async () => {
+    const files = {
+      'assets/a-1.js': '',
+      'assets/b-2.js': '',
+      'assets/page.html': '',
+      'robots.txt': '',
+      _headers: '/assets/b-*\n  ! Cache-Control\n',
+    };
+    await mkdir(join(TMP, 'assets'), { recursive: true });
+    for (const [name, content] of Object.entries(files)) {
+      await writeFile(join(TMP, name), content);
+    }
+    const flags = async () => {
+      const { assetManifest } = await collectAndHashAssets(TMP);
+      return Object.fromEntries(
+        Object.entries(assetManifest).map(([path, { fingerprinted, revalidated }]) => [
+          path,
+          [fingerprinted, revalidated],
+        ]),
+      );
+    };
+    // An output that Void didn't build: everything in the assets folder but HTML.
+    expect(await flags()).toEqual({
+      '/assets/a-1.js': [true, undefined],
+      '/assets/b-2.js': [true, true],
+      '/assets/page.html': [false, undefined],
+      '/robots.txt': [false, undefined],
+    });
+    // Void's build marks them itself.
+    await mkdir(join(TMP, '.vite'), { recursive: true });
+    const manifest = { main: { file: 'assets/a-1.js', immutableFiles: ['assets/a-1.js'] } };
+    await writeFile(join(TMP, '.vite/manifest.json'), JSON.stringify(manifest));
+    expect(await flags()).toMatchObject({
+      '/assets/a-1.js': [true, undefined],
+      '/assets/b-2.js': [false, true],
+    });
+  });
+
   // The hasher reads 1.5 MiB at a time and streams only files larger than that.
   const chunk = 3 * 512 * 1024;
   it.each([0, 1, 2, 3, 4, chunk - 1, chunk, chunk + 1, chunk + 2, 2 * chunk + 1])(
@@ -536,6 +574,7 @@ describe('collectAndHashAssets', () => {
       md5: 'b1946ac92492d2347c6235b4d2611184',
       size: Buffer.from('hello\n').length,
       hash: 'dc6c72af24e164d6188743458a7da473',
+      fingerprinted: false,
     });
   });
 

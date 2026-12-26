@@ -6,6 +6,7 @@ import {
   buildDeploymentAssetIndex,
   encodeDeploymentAssetIndex,
 } from '../asset-segments/deployment-index.ts';
+import { resolveAssetFilePolicies } from '../asset-segments/file-policies.ts';
 import { admitDeploymentAssets } from '../asset-segments/lifecycle.ts';
 import type { AssetLocation } from '../asset-segments/reader.ts';
 import { computeAssetHash, deleteWorkerBundle } from '../assets.ts';
@@ -619,7 +620,11 @@ export async function runDeploymentPipeline(input: {
           currentLiveDeployment.asset_index !== null &&
           currentLiveDeployment.asset_index ===
             (await encodeDeploymentAssetIndex(
-              buildDeploymentAssetIndex(incomingAssetManifest, admission.locations),
+              buildDeploymentAssetIndex(
+                incomingAssetManifest,
+                admission.locations,
+                resolveAssetFilePolicies(incomingAssetManifest, manifest),
+              ),
             ).then(({ digest }) => digest));
         if (sameManifest && sameAssets) {
           projectDomains ??= await getDomainsByProjectId(context.get('db'), projectId);

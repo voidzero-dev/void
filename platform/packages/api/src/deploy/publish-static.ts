@@ -6,6 +6,7 @@ import {
   deleteDeploymentAssetIndex,
   publishDeploymentAssetIndex,
 } from '../asset-segments/deployment-index.ts';
+import { resolveAssetFilePolicies } from '../asset-segments/file-policies.ts';
 import { collectProjectAssetSegments } from '../asset-segments/lifecycle.ts';
 import type { AssetLocation } from '../asset-segments/reader.ts';
 import type { AssetManifestEntry } from '../assets.ts';
@@ -146,7 +147,11 @@ export async function publishStaticDeployment(input: {
     context.get('db'),
     projectId,
     deployment.id,
-    buildDeploymentAssetIndex(assetManifest, assetLocations),
+    buildDeploymentAssetIndex(
+      assetManifest,
+      assetLocations,
+      resolveAssetFilePolicies(assetManifest, manifest),
+    ),
   );
 
   const type =

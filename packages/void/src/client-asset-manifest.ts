@@ -63,7 +63,15 @@ export function readFingerprintedFiles(
   manifestPath = '.vite/manifest.json',
 ): Set<string> {
   const path = join(clientDir, manifestPath);
-  const manifest: unknown = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : undefined;
+  let manifest: unknown;
+  try {
+    manifest = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : undefined;
+  } catch (error) {
+    // A manifest that another tool broke marks nothing, and doesn't stop a deploy.
+    if (!(error instanceof SyntaxError)) {
+      throw error;
+    }
+  }
   return new Set(
     isClientManifest(manifest)
       ? Object.values(manifest).flatMap((entry) =>
@@ -71,4 +79,18 @@ export function readFingerprintedFiles(
         )
       : [],
   );
+}
+
+/**
+ * Tells which files of an app's output are fingerprinted: those its build marked, or for an output
+ * that Void didn't build, everything but HTML in the assets folder.
+ */
+export function fingerprintedFileMatcher(
+  clientDir: string,
+  assetsPrefix: string,
+): (path: string) => boolean {
+  const marked = readFingerprintedFiles(clientDir);
+  return marked.size > 0
+    ? (path) => marked.has(path)
+    : (path) => path.startsWith(`/${assetsPrefix}/`) && !/\.html?$/i.test(path);
 }

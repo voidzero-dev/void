@@ -29,6 +29,10 @@ export type AssetManifestEntry = Readonly<{
   store?: 'kv' | 'r2';
   /** Set only after the platform verifies the project-scoped R2 object. */
   scope?: 'project';
+  /** Whether the file's name changes with its content. Older CLIs don't say. */
+  fingerprinted?: boolean;
+  /** The app's `_headers` takes away the year that a fingerprinted file gets. */
+  revalidated?: boolean;
 }>;
 
 export type AssetEntry = Readonly<{

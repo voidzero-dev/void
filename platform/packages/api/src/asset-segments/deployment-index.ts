@@ -15,24 +15,34 @@ import {
   assetManifestKey,
   readAssetIndexHeader,
 } from '../asset-index-records.ts';
-import type { AssetIndexShardFile, AssetManifestKeyValue } from '../asset-index-records.ts';
+import type {
+  AssetFilePolicy,
+  AssetIndexShardFile,
+  AssetManifestKeyValue,
+} from '../asset-index-records.ts';
 import type { DbOrTx } from '../db/client.ts';
 import { StaticAssetDisappearedError } from '../deploy/serving-assets.ts';
 import { deployments } from '../schema.ts';
+import type { AssetFilePolicies } from './file-policies.ts';
 import type { AssetLocation } from './reader.ts';
 
-/** A path's entry: hash, size, then an index into `segments` (-1: deploy-local) and offset. */
+/**
+ * A path's entry: hash, size, then an index into `segments` (-1: deploy-local), offset, and an index
+ * into `policies`.
+ */
 export type AssetIndexFile = readonly [
   path: string,
   hash: string,
   size: number,
   segment: number,
   offset: number,
+  policy?: number,
 ];
 
 export type DeploymentAssetIndex = Readonly<{
   v: 1;
   segments: ReadonlyArray<string>;
+  policies?: ReadonlyArray<AssetFilePolicy>;
   files: ReadonlyArray<AssetIndexFile>;
 }>;
 
@@ -56,6 +66,7 @@ export async function encodeDeploymentAssetIndex(
 export function buildDeploymentAssetIndex(
   manifest: Readonly<Record<string, Readonly<{ hash: string; size: number }>>>,
   locations: ReadonlyMap<string, AssetLocation>,
+  filePolicies?: AssetFilePolicies,
 ): DeploymentAssetIndex {
   const segments: Array<string> = [];
   const segmentIndex = new Map<string, number>();
@@ -75,9 +86,22 @@ export function buildDeploymentAssetIndex(
       index = segments.push(location.key) - 1;
       segmentIndex.set(location.key, index);
     }
-    files.push([path, hash, size, index, location.offset]);
+    const policy = filePolicies?.files[path];
+    files.push([
+      path,
+      hash,
+      size,
+      index,
+      location.offset,
+      ...(policy === undefined ? ([] as const) : ([policy] as const)),
+    ]);
   }
-  return { v: 1, segments, files };
+  return {
+    v: 1,
+    segments,
+    ...(filePolicies && { policies: filePolicies.policies }),
+    files,
+  };
 }
 
 /** The Cloudflare upload manifest of an index: path → hash and size. */
@@ -111,16 +135,27 @@ export function assetIndexKvEntries(
   const shards = Array.from({ length: count }, () => ({
     segments: [] as Array<string>,
     positions: new Map<number, number>(),
+    policies: [] as Array<AssetFilePolicy>,
+    policyPositions: new Map<number, number>(),
     files: {} as Record<string, AssetIndexShardFile>,
   }));
-  for (const [path, hash, size, segment, offset] of served) {
+  for (const [path, hash, size, segment, offset, policy] of served) {
     const shard = shards[assetIndexShardOf(path, count)];
     let position = shard.positions.get(segment);
     if (position === undefined) {
       position = shard.segments.push(index.segments[segment]) - 1;
       shard.positions.set(segment, position);
     }
-    shard.files[path] = [position, offset, size, hash];
+    if (policy === undefined || !index.policies) {
+      shard.files[path] = [position, offset, size, hash];
+      continue;
+    }
+    let policyPosition = shard.policyPositions.get(policy);
+    if (policyPosition === undefined) {
+      policyPosition = shard.policies.push(index.policies[policy]) - 1;
+      shard.policyPositions.set(policy, policyPosition);
+    }
+    shard.files[path] = [position, offset, size, hash, policyPosition];
   }
   const entries: Array<readonly [string, string]> = [
     [assetManifestKey(deploymentId), JSON.stringify({ v: 2, shards: count })],
@@ -128,7 +163,12 @@ export function assetIndexKvEntries(
   for (const [number, shard] of shards.entries()) {
     entries.push([
       assetIndexShardKey(deploymentId, number),
-      JSON.stringify({ v: 1, segments: shard.segments, files: shard.files }),
+      JSON.stringify({
+        v: 1,
+        segments: shard.segments,
+        ...(index.policies && { policies: shard.policies }),
+        files: shard.files,
+      }),
     ]);
   }
   return entries;

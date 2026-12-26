@@ -8,9 +8,11 @@ import {
   STORAGE_MANIFEST_VERSION,
 } from '@void/deploy-core';
 import type { AppCallGate, StorageConfig, WorkflowDefinition } from '@void/deploy-core';
+import { decodeFilePath, matchPattern } from '@void/edge';
 import { hash as blake3hash, createHasher } from 'blake3-jit';
 import { extname, join, relative } from 'pathslash';
 import { needsApplicationDatabase } from '../application-features.ts';
+import { fingerprintedFileMatcher } from '../client-asset-manifest.ts';
 import type { NotFoundHandling } from '../config.ts';
 import type { InferredBindings } from '../inference/walk.ts';
 import { buildMigrationPlanBundle } from '../migrations/plan.ts';
@@ -21,6 +23,7 @@ import type { ResolvedSandboxConfig } from '../sandbox/config.ts';
 import { cloudflareAssetIgnore } from '../shared/cloudflare-asset-ignore.ts';
 import { collectFiles } from '../shared/collect-files.ts';
 import { WRANGLER_JSON_FILES } from '../shared/wrangler-config-files.ts';
+import { parseHeadersFile } from './headers.ts';
 import type { ResolvedManagedCloudflareSetting } from './managed-cloudflare-support.ts';
 import { Buffer } from './node-buffer.ts';
 import type {
@@ -265,7 +268,7 @@ function checkWorkerJsAsset(relativePath: string, assetsIgnoreFilePresent: boole
 export async function collectAndHashAssets(
   dir: string,
   onProgress?: ProgressCallback,
-  opts: { ignorePatterns?: Array<string> } = {},
+  opts: { ignorePatterns?: Array<string>; hashedAssetsPrefix?: string } = {},
 ): Promise<{
   assetManifest: Record<string, DeployAssetManifestEntry>;
   /** Asset path (with a leading `/`) to the absolute file path it was hashed from. */
@@ -280,6 +283,11 @@ export async function collectAndHashAssets(
       opts.ignorePatterns,
     );
     const files = collectAssetFiles(dir, isIgnored);
+    const isFingerprinted = fingerprintedFileMatcher(dir, opts.hashedAssetsPrefix ?? 'assets');
+    const revalidated = new Set<string>();
+    parseHeadersFile(dir, revalidated);
+    const isRevalidated = (path: string) =>
+      [...revalidated].some((pattern) => matchPattern(decodeFilePath(pattern), path));
     let processed = 0;
     for (const filePath of files) {
       processed++;
@@ -294,6 +302,8 @@ export async function collectAndHashAssets(
         size,
         // Deprecated v1 alias of `blake3` for consumers still reading `entry.hash`.
         hash: blake3,
+        fingerprinted: isFingerprinted(relativePath),
+        ...(isRevalidated(relativePath) && { revalidated: true }),
       };
       assetPaths.set(relativePath, filePath);
     }

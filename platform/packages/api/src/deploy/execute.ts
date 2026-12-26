@@ -625,7 +625,12 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
         `Invalid assetManifest entry for ${path}: size must be a non-negative integer.`,
       );
     }
-    incomingAssetManifest[path] = { hash: entry.blake3, size: entry.size };
+    incomingAssetManifest[path] = {
+      hash: entry.blake3,
+      size: entry.size,
+      ...(typeof entry.fingerprinted === 'boolean' && { fingerprinted: entry.fingerprinted }),
+      ...(entry.revalidated === true && { revalidated: true }),
+    };
   }
 
   // Optional metadata fields.

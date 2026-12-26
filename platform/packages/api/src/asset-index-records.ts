@@ -9,6 +9,8 @@
  * the life of an isolate. Deployments from before segments keep a plain
  * path → `!hash` map at `manifest:{deploymentId}`.
  */
+import type { FilePolicy } from '@void/edge';
+
 /** Files per KV shard: small enough to parse on a cache miss, few enough keys. */
 export const ASSET_INDEX_SHARD_FILES = 512;
 
@@ -24,12 +26,18 @@ export type AssetIndexShardFile = readonly [
   offset: number,
   size: number,
   hash: string,
+  /** An index into the shard's `policies`. Absent on a deployment from before they were stored. */
+  policy?: number,
 ];
+
+/** What a file is sent with. Only a fingerprinted one is still served after a later deploy. */
+export type AssetFilePolicy = Readonly<{ fingerprinted: boolean; headers: FilePolicy }>;
 
 /** One `manifest:{deploymentId}:{n}`. `segments` holds the R2 keys its files read. */
 export type AssetIndexShard = Readonly<{
   v: 1;
   segments: ReadonlyArray<string>;
+  policies?: ReadonlyArray<AssetFilePolicy>;
   files: Readonly<Record<string, AssetIndexShardFile>>;
 }>;
 

@@ -65,6 +65,8 @@ export type FakePlatformScenario = {
    * uploads bundles to `deploy/asset-segment-urls`. Without it, assets use one URL each.
    */
   assetSegments?: true;
+  /** The platform sends files without the app, with the headers that the deploy works out. */
+  filesFirst?: boolean;
 };
 
 /** The Worker module store of a `workerModuleStore` scenario, keyed by SHA-256. */
@@ -529,6 +531,7 @@ export async function startFakePlatform(options: FakePlatformOptions): Promise<F
         d1ReadReplication: true,
         browserRun: true,
         flagship: true,
+        filesFirst: scenario.filesFirst === true,
         ...(moduleStore && !moduleStore.withoutOriginalSources && { originalSources: true }),
       });
     }
