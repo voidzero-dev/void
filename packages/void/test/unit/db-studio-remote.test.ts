@@ -327,6 +327,7 @@ describe('void db studio and push (local)', () => {
           '!_void_migration_fences',
           '!__drizzle_migrations',
           '!_migrations',
+          '!_void_auth_dev_objects',
           '!_cf_KV',
           '!d1_migrations',
         ],
