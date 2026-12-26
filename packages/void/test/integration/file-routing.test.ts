@@ -13,6 +13,7 @@ import { deployToFakePlatform } from '../helpers/deploy-to-fake-platform.ts';
 import {
   checked,
   checkFileRouting,
+  excluded,
   madeUpFiles,
   manyChecked,
   manyRules,
@@ -272,6 +273,26 @@ describe.each(['cloudflare', 'node'] as const)('a path without a file on %s', (t
     checkCases(servers, notFoundPage.cases);
   });
 });
+
+describe.each(['cloudflare', 'node'] as const)(
+  'middleware that leaves out paths on %s',
+  (target) => {
+    const app = serveApp(target, excluded.app);
+    checkCases(app.servers, excluded.cases);
+
+    it('sends every script without a sign-in', async () => {
+      const base = app.servers.get('production')!;
+      for (const script of await readdir(join(app.root, 'dist/client/assets'))) {
+        const response = await fetch(`${base}/assets/${script}`);
+        await response.text();
+        expect([response.status, response.headers.get('Cache-Control')], script).toEqual([
+          200,
+          'public, max-age=31536000, immutable',
+        ]);
+      }
+    });
+  },
+);
 
 describe.each(['cloudflare', 'node'] as const)('pages that the build renders on %s', (target) => {
   const app = serveApp(target, prerendered.app);

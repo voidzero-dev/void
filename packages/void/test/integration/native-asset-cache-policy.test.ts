@@ -493,7 +493,7 @@ describe('files that Cloudflare sends itself, in real Workers', () => {
         fingerprinted: path.endsWith('-abcdefgh.js'),
       })),
       headerRules: [],
-      middleware: ['/account/**'],
+      middleware: [['/account/**']],
       appFirst: [],
     });
     await writeFile(join(assets, '_headers'), plan.headers);

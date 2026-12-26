@@ -5,6 +5,7 @@ import {
   hasProtectedPageActionContentType,
   matchPatternCaptures,
   mergeQueryIntoLocation,
+  middlewarePathMatcher,
   protectPageActionResultCache,
   resolveHeaderRules,
   substituteParams,
@@ -65,7 +66,7 @@ export { appCallEntry } from '../app-call/entry.ts';
 import type { AppCallEntry, DevAppCallEntry } from '../app-call/entry.ts';
 import { isRoutingRuleExempt } from './rule-exemption.ts';
 export { createErrorRenderer } from './errors.ts';
-import { middlewarePathMatcher, sendRoutedFile, takeRoutedFile } from './files.ts';
+import { sendRoutedFile, takeRoutedFile } from './files.ts';
 export { createAppFiles, createFileServer } from './files.ts';
 
 /**

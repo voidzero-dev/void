@@ -1,5 +1,6 @@
 import { fileURLToPath } from 'node:url';
 import type { AppCallGate } from '@void/deploy-core';
+import { EVERY_PATH } from '@void/edge';
 import { basename, relative } from 'pathslash';
 import { normalizePath } from 'vite';
 import type { VoidAuthProvider } from '../auth/providers.ts';
@@ -423,9 +424,7 @@ export function compileRouteTable(
       `export const __voidFileList = __readNodeFileList(import.meta.url ? import.meta.voidClientDirectory : null, __fileList, ${JSON.stringify(options.headerRules ?? [])});`,
       'export const __voidFiles = __createAppFiles(__voidFileList);',
       `export const __voidServeFile = __createFileServer(__voidFiles, ${JSON.stringify({
-        middlewarePaths: middleware.some((file) => file.paths === undefined)
-          ? null
-          : middleware.flatMap((file) => file.paths ?? []),
+        middleware: middleware.map(({ paths = EVERY_PATH }) => paths),
         rules: options.redirectRules?.map(({ source }) => ({ source })),
       })});`,
     );

@@ -1,4 +1,5 @@
 import {
+  anyMiddlewareMatcher,
   decodeFilePath,
   findDeployFile,
   FINGERPRINTED_CACHE_CONTROL,
@@ -7,7 +8,13 @@ import {
   matchSegmentPattern,
   PUBLIC_FILE_CACHE_CONTROL,
 } from '@void/edge';
-import type { AssetConfig, DeployFileList, DeployFileMatch, FilePolicy } from '@void/edge';
+import type {
+  AssetConfig,
+  DeployFileList,
+  DeployFileMatch,
+  FilePolicy,
+  MiddlewarePathList,
+} from '@void/edge';
 import type { Context, MiddlewareHandler } from 'hono';
 import type { StatusCode } from 'hono/utils/http-status';
 import { getPath } from 'hono/utils/url';
@@ -48,28 +55,6 @@ export type AppFileList = DeployFileList &
 
 const FINGERPRINTED_POLICY: FilePolicy = [['cache-control', FINGERPRINTED_CACHE_CONTROL]];
 const REWRITTEN_POLICY: FilePolicy = [['cache-control', PUBLIC_FILE_CACHE_CONTROL]];
-
-/** Whether a middleware's `paths` cover a path, however the request spells the characters in it. */
-export function middlewarePathMatcher(patterns: ReadonlyArray<string>): (path: string) => boolean {
-  const matchers = patterns.map((pattern) => {
-    if (pattern === '/**') {
-      return () => true;
-    }
-    if (pattern.endsWith('/**')) {
-      const prefix = pattern.slice(0, -3);
-      const depth = prefix.split('/').length;
-      return (path: string) => matchSegmentPattern(prefix, path.split('/', depth).join('/'));
-    }
-    return (path: string) => matchSegmentPattern(pattern, path);
-  });
-  return (path) => {
-    const decoded = decodeFilePath(path);
-    // `//account/a.pdf` leads to a file below `/account`, so its middleware decides about it too.
-    return [path, decoded, decoded.replaceAll(/\/{2,}/g, '/')].some((spelling) =>
-      matchers.some((match) => match(spelling)),
-    );
-  };
-}
 
 /** Whether an answer is a file, and not a redirect to its own spelling or a failed range. */
 const sendsFile = ({ status }: Response): boolean => [200, 206, 304].includes(status);
@@ -254,13 +239,13 @@ export function createAppFiles(list: AppFileList, options: { dev?: boolean } = {
 export function createFileServer(
   files: AppFiles,
   options: {
-    /** Every path that `middleware/` covers. Null when a file there has no `paths`. */
-    middlewarePaths: Array<string> | null;
+    /** The `paths` of each file in `middleware/`. */
+    middleware: ReadonlyArray<MiddlewarePathList>;
     rules?: Array<Pick<RoutingRule, 'source'>>;
   },
 ): (request: Request, assets: AssetBinding) => Promise<Response | null> {
-  const { middlewarePaths, rules = [] } = options;
-  const runsMiddleware = middlewarePaths ? middlewarePathMatcher(middlewarePaths) : () => true;
+  const { middleware, rules = [] } = options;
+  const runsMiddleware = anyMiddlewareMatcher(middleware);
   return async (request, assets) => {
     const { pathname } = new URL(request.url);
     const policy = files.answers(request) ? files.policy(pathname) : undefined;

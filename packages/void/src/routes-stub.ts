@@ -11,7 +11,7 @@ export type {
   RouteUrlInput,
 } from './runtime/routing/route-url.ts';
 
-type MiddlewarePath = `/${string}`;
+type MiddlewarePath = `/${string}` | `!/${string}`;
 export type MiddlewarePaths = readonly [MiddlewarePath, ...Array<MiddlewarePath>];
 
 /** Known URL patterns and their parameter names, augmented by .void/routes.d.ts. */

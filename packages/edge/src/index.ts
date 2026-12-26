@@ -26,6 +26,12 @@ export {
   type FilePolicy,
 } from './deploy-files.ts';
 export {
+  anyMiddlewareMatcher,
+  EVERY_PATH,
+  middlewarePathMatcher,
+  type MiddlewarePathList,
+} from './middleware-paths.ts';
+export {
   fetchMissingPathPage,
   replaceNotFound,
   requestsPage,

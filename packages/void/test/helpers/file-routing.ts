@@ -650,6 +650,48 @@ export const manyRules: FileRoutingTable = {
   })),
 };
 
+/** Middleware on every path but two folders, one of them the build's. */
+export const excluded: FileRoutingTable = {
+  app: {
+    files: {
+      'middleware/01.guard.ts': `import { defineMiddleware } from 'void';
+export const paths = ['/**', '!/assets/**', '!/open/**'];
+export default defineMiddleware(async (c, next) => {
+  if (!c.req.header('X-Signed-In')) return c.text('sign in', 401);
+  await next();
+});
+`,
+      'pages/index.tsx': page('home'),
+      'pages/open/[id].tsx': page('open'),
+      'public/open/a.txt': 'file open',
+      'public/robots.txt': 'file robots',
+    },
+    routing: {
+      headers: {
+        '/assets/*': [
+          'Cache-Control: public, max-age=31536000, immutable',
+          'CDN-Cache-Control: public, max-age=31536000',
+        ],
+      },
+    },
+  },
+  cases: [
+    { path: '/open/a.txt', status: 200, body: 'file open' },
+    { path: '/open/ada', status: 200, body: 'page open' },
+    { path: '/', status: 401 },
+    { path: '/robots.txt', status: 401 },
+    { path: '/robots.txt', init: signedIn, status: 200, body: 'file robots' },
+    // A script that is gone: no middleware runs, and nothing keeps the 404.
+    { path: '/assets/gone.js', status: 404, cache: 'no-store' },
+    { path: '/assets/gone.js', init: { method: 'HEAD' }, status: 404, cache: 'no-store' },
+    // These can be read in another way, so middleware runs.
+    ...['/Open/a.txt', '//open/a.txt', '/open//a.txt', '/open/%2e%2e%2frobots.txt'].map((path) => ({
+      path,
+      status: 401,
+    })),
+  ],
+};
+
 /** Pages that the build renders. It lists the files again after that, and keeps the app's rules. */
 export const prerendered: FileRoutingTable = {
   app: {

@@ -1,12 +1,19 @@
 import {
   answeredPath,
+  anyMiddlewareMatcher,
   decodeFilePath,
   findDeployFile,
   matchPattern,
   PUBLIC_FILE_CACHE_CONTROL,
   resolveDeployFiles,
 } from '@void/edge';
-import type { AssetConfig, DeployFileList, FilePolicy, HeaderRule } from '@void/edge';
+import type {
+  AssetConfig,
+  DeployFileList,
+  FilePolicy,
+  HeaderRule,
+  MiddlewarePathList,
+} from '@void/edge';
 
 /**
  * Cloudflare can't read the app's file list. A build turns it into the two short lists Cloudflare
@@ -58,19 +65,16 @@ function appFirstRules(pattern: string): Array<string> {
  * them don't fit.
  */
 function planAppFirstPaths(options: {
-  /** The patterns that `middleware/` covers. Null when a file there has no `paths`. */
-  middleware: ReadonlyArray<string> | null;
+  /** The paths that `middleware/` covers. */
+  middleware: ReadonlyArray<string>;
   /** Other patterns that come before files: redirects, rewrites and pages that need the app. */
   patterns: ReadonlyArray<string>;
-  /** The URLs of files that a route's or page's own middleware runs for. */
+  /** The URLs of files that middleware runs for, where no pattern says which. */
   routedUrls: ReadonlyArray<string>;
   /** The URLs of files whose headers `_headers` can't have. */
   headerUrls: ReadonlyArray<string>;
 }): Array<string> | null {
   const { headerUrls, middleware, patterns, routedUrls } = options;
-  if (middleware === null) {
-    return ['/**'];
-  }
   const rules = new Set([
     ...INTERNAL_PATHS,
     ...(middleware.length + routedUrls.length > 0 ? [ENCODED_PATHS, ...DOUBLED_SLASHES] : []),
@@ -306,14 +310,17 @@ export type CloudflareFilePlan = Readonly<{
   problem?: string;
 }>;
 
+const leavesOut = (paths: MiddlewarePathList): boolean =>
+  paths.some((entry) => entry.startsWith('!'));
+
 /** Turns the files of a build and the rules for them into Cloudflare's two lists. */
 export function planCloudflareFiles(options: {
   /** Every file that is deployed. `fingerprinted` files are kept for a year unless a rule differs. */
   files: ReadonlyArray<Readonly<{ path: string; fingerprinted: boolean }>>;
   headerRules: ReadonlyArray<HeaderRule>;
   htmlHandling?: AssetConfig['html_handling'];
-  /** The patterns that `middleware/` covers. Null when a file there has no `paths`. */
-  middleware: ReadonlyArray<string> | null;
+  /** The `paths` of each file in `middleware/`. */
+  middleware: ReadonlyArray<MiddlewarePathList>;
   /** Other patterns that come before files: redirects, rewrites and pages that need the app. */
   appFirst: ReadonlyArray<string>;
   /** Files that a route's or page's own middleware runs for. */
@@ -326,7 +333,20 @@ export function planCloudflareFiles(options: {
   httpFolder?: string;
 }): CloudflareFilePlan {
   const { files, headerRules, htmlHandling, middleware, appFirst, httpFolder } = options;
-  const { buildFolder, routed = [] } = options;
+  const { buildFolder } = options;
+  // Cloudflare can leave paths out too, but then a missing file there never reaches the app and gets
+  // the headers of its folder. So a list with `!` becomes the files that it covers. Any other path
+  // starts the app anyway.
+  const lists = middleware.filter(leavesOut);
+  const covers = anyMiddlewareMatcher(lists);
+  const routed = [
+    ...(options.routed ?? []),
+    ...files.flatMap(({ path }) => {
+      const url = answeredPath(path, htmlHandling);
+      // `/docs` leads to `/docs/`, so middleware for either decides about the page's file.
+      return [url, url.replace(/(.)\/$/, '$1')].some(covers) ? [path] : [];
+    }),
+  ];
   const urls = [
     ...urlsOf(resolveDeployFiles(files, headerRules, htmlHandling), htmlHandling),
     ...redirectedUrls(files, headerRules, htmlHandling),
@@ -335,7 +355,10 @@ export function planCloudflareFiles(options: {
   const rules = planHeaderRules(urls.filter((entry) => !unsayable.includes(entry)));
   const plan = (routedUrls: Array<string>) =>
     planAppFirstPaths({
-      middleware,
+      middleware: [
+        ...middleware.filter((paths) => !leavesOut(paths)).flat(),
+        ...lists.flat().filter((entry) => !entry.startsWith('!') && !entry.endsWith('/**')),
+      ],
       patterns: appFirst,
       routedUrls,
       headerUrls: unsayable.length > MAX_RULES ? ['/*'] : unsayable.map(({ url }) => url),

@@ -1,7 +1,6 @@
-import { matchPattern } from '@void/edge';
+import { matchPattern, middlewarePathMatcher } from '@void/edge';
 import { describe, expect, it } from 'vite-plus/test';
 import { planCloudflareFiles } from '../../src/cloudflare-files.ts';
-import { middlewarePathMatcher } from '../../src/runtime/routing/files.ts';
 
 const YEAR = 'public, max-age=31536000, immutable';
 type PlanOptions = Parameters<typeof planCloudflareFiles>[0];
@@ -32,7 +31,7 @@ describe('planCloudflareFiles', () => {
           { pattern: '/*', headers: [['X-Frame-Options', 'DENY']] },
           { pattern: '/icon.svg', headers: [['Cache-Control', 'public, max-age=60']] },
         ],
-        middleware: ['/account/**'],
+        middleware: [['/account/**']],
       }),
     ).toEqual({
       runWorkerFirst: [
@@ -65,8 +64,7 @@ describe('planCloudflareFiles', () => {
   });
 
   it('sends every path to the app when middleware or a rule covers them all', () => {
-    expect(plan({ middleware: null }).runWorkerFirst).toEqual(['/**']);
-    expect(plan({ middleware: ['/**'] }).runWorkerFirst).toEqual(['/**']);
+    expect(plan({ middleware: [['/**']] }).runWorkerFirst).toEqual(['/**']);
     expect(plan({ appFirst: ['/*'] })).toEqual({ runWorkerFirst: ['/**'], headers: '' });
     expect(plan({ appFirst: ['/:page'] }).runWorkerFirst).toEqual(['/**']);
   });
@@ -83,7 +81,7 @@ describe('planCloudflareFiles', () => {
     '/docs/:path{.+}',
     '/',
   ])('sends the app every path that middleware for %s covers', (pattern) => {
-    const { runWorkerFirst } = plan({ middleware: [pattern] });
+    const { runWorkerFirst } = plan({ middleware: [[pattern]] });
     const covers = middlewarePathMatcher([pattern]);
     const paths =
       '/ /about /%61bout /account /account/x/y.txt /account%2Fx //account/x /%40me/x /@me /a%20b/c ' +
@@ -93,6 +91,26 @@ describe('planCloudflareFiles', () => {
     ).toEqual([]);
     expect(paths.split(' ').some(covers)).toBe(true);
     expect(matchesRule(runWorkerFirst, '/robots.txt')).toBe(false);
+  });
+
+  it('names the files that a middleware with exclusions covers, and never the ones it leaves out', () => {
+    const files = [
+      { path: '/assets/app-1.js', fingerprinted: true },
+      { path: '/robots.txt', fingerprinted: false },
+      { path: '/docs/index.html', fingerprinted: false },
+      { path: '/open/a.txt', fingerprinted: false },
+    ];
+    const { runWorkerFirst } = plan({
+      files,
+      middleware: [['/**', '!/assets/**', '!/open/**']],
+    });
+    const isAppFirst = (path: string) => matchesRule(runWorkerFirst, path);
+    expect(['/robots.txt', '/docs', '/docs/', '/docs/index.html'].filter(isAppFirst)).toHaveLength(
+      4,
+    );
+    // Cloudflare sends these. A missing one isn't in any list, so it starts the app.
+    expect(['/assets/app-1.js', '/assets/gone.js', '/open/a.txt'].filter(isAppFirst)).toEqual([]);
+    expect(['//robots.txt', '/%72obots.txt'].filter(isAppFirst)).toHaveLength(2);
   });
 
   it('leaves out rules that another one covers, which Cloudflare refuses', () => {
@@ -185,7 +203,9 @@ describe('planCloudflareFiles', () => {
       '!/assets/chunk-1.js',
     ]);
     expect(plan({ files: built(150), httpFolder }).runWorkerFirst).toHaveLength(100);
-    expect(plan({ files, httpFolder, middleware: ['/assets/**'] }).runWorkerFirst).toEqual(['/**']);
+    expect(plan({ files, httpFolder, middleware: [['/assets/**']] }).runWorkerFirst).toEqual([
+      '/**',
+    ]);
   });
 
   it('covers the redirect to a file that a rule names', () => {

@@ -3,7 +3,7 @@ import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { appCallDevUrlVariable } from '@void/deploy-core';
-import { matchPattern } from '@void/edge';
+import { EVERY_PATH, matchPattern } from '@void/edge';
 import MagicString from 'magic-string';
 import { basename, dirname, join, relative } from 'pathslash';
 import pc from 'picocolors';
@@ -923,9 +923,7 @@ export function routingPlugin(
       page.params.length > 0 ||
       page.catchAll;
     return {
-      middleware: middleware.some(({ paths }) => paths === undefined)
-        ? null
-        : middleware.flatMap(({ paths = [] }) => paths),
+      middleware: middleware.map(({ paths = EVERY_PATH }) => paths),
       appFirst: [
         // Only a prerendered page has a file. Routes come before pages, and `/proxy/*` also answers
         // `/proxy`.

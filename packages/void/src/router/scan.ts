@@ -39,6 +39,7 @@ export type MiddlewareDefinition = {
   order: number;
   /** Original filename */
   filePath: string;
+  /** The paths it covers. One with `!` is left out. */
   paths?: Array<string>;
 };
 
@@ -70,7 +71,7 @@ function readMiddlewarePaths(path: string, filename: string): Array<string> | st
   if (!initializer && !unreadable) {
     return;
   }
-  const message = `middleware: '${filename}' must declare paths in that file as a nonempty array of literal paths. Use exact paths like /account or subtree paths ending in /**, such as \`export const paths = ['/account/**']\`.`;
+  const message = `middleware: '${filename}' must declare paths in that file as a nonempty array of literal paths. Use exact paths like /account or subtree paths ending in /**, such as \`export const paths = ['/account/**']\`. Put \`!\` before a path to leave it out.`;
   const array = unwrapStaticExpression(initializer);
   const elements =
     array?.type === 'ArrayExpression'
@@ -82,10 +83,13 @@ function readMiddlewarePaths(path: string, filename: string): Array<string> | st
   const paths: Array<string> = [];
   for (const entry of elements) {
     const value = staticLiteral(entry ?? undefined);
-    if (typeof value !== 'string' || !isMiddlewarePath(value)) {
+    if (typeof value !== 'string' || !isMiddlewarePath(value.replace(/^!/, ''))) {
       return message;
     }
     paths.push(value);
+  }
+  if (paths.every((entry) => entry.startsWith('!'))) {
+    return `middleware: '${filename}' only leaves paths out, so it covers none. Add the paths it covers, such as \`export const paths = ['/**', '${paths[0]}']\`.`;
   }
   return paths;
 }

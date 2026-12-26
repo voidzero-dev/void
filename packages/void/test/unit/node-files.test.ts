@@ -317,7 +317,7 @@ describe('createFileServer', () => {
     });
     const assets = { fetch: async () => new Response('file') };
     const serve = createFileServer(files, {
-      middlewarePaths: ['/@me/**'],
+      middleware: [['/@me/**']],
       rules: [{ source: '/moved.*' }],
     });
     const answered = await serve(request('/a.txt'), assets);
@@ -329,7 +329,7 @@ describe('createFileServer', () => {
     // Some clients offer HTTP/2 on every plain request.
     const upgrade = { headers: { Upgrade: 'h2c' } };
     expect(await serve(request('/a.txt', upgrade), assets)).not.toBeNull();
-    const everything = createFileServer(files, { middlewarePaths: null });
+    const everything = createFileServer(files, { middleware: [['/**']] });
     expect(await everything(request('/a.txt'), assets)).toBeNull();
   });
 });
