@@ -10,6 +10,18 @@ function createClient() {
   return new ProxyClient('https://proxy.void.cloud', 'jwt-token', 'proj_1');
 }
 
+/** Send ProxyClient requests to the binding handler that a deployed worker runs. */
+function connectDatabase(database: D1Database) {
+  const handler = createBindingHandler({ __VOID_PROXY_TOKEN: 'internal', DB: database });
+  globalThis.fetch = vi.fn(async (input, init) =>
+    handler.request(new URL(String(input)).pathname, {
+      ...init,
+      headers: { 'content-type': 'application/json', 'x-void-internal': 'internal' },
+    }),
+  ) as typeof fetch;
+  return new ProxyD1Database(createClient(), 'DB');
+}
+
 function mockFetch(response: unknown, contentType = 'application/json') {
   const fetchMock = vi.fn(
     async () =>
@@ -313,6 +325,48 @@ describe('ProxyD1Database', () => {
         .prepare('SELECT typeof(data) AS type, CAST(data AS TEXT) AS text FROM files')
         .all();
       expect(results).toEqual([{ type: 'blob', text: '{"by":"日本"}' }]);
+    });
+  });
+
+  describe('a failed statement', () => {
+    const duplicate = "INSERT INTO users (email) VALUES ('a@example.com')";
+    let miniflare: Miniflare;
+    let native: D1Database;
+
+    beforeAll(async () => {
+      miniflare = new Miniflare(
+        convertV4MiniflareOptions({
+          modules: true,
+          script: 'export default {}',
+          d1Databases: ['DB'],
+        }),
+      );
+      native = await miniflare.getD1Database('DB');
+      await native.exec('CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT UNIQUE)');
+      await native.exec(duplicate);
+    });
+
+    afterAll(async () => {
+      await miniflare.dispose();
+    });
+
+    it.each<[string, (db: ProxyD1Database) => Promise<unknown>, string]>([
+      ['run()', (db) => db.prepare(duplicate).run(), 'UNIQUE constraint failed: users.email'],
+      ['all()', (db) => db.prepare('SELEC 1').all(), 'near "SELEC": syntax error'],
+      ['first()', (db) => db.prepare('SELECT * FROM missing').first(), 'no such table: missing'],
+      ['raw()', (db) => db.prepare('SELECT nope FROM users').raw(), 'no such column: nope'],
+      [
+        'batch()',
+        (db) => db.batch([db.prepare(duplicate)] as unknown as Array<D1PreparedStatement>),
+        'UNIQUE constraint failed: users.email',
+      ],
+      ['exec()', (db) => db.exec('DROP TABLE missing'), 'no such table: missing'],
+    ])('reports the D1 error of a failed %s', async (_method, call, message) => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+
+      await expect(call(connectDatabase(native))).rejects.toThrow(
+        `remote: Proxy request failed with 500: D1_ERROR: ${message}`,
+      );
     });
   });
 });
