@@ -51,8 +51,18 @@ const BOB = 'bob@example.test';
 const dashboardLive = `import { getAccessIdentity, getCaller } from 'void';
 import { defineLiveStream } from 'void/live';
 
-export const stats = { connects: 0, subscribes: [], reads: [] };
+export const stats = {
+  connects: 0,
+  subscribes: [],
+  reads: [],
+  /** Subscriptions a topic has taken: from then on, a publish reaches them. */
+  registered: 0,
+  slotsAsked: 0,
+  slotsReturned: 0,
+};
 let held = false;
+/** Whether the live object that counts the inbox's connections waits before it answers. */
+export let slotsHeld = false;
 /** What the middleware answers the inbox on '/live', as { status, method }. */
 export let denial = null;
 /** Replaces the terms the live objects get for the inbox, so no test waits 15 minutes. */
@@ -63,6 +73,7 @@ export function control(body) {
   if ('deny' in body) denial = body.deny;
   if (body.hold) held = true;
   if (body.release) held = false;
+  if ('holdSlots' in body) slotsHeld = body.holdSlots;
 }
 
 export const live = defineLiveStream({
@@ -111,7 +122,7 @@ function dashboardFiles(allowApps: boolean): Record<string, string> {
     // Runs before any live object exists: the runtime reads an object's 'fetch' when it creates it.
     'middleware/00.app-call-terms.ts': `import { defineMiddleware } from 'void';
 import { VoidLiveStreamDurableObject } from 'virtual:void-routes';
-import { terms } from '../src/live';
+import { slotsHeld, stats, terms } from '../src/live';
 let ready = false;
 export default defineMiddleware(async (c, next) => {
   if (!ready) {
@@ -119,10 +130,19 @@ export default defineMiddleware(async (c, next) => {
     const prototype = VoidLiveStreamDurableObject.prototype;
     const fetch = prototype.fetch;
     prototype.fetch = async function (request) {
+      const { pathname } = new URL(request.url);
+      if (pathname === '/app-connection') {
+        stats.slotsAsked++;
+        while (slotsHeld) await scheduler.wait(20);
+      } else if (pathname === '/app-connection-release') {
+        stats.slotsReturned++;
+      }
       const body = await request.clone().json().catch(() => null);
-      return fetch.call(this, body?.appCall
+      const response = await fetch.call(this, body?.appCall
         ? new Request(request, { body: JSON.stringify({ ...body, appCall: { ...body.appCall, ...terms } }) })
         : request);
+      if (pathname === '/register' && response.ok) stats.registered++;
+      return response;
     };
   }
   await next();
@@ -511,6 +531,9 @@ describe('live subscriptions between two built apps', () => {
       connects: number;
       open: number;
       attempts: number;
+      registered: number;
+      slotsAsked: number;
+      slotsReturned: number;
       subscribes: Array<{
         topic: string;
         caller: unknown;
@@ -613,7 +636,8 @@ describe('live subscriptions between two built apps', () => {
   it('delivers a dashboard publish to every subscribed inbox tab over one upstream', async () => {
     const first = await openTab(inboxUrl.href).subscribe('dashboard:presence');
     const second = await openTab(inboxUrl.href).subscribe('dashboard:presence');
-    const seen = await waitFor(stats, (s) => s.connects === 1 && s.open === 1, 'one upstream');
+    const seen = await waitFor(stats, (s) => s.registered === 1 && s.open === 1, 'one upstream');
+    expect(seen.connects).toBe(1);
     expect(seen.subscribes.filter((s) => s.topic === 'presence')).toHaveLength(1);
 
     expect(await publish('presence', { online: 2 })).toBe('published');
@@ -655,8 +679,9 @@ describe('live subscriptions between two built apps', () => {
   }, 60_000);
 
   it("checks each tab's record topic in the inbox's onSubscribe, as that tab's person", async () => {
-    const before = (await stats()).reads.length;
+    const { reads, registered } = await stats();
     const tab = await openTab(inboxUrl.href, ALICE).subscribe('dashboard:Person:org:1');
+    await waitFor(stats, (s) => s.registered > registered, 'the relay');
     const refused = await openTab(inboxUrl.href, BOB)
       .subscribe('dashboard:Person:org:1')
       .then(
@@ -671,7 +696,7 @@ describe('live subscriptions between two built apps', () => {
         (error: unknown) => error,
       );
     expect(anonymous).toMatchObject({ code: 'FORBIDDEN' });
-    expect((await stats()).reads.slice(before)).toEqual([
+    expect((await stats()).reads.slice(reads.length)).toEqual([
       { topic: 'Person:org:1', person: ALICE },
       { topic: 'Person:org:1', person: BOB },
       { topic: 'Person:org:1', person: null },
@@ -685,9 +710,9 @@ describe('live subscriptions between two built apps', () => {
     onTestFinished(async () => {
       await control({ limits: { lifetimeMs: 15 * 60_000 } });
     });
-    const { connects } = await stats();
+    const { registered } = await stats();
     const tab = await openTab(inboxUrl.href, ALICE).subscribe('dashboard:Person:org:2');
-    await waitFor(stats, (s) => s.connects >= connects + 3, 'two reconnects');
+    await waitFor(stats, (s) => s.registered >= registered + 3, 'two reconnects');
     expect(await publish('Person:org:2', { name: 'Ada' })).toBe('published');
     await waitFor(
       () => tab.events.length,
@@ -710,7 +735,10 @@ describe('live subscriptions between two built apps', () => {
       await control({ limits: { lifetimeMs: 15 * 60_000 }, release: true });
     });
     const tab = await openTab(inboxUrl.href, ALICE).subscribe('dashboard:Person:org:3');
-    await waitFor(stats, (s) => s.open >= 1, 'the upstream');
+    const missed = () =>
+      tab.statuses.filter((status) => status.state === 'live' && status.missed).length;
+    // The relay's first open reports a gap of its own.
+    await waitFor(missed, (n) => n === 1, 'the relay to open');
     const { connects } = await control({ hold: true }).then(
       (text) => JSON.parse(text) as { connects: number },
     );
@@ -718,11 +746,7 @@ describe('live subscriptions between two built apps', () => {
     await waitFor(stats, (s) => s.connects > connects, 'the relay to reconnect');
     expect(await publish('Person:org:3', { name: 'unseen' })).toBe('published');
     await control({ limits: { lifetimeMs: 15 * 60_000 }, release: true });
-    await waitFor(
-      () => tab.statuses,
-      (statuses) => statuses.some((status) => status.state === 'live' && status.missed),
-      'the tab to report missed',
-    );
+    await waitFor(missed, (n) => n === 2, 'the tab to report missed');
     expect(tab.events).toEqual([]);
     await tab.unsubscribe();
     await waitFor(stats, (s) => s.open === 0, 'the upstream to close');
@@ -883,8 +907,9 @@ describe('live subscriptions between two built apps', () => {
     // Once the refusal is 30 seconds old, the next subscribe opens the relay, for the tab that
     // stayed too, which hears that it may have missed events.
     await liveObject(name, 'age-refusal', 30_000);
+    const { registered } = await stats();
     const late = await openTab(inboxUrl.href, ALICE).subscribe(topic);
-    await waitFor(stats, (s) => s.open === 1, 'the relay to open again');
+    await waitFor(stats, (s) => s.registered > registered, 'the relay to open again');
     expect(await publish('Person:refused', { name: 'back' })).toBe('published');
     await waitFor(
       () => [first.events.length, late.events.length],
@@ -976,8 +1001,9 @@ describe('live subscriptions between two built apps', () => {
     );
     await control({ limits: { lifetimeMs: 15 * 60_000, maxConnections: 1000 } });
     await liveObject(name, 'age-refusal', 15 * 60_000);
+    const { registered } = await stats();
     expect(await runAlarm(name)).toBe('alarm ran');
-    await waitFor(stats, (s) => s.open === 1, 'the relay to open again');
+    await waitFor(stats, (s) => s.registered > registered, 'the relay to open again');
     expect(await publish('Person:slot', { name: 'back' })).toBe('published');
     await waitFor(
       () => tab.events.length,
@@ -1062,6 +1088,30 @@ describe('live subscriptions between two built apps', () => {
     const late = await openTab(inboxUrl.href, ALICE).subscribe(topic);
     await waitFor(stats, (s) => s.open === 1, 'the second relay');
     await Promise.all([first.unsubscribe(), late.unsubscribe()]);
+    await waitFor(stats, (s) => s.open === 0, 'the upstream to close');
+  }, 60_000);
+
+  it('holds no connection to the dashboard for a relay that closed while it was opening', async () => {
+    onTestFinished(async () => {
+      await control({
+        holdSlots: false,
+        limits: { lifetimeMs: 15 * 60_000, maxConnections: 1000 },
+      });
+    });
+    const { slotsAsked, slotsReturned } = await stats();
+    await control({ holdSlots: true, limits: { lifetimeMs: 1000 } });
+    const leaving = await openTab(inboxUrl.href, ALICE).subscribe('dashboard:Person:left');
+    await waitFor(stats, (s) => s.slotsAsked > slotsAsked, 'the dashboard to accept the relay');
+    // The inbox drops the relay with its only tab, while the dashboard is still accepting it.
+    await leaving.unsubscribe();
+    await control({ holdSlots: false });
+    // Nobody ever reads the stream, so only the dashboard's timed close can end it.
+    await waitFor(stats, (s) => s.slotsReturned > slotsReturned, 'the slot to come back');
+
+    await control({ limits: { lifetimeMs: 15 * 60_000, maxConnections: 1 } });
+    const next = await openTab(inboxUrl.href, ALICE).subscribe('dashboard:Person:next');
+    await waitFor(stats, (s) => s.open === 1, 'the next relay');
+    await next.unsubscribe();
     await waitFor(stats, (s) => s.open === 0, 'the upstream to close');
   }, 60_000);
 
