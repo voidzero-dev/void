@@ -57,7 +57,7 @@ export default defineConfig({
 });
 ```
 
-Setting `build.assetsDir` to `""` disables directory-based immutable caching.
+With `build.assetsDir: ''`, hashed files sit beside your other files. They are still kept for a year, but a Void platform doesn't look for them in earlier versions.
 
 Supported meta-frameworks use their own asset directories automatically.
 
@@ -107,6 +107,7 @@ On a direct Cloudflare deployment and on a Void platform, a file is sent without
 - files that a page or route with its own middleware also matches. When the build can't tell whether a handler has middleware, because another file or a helper makes it, it assumes so.
 - on a direct Cloudflare deployment, the sources of redirects and rewrites.
 - pages of a static build that have server code.
+- the build's folder, when a page or route with a parameter is in it, such as `pages/assets/[id].tsx`. Its middleware or handler has to decide about URLs there, so every script starts the app. Keep such pages out of the folder.
 - Void's own paths, `/__void/*` and `/.vite/*`.
 
 On a direct Cloudflare deployment, [`routing.alwaysUseHttps`](./redirects.md#http-to-https) also starts the Worker for every file outside the build's folder. Cloudflare takes at most 100 of these paths and 100 header rules. The build tells you when an app needs more, and every file then starts the Worker. Files with a header of more than 2,000 characters start it too, because Cloudflare would leave that header out.
