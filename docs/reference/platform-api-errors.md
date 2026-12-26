@@ -102,7 +102,9 @@ These failures pass on their own. Wait, then send the same request again.
 | `deployment_not_found`     | 404        | The deployment isn't part of this project                                                           |
 | `subdomains_unavailable`   | 409        | The project can't have names below its own, for example on a platform without a domain              |
 | `certificate_missing`      | 409        | No certificate covers the project's names. A platform administrator can order one                   |
-| `certificate_check_failed` | 409 or 503 | The platform's token can't read certificates (409), or Cloudflare didn't answer (503)               |
+| `certificate_check_failed` | 409 or 503 | Cloudflare doesn't accept the platform's token (409), or didn't answer (503)                        |
+
+A platform whose token is valid but can't read certificates doesn't refuse [`routing.subdomains`](../guide/edge/subdomains.md). `GET /projects/:id/deploy/subdomains` and a rollback then answer with a `certificateWarning` to show the person who deploys. `POST /projects/:id/deploy` doesn't repeat it, so a client that deploys without the Void CLI should ask first.
 
 ## Durable Object Classes
 

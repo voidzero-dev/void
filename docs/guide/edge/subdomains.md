@@ -38,6 +38,10 @@ export default defineConfig({
 │ Took    38s
 ```
 
+Some platforms aren't allowed to look up certificates. The deploy then goes through with a warning, and the names say `certificate not checked`. They open only if a certificate covers them, so open one to find out. If the browser reports a TLS or SSL error, ask an administrator to [order the certificate](../platform/installation/domains.md#project-subdomains). You don't need to deploy again.
+
+Void checks when a deploy or rollback turns the setting on. Later deploys don't look again or repeat the warning.
+
 ## Answer a Name
 
 The app's routes, middleware and files apply to every name, as they do to its own. Read the name from the request URL:
