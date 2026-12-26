@@ -132,8 +132,8 @@ body {
 }
 #admin-content {
   min-width: 0;
-  padding: clamp(16px, 3vw, 40px);
-  padding-top: clamp(16px, 2vw, 20px);
+  padding-block: clamp(16px, 2vw, 20px) clamp(16px, 3vw, 40px);
+  padding-inline: clamp(16px, 3vw, 24px);
   scroll-margin-top: var(--bar);
 }
 .void-admin-content {
