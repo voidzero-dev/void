@@ -877,6 +877,7 @@ const dispatcher = {
     //     user code expects to see the actual URL the client sent.
     let originalUrlVariant: string | undefined;
     let originalUrlHeader: string | undefined;
+    let isNamedByRule = false;
     if (routing.redirectRules?.length) {
       const result = applyRoutingRules(pathname, routing.redirectRules, url.hostname);
       if (result?.type === 'redirect') {
@@ -892,8 +893,10 @@ const dispatcher = {
         // gates and does not re-validate here.
         originalUrlHeader = request.url;
         originalUrlVariant = buildVariantOriginalUrl(request.url, pathname, routing.queryAllowlist);
-        pathname = result.destination;
-        url.pathname = pathname;
+        // The list of paths that the app sees first has them as a URL does.
+        url.pathname = result.destination;
+        pathname = url.pathname;
+        isNamedByRule = result.isNamed;
       }
     }
 
@@ -917,6 +920,7 @@ const dispatcher = {
       routing,
       pathname,
       isRewritten: originalUrlHeader !== undefined,
+      isNamedByRule,
       timeoutMs,
       budget,
       read: (asset, path, deploymentId, budgetMs) =>

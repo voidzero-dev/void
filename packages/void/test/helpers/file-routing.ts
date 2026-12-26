@@ -15,7 +15,7 @@ const LONG_HEADER = 'long '.repeat(450).trim();
 /** One app with a file beside everything that could answer in its place. */
 const sources: Record<string, string> = {
   'middleware/01.guard.ts': `import { defineMiddleware } from 'void';
-export const paths = ['/account/**', '/@me/**'];
+export const paths = ['/account/**', '/@me/**', '/plans', '/manual/'];
 export default defineMiddleware(async (c, next) => {
   if (!c.req.header('X-Signed-In')) return c.text('sign in', 401);
   await next();
@@ -40,6 +40,9 @@ export const GET = defineHandler((c) => c.text('route ' + c.req.param('name')));
   'public/account/welcome.txt': 'file welcome',
   'public/@me/notes.txt': 'file notes',
   'public/ruled.txt': 'file ruled',
+  'public/plans.html': 'file plans',
+  'public/manual/index.html': 'file manual',
+  'public/fresh.txt': 'file fresh',
   'public/long.txt': 'file long',
   'public/moved.txt': 'file moved',
   'public/old.htm': 'file htm',
@@ -156,6 +159,13 @@ const cases: Array<FileRoutingCase> = [
   { path: '/help', status: 307, location: '/help/', rule: 'moved' },
   // A rewrite that names an HTML file keeps the visitor's URL.
   { path: '/legal', status: 200, body: 'file terms' },
+  // The visitor picked this name, so middleware at the file's own URL decides.
+  { path: '/old/plans.html', status: 307, location: '/plans' },
+  { path: '/old/manual/index.html', status: 307, location: '/manual/' },
+  { path: '/plans', status: 401 },
+  { path: '/manual/', status: 401 },
+  { path: '/spaced', status: 200, body: 'file space' },
+  { path: '/uncached', status: 200, body: 'file fresh', cache: 'no-store' },
 ];
 
 /** Files at the URLs of routes and pages that check who asks, each in another way. */
@@ -298,6 +308,8 @@ export default defineConfig({ plugins: [voidPlugin(), voidReact(), emit, makeUp]
   'public/account/b.html': 'file html',
   'public/assets/pub.txt': 'file assets',
   'public/direct/docs/index.html': 'folder direct',
+  'public/direct/ü.txt': 'file odd',
+  'public/direct/a b.txt': 'file odd',
   'public/account/docs/index.html': 'folder account',
   'public/hidden/b.html': 'file hidden page',
   'public/helper/a.txt': 'file helper',
@@ -330,6 +342,11 @@ const checkedFiles: Array<FileRoutingCase> = [
   ]),
   { path: '/direct/a.txt', init: { method: 'HEAD' }, status: 401 },
   { path: '/direct/%61.txt', status: 401 },
+  // The rule spells the name another way than a URL does.
+  ...['/accent', '/space'].flatMap((path) => [
+    { path, status: 401 },
+    { path, init: signedIn, status: 200, body: 'file odd' },
+  ]),
   // No route matches a doubled slash, so the page for every other path answers, file or not.
   ...['/direct//a.txt', '/direct//none.txt', '/account//a.txt'].map((path) => ({
     path,
@@ -484,8 +501,14 @@ export const mixed: FileRoutingTable = {
         '/terms': ['X-Rule: page'],
         '/long.txt': [`X-Rule: ${LONG_HEADER}`],
         '/help': ['X-Rule: moved'],
+        '/fresh.txt': ['Cache-Control: no-store'],
       },
-      rewrites: { '/legal': '/terms.html' },
+      rewrites: {
+        '/legal': '/terms.html',
+        '/old/*': '/:splat',
+        '/spaced': '/a b.txt',
+        '/uncached': '/fresh.txt',
+      },
       redirects: { '/moved.txt': '/robots.txt' },
     },
   },
@@ -493,7 +516,10 @@ export const mixed: FileRoutingTable = {
 };
 /** Files at the URLs of routes and pages that check who asks. */
 export const checked: FileRoutingTable = {
-  app: { files: checks, routing: {} },
+  app: {
+    files: checks,
+    routing: { rewrites: { '/accent': '/direct/ü.txt', '/space': '/direct/a b.txt' } },
+  },
   cases: checkedFiles,
 };
 export const trailingSlash: FileRoutingTable = {
@@ -668,7 +694,7 @@ export type FileRoutingServer = {
   origin: string;
   ask: (
     path: string,
-    init: { method?: string; headers: Record<string, string>; redirect: 'manual' },
+    init: { method?: string; headers: Record<string, string>; redirect: 'manual'; body?: string },
   ) => Promise<Response>;
 };
 

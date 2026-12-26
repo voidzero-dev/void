@@ -70,6 +70,11 @@ export type DeployedFileRequest = Readonly<{
   /** After redirects and rewrites. */
   pathname: string;
   isRewritten: boolean;
+  /**
+   * Whether a rule spells out the path. A path that a visitor picked in part keeps the redirect to the
+   * file's own URL, so that middleware there decides.
+   */
+  isNamedByRule: boolean;
   timeoutMs: number;
   /** What the reads for this request's file share. */
   budget: StaticAssetBudget;
@@ -153,14 +158,14 @@ async function findFile(
   options: DeployedFileRequest,
   deploymentId: string,
 ): Promise<{ index: DeploymentAssetIndex; match: DeployedFileMatch | null } | null> {
-  const { isRewritten, pathname, routing } = options;
+  const { isNamedByRule, pathname, routing } = options;
   const htmlHandling = routing.assetConfig?.html_handling;
   try {
     const index = await openRoutedIndex(options, deploymentId);
     return (
       index && {
         index,
-        match: await (isRewritten
+        match: await (isNamedByRule
           ? findNamedFile(index, pathname, htmlHandling)
           : index.find(pathname, htmlHandling)),
       }
@@ -255,7 +260,9 @@ async function answerMissing(
     const rule = applyRoutingRules(pathname, routing.fallbackRules, new URL(request.url).hostname);
     const match =
       rule?.type === 'rewrite' && readsFile(request)
-        ? await findNamedFile(index, rule.destination, htmlHandling)
+        ? await (rule.isNamed
+            ? findNamedFile(index, rule.destination, htmlHandling)
+            : index.find(rule.destination, htmlHandling))
         : null;
     if (match) {
       return sendMatch({ ...options, isRewritten: true }, match, deploymentId);
@@ -409,7 +416,7 @@ function fileHeaders(options: DeployedFileRequest, file: DeployedFile): Headers 
     : headersFromRules(options, file);
   if (file.from === 'pending') {
     replaceCachePolicy(headers, PENDING_CACHE_CONTROL);
-  } else if (options.isRewritten) {
+  } else if (options.isRewritten && headers.get('Cache-Control') === FINGERPRINTED_CACHE_CONTROL) {
     // Only the file's own name has the fingerprint, not the URL it was rewritten from.
     replaceCachePolicy(headers, PUBLIC_FILE_CACHE_CONTROL);
   }

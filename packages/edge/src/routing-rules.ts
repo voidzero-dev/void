@@ -5,7 +5,12 @@ export type { RedirectRule } from '@void/deploy-core';
 
 export type RoutingRuleResult =
   | { type: 'redirect'; destination: string; status: number }
-  | { type: 'rewrite'; destination: string };
+  | {
+      type: 'rewrite';
+      destination: string;
+      /** Whether the rule spells out the destination, so that no part is from the visitor's URL. */
+      isNamed: boolean;
+    };
 
 /**
  * Check routing rules (redirects + rewrites) against a request pathname.
@@ -57,7 +62,7 @@ export function applyRoutingRules(
     const destination = substituteParams(rule.destination, params);
 
     if (rule.status === 200) {
-      return { type: 'rewrite', destination };
+      return { type: 'rewrite', destination, isNamed: destination === rule.destination };
     }
 
     return { type: 'redirect', destination, status: rule.status };
