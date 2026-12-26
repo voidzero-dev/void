@@ -754,7 +754,7 @@ describe('refusals before anything changes', () => {
       status: 409,
       error: 'certificate_missing',
       message:
-        'No certificate covers *.previews.example.app. A platform administrator can order one: https://void.cloud/guide/platform/installation/domains#project-subdomains. Nothing was changed.',
+        'No certificate covers *.previews.example.app. A platform administrator can order one: https://void.cloud/guide/platform/installation/domains#project-subdomains.',
     });
   });
 
