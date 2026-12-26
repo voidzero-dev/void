@@ -32,7 +32,9 @@ export default defineRoom({
     if (ctx.params.computer === 'broken' || failsAt(ctx, 'onConnect')) {
       throw new Error('onConnect failed');
     }
-    await released();
+    if (ctx.params.computer !== 'elsewhere') {
+      await released();
+    }
   },
   async onMessage(ctx, message) {
     note('onMessage', ctx, { computer: ctx.params.computer, message });
@@ -49,6 +51,10 @@ export default defineRoom({
         transaction(run: (txn: { deleteAlarm(): Promise<void> }) => Promise<void>): Promise<void>;
       };
       await storage.transaction((txn) => txn.deleteAlarm());
+    }
+    if (message === 'close me') {
+      ctx.connection.close(4001, 'done');
+      return;
     }
     if (message === 'close the other') {
       const others = [...ctx.room.getConnections()].filter(({ id }) => id !== ctx.connection.id);
@@ -77,6 +83,9 @@ export default defineRoom({
   },
   async onClose(ctx, event) {
     note('onClose', ctx, { code: event?.code });
+    if (ctx.params.computer === 'held-on-close') {
+      await released();
+    }
     if (ctx.params.computer === 'slow-to-close') {
       await new Promise((resolve) => {
         setTimeout(resolve, 700);

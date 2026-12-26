@@ -17,6 +17,7 @@ function createCounter() {
   const rows = { read: 0, written: 0 };
   const storage = {
     setAlarm: async () => {},
+    deleteAlarm: async () => {},
     deleteAll: async () => {},
     transaction: async () => {},
     async get(key: string) {

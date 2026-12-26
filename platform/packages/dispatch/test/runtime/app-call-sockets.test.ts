@@ -93,15 +93,23 @@ await writeFile('artifact.json', JSON.stringify(artifact));
 `;
 
 /** `allowApps` replaces the line that declares it in the app's WebSocket files. */
-async function buildApp(slug: Slug, name: string = slug, allowApps?: string) {
+async function buildApp(slug: Slug, name: string = slug, allowApps?: string | null) {
   const root = join(workDir, name);
   await cp(join(fixtures, 'app-call-sockets', slug), root, { recursive: true });
   if (allowApps !== undefined) {
     for (const file of ['computers/[computer].ws.ts', 'sensors/[sensor].ws.ts']) {
       const path = join(root, 'routes', file);
+      if (allowApps === null) {
+        await rm(path);
+        continue;
+      }
       const source = await readFile(path, 'utf8');
       await writeFile(path, source.replace(/^export const allowApps.*$/m, allowApps));
     }
+  }
+  if (allowApps === null) {
+    // An earlier build recorded the classes here.
+    await cp(join(workDir, 'versions/door/void.lock.json'), join(root, 'void.lock.json'));
   }
   await mkdir(join(root, 'node_modules'));
   await symlink(voidPackage, join(root, 'node_modules/void'), 'junction');
@@ -529,13 +537,27 @@ const MINUTE = 60_000;
  * A computer on a real connection, for the close frame it gets. The local runtime sends the frame
  * and leaves the TCP connection open, which other clients wait for before they report a close.
  */
-async function connectOverTcp(computer: string) {
-  const { hostname, port } = await platform.ready;
+async function connectOverTcp(
+  computer: string,
+  { answersClose = true, on = platform, path = '/connect', host = 'front-door', headers = {} } = {},
+) {
+  const { hostname, port } = await on.ready;
   const closed: { code?: number; reason?: string } = {};
   const tcp = connectTcp(Number(port), hostname);
   opened.push(() => tcp.destroy());
+  const sent = {
+    Host: `${host}.void.app`,
+    'X-Computer-Key': `key-of-${computer}`,
+    Upgrade: 'websocket',
+    Connection: 'Upgrade',
+    'Sec-WebSocket-Version': '13',
+    'Sec-WebSocket-Key': 'dGhlIHNhbXBsZSBub25jZQ==',
+    ...headers,
+  };
   tcp.write(
-    `GET /connect HTTP/1.1\r\nHost: front-door.void.app\r\nX-Computer-Key: key-of-${computer}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n`,
+    `GET ${path} HTTP/1.1\r\n${Object.entries(sent)
+      .map(([name, value]) => `${name}: ${value}\r\n`)
+      .join('')}\r\n`,
   );
   const status = await new Promise<string>((resolve, reject) => {
     tcp.once('data', (head: Buffer) => resolve(head.toString('latin1').slice(9, 12)));
@@ -548,12 +570,22 @@ async function connectOverTcp(computer: string) {
         code: payload.readUInt16BE(0),
         reason: payload.subarray(2).toString(),
       });
-      // Completes the handshake, with an all-zero mask.
-      const header = Uint8Array.of(0x88, 0x80 | payload.length, 0, 0, 0, 0);
-      tcp.end(Uint8Array.of(...header, ...payload));
+      if (answersClose) {
+        // Completes the handshake, with an all-zero mask.
+        const header = Uint8Array.of(0x88, 0x80 | payload.length, 0, 0, 0, 0);
+        tcp.end(Uint8Array.of(...header, ...payload));
+      }
     }
   });
-  return { status, closed };
+  /** Sends one text message, with a 64-bit length and an all-zero mask. */
+  const send = (text: Uint8Array) => {
+    const header = new DataView(new ArrayBuffer(14));
+    header.setUint16(0, 0x81_ff);
+    header.setBigUint64(2, BigInt(text.length));
+    tcp.write(new Uint8Array(header.buffer));
+    tcp.write(text);
+  };
+  return { status, closed, send };
 }
 
 describe('a room for people', () => {
@@ -766,6 +798,108 @@ describe('connections that open at the same time in one room', () => {
   });
 });
 
+describe('a connection that ends', () => {
+  const control = async (query: string) => {
+    const workshop = await platform.getWorker('workshop');
+    await workshop.fetch(`https://workshop.void.app/room-control?${query}`);
+  };
+  /** Its place is free and nothing is left that would wake the room. */
+  const leavesNothing = async (computer: string) => {
+    await expect.poll(placesTaken).toBe(0);
+    await expect.poll(async () => await room(computer)).toMatchObject({ open: 0, alarm: null });
+  };
+
+  it('frees its place before onClose, which can take its time', async () => {
+    await places('&taken=999');
+    const { socket } = await connect('held-on-close');
+    expect((await connect('elsewhere')).response.status).toBe(429);
+    await control('hold=on');
+    try {
+      socket!.close(1000);
+      await expect.poll(placesTaken).toBe(999);
+      expect((await connect('elsewhere')).response.status).toBe(101);
+    } finally {
+      await control('hold=off');
+      await places('&taken=0');
+    }
+  });
+
+  it('frees both places when two end at once', async () => {
+    await control('hold=on');
+    try {
+      const two = [connect('held-on-close'), connect('held-on-close')];
+      await control('hold=off');
+      const sockets = (await Promise.all(two)).map(({ socket }) => socket!);
+      expect(await placesTaken()).toBe(2);
+      await control('hold=on');
+      for (const socket of sockets) {
+        socket.close(1000);
+      }
+      await leavesNothing('held-on-close');
+    } finally {
+      await control('hold=off');
+    }
+  });
+
+  it('leaves nothing when onClose throws', async () => {
+    const { socket } = await connect('throws-on-close');
+    socket!.close(1000);
+    await leavesNothing('throws-on-close');
+  });
+
+  it('leaves nothing when onConnect throws', async () => {
+    expect((await tryPath('/computers/broken')).response.status).toBe(500);
+    await leavesNothing('broken');
+  });
+
+  it('leaves nothing when its message is over 32 MiB', async () => {
+    const { send } = await connectOverTcp('too-big');
+    await expect.poll(placesTaken).toBe(1);
+    send(new Uint8Array(33 * 1024 * 1024).fill(120));
+    await leavesNothing('too-big');
+  });
+
+  it.each([
+    ['the app closes it', '"close me"', 4001],
+    ['its message is not JSON', 'nonsense', 1007],
+  ])('leaves nothing when %s and the client never answers', async (_when, message, code) => {
+    const { send, closed } = await connectOverTcp('silent', { answersClose: false });
+    send(new TextEncoder().encode(message));
+    await expect.poll(() => closed.code).toBe(code);
+    await leavesNothing('silent');
+  });
+
+  it('leaves nothing when its time is up and the client never answers', async () => {
+    const { closed } = await connectOverTcp('silent', { answersClose: false });
+    await room('silent', { change: JSON.stringify({ closeAt: Date.now() - 1 }), alarm: '' });
+    await expect.poll(() => closed.code).toBe(1012);
+    await leavesNothing('silent');
+  });
+
+  it('leaves nothing when the room wakes and its app is no longer allowed', async () => {
+    const { closed } = await connectOverTcp('silent', { answersClose: false });
+    await room('silent', { change: JSON.stringify({ name: 'retired' }) });
+    await hibernate('silent');
+    await room('silent');
+    await expect.poll(() => closed.code).toBe(1008);
+    expect((await room('silent')).alarm).toBeNull();
+  });
+
+  it('leaves the timer of the one that stays', async () => {
+    const first = await connect('pair');
+    const second = await connect('pair');
+    const { closeAt } = await room('pair');
+    first.socket!.close(1000);
+    await expect.poll(placesTaken).toBe(1);
+    const left = await room('pair');
+    expect(left.closeAt).toHaveLength(1);
+    expect(closeAt).toContain(left.closeAt[0]);
+    await expect.poll(async () => (await room('pair')).alarm).toBe(left.closeAt[0]);
+    second.socket!.close(1000);
+    await leavesNothing('pair');
+  });
+});
+
 /**
  * One room under several builds of workshop, as when a deploy or a rollback replaces its code. The
  * Worker below runs the real builds and picks the one that is live.
@@ -775,6 +909,8 @@ describe('when a deploy changes who a WebSocket file takes', () => {
     people: '',
     door: "export const allowApps = ['front-door'];",
     other: "export const allowApps = ['other'];",
+    // The files are gone. Built last, as it takes the classes from `door`'s build.
+    gone: null,
   };
   type Build = keyof typeof BUILDS;
   const ROOMS = { ComputersComputerWs: 'computers/7', SensorsSensorWs: 'sensors/7' };
@@ -782,11 +918,20 @@ describe('when a deploy changes who a WebSocket file takes', () => {
 
   beforeAll(async () => {
     const names = Object.keys(BUILDS) as Array<Build>;
+    const buildVersion = (name: Build) => buildApp('workshop', `versions/${name}`, BUILDS[name]);
     const built = await Promise.all(
-      names.map((name) => buildApp('workshop', `versions/${name}`, BUILDS[name])),
+      names.filter((name) => name !== 'gone').map((name) => buildVersion(name)),
     );
+    built.push(await buildVersion('gone'));
     const contents = `import { DurableObject } from 'cloudflare:workers';
-${names.map((name, index) => `import * as ${name} from './${name}/${built[index].manifest.workerMain ?? 'index.js'}';`).join('\n')}
+${names
+  .map(
+    (name, index) =>
+      `import * as ${name} from './${name}/${built[index].manifest.workerMain ?? 'index.js'}';`,
+  )
+  // Every build registers its rooms for getRoom(), and `gone`, which has none, must not be last.
+  .reverse()
+  .join('\n')}
 const builds = { ${names.join(', ')} };
 const live = { worker: 'people', room: 'people' };
 // Rooms from before WebSocket calls: they take an app's connection for a visitor's.
@@ -952,6 +1097,41 @@ export default {
       expect((await join7(className, caller)).response.status).toBe(403);
     });
   });
+
+  it.each([
+    ['the file is removed', 'gone', 1012],
+    ['allowApps is removed', 'people', 1008],
+  ] as const)(
+    'closes a quiet connection on time and leaves nothing when %s',
+    async (_when, after, code) => {
+      await deploy('door', 'ComputersComputerWs');
+      const inspect = async (change = '') =>
+        await (
+          await get(`/room-control?computer=7${change}`)
+        ).json<{ open: number; alarm: number | null }>();
+      const quiet = await connectOverTcp('7', {
+        on: app,
+        host: 'workshop',
+        path: '/computers/7',
+        headers: {
+          [VoidHeader.CallerTarget.name]: projectId('workshop'),
+          [VoidHeader.CallerApp.name]: 'front-door',
+          [VoidHeader.CallerDepth.name]: '1',
+        },
+      });
+      expect(quiet.status).toBe('101');
+      // The next connection sets the timer again, for the one that has 1.5 seconds left.
+      const soon = encodeURIComponent(JSON.stringify({ closeAt: Date.now() + 1500 }));
+      await inspect(`&change=${soon}`);
+      const next = await join7('ComputersComputerWs', 'front-door');
+      next.socket!.close(1000);
+      await deploy(after, 'ComputersComputerWs');
+      // Only the timer wakes the room.
+      await expect.poll(() => quiet.closed.code, { timeout: 5000 }).toBe(code);
+      await deploy('door', 'ComputersComputerWs');
+      expect(await inspect()).toMatchObject({ open: 0, alarm: null });
+    },
+  );
 
   it('sends a person no broadcast from a room that just woke as app-only, and counts them out', async () => {
     await deploy('people', 'ComputersComputerWs');

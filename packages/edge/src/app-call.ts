@@ -44,6 +44,9 @@ export function appCallErrorResponse(code: AppCallErrorCode): Response {
   );
 }
 
+/** Marks a room's connections from other apps, so what replaces its class can find them too. */
+export const APP_SOCKET_TAG = 'void:app';
+
 /** Whether `request` opens a WebSocket. As an app call it needs `allowApps` on a WebSocket route. */
 export function isWebSocketUpgrade(request: Pick<Request, 'headers'>): boolean {
   return request.headers.get('upgrade')?.toLowerCase() === 'websocket';

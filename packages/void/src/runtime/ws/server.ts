@@ -1,5 +1,10 @@
 import { VoidHeader } from '@void/edge';
-import { isWebSocketUpgrade, readAppCallHeaders, setAppCallHeaders } from '@void/edge/app-call';
+import {
+  APP_SOCKET_TAG,
+  isWebSocketUpgrade,
+  readAppCallHeaders,
+  setAppCallHeaders,
+} from '@void/edge/app-call';
 import type { DeliveredAppCall } from '@void/edge/app-call';
 import { DurableObject as CloudflareDurableObject } from 'cloudflare:workers';
 import type { StandardSchemaV1 } from '../../standard-schema.ts';
@@ -106,8 +111,6 @@ type StoredConnection = {
 type CallingApp = { name: string; project: string; depth: number };
 type ConnectedApp = CallingApp & { closeAt: number };
 
-/** Marks the connections other apps opened, so a room without any does no work for them. */
-const APP_SOCKET_TAG = 'void:app';
 /**
  * A connection from another app closes 45 to 60 minutes after it opened, so its caller is checked
  * again. A suspended or deleted caller keeps one no longer. They don't all close at once.
@@ -350,9 +353,12 @@ function setStoredConnection(webSocket: WebSocket, data: StoredConnection): void
   ).serializeAttachment?.(data);
 }
 
+type CloseWebSocket = (webSocket: WebSocket, code?: number, reason?: string) => void;
+
 function createConnection<ServerEvent>(
   webSocket: WebSocket,
   serverSchema: StandardSchemaV1,
+  closeWebSocket: CloseWebSocket,
 ): WebSocketConnection<ServerEvent> {
   return {
     get id() {
@@ -365,7 +371,7 @@ function createConnection<ServerEvent>(
       webSocket.send(await serializeServerEvent(serverSchema, event));
     },
     close(code, reason) {
-      webSocket.close(code, reason);
+      closeWebSocket(webSocket, code, reason);
     },
     setState(data) {
       const stored = getStoredConnection(webSocket);
@@ -378,8 +384,11 @@ function createRoomController<ServerEvent>(
   route: WebSocketRouteMeta,
   state: DurableObjectState,
   serverSchema: StandardSchemaV1,
+  closeWebSocket: CloseWebSocket,
 ): RoomController<ServerEvent> {
   const connectedSockets = () => state.getWebSockets().filter((socket) => !hasLeft(route, socket));
+  const connectionOf = (socket: WebSocket) =>
+    createConnection<ServerEvent>(socket, serverSchema, closeWebSocket);
   return {
     async broadcast(event, excludeIds = []) {
       const payload = await serializeServerEvent(serverSchema, event);
@@ -393,13 +402,11 @@ function createRoomController<ServerEvent>(
       }
     },
     getConnections() {
-      return connectedSockets().map((socket) =>
-        createConnection<ServerEvent>(socket, serverSchema),
-      );
+      return connectedSockets().map(connectionOf);
     },
     getConnection(id) {
       const socket = connectedSockets().find((item) => getStoredConnection(item).id === id);
-      return socket ? createConnection<ServerEvent>(socket, serverSchema) : undefined;
+      return socket ? connectionOf(socket) : undefined;
     },
   };
 }
@@ -412,6 +419,7 @@ function createHookContext(
   request: Request,
   webSocket: WebSocket,
   stored: StoredConnection,
+  closeWebSocket: CloseWebSocket,
 ): RoomContext | SocketContext {
   const serverSchema = definition.messages.server;
   const base = {
@@ -422,9 +430,13 @@ function createHookContext(
     env: env as CloudEnv['Bindings'],
     storage: state.storage,
   };
-  const connection = createConnection<unknown>(webSocket, serverSchema);
+  const connection = createConnection<unknown>(webSocket, serverSchema, closeWebSocket);
   return definition.__kind === 'room'
-    ? { ...base, room: createRoomController<unknown>(route, state, serverSchema), connection }
+    ? {
+        ...base,
+        room: createRoomController<unknown>(route, state, serverSchema, closeWebSocket),
+        connection,
+      }
     : { ...base, socket: connection };
 }
 
@@ -457,14 +469,20 @@ export function createWebSocketDurableObject(
     readonly #opening = new Set<StoredConnection>();
     /** Numbers what this room tells the counter, across restarts too. */
     #countedAt = 0;
-    #setAlarm: DurableObjectStorage['setAlarm'] | undefined;
+    /** The room's own alarm, which its app can't reach. */
+    #alarm: Pick<DurableObjectStorage, 'setAlarm' | 'deleteAlarm'>;
     declare alarm?: () => Promise<void>;
+    declare webSocketError?: (webSocket: WebSocket) => void;
 
     static {
       if (route.apps) {
         // No other room gets one, so the runtime keeps refusing the alarms their apps set.
         this.prototype.alarm = function () {
           return this.#closeAppSocketsOnTime();
+        };
+        // The only event for a connection whose message was too large.
+        this.prototype.webSocketError = function (webSocket) {
+          this.#free(getStoredConnection(webSocket).app);
         };
       }
     }
@@ -479,45 +497,75 @@ export function createWebSocketDurableObject(
       state.setWebSocketAutoResponse(
         new WebSocketRequestResponsePair(HEARTBEAT_PING, HEARTBEAT_PONG),
       );
-      if (route.apps) {
-        this.#keepAlarm(state.storage);
-      }
+      this.#alarm = route.apps ? this.#keepAlarm(state.storage) : state.storage;
       // Before the event that woke the room reaches the app: a deploy may have changed `allowApps`.
-      this.#closeEndedAppSockets();
+      if (this.#closeEndedAppSockets().ended) {
+        state.waitUntil(this.#closeAppSocketsOnTime());
+      }
+    }
+
+    /** Closes a connection. The client may answer late or never, so its place is free from here. */
+    readonly #close: CloseWebSocket = (webSocket, code, reason) => {
+      webSocket.close(code, reason);
+      this.#free(getStoredConnection(webSocket).app);
+    };
+
+    /** A connection from `app` ended: gives its place back, and the timer goes to the next one. */
+    #free(app: ConnectedApp | undefined): void {
+      if (app) {
+        this.state.waitUntil(this.#countAppSockets(app.project).catch(() => {}));
+        this.state.waitUntil(this.#closeAppSocketsOnTime());
+      }
     }
 
     /**
-     * Closes the connections this code wouldn't take, or whose time is up. Returns when the next
-     * one's is. With `allowApps`, that includes people from before the file had it.
+     * Closes the connections this code wouldn't take, or whose time is up, and frees their places.
+     * Returns when the next one's is. With `allowApps`, that includes people from before the file
+     * had it.
      */
-    #closeEndedAppSockets(): number {
+    #closeEndedAppSockets() {
       let next = Number.POSITIVE_INFINITY;
+      let ended = false;
+      const projects = new Set<string>();
       for (const socket of this.state.getWebSockets(route.apps ? undefined : APP_SOCKET_TAG)) {
         const { app } = getStoredConnection(socket);
         if (socket.readyState !== 1) {
           continue;
         }
-        if (!admits(route, app)) {
-          socket.close(1008, 'not allowed');
-        } else if (app && app.closeAt > Date.now()) {
+        if (app && admits(route, app) && app.closeAt > Date.now()) {
           next = Math.min(next, app.closeAt);
-        } else {
+          continue;
+        }
+        ended = true;
+        if (admits(route, app)) {
           socket.close(1012, 'reconnect');
+        } else {
+          socket.close(1008, 'not allowed');
+        }
+        if (app) {
+          projects.add(app.project);
         }
       }
-      return next;
+      for (const project of projects) {
+        this.state.waitUntil(this.#countAppSockets(project).catch(() => {}));
+      }
+      return { next, ended };
     }
 
     async #closeAppSocketsOnTime(): Promise<void> {
-      const next = this.#closeEndedAppSockets();
-      if (Number.isFinite(next)) {
-        await this.#setAlarm?.(next);
-      }
+      const { next } = this.#closeEndedAppSockets();
+      // Without one, nothing is left to wake the room for.
+      await (Number.isFinite(next) ? this.#alarm.setAlarm(next) : this.#alarm.deleteAlarm());
     }
 
     /** The app can't replace or drop the alarm that closes connections on time. */
-    #keepAlarm(storage: DurableObjectStorage): void {
-      this.#setAlarm = storage.setAlarm.bind(storage);
+    #keepAlarm(
+      storage: DurableObjectStorage,
+    ): Pick<DurableObjectStorage, 'setAlarm' | 'deleteAlarm'> {
+      const alarm = {
+        setAlarm: storage.setAlarm.bind(storage),
+        deleteAlarm: storage.deleteAlarm.bind(storage),
+      };
       const thenKeep =
         <Args extends Array<unknown>, Value>(change: (...args: Args) => Promise<Value>) =>
         (...args: Args) =>
@@ -529,6 +577,7 @@ export function createWebSocketDurableObject(
         deleteAll: thenKeep(storage.deleteAll.bind(storage)),
         transaction: thenKeep(storage.transaction.bind(storage)),
       });
+      return alarm;
     }
 
     /**
@@ -601,7 +650,12 @@ export function createWebSocketDurableObject(
             params: request.params,
             env: this.env as CloudEnv['Bindings'],
             storage: this.state.storage,
-            room: createRoomController<unknown>(route, this.state, definition.messages.server),
+            room: createRoomController<unknown>(
+              route,
+              this.state,
+              definition.messages.server,
+              this.#close,
+            ),
           };
           const handler = action as (
             context: RoomActionContext,
@@ -618,7 +672,16 @@ export function createWebSocketDurableObject(
       webSocket: WebSocket,
       stored: StoredConnection,
     ): RoomContext | SocketContext {
-      return createHookContext(definition, route, this.state, this.env, request, webSocket, stored);
+      return createHookContext(
+        definition,
+        route,
+        this.state,
+        this.env,
+        request,
+        webSocket,
+        stored,
+        this.#close,
+      );
     }
 
     async #handleFetch(request: Request): Promise<Response> {
@@ -743,6 +806,7 @@ export function createWebSocketDurableObject(
         this.#opening.delete(stored);
         if (!opened) {
           await this.#countAppSockets(project).catch(() => {});
+          await this.#closeAppSocketsOnTime();
         }
       }
     }
@@ -771,7 +835,7 @@ export function createWebSocketDurableObject(
         try {
           parsed = JSON.parse(message);
         } catch {
-          webSocket.close(1007, 'Invalid JSON');
+          this.#close(webSocket, 1007, 'Invalid JSON');
           return;
         }
       } else {
@@ -780,7 +844,7 @@ export function createWebSocketDurableObject(
 
       const result = await definition.messages.client['~standard'].validate(parsed);
       if (result.issues) {
-        webSocket.close(1007, 'Invalid message');
+        this.#close(webSocket, 1007, 'Invalid message');
         return;
       }
 
@@ -812,30 +876,40 @@ export function createWebSocketDurableObject(
     ): Promise<void> {
       completeWebSocketClose(webSocket, code, reason);
       const stored = getStoredConnection(webSocket);
+      // Before the hook, which may take long or throw.
+      this.#free(stored.app);
       const request = new Request(`https://void.local${route.pattern}`);
       const ctx = this.#context(request, webSocket, stored);
-      try {
-        await withConnectionAuth(stored, () =>
-          definition.onClose?.(ctx as never, { code, reason, wasClean }),
-        );
-      } finally {
-        if (stored.app) {
-          await this.#countAppSockets(stored.app.project).catch(() => {});
-        }
-      }
+      await withConnectionAuth(stored, () =>
+        definition.onClose?.(ctx as never, { code, reason, wasClean }),
+      );
     }
   }
 
   return VoidWebSocketDurableObject;
 }
 
-/** Keep a removed Durable Object class deployable without deleting its storage. */
+/**
+ * Keep a removed Durable Object class deployable without deleting its storage. A platform has its
+ * own (`provisioning/durable-objects.ts` in its API), which must treat connections the same way.
+ */
 export function createTombstoneDurableObject(className: string): WebSocketDurableObjectClass {
   return class VoidTombstoneDurableObject implements WebSocketDurableObjectInstance {
     constructor(
       public readonly state: DurableObjectState,
       public readonly env: Record<string, unknown>,
-    ) {}
+    ) {
+      const sockets = state.getWebSockets(APP_SOCKET_TAG);
+      for (const socket of sockets.filter(({ readyState }) => readyState === 1)) {
+        socket.close(1012, 'Durable Object class removed');
+      }
+      if (sockets.length > 0) {
+        state.waitUntil(state.storage.deleteAlarm());
+      }
+    }
+
+    /** The timer of those connections wakes this class, and closing them above is all there is to do. */
+    async alarm(): Promise<void> {}
 
     async fetch(): Promise<Response> {
       return new Response(`${className} has been removed.`, { status: 410 });
