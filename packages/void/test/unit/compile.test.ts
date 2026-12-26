@@ -891,7 +891,7 @@ describe('default-target dev parity', () => {
     }
   });
 
-  it("serves the app's files when a dynamic route matches them and calls c.notFound()", async () => {
+  it("keeps a route's c.notFound() at the URL of a file that the list doesn't have", async () => {
     const app = evalCompiledApp(
       compile({ nodeTarget: false, dev: false, managedDispatch: false, headerRules }),
     );
@@ -907,7 +907,8 @@ describe('default-target dev parity', () => {
     const get = (path: string) =>
       app.fetch(new Request('http://localhost' + path), env, {} as ExecutionContext);
 
-    expect(await (await get('/robots.txt')).text()).toBe('robots');
+    // It can be a check that refuses. A listed file is sent before the route.
+    expect((await get('/robots.txt')).status).toBe(404);
     expect((await get('/missing')).status).toBe(404);
   });
 

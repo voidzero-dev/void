@@ -119,12 +119,26 @@ describe('createAppFileList', () => {
       ...options,
       files: [...['/js/a-1.js', '/fonts/c-3.woff2'].map(builtFile), publicFile('/js/stable.js')],
       buildFolder: '/js/',
-      owners: [owner('/js/:name', 'pages/js/[name].tsx'), owner('/:slug', 'pages/[slug].tsx')],
+      owners: [
+        owner('/js/docs/:name', 'pages/js/docs/[name].tsx'),
+        owner('/:slug', 'pages/[slug].tsx'),
+      ],
       omitFingerprinted: true,
     });
-    expect(list.buildFolder).toEqual({ path: '/js/', patterns: ['/js/:name'] });
+    expect(list.buildFolder).toEqual({ path: '/js/', patterns: ['/js/docs/:name'] });
     // A file with a stable name can't be taken for a fingerprinted one that the list leaves out.
     expect(Object.keys(list.files)).toEqual(['/fonts/c-3.woff2', '/js/stable.js']);
+  });
+
+  it('lists a fingerprinted file that a page in its folder matches', () => {
+    const list = createAppFileList({
+      ...options,
+      files: ['/js/a-1.js', '/js/lazy/b-2.js'].map(builtFile),
+      buildFolder: '/js/',
+      owners: [owner('/js/:name', 'pages/js/[name].tsx')],
+      omitFingerprinted: true,
+    });
+    expect(Object.keys(list.files)).toEqual(['/js/a-1.js']);
   });
 
   it('lists a fingerprinted file whose policy a rule removes', async () => {

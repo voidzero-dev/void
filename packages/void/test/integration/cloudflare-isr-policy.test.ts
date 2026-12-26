@@ -26,12 +26,9 @@ async function startIsrApp(files: Record<string, string>) {
   onTestFinished(playground.cleanup);
   const config = renderVoidConfig({
     target: 'cloudflare',
-    routing: { notFound: 'single-page-application' },
     cloudflare: { kv_namespaces: [{ binding: 'ISR_CACHE', id: 'a'.repeat(32) }] },
   });
-  // With these, the assets binding answers every missing file with HTML.
-  const shell = { 'void.config.ts': config, 'public/index.html': '<h1>Shell</h1>' };
-  for (const [file, source] of Object.entries({ ...shell, ...files })) {
+  for (const [file, source] of Object.entries({ 'void.config.ts': config, ...files })) {
     await mkdir(dirname(join(playground.root, file)), { recursive: true });
     await writeFile(join(playground.root, file), source);
   }
@@ -63,6 +60,7 @@ it.each(['assets', 'my files'])(
     const { root, request, expectCached } = await startIsrApp({
       'pages/[...slug].tsx': page,
       'pages/[...slug].server.ts': revalidated,
+      'public/robots.txt': 'User-agent: *',
       'routes/[tenant]/[name].json.ts': route,
       [`routes/${assetsDir}/feed.xml.ts`]: route,
       'vite.config.ts': `import { voidReact } from '@void/react/plugin';
@@ -73,6 +71,12 @@ export default defineConfig({ environments: { client: { build: { assetsDir: '${a
     });
     await expectCached('/guide');
     await expectCached('/v1.2');
+    // The page matches this URL too, but the file answers.
+    for (let i = 0; i < 2; i++) {
+      const robots = await request('/robots.txt');
+      expect(robots.headers.has('X-ISR-Cache')).toBe(false);
+      expect(robots.headers.get('Cache-Control')).toBe('public, max-age=0, must-revalidate');
+    }
     await expectCached(encodeURI(`/${assetsDir}/feed.xml`));
     // Only a route whose own path is in the folder answers there.
     const missing = await request(encodeURI(`/${assetsDir}/catalog.json`));
@@ -81,9 +85,7 @@ export default defineConfig({ environments: { client: { build: { assetsDir: '${a
     const script = encodeURI(`/${assetsDir}/${scripts.find((file) => file.endsWith('.js'))!}`);
     for (let i = 0; i < 2; i++) {
       const response = await request(script);
-      if (assetsDir === 'assets') {
-        expect(response.headers.get('Cache-Control')).toBe('public, max-age=31536000, immutable');
-      }
+      expect(response.headers.get('Cache-Control')).toBe('public, max-age=31536000, immutable');
       expect(response.headers.has('X-ISR-Cache')).toBe(false);
       const again = await request(script, { 'If-None-Match': response.headers.get('ETag')! });
       expect(again.status).toBe(304);
