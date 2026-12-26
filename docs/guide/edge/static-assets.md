@@ -38,7 +38,9 @@ A tab opened before a deploy may request a JavaScript chunk after the new versio
 
 In an app with middleware or routes outside `/api`, but without Pages or SSR, the current deployment must be built with a version of Void that supports this. After a rollback to an older build, such an app doesn't find files from newer deployments.
 
-When a [header rule](./headers) that matches a hashed file sets any other `Cache-Control` than `public, max-age=31536000, immutable`, or removes it, the platform can't find that file in another deployment. A tab that needs it gets `404`. This also happens in apps where the platform [keeps its own policy](./headers#scope) for the current file, and when a later rule sets the default again. With `no-cache` for `/*` and the default for `/assets/*`, for example, no replaced file is found. Match only the files that need another policy, such as `/*.html`.
+When a [header rule](./headers) that matches a hashed file sets any other `Cache-Control` than `public, max-age=31536000, immutable`, or removes it, the platform can't find that file in another deployment. A tab that needs it gets `404`. This also happens in apps where the platform [keeps its own policy](./headers#scope) for the current file, and when a rule further down sets the default again. With `no-cache` for `/*` and the default for `/assets/*`, for example, no replaced file is found. Match only the files that need another policy, such as `/*.html`.
+
+The rules of the deployment that contains the file decide, as they were when you built and deployed it. If you add `Cache-Control: no-store` for `/assets/*` in a new version, files that only an earlier version has still answer `200` at their old URLs. The new rule applies to the files you deploy with it.
 
 The same happens in an app with Pages, SSR, middleware or routes outside `/api` when you build it with `vp build` and deploy with `void deploy --skip-build`, because that build doesn't mark missing files for the platform.
 
