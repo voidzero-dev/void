@@ -1,5 +1,5 @@
 import { writeFileSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -14,6 +14,7 @@ import * as authConfig from '../../src/auth/config.ts';
 import { prepareProject } from '../../src/codegen/prepare.ts';
 import { ensureProjectTsconfig } from '../../src/codegen/project-tsconfig.ts';
 import { readConfig } from '../../src/config.ts';
+import { scanDurableObjectModules } from '../../src/durable/scan.ts';
 import { routingPlugin } from '../../src/plugin-routing.ts';
 import { readProjectPaths } from '../../src/project-paths.ts';
 import { getHookHandler } from '../helpers/vite-hooks.ts';
@@ -600,6 +601,98 @@ describe('routingPlugin', () => {
       expect(restart).toHaveBeenCalledTimes(1);
     },
   );
+
+  const durableState = (initial: number) =>
+    `import { defineDurableState } from 'void/durable';\nexport default defineDurableState({ initialState: ${initial}, methods: {} });\n`;
+
+  const startDev = async (root: string) => {
+    const plugin = createRoutingPlugin(root, {
+      isAuthEnabled: () => false,
+      durableObjects: scanDurableObjectModules(root),
+    });
+    resolveConfig(plugin, 'serve');
+    await runBuildStart(plugin);
+    return startDevServer(plugin);
+  };
+
+  it.each([
+    { file: 'durable-objects/cart.ts', source: durableState },
+    {
+      file: 'routes/chat.ws.ts',
+      source: (value: number) =>
+        `import { defineWebSocket } from 'void/ws';\nexport default defineWebSocket({ value: ${value} });\n`,
+    },
+  ])('restarts dev when $file adds a class to the Worker', async ({ file, source }) => {
+    const root = await createTempRoot();
+    const path = join(root, file);
+    await mkdir(dirname(path), { recursive: true });
+
+    const before = await startDev(root);
+    await writeFile(path, source(0));
+    await before.emit('add', path);
+    expect(before.restart).toHaveBeenCalledTimes(1);
+
+    const after = await startDev(root);
+    await writeFile(path, source(1));
+    await after.emit('change', path);
+    expect(after.restart).not.toHaveBeenCalled();
+  });
+
+  it('restarts dev for new durable-objects files once each has a default export', async () => {
+    const root = await createTempRoot();
+    const path = join(root, 'durable-objects/cart.ts');
+    await mkdir(dirname(path), { recursive: true });
+    const server = await startDev(root);
+
+    await writeFile(path, '');
+    await server.emit('add', path);
+    const ready = join(root, 'durable-objects/room.ts');
+    await writeFile(ready, durableState(0));
+    await server.emit('add', ready);
+    expect(server.restart).not.toHaveBeenCalled();
+
+    await writeFile(path, "export { default } from '../src/cart.ts';\n");
+    await server.emit('change', path);
+    expect(server.restart).toHaveBeenCalledTimes(1);
+  });
+
+  it('tries again to restart dev when a durable-objects file changes after a restart failed', async () => {
+    const root = await createTempRoot();
+    const path = join(root, 'durable-objects/cart.ts');
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, durableState(0));
+    const server = await startDev(root);
+
+    await rm(path);
+    await server.emit('unlink', path);
+    expect(server.restart).toHaveBeenCalledTimes(1);
+
+    await server.emit('change', join(root, 'durable-objects/types.d.ts'));
+    const handler = join(root, 'routes/ping.ts');
+    await writeFile(handler, 'export const GET = () => new Response();\n');
+    await server.emit('add', handler);
+    expect(server.restart).toHaveBeenCalledTimes(1);
+
+    await writeFile(path, durableState(0));
+    await server.emit('add', path);
+    expect(server.restart).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the dev server when a renamed WebSocket route keeps its name', async () => {
+    const root = await createTempRoot();
+    const route = (name: string) =>
+      `import { defineWebSocket } from 'void/ws';\nexport default defineWebSocket({ name: '${name}' });\n`;
+    const path = join(root, 'routes/first.ws.ts');
+    const renamed = join(root, 'routes/zebra.ws.ts');
+    await writeFile(path, route('StableChat'));
+    await writeFile(join(root, 'routes/middle.ws.ts'), route('OtherChat'));
+    const server = await startDev(root);
+
+    await rename(path, renamed);
+    await server.emit('unlink', path);
+    await server.emit('add', renamed);
+    expect(server.restart).not.toHaveBeenCalled();
+  });
 
   it('invalidates page renderer modules before route table reloads for new pages', async () => {
     const root = await createTempRoot();

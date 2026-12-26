@@ -500,7 +500,7 @@ import type { Href, RouteUrl } from 'void/routes';
 
 :::
 
-The dev server keeps route types up to date. After changing `routing.typedRoutes`, restart it or run `void prepare`. For CI and standalone typechecking, follow [Setup](#setup). See the [API reference](../reference/api/types.md#void-routes) for the URL helper and route types.
+The dev server keeps route types up to date. For CI and standalone typechecking, follow [Setup](#setup). See the [API reference](../reference/api/types.md#void-routes) for the URL helper and route types.
 
 ## What Gets Checked
 
