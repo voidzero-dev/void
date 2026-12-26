@@ -64,13 +64,13 @@ export default defineMiddleware(async (c, next) => {
 
 Anyone can make up a name, so answer 404 for the ones you don't know. On a public project the names are public too, so check the visitor here if not everyone may see a page.
 
+On `void dev`, open `http://x7k2.localhost:5173`. It reaches the app without any setup.
+
 ### On a Protected Project
 
 Visitors sign in through Access on each name, and the app gets the same [identity](../platform/administration/zero-trust.md#what-your-app-receives) as on its own address. A visitor who is signed in to one name is sent through Access once for each new one, normally without a prompt.
 
 That trip doesn't work in a frame in every browser. If another app shows the names in a frame, such as a preview next to its editor, use a public project that checks its visitors itself.
-
-On `void dev`, open `http://x7k2.localhost:5173`. It reaches the app without any setup.
 
 ## Before You Show Pages Nobody Reviewed {#unreviewed-pages}
 

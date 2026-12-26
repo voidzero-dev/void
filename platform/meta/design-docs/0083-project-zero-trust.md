@@ -38,8 +38,8 @@ holding its name is Void's own replacement and is adopted:
   names leave one application before they join the other: two never claim one destination, and
   protecting a project makes its names ask for a sign-in before its own host does.
 
-Footprint: 1 + public projects + protected projects with custom domains,
-against the account's Access application limit (500 by default; Cloudflare can
+Footprint: 1 + public projects + protected projects with custom domains or
+`routing.subdomains`, against the account's Access application limit (500 by default; Cloudflare can
 raise it). Void reads up to 20,000 applications in
 pages of 1000. If the inventory is larger, reconciliation stops before making changes.
 
@@ -151,10 +151,13 @@ then publishes `PLATFORM_APPLICATION_KEY`.
 
 A route switch (`switchProjectProtection`) adds the names before the new route, whose audiences
 then include them. A public project's bypass drops them after a switch to a deployment without the
-setting. A protected application keeps them until the switch is committed
-(`releaseProjectSubdomains`), because deleting it earlier would change the audience a failed switch
-restores. Its name is saved before the switch, outside that transaction, like every other create.
-Compensation and recovery do the same for the committed deployment. The setting lives in the
+setting. A protected application keeps them while any deployment the route may serve has the setting:
+the committed one, one in cutover, or a rollback's target. Dropping them during a switch could
+delete the application, and with it the audience a failed switch has to restore. The transaction
+that commits or restores marks the project instead, as removing a custom domain does. It is then
+reconciled at once, and hourly if that fails. The application's name is saved before the switch,
+outside that transaction, like every other create. Compensation and recovery do the same for the
+committed deployment. The setting lives in the
 deployment's manifest: reconciliation reads the deployment in cutover, else the committed one. The
 names may not cover the API, dashboard, proxy or email gateway hostname.
 
