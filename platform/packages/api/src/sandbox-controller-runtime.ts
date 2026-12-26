@@ -340,7 +340,15 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
   }
   protected override async allowSnapshot(id: string): Promise<{ image: string } | null> {
     const result = await bounded(this.env.__VOID_SANDBOX_CONTROL.authorizeSnapshot(id));
-    return result.ok ? { image: result.image } : null;
+    if (result.ok) {
+      return { image: result.image };
+    }
+    // Only a snapshot that's gone may give way to an empty sandbox, which would replace the
+    // saved files. Any other refusal fails the start.
+    if (result.reason === 'snapshot_unavailable') {
+      return null;
+    }
+    throw denied(result.reason);
   }
   protected override async discardSnapshot(id: string): Promise<void> {
     await bounded(this.env.__VOID_SANDBOX_CONTROL.deleteSnapshot(id));

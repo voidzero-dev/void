@@ -525,6 +525,22 @@ describe.each(['native', 'managed'] as const)('%s Sandbox lifecycle', (target) =
     },
   );
 
+  it.runIf(target === 'managed')(
+    'keeps the saved files when the platform refuses them for another reason',
+    async () => {
+      const id = 'refused-files';
+      const snapshot = await saveFiles(id);
+      // As after a rollback to a platform that doesn't understand the question.
+      await step(id, 'fail', 'authorize,platform');
+      expect(await size(id, 'standard-1', idleOptions)).toMatchObject({
+        name: 'SandboxUnavailableError',
+      });
+      expect(await startsOf(id)).toEqual([null]);
+      await size(id, 'standard-1', idleOptions);
+      expect(await startsOf(id)).toEqual([null, snapshot]);
+    },
+  );
+
   it('restores the last saved files when the next snapshot fails as the run ends', async () => {
     const id = 'save-fails';
     const last = await saveFiles(id);
@@ -749,7 +765,15 @@ describe.each(['native', 'managed'] as const)('%s Sandbox lifecycle', (target) =
             'Unknown Sandbox image "pyton". This deployment lists default, browser and python. Add it to sandbox.images in void.config.ts.',
         },
       });
-      for (const image of ['', 'constructor', '__proto__', 'Default']) {
+      for (const image of [
+        '',
+        'constructor',
+        '__proto__',
+        'Default',
+        // A name from a request can't choose another error.
+        'VOID_SANDBOX_concurrency',
+        'Unsupported Sandbox option: image',
+      ]) {
         expect(await run('unknown', { image })).toMatchObject({
           images: [],
           error: { name: 'TypeError' },
@@ -1688,6 +1712,11 @@ const control = {
     return { ok: true };
   },
   authorizeSnapshot: async (id) => {
+    try {
+      await gate('platform', 'authorize');
+    } catch {
+      return { ok: false, reason: 'unavailable' };
+    }
     const image = platform.snapshots.get(id);
     return image ? { ok: true, image } : { ok: false, reason: 'snapshot_unavailable' };
   },

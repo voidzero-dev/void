@@ -92,45 +92,50 @@ const SNAPSHOTS_UNSUPPORTED =
   "This Void platform doesn't support Sandbox snapshots. Upgrade it and redeploy.";
 
 function rethrowSandboxError(error: unknown): never {
-  const message = error instanceof Error ? error.message : String(error);
+  // Codes count only at the start. The rest can be text from the app, such as an image name that
+  // came with a request.
+  const message = (error instanceof Error ? error.message : String(error)).replace(
+    /^\w*Error: /,
+    '',
+  );
   // An older controller rejects the operation or the options.
-  if (/Unsupported Sandbox (operation|option): snapshot/.test(message)) {
+  if (/^Unsupported Sandbox (operation|option): snapshot/.test(message)) {
     throw new SandboxUnavailableError(SNAPSHOTS_UNSUPPORTED);
   }
-  if (/Unsupported Sandbox option: image\b/.test(message)) {
+  if (/^Unsupported Sandbox option: image\b/.test(message)) {
     throw new SandboxUnavailableError(
       'This Void platform runs one Sandbox image per app. Upgrade it and redeploy.',
     );
   }
-  if (/Unsupported Sandbox option: instanceType/.test(message)) {
+  if (/^Unsupported Sandbox option: instanceType/.test(message)) {
     throw new SandboxUnavailableError(
       "This Void platform doesn't support a size for each Sandbox. Upgrade it and redeploy.",
     );
   }
-  const sizeLimit = /VOID_SANDBOX_unavailable: instance_type: (.+)/.exec(message);
+  const sizeLimit = /^VOID_SANDBOX_unavailable: instance_type: (.+)/.exec(message);
   if (sizeLimit) {
     throw new SandboxLimitError('instance_type', sizeLimit[1]);
   }
-  const refusal = /VOID_SANDBOX_unavailable: refused: (.+)/.exec(message);
+  const refusal = /^VOID_SANDBOX_unavailable: refused: (.+)/.exec(message);
   if (refusal) {
     throw new SandboxUnavailableError(refusal[1]);
   }
   for (const reason of ['concurrency', 'runtime_budget', 'snapshots'] as const) {
-    if (message.includes(`VOID_SANDBOX_${reason}`)) {
+    if (message.startsWith(`VOID_SANDBOX_${reason}`)) {
       throw new SandboxLimitError(reason);
     }
   }
-  if (message.includes('VOID_SANDBOX_snapshot_unavailable')) {
+  if (message.startsWith('VOID_SANDBOX_snapshot_unavailable')) {
     throw new SandboxUnavailableError(
       "This Sandbox snapshot can't be restored here. It may have been deleted or expired, or belong to another project.",
     );
   }
-  if (message.includes('VOID_SANDBOX_unavailable: internet_disabled')) {
+  if (message.startsWith('VOID_SANDBOX_unavailable: internet_disabled')) {
     throw new SandboxUnavailableError(
       'Sandbox internet access is off on this Void platform. Start the Sandbox without enableInternet.',
     );
   }
-  if (message.includes('VOID_SANDBOX_unavailable')) {
+  if (message.startsWith('VOID_SANDBOX_unavailable')) {
     throw new SandboxUnavailableError();
   }
   throw error;
