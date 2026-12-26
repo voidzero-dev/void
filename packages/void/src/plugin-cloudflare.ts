@@ -564,9 +564,10 @@ export function cloudflare(options: {
             }
             if (assetsDir && existsSync(client)) {
               cpSync(client, assetsDir, { recursive: true });
-              // No deploy uploads these, and preview sends whatever is in this folder.
+              // No deploy uploads these, and preview uses whatever is in this folder. The Worker has
+              // the rules of `_redirects`, which Cloudflare would apply before any page.
               for (const path of listPublicFiles(assetsDir)) {
-                if (isPrivateProjectFile(path.slice(1))) {
+                if (isPrivateProjectFile(path.slice(1)) || path === '/_redirects') {
                   rmSync(join(assetsDir, path));
                 }
               }
