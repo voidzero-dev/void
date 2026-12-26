@@ -146,6 +146,30 @@ describe('callApp() with a stand-in app', () => {
     expect((await call).code).toBe('timeout');
   });
 
+  it('finishes a timed-out upgrade before the stand-in answers and closes a late socket', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    let answer!: (response: Response) => void;
+    const opening = new Promise<Response>((resolve) => {
+      answer = resolve;
+    });
+    const env = await start({ inbox: () => opening });
+    const socket = { accept: vi.fn(), close: vi.fn() };
+    let settled = false;
+    const call = appCallError(
+      env.run(() => callApp('inbox', '/feed', { headers: { Upgrade: 'websocket' } })),
+    ).finally(() => {
+      settled = true;
+    });
+    await vi.advanceTimersByTimeAsync(5000);
+    const settledBeforeAnswer = settled;
+    answer(Object.assign(new Response(), { webSocket: socket }));
+    expect((await call).code).toBe('timeout');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(settledBeforeAnswer).toBe(true);
+    expect(socket.accept).toHaveBeenCalledOnce();
+    expect(socket.close).toHaveBeenCalledWith(1001, 'The caller gave up');
+  });
+
   it("uses the caller's signal instead of the default timeout", async () => {
     const requested = vi.spyOn(AbortSignal, 'timeout');
     const inbox = recording(

@@ -8,7 +8,7 @@
  * read the same store through `globalThis`, so that module never imports this one.
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { REQUEST_SCOPE_SYMBOL } from './request-local.ts';
+import { onWorkerd, REQUEST_SCOPE_SYMBOL } from './request-local.ts';
 import type { RequestLocal, RequestScopeView } from './request-local.ts';
 import { isPrerender } from './routing/prerender-context.ts';
 
@@ -40,10 +40,6 @@ export type RuntimeRequestScope = RequestScopeView & {
 const shared = globalThis as { [REQUEST_SCOPE_SYMBOL]?: AsyncLocalStorage<RuntimeRequestScope> };
 shared[REQUEST_SCOPE_SYMBOL] ??= new AsyncLocalStorage<RuntimeRequestScope>();
 const requestScopeStorage: AsyncLocalStorage<RuntimeRequestScope> = shared[REQUEST_SCOPE_SYMBOL];
-
-function onWorkerd(): boolean {
-  return typeof navigator !== 'undefined' && navigator.userAgent === 'Cloudflare-Workers';
-}
 
 function trackBackgroundWork(scope: RuntimeRequestScope, promise: Promise<unknown>): void {
   // workerd cancels a request's work once the response ends unless its own `waitUntil` holds

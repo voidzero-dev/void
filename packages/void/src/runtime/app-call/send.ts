@@ -16,7 +16,7 @@ import { stripAtVoidEdge } from '@void/edge/void-header-strip';
 import type { AppName } from '../../app-names.ts';
 import { DEV_ACCESS_EMAIL } from '../auth/dispatch-access.ts';
 import { readRuntimeEnv } from '../env/current.ts';
-import { waitUntil } from '../request-local.ts';
+import { onWorkerd, waitUntil } from '../request-local.ts';
 import { readAppCallScope } from './state.ts';
 import type { AppCallScope } from './state.ts';
 
@@ -103,15 +103,20 @@ async function openAppSocket(opening: Promise<Response>, signal: AbortSignal): P
   try {
     return await within(signal, () => opening);
   } catch (error) {
-    waitUntil(
-      opening.then(
-        ({ webSocket }) => {
-          webSocket?.accept();
-          webSocket?.close(1001, 'The caller gave up');
-        },
-        () => {},
-      ),
+    const cleanup = opening.then(
+      ({ webSocket }) => {
+        webSocket?.accept();
+        webSocket?.close(1001, 'The caller gave up');
+      },
+      () => {},
     );
+    // Only workerd needs to keep the invocation alive. Test runs drain waitUntil()
+    // before returning, and a stand-in may never answer.
+    if (onWorkerd()) {
+      waitUntil(cleanup);
+    } else {
+      void cleanup.catch(() => {});
+    }
     throw error;
   }
 }
