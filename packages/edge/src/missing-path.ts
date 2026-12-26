@@ -1,4 +1,5 @@
 import { decodeFilePath } from './deploy-files.ts';
+import { replaceCachePolicy } from './pages-protocol.ts';
 
 /** What `Sec-Fetch-Dest` says when a browser opens a page, also inside another one. */
 const PAGE_DESTINATIONS: ReadonlySet<string> = new Set([
@@ -47,7 +48,6 @@ const REPLACED_HEADERS = new Set([
  */
 export function replaceNotFound(notFound: Response, page: Response, status: number): Response {
   const response = new Response(page.body, { status, headers: page.headers });
-  response.headers.set('Cache-Control', 'no-store');
   for (const [name, value] of notFound.headers) {
     if (name === 'set-cookie') {
       // A cookie from `public/_headers` can be on the page already.
@@ -58,6 +58,7 @@ export function replaceNotFound(notFound: Response, page: Response, status: numb
       response.headers.set(name, value);
     }
   }
+  replaceCachePolicy(response.headers, 'no-store');
   return response;
 }
 

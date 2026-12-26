@@ -271,6 +271,9 @@ function checkCases(
         }
         if (expected.cache !== undefined && mode === 'production') {
           expect(response.headers.get('Cache-Control')).toBe(expected.cache);
+          if (expected.cache === 'no-store') {
+            expect(response.headers.get('CDN-Cache-Control')).toBeNull();
+          }
         }
       },
     );
@@ -282,7 +285,10 @@ describe.each(['cloudflare', 'node'] as const)('files, routes and pages on %s', 
     files: sources,
     routing: {
       headers: {
-        '/assets/*': ['Cache-Control: public, max-age=31536000, immutable'],
+        '/assets/*': [
+          'Cache-Control: public, max-age=31536000, immutable',
+          'CDN-Cache-Control: public, max-age=31536000',
+        ],
         '/ruled.:extension': ['X-Rule: named'],
         '/ruled.txt': ['Cache-Control: public, max-age=60'],
         '/terms': ['X-Rule: page'],

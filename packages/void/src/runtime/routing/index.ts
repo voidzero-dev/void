@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import {
   compilePattern,
+  replaceCachePolicy,
   hasProtectedPageActionContentType,
   matchPatternCaptures,
   mergeQueryIntoLocation,
@@ -558,7 +559,7 @@ export function createRoutingRuntime(
       const origin = originOf(c, c.res);
       if (origin === 'miss' || origin === 'rewritten-miss') {
         // A deploy can add what is missing, so no rule may make this last.
-        c.header('Cache-Control', 'no-store');
+        replaceCachePolicy(c.res.headers, 'no-store');
       }
       if (options.managedDispatch && c.req.method === 'GET' && /\/[^/]+\.[^/]+$/.test(c.req.path)) {
         // Only the router's final miss may be replaced by a retained asset in dispatch.

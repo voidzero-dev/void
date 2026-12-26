@@ -39,6 +39,14 @@ export function hasProtectedPageActionContentType(response: Response): boolean {
   );
 }
 
+/** Decides alone how long an answer is cached. Some caches read a header of their own first. */
+export function replaceCachePolicy(headers: Headers, policy: string): void {
+  headers.set('Cache-Control', policy);
+  headers.delete('CDN-Cache-Control');
+  headers.delete('Cloudflare-CDN-Cache-Control');
+  headers.delete('Surrogate-Control');
+}
+
 /** Result-only action replies, including field errors, must stay uncached after header rules. */
 export function protectPageActionResultCache(headers: Headers, original: Headers = headers): void {
   if (
@@ -48,10 +56,7 @@ export function protectPageActionResultCache(headers: Headers, original: Headers
   ) {
     return;
   }
-  headers.set('Cache-Control', 'no-store');
-  headers.delete('CDN-Cache-Control');
-  headers.delete('Cloudflare-CDN-Cache-Control');
-  headers.delete('Surrogate-Control');
+  replaceCachePolicy(headers, 'no-store');
 }
 
 /**

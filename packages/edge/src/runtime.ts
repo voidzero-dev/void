@@ -5,6 +5,7 @@ import { applyHeaderRules } from './headers.ts';
 import { redirectToHttps } from './https.ts';
 import { fetchMissingPathPage, requestsPage } from './missing-path.ts';
 import type { MissingPathPages } from './missing-path.ts';
+import { replaceCachePolicy } from './pages-protocol.ts';
 import { applyRoutingRules, mergeQueryIntoLocation } from './routing-rules.ts';
 
 export type EdgeAssetFetcher = Readonly<{
@@ -132,7 +133,7 @@ export function createStaticEdgeHandler(config: StaticEdgeConfig): StaticEdgeHan
       }
       // A deploy can add what is missing, so no rule may make this last.
       const kept = new Response(answer.body, answer);
-      kept.headers.set('Cache-Control', 'no-store');
+      replaceCachePolicy(kept.headers, 'no-store');
       return kept;
     },
   };

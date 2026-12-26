@@ -33,6 +33,7 @@ export {
 } from './missing-path.ts';
 export {
   buildHeaders,
+  replaceCachePolicy,
   hasProtectedPageActionContentType,
   isPageActionResult,
   isStaleBuild,
