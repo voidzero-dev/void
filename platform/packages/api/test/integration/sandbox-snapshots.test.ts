@@ -260,6 +260,11 @@ describe('Sandbox snapshot store', () => {
       ok: false,
       reason: 'snapshot_unavailable',
     });
+    // A controller from 1.21 names its own image, and would start another one the wrong way.
+    expect(
+      await authorizeSandboxSnapshot(env.db, identity, 'snap-1', 'cloudflare/debian-trixie'),
+    ).toEqual({ ok: false, reason: 'snapshot_unavailable' });
+    expect((await authorizeSandboxSnapshot(env.db, identity, 'snap-1', IMAGE)).ok).toBe(true);
     expect(await authorizeSandboxSnapshot(env.db, identity, 'snap-1')).toEqual({
       ok: true,
       image: IMAGE,

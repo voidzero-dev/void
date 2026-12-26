@@ -206,11 +206,12 @@ export async function commitSandboxSnapshot(
   return { ok: false, reason: 'snapshots' };
 }
 
-/** Allows restoring this project's ready snapshot, and renews its expiry. */
+/** Allows restoring this project's ready snapshot, only of `image` if given, and renews its expiry. */
 export async function authorizeSandboxSnapshot(
   db: Db,
   owner: SandboxSnapshotOwner,
   id: string,
+  image?: string,
 ): Promise<SandboxSnapshotAuthorization> {
   const [row] = await db
     .update(sandboxSnapshots)
@@ -220,6 +221,7 @@ export async function authorizeSandboxSnapshot(
         eq(sandboxSnapshots.snapshot_id, id),
         eq(sandboxSnapshots.project_id, owner.projectId),
         eq(sandboxSnapshots.state, 'ready'),
+        image === undefined ? undefined : eq(sandboxSnapshots.image, image),
         sql`${sandboxSnapshots.expires_at} > now()`,
       ),
     )

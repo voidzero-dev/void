@@ -365,16 +365,18 @@ export class SandboxControl extends WorkerEntrypoint<
 
   /**
    * Whether this project may restore the snapshot, and which image it has: a
-   * snapshot starts whatever a deploy did to that image since.
+   * snapshot starts whatever a deploy did to that image since. Controllers from
+   * 1.21 send their own `image` and take the entrypoint and helper from it, so
+   * they only get a snapshot of that image.
    */
-  async authorizeSnapshot(id: string): Promise<SandboxSnapshotAuthorization> {
+  async authorizeSnapshot(id: string, image?: string): Promise<SandboxSnapshotAuthorization> {
     const identity = this.identity();
     // oxlint-disable-next-line quality/no-known-value-widening -- Validate RPC arguments at runtime even when TypeScript callers see strings.
-    if (!identity || !validIdentifier(id)) {
+    if (!identity || !validIdentifier(id) || (image !== undefined && !validImage(image))) {
       return { ok: false, reason: 'unavailable' };
     }
     const db = createDb(this.env.HYPERDRIVE.connectionString);
-    return authorizeSandboxSnapshot(db, identity, id);
+    return authorizeSandboxSnapshot(db, identity, id, image);
   }
 
   /** Deletes one of this project's snapshots. */
