@@ -550,6 +550,7 @@ export async function installPlatform(
       previousOperation.toVersion === version &&
       previousOperation.runtimeManifestSha256 === resolvedRuntime.manifestSha256 &&
       previousOperation.phase !== 'complete';
+    const fromVersion = resuming ? previousOperation.fromVersion : sourcePlatformVersion;
     const startedAt = now();
     operationStarted = true;
     state.manifest = {
@@ -557,7 +558,7 @@ export async function installPlatform(
       operation: {
         id: resuming ? previousOperation.id : randomUUID(),
         action,
-        fromVersion: resuming ? previousOperation.fromVersion : sourcePlatformVersion,
+        fromVersion,
         toVersion: version,
         runtimeManifestSha256: resolvedRuntime.manifestSha256,
         phase: 'preparing',
@@ -1085,6 +1086,7 @@ export async function installPlatform(
     }
     const healthCheckContext: PlatformHealthCheckContext = {
       accountName: state.plan.account.name,
+      ...(fromVersion && fromVersion !== version ? { previousVersion: fromVersion } : {}),
       onProgress: dependencies.onProgress,
       ...(state.plan.deployment.authentication.accessProtection ? { accessProtected: true } : {}),
       workers: [
