@@ -265,6 +265,14 @@ describe('Sandbox usage-limit rejections', () => {
       );
     });
   });
+  it('treats an option set to undefined as left out, also on an older platform', async () => {
+    const service = { getSandbox: vi.fn(async (_id: string, _options: object) => capability()) };
+    await envContext.run({ __VOID_SANDBOX: service }, async () => {
+      await getSandbox('default', { instanceType: undefined, enableInternet: true });
+    });
+    // An older controller refuses even the name of an option it doesn't know.
+    expect(Object.keys(service.getSandbox.mock.calls[0][1])).toEqual(['enableInternet']);
+  });
   it("answers an uncaught size over the plan's limit with a structured 429", async () => {
     const message = 'This Sandbox asks for standard-4, and the plan allows up to standard-2.';
     const invoke = vi

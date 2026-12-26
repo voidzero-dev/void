@@ -1,4 +1,5 @@
 import type { Files } from '@cloudflare/sandbox';
+import { withoutUnsetOptions } from '../../shared/unset-options.ts';
 import { getRawRuntimeEnv } from '../env/raw.ts';
 import { requireRuntimeBinding } from '../env/runtime.ts';
 import { UsageLimit } from '../limits/index.ts';
@@ -287,11 +288,13 @@ export async function getSandbox(
   id: string = DEFAULT_SANDBOX_ID,
   options: VoidSandboxOptions = {},
 ): Promise<SandboxClient> {
-  const { binding = sandboxBindingName, normalizeId = true, ...sandboxOptions } = options;
+  const { binding = sandboxBindingName, normalizeId = true, ...rest } = options;
   if (typeof normalizeId !== 'boolean') {
     throw new TypeError('Sandbox normalizeId must be a boolean.');
   }
-  validateSandboxOptions(sandboxOptions);
+  validateSandboxOptions(rest);
+  // An older controller refuses an option it doesn't know even when it's `undefined`.
+  const sandboxOptions = withoutUnsetOptions(rest);
   if (!isSandboxId(id)) {
     throw new TypeError(INVALID_SANDBOX_ID_MESSAGE);
   }
