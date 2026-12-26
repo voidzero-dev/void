@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs';
+import type { AppCallGate } from '@void/deploy-core';
 import { join } from 'pathslash';
 import { analyzeApplicationSync } from '../application-analysis.ts';
 import { analyzeApplication } from '../application-routing.ts';
@@ -18,8 +19,10 @@ import {
   prerenderPages,
   prerenderPagesNode,
 } from '../prerender.ts';
+import { appCallEntryPoints } from '../router/app-call-entry-points.ts';
 import { appCallGate, appCallTargets } from '../router/app-callers.ts';
 import { hasEmailHandlers } from '../router/email.ts';
+import { deployedAppCalls } from '../shared/built-app-calls.ts';
 import { resolveRemoteMode } from '../shared/env.ts';
 import { workerOriginalSourcesPath } from '../shared/original-sources.ts';
 import { buildEnv } from '../shared/untrusted-env.ts';
@@ -96,10 +99,19 @@ export async function runFullDeploy(
   });
 
   // Before the build: an older platform refuses this app's manifest only after the upload starts.
-  const preBuildBindings = analyzeApplicationSync(root, {
-    config: voidConfig,
-    environment: 'prod',
-  }).bindings;
+  const preBuild = analyzeApplicationSync(root, { config: voidConfig, environment: 'prod' });
+  const preBuildBindings = preBuild.bindings;
+  const requireAppCallSockets = async (gate: AppCallGate | undefined) => {
+    if (gate?.appCallSocketRoutes) {
+      await client.requireCapability(
+        'appCallSockets',
+        'deploy: This Void platform does not support WebSockets from other apps, which a .ws.ts file with allowApps takes. Ask its administrator to upgrade with `void platform upgrade`.',
+      );
+    }
+  };
+  await requireAppCallSockets(
+    appCallGate(voidConfig, [], { auth: false, webSockets: preBuild.websockets }),
+  );
   for (const { platform } of resolveManagedCloudflareSettings(voidConfig, preBuildBindings)) {
     await client.requireCapability(platform.capability, platform.unavailable);
   }
@@ -148,6 +160,10 @@ export async function runFullDeploy(
     : undefined;
   const distDir = resolveDistDir(root, fwPreset, frameworkBuildCmd);
   const workerDirName = resolveWorkerDirName(distDir, fwPreset, frameworkBuildCmd);
+  // Again for what was built: the build can write route files.
+  const appCallsFrom = (scanned: () => AppCallGate | undefined) =>
+    deployedAppCalls(join(distDir, workerDirName), voidConfig, scanned);
+  await requireAppCallSockets(appCallsFrom(() => undefined));
 
   // Detect non-default assetsDir from Vite client manifest for _headers generation
   let assetsPrefix = 'assets';
@@ -433,6 +449,9 @@ export async function runFullDeploy(
     log.warn(fallbackWarning);
   }
 
+  const appCalls = appCallsFrom(() =>
+    appCallGate(voidConfig, routeScan.routes, { auth: authEnabled, webSockets }),
+  );
   const manifest = assembleVoidManifest(
     pageScan,
     isFrameworkMode,
@@ -463,7 +482,7 @@ export async function runFullDeploy(
       durableObjects: analysis.durableObjects,
       workflows: managedWorkflowDefinitions(voidConfig.cloudflare, analysis.workflows),
       apps: appCallTargets(voidConfig),
-      appCallGate: appCallGate(voidConfig, routeScan.routes, { auth: authEnabled }),
+      appCallGate: appCalls,
     },
     voidConfig.routing?.revalidate,
     voidConfig.routing?.isr !== false,
@@ -541,6 +560,7 @@ export async function runFullDeploy(
       ssr: isSsr,
       revalidate,
       framework: isFrameworkMode || undefined,
+      calledBy: appCallEntryPoints(appCalls),
       timing: progress.timing(),
     },
     result.url,

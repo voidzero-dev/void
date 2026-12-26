@@ -17,6 +17,12 @@ describe('manifest version', () => {
       `This Void platform does not support deploy manifest version ${newer}. Ask its administrator to upgrade the platform runtime with \`void platform upgrade\`.`,
     );
   });
+  // Versions ship out of order when the changes that need them do.
+  it.each([17, 18])('asks for a platform upgrade for version %i, which it skipped', (version) => {
+    expect(validateManifestShape({ version, bindings: {} })).toBe(
+      `This Void platform does not support deploy manifest version ${version}. Ask its administrator to upgrade the platform runtime with \`void platform upgrade\`.`,
+    );
+  });
   it('reports a newer version before any field that depends on the version', () => {
     expect(
       validateManifestShape({
@@ -773,6 +779,22 @@ describe('app-to-app calls', () => {
         callers: { dashboard: { project: 'dashboard' } },
       }),
     ).toContain('callers requires manifest version 16');
+    const sockets = {
+      bindings: {},
+      callers: { 'front-door': { project: 'front-door' } },
+      appCallSocketRoutes: [{ pattern: '/computers/:computer', apps: ['front-door'] }],
+    };
+    expect(validateManifestShape({ version: 16, ...sockets })).toContain(
+      'appCallSocketRoutes requires manifest version 19',
+    );
+    expect(validateManifestShape({ version: 19, ...sockets })).toBeNull();
+    expect(
+      validateManifestShape({
+        version: 19,
+        ...sockets,
+        appCallSocketRoutes: [{ pattern: '/computers/:computer', apps: ['someone'] }],
+      }),
+    ).toContain('appCallSocketRoutes entries');
     expect(validateManifestShape({ version: 15, bindings: {}, appCallRoutes: [] })).toContain(
       'appCallRoutes requires manifest version 16',
     );

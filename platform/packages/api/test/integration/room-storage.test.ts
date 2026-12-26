@@ -1,6 +1,8 @@
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { APP_SOCKET_TAG } from '@void/edge/app-call';
 import { eq } from 'drizzle-orm';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { build } from 'vite';
@@ -585,6 +587,72 @@ describe('WebSocket room storage on managed deployments', () => {
     expect(
       await env.db.select().from(resources).where(eq(resources.project_id, project.id)),
     ).toEqual([]);
+  });
+
+  it("closes another app's quiet connection when its timer wakes a removed room", async () => {
+    const { project, cf, publish } = await createRoomProject();
+    await publish('one');
+    await publish('two', []);
+    const host = await durableObjectWorkerName(project.id, 'ChatWs');
+    const runtime = new Miniflare(
+      convertV4MiniflareOptions({
+        name: 'app',
+        compatibilityDate: '2026-10-01',
+        modulesRoot: '/',
+        modules: [
+          {
+            type: 'ESModule',
+            path: '/main.js',
+            // A room holds the connection, then the platform's class replaces it.
+            contents: `import { DurableObject } from 'cloudflare:workers';
+              import { ChatWs as Idle } from './idle.js';
+              let removed = false;
+              class Room extends DurableObject {
+                async fetch() {
+                  const [client, server] = Object.values(new WebSocketPair());
+                  this.ctx.acceptWebSocket(server, ['${APP_SOCKET_TAG}']);
+                  await this.ctx.storage.setAlarm(Date.now() + 1000);
+                  return new Response(null, { status: 101, webSocket: client });
+                }
+                alarm() {}
+              }
+              export class ChatWs extends DurableObject {
+                constructor(ctx, env) {
+                  super(ctx, env);
+                  const room = new (removed ? Idle : Room)(ctx, env);
+                  room.left = async () => [ctx.getWebSockets().filter((ws) => ws.readyState === 1).length, await ctx.storage.getAlarm()];
+                  Object.getPrototypeOf(room).inspect = function () { return this.left(); };
+                  return room;
+                }
+              }
+              export default {
+                async fetch(request, env) {
+                  const room = env.ROOM.getByName('general');
+                  const { pathname } = new URL(request.url);
+                  if (pathname === '/remove') { removed = true; return new Response(); }
+                  return pathname === '/left' ? Response.json(await room.inspect()) : room.fetch(request);
+                },
+              };`,
+          },
+          { type: 'ESModule', path: '/idle.js', contents: await uploadedEntry(cf, host) },
+        ],
+        durableObjects: { ROOM: { className: 'ChatWs', useSQLite: true } },
+      }),
+    );
+    try {
+      const { webSocket } = await runtime.dispatchFetch('http://app.test/', {
+        headers: { Upgrade: 'websocket' },
+      });
+      webSocket!.accept();
+      await runtime.dispatchFetch('http://app.test/remove');
+      await runtime.unsafeEvictDurableObject('app', 'ChatWs', { name: 'general' });
+      // Nothing but the timer wakes it.
+      await sleep(2000);
+      const left = await runtime.dispatchFetch('http://app.test/left');
+      expect(await left.json()).toEqual([0, null]);
+    } finally {
+      await runtime.dispose();
+    }
   });
 
   it('deletes the room and live scripts with the project, also when a bucket is left to empty', async () => {

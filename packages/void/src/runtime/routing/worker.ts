@@ -471,6 +471,6 @@ export function createWorkerFetch(
       ? withPrerender(() => handle(entry, appCall, env, ctx, true))
       : handle(entry, appCall, env, ctx, false));
     const stripped = stripUntrustedVoidResponseHeaders(response, env);
-    return options.appCalls?.answer(appCall, stripped) ?? stripped;
+    return options.appCalls?.answer(appCall, stripped, request) ?? stripped;
   };
 }

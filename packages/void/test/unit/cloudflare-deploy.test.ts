@@ -123,6 +123,7 @@ import {
 } from '../../src/cloudflare-config.ts';
 import { readConfig } from '../../src/config.ts';
 import { detectFramework } from '../../src/plugin-inference.ts';
+import { recordBuiltAppCalls } from '../../src/shared/built-app-calls.ts';
 import { hasOwnKey } from '../../src/shared/has-own-key.ts';
 import { parseProjectArgs } from '../helpers/cli-args.ts';
 import { cloudflareApiFailure, fakeCloudflareApi } from '../helpers/cloudflare-api-fake.ts';
@@ -6953,6 +6954,43 @@ describe('runCloudflareDeploy — apps service bindings', () => {
     const { uploaded, exitCalls, stderr } = await deployEmitting([{ ...binding, ...change }]);
     expect(stderr).toContain(reason);
     expect({ uploaded, exitCalls }).toEqual({ uploaded: false, exitCalls: [1] });
+  });
+});
+
+describe('runCloudflareDeploy — what other apps may call', () => {
+  it('is in the summary as it was compiled, whatever the route files say by then', async () => {
+    const root = await makeProject({
+      'package.json': JSON.stringify({ name: 'inbox' }),
+      'void.json': JSON.stringify({ callers: { dashboard: 'dashboard', reports: 'reports' } }),
+      'routes/index.ts': `export const allowApps = ['dashboard'];\nexport const GET = () => new Response('ok');`,
+      'wrangler.jsonc': JSON.stringify({ account_id: 'acc123', name: 'inbox-prod' }, null, 2),
+    });
+    const { deps, exitCalls } = harness();
+    const build = deps.runBuild!;
+    deps.runBuild = async (...args) => {
+      await build(...args);
+      // As Void's plugin leaves it beside the Worker (`app-calls-built.test.ts` runs a real build).
+      recordBuiltAppCalls(dirname(resolveGeneratedDeployConfigPathDefault(root)), {
+        callers: { dashboard: { project: 'dashboard' }, reports: { project: 'reports' } },
+        appCallRoutes: [{ pattern: '/api', methods: ['POST'], apps: ['reports'] }],
+      });
+    };
+    const run = deps.runCloudflare;
+    deps.runCloudflare = async (operation, options) => {
+      const result = await run(operation, options);
+      if (operation.type === 'versions.upload' || operation.type === 'worker.deploy') {
+        await rm(join(root, 'routes/index.ts'), { force: true });
+      }
+      return result;
+    };
+    const output = await captureDeployOutput(() =>
+      runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps),
+    );
+    expect(await pathExists(join(root, 'routes/index.ts'))).toBe(false);
+    expect(exitCalls).toEqual([]);
+    expect(output).toMatch(/Called by +reports/);
+    expect(output).toContain('POST  /api');
+    expect(output).not.toContain('dashboard');
   });
 });
 
