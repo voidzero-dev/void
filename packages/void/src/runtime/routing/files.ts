@@ -65,8 +65,13 @@ export function middlewarePathMatcher(patterns: ReadonlyArray<string>): (path: s
     }
     return (path: string) => matchSegmentPattern(pattern, path);
   });
-  return (path) =>
-    [path, decodeFilePath(path)].some((spelling) => matchers.some((match) => match(spelling)));
+  return (path) => {
+    const decoded = decodeFilePath(path);
+    // `//account/a.pdf` leads to a file below `/account`, so its middleware decides about it too.
+    return [path, decoded, decoded.replaceAll(/\/{2,}/g, '/')].some((spelling) =>
+      matchers.some((match) => match(spelling)),
+    );
+  };
 }
 
 /** Whether an answer is a file, and not a redirect to its own spelling or a failed range. */
@@ -232,6 +237,10 @@ export function createAppFiles(list: AppFileList, options: { dev?: boolean } = {
       if (match && !readsFile(request)) {
         // As Cloudflare answers before it starts the app.
         return c.body(null, 405);
+      }
+      if (isRouted(pathname) && match && 'redirect' in match && pathname.includes('//')) {
+        // No route matches such a URL, so no check runs. A redirect would say that the file exists.
+        return next();
       }
       if (isRouted(pathname)) {
         c.set(ROUTED_FILE_KEY, () => answerFile(c, routing, assets));

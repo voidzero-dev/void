@@ -1536,7 +1536,7 @@ describe('routingPlugin files on native Cloudflare', () => {
     ],
     [
       'scoped middleware',
-      [...INTERNAL, '/*%*', '/assets', '/assets/*'],
+      [...INTERNAL, '/*%*', '//*', '/*//*', '/assets', '/assets/*'],
       async (root) => {
         await mkdir(join(root, 'middleware'));
         await writeFile(

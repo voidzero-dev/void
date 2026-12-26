@@ -35,7 +35,16 @@ describe('planCloudflareFiles', () => {
         middleware: ['/account/**'],
       }),
     ).toEqual({
-      runWorkerFirst: ['/__void', '/__void/*', '/.vite/*', '/*%*', '/account', '/account/*'],
+      runWorkerFirst: [
+        '/__void',
+        '/__void/*',
+        '/.vite/*',
+        '/*%*',
+        '//*',
+        '/*//*',
+        '/account',
+        '/account/*',
+      ],
       headers: `/*
   x-frame-options: DENY
 /assets/*
@@ -97,7 +106,7 @@ describe('planCloudflareFiles', () => {
   });
 
   it('sends the app the files that a route or page has to let through', () => {
-    const spellings = ['/__void', '/__void/*', '/.vite/*', '/*%*'];
+    const spellings = ['/__void', '/__void/*', '/.vite/*', '/*%*', '//*', '/*//*'];
     const routed = ['/favicon.ico', '/private/page.html', '/docs/index.html'];
     expect(plan({ routed }).runWorkerFirst).toEqual([
       ...spellings,
@@ -139,6 +148,32 @@ describe('planCloudflareFiles', () => {
       headers: '',
       problem: expect.stringContaining('at most 100 header rules'),
     });
+  });
+
+  it('sends the app the files whose headers Cloudflare would leave out', () => {
+    const plan = (headerRules: Array<{ pattern: string; headers: Array<[string, string]> }>) =>
+      planCloudflareFiles({
+        files: ['/long/a.txt', '/st*r/a.txt', '/b.txt'].map((path) => ({
+          path,
+          fingerprinted: false,
+        })),
+        headerRules,
+        middleware: [],
+        appFirst: [],
+      });
+    const policy = (length: number): [string, string] => ['X-Long', 'a'.repeat(length)];
+    // The line has the name and two spaces too.
+    const fits = plan([{ pattern: '/long/*', headers: [policy(1990)] }]);
+    expect(fits.problem).toBeUndefined();
+    expect(fits.headers).toContain('x-long');
+    const long = plan([{ pattern: '/long/*', headers: [policy(1991)] }]);
+    expect(long.runWorkerFirst).toContain('/long/a.txt');
+    expect(long.runWorkerFirst).not.toContain('/**');
+    expect(long.headers).not.toContain('x-long');
+    expect(long.problem).toMatch(/^Cloudflare can't send \/long\/a\.txt with its headers/);
+    const starred = plan([{ pattern: '/st*r/*', headers: [['X-Rule', '1']] }]);
+    expect(starred.runWorkerFirst).toContain('/st*r/a.txt');
+    expect(starred.problem).toContain('/st*r/a.txt');
   });
 
   it('names the built files that skip the redirect to HTTPS', () => {

@@ -18,6 +18,8 @@ import type { AssetConfig, DeployFileList, FilePolicy, HeaderRule } from '@void/
 const MAX_RULES = 100;
 /** The longest rule that `run_worker_first` accepts. */
 const MAX_WORKER_RULE_LENGTH = 100;
+/** Cloudflare ignores a longer line of `_headers`, and says so only in its own log. */
+const MAX_HEADER_LINE_LENGTH = 2000;
 
 /** Whether Cloudflare accepts these `run_worker_first` rules. It refuses to start with others. */
 export const fitsRunWorkerFirst = (rules: ReadonlyArray<string>): boolean =>
@@ -32,6 +34,8 @@ const INTERNAL_PATHS = ['/__void', '/__void/*', '/.vite/*'];
  * before middleware for `/account/**` could refuse it.
  */
 const ENCODED_PATHS = '/*%*';
+/** The same for a path with a doubled slash, which Cloudflare would redirect to the file. */
+const DOUBLED_SLASHES = ['//*', '/*//*'];
 
 /** The rules for the paths that a pattern can match. Matching too much only runs the app. */
 function appFirstRules(pattern: string): Array<string> {
@@ -60,16 +64,19 @@ function planAppFirstPaths(options: {
   patterns: ReadonlyArray<string>;
   /** The URLs of files that a route's or page's own middleware runs for. */
   routedUrls: ReadonlyArray<string>;
+  /** The URLs of files whose headers `_headers` can't have. */
+  headerUrls: ReadonlyArray<string>;
 }): Array<string> | null {
-  const { middleware, patterns, routedUrls } = options;
+  const { headerUrls, middleware, patterns, routedUrls } = options;
   if (middleware === null) {
     return ['/**'];
   }
   const rules = new Set([
     ...INTERNAL_PATHS,
-    ...(middleware.length + routedUrls.length > 0 ? [ENCODED_PATHS] : []),
+    ...(middleware.length + routedUrls.length > 0 ? [ENCODED_PATHS, ...DOUBLED_SLASHES] : []),
     ...[...middleware, ...patterns].flatMap(appFirstRules),
     ...routedUrls,
+    ...headerUrls,
   ]);
   const prefixes = [...rules].flatMap((rule) => (rule.endsWith('*') ? [rule.slice(0, -1)] : []));
   // Cloudflare refuses a rule that another one already covers.
@@ -253,6 +260,17 @@ function redirectedUrls(
   return urlsOf(resolveDeployFiles(listed, rules, 'none'), 'none');
 }
 
+const renderHeader = ([name, value]: readonly [string, string]): string => `  ${name}: ${value}`;
+
+/** Whether `_headers` can't give a file its headers, so that the app has to. */
+function needsAppForHeaders({ url, policy }: ListedUrls[number]): boolean {
+  return (
+    policy.some((header) => renderHeader(header).length > MAX_HEADER_LINE_LENGTH) ||
+    // Cloudflare reads every `*` in a rule as a wildcard, and refuses one with two.
+    (url.includes('*') && JSON.stringify(policy) !== JSON.stringify(DEFAULT_POLICY))
+  );
+}
+
 /** The headers of every URL as Cloudflare rules, or null when 100 rules can't say them. */
 function planHeaderRules(urls: ListedUrls): Array<HeadersFileRule> | null {
   const policies = new Map<string, FilePolicy>();
@@ -276,18 +294,15 @@ function planHeaderRules(urls: ListedUrls): Array<HeadersFileRule> | null {
 }
 
 const renderHeadersRule = ({ pattern, set, unset }: HeadersFileRule): string =>
-  [
-    pattern,
-    ...[...unset].map((name) => `  ! ${name}`),
-    ...[...set].map(([name, value]) => `  ${name}: ${value}`),
-    '',
-  ].join('\n');
+  [pattern, ...[...unset].map((name) => `  ! ${name}`), ...[...set].map(renderHeader), ''].join(
+    '\n',
+  );
 
 export type CloudflareFilePlan = Readonly<{
   runWorkerFirst: Array<string>;
   /** The rules of the `_headers` file. Empty when it needs none. */
   headers: string;
-  /** Why every file has to start the Worker, when a limit of Cloudflare's is the reason. */
+  /** Why files start the Worker, when a limit of Cloudflare's is the reason. */
   problem?: string;
 }>;
 
@@ -312,15 +327,26 @@ export function planCloudflareFiles(options: {
 }): CloudflareFilePlan {
   const { files, headerRules, htmlHandling, middleware, appFirst, httpFolder } = options;
   const { buildFolder, routed = [] } = options;
-  const rules = planHeaderRules([
+  const urls = [
     ...urlsOf(resolveDeployFiles(files, headerRules, htmlHandling), htmlHandling),
     ...redirectedUrls(files, headerRules, htmlHandling),
-  ]);
+  ];
+  const unsayable = urls.filter(needsAppForHeaders);
+  const rules = planHeaderRules(urls.filter((entry) => !unsayable.includes(entry)));
   const plan = (routedUrls: Array<string>) =>
-    planAppFirstPaths({ middleware, patterns: appFirst, routedUrls });
+    planAppFirstPaths({
+      middleware,
+      patterns: appFirst,
+      routedUrls,
+      headerUrls: unsayable.length > MAX_RULES ? ['/*'] : unsayable.map(({ url }) => url),
+    });
   const appFirstPaths =
     plan(routedFileRules(routed, htmlHandling)) ?? plan(routedFolderRules(routed, buildFolder));
   const headers = (rules ?? []).map(renderHeadersRule).join('');
+  const longHeaders =
+    unsayable.length > 0
+      ? `Cloudflare can't send ${unsayable.length === 1 ? `${unsayable[0].url} with its headers` : `${unsayable.length} files with their headers`}: it ignores a header of more than ${MAX_HEADER_LINE_LENGTH} characters, and a rule for a name with \`*\`. The Worker sends ${unsayable.length === 1 ? 'it' : 'them'} instead.`
+      : undefined;
   if (rules === null || appFirstPaths === null) {
     return {
       runWorkerFirst: ['/**'],
@@ -328,8 +354,9 @@ export function planCloudflareFiles(options: {
       problem: `Cloudflare takes at most ${MAX_RULES} ${rules ? 'paths that start the Worker before their file' : 'header rules'}, and this app needs more. Every file starts the Worker instead.`,
     };
   }
+  const problem = longHeaders && { problem: longHeaders };
   if (httpFolder === undefined || appFirstPaths.includes('/**')) {
-    return { runWorkerFirst: appFirstPaths, headers };
+    return { runWorkerFirst: appFirstPaths, headers, ...problem };
   }
   // A negative rule also answers for a missing file, so each one names a file that exists.
   const direct = files.flatMap(({ path }) => {
@@ -345,5 +372,5 @@ export function planCloudflareFiles(options: {
       );
     return isDirect ? [rule] : [];
   });
-  return { runWorkerFirst: ['/**', ...direct.slice(0, MAX_RULES - 1)], headers };
+  return { runWorkerFirst: ['/**', ...direct.slice(0, MAX_RULES - 1)], headers, ...problem };
 }
