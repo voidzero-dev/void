@@ -154,6 +154,18 @@ type SentFile = Readonly<{
 /** Bun reads a file itself, and then knows its length. It drops `Content-Length` for a stream. */
 type BunRuntime = { file: (path: string) => { slice: (start: number, end: number) => Blob } };
 
+/** A file's size and tag, or null when it isn't one. */
+async function findTag(path: string): Promise<{ size: number; etag: string } | null> {
+  const file = await stat(path).catch(() => null);
+  // From the file itself, since a server can replace one before it starts.
+  return file?.isFile()
+    ? {
+        size: file.size,
+        etag: `"${file.size.toString(36)}-${Math.trunc(file.mtimeMs).toString(36)}"`,
+      }
+    : null;
+}
+
 /**
  * An ASSETS binding that answers as Cloudflare's does, and only for names the build knows, so the
  * disk never decides what is a file.
@@ -176,12 +188,34 @@ export function createNodeAssets(
   );
   const sent = new WeakMap<ReadableStream, SentFile>();
   const { Bun } = globalThis as { Bun?: BunRuntime };
+  const findVariants = (name: string) =>
+    new Map(
+      name.startsWith('/assets/')
+        ? [...encoded].map(([encoding, folder]) => [encoding, folder + name.slice(1)] as const)
+        : [],
+    );
+  /** The file that an answer to `HEAD` is about. It has no body to tell by, but the file's own tag. */
+  const findHeadFile = async (
+    request: Request,
+    response: Response,
+  ): Promise<SentFile | undefined> => {
+    const match = findDeployFile(files, new URL(request.url).pathname);
+    if (request.method !== 'HEAD' || response.status !== 200 || !match || 'redirect' in match) {
+      return undefined;
+    }
+    const path = root + match.name.slice(1);
+    const file = await findTag(path);
+    return file && response.headers.get('ETag') === `W/${file.etag}`
+      ? { path, start: 0, end: file.size, variants: findVariants(match.name) }
+      : undefined;
+  };
   return {
     async finish(request, response) {
-      const file = response.body && sent.get(response.body);
+      const file = response.body ? sent.get(response.body) : await findHeadFile(request, response);
       if (!file) {
         return response;
       }
+      const isHead = request.method === 'HEAD';
       const { path, start, end, variants } = file;
       for (const encoding of acceptedEncodings(
         request.headers.get('Accept-Encoding'),
@@ -191,9 +225,11 @@ export function createNodeAssets(
         const compressed = await stat(variant).catch(() => null);
         if (compressed) {
           const answer = new Response(
-            Bun
-              ? Bun.file(variant).slice(0, compressed.size)
-              : readFileRange(variant, 0, compressed.size),
+            isHead
+              ? null
+              : Bun
+                ? Bun.file(variant).slice(0, compressed.size)
+                : readFileRange(variant, 0, compressed.size),
             response,
           );
           answer.headers.set('Content-Encoding', encoding);
@@ -201,7 +237,7 @@ export function createNodeAssets(
           return answer;
         }
       }
-      return Bun ? new Response(Bun.file(path).slice(start, end), response) : response;
+      return Bun && !isHead ? new Response(Bun.file(path).slice(start, end), response) : response;
     },
     async fetch(request) {
       const { pathname, search } = new URL(request.url);
@@ -221,35 +257,29 @@ export function createNodeAssets(
       }
       const { name } = match;
       const path = root + name.slice(1);
-      const file = await stat(path).catch(() => null);
-      if (!file?.isFile()) {
+      const file = await findTag(path);
+      if (!file) {
         return new Response('Not Found', { status: 404 });
       }
+      const { etag, size } = file;
       const type = fileContentType(name);
       const headers = new Headers({
         ...(type !== null && { 'Content-Type': type }),
         'Accept-Ranges': 'bytes',
         'Cache-Control': PUBLIC_FILE_CACHE_CONTROL,
-        // From the file itself, since a server can replace one before it starts.
-        ETag: `W/"${file.size.toString(36)}-${Math.trunc(file.mtimeMs).toString(36)}"`,
+        ETag: `W/${etag}`,
       });
       const range = request.headers.get('Range');
-      const variants = new Map(
-        name.startsWith('/assets/')
-          ? [...encoded].map(([encoding, folder]) => [encoding, folder + name.slice(1)] as const)
-          : [],
-      );
+      const variants = findVariants(name);
       if (variants.size > 0) {
         headers.set('Vary', 'Accept-Encoding');
       }
       const known = request.headers.get('If-None-Match');
-      const etag = headers.get('ETag')?.slice('W/'.length);
       const tags = known?.split(',').map((tag) => tag.trim().replace(/^W\//, '')) ?? [];
       if (tags.some((tag) => tag === '*' || tag === etag)) {
         headers.delete('Content-Type');
         return new Response(null, { status: 304, headers });
       }
-      const { size } = file;
       // `If-Range` needs a strong validator, which these files don't have, so it asks for them whole.
       const part =
         range && request.method === 'GET' && !request.headers.has('If-Range')

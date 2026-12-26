@@ -568,7 +568,11 @@ export function cloudflare(options: {
               // No deploy uploads these, and preview uses whatever is in this folder. The Worker has
               // the rules of `_redirects`, which Cloudflare would apply before any page.
               for (const path of listPublicFiles(assetsDir)) {
-                if (isPrivateProjectFile(path.slice(1)) || path === '/_redirects') {
+                if (
+                  isPrivateProjectFile(path.slice(1)) ||
+                  path === '/_redirects' ||
+                  path.endsWith('/.DS_Store')
+                ) {
                   rmSync(join(assetsDir, path));
                 }
               }
