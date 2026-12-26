@@ -13,6 +13,9 @@ beforeAll(async () => {
     export default {
       async fetch(request) {
         const pathname = new URL(request.url).pathname;
+        if (pathname === '/calls') {
+          return new Response(String(originCalls));
+        }
         const headerRules = pathname.includes('unmatched')
           ? [{ pattern: '/other/*', headers: [['X-Test', 'unmatched']] }]
           : pathname.includes('matched')
@@ -21,14 +24,17 @@ beforeAll(async () => {
         const pending = [];
         const routing = {
           workerName: 'test-worker', projectId: 'proj-test', ssr: true,
-          hashedAssetsPrefix: 'assets', headerRules,
+          hashedAssetsPrefix: 'assets', headerRules, assetManifestId: 'dep-test',
         };
         const response = await dispatch.fetch(request, {
-          ROUTING: { get: async () => JSON.stringify(routing) },
+          ROUTING: { get: async (key) =>
+            key === 'manifest:dep-test'
+              ? JSON.stringify({ [pathname]: pathname.replaceAll('/', '-') })
+              : key.startsWith('manifest') ? null : JSON.stringify(routing) },
           DISPATCH: { get: () => ({ fetch: async () => {
             originCalls++;
             return new Response('export const value = 42;', {
-              headers: { 'Content-Type': 'text/javascript', 'X-Origin-Call': String(originCalls) },
+              headers: { 'Content-Type': 'text/javascript' },
             });
           } }) },
           ANALYTICS: { writeDataPoint() {} },
@@ -56,15 +62,16 @@ describe('hashed assets in the Workers runtime', () => {
       const url = `https://test.void.app/assets/${scenario}.js`;
       const miss = await runtime.dispatchFetch(url);
       expect(miss.status).toBe(200);
-      const originCall = miss.headers.get('X-Origin-Call');
-      expect(originCall).not.toBeNull();
       expect(await miss.text()).toBe('export const value = 42;');
+      const originCalls = async () =>
+        await (await runtime.dispatchFetch('https://test.void.app/calls')).text();
+      const calls = await originCalls();
 
       for (let i = 0; i < 2; i++) {
         const hit = await runtime.dispatchFetch(url);
         expect(hit.status).toBe(200);
         expect(await hit.text()).toBe('export const value = 42;');
-        expect(hit.headers.get('X-Origin-Call')).toBe(originCall);
+        expect(await originCalls()).toBe(calls);
         expect(hit.headers.get('Content-Type')).toBe('text/javascript');
         expect(hit.headers.get('Cache-Control')).toBe('public, max-age=31536000, immutable');
         expect(hit.headers.get('x-void-shared-cache-policy')).toBeNull();

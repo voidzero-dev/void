@@ -162,7 +162,8 @@ async function serveAsset(project: { slug: string }, entry: Asset) {
   });
   const pending: Array<Promise<unknown>> = [];
   const response = await dispatch.fetch(
-    new Request(`https://${project.slug}.void.app${entry.path}`),
+    // A page answers at its own URL. `/index.html` leads there.
+    new Request(`https://${project.slug}.void.app${entry.path.replace(/index\.html$/, '')}`),
     {
       ...env,
       BASE_HOSTNAME: 'void.app',
