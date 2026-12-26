@@ -751,8 +751,8 @@ describe.each(['native', 'managed'] as const)('%s Sandbox lifecycle', (target) =
       });
       await idle('unlisted');
       const keys = (await call('/keys/unlisted')) as Array<string>;
-      expect(keys).not.toContain('__voidSandboxImage');
-      expect(await call('/pointer/unlisted')).toEqual({ id: expect.any(String) });
+      expect(keys.filter((key) => /Named|Seed/.test(key))).toEqual([]);
+      expect(await call('/stored/unlisted')).toEqual({ idle: { id: expect.any(String) } });
     });
 
     it('refuses an unknown name before anything starts', async () => {
@@ -906,7 +906,45 @@ describe.each(['native', 'managed'] as const)('%s Sandbox lifecycle', (target) =
       await call(`/step/${id}/open,snapshot`);
       const snapshot = await stopped;
       expect(await next).toMatchObject({ starts: [null, snapshot] });
-      expect(await call(`/pointer/${id}`)).toEqual({ id: snapshot, image: 'python' });
+      expect(await call(`/stored/${id}`)).toMatchObject({
+        named: { id: snapshot, seed: 'image/python' },
+      });
+    });
+
+    it('keeps each image’s files apart when the app goes back to 1.21 and forward again', async () => {
+      const id = 'went-back';
+      const python = { image: 'python', snapshotOnIdle: true };
+      await run(id, python);
+      const first = await idle(id);
+      // 1.21 reads only `idle`, and restores it when its seed is the `snapshot` option.
+      const seed = 'image/python';
+      expect(await call(`/stored/${id}`)).toEqual({ named: { id: first, seed }, seed });
+      // It starts the default, which resets the seed, and saves that.
+      await run('other-files', { snapshotOnIdle: true });
+      const byOlder = await idle('other-files');
+      await post(`/stored/${id}`, { idle: { id: byOlder }, seed: null });
+      await call(`/restart/${id}`);
+      expect((await run(id, { snapshotOnIdle: true })).starts.at(-1)).toBe(byOlder);
+      await call(`/crash/${id}`);
+      expect((await run(id, python)).starts.at(-1)).toBe(first);
+      // From then on there's one copy again.
+      const next = await idle(id);
+      expect(await call(`/stored/${id}`)).toEqual({ named: { id: next, seed }, seed });
+    });
+
+    it('knows the files that 1.21 saved from a container this release started', async () => {
+      const id = 'kept-running';
+      const python = { image: 'python', snapshotOnIdle: true };
+      await run(id, python);
+      await idle(id);
+      // The container ran on through the change. 1.21 saves it with the seed it finds.
+      await run('newer-files', python);
+      const newer = await idle('newer-files');
+      await post(`/stored/${id}`, { idle: { id: newer, seed: 'image/python' } });
+      await call(`/restart/${id}`);
+      expect((await run(id, { snapshotOnIdle: true })).starts.at(-1)).toBeNull();
+      await call(`/crash/${id}`);
+      expect((await run(id, python)).starts.at(-1)).toBe(newer);
     });
 
     it('restores a snapshot of a named image without naming it', async () => {
@@ -1354,7 +1392,15 @@ export function stubbed(Base, envFor = (env) => env) {
     recorded() { return [...platform.snapshots]; }
     imagesSeen() { return this.startImages; }
     started() { return this.lastStart; }
-    idlePointer() { return this.ctx.storage.get('__voidSandboxIdleSnapshot'); }
+    // Where releases up to 1.21 keep the saved files, where named images' files go, and what the
+    // last start was from.
+    async stored(values) {
+      const keys = { idle: '__voidSandboxIdleSnapshot', named: '__voidSandboxNamedIdleSnapshot', seed: '__voidSandboxSeed' };
+      for (const [name, value] of Object.entries(values ?? {})) {
+        await (value === null ? this.ctx.storage.delete(keys[name]) : this.ctx.storage.put(keys[name], value));
+      }
+      return Object.fromEntries(await Promise.all(Object.entries(keys).map(async ([name, key]) => [name, await this.ctx.storage.get(key)])));
+    }
     // Managed only: makes the last admission old, so the next operation asks the platform again.
     async age() {
       const lease = await this.ctx.storage.get('__voidSandboxLease');
@@ -1407,7 +1453,7 @@ export async function handle(request, env) {
   if (route === 'started') return Response.json(await probe.started());
   if (route === 'recorded') return Response.json(await probe.recorded());
   if (route === 'keys') return Response.json(await probe.writtenKeys());
-  if (route === 'pointer') return Response.json(await probe.idlePointer());
+  if (route === 'stored') return Response.json(await probe.stored(request.method === 'POST' ? await request.json() : undefined));
   if (route === 'restart') {
     await probe.restart().catch(() => {});
     return Response.json(null);
@@ -1744,7 +1790,7 @@ export class SandboxService extends Service {
   recorded(id) { return this.env.SANDBOX.getByName(id).recorded(); }
   started(id) { return this.env.SANDBOX.getByName(id).started(); }
   imagesSeen(id) { return this.env.SANDBOX.getByName(id).imagesSeen(); }
-  idlePointer(id) { return this.env.SANDBOX.getByName(id).idlePointer(); }
+  stored(id, values) { return this.env.SANDBOX.getByName(id).stored(values); }
   crash(id) { return this.env.SANDBOX.getByName(id).crash(); }
   stop(id) { return this.env.SANDBOX.getByName(id).stop(); }
   age(id) { return this.env.SANDBOX.getByName(id).age(); }

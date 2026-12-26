@@ -1,20 +1,26 @@
 /** @jsxImportSource react */
 
-import { Stack } from '@astryxdesign/core/Stack';
-import type { StackProps } from '@astryxdesign/core/Stack';
-import type { FormHTMLAttributes } from 'react';
+import type { HTMLAttributes, FormHTMLAttributes } from 'react';
 
-export type SectionStackProps = StackProps &
-  Pick<FormHTMLAttributes<HTMLFormElement>, 'action' | 'method'>;
+export type SectionStackProps = HTMLAttributes<HTMLElement> &
+  Pick<FormHTMLAttributes<HTMLFormElement>, 'method' | 'action'> & {
+    as?: 'section' | 'div' | 'header' | 'form';
+    gap?: number;
+    maxWidth?: number;
+  };
 
-/** Groups a section's heading, copy, content, and actions without additive margins. */
-export function SectionStack({ as = 'section', gap = 4, className, ...props }: SectionStackProps) {
+export function SectionStack({
+  as: Element = 'section',
+  gap = 4,
+  maxWidth,
+  className = '',
+  ...props
+}: SectionStackProps) {
   return (
-    <Stack
+    <Element
       {...props}
-      as={as}
-      gap={gap}
-      className={['void-admin-stack', className].filter(Boolean).join(' ')}
+      className={`void-admin-stack ${className}`}
+      style={{ gap: gap * 4, maxWidth }}
     />
   );
 }

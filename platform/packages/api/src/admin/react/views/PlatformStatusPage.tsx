@@ -1,7 +1,6 @@
 /** @jsxImportSource react */
 
-import { Button } from '@astryxdesign/core/Button';
-import { Heading } from '@astryxdesign/core/Text';
+import { Button } from '@nkzw/design';
 import type { PlatformLifecycleOperation } from '@void/platform';
 import { Activity, Check, Clock, Minus, Pause, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
@@ -151,16 +150,17 @@ export function PlatformStatusPage({
       <PageStack className="void-platform-status">
         <div className="void-platform-status-heading">
           <SectionStack as="div">
-            <Heading level={1}>Platform status</Heading>
+            <h1>Platform status</h1>
             <p>Follow upgrade and rollback progress. This page is read-only during maintenance.</p>
           </SectionStack>
           <Button
             type="button"
-            label="Refresh status"
-            size="sm"
-            variant="secondary"
             onClick={() => setRefresh((value) => value + 1)}
-          />
+            variant="quiet"
+            size="small"
+          >
+            Refresh status
+          </Button>
         </div>
 
         <StatusCard
@@ -225,7 +225,14 @@ export function PlatformStatusPage({
             {connection === 'expired' ? (
               <SectionStack as="div">
                 <p>Sign in again to confirm the current status.</p>
-                <Button as="a" href="/admin/login" label="Sign in again" size="sm" />
+                <a
+                  href="/admin/login"
+                  className="nkzw-button"
+                  data-variant="primary"
+                  data-size="small"
+                >
+                  Sign in again
+                </a>
               </SectionStack>
             ) : connection === 'unavailable' ? (
               <p>
@@ -246,9 +253,9 @@ export function PlatformStatusPage({
           <div className="void-platform-status-grid">
             {current?.checkpoint && (
               <SectionStack aria-labelledby="platform-operation-heading">
-                <Heading level={3} id="platform-operation-heading">
+                <h3 id="platform-operation-heading">
                   {operation ? ACTION_LABELS[operation.action] : 'Installation'}
-                </Heading>
+                </h3>
                 {operation ? (
                   <>
                     <p className="void-platform-status-version">
@@ -282,9 +289,7 @@ export function PlatformStatusPage({
             )}
 
             <SectionStack aria-labelledby="platform-traffic-heading">
-              <Heading level={3} id="platform-traffic-heading">
-                Traffic availability
-              </Heading>
+              <h3 id="platform-traffic-heading">Traffic availability</h3>
               <p>
                 {!current
                   ? 'Traffic status is unavailable. Try refreshing.'
@@ -305,9 +310,7 @@ export function PlatformStatusPage({
               className="void-platform-status-recovery"
               aria-labelledby="platform-recovery-heading"
             >
-              <Heading level={3} id="platform-recovery-heading">
-                Next step
-              </Heading>
+              <h3 id="platform-recovery-heading">Next step</h3>
               <p>
                 {operation?.phase === 'waiting-for-dns'
                   ? 'Wait for the zone to become active, then rerun the lifecycle command.'

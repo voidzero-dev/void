@@ -17,7 +17,7 @@
 
 ## Admin dashboard
 
-- Use the Astryx components and shared dashboard views. Admin data goes in the private Fate
+- Use the `@nkzw/design` components and shared dashboard views. Admin data goes in the private Fate
   endpoint; the CLI API stays stable. [Admin UI](../packages/api/README.md#admin-ui)
 - Check direct loads, client navigation and disabled features. Show the cached result while
   refreshing, and reserve space for deferred content.

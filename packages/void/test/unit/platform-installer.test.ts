@@ -6153,7 +6153,9 @@ describe('platform installer', () => {
   it('keeps the source version when upgrade health fails', async () => {
     const { directory, secrets, upgradedPlan, upgradeClient, sourceManifest } =
       await installedPlatform();
-    let verifiedTargetVersion = '';
+    const verifyHealth = vi
+      .fn<typeof verifyPlatformHealth>()
+      .mockRejectedValue(new Error('upgrade health failed'));
     const checkpoint = vi.fn(async (_manifest: PlatformInstallationManifest) => {});
     const deployWorker = vi.fn(async () => async () => {});
     await expect(
@@ -6165,13 +6167,12 @@ describe('platform installer', () => {
         deployWorker,
         prepareDatabase,
         revalidateBeforeWorkerDeploy: async () => {},
-        verifyHealth: async (_api, _id, _proxy, _domain, platformVersion) => {
-          verifiedTargetVersion = platformVersion;
-          throw new Error('upgrade health failed');
-        },
+        verifyHealth,
       }),
     ).rejects.toThrow('upgrade health failed');
-    expect(verifiedTargetVersion).toBe(readPlatformRuntimeManifest().platformVersion);
+    const verification = verifyHealth.mock.calls[0];
+    expect(verification[4]).toBe(readPlatformRuntimeManifest().platformVersion);
+    expect(verification[9]?.previousVersion).toBe(sourceManifest.platformVersion);
     expect(deployWorker).toHaveBeenCalled();
     const failed = listInstallationManifests(directory)[0];
     expect(failed).toMatchObject({

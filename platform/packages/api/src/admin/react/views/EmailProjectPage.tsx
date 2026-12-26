@@ -1,14 +1,6 @@
 /** @jsxImportSource react */
 
-import { Button } from '@astryxdesign/core/Button';
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHeader,
-  TableHeaderCell,
-  TableRow,
-} from '@astryxdesign/core/Table';
+import { Button } from '@nkzw/design';
 import { Link } from '@void/react';
 import { useRequest, useView } from 'react-fate';
 import {
@@ -17,11 +9,13 @@ import {
 } from '../../../email/limits.ts';
 import { EmailProjectView, emailProjectRequest } from '../../fate/views.ts';
 import type { AdminPageProps } from '../page-utils.ts';
+import { AdminTable } from './AdminTable.tsx';
 import { STATUS_COLORS, formatDateTime } from './format.ts';
 import { FormNumberInput, FormTextInput } from './FormControls.tsx';
 import { Layout } from './Layout.tsx';
 import { SectionStack } from './SectionStack.tsx';
-const META = { fontSize: '0.8rem', color: '#666' };
+import { StatusBadge } from './StatusBadge.tsx';
+const META = { fontSize: '0.8rem', color: 'var(--nkzw-muted)' };
 function domainStatusColor(status: string): string {
   if (status === 'ready' || status === 'healthy') {
     return STATUS_COLORS.success;
@@ -58,60 +52,60 @@ export function EmailProjectPage({ path, platformName, username }: AdminPageProp
           Email &mdash; <Link href={`/admin/projects/${projectId}`}>{project.slug}</Link>
         </h1>
 
-        <Table>
-          <TableBody>
-            <TableRow>
-              <TableHeaderCell>Project ID</TableHeaderCell>
-              <TableCell>{projectId}</TableCell>
-            </TableRow>
-            <TableRow>
-              <TableHeaderCell>Sender</TableHeaderCell>
-              <TableCell>
+        <AdminTable>
+          <tbody>
+            <tr>
+              <th>Project ID</th>
+              <td>{projectId}</td>
+            </tr>
+            <tr>
+              <th>Sender</th>
+              <td>
                 {senderDomain ? (
                   <code>{`${project.slug}+noreply@${senderDomain}`}</code>
                 ) : (
                   <em>EMAIL_SENDER_DOMAIN is not configured for this environment</em>
                 )}
-              </TableCell>
-            </TableRow>
-            <TableRow>
-              <TableHeaderCell>Status</TableHeaderCell>
-              <TableCell>
+              </td>
+            </tr>
+            <tr>
+              <th>Status</th>
+              <td>
                 {isSuspended ? (
-                  <strong style={{ color: 'red' }}>SUSPENDED</strong>
+                  <StatusBadge label="SUSPENDED" variant="error" />
                 ) : (
-                  <span style={{ color: '#16a34a' }}>active</span>
+                  <StatusBadge label="active" variant="success" />
                 )}
-              </TableCell>
-            </TableRow>
-          </TableBody>
-        </Table>
+              </td>
+            </tr>
+          </tbody>
+        </AdminTable>
       </SectionStack>
 
       <SectionStack>
         <h2>Usage ({month})</h2>
-        <Table>
-          <TableBody>
-            <TableRow>
-              <TableHeaderCell>Outbound recipient attempts</TableHeaderCell>
-              <TableCell>
+        <AdminTable>
+          <tbody>
+            <tr>
+              <th>Outbound recipient attempts</th>
+              <td>
                 {attempts} / {monthlyLimit ?? DEFAULT_MONTHLY_LIMIT}{' '}
                 <span style={META}>({monthlyLimit === undefined ? 'default' : 'override'})</span>
-              </TableCell>
-            </TableRow>
-            <TableRow>
-              <TableHeaderCell>Inbound (received)</TableHeaderCell>
-              <TableCell>{received}</TableCell>
-            </TableRow>
-            <TableRow>
-              <TableHeaderCell>Burst cap</TableHeaderCell>
-              <TableCell>
+              </td>
+            </tr>
+            <tr>
+              <th>Inbound (received)</th>
+              <td>{received}</td>
+            </tr>
+            <tr>
+              <th>Burst cap</th>
+              <td>
                 {burstLimit ?? DEFAULT_BURST_LIMIT} / minute{' '}
                 <span style={META}>({burstLimit === undefined ? 'default' : 'override'})</span>
-              </TableCell>
-            </TableRow>
-          </TableBody>
-        </Table>
+              </td>
+            </tr>
+          </tbody>
+        </AdminTable>
         <p style={META}>
           Recipient submission attempts and inbound receipts are recorded in the platform database.
         </p>
@@ -123,11 +117,9 @@ export function EmailProjectPage({ path, platformName, username }: AdminPageProp
           {/* Post the desired terminal state rather than a "toggle" intent, so a
             double-click cannot race two toggles and flip the switch back on. */}
           <input type="hidden" name="state" defaultValue={isSuspended ? 'active' : 'suspended'} />
-          <Button
-            type="submit"
-            label={isSuspended ? 'Unsuspend email' : 'Suspend email'}
-            variant={isSuspended ? 'secondary' : 'destructive'}
-          />{' '}
+          <Button type="submit" variant="quiet" tone={isSuspended ? 'neutral' : 'danger'}>
+            {isSuspended ? 'Unsuspend email' : 'Suspend email'}
+          </Button>{' '}
           <span style={META}>
             Suspending stops new outbound attempts and rejects new inbound messages with a permanent
             SMTP error. Outbound submissions that already started may still finish. There is no
@@ -137,13 +129,17 @@ export function EmailProjectPage({ path, platformName, username }: AdminPageProp
 
         <SectionStack as="form" method="post" action={`/admin/email/${projectId}/limit`}>
           <FormNumberInput label="Monthly limit" name="limit" width={200} />
-          <Button type="submit" label="Set monthly limit" />{' '}
+          <Button type="submit" variant="primary">
+            Set monthly limit
+          </Button>{' '}
           <span style={META}>Submit blank to drop the override back to the platform default.</span>
         </SectionStack>
 
         <SectionStack as="form" method="post" action={`/admin/email/${projectId}/burst-limit`}>
           <FormNumberInput label="Burst limit" name="burstLimit" width={200} />
-          <Button type="submit" label="Set burst limit" />{' '}
+          <Button type="submit" variant="primary">
+            Set burst limit
+          </Button>{' '}
           <span style={META}>Per-minute cap. Submit blank to drop the override.</span>
         </SectionStack>
       </SectionStack>
@@ -161,44 +157,46 @@ export function EmailProjectPage({ path, platformName, username }: AdminPageProp
             <em>No destinations yet.</em>
           </p>
         ) : (
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHeaderCell>Address</TableHeaderCell>
-                <TableHeaderCell>Status</TableHeaderCell>
-                <TableHeaderCell>Source</TableHeaderCell>
-                <TableHeaderCell>Verified</TableHeaderCell>
-                <TableHeaderCell></TableHeaderCell>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
+          <AdminTable>
+            <thead>
+              <tr>
+                <th>Address</th>
+                <th>Status</th>
+                <th>Source</th>
+                <th>Verified</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
               {destinations.map((destination) => (
-                <TableRow key={destination.id}>
-                  <TableCell>{destination.address}</TableCell>
-                  <TableCell>
+                <tr key={destination.id}>
+                  <td>{destination.address}</td>
+                  <td>
                     {destination.status === 'verified' ? (
-                      <span style={{ color: '#16a34a' }}>verified</span>
+                      <StatusBadge label="verified" variant="success" />
                     ) : (
-                      <span style={{ color: '#d97706' }}>pending</span>
+                      <StatusBadge label="pending" variant="warning" />
                     )}
-                  </TableCell>
-                  <TableCell>{destination.verification_source}</TableCell>
-                  <TableCell>
+                  </td>
+                  <td>{destination.verification_source}</td>
+                  <td>
                     {destination.verified_at ? formatDateTime(destination.verified_at, tz) : '-'}
-                  </TableCell>
-                  <TableCell>
+                  </td>
+                  <td>
                     <form
                       method="post"
                       action={`/admin/email/${projectId}/destinations/${destination.id}/delete`}
                       data-confirm={`Remove "${destination.address}" from this project?`}
                     >
-                      <Button type="submit" label="Remove" variant="destructive" size="sm" />
+                      <Button type="submit" variant="quiet" tone="danger" size="small">
+                        Remove
+                      </Button>
                     </form>
-                  </TableCell>
-                </TableRow>
+                  </td>
+                </tr>
               ))}
-            </TableBody>
-          </Table>
+            </tbody>
+          </AdminTable>
         )}
         <p style={META}>
           Destinations are added by the project owner through{' '}
@@ -236,53 +234,55 @@ export function EmailProjectPage({ path, platformName, username }: AdminPageProp
             autoComplete="off"
             width={300}
           />
-          <Button type="submit" label="Add domain" />
+          <Button type="submit" variant="primary">
+            Add domain
+          </Button>
         </form>
         {domains.length === 0 ? (
           <p>
             <em>No custom domains.</em>
           </p>
         ) : (
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHeaderCell>Domain</TableHeaderCell>
-                <TableHeaderCell>Inbound</TableHeaderCell>
-                <TableHeaderCell>Outbound</TableHeaderCell>
-                <TableHeaderCell>Management</TableHeaderCell>
-                <TableHeaderCell>Managed by</TableHeaderCell>
-                <TableHeaderCell>Ingress worker</TableHeaderCell>
-                <TableHeaderCell>v</TableHeaderCell>
-                <TableHeaderCell>Latest operation</TableHeaderCell>
-                <TableHeaderCell></TableHeaderCell>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
+          <AdminTable>
+            <thead>
+              <tr>
+                <th>Domain</th>
+                <th>Inbound</th>
+                <th>Outbound</th>
+                <th>Management</th>
+                <th>Managed by</th>
+                <th>Ingress worker</th>
+                <th>v</th>
+                <th>Latest operation</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
               {domains.map((domain) => (
-                <TableRow key={domain.id}>
-                  <TableCell>{domain.domain}</TableCell>
-                  <TableCell>
+                <tr key={domain.id}>
+                  <td>{domain.domain}</td>
+                  <td>
                     <span style={{ color: domainStatusColor(domain.inbound) }}>
                       {domain.inbound}
                     </span>
                     {domain.inboundReason && <small> — {domain.inboundReason}</small>}
-                  </TableCell>
-                  <TableCell>
+                  </td>
+                  <td>
                     <span style={{ color: domainStatusColor(domain.outbound) }}>
                       {domain.outbound}
                     </span>
                     {domain.outboundReason && <small> — {domain.outboundReason}</small>}
-                  </TableCell>
-                  <TableCell>
+                  </td>
+                  <td>
                     <span style={{ color: domainStatusColor(domain.management) }}>
                       {domain.management}
                     </span>
                     {domain.managementReason && <small> — {domain.managementReason}</small>}
-                  </TableCell>
-                  <TableCell>{domain.managed_by}</TableCell>
-                  <TableCell>{domain.relay_worker_name ?? '-'}</TableCell>
-                  <TableCell>{domain.relay_version ?? '-'}</TableCell>
-                  <TableCell>
+                  </td>
+                  <td>{domain.managed_by}</td>
+                  <td>{domain.relay_worker_name ?? '-'}</td>
+                  <td>{domain.relay_version ?? '-'}</td>
+                  <td>
                     {domain.operation ? (
                       <>
                         <code>{domain.operation.id}</code> ({domain.operation.status})
@@ -290,14 +290,16 @@ export function EmailProjectPage({ path, platformName, username }: AdminPageProp
                     ) : (
                       '-'
                     )}
-                  </TableCell>
-                  <TableCell>
+                  </td>
+                  <td>
                     <SectionStack as="div" gap={2}>
                       <form
                         method="post"
                         action={`/admin/email/${projectId}/domains/${domain.domain}/rotate-secret`}
                       >
-                        <Button type="submit" label="Rotate secret" size="sm" />
+                        <Button type="submit" variant="primary" size="small">
+                          Rotate secret
+                        </Button>
                       </form>
                       {/* The typed slug is the real confirmation; the server checks it. */}
                       <SectionStack
@@ -315,14 +317,16 @@ export function EmailProjectPage({ path, platformName, username }: AdminPageProp
                           required
                           width={190}
                         />
-                        <Button type="submit" label="Revoke" variant="destructive" size="sm" />
+                        <Button type="submit" variant="quiet" tone="danger" size="small">
+                          Revoke
+                        </Button>
                       </SectionStack>
                     </SectionStack>
-                  </TableCell>
-                </TableRow>
+                  </td>
+                </tr>
               ))}
-            </TableBody>
-          </Table>
+            </tbody>
+          </AdminTable>
         )}
       </SectionStack>
     </Layout>

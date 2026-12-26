@@ -15,6 +15,7 @@ import {
   IMAGES_MANIFEST_VERSION,
   PIPELINES_MANIFEST_VERSION,
   RATE_LIMITS_MANIFEST_VERSION,
+  SANDBOX_IMAGES_MANIFEST_VERSION,
   VECTORIZE_MANIFEST_VERSION,
   WORKER_LOADERS_MANIFEST_VERSION,
   WORKER_SETTINGS_MANIFEST_VERSION,
@@ -758,6 +759,9 @@ export function validateManifestShape(manifest: unknown): string | null {
       return 'invalid manifest shape: sandbox.image must be a registry image reference';
     }
     if (sandbox.images !== undefined) {
+      if (version < SANDBOX_IMAGES_MANIFEST_VERSION) {
+        return `invalid manifest shape: sandbox.images requires manifest version ${SANDBOX_IMAGES_MANIFEST_VERSION} or later`;
+      }
       if (!isRecord(sandbox.images)) {
         return 'invalid manifest shape: sandbox.images must be an object';
       }

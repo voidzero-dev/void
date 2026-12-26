@@ -69,7 +69,7 @@ function buildSandboxManifest(overrides?: {
   instanceType?: unknown;
 }): Record<string, unknown> {
   return {
-    version: 3,
+    version: overrides?.images ? 20 : 3,
     bindings: {},
     sandbox: {
       controllerProtocol: 2,

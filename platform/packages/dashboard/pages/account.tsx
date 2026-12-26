@@ -1,5 +1,4 @@
-import { Button } from '@astryxdesign/core/Button';
-import { VStack } from '@astryxdesign/core/VStack';
+import { Button } from '@nkzw/design';
 import type { Props } from './account.server.ts';
 
 export const layout = 'dashboard';
@@ -13,14 +12,14 @@ export default function AccountPage({ methods, error }: Props) {
         confirm the new identity before it is linked.
       </p>
       {error && <p>{error}</p>}
-      <VStack gap={2}>
+      <div className="dashboard-stack">
         {methods.map((method) => (
           <form key={method.id} method="post">
             <input type="hidden" name="connectionId" value={method.id} />
-            <Button label={`Link ${method.label}`} type="submit" />
+            <Button type="submit" variant="primary">{`Link ${method.label}`}</Button>
           </form>
         ))}
-      </VStack>
+      </div>
       <h2>Sessions</h2>
       <p>
         Sign out of every browser, CLI and connected app that uses your account. Project deploy
@@ -28,7 +27,9 @@ export default function AccountPage({ methods, error }: Props) {
       </p>
       <form method="post">
         <input type="hidden" name="intent" value="sign-out-everywhere" />
-        <Button label="Sign out everywhere" type="submit" variant="secondary" />
+        <Button type="submit" variant="quiet">
+          Sign out everywhere
+        </Button>
       </form>
       <a href="/">Back to account</a>
     </main>

@@ -317,16 +317,17 @@ export async function commitSandboxSnapshot(
 }
 
 /**
- * Allows restoring this project's snapshot, says which image it has, and renews
- * its expiry with that of everything it's built on. Cloudflare doesn't document
- * whether a restore renews those too, but it can't drop them while this one is
- * kept. The run that starts from it reports that only once it's up, so until
+ * Allows restoring this project's snapshot, only of `image` if given, says which
+ * image it has, and renews its expiry with that of everything it's built on.
+ * Cloudflare doesn't document whether a restore renews those too, but it can't
+ * drop them while this one is kept. The run that starts from it reports that only once it's up, so until
  * then nothing deletes the snapshot.
  */
 export async function authorizeSandboxSnapshot(
   db: Db,
   owner: SandboxSnapshotOwner,
   id: string,
+  image?: string,
 ): Promise<SandboxSnapshotAuthorization> {
   const [row] = await db
     .update(sandboxSnapshots)
@@ -340,6 +341,7 @@ export async function authorizeSandboxSnapshot(
         eq(sandboxSnapshots.snapshot_id, id),
         eq(sandboxSnapshots.project_id, owner.projectId),
         eq(sandboxSnapshots.state, 'ready'),
+        image === undefined ? undefined : eq(sandboxSnapshots.image, image),
         sql`${sandboxSnapshots.expires_at} > now()`,
       ),
     )

@@ -1,5 +1,7 @@
 /** @jsxImportSource react */
 
+import { Button } from '@nkzw/design';
+import { CircleAlert } from 'lucide-react';
 import { AuthPage } from './AuthPage.tsx';
 
 export function LoginErrorPage({
@@ -13,9 +15,7 @@ export function LoginErrorPage({
 }) {
   return (
     <AuthPage platformName={platformName}>
-      <div className="void-auth-status void-auth-status-error" aria-label="Error">
-        !
-      </div>
+      <CircleAlert size={32} aria-label="Error" />
       <div className="void-auth-lead">
         <h1 id="void-auth-title">Login failed</h1>
         <p>{message}</p>
@@ -26,9 +26,9 @@ export function LoginErrorPage({
         </p>
       ))}
       <form method="post" action="/admin/logout">
-        <button className="void-auth-button void-auth-button-primary" type="submit">
+        <Button variant="primary" type="submit">
           Start a new sign-in
-        </button>
+        </Button>
       </form>
     </AuthPage>
   );

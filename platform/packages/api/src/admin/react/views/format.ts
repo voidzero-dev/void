@@ -68,10 +68,10 @@ type StatusColors = Record<'success' | 'failed' | 'pending' | 'skipped', string>
 };
 
 export const STATUS_COLORS: StatusColors = {
-  success: '#16a34a',
-  failed: '#dc2626',
-  pending: '#d97706',
-  skipped: '#6b7280',
+  success: 'var(--nkzw-success)',
+  failed: 'var(--nkzw-danger)',
+  pending: 'var(--nkzw-orange-text)',
+  skipped: 'var(--nkzw-muted)',
 };
 
 type AiLoggingStatusDisplay = Readonly<{
