@@ -6377,6 +6377,119 @@ it('settles result-only actions without a page commit and preserves newer visits
   expect(fetch).toHaveBeenCalledOnce();
 });
 
+describe('action() with navigate: false', () => {
+  const resultHeader = 'X-VoidPages-Action-Result';
+  const resultType = 'application/vnd.void.action-result+json';
+  const targetId = pageActionTargetId(new URL('/preview/2?save', 'http://localhost'));
+  const answer = (value: number) =>
+    new Response(`[{"result":1},${value}]`, {
+      headers: { 'Content-Type': resultType, [resultHeader]: targetId },
+    });
+
+  async function setup() {
+    stubClientGlobals();
+    const applyUpdate = vi.fn();
+    const { router } = await createTestRouter({ adapter: { applyUpdate } });
+    const { action, setActionRouter } = createActionClient();
+    setActionRouter(router);
+    const fetch = vi.fn<(url: string, init: RequestInit) => Promise<Response>>();
+    vi.stubGlobal('fetch', fetch);
+    const save = (data?: Record<string, unknown>) =>
+      action('/preview/[id]?save', { params: { id: '2' }, data, navigate: false });
+    return { applyUpdate, fetch, router, save };
+  }
+
+  it('runs concurrent calls side by side without touching the router', async () => {
+    const { applyUpdate, fetch, save } = await setup();
+    const first = controlledPromise<Response>();
+    const second = controlledPromise<Response>();
+    fetch.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+
+    const replies = Promise.all([save({ names: 'Ada' }), save({ names: 'Grace' })]);
+    second.resolve(answer(2));
+    first.resolve(answer(1));
+
+    expect(await replies).toEqual([
+      { ok: true, pageData: undefined, result: 1 },
+      { ok: true, pageData: undefined, result: 2 },
+    ]);
+    const sent = new Headers(fetch.mock.calls[0][1].headers);
+    expect(sent.get(resultHeader)).toBe(targetId);
+    expect(sent.get('Content-Type')).toBe('application/json');
+    expect(fetch.mock.calls.map(([, init]) => init.body)).toEqual([
+      '{"names":"Ada"}',
+      '{"names":"Grace"}',
+    ]);
+    expect(applyUpdate).not.toHaveBeenCalled();
+    expect(history.pushState).not.toHaveBeenCalled();
+    expect(history.replaceState).not.toHaveBeenCalled();
+    expect(window.location.href).toBeUndefined();
+  });
+
+  it('does not abort a plain call when the router navigates', async () => {
+    const { fetch, router, save } = await setup();
+    const pending = controlledPromise<Response>();
+    const page = { component: 'home', props: {}, errors: null, url: '/next' };
+    fetch.mockReturnValueOnce(pending.promise).mockResolvedValueOnce(pageJson(page));
+
+    const reply = save();
+    await router.visit('/next');
+    pending.resolve(answer(7));
+    expect(await reply).toEqual({ ok: true, pageData: undefined, result: 7 });
+  });
+
+  it('reports validation errors and failed requests like the router does', async () => {
+    const { fetch, save } = await setup();
+
+    fetch.mockResolvedValueOnce(
+      pageJson({ component: 'home', props: {}, errors: { names: 'Required' }, url: '/' }),
+    );
+    expect(await save()).toMatchObject({
+      ok: false,
+      error: { status: 422, body: { errors: { names: 'Required' } } },
+    });
+
+    fetch.mockResolvedValueOnce(new Response('Nope', { status: 409 }));
+    expect(await save()).toMatchObject({ ok: false, error: { status: 409 } });
+
+    fetch.mockResolvedValueOnce(new Response('Down', { status: 503 }));
+    await expect(save()).rejects.toMatchObject({ status: 503 });
+  });
+
+  it('ignores a page the action answers with', async () => {
+    const { fetch, save } = await setup();
+    fetch.mockResolvedValueOnce(pageJson({ component: 'home', props: {}, errors: null, url: '/' }));
+    expect(await save()).toEqual({ ok: true, pageData: undefined });
+  });
+
+  it.each([303, 307, 308])('does not follow a %i redirect', async (status) => {
+    const { fetch, save } = await setup();
+    fetch.mockResolvedValueOnce(
+      new Response(null, {
+        headers: { 'X-VoidPages-Redirect': String(status), Location: '/items/1' },
+      }),
+    );
+    fetch.mockResolvedValue(new Response('Down', { status: 503 }));
+
+    expect(await save({ names: 'Ada' })).toEqual({ ok: true, pageData: undefined });
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  it('does not let the browser follow a plain HTTP redirect', async () => {
+    const { fetch, save } = await setup();
+    const redirect = Object.defineProperties(new Response(null), {
+      type: { value: 'opaqueredirect' },
+      status: { value: 0 },
+      ok: { value: false },
+    });
+    fetch.mockResolvedValueOnce(redirect);
+
+    expect(await save({ names: 'Ada' })).toEqual({ ok: true, pageData: undefined });
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(fetch.mock.calls[0][1].redirect).toBe('manual');
+  });
+});
+
 /** The people page's response for `url`, with the params the server matched. */
 function peoplePage(url: string, component = 'people/[username]'): Response {
   const username = /(?:~|\/people\/)([^/?#]+)/.exec(url)?.[1];

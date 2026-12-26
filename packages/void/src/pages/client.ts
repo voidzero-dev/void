@@ -45,6 +45,7 @@ import type {
   PrefetchOptions,
 } from './navigation-engine.ts';
 import { keepsPageInstance } from './page-identity.ts';
+import { submitPlainAction } from './plain-action.ts';
 import { createPrefetchScheduler, isConstrainedConnection } from './prefetch-scheduler.ts';
 import type { SchedulePrefetch } from './prefetch-scheduler.ts';
 import type { LinkPrefetchValue } from './prefetch.ts';
@@ -684,6 +685,13 @@ type ActionOptions<U extends string> = {
   data?: ResolveActionBody<U> | undefined;
   method?: ActionMethod | undefined;
   preserveScroll?: boolean | undefined;
+  /**
+   * `false` sends the call as a plain request, outside the router. Calls made this way run
+   * side by side instead of aborting each other, and the URL, history, scroll position and
+   * page on screen stay as they are. A page, a redirect or a stream the action answers with
+   * is dropped, so use it with `reload: false` actions. Defaults to `true`.
+   */
+  navigate?: boolean | undefined;
 } & (HasParams<U> extends true ? { params: ResolveActionParams<U> } : { params?: undefined });
 
 export type ActionClient = {
@@ -723,6 +731,9 @@ export function createActionClient(
       url,
       options?.params as Record<string, string> | undefined,
     );
+    if (options?.navigate === false) {
+      return submitPlainAction<ResolveActionResult<U>>(resolvedUrl, { method, data });
+    }
     return submitAction<ResolveActionResult<U>>(_router, resolvedUrl, {
       method,
       data,

@@ -547,6 +547,17 @@ const form = useForm(
 
 A form that submits to an action without `reload: false`, and an older server, still refresh the page. If you navigate away or refresh while waiting, `action()` rejects with an `AbortError`. The server may still finish the work. In React, showing a navigation fallback while waiting can affect focus or scroll position.
 
+A new `action()` call aborts the one still waiting, the way a new navigation does, so only the last of several concurrent calls resolves. For independent calls such as `reload: false` actions, pass `navigate: false`. It sends each call as a plain request, outside the router: calls run side by side, and the URL, history, scroll position and page on screen stay as they are. Validation errors and failed requests come back as `{ ok: false, error }`, as usual.
+
+```ts
+const lists = ['Ada', 'Grace', 'Alan'];
+const replies = await Promise.all(
+  lists.map((names) => action('/imports?preview', { data: { names }, navigate: false })),
+);
+```
+
+If the action answers with a page or a redirect instead of a result, a `navigate: false` call drops it and returns `{ ok: true, pageData: undefined }`. It never follows the redirect, so a `307` or `308` doesn't send the request again.
+
 To refresh the page after a mutation, await the action before calling `router.refresh()`. A refresh can still serve a cached page from public ISR.
 
 ## Validation Errors
