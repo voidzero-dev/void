@@ -348,7 +348,7 @@ The selected handler determines which middleware runs. A `HEAD` request uses the
 
 On Cloudflare, guards also run before a WebSocket upgrade or an ordinary request handled by the WebSocket file. When a rewrite reaches that file, its guard runs on the destination. Use direct upgrade URLs in development, where an allowed rewritten upgrade can return 500. Durable Object hooks and direct `getRoom()` calls do not go through route middleware.
 
-Directory middleware runs when Void handles a route, including when a host strips a mount prefix first. Requests answered earlier skip it. For example, Vite can answer a CORS preflight, and [files answer before routes](./edge/static-assets.md#who-answers-a-url). The build stops when a file in `public/` would skip a directory's middleware. Reserved endpoints also have their own handlers.
+Directory middleware runs when Void handles a route, including when a host strips a mount prefix first. Requests answered earlier skip it. For example, Vite can answer a CORS preflight. [Files answer before routes](./edge/static-assets.md#who-answers-a-url), but when a route in the directory matches a file's URL, the directory's middleware runs first. Reserved endpoints also have their own handlers.
 
 Keep private content out of public files and [prerendered output](./edge/prerendering.md). Set `routing.isr: false` or use an effective ISR TTL of zero for protected URLs and any rewrite sources that serve them. [ISR](./edge/revalidation.md) also applies to eligible HTTP routes and can answer before middleware runs.
 
