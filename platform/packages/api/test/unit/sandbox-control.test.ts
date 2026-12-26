@@ -417,6 +417,17 @@ describe('private SandboxControl authority', () => {
       undefined,
       origin,
     );
+    // An older controller doesn't say its disk, so the deployment's size stands in.
+    await control.reserveSnapshot({ image: 'image' });
+    expect(mocks.reserveSnapshot).toHaveBeenLastCalledWith(
+      expect.anything(),
+      identity,
+      'image',
+      10,
+      undefined,
+      { parent: undefined, diskMb: 2000 },
+    );
+    mocks.reserveSnapshot.mockClear();
     const row = authority();
     row.owner.suspended_reason = 'abuse';
     mocks.authority.mockResolvedValue([row]);
@@ -424,7 +435,7 @@ describe('private SandboxControl authority', () => {
       ok: false,
       reason: 'unavailable',
     });
-    expect(mocks.reserveSnapshot).toHaveBeenCalledOnce();
+    expect(mocks.reserveSnapshot).not.toHaveBeenCalled();
   });
 
   it('manages snapshots only for a controller', async () => {

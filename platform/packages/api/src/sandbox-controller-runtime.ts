@@ -89,7 +89,8 @@ function denied(reason: string, message?: string): Error {
     return new Error(`VOID_SANDBOX_unavailable: instance_type: ${message}`);
   }
   if (reason === 'snapshots') {
-    return new Error(`VOID_SANDBOX_snapshots: ${message}`);
+    // A platform from before this message doesn't send one.
+    return new Error(`VOID_SANDBOX_snapshots${message === undefined ? '' : `: ${message}`}`);
   }
   return new Error(`VOID_SANDBOX_${DENIALS.has(reason) ? reason : 'unavailable'}`);
 }

@@ -1,6 +1,7 @@
 import {
   DEFAULT_SANDBOX_INSTANCE_TYPE,
   isSandboxInstanceType,
+  sandboxSize,
   sandboxSizeLimitError,
 } from '@void/deploy-core';
 import type { SandboxInstanceType } from '@void/deploy-core';
@@ -334,7 +335,8 @@ export class SandboxControl extends WorkerEntrypoint<
       image,
       authority.plan.limits.sandboxMaxSnapshots,
       replaces,
-      { parent, diskMb },
+      // Controllers from before this don't say it. Their app's own size is the closest.
+      { parent, diskMb: diskMb ?? sandboxSize(authority.instanceType).diskMb },
     );
   }
 

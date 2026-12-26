@@ -17,7 +17,7 @@ import {
   reserveSandboxSnapshot,
   sweepSandboxSnapshots,
 } from '../../src/sandbox-snapshots.ts';
-import { sandboxSnapshots } from '../../src/schema.ts';
+import { deployments, projects, sandboxSnapshots } from '../../src/schema.ts';
 import {
   cfError,
   cfSuccess,
@@ -73,6 +73,7 @@ const later = () => env.db.update(sandboxSnapshots).set({ delete_after: null });
 function snapshotApi(
   status: (id: string) => number = () => 200,
   parents: Record<string, string | null> = {},
+  lookupError: (id: string) => number | undefined = () => undefined,
 ) {
   const deleted: Array<string> = [];
   vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -80,6 +81,10 @@ function snapshotApi(
     const match = /\/containers\/snapshots\/([^/]+)$/.exec(url.pathname);
     const parent = match && init?.method === 'GET' ? parents[decodeURIComponent(match[1])] : null;
     if (match && init?.method === 'GET') {
+      const failure = lookupError(decodeURIComponent(match[1]));
+      if (failure) {
+        return cfError('lookup failed', failure, 1000);
+      }
       return parent === undefined
         ? cfError('SNAPSHOT_NOT_FOUND', 404, 1000)
         : cfSuccess({ parent_snapshot_id: parent });
@@ -114,6 +119,16 @@ type TakeOptions = {
   replaces?: string;
   max?: number;
 };
+/** Makes a deployment with this manifest the project's live one. */
+async function liveDeployment(projectId: string, manifest: string) {
+  await env.db
+    .insert(deployments)
+    .values({ id: 'dep_1', project_id: projectId, status: 'live', manifest });
+  await env.db
+    .update(projects)
+    .set({ active_deployment_id: 'dep_1' })
+    .where(eq(projects.id, projectId));
+}
 /** Each recorded snapshot's state. */
 const states = async (): Promise<Record<string, string>> =>
   Object.fromEntries(
@@ -295,13 +310,13 @@ describe('Sandbox snapshot store', () => {
       .orderBy(sandboxSnapshots.snapshot_id);
     // The sandbox can still restore the first one until it has saved the second one's id.
     expect(rows).toEqual([
-      { id: 'idle-1', state: 'replaced' },
+      { id: 'idle-1', state: 'ready' },
       { id: 'idle-2', state: 'ready' },
     ]);
     expect(await reserveSandboxSnapshot(env.db, identity, IMAGE, 2)).toMatchObject({ ok: true });
     // Restored after all, because the sandbox never learned about the second: it counts again.
     expect(await authorizeSandboxSnapshot(env.db, identity, 'idle-1')).toMatchObject({ ok: true });
-    expect(await states()).toMatchObject({ 'idle-1': 'ready' });
+    expect(await reserveSandboxSnapshot(env.db, identity, IMAGE, 3)).toMatchObject({ ok: false });
   });
 
   it('drops a reservation whose snapshot failed', async () => {
@@ -468,6 +483,31 @@ describe('Sandbox snapshots built on others', () => {
     expect(await take(identity, 'more', 1, { parent: null })).toMatchObject({ ok: false });
   });
 
+  it('answers a repeated commit without numbers, since the limit can have changed', async () => {
+    const identity = await owner();
+    snapshotApi();
+    const reserved = await reserveSandboxSnapshot(env.db, identity, IMAGE, 0);
+    if (!reserved.ok) {
+      throw new Error('reserve denied');
+    }
+    const commit = (max: number) =>
+      commitSandboxSnapshot(
+        env.db,
+        env,
+        identity,
+        reserved.reservation,
+        { id: 'big', size: 2 * GB },
+        max,
+      );
+    expect(await commit(GB)).toMatchObject({ ok: false, reason: 'snapshots' });
+    // The answer was lost, and an administrator removed the limit meanwhile.
+    expect(await commit(0)).toMatchObject({
+      ok: false,
+      reason: 'snapshots',
+      message: expect.stringContaining("didn't have enough storage left in its plan"),
+    });
+  });
+
   it('counts a copy from before disk sizes were stored by its chain alone', async () => {
     const identity = await owner();
     snapshotApi();
@@ -611,6 +651,9 @@ describe('Sandbox snapshots built on others', () => {
     }
     // One that Cloudflare doesn't know anymore.
     delete parents['old-29'];
+    // Their app runs on 4 GB disks.
+    const manifest = JSON.stringify({ sandbox: { instanceType: 'basic' } });
+    await liveDeployment(identity.projectId, manifest);
     await env.db
       .update(sandboxSnapshots)
       .set({ created_at: sql`${sandboxSnapshots.created_at} - interval '2 hours'` });
@@ -625,5 +668,23 @@ describe('Sandbox snapshots built on others', () => {
     expect(
       Object.fromEntries(learned.map((row) => [row.snapshot_id, row.parent_snapshot_id])),
     ).toEqual({ ...parents, 'old-29': null });
+    expect(new Set(learned.map((row) => row.disk_mb))).toEqual(new Set([4000]));
+  });
+
+  it('learns the others when Cloudflare keeps failing on one', async () => {
+    const identity = await owner();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    await take(identity, 'fails', 1);
+    await take(identity, 'works', 1);
+    await env.db
+      .update(sandboxSnapshots)
+      .set({ created_at: sql`${sandboxSnapshots.created_at} - interval '2 hours'` });
+    snapshotApi(undefined, { works: null }, (id) => (id === 'fails' ? 500 : undefined));
+    await sweepSandboxSnapshots(env.db, env);
+    const rows = await env.db.select().from(sandboxSnapshots);
+    expect(Object.fromEntries(rows.map((row) => [row.snapshot_id, row.parent_known]))).toEqual({
+      fails: false,
+      works: true,
+    });
   });
 });

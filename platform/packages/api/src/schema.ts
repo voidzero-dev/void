@@ -1468,7 +1468,10 @@ export const sandboxSnapshots = pgTable(
     image: text('image').notNull(),
     name: text('name'),
     size: bigint('size', { mode: 'number' }),
-    /** The disk it was taken on. Its files can't be larger. */
+    /**
+     * The disk it was taken on. Its files can't be larger. A row from before this was stored gets
+     * the size its app had by then.
+     */
     disk_mb: integer('disk_mb'),
     /**
      * Cloudflare's id of the snapshot this one is built on: it stores only what changed since.
@@ -1477,8 +1480,12 @@ export const sandboxSnapshots = pgTable(
     parent_snapshot_id: text('parent_snapshot_id'),
     /** False for a row from before parents were stored, until the sweep has asked Cloudflare. */
     parent_known: boolean('parent_known').notNull().default(false),
-    /** A `replaced` one can still be restored, but no longer counts. */
-    state: text('state').notNull().$type<'pending' | 'ready' | 'replaced' | 'deleting'>(),
+    state: text('state').notNull().$type<'pending' | 'ready' | 'deleting'>(),
+    /**
+     * A newer one was recorded in its place, so it doesn't count. It can still be restored until its
+     * delete. Not a state: a platform that was rolled back would take that one for gone.
+     */
+    replaced: boolean('replaced').notNull().default(false),
     created_at: timestamp('created_at', { mode: 'string' }).notNull().defaultNow(),
     /** Cloudflare expires a snapshot 30 days after it's taken or last restored. */
     expires_at: timestamp('expires_at', { mode: 'string' }),

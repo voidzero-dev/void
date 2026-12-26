@@ -25,7 +25,7 @@ import { WorkerEntrypoint, RpcTarget } from 'cloudflare:workers';
 import { SandboxService as Service, SandboxController } from ${JSON.stringify(join(root, 'platform/packages/api/src/sandbox-controller-runtime.ts'))};
 export { default } from ${JSON.stringify(join(root, 'platform/packages/api/src/sandbox-controller-runtime.ts'))};
 // The platform's snapshot records, shared by every sandbox in this isolate.
-const platform = { snapshots: new Map(), expired: new Set(), deleted: [], commits: [], replaced: [], origins: [], started: [], full: false, overLimit: false, dropReply: false, limit: Infinity, taken: 0 };
+const platform = { snapshots: new Map(), expired: new Set(), deleted: [], commits: [], replaced: [], origins: [], started: [], full: false, olderPlatform: false, overLimit: false, dropReply: false, limit: Infinity, taken: 0 };
 const image = 'registry.example/app@sha256:1';
 const control = {
   reserve: async () => ({ ok: true }),
@@ -38,7 +38,7 @@ const control = {
     // Like the platform, the snapshot being replaced doesn't count.
     const counted = [...platform.snapshots.keys()].filter((id) => id !== replaces).length;
     return platform.full || counted >= platform.limit
-      ? { ok: false, reason: 'snapshots', message: 'This project has 10 of the 10 Sandbox snapshots its plan allows.' }
+      ? { ok: false, reason: 'snapshots', ...(!platform.olderPlatform && { message: 'This project has 10 of the 10 Sandbox snapshots its plan allows.' }) }
       : { ok: true, reservation: snapshotImage };
   },
   // Like the platform, a repeated commit returns the first one's outcome.
@@ -113,6 +113,7 @@ export class SandboxService extends Service {
   stop(id) { return this.stub(id).destroy(); }
   platform() { return { ...platform, snapshots: [...platform.snapshots.keys()] }; }
   full(value) { platform.full = value; }
+  olderPlatform(value) { platform.olderPlatform = value; }
   overLimit(value) { platform.overLimit = value; }
   failDeletes(value) { platform.failDeletes = value; }
   dropReply() { platform.dropReply = true; }
@@ -155,6 +156,7 @@ export default { async fetch(request, env) {
       await sandbox.run(['true']);
       return Response.json(await service.record(id));
     }
+    if (route === 'older-platform') return Response.json(await service.olderPlatform(value === 'on') ?? null);
     if (route === 'fail-deletes') return Response.json(await service.failDeletes(value === 'on') ?? null);
     if (route === 'drop-reply') return Response.json(await service.dropReply() ?? null);
     if (route === 'delete') return Response.json(await deleteSandboxSnapshot(value) ?? null);
@@ -269,6 +271,13 @@ export default { async fetch(request, env) {
         reason: 'snapshots',
         message: 'This project has 10 of the 10 Sandbox snapshots its plan allows.',
       });
+      // One that was rolled back to a release without it says nothing.
+      await call('/older-platform/x/on');
+      expect(await call('/snapshot/quota')).toMatchObject({
+        error: 'SandboxLimitError',
+        message: 'Sandbox limit reached: snapshots',
+      });
+      await call('/older-platform/x/off');
     } finally {
       await call('/full/x/off');
     }

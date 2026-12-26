@@ -1,3 +1,5 @@
+import { DEFAULT_SANDBOX_INSTANCE_TYPE, sandboxSize } from '@void/deploy-core';
+import type { SandboxInstanceType } from '@void/deploy-core';
 import { and, asc, desc, eq, inArray, isNotNull, lt, sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 import type { SandboxSnapshot } from 'void/_sandbox-container';
@@ -6,7 +8,7 @@ import type { ApiEnv } from './env.ts';
 import { CF_API_BASE, cfFetch, CloudflareApiError } from './provisioning/cloudflare-api.ts';
 import type { SandboxControllerIdentity } from './provisioning/sandbox-controller.ts';
 import type { SandboxControlResult } from './sandbox-concurrency-counter.ts';
-import { projects, sandboxSnapshots } from './schema.ts';
+import { deployments, projects, sandboxSnapshots } from './schema.ts';
 
 /** Who is asking: the identity a controller's binding props carry. */
 export type SandboxSnapshotOwner = Pick<
@@ -100,12 +102,12 @@ const hasChild = sql`EXISTS (
 
 type CountedSandboxSnapshot = Pick<
   typeof sandboxSnapshots.$inferSelect,
-  'snapshot_id' | 'parent_snapshot_id' | 'size' | 'disk_mb' | 'state'
+  'snapshot_id' | 'parent_snapshot_id' | 'size' | 'disk_mb' | 'state' | 'replaced'
 >;
 
 /**
  * What a project's copies count toward its storage limit. Cloudflare stores
- * and reports only what changed since the copy before, so each `ready` copy
+ * and reports only what changed since the copy before, so each copy in use
  * counts with everything it's built on, and what several share counts once. It
  * never counts for more than the disk it was taken on, because its files can't
  * be larger: the rest is history that the app can't change.
@@ -117,7 +119,7 @@ export function countedSandboxSnapshotBytes(rows: ReadonlyArray<CountedSandboxSn
   const counted = new Set<CountedSandboxSnapshot>();
   let total = 0;
   for (const copy of rows) {
-    if (copy.state !== 'ready') {
+    if (copy.state !== 'ready' || copy.replaced) {
       continue;
     }
     let bytes = 0;
@@ -143,6 +145,7 @@ async function projectSandboxSnapshots(
       size: sandboxSnapshots.size,
       disk_mb: sandboxSnapshots.disk_mb,
       state: sandboxSnapshots.state,
+      replaced: sandboxSnapshots.replaced,
     })
     .from(sandboxSnapshots)
     .where(and(eq(sandboxSnapshots.project_id, projectId), isNotNull(sandboxSnapshots.snapshot_id)))
@@ -183,6 +186,7 @@ export async function reserveSandboxSnapshot(
         and(
           eq(sandboxSnapshots.project_id, owner.projectId),
           inArray(sandboxSnapshots.state, ['pending', 'ready']),
+          eq(sandboxSnapshots.replaced, false),
           replaces === undefined
             ? undefined
             : sql`${sandboxSnapshots.snapshot_id} IS DISTINCT FROM ${replaces}`,
@@ -259,12 +263,12 @@ export async function commitSandboxSnapshot(
       return null;
     }
     const others = (await projectSandboxSnapshots(tx, owner.projectId)).map((other) =>
-      other.snapshot_id === replaces ? { ...other, state: 'replaced' as const } : other,
+      other.snapshot_id === replaces ? { ...other, replaced: true } : other,
     );
     const used = countedSandboxSnapshotBytes(others);
     const total = countedSandboxSnapshotBytes([
       ...others,
-      { ...row, snapshot_id: snapshot.id, size: snapshot.size, state: 'ready' },
+      { ...row, snapshot_id: snapshot.id, size: snapshot.size, state: 'ready', replaced: false },
     ]);
     const refusal = maxBytes !== 0 && total > maxBytes ? overStorage(used, maxBytes) : null;
     await tx
@@ -279,7 +283,7 @@ export async function commitSandboxSnapshot(
       })
       .where(reserved);
     if (!refusal && replaced) {
-      await tx.update(sandboxSnapshots).set({ state: 'replaced' }).where(replaced);
+      await tx.update(sandboxSnapshots).set({ replaced: true }).where(replaced);
     }
     return { refusal };
   });
@@ -291,8 +295,8 @@ export async function commitSandboxSnapshot(
       .where(and(ours, eq(sandboxSnapshots.snapshot_id, snapshot.id)))
       .limit(1);
     if (committed?.state === 'deleting') {
-      const rows = await projectSandboxSnapshots(db, owner.projectId);
-      return overStorage(countedSandboxSnapshotBytes(rows), maxBytes);
+      // The limit it was refused by can have changed since, so this names no numbers.
+      return overLimit("didn't have enough storage left in its plan for this Sandbox snapshot");
     }
     return committed ? { ok: true } : { ok: false, reason: 'unavailable' };
   }
@@ -327,7 +331,7 @@ export async function authorizeSandboxSnapshot(
   const [row] = await db
     .update(sandboxSnapshots)
     .set({
-      state: 'ready',
+      replaced: false,
       expires_at: sql`now() + ${SNAPSHOT_TTL}`,
       delete_after: sql`now() + ${START_GRACE}`,
     })
@@ -335,7 +339,7 @@ export async function authorizeSandboxSnapshot(
       and(
         eq(sandboxSnapshots.snapshot_id, id),
         eq(sandboxSnapshots.project_id, owner.projectId),
-        inArray(sandboxSnapshots.state, ['ready', 'replaced']),
+        eq(sandboxSnapshots.state, 'ready'),
         sql`${sandboxSnapshots.expires_at} > now()`,
       ),
     )
@@ -378,7 +382,7 @@ export async function deleteSandboxSnapshot(
       and(
         eq(sandboxSnapshots.snapshot_id, id),
         eq(sandboxSnapshots.project_id, owner.projectId),
-        inArray(sandboxSnapshots.state, ['ready', 'replaced', 'deleting']),
+        inArray(sandboxSnapshots.state, ['ready', 'deleting']),
       ),
     )
     .returning({ id: sandboxSnapshots.id });
@@ -491,9 +495,18 @@ export async function deleteProjectSandboxSnapshots(db: Db, projectId: string): 
     .where(eq(sandboxSnapshots.project_id, projectId));
 }
 
+/** The disk a deployment's Sandboxes have unless the code picks a size. Null without one. */
+function liveSandboxDiskMb(manifest: string | null): number | null {
+  const { sandbox } = JSON.parse(manifest ?? '{}') as {
+    sandbox?: { instanceType?: SandboxInstanceType };
+  };
+  return sandbox ? sandboxSize(sandbox.instanceType ?? DEFAULT_SANDBOX_INSTANCE_TYPE).diskMb : null;
+}
+
 /**
- * Learns what the snapshots from before parents were stored are built on. Those
- * Cloudflare doesn't know anymore aren't built on anything.
+ * Learns what the snapshots from before parents were stored are built on, and
+ * gives them the disk size of their app's live deployment. Those Cloudflare
+ * doesn't know anymore aren't built on anything.
  */
 async function learnSandboxSnapshotParents(db: Db, env: SandboxSnapshotEnv): Promise<void> {
   const unknown = await db
@@ -501,8 +514,12 @@ async function learnSandboxSnapshotParents(db: Db, env: SandboxSnapshotEnv): Pro
       id: sandboxSnapshots.id,
       // Never null: the condition below leaves out reservations.
       snapshotId: sql<string>`${sandboxSnapshots.snapshot_id}`,
+      diskMb: sandboxSnapshots.disk_mb,
+      manifest: deployments.manifest,
     })
     .from(sandboxSnapshots)
+    .leftJoin(projects, eq(projects.id, sandboxSnapshots.project_id))
+    .leftJoin(deployments, eq(deployments.id, projects.active_deployment_id))
     .where(
       and(
         eq(sandboxSnapshots.parent_known, false),
@@ -511,9 +528,10 @@ async function learnSandboxSnapshotParents(db: Db, env: SandboxSnapshotEnv): Pro
         sql`${sandboxSnapshots.created_at} < now() - ${PENDING_TTL}`,
       ),
     )
-    .orderBy(desc(sandboxSnapshots.created_at))
+    // At random, so ones Cloudflare keeps failing on can't take every turn.
+    .orderBy(sql`random()`)
     .limit(SWEEP_BATCH);
-  for (const { id, snapshotId } of unknown) {
+  for (const { id, snapshotId, diskMb, manifest } of unknown) {
     let parent: string | null = null;
     try {
       const snapshot = await cfFetch<{ parent_snapshot_id: string | null }>(
@@ -523,12 +541,20 @@ async function learnSandboxSnapshotParents(db: Db, env: SandboxSnapshotEnv): Pro
       parent = snapshot.parent_snapshot_id;
     } catch (error) {
       if (!(error instanceof CloudflareApiError && error.status === 404)) {
-        throw error;
+        console.error('Sandbox snapshot parent lookup failed; a later sweep retries it', {
+          snapshotId,
+          error,
+        });
+        continue;
       }
     }
     await db
       .update(sandboxSnapshots)
-      .set({ parent_snapshot_id: parent, parent_known: true })
+      .set({
+        parent_snapshot_id: parent,
+        parent_known: true,
+        disk_mb: diskMb ?? liveSandboxDiskMb(manifest),
+      })
       .where(eq(sandboxSnapshots.id, id));
   }
 }
@@ -542,21 +568,14 @@ async function learnSandboxSnapshotParents(db: Db, env: SandboxSnapshotEnv): Pro
 export async function sweepSandboxSnapshots(db: Db, env: SandboxSnapshotEnv): Promise<void> {
   await db.delete(sandboxSnapshots).where(
     sql`(${sandboxSnapshots.state} = 'pending' AND ${sandboxSnapshots.created_at} < now() - ${PENDING_TTL})
-        OR (${sandboxSnapshots.state} IN ('ready', 'replaced') AND ${sandboxSnapshots.expires_at} < now() AND NOT ${hasChild})`,
+        OR (${sandboxSnapshots.state} = 'ready' AND ${sandboxSnapshots.expires_at} < now() AND NOT ${hasChild})`,
   );
   // One that others are built on is kept for them, but no longer counts or restores by itself.
   await db
     .update(sandboxSnapshots)
     .set({ state: 'deleting' })
-    .where(
-      and(
-        inArray(sandboxSnapshots.state, ['ready', 'replaced']),
-        lt(sandboxSnapshots.expires_at, sql`now()`),
-      ),
-    );
-  await learnSandboxSnapshotParents(db, env).catch((error: unknown) =>
-    console.error('Sandbox snapshot parents lookup failed; the next sweep goes on', { error }),
-  );
+    .where(and(eq(sandboxSnapshots.state, 'ready'), lt(sandboxSnapshots.expires_at, sql`now()`)));
+  await learnSandboxSnapshotParents(db, env);
   const inUse = sandboxSnapshotsInUse(env);
   for (let tried = 0; tried < SWEEP_BATCH;) {
     // Read again each time: deleting the last one built on a snapshot frees that one.
