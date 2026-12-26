@@ -69,6 +69,13 @@ export function addSegmentParams(segmentParams: SegmentParams, pattern: string):
 }
 
 /** The pattern a page is registered with: Hono can't match a named catch-all followed by `/`. */
+/**
+ * The URL with or without the slash at the end, which a page or route doesn't answer but a file can:
+ * `docs/index.html` is at `/docs/`.
+ */
+const otherSlash = (pattern: string): string =>
+  pattern.endsWith('/') ? pattern.slice(0, -1) : `${pattern}/`;
+
 function pageRoutePattern(page: { pattern: string; catchAll: boolean }, options: CompileOptions) {
   return options.trailingSlash && page.catchAll ? page.pattern.slice(0, -1) : page.pattern;
 }
@@ -296,7 +303,7 @@ export function compileRouteTable(
 
   lines.push(
     `import { AsyncLocalStorage } from "node:async_hooks";`,
-    `import { Hono, createRoutingRuntime as __createRoutingRuntime, createHttpRouteHandler as __createHttpRouteHandler, createErrorRenderer as __createErrorRenderer, createPageGetHandler as __createPageGetHandler, createPageFileHandler as __createPageFileHandler, createStaticNotFound as __createStaticNotFound, createPageMutationHandler as __createPageMutationHandler, createPageRouteMarker as __createPageRouteMarker, markRouteHandler as __markRouteHandler, createPagesFallback as __createPagesFallback, createModuleLoader as __createModuleLoader, createClientAssetTags as __createClientAssetTags, createManifestLoader as __createManifestLoader, createSsrFallback as __createSsrFallback, createAssetNotFound as __createAssetNotFound, buildPrerenderPath as __buildPrerenderPath, hasRuntimeCredential as __hasRuntimeCredential, scopeMiddleware as __scopeMiddleware } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
+    `import { Hono, createRoutingRuntime as __createRoutingRuntime, createHttpRouteHandler as __createHttpRouteHandler, createErrorRenderer as __createErrorRenderer, createPageGetHandler as __createPageGetHandler, createFileOnlyHandler as __createFileOnlyHandler, createStaticNotFound as __createStaticNotFound, createPageMutationHandler as __createPageMutationHandler, createPageRouteMarker as __createPageRouteMarker, markRouteHandler as __markRouteHandler, createPagesFallback as __createPagesFallback, createModuleLoader as __createModuleLoader, createClientAssetTags as __createClientAssetTags, createManifestLoader as __createManifestLoader, createSsrFallback as __createSsrFallback, createAssetNotFound as __createAssetNotFound, buildPrerenderPath as __buildPrerenderPath, hasRuntimeCredential as __hasRuntimeCredential, scopeMiddleware as __scopeMiddleware } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
   );
   if (pages) {
     lines.push(
@@ -607,6 +614,15 @@ export function compileRouteTable(
       const marked = guarded === unguarded ? unguarded : `__markRouteHandler(${guarded})`;
       return apps.length > 0 ? `__grantAppCalls(${marked}, ${JSON.stringify(apps)})` : marked;
     };
+    const hasOwnMiddleware = route.ownMiddleware || directory?.chains[route.filePath];
+    if (hasOwnMiddleware && route.params.length > 0 && !route.catchAll) {
+      const method = route.methods.length === 0 ? 'default' : 'GET';
+      if (method === 'default' || route.methods.includes(method)) {
+        lines.push(
+          `app.get(${JSON.stringify(otherSlash(honoRoutePath(route.pattern)))}, __createFileOnlyHandler(${handler(method)}));`,
+        );
+      }
+    }
     if (route.methods.length === 0) {
       // No recognized HTTP exports — register as all()
       lines.push(
@@ -1427,10 +1443,9 @@ function compilePageRoutes(
     const middlewareBoundaries = `middlewareBoundaries: ${JSON.stringify({ notFound: boundaryManifest.root, errors: (boundaryManifest.pages[page.componentId]?.errors ?? []).filter((id) => !boundaryManifest.plans[id].directory) })}, `;
     const routeOptions = `{ ${boundaryHeadsOption}${serverImportPath ? 'load: _pload_' + safeId + ', ' : ''}${mdHeadRef ? 'head: ' + mdHeadRef + ', ' : ''}${trailingCatchAll ? `trailingSlash: true, catchAllParam: ${JSON.stringify(catchAllParam)}, ` : ''}${middlewareBoundaries}componentId: ${JSON.stringify(page.componentId)}, render: ${renderer}, assets: ${assetTags}, headConfig: __voidHeadConfig, renderOptions: ${JSON.stringify({ renderMode: page.renderMode, ...(options.dev === true ? { dev: true } : {}), ...(hasClientPropsPages && { defaultHead: true }), ...(boundaryManifest.pages[page.componentId] && { boundaries: boundaryManifest.pages[page.componentId] }) })} }`;
     lines.push(`app.get(${JSON.stringify(pattern)}, __createPageGetHandler(${routeOptions}));`);
-    if (options.trailingSlash && page.ownMiddleware && page.params.length > 0 && !page.catchAll) {
-      const unslashed = pattern.replace(/\/$/, '');
+    if (page.ownMiddleware && page.params.length > 0 && !page.catchAll) {
       lines.push(
-        `app.get(${JSON.stringify(unslashed)}, __createPageFileHandler(${routeOptions}));`,
+        `app.get(${JSON.stringify(otherSlash(pattern))}, __createFileOnlyHandler(__createPageGetHandler(${routeOptions})));`,
       );
     }
     if (page.methods.includes('action') || page.methods.includes('actions')) {

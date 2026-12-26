@@ -10,6 +10,7 @@ import {
 import type { AssetConfig, HeaderRule } from '@void/edge';
 import { join } from 'pathslash';
 import type { AppFileList } from './runtime/routing/files.ts';
+import type { OwnMiddleware } from './shared/handler-middleware.ts';
 import { parseRouteSegment } from './shared/route-segment.ts';
 
 /** The module that holds the app's file list. The route table imports it. */
@@ -27,7 +28,7 @@ export type FileOwner = Readonly<{
   /** Whether it answers `GET`, as a file does. */
   answersGet: boolean;
   /** Whether it can have middleware of its own, which then runs before a file at its URL too. */
-  ownMiddleware?: boolean;
+  ownMiddleware?: Exclude<OwnMiddleware, 'none'>;
 }>;
 
 /** Every file under `dir`, following links as Vite does when it copies the folder. */
@@ -176,21 +177,54 @@ function findRoutedFiles(
   owners: ReadonlyArray<FileOwner>,
   htmlHandling: AssetConfig['html_handling'],
 ): Array<string> {
-  if (!owners.some(({ ownMiddleware }) => ownMiddleware)) {
-    return [];
-  }
+  return files.flatMap(({ path, fingerprinted }) =>
+    !fingerprinted && findFileOwners(path, owners, htmlHandling).length > 0 ? [path] : [],
+  );
+}
+
+/** The routes and pages that match a file's URLs and can have middleware of their own. */
+function findFileOwners(
+  path: string,
+  owners: ReadonlyArray<FileOwner>,
+  htmlHandling: AssetConfig['html_handling'],
+): Array<FileOwner> {
   const answering = owners.filter(({ answersGet }) => answersGet);
-  return files.flatMap(({ path, fingerprinted }) => {
-    // At the file's own name, and where that redirects.
-    const spellings = [path, decodeFilePath(answeredPath(path, htmlHandling))];
-    const isRouted = spellings.some((spelling) => {
-      const unslashed = spelling.replace(/\/$/, '');
-      const owner = answering.find(({ pattern }) =>
-        // With `trailingSlash`, a page has a slash that the file lacks.
-        matchSegmentPattern(pattern, pattern.endsWith('/') ? `${unslashed}/` : spelling),
-      );
-      return owner?.ownMiddleware === true;
-    });
-    return !fingerprinted && isRouted ? [path] : [];
+  // At the file's own name, and where that redirects.
+  const spellings = [path, decodeFilePath(answeredPath(path, htmlHandling))];
+  return spellings.flatMap((spelling) => {
+    // A page has a slash that the file lacks with `trailingSlash`, and a folder's file has one that
+    // the page or route lacks.
+    const unslashed = spelling.replace(/(.)\/$/, '$1');
+    const owner = answering.find(({ pattern }) =>
+      pattern.endsWith('/')
+        ? matchSegmentPattern(pattern, `${unslashed}/`)
+        : [spelling, unslashed].some((url) => matchSegmentPattern(pattern, url)),
+    );
+    return owner?.ownMiddleware ? [owner] : [];
+  });
+}
+
+/**
+ * One line for each route or page whose handler comes out of a helper, such as `withAuth(handler)`, or
+ * from another file, when a file is at its URLs. The file is sent in the handler's place, so a check
+ * inside the helper doesn't cover it.
+ */
+export function findUncheckedFiles(
+  files: ReadonlyArray<Pick<AppFile, 'path' | 'source' | 'fingerprinted'>>,
+  owners: ReadonlyArray<FileOwner>,
+  htmlHandling?: AssetConfig['html_handling'],
+): Array<string> {
+  const found = new Map<string, Array<string>>();
+  for (const { path, source, fingerprinted } of files) {
+    for (const owner of fingerprinted ? [] : findFileOwners(path, owners, htmlHandling)) {
+      const sources = found.get(owner.source) ?? [];
+      if (owner.ownMiddleware === 'unknown' && !sources.includes(source)) {
+        found.set(owner.source, [...sources, source]);
+      }
+    }
+  }
+  return [...found].map(([owner, [first, ...others]]) => {
+    const names = others.length > 0 ? `${first} and ${others.length} more` : first;
+    return `${names} is sent without a check in ${owner}, if there is one: its handler comes from another function or file. Pass the check to \`defineHandler(check, handler)\`, or put it in \`middleware/\`.`;
   });
 }

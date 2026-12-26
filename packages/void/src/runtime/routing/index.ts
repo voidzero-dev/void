@@ -942,7 +942,7 @@ export function createHttpRouteHandler(
 }
 
 export {
-  createPageFileHandler,
+  createFileOnlyHandler,
   createPageGetHandler,
   createPageErrorHandler,
   createStaticNotFound,

@@ -1,4 +1,5 @@
 import type { RouteEnvironment } from '../router/parse-filename.ts';
+import type { OwnMiddleware } from '../shared/handler-middleware.ts';
 
 export type ExplicitBoolean = true | false | undefined;
 
@@ -21,7 +22,7 @@ export type PageDefinition = {
   /** HTTP methods exported by server handler */
   methods: Array<string>;
   /** Whether the handler of a `GET` can have middleware of its own, as `defineHandler()` adds it. */
-  ownMiddleware?: boolean;
+  ownMiddleware?: Exclude<OwnMiddleware, 'none'>;
   /** Component ID used in page object, e.g. "users/[id]" */
   componentId: string;
   /** Edge caching revalidate TTL in seconds, from .server.ts export */

@@ -1,6 +1,6 @@
 import { requestsPage } from '@void/edge';
 import { Context } from 'hono';
-import type { MiddlewareHandler } from 'hono';
+import type { MiddlewareHandler, Next } from 'hono';
 import type { matchedRoutes as honoMatchedRoutes } from 'hono/route';
 import {
   PRESERVED_QUERY_HEADER,
@@ -301,13 +301,11 @@ export function createPageGetHandler(options: PageRouteOptions): (c: Context) =>
   return handler;
 }
 
-/**
- * With `trailingSlash`, a page is at `/private/:name/` and a file without the slash. This sends the
- * file through the page's own middleware.
- */
-export function createPageFileHandler(options: PageRouteOptions): MiddlewareHandler {
-  const get = createPageGetHandler(options);
-  return (c, next) => (hasRoutedFile(c) ? get(c) : next());
+/** Sends a file through a page's or route's own middleware, at a URL that only the file answers. */
+export function createFileOnlyHandler(
+  handler: (c: Context, next: Next) => Response | Promise<Response>,
+): MiddlewareHandler {
+  return (c, next) => (hasRoutedFile(c) ? Promise.resolve(handler(c, next)) : next());
 }
 
 /** Build-only rendering bypasses application middleware and serializes no request data. */

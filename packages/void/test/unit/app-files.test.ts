@@ -6,12 +6,14 @@ import { describe, expect, it } from 'vite-plus/test';
 import {
   createAppFileList,
   findPathConflict,
+  findUncheckedFiles,
   findBuildFolder,
   listPublicFiles,
 } from '../../src/app-files.ts';
 import type { AppFile, FileOwner } from '../../src/app-files.ts';
 import { mergeRoutingRules } from '../../src/cli/headers.ts';
-import { mayHaveOwnMiddleware } from '../../src/shared/handler-middleware.ts';
+import { findOwnMiddleware } from '../../src/shared/handler-middleware.ts';
+import type { OwnMiddleware } from '../../src/shared/handler-middleware.ts';
 import { analyzeModuleExports } from '../../src/shared/module-exports.ts';
 
 const publicFile = (path: string): AppFile => ({
@@ -241,7 +243,10 @@ describe('files that a route or page also matches', () => {
       revalidated: () => false,
       omitFingerprinted: true,
     }).routed;
-  const checked = (pattern: string) => ({ ...owner(pattern, 'x'), ownMiddleware: true });
+  const checked = (pattern: string) => ({
+    ...owner(pattern, 'x'),
+    ownMiddleware: 'named' as const,
+  });
 
   it('lists those whose route or page can have middleware', () => {
     const files = ['/private/a.txt', '/private/page.html', '/open/a.txt', '/icon.svg'];
@@ -250,8 +255,24 @@ describe('files that a route or page also matches', () => {
       '/private/page.html',
     ]);
     expect(routedFiles(files, [checked('/private/:name/')])).toHaveLength(2);
+    // `/private/docs/` is this file's URL, and `/private/docs` leads there.
+    expect(routedFiles(['/private/docs/index.html'], [checked('/private/:name')])).toHaveLength(1);
     expect(routedFiles(files, [checked('/:slug{.+}')])).toEqual(files);
     expect(routedFiles(files, [owner('/:slug{.+}', 'x')])).toBeUndefined();
+  });
+
+  it('names the routes whose check it cannot see, once each', () => {
+    const files = ['/private/a.txt', '/private/b.txt', '/open/a.txt'].map(publicFile);
+    const wrapped = {
+      ...owner('/private/:name', 'routes/private/[name].ts'),
+      ownMiddleware: 'unknown' as const,
+    };
+    expect(findUncheckedFiles(files, [wrapped, checked('/open/:name')])).toEqual([
+      expect.stringMatching(
+        /^public\/private\/a\.txt and 1 more is sent without a check in routes\/private\/\[name\]\.ts/,
+      ),
+    ]);
+    expect(findUncheckedFiles([builtFile('/private/x-1.js')], [wrapped])).toEqual([]);
   });
 
   it('asks only the one that answers a GET there', () => {
@@ -262,40 +283,58 @@ describe('files that a route or page also matches', () => {
   });
 });
 
-describe('mayHaveOwnMiddleware', () => {
+describe('findOwnMiddleware', () => {
   const H = `import { defineHandler } from 'void';\n`;
   const own = `export const loader = defineHandler(auth, () => 1);`;
-  it.each<[string, string, boolean]>([
-    ['middleware before the loader', `${H}${own}`, true],
-    ['a list of middleware', `${H}export const loader = defineHandler(...all, () => 1);`, true],
-    ['a type assertion', `${H}export const loader = defineHandler(a, () => 1) as never;`, true],
+  it.each<[string, string, OwnMiddleware]>([
+    ['middleware before the loader', `${H}${own}`, 'named'],
+    ['a list of middleware', `${H}export const loader = defineHandler(...all, () => 1);`, 'named'],
+    ['a type assertion', `${H}export const loader = defineHandler(a, () => 1) as never;`, 'named'],
     [
       'a namespace',
       `import * as v from 'void';\nexport const loader = v.defineHandler(a, b);`,
-      true,
+      'named',
     ],
-    ['another file', `export { loader } from './shared';`, true],
-    ['every export of another file', `export * from './shared';`, true],
-    ['an import', `import { loader } from './shared';\nexport { loader };`, true],
-    ['a helper', `import { guard } from './guard';\nexport const loader = guard(() => 1);`, true],
-    ['a helper inside', `${H}export const loader = defineHandler(guard(() => 1));`, true],
+    ['another file', `export { loader } from './shared';`, 'unknown'],
+    ['every export of another file', `export * from './shared';`, 'unknown'],
+    ['an import', `import { loader } from './shared';\nexport { loader };`, 'unknown'],
+    [
+      'a helper',
+      `import { guard } from './guard';\nexport const loader = guard(() => 1);`,
+      'unknown',
+    ],
+    ['a helper inside', `${H}export const loader = defineHandler(guard(() => 1));`, 'unknown'],
     [
       'an imported handler',
       `${H}import f from './f';\nexport const loader = defineHandler(f);`,
-      true,
+      'unknown',
     ],
-    ['a function', `export async function loader() {}`, false],
-    ['a function by name', `function load() {}\nexport { load as loader };`, false],
-    ['a handler alone', `${H}export const loader = defineHandler(async () => 1);`, false],
-    ['a handler by name', `${H}const f = () => 1;\nexport const loader = defineHandler(f);`, false],
+    ['a function', `export async function loader() {}`, 'none'],
+    ['a function by name', `function load() {}\nexport { load as loader };`, 'none'],
+    ['a handler alone', `${H}export const loader = defineHandler(async () => 1);`, 'none'],
+    [
+      'a handler by name',
+      `${H}const f = () => 1;\nexport const loader = defineHandler(f);`,
+      'none',
+    ],
     [
       'a validator',
       `${H}export const loader = defineHandler.withValidator({ q })(() => 1);`,
-      false,
+      'none',
     ],
-    ['only an action', `${H}export const action = defineHandler(a, () => 1);`, false],
+    [
+      'a wrapper in the file',
+      `const withAuth = (h) => (c) => h(c);\nexport const loader = withAuth(() => 1);`,
+      'unknown',
+    ],
+    [
+      'a variable that gets another value',
+      `${H}let load = () => 1;\nload = defineHandler(a, load);\nexport { load as loader };`,
+      'unknown',
+    ],
+    ['only an action', `${H}export const action = defineHandler(a, () => 1);`, 'none'],
   ])('sees %s', (_name, source, expected) => {
-    expect(mayHaveOwnMiddleware(analyzeModuleExports('page.server.ts', source), 'loader')).toBe(
+    expect(findOwnMiddleware(analyzeModuleExports('page.server.ts', source), 'loader')).toBe(
       expected,
     );
   });

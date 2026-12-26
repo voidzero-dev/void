@@ -56,7 +56,7 @@ function defineHandlerNames(body: ReadonlyArray<AstNode>) {
   };
 }
 
-/** The value of a top-level variable or function, exported or not. */
+/** The value of a top-level constant or function, exported or not. A `let` can get another one later. */
 function topLevelValue(body: ReadonlyArray<AstNode>, name: string): AstNode | undefined {
   for (const statement of body) {
     const declaration =
@@ -69,7 +69,10 @@ function topLevelValue(body: ReadonlyArray<AstNode>, name: string): AstNode | un
         return declaration;
       }
     }
-    if (declaration?.type !== 'VariableDeclaration') {
+    if (
+      declaration?.type !== 'VariableDeclaration' ||
+      (declaration as AstVariableDeclaration).kind !== 'const'
+    ) {
       continue;
     }
     for (const variable of (declaration as AstVariableDeclaration).declarations ?? []) {
@@ -86,11 +89,14 @@ const isFunction = (node: AstNode | undefined): boolean =>
   ['ArrowFunctionExpression', 'FunctionExpression', 'FunctionDeclaration'].includes(node.type);
 
 /**
- * Whether a handler can have middleware of its own, as `defineHandler(middleware, handler)` does. Only
- * a function in the file, alone or as `defineHandler(fn)`, surely has none. One that another file or a
- * helper made can have some, and the app finds out when it runs.
+ * Whether a handler has middleware of its own: `named` when the file passes it to `defineHandler()`.
+ * `unknown` for a handler that another file or a helper made. The app finds out when it runs, but a
+ * check inside the helper stays invisible to it. `none` for a function in the file, alone or as
+ * `defineHandler(fn)`.
  */
-export function mayHaveOwnMiddleware(module: ModuleExports, name: string): boolean {
+export type OwnMiddleware = 'named' | 'unknown' | 'none';
+
+export function findOwnMiddleware(module: ModuleExports, name: string): OwnMiddleware {
   const body = module.program.body ?? [];
   const isDefineHandler = defineHandlerNames(body);
   const resolve = (node: AstNode | undefined): AstNode | undefined => {
@@ -99,11 +105,11 @@ export function mayHaveOwnMiddleware(module: ModuleExports, name: string): boole
   };
   const exported = module.exports.filter((item) => !item.typeOnly && item.name === name);
   if (exported.length === 0) {
-    return module.starSources.length > 0;
+    return module.starSources.length > 0 ? 'unknown' : 'none';
   }
-  return exported.some(({ form }) => {
+  const found = exported.map(({ form }): OwnMiddleware => {
     if (form.type === 'function') {
-      return false;
+      return 'none';
     }
     const value =
       form.type === 'variable'
@@ -115,8 +121,9 @@ export function mayHaveOwnMiddleware(module: ModuleExports, name: string): boole
             : undefined;
     if (isCallExpression(value) && isDefineHandler(value.callee)) {
       const [handler, ...others] = value.arguments ?? [];
-      return others.length > 0 || !isFunction(resolve(handler));
+      return others.length > 0 ? 'named' : isFunction(resolve(handler)) ? 'none' : 'unknown';
     }
-    return !isFunction(value);
+    return isFunction(value) ? 'none' : 'unknown';
   });
+  return found.find((own) => own !== 'none') ?? 'none';
 }

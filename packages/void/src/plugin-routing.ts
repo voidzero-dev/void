@@ -19,6 +19,7 @@ import {
   FILE_LIST_MODULE,
   FILE_LIST_OUTPUT,
   findPathConflict,
+  findUncheckedFiles,
   findBuildFolder,
   listPublicFiles,
   renderFileListModule,
@@ -711,14 +712,16 @@ export function routingPlugin(
         pattern,
         source: routeSource(filePath),
         answersGet: methods.length === 0 || methods.includes('GET'),
+        // A `_middleware` file is sure to run. A helper that makes the handler can still hide a check.
         ownMiddleware:
-          ownMiddleware === true || (directoryMiddleware?.chains[filePath]?.length ?? 0) > 0,
+          ownMiddleware ??
+          ((directoryMiddleware?.chains[filePath]?.length ?? 0) > 0 ? 'named' : undefined),
       })),
       ...pages.pages.map(({ pattern, componentPath, ownMiddleware }) => ({
         pattern,
         source: pageSource(componentPath),
         answersGet: true,
-        ownMiddleware: ownMiddleware === true,
+        ownMiddleware,
       })),
     ];
   }
@@ -785,6 +788,17 @@ export function routingPlugin(
     const conflict = findPathConflict(publicFiles(), fileOwners(), htmlHandling);
     if (conflict) {
       throw new Error(conflict);
+    }
+  }
+
+  const warnedFiles = new Set<string>();
+  /** Each environment of a build scans the app, so a line is printed once. */
+  function warnUncheckedFiles(): void {
+    for (const line of findUncheckedFiles(publicFiles(), fileOwners(), htmlHandling)) {
+      if (!warnedFiles.has(line)) {
+        warnedFiles.add(line);
+        (resolvedConfig?.logger ?? console).warn(`[void] ${line}`);
+      }
     }
   }
 
@@ -1216,6 +1230,7 @@ export function routingPlugin(
         warnCspBuild();
         if (!compileOptions.dev) {
           assertPublicFilesFit();
+          warnUncheckedFiles();
           const misplacedMiddleware = completedScan().pages.misplacedMiddleware ?? [];
           if (this.meta.watchMode && existsSync(pagesDir)) {
             this.addWatchFile(pagesDir);
