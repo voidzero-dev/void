@@ -960,6 +960,8 @@ describe('operator tenant mutations', () => {
       apiToken: env.CF_API_TOKEN,
       apiService: 'void-api',
       counters: env.SANDBOX_CONCURRENCY_COUNTER,
+      tailConsumers: [{ service: 'void-tail' }],
+      logDeploymentId: origin.id,
       identity: {
         projectId: project.id,
         deploymentId: origin.id,
@@ -1039,6 +1041,8 @@ describe('operator tenant mutations', () => {
       apiToken: env.CF_API_TOKEN,
       apiService: 'void-api',
       counters: env.SANDBOX_CONCURRENCY_COUNTER,
+      tailConsumers: [{ service: 'void-tail' }],
+      logDeploymentId: origin.id,
       identity: {
         projectId: project.id,
         deploymentId: origin.id,

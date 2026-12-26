@@ -236,6 +236,8 @@ test("replays an interrupted cutover onto the project's Sandbox controller, and 
       apiToken: env.CF_API_TOKEN,
       apiService: 'void-api',
       counters: env.SANDBOX_CONCURRENCY_COUNTER,
+      tailConsumers: [{ service: 'void-tail' }],
+      logDeploymentId: id,
       identity: { projectId: project.id, deploymentId: id, userId, slug: project.slug },
       sandbox: sandbox(digit),
     });

@@ -30,7 +30,7 @@ import { DEFAULT_DISPATCH_NAMESPACE } from '../constants.ts';
 import { getDeployment, getProject, getProjectResources } from '../db.ts';
 import type { Db, DbOrTx } from '../db.ts';
 import { assertProjectNotDeleting } from '../deploy/guards.ts';
-import { projectObservability } from '../deploy/shared.ts';
+import { projectLogTags, projectObservability } from '../deploy/shared.ts';
 import type { ApiEnv } from '../env.ts';
 import { generateId } from '../id.ts';
 import type { InvocationBudget } from '../invocation-budget.ts';
@@ -1176,7 +1176,7 @@ async function restoreObject(
       observability: projectObservability(env),
       ...(assets ? { assets } : {}),
       main_module: ENTRY,
-      tags: [`void-project:${snapshot.metadata.logProject}`, `void-deployment:${deploymentId}`],
+      tags: projectLogTags(String(snapshot.metadata.logProject), deploymentId),
       bindings: [
         ...bindings,
         { type: 'plain_text', name: OWNER, text: marker(env, projectId, resource.binding_name) },

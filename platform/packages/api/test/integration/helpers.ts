@@ -2230,6 +2230,16 @@ export function mockCfApi(overrides: Partial<CfApiMocks> = {}): MockCfApiHandle 
       if (method === 'POST' && url.endsWith('/subdomain')) {
         return cfSuccess({ enabled: false });
       }
+      // Tags and tail consumers belong to the script, so they change without an upload.
+      if (method === 'PATCH' && url.endsWith('/script-settings')) {
+        const script = state.hostScripts.get(parseScriptNameFromUrl(url) ?? '');
+        if (!script) {
+          return cfError('workers.api.error.script_not_found', 404, 10_007);
+        }
+        const settings = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        script.metadata = { ...script.metadata, ...settings };
+        return cfSuccess(settings);
+      }
       if (method === 'PUT') {
         return mocks.uploadWorker(url, init);
       }

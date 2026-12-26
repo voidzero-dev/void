@@ -4,7 +4,20 @@ import type { ApiEnv } from '../env.ts';
 import type { Project } from '../types.ts';
 import { isCfAssetPlainText } from './migrations.ts';
 
-export const DEFAULT_TAIL_SERVICE_NAME = 'void-tail';
+const DEFAULT_TAIL_SERVICE_NAME = 'void-tail';
+
+/** Sends a project Worker's logs to the platform's tail Worker. */
+export function projectTailConsumers(env: Pick<ApiEnv['Bindings'], 'TAIL_SERVICE_NAME'>) {
+  return [{ service: env.TAIL_SERVICE_NAME ?? DEFAULT_TAIL_SERVICE_NAME }];
+}
+
+/**
+ * Script tags that tell the tail Worker whose logs it reads, for Workers whose
+ * name doesn't say. `logProject` is `user-<slug>`.
+ */
+export function projectLogTags(logProject: string, deploymentId: string): Array<string> {
+  return [`void-project:${logProject}`, `void-deployment:${deploymentId}`];
+}
 
 /**
  * Observability metadata for a project Worker upload. Minimal runtime logs
