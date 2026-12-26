@@ -258,6 +258,12 @@ async function runManagedDeploy(
     loadedConfig = { voidConfig, staticPreset, framework };
     return loadedConfig;
   }
+  /** Before the deploy creates a project or builds: what an older platform would only ignore. */
+  async function requirePlatformSupport(client: PlatformClient): Promise<void> {
+    if (loadDeployConfig().voidConfig.routing?.subdomains) {
+      await client.requireSubdomainsSupport();
+    }
+  }
   while (true) {
     try {
       // Project IDs and implicit slugs belong to the platform that issued them.
@@ -323,7 +329,7 @@ async function runManagedDeploy(
         config = project ? { projectId: project.id, slug: project.slug } : null;
 
         if (!config) {
-          loadDeployConfig();
+          await requirePlatformSupport(client);
           if (!process.stdin.isTTY) {
             // CI: auto-create when --project is explicitly specified
             config = await createProjectFromSlug(root, client, requestedProjectSlug, cliLog);
@@ -361,7 +367,7 @@ async function runManagedDeploy(
       }
 
       if (!config) {
-        loadDeployConfig();
+        await requirePlatformSupport(client);
         config = await promptDeployProjectConfig(root, client, cliLog);
       }
 
@@ -377,6 +383,10 @@ async function runManagedDeploy(
         displayedProject = config.slug;
       }
       const { voidConfig, staticPreset: preset, framework: detected } = loadDeployConfig();
+      await requirePlatformSupport(client);
+      const subdomains = voidConfig.routing?.subdomains
+        ? await client.getProjectSubdomains(config.projectId)
+        : undefined;
 
       // Once packaged: entries of keys the platform provides, beyond what it binds for this app.
       function assertCloudflareBindingsProvided(manifest: DeployManifest): void {
@@ -435,6 +445,7 @@ async function runManagedDeploy(
             cliLog,
             options.skipMigrations,
             assertCloudflareBindingsProvided,
+            subdomains,
           );
         } else {
           // Class A: preset is optional (e.g. vinext probes at runtime)
@@ -450,6 +461,7 @@ async function runManagedDeploy(
             cliLog,
             options.skipMigrations,
             assertCloudflareBindingsProvided,
+            subdomains,
           );
         }
         return;
@@ -478,6 +490,10 @@ async function runManagedDeploy(
           voidConfig.routing,
           cliLog,
           assertCloudflareBindingsProvided,
+          undefined,
+          undefined,
+          undefined,
+          subdomains,
         );
       } else {
         await runFullDeploy(
@@ -492,6 +508,7 @@ async function runManagedDeploy(
           cliLog,
           options.skipMigrations,
           assertCloudflareBindingsProvided,
+          subdomains,
         );
       }
       return;

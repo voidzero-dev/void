@@ -89,6 +89,8 @@ export async function runFullDeploy(
   cliLog?: CliLogger,
   skipMigrations?: boolean,
   assertCloudflareBindingsProvided?: (manifest: DeployManifest) => void,
+  /** `*.<project>.<domain>`, when `routing.subdomains` is on. */
+  subdomains?: string,
 ): Promise<void> {
   cliLog?.info('deploy_mode', {
     mode: 'full',
@@ -307,6 +309,7 @@ export async function runFullDeploy(
         voidConfig.routing?.notFound,
         voidConfig.routing?.alwaysUseHttps,
         progress,
+        subdomains,
       );
     }
   }
@@ -471,6 +474,9 @@ export async function runFullDeploy(
   if (skipMigrations) {
     manifest.migrationMode = 'skip';
   }
+  if (subdomains) {
+    manifest.subdomains = true;
+  }
   const workerDir = join(distDir, workerDirName);
   if (isFrameworkMode) {
     const wrapperFeatures: WrapperFeatures = {
@@ -531,6 +537,7 @@ export async function runFullDeploy(
 
   printDeploySummary(
     {
+      subdomains,
       workers: result.workers,
       assets: result.assets,
       unchangedAssets: skipped,

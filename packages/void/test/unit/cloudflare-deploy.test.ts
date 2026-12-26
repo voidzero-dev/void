@@ -7053,6 +7053,33 @@ describe('runCloudflareDeploy — full Void app queues', () => {
     },
   );
 
+  it.each([
+    ['a Void app', {}],
+    ['a static site', { inference: { appType: 'static', outputDir: 'site' } }],
+  ])('rejects routing.subdomains for %s before account mutation', async (_name, config) => {
+    const root = await makeProject({
+      'void.json': JSON.stringify({ ...config, routing: { subdomains: true } }),
+      'site/index.html': '<h1>home</h1>',
+      'wrangler.jsonc': JSON.stringify({ account_id: 'acc123', name: 'fwapp' }, null, 2),
+    });
+    const messages: Array<string> = [];
+    const restore = log.error;
+    log.error = (message: string) => messages.push(message);
+    try {
+      const { deps, trace, wranglerArgs } = harness();
+      await expect(
+        runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps),
+      ).rejects.toBeInstanceOf(ExitError);
+      expect(trace).toEqual([]);
+      expect(wranglerArgs).toEqual([]);
+    } finally {
+      log.error = restore;
+    }
+    expect(messages.join('\n')).toContain(
+      'deploy: routing.subdomains needs a Void platform with a domain.',
+    );
+  });
+
   it('deploys a Class-A framework queue through the verified artifact', async () => {
     const root = await makeProject({
       'package.json': JSON.stringify({
