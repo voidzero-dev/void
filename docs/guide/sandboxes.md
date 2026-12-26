@@ -132,11 +132,11 @@ await getSandbox(`report-${id}`, {
 });
 ```
 
-The smallest size is 0.0625 vCPU, 256 MiB and 2,000 MB, and `memoryMib` and `diskMb` are whole numbers. `getSandbox()` rejects anything else with a `TypeError`. Cloudflare allows up to 8 vCPU, 24 GiB and 40 GB unless it raised the limit for your account.
+The smallest size is 0.0625 vCPU, 256 MiB and 2,000 MB, and `memoryMib` and `diskMb` are whole numbers. `getSandbox()` rejects anything else with a `TypeError`. Cloudflare allows up to 8 vCPU, 24 GiB and 40 GB unless it raised the limit for your account. Above that, the first operation rejects with `SandboxLimitError` and Cloudflare's reason, such as `Container exceeds account limits (vcpu: 9 requested, no more than 8)`.
 
 Without `instanceType`, a Sandbox has the size in [`void.config.ts`](#configuration), or `lite`. A Sandbox keeps the size it started with until it stops. If you ask for another size while it runs, its next start uses it. To switch now, call `destroy()` first, which also discards its files.
 
-Pass the same `instanceType` everywhere your app gets that Sandbox. A `getSandbox()` call that leaves it out resets the size to the default for the next start. With [`snapshotOnIdle`](#snapshots), that start can have a smaller disk that the saved files don't fit on. The Sandbox then starts without them, and its next idle stop replaces them.
+Pass the same `instanceType` everywhere your app gets that Sandbox. A `getSandbox()` call that leaves it out resets the size to the default for the next start. With [`snapshotOnIdle`](#snapshots), that start fails when the saved files don't fit on the default disk.
 
 On a Void platform, the account's plan limits the size. A larger Sandbox doesn't start, and the operation rejects with `SandboxLimitError`:
 
@@ -170,7 +170,7 @@ If the size in `void.config.ts` is over the plan's limit, `void deploy` stops wi
 
 `void dev` checks sizes but doesn't apply them: each Sandbox can use your whole machine.
 
-Picking a size in code needs an upgraded platform and a fresh deployment. Until then, the `instanceType` option rejects with `SandboxUnavailableError`.
+Picking a size in code needs an upgraded platform and a fresh deployment. Until then, the `instanceType` option rejects with `SandboxUnavailableError`. Upgrading the platform to the release with sizes stops every Sandbox of an app until you [deploy the app again](./platform/installation/maintenance.md#upgrade-the-platform).
 
 ## Images
 
@@ -276,7 +276,7 @@ Native and managed deployments follow these rules alike. Cloudflare's [container
 
 ## State persistence
 
-`getSandbox(id)` selects the same Durable Object for that ID in every deployment of the app, so a redeploy keeps running Sandboxes. A deploy or rollback that changes a Sandbox image or the default size can restart running containers when it goes live, also those on images that didn't change; use [snapshots](#snapshots) to keep files across it. On a managed platform, so does the first deploy after a platform upgrade that changes the Sandbox controller. Such a deploy prerenders with Sandboxes of its own, which start empty and are deleted after the deploy goes live or fails. A deploy that fails or is canceled before it goes live leaves running Sandboxes alone. One that fails while going live can restart them twice: onto its image, then back.
+`getSandbox(id)` selects the same Durable Object for that ID in every deployment of the app, so a redeploy keeps running Sandboxes. On native Cloudflare, running Sandboxes also keep running when a deploy changes an image or the default size: they move to it at their next start. On a managed platform, such a deploy or rollback can restart running containers when it goes live, also those on images that didn't change; use [snapshots](#snapshots) to keep files across it. So can the first deploy after a platform upgrade that changes the Sandbox controller. Such a deploy prerenders with Sandboxes of its own, which start empty and are deleted after the deploy goes live or fails. A deploy that fails or is canceled before it goes live leaves running Sandboxes alone. One that fails while going live can restart them twice: onto its image, then back.
 
 On a managed platform, each project has one Sandbox controller, created by its first Sandbox deploy. After a platform upgrade, the next deploy keeps the live deployment's Sandboxes and their Durable Object storage, though their containers restart if the upgrade changed the controller. Deployments from before the upgrade keep their own Sandboxes until they're evicted, so rolling back to one reconnects to those.
 
@@ -311,11 +311,21 @@ export const PUT = defineHandler(async (c) => {
 
 A snapshot holds the files, not memory or running processes. A restored container runs its entrypoint again, so start your servers again after a restore. The `snapshot` option applies whenever that Sandbox's container starts; a container that's already running isn't replaced. If the snapshot can't be restored, for example because it was deleted, expired or needs a larger disk, the operation rejects with `SandboxUnavailableError` instead of starting an empty Sandbox.
 
-To keep a Sandbox's files across idle stops, pass `snapshotOnIdle: true`. This option is experimental: how long a large snapshot takes, and whether it always finishes before the Sandbox stops, hasn't been measured on Cloudflare yet. The Sandbox takes a snapshot just before it stops for inactivity, and its next start restores it. It keeps one such snapshot, replacing it on each idle stop. Crashes and usage limits don't take one. `destroy()` discards it, so the next start begins without it. With a `snapshot` option as well, that snapshot seeds the first start; after that the idle snapshot, which descends from it, takes precedence. A start restores the idle snapshot only while the `snapshot` option is still the one it descends from. Pass a different `snapshot`, or none, and the next start uses that option or the image instead, even if the container was running when you changed it. The idle snapshot is kept until the next idle stop replaces it, so passing the original `snapshot` again before then restores it. The files come back after any deploy, until the Sandbox is destroyed or your app asks for a different [image](#images). If the idle snapshot no longer restores, the Sandbox starts as it would without `snapshotOnIdle`: from the image, or from the `snapshot` option, which rejects with `SandboxUnavailableError` if it no longer restores either. The snapshot stays saved until the next idle stop replaces it. If your app asked for a different image, asking for the first one again before then brings the files back. A snapshot that didn't restore is tried again only with a larger disk. So if files saved at a larger [size](#sizes) don't fit on a smaller one, ask for the larger size before the next idle stop to bring them back. Turning `snapshotOnIdle` off keeps the last idle snapshot until `destroy()`, and turning it back on restores it.
+To keep a Sandbox's files across idle stops, pass `snapshotOnIdle: true`. This option is experimental. In one test on Cloudflare, saving 3 GB took 14 seconds and 5 GB took up to 20, and both finished before the Sandbox stopped. The Sandbox takes a snapshot just before it stops for inactivity, and its next start restores it. It keeps one such snapshot, replacing it on each idle stop. Crashes and usage limits don't take one. `destroy()` discards it, so the next start begins without it. With a `snapshot` option as well, that snapshot seeds the first start; after that the idle snapshot, which descends from it, takes precedence. A start restores the idle snapshot only while the `snapshot` option is still the one it descends from. Pass a different `snapshot`, or none, and the next start uses that option or the image instead, even if the container was running when you changed it. The idle snapshot is kept until the next idle stop replaces it, so passing the original `snapshot` again before then restores it. The files come back after any deploy, until the Sandbox is destroyed or your app asks for a different [image](#images). If it did, asking for the first image again before the next idle stop brings the files back. Turning `snapshotOnIdle` off keeps the last idle snapshot until `destroy()`, and turning it back on restores it.
 
-A snapshot belongs to the image it was taken from. Pass `snapshot` or [`image`](#images), not both: the snapshot already has its image. It still starts after a deploy that changes that image or takes it off the list.
+When the saved files can't be restored, the start fails instead of losing them. For example, 3 GB of files don't fit on the 2 GB disk of a `lite` Sandbox:
 
-A Sandbox restored from a snapshot keeps the tools of the image the snapshot was taken from, also with `snapshotOnIdle`. After you update an image, take new snapshots, and `destroy()` a Sandbox to move it to the new image, which discards its files. Snapshots expire 30 days after they're taken or last restored, and each can hold up to 20 GB. Delete one you no longer need with `deleteSandboxSnapshot(id)`:
+```txt
+SandboxUnavailableError: The files this Sandbox saved need more than 2 GB of disk. They stay saved. Ask for a larger instanceType, or call destroy() to start empty.
+```
+
+The files stay saved when Cloudflare has no capacity, too. Only when the saved copy itself is gone, because it expired or was deleted, does the Sandbox start as it would without `snapshotOnIdle`: from the image, or from the `snapshot` option.
+
+A snapshot carries the whole system of the image it was taken from. It still starts after a deploy that changes that image or takes it off the list, with the old image's tools. After you update an image, take new snapshots, and `destroy()` a Sandbox to move it to the new image, which discards its files. Pass `snapshot` or [`image`](#images), not both: the snapshot already has its image.
+
+A restored Sandbox also keeps the helper its snapshot was saved with, except with a platform's managed Node.js image, which gets the platform's own at every start.
+
+Snapshots expire 30 days after they're taken or last restored, and each can hold up to 20 GB. Delete one you no longer need with `deleteSandboxSnapshot(id)`:
 
 ```ts
 import { deleteSandboxSnapshot } from 'void/sandbox';

@@ -1,9 +1,4 @@
-import {
-  DEFAULT_SANDBOX_INSTANCE_TYPE,
-  DEFAULT_SANDBOX_MAX_INSTANCE_TYPE,
-  SANDBOX_NODE_IMAGE,
-  sandboxSizeLimitError,
-} from '@void/deploy-core';
+import { DEFAULT_SANDBOX_INSTANCE_TYPE, SANDBOX_NODE_IMAGE } from '@void/deploy-core';
 import { within } from '@void/deploy-core/async';
 import { RpcTarget, WorkerEntrypoint } from 'cloudflare:workers';
 import {
@@ -200,23 +195,18 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
     // start runs the full check once.
     const reused =
       method === 'started' && Date.now() - (lease.admittedAt ?? 0) < ADMISSION_REUSE_MS;
+    const run = {
+      instance: this.ctx.id.toString(),
+      generation: lease.generation,
+      internet: lease.internet,
+      instanceType: lease.instanceType,
+    };
     let result: Admission;
     try {
       result = await bounded(
         method === 'started'
-          ? this.env.__VOID_SANDBOX_CONTROL.started(
-              this.ctx.id.toString(),
-              lease.generation,
-              reused,
-              lease.internet,
-              lease.instanceType,
-            )
-          : this.env.__VOID_SANDBOX_CONTROL[method](
-              this.ctx.id.toString(),
-              lease.generation,
-              lease.internet,
-              lease.instanceType,
-            ),
+          ? this.env.__VOID_SANDBOX_CONTROL.started({ ...run, reused })
+          : this.env.__VOID_SANDBOX_CONTROL[method](run),
       );
     } catch (error) {
       if (method === 'heartbeat' && Date.now() - (lease.admittedAt ?? 0) < ADMISSION_GRACE_MS) {
@@ -227,15 +217,6 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
     }
     if (!result.ok) {
       throw denied(result.reason, 'message' in result ? result.message : undefined);
-    }
-    // A platform that went back to a release without size limits doesn't check
-    // the size. It could only go back while every plan had the default limit.
-    const oversized =
-      !reused && !result.instanceTypeChecked && lease.instanceType
-        ? sandboxSizeLimitError(lease.instanceType, DEFAULT_SANDBOX_MAX_INSTANCE_TYPE)
-        : null;
-    if (oversized) {
-      throw denied('instance_type', oversized);
     }
     return reused ? lease : { ...lease, admittedAt: Date.now() };
   }
@@ -328,21 +309,22 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
   ): Promise<SandboxSnapshot> {
     const control = this.env.__VOID_SANDBOX_CONTROL;
     const image = (await this.#lease())?.image ?? this.images.default;
-    const reserved = await bounded(control.reserveSnapshot(image, replaces));
+    const reserved = await bounded(control.reserveSnapshot({ image, replaces }));
     if (!reserved.ok) {
       throw denied(reserved.reason);
     }
+    const { reservation } = reserved;
     let snapshot: SandboxSnapshot;
     try {
       snapshot = await super.takeSnapshot(options);
     } catch (error) {
-      await bounded(control.commitSnapshot(reserved.reservation, null)).catch(() => {});
+      await bounded(control.commitSnapshot({ reservation, snapshot: null })).catch(() => {});
       throw error;
     }
     // A commit can time out after the platform recorded it. A repeated commit
     // returns the first one's outcome, so retry once rather than lose a
     // snapshot that exists and counts toward the project's limits.
-    const commit = () => bounded(control.commitSnapshot(reserved.reservation, snapshot, replaces));
+    const commit = () => bounded(control.commitSnapshot({ reservation, snapshot, replaces }));
     const committed = await commit().catch(commit);
     if (!committed.ok) {
       throw denied(committed.reason);
@@ -350,11 +332,8 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
     return snapshot;
   }
   protected override async allowSnapshot(id: string): Promise<{ image: string } | null> {
-    // A platform from before snapshots outlived their image allows only the
-    // default image's, and doesn't say which image that was.
-    const { default: image } = this.images;
-    const result = await bounded(this.env.__VOID_SANDBOX_CONTROL.authorizeSnapshot(id, image));
-    return result.ok ? { image: result.image ?? image } : null;
+    const result = await bounded(this.env.__VOID_SANDBOX_CONTROL.authorizeSnapshot(id));
+    return result.ok ? { image: result.image } : null;
   }
   protected override async discardSnapshot(id: string): Promise<void> {
     await bounded(this.env.__VOID_SANDBOX_CONTROL.deleteSnapshot(id));
@@ -424,7 +403,10 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
       // Retried by the alarm until the platform confirms the release.
       await this.armAlarm();
       await bounded(
-        this.env.__VOID_SANDBOX_CONTROL.stopped(this.ctx.id.toString(), lease.generation),
+        this.env.__VOID_SANDBOX_CONTROL.stopped({
+          instance: this.ctx.id.toString(),
+          generation: lease.generation,
+        }),
       );
       await this.ctx.storage.delete(LEASE_KEY);
     })();

@@ -111,6 +111,10 @@ function rethrowSandboxError(error: unknown): never {
   if (sizeLimit) {
     throw new SandboxLimitError('instance_type', sizeLimit[1]);
   }
+  const refusal = /VOID_SANDBOX_unavailable: refused: (.+)/.exec(message);
+  if (refusal) {
+    throw new SandboxUnavailableError(refusal[1]);
+  }
   for (const reason of ['concurrency', 'runtime_budget', 'snapshots'] as const) {
     if (message.includes(`VOID_SANDBOX_${reason}`)) {
       throw new SandboxLimitError(reason);
@@ -118,7 +122,7 @@ function rethrowSandboxError(error: unknown): never {
   }
   if (message.includes('VOID_SANDBOX_snapshot_unavailable')) {
     throw new SandboxUnavailableError(
-      "This Sandbox snapshot can't be restored here. It may have been deleted or expired, belong to another project, need a larger disk, or have an image that's gone.",
+      "This Sandbox snapshot can't be restored here. It may have been deleted or expired, or belong to another project.",
     );
   }
   if (message.includes('VOID_SANDBOX_unavailable: internet_disabled')) {

@@ -22,9 +22,7 @@ export type SandboxUsageAttribution = Readonly<{
 
 /** What the platform answers a Sandbox controller: admission and snapshot checks alike. */
 export type SandboxControlResult =
-  // `instanceTypeChecked` says the plan's size limit was applied; older platforms don't have one.
-  // `image` is the image an authorized snapshot was taken from.
-  | { ok: true; instanceTypeChecked?: true; image?: string }
+  | { ok: true }
   | { ok: false; reason: 'instance_type'; message: string }
   | {
       ok: false;

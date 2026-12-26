@@ -15,6 +15,10 @@ export type SandboxSnapshotOwner = Pick<
 export type SandboxSnapshotReservation =
   | { ok: true; reservation: string }
   | Extract<SandboxControlResult, { ok: false }>;
+/** Whether a project may restore a snapshot, and the image it was taken from. */
+export type SandboxSnapshotAuthorization =
+  | { ok: true; image: string }
+  | Extract<SandboxControlResult, { ok: false }>;
 type CloudflareCredentials = Pick<ApiEnv['Bindings'], 'CF_ACCOUNT_ID' | 'CF_API_TOKEN'>;
 
 /** Cloudflare expires a snapshot this long after it's taken or last restored. */
@@ -218,7 +222,7 @@ export async function authorizeSandboxSnapshot(
   db: Db,
   owner: SandboxSnapshotOwner,
   id: string,
-): Promise<SandboxControlResult> {
+): Promise<SandboxSnapshotAuthorization> {
   const [row] = await db
     .update(sandboxSnapshots)
     .set({ expires_at: sql`now() + ${SNAPSHOT_TTL}` })

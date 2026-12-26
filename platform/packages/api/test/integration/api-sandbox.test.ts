@@ -1155,8 +1155,8 @@ describe('per-deploy sandbox integration', () => {
     );
     const { deployment } = getDoneEvent(await readAllEvents(allowed))!;
 
-    // A lowered limit reaches a running Sandbox, also through a controller from before sizes,
-    // which sends none: it runs at the size its deployment saved.
+    // A lowered limit reaches a running Sandbox, also one that started before sizes, whose
+    // lease has none: it runs at the size its deployment saved.
     await env.db.insert(sandboxDrainCheckpoints).values({
       singleton: true,
       admission_protocol: 3,
@@ -1183,9 +1183,11 @@ describe('per-deploy sandbox integration', () => {
         SANDBOX_CONCURRENCY_COUNTER: { idFromName: (id: string) => id, get: () => counter },
       },
     });
-    expect(await control.heartbeat('instance', 'run')).toMatchObject({ ok: true });
+    expect(await control.heartbeat({ instance: 'instance', generation: 'run' })).toMatchObject({
+      ok: true,
+    });
     await limit('basic');
-    expect(await control.heartbeat('instance', 'run')).toEqual({
+    expect(await control.heartbeat({ instance: 'instance', generation: 'run' })).toEqual({
       ok: false,
       reason: 'instance_type',
       message: 'This Sandbox asks for standard-2, and the plan allows up to basic.',
@@ -1307,7 +1309,7 @@ describe('project Sandbox controller', () => {
           SANDBOX_CONCURRENCY_COUNTER: { idFromName: (id: string) => id, get: () => counter },
         },
       });
-      return control.reserve('instance', 'run');
+      return control.reserve({ instance: 'instance', generation: 'run' });
     };
 
     // Two deployments from before per-project controllers, each with its own.
@@ -1322,7 +1324,7 @@ describe('project Sandbox controller', () => {
     const olderController = sandboxControllerWorkerName(project.id, older);
     const namespace = cf.state.hostScripts.get(liveController)!.classes.get('SandboxController');
     expect(cf.state.hostScripts.has(olderController)).toBe(true);
-    expect(await reserve(live)).toEqual({ ok: true, instanceTypeChecked: true });
+    expect(await reserve(live)).toEqual({ ok: true });
 
     // The next deploy binds the live controller, with its Durable Objects.
     const next = await deployed();
@@ -1332,12 +1334,12 @@ describe('project Sandbox controller', () => {
     expect(cf.state.hostScripts.get(liveController)!.classes.get('SandboxController')).toBe(
       namespace,
     );
-    expect(await reserve(live)).toEqual({ ok: true, instanceTypeChecked: true });
+    expect(await reserve(live)).toEqual({ ok: true });
     expect(await reserve(older)).toEqual({ ok: false, reason: 'unavailable' });
 
     // Rollback to the older deployment uses its own controller.
     expect((await rollback(project.id, user.jwt, older)).status).toBe(200);
-    expect(await reserve(older)).toEqual({ ok: true, instanceTypeChecked: true });
+    expect(await reserve(older)).toEqual({ ok: true });
     expect(await reserve(live)).toEqual({ ok: false, reason: 'unavailable' });
 
     // A new image updates the project's controller, and rollback restores it.
@@ -1350,7 +1352,7 @@ describe('project Sandbox controller', () => {
     expect(cf.state.hostScripts.get(liveController)!.metadata.containers).toEqual([
       expect.objectContaining({ images: { default: SANDBOX_IMAGE_V1 } }),
     ]);
-    expect(await reserve(live)).toEqual({ ok: true, instanceTypeChecked: true });
+    expect(await reserve(live)).toEqual({ ok: true });
     expect(await reserve(older)).toEqual({ ok: false, reason: 'unavailable' });
   });
 

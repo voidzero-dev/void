@@ -29,7 +29,10 @@ import {
   isSandboxSnapshot,
   reserveSandboxSnapshot,
 } from './sandbox-snapshots.ts';
-import type { SandboxSnapshotReservation } from './sandbox-snapshots.ts';
+import type {
+  SandboxSnapshotAuthorization,
+  SandboxSnapshotReservation,
+} from './sandbox-snapshots.ts';
 import { deployments, projects, users } from './schema.ts';
 import { REASON_SANDBOX_RUNTIME_EXCEEDED } from './suspension.ts';
 
@@ -38,6 +41,22 @@ const validIdentifier = (value: unknown): value is string =>
   typeof value === 'string' && value.length > 0 && value.length <= 128;
 const validImage = (value: unknown): value is string =>
   typeof value === 'string' && value.length > 0 && value.length <= 512;
+
+/** What admission reads from a deployment's saved manifest. */
+type StoredSandboxManifest = {
+  sandbox?: { instanceType?: SandboxInstanceType; runtime?: { protocol?: unknown } };
+};
+
+/** One container run: the controller's Durable Object, and the start it's on. */
+type SandboxRunIdentity = { instance: string; generation: string };
+
+/** What a controller reports about a run that it asks to start or keep. */
+type SandboxRunRequest = SandboxRunIdentity & {
+  /** Whether it has internet access. Unknown for a run from before controllers reported it. */
+  internet?: boolean | undefined;
+  /** Its size. Unknown for a run from before sizes. */
+  instanceType?: SandboxInstanceType | undefined;
+};
 
 /**
  * This entrypoint has no HTTP route. Only a platform-owned controller receives
@@ -136,12 +155,9 @@ export class SandboxControl extends WorkerEntrypoint<
     ) {
       return { ok: false, reason: 'unavailable' };
     }
-    type SandboxManifest = {
-      sandbox?: { instanceType?: SandboxInstanceType; runtime?: { protocol?: unknown } };
-    };
-    let manifest: SandboxManifest | null;
+    let manifest: StoredSandboxManifest | null;
     try {
-      manifest = JSON.parse(deployment.manifest ?? 'null') as SandboxManifest | null;
+      manifest = JSON.parse(deployment.manifest ?? 'null') as StoredSandboxManifest | null;
     } catch {
       return { ok: false, reason: 'unavailable' };
     }
@@ -177,19 +193,21 @@ export class SandboxControl extends WorkerEntrypoint<
     return { ok: false, reason: internet === true ? 'internet_disabled' : 'redeploy' };
   }
 
-  private async admit(
-    action: 'reserve' | 'started' | 'heartbeat',
-    instance: string,
-    generation: string,
-    internet: boolean | undefined,
-    instanceType: SandboxInstanceType | undefined,
-  ): Promise<SandboxControlResult> {
+  private async admit({
+    action,
+    instance,
+    generation,
+    internet,
+    instanceType,
+    reused,
+  }: SandboxRunRequest & {
+    action: 'reserve' | 'started' | 'heartbeat';
+    reused?: boolean;
+  }): Promise<SandboxControlResult> {
     const identity = this.identity();
     if (
       !identity ||
-      // oxlint-disable-next-line quality/no-known-value-widening -- Validate RPC arguments at runtime even when TypeScript callers see strings.
       !validIdentifier(instance) ||
-      // oxlint-disable-next-line quality/no-known-value-widening -- Validate RPC arguments at runtime even when TypeScript callers see strings.
       !validIdentifier(generation) ||
       (instanceType !== undefined && !isSandboxInstanceType(instanceType))
     ) {
@@ -199,42 +217,37 @@ export class SandboxControl extends WorkerEntrypoint<
     if (refusal) {
       return refusal;
     }
+    const counter = this.counter(identity);
+    const id = this.instanceId(identity, instance);
+    if (action === 'started' && reused === true) {
+      // `reserve` just checked the plan's size and concurrency limits (0 means no limit).
+      return counter.started(id, generation, 0);
+    }
     const authority = await this.authorize(identity);
     if (!authority.ok) {
       return authority;
     }
     const message = sandboxSizeLimitError(
-      // An older controller starts every Sandbox at its deployment's size.
+      // Before sizes, every Sandbox started at its deployment's.
       instanceType ?? authority.instanceType,
       authority.plan.sandboxMaxInstanceType,
     );
     if (message) {
       return { ok: false, reason: 'instance_type', message };
     }
-    const counter = this.counter(identity);
-    const id = this.instanceId(identity, instance);
     const limit = authority.plan.limits.sandboxMaxConcurrentInstances;
-    const result = await (action === 'reserve'
+    return action === 'reserve'
       ? counter.reserve(id, generation, limit, {
           projectId: identity.projectId,
           userId: identity.userId,
           slug: authority.slug,
         })
-      : counter[action](id, generation, limit));
-    return result.ok ? { ok: true, instanceTypeChecked: true } : result;
+      : counter[action](id, generation, limit);
   }
 
-  /**
-   * `internet` is whether the Sandbox starts with internet access, and `instanceType` its size.
-   * Older controllers omit them.
-   */
-  reserve(
-    instance: string,
-    generation: string,
-    internet?: boolean,
-    instanceType?: SandboxInstanceType,
-  ): Promise<SandboxControlResult> {
-    return this.admit('reserve', instance, generation, internet, instanceType);
+  /** Reserves capacity for a run that is about to start. */
+  reserve(run: SandboxRunRequest): Promise<SandboxControlResult> {
+    return this.admit({ ...run, action: 'reserve' });
   }
 
   /**
@@ -242,39 +255,14 @@ export class SandboxControl extends WorkerEntrypoint<
    * admitted within the reuse window (`reused`), the run starts without a
    * second authority check; the counter still requires that reservation, and
    * the next heartbeat checks authority again. `internet` is checked on
-   * every call. The arguments stay positional because controllers already
-   * deployed call `started(instance, generation, reused)`.
+   * every call.
    */
-  async started(
-    instance: string,
-    generation: string,
-    reused = false,
-    internet?: boolean,
-    instanceType?: SandboxInstanceType,
-  ): Promise<SandboxControlResult> {
-    if (reused !== true) {
-      return this.admit('started', instance, generation, internet, instanceType);
-    }
-    const identity = this.identity();
-    // oxlint-disable-next-line quality/no-known-value-widening -- Validate RPC arguments at runtime even when TypeScript callers see strings.
-    if (!identity || !validIdentifier(instance) || !validIdentifier(generation)) {
-      return unavailable;
-    }
-    const refusal = this.internetRefusal(internet);
-    if (refusal) {
-      return refusal;
-    }
-    // `reserve` just checked the plan's size and concurrency limits (0 means no limit).
-    return this.counter(identity).started(this.instanceId(identity, instance), generation, 0);
+  started(run: SandboxRunRequest & { reused: boolean }): Promise<SandboxControlResult> {
+    return this.admit({ ...run, action: 'started' });
   }
 
-  heartbeat(
-    instance: string,
-    generation: string,
-    internet?: boolean,
-    instanceType?: SandboxInstanceType,
-  ): Promise<SandboxControlResult> {
-    return this.admit('heartbeat', instance, generation, internet, instanceType);
+  heartbeat(run: SandboxRunRequest): Promise<SandboxControlResult> {
+    return this.admit({ ...run, action: 'heartbeat' });
   }
 
   /**
@@ -303,15 +291,15 @@ export class SandboxControl extends WorkerEntrypoint<
    * snapshot needs the same authority as starting a run. An idle snapshot
    * names the one it `replaces`, which doesn't count.
    */
-  async reserveSnapshot(image: string, replaces?: string): Promise<SandboxSnapshotReservation> {
+  async reserveSnapshot({
+    image,
+    replaces,
+  }: {
+    image: string;
+    replaces?: string | undefined;
+  }): Promise<SandboxSnapshotReservation> {
     const identity = this.identity();
-    if (
-      !identity ||
-      // oxlint-disable-next-line quality/no-known-value-widening -- Validate RPC arguments at runtime even when TypeScript callers see strings.
-      !validImage(image) ||
-      // oxlint-disable-next-line quality/no-known-value-widening -- Validate RPC arguments at runtime even when TypeScript callers see strings.
-      (replaces !== undefined && !validIdentifier(replaces))
-    ) {
+    if (!identity || !validImage(image) || (replaces !== undefined && !validIdentifier(replaces))) {
       return { ok: false, reason: 'unavailable' };
     }
     const authority = await this.authorize(identity);
@@ -334,18 +322,20 @@ export class SandboxControl extends WorkerEntrypoint<
    * `replaces` doesn't count, and is marked for deletion. A repeated commit
    * returns the first one's outcome.
    */
-  async commitSnapshot(
-    reservation: string,
-    snapshot: SandboxSnapshot | null,
-    replaces?: string,
-  ): Promise<SandboxControlResult> {
+  async commitSnapshot({
+    reservation,
+    snapshot,
+    replaces,
+  }: {
+    reservation: string;
+    snapshot: SandboxSnapshot | null;
+    replaces?: string | undefined;
+  }): Promise<SandboxControlResult> {
     const identity = this.identity();
     if (
       !identity ||
-      // oxlint-disable-next-line quality/no-known-value-widening -- Validate RPC arguments at runtime even when TypeScript callers see strings.
       !validIdentifier(reservation) ||
       (snapshot !== null && !isSandboxSnapshot(snapshot)) ||
-      // oxlint-disable-next-line quality/no-known-value-widening -- Validate RPC arguments at runtime even when TypeScript callers see strings.
       (replaces !== undefined && !validIdentifier(replaces))
     ) {
       return unavailable;
@@ -375,14 +365,13 @@ export class SandboxControl extends WorkerEntrypoint<
 
   /**
    * Whether this project may restore the snapshot, and which image it has: a
-   * snapshot starts whatever a deploy did to that image since. Controllers
-   * still send their default image, which older platforms compare.
+   * snapshot starts whatever a deploy did to that image since.
    */
-  async authorizeSnapshot(id: string, _image?: string): Promise<SandboxControlResult> {
+  async authorizeSnapshot(id: string): Promise<SandboxSnapshotAuthorization> {
     const identity = this.identity();
     // oxlint-disable-next-line quality/no-known-value-widening -- Validate RPC arguments at runtime even when TypeScript callers see strings.
     if (!identity || !validIdentifier(id)) {
-      return unavailable;
+      return { ok: false, reason: 'unavailable' };
     }
     const db = createDb(this.env.HYPERDRIVE.connectionString);
     return authorizeSandboxSnapshot(db, identity, id);
@@ -399,9 +388,8 @@ export class SandboxControl extends WorkerEntrypoint<
     return deleteSandboxSnapshot(db, this.env, identity, id);
   }
 
-  async stopped(instance: string, generation: string): Promise<void> {
+  async stopped({ instance, generation }: SandboxRunIdentity): Promise<void> {
     const identity = this.identity();
-    // oxlint-disable-next-line quality/no-known-value-widening -- Validate RPC arguments at runtime even when TypeScript callers see strings.
     if (!identity || !validIdentifier(instance) || !validIdentifier(generation)) {
       throw new Error('Invalid Sandbox controller identity.');
     }

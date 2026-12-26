@@ -63,6 +63,7 @@ const identity = {
   userId: 'owner',
   slug: 'old-slug',
 };
+const run = { instance: 'instance', generation: 'run' };
 function authority() {
   return {
     project: {
@@ -118,9 +119,8 @@ beforeEach(() => {
 describe('private SandboxControl authority', () => {
   it('derives owner, deployment and accounting identity exclusively from immutable binding props', async () => {
     const { control, counter, namespace } = setup();
-    expect(await control.reserve('instance', 'run')).toEqual({
+    expect(await control.reserve(run)).toEqual({
       ok: true,
-      instanceTypeChecked: true,
     });
     expect(namespace.idFromName).toHaveBeenCalledWith('account:owner');
     expect(counter.reserve).toHaveBeenCalledWith(
@@ -136,19 +136,16 @@ describe('private SandboxControl authority', () => {
     row.deployment.manifest = JSON.stringify({ sandbox: { runtime: { protocol } } });
     mocks.authority.mockResolvedValue([row]);
     const { control } = setup();
-    expect(await control.reserve('instance', 'run')).toEqual({
+    expect(await control.reserve(run)).toEqual({
       ok: true,
-      instanceTypeChecked: true,
     });
   });
 
   it('fails closed when invoked without the private binding identity', async () => {
     const { control, counter } = setup({});
-    expect(await control.reserve('instance', 'run')).toEqual({ ok: false, reason: 'unavailable' });
+    expect(await control.reserve(run)).toEqual({ ok: false, reason: 'unavailable' });
     expect(counter.reserve).not.toHaveBeenCalled();
-    await expect(control.stopped('instance', 'run')).rejects.toThrow(
-      'Invalid Sandbox controller identity',
-    );
+    await expect(control.stopped(run)).rejects.toThrow('Invalid Sandbox controller identity');
   });
 
   it.each(['reserve', 'started', 'heartbeat'] as const)(
@@ -156,13 +153,12 @@ describe('private SandboxControl authority', () => {
     async (action) => {
       const row = authority();
       const { control, counter } = setup();
-      expect(await control[action]('instance', 'run')).toEqual({
+      expect(await control[action]({ ...run, reused: false })).toEqual({
         ok: true,
-        instanceTypeChecked: true,
       });
       row.project.user_id = 'new-owner';
       mocks.authority.mockResolvedValue([row]);
-      expect(await control[action]('instance', 'run')).toEqual({
+      expect(await control[action]({ ...run, reused: false })).toEqual({
         ok: false,
         reason: 'unavailable',
       });
@@ -172,7 +168,7 @@ describe('private SandboxControl authority', () => {
 
   it('starts a run reserved within the reuse window without a second authority check', async () => {
     const { control, counter } = setup();
-    expect(await control.started('instance', 'run', true)).toEqual({ ok: true });
+    expect(await control.started({ ...run, reused: true })).toEqual({ ok: true });
     expect(mocks.authority).not.toHaveBeenCalled();
     expect(mocks.checkpoint).not.toHaveBeenCalled();
     expect(counter.started).toHaveBeenCalledWith(
@@ -182,7 +178,7 @@ describe('private SandboxControl authority', () => {
     );
     // The identity still comes only from the private binding.
     const anonymous = setup({});
-    expect(await anonymous.control.started('instance', 'run', true)).toEqual({
+    expect(await anonymous.control.started({ ...run, reused: true })).toEqual({
       ok: false,
       reason: 'unavailable',
     });
@@ -210,7 +206,7 @@ describe('private SandboxControl authority', () => {
       }
       mocks.authority.mockResolvedValue([row]);
       const { control, counter } = setup();
-      expect(await control.reserve('instance', 'run')).toEqual({
+      expect(await control.reserve(run)).toEqual({
         ok: false,
         reason: 'unavailable',
       });
@@ -227,12 +223,11 @@ describe('private SandboxControl authority', () => {
       row.candidateFresh = true;
       mocks.authority.mockResolvedValue([row]);
       const { control } = setup();
-      expect(await control.reserve('instance', 'run')).toEqual({
+      expect(await control.reserve(run)).toEqual({
         ok: true,
-        instanceTypeChecked: true,
       });
       row.candidateFresh = false;
-      expect(await control.heartbeat('instance', 'run')).toEqual({
+      expect(await control.heartbeat(run)).toEqual({
         ok: false,
         reason: 'unavailable',
       });
@@ -246,20 +241,20 @@ describe('private SandboxControl authority', () => {
   ])('requires completed trusted admission: %j', async (checkpoint) => {
     mocks.checkpoint.mockResolvedValue(checkpoint);
     const { control, counter } = setup();
-    expect(await control.reserve('instance', 'run')).toEqual({ ok: false, reason: 'unavailable' });
+    expect(await control.reserve(run)).toEqual({ ok: false, reason: 'unavailable' });
     expect(counter.reserve).not.toHaveBeenCalled();
   });
 
   it('rejects platform disable and capability disable before touching account capacity', async () => {
     const { control, counter, env } = setup();
     env.PLATFORM_TRAFFIC_STATE = 'sandbox-drain';
-    expect(await control.heartbeat('instance', 'run')).toEqual({
+    expect(await control.heartbeat(run)).toEqual({
       ok: false,
       reason: 'unavailable',
     });
     env.PLATFORM_TRAFFIC_STATE = 'active';
     mocks.capability.mockReturnValue({ sandbox: false });
-    expect(await control.heartbeat('instance', 'run')).toEqual({
+    expect(await control.heartbeat(run)).toEqual({
       ok: false,
       reason: 'unavailable',
     });
@@ -271,13 +266,13 @@ describe('private SandboxControl authority', () => {
     const row = authority();
     row.owner.suspended_reason = 'sandbox_runtime_exceeded';
     mocks.authority.mockResolvedValue([row]);
-    expect(await control.heartbeat('instance', 'run')).toEqual({
+    expect(await control.heartbeat(run)).toEqual({
       ok: false,
       reason: 'runtime_budget',
     });
     row.owner.suspended_reason = null;
     routing.get.mockImplementation(async (key) => (key === 'sandbox-block:owner' ? '1' : null));
-    expect(await control.reserve('instance', 'run')).toEqual({
+    expect(await control.reserve(run)).toEqual({
       ok: false,
       reason: 'runtime_budget',
     });
@@ -291,8 +286,8 @@ describe('private SandboxControl authority', () => {
       const { control, counter } = setup();
       const admit = (instanceType?: SandboxInstanceType) =>
         action === 'started'
-          ? control.started('instance', 'run', false, false, instanceType)
-          : control[action]('instance', 'run', false, instanceType);
+          ? control.started({ ...run, reused: false, internet: false, instanceType })
+          : control[action]({ ...run, internet: false, instanceType });
       expect(await admit('standard-3')).toEqual({
         ok: false,
         reason: 'instance_type',
@@ -307,7 +302,7 @@ describe('private SandboxControl authority', () => {
         reason: 'unavailable',
       });
       expect(counter[action]).not.toHaveBeenCalled();
-      expect(await admit('standard-2')).toEqual({ ok: true, instanceTypeChecked: true });
+      expect(await admit('standard-2')).toEqual({ ok: true });
       mocks.maxInstanceType.mockReturnValue('none');
       expect(await admit({ vcpu: 8, memoryMib: 24_576, diskMb: 40_000 })).toMatchObject({
         ok: true,
@@ -315,20 +310,29 @@ describe('private SandboxControl authority', () => {
     },
   );
 
-  it("holds a controller that doesn't send a size to its deployment's size", async () => {
+  it("holds a run from before sizes to its deployment's size", async () => {
     mocks.maxInstanceType.mockReturnValue('standard-1');
     const { control } = setup();
     const row = authority();
     mocks.authority.mockResolvedValue([row]);
-    // Without a size in its config, that controller starts every Sandbox at lite.
-    expect(await control.heartbeat('instance', 'run')).toMatchObject({ ok: true });
+    // Without a size in the config, every Sandbox started at lite.
+    expect(await control.heartbeat(run)).toMatchObject({ ok: true });
     row.deployment.manifest = JSON.stringify({
       sandbox: { instanceType: 'standard-4', runtime: { protocol: 2 } },
     });
-    expect(await control.heartbeat('instance', 'run')).toMatchObject({
+    expect(await control.heartbeat(run)).toMatchObject({
       reason: 'instance_type',
       message: 'This Sandbox asks for standard-4, and the plan allows up to standard-1.',
     });
+  });
+
+  it('refuses a controller from before requests were objects', async () => {
+    const { control, counter } = setup();
+    for (const action of ['reserve', 'started', 'heartbeat'] as const) {
+      const older = control[action].bind(control) as (...args: Array<unknown>) => Promise<unknown>;
+      expect(await older('instance', 'run', false)).toEqual({ ok: false, reason: 'unavailable' });
+      expect(counter[action]).not.toHaveBeenCalled();
+    }
   });
 
   it('uses the new plan on heartbeat and denies manually suspended owners', async () => {
@@ -336,14 +340,14 @@ describe('private SandboxControl authority', () => {
     const row = authority();
     row.owner.plan = 'free';
     mocks.authority.mockResolvedValue([row]);
-    await control.heartbeat('instance', 'run');
+    await control.heartbeat(run);
     expect(counter.heartbeat).toHaveBeenCalledWith(
       JSON.stringify(['project', 'deployment', 'instance']),
       'run',
       1,
     );
     row.owner.suspended_reason = 'admin';
-    expect(await control.heartbeat('instance', 'run')).toEqual({
+    expect(await control.heartbeat(run)).toEqual({
       ok: false,
       reason: 'unavailable',
     });
@@ -352,7 +356,7 @@ describe('private SandboxControl authority', () => {
   it('propagates authority outages so the controller must stop, without admitting capacity', async () => {
     mocks.authority.mockRejectedValueOnce(new Error('database unavailable'));
     const { control, counter } = setup();
-    await expect(control.reserve('instance', 'run')).rejects.toThrow('database unavailable');
+    await expect(control.reserve(run)).rejects.toThrow('database unavailable');
     expect(counter.reserve).not.toHaveBeenCalled();
   });
 
@@ -392,7 +396,10 @@ describe('private SandboxControl authority', () => {
 
   it("reserves a snapshot only with run authority, within the plan's snapshot count", async () => {
     const { control } = setup();
-    expect(await control.reserveSnapshot('image')).toEqual({ ok: true, reservation: 'r' });
+    expect(await control.reserveSnapshot({ image: 'image' })).toEqual({
+      ok: true,
+      reservation: 'r',
+    });
     expect(mocks.reserveSnapshot).toHaveBeenCalledWith(
       expect.anything(),
       identity,
@@ -403,15 +410,21 @@ describe('private SandboxControl authority', () => {
     const row = authority();
     row.owner.suspended_reason = 'abuse';
     mocks.authority.mockResolvedValue([row]);
-    expect(await control.reserveSnapshot('image')).toEqual({ ok: false, reason: 'unavailable' });
+    expect(await control.reserveSnapshot({ image: 'image' })).toEqual({
+      ok: false,
+      reason: 'unavailable',
+    });
     expect(mocks.reserveSnapshot).toHaveBeenCalledOnce();
   });
 
   it('manages snapshots only for a controller', async () => {
     const { control } = setup({});
-    expect(await control.reserveSnapshot('image')).toEqual({ ok: false, reason: 'unavailable' });
+    expect(await control.reserveSnapshot({ image: 'image' })).toEqual({
+      ok: false,
+      reason: 'unavailable',
+    });
     expect(await control.deleteSnapshot('snap-1')).toEqual({ ok: false, reason: 'unavailable' });
-    expect(await control.authorizeSnapshot('snap-1', 'image')).toEqual({
+    expect(await control.authorizeSnapshot('snap-1')).toEqual({
       ok: false,
       reason: 'unavailable',
     });
@@ -419,19 +432,10 @@ describe('private SandboxControl authority', () => {
     expect(mocks.deleteSnapshot).not.toHaveBeenCalled();
   });
 
-  it('authorizes a snapshot by its project alone, whatever image the controller sends', async () => {
+  it('authorizes a snapshot by its project, and says which image it has', async () => {
     const { control } = setup();
-    for (const image of [undefined, 'node', 'changed']) {
-      expect(await control.authorizeSnapshot('snap-1', image)).toEqual({
-        ok: true,
-        image: 'python',
-      });
-      expect(mocks.authorizeSnapshot).toHaveBeenLastCalledWith(
-        expect.anything(),
-        identity,
-        'snap-1',
-      );
-    }
+    expect(await control.authorizeSnapshot('snap-1')).toEqual({ ok: true, image: 'python' });
+    expect(mocks.authorizeSnapshot).toHaveBeenLastCalledWith(expect.anything(), identity, 'snap-1');
   });
 
   it('allows confirmed stop after project deletion or platform/database shutdown', async () => {
@@ -439,7 +443,7 @@ describe('private SandboxControl authority', () => {
     mocks.checkpoint.mockRejectedValue(new Error('database unavailable'));
     const { control, counter, env } = setup();
     env.PLATFORM_TRAFFIC_STATE = 'sandbox-drain';
-    await control.stopped('instance', 'run');
+    await control.stopped(run);
     expect(counter.stopped).toHaveBeenCalledWith(
       JSON.stringify(['project', 'deployment', 'instance']),
       'run',
@@ -453,8 +457,8 @@ describe('SandboxControl with the outbound network policy', () => {
   // How a controller reports internet access on each admission call.
   const admit = (control: SandboxControl, action: (typeof actions)[number], internet?: boolean) =>
     action === 'started'
-      ? control.started('instance', 'run', false, internet)
-      : control[action]('instance', 'run', internet);
+      ? control.started({ ...run, reused: false, internet })
+      : control[action]({ ...run, internet });
 
   it.each(actions)(
     'refuses a %s from a controller that does not report internet access',
@@ -479,7 +483,7 @@ describe('SandboxControl with the outbound network policy', () => {
   it.each(actions)('admits a %s for a Sandbox without internet access', async (action) => {
     const { control, counter, env } = setup();
     Object.assign(env, { PLATFORM_OUTBOUND_POLICY: 'on' });
-    expect(await admit(control, action, false)).toEqual({ ok: true, instanceTypeChecked: true });
+    expect(await admit(control, action, false)).toEqual({ ok: true });
     expect(counter[action]).toHaveBeenCalledTimes(1);
   });
 
@@ -488,7 +492,6 @@ describe('SandboxControl with the outbound network policy', () => {
     for (const internet of [undefined, true, false]) {
       expect(await admit(control, action, internet)).toEqual({
         ok: true,
-        instanceTypeChecked: true,
       });
     }
     expect(counter[action]).toHaveBeenCalledTimes(3);
@@ -497,23 +500,23 @@ describe('SandboxControl with the outbound network policy', () => {
   it('checks internet access on a start that reuses its reservation', async () => {
     const { control, counter, env } = setup();
     Object.assign(env, { PLATFORM_OUTBOUND_POLICY: 'on' });
-    expect(await control.started('instance', 'run', true)).toEqual({
+    expect(await control.started({ ...run, reused: true })).toEqual({
       ok: false,
       reason: 'redeploy',
     });
-    expect(await control.started('instance', 'run', true, true)).toEqual({
+    expect(await control.started({ ...run, reused: true, internet: true })).toEqual({
       ok: false,
       reason: 'internet_disabled',
     });
     expect(counter.started).not.toHaveBeenCalled();
-    expect(await control.started('instance', 'run', true, false)).toEqual({ ok: true });
+    expect(await control.started({ ...run, reused: true, internet: false })).toEqual({ ok: true });
     expect(counter.started).toHaveBeenCalledOnce();
   });
 
   it('still refuses an unauthorized controller first', async () => {
     const { control, env } = setup({});
     Object.assign(env, { PLATFORM_OUTBOUND_POLICY: 'on' });
-    expect(await control.reserve('instance', 'run', false)).toEqual({
+    expect(await control.reserve({ ...run, internet: false })).toEqual({
       ok: false,
       reason: 'unavailable',
     });
