@@ -13,6 +13,7 @@ import { computeAssetHash } from '../../src/assets.ts';
 import { getDeployment, getProject } from '../../src/db.ts';
 import type { ApiEnv } from '../../src/env.ts';
 import app from '../../src/index.ts';
+import { settleDeploymentForSandboxDrain } from '../../src/routes/deploy.ts';
 import { deployments, projects } from '../../src/schema.ts';
 import {
   configurePlatformZeroTrust,
@@ -27,9 +28,11 @@ import {
 import {
   clearTables,
   createTestCiCredential,
+  createTestDeployment,
   createTestPreviewProject,
   createTestProject,
   createTestUser,
+  mockCfApi,
   readAllEvents,
   setupEnv,
   stageUploadedAsset,
@@ -71,7 +74,13 @@ type Failure = { at: number; applied: boolean };
  * before it takes effect or, with `applied`, after it did but before its answer arrived.
  */
 async function platform(
-  options: { certificate?: () => Response; zeroTrust?: boolean; bindings?: object } = {},
+  options: {
+    certificate?: () => Response;
+    zeroTrust?: boolean;
+    bindings?: object;
+    /** Deploy a Worker app instead of a static site. */
+    worker?: boolean;
+  } = {},
 ) {
   const applications = new Map<string, Record<string, unknown>>();
   const steps: Array<string> = [];
@@ -145,6 +154,10 @@ async function platform(
     }
     return ok(previous);
   };
+  if (options.worker) {
+    mockCfApi();
+  }
+  const workersApi = globalThis.fetch;
   vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(input instanceof Request ? input.url : input.toString());
     if (url.pathname.includes('/access/')) {
@@ -163,13 +176,19 @@ async function platform(
     if (url.pathname.endsWith('/custom_certificates')) {
       return Response.json({ success: true, result: [] });
     }
+    if (options.worker) {
+      return workersApi(input, init);
+    }
     // The Worker and queue clean-up of static deploys: nothing exists.
     return Response.json({ success: false, errors: [{ message: 'missing' }] }, { status: 404 });
   });
 
   const user = await createTestUser(env.db);
   const project = await createTestProject(env.db, user.id, 'previews');
-  await env.db.update(projects).set({ type: 'static' }).where(eq(projects.id, project.id));
+  await env.db
+    .update(projects)
+    .set({ type: options.worker ? 'void' : 'static' })
+    .where(eq(projects.id, project.id));
   const routing = new Proxy(env.ROUTING, {
     get(target, property): unknown {
       const value = (target as unknown as Record<PropertyKey, unknown>)[property];
@@ -225,11 +244,19 @@ async function platform(
       version: 3,
       assetManifestVersion: 2,
       bindings: {},
-      type: 'static',
-      assetConfig: { not_found_handling: '404-page' },
+      ...(options.worker
+        ? { type: 'void' }
+        : { type: 'static', assetConfig: { not_found_handling: '404-page' } }),
       ...(subdomains ? { subdomains: true } : {}),
     },
     assetManifest: { '/index.html': { blake3: hash, md5: hash, size: bytes.length } },
+    ...(options.worker
+      ? {
+          workerFiles: {
+            'index.js': btoa("export default { fetch() { return new Response('ok'); } }"),
+          },
+        }
+      : {}),
   });
   const deploy = async (subdomains: boolean): Promise<string> => {
     const response = await send('/deploy', deployBody(subdomains));
@@ -324,6 +351,21 @@ describe('the names of a public project with routing.subdomains', () => {
     ]);
     await expectSettled(fixture, true);
 
+    expect(await fixture.record(() => fixture.deploy(false))).toEqual([
+      'route: plain',
+      `access: ${OWN}`,
+    ]);
+    await expectSettled(fixture, false);
+  });
+
+  it('do the same for a Worker app', async () => {
+    const fixture = await platform({ worker: true });
+
+    expect(await fixture.record(() => fixture.deploy(true))).toEqual([
+      `access: ${OWN} ${NAMES}`,
+      'route: with names',
+    ]);
+    await expectSettled(fixture, true);
     expect(await fixture.record(() => fixture.deploy(false))).toEqual([
       'route: plain',
       `access: ${OWN}`,
@@ -520,6 +562,48 @@ describe('a change that breaks halfway', () => {
           return;
         }
       }
+    },
+  );
+
+  it.each([true, false])(
+    'puts back the live deployment after a deploy that died in cutover (it had the names: %s)',
+    async (abandonedHasNames) => {
+      const fixture = await platform();
+      const committed = await fixture.deploy(!abandonedHasNames);
+      // The process died after it switched the route, with Access open for whichever side needs it.
+      const abandoned = await createTestDeployment(env.db, fixture.project.id, 'pending');
+      await env.db
+        .update(deployments)
+        .set({
+          status: 'cutover',
+          updated_at: '2020-01-01T00:00:00.000Z',
+          manifest: JSON.stringify(fixture.deployBody(abandonedHasNames).manifest),
+        })
+        .where(eq(deployments.id, abandoned.id));
+      await env.ROUTING.put(
+        `cutover-intent:${abandoned.id}`,
+        JSON.stringify({ projectId: fixture.project.id, ownerId: 'dead-owner', buildId: null }),
+      );
+      await env.ROUTING.put(
+        'previews',
+        JSON.stringify({
+          projectId: fixture.project.id,
+          staticDeploymentId: abandoned.id,
+          version: abandoned.id,
+          ...(abandonedHasNames ? { subdomains: true } : {}),
+        }),
+      );
+      // A reconcile meanwhile follows the deployment in cutover, so Access matches the dead one.
+      await reconcileProjectZeroTrust(fixture.bindings, env.db, fixture.project.id);
+      expect(await fixture.names()).toMatchObject({
+        access: abandonedHasNames,
+        route: abandonedHasNames,
+      });
+
+      await settleDeploymentForSandboxDrain(fixture.bindings, env.db, abandoned.id);
+
+      expect((await fixture.live())?.id).toBe(committed);
+      await expectSettled(fixture, !abandonedHasNames);
     },
   );
 
