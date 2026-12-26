@@ -555,7 +555,7 @@ routing: {
 }
 ```
 
-The names get the project's own protection: open on a public project, a Cloudflare Access sign-in on a protected one. The setting needs a Void platform with a domain and a certificate for these names. `void deploy` checks before it builds, and only warns when the platform isn't allowed to look up certificates. Other targets and direct Cloudflare deployments refuse the setting. See [Subdomains](../guide/edge/subdomains.md), above all [before you show pages nobody reviewed](../guide/edge/subdomains.md#unreviewed-pages).
+The names get the project's own protection: open on a public project, a Cloudflare Access sign-in on a protected one. The setting needs a Void platform with a domain and a certificate for these names. `void deploy` checks before it builds, and only warns when Cloudflare doesn't let the platform look up certificates. Other targets and direct Cloudflare deployments refuse the setting. See [Subdomains](../guide/edge/subdomains.md), above all [before you show pages nobody reviewed](../guide/edge/subdomains.md#unreviewed-pages).
 
 #### `routing.trailingSlash`
 

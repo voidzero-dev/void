@@ -103,7 +103,7 @@ Add `--plan` to either command to preview it. Run `void platform custom-domains 
 
 ## Project Subdomains
 
-A project can answer every name one level below its own, such as `x7k2.previews.example.app`, with [`routing.subdomains`](../../edge/subdomains.md). DNS and the platform's routes already cover these names. The certificate doesn't: a certificate for `*.example.app` covers one level only. Void never orders one, and without it browsers can't open the names: HTTP only redirects to HTTPS.
+A project can answer every name one level below its own, such as `x7k2.previews.example.app`, with [`routing.subdomains`](../../edge/subdomains.md). DNS and the platform's routes already cover these names. The certificate doesn't: a certificate for `*.example.app` covers one level only. Void never orders one, and without it browsers can't open the names: HTTP redirects to HTTPS, except under `/.well-known/acme-challenge/` and `/.well-known/pki-validation/`.
 
 Before the project's first deploy with the setting:
 
