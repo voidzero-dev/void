@@ -78,6 +78,22 @@ describe('callApp() with a stand-in app', () => {
     );
   });
 
+  it('preserves a one-shot header iterator when checking for an upgrade', async () => {
+    const inbox = recording(() => new Response('ok'));
+    const env = await start({ inbox: inbox.handler });
+    const headers = new Headers({ 'content-type': 'application/json', 'x-request-id': 'abc' });
+    await env.run(() =>
+      callApp('inbox', '/api/items', {
+        method: 'POST',
+        // Fetch accepts iterables, though the DOM type only lists arrays.
+        headers: headers.entries() as unknown as HeadersInit,
+        body: '{}',
+      }),
+    );
+    expect(inbox.requests[0]?.headers.get('x-request-id')).toBe('abc');
+    expect(inbox.requests[0]?.headers.get('content-type')).toBe('application/json');
+  });
+
   it('returns a 404 from the stand-in as a response, not an error', async () => {
     const env = await start({ inbox: () => new Response('no such route', { status: 404 }) });
     const response = await env.run(() => callApp('inbox', '/api/missing'));
