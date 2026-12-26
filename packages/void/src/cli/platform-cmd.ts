@@ -5,6 +5,7 @@ import { isCancel, log, select, text } from './interactive-prompts.ts';
 import { printSuccess, formatUrl, pc } from './output.ts';
 import type { PlatformArgs } from './platform-args.ts';
 import { PlatformDisabledError, readPlatformDiscoveryResponse } from './platform-discovery.ts';
+import { platformFeatureStates } from './platform-features.ts';
 import {
   getActivePlatformConnection,
   listPlatformConnections,
@@ -69,7 +70,10 @@ export async function promptPlatformUrl(): Promise<string> {
   return value;
 }
 
-async function resolveConnection(selector: string): Promise<PlatformConnection> {
+async function resolveConnection(
+  selector: string,
+  interactive = process.stdin.isTTY,
+): Promise<PlatformConnection> {
   if (selector) {
     return selectPlatformConnection(selector);
   }
@@ -80,7 +84,7 @@ async function resolveConnection(selector: string): Promise<PlatformConnection> 
   if (connections.length === 1) {
     return selectPlatformConnection(connections[0].id);
   }
-  if (!process.stdin.isTTY) {
+  if (!interactive) {
     throw new Error(
       'platform: Multiple platforms are configured; specify a slug, name, ID, or URL.',
     );
@@ -180,13 +184,16 @@ export async function runPlatformCommand(_root: string, args: PlatformArgs): Pro
           (manifest) => manifest.id === args.selector && manifest.status !== 'uninstalled',
         )
       : undefined;
-    const connection = local ? null : await resolveConnection(args.selector);
+    // The picker draws on stdout, which `--json` keeps for the result.
+    const connection = local
+      ? null
+      : await resolveConnection(args.selector, process.stdin.isTTY && !args.json);
     const saved =
       local ??
       (connection?.installationId
         ? listInstallationManifests().find((manifest) => manifest.id === connection.installationId)
         : undefined);
-    if (saved) {
+    if (saved && !args.json) {
       showSavedInstallationStatus(saved);
     }
     if (args.check) {
@@ -199,6 +206,10 @@ export async function runPlatformCommand(_root: string, args: PlatformArgs): Pro
     }
     const apiUrl = local?.endpoints.apiUrl ?? connection?.apiUrl;
     if (!apiUrl) {
+      if (args.json) {
+        printPlatformStatusJson({ traffic: 'unknown', apiUrl: null, saved });
+        return;
+      }
       log.info('No verified API endpoint is saved yet. Live traffic availability is unknown.');
       return;
     }
@@ -207,13 +218,17 @@ export async function runPlatformCommand(_root: string, args: PlatformArgs): Pro
       discovery = await discoverPlatform(apiUrl);
     } catch (error) {
       if (error instanceof PlatformDisabledError && !error.maintenance) {
+        if (args.json) {
+          printPlatformStatusJson({ traffic: 'disabled', apiUrl, saved });
+          return;
+        }
         console.log('Platform: disabled (API and application traffic are paused).');
         if (!saved?.operation) {
           console.log(`Enable it: void platform enable${saved ? ` ${saved.id}` : ''}`);
         }
         return;
       }
-      if (saved) {
+      if (saved && !args.json) {
         log.info(
           'Live availability could not be confirmed. The saved checkpoint above may be out of date.',
         );
@@ -225,6 +240,10 @@ export async function runPlatformCommand(_root: string, args: PlatformArgs): Pro
         );
       }
       throw error;
+    }
+    if (args.json) {
+      printPlatformStatusJson({ traffic: 'live', apiUrl: discovery.apiUrl, saved, discovery });
+      return;
     }
     log.info(`${discovery.displayName} is reachable.`);
     console.log(`API: ${formatUrl(discovery.apiUrl)}`);
@@ -242,6 +261,7 @@ export async function runPlatformCommand(_root: string, args: PlatformArgs): Pro
         .map(([name]) => name)
         .join(', ')}`,
     );
+    showPlatformFeatures(discovery);
     return;
   }
 
@@ -277,6 +297,64 @@ async function checkSavedInstallation(manifest: PlatformInstallationManifest): P
   } else {
     log.info('Signup allowlist: every GitHub grant names an account, not a username.');
   }
+}
+
+function showPlatformFeatures(discovery: PlatformDiscoveryDocument): void {
+  const features = platformFeatureStates(discovery);
+  const width = Math.max(...features.map(({ title }) => title.length)) + 3;
+  for (const [index, { title, enabled }] of features.entries()) {
+    const state = enabled === null ? 'unknown' : enabled ? 'on' : 'off';
+    console.log(`${(index === 0 ? 'Features' : '').padEnd(11)}${title.padEnd(width)}${state}`);
+  }
+}
+
+/** Prints `void platform status --json`. Only a live platform reports what `discovery` holds. */
+function printPlatformStatusJson({
+  traffic,
+  apiUrl,
+  saved,
+  discovery,
+}: {
+  traffic: 'live' | 'disabled' | 'unknown';
+  apiUrl: string | null;
+  saved: PlatformInstallationManifest | undefined;
+  discovery?: PlatformDiscoveryDocument;
+}): void {
+  console.log(
+    JSON.stringify(
+      {
+        traffic,
+        apiUrl,
+        displayName: discovery?.displayName ?? null,
+        installationId: discovery?.installationId ?? saved?.id ?? null,
+        proxyUrl: discovery?.proxyUrl ?? null,
+        applicationDomain: discovery?.applicationDomain ?? null,
+        version: discovery?.platformVersion ?? null,
+        features: discovery
+          ? Object.fromEntries(
+              platformFeatureStates(discovery).map(({ name, enabled }) => [name, enabled]),
+            )
+          : null,
+        savedInstallation: saved
+          ? {
+              id: saved.id,
+              status: saved.status,
+              updatedAt: saved.updatedAt,
+              operation: saved.operation
+                ? {
+                    action: saved.operation.action,
+                    phase: saved.operation.phase,
+                    fromVersion: saved.operation.fromVersion,
+                    toVersion: saved.operation.toVersion,
+                  }
+                : null,
+            }
+          : null,
+      },
+      null,
+      2,
+    ),
+  );
 }
 
 function showSavedInstallationStatus(manifest: PlatformInstallationManifest): void {

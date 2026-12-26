@@ -12,7 +12,7 @@ Void-managed projects deploy to an explicitly selected platform. Join one with [
 ```sh
 void platform list
 void platform use [id]
-void platform status [id] [--check]
+void platform status [id] [--check] [--json]
 ```
 
 `list` shows the currently selected platform first, followed by other saved platforms. For a platform with local installation records, its installation slug appears beside its name, such as `Cloudflare Void (cloudflare)`. Select it with `void platform use cloudflare`. For a connected platform without a local installation slug, use its printed API URL.
@@ -25,6 +25,43 @@ of date. If live discovery fails during maintenance, the command still shows tha
 checkpoint and exits with an error; it does not confirm current availability.
 
 `status --check` also reads the saved installation in your Cloudflare account and reports settings an upgrade could not fix on its own. It lists signup allowlist entries that still name a GitHub username, which someone else can claim after a rename, with the commands to grant each account instead. It needs the installation saved on this machine and a Cloudflare credential that can read it.
+
+### See which features a platform has {#platform-features}
+
+`void platform status` ends with the platform's optional features. Anyone who connected to the platform can run it, also without signing in to it, so you can check for AI Search before you build on it. Here the platform was released before Basin Pipelines:
+
+```txt
+Features   AI                      on
+           Custom domains          off
+           Email                   off
+           GitHub Actions          off
+           Managed builds          off
+           Sandboxes               on
+           Security audits         off
+           Feature flags           off
+           Images                  off
+           Artifacts               off
+           AI Search               on
+           Analytics Engine        off
+           Media Transformations   off
+           Web Search              off
+           Dynamic Workers         off
+           Vectorize               off
+           Basin Pipelines         unknown
+```
+
+- **off:** the platform has the feature turned off. An administrator can turn most of them on with [a flag of `void platform upgrade`](./platform-installation.md#lifecycle-commands).
+- **unknown:** the platform is older than the feature, so it can't say. Ask its administrator to upgrade.
+
+The list leaves out sign-in methods and what every platform of a version supports, such as `routing.subdomains`. If your app needs one of those and the platform is too old, `void deploy` stops before it builds and says so.
+
+With `--json`, `features` has `true`, `false`, or `null` for unknown, so a script can check one:
+
+```sh
+void platform status https://platform.example.com --json | jq -e .features.aiSearch
+```
+
+`traffic` is `live`, `disabled` when an administrator paused the platform, or `unknown` when an installation has no API address yet. `features` is `null` unless it's `live`. If the platform doesn't answer, the command exits with an error. `--json` can't be combined with `--check`, and needs an explicit platform when you saved several.
 
 ## Operator commands {#operator-commands}
 

@@ -6,7 +6,8 @@ import {
   createPlatformDeploymentManifest,
   createPlatformInstallationManifest,
 } from '@void/platform';
-import { describe, expect, it, vi } from 'vite-plus/test';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
+import { parsePlatformArgs } from '../../src/cli/platform-argv.ts';
 import { discoverPlatform, runPlatformCommand } from '../../src/cli/platform-cmd.ts';
 import {
   savePlatformConnection,
@@ -33,6 +34,153 @@ const document = {
   proxyUrl: 'https://proxy.example.com',
   schemaVersion: 1,
 };
+
+describe('void platform status features', () => {
+  let directory: string;
+  let lines: Array<string>;
+
+  /** What discovery answers; the capabilities it names replace those of an old platform. */
+  function servePlatform(capabilities: Record<string, boolean> = {}): void {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        Response.json({ ...document, capabilities: { ...document.capabilities, ...capabilities } }),
+      ),
+    );
+  }
+
+  function connect(apiUrl: string = document.apiUrl, displayName: string = document.displayName) {
+    savePlatformConnection({
+      accountId: null,
+      apiUrl,
+      applicationDomain: document.applicationDomain,
+      displayName,
+      installationId: document.installationId,
+      kind: 'connected',
+      proxyUrl: document.proxyUrl,
+    });
+  }
+
+  function saveInstallation(apiUrl: string | null): void {
+    const manifest = createPlatformInstallationManifest({
+      account: { id: 'account', name: 'Account' },
+      createdAt: '2026-10-06T00:00:00.000Z',
+      deployment: createPlatformDeploymentManifest({
+        application: { baseDomain: document.applicationDomain, zoneName: 'example.com' },
+        displayName: document.displayName,
+        installationSlug: 'example',
+      }),
+      id: document.installationId,
+      ownershipNonce: '0123456789abcdef0123456789abcdef',
+      platformVersion: '1.0.0',
+    });
+    writeInstallationManifest({
+      ...manifest,
+      endpoints: { apiUrl, dashboardUrl: null, proxyUrl: null },
+    });
+  }
+
+  const status = async (...args: Array<string>) =>
+    runPlatformCommand('.', parsePlatformArgs(['status', ...args]));
+  const json = () => JSON.parse(lines.join('\n')) as Record<string, unknown>;
+
+  beforeEach(async () => {
+    directory = await mkdtemp(join(tmpdir(), 'void-status-features-'));
+    vi.stubEnv('VOID_PLATFORM_REGISTRY_DIR', directory);
+    lines = [];
+    vi.spyOn(console, 'log').mockImplementation((line) => {
+      lines.push(stripVTControlCharacters(String(line)));
+    });
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    await rm(directory, { recursive: true, force: true });
+  });
+
+  it('says unknown, not off, for features the platform is older than', async () => {
+    connect();
+    servePlatform({ sandbox: true, images: false });
+
+    await status();
+
+    const features = lines.slice(lines.findIndex((line) => line.startsWith('Features')));
+    expect(features).toEqual([
+      'Features   AI                      on',
+      '           Custom domains          off',
+      '           Email                   off',
+      '           GitHub Actions          off',
+      '           Managed builds          off',
+      '           Sandboxes               on',
+      '           Security audits         unknown',
+      '           Feature flags           unknown',
+      '           Images                  off',
+      '           Artifacts               unknown',
+      '           AI Search               unknown',
+      '           Analytics Engine        unknown',
+      '           Media Transformations   unknown',
+      '           Web Search              unknown',
+      '           Dynamic Workers         unknown',
+      '           Vectorize               unknown',
+      '           Basin Pipelines         unknown',
+    ]);
+
+    lines = [];
+    await status('--json');
+    expect(json()).toMatchObject({
+      traffic: 'live',
+      apiUrl: document.apiUrl,
+      installationId: document.installationId,
+      version: '1.0.0',
+      features: { ai: true, sandbox: true, images: false, aiSearch: null, pipelines: null },
+      savedInstallation: null,
+    });
+    // Sign-in methods aren't features an app can use.
+    expect(json().features).not.toHaveProperty('githubOAuth');
+  });
+
+  it('prints only JSON for an administrator, also when nobody can answer', async () => {
+    saveInstallation(document.apiUrl);
+    servePlatform({ aiSearch: true });
+    await status(document.installationId, '--json');
+    expect(json()).toMatchObject({
+      features: { aiSearch: true },
+      savedInstallation: { id: document.installationId, operation: null },
+    });
+
+    lines = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => Response.json({ error: 'Platform disabled' }, { status: 503 })),
+    );
+    await status(document.installationId, '--json');
+    expect(json()).toMatchObject({ traffic: 'disabled', features: null });
+
+    lines = [];
+    saveInstallation(null);
+    await status(document.installationId, '--json');
+    expect(json()).toMatchObject({ traffic: 'unknown', apiUrl: null, features: null });
+
+    lines = [];
+    await expect(status(document.installationId, '--check', '--json')).rejects.toThrow(
+      'Use either --check or --json.',
+    );
+    expect(lines).toEqual([]);
+  });
+
+  it('asks for a platform instead of opening the picker on the JSON output', async () => {
+    connect();
+    connect('https://other.example.com', 'Other');
+    vi.stubGlobal('process', Object.create(process, { stdin: { value: { isTTY: true } } }));
+    await expect(status('--json')).rejects.toThrow('Multiple platforms are configured');
+
+    servePlatform();
+    await status(document.apiUrl, '--json');
+    expect(json()).toMatchObject({ displayName: 'Example' });
+  });
+});
 
 describe('platform discovery', () => {
   it('groups the current platform first and explains how to select another platform', async () => {
@@ -132,7 +280,12 @@ describe('platform discovery', () => {
         },
       });
       await expect(
-        runPlatformCommand('.', { subcommand: 'status', selector: manifest.id, check: false }),
+        runPlatformCommand('.', {
+          subcommand: 'status',
+          selector: manifest.id,
+          check: false,
+          json: false,
+        }),
       ).rejects.toThrow('503');
       expect(output).toHaveBeenCalledWith('Saved operation: upgrade — verifying');
       expect(output).toHaveBeenCalledWith('Runtime: 1.0.0 → 2.0.0');
@@ -172,7 +325,12 @@ describe('platform discovery', () => {
         endpoints: { apiUrl: 'https://api.example.com', dashboardUrl: null, proxyUrl: null },
       });
       await expect(
-        runPlatformCommand('.', { subcommand: 'status', selector: manifest.id, check: false }),
+        runPlatformCommand('.', {
+          subcommand: 'status',
+          selector: manifest.id,
+          check: false,
+          json: false,
+        }),
       ).resolves.toBeUndefined();
       expect(fetcher).toHaveBeenCalledTimes(1);
       expect(output).toHaveBeenCalledWith(
@@ -216,7 +374,12 @@ describe('platform discovery', () => {
         endpoints: { apiUrl: 'https://api.example.com', dashboardUrl: null, proxyUrl: null },
       });
       await expect(
-        runPlatformCommand('.', { subcommand: 'status', selector: manifest.id, check: false }),
+        runPlatformCommand('.', {
+          subcommand: 'status',
+          selector: manifest.id,
+          check: false,
+          json: false,
+        }),
       ).rejects.toThrow('upgrade or repair');
       expect(output).not.toHaveBeenCalledWith(expect.stringContaining('disabled'));
       expect(output).not.toHaveBeenCalledWith(expect.stringContaining('void platform enable'));

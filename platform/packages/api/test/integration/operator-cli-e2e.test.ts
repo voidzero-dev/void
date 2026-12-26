@@ -10,6 +10,7 @@ import { projectBindingCatalog } from '@void/platform';
 import { createDefaultPlanCatalog } from '@void/platform/plans';
 import { ProxyKeyring } from '@void/platform/platform-key';
 import { afterAll, beforeAll, beforeEach, expect, onTestFinished, test, vi } from 'vite-plus/test';
+import { savePlatformConnection } from '../../../../../packages/void/src/cli/platform-registry.ts';
 import { aiLoggingKey } from '../../src/ai-logging-policy.ts';
 import { createProject, getUser } from '../../src/db.ts';
 import type { ApiEnv } from '../../src/env.ts';
@@ -102,7 +103,11 @@ beforeEach(async () => {
   operatorToken = session.token;
 });
 
-function run(args: Array<string>, input?: string) {
+function run(
+  args: Array<string>,
+  input?: string,
+  environment: Record<string, string | undefined> = {},
+) {
   return new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve, reject) => {
     const child = spawn(process.execPath, [cli, 'platform', ...args], {
       env: {
@@ -113,6 +118,7 @@ function run(args: Array<string>, input?: string) {
         // on stderr and corrupts the JSON error response this fixture asserts.
         FORCE_COLOR: undefined,
         NO_COLOR: '1',
+        ...environment,
       },
       stdio: ['pipe', 'pipe', 'pipe'],
     });
@@ -257,6 +263,73 @@ test('built CLI configures the logging policy enforced by the actual AI proxy', 
   const audit = await run(['system', 'events', '--json']);
   expect(audit.code, audit.stderr).toBe(0);
   expect(JSON.stringify(JSON.parse(audit.stdout))).toContain(`projects/${project.id}/ai-logging`);
+});
+
+test('built CLI lists the features of a platform for someone who only connected to it', async () => {
+  const previous = env;
+  const home = await mkdtemp(join(tmpdir(), 'void-status-home-'));
+  onTestFinished(async () => {
+    env = previous;
+    await rm(home, { recursive: true, force: true });
+  });
+  env = {
+    ...env,
+    PLATFORM_CAPABILITIES: JSON.stringify({
+      ai: true,
+      customDomains: false,
+      email: false,
+      githubActions: false,
+      githubOAuth: true,
+      googleOAuth: false,
+      managedBuilds: false,
+      sandbox: true,
+      aiSearch: true,
+    }),
+    PLATFORM_INSTALLATION_ID: 'example-a1b2c3d4',
+    PLATFORM_VERSION: '1.21.1',
+  };
+  // Signed out: no token of any kind, only the connection `void connect` saves.
+  const signedOut = {
+    HOME: home,
+    VOID_PLATFORM_REGISTRY_DIR: join(home, 'platforms'),
+    VOID_API_URL: undefined,
+    VOID_OPERATOR_TOKEN: undefined,
+    VOID_TOKEN: undefined,
+  };
+  savePlatformConnection(
+    {
+      accountId: null,
+      apiUrl: origin,
+      applicationDomain: null,
+      displayName: 'Example',
+      installationId: 'example-a1b2c3d4',
+      kind: 'connected',
+      proxyUrl: null,
+    },
+    signedOut.VOID_PLATFORM_REGISTRY_DIR,
+  );
+
+  const text = await run(['status'], undefined, signedOut);
+  expect(text.code, text.stderr).toBe(0);
+  expect(text.stdout).toMatch(/^Features +AI +on$/m);
+  expect(text.stdout).toMatch(/^ +Sandboxes +on$/m);
+  expect(text.stdout).toMatch(/^ +Images +off$/m);
+  expect(text.stdout).toMatch(/^ +AI Search +on$/m);
+  expect(text.stdout).not.toContain('unknown');
+
+  const output = await run(['status', '--json'], undefined, signedOut);
+  expect(output.code, output.stderr).toBe(0);
+  const { features } = JSON.parse(output.stdout) as { features: Record<string, boolean | null> };
+  expect(features).toMatchObject({ ai: true, sandbox: true, images: false, aiSearch: true });
+  // A deploy reads `/capabilities`, so both have to agree on every feature it can ask for.
+  const deploy = await fetch(`${origin}/capabilities`).then((response) =>
+    response.json<Record<string, unknown>>(),
+  );
+  expect(features).toMatchObject({
+    aiSearch: deploy.aiSearch,
+    images: deploy.images,
+    vectorize: deploy.vectorize,
+  });
 });
 
 test('built CLI authenticates, previews, changes access, and reads the actual database audit', async () => {
