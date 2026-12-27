@@ -1133,7 +1133,10 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
    * one for the default and one for a named image.
    */
   async #savedCopies(): Promise<Array<SandboxSavedCopy>> {
-    const [idle, named] = await this.#readSavedCopies();
+    const [idle, named] = await Promise.all([
+      this.ctx.storage.get<SandboxIdleSnapshot>(IDLE_SNAPSHOT_KEY),
+      this.ctx.storage.get<SandboxIdleSnapshot>(NAMED_IDLE_SNAPSHOT_KEY),
+    ]);
     const copies = [
       ...(idle ? [{ key: IDLE_SNAPSHOT_KEY, saved: idle }] : []),
       ...(named ? [{ key: NAMED_IDLE_SNAPSHOT_KEY, saved: named }] : []),
@@ -1143,16 +1146,15 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
     }
     return copies;
   }
-  async #readSavedCopies(): Promise<Array<SandboxIdleSnapshot | undefined>> {
-    return Promise.all([
-      this.ctx.storage.get<SandboxIdleSnapshot>(IDLE_SNAPSHOT_KEY),
-      this.ctx.storage.get<SandboxIdleSnapshot>(NAMED_IDLE_SNAPSHOT_KEY),
-    ]);
-  }
-  /** Sets `beside` on the named image's copy if a container with that seed starts, or removes it. */
+  /**
+   * Sets `beside` on the named image's copy if a container with that seed starts, or removes it.
+   * `#savedCopies()` compares the previous value first, and discards an outdated copy.
+   */
   async #noteNamedCopy(seed?: string, run?: SandboxRun): Promise<void> {
-    const [idle, named] = await this.#readSavedCopies();
+    const copies = await this.#savedCopies();
     run?.check();
+    const idle = copies.find(({ key }) => key === IDLE_SNAPSHOT_KEY)?.saved;
+    const named = copies.find(({ key }) => key === NAMED_IDLE_SNAPSHOT_KEY)?.saved;
     if (named) {
       const { beside, ...copy } = named;
       const now = named.seed === seed ? (idle?.id ?? null) : undefined;

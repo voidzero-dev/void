@@ -238,6 +238,8 @@ void platform upgrade [id]
 
 An upgrade validates the runtime, applies supported pending migrations, deploys the Workers, and checks their health. Existing Worker secrets are preserved.
 
+After an upgrade from a release before 1.21, Sandbox calls reject with `SandboxUnavailableError` until each app that uses Sandboxes is deployed again.
+
 If the API or email gateway still reports the previous version during rollout, Void retries that check every two seconds for up to a minute. Leave the command running while Cloudflare rolls out the new version.
 
 Install, upgrade, and repair also publish saved [AI Gateway logging](/reference/cli/platform-users#ai-gateway-logging) settings. Affected projects may show `pending` for about 2 minutes afterward, including projects returning to `inherit`. Check progress with `void platform project show <project-id>`.
@@ -270,11 +272,11 @@ The first release with [random platform tokens](../administration/access.md#toke
 - **Upgrade the platform before recovery or protection changes.** This CLI signs `void platform recover` and Access protection changes with keys that earlier runtimes don't accept. Earlier CLIs keep working against this release.
 - **GitHub username grants become account grants.** The upgrade replaces each signup allowlist entry that names a GitHub username with an [identity entry](../administration/access.md#removing-someone-s-access) for the account that holds the username. A username GitHub can't resolve, for example after a rename or when its rate limit runs out, keeps its grant, and the next upgrade tries again. `void platform status --check` lists any that remain.
 
-#### Rolling back a platform with Sandboxes {#rollback-sandboxes}
+#### Rolling back a platform with Sandboxes {#sandboxes}
 
-This section applies to a rollback from the release that adds [several Sandbox images](../../sandboxes.md#images) to 1.21. If you roll back from 1.21 to an earlier release, or upgrade to 1.21 from one, all Sandbox calls reject with `SandboxUnavailableError` until the app is deployed again.
+This section applies to a rollback from the release that adds [several Sandbox images](../../sandboxes.md#images) to 1.21. If you roll back further, to a release before 1.21, the Sandbox calls of all apps reject with `SandboxUnavailableError` until each app is deployed again.
 
-**Before the rollback**, save the files of running Sandboxes in apps that list `sandbox.images` in `void.config.ts`. After the rollback, these Sandboxes are stopped within about 30 seconds, without a snapshot. Files are saved when a Sandbox with `snapshotOnIdle` stops for inactivity, or when the app calls `snapshot()`.
+**Before the rollback**, ask the owners of the apps whether they list `sandbox.images` in `void.config.ts`. The platform doesn't show this. They have to save the files of their running Sandboxes: after the rollback, these are stopped within about 30 seconds, without a snapshot. Files are saved when a Sandbox with `snapshotOnIdle` stops for inactivity, or when the app calls `snapshot()`.
 
 **On 1.21:**
 
@@ -304,7 +306,7 @@ platform.
 
 Database migrations only move forward. Void checks compatibility before upgrading and tells you if an intermediate release is needed. If deployment fails, it attempts to restore the previous Workers against the compatible database schema. Retrying does not repeat completed migrations.
 
-After a successful upgrade, you can restore a declared-compatible earlier runtime without reversing migrations. If apps on the platform use Sandboxes, see [Rolling back a platform with Sandboxes](#rollback-sandboxes) first.
+After a successful upgrade, you can restore a declared-compatible earlier runtime without reversing migrations. If apps on the platform use Sandboxes, see [Rolling back a platform with Sandboxes](#sandboxes) first.
 
 ```sh
 void platform rollback [id] --runtime /path/to/earlier/runtime --plan

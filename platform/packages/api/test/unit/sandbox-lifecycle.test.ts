@@ -985,6 +985,26 @@ describe.each(['native', 'managed'] as const)('%s Sandbox lifecycle', (target) =
       },
     );
 
+    it.each(['an alarm after a crash', 'a start without snapshotOnIdle'])(
+      'never goes back to older files when the first thing after the upgrade is %s',
+      async (first) => {
+        const id = `upgraded-${first.length}`;
+        const python = { image: 'python', snapshotOnIdle: true };
+        await run(id, python);
+        await idle(id);
+        await run(id, python);
+        // 1.21 saved the container, and then the default image in its place.
+        await savedBy121(id, { snapshotOnIdle: true });
+        if (first === 'an alarm after a crash') {
+          expect(await call(`/check/${id}`)).toBe(false);
+        } else {
+          await run(id, {});
+          await call(`/crash/${id}`);
+        }
+        expect((await run(id, python)).starts.at(-1)).toBeNull();
+      },
+    );
+
     it('keeps the files of a named image that stopped without a save before the app went back', async () => {
       const id = 'stopped-before';
       const python = { image: 'python', snapshotOnIdle: true };
