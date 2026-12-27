@@ -149,6 +149,10 @@ A status, header or cookie that you set on `c` applies to the converted response
 
 ```ts
 // routes/api/users/index.ts
+import { users } from '@schema';
+import { defineHandler } from 'void';
+import { db } from 'void/db';
+
 export const POST = defineHandler(async (c) => {
   const { name } = await c.req.json<{ name: string }>();
   await db.insert(users).values({ name });
