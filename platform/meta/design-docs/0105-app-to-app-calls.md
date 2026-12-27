@@ -738,11 +738,11 @@ give the same project, so removing one also works with `--skip-build`.
 - **Pointing at another `void dev`.** `VOID_APP_INBOX_URL=http://localhost:5174` sends calls to the
   inbox's dev server over HTTP, with `Void-Caller-*` headers set by the caller's dev server. The
   person is the caller's dev identity, `VOID_DEV_ACCESS_EMAIL`, on calls in the first 60 seconds of
-  an HTTP request. Crons, queues and rooms call as the app alone, also when a cron or queue is
-  started through `/__void/scheduled` or `/__void/queue`. The callee's dev server checks the
-  calling project against its `callers`, strips the call as dispatch does (dev servers on one host
-  share its cookies), then applies the same route gate and local-account rules as production. There
-  is
+  an HTTP request. Crons, queues, Workflows, rooms, other Durable Objects and code at module scope
+  call as the app alone, also when a cron or queue is started through `/__void/scheduled` or
+  `/__void/queue`. The callee's dev server checks the calling project against its `callers`, strips
+  the call as dispatch does (dev servers on one host share its cookies), then applies the same route
+  gate and local-account rules as production. There is
   no dev credential. The dev person is a free-form variable, so a key would protect nothing. A
   browser can't send these headers cross-origin without a preflight that the dev server doesn't
   answer. As with `VOID_DEV_ACCESS_EMAIL`, this code is only in the dev route module, never in a

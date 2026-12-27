@@ -258,7 +258,7 @@ If the connection drops, the relay reconnects with the live client's backoff and
 
 ### The App Alone
 
-A subscription outlives any request, and a call is for a person only in the [first 60 seconds](#who-the-call-is-for) of theirs. So the relay always subscribes as the inbox alone, even when a person's subscribe started it, and the dashboard refuses an app subscription that carries a person.
+A call is for a person only during the [first 60 seconds](#who-the-call-is-for) of their request, and a subscription lasts much longer. So the relay always subscribes as the inbox alone, even when a person's subscribe started it, and the dashboard refuses an app subscription that carries a person.
 
 That decides what a relayed topic may carry: org-wide data, such as presence or a people directory, and per-person change signals with no content. Per-person content still goes through a call for that person: when a tab receives `changed`, it fetches again through its own request, which calls the dashboard as that person.
 
@@ -462,7 +462,7 @@ cd dashboard
 VOID_APP_INBOX_URL=http://localhost:5174 VOID_PROJECT=dashboard-prod VOID_DEV_ACCESS_EMAIL=dev@example.com vp dev
 ```
 
-The inbox's dev server checks the call against its `callers` and `allowApps`, as in production, and the person is the dashboard's `VOID_DEV_ACCESS_EMAIL`. As in production, that covers calls in the first 60 seconds of a request, and crons, queues and rooms call as the dashboard alone. This code exists only on the dev server.
+The inbox's dev server checks the call against its `callers` and `allowApps`, as in production, and the person is the dashboard's `VOID_DEV_ACCESS_EMAIL`. As in production, calls are for that person for the first 60 seconds of a request. Crons, queues, Workflows, rooms and other Durable Objects call as the dashboard alone. This code exists only on the dev server.
 
 To leave an app unset in a deploy, use an unset variable: `apps: { inbox: { project: process.env.INBOX_PROJECT } }` builds without a target when `INBOX_PROJECT` isn't set.
 
