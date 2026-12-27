@@ -99,6 +99,9 @@ These failures pass on their own. Wait, then send the same request again.
 | `worker_modules_missing`   | 409        | Some uploaded Worker modules expired. `missing` lists them; upload them and deploy again            |
 | `deploy_build_inactive`    | 403        | The build behind this deploy token has finished or been canceled. Start a new build                 |
 | `destructive_rollback`     | 400        | The rollback would undo migrations. `destructiveMigrations` lists them; confirm to roll back anyway |
+| `restore_point_failed`     | 502        | Cloudflare gave no D1 bookmark, so nothing was migrated or restored. Try again                      |
+| `restore_refused`          | 400        | Cloudflare refused the D1 restore, for example because the bookmark expired                         |
+| `restore_unconfirmed`      | 502        | The D1 restore may have finished. `previousBookmark` undoes it                                      |
 | `deployment_not_found`     | 404        | The deployment isn't part of this project                                                           |
 | `subdomains_unavailable`   | 409        | The project can't have names below its own, for example on a platform without a domain              |
 | `certificate_missing`      | 409        | No certificate covers the project's names. A platform administrator can order one                   |

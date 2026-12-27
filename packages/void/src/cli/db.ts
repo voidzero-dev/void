@@ -1901,10 +1901,8 @@ function readErrorBookmark(
   error: unknown,
   field: 'restorePoint' | 'previousBookmark',
 ): string | undefined {
-  if (!(error instanceof PlatformApiError)) {
-    return undefined;
-  }
-  const bookmark = (parsePlatformErrorBody(error.body) as Record<string, unknown> | null)?.[field];
+  const bookmark =
+    error instanceof PlatformApiError ? parsePlatformErrorBody(error.body)?.[field] : undefined;
   return isD1Bookmark(bookmark) ? bookmark : undefined;
 }
 

@@ -218,7 +218,7 @@
 │  database                                                                    │
 │  void db set-url                    Update the external database URL         │
 │  void db restore                    Restore the deployed D1 database to an   │
-│  earlier point (direct Cloudflare)                                           │
+│  earlier point                                                               │
 │  void db rename-migrations          Rename migrations to timestamp format    │
 │                                                                              │
 │  env                                                                         │
@@ -6266,7 +6266,7 @@ https://void.cloud
 │  database                                                                    │
 │  set-url                            Update the external database URL         │
 │  restore                            Restore the deployed D1 database to an   │
-│  earlier point (direct Cloudflare)                                           │
+│  earlier point                                                               │
 │  rename-migrations                  Rename migrations to timestamp format    │
 │                                                                              │
 │  Run `void help db <command>` for command-specific help.                     │
@@ -6458,15 +6458,16 @@ https://void.cloud
 --- stdout
 ╭─void db restore──────────────────────────────────────────────────────────────╮
 │                                                                              │
-│  Restore the deployed D1 database of a direct Cloudflare deploy to an        │
-│  earlier point. Discards every later write.                                  │
+│  Restore the deployed D1 database to an earlier point. Discards every later  │
+│   write.                                                                     │
 │                                                                              │
 │  Usage                                                                       │
 │    void db restore --bookmark <bookmark> [--platform cloudflare] [--yes]     │
 │    void db restore --timestamp <iso-time> [--platform cloudflare] [--yes]    │
 │                                                                              │
 │  Options                                                                     │
-│  --bookmark <bookmark>              Restore point printed by deploy          │
+│  --bookmark <bookmark>              Restore point printed by deploy or       │
+│  migrate --remote                                                            │
 │  --timestamp <iso-time>             Time with Z or an offset (7 days back    │
 │  on Workers Free, 30 on Paid)                                                │
 │  --platform cloudflare              Restore after a one-off deploy with      │

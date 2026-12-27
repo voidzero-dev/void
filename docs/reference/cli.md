@@ -3854,7 +3854,7 @@ void db set-url
 
 #### `void db restore` {#void-db-restore}
 
-Restore the deployed D1 database of a direct Cloudflare deploy to an earlier point. Discards every later write.
+Restore the deployed D1 database to an earlier point. Discards every later write.
 
 ```
 void db restore --bookmark <bookmark> [--platform cloudflare] [--yes]
@@ -3863,7 +3863,7 @@ void db restore --timestamp <iso-time> [--platform cloudflare] [--yes]
 
 | Option                   | Description                                                        |
 | ------------------------ | ------------------------------------------------------------------ |
-| `--bookmark <bookmark>`  | Restore point printed by deploy                                    |
+| `--bookmark <bookmark>`  | Restore point printed by deploy or migrate --remote                |
 | `--timestamp <iso-time>` | Time with Z or an offset (7 days back on Workers Free, 30 on Paid) |
 | `--platform cloudflare`  | Restore after a one-off deploy with --platform cloudflare          |
 | `--yes`                  | Skip the confirmation prompt (required without a TTY)              |

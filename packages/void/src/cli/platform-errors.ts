@@ -9,6 +9,10 @@ type PlatformErrorPayload = {
   minVersion?: string;
   clientVersion?: string;
   reason?: string;
+  /** The D1 bookmark saved before migrations that then failed. */
+  restorePoint?: string;
+  /** The D1 bookmark that undoes a restore Cloudflare did not confirm. */
+  previousBookmark?: string;
 };
 
 /**
@@ -110,6 +114,8 @@ export function parsePlatformErrorBody(body: string): PlatformErrorPayload | nul
       'minVersion',
       'clientVersion',
       'reason',
+      'restorePoint',
+      'previousBookmark',
     ] as const) {
       const value = (parsed as Record<string, unknown>)[key];
       if (typeof value === 'string') {
