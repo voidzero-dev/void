@@ -35,31 +35,45 @@ export function isUnscrolled(): boolean {
   return x === 0 && y === 0 && elements.every(([, left, top]) => left === 0 && top === 0);
 }
 
-/** Moves the named elements to their saved positions. One without a position starts at the top. */
-export function scrollNamedElements(saved: ScrollPosition['elements'] = []): void {
-  const positions = new Map(saved.map(([name, left, top]) => [name, { left, top }]));
+/**
+ * Moves the window and the named elements to a saved position. An element without one starts at
+ * the top. With `scroll-behavior: smooth` this would animate, and leaving meanwhile would save a
+ * place on the way.
+ */
+export function scrollToSaved({ x, y, elements = [] }: ScrollPosition): void {
+  window.scrollTo({ left: x, top: y, behavior: 'instant' });
+  const positions = new Map(elements.map(([name, left, top]) => [name, { left, top }]));
   for (const [name, element] of namedScrollElements()) {
-    element.scrollTo(positions.get(name) ?? { left: 0, top: 0 });
+    element.scrollTo({ left: 0, top: 0, ...positions.get(name), behavior: 'instant' });
+  }
+}
+
+export function scrollNamedElementsToTop(): void {
+  for (const [, element] of namedScrollElements()) {
+    element.scrollTo({ left: 0, top: 0 });
   }
 }
 
 /**
  * For a visit that keeps scroll. The window keeps its position whatever the next page renders,
- * but an element the page replaces starts over. The returned function moves such a replacement to
- * where the element was when the visit began.
+ * but an element the page replaces starts over. Call this right before the page renders. The
+ * returned function moves each element that wasn't on the page before to where the one it
+ * replaces was.
  */
 export function keepNamedElementScroll(): () => void {
-  const departing = new Map(
-    namedScrollElements().map(([name, element]) => [
+  const departing = namedScrollElements();
+  const elements = new Set(departing.map(([, element]) => element));
+  const positions = new Map(
+    departing.map(([name, { scrollLeft, scrollTop }]) => [
       name,
-      { element, position: { left: element.scrollLeft, top: element.scrollTop } },
+      { left: scrollLeft, top: scrollTop },
     ]),
   );
   return () => {
     for (const [name, element] of namedScrollElements()) {
-      const kept = departing.get(name);
-      if (kept && kept.element !== element) {
-        element.scrollTo(kept.position);
+      const position = positions.get(name);
+      if (position && !elements.has(element)) {
+        element.scrollTo({ ...position, behavior: 'instant' });
       }
     }
   };
@@ -197,6 +211,23 @@ export function createScrollRestoration(restore = true): ScrollRestoration {
     }
   }
 
+  function returned(): void {
+    if (readKey(history.state) !== renderedKey) {
+      history.replaceState(
+        {
+          ...(history.state as HistoryState),
+          __voidScrollKey: renderedKey,
+          ...historyPlaceState(shownEntry.place ?? currentPlace),
+        },
+        '',
+      );
+    }
+    incomingKey = null;
+    incomingFragment = false;
+    currentPlace = shownEntry.place ?? currentPlace;
+    showCurrentEntry();
+  }
+
   return {
     get ready() {
       return ready;
@@ -275,27 +306,20 @@ export function createScrollRestoration(restore = true): ScrollRestoration {
       ready = true;
     },
 
-    returned(): void {
-      if (readKey(history.state) !== renderedKey) {
-        history.replaceState(
-          {
-            ...(history.state as HistoryState),
-            __voidScrollKey: renderedKey,
-            ...historyPlaceState(shownEntry.place ?? currentPlace),
-          },
-          '',
-        );
-      }
-      incomingKey = null;
-      incomingFragment = false;
-      currentPlace = shownEntry.place ?? currentPlace;
-      showCurrentEntry();
-    },
+    returned,
 
     pop(rawState: unknown): RestoredScroll {
       save();
       const state = rawState as HistoryState;
       let key = readKey(state);
+      const { key: shownKey } = shownEntry;
+      if (key === null && shownKey !== null && currentHistoryEntry().key === shownKey) {
+        // A link to the hash already in the address bar clears the state of the entry on screen.
+        // An entry the app added at the same address has another key. Browsers without the
+        // Navigation API can't tell the two apart, so both load the page there.
+        returned();
+        return null;
+      }
       const returning = key !== null;
       // A fresh fragment entry can arrive with no state or with the previous entry's
       // copied state. Give it its own identity before the adapter commits it.

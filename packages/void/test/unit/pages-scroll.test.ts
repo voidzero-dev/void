@@ -17,6 +17,9 @@ function scrollElement(name: string, scrollTop = 0) {
   return element;
 }
 
+/** Where {@link departedPage} leaves the window. A restore doesn't animate. */
+const SAVED = { left: 40, top: 3500, behavior: 'instant' };
+
 async function setup(
   state: Record<string, unknown> | null = null,
   storage = new Map<string, string>(),
@@ -44,9 +47,9 @@ async function setup(
     location: { origin: 'http://localhost', pathname: '/', search: '', hash },
     scrollX: 0,
     scrollY: 0,
-    scrollTo: vi.fn((x: number, y: number) => {
-      windowStub.scrollX = x;
-      windowStub.scrollY = y;
+    scrollTo: vi.fn((...[x, y]: [number, number] | [ScrollToOptions, undefined?]) => {
+      windowStub.scrollX = typeof x === 'object' ? (x.left ?? 0) : x;
+      windowStub.scrollY = typeof x === 'object' ? (x.top ?? 0) : (y ?? 0);
     }),
   });
   const updateHistory = (
@@ -260,7 +263,7 @@ describe('Pages scroll restoration', () => {
     const returned = await setup(departing, page.storage);
     returned.engine.start();
     returned.engine.commitInitialRender();
-    expect(returned.window.scrollTo).toHaveBeenCalledExactlyOnceWith(40, 3500);
+    expect(returned.window.scrollTo).toHaveBeenCalledExactlyOnceWith(SAVED);
     expect(returned.history.state).toEqual(departing);
   });
 
@@ -275,7 +278,7 @@ describe('Pages scroll restoration', () => {
     const page = await setup(state, storage, { scrollElements: [added, proto, main] });
     page.engine.start();
     page.engine.commitInitialRender();
-    expect(page.window.scrollTo).toHaveBeenCalledExactlyOnceWith(40, 3500);
+    expect(page.window.scrollTo).toHaveBeenCalledExactlyOnceWith(SAVED);
     expect([main.scrollTop, proto.scrollTop, added.scrollTop]).toEqual([900, 50, 0]);
   });
 
@@ -313,7 +316,7 @@ describe('Pages scroll restoration', () => {
     expect(page.window.scrollTo).not.toHaveBeenCalled();
     page.engine.commitInitialRender();
     page.engine.commitInitialRender();
-    expect(page.window.scrollTo).toHaveBeenCalledExactlyOnceWith(40, 3500);
+    expect(page.window.scrollTo).toHaveBeenCalledExactlyOnceWith(SAVED);
   });
 
   it('does not reuse a previous visit for a fresh entry at the same URL', async () => {
@@ -333,7 +336,7 @@ describe('Pages scroll restoration', () => {
     page.engine.start();
     page.window.dispatchEvent(Object.assign(new Event('popstate'), { state }));
     page.engine.commitInitialRender();
-    expect(page.window.scrollTo).toHaveBeenCalledExactlyOnceWith(40, 3500);
+    expect(page.window.scrollTo).toHaveBeenCalledExactlyOnceWith(SAVED);
   });
 
   it('takes the position of the entry a startup popstate moves to, even when it has none', async () => {

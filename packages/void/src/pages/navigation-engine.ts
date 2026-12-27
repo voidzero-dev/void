@@ -38,8 +38,8 @@ import type { ClientRoutingRule } from './routing-rules.ts';
 import {
   createScrollRestoration,
   isUnscrolled,
-  keepNamedElementScroll,
-  scrollNamedElements,
+  scrollNamedElementsToTop,
+  scrollToSaved,
 } from './scroll-restoration.ts';
 import type { RestoredScroll, ScrollPosition } from './scroll-restoration.ts';
 import { decodePageData, deserializePageData, serializePageData } from './serialize.ts';
@@ -256,8 +256,11 @@ export type PageNavigationResource<Component = unknown> = {
   clientOnlyUrl?: string;
   shell: Promise<PageNavigationResult<Component> | undefined>;
   abort(): void;
-  /** Resolves false when a newer visit has already set the URL, so nothing was committed. */
-  commit(): Promise<boolean>;
+  /**
+   * Call once the page has rendered. A visit that keeps scroll then calls `keepElementScroll`.
+   * Resolves false when a newer visit has already set the URL, so nothing was committed.
+   */
+  commit(keepElementScroll?: () => void): Promise<boolean>;
   dispose(): void;
 };
 
@@ -569,22 +572,24 @@ function restoreScroll(
 ): void {
   cancelHashTargetWait();
   if (scrollPosition) {
-    window.scrollTo(scrollPosition.x, scrollPosition.y);
-    scrollNamedElements(scrollPosition.elements);
+    scrollToSaved(scrollPosition);
     return;
   }
-  if (hash) {
-    const el = findHashTarget(hash.slice(1));
+  const fragment = hash.slice(1);
+  if (fragment) {
+    const el = findHashTarget(fragment);
     if (el) {
       el.scrollIntoView();
       return;
     }
   }
   window.scrollTo(0, 0);
-  scrollNamedElements();
-  if (hash && waitForTarget) {
+  if (!fragment || fragment.toLowerCase() === 'top') {
+    scrollNamedElementsToTop();
+  }
+  if (fragment && waitForTarget) {
     // The target may render after the page commits. Scroll to it once it appears.
-    waitForHashTarget(hash.slice(1));
+    waitForHashTarget(fragment);
   }
 }
 
@@ -593,7 +598,7 @@ function restoreScroll(
  * so the named elements start at the top first. A hash link on the same page leaves them.
  */
 function scrollShownPage(...args: Parameters<typeof restoreScroll>): void {
-  scrollNamedElements();
+  scrollNamedElementsToTop();
   restoreScroll(...args);
 }
 
@@ -2216,10 +2221,9 @@ export async function createPageNavigationEngine<Component>(
     deferredRegistry: DeferredRegistry,
     resourceId: number,
     getResource: () => PageNavigationResource<Component>,
-  ): () => Promise<boolean> {
+  ): PageNavigationResource<Component>['commit'] {
     let committed = false;
-    const keepElementScroll = keepNamedElementScroll();
-    return async () => {
+    return async (keepElementScroll) => {
       if (committed) {
         return false;
       }
@@ -2322,7 +2326,7 @@ export async function createPageNavigationEngine<Component>(
           return;
         }
         if (preserveScroll) {
-          keepElementScroll();
+          keepElementScroll?.();
           return;
         }
         scrollShownPage(
@@ -2548,7 +2552,7 @@ export async function createPageNavigationEngine<Component>(
         deferredRegistry,
       );
 
-      let commitResource = skipCommit;
+      let commitResource: PageNavigationResource<Component>['commit'] = skipCommit;
       const stop = () => {
         if (_pendingResource?.id === id) {
           _pendingResource = null;
@@ -2572,8 +2576,8 @@ export async function createPageNavigationEngine<Component>(
           : {}),
         shell,
         abort: stop,
-        commit() {
-          return commitResource();
+        commit(keepElementScroll) {
+          return commitResource(keepElementScroll);
         },
         dispose: stop,
       };

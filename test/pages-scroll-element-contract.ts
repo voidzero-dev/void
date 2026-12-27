@@ -31,7 +31,17 @@ const PAGES = {
   index: `<div id="index" className="tall">${LIST}</div>`,
   other: `<div id="other" className="tall"><h2 id="section">section</h2></div>`,
   third: `<div id="third" className="tall">${LIST}</div>`,
+  slow: `<div id="slow" className="tall">${LIST}</div>`,
 };
+
+/** Long enough to scroll the page on screen while this one loads. */
+const SLOW_LOADER = `import { defineHandler } from 'void';
+
+export const loader = defineHandler(async () => {
+  await new Promise((resolve) => setTimeout(resolve, 1200));
+  return {};
+});
+`;
 
 function component(framework: PagesFramework, script: string, markup: string): string {
   if (framework === 'react') {
@@ -42,7 +52,7 @@ function component(framework: PagesFramework, script: string, markup: string): s
     return `${script}\nimport type { JSX } from 'solid-js';\nexport default function Component(props: { children?: JSX.Element }) {\n  return ${html.replace('CHILDREN', '{props.children}')};\n}\n`;
   }
   if (framework === 'vue') {
-    return `<script setup lang="ts">\n${script}\n</script>\n<template>${html.replace('CHILDREN', '<slot />').replace('preserveScroll', 'preserve-scroll')}</template>\n`;
+    return `<script setup lang="ts">\n${script}\n</script>\n<template>${html.replace('CHILDREN', '<slot />').replaceAll('preserveScroll', 'preserve-scroll')}</template>\n`;
   }
   const children = markup.includes('CHILDREN') ? 'let { children } = $props();' : '';
   return `<script lang="ts">\n${script}\n${children}\n</script>\n${html.replace('CHILDREN', '{@render children()}')}\n`;
@@ -55,6 +65,10 @@ function layout(framework: PagesFramework): string {
     '<Link href="/other" data-testid="other-link">other</Link>',
     '<Link href="/other#section" data-testid="section-link">section</Link>',
     '<Link href="/third" preserveScroll data-testid="third-link">third</Link>',
+    '<Link href="/slow" preserveScroll data-testid="slow-link">slow</Link>',
+    ...['section', 'late', 'top'].map(
+      (hash) => `<a href="#${hash}" data-testid="${hash}-anchor">#${hash}</a>`,
+    ),
   ].join(' ');
   return component(
     framework,
@@ -94,6 +108,14 @@ const scrollAll = (page: Page, to: ScrollOffsets) =>
     }
   }, to);
 
+/** How far an element is from the top edge of `main`. */
+const topInMain = (page: Page, id: string) =>
+  page.evaluate((target) => {
+    const top = (element: string) =>
+      document.getElementById(element)?.getBoundingClientRect().top ?? Number.NaN;
+    return Math.round(top(target) - top('main'));
+  }, id);
+
 /** Records what each frame shows. A message sent from an animation frame arrives after it paints. */
 const recordPaints = (page: Page) =>
   page.evaluate(() => {
@@ -103,7 +125,7 @@ const recordPaints = (page: Page) =>
     channel.port1.addEventListener('message', () => {
       const top = (id: string) => document.getElementById(id)?.scrollTop ?? null;
       paints.push({
-        page: ['index', 'other', 'third'].find((id) => document.getElementById(id)),
+        page: ['index', 'other', 'third', 'slow'].find((id) => document.getElementById(id)),
         window: window.scrollY,
         nav: top('nav') as number,
         main: top('main') as number,
@@ -156,6 +178,7 @@ export default {
 };
 `,
         'src/scroll.css': STYLES,
+        'pages/slow.server.ts': SLOW_LOADER,
         [`pages/layout.${extension}`]: layout(framework),
       };
       for (const [name, markup] of Object.entries(PAGES)) {
@@ -190,7 +213,7 @@ export default {
         ));
         // Loads every page once, so a cold dev server doesn't reload one a test is on.
         const page = await browser.newPage();
-        for (const path of ['/', '/other', '/third']) {
+        for (const path of ['/', '/other', '/third', '/slow']) {
           await page.goto(base + path, { waitUntil: 'networkidle' });
         }
         await page.close();
@@ -255,14 +278,48 @@ export default {
         await page.close();
       });
 
+      it('keeps where an element was scrolled to while a preserveScroll page loaded', async () => {
+        const page = await openIndex();
+        await page.getByTestId('slow-link').click();
+        const later = { window: 1100, nav: 300, main: 1300, list: 1500 };
+        await scrollAll(page, later);
+        expect(await page.locator('#index').count()).toBe(1);
+        await page.locator('#slow').waitFor();
+        await expect.poll(() => offsets(page)).toEqual(later);
+        await page.close();
+      });
+
+      it('leaves elements that share a name where they are when the page keeps them', async () => {
+        const page = await openIndex();
+        await page.locator('#nav').evaluate((nav) => {
+          nav.setAttribute('data-void-scroll', 'main');
+        });
+        await visit(page, 'third', 'third');
+        await expect.poll(() => offsets(page)).toEqual(SCROLLED);
+        await page.close();
+      });
+
+      it('restores without animating when the app scrolls smoothly', async () => {
+        const page = await openIndex();
+        await visit(page, 'other', 'other');
+        await expect.poll(() => offsets(page)).toEqual({ window: 0, nav: 0, main: 0, list: null });
+        await page.addStyleTag({ content: '* { scroll-behavior: smooth; }' });
+        await recordPaints(page);
+        await page.goBack();
+        await expect.poll(() => offsets(page)).toEqual(SCROLLED);
+        const paints = await page.evaluate(() => window.__paints ?? []);
+        for (const { page: painted, window: top, main } of paints) {
+          if (painted === 'index') {
+            expect([0, SCROLLED.window]).toContain(top);
+            expect([0, SCROLLED.main]).toContain(main);
+          }
+        }
+        await page.close();
+      });
+
       it('scrolls to a hash target inside an element', async () => {
         const page = await openIndex();
-        const sectionTop = () =>
-          page.evaluate(() => {
-            const top = (id: string) =>
-              document.getElementById(id)?.getBoundingClientRect().top ?? Number.NaN;
-            return Math.round(top('section') - top('main'));
-          });
+        const sectionTop = () => topInMain(page, 'section');
         await visit(page, 'section', 'other');
         await expect.poll(sectionTop).toBe(0);
         // A new page starts the other elements at the top. A link on the same page leaves them.
@@ -271,6 +328,59 @@ export default {
         await page.getByTestId('section-link').click();
         await expect.poll(sectionTop).toBe(0);
         expect((await offsets(page)).nav).toBe(150);
+        await page.close();
+      });
+
+      it('scrolls to the hash in the address bar again without loading the page', async () => {
+        const page = await browser.newPage();
+        await page.goto(`${base}/other`, { waitUntil: 'networkidle' });
+        await page.getByTestId('section-anchor').click();
+        await expect.poll(() => topInMain(page, 'section')).toBe(0);
+        const requests: Array<string> = [];
+        page.on('request', (request) => requests.push(request.url()));
+        await scrollAll(page, { window: 0, nav: 150, main: 0, list: null });
+        await page.getByTestId('section-anchor').click();
+        await expect.poll(() => topInMain(page, 'section')).toBe(0);
+        await page.waitForLoadState('networkidle');
+        expect((await offsets(page)).nav).toBe(150);
+        expect(requests).toEqual([]);
+
+        // An entry the app added at the same address still loads the page.
+        await page.evaluate(() => {
+          history.pushState(null, '', location.href);
+        });
+        await page.goBack();
+        await page.waitForLoadState('networkidle');
+        expect(requests).toEqual([]);
+        await page.goForward();
+        await expect.poll(() => requests.length).toBe(1);
+        await page.close();
+      });
+
+      it('leaves the elements until a hash target on the same page appears', async () => {
+        const page = await browser.newPage();
+        await page.goto(`${base}/other`, { waitUntil: 'networkidle' });
+        const scrolled = { window: 0, nav: 150, main: 900, list: null };
+        await scrollAll(page, scrolled);
+        await page.getByTestId('late-anchor').click();
+        await expect.poll(() => page.url()).toContain('#late');
+        await page.evaluate(
+          () =>
+            new Promise((resolve) => {
+              requestAnimationFrame(resolve);
+            }),
+        );
+        expect(await offsets(page)).toEqual(scrolled);
+        await page.locator('#other').evaluate((other) => {
+          const late = document.createElement('h2');
+          late.id = 'late';
+          other.append(late);
+        });
+        await expect.poll(() => topInMain(page, 'late')).toBe(0);
+        expect((await offsets(page)).nav).toBe(150);
+
+        await page.getByTestId('top-anchor').click();
+        await expect.poll(() => offsets(page)).toEqual({ window: 0, nav: 0, main: 0, list: null });
         await page.close();
       });
     });
