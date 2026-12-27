@@ -133,9 +133,17 @@ async function domainList(client: PlatformClient, projectId: string): Promise<vo
     return;
   }
 
-  const lines = domains.map((d) => {
+  const lines = domains.flatMap((d) => {
     const status = d.status === 'active' ? pc.green('active') : pc.yellow(d.status);
-    return `  ${d.hostname}  ${status}`;
+    return [
+      `  ${d.hostname}  ${status}`,
+      ...(d.zone_id
+        ? [
+            pc.dim('  and every name one level below it'),
+            pc.dim('  managed by a platform administrator'),
+          ]
+        : []),
+    ];
   });
   note(lines.join('\n'), 'Custom Domains');
 }
@@ -224,6 +232,13 @@ async function domainStatus(
   verbose: boolean,
 ): Promise<void> {
   const domain = await findProjectDomain(client, projectId, hostname);
+  if (domain.zone_id) {
+    note(
+      `Hostname: ${hostname} and every name one level below it\nA platform administrator manages it. Ask them about its DNS and certificate.`,
+      'Domain Status',
+    );
+    return;
+  }
   const status = await client.getDomainStatus(projectId, domain.id);
   const rollup = computeRollup(status);
 

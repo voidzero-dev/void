@@ -7268,7 +7268,9 @@ describe('runCloudflareDeploy — full Void app queues', () => {
     expect(messages.join('\n')).toContain(
       'deploy: routing.subdomains needs a Void platform with a domain.',
     );
-    expect(messages.join('\n')).toContain('a proxied DNS record for "*.my-app.example.com"');
+    expect(messages.join('\n')).toContain(
+      'create proxied DNS records for "my-previews.dev" and "*.my-previews.dev"',
+    );
   });
 
   it('deploys a Class-A framework queue through the verified artifact', async () => {

@@ -781,6 +781,10 @@ export async function runOperatorCommand(args: OperatorArgs): Promise<void> {
       confirm: confirmOperatorMutation,
     });
   }
+  if (args.group === 'domain') {
+    const { runProjectDomainOperatorCommand } = await import('./operator-project-domain.ts');
+    return runProjectDomainOperatorCommand(client, args);
+  }
   if (args.method === 'POST') {
     if (args.group === 'deployment' && args.action === 'migrate-assets') {
       return migrateDeploymentAssets(client, origin, args);

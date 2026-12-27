@@ -91,6 +91,8 @@ const OPERATOR_ROUTES = {
   'system materialize-durable-snapshots': 'POST /system/materialize-durable-snapshots',
   'system sandbox-drain': 'POST /system/sandbox-drain',
   'system rotate-proxy-tokens': 'POST /system/rotate-proxy-tokens',
+  'domain add': 'POST /projects/:project/domain',
+  'domain remove': 'POST /project-domains/:domain/remove',
   'custom-domains verified-zones': 'GET /custom-domains/verified-zones',
   'custom-domains verified-zones-set': 'POST /custom-domains/verified-zones',
   'custom-domains approve': 'POST /projects/:id/custom-domains/approve',

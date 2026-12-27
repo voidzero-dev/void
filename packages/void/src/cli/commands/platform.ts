@@ -1,6 +1,6 @@
 import { defineCommand, refuseRepeatedOptions } from '../cli-command.ts';
 import type { CliCommand, CliInput, CliOption } from '../cli-command.ts';
-import { platformOperatorCommands } from './platform-operator.ts';
+import { platformOperatorCommands, projectDomainCommands } from './platform-operator.ts';
 
 async function runPlatform(input: CliInput): Promise<void> {
   const [{ toPlatformArgs }, { runPlatformCommand }] = await Promise.all([
@@ -635,9 +635,9 @@ export const platformCommand: CliCommand = defineCommand({
       run: runPlatform,
     }),
     domain: defineCommand({
-      description: 'Add an application domain to a workers.dev test platform',
+      description: 'Add an application domain, or give a project a domain of its own',
       summary:
-        'Add an application domain while keeping existing workers.dev URLs. Without a command, asks for the domain.',
+        'Add an application domain while keeping existing workers.dev URLs, or give one project a whole domain. Without a command, asks for the application domain.',
       prompt: { hint: 'Set an application domain' },
       run: runPlatform,
       subcommands: {
@@ -666,6 +666,7 @@ export const platformCommand: CliCommand = defineCommand({
           },
           run: runPlatform,
         }),
+        ...projectDomainCommands,
       },
     }),
     install: defineCommand({
