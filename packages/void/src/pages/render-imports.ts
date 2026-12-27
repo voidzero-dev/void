@@ -1,4 +1,4 @@
-import { currentRequestResources, requestLocal } from '../runtime/request-local.ts';
+import { currentRequestScope, ownedRequestLocal } from '../runtime/request-local.ts';
 import type { RequestLocal } from '../runtime/request-local.ts';
 
 /**
@@ -34,7 +34,8 @@ const renderImportsGlobal = globalThis as {
   [RENDER_MODULES_SYMBOL]?: RequestLocal<RenderModules | undefined>;
   [IMPORTED_MODULES_SYMBOL]?: ImportedModules;
 };
-renderImportsGlobal[RENDER_MODULES_SYMBOL] ??= requestLocal<RenderModules | undefined>(
+renderImportsGlobal[RENDER_MODULES_SYMBOL] ??= ownedRequestLocal<RenderModules | undefined>(
+  'response',
   () => undefined,
 );
 renderImportsGlobal[IMPORTED_MODULES_SYMBOL] ??= { loaded: new Set(), inFlight: new Map() };
@@ -43,7 +44,7 @@ const renderModulesLocal: RequestLocal<RenderModules | undefined> =
 const importedModules: ImportedModules = renderImportsGlobal[IMPORTED_MODULES_SYMBOL];
 
 function currentRenderModules(): RenderModules | undefined {
-  return currentRequestResources() ? renderModulesLocal.get() : undefined;
+  return currentRequestScope() ? renderModulesLocal.get() : undefined;
 }
 
 function note(modules: RenderModules, module: string): void {
@@ -158,7 +159,7 @@ export function recordPageRenderModules(): (stopped?: Promise<unknown>) => Promi
     rendered: new Set(),
     rendering: new Map(),
   };
-  if (currentRequestResources()) {
+  if (currentRequestScope()) {
     renderModulesLocal.set(modules);
   }
   let read = 0;

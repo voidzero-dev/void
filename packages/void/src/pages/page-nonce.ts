@@ -1,4 +1,4 @@
-import { currentRequestResources, requestLocal } from '../runtime/request-local.ts';
+import { currentRequestScope, ownedRequestLocal } from '../runtime/request-local.ts';
 import type { RequestLocal } from '../runtime/request-local.ts';
 
 /**
@@ -9,7 +9,7 @@ import type { RequestLocal } from '../runtime/request-local.ts';
  */
 const PAGE_NONCE_SYMBOL: unique symbol = Symbol.for('void.pageNonce.v2');
 const shared = globalThis as { [PAGE_NONCE_SYMBOL]?: RequestLocal<string | undefined> };
-shared[PAGE_NONCE_SYMBOL] ??= requestLocal<string | undefined>(() => undefined);
+shared[PAGE_NONCE_SYMBOL] ??= ownedRequestLocal<string | undefined>('response', () => undefined);
 const pageNonceLocal: RequestLocal<string | undefined> = shared[PAGE_NONCE_SYMBOL];
 
 /**
@@ -30,7 +30,7 @@ export function setPageNonce(nonce: string): void {
  */
 export function pageNonce(): string | undefined {
   if (typeof document === 'undefined') {
-    return currentRequestResources() ? pageNonceLocal.get() : undefined;
+    return currentRequestScope() ? pageNonceLocal.get() : undefined;
   }
   return document.querySelector<HTMLMetaElement>('meta[property=csp-nonce]')?.nonce || undefined;
 }

@@ -5,7 +5,7 @@
 import type { MiddlewareHandler } from 'hono';
 import { matchPage } from '../../pages/match.ts';
 import type { CloudEnv } from '../handler/index.ts';
-import { requestLocal } from '../request-local.ts';
+import { ownedRequestLocal } from '../request-local.ts';
 import type { RequestLocal } from '../request-local.ts';
 import { sendsStaticAssetBody } from '../routing/static-asset-marker.ts';
 import { CSP_REPORT_PATH, cspHeader, resolveCspConfig } from './policy.ts';
@@ -26,10 +26,10 @@ type CspRequestState = {
 const CSP_STATE_SYMBOL: unique symbol = Symbol.for('void.cspRequestState.v1');
 const shared = globalThis as { [CSP_STATE_SYMBOL]?: CspRequestState };
 shared[CSP_STATE_SYMBOL] ??= {
-  nonce: requestLocal(() =>
+  nonce: ownedRequestLocal('response', () =>
     btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16)))),
   ),
-  sent: requestLocal(() => new Set<string>()),
+  sent: ownedRequestLocal('response', () => new Set<string>()),
 };
 const { nonce: cspNonce, sent: sentPolicies }: CspRequestState = shared[CSP_STATE_SYMBOL];
 

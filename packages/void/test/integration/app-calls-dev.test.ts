@@ -224,6 +224,10 @@ export const GET = defineHandler(async (c) => {
   }
 });
 `,
+    'routes/apart.ts': `import { beginRequest, defineHandler } from 'void';
+import { callApp } from 'void/apps';
+export const GET = defineHandler(async () => beginRequest(() => callApp('inbox', '/api/notifications')));
+`,
     'routes/asked.ts': `import { defineHandler } from 'void';
 import { asked } from '../src/ask';
 export const GET = defineHandler((c) => c.json(asked));
@@ -322,6 +326,16 @@ describe('app calls between two void dev servers', () => {
     await fetch(`${dashboard.base}/late`, { method: 'POST' });
     const response = await fetch(`${dashboard.base}/late?after=${after}`);
     expect(await response.json(), dashboard.output().slice(-3000)).toEqual({ person });
+  });
+
+  it('calls as the app alone from beginRequest()', async () => {
+    const response = await fetch(`${dashboard.base}/apart`);
+    expect(await response.json(), dashboard.output().slice(-3000)).toEqual({
+      caller: { app: 'dashboard' },
+      person: null,
+      user: null,
+      depth: null,
+    });
   });
 
   it("carries the dev person to an app whose project isn't set yet", async () => {

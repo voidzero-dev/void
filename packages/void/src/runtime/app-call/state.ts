@@ -37,7 +37,7 @@ function appCallScopeKey(): object {
 
 /** This request's app-call state, or `undefined` where the routed app isn't handling one. */
 export function readAppCallScope(): AppCallScope | undefined {
-  return currentRequestResources()?.get(appCallScopeKey()) as AppCallScope | undefined;
+  return currentRequestResources('request')?.get(appCallScopeKey()) as AppCallScope | undefined;
 }
 
 /**

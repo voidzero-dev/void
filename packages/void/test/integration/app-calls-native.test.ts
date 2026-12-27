@@ -135,7 +135,7 @@ export const allowApps = ['dashboard'];
 export const GET = defineHandler((c) =>
   beginRequest(() =>
     c.req.query('rewrite')
-      ? c.rewrite('/api/rewrite-target')
+      ? c.rewrite(c.req.query('rewrite'))
       : c.json({ caller: getCaller(), person: getAccessIdentity(c.req.raw), user: getUser()?.email ?? null }),
   ),
 );
@@ -631,9 +631,12 @@ describe('the VoidAppCall entrypoint of a built Worker', () => {
       person: null,
       user: null,
     });
-    const rewritten = await app.fetch('/api/apart?rewrite=1', { caller: dashboard(KNOWN) });
+    const rewrite = (path: string) =>
+      app.fetch(`/api/apart?rewrite=${path}`, { caller: dashboard(KNOWN) });
     // The gate admitted this call before the route ran, so it may still rewrite.
-    expect(await rewritten.json()).toEqual({ target: true });
+    expect(await (await rewrite('/api/rewrite-target')).json()).toEqual({ target: true });
+    // And routing rules still leave it alone: a fallback would answer this path.
+    expect((await rewrite('/api/missing')).status).toBe(404);
   });
 
   it('refuses a call past the depth limit and takes one at it', async () => {

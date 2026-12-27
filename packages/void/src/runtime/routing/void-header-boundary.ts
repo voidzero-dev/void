@@ -128,7 +128,7 @@ const CREDENTIALS_KEY: object = shared[CREDENTIALS_KEY_SYMBOL];
 
 /** Records on the request scope what the entry found. Call it once the entry opens the scope. */
 export function recordRuntimeCredentials(credentials: ReadonlySet<RuntimeCredential>): void {
-  currentRequestResources()?.set(CREDENTIALS_KEY, credentials);
+  currentRequestResources('request')?.set(CREDENTIALS_KEY, credentials);
 }
 
 /**
@@ -136,6 +136,6 @@ export function recordRuntimeCredentials(credentials: ReadonlySet<RuntimeCredent
  * runtime's entry. `/__void/*` handlers check this, not the header. False outside a request.
  */
 export function hasRuntimeCredential(credential: RuntimeCredential): boolean {
-  const credentials = currentRequestResources()?.get(CREDENTIALS_KEY);
+  const credentials = currentRequestResources('request')?.get(CREDENTIALS_KEY);
   return credentials instanceof Set && credentials.has(credential);
 }

@@ -313,6 +313,8 @@ Runs `fn` as a new request and returns what it returns. It begins a new one insi
 
 The new request starts without a signed-in user, a person for [`callApp()`](../../guide/calling-another-app.md), or `requestLocal()` values, and it opens its own database connections. Inside a call from another app, `getCaller()` still returns that app, and calls you make still count towards the nesting limit.
 
+Inside a route, `fn` still builds the same HTTP response, so a page that `c.rewrite()` returns uses the same [CSP nonce](../../guide/pages-routing/content-security-policy.md).
+
 Don't use it in middleware. With `beginRequest(() => next())`, the route wouldn't see who is signed in.
 
 ```ts

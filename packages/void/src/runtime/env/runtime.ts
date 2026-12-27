@@ -32,7 +32,7 @@ export function getRuntimeRequestResource<T>(
   outsideScope?: () => T,
 ): T {
   const scope = getRequestScope();
-  if (outsideScope && !scope?.sharesConnections) {
+  if (outsideScope && (!scope || scope.sharesConnections === false)) {
     return outsideScope();
   }
   if (!scope) {

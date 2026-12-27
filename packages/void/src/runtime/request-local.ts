@@ -17,9 +17,11 @@ export interface RequestLocal<T> {
 /**
  * @internal The `globalThis` key of the request scope's AsyncLocalStorage. One process or
  * isolate can evaluate the runtime more than once (Vite's SSR module runner beside a bundled
- * copy), and every copy must share one store. Change the key when the scope's shape changes.
+ * copy, or a dependency with its own version of Void), and every copy must share one store.
+ * Published versions use this key, so only add optional fields to the scope, and read a missing one
+ * as what those versions do.
  */
-export const REQUEST_SCOPE_SYMBOL: unique symbol = Symbol.for('void.runtimeRequestScope.v4');
+export const REQUEST_SCOPE_SYMBOL: unique symbol = Symbol.for('void.runtimeRequestScope.v3');
 
 /**
  * @internal Whether this runs in a Worker. Every Worker has this global. `navigator` is missing with
@@ -32,12 +34,26 @@ export function onWorkerd(): boolean {
   );
 }
 
-/** @internal What every copy of this module reads from the current scope. */
+/** @internal Per-request values, by key. */
 export type RequestResources = Map<object, unknown>;
+
+/**
+ * @internal What a per-request value belongs to, which decides whether `beginRequest()` starts
+ * without it:
+ *
+ * - `request`: who sent the request, and what was opened for it, such as the signed-in user.
+ *   `beginRequest()` starts without it. The app's own request locals are such values.
+ * - `response`: the HTTP response being built, such as the CSP nonce. `beginRequest()` keeps it,
+ *   since its function can still render or rewrite that response.
+ */
+export type RequestValueOwner = 'request' | 'response';
 
 /** @internal What every copy of this module uses from the current scope. */
 export type RequestScopeView = {
+  /** The values that belong to the `request`. */
   resources: RequestResources;
+  /** The values that belong to the `response`. An older version's scope has them in `resources`. */
+  responseResources?: RequestResources | undefined;
   /** Tracks `promise` for this request and hands it to the entry point's `waitUntil`. */
   waitUntil(promise: Promise<unknown>): void;
   /** Adds what a request begun inside this one keeps of it to that request's `resources`. */
@@ -77,9 +93,18 @@ export function currentRequestScope(): RequestScopeView | undefined {
   return (globalThis as { [REQUEST_SCOPE_SYMBOL]?: ScopeStore })[REQUEST_SCOPE_SYMBOL]?.getStore();
 }
 
-/** @internal This request's resources, or `undefined` outside a request. */
-export function currentRequestResources(): RequestResources | undefined {
-  return currentRequestScope()?.resources;
+/** @internal The values of `scope` that belong to `owner`. */
+export function requestResourcesOf(
+  scope: RequestScopeView,
+  owner: RequestValueOwner,
+): RequestResources {
+  return owner === 'response' ? (scope.responseResources ?? scope.resources) : scope.resources;
+}
+
+/** @internal This request's values that belong to `owner`, or `undefined` outside a request. */
+export function currentRequestResources(owner: RequestValueOwner): RequestResources | undefined {
+  const scope = currentRequestScope();
+  return scope && requestResourcesOf(scope, owner);
 }
 
 function requireScope(caller: string): RequestScopeView {
@@ -100,17 +125,23 @@ export function readRequestResource<T>(resources: RequestResources, key: object,
   return value;
 }
 
-/** Create a value that lives for one request. Declare it once, at module scope. */
-export function requestLocal<T>(init: () => T): RequestLocal<T> {
+/** @internal A request local that Void itself keeps. `owner` says what its value belongs to. */
+export function ownedRequestLocal<T>(owner: RequestValueOwner, init: () => T): RequestLocal<T> {
   const local: RequestLocal<T> = {
     get() {
-      return readRequestResource(requireScope('requestLocal.get()').resources, local, init);
+      const scope = requireScope('requestLocal.get()');
+      return readRequestResource(requestResourcesOf(scope, owner), local, init);
     },
     set(value) {
-      requireScope('requestLocal.set()').resources.set(local, value);
+      requestResourcesOf(requireScope('requestLocal.set()'), owner).set(local, value);
     },
   };
   return local;
+}
+
+/** Create a value that lives for one request. Declare it once, at module scope. */
+export function requestLocal<T>(init: () => T): RequestLocal<T> {
+  return ownedRequestLocal('request', init);
 }
 
 /**
