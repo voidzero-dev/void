@@ -10,6 +10,7 @@ import {
   it,
   vi,
 } from 'vite-plus/test';
+import tailWorker from '../../../tail/src/index.ts';
 import { settleExpiredDeployment } from '../../src/deployment-recovery.ts';
 import type { ApiEnv } from '../../src/env.ts';
 import app from '../../src/index.ts';
@@ -1529,6 +1530,88 @@ describe('project Sandbox controller', () => {
     expect(done).toBeDefined();
     return done!.deployment;
   };
+
+  /** Sends an idle save's warning and a quiet heartbeat through what Cloudflare has for the controller. */
+  const controllerLogRows = async (cf: ReturnType<typeof mockCfApi>, controller: string) => {
+    const { tags, tail_consumers: consumers } = cf.state.hostScripts.get(controller)!.metadata as {
+      tags?: Array<string>;
+      tail_consumers?: Array<{ service: string }>;
+    };
+    const rows: Array<AnalyticsEngineDataPoint> = [];
+    if (consumers?.some(({ service }) => service === env.TAIL_SERVICE_NAME)) {
+      const warning = { level: 'warn', timestamp: 1, message: ['idle snapshot failed'] };
+      await tailWorker.tail(
+        [[warning], []].map((logs) => ({
+          scriptName: controller,
+          scriptTags: tags,
+          event: { scheduledTime: new Date(1) },
+          eventTimestamp: 1,
+          outcome: 'ok',
+          logs,
+          exceptions: [],
+        })) as unknown as Array<TraceItem>,
+        { ANALYTICS: { writeDataPoint: (row) => rows.push(row!) } },
+      );
+    }
+    return rows.map(({ indexes, blobs }) => ({
+      project: indexes![0],
+      deployment: blobs![6],
+      logs: blobs![1],
+    }));
+  };
+  // Without a deployment: the controller outlives the one that uploaded it.
+  const warningOf = (slug: string) => [
+    {
+      project: `user-${slug}`,
+      deployment: '',
+      logs: '[{"level":"warn","timestamp":1,"message":["idle snapshot failed"]}]',
+    },
+  ];
+  /** What was sent to change the controller, as `METHOD /path` under its script. */
+  const controllerWrites = (calls: ReadonlyArray<ReadonlyArray<unknown>>, controller: string) =>
+    calls.flatMap(([url, init]) => {
+      const [, path] = String(url).split(`/workers/scripts/${controller}`);
+      const method = (init as RequestInit | undefined)?.method ?? 'GET';
+      return path === undefined || method === 'GET' ? [] : [`${method} ${path}`];
+    });
+
+  // Cloudflare restarts a Worker's running Durable Objects when its tags or
+  // tail consumers change, even without an upload.
+  it('changes no setting of a controller that a deploy or rollback keeps', async () => {
+    const user = await createTestUser(env.db, 'sb-keep-user', 'github', undefined, 'solo');
+    const project = await createTestProject(env.db, user.id, 'sb-keep');
+    const cf = mockCfApi();
+    const first = await deployedBy(project.id, user.jwt);
+    const kept = cf.mock.calls.length;
+    await deployedBy(project.id, user.jwt);
+    expect((await rollback(project.id, user.jwt, first)).status).toBe(200);
+    expect(
+      new Set(
+        controllerWrites(cf.mock.calls.slice(kept), sandboxControllerWorkerName(project.id, first)),
+      ),
+    ).toEqual(new Set(['POST /subdomain']));
+  }, 30_000);
+
+  it('sends what a controller logs to the project from its next upload on', async () => {
+    const user = await createTestUser(env.db, 'sb-log-user', 'github', undefined, 'solo');
+    const project = await createTestProject(env.db, user.id, 'sb-log');
+    const cf = mockCfApi();
+    const controller = sandboxControllerWorkerName(
+      project.id,
+      await deployedBy(project.id, user.jwt),
+    );
+    expect(await controllerLogRows(cf, controller)).toEqual(warningOf(project.slug));
+
+    // As an older platform uploaded it.
+    const script = cf.state.hostScripts.get(controller)!;
+    const { tags: _tags, tail_consumers: _consumers, ...older } = script.metadata;
+    script.metadata = older;
+    await deployedBy(project.id, user.jwt);
+    expect(await controllerLogRows(cf, controller)).toEqual([]);
+    // A new image uploads it, which restarts its Sandboxes anyway.
+    await deployedBy(project.id, user.jwt, buildSandboxManifest({ image: IMAGE_B }));
+    expect(await controllerLogRows(cf, controller)).toEqual(warningOf(project.slug));
+  }, 30_000);
 
   it('keeps live Sandboxes on their image while a deploy with a new one prerenders', async () => {
     const user = await createTestUser(env.db, 'sb-candidate-user', 'github', undefined, 'solo');

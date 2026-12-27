@@ -10,6 +10,7 @@ import { deleteDispatchScript } from '../cf-api.ts';
 import { platformCloudflareApi } from '../cloudflare-client.ts';
 import { DEFAULT_DISPATCH_NAMESPACE, SANDBOX_CONTROLLER_COMPATIBILITY_DATE } from '../constants.ts';
 import type { Db } from '../db.ts';
+import { projectTailConsumers } from '../deploy/shared.ts';
 import type { ApiEnv } from '../env.ts';
 import { getProjectDeploymentWorkerName } from '../naming.ts';
 import type { SandboxConcurrencyCounter } from '../sandbox-concurrency-counter.ts';
@@ -56,6 +57,7 @@ type WorkerSettings = {
 };
 
 type SandboxCounterNamespace = DurableObjectNamespace<SandboxConcurrencyCounter>;
+type SandboxTailConsumers = ReturnType<typeof projectTailConsumers>;
 
 export function sandboxControllerWorkerName(projectId: string, deploymentId: string): string {
   return `void-sb-${projectId}-${deploymentId}`.toLowerCase().replaceAll('_', '-');
@@ -193,6 +195,7 @@ export async function provisionProjectSandboxController(input: {
   apiToken: string;
   apiService: string;
   counters: SandboxCounterNamespace;
+  tailConsumers: SandboxTailConsumers;
   db: Db;
   projectId: string;
   deploymentId: string;
@@ -230,6 +233,7 @@ export async function provisionProjectSandboxController(input: {
     apiToken: input.apiToken,
     apiService: input.apiService,
     counters: input.counters,
+    tailConsumers: input.tailConsumers,
     identity: {
       projectId: input.projectId,
       deploymentId: controller,
@@ -305,6 +309,7 @@ export async function provisionDeploymentSandboxController(
     apiToken: input.apiToken,
     apiService: input.apiService,
     counters: input.counters,
+    tailConsumers: input.tailConsumers,
     identity: {
       projectId: input.projectId,
       deploymentId: input.deploymentId,
@@ -323,6 +328,7 @@ type ProjectSandboxControllerEnv = Pick<
   | 'DISPATCH_NAMESPACE'
   | 'SANDBOX_CONTROL_SERVICE'
   | 'SANDBOX_CONCURRENCY_COUNTER'
+  | 'TAIL_SERVICE_NAME'
 >;
 
 /**
@@ -367,6 +373,7 @@ export async function reconcileProjectSandboxController(
     apiToken: env.CF_API_TOKEN,
     apiService: env.SANDBOX_CONTROL_SERVICE ?? 'void-api',
     counters: env.SANDBOX_CONCURRENCY_COUNTER,
+    tailConsumers: projectTailConsumers(env),
     db,
     projectId,
     deploymentId,
@@ -463,6 +470,7 @@ export async function prepareSandboxControllerRestore(
       apiToken: env.CF_API_TOKEN,
       apiService: env.SANDBOX_CONTROL_SERVICE ?? 'void-api',
       counters: env.SANDBOX_CONCURRENCY_COUNTER,
+      tailConsumers: projectTailConsumers(env),
       identity: {
         projectId,
         deploymentId: controller,
@@ -689,6 +697,7 @@ export async function provisionSandboxController(input: {
   apiToken: string;
   apiService: string;
   counters: SandboxCounterNamespace;
+  tailConsumers: SandboxTailConsumers;
   identity: SandboxControllerIdentity;
   sandbox: NonNullable<DeployManifest['sandbox']>;
 }): Promise<void> {
@@ -721,6 +730,11 @@ export async function provisionSandboxController(input: {
       main_module: 'index.js',
       compatibility_date: SANDBOX_CONTROLLER_COMPATIBILITY_DATE,
       compatibility_flags: ['nodejs_compat'],
+      // Only with an upload: changing either on its own also restarts the
+      // running Durable Objects. No deployment tag, since the controller
+      // outlives the deployment that uploaded it.
+      tags: [`void-project:user-${identity.slug}`],
+      tail_consumers: input.tailConsumers,
       bindings: [
         {
           type: 'durable_object_namespace',
@@ -838,7 +852,11 @@ async function releasePreviousOwnerCapacity(
 export async function rebindProjectSandboxController(
   env: Pick<
     ApiEnv['Bindings'],
-    'CF_ACCOUNT_ID' | 'CF_API_TOKEN' | 'SANDBOX_CONTROL_SERVICE' | 'SANDBOX_CONCURRENCY_COUNTER'
+    | 'CF_ACCOUNT_ID'
+    | 'CF_API_TOKEN'
+    | 'SANDBOX_CONTROL_SERVICE'
+    | 'SANDBOX_CONCURRENCY_COUNTER'
+    | 'TAIL_SERVICE_NAME'
   >,
   db: Db,
   projectId: string,
@@ -908,6 +926,7 @@ async function rebindLockedProjectSandboxController(
     apiToken: env.CF_API_TOKEN,
     apiService: env.SANDBOX_CONTROL_SERVICE ?? 'void-api',
     counters: env.SANDBOX_CONCURRENCY_COUNTER,
+    tailConsumers: projectTailConsumers(env),
     db,
     projectId,
     deploymentId: source.id,

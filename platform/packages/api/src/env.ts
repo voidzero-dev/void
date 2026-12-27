@@ -94,7 +94,8 @@ export type ApiEnv = Env & {
     DISPATCH_WORKER_NAME?: string;
     /**
      * Name of the tail-consumer Worker that receives runtime logs (Tail Worker).
-     * Wired into per-user-script `tail_consumers` metadata on each WfP upload.
+     * Wired into the `tail_consumers` metadata of each project Worker and
+     * Sandbox controller.
      * This is the only log path for invocations that skip the dispatch Worker
      * (crons, `/__void/migrate`, Durable Object alarms). Queue deliveries go
      * through the dispatch Worker. The dispatch Worker's own consumer also
