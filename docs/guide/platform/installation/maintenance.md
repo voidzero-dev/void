@@ -298,7 +298,12 @@ Likewise, once a plan sets a [project](../administration/plans.md#project-limit)
 
 The release that adds [Sandbox sizes](../../sandboxes.md#sizes) changes how a Sandbox controller talks to the platform. After you upgrade to it, or roll back from it to an earlier one, each app's Sandboxes reject with `SandboxUnavailableError` until the app is deployed again.
 
-If you roll back from the release that adds [several Sandbox images](../../sandboxes.md#images) to the one with Sandbox sizes, a Sandbox that starts from saved files or a `snapshot` rejects with `SandboxUnavailableError` until the app is deployed again. Its files stay saved until then. An app that lists several images can't be deployed until you upgrade again, and the files saved from its named images come back then.
+If you roll back from the release that adds [several Sandbox images](../../sandboxes.md#images) to the one with Sandbox sizes, it depends on the app:
+
+- **With one image**, a Sandbox that starts from saved files or a `snapshot` rejects with `SandboxUnavailableError` until the app is deployed again. Its files stay saved until then.
+- **With several images**, all of the app's Sandboxes reject with `SandboxUnavailableError`, and running ones stop without saving their files. The earlier release also refuses to deploy the app, or to roll it back to a deployment that lists several. Upgrade again, or deploy the app with one image. The files saved from its named images come back after you upgrade.
+
+If you change the owner of an app with several images there, the transfer fails partway: the project has its new owner, but its Sandboxes don't. Repeat the transfer after you upgrade again. If a rollback of such an app fails there, run the same rollback again. Until it succeeds, the project can't be deployed.
 
 ::: warning Deploying again can delete saved files
 The earlier release restores files saved with `snapshotOnIdle` only onto the image they came from. If an app's default image has changed since, deploying the app after the rollback starts those Sandboxes empty, and their next idle stop deletes the saved files. Before you deploy such an app, set its `sandbox.platformImage` back to the image the files came from, or upgrade the platform again first.

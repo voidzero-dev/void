@@ -1,5 +1,6 @@
 import { CLOUDFLARE_API_BASE_URL } from '@void/deploy-cloudflare/api';
 import {
+  DEFAULT_SANDBOX_IMAGE_NAME,
   DEFAULT_SANDBOX_INSTANCE_TYPE,
   SANDBOX_NODE_IMAGE,
   sandboxInstanceTypeText,
@@ -67,6 +68,37 @@ export function isManagedSandbox(manifest: DeployManifest | null | undefined): b
   return manifest?.sandbox?.runtime?.protocol === 1 || manifest?.sandbox?.runtime?.protocol === 2;
 }
 
+type DeploymentSandbox = NonNullable<DeployManifest['sandbox']>;
+
+/** What a deployment's `admission_protocol` says, whether or not it lists several images. */
+export function admissionProtocol(deployment: Readonly<{ admission_protocol: number }>): number {
+  return Math.abs(deployment.admission_protocol);
+}
+export const deploymentAdmissionProtocol = sql<number>`abs(${deployments.admission_protocol})`;
+
+/**
+ * How a deployment stores its Sandbox. Releases up to 1.21 read only `image`, and would serve an
+ * app that lists several with the default alone. So that one has no `image`: the default is in
+ * its list. An owner transfer there, which checks no protocol, then fails instead of rebuilding
+ * the controller without the others.
+ */
+export function storedSandbox({ image, ...sandbox }: DeploymentSandbox): {
+  sandbox: DeploymentSandbox;
+  admissionProtocol?: number;
+} {
+  return sandbox.images && image
+    ? {
+        sandbox: { ...sandbox, images: { ...sandbox.images, [DEFAULT_SANDBOX_IMAGE_NAME]: image } },
+        admissionProtocol: -4,
+      }
+    : { sandbox: { ...sandbox, image } };
+}
+
+/** Every image of a stored deployment by name, with the default. */
+function deploymentImages({ image, images }: DeploymentSandbox): Record<string, string> {
+  return image === undefined ? { ...images } : { ...images, [DEFAULT_SANDBOX_IMAGE_NAME]: image };
+}
+
 /**
  * Project status notice while the outbound network policy refuses the live
  * deployment's Sandboxes: below admission protocol 4, its controller runs
@@ -86,7 +118,7 @@ export async function sandboxRedeployWarning(
     .from(deployments)
     .where(eq(deployments.id, activeDeploymentId))
     .limit(1);
-  if (!deployment || deployment.admission_protocol >= 4) {
+  if (!deployment || admissionProtocol(deployment) >= 4) {
     return null;
   }
   return isManagedSandbox(JSON.parse(deployment.manifest ?? 'null') as DeployManifest | null)
@@ -132,7 +164,7 @@ export async function claimProjectSandboxController(
       .select({
         id: deployments.id,
         manifest: deployments.manifest,
-        admissionProtocol: deployments.admission_protocol,
+        admission_protocol: deployments.admission_protocol,
       })
       .from(deployments)
       .where(and(eq(deployments.id, project.activeId), eq(deployments.project_id, projectId)))
@@ -141,7 +173,7 @@ export async function claimProjectSandboxController(
     const runtime = manifest?.sandbox?.runtime as { cleanupComplete?: unknown } | undefined;
     if (
       active &&
-      active.admissionProtocol >= 3 &&
+      admissionProtocol(active) >= 3 &&
       isManagedSandbox(manifest) &&
       runtime?.cleanupComplete !== true
     ) {
@@ -637,7 +669,8 @@ function controllerTextBindings(
   digest: string,
   sandbox: NonNullable<DeployManifest['sandbox']>,
 ): ControllerTextBindings {
-  const { image, images = {}, instanceType = DEFAULT_SANDBOX_INSTANCE_TYPE } = sandbox;
+  const { instanceType = DEFAULT_SANDBOX_INSTANCE_TYPE } = sandbox;
+  const images = deploymentImages(sandbox);
   // In one order, so a deploy that only reorders the list changes nothing.
   const [, ...names] = sortedSandboxImageNames(images);
   return {
@@ -646,7 +679,7 @@ function controllerTextBindings(
     __PROJECT_ID: identity.projectId,
     __VOID_PROJECT_SLUG: identity.slug,
     __VOID_DEPLOYMENT_ID: identity.deploymentId,
-    __VOID_SANDBOX_IMAGE: image,
+    __VOID_SANDBOX_IMAGE: images[DEFAULT_SANDBOX_IMAGE_NAME],
     __VOID_SANDBOX_INSTANCE: sandboxInstanceTypeText(instanceType),
     ...(names.length > 0 && {
       [IMAGES_BINDING]: JSON.stringify(
@@ -722,7 +755,7 @@ export async function provisionSandboxController(input: {
     if (settings) {
       await releasePreviousOwnerCapacity(counters, settings, identity);
     }
-    const images = { ...sandbox.images, default: sandbox.image };
+    const images = deploymentImages(sandbox);
     await prepareContainerImages(accountId, apiToken, Object.values(images));
     const create = !settings;
     const form = new FormData();
@@ -1113,7 +1146,7 @@ export async function retrySandboxControllerCleanup(
     .innerJoin(projects, eq(projects.id, deployments.project_id))
     .where(
       and(
-        sql`${deployments.admission_protocol} >= 3`,
+        sql`${deploymentAdmissionProtocol} >= 3`,
         sql`${deployments.status} IN ('live', 'failed', 'canceled')`,
         // An evicted deployment that isn't live, or one whose cutover moved it
         // off its candidate and left that candidate to delete. A live

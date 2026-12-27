@@ -37,6 +37,7 @@ import { getPlatformSetting } from '../platform-settings.ts';
 import { ensureProjectIngress, projectIngressCleanupJob } from '../project-ingress.ts';
 import { restoreQueueConsumer, snapshotQueueConsumer } from '../provisioning/cloudflare-api.ts';
 import type { QueueConsumerInfo } from '../provisioning/cloudflare-api.ts';
+import { storedSandbox } from '../provisioning/sandbox-controller.ts';
 import {
   computeDispatchLimits,
   isDomainRouteKey,
@@ -566,8 +567,9 @@ export async function runDeploymentPipeline(input: {
 
       const previousManifest = readPreviousDeployManifest(currentLiveDeployment?.manifest);
       manifest = hostRoomAndLiveClasses(incomingManifest);
-      if (manifest.sandbox) {
-        manifest = { ...manifest, sandbox: { ...manifest.sandbox, runtime: { protocol: 2 } } };
+      const stored = manifest.sandbox && storedSandbox(manifest.sandbox);
+      if (stored) {
+        manifest = { ...manifest, sandbox: { ...stored.sandbox, runtime: { protocol: 2 } } };
       }
       if (hasWorkerFiles && manifest.type === undefined) {
         // Rollback identifies retained Workers from their manifest, including
@@ -665,6 +667,7 @@ export async function runDeploymentPipeline(input: {
             repositoryUrl,
             commitUrl,
             gitRef,
+            admissionProtocol: stored?.admissionProtocol,
           },
         );
       });
