@@ -87,7 +87,11 @@ async function serveCloudflare(
     return cfSuccess({ id: 'idp-1', name: 'Company SSO' });
   }
   if (access === 'policies/policy-1') {
-    return cfSuccess({ id: 'policy-1', decision: 'allow', include: [{ everyone: {} }] });
+    return cfSuccess({
+      id: 'policy-1',
+      decision: 'allow',
+      include: [{ email_domain: { domain: 'example.com' } }],
+    });
   }
   if (access.startsWith('apps')) {
     const id = access.split('/')[1] ?? `app-${accessApplications.size + 1}`;

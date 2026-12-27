@@ -1111,6 +1111,15 @@ export const resources = pgTable(
 // ---------------------------------------------------------------------------
 // domains
 // ---------------------------------------------------------------------------
+/**
+ * The Workers route that sends a custom domain to the router, on a platform whose zone isn't
+ * dedicated. `creating` is saved before Cloudflare is asked, so a route whose answer was lost is
+ * known to be ours. `external` was there already: the domain uses it and never deletes it.
+ */
+export type CustomDomainRoute = Readonly<
+  { state: 'creating' } | { state: 'created'; id: string } | { state: 'external' }
+>;
+
 export type DomainVerificationData = Readonly<{
   ownership_verification?: Readonly<{
     type: 'txt';
@@ -1125,15 +1134,6 @@ export type DomainVerificationData = Readonly<{
     }>
   >;
 }>;
-
-/**
- * The Workers route that sends a custom domain to the router, on a platform whose zone isn't
- * dedicated. `creating` is saved before Cloudflare is asked, so a route whose answer was lost is
- * known to be ours. `external` was there already: the domain uses it and never deletes it.
- */
-export type CustomDomainRoute = Readonly<
-  { state: 'creating' } | { state: 'created'; id: string } | { state: 'external' }
->;
 
 export const domains = pgTable(
   'domains',

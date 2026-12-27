@@ -14,6 +14,7 @@ const dispatchFixture = `
         STATIC_ASSETS: env.ROUTING,
         ISR_CACHE: env.ROUTING,
         DISPATCH: { get: () => env.APP },
+        ANALYTICS: { writeDataPoint() {} },
       }, ctx);
     },
   };
