@@ -254,6 +254,7 @@ it('records an audit event for each update', async () => {
 For an app that [calls another app](./calling-another-app.md) or is called by one:
 
 - `createTestApp().fetch(path, { caller: { app, person } })` sends a call from another app through the built Worker, which checks `callers` and `allowApps`.
+- `t.room(path).connect({ caller: { app } })` connects to a room that [other apps open](./calling-another-app.md#websockets).
 - `createTestEnv({ apps: { inbox: (request) => Response.json(...) } })` stands in for the apps `callApp()` reaches. As with a real app, a call that times out or is aborted fails even when the stand-in never answers.
 - `run(fn, { caller })` runs `fn` as a call from another app, for code that reads `getCaller()` or `getAccessIdentity()`.
 - `testLiveApp()` stands in for another app's `void/live` stream in `apps`, and its `publish(topic, data)` reaches every subscription to that topic.

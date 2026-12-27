@@ -303,9 +303,13 @@ export async function runProjectZeroTrustCommand(
       printJson(result);
       return;
     }
-    printSuccess(
-      `Managed OAuth is ${enabled ? 'on' : 'off'} for ${slug} (${result.project.state}).`,
-    );
+    const on = result.project.managed_oauth ?? enabled;
+    const message = `Managed OAuth is ${on ? 'on' : 'off'} for ${slug} (${result.project.state}).`;
+    if (on === enabled) {
+      printSuccess(message);
+    } else {
+      log.warn(`${message} Another change replaced this request.`);
+    }
     return;
   }
   const result: ProjectZeroTrustUpdateResponse =

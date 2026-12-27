@@ -167,17 +167,13 @@ export async function prepareProject(root: string): Promise<PrepareProjectResult
   }
 
   // Vite follows the project's tsconfig extends chain when loading auth.ts.
-  if (
-    ensureProjectTsconfig(
-      root,
-      hasRouteTypes,
-      hasDbRuntime,
-      schema !== null && schema !== undefined,
-      { paths },
-    )
-  ) {
-    written.push(join('.void', 'tsconfig.json'));
-  }
+  let tsconfigChanged = ensureProjectTsconfig(
+    root,
+    hasRouteTypes,
+    hasDbRuntime,
+    schema !== null && schema !== undefined,
+    { paths },
+  );
 
   if (authEnabled) {
     const schemaPath = join(outDir, AUTH_SCHEMA_FILE);
@@ -205,6 +201,15 @@ export async function prepareProject(root: string): Promise<PrepareProjectResult
   } else {
     removeGeneratedFile(outDir, 'better-auth-schema.ts', removed);
     removeGeneratedFile(outDir, 'better-auth-db.ts', removed);
+  }
+
+  // The auth schema is generated after the first tsconfig write, so refresh the
+  // @auth-schema path and auth.d.ts entry once the auth files are settled.
+  if (syncAuthTypesInProjectTsconfig(root)) {
+    tsconfigChanged = true;
+  }
+  if (tsconfigChanged) {
+    written.push(join('.void', 'tsconfig.json'));
   }
 
   return { written, removed };

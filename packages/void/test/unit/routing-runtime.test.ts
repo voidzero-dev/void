@@ -47,8 +47,8 @@ import {
   applyAssetCachePolicy,
   createAssetCachePolicy,
   createAssetFallback,
+  createBindingFilter,
   createWorkerFetch,
-  filterInternalBindings,
   intentionalNotFoundRequests,
 } from '../../src/runtime/routing/worker.ts';
 import type { RuntimeEnvironment } from '../../src/runtime/routing/worker.ts';
@@ -660,7 +660,7 @@ function worker(overrides: Partial<Parameters<typeof createWorkerFetch>[0]> = {}
     assets: createAssetFallback(),
     withRawEnv: wrap,
     withRuntimeEnv: wrap,
-    filterBindings: (env) => filterInternalBindings(env, ['__VOID_']),
+    filterBindings: createBindingFilter(['__VOID_']),
     internalRoute: async () => new Response(null, { status: 404 }),
     collectPrerenderPaths: async () => ['/page'],
     ...overrides,
@@ -1186,17 +1186,32 @@ describe('typed Worker fetch execution', () => {
   });
   it('hides capabilities through property lookup, membership, enumeration and descriptors only when selected', () => {
     const env = { __VOID_TOKEN: 'private', VOID_NORMAL: 'public', ISR_CACHE: 'user-cache' };
-    const publicEnv = filterInternalBindings(env, ['__VOID_']);
+    const publicEnv = createBindingFilter(['__VOID_'])(env);
     expect(publicEnv.ISR_CACHE).toBe('user-cache');
-    const hidden = filterInternalBindings(env, ['__VOID_'], ['ISR_CACHE']);
+    const hidden = createBindingFilter(['__VOID_'], ['ISR_CACHE'])(env);
     expect(hidden.__VOID_TOKEN).toBeUndefined();
     expect('ISR_CACHE' in hidden).toBe(false);
     expect(Object.keys(hidden)).toEqual(['VOID_NORMAL']);
     expect(Object.getOwnPropertyDescriptor(hidden, '__VOID_TOKEN')).toBeUndefined();
   });
+  it('gives each env one filtered env, so what is kept for it lasts across requests', () => {
+    const filter = createBindingFilter(['__VOID_']);
+    const env: RuntimeEnvironment = { PUBLIC: 'one' };
+    const filtered = filter(env);
+    env.PUBLIC = 'two';
+    expect(filter(env)).toBe(filtered);
+    expect(filtered.PUBLIC).toBe('two');
+    expect(filter({ ...env })).not.toBe(filtered);
+  });
 });
 
 describe('typed asset fallthrough', () => {
+  it('defaults missing JSON types without adding a charset', () => {
+    const request = new Request('https://app.test/assets/app-settings.json');
+    const response = applyAssetCachePolicy(request, new Response(null));
+    expect(response.headers.get('content-type')).toBe('application/json');
+  });
+
   it.each([['private, max-age=60'], ['no-store'], ['no-cache'], ['public, max-age=120']])(
     'preserves the authored %s policy for hashed assets',
     (policy) => {

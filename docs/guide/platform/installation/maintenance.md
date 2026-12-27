@@ -238,6 +238,8 @@ void platform upgrade [id]
 
 An upgrade validates the runtime, applies supported pending migrations, deploys the Workers, and checks their health. Existing Worker secrets are preserved.
 
+If the API or email gateway still reports the previous version during rollout, Void retries that check every two seconds for up to a minute. Leave the command running while Cloudflare rolls out the new version.
+
 Install, upgrade, and repair also publish saved [AI Gateway logging](/reference/cli/platform-users#ai-gateway-logging) settings. Affected projects may show `pending` for about 2 minutes afterward, including projects returning to `inherit`. Check progress with `void platform project show <project-id>`.
 
 Queue consumers run under the plan's CPU and subrequest limits. After upgrading from a release that did not apply them, run `void platform system backfill-queue-tokens --plan`, then without `--plan`, repeating with `--cursor` until the result is `complete`. Until then, each existing queue gets its limits at its project's next deploy or plan change.
@@ -293,6 +295,8 @@ void platform rollback [id] --runtime /path/to/earlier/runtime
 Use Void CLI 1.13 or later to manage an installation running a runtime with managed Workflows. Once an installation has Workflow resources or saves Workflow limits in its plan catalog, choose a rollback runtime that supports managed Workflows.
 
 Likewise, once a plan sets a [project](../administration/plans.md#project-limit) or [resource limit](../administration/plans.md#resource-limit) other than its default, such as on a copy of `standard`, Void refuses a rollback runtime from before these limits, which cannot read the plan catalog. The refusal lists each such limit with its plan's default: 20 on the built-in `standard` plan and 0 on other plans, including copies of `standard`. Choose a later runtime, or first set each limit back to its default with `void platform config plans set <plan-id> --file <file>`, or reset a built-in plan with `void platform config plans reset <plan-id>`.
+
+The release that adds [Sandbox sizes](../../sandboxes.md#sizes) changes how a Sandbox controller talks to the platform. After you upgrade to it, or roll back from it to an earlier one, each app's Sandboxes reject with `SandboxUnavailableError` until the app is deployed again.
 
 Releases from before per-project Sandbox controllers authorize a Sandbox controller only while the deployment that created it is live. After rolling back to one, an app whose recent deployments share their project's controller gets `SandboxUnavailableError` until it is deployed again. Its hourly cleanup also deletes that shared controller, which stops the project's running Sandboxes and forgets which snapshot each `snapshotOnIdle` Sandbox resumes from. Those snapshots still count toward the project's snapshot limits until they expire, 30 days later, or are deleted. After you upgrade again, the next deploy of each such app creates its controller again.
 

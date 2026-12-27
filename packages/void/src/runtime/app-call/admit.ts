@@ -8,6 +8,7 @@ import type { AppCallGate } from '@void/deploy-core';
 import {
   APP_CALL_DEPTH_LIMIT,
   appCallErrorResponse,
+  isWebSocketUpgrade,
   readAppCallDepth,
   readAppCallPerson,
   stripAppCallRequestHeaders,
@@ -17,7 +18,7 @@ import { deliverInProcessAppCall } from './entry.ts';
 
 /**
  * Checks a call from `caller` (a project in this app's `callers`: a native Worker name, or on
- * `void dev` the calling dev server's project), its depth and that it isn't a WebSocket upgrade, as
+ * `void dev` the calling dev server's project), its depth and that a WebSocket is for nobody, as
  * dispatch does on a platform. Returns the call to deliver, with the depth this hop adds, or the
  * refusal to answer with.
  */
@@ -29,14 +30,15 @@ export function admitAppCall(
 ): DeliveredAppCall | Response {
   const app = Object.entries(callers).find(([, { project }]) => project === caller)?.[0];
   const depth = readAppCallDepth(request.headers) + 1;
+  const person = readAppCallPerson(request.headers);
   if (
     app === undefined ||
     depth > APP_CALL_DEPTH_LIMIT ||
-    request.headers.get('upgrade')?.toLowerCase() === 'websocket'
+    (person && isWebSocketUpgrade(request))
   ) {
     return appCallErrorResponse('refused');
   }
-  return { target, app, depth, person: readAppCallPerson(request.headers) };
+  return { target, app, depth, person };
 }
 
 /**

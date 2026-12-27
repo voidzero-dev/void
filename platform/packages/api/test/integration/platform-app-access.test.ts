@@ -575,7 +575,7 @@ describe('installer app access handoff', () => {
     const bypass = await reconcileProjectZeroTrustDomains(bindings('public'), env.db, project.id);
     await expect(
       setProjectZeroTrustManagedOAuth(bindings('public'), env.db, project.id, true),
-    ).rejects.toThrow('Protect the project before turning on Managed OAuth.');
+    ).rejects.toThrow('Protect the project, and let that finish, before turning on Managed OAuth.');
     const again = await reconcileProjectZeroTrust(bindings('public'), env.db, project.id);
     expect(again).toMatchObject({
       managed_oauth: false,

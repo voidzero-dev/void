@@ -178,6 +178,8 @@ export const GET = defineHandler((c) => c.json({ unread: 3 }));
 
 Without `callers`, or in a route file without `allowApps`, the app accepts no calls from other apps. A call is checked against the route file the app's own router matches for its path and method, before any middleware or handler runs, so `allowApps` in a dynamic route such as `routes/api/items/[id].ts` doesn't open a static route beside it, such as `routes/api/items/archived.ts`. `allowApps` must be an array of string literals declared with `export const` in the route file; Void reads it at build time. It applies to route files under `routes/`, not to pages.
 
+In a `.ws.ts` file, `allowApps` lets the listed apps open the WebSocket and [turns every other request away](../guide/calling-another-app.md#websockets), signed-in people included.
+
 To revoke a project, remove it from `callers` and deploy. Route files that still name it don't need to change: the build ignores a name that isn't in `callers` and warns about each file that lists it. Annotating `allowApps` with `AllowApps` makes such a name a type error too, since `void prepare` and the dev server generate `CallerName` from the keys of `callers`. A value left unset, such as `process.env.DASHBOARD_PROJECT` when the variable isn't set, grants nothing, and the build treats that name as removed. Two names can't list the same project.
 
 See [Calling Another App](../guide/calling-another-app.md) for what a route receives on a call, and `appCallUsers` for local accounts.
@@ -380,17 +382,19 @@ Enable and configure Cloudflare Sandboxes. Importing from `void/sandbox` enables
 }
 ```
 
-| Field               | Type     | Default                     |
-| ------------------- | -------- | --------------------------- |
-| `binding`           | `string` | `SANDBOX`                   |
-| `className`         | `string` | `SandboxV1`                 |
-| `containerName`     | `string` | `void-sandbox-v1`           |
-| `image`             | `string` | Packaged Node.js Dockerfile |
-| `imageBuildContext` | `string` | Directory of `image`        |
-| `platformImage`     | `string` | `cloudflare/debian-trixie`  |
-| `instanceType`      | `string` | `lite`                      |
+| Field               | Type                 | Default                     |
+| ------------------- | -------------------- | --------------------------- |
+| `binding`           | `string`             | `SANDBOX`                   |
+| `className`         | `string`             | `SandboxV1`                 |
+| `containerName`     | `string`             | `void-sandbox-v1`           |
+| `image`             | `string`             | Packaged Node.js Dockerfile |
+| `imageBuildContext` | `string`             | Directory of `image`        |
+| `platformImage`     | `string`             | `cloudflare/debian-trixie`  |
+| `instanceType`      | `string` or `object` | `lite`                      |
 
-Supported sizes are `lite`, `basic`, and `standard-1` through `standard-4`. Native deploys build Dockerfiles with Docker; registry images must be digest-pinned references from the Cloudflare managed registry. Custom images must include the matching Sandbox SDK helper. For a local Dockerfile, supply `platformImage` when deploying to a managed platform. See [Sandboxes](../guide/sandboxes.md) for image setup and runtime examples.
+`instanceType` is the size of a Sandbox whose code doesn't [pick one](../guide/sandboxes.md#sizes): `lite`, `basic`, `standard-1` through `standard-4`, or your own numbers, such as `{ "vcpu": 1, "memoryMib": 8192, "diskMb": 10000 }`. The smallest is 0.0625 vCPU, 256 MiB and 2,000 MB. On a managed platform, the plan can limit it.
+
+Native deploys build Dockerfiles with Docker; registry images must be digest-pinned references from the Cloudflare managed registry. Custom images must include the matching Sandbox SDK helper. For a local Dockerfile, supply `platformImage` when deploying to a managed platform. See [Sandboxes](../guide/sandboxes.md) for image setup and runtime examples.
 
 Sandbox requires [Workers Paid](https://dash.cloudflare.com/?to=/:account/workers/plans) and Containers access. Managed runtime tokens need Account / Containers: Edit and Account / Cloudchamber: Edit. See [Sandbox deployment](../guide/sandboxes.md#deployment).
 
@@ -540,6 +544,18 @@ routing: {
   alwaysUseHttps: true,
 }
 ```
+
+#### `routing.subdomains`
+
+Also answer every `<name>.<project>.<domain>`, one level below the project's own address, with the same routes, middleware and files. Omitted or `false` means off.
+
+```ts
+routing: {
+  subdomains: true,
+}
+```
+
+The names get the project's own protection: open on a public project, a Cloudflare Access sign-in on a protected one. The setting needs a Void platform with a domain and a certificate for these names. `void deploy` checks before it builds. Other targets and direct Cloudflare deployments refuse the setting. See [Subdomains](../guide/edge/subdomains.md), above all [before you show pages nobody reviewed](../guide/edge/subdomains.md#unreviewed-pages).
 
 #### `routing.trailingSlash`
 

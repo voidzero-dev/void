@@ -339,7 +339,7 @@ describe('POST /projects/:id/domains', () => {
     expect(raced.status).toBe(409);
     expect(await raced.json()).toEqual({
       error: 'domain_limit_reached',
-      message: 'Projects with Managed OAuth support at most 98 custom domains.',
+      message: 'Protected projects with Managed OAuth support at most 98 custom domains.',
     });
     const refused = await create('oauth-limit-late.example.com');
     expect(refused.status).toBe(409);

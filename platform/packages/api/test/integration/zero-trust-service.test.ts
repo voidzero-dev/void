@@ -9,6 +9,7 @@ import {
   it,
   vi,
 } from 'vite-plus/test';
+import { beginDeploymentCutover } from '../../src/db.ts';
 import type { ApiEnv } from '../../src/env.ts';
 import { FAST_MAINTENANCE_KEY } from '../../src/fast-maintenance.ts';
 import { FAST_CRON, scheduled } from '../../src/index.ts';
@@ -29,6 +30,7 @@ import {
 import {
   cleanupProjectZeroTrust,
   initializeNewProjectZeroTrust,
+  reconcileProjectZeroTrust,
   reconcileProjectZeroTrustDomains,
   setProjectZeroTrustManagedOAuth,
   setProjectZeroTrustProtection,
@@ -38,6 +40,7 @@ import { getProjectZeroTrustState } from '../../src/zero-trust/state.ts';
 import { zeroTrustStatus } from '../../src/zero-trust/status.ts';
 import {
   clearTables,
+  createTestDeployment,
   createTestProject,
   createTestUser,
   setupEnv,
@@ -499,6 +502,91 @@ describe('project Zero Trust reconciliation', () => {
     ]);
   });
 
+  it('blocks routing until a deleted Managed OAuth application is replaced', async () => {
+    const owner = await createTestUser(env.db, 'zero-trust-oauth-replaced-owner');
+    const cloudflare = accessApi();
+    const hostname = 'zero-trust-oauth-replaced.apps.example.com';
+    let dropResponse = false;
+    vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
+      const response = await cloudflare.fetcher(input, init);
+      if (dropResponse && init?.method === 'POST' && String(init.body).includes(hostname)) {
+        dropResponse = false;
+        throw new Error('connection reset');
+      }
+      return response;
+    });
+    const bindings = platformBindings();
+    await configurePlatformZeroTrust(bindings, env.db, PROTECTED_CONFIGURATION);
+    const project = await createTestProject(env.db, owner.id, 'zero-trust-oauth-replaced');
+    await initializeNewProjectZeroTrust(bindings, env.db, project.id);
+    const enabled = await setProjectZeroTrustManagedOAuth(bindings, env.db, project.id, true);
+    cloudflare.applications.delete(enabled.protected_application_id!);
+
+    dropResponse = true;
+    await expect(reconcileProjectZeroTrust(bindings, env.db, project.id)).rejects.toThrow();
+    await expect(resolveProjectZeroTrustRouting(env.db, project.id)).rejects.toThrow(
+      'still reconciling',
+    );
+
+    const repaired = await reconcileProjectZeroTrust(bindings, env.db, project.id);
+    const [replacement] = [...cloudflare.applications.values()].filter(
+      (app) => app.domain === hostname,
+    );
+    expect(repaired).toMatchObject({
+      status: 'ready',
+      protected_application_platform_pending: false,
+      protected_application_audience: replacement.aud,
+    });
+    await expect(resolveProjectZeroTrustRouting(env.db, project.id)).resolves.toMatchObject({
+      audiences: expect.arrayContaining([{ hostname, audience: replacement.aud }]),
+    });
+  });
+
+  it('refuses Managed OAuth while protection is still being applied', async () => {
+    const owner = await createTestUser(env.db, 'zero-trust-oauth-unsettled-owner');
+    const cloudflare = accessApi();
+    let refusePut = false;
+    vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
+      if (refusePut && init?.method === 'PUT') {
+        return Response.json({ success: false, errors: [{ message: 'refused' }] }, { status: 500 });
+      }
+      return cloudflare.fetcher(input, init);
+    });
+    const bindings = platformBindings();
+    await configurePlatformZeroTrust(bindings, env.db, {
+      ...PROTECTED_CONFIGURATION,
+      managePublicCustomDomains: true,
+    });
+    const project = await createTestProject(env.db, owner.id, 'zero-trust-oauth-unsettled');
+    await initializeNewProjectZeroTrust(bindings, env.db, project.id);
+    await setProjectZeroTrustProtection(bindings, env.db, project.id, false);
+    await env.db.insert(domains).values({
+      id: 'domain-oauth-unsettled',
+      project_id: project.id,
+      hostname: 'unsettled.example.com',
+      cf_hostname_id: 'cf-domain-oauth-unsettled',
+      status: 'active',
+    });
+    await env.ROUTING.put(project.slug, JSON.stringify({ worker: 'test' }));
+    await env.ROUTING.put('domain:unsettled.example.com', JSON.stringify({ worker: 'test' }));
+    const bypass = await reconcileProjectZeroTrustDomains(bindings, env.db, project.id);
+    refusePut = true;
+    await expect(
+      setProjectZeroTrustProtection(bindings, env.db, project.id, true),
+    ).rejects.toThrow();
+    refusePut = false;
+
+    await expect(
+      setProjectZeroTrustManagedOAuth(bindings, env.db, project.id, true),
+    ).rejects.toThrow('let that finish');
+    const madePublic = await setProjectZeroTrustProtection(bindings, env.db, project.id, false);
+    expect(madePublic.row).toMatchObject({
+      status: 'ready',
+      managed_oauth: false,
+      protected_application_id: bypass?.protected_application_id,
+    });
+  });
+
   it('refuses Managed OAuth on a public project and on the platform health hostname', async () => {
     const owner = await createTestUser(env.db, 'zero-trust-oauth-refused-owner');
     vi.stubGlobal('fetch', accessApi().fetcher);
@@ -509,7 +597,7 @@ describe('project Zero Trust reconciliation', () => {
     await setProjectZeroTrustProtection(bindings, env.db, publicProject.id, false);
     await expect(
       setProjectZeroTrustManagedOAuth(bindings, env.db, publicProject.id, true),
-    ).rejects.toThrow('Protect the project before turning on Managed OAuth.');
+    ).rejects.toThrow('Protect the project, and let that finish, before turning on Managed OAuth.');
     expect(await getProjectZeroTrustState(env.db, publicProject.id)).toMatchObject({
       managed_oauth: false,
       status: 'ready',
@@ -760,6 +848,68 @@ describe('project Zero Trust reconciliation', () => {
       setProjectZeroTrustManagedOAuth(bindings, env.db, project.id, true),
     ).rejects.toThrow('at most 98 custom domains');
     expect(await getProjectZeroTrustState(env.db, project.id)).toEqual(before);
+  });
+
+  it('keeps working on applications from before SameSite=Lax until reconcile sets it', async () => {
+    const cloudflare = accessApi();
+    vi.stubGlobal('fetch', cloudflare.fetcher);
+    const bindings = platformBindings();
+    const owner = await createTestUser(env.db, 'older-cookie-owner');
+    const project = await createTestProject(env.db, owner.id, 'older-cookie-app');
+    await configurePlatformZeroTrust(bindings, env.db, PROTECTED_CONFIGURATION);
+    const [shared] = [...cloudflare.applications.values()];
+    expect(shared).toMatchObject({
+      domain: '*.apps.example.com',
+      same_site_cookie_attribute: 'lax',
+    });
+    delete shared.same_site_cookie_attribute;
+
+    // Changing protection, creating a project and deploying need no reconcile first.
+    for (const isProtected of [false, true]) {
+      await setProjectZeroTrustProtection(bindings, env.db, project.id, isProtected);
+      expect(await getProjectZeroTrustState(env.db, project.id)).toMatchObject({
+        effective_protected: isProtected,
+        status: 'ready',
+      });
+    }
+    const newProject = await createTestProject(env.db, owner.id, 'newer-cookie-app');
+    await initializeNewProjectZeroTrust(bindings, env.db, newProject.id);
+    for (const { id } of [project, newProject]) {
+      const deployment = await createTestDeployment(env.db, id, 'pending');
+      expect(await beginDeploymentCutover(env.db, deployment.id)).toBe(true);
+      expect(await resolveProjectZeroTrustRouting(env.db, id)).toMatchObject({
+        audiences: expect.arrayContaining([
+          { hostname: '*.apps.example.com', audience: shared.aud },
+        ]),
+      });
+    }
+    expect(cloudflare.applications.get(String(shared.id))).not.toHaveProperty(
+      'same_site_cookie_attribute',
+    );
+    await expect(zeroTrustStatus(bindings, env.db, { check: true })).resolves.toMatchObject({
+      enabled: true,
+      status: 'ready',
+      live: { present: true, drifted: true },
+    });
+  });
+
+  it('sets SameSite=Lax on older applications when reconciled', async () => {
+    const cloudflare = accessApi();
+    vi.stubGlobal('fetch', cloudflare.fetcher);
+    const bindings = platformBindings();
+    await configurePlatformZeroTrust(bindings, env.db, PROTECTED_CONFIGURATION);
+    const [shared] = [...cloudflare.applications.values()];
+    delete shared.same_site_cookie_attribute;
+
+    for (let run = 0; run < 2; run++) {
+      await reconcilePlatformZeroTrust(bindings, env.db);
+      expect([...cloudflare.applications.values()]).toEqual([
+        { ...shared, same_site_cookie_attribute: 'lax' },
+      ]);
+    }
+    await expect(zeroTrustStatus(bindings, env.db, { check: true })).resolves.toMatchObject({
+      live: { present: true, drifted: false },
+    });
   });
 
   it('reports wildcard drift when the platform application domain changes', async () => {

@@ -355,6 +355,21 @@ it.each([true, false, undefined])(
   },
 );
 
+it.each(['static', 'spa', 'void'])(
+  'preserves project subdomains in a prepared %s artifact',
+  async (appType) => {
+    const inference = appType === 'void' ? undefined : { appType, outputDir: 'dist/client' };
+    await writeConfig({ inference, routing: { subdomains: true } });
+    const { artifact } = await prepareDeployArtifact(root);
+    expect(artifact.manifest.type).toBe(appType);
+    expect(artifact.manifest.subdomains).toBe(true);
+    expect(validateManifestShape(artifact.manifest)).toBeNull();
+
+    await writeConfig({ inference, routing: { subdomains: false } });
+    expect((await prepareDeployArtifact(root)).artifact.manifest).not.toHaveProperty('subdomains');
+  },
+);
+
 async function writeConfig(config: Record<string, unknown>): Promise<void> {
   await writeFile(join(root, 'void.config.ts'), `export default ${JSON.stringify(config)};`);
 }

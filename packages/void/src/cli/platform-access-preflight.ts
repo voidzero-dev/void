@@ -1,6 +1,7 @@
 import { parsePlatformAccessProtection } from '@void/platform';
 import type { PlatformAccessProtection, PlatformInstallationManifest } from '@void/platform';
 import { cfAccessHeaders } from '../shared/cf-access.ts';
+import { log } from './output.ts';
 import {
   inspectPlatformAccess,
   PlatformAccessClient,
@@ -159,6 +160,12 @@ export async function verifyInstalledPlatformAccessProtection(input: {
         'platform: Restore the origin-scoped Access service credentials admitted by the active protection application.',
       );
     }
+  }
+  // Void creates it with `lax` now. Maintenance only reads Access, so say how to change an older one.
+  if (app.same_site_cookie_attribute !== 'lax') {
+    log.warn(
+      `The Access application ${application.name} for the platform API and dashboard doesn't use SameSite=Lax. In Cloudflare, open Zero Trust > Access controls > Applications, edit it, and set SameSite to Lax under Advanced settings > Cookie settings.`,
+    );
   }
   const existingWorkers = input.plan.actions
     .filter((action) => action.kind === 'worker' && action.action === 'update')

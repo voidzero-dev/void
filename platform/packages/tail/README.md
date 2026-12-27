@@ -14,6 +14,12 @@ Tail consumer for deployed user workers.
   Cloudflare delivers each copy in a separate invocation, so this Worker writes
   both and the API's log queries collapse identical rows.
 
+Durable Object hosts (`void-do-*`) carry the project and deployment in the script
+tags `void-project:user-{slug}` and `void-deployment:dpl_*`. Sandbox controllers
+(`void-sb-*`) carry only the project tag, so their rows have no deployment. A
+controller event is written only when it logged something or is an alarm that
+failed, because every Sandbox call and heartbeat is an event.
+
 Versioned deploys use script names like `user-my-app-dpl_abc123`. Legacy unversioned names like `user-my-app` are still accepted for older deployments.
 
 ## Analytics Engine Schema

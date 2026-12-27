@@ -1,3 +1,7 @@
+import { formatSandboxInstanceType } from '@void/deploy-core';
+import type { SandboxInstanceType } from '@void/deploy-core';
+import { formatAppCallEntryPoints } from '../router/app-call-entry-points.ts';
+import type { AppCallEntryPoint } from '../router/app-call-entry-points.ts';
 import type { DeployTiming } from './deploy-progress.ts';
 import {
   formatCountBold,
@@ -22,6 +26,8 @@ export function printDeploySuccess(published = true): void {
 }
 
 type DeploySummaryDetails = {
+  /** The names below the project's own hostname, when `routing.subdomains` is on. */
+  subdomains?: string;
   workerName?: string;
   workers?: number;
   assets?: number;
@@ -31,10 +37,14 @@ type DeploySummaryDetails = {
   d1MigrationsCurrent?: boolean;
   cronJobs?: number;
   queues?: number;
+  /** The size of a Sandbox whose code doesn't pick one, for an app that uses them. */
+  sandboxInstanceType?: SandboxInstanceType | undefined;
   prerenderedPages?: number;
   ssr?: boolean;
   revalidate?: number | Record<string, number>;
   framework?: string | true;
+  /** Every way in for other apps. */
+  calledBy?: ReadonlyArray<AppCallEntryPoint>;
   /** How long the deploy took, from `DeployProgress.timing()`. */
   timing?: DeployTiming;
 };
@@ -76,6 +86,9 @@ function counted(count: number, text: string): string {
  */
 export function formatDeploySummary(details: DeploySummaryDetails): string {
   const rows: Array<[label: string, value: string]> = [];
+  if (details.subdomains) {
+    rows.push(['Names', pc.bold(details.subdomains)]);
+  }
   if (details.typeLabel) {
     rows.push(['Type', details.typeLabel]);
   }
@@ -103,6 +116,10 @@ export function formatDeploySummary(details: DeploySummaryDetails): string {
     rows.push(['Assets', assets]);
   }
 
+  if (details.calledBy?.length) {
+    rows.push(['Called by', formatAppCallEntryPoints(details.calledBy, ['method', 'path'])]);
+  }
+
   const migrations: Array<string> = [];
   if (details.migrations) {
     migrations.push(counted(details.migrations, 'applied'));
@@ -118,6 +135,12 @@ export function formatDeploySummary(details: DeploySummaryDetails): string {
   }
   if (details.queues) {
     rows.push(['Queues', counted(details.queues, 'configured')]);
+  }
+  if (details.sandboxInstanceType) {
+    rows.push([
+      'Sandbox',
+      `${pc.bold(formatSandboxInstanceType(details.sandboxInstanceType))} unless the code picks a size`,
+    ]);
   }
   if (details.prerenderedPages) {
     rows.push(['Pages', counted(details.prerenderedPages, 'prerendered')]);
@@ -146,5 +169,8 @@ export function formatDeploySummary(details: DeploySummaryDetails): string {
   }
 
   const width = Math.max(...rows.map(([label]) => label.length));
-  return rows.map(([label, value]) => `${pc.dim(label.padEnd(width))}  ${value}`).join('\n');
+  const indent = `\n${' '.repeat(width + 2)}`;
+  return rows
+    .map(([label, value]) => `${pc.dim(label.padEnd(width))}  ${value.replaceAll('\n', indent)}`)
+    .join('\n');
 }

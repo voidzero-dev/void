@@ -14,6 +14,8 @@ import {
   getDomainByHostname,
   getDomainByHostnameOrCfHostnameId,
   deleteDomain,
+  getProject,
+  mayServeSubdomains,
 } from '../db.ts';
 import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
@@ -35,15 +37,11 @@ import { reconcileProjectZeroTrustDomains } from '../zero-trust/project.ts';
 import {
   getProjectZeroTrustState,
   markProjectCustomDomainsChanged,
-  MAX_MANAGED_OAUTH_CUSTOM_DOMAINS,
-  MAX_ZERO_TRUST_CUSTOM_DOMAINS_PER_PROJECT,
+  projectCustomDomainLimit,
 } from '../zero-trust/state.ts';
 import { projectDeleting, requireProjectRouteCapability } from './project-access.ts';
 
 const ORPHAN_ADOPTION_MIN_AGE_MS = 60_000;
-const DOMAIN_LIMIT_MESSAGE = `Protected projects support at most ${MAX_ZERO_TRUST_CUSTOM_DOMAINS_PER_PROJECT} custom domains.`;
-const MANAGED_OAUTH_DOMAIN_LIMIT_MESSAGE = `Projects with Managed OAuth support at most ${MAX_MANAGED_OAUTH_CUSTOM_DOMAINS} custom domains.`;
-
 // Whitelist of CF status codes the create-hostname route surfaces to the
 // caller. See the catch block on `createCustomHostname` for the full
 // rationale on why 401/403/404 are NOT in this set.
@@ -97,16 +95,22 @@ function customHostnameRejected(
   return apiError(context, status, 'custom_hostname_create_failed', error.message);
 }
 
-/** The limit message when a protected project has no room for another domain, or `null`. */
-async function protectedProjectDomainLimit(db: Db, projectId: string): Promise<string | null> {
+/** Why a protected project that has reached its custom domain limit can't add one, or null. */
+async function reachedProtectedDomainLimit(db: Db, projectId: string): Promise<string | null> {
   const zeroTrust = await getProjectZeroTrustState(db, projectId);
   if (!zeroTrust?.desired_protected) {
     return null;
   }
-  const [limit, message] = zeroTrust.managed_oauth
-    ? [MAX_MANAGED_OAUTH_CUSTOM_DOMAINS, MANAGED_OAUTH_DOMAIN_LIMIT_MESSAGE]
-    : [MAX_ZERO_TRUST_CUSTOM_DOMAINS_PER_PROJECT, DOMAIN_LIMIT_MESSAGE];
-  return (await getDomainsByProjectId(db, projectId)).length >= limit ? message : null;
+  const project = await getProject(db, projectId);
+  const subdomains = !!project && (await mayServeSubdomains(db, project));
+  const limit = projectCustomDomainLimit(subdomains, zeroTrust.managed_oauth);
+  if ((await getDomainsByProjectId(db, projectId)).length < limit) {
+    return null;
+  }
+  const features = [subdomains && 'routing.subdomains', zeroTrust.managed_oauth && 'Managed OAuth']
+    .filter(Boolean)
+    .join(' and ');
+  return `Protected projects${features ? ` with ${features}` : ''} support at most ${limit} custom domains.`;
 }
 
 const app = new Hono<ApiEnv>()
@@ -143,9 +147,9 @@ const app = new Hono<ApiEnv>()
     if (existing) {
       return hostnameInUse(context);
     }
-    const limitMessage = await protectedProjectDomainLimit(context.get('db'), projectId);
-    if (limitMessage) {
-      return domainLimitReached(context, limitMessage);
+    const domainLimitMessage = await reachedProtectedDomainLimit(context.get('db'), projectId);
+    if (domainLimitMessage) {
+      return domainLimitReached(context, domainLimitMessage);
     }
 
     // In a verified zone, ownership is proven before Cloudflare sees the hostname.
@@ -289,9 +293,9 @@ const app = new Hono<ApiEnv>()
         if (lockedExisting) {
           return hostnameInUse(context);
         }
-        const lockedLimitMessage = await protectedProjectDomainLimit(tx, projectId);
-        if (lockedLimitMessage) {
-          return domainLimitReached(context, lockedLimitMessage);
+        const domainLimitMessage = await reachedProtectedDomainLimit(tx, projectId);
+        if (domainLimitMessage) {
+          return domainLimitReached(context, domainLimitMessage);
         }
 
         // Under HTTP-DCV the certificate is validated at CF's edge once the

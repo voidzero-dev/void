@@ -35,6 +35,7 @@ import {
 } from './cloudflare-worker-upload.ts';
 import type { CloudflareContainerImages } from './cloudflare-worker-upload.ts';
 import { pushContainerImage } from './container-image.ts';
+import { checkVectorizeIndexes } from './vectorize-indexes.ts';
 
 type Json = Record<string, unknown>;
 
@@ -526,6 +527,8 @@ async function deployPreview(
       : { tail_consumers: wrangler.tail_consumers.map(({ service }) => ({ name: service })) }),
   };
   const { api, workerName } = scope;
+  // Refuses before the first write below.
+  const createIndexes = await checkVectorizeIndexes(api, scope.accountId, output.vectorizeIndexes);
   const previewsPath = `${scope.workerPath()}/previews`;
   const previewPath = `${previewsPath}${apiPath`/${operation.previewName}`}`;
   let preview: CloudflarePreviewReply | undefined;
@@ -593,6 +596,7 @@ async function deployPreview(
   const assets = wrangler.assets;
   const { placement } = wrangler;
   const unreadableAiSearch = await ensureAiSearchNamespaces(api, scope.accountId, worker.bindings);
+  await createIndexes();
   const jwt = await uploadBuildOutputAssets(api, scope.accountId, output, workerName);
   const metadata = {
     main_module: worker.mainModule,

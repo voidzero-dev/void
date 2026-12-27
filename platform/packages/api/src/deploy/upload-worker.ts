@@ -96,10 +96,10 @@ import { assertDeploymentCanProceed } from './guards.ts';
 import { isCfAssetPlainText } from './migrations.ts';
 import { rateLimitUploadBindings } from './rate-limits.ts';
 import {
-  DEFAULT_TAIL_SERVICE_NAME,
   CF_RETRY,
   DEFAULT_WORKER_MAIN_MODULE,
   projectObservability,
+  projectTailConsumers,
 } from './shared.ts';
 
 const UNEXPECTED_UPLOAD_RESPONSE = 'worker upload returned an unexpected Cloudflare response';
@@ -230,6 +230,10 @@ function uploadBinding(binding: WorkerBinding): CloudflareWorkerBinding {
       return { type: 'artifacts', name, namespace: field(binding.namespace) };
     case 'ai_search_namespace':
       return { type: 'ai_search_namespace', name, namespace: field(binding.namespace) };
+    case 'pipelines':
+      return { type: 'pipelines', name, stream: field(binding.stream) };
+    case 'vectorize':
+      return { type: 'vectorize', name, index_name: field(binding.index_name) };
     case 'plain_text':
       return { type: 'plain_text', name, text: field(binding.text) };
     case 'service':
@@ -376,6 +380,10 @@ export async function uploadDeploymentWorker(input: {
       proxyToken: proxyToken.token,
       emailSenderDomain: context.env.EMAIL_SENDER_DOMAIN,
       storageLocationHint: context.env.R2_LOCATION_HINT,
+      storageKey: {
+        accessKeyId: context.env.R2_ACCESS_KEY_ID,
+        secretAccessKey: context.env.R2_SECRET_ACCESS_KEY,
+      },
       deploymentId: deployment.id,
     },
   );
@@ -608,6 +616,7 @@ export async function uploadDeploymentWorker(input: {
       apiToken: context.env.CF_API_TOKEN,
       apiService: context.env.SANDBOX_CONTROL_SERVICE ?? 'void-api',
       counters: context.env.SANDBOX_CONCURRENCY_COUNTER,
+      tailConsumers: projectTailConsumers(context.env),
       db: context.get('db'),
       projectId,
       deploymentId: deployment.id,
@@ -683,7 +692,6 @@ export async function uploadDeploymentWorker(input: {
     logger.warn('worker_upload', 'missing_compatibility_date');
   }
   const assetConfig = manifest.assetConfig ?? { not_found_handling: 'none' };
-  const tailServiceName = context.env.TAIL_SERVICE_NAME ?? DEFAULT_TAIL_SERVICE_NAME;
   const script: CloudflareWorkerScript = {
     mainModule: manifest.workerMain ?? DEFAULT_WORKER_MAIN_MODULE,
     compatibilityDate: manifest.compatibilityDate ?? '2026-02-12',
@@ -691,7 +699,7 @@ export async function uploadDeploymentWorker(input: {
     bindings: allBindings,
     ...(completionJwt ? { assets: { jwt: completionJwt, config: assetConfig } } : {}),
     observability: projectObservability(context.env),
-    tailConsumers: [{ service: tailServiceName }],
+    tailConsumers: projectTailConsumers(context.env),
     ...(manifest.placement ? { placement: manifest.placement } : {}),
   };
   const metadata = cloudflareWorkerMetadata(script);

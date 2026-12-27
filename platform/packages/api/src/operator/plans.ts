@@ -1,6 +1,7 @@
 import {
   createDefaultPlanCatalog,
   parseBuildInstanceType,
+  parseSandboxMaxInstanceType,
   parsePlanLimitsPatch,
   parsePlanName,
   parsePlatformPlanCatalog,
@@ -188,6 +189,9 @@ function applyPatch(
     ...(body.buildInstanceType === undefined
       ? {}
       : { buildInstanceType: parseBuildInstanceType(body.buildInstanceType) }),
+    ...(body.sandboxMaxInstanceType === undefined
+      ? {}
+      : { sandboxMaxInstanceType: parseSandboxMaxInstanceType(body.sandboxMaxInstanceType) }),
   };
 }
 
@@ -229,7 +233,8 @@ function proposePlanCatalog(
     plans[plans.findIndex((entry) => entry.id === plan.id)] = plan;
     if (
       JSON.stringify(previous.limits) !== JSON.stringify(plan.limits) ||
-      previous.buildInstanceType !== plan.buildInstanceType
+      previous.buildInstanceType !== plan.buildInstanceType ||
+      previous.sandboxMaxInstanceType !== plan.sandboxMaxInstanceType
     ) {
       affectedPlanIds = [plan.id];
       loweredLimits = loweredLimitKeys(previous, plan);
@@ -284,13 +289,14 @@ function proposePlanCatalog(
         body.name === undefined &&
         body.limits === undefined &&
         body.buildInstanceType === undefined &&
+        body.sandboxMaxInstanceType === undefined &&
         body.allowShortSlugs === undefined &&
         body.aiLogging === undefined &&
         body.securityCap === undefined
       ) {
         throw new OperatorError(
           400,
-          'Set a name, limits, buildInstanceType, allowShortSlugs, aiLogging, or securityCap.',
+          'Set a name, limits, buildInstanceType, sandboxMaxInstanceType, allowShortSlugs, aiLogging, or securityCap.',
           'invalid_argument',
         );
       }
@@ -308,6 +314,7 @@ function proposePlanCatalog(
         ...existing,
         limits: { ...original.limits },
         buildInstanceType: original.buildInstanceType,
+        sandboxMaxInstanceType: original.sandboxMaxInstanceType,
         allowShortSlugs: original.allowShortSlugs,
         ...(original.builtin ? { builtin: original.builtin } : {}),
       });

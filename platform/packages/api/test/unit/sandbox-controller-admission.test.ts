@@ -41,7 +41,7 @@ export class Native extends SandboxController {
   constructor(ctx, env) {
     super(ctx, { ...env, __VOID_SANDBOX_CONTROL: {
       reserve: async () => ({ ok: true }),
-      started: async (_instance, _generation, reused) => {
+      started: async ({ reused }) => {
         this.starts.push(reused ?? null);
         return { ok: true };
       },

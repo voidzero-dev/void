@@ -99,6 +99,15 @@ export type ProjectArgs =
       expiresInDays?: number;
       json: boolean;
     }
+  | { subcommand: 'durable-objects'; action: 'list'; projectSlug: string; json: boolean }
+  | {
+      subcommand: 'durable-objects';
+      action: 'delete';
+      className: string;
+      yes: boolean;
+      projectSlug: string;
+      json: boolean;
+    }
   | {
       subcommand: 'logs';
       filter: string;
@@ -305,6 +314,19 @@ export function toProjectArgs(input: CliInput): ProjectArgs {
       return toZeroTrustArgs(action as ProjectZeroTrustArgs['action'], input, base);
     case 'security':
       return toSecurityArgs(input);
+    case 'durable-objects':
+      if (values.project !== undefined && !base.projectSlug.trim()) {
+        throw new Error('project: --project requires a value.');
+      }
+      return action === 'delete'
+        ? {
+            subcommand,
+            action,
+            className: input.args.class as string,
+            yes: values.yes === true,
+            ...base,
+          }
+        : { subcommand, action: 'list', ...base };
     case 'logs':
       return {
         subcommand,

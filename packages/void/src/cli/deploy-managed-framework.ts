@@ -54,6 +54,8 @@ export async function runFrameworkDeploy(
   cliLog?: CliLogger,
   skipMigrations?: boolean,
   assertCloudflareBindingsProvided?: (manifest: DeployManifest) => void,
+  /** `*.<project>.<domain>`, when `routing.subdomains` is on. */
+  subdomains?: string,
 ): Promise<void> {
   log.info(`${detected.name} framework deploy`);
   cliLog?.info('deploy_mode', { mode: 'framework', framework: detected.name });
@@ -234,6 +236,7 @@ export async function runFrameworkDeploy(
   const manifest = buildFrameworkManifest({
     frameworkName: detected.name,
     alwaysUseHttps: voidConfig.routing?.alwaysUseHttps,
+    subdomains: Boolean(subdomains),
     storage: voidConfig.storage,
     cloudflareSettings: resolveManagedCloudflareSettings(voidConfig, bindings),
     database: typeof voidConfig.database === 'object' ? voidConfig.database : undefined,
@@ -291,6 +294,7 @@ export async function runFrameworkDeploy(
 
   printDeploySummary(
     {
+      subdomains,
       workers: result.workers,
       assets: result.assets,
       unchangedAssets: skipped,

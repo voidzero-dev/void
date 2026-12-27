@@ -38,6 +38,7 @@ import { computeAssetHash, R2_DELETE_BATCH } from '../../src/assets.ts';
 import { getDeployment } from '../../src/db.ts';
 import app from '../../src/index.ts';
 import { PER_ASSET_UPLOAD_LIMIT } from '../../src/middleware/cli-version.ts';
+import { reconcileProjectCleanupJobs } from '../../src/provisioning/cleanup.ts';
 import { durableObjectWorkerName } from '../../src/provisioning/durable-objects.ts';
 import type { DeployManifest } from '../../src/types.ts';
 import {
@@ -275,6 +276,21 @@ function deployClient(project: Readonly<{ id: string }>, jwt: string) {
       }
       return done.deployment;
     },
+    /** Review the deletion of a Durable Object class, then confirm it. */
+    async deleteClass(className: string): Promise<Response> {
+      const send = (path: string, method: string) =>
+        app.fetch(
+          new Request(
+            `http://localhost/projects/${project.id}/durable-objects/${className}${path}`,
+            { method, headers: { Authorization: `Bearer ${jwt}` } },
+          ),
+          env,
+        );
+      const { confirmation } = await (
+        await send('/deletion', 'GET')
+      ).json<{ confirmation: string }>();
+      return send(`?confirmation=${confirmation}`, 'DELETE');
+    },
     async rollback(deploymentId: string): Promise<void> {
       const response = await post('/rollback', { deploymentId });
       expect(response.status, await response.clone().text()).toBe(200);
@@ -504,6 +520,151 @@ describe('asset segment collection', () => {
       expect(hasObject(`assets/${project.id}/${asset.hash}`)).toBe(true);
     }
   }, 60_000);
+
+  it.each(['a later deploy', 'deleting a class it uses'] as const)(
+    'removes the asset index and stored bundle of a deployment retired by %s',
+    async (retiredBy) => {
+      const cf = mockCfApi(cloudflareAssets());
+      const user = await createTestUser(env.db, 'retire-owner');
+      const project = await createTestProject(env.db, user.id, 'retire-app');
+      const client = deployClient(project, user.jwt);
+      const own = makeAssets(3, 'old');
+      const shared = makeAssets(2, 'new');
+      const segment = await client.uploadSegment(own);
+      const sharedSegment = await client.uploadSegment(shared);
+      const retired = await client.deploy([...own, ...shared], 'void', {
+        websocket: {
+          routes: [{ className: 'LobbyWs', bindingName: 'LobbyWs' }],
+          classes: ['LobbyWs'],
+        },
+      });
+      const live = await client.deploy(shared);
+      const left = async (id: string) => ({
+        script: cf.state.hostScripts.has(`user-${project.slug}-${id}`),
+        index: hasObject(deploymentAssetIndexKey(project.id, id)),
+        header: (await env.ROUTING.get(`manifest:${id}`)) !== null,
+        bundle:
+          (await env.STATIC_ASSETS_R2.list({ prefix: `worker-bundles/${project.id}/${id}/` }))
+            .objects.length > 0,
+      });
+      const everything = { script: true, index: true, header: true, bundle: true };
+      expect(await left(retired)).toEqual(everything);
+      expect(await getDeployment(env.db, retired)).toMatchObject({
+        retained: true,
+        bundle_stored: true,
+        asset_index: expect.any(String),
+      });
+
+      if (retiredBy === 'a later deploy') {
+        // The free plan keeps one deployment besides the active one.
+        await client.deploy(shared);
+      } else {
+        const response = await client.deleteClass('LobbyWs');
+        expect(await response.json()).toMatchObject({ retiredDeployments: [retired] });
+        // Dispatch may still route to it, so all of it stays until the scheduled cleanup.
+        expect(await left(retired)).toEqual(everything);
+        await env.db.execute(sql`UPDATE project_cleanup_jobs SET next_attempt_at = now()`);
+        await reconcileProjectCleanupJobs(
+          env.db,
+          env as unknown as Parameters<typeof reconcileProjectCleanupJobs>[1],
+        );
+        expect(hasObject(segment)).toBe(true);
+        await client.deploy(shared);
+      }
+
+      expect(await left(retired)).toEqual({
+        script: false,
+        index: false,
+        header: false,
+        bundle: false,
+      });
+      expect(await getDeployment(env.db, retired)).toMatchObject({
+        retained: false,
+        bundle_stored: false,
+        asset_index: null,
+      });
+      // The deploy that follows collects what only the retired deployment served.
+      expect(hasObject(segment)).toBe(false);
+      expect(hasObject(sharedSegment)).toBe(true);
+      expect((await getDeployment(env.db, live))?.asset_index).toEqual(expect.any(String));
+    },
+  );
+
+  it.each(['Worker script', 'asset index', 'stored bundle'] as const)(
+    'finishes retiring a deployment on a retry when deleting its %s fails',
+    async (part) => {
+      const cf = mockCfApi(cloudflareAssets());
+      const user = await createTestUser(env.db, 'halfway-owner');
+      const project = await createTestProject(env.db, user.id, 'halfway-app');
+      const client = deployClient(project, user.jwt);
+      const assets = makeAssets(2, 'old');
+      await client.uploadSegment(assets);
+      const retired = await client.deploy(assets, 'void', {
+        websocket: {
+          routes: [{ className: 'LobbyWs', bindingName: 'LobbyWs' }],
+          classes: ['LobbyWs'],
+        },
+      });
+      await client.deploy(assets);
+      const script = `user-${project.slug}-${retired}`;
+      const bundle = `worker-bundles/${project.id}/${retired}/`;
+      const index = deploymentAssetIndexKey(project.id, retired);
+      const response = await client.deleteClass('LobbyWs');
+      expect(response.status).toBe(200);
+      const runCleanup = async () => {
+        await env.db.execute(sql`UPDATE project_cleanup_jobs SET next_attempt_at = now()`);
+        await reconcileProjectCleanupJobs(
+          env.db,
+          env as unknown as Parameters<typeof reconcileProjectCleanupJobs>[1],
+        );
+        const jobs = await env.db.execute(sql`SELECT target FROM project_cleanup_jobs`);
+        return jobs.rows.length;
+      };
+
+      let failures = 0;
+      const provider = globalThis.fetch;
+      if (part === 'Worker script') {
+        vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+          if (init?.method === 'DELETE' && String(input).endsWith(`/scripts/${script}`)) {
+            failures++;
+            return cfError('Internal error', 500);
+          }
+          return provider(input, init);
+        });
+      }
+      const remove = env.STATIC_ASSETS_R2.delete.bind(env.STATIC_ASSETS_R2);
+      const deleting = vi.spyOn(env.STATIC_ASSETS_R2, 'delete').mockImplementation(async (keys) => {
+        const first = Array.isArray(keys) ? keys[0] : keys;
+        if (
+          (part === 'asset index' && first === index) ||
+          (part === 'stored bundle' && first?.startsWith(bundle))
+        ) {
+          failures++;
+          throw new Error('R2 delete failed');
+        }
+        await remove(keys);
+      });
+      expect(await runCleanup()).toBe(1);
+      expect(failures).toBeGreaterThan(0);
+      // The other steps ran.
+      const left = async () => ({
+        'Worker script': cf.state.hostScripts.has(script),
+        'asset index': hasObject(index),
+        'stored bundle': (await env.STATIC_ASSETS_R2.list({ prefix: bundle })).objects.length > 0,
+      });
+      const gone = { 'Worker script': false, 'asset index': false, 'stored bundle': false };
+      expect(await left()).toEqual({ ...gone, [part]: true });
+
+      deleting.mockRestore();
+      vi.stubGlobal('fetch', provider);
+      expect(await runCleanup()).toBe(0);
+      expect(await left()).toEqual(gone);
+      expect(await getDeployment(env.db, retired)).toMatchObject({
+        bundle_stored: false,
+        asset_index: null,
+      });
+    },
+  );
 
   it.each([
     ['an older CLI', 'objects'],

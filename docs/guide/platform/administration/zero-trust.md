@@ -74,6 +74,8 @@ Installation administrators can do the same from the project page in the adminis
 
 Deploys and rollbacks wait until a project's protection change is finished. If one is refused, run `void project zero-trust status` to see why; the owner or a project administrator can run `void project zero-trust reconcile` before you try again. A protected project can have up to 100 custom domains.
 
+A project with [`routing.subdomains`](../../edge/subdomains.md) also answers names one level below its own, with the same protection. When you protect it, they ask for a sign-in before its own address does. When you make it public, they close for a moment and then open. In a protected project they use one of the 100 places, so it can have up to 99 custom domains.
+
 ### Managed OAuth {#managed-oauth}
 
 A browser can follow the Access login redirect, but an MCP client or CLI cannot. To let those clients sign in, the owner or a project administrator turns on Cloudflare Access [Managed OAuth](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/managed-oauth/):
@@ -85,7 +87,7 @@ void project zero-trust disable-oauth
 
 Only a protected project can turn it on. Making the project public turns it off once the change is approved, and protecting it again leaves it off. Both changes are recorded in the project's audit log.
 
-- The project gets its own Access application, with the platform's identity providers and policies, covering its `<slug>.<your domain>`, `workers.dev` testing URL and managed custom domains. It can have up to 98 custom domains, and the `void-platform-health` project cannot use it.
+- The project gets its own Access application, with the platform's identity providers and policies, covering its `<slug>.<your domain>`, `workers.dev` testing URL and managed custom domains. It can have up to 98 custom domains, or 97 with `routing.subdomains`, and the `void-platform-health` project cannot use it.
 - Clients on localhost or loopback redirect URIs can register. Their tokens last 15 minutes and refresh for 14 days.
 - A client without a token gets a 401 that starts the OAuth flow, instead of a sign-in page. Cloudflare Access answers `/.well-known/oauth-authorization-server` on these hostnames, so don't turn it on for an app that serves its own OAuth metadata.
 - The app receives the same identity headers, but `Void-Access-Audience` changes to the project application's AUD. Apps that use the [`cloudflareAccess()` plugin](/guide/auth#cloudflare-access) must set `audience` to it instead of the shared and custom domain AUDs.
@@ -135,11 +137,12 @@ A protected project asks visitors to sign in with one of the identity providers 
 
 Protection follows the project to every hostname it answers on:
 
-| Hostname                                  | Protected project | Public project |
-| ----------------------------------------- | ----------------- | -------------- |
-| `<slug>.<your domain>`                    | Sign-in required  | Open to anyone |
-| The project's `workers.dev` testing URL   | Sign-in required  | Open to anyone |
-| Custom domains, such as `app.example.com` | Sign-in required  | Open to anyone |
+| Hostname                                                                             | Protected project | Public project |
+| ------------------------------------------------------------------------------------ | ----------------- | -------------- |
+| `<slug>.<your domain>`                                                               | Sign-in required  | Open to anyone |
+| The project's `workers.dev` testing URL                                              | Sign-in required  | Open to anyone |
+| Custom domains, such as `app.example.com`                                            | Sign-in required  | Open to anyone |
+| `<name>.<slug>.<your domain>`, with [`routing.subdomains`](../../edge/subdomains.md) | Sign-in required  | Open to anyone |
 
 On a public project, the app's own sign-in applies. On a protected one, apps that use Void auth with no `auth.ts` or `auth.providers` sign in the visitor Access verified. Apps with auth of their own keep it either way.
 
@@ -171,6 +174,8 @@ If a project must accept such requests:
 #### Calls From Other Void Apps
 
 When the caller is another Void app on the same platform, such as a dashboard that reads another project’s data or a cron that posts a change signal, keep both projects protected and use [`callApp()`](../../calling-another-app.md) instead. The call goes from Worker to Worker without passing Access, the called project lists who may call it, and a call made while a person uses the caller carries that person’s verified identity.
+
+To let machines or webhooks in while the project stays protected, put a small public app in front. It checks each request itself and passes it on with `callApp()`, or hands over a [WebSocket](../../calling-another-app.md#websockets).
 
 ### What Your App Receives
 
@@ -215,13 +220,13 @@ An app that verifies `Cf-Access-Jwt-Assertion` itself receives the placeholder, 
 
 Void creates and owns these self-hosted applications in your Zero Trust organization:
 
-| Application                 | Covers                                                                    | Policy                                                                   | Exists                                                                             |
-| --------------------------- | ------------------------------------------------------------------------- | ------------------------------------------------------------------------ | ---------------------------------------------------------------------------------- |
-| Shared project application  | `*.<your domain>` and this installation's `workers.dev` testing URLs      | Your selected policies and identity providers                            | Once for protected-app configurations                                              |
-| Public app management check | A reserved, unused dispatch check path                                    | Deny Everyone; verifies management permissions without opening hostnames | Once, instead of the shared wildcard in public-only mode                           |
-| Public exception            | One public project's `<slug>.<your domain>` and `workers.dev` testing URL | A Bypass policy for Everyone, named `Void project is public`             | One for each public project                                                        |
-| Custom domain application   | All managed custom domains of one project                                 | Company policies for protected projects; Bypass for public ones          | One for each project with managed custom domains                                   |
-| Managed OAuth application   | One protected project's hostnames, including its custom domains           | Your selected policies and identity providers, with Managed OAuth        | One for each project with Managed OAuth, in place of its custom domain application |
+| Application                 | Covers                                                                                                                                                                                 | Policy                                                                   | Exists                                                                                                 |
+| --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------ |
+| Shared project application  | `*.<your domain>` and this installation's `workers.dev` testing URLs                                                                                                                   | Your selected policies and identity providers                            | Once for protected-app configurations                                                                  |
+| Public app management check | A reserved, unused dispatch check path                                                                                                                                                 | Deny Everyone; verifies management permissions without opening hostnames | Once, instead of the shared wildcard in public-only mode                                               |
+| Public exception            | One public project's `<slug>.<your domain>` and `workers.dev` testing URL, and `*.<slug>.<your domain>` while its live deployment has [`routing.subdomains`](../../edge/subdomains.md) | A Bypass policy for Everyone, named `Void project is public`             | One for each public project                                                                            |
+| Custom domain application   | All managed custom domains of one project, and `*.<slug>.<your domain>` for a protected project whose live deployment has [`routing.subdomains`](../../edge/subdomains.md)             | Company policies for protected projects; Bypass for public ones          | One for each project with managed custom domains, and each protected project with `routing.subdomains` |
+| Managed OAuth application   | One protected project's hostnames, including its custom domains                                                                                                                        | Your selected policies and identity providers, with Managed OAuth        | One for each project with Managed OAuth, in place of its custom domain application                     |
 
 Installations configured through the installer also manage public custom-domain
 rules. Their custom-domain application changes policy when a project switches
@@ -246,6 +251,7 @@ The number of applications Void needs is:
 
 ```text
 1 + public projects + projects with managed custom domains or Managed OAuth
+  + other protected projects with routing.subdomains
 ```
 
 The first application is the shared company policy or the public-app management check. For example, 40 projects with 10 public projects and 5 projects with managed custom domains need 1 + 10 + 5 = 16 applications. Void can inspect up to 20,000 Access applications in the account.
@@ -288,6 +294,25 @@ void platform zero-trust status --check
 
 This checks the shared application, including its `/health` override. For a public exception or custom-domain application, use the project's reconcile command.
 
+#### The Access Cookie Uses SameSite=Lax {#same-site}
+
+Void sets `SameSite` to `Lax` on every application that asks visitors to sign in: the shared one, those for custom domains of protected projects, and the one for the platform's API and dashboard. Any other value on the shared application counts as drift, including `Strict`, which Cloudflare warns can cause redirect loops.
+
+Links to a protected app, requests between apps on the same domain and frames on it keep working. These don't:
+
+- A protected app shown in a frame on another site.
+- Requests from another site, such as a browser `fetch` with credentials, that rely on the visitor's sign-in.
+
+Move the page that needs them to the same domain. From another Void app's server code, use [`callApp()`](../../calling-another-app.md).
+
+On a protected platform installed before this setting, `void platform zero-trust status --check` reports `drifted: true` after the upgrade until you run:
+
+```sh
+void platform zero-trust reconcile
+```
+
+Reconcile covers the applications for projects. If the platform's API and dashboard are behind Access too, the upgrade names their application and where to change the setting in Cloudflare.
+
 #### Repair Commands
 
 | Command                                                   | Scope                                 | Who can run it                           |
@@ -306,7 +331,7 @@ Protection changes can temporarily return a 403. If a step fails, a protected pr
 
 Protecting or making a project public usually finishes before the command returns. If it is still running or reports an error, inspect `void project zero-trust status`, fix the reported cause, and run `void project zero-trust reconcile`.
 
-Platform-wide changes run in steps. During initial setup, custom domains stay public until Void reaches their project. During disable, hostnames can become public at different times. Follow progress with `void platform zero-trust status`.
+Platform-wide changes run in steps. During initial setup, custom domains and the names of `routing.subdomains` stay public until Void reaches their project. During disable, hostnames can become public at different times. Follow progress with `void platform zero-trust status`.
 
 A new custom domain becomes reachable only after its project’s protection is ready.
 

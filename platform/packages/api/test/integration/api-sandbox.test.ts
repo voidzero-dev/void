@@ -1,3 +1,4 @@
+import { createDefaultPlanCatalog } from '@void/platform/plans';
 import { eq, and, sql } from 'drizzle-orm';
 import {
   afterAll,
@@ -9,9 +10,11 @@ import {
   it,
   vi,
 } from 'vite-plus/test';
+import tailWorker from '../../../tail/src/index.ts';
 import { settleExpiredDeployment } from '../../src/deployment-recovery.ts';
 import type { ApiEnv } from '../../src/env.ts';
 import app from '../../src/index.ts';
+import { writePlanCatalog } from '../../src/plans.ts';
 import {
   retrySandboxControllerCleanup,
   sandboxControllerWorkerName,
@@ -63,7 +66,7 @@ const SANDBOX_IMAGE_V1 =
 function buildSandboxManifest(overrides?: {
   image?: string;
   containerName?: string;
-  instanceType?: string;
+  instanceType?: unknown;
 }): Record<string, unknown> {
   return {
     version: 3,
@@ -94,6 +97,7 @@ async function deploy(
   jwt: string,
   manifest?: Record<string, unknown>,
   workers?: Record<string, string>,
+  idempotencyKey?: string,
 ): Promise<Response> {
   const baseManifest = manifest ?? buildSandboxManifest();
   const workerSources = workers ?? {
@@ -110,6 +114,7 @@ async function deploy(
       headers: {
         Authorization: `Bearer ${jwt}`,
         'Content-Type': 'application/json',
+        ...(idempotencyKey && { 'x-void-deploy-idempotency-key': idempotencyKey }),
       },
       body: JSON.stringify({
         manifest: { assetManifestVersion: 2, ...baseManifest },
@@ -123,7 +128,7 @@ async function deploy(
         workerFiles,
       }),
     }),
-    env,
+    idempotencyKey ? { ...env, DEPLOYMENTS_QUEUE: { send: async () => {} } } : env,
   );
 }
 
@@ -1080,6 +1085,160 @@ describe('per-deploy sandbox integration', () => {
     expect(getDoneEvent(await readAllEvents(res))).toBeDefined();
   });
 
+  it('uploads a size in numbers to the controller, whatever order they are in', async () => {
+    const user = await createTestUser(env.db, 'sb-own-size', 'github', undefined, 'pro');
+    const project = await createTestProject(env.db, user.id, 'sb-own-size');
+    const cf = mockCfApi();
+    const uploads = () =>
+      cf.mock.calls.filter(
+        ([url, init]) =>
+          init?.method === 'PUT' &&
+          /\/workers\/scripts\/[^/]+$/.test(String(url)) &&
+          init.body instanceof FormData,
+      );
+    for (const instanceType of [
+      { vcpu: 1, memoryMib: 8192, diskMb: 10_000 },
+      { diskMb: 10_000, memoryMib: 8192, vcpu: 1 },
+    ]) {
+      const res = await deploy(project.id, user.jwt, buildSandboxManifest({ instanceType }));
+      expect(res.status).toBe(200);
+      expect(getDoneEvent(await readAllEvents(res))).toBeDefined();
+    }
+    const metadata = await Promise.all(
+      uploads().map(async ([, init]) => {
+        const part = (init!.body as FormData).get('metadata');
+        return JSON.parse(await (part as Blob).text()) as {
+          bindings: Array<{ name: string; text?: string }>;
+        };
+      }),
+    );
+    const sizes = new Set(
+      metadata.flatMap(({ bindings }) =>
+        bindings.filter(({ name }) => name === '__VOID_SANDBOX_INSTANCE').map(({ text }) => text),
+      ),
+    );
+    expect(sizes).toEqual(new Set(['{"vcpu":1,"memoryMib":8192,"diskMb":10000}']));
+  });
+
+  it('returns the original deployment receipt after the plan lowers the Sandbox size limit', async () => {
+    const user = await createTestUser(env.db, 'sb-retry', 'github', undefined, 'pro');
+    const project = await createTestProject(env.db, user.id, 'sb-retry');
+    mockCfApi();
+    const manifest = buildSandboxManifest({ instanceType: 'standard-2' });
+    const submit = (key: string) => deploy(project.id, user.jwt, manifest, undefined, key);
+    const first = await submit('original');
+    await first.body?.cancel();
+    const id = first.headers.get('x-void-deployment-id');
+    expect(id).toMatch(/^dpl_/);
+    const catalog = createDefaultPlanCatalog();
+    await writePlanCatalog(
+      env.db,
+      {
+        ...catalog,
+        plans: catalog.plans.map((plan) =>
+          plan.id === 'pro' ? { ...plan, sandboxMaxInstanceType: 'basic' } : plan,
+        ),
+      },
+      {},
+    );
+    const retry = await submit('original');
+    await retry.body?.cancel();
+    expect(retry.status).toBe(200);
+    expect(retry.headers.get('x-void-deployment-id')).toBe(id);
+    const fresh = await submit('fresh');
+    expect(fresh.status).toBe(400);
+    expect(await fresh.json()).toMatchObject({ error: 'sandbox_size_limit_exceeded' });
+  });
+
+  it('refuses a size over the plan before provisioning anything', async () => {
+    const user = await createTestUser(env.db, 'sb-over-size', 'github', undefined, 'pro');
+    const project = await createTestProject(env.db, user.id, 'sb-over-size');
+    const catalog = createDefaultPlanCatalog();
+    const limit = async (sandboxMaxInstanceType: 'standard-2' | 'basic') =>
+      writePlanCatalog(
+        env.db,
+        {
+          ...catalog,
+          plans: catalog.plans.map((plan) =>
+            plan.id === 'pro' ? { ...plan, sandboxMaxInstanceType } : plan,
+          ),
+        },
+        {},
+      );
+    await limit('standard-2');
+    const cf = mockCfApi();
+    const refused = await deploy(
+      project.id,
+      user.jwt,
+      buildSandboxManifest({ instanceType: 'standard-4' }),
+    );
+    expect(refused.status).toBe(400);
+    expect(await refused.json()).toMatchObject({
+      error: 'sandbox_size_limit_exceeded',
+      message:
+        'This Sandbox asks for standard-4, and the plan allows up to standard-2. Set a smaller sandbox.instanceType in void.config.ts.',
+    });
+    expect(cf.mock.calls.filter(([, init]) => init?.method && init.method !== 'GET')).toEqual([]);
+    const allowed = await deploy(
+      project.id,
+      user.jwt,
+      buildSandboxManifest({ instanceType: 'standard-2' }),
+    );
+    const { deployment } = getDoneEvent(await readAllEvents(allowed))!;
+
+    // A lowered limit reaches a running Sandbox, also one that started before sizes, whose
+    // lease has none: it runs at the size its deployment saved.
+    await env.db.insert(sandboxDrainCheckpoints).values({
+      singleton: true,
+      admission_protocol: 3,
+      generation: 'test',
+      state: 'complete',
+      phase: 'resources',
+      cursor: { pass: '2' },
+    });
+    const counter = { heartbeat: vi.fn(async () => ({ ok: true })) };
+    const ctx = {
+      props: {
+        projectId: project.id,
+        deploymentId: deployment,
+        userId: user.id,
+        slug: project.slug,
+      },
+    };
+    const control = new SandboxControl(ctx as never, env as never);
+    Object.assign(control, {
+      ctx,
+      env: {
+        ...env,
+        PLATFORM_TRAFFIC_STATE: 'active',
+        SANDBOX_CONCURRENCY_COUNTER: { idFromName: (id: string) => id, get: () => counter },
+      },
+    });
+    expect(await control.heartbeat({ instance: 'instance', generation: 'run' })).toMatchObject({
+      ok: true,
+    });
+    await limit('basic');
+    expect(await control.heartbeat({ instance: 'instance', generation: 'run' })).toEqual({
+      ok: false,
+      reason: 'instance_type',
+      message: 'This Sandbox asks for standard-2, and the plan allows up to basic.',
+    });
+  });
+
+  it.each(['huge', { vcpu: 1, memoryMib: 1024 }, { vcpu: 0, memoryMib: 1024, diskMb: 4000 }])(
+    'refuses the size %j',
+    async (instanceType) => {
+      const user = await createTestUser(env.db, 'sb-bad-size', 'github', undefined, 'pro');
+      const project = await createTestProject(env.db, user.id, 'sb-bad-size');
+      mockCfApi();
+      const res = await deploy(project.id, user.jwt, buildSandboxManifest({ instanceType }));
+      expect(res.status).toBe(400);
+      expect(await res.json()).toMatchObject({
+        message: expect.stringContaining('sandbox.instanceType must be lite, basic'),
+      });
+    },
+  );
+
   it('rejects manifest.sandbox for static/spa deployments at validation time', async () => {
     const user = await createTestUser(env.db, 'sb-p6-static-user', 'github', undefined, 'pro');
     const project = await createTestProject(env.db, user.id, 'sb-p6-static');
@@ -1181,7 +1340,7 @@ describe('project Sandbox controller', () => {
           SANDBOX_CONCURRENCY_COUNTER: { idFromName: (id: string) => id, get: () => counter },
         },
       });
-      return control.reserve('instance', 'run');
+      return control.reserve({ instance: 'instance', generation: 'run' });
     };
 
     // Two deployments from before per-project controllers, each with its own.
@@ -1282,6 +1441,88 @@ describe('project Sandbox controller', () => {
     expect(done).toBeDefined();
     return done!.deployment;
   };
+
+  /** Sends an idle save's warning and a quiet heartbeat through what Cloudflare has for the controller. */
+  const controllerLogRows = async (cf: ReturnType<typeof mockCfApi>, controller: string) => {
+    const { tags, tail_consumers: consumers } = cf.state.hostScripts.get(controller)!.metadata as {
+      tags?: Array<string>;
+      tail_consumers?: Array<{ service: string }>;
+    };
+    const rows: Array<AnalyticsEngineDataPoint> = [];
+    if (consumers?.some(({ service }) => service === env.TAIL_SERVICE_NAME)) {
+      const warning = { level: 'warn', timestamp: 1, message: ['idle snapshot failed'] };
+      await tailWorker.tail(
+        [[warning], []].map((logs) => ({
+          scriptName: controller,
+          scriptTags: tags,
+          event: { scheduledTime: new Date(1) },
+          eventTimestamp: 1,
+          outcome: 'ok',
+          logs,
+          exceptions: [],
+        })) as unknown as Array<TraceItem>,
+        { ANALYTICS: { writeDataPoint: (row) => rows.push(row!) } },
+      );
+    }
+    return rows.map(({ indexes, blobs }) => ({
+      project: indexes![0],
+      deployment: blobs![6],
+      logs: blobs![1],
+    }));
+  };
+  // Without a deployment: the controller outlives the one that uploaded it.
+  const warningOf = (slug: string) => [
+    {
+      project: `user-${slug}`,
+      deployment: '',
+      logs: '[{"level":"warn","timestamp":1,"message":["idle snapshot failed"]}]',
+    },
+  ];
+  /** What was sent to change the controller, as `METHOD /path` under its script. */
+  const controllerWrites = (calls: ReadonlyArray<ReadonlyArray<unknown>>, controller: string) =>
+    calls.flatMap(([url, init]) => {
+      const [, path] = String(url).split(`/workers/scripts/${controller}`);
+      const method = (init as RequestInit | undefined)?.method ?? 'GET';
+      return path === undefined || method === 'GET' ? [] : [`${method} ${path}`];
+    });
+
+  // Cloudflare restarts a Worker's running Durable Objects when its tags or
+  // tail consumers change, even without an upload.
+  it('changes no setting of a controller that a deploy or rollback keeps', async () => {
+    const user = await createTestUser(env.db, 'sb-keep-user', 'github', undefined, 'solo');
+    const project = await createTestProject(env.db, user.id, 'sb-keep');
+    const cf = mockCfApi();
+    const first = await deployedBy(project.id, user.jwt);
+    const kept = cf.mock.calls.length;
+    await deployedBy(project.id, user.jwt);
+    expect((await rollback(project.id, user.jwt, first)).status).toBe(200);
+    expect(
+      new Set(
+        controllerWrites(cf.mock.calls.slice(kept), sandboxControllerWorkerName(project.id, first)),
+      ),
+    ).toEqual(new Set(['POST /subdomain']));
+  }, 30_000);
+
+  it('sends what a controller logs to the project from its next upload on', async () => {
+    const user = await createTestUser(env.db, 'sb-log-user', 'github', undefined, 'solo');
+    const project = await createTestProject(env.db, user.id, 'sb-log');
+    const cf = mockCfApi();
+    const controller = sandboxControllerWorkerName(
+      project.id,
+      await deployedBy(project.id, user.jwt),
+    );
+    expect(await controllerLogRows(cf, controller)).toEqual(warningOf(project.slug));
+
+    // As an older platform uploaded it.
+    const script = cf.state.hostScripts.get(controller)!;
+    const { tags: _tags, tail_consumers: _consumers, ...older } = script.metadata;
+    script.metadata = older;
+    await deployedBy(project.id, user.jwt);
+    expect(await controllerLogRows(cf, controller)).toEqual([]);
+    // A new image uploads it, which restarts its Sandboxes anyway.
+    await deployedBy(project.id, user.jwt, buildSandboxManifest({ image: IMAGE_B }));
+    expect(await controllerLogRows(cf, controller)).toEqual(warningOf(project.slug));
+  }, 30_000);
 
   it('keeps live Sandboxes on their image while a deploy with a new one prerenders', async () => {
     const user = await createTestUser(env.db, 'sb-candidate-user', 'github', undefined, 'solo');
