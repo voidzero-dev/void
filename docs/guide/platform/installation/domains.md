@@ -127,6 +127,69 @@ The names get the project's own protection. Cloudflare Access covers one level w
 
 Upgrade the platform before developers use the setting: an older one makes `void deploy` stop. If you go back to a version without it, the names answer 404. After upgrading again, run `void platform zero-trust project-reconcile <project-id>` if they don't open.
 
+## A Domain for One Project {#project-domain}
+
+You can give one project a whole domain. It then answers on that domain and on every name one level below it, such as `x7k2.example-previews.dev`, when its deployment has [`routing.subdomains`](../../edge/subdomains.md). For a browser, those pages are a separate site from your other apps, so they can't set cookies for them. Use it for a project that shows pages nobody reviewed.
+
+Cloudflare's free certificate covers the domain and one level below it. There is no certificate to order.
+
+**1. Add the domain to the platform's Cloudflare account.** Wait until it is active, and until its certificate under **SSL/TLS > Edge Certificates** is active too. Leave it empty except for mail and other records that don't go through Cloudflare's proxy: the project would answer in place of anything else.
+
+**2. Let the platform manage it.** Edit the platform's runtime token in Cloudflare. Its value stays the same. For this domain, add:
+
+| Scope | Permission     | Access |
+| ----- | -------------- | ------ |
+| Zone  | Zone           | Read   |
+| Zone  | DNS            | Edit   |
+| Zone  | Workers Routes | Write  |
+
+::: warning
+With these, whoever takes over the running platform can point any name in the listed domains somewhere else. List only the domains you give to projects, not **All Domains**.
+:::
+
+**3. Give it to the project.** Sign in at `/admin/`, open the project and go to **Domain of Its Own**. Enter the domain and choose **Review**. Void shows what it creates and what happens to the old names, and changes nothing until you confirm. You can do the same from a terminal with an [operator login](../../../reference/cli/platform.md#operator-commands):
+
+```sh
+void platform domain add example-previews.dev --project previews
+```
+
+Void sets up Access and the routing first, then the DNS records and Workers routes. If a step fails, the page says what to do. Continue there or run the command again. Void also tries it again every hour.
+
+The names open right away if the live deployment has the setting. Otherwise they open with the next deploy that has it.
+
+### The Old Names
+
+Names below the project's platform address, such as `x7k2.previews.example.app`, forward to the same name, path and query on the new domain. The app no longer answers there. The redirect is a temporary `307`, so a form still arrives and no browser remembers it.
+
+- They forward for as long as their certificate exists. Delete it to end that.
+- WebSockets don't follow a redirect. An open page loses its connection until someone reloads it.
+- Some scripts and webhooks don't follow either. Give them the new address.
+- The project's own platform address stays with the app. To move it too, [redirect it](../../edge/redirects.md#domain-level-redirects).
+
+### Protection
+
+The domain and its names have the project's protection. A protected project asks for a sign-in on both, and an old name asks for one before it forwards. If you use Default-Deny, a public project's domain and everything below it are outside Access, including hostnames you create there yourself.
+
+Beside this domain, a protected project can have 97 custom domains while its deployment has `routing.subdomains`, and 98 otherwise.
+
+### Take It Away
+
+Choose **Take the domain away** on the project's page, or run:
+
+```sh
+void platform domain remove example-previews.dev
+```
+
+The project stops answering first. Then Void deletes its two DNS records and two routes. The domain stays in your account. The old names answer 404 until a deploy asks for them again, and that deploy checks their certificate.
+
+**Delete the certificate for `*.previews.example.app`** if you won't use those names again, also when you delete the project. Void holds a deleted project's name for 30 days. After that someone else could take it and open the old names, if the certificate is still there.
+
+Deleting the project deletes its records and routes too. Cookies and service workers stay in people's browsers, so use a new domain for a different project.
+
+### Upgrades and Rollbacks
+
+An upgrade keeps the domain's routes. If you go back to a version without this feature, the names answer 404 and nothing forwards, and the domain itself keeps the project's protection. Don't deploy the project there: that version would answer on the old names again while their certificate exists. After upgrading again, deploy the project, or run `void platform zero-trust project-reconcile <project-id>`.
+
 ## Optional Dashboard
 
 The API's `/admin/` pages are included in the core installation. You can deploy

@@ -131,12 +131,13 @@ Read `GET /projects/:id/durable-objects/:className/deletion` before you delete a
 
 ## Custom Domains
 
-| Code                   | Status | When                                                         |
-| ---------------------- | ------ | ------------------------------------------------------------ |
-| `invalid_hostname`     | 400    | The hostname is malformed, or is a subdomain of the platform |
-| `hostname_in_use`      | 409    | Another project uses the hostname                            |
-| `domain_limit_reached` | 409    | A protected project has reached its custom domain limit      |
-| `domain_not_found`     | 404    | The domain isn't attached to this project                    |
+| Code                         | Status | When                                                                       |
+| ---------------------------- | ------ | -------------------------------------------------------------------------- |
+| `invalid_hostname`           | 400    | The hostname is malformed, or is a subdomain of the platform               |
+| `hostname_in_use`            | 409    | Another project uses the hostname                                          |
+| `domain_limit_reached`       | 409    | A protected project has reached its custom domain limit                    |
+| `domain_not_found`           | 404    | The domain isn't attached to this project                                  |
+| `domain_managed_by_platform` | 409    | A platform administrator gave the project this domain and has to remove it |
 
 ## Team
 

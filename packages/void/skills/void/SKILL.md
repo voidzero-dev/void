@@ -68,8 +68,8 @@ Choose the relevant page under that docs root.
   target and in tests. See `guide/server-routing.md#background-work`.
 - To answer names one level below a project's own on a Void platform, such as one per team or preview, read
   `guide/edge/subdomains.md` and set `routing.subdomains`. They get the project's own protection. If
-  the app shows pages nobody reviewed, use a public project and answer those names in middleware
-  before any other route.
+  the app shows pages nobody reviewed, use a public project, answer those names in middleware
+  before any other route, and ask a platform administrator for a domain of its own.
 - For a Content Security Policy, set `csp` in `void.config.ts` and pass `useNonce()` to inline
   `<style>` or `<script>` tags in components. See `guide/pages-routing/content-security-policy.md`.
 - Before changing a column on a D1 table that other tables reference, read "Table rebuilds on D1" in

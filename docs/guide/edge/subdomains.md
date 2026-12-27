@@ -44,6 +44,20 @@ Plain HTTP redirects to HTTPS, so it doesn't open the names either. Only paths u
 
 Void checks when a deploy or rollback turns the setting on. Later deploys don't look again or repeat the warning.
 
+### On a Domain of Its Own {#own-domain}
+
+Names below `example.app` are one site with every other app on the platform. A platform administrator can [give your project a whole domain](../platform/installation/domains.md#project-domain) instead. You use the same setting, and need no certificate:
+
+```text
+┌ https://example-previews.dev
+│ Names   *.example-previews.dev
+│ Took    38s
+```
+
+The names below `previews.example.app` then forward to the same name on that domain. In the examples below, match `.example-previews.dev`.
+
+If another app shows the names in a frame, that frame is now on another site. A cookie your app sets there needs `SameSite=None; Secure; Partitioned`, and the other app's `frame-src` needs the new domain.
+
 ## Answer a Name
 
 The app's routes, middleware and files apply to every name, as they do to its own. Read the name from the request URL:
@@ -112,7 +126,7 @@ A page can set cookies for the whole domain, and the browser then sends them to 
 
 Void adds a strict policy to what the platform itself answers on these names, such as errors and the reserved `/__void` paths.
 
-Names under the same domain are the same _site_ for a browser. A page on one of them can send requests to your other apps with the visitor's cookies, so those apps need their usual protection against cross-site requests. Use a new random name for each preview: a service worker or stored data from an old one stays with its name.
+Names under the same domain are the same _site_ for a browser. A page on one of them can send requests to your other apps with the visitor's cookies, so those apps need their usual protection against cross-site requests. Use a new random name for each preview: a service worker or stored data from an old one stays with its name. To keep these pages off the site of your other apps, use [a domain of its own](#own-domain). The names still share a site with each other.
 
 ## How the Names Behave
 
@@ -120,12 +134,12 @@ Names under the same domain are the same _site_ for a browser. A page on one of 
 | --------------------------------------------- | -------------------------------------------------------------------------------------------------- |
 | `x7k2.previews.example.app`                   | The app. HTTP redirects to HTTPS                                                                   |
 | `a.b.previews.example.app`                    | Usually doesn't open, because no certificate covers it. Names are one level deep                   |
-| `x7k2.www.example.com`, below a custom domain | Nothing. Only the project's platform address has names                                             |
+| `x7k2.www.example.com`, below a custom domain | Nothing. Only the project's platform address and [its own domain](#own-domain) have names          |
 | Any name after a deploy without the setting   | 404, within about a minute. On a platform that protects its projects, a 403 from Access right away |
 | Any name after the project is protected       | A sign-in, like the project's own address                                                          |
 | Any name after the project is deleted         | Blocked by Access or 404, within about a minute                                                    |
 
-- **No shared cache.** Every request reaches the app. [Revalidation](./revalidation.md) and the edge cache for files only apply to the project's own address.
+- **No shared cache.** Every request reaches the app. [Revalidation](./revalidation.md) and the edge cache for files only apply to the project's own address. On a domain of its own, revalidated pages are cached and files are not.
 - **Usage.** Requests to these names count toward the [plan](../platform/administration/plans.md) of the project's owner, like requests to its own address. On a plan with a monthly limit, a flood of requests can use it up, and Void then stops all of that owner's projects. Give the project an owner of its own to keep it apart.
 - **Analytics.** Requests appear in usage and logs. They aren't counted as page views.
 - **Rollbacks.** The setting belongs to the deployment. Rolling back to one without it closes the names, and going forward opens them again.

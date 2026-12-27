@@ -57,6 +57,22 @@ Path-only sources apply to every domain on the project. Host-prefixed sources ap
 
 The source must use `https://` and a literal hostname without wildcards or a port. Add the domain to your project with `void domain add` before deploying the rule. A domain awaiting certificate verification starts redirecting once it becomes active.
 
+The project's own platform address works without that step. To move an app to another domain, first wait until the new domain is active, then deploy:
+
+```ts [void.config.ts]
+import { defineConfig } from 'void/config';
+
+export default defineConfig({
+  routing: {
+    redirects: {
+      'https://my-app.example.app/*': { to: 'https://www.example.com/:splat', status: 307 },
+    },
+  },
+});
+```
+
+Everything on the old address follows, including API calls, webhooks and sign-in callbacks, so register new callback URLs first. A `307` keeps the method and body. Sessions don't move, so people sign in again. A protected project asks for a sign-in on both addresses.
+
 ## HTTP to HTTPS
 
 Set `routing.alwaysUseHttps` to redirect HTTP requests to HTTPS:
