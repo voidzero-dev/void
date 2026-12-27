@@ -301,7 +301,7 @@ Each error code lands in one state:
 | Code                                                                                                                   | State      | Retries                 |
 | ---------------------------------------------------------------------------------------------------------------------- | ---------- | ----------------------- |
 | `TOPIC_FULL`                                                                                                           | `retrying` | Yes                     |
-| `INTERNAL_ERROR`, such as [a check that failed](#when-a-check-fails)                                                   | `retrying` | Yes                     |
+| `INTERNAL_ERROR`, for example when [`onSubscribe` fails](#retry-when-onsubscribe-fails)                                | `retrying` | Yes                     |
 | A failed request: a network error, a 5xx, or `CONNECTION_NOT_FOUND` (a 404, the server lost the connection)            | `retrying` | Yes, with the reconnect |
 | `CONNECTION_CLOSED` (the stream dropped)                                                                               | `retrying` | Yes, with the reconnect |
 | `FORBIDDEN` (from `onSubscribe`)                                                                                       | `refused`  | No                      |
@@ -359,7 +359,7 @@ With Void auth, the signed-in user owns the connection. Only that user can chang
 
 If `identifyConnection` returns `null` or `undefined`, Void falls back to `user:${user.id}` for a signed-in user with a string ID. A request without an owner gets `403` unless you enable `allowAnonymousControl`.
 
-Ownership alone allows a connection to subscribe to any topic. For private posts, check read permission in `onSubscribe` each time a reader subscribes. In this example, `canReadPost` is your app’s permission check. A reader can also subscribe to their own inbox. Return a `Response` to refuse everything else. A `403` refuses the topic for good. If the check itself fails, see [When A Check Fails](#when-a-check-fails).
+Ownership alone allows a connection to subscribe to any topic. For private posts, check read permission in `onSubscribe` each time a reader subscribes. In this example, `canReadPost` is your app’s permission check. A reader can also subscribe to their own inbox. Return a `Response` to refuse everything else. After a `403`, the client doesn't retry the topic. If `onSubscribe` can't check the permission, [let the client retry](#retry-when-onsubscribe-fails).
 
 ```ts
 export const live = defineLiveStream({
@@ -374,9 +374,9 @@ export const live = defineLiveStream({
 });
 ```
 
-### When A Check Fails
+### Retry When `onSubscribe` Fails
 
-A permission check can depend on a service that's down for a moment. Return a `5xx` for that topic, and the browser client tries it again instead of giving up on it. In this example, the permission service answers `403` when the reader may not read the topic:
+`onSubscribe` can depend on a service that is temporarily down. If it returns a `5xx` or throws an error, the browser client retries that topic. In this example, the permission service returns `403` when the reader isn't allowed to read the topic:
 
 ```ts
 // src/live.ts
@@ -390,32 +390,36 @@ export const live = defineLiveStream({
       signal: AbortSignal.timeout(2000),
     });
     if (response.ok) return;
-    // Only a 403 is a no. After any other answer, such as a 429, the client asks again.
+    // 403: the reader isn't allowed. The client retries after any other status, such as a 429.
     return new Response(null, { status: response.status === 403 ? 403 : 503 });
   },
 });
 ```
 
-The check runs again for each topic when a stream reconnects, so this also protects a reader whose topic was already live. When the topic comes back, `missed` tells them whether to [read it again](#subscription-status).
+`fetch` throws an error after the 2 second timeout, so the client retries then too.
 
-Only that topic is `retrying`, with `INTERNAL_ERROR`. The other topics on the connection stay live. A check that throws an error, as this one does on a timeout, is treated the same way. The browser gets the status of a `5xx` but never its body, and a fixed message for an error, except that the dev server sends the error's own message. Void logs the first failure of each request and how many there were.
+Only that topic is `retrying`, with the code `INTERNAL_ERROR`. The other topics on the connection stay `live`.
 
-| `onSubscribe` returns or throws              | Code             | The client            |
-| -------------------------------------------- | ---------------- | --------------------- |
-| Returns nothing                              | None             | Receives the topic    |
-| `401` or `403`, such as from `requireAuth()` | `FORBIDDEN`      | Gives up on the topic |
-| `5xx`, or throws any other error             | `INTERNAL_ERROR` | Tries the topic again |
-| Another status                               | `BAD_REQUEST`    | Gives up on the topic |
+`onSubscribe` runs again for each topic when a stream reconnects, so a topic that was `live` can become `retrying`. When it's `live` again, `missed` says whether to [refetch](#subscription-status).
 
-A status counts the same whether you return a `Response`, throw it, or throw Hono's `HTTPException`.
+The client receives the status of a `5xx` response, but not its body. For a thrown error it receives a fixed message. The dev server sends the error's message instead. Void logs the first failure of each request and the number of failures.
 
-While the service stays down, each visible tab tries its waiting topics together after a random wait, which grows to at most 30 seconds.
+| `onSubscribe`                                      | Code             | State      |
+| -------------------------------------------------- | ---------------- | ---------- |
+| Returns nothing                                    | None             | `live`     |
+| Responds with `401` or `403`, like `requireAuth()` | `FORBIDDEN`      | `refused`  |
+| Responds with a `5xx`, or throws any other error   | `INTERNAL_ERROR` | `retrying` |
+| Responds with another status                       | `BAD_REQUEST`    | `refused`  |
+
+`onSubscribe` responds with a status when it returns a `Response`, throws a `Response`, or throws Hono's `HTTPException`.
+
+Each visible tab retries all its `retrying` topics together, after a random delay. The maximum delay doubles with each attempt, up to 30 seconds.
 
 #### Many Topics On One Page
 
-The client subscribes to its topics in requests of up to 100 (by default), for example when a stream reconnects. Void checks all topics of a request at the same time and answers when the slowest check is done, so give each check a timeout. Otherwise one that hangs holds up the other topics of that tab.
+The client subscribes to up to 100 topics in one request by default. Void calls `onSubscribe` for all of them at the same time, and responds when the last call finishes. Set a timeout in `onSubscribe`, because one slow call delays the other topics of its request.
 
-This also means that one tab can start 100 checks at once. A Worker waits for [at most six responses at a time](https://developers.cloudflare.com/workers/platform/limits/#simultaneous-open-connections), so with a slow service, later checks can time out while they queue. If your pages have many topics, load what the reader may read once per request, with a [request cache](./request-state.md#a-request-cache), and answer every topic from it.
+If `onSubscribe` calls a service, one tab can start 100 calls at the same time. A Worker waits for [at most six responses at a time](https://developers.cloudflare.com/workers/platform/limits/#simultaneous-open-connections), and the other calls queue. If the service is slow, calls can time out in the queue. For pages with many topics, load the reader's permissions once per request with a [request cache](./request-state.md#a-request-cache), and use them for every topic.
 
 ### Revoke Access
 

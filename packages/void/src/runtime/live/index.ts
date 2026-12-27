@@ -1033,22 +1033,22 @@ async function checkSubscribe(
     return undefined;
   }
   if (decision.status >= 500) {
-    // Its body can hold a failed service's internal details, so nobody reads it.
+    // The body can contain internal details of a failed service, so it isn't read.
     void decision.body?.cancel().catch(() => {});
-    const message = `live: the check of this topic answered ${decision.status}.`;
+    const message = `live: checking this topic failed with status ${decision.status}.`;
     onFailure(thrown ?? message);
     return { code: 'INTERNAL_ERROR', message };
   }
   return await responseToControlError(decision);
 }
 
-/** The answer an app threw instead of returning it, itself or in Hono's `HTTPException`. */
+/** The response an app threw instead of returning it, directly or in Hono's `HTTPException`. */
 function thrownResponse(error: unknown): Response | undefined {
   if (error instanceof Response) {
     return error;
   }
   // By shape, since the app may use another installed copy of Hono. A `UsageLimit` has no
-  // `status`: its 429 says a service is out of room for now, not who may read the topic.
+  // `status`: its 429 means a service is at its limit, not that the user may not read the topic.
   const exception = error as Partial<HTTPException> | null | undefined;
   return typeof exception?.getResponse === 'function' && typeof exception.status === 'number'
     ? exception.getResponse()

@@ -124,7 +124,7 @@ export class LiveRelay {
       this.refuse(target, status.error.message);
     } else if (status.state === 'retrying' && status.error.code === 'INTERNAL_ERROR') {
       console.warn(
-        `live: relaying "${target.topic}" from app "${target.app}" failed, and is tried again: ${status.error.message}`,
+        `live: relaying "${target.topic}" from app "${target.app}" failed and will be retried: ${status.error.message}`,
       );
     }
   }

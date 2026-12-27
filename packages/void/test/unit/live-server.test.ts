@@ -1120,7 +1120,7 @@ describe('live Durable Object runtime', () => {
             id: 'card',
             error: {
               code: 'INTERNAL_ERROR',
-              message: `live: the check of this topic answered ${status}.`,
+              message: `live: checking this topic failed with status ${status}.`,
             },
           },
           { ok: true, id: 'other' },
@@ -1129,7 +1129,7 @@ describe('live Durable Object runtime', () => {
       expect(consoleError.mock.calls).toEqual([
         [
           'live: failed topic checks in this request: 1. First, "post:12":',
-          `live: the check of this topic answered ${status}.`,
+          `live: checking this topic failed with status ${status}.`,
         ],
       ]);
       await opened.body!.cancel();
@@ -2534,7 +2534,7 @@ describe('forwardLiveStream', () => {
           ok: false,
           kind: 'subscribe',
           id: 'down',
-          error: error('live: the check of this topic answered 502.'),
+          error: error('live: checking this topic failed with status 502.'),
         },
         { ok: false, kind: 'subscribe', id: 'throws', error: error('live: internal error.') },
         { ok: true, kind: 'subscribe', id: 'public' },
