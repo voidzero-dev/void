@@ -26,6 +26,7 @@ import {
 import {
   clientRevalidateResponse,
   isEventStreamResponse,
+  jsonCacheResponse,
   pagesJsonFromCachedHtml,
 } from '@void/isr/runtime';
 import {
@@ -81,23 +82,21 @@ import {
   hasCurrentSharedCachePolicy,
   hasSharedCacheOptOut,
   isPageRedirect,
-  isSharedCacheableResponse,
-  markPagesJsonCachePolicy,
   usesCspNonce,
   markSharedCachePolicy,
   resolveRevalidateTtl,
   resolvePageTtl,
-  matchesLiteralPage,
   isDottedPathIsrEligible,
   shouldBypassIsr,
   isFrameworkDocumentRequest,
+  isHtmlResponse,
   extractPageDataFromHtml,
   normalizePageDataForJsonCache,
 } from './isr.ts';
 import { createLimitResponse } from './limit-response.ts';
 import { recordPlatformLog, recordRequest, sendUsageEvent } from './metering.ts';
 import type { FailureKind, RequestType } from './metering.ts';
-import { classifyPageView, isHtmlResponse } from './page-view.ts';
+import { classifyPageView } from './page-view.ts';
 import type { PageView } from './page-view.ts';
 import { applicationEdgeCache, resolveProjectHostname } from './project-hostname.ts';
 import { isProjectSuspended } from './project-suspension.ts';
@@ -206,31 +205,6 @@ function staticAssetFailureResponse(kind: FailureKind): Response {
       'Retry-After': '5',
     },
   });
-}
-
-function jsonCacheResponse(
-  pageData: string,
-  ttl: number,
-  state: 'HIT' | 'MISS',
-  source: Headers,
-): Response {
-  const build = source.get(PAGES_BUILD_HEADER);
-  const path = source.get(VoidHeader.PagePath.name);
-  const response = new Response(pageData, {
-    headers: {
-      'content-type': 'application/json',
-      'X-VoidPages': 'true',
-      'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
-      // Kept with the payload, so a client from another build skips this entry.
-      ...(build ? { [PAGES_BUILD_HEADER]: build } : {}),
-      ...(path ? { [VoidHeader.PagePath.name]: path } : {}),
-      Vary: 'X-VoidPages, X-VoidPages-Version',
-      'Cache-Control': `public, s-maxage=${ttl}, max-age=0, must-revalidate`,
-      'x-isr-cache': state,
-    },
-  });
-  markPagesJsonCachePolicy(response.headers);
-  return response;
 }
 
 async function populateJsonEdgeCache(
@@ -795,7 +769,8 @@ const dispatcher = {
       return createErrorResponse(request, 404, 'Not Found', { 'Cache-Control': 'no-store' });
     }
     // Anyone can make up a project's subdomains, so they would fill the shared caches, and an app
-    // that caches one by mistake would show it to others. Every request there reaches the app.
+    // that caches one by mistake would show it to others. Files don't change with the name, but
+    // pages render for every request there.
     const usesSharedCache = !subdomainSlug;
     // Only a GET outside a preview and a project's subdomains can be a page view. Start the
     // setting read now so it has usually finished by the time `meter()` runs.
@@ -1153,14 +1128,30 @@ const dispatcher = {
         };
         sharedIsrEntry = isrEntry;
         // Null when the app doesn't take the copy, as an app from before the cutover doesn't.
-        const sendStoredPage = async (copy: Response): Promise<Response | null> => {
+        const sendStoredPage = async (
+          copy: Response,
+          onSent?: (answer: Response) => void,
+        ): Promise<Response | null> => {
           const stored = clientRevalidateResponse(copy);
-          const answer = anyMiddlewareMatcher(routing.pageMiddleware ?? [])(pathname)
-            ? await within(dispatchDeadline(workerTimeoutMs, 'dispatch'), (signal) =>
-                handOverStoredPage(getWorker(env, routing), workerRequest, stored, signal),
-              )
-            : stored;
-          return answer && applyHeaderRules(answer, pathname, routing.headerRules);
+          try {
+            const answer = anyMiddlewareMatcher(routing.pageMiddleware ?? [])(pathname)
+              ? await within(dispatchDeadline(workerTimeoutMs, 'dispatch'), (signal) =>
+                  handOverStoredPage(getWorker(env, routing), workerRequest, stored, signal),
+                )
+              : stored;
+            if (!answer) {
+              return null;
+            }
+            requestType = 'isr';
+            onSent?.(answer);
+            return meter(applyHeaderRules(answer, pathname, routing.headerRules));
+          } catch (error) {
+            if (error instanceof DispatchTimeoutError) {
+              requestType = 'isr';
+              return meterWorkerTimeout();
+            }
+            throw error;
+          }
         };
 
         // Pages protocol: check JSON edge cache, fall through on miss
@@ -1186,8 +1177,7 @@ const dispatcher = {
           ) {
             const answer = await sendStoredPage(jsonEntry);
             if (answer) {
-              requestType = 'isr';
-              return meter(answer);
+              return answer;
             }
           }
           // Miss — fall through to general dispatch (worker returns JSON for X-VoidPages)
@@ -1221,7 +1211,7 @@ const dispatcher = {
             }
             const answer = await sendStoredPage(edgeCached);
             if (answer) {
-              return meter(answer);
+              return answer;
             }
           }
           if (edgeCached) {
@@ -1259,8 +1249,8 @@ const dispatcher = {
                 repairResult.failureKind,
               );
             }
-            if (stale) {
-              const staleCacheResponse = cacheResponse.clone();
+            const kept = stale ? cacheResponse.clone() : undefined;
+            const refresh = (staleCacheResponse: Response) => {
               // Refresh from the key's own URL, not the triggering one.
               let revalidateRequest = workerRequest;
               if (unlisted) {
@@ -1291,14 +1281,22 @@ const dispatcher = {
                   }
                 }),
               );
-            }
+            };
             requestType = 'isr';
             if (!stale) {
               ctx.waitUntil(cache.put(cacheKey, cacheResponse.clone()));
             }
-            const answer = await sendStoredPage(cacheResponse);
+            const answer = await sendStoredPage(cacheResponse, (sent) => {
+              // The refresh asks as this visitor. One whom middleware sent somewhere else, instead of
+              // to this page, says nothing about it.
+              if (kept && sent.headers.get('x-isr-cache') === 'STALE') {
+                refresh(kept);
+              } else {
+                void kept?.body?.cancel();
+              }
+            });
             if (answer) {
-              return meter(answer);
+              return answer;
             }
           }
 
@@ -1389,40 +1387,15 @@ const dispatcher = {
             return meter(workerResponse);
           }
           const ttl = resolveRevalidateTtl(workerResponse, isrTtl);
-          const page = pageToStore(workerResponse, takesStoredPages);
-          // Only a full 200 may enter the shared full-response cache. `.ok` is
-          // 200–299 (INCLUDING 206 Partial Content), which would poison the entry.
-          // Also gate on the POST-fallback pathname: a fallback that rewrote the
-          // page 404 into a 200 from `/api/*` must never be cached under the
-          // original page URL (an `/api` body is per-request dynamic). Never cache
-          // a response that DECLARES itself uncacheable via Cache-Control
-          // (private/no-store/no-cache). Finally — the shared-cache-safety gate —
-          // when a FALLBACK was APPLIED the render may enter the ORIGINAL page key
-          // ONLY when the fallback TARGET is the WINNING EXACT declared literal ISR
-          // page AND the render is HTML (see `isFallbackTargetCacheable`). Any other
-          // target — a dotted `text/html` shell (`/account.html`), an undeclared
-          // extensionless target (e.g. `/* → /graphql`), a catch-all/param page
-          // match — is INDISTINGUISHABLE here from a per-user dynamic endpoint, so it
-          // is NOT shared-cached (it is still SERVED live). Positive identification —
-          // never the mere ABSENCE of an opt-out header — is required: a
-          // user-configured rewrite to a private endpoint must not be able to poison
-          // the page key just by omitting Cache-Control.
-          if (
-            page &&
-            !unlisted &&
-            ttl > 0 &&
-            isSharedCacheableResponse(workerResponse) &&
-            isSharedCacheableResponse(page) &&
-            (routing.type !== 'framework' || isHtmlResponse(workerResponse)) &&
-            !isApiPath(effectiveMissPathname) &&
-            (!missFallbackApplied ||
-              isFallbackTargetCacheable(
-                routing.pages,
-                effectiveMissPathname,
-                workerResponse,
-                routing.pathRevalidate,
-              ))
-          ) {
+          const page = unlisted
+            ? null
+            : pageToStore(workerResponse, {
+                app: routing,
+                ttl,
+                path: effectiveMissPathname,
+                fallbackFrom: missFallbackApplied ? pathname : undefined,
+              });
+          if (page) {
             ctx.waitUntil(
               writeIsrCache(
                 env,
@@ -1568,6 +1541,7 @@ const dispatcher = {
       // check). Hoist the flag out here — mirrors the miss-write's
       // `missFallbackApplied`.
       let writebackFallbackApplied = false;
+      const askedPathname = pathname;
       const fallbackDeadline = workerDeadline && {
         ...workerDeadline,
         startedAt: workerDeadline.startedAt + recentLookupMs,
@@ -1668,39 +1642,16 @@ const dispatcher = {
         );
         // Config TTL is the gatekeeper — worker x-revalidate can reduce but not enable ISR
         const isrTtl = configTtl > 0 ? resolveRevalidateTtl(response, configTtl) : 0;
-        const page = isrTtl > 0 ? pageToStore(response, takesStoredPages) : null;
-        // Only a full 200 is cacheable — `.ok` (200–299) would let a 206 poison the entry.
-        // `pathname` is the POST-fallback pathname, so the SSR path check below
-        // already skips a fallback that rewrote to `/api` — the same `/api` exclusion
-        // the miss-write and background-revalidation sites spell out with
-        // `!isApiPath(effective…)`. (This SSR-path gate is stricter than those two:
-        // it also skips extension targets, but requests reaching this branch are not
-        // the ssr+revalidate ISR-ladder path where SPA `/index.html` fallbacks cache.)
-        // A path with a file extension never enters the ISR cache here, even when
-        // metering labels it `ssr` because the app's own route answered.
-        //
-        // Fallback positive-ID gate — the same one the miss-write and background sites
-        // enforce: when a FALLBACK rewrote this request, the render may enter the shared
-        // cache under the fallback TARGET key ONLY when that target is a positively
-        // identified declared literal ISR page rendering HTML (`isFallbackTargetCacheable`).
-        // A non-fallback SSR render is unaffected. This makes all three ISR write sites
-        // apply identical fallback policy: a rewrite to an undeclared dynamic target
-        // (e.g. `/api/* → /graphql`) is served LIVE but never shared-cached, even when it
-        // omits a Cache-Control opt-out. (Without this, such a write is unreadable —
-        // keyed `<target>#rw=hash(<original non-ISR-eligible path>)`, which no later
-        // request recomputes — but it is still a wasted KV write and a defense-in-depth
-        // gap, so the gate is correct as both consistency and hardening.)
-        if (
-          page &&
-          isSharedCacheableResponse(response) &&
-          isSharedCacheableResponse(page) &&
-          routing.ssr &&
-          !isApiPath(pathname) &&
-          !hasExtension(pathname) &&
-          (routing.type !== 'framework' || isHtmlResponse(response)) &&
-          (!writebackFallbackApplied ||
-            isFallbackTargetCacheable(routing.pages, pathname, response, routing.pathRevalidate))
-        ) {
+        const page =
+          routing.ssr && !hasExtension(pathname)
+            ? pageToStore(response, {
+                app: routing,
+                ttl: isrTtl,
+                path: pathname,
+                fallbackFrom: writebackFallbackApplied ? askedPathname : undefined,
+              })
+            : null;
+        if (page) {
           const isrDeploymentId = routing.version ?? 'legacy';
           ctx.waitUntil(
             writeIsrCache(
@@ -2284,30 +2235,13 @@ async function revalidateInBackground(
     // rewrite (page 404 → 200 from `/api/*`) must not overwrite the page's ISR
     // entry with a dynamic API body — same guard as the miss-write.
     const effectiveBgPathname = fallbackResult.applied ? fallbackResult.pathname : pathname;
-    // Only a full 200 may refresh the shared cache — a background re-render that
-    // returns 206/etc. (`.ok` is 200–299) must not overwrite the good entry.
-    // A re-render that falls back to `/api/*` must not overwrite the page's entry
-    // with a dynamic API body. And — the shared-cache-safety gate mirrored from the
-    // miss-write — when a FALLBACK was APPLIED the re-render may refresh the ORIGINAL
-    // page key ONLY when its TARGET is the winning EXACT declared literal ISR page
-    // and the render is HTML; any other target (a dotted shell, an undeclared
-    // extensionless `/graphql`) is not shared-cached and must not overwrite the entry.
-    const page = pageToStore(response, routing.pageMiddleware !== undefined);
-    if (
-      page &&
-      ttl > 0 &&
-      isSharedCacheableResponse(response) &&
-      isSharedCacheableResponse(page) &&
-      (routing.type !== 'framework' || isHtmlResponse(response)) &&
-      !isApiPath(effectiveBgPathname) &&
-      (!fallbackResult.applied ||
-        isFallbackTargetCacheable(
-          routing.pages,
-          effectiveBgPathname,
-          response,
-          routing.pathRevalidate,
-        ))
-    ) {
+    const page = pageToStore(response, {
+      app: routing,
+      ttl,
+      path: effectiveBgPathname,
+      fallbackFrom: fallbackResult.applied ? pathname : undefined,
+    });
+    if (page) {
       await writeIsrCache(
         env,
         routing.projectId,
@@ -2387,7 +2321,7 @@ async function revalidateInBackground(
 // catch-all (`/:path{.+}`, `*`) that merely happens to match a static asset like
 // `/robots.txt` does NOT make it page-ISR content. This is the read-gate
 // predicate; it deliberately does NOT gate the fallback WRITE sites, which key
-// off the fallback TARGET (see `isFallbackTargetCacheable`).
+// off the fallback TARGET (see `pageToStore`).
 function isIsrEligiblePath(
   pathname: string,
   pages: ReadonlyArray<{ pattern: string; revalidate?: number }> | undefined,
@@ -2401,23 +2335,6 @@ function isIsrEligiblePath(
     return true;
   }
   return isDottedPathIsrEligible(pages, revalidate, pathRevalidate, pathname);
-}
-
-// A fallback render may enter the shared ORIGINAL page key ONLY when the target is
-// the WINNING EXACT declared literal ISR page AND the render is HTML. There is no
-// safe path-shape signal for a "static shell": a dotted `text/html` target
-// (`/account.html`) is indistinguishable here from a dynamic per-user endpoint, so
-// path shape is NOT trusted. A static SPA shell reached via fallback is still
-// SERVED live; it is simply no longer opportunistically ISR-cached under a page key
-// (its cache home is the static-asset path). Full metadata-verified shell caching
-// would need an async asset-manifest lookup this write path does not have.
-function isFallbackTargetCacheable(
-  pages: ReadonlyArray<{ pattern: string; revalidate?: number }> | undefined,
-  targetPathname: string,
-  response: Response,
-  pathRevalidate: Record<string, number> | undefined,
-): boolean {
-  return isHtmlResponse(response) && matchesLiteralPage(pages, targetPathname, pathRevalidate);
 }
 
 /**

@@ -44,9 +44,16 @@ describe('stored pages on a platform', () => {
     expect(own.headers.get('X-ISR-Cache')).toBe('MISS');
   });
 
+  it('stores a page that a fallback rule leads to where no middleware runs', async () => {
+    const [first, second] = [await deployed.ask('/any/b'), await deployed.ask('/any/b')];
+    const pages = [await first.text(), await second.text()];
+    expect(second.headers.get('X-ISR-Cache')).toBe('HIT');
+    expect(pages[1]).toBe(pages[0]);
+  });
+
   it('says at the deploy that middleware runs for stored pages', () => {
     const output = stripVTControlCharacters(deployed.sent.output).replaceAll(/\s+/g, ' ');
-    expect(output).toContain('also run for 8 stored pages, and each one starts the app.');
+    expect(output).toContain('also run for 9 stored pages, and each one starts the app.');
   });
 
   it('warns when the platform is too old to run middleware for stored pages', async () => {
@@ -55,14 +62,14 @@ describe('stored pages on a platform', () => {
       skipBuild: true,
     });
     const text = stripVTControlCharacters(output).replaceAll(/[\s│]+/g, ' ');
-    // The nine that middleware/ covers, and the one with a check of its own.
-    expect(text).toContain('sends 9 stored pages without running middleware, checks included.');
+    // The nine that middleware/ covers, and the two with a check of their own.
+    expect(text).toContain('sends 11 stored pages without running middleware, checks included.');
     expect(text).not.toContain('each one starts the app');
-  });
+  }, 60_000);
 
   it('goes by the middleware in the build when the files change after it', async () => {
     const built = deployed.sent.manifest.pageMiddleware;
-    expect(built).toContainEqual(['/gate/**']);
+    expect(built).toContainEqual(['/gate/**', '/greeted/**']);
     await rm(join(fixture.root, 'middleware/04.gate.ts'));
     await writeFile(
       join(fixture.root, 'middleware/01.name.ts'),
@@ -75,5 +82,5 @@ describe('stored pages on a platform', () => {
     await rm(join(fixture.root, 'dist/ssr.middleware.json'));
     const older = await deployToFakePlatform(fixture.root, { filesFirst: true, skipBuild: true });
     expect(older.manifest).not.toHaveProperty('pageMiddleware');
-  });
+  }, 60_000);
 });

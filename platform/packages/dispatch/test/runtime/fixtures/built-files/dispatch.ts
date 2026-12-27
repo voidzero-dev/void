@@ -42,10 +42,14 @@ function createPlatformEnv(env: MiniflareBindings): Env {
       },
     },
     STATIC_ASSETS_R2: {
-      async get(key: string) {
+      async get(key: string, options?: R2GetOptions) {
         await storageRead();
-        return env.STATIC_ASSETS_R2.get(key);
+        return env.STATIC_ASSETS_R2.get(key, options);
       },
+      put: async (...args: Parameters<R2Bucket['put']>) => env.STATIC_ASSETS_R2.put(...args),
+      delete: async (keys: string | Array<string>) => env.STATIC_ASSETS_R2.delete(keys),
+      head: async (key: string) => env.STATIC_ASSETS_R2.head(key),
+      list: async (options?: R2ListOptions) => env.STATIC_ASSETS_R2.list(options),
     },
     DISPATCH: { get: (workerName: string) => env[workerName] },
     ANALYTICS: { writeDataPoint() {} },

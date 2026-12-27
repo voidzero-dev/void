@@ -1,5 +1,6 @@
 import { parseUserAgent } from '@void/edge/visit-analytics';
 import type { VisitDevice } from '@void/edge/visit-analytics';
+import { isHtmlResponse } from '@void/isr/core';
 import type { RoutingEntry } from '@voidcloud/api/routing-records';
 
 type PageViewKind = 'document' | 'nav';
@@ -23,12 +24,6 @@ export interface PageView {
 const STATIC_PAGE_DATA_PREFIX = '/_void/pages';
 const STATIC_PAGE_DATA_SUFFIX = '.json';
 const REFERRER_PROTOCOLS = new Set(['http:', 'https:', 'android-app:']);
-
-export function isHtmlResponse(response: Response): boolean {
-  return (
-    response.headers.get('content-type')?.toLowerCase().split(';', 1)[0]?.trim() === 'text/html'
-  );
-}
 
 function headerIs(request: Request, name: string, value: string): boolean {
   return request.headers.get(name)?.trim().toLowerCase() === value;

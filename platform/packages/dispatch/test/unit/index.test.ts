@@ -595,6 +595,24 @@ describe('ISR (stale-while-revalidate)', () => {
       expect(workerFetch).toHaveBeenCalledTimes(2);
     });
 
+    it('answers 503 when the app hangs with the stored page, as it does without one', async () => {
+      const { env } = createEnv({
+        routing: { ...routing, pageMiddleware: [['/page']] },
+        workerFetchImpl: async (request: Request) =>
+          request.method === 'POST'
+            ? new Promise<never>(() => {})
+            : new Response('<html>rendered</html>', { headers: { 'Void-Page-Headers': own } }),
+      });
+      await visit(env, 'ada');
+      const response = await app.fetch(
+        new Request('https://my-app.void.app/page'),
+        { ...env, DISPATCH_TIMEOUT_MS: '20' },
+        createCtx(),
+      );
+      expect(response.status).toBe(503);
+      expect(response.headers.get('Retry-After')).not.toBeNull();
+    });
+
     it('sends a stored page without the app where no middleware covers it', async () => {
       const { env, workerFetch } = createEnv({
         routing: { ...routing, pageMiddleware: [['/**', '!/page']] },

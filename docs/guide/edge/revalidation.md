@@ -91,7 +91,7 @@ On a Void platform, a page that no middleware covers is sent without starting yo
 
 A Void platform that hasn't been upgraded still sends cached pages without running middleware. `void deploy` warns about it. Ask its administrator to run `void platform upgrade`, or set `revalidate = 0` on pages that need a check.
 
-If middleware replaces the page's body, a Void platform can't store the page, and it renders each time. A direct Cloudflare deployment stores it before middleware changes it.
+If middleware replaces the page's body, a Void platform can't store the page, and it renders each time. A direct Cloudflare deployment stores it before middleware changes it. A platform also renders a page that a [fallback rule](./rewrites.md#fallbacks) leads to each time, when middleware covers the visitor's path or the page's.
 
 ## Per-response TTL override
 
@@ -130,7 +130,7 @@ For a dispatch rewrite, the cache key includes both the destination and original
 
 Query parameters are excluded by default. Add `routing.revalidateQueryAllowlist` when specific parameters should produce separate cached responses. Requests with other query parameters get the cached page. If nothing is cached yet, they render live and are not stored, so add every parameter a page reads to `routing.revalidateQueryAllowlist`. A `c.rewrite()` in middleware doesn't create another variant: the cached page keeps the pathname that the visitor asked for. If middleware sends the next visitor to a different page, such as one in another language, that page renders live.
 
-Purge the destination pathname with `revalidate({ paths })`. Purging `/en/docs/foo` clears both direct and rewritten variants.
+Write `routing.revalidate` for the destination too, and purge the destination pathname with `revalidate({ paths })`. Purging `/docs/foo` leaves the copy. Purging `/en/docs/foo` clears both direct and rewritten variants.
 
 ## On-demand revalidation
 

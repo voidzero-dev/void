@@ -15,6 +15,7 @@ import {
   hasSharedCacheOptOut,
   hasUnlistedQueryParams,
   isFrameworkDocumentRequest,
+  isHtmlResponse,
   isPageRedirect,
   isSharedCacheableResponse,
   isrCacheResponse,
@@ -311,10 +312,6 @@ export function isEventStreamResponse(response: Response): boolean {
   return mediaType(response) === 'text/event-stream';
 }
 
-function isHtmlResponse(response: Response): boolean {
-  return mediaType(response) === 'text/html';
-}
-
 /** Whether a fresh render may be written to the shared KV and edge caches. */
 function isStorableRender(response: Response, ttl: number, htmlOnly: boolean): boolean {
   return ttl > 0 && isSharedCacheableResponse(response) && (!htmlOnly || isHtmlResponse(response));
@@ -344,7 +341,8 @@ function sharedHtmlCacheHeaders(response: Response, ttl: number, state: 'HIT' | 
   return headers;
 }
 
-function jsonCacheResponse(
+/** A page's data as the edge cache keeps it. */
+export function jsonCacheResponse(
   pageData: string,
   ttl: number,
   state: 'HIT' | 'MISS',

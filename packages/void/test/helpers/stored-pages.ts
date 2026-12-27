@@ -51,7 +51,7 @@ export default defineMiddleware(async (c, next) => {
   await next();
 });
 `,
-    'middleware/04.gate.ts': `export const paths = ['/gate/**'];
+    'middleware/04.gate.ts': `export const paths = ['/gate/**', '/greeted/**'];
 export { signedIn as default } from '../src/signed-in.ts';
 `,
     'middleware/05.shout.ts': `import { defineMiddleware } from 'void';
@@ -66,16 +66,18 @@ export const paths = ['/language'];
 export default defineMiddleware((c) => c.rewrite('/in/' + (c.req.header('X-Name') ?? 'en')));
 `,
     'middleware/07.away.ts': `import { defineMiddleware } from 'void';
-export const paths = ['/away/**', '/broken/**'];
+export const paths = ['/away/**', '/broken/**', '/leaving/**'];
 export default defineMiddleware(async (c, next) => {
   if (c.req.header('X-Name')) return next();
-  if (c.req.path.startsWith('/away/')) return c.redirect('/plain');
+  if (!c.req.path.startsWith('/broken/')) return c.redirect('/plain');
   throw new Error('no name');
 });
 `,
     ...page('plain'),
     ...page('away/[id]'),
     ...page('broken/[id]'),
+    ...page('leaving/[id]', 1),
+    ...page('member', 60, 'signedIn, () => ({ id: crypto.randomUUID() })'),
     ...page('named/[id]'),
     ...page('late/[id]', 1),
     ...page('cookie/[id]'),
@@ -95,8 +97,15 @@ export const GET = defineHandler(signedIn, (c) => c.html('<main>render ' + crypt
 `,
   },
   routing: {
-    revalidate: { '/stamp/*': 60, '/language': 60 },
+    revalidate: {
+      '/stamp/*': 60,
+      '/language': 60,
+      '/greeted/*': 60,
+      '/members/*': 60,
+      '/any/*': 60,
+    },
     rewrites: { '/alias': '/named/alias' },
+    fallbacks: { '/greeted/*': '/plain', '/members/*': '/member', '/any/*': '/plain' },
   },
   // Only a local Worker needs the binding named. A deploy adds it.
   cloudflare: { kv_namespaces: [{ binding: 'ISR_CACHE', id: 'a'.repeat(32) }] },
@@ -240,12 +249,43 @@ export function checkStoredPages(findServer: () => FileRoutingServer): void {
     expect((await get('/alias', 'bob')).headers.get('X-Before')).toBe('bob');
   });
 
+  it('keeps middleware before a page that a fallback rule leads to', async () => {
+    // A check for the visitor's path, and one of the page that the rule leads to.
+    for (const path of ['/greeted/a', '/members/a']) {
+      for (const name of [undefined, 'ada', undefined, 'bob', undefined]) {
+        const answer = await get(path, name);
+        expect([answer.status, answer.render !== undefined], path).toEqual([
+          name ? 200 : 401,
+          name !== undefined,
+        ]);
+      }
+    }
+    for (let visit = 0; visit < 3; visit++) {
+      const open = await get('/any/a');
+      expect([open.status, open.render !== undefined]).toEqual([200, true]);
+    }
+  });
+
+  it('keeps an old page when middleware sends a visitor somewhere else', async () => {
+    await storedAnswer('/leaving/a', 'ada');
+    const wait = async (ms: number) =>
+      new Promise((resolve) => {
+        setTimeout(resolve, ms);
+      });
+    await wait(1200);
+    expect((await get('/leaving/a')).status).toBe(302);
+    await wait(300);
+    expect((await get('/leaving/a', 'bob')).store).toBe('STALE');
+  });
+
   it('refreshes an old page in the background, without the headers of the visitor', async () => {
     const old = await storedAnswer('/late/a', 'ada');
     await new Promise((resolve) => {
       setTimeout(resolve, 1200);
     });
-    expect((await get('/late/a', 'bob')).headers.get('X-Before')).toBe('bob');
+    const stale = await get('/late/a', 'bob');
+    expect([stale.store, stale.render]).toEqual(['STALE', old.render]);
+    expect(stale.headers.get('X-Before')).toBe('bob');
     await expect
       .poll(async () => (await get('/late/a', 'cleo')).render, { timeout: 5000 })
       .not.toBe(old.render);
