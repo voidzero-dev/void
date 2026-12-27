@@ -1099,6 +1099,11 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
       if (this.#saving === save) {
         const target = seed?.startsWith(IMAGE_SEED) ? NAMED_IDLE_SNAPSHOT_KEY : IDLE_SNAPSHOT_KEY;
         const copy: SandboxIdleSnapshot = seed === undefined ? { id } : { id, seed };
+        // This save clears the default copy. A write may still cancel the stop,
+        // so keep watching for a 1.21 save until stopContainer() succeeds.
+        if (target === NAMED_IDLE_SNAPSHOT_KEY) {
+          copy.beside = null;
+        }
         await Promise.all([
           this.ctx.storage.put(target, copy),
           ...last.flatMap(({ key }) => (key === target ? [] : this.ctx.storage.delete(key))),
