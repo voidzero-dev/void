@@ -3742,7 +3742,7 @@ void db generate
 
 #### `void db status` {#void-db-status}
 
-Show migration status (local and remote).
+Check migrations as deploy does, and show which are applied.
 
 ```
 void db status
