@@ -266,7 +266,7 @@ describe('planCloudflareFiles', () => {
     ['a folder', '/assets/', ['/assets/hdocs', '/assets/plain.html']],
   ])('lets no browser keep a redirect to a page in %s', (_name, folder, redirects) => {
     const files = [
-      ...built(3).map(({ path }) => ({
+      ...built(10).map(({ path }) => ({
         path: path.replace('/assets/', folder),
         fingerprinted: true,
       })),
