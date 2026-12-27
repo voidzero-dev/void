@@ -516,7 +516,7 @@ Each branch generated its migration without knowing about the other one. Drizzle
 4. Restore the folder from the main branch, then generate your migration:
 
    ```sh
-   git restore --source=main --staged --worktree -- db/migrations
+   git restore --source=main -SW -- db/migrations
    void db generate
    ```
 

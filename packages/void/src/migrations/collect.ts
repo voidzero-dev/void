@@ -52,13 +52,14 @@ export type DrizzleJournal = {
 /**
  * How to repair migrations after a merge. The main branch's folder is taken whole, so it doesn't
  * matter which files the merge kept. `git restore` leaves untracked files, so the folder goes first.
+ * With `-SW` instead of the long options, the command fits on one line in 80 columns.
  */
 export function describeMergeRepair(directory: string): Array<string> {
   return [
     "If you merged branches, take the main branch's migrations and generate yours again:",
     `  1. Copy any SQL you wrote yourself out of ${directory}/.`,
     `  2. Delete the ${directory}/ folder.`,
-    `  3. Run \`git restore --source=<main branch> --staged --worktree -- ${directory}\`.`,
+    `  3. Run \`git restore --source=<main branch> -SW -- ${directory}\`.`,
     '  4. Run `void db generate`.',
     'If your local database already ran the old files, run `void db reset`. For a deployed database, see https://void.cloud/guide/database#merged-migrations',
   ];
