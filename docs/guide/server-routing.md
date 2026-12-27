@@ -266,11 +266,18 @@ Without `paths`, middleware runs for every request, including each script, style
 
 Cron jobs, queue batches and Void's other `/__void` endpoints don't go through global middleware or your routes, so a sign-in redirect or a catch-all route can't answer them. To log or time a job, [do it in the handler](./jobs.md#logging-and-timing).
 
-In development, Vite serves its own files and your source modules, such as `/src/main.tsx`, without running middleware. Source modules in a folder that a route, redirect or header rule covers go through it, as do requests for pages, API routes and every other path.
+In development, Vite serves its own files and your source modules, such as `/src/main.tsx`, without running middleware. Requests for pages, API routes and every other path run it.
 
-- `/:slug` covers no folder, because it can't match a path with two segments.
-- `/~:name/posts` covers only folders whose names start with `~`.
-- `/:team/:project` can match `/src/main.tsx`, so it covers every folder. Each source module then runs your middleware, and pages with many modules load more slowly in development. Text before the first parameter, such as `/t/:team/:project`, avoids that.
+If a page with many modules loads slowly in development, a route may be sending every module through your middleware. That happens when a route, redirect, rewrite or header rule can match a file in a source folder:
+
+| Route               | Modules that run your middleware              |
+| ------------------- | --------------------------------------------- |
+| `/:team/:project`   | All of them. It matches `/src/main.tsx`       |
+| `/src/:file`        | The ones in `/src`                            |
+| `/:slug`, `/~:name` | None. They can't match a file inside a folder |
+| `/t/:team/:project` | None, unless your source is in a folder `/t`  |
+
+To speed the page up, start the route with fixed text, as `/t/:team/:project` does.
 
 Use `basicAuth()` for a temporary site gate. Void's reserved `/__void` endpoints remain accessible for deployment and development tooling. Read credentials through callbacks:
 
