@@ -98,6 +98,58 @@ export default defineWorkflow({ name: '${name}', async run() { return (<p>Hello<
   expect(await pathExists(declaration)).toBe(false);
 }, 60_000);
 
+/** Rename a Workflow while `plugin`, the source of a Vite plugin, interferes with the dev server. */
+async function renameWorkflow(plugin: string, server = '{}') {
+  const app = await project();
+  const route = '/api/workflow-bindings';
+  const file = 'workflows/welcome.ts';
+  const workflow = (name: string) =>
+    `${workflowImport}\nexport default defineWorkflow({ name: '${name}', async run() {} });`;
+  await app.write(
+    'routes' + route + '.ts',
+    `import { defineHandler } from 'void';
+export const GET = defineHandler(c => Response.json(Object.keys(c.env).filter(key => key.startsWith('WORKFLOW_'))));`,
+  );
+  await app.write(file, workflow('welcome'));
+  await app.write(
+    'vite.config.ts',
+    `import { readFileSync, writeFileSync } from 'node:fs';
+import react from '@vitejs/plugin-react';
+import { normalizePath } from 'vite';
+import { defineConfig } from 'vite-plus';
+import { voidPlugin } from 'void';
+const file = normalizePath(${JSON.stringify(join(app.root, file))});
+const renamed = ${JSON.stringify(workflow('onboarding'))};
+const route = ${JSON.stringify(route)};
+export default defineConfig({ server: ${server}, plugins: [react(), ${plugin}, voidPlugin()] });`,
+  );
+  const wait = await app.dev();
+  await wait(route, '["WORKFLOW_WELCOME"]');
+  return {
+    save: (finished: boolean) => app.write(file, finished ? workflow('onboarding') : ''),
+    renamed: () => wait(route, '["WORKFLOW_ONBOARDING"]'),
+  };
+}
+
+it('applies a Workflow save that finishes just after the watcher reported it', async () => {
+  // Polling sees the rest of the save within the 50 ms in which the watcher drops it.
+  const app = await renameWorkflow(
+    `{
+  name: 'finish-save',
+  configureServer({ watcher }) {
+    watcher.on('change', (path) => {
+      if (normalizePath(path) === file && readFileSync(file, 'utf8') === '') {
+        setTimeout(() => writeFileSync(file, renamed), 0);
+      }
+    });
+  },
+}`,
+    '{ watch: { usePolling: true, interval: 15 } }',
+  );
+  await app.save(false);
+  await app.renamed();
+}, 60_000);
+
 it('discovers new routes when sourceDir is inside workflows/', async () => {
   const app = await project();
   await rm(join(app.root, 'routes'), { recursive: true });
