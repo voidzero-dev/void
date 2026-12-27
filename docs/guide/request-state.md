@@ -98,18 +98,22 @@ One request is one invocation of your Worker:
 | HTTP: middleware, route handlers, page loaders | One per incoming request. Rewrites and fallbacks share it. |
 | Page rendering and `defer()` streaming         | Its page request, while chunks stream.                     |
 | [WebSocket rooms](./websockets.md)             | The upgrade, and each message and close, on their own.     |
+| [Durable State](./durable-state.md)            | One per method call, `fetch` and alarm.                    |
 | [Cron jobs](./jobs.md)                         | One per run.                                               |
 | [Queue consumers](./queues.md)                 | One per batch.                                             |
 | [Inbound email](./email/receiving.md)          | One per message.                                           |
 | [`testEnv.run()`](./testing.md#request-state)  | One per `run()`.                                           |
+| `beginRequest()`                               | One per call, also inside another request.                 |
 
 ## Outside a request {#outside-a-request}
 
 `.get()` and `.set()` throw when no request is running, such as at module top level, in `void.config.ts` or in a build script:
 
 ```txt
-Error: requestLocal.get() ran outside a request. Requests begin when Void receives an HTTP request, cron run, queue batch, email, WebSocket message or Durable Object call. In tests, call it inside testEnv.run().
+Error: requestLocal.get() ran outside a request. Void begins one for an HTTP request, cron run, queue batch, email, WebSocket route event, Durable State call or workflow step, but not for a native Durable Object class. Begin one there with beginRequest() from void. In tests, call it inside testEnv.run().
 ```
+
+A listener on a WebSocket your own code opened runs outside a request too. Pass the work to `beginRequest()` from `void`, as in a [native Durable Object class](./durable-state.md#native-requests).
 
 An error at the line that's wrong is easier to fix than a value that's quietly missing. `getUser()` and `getSession()` from `void/auth` still return `null` outside a request.
 

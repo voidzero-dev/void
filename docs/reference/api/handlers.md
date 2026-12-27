@@ -307,9 +307,28 @@ interface RequestLocal<T> {
 }
 ```
 
+## `beginRequest(fn)` {#beginrequest-fn}
+
+Runs `fn` as a new request and returns what it returns. It begins a new one inside another request too. Use it where Void begins none, such as in a native Durable Object class, so that `requestLocal()` works. See [Background work and request state](../../guide/durable-state.md#native-requests).
+
+```ts
+import { beginRequest } from 'void';
+import { sendReminders } from '../src/reminders';
+
+export async function onTimer() {
+  await beginRequest(() => sendReminders());
+}
+```
+
+**Signature:**
+
+```ts
+function beginRequest<T>(fn: () => T): T;
+```
+
 ## `waitUntil(promise)` {#waituntil-promise}
 
-Keeps the current invocation alive until `promise` settles, without delaying the response. Works in any code that runs during a request, including cron jobs, queue consumers, WebSocket hooks and Durable Object methods. A rejection is logged, not thrown. Throws outside a request. See [Background work](../../guide/server-routing.md#background-work).
+Keeps the current invocation alive until `promise` settles, without delaying the response. Works in any code that runs during a request, including cron jobs, queue consumers and WebSocket hooks. On Cloudflare it also works outside one, such as in a native Durable Object class; on other targets it throws there. A rejection is logged, not thrown. See [Background work](../../guide/server-routing.md#background-work).
 
 ```ts
 import { defineHandler, waitUntil } from 'void';
