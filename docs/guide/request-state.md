@@ -99,6 +99,7 @@ One request is one invocation of your Worker:
 | Page rendering and `defer()` streaming         | Its page request, while chunks stream.                     |
 | [WebSocket rooms](./websockets.md)             | The upgrade, and each message and close, on their own.     |
 | [Durable State](./durable-state.md)            | One per method call, `fetch` and alarm.                    |
+| [Workflows](./workflows.md)                    | The run, and each attempt of a step, on their own.         |
 | [Cron jobs](./jobs.md)                         | One per run.                                               |
 | [Queue consumers](./queues.md)                 | One per batch.                                             |
 | [Inbound email](./email/receiving.md)          | One per message.                                           |

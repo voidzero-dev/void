@@ -286,8 +286,11 @@ class WorkspaceObject extends DurableObject {
     });
   }
 }
+
+export const Workspace = defineDurableObject({ name: 'workspace', class: WorkspaceObject });
+export default Workspace;
 ```
 
-Each `beginRequest()` is a new request, so what one message kept in a request local is gone for the next. `getUser()` returns `null` in it.
+Each `beginRequest()` is a new request, so what one message kept in a request local is gone for the next. It also [starts without a signed-in user](../reference/api/handlers.md#beginrequest-fn).
 
-Queries through `db` from `void/db` work with or without a request. In the class, each opens its own PostgreSQL or MySQL connection, or reads D1 from the primary.
+Queries through `db` from `void/db` work with or without a request. In the class, each opens its own PostgreSQL or MySQL connection and closes it afterwards, or reads D1 from the primary. Queries inside `db.transaction()` share one connection.
