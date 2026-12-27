@@ -7,6 +7,7 @@ import { createIsolatedPlayground } from '../../../../test/integration-helpers.t
 import type { IsolatedPlayground } from '../../../../test/integration-helpers.ts';
 import { pathExists } from '../../../../test/path-exists.ts';
 import type { ManifestOnlyDeployPayload, PlatformClient } from '../../src/cli/client.ts';
+import { resolveDeployWranglerCompat } from '../../src/cli/deploy-helpers.ts';
 import { runFullDeploy } from '../../src/cli/deploy-managed-full.ts';
 import { savePlatformConnection } from '../../src/cli/platform-registry.ts';
 import { renderVoidConfig } from '../../src/config-write.ts';
@@ -151,6 +152,7 @@ it('prerenders with the compatibility flags the build added to the ones the app 
         compatibility_date: '2026-02-12',
         compatibility_flags: ['global_fetch_strictly_public'],
       },
+      cloudflare: { compatibility_flags: ['no_global_navigator'] },
     }),
   );
 
@@ -162,7 +164,11 @@ it('prerenders with the compatibility flags the build added to the ones the app 
   const built = JSON.parse(await readFile(join(root, 'dist/ssr/wrangler.json'), 'utf8')) as {
     compatibility_flags?: Array<string>;
   };
-  expect(built.compatibility_flags).toEqual(['global_fetch_strictly_public', 'nodejs_als']);
+  expect(built.compatibility_flags).toEqual(
+    expect.arrayContaining(['global_fetch_strictly_public', 'no_global_navigator', 'nodejs_als']),
+  );
+  const deployed = resolveDeployWranglerCompat(root, readConfig(root), join(root, 'dist/ssr'));
+  expect(deployed?.compatibilityFlags).toEqual(built.compatibility_flags);
 });
 
 it('runs a Dynamic Worker while prerendering', async () => {

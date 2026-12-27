@@ -1035,10 +1035,17 @@ export function routingPlugin(
     );
   }
 
-  /** Whether the app calls other apps or takes their calls, so its entry handles app calls. */
+  /**
+   * Whether the app calls other apps or takes their calls, so its entry handles app calls. On the
+   * dev server an app in `apps` can have a URL to call while its `project` is unset.
+   */
   function hasAppCalls(): boolean {
     const config = options.appCalls ?? {};
-    return Object.keys(appCallTargets(config)).length > 0 || appCallers(config) !== undefined;
+    return (
+      Object.keys(appCallTargets(config)).length > 0 ||
+      appCallers(config) !== undefined ||
+      compileOptions.devAppCalls !== undefined
+    );
   }
 
   /** Write the Cloudflare worker entry from the completed scan. */

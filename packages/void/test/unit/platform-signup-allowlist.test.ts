@@ -12,7 +12,11 @@ import { log } from '../../src/cli/output.ts';
 import { parsePlatformArgs } from '../../src/cli/platform-argv.ts';
 import { runPlatformCommand } from '../../src/cli/platform-cmd.ts';
 import { convertSignupAllowlistUsernames } from '../../src/cli/platform-install-provisioning.ts';
-import { writeInstallationManifest } from '../../src/cli/platform-registry.ts';
+import {
+  getActivePlatformConnection,
+  savePlatformConnection,
+  writeInstallationManifest,
+} from '../../src/cli/platform-registry.ts';
 
 vi.mock('../../src/cli/platform-auth.ts', () => ({
   platformOperatorCredentialLabel: () => ({ source: 'environment' }),
@@ -193,6 +197,21 @@ describe('void platform status --check', () => {
 
   it('warns about signup grants that still name GitHub usernames and how to fix them', async () => {
     const manifest = saveInstallation();
+    const connection = savePlatformConnection({
+      kind: 'installed',
+      accountId: ACCOUNT_ID,
+      apiUrl: 'https://api.example.com',
+      applicationDomain: 'apps.example.com',
+      proxyUrl: 'https://proxy.example.com',
+      displayName: 'Example',
+      installationId: manifest.id,
+    });
+    const other = savePlatformConnection({
+      ...connection,
+      apiUrl: 'https://other.example.com',
+      displayName: 'Other',
+      installationId: 'other-a1b2c3d4',
+    });
     kv.set(
       ALLOWLIST_KEY,
       JSON.stringify([
@@ -203,13 +222,21 @@ describe('void platform status --check', () => {
     vi.spyOn(console, 'log').mockImplementation(() => {});
     const warn = vi.spyOn(log, 'warn').mockImplementation(() => {});
 
-    await runPlatformCommand('.', parsePlatformArgs(['status', manifest.id, '--check']));
+    await expect(
+      runPlatformCommand('.', parsePlatformArgs(['status', connection.apiUrl, '--check'])),
+    ).rejects.toThrow('Discovery failed');
 
     expect(warn).toHaveBeenCalledOnce();
     const [message] = warn.mock.calls[0];
     expect(message).toContain('still grants GitHub usernames: deleted-user.');
-    expect(message).toContain('void platform signup allow identity github <id>');
-    expect(message).toContain('void platform signup disallow github <login>');
+    expect(message).toContain(`void platform upgrade ${manifest.id}`);
+    expect(message).toContain(
+      `void platform signup allow identity github <id> --connection ${connection.apiUrl}`,
+    );
+    expect(message).toContain(
+      `void platform signup disallow github <login> --connection ${connection.apiUrl}`,
+    );
+    expect(getActivePlatformConnection()).toEqual(other);
   });
 
   it('reports a clean allowlist, and reads nothing from Cloudflare without --check', async () => {

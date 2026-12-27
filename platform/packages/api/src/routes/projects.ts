@@ -121,6 +121,7 @@ import {
 } from '../provisioning/email-routing.ts';
 import { reconcileManagedResources } from '../provisioning/reconcile.ts';
 import {
+  admissionProtocol,
   isManagedSandbox,
   prepareSandboxControllerRestore,
   sandboxRedeployWarning,
@@ -897,7 +898,7 @@ const app = new Hono<ApiEnv>()
       if (manifest.sandbox && !getPlatformCapabilities(context.env).sandbox) {
         return sandboxRollbackUnavailable(context);
       }
-      if (manifest.sandbox && (!isManagedSandbox(manifest) || preCheck.admission_protocol < 3)) {
+      if (manifest.sandbox && (!isManagedSandbox(manifest) || admissionProtocol(preCheck) < 3)) {
         return sandboxRedeployRequired(context);
       }
       if (manifest.subdomains) {
@@ -1160,7 +1161,7 @@ const app = new Hono<ApiEnv>()
               throw new RollbackError(sandboxRollbackUnavailable(context));
             }
             if (manifest.sandbox) {
-              if (!isManagedSandbox(manifest) || target.admission_protocol < 3) {
+              if (!isManagedSandbox(manifest) || admissionProtocol(target) < 3) {
                 throw new RollbackError(sandboxRedeployRequired(context));
               }
               try {

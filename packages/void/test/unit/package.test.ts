@@ -122,6 +122,27 @@ describe('worker packaging', () => {
       }
     },
   );
+  it('sends a manifest version that older platforms refuse only when several images are listed', () => {
+    const reference = (name: string) =>
+      `registry.cloudflare.com/account/${name}@sha256:${'a'.repeat(64)}`;
+    const image = { image: reference('app'), platformImage: reference('app') };
+    const manifest = (images: Record<string, typeof image>) =>
+      buildVoidManifest({
+        bindings: makeBindings({ needsSandbox: true }),
+        options: {
+          sandbox: {
+            binding: 'SANDBOX',
+            className: 'Sandbox',
+            containerName: 'void-sandbox',
+            ...image,
+            images,
+          },
+        },
+      });
+    expect(manifest({ python: image }).version).toBe(20);
+    expect(manifest({}).version).toBe(buildVoidManifest({ bindings: makeBindings() }).version);
+  });
+
   it('marks Sandbox bundles as controller-capable and omits metadata for apps without Sandbox', () => {
     const manifest = buildVoidManifest({
       bindings: makeBindings({ needsSandbox: true }),
@@ -134,6 +155,7 @@ describe('worker packaging', () => {
             'registry.cloudflare.com/account/code-sandbox@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
           platformImage:
             'registry.cloudflare.com/account/code-sandbox@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+          images: {},
         },
       },
     });
