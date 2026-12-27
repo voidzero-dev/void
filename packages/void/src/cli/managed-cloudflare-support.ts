@@ -278,7 +278,7 @@ const SUPPORT = {
     platform: {
       capability: 'images',
       unavailable:
-        'deploy: This Void platform does not enable Cloudflare Images, which `cloudflare.images` in void.config.ts binds. Ask its administrator to enable Images, or deploy with `void deploy --platform cloudflare`.',
+        'deploy: This Void platform does not enable Cloudflare Images, which `cloudflare.images` in void.config.ts binds. Ask its administrator to run `void platform upgrade --images`, or deploy with `void deploy --platform cloudflare`.',
       manifestVersion: IMAGES_MANIFEST_VERSION,
       resolve(config) {
         const images = configuredBinding(config, 'images');

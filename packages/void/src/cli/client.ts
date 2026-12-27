@@ -140,7 +140,7 @@ const UPGRADE_PLATFORM_ACTION =
  */
 function nameInstallationToUpgrade(message: string, probe: PlatformVersionProbe): string {
   return probe.kind === 'version' && probe.installationId
-    ? message.replace('`void platform upgrade', `$& ${probe.installationId}`)
+    ? message.replace('`void platform upgrade', (command) => `${command} ${probe.installationId}`)
     : message;
 }
 
