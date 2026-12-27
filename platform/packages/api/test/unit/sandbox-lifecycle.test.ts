@@ -902,8 +902,9 @@ describe.each(['native', 'managed'] as const)('%s Sandbox lifecycle', (target) =
       await call(`/step/${id}/open,snapshot`);
       const snapshot = await stopped;
       expect(await next).toMatchObject({ starts: [null, snapshot] });
+      // Under the first key, because the next start runs from it.
       expect(await call(`/stored/${id}`)).toMatchObject({
-        named: { id: snapshot, seed: 'image/python' },
+        idle: { id: snapshot, seed: 'image/python' },
       });
     });
 
@@ -914,7 +915,8 @@ describe.each(['native', 'managed'] as const)('%s Sandbox lifecycle', (target) =
       const first = await idle(id);
       // 1.21 reads only `idle`, and restores it when its seed is the `snapshot` option.
       const seed = 'image/python';
-      expect(await call(`/stored/${id}`)).toEqual({ named: { id: first, seed }, seed });
+      const ownImage = true;
+      expect(await call(`/stored/${id}`)).toEqual({ named: { id: first, seed, ownImage }, seed });
       // It starts the default, which resets the seed, and saves that.
       await run('other-files', { snapshotOnIdle: true });
       const byOlder = await idle('other-files');
@@ -925,7 +927,7 @@ describe.each(['native', 'managed'] as const)('%s Sandbox lifecycle', (target) =
       expect((await run(id, python)).starts.at(-1)).toBe(first);
       // From then on there's one copy again.
       const next = await idle(id);
-      expect(await call(`/stored/${id}`)).toEqual({ named: { id: next, seed }, seed });
+      expect(await call(`/stored/${id}`)).toEqual({ named: { id: next, seed, ownImage }, seed });
     });
 
     it('knows the files that 1.21 saved from a container this release started', async () => {
@@ -933,14 +935,49 @@ describe.each(['native', 'managed'] as const)('%s Sandbox lifecycle', (target) =
       const python = { image: 'python', snapshotOnIdle: true };
       await run(id, python);
       await idle(id);
-      // The container ran on through the change. 1.21 saves it with the seed it finds.
-      await run('newer-files', python);
+      // The container ran on through the change. 1.21 saves it with the seed it finds, and records
+      // it as the default image's.
+      await run('newer-files', { snapshotOnIdle: true });
       const newer = await idle('newer-files');
       await post(`/stored/${id}`, { idle: { id: newer, seed: 'image/python' } });
       await call(`/restart/${id}`);
       expect((await run(id, { snapshotOnIdle: true })).starts.at(-1)).toBeNull();
       await call(`/crash/${id}`);
-      expect((await run(id, python)).starts.at(-1)).toBe(newer);
+      const { starts, snapshot } = await run(id, { ...python, then: 'snapshot' });
+      expect(starts.at(-1)).toBe(newer);
+      // It starts as python does: a copy taken now is recorded as python's.
+      if (target === 'managed') {
+        expect(await call('/recorded/any')).toContainEqual([snapshot, listed.python]);
+      }
+    });
+
+    it('lets 1.21 replace the files of an image that runs when the app goes back', async () => {
+      const id = 'running-there';
+      const python = { image: 'python', snapshotOnIdle: true };
+      await run(id, python);
+      const first = await idle(id);
+      await run(id, python);
+      // It would come back later, older than what 1.21 saved, from the key that 1.21 doesn't read.
+      const seed = 'image/python';
+      expect(await call(`/stored/${id}`)).toEqual({
+        idle: { id: first, seed, ownImage: true },
+        seed,
+      });
+    });
+
+    it('never goes back to files of an image that 1.21 replaced', async () => {
+      const id = 'replaced-there';
+      const python = { image: 'python', snapshotOnIdle: true };
+      await run(id, python);
+      await idle(id);
+      await run('replacing-files', python);
+      const newer = await idle('replacing-files');
+      await post(`/stored/${id}`, { idle: { id: newer, seed: 'image/python' } });
+      await call(`/break/${id}/${newer}`);
+      await call(`/restart/${id}`);
+      // The newer files are gone, and the older ones aren't its files anymore.
+      expect((await run(id, python)).starts).toEqual([newer, null]);
+      expect(await call(`/stored/${id}`)).toEqual({ seed: 'image/python' });
     });
 
     it('restores a snapshot of a named image without naming it', async () => {
