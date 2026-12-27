@@ -805,7 +805,10 @@ async function printAppliedMigrations(
         }));
       }
     } catch (error) {
-      warnRemoteUnavailable(error);
+      // Before the first deploy there is nothing to read.
+      if (await hasDeployedCloudflareDatabase(root)) {
+        warnRemoteUnavailable(error);
+      }
     }
   } else {
     // Local status works offline; only a linked project reads the saved login, and a locked
