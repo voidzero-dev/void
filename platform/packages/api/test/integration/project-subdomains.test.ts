@@ -51,7 +51,7 @@ const OWN = 'previews.example.app';
 const NAMES = '*.previews.example.app';
 const FUTURE = new Date(Date.now() + 86_400_000).toISOString();
 const CERTIFICATE_WARNING =
-  "Cloudflare didn't let this Void platform check certificates. The project's names open only if a certificate covers *.previews.example.app. A platform administrator can check that the runtime token is valid and has SSL and Certificates: Read for the domain example.app, not only for the account: https://void.cloud/guide/platform/installation/domains#project-subdomains.";
+  "Cloudflare didn't let this Void platform check certificates. The project's names open only if a certificate covers *.previews.example.app. A platform administrator can check that the runtime token is valid and has SSL and Certificates: Read for the zone containing example.app, not only for the account: https://void.cloud/guide/platform/installation/domains#project-subdomains.";
 
 /** Cloudflare's answer to an invalid or deleted token. A missing permission is a 403 too. */
 const invalidToken = () =>
@@ -934,6 +934,19 @@ describe("a platform that Cloudflare doesn't let check certificates", () => {
     await expectSettled(fixture, true);
   });
 
+  it('does not assume the application domain is the zone when only SITE_DOMAIN is configured', async () => {
+    const fixture = await platform({
+      zeroTrust: false,
+      certificate: invalidToken,
+      bindings: { SITE_DOMAIN: 'apps.example.app' },
+    });
+
+    expect(await (await fixture.send('/deploy/subdomains')).json()).toEqual({
+      hostname: '*.previews.apps.example.app',
+      certificateWarning: expect.stringContaining('the zone containing apps.example.app'),
+    });
+  });
+
   it('names the zone of a nested application domain', async () => {
     const fixture = await platform({
       zeroTrust: false,
@@ -949,7 +962,7 @@ describe("a platform that Cloudflare doesn't let check certificates", () => {
 
     expect(await (await fixture.send('/deploy/subdomains')).json()).toEqual({
       hostname: '*.previews.apps.example.app',
-      certificateWarning: expect.stringContaining('for the domain example.app, not only'),
+      certificateWarning: expect.stringContaining('for example.app, not only'),
     });
   });
 
