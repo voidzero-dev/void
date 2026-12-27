@@ -110,6 +110,7 @@ const projectDetailDataView = dataView<ProjectDetailRecord>('AdminProjectDetail'
   teamMembers: true,
   pendingTeamInvitations: true,
   domains: true,
+  ownDomain: true,
   builds: true,
   zeroTrust: resolver({
     resolve: async (page: ProjectDetailRecord, ctx: AdminContext) => ({

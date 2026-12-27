@@ -10,6 +10,7 @@ import { BuildTable } from './BuildTable.tsx';
 import { DeploymentTable } from './DeploymentTable.tsx';
 import { formatAiLoggingStatus, formatDateTime } from './format.ts';
 import { Layout } from './Layout.tsx';
+import { ProjectDomainSection } from './ProjectDomainSection.tsx';
 import { ProjectOwnerTransferSection } from './ProjectOwnerTransferSection.tsx';
 import { ProjectSecuritySection } from './ProjectSecuritySection.tsx';
 import { ProjectTeamSection } from './ProjectTeamSection.tsx';
@@ -32,6 +33,7 @@ export function ProjectDetailPage({ path, platformName, username }: AdminPagePro
     teamMembers,
     pendingTeamInvitations,
     domains,
+    ownDomain,
     builds,
     zeroTrust,
     security,
@@ -171,6 +173,8 @@ export function ProjectDetailPage({ path, platformName, username }: AdminPagePro
         <BuildTable builds={builds} tz={tz} />
       </SectionStack>
 
+      <ProjectDomainSection projectId={project.id} slug={project.slug} domain={ownDomain} />
+
       <ProjectZeroTrustSection projectId={project.id} zeroTrust={zeroTrust} />
 
       {!security.ok ? (
@@ -204,7 +208,7 @@ export function ProjectDetailPage({ path, platformName, username }: AdminPagePro
         <form
           method="post"
           action={`/admin/projects/${project.id}/delete`}
-          data-confirm={`Permanently delete project "${project.slug}" and all its resources? This cannot be undone.`}
+          data-confirm={`Permanently delete project "${project.slug}" and all its resources? This cannot be undone.${ownDomain?.forwards ? ` Then delete the certificate for ${ownDomain.forwards} in Cloudflare, or a later owner of the name could open those addresses.` : ''}`}
         >
           <Button type="submit" variant="quiet" tone="danger">
             Delete Project
