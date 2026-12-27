@@ -41,6 +41,6 @@ List all custom domains. Hosted projects show active/pending state from the plat
 void domain status <hostname> [--project <name>] [--verbose]
 ```
 
-Show domain verification and TLS certificate status, including DNS records to configure and any required action. Domains activate automatically once verification and certificate issuance finish.
+Show domain verification and TLS certificate status, including DNS records to configure and any required action. Domains activate automatically once verification and certificate issuance finish. `awaiting_platform` means that a [platform administrator has to act](../../guide/platform/installation/domains.md#add-a-project-domain), and the message says what is missing.
 
 On direct Cloudflare, status shows whether the route is configured in `void.config.ts`. Check certificate issuance in the Cloudflare dashboard. The `--project` option applies to hosted projects.

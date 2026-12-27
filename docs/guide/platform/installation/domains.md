@@ -69,19 +69,50 @@ The management token needs **SSL and Certificates: Read** (or Edit) on that zone
 
 ## Project Custom Domains
 
-Projects can serve their own domains, such as `www.example.com`, through Cloudflare for SaaS custom hostnames. This needs a dedicated application zone. Turn it on when installing, or later with an upgrade:
+Projects can serve their own domains, such as `shop.example.com`, through [Cloudflare for SaaS](https://developers.cloudflare.com/cloudflare-for-platforms/cloudflare-for-saas/). Your platform needs an application domain: on `workers.dev` only, [add a domain](#adding-a-domain) first.
+
+An administrator sets this up once, in this order. `example.app` stands for your application domain. If it's a nested one, such as `apps.example.com`, its zone is `example.com`.
+
+1. **Add two permissions to the platform's runtime token**, both on the zone: **SSL and Certificates: Edit** and **Workers Routes: Edit**. Edit the token in Cloudflare; its value stays the same. A platform installed with `--dedicated-zone` doesn't need Workers Routes.
+2. **Turn on Cloudflare for SaaS.** In the zone, open **SSL/TLS > Custom Hostnames** and enable it.
+3. **Add a proxied DNS record for `cname.example.app`**, for example an `AAAA` record that points to `100::`. Every custom domain points to this name.
+4. **Set the fallback origin.** Back in **Custom Hostnames**, enter `cname.example.app` and wait until it's active.
+5. **Turn on custom domains.** Void checks the token first. The check can't tell Read from Edit, so make sure that both permissions are Edit.
+
+   ```sh
+   void platform upgrade <installation-id> --custom-domains
+   ```
+
+For a new platform, pass `--custom-domains` to `void platform install`, and do steps 2 to 4 before the first domain. The link that Void gives you for the runtime token has the permissions already.
+
+### Add a Domain to a Project {#add-a-project-domain}
+
+A project owner or administrator runs:
 
 ```sh
-void platform install --application-domain example.app --zone example.app --dedicated-zone --custom-domains
-void platform upgrade <installation-id> --custom-domains
+void domain add shop.example.com
 ```
 
-The runtime token needs **SSL and Certificates: Edit** on the application zone. Void includes it in the runtime token's creation link and checks it before deploying; a token created before custom domains were on needs it added. Before adding the first domain, set up Cloudflare for SaaS on that zone once:
+Void prints the DNS records to publish: a `CNAME` to `cname.example.app` and sometimes a `TXT` record. Publish them when the command prints them, not before, or visitors get an error page from Cloudflare until the domain is active. Records that exist already do no harm. The `CNAME` can be proxied or DNS only, and you can switch between the two.
 
-1. Create a proxied DNS record for `cname.<application domain>`, for example an `AAAA` record pointing to `100::`.
-2. Open **SSL/TLS > Custom Hostnames**, enable Cloudflare for SaaS, and set `cname.<application domain>` as the fallback origin.
+`void domain status shop.example.com` shows what is still missing. The domain answers once Cloudflare has verified it, issued its certificate, and the project has a deployment. It has the project's protection from its first request.
 
-A project owner then runs `void domain add <hostname>`. Publish the traffic CNAME pointing to `cname.<application domain>` and any ownership TXT record the CLI shows. Run `void domain status <hostname>` to see which check is pending. Once the hostname and certificate are active, the platform routes traffic to the deployed project.
+| What you see                                   | What to do                                                                                                                                                                                                                         |
+| ---------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `The hostname is associated with a held zone.` | The Cloudflare account that has `example.com` holds the zone. Ask its owner to [release the hold](https://developers.cloudflare.com/fundamentals/account/account-security/zone-holds/). Void asks Cloudflare again within an hour. |
+| `CAA records block issuance.`                  | Allow the certificate authority in the [CAA records](https://developers.cloudflare.com/ssl/edge-certificates/caa-records/) of the domain.                                                                                          |
+| `awaiting_platform`                            | A platform administrator has to act: a permission is missing, another Worker has the domain's route, or the zone is full. The message says which. A CLI older than the platform only shows `pending`.                              |
+
+### How Custom Domains Reach Your Platform {#custom-domain-routes}
+
+Void adds one Workers route to your zone for each active domain, such as `shop.example.com/*`. It sends the domain to the platform's router when the DNS record is DNS only. When the record is proxied, the platform's own route for `*.example.app` does. Removing the domain or the project removes the route. If Cloudflare doesn't answer, Void tries again until the route is gone.
+
+- **Your platform's addresses are safe.** No project can add the zone, a name in it, or the hostname of the platform's API, proxy, dashboard or mail domain.
+- **Void only changes its own routes.** It uses a route for the domain that already points to the router, and never removes it. It never replaces a route of another Worker.
+- **A zone holds 1,000 routes**, so about 990 domains. After that, new domains wait and `void domain status` says why.
+- **A platform installed with `--dedicated-zone`** gets no routes, because its `*/*` route already covers every domain.
+
+Upgrades leave the routes in place. If you roll back to a version from before them, active domains keep answering. A domain added there may only answer with a proxied record, and the platform adds the route within an hour of the next upgrade. A domain removed there leaves its route, which then answers 404 and which you can delete in Cloudflare.
 
 ### Require a TXT Record in Company Zones {#verified-zones}
 
