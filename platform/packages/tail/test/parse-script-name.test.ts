@@ -14,6 +14,15 @@ describe('parseScriptName', () => {
       parseScriptName('void-do-proj_example-hash', undefined, ['void-project:__platform-dispatch']),
     ).toBeNull();
   });
+  it('attributes Sandbox controllers to their project, without a deployment', () => {
+    const name = 'void-sb-proj-example-dpl-abc123';
+    expect(parseScriptName(name, undefined, ['void-project:user-my-app'])).toEqual({
+      projectKey: 'user-my-app',
+      deployId: '',
+    });
+    // Uploaded by a platform from before the tag.
+    expect(parseScriptName(name)).toBeNull();
+  });
   it('parses versioned script name', () => {
     expect(parseScriptName('user-myapp-dpl_abc123')).toEqual({
       projectKey: 'user-myapp',

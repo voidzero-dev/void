@@ -28,6 +28,8 @@ void platform deployment logs <id> [--since <time>] [--cursor <cursor>] [--limit
 
 The default is the last hour, oldest first, with up to 100 records. `--since` accepts a duration such as `10m`, `2h`, or `1d`, an ISO date, or epoch milliseconds. Set `--limit` from 1 to 500 and pass the response's `nextCursor` as `--cursor` to read another page. Without `--json`, log and exception messages keep their colors, tabs and line breaks; other terminal escape sequences are removed, as in `void logs`.
 
+Entries from the app's [Sandboxes](../../guide/sandboxes.md#logs) have no deployment and aren't listed. Project members read them with `void project logs`.
+
 `--follow` reads the remaining pages and checks for new logs every two seconds until you press Ctrl+C. It checks a five-minute overlap for delayed records and suppresses replayed rows. Records that arrive later may need a subsequent historical query. Following stops with an error if a window exceeds 10,000 records; use a narrower historical query in that case.
 
 ## Builds {#operator-builds}

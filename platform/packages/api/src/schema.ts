@@ -843,6 +843,8 @@ export const deployments = pgTable(
     cli_version: text('cli_version'),
     // 3: managed Sandbox controller with live admission. 4: the controller also reports
     // whether each Sandbox starts with internet access, so the outbound policy can refuse it.
+    // Negative for an app that lists several Sandbox images. Releases up to 1.21 know only the
+    // default, and refuse to run or roll back to anything below 3. `admissionProtocol()` reads it.
     admission_protocol: integer('admission_protocol')
       .notNull()
       .default(0)
