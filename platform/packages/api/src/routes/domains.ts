@@ -87,12 +87,13 @@ function domainLimitReached(context: Context, { limit, uses }: ProtectedDomainLi
   );
 }
 
-function ownDomainManaged(context: Context, hostname: string) {
+/** A domain of the project's own has no custom hostname to read or delete. */
+function ownDomainManaged(context: Context, hostname: string, ask: string) {
   return apiError(
     context,
     409,
     'domain_managed_by_platform',
-    `A platform administrator manages ${hostname}. Ask them to run: void platform domain remove ${hostname}`,
+    `A platform administrator manages ${hostname}. ${ask}`,
   );
 }
 
@@ -384,6 +385,9 @@ const app = new Hono<ApiEnv>()
       return domainNotFound(context);
     }
 
+    if (domain.zone_id) {
+      return ownDomainManaged(context, domain.hostname, 'Ask them about its DNS and certificate.');
+    }
     // The live read takes one unit from the shared Cloudflare read budget, and
     // its raw response goes to the budget first, so a 429 with any body is
     // recorded. The reconcile cron still activates domains while this answers busy.
@@ -427,7 +431,11 @@ const app = new Hono<ApiEnv>()
     }
 
     if (domain.zone_id) {
-      return ownDomainManaged(context, domain.hostname);
+      return ownDomainManaged(
+        context,
+        domain.hostname,
+        `Ask them to run: void platform domain remove ${domain.hostname}`,
+      );
     }
     const warnings: Array<string> = [];
 

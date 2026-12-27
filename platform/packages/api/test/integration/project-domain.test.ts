@@ -654,6 +654,29 @@ describe('the domain in the project API', () => {
     expect(listed).toEqual([
       expect.objectContaining({ hostname: OWN, status: 'active', zone_id: ZONE }),
     ]);
+
+    const answer = async (method: string, bindings: object = {}) => {
+      const response = await app.fetch(
+        new Request(`http://localhost/projects/${fixture.project.id}/domains/${listed[0].id}`, {
+          method,
+          headers: { Authorization: `Bearer ${fixture.user.jwt}` },
+        }),
+        { ...fixture.bindings, ...bindings },
+      );
+      return response.json();
+    };
+    const customDomains = { PLATFORM_CAPABILITIES: undefined };
+    expect(await answer('GET', customDomains)).toEqual({
+      error: 'domain_managed_by_platform',
+      message:
+        'A platform administrator manages example-previews.dev. Ask them about its DNS and certificate.',
+    });
+    expect(await answer('DELETE', customDomains)).toEqual({
+      error: 'domain_managed_by_platform',
+      message:
+        'A platform administrator manages example-previews.dev. Ask them to run: void platform domain remove example-previews.dev',
+    });
+    expect(await fixture.row()).toBeDefined();
   });
 });
 
