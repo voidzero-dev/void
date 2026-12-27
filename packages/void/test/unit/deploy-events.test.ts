@@ -185,6 +185,22 @@ describe('applyDeployEvent', () => {
     ]);
   });
 
+  it('names the command that undoes the migrations, and where to run it after a one-off deploy', async () => {
+    const { log } = await import('@voidzero-dev/vite-plus-prompts');
+    const infoSpy = log.info as ReturnType<typeof vi.fn>;
+    infoSpy.mockClear();
+    const { spinner } = createMockSpinner();
+    const event = { event: 'migration_restore_point', bookmark: '0085-024c' } satisfies DeployEvent;
+
+    applyDeployEvent(event, spinner);
+    applyDeployEvent(event, spinner, false);
+
+    const [linked, oneOff] = infoSpy.mock.calls.map(([message]) => String(message));
+    expect(linked).toContain('  void db restore --bookmark=0085-024c');
+    expect(linked).not.toContain('not linked');
+    expect(oneOff).toContain('This folder is not linked to the project.');
+  });
+
   it('returns {kind:"start"} with deploymentId so the caller can capture it', () => {
     const { spinner } = createMockSpinner();
     const result = applyDeployEvent(

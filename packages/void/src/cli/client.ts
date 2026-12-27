@@ -494,6 +494,7 @@ export type PlatformCapability =
   | 'appCallSockets'
   | 'artifacts'
   | 'browserRun'
+  | 'databaseRestore'
   | 'images'
   | 'media'
   | 'pipelines'
@@ -2493,11 +2494,29 @@ export class PlatformClient {
     applied: Array<string>;
     skipped: Array<string>;
     error?: string;
+    /** The D1 bookmark saved first. Missing from an older platform. */
+    restorePoint?: string;
   }> {
     return this.json(
       `${this.baseUrl}/projects/${projectId}/migrations/apply`,
       'Failed to apply remote migrations',
       { method: 'POST', body: { migrations }, permission: 'configure' },
+    );
+  }
+
+  async restoreDatabase(
+    projectId: string,
+    target: { bookmark: string } | { timestamp: string },
+  ): Promise<{
+    previousBookmark?: string;
+    applied?: Array<string>;
+    /** Why the platform could not read the applied migrations of the restored database. */
+    migrationsError?: string;
+  }> {
+    return this.json(
+      `${this.baseUrl}/projects/${projectId}/database/restore`,
+      'Failed to restore the database',
+      { method: 'POST', body: target, permission: 'configure' },
     );
   }
 

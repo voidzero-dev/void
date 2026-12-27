@@ -246,6 +246,7 @@ const mockReadCloudflareD1Migrations =
     >
   >();
 const mockApplyCloudflareD1Migrations = vi.fn<(...args: Array<unknown>) => Promise<void>>();
+const mockReadCloudflareD1Bookmark = vi.fn<() => Promise<string>>(async () => '0085-024c');
 const mockRestoreCloudflareD1Database =
   vi.fn<
     (
@@ -259,6 +260,7 @@ const mockRestoreCloudflareD1Database =
 vi.mock('../../src/cli/cloudflare-operations.ts', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../src/cli/cloudflare-operations.ts')>()),
   readCloudflareD1Migrations: (...args: Array<unknown>) => mockReadCloudflareD1Migrations(...args),
+  readCloudflareD1Bookmark: () => mockReadCloudflareD1Bookmark(),
   applyCloudflareD1Migrations: (...args: Array<unknown>) =>
     mockApplyCloudflareD1Migrations(...args),
   restoreCloudflareD1Database: (...args: Array<unknown>) =>
@@ -530,6 +532,17 @@ ALTER TABLE new_orgs RENAME TO orgs;`,
     await runDbCommand(root, { action: 'migrate', remote: true });
 
     expect(mockApplyCloudflareD1Migrations).toHaveBeenCalledOnce();
+    expect(mockLog.info).toHaveBeenCalledWith(
+      expect.stringContaining('  void db restore --bookmark=0085-024c'),
+    );
+
+    mockApplyCloudflareD1Migrations.mockClear();
+    mockReadCloudflareD1Migrations.mockResolvedValueOnce(['001_init.sql']);
+    mockReadCloudflareD1Bookmark.mockRejectedValueOnce(new Error('time travel unavailable'));
+    await expect(runDbCommand(root, { action: 'migrate', remote: true })).rejects.toThrow(
+      'no migration was applied',
+    );
+    expect(mockApplyCloudflareD1Migrations).not.toHaveBeenCalled();
   });
 
   it('applies pending PostgreSQL migrations directly for a Cloudflare target', async () => {
@@ -848,6 +861,94 @@ describe('void db restore', () => {
     expect(warning).toContain('network down');
     expect(warning).toContain('`void deploy --platform cloudflare`');
     expect(warning).not.toContain('void db status');
+  });
+
+  describe('of a Void platform project', () => {
+    /** Answers `/capabilities` and the restore. Returns the restore requests. */
+    function stubRestorePlatform(capabilities: object, restored: () => Response): Array<unknown> {
+      const requests: Array<unknown> = [];
+      vi.stubGlobal(
+        'fetch',
+        withPlatformDiscovery(async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = input instanceof Request ? input.url : String(input);
+          if (url === `${PLATFORM_URL}/capabilities`) {
+            return Response.json(capabilities);
+          }
+          expect(url).toBe(`${PLATFORM_URL}/projects/project_1/database/restore`);
+          requests.push(JSON.parse(String(init?.body)));
+          return restored();
+        }),
+      );
+      return requests;
+    }
+
+    async function linkedProject(): Promise<string> {
+      const root = await createProjectRoot({
+        '001_create_users.sql': 'CREATE TABLE users (id integer primary key);',
+        '002_add_email.sql': 'ALTER TABLE users ADD email text;',
+      });
+      await linkVoidProject(root);
+      vi.mocked(getToken).mockReturnValueOnce('test-token');
+      return root;
+    }
+
+    it('restores it, and names the undo command and the migrations to reapply', async () => {
+      const root = await linkedProject();
+      const requests = stubRestorePlatform({ databaseRestore: true }, () =>
+        Response.json({ ok: true, previousBookmark: previous, applied: ['001_create_users.sql'] }),
+      );
+
+      await runDbCommand(root, { action: 'restore', target: { bookmark }, yes: true });
+
+      expect(requests).toEqual([{ bookmark }]);
+      expect(mockLog.info).toHaveBeenCalledWith(
+        `To undo this restore, run \`void db restore --bookmark=${previous}\`.`,
+      );
+      expect(mockLog.warn).toHaveBeenCalledWith(
+        expect.stringContaining('does not have these migrations applied: 002_add_email.sql.'),
+      );
+      expect(mockRestoreCloudflareD1Database).not.toHaveBeenCalled();
+    });
+
+    it('names the upgrade before it asks or changes anything on an older platform', async () => {
+      const root = await linkedProject();
+      const requests = stubRestorePlatform({ skipMigrations: true }, () => Response.json({}));
+
+      await expect(
+        runDbCommand(root, { action: 'restore', target: { bookmark }, yes: true }),
+      ).rejects.toThrow('void platform upgrade');
+      expect(requests).toEqual([]);
+    });
+
+    it('says that the restore may have finished when the platform does not answer', async () => {
+      const root = await linkedProject();
+      stubRestorePlatform({ databaseRestore: true }, () => {
+        throw new TypeError('fetch failed');
+      });
+
+      const failure = runDbCommand(root, { action: 'restore', target: { bookmark }, yes: true });
+      await expect(failure).rejects.toThrow('the restore may have finished');
+      await expect(failure).rejects.not.toThrow('Restore points expire');
+    });
+
+    it('still names the undo command when Cloudflare did not confirm the restore', async () => {
+      const root = await linkedProject();
+      stubRestorePlatform({ databaseRestore: true }, () =>
+        Response.json(
+          {
+            error: 'restore_unconfirmed',
+            message: 'Cloudflare did not confirm the restore, so it may have finished.',
+            previousBookmark: previous,
+          },
+          { status: 502 },
+        ),
+      );
+
+      await expect(
+        runDbCommand(root, { action: 'restore', target: { bookmark }, yes: true }),
+      ).rejects.toThrow('may have finished');
+      expect(mockLog.info).toHaveBeenCalledWith(expect.stringContaining(previous));
+    });
   });
 
   it.each([

@@ -1,4 +1,4 @@
-import { isD1Bookmark } from './cf-command-values.ts';
+import { isD1Bookmark } from '@void/deploy-cloudflare/api';
 import type { CliInput } from './cli-command.ts';
 import { parseCliArgs } from './cli-run.ts';
 import { voidCommand } from './commands.ts';

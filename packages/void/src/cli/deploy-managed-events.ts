@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { isD1Bookmark } from '@void/deploy-cloudflare/api';
 import {
   createDeployArtifact,
   createDeployUploadPayload,
@@ -33,6 +34,8 @@ import { catchInterrupt } from './interrupt.ts';
 import type { CliLogger } from './log-file.ts';
 import { formatCount, formatWait, highlightCommands } from './output.ts';
 import type { AssetManifestEntry } from './package.ts';
+import { readDeploymentPlatform, readProjectConfig } from './project.ts';
+import { restorePointHint } from './restore-point.ts';
 import type {
   DeployEvent,
   DeployManifest,
@@ -46,7 +49,12 @@ import type {
  * advances its own state (deploymentId capture, final return, error
  * throw). Pure function of (event, s) so the switch stays unit-testable.
  */
-export function applyDeployEvent(event: DeployEvent, s: SpinnerResult): ApplyDeployEventResult {
+export function applyDeployEvent(
+  event: DeployEvent,
+  s: SpinnerResult,
+  /** Whether `void db` commands in this folder reach the project. A one-off deploy's don't. */
+  linked = true,
+): ApplyDeployEventResult {
   switch (event.event) {
     case 'asset_upload_done':
     case 'prerender_done':
@@ -81,6 +89,16 @@ export function applyDeployEvent(event: DeployEvent, s: SpinnerResult): ApplyDep
       // `pending` counts every migration bundled with the build; the server
       // only learns which are unapplied while running them.
       s.message(`Checking ${event.pending} bundled migration${event.pending === 1 ? '' : 's'}...`);
+      return { kind: 'continue' };
+    case 'migration_restore_point':
+      if (isD1Bookmark(event.bookmark)) {
+        log.info(
+          `Saved a D1 restore point before applying migrations.\n${restorePointHint(`void db restore --bookmark=${event.bookmark}`)}` +
+            (linked
+              ? ''
+              : '\nThis folder is not linked to the project. Run the command in a folder that is, or link one with `void project link`.'),
+        );
+      }
       return { kind: 'continue' };
     case 'migration_warning':
     case 'prerender_warning':
@@ -211,6 +229,7 @@ export async function streamDeployEvents(
   events: AsyncGenerator<DeployEvent>,
   s: SpinnerResult,
   cliLog?: CliLogger,
+  linked = true,
 ): Promise<StreamDeployResult> {
   const startedAt = Date.now();
   let deploymentId: string | null = null;
@@ -342,7 +361,7 @@ export async function streamDeployEvents(
           waitNotice = undefined;
         }
       }
-      const result = applyDeployEvent(event, s);
+      const result = applyDeployEvent(event, s, linked);
       if (result.kind === 'start') {
         deploymentId = result.deploymentId;
         cliLog?.info('stream_deployment_id', { deploymentId });
@@ -745,6 +764,9 @@ export async function streamDirectR2Deploy({
           afterAdmission(client.finalizeDeploy(projectId, payload), releaseWorkerFiles),
           s,
           cliLog,
+          root === undefined ||
+            (readDeploymentPlatform(root) === 'void' &&
+              readProjectConfig(root)?.projectId === projectId),
         );
       } catch (err) {
         if (err instanceof WorkerModulesMissingError) {

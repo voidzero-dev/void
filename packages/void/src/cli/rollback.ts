@@ -242,13 +242,11 @@ async function confirmUnrevertedMigrations(
       'Rolling back will NOT revert these migrations. The older code will run against the current schema.',
     ),
   );
-  if (noun === 'version') {
-    log.message(
-      dim(
-        `For D1, \`void db restore${restorePlatformFlag ? ' --platform cloudflare' : ''} --bookmark <bookmark>\` undoes them with the restore point deploy printed before migrating. ` +
-          'Restore points expire after 7 days on Workers Free and 30 days on Paid; undo older migrations with a new migration.',
-      ),
-    );
-  }
+  log.message(
+    dim(
+      `For D1, \`void db restore${restorePlatformFlag ? ' --platform cloudflare' : ''} --bookmark <bookmark>\` undoes them with the restore point deploy printed before migrating. ` +
+        'Restore points expire after 7 days on Workers Free and 30 days on Paid; undo older migrations with a new migration.',
+    ),
+  );
   await confirmRollbackOrExit();
 }
