@@ -122,8 +122,6 @@ export default defineMiddleware(async (c, next) => {
 });
 ```
 
-After a [rewrite](../edge/rewrites.md), the policy is the one middleware leaves for the destination. If that is `false`, the page gets none at the original URL either.
-
 Middleware can also add sources read at request time, such as embed domains from your settings. A source with whitespace, `;` or `,` is dropped with a warning, so a stored value can't end the directive and start another:
 
 ```ts

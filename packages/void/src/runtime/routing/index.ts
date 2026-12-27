@@ -27,7 +27,6 @@ import {
   searchWithoutPreservedQuery,
 } from '../../pages/action-key.ts';
 import { replaceContextMethod } from '../../pages/context-method.ts';
-import { requestNonce } from '../../pages/nonce.ts';
 import { logPageError } from '../../pages/page-error-log.ts';
 import { pagesRedirectResponse } from '../../pages/redirect.ts';
 import { installRequestKindDefaults } from '../../pages/request-kind.ts';
@@ -211,9 +210,6 @@ export function createRoutingRuntime(
   } = {},
 ): RoutingRuntime {
   const originalUrls = new WeakMap<Request, URL>();
-  // One request has one nonce. `secureHeaders` keeps one that is already set, so the policy it adds
-  // on the way out allows the scripts of the page the destination rendered.
-  const rewrittenNonces = new WeakMap<Request, string>();
   const fallbackHandled = new WeakSet<Request>();
   // Outer requests a fallback answered. The fallback already applied the
   // destination's header rules, as edge routing and platform dispatch do.
@@ -386,10 +382,6 @@ export function createRoutingRuntime(
     });
   };
   const dispatch = async (request: Request, c: Context, trace: string): Promise<Response> => {
-    const nonce = requestNonce(c);
-    if (nonce) {
-      rewrittenNonces.set(request, nonce);
-    }
     // The rewritten request sends a session this request resolved or started, as the browser
     // will next, so every lookup there finds it, including direct Better Auth API calls.
     const session = requestSessionCookies.get(c.req.raw);
@@ -504,10 +496,6 @@ export function createRoutingRuntime(
     }
     directoryDenials.delete(c.req.raw);
     unanswered.delete(c.req.raw);
-    const nonce = rewrittenNonces.get(c.req.raw);
-    if (nonce) {
-      c.set('secureHeadersNonce', nonce);
-    }
     const notFound = c.notFound.bind(c);
     // Hono calls its fallback directly when the router runs out of handlers.
     replaceContextMethod(c, 'notFound', () => {
