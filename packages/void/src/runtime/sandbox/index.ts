@@ -310,8 +310,8 @@ export async function getSandbox(
     throw new TypeError('Sandbox normalizeId must be a boolean.');
   }
   validateSandboxOptions(rest);
-  // An older controller refuses an option it doesn't know even when it's `undefined`. It only has
-  // the default image, so asking for that one by name is no different from leaving it out.
+  // Older controllers reject options they don't support, also with the value `undefined`. They run
+  // the default image, so `image: 'default'` is omitted.
   const sandboxOptions = withoutUnsetOptions({
     ...rest,
     image: rest.image === DEFAULT_SANDBOX_IMAGE_NAME ? undefined : rest.image,

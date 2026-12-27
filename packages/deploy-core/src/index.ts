@@ -283,8 +283,7 @@ export type SandboxManifestMeta = {
   bindingName: string;
   className: string;
   containerName: string;
-  /** The default. A deployment that a platform stored with several has it in `images`. */
-  image?: string;
+  image: string;
   /** The images besides the default, by name. Absent when the app lists none. */
   images?: Readonly<Record<string, string>>;
   instanceType?: SandboxInstanceType;
