@@ -23,12 +23,17 @@ for (const warning of warnings) console.warn(warning);
 
 `artifact` contains the deployment manifest, asset metadata, and any Worker modules. `assets` maps asset URL paths to base64 bytes. `warnings` lists notices to show the app's developer, such as `cloudflare` keys a Void platform skips. It is empty when there is nothing to report. When the app sets [`cloudflare` keys](/reference/cloudflare-platform-support) a Void platform can't honor, `prepareDeployArtifact` throws an error naming them. SPAs and static sites use the same output directory and routing configuration as `void deploy`. Keep the prepared result unchanged while requesting [publish approval](/guide/platform/administration/connected-apps).
 
-Preparation can't check what the platform supports. A platform too old for a setting in the build refuses it with one of these errors, and the live app stays as it is. In both cases, ask the platform's administrator to run `void platform upgrade`, then publish the same build again:
+Preparation can't check what the platform supports. If the platform is too old for a setting in the build, it can reject the build when you request approval or when you deploy. Your live app stays as it is.
 
-| Platform        | When                                | Error                                                                    |
-| --------------- | ----------------------------------- | ------------------------------------------------------------------------ |
-| 1.13.0 or later | When you request publish approval   | `This Void platform does not support deploy manifest version <version>.` |
-| Older           | When you deploy, after the approval | `Unsupported deploy manifest version. Please update void.`               |
+| Platform        | When                              | Error                                                                         |
+| --------------- | --------------------------------- | ----------------------------------------------------------------------------- |
+| 1.13.0 or later | When you request publish approval | `This Void platform does not support deploy manifest version <version>.`      |
+| Before 1.13.0   | When you deploy after approval    | `Unsupported deploy manifest version. Please update void.`                    |
+| Before 1.13.0   | When you request publish approval | `Provide a project name, checkpoint, and valid prepared deployment artifact.` |
+
+For the last error, check the project name and checkpoint and make sure you sent the artifact unchanged. Older platforms can also reject valid combinations of settings, such as a Durable Object with `routing.alwaysUseHttps`.
+
+If the platform is too old, ask its administrator to run `void platform upgrade`, then publish the same build again.
 
 Builds prepared with Void 1.21.1 or earlier don't have this protection for four settings, which a platform that doesn't know them ignores: `routing.subdomains`, `routing.alwaysUseHttps`, `database.readReplication` and a queue's `maxConcurrency`. Upgrade Void and prepare those builds again.
 
