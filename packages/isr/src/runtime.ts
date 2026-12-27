@@ -80,9 +80,13 @@ export interface IsrKvStore {
   ): Promise<void>;
   list(options: {
     prefix: string;
-    limit?: number;
-    cursor?: string;
-  }): Promise<{ keys: Array<{ name: string }>; list_complete: boolean; cursor?: string }>;
+    limit?: number | undefined;
+    cursor?: string | undefined;
+  }): Promise<{
+    keys: Array<{ name: string }>;
+    list_complete: boolean;
+    cursor?: string | undefined;
+  }>;
   delete(key: string): Promise<void>;
 }
 

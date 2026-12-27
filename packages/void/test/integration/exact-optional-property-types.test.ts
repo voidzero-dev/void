@@ -368,7 +368,7 @@ class PublicInputWalk {
   }
 
   /** Declarations in a package's build output, which is what apps compile against. */
-  private isVoidDeclaration(path: string | undefined): boolean {
+  private isBuiltDeclaration(path: string | undefined): boolean {
     const lower = path?.toLowerCase();
     return (
       !!lower?.startsWith(this.packagesPrefix) &&
@@ -376,9 +376,25 @@ class PublicInputWalk {
     );
   }
 
+  /** Cloudflare's own declarations, which the build copies into files of their own. */
+  private isCopiedFromCloudflare(path: string | undefined): boolean {
+    return (
+      this.isBuiltDeclaration(path) &&
+      /\/dist\/cloudflare(?:-modules|-packages-[^/]+)?\.d\.m?ts$/.test(path ?? '')
+    );
+  }
+
+  private isVoidDeclaration(path: string | undefined): boolean {
+    return this.isBuiltDeclaration(path) && !this.isCopiedFromCloudflare(path);
+  }
+
   /** Third-party declarations, apart from TypeScript's own libraries such as `Partial`. */
   private isThirdParty(path: string | undefined): boolean {
-    return !!path && path.includes('/node_modules/') && !/\/lib\.[^/]+\.d\.ts$/.test(path);
+    return (
+      !!path &&
+      (this.isCopiedFromCloudflare(path) ||
+        (path.includes('/node_modules/') && !/\/lib\.[^/]+\.d\.ts$/.test(path)))
+    );
   }
 
   private acceptsUndefined(type: Type): boolean {
