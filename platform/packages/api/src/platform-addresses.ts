@@ -1,7 +1,7 @@
 import { readPlatformZone } from '@void/platform';
 import { SITE_DOMAIN } from './constants.ts';
 import type { ApiEnv } from './env.ts';
-import { getPlatformApiUrl } from './platform-identity.ts';
+import { urlHostnames } from './zero-trust/state.ts';
 
 /**
  * Whether `hostname` belongs to the platform, so no project may ever get it. A project with one of
@@ -18,8 +18,6 @@ export function isPlatformAddress(
     | 'EMAIL_GATEWAY_ORIGIN'
     | 'EMAIL_SENDER_DOMAIN'
     | 'PLATFORM_APPLICATION'
-    | 'PLATFORM_ENV'
-    | 'PLATFORM_INSTALLATION_ID'
     | 'PLATFORM_ZONE'
     | 'PROXY_URL'
     | 'SITE_DOMAIN'
@@ -32,9 +30,13 @@ export function isPlatformAddress(
   ) {
     return true;
   }
-  const urls = [getPlatformApiUrl(env), env.DASHBOARD_URL, env.PROXY_URL, env.EMAIL_GATEWAY_ORIGIN];
   return (
     hostname === env.EMAIL_SENDER_DOMAIN ||
-    urls.some((url) => !!url && hostname === new URL(url).hostname)
+    urlHostnames([
+      env.AUTH_REDIRECT_URI,
+      env.DASHBOARD_URL,
+      env.PROXY_URL,
+      env.EMAIL_GATEWAY_ORIGIN,
+    ]).includes(hostname)
   );
 }

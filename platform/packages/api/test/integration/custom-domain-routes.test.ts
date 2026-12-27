@@ -248,6 +248,14 @@ describe("the platform's own addresses", () => {
     expect(changes).toEqual([]);
   });
 
+  it("leaves other domains free when the API's own address isn't set", async () => {
+    env = { ...env, AUTH_REDIRECT_URI: undefined };
+    const { add } = await liveProject();
+
+    expect(await add('void.example.com')).toMatchObject({ status: 400 });
+    expect(await add()).toMatchObject({ status: 200, body: { status: 'pending' } });
+  });
+
   it('never adds a route for one, even when the domain was saved before', async () => {
     const { project, status } = await liveProject();
     await env.db.insert(domains).values({
