@@ -20,17 +20,20 @@ import type { RuntimeEnv } from './raw.ts';
 
 export type { RuntimeEnv };
 
-/** @internal Reuse a resource only within the current runtime request. */
+/**
+ * @internal Reuse a resource only within the current runtime request. Database clients pass
+ * `outsideScope`, which also applies in a request that doesn't share connections.
+ */
 export function getRuntimeRequestResource<T>(
   key: object,
   initialize: () => T,
   outsideScope?: () => T,
 ): T {
   const scope = getRequestScope();
+  if (outsideScope && !scope?.sharesConnections) {
+    return outsideScope();
+  }
   if (!scope) {
-    if (outsideScope) {
-      return outsideScope();
-    }
     throw new Error('env: Request-scoped resource is unavailable outside a runtime handler.');
   }
   return readRequestResource(scope.resources, key, initialize);

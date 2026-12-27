@@ -61,7 +61,8 @@ Choose the relevant page under that docs root.
 - To run code a user or a model wrote, read `guide/dynamic-workers.md`. Always set
   `globalOutbound: null`, and never pass the code your whole `c.env`.
 - For per-request state, read `guide/request-state.md`. Use `requestLocal()` from `void`, not
-  `authContext` or a new `AsyncLocalStorage`.
+  `authContext` or a new `AsyncLocalStorage`. In a native Durable Object class, wrap the work in
+  `beginRequest()` first. See `guide/durable-state.md#native-requests`.
 - Global middleware and routes don't run for cron jobs or queue batches. Put their logging or
   timing in the handler. See `guide/jobs.md#logging-and-timing`.
 - For work a response shouldn't wait for, use `waitUntil()` from `void`, which works on every

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vite-plus/test';
 import { withRuntimeEnv, withRuntimeRequest } from '../../src/runtime/env/runtime.ts';
-import { requestLocal } from '../../src/runtime/request-local.ts';
+import { beginRequest, requestLocal, waitUntil } from '../../src/runtime/request-local.ts';
 
 describe('requestLocal', () => {
   it('creates a value lazily, once per request', async () => {
@@ -47,6 +47,39 @@ describe('requestLocal', () => {
       /requestLocal\.get\(\) ran outside a request\. .*In tests, call it inside testEnv\.run\(\)\./,
     );
     expect(() => local.set(2)).toThrow(/requestLocal\.set\(\) ran outside a request/);
+  });
+});
+
+describe('beginRequest', () => {
+  const id = requestLocal(() => crypto.randomUUID());
+
+  it('begins a request where none is running, and returns what the function returns', () => {
+    const [first, again] = beginRequest(() => [id.get(), id.get()]);
+    expect(again).toBe(first);
+    expect(beginRequest(() => id.get())).not.toBe(first);
+    expect(() => id.get()).toThrow('Begin one there with beginRequest() from void.');
+  });
+
+  it('begins a new one inside another, which keeps its own values', () => {
+    beginRequest(() => {
+      const outer = id.get();
+      expect(beginRequest(() => id.get())).not.toBe(outer);
+      expect(id.get()).toBe(outer);
+    });
+  });
+
+  it("belongs to a test run around it, which waits for its work and reports the work's failure", async () => {
+    const events: Array<string> = [];
+    const later = async () => {};
+    await withRuntimeRequest({}, () =>
+      beginRequest(() => waitUntil(later().then(() => events.push('kept')))),
+    );
+    expect(events).toEqual(['kept']);
+    await expect(
+      withRuntimeRequest({}, () =>
+        beginRequest(() => waitUntil(Promise.reject(new Error('publish failed')))),
+      ),
+    ).rejects.toThrow('publish failed');
   });
 });
 

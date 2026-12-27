@@ -2,8 +2,8 @@
  * Request-scoped state and background work, as app code sees them.
  *
  * Page modules import from `void` beside their loaders, so this module also loads in the
- * browser and imports nothing. It reads the request scope that `request-scope.ts` keeps on
- * `globalThis`. Only that server-only module opens a request, so without it there is none.
+ * browser and imports nothing. It reads what `request-scope.ts` keeps on `globalThis`. Only
+ * that server-only module opens a request, so without it there is none.
  */
 
 /** A value that lives for one request. */
@@ -19,7 +19,7 @@ export interface RequestLocal<T> {
  * isolate can evaluate the runtime more than once (Vite's SSR module runner beside a bundled
  * copy), and every copy must share one store. Change the key when the scope's shape changes.
  */
-export const REQUEST_SCOPE_SYMBOL: unique symbol = Symbol.for('void.runtimeRequestScope.v3');
+export const REQUEST_SCOPE_SYMBOL: unique symbol = Symbol.for('void.runtimeRequestScope.v4');
 
 export function onWorkerd(): boolean {
   return typeof navigator !== 'undefined' && navigator.userAgent === 'Cloudflare-Workers';
@@ -37,12 +37,29 @@ export type RequestScopeView = {
 
 type ScopeStore = { getStore(): RequestScopeView | undefined };
 
+/** @internal The `globalThis` key of {@link RequestServerApi}. */
+export const REQUEST_SERVER_API_SYMBOL: unique symbol = Symbol.for('void.requestServerApi.v1');
+
+/** @internal What `request-scope.ts` does for this module, which can't import it. */
+export type RequestServerApi = {
+  begin<T>(fn: () => T): T;
+  /** Keeps `promise` running where no request is. Only Cloudflare can, so only workerd has it. */
+  waitUntil?: ((promise: Promise<unknown>) => void) | undefined;
+};
+
+function serverApi(): RequestServerApi | undefined {
+  return (globalThis as { [REQUEST_SERVER_API_SYMBOL]?: RequestServerApi })[
+    REQUEST_SERVER_API_SYMBOL
+  ];
+}
+
 /** @internal The error for a request local or background work with no request running. */
 export function outsideRequestError(caller: string): Error {
   return new Error(
-    `${caller} ran outside a request. Requests begin when Void receives an HTTP request, ` +
-      'cron run, queue batch, email, WebSocket message or Durable Object call. In tests, ' +
-      'call it inside testEnv.run().',
+    `${caller} ran outside a request. Void begins one for an HTTP request, cron run, queue ` +
+      'batch, email, WebSocket route event, Durable State call or workflow step, but not for a native ' +
+      'Durable Object class. Begin one there with beginRequest() from void. In tests, call it ' +
+      'inside testEnv.run().',
   );
 }
 
@@ -87,10 +104,28 @@ export function requestLocal<T>(init: () => T): RequestLocal<T> {
 }
 
 /**
- * Keep this request's invocation alive until `promise` settles, without delaying the response.
- * The work starts when you create the promise. A rejection is logged, not thrown. Works in any
- * code that runs during a request. Throws outside a request.
+ * Runs `fn` as a new request, also inside another one, and returns what it returns. Void begins a
+ * request for each call it handles itself. Use this where it doesn't, such as in a native Durable
+ * Object class, to use `requestLocal()` there.
+ */
+export function beginRequest<T>(fn: () => T): T {
+  const api = serverApi();
+  if (!api) {
+    throw new Error("beginRequest() needs Void's server runtime, which this code runs without.");
+  }
+  return api.begin(fn);
+}
+
+/**
+ * Keep the invocation alive until `promise` settles, without delaying the response. The work
+ * starts when you create the promise. A rejection is logged, not thrown. On Cloudflare it works in
+ * any handler, also outside a request, such as in a native Durable Object class. On other targets
+ * it throws outside a request.
  */
 export function waitUntil(promise: Promise<unknown>): void {
-  requireScope('waitUntil()').waitUntil(promise);
+  const keeper = currentScope() ?? serverApi();
+  if (!keeper?.waitUntil) {
+    throw outsideRequestError('waitUntil()');
+  }
+  keeper.waitUntil(promise);
 }

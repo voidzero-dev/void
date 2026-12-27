@@ -710,7 +710,7 @@ export type { AllowApps, CallerName } from '../../app-names.ts';
 export type { ValidatorSlots, HandlerInput } from './validator.ts';
 export { ValidationError } from '../../pages/validation-error.ts';
 export { defer } from '../../pages/defer.ts';
-export { waitUntil } from '../request-local.ts';
+export { beginRequest, waitUntil } from '../request-local.ts';
 export type { Deferred, InferProps } from '../../pages/defer.ts';
 export { matchPage } from '../../pages/match.ts';
 export { requestLocal } from '../request-local.ts';
