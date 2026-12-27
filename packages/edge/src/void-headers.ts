@@ -221,7 +221,7 @@ export const VoidHeader = {
   NamedFile: { name: 'Void-Named-File', level: 'asserted', direction: 'request', public: false },
   /**
    * Dispatch hands the app its stored copy of a page as the body of a request, with the copy's headers
-   * here. The app says with `1` that it understood.
+   * here. The app answers `used`, or `unused` when middleware or another page answered.
    */
   StoredPage: { name: 'Void-Stored-Page', level: 'asserted', direction: 'both', public: false },
   /**

@@ -73,7 +73,17 @@ export default defineMiddleware(async (c, next) => {
   throw new Error('no name');
 });
 `,
+    'middleware/08.after.ts': `import { defineMiddleware } from 'void';
+export const paths = ['/quiet/**', '/closing/**'];
+export default defineMiddleware(async (c, next) => {
+  await next();
+  if (c.req.path.startsWith('/quiet/')) c.res.headers.delete('X-ISR-Cache');
+  else if (!c.req.header('X-Name')) c.res = c.redirect('/plain');
+});
+`,
     ...page('plain'),
+    ...page('quiet/[id]', 1),
+    ...page('closing/[id]', 1),
     ...page('away/[id]'),
     ...page('broken/[id]'),
     ...page('leaving/[id]', 1),
@@ -266,23 +276,35 @@ export function checkStoredPages(findServer: () => FileRoutingServer): void {
     }
   });
 
-  it('keeps an old page when middleware sends a visitor somewhere else', async () => {
-    await storedAnswer('/leaving/a', 'ada');
-    const wait = async (ms: number) =>
-      new Promise((resolve) => {
-        setTimeout(resolve, ms);
-      });
+  const wait = async (ms: number) =>
+    new Promise((resolve) => {
+      setTimeout(resolve, ms);
+    });
+
+  // One middleware redirects before `next()`, and one after it.
+  it.each(['/leaving/a', '/closing/a'])(
+    'keeps the stale page of %s when middleware redirects a visitor',
+    async (path) => {
+      await storedAnswer(path, 'ada');
+      await wait(1200);
+      expect((await get(path)).status).toBe(302);
+      await wait(300);
+      expect((await get(path, 'bob')).store).toBe('STALE');
+    },
+  );
+
+  it('refreshes a stale page when middleware removes the X-ISR-Cache header', async () => {
+    const first = await get('/quiet/a');
     await wait(1200);
-    expect((await get('/leaving/a')).status).toBe(302);
-    await wait(300);
-    expect((await get('/leaving/a', 'bob')).store).toBe('STALE');
+    await get('/quiet/a');
+    await expect
+      .poll(async () => (await get('/quiet/a')).render, { timeout: 5000 })
+      .not.toBe(first.render);
   });
 
   it('refreshes an old page in the background, without the headers of the visitor', async () => {
     const old = await storedAnswer('/late/a', 'ada');
-    await new Promise((resolve) => {
-      setTimeout(resolve, 1200);
-    });
+    await wait(1200);
     const stale = await get('/late/a', 'bob');
     expect([stale.store, stale.render]).toEqual(['STALE', old.render]);
     expect(stale.headers.get('X-Before')).toBe('bob');

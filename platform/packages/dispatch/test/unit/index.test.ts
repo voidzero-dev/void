@@ -579,7 +579,7 @@ describe('ISR (stale-while-revalidate)', () => {
             'x-isr-cache': 'HIT',
             'x-page': 'own',
           });
-          answer.set('Void-Stored-Page', '1');
+          answer.set('Void-Stored-Page', 'used');
           return new Response(`stored ${await request.text()}`, { headers: answer });
         },
       });

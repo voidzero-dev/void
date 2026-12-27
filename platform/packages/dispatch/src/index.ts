@@ -238,14 +238,15 @@ function sharedPageCopy(page: Response, ttl: number): Response {
 /**
  * Lets the app's middleware decide about a stored page. The page is the body of a request below
  * `/__void/`, which no visitor can send, and the app answers it as the visitor's own request, with
- * the page in place of rendering one. Null when the app doesn't know the request.
+ * the page in place of rendering one. Null when the app doesn't know the request. `isUsed` is false
+ * when middleware answered, or when another page did.
  */
 async function handOverStoredPage(
   worker: Fetcher,
   request: Request,
   page: Response,
   signal: AbortSignal,
-): Promise<Response | null> {
+): Promise<{ answer: Response; isUsed: boolean } | null> {
   const url = new URL(request.url);
   url.pathname = STORED_PAGE_PATH + url.pathname;
   const headers = new Headers(request.headers);
@@ -264,8 +265,9 @@ async function handOverStoredPage(
       duplex: 'half',
     }),
   );
-  if (answer.headers.get(VoidHeader.StoredPage.name) === '1') {
-    return answer;
+  const use = answer.headers.get(VoidHeader.StoredPage.name);
+  if (use !== null) {
+    return { answer, isUsed: use === 'used' };
   }
   await answer.body?.cancel();
   return null;
@@ -1130,20 +1132,22 @@ const dispatcher = {
         // Null when the app doesn't take the copy, as an app from before the cutover doesn't.
         const sendStoredPage = async (
           copy: Response,
-          onSent?: (answer: Response) => void,
+          onSent?: (isPage: boolean) => void,
         ): Promise<Response | null> => {
           const stored = clientRevalidateResponse(copy);
           try {
-            const answer = anyMiddlewareMatcher(routing.pageMiddleware ?? [])(pathname)
+            const sent = anyMiddlewareMatcher(routing.pageMiddleware ?? [])(pathname)
               ? await within(dispatchDeadline(workerTimeoutMs, 'dispatch'), (signal) =>
                   handOverStoredPage(getWorker(env, routing), workerRequest, stored, signal),
                 )
-              : stored;
-            if (!answer) {
+              : { answer: stored, isUsed: true };
+            if (!sent) {
               return null;
             }
+            const { answer, isUsed } = sent;
             requestType = 'isr';
-            onSent?.(answer);
+            // Middleware can also refuse or redirect after it called `next()`.
+            onSent?.(isUsed && (answer.ok || answer.status === 304));
             return meter(applyHeaderRules(answer, pathname, routing.headerRules));
           } catch (error) {
             if (error instanceof DispatchTimeoutError) {
@@ -1286,10 +1290,10 @@ const dispatcher = {
             if (!stale) {
               ctx.waitUntil(cache.put(cacheKey, cacheResponse.clone()));
             }
-            const answer = await sendStoredPage(cacheResponse, (sent) => {
-              // The refresh asks as this visitor. One whom middleware sent somewhere else, instead of
-              // to this page, says nothing about it.
-              if (kept && sent.headers.get('x-isr-cache') === 'STALE') {
+            const answer = await sendStoredPage(cacheResponse, (isPage) => {
+              // The refresh sends this visitor's request. If middleware redirected or refused it, the
+              // refresh would get the same response, and delete the stored page.
+              if (kept && isPage) {
                 refresh(kept);
               } else {
                 void kept?.body?.cancel();

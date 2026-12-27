@@ -58,14 +58,17 @@ middleware that `defineHandler()` or a `_middleware` file gives the page or rout
 - **A platform.** Dispatch has the store. Where `pageMiddleware` in the manifest covers the path, it
   sends the copy to the app as the body of a `POST` below `/__void/stored-page`, with the visitor's
   headers and the copy's in `Void-Stored-Page`. The app runs the visitor's request and answers from
-  the copy. Any other path is answered without the app.
+  the copy. It returns `Void-Stored-Page: used`, or `unused` when middleware or another page answered.
+  Dispatch refreshes a stale copy only after `used` with a 2xx or 304 response, because the refresh
+  sends the same visitor's request. Any other path is answered without the app.
 
 The app takes a copy only with that header, which dispatch strips from every visitor and the runtime
 deletes unless a dispatch that strips it is in front (record 0103). The path alone means nothing.
 
 What is stored is the page before middleware added anything. The app lists the page's own headers in
 `Void-Page-Headers` when dispatch or the prewarm asks. It lists none when middleware replaced the body,
-and then nothing is stored. The answer as sent decides whether the page may be stored: a cookie,
+and then nothing is stored. A page that a fallback rule led to isn't stored either when middleware covers
+the requested path or the destination. The answer as sent decides whether the page may be stored: a cookie,
 `Cache-Control: private` or `Vary` from middleware says that it was made for one visitor.
 
 A rewrite in middleware can pick another page for the same URL. The copy says which page it is of in

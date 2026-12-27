@@ -739,7 +739,7 @@ async function handleIsrInternal(
         return null;
       }
       if (stale) {
-        ctx.waitUntil(
+        const refresh = async () =>
           revalidateInBackground(
             env,
             // Refresh from the key's own URL, not the triggering one.
@@ -759,7 +759,15 @@ async function handleIsrInternal(
             htmlOnly,
             cached.createdAt + cached.ttl * 1000,
             page?.refresh,
-          ),
+          );
+        // The refresh sends this visitor's request. If middleware redirected or refused it after
+        // `next()`, the refresh would get the same response, and delete the stored page.
+        ctx.waitUntil(
+          page && isCopy
+            ? page.sent.then(async (sent) =>
+                sent && (sent.ok || sent.status === 304) ? refresh() : undefined,
+              )
+            : refresh(),
         );
       }
       if (!isCopy) {

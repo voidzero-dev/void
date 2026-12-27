@@ -151,12 +151,12 @@ export async function serveForPlatform(
     headers.delete(VoidHeader.StoredPage.name);
     const asked = new Request(url, { headers, cf: request.cf });
     const page = new Response(request.body, { headers: readHeaderList(copy) });
-    setPageStore(asked, ({ path, render }) =>
-      (page.headers.get(VoidHeader.PagePath.name) ?? url.pathname) === path
-        ? Promise.resolve(page)
-        : render(),
-    );
-    return withHeader(await serve(asked), VoidHeader.StoredPage.name, '1');
+    let isUsed = false;
+    setPageStore(asked, ({ path, render }) => {
+      isUsed = (page.headers.get(VoidHeader.PagePath.name) ?? url.pathname) === path;
+      return isUsed ? Promise.resolve(page) : render();
+    });
+    return withHeader(await serve(asked), VoidHeader.StoredPage.name, isUsed ? 'used' : 'unused');
   }
   if (!request.headers.has(VoidHeader.PageHeaders.name)) {
     return serve(request);
