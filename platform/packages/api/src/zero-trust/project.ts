@@ -371,7 +371,6 @@ async function reconcilePublicProjectLocked(
         name: current.protected_application_name,
         destinations: destinations.custom,
         policies: bypassPolicy('Void project is public'),
-        managedOAuth: false,
       },
       projectApplicationReference(current, 'protected'),
     );
