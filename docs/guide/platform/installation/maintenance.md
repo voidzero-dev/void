@@ -270,7 +270,7 @@ The first release with [random platform tokens](../administration/access.md#toke
 - **Upgrade the platform before recovery or protection changes.** This CLI signs `void platform recover` and Access protection changes with keys that earlier runtimes don't accept. Earlier CLIs keep working against this release.
 - **GitHub username grants become account grants.** The upgrade replaces each signup allowlist entry that names a GitHub username with an [identity entry](../administration/access.md#removing-someone-s-access) for the account that holds the username. A username GitHub can't resolve, for example after a rename or when its rate limit runs out, keeps its grant, and the next upgrade tries again. `void platform status --check` lists any that remain.
 
-#### Rolling back a platform with Sandboxes {#rollback-sandboxes}
+#### Rolling back a platform with Sandboxes {#sandboxes}
 
 This section applies to a rollback from the release that adds [several Sandbox images](../../sandboxes.md#images) to 1.21. If you roll back from 1.21 to an earlier release, or upgrade to 1.21 from one, all Sandbox calls reject with `SandboxUnavailableError` until the app is deployed again.
 
@@ -304,7 +304,7 @@ platform.
 
 Database migrations only move forward. Void checks compatibility before upgrading and tells you if an intermediate release is needed. If deployment fails, it attempts to restore the previous Workers against the compatible database schema. Retrying does not repeat completed migrations.
 
-After a successful upgrade, you can restore a declared-compatible earlier runtime without reversing migrations. If apps on the platform use Sandboxes, see [Rolling back a platform with Sandboxes](#rollback-sandboxes) first.
+After a successful upgrade, you can restore a declared-compatible earlier runtime without reversing migrations. If apps on the platform use Sandboxes, see [Rolling back a platform with Sandboxes](#sandboxes) first.
 
 ```sh
 void platform rollback [id] --runtime /path/to/earlier/runtime --plan

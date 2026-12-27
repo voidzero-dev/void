@@ -360,7 +360,7 @@ On native Cloudflare deployments, a Worker has no API token, so `deleteSandboxSn
 - Files saved from a named image are kept, and are restored when the app requests that image again. If a Sandbox was running with a named image during the downgrade and 1.21 saves files for it, the files saved before the downgrade are deleted.
 - `destroy()` on 1.21 doesn't delete files saved from a named image. To delete them, call `destroy()` before the downgrade, or again after the upgrade and before the app uses that Sandbox ID.
 
-On a platform with 1.21, all Sandbox calls of an app with several images are rejected. See [Rolling back a platform with Sandboxes](./platform/installation/maintenance.md#rollback-sandboxes).
+On a platform with 1.21, all Sandbox calls of an app with several images are rejected. See [Rolling back a platform with Sandboxes](./platform/installation/maintenance.md#sandboxes).
 
 ## Native and managed deployments
 

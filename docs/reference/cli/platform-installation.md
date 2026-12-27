@@ -86,7 +86,7 @@ void platform enable [id] [--runtime <path>] [--plan] [--yes]
 void platform uninstall [id] [--plan] [--purge-data | --purge-resources] [--yes]
 ```
 
-If apps on the platform use Sandboxes, see [Rolling back a platform with Sandboxes](/guide/platform/installation/maintenance#rollback-sandboxes) before you run `rollback`.
+If apps on the platform use Sandboxes, see [Rolling back a platform with Sandboxes](/guide/platform/installation/maintenance#sandboxes) before you run `rollback`.
 
 `discover --installation` limits recovery and endpoint verification to one installation in a shared Cloudflare account.
 
