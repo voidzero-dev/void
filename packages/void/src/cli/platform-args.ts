@@ -21,7 +21,7 @@ export type PlatformArgs =
   | PlatformPlansArgs
   | { subcommand: 'list' }
   | { subcommand: 'use'; selector: string }
-  | { subcommand: 'status'; selector: string; check: boolean }
+  | { subcommand: 'status'; selector: string; check: boolean; json: boolean }
   | { subcommand: 'discover'; account: string; selector: string }
   | {
       subcommand: 'domain';
@@ -123,7 +123,10 @@ export function toPlatformArgs(input: CliInput): PlatformArgs {
     case 'use':
       return { subcommand, selector };
     case 'status':
-      return { subcommand, selector, check: input.values.check === true };
+      if (flag('check') && flag('json')) {
+        throw new Error('platform: Use either --check or --json.');
+      }
+      return { subcommand, selector, check: flag('check'), json: flag('json') };
     case 'discover':
       return {
         subcommand,

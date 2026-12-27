@@ -134,7 +134,7 @@ Add `--plan` to either command to preview it. Run `void platform custom-domains 
 
 ## Project Subdomains
 
-A project can answer every name one level below its own, such as `x7k2.previews.example.app`, with [`routing.subdomains`](../../edge/subdomains.md). DNS and the platform's routes already cover these names. The certificate doesn't: a certificate for `*.example.app` covers one level only. Void never orders one, so your order is also your permission for that project.
+A project can answer every name one level below its own, such as `x7k2.previews.example.app`, with [`routing.subdomains`](../../edge/subdomains.md). DNS and the platform's routes already cover these names. The certificate doesn't: a certificate for `*.example.app` covers one level only. Void never orders one, and without it browsers can't open the names: HTTP redirects to HTTPS, except under `/.well-known/acme-challenge/` and `/.well-known/pki-validation/`.
 
 Before the project's first deploy with the setting:
 
@@ -142,12 +142,19 @@ Before the project's first deploy with the setting:
 2. Turn on [Advanced Certificate Manager](https://developers.cloudflare.com/ssl/edge-certificates/advanced-certificate-manager/), a paid add-on.
 3. Order a certificate for `*.previews.example.app` **and nothing else**. With other names on it, such as `*.example.app`, it would start serving every app. If a CAA record on the domain limits who may issue certificates, choose an issuer it allows.
 4. When it is **Active**, open the same app again. If an app stops opening, delete the new certificate.
-5. Give the platform's runtime token **SSL and Certificates: Read** on the zone. A token created for project custom domains has Edit already, which is enough.
+5. Give the platform's runtime token **SSL and Certificates: Read**, so Void can check the certificate. Edit the token in Cloudflare and add the permission to its group for domains: **Specified Domains** with the zone of your application domain, or **All Domains**. Adding it for the entire account isn't enough. The token's value stays the same. A token created for project custom domains has Edit already, which is enough.
 6. Check the [plan](../administration/plans.md) of the project's owner. Anyone can send requests to these names, and on a plan with a monthly limit they can use up what all of that owner's projects share. On a plan without one, nothing stops them and your Cloudflare bill grows.
 
-The names get the project's own protection. Cloudflare Access covers one level with `*.example.app`, so Void lists `*.previews.example.app` separately while the project's live deployment has the setting: in the [public exception](../administration/zero-trust.md#access-applications-void-creates) of a public project, or with your company policies for a protected one. For a public project, everything under its name is then outside Access and Default-Deny, including hostnames you create there yourself. If you protect your apps with an Access application Void doesn't manage, add these names to it yourself, or anyone can open them.
+The permission in step 5 decides who can turn the setting on:
 
-**When you delete the project, delete its certificate too.** Otherwise the next owner of the name can turn the setting on without you. Then check one of the other apps, as in step 4.
+| The runtime token       | A deploy or rollback that turns the setting on                                                     |
+| ----------------------- | -------------------------------------------------------------------------------------------------- |
+| Can read certificates   | Is refused until the project's certificate is active, so your order is also your permission for it |
+| Can't read certificates | Goes through for any project, with a warning. The names open once you order a certificate          |
+
+The names get the project's own protection. Cloudflare Access covers one level with `*.example.app`, so Void lists `*.previews.example.app` separately while the project's live deployment has the setting: in the [public exception](../administration/zero-trust.md#access-applications-void-creates) of a public project, or with your company policies for a protected one. For a public project, everything under its name is then outside Access and Default-Deny, including hostnames you create there yourself. While the token can't read certificates, any developer's deploy can do this without you. If you protect your apps with an Access application Void doesn't manage, add these names to it yourself, or anyone can open them.
+
+**When you delete the project, delete its certificate too.** Otherwise the next owner of the name can turn the setting on, and its names open without you. Then check one of the other apps, as in step 4.
 
 Upgrade the platform before developers use the setting: an older one makes `void deploy` stop. If you go back to a version without it, the names answer 404. After upgrading again, run `void platform zero-trust project-reconcile <project-id>` if they don't open.
 
