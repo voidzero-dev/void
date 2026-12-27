@@ -50,6 +50,21 @@ export type DrizzleJournal = {
 };
 
 /**
+ * How to repair migrations after a merge. The main branch's folder is taken whole, so it doesn't
+ * matter which files the merge kept. `git restore` leaves untracked files, so the folder goes first.
+ */
+export function describeMergeRepair(directory: string): Array<string> {
+  return [
+    "If you merged branches, take the main branch's migrations and generate yours again:",
+    `  1. Copy any SQL you wrote yourself out of ${directory}/.`,
+    `  2. Delete the ${directory}/ folder.`,
+    `  3. Run \`git restore --source=<main branch> --staged --worktree -- ${directory}\`.`,
+    '  4. Run `void db generate`.',
+    'If your local database already ran the old files, run `void db reset`. For a deployed database, see https://void.cloud/guide/database#merged-migrations',
+  ];
+}
+
+/**
  * Read `db/migrations/meta/_journal.json` if it exists. Drizzle maintains
  * this file whenever `drizzle-kit generate` runs; every `.sql` migration
  * under `db/migrations/` should correspond to an entry whose `tag` is the
@@ -68,7 +83,11 @@ export function readJournal(
     return JSON.parse(readFileSync(journalPath, 'utf8')) as DrizzleJournal;
   } catch (err) {
     throw new Error(
-      `db: Failed to parse ${sourceRelative('db/migrations/meta/_journal.json')}: '${(err as Error).message}'.`,
+      [
+        `db: Failed to parse ${sourceRelative('db/migrations/meta/_journal.json')}: '${(err as Error).message}'.`,
+        '',
+        ...describeMergeRepair(sourceRelative('db/migrations')),
+      ].join('\n'),
       { cause: err },
     );
   }
@@ -91,19 +110,4 @@ export function writeJournal(migrationsDir: string, journal: DrizzleJournal): vo
  */
 export function stripSqlExt(name: string): string {
   return name.endsWith('.sql') ? name.slice(0, -4) : name;
-}
-
-/** The files and journal entries to delete before Drizzle can generate `names` again. */
-export function listRegeneratedFiles(
-  directory: string,
-  names: ReadonlyArray<string>,
-): Array<string> {
-  return names.flatMap((name) => {
-    const tag = stripSqlExt(name);
-    return [
-      `${directory}/${tag}.sql`,
-      `${directory}/meta/${tag.split('_')[0]}_snapshot.json`,
-      `the "${tag}" entry in ${directory}/meta/_journal.json`,
-    ];
-  });
 }

@@ -330,7 +330,6 @@ describe('assertJournalCoherence', () => {
     expect(message).toContain('has no entries');
     expect(message).toContain('db/migrations/meta/0000_snapshot.json');
     expect(message).toContain('partial drizzle-kit state');
-    expect(message).toContain('void db generate');
   });
 
   it('throws on an empty-entries journal with a snapshot even when no .sql files remain', async () => {
@@ -459,6 +458,48 @@ describe('assertJournalCoherence', () => {
     await writeFile(join(migrationsDir, 'meta', '_journal.json'), journal);
     expect(() => assertJournalCoherence(migrationsDir, [])).toThrow(
       new RegExp(`db/migrations/meta/_journal\\.json is malformed: [\\s\\S]*${fragment}`),
+    );
+  });
+
+  it.each([
+    ['a snapshot without an entry', ['0001', '0002'], '0002_snapshot.json has no entry'],
+    ['no snapshot for the last entry', [], '0001_snapshot.json is missing, for 0001_second.sql'],
+  ])('with `snapshots`, throws for %s', async (_case, snapshots, expected) => {
+    await writeJournal(['0000_first', '0001_second']);
+    for (const prefix of snapshots) {
+      await writeFile(
+        join(migrationsDir, 'meta', `${prefix}_snapshot.json`),
+        JSON.stringify({ id: prefix, prevId: `before-${prefix}` }),
+      );
+    }
+    const files = [
+      { name: '0000_first.sql', sql: 'SELECT 1;' },
+      { name: '0001_second.sql', sql: 'SELECT 1;' },
+    ];
+    const check = (options?: { snapshots: boolean }) =>
+      assertJournalCoherence(migrationsDir, files, undefined, options);
+
+    expect(() => check({ snapshots: true })).toThrow(expected);
+    // Applying migrations doesn't read the snapshots.
+    expect(() => check()).not.toThrow();
+  });
+
+  it('needs a snapshot only for the last entry', async () => {
+    // What the guide for hand-written migrations sets up.
+    await writeJournal(['0000_first', '0001_second']);
+    await writeFile(
+      join(migrationsDir, 'meta', '0001_snapshot.json'),
+      JSON.stringify({ id: 'a', prevId: 'none' }),
+    );
+
+    assertJournalCoherence(
+      migrationsDir,
+      [
+        { name: '0000_first.sql', sql: 'SELECT 1;' },
+        { name: '0001_second.sql', sql: 'SELECT 1;' },
+      ],
+      undefined,
+      { snapshots: true },
     );
   });
 

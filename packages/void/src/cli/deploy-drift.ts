@@ -22,7 +22,7 @@ import {
 import type { SqliteTriggerDefinition } from '../drizzle/sqlite-triggers.ts';
 import { collectMigrations } from '../migrations/collect.ts';
 import { openMigrationValidationDatabase } from '../migrations/sqlite-validation.ts';
-import { describeMergedMigrations, listDrizzleArtifacts } from '../migrations/validate.ts';
+import { listDrizzleArtifacts } from '../migrations/validate.ts';
 import { readProjectPaths } from '../project-paths.ts';
 import { buildEnv } from '../shared/untrusted-env.ts';
 import { getErrorMessage } from './output.ts';
@@ -34,12 +34,19 @@ const DRIZZLE_NEEDS_TTY = 'Interactive prompts require a TTY';
 /** A check takes seconds, so an older folder is left from one that was killed. */
 const STALE_CHECK_MS = 60 * 60 * 1000;
 
+const authSchemaFile = (root: string) => join(root, '.void', 'better-auth-schema.ts');
+
+/** Whether the app has a schema to compare. One with only hand-written SQL doesn't. */
+export function hasComparedSchema(root: string): boolean {
+  return Boolean(discoverSchema(root, readProjectPaths(root))) || existsSync(authSchemaFile(root));
+}
+
 export function hasDeploySchemaDrift(root: string, dialect: DatabaseDialect): boolean {
-  const authSchemaPath = join(root, '.void', 'better-auth-schema.ts');
-  const paths = readProjectPaths(root);
-  if (!discoverSchema(root, paths) && !existsSync(authSchemaPath)) {
+  if (!hasComparedSchema(root)) {
     return false;
   }
+  const authSchemaPath = authSchemaFile(root);
+  const paths = readProjectPaths(root);
 
   let driftRoot: string | undefined;
   try {
@@ -72,11 +79,7 @@ export function hasDeploySchemaDrift(root: string, dialect: DatabaseDialect): bo
     if (getErrorMessage(error).includes(DRIZZLE_NEEDS_TTY)) {
       return true;
     }
-    throw new Error(
-      describeMergedMigrations(paths.migrationsDir, paths.sourceRelative) ??
-        formatDeploySchemaDriftCheckError(error),
-      { cause: error },
-    );
+    throw new Error(formatDeploySchemaDriftCheckError(error), { cause: error });
   } finally {
     if (driftRoot !== undefined) {
       rmSync(driftRoot, { recursive: true, force: true });

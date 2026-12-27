@@ -11,7 +11,11 @@ import { assertJournalCoherence, validateMigrations } from '../migrations/valida
 import type { MigrationFile } from '../migrations/validate.ts';
 import { readProjectPaths } from '../project-paths.ts';
 import { isCleanCloudflareExit } from './cloudflare-child-report.ts';
-import { hasDeploySchemaDrift, getDeploySchemaDriftMessage } from './deploy-drift.ts';
+import {
+  getDeploySchemaDriftMessage,
+  hasComparedSchema,
+  hasDeploySchemaDrift,
+} from './deploy-drift.ts';
 import { log } from './deploy-helpers.ts';
 import { CLOUDFLARE_RESOURCE_LABELS } from './deploy-resources.ts';
 import type { RequiredAuthTable, TableInfoRow, CloudflareDeployRun } from './deploy-types.ts';
@@ -389,8 +393,8 @@ export function formatCloudflareDriftMessage(
  * The checks every deploy and `void db status` make on the migration files. Throws with the fix.
  * Returns the migrations with their destructive flags, or undefined when there are none.
  *
- * The journal comes first: drizzle-kit reads only the journal and its snapshots, so with a file
- * they don't have, generating again would write the same change twice.
+ * The files have to match each other before the schema is compared: drizzle-kit reads only the
+ * snapshots, so with one missing, generating again would write the same change twice.
  */
 export function validateDeployMigrations(
   root: string,
@@ -398,7 +402,9 @@ export function validateDeployMigrations(
   migrations: Array<{ name: string; sql: string }>,
 ): Array<MigrationFile> | undefined {
   const { migrationsDir, sourceRelative } = readProjectPaths(root);
-  assertJournalCoherence(migrationsDir, migrations, sourceRelative);
+  assertJournalCoherence(migrationsDir, migrations, sourceRelative, {
+    snapshots: hasComparedSchema(root),
+  });
   if (hasDeploySchemaDrift(root, dialect)) {
     throw new Error(getDeploySchemaDriftMessage(root));
   }

@@ -7,7 +7,6 @@ import {
   quoteSqliteIdentifier,
   readSqliteTriggers,
 } from '../drizzle/sqlite-triggers.ts';
-import { listRegeneratedFiles } from './collect.ts';
 import { getExecutableSql } from './executable-sql.ts';
 import { formatRowLossError } from './row-loss-error.ts';
 import type { MigrationRowLoss, RefusedMigration } from './row-loss-error.ts';
@@ -340,9 +339,17 @@ export function assertPendingMigrationsKeepRows({
   const removable =
     existsSync(join(migrationsDir, 'meta', '_journal.json')) &&
     !later.some((name) => applied.has(name));
+  const remove = later.flatMap((name) => {
+    const tag = name.replace(/\.sql$/, '');
+    return [
+      `${directory}/${name}`,
+      `${directory}/meta/${tag.split('_')[0]}_snapshot.json`,
+      `the "${tag}" entry in ${directory}/meta/_journal.json`,
+    ];
+  });
   throw new Error(
     formatRowLossError(refused, {
-      remove: removable ? listRegeneratedFiles(directory, later) : undefined,
+      remove: removable ? remove : undefined,
       local: localDatabase !== undefined,
     }),
   );

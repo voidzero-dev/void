@@ -647,6 +647,10 @@ function printSqliteGenerationReport(root: string, report: SqliteGenerationRepor
 async function runGenerate(root: string, dialect: DatabaseDialect): Promise<void> {
   const { prepareProject } = await import('../codegen/prepare.ts');
   const { PLACEHOLDER_DB_URL, writeDrizzleConfig } = await import('../drizzle/config.ts');
+  const { migrationsDir, sourceRelative } = readProjectPaths(root);
+  assertJournalCoherence(migrationsDir, collectMigrations(migrationsDir), sourceRelative, {
+    snapshots: true,
+  });
 
   // Generate the auth schema, then include those tables in Drizzle Kit's schema input. This makes
   // Better Auth tables ordinary, reviewable migration SQL instead of a deploy-time
@@ -658,21 +662,6 @@ async function runGenerate(root: string, dialect: DatabaseDialect): Promise<void
   const configPath = writeDrizzleConfig(root, PLACEHOLDER_DB_URL[dialect], dialect, {
     additionalSchemas,
   });
-  const { migrationsDir } = readProjectPaths(root);
-  const migrationCount = collectMigrations(migrationsDir).length;
-  /** drizzle-kit also exits 0 after some errors, but then it writes no migration. */
-  const assertGenerated = async (): Promise<void> => {
-    if (collectMigrations(migrationsDir).length > migrationCount) {
-      return;
-    }
-    const { hasDeploySchemaDrift } = await import('./deploy-drift.ts');
-    if (hasDeploySchemaDrift(root, dialect)) {
-      throw new Error(
-        'db: drizzle-kit wrote no migration, but your schema has changes that need one. Fix what it reported above, then run `void db generate` again.',
-      );
-    }
-  };
-
   if (dialect === 'sqlite') {
     const { generateValidatedSqliteMigrations } = await import('../drizzle/generate.ts');
     const { readSchemaSqliteTriggers } = await import('../drizzle/schema-triggers.ts');
@@ -692,7 +681,6 @@ async function runGenerate(root: string, dialect: DatabaseDialect): Promise<void
           ]),
       },
     );
-    await assertGenerated();
     printSqliteGenerationReport(root, report);
     if (report.triggers.some((change) => change.kind === 'removed')) {
       log.warn(
@@ -701,7 +689,6 @@ async function runGenerate(root: string, dialect: DatabaseDialect): Promise<void
     }
   } else {
     runDrizzleKit(root, ['generate', '--config', configPath]);
-    await assertGenerated();
   }
   printSuccess('Migration generation complete.');
 }

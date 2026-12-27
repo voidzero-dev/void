@@ -25,12 +25,6 @@ const mockWriteJournal = vi.fn<typeof import('../../src/migrations/collect.ts').
 
 vi.mock('node:child_process', () => ({
   execFileSync: (...args: Parameters<typeof mockExecFileSync>) => mockExecFileSync(...args),
-  // The mocked generate writes no migration, so `void db generate` checks whether one is missing.
-  spawnSync: () => ({
-    status: 0,
-    stdout: 'No schema changes, nothing to migrate',
-    stderr: '',
-  }),
 }));
 
 // These cases cover drizzle-kit's arguments; db-triggers-d1.test.ts runs the trigger probe.
@@ -1643,7 +1637,7 @@ describe('void db rename-migrations', () => {
     const originalJournalBytes = await readFile(journalPathOnDisk);
 
     const failure = runDbCommand(root, { action: 'rename-migrations' });
-    await expect(failure).rejects.toThrow('Migration drift detected');
+    await expect(failure).rejects.toThrow("don't match each other");
     await expect(failure).rejects.toThrow('db/migrations/0002_second.sql');
 
     const filesAfter = (await readdir(migrationsDir)).filter((f) => f.endsWith('.sql')).sort();

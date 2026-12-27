@@ -2,7 +2,7 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { hasStandalonePragma, isDestructiveSql } from '@void/deploy-core';
 import type { DestructiveSqlDialect } from '@void/deploy-core';
 import { join } from 'pathslash';
-import { listRegeneratedFiles, readJournal, stripSqlExt } from './collect.ts';
+import { describeMergeRepair, readJournal, stripSqlExt } from './collect.ts';
 import { DESTRUCTIVE_PRAGMA } from './plan.ts';
 
 export type MigrationFile = {
@@ -70,60 +70,49 @@ export function listDrizzleArtifacts(
   return out;
 }
 
+/** drizzle-kit names a snapshot after the part of the tag before the first underscore. */
+const snapshotFile = (tag: string) => `${tag.split('_')[0]}_snapshot.json`;
+
 /**
- * How to repair migrations that merged branches each added after the same one, or undefined when
- * there are none. drizzle-kit refuses to generate from such snapshots.
+ * The files in `meta/` that break Drizzle's chain. drizzle-kit reads every snapshot in the folder,
+ * not only those in the journal, and compares the schema with the newest one.
  */
-export function describeMergedMigrations(
+function listSnapshotMismatches(
   migrationsDir: string,
-  sourceRelative: (path: string) => string = (path) => path,
-): string | undefined {
-  const directory = sourceRelative('db/migrations');
-  const tags = readJournal(migrationsDir, sourceRelative)?.entries.map((entry) => entry.tag) ?? [];
-  const snapshots = tags.flatMap((tag) => {
-    const file = join(migrationsDir, 'meta', `${tag.split('_')[0]}_snapshot.json`);
-    if (!existsSync(file)) {
-      return [];
-    }
+  directory: string,
+  tags: ReadonlyArray<string>,
+): Array<string> {
+  const metaDir = join(migrationsDir, 'meta');
+  const known = new Set(tags.map(snapshotFile));
+  const files = readdirSync(metaDir).filter((file) => file.endsWith('_snapshot.json'));
+  const mismatches = files
+    .filter((file) => !known.has(file))
+    .map((file) => `${directory}/meta/${file} has no entry in _journal.json`);
+
+  // Only the last one: hand-written migrations have no snapshots before it.
+  const last = tags.at(-1);
+  if (last !== undefined && !files.includes(snapshotFile(last))) {
+    mismatches.push(`${directory}/meta/${snapshotFile(last)} is missing, for ${last}.sql`);
+  }
+
+  const parents = new Map<string, string>();
+  for (const file of files) {
+    let prevId: string;
     try {
-      const { id, prevId } = JSON.parse(readFileSync(file, 'utf8')) as {
-        id: string;
-        prevId: string;
-      };
-      return [{ tag, id, prevId }];
+      prevId = (JSON.parse(readFileSync(join(metaDir, file), 'utf8')) as { prevId: string }).prevId;
     } catch {
-      // drizzle-kit names a snapshot it can't read, so leave that to its own error.
-      return [];
+      mismatches.push(`${directory}/meta/${file} is not valid JSON`);
+      continue;
     }
-  });
-  snapshots.sort((a, b) => (a.tag < b.tag ? -1 : 1));
-  const siblings = snapshots
-    .map(({ prevId }) => snapshots.filter((snapshot) => snapshot.prevId === prevId))
-    .find((group) => group.length > 1);
-  if (!siblings) {
-    return undefined;
-  }
-  // A branch can have more migrations on top of the one that collides, and they go with it.
-  const later = new Set(siblings.slice(1));
-  for (const parent of later) {
-    for (const snapshot of snapshots) {
-      if (snapshot.prevId === parent.id) {
-        later.add(snapshot);
-      }
+    const sibling = parents.get(prevId);
+    if (sibling) {
+      mismatches.push(
+        `${directory}/meta/${sibling} and ${file} both follow the same earlier migration`,
+      );
     }
+    parents.set(prevId, file);
   }
-  return [
-    'These migrations come from different branches, and each was generated after the same earlier one:',
-    ...siblings.map(({ tag }) => `  - ${directory}/${tag}.sql`),
-    '',
-    'Keep the first. Copy any SQL you wrote yourself out of the files below, then delete these and run `void db generate`. It writes their schema changes again, after the first:',
-    ...listRegeneratedFiles(
-      directory,
-      [...later].map(({ tag }) => tag),
-    ).map((entry) => `  - ${entry}`),
-    '',
-    'If a database has already applied a file you delete, give the new SQL file, snapshot and journal entry the old name, so it does not run there again. For local data you can lose, `void db reset` is enough.',
-  ].join('\n');
+  return mismatches;
 }
 
 /**
@@ -138,6 +127,9 @@ export function describeMergedMigrations(
  * tracked by filename in `_void_migrations`. They cannot run
  * `void db generate`, so the check is skipped for them.
  *
+ * `snapshots` also checks the snapshots in `meta/`, for callers that run drizzle-kit. Applying
+ * migrations doesn't read them.
+ *
  * `sourceRelative` (`ProjectPaths.sourceRelative`) adds the configured
  * `sourceDir` to the paths in error messages.
  */
@@ -145,6 +137,7 @@ export function assertJournalCoherence(
   migrationsDir: string,
   collected: Array<{ name: string; sql: string }>,
   sourceRelative: (path: string) => string = (path) => path,
+  { snapshots = false }: { snapshots?: boolean } = {},
 ): void {
   const dir = sourceRelative('db/migrations');
   const journal = readJournal(migrationsDir, sourceRelative);
@@ -214,7 +207,7 @@ export function assertJournalCoherence(
         `${dir}/meta/_journal.json has no entries, but drizzle-kit metadata is still present:`,
         ...drizzleArtifacts.map((p) => `  - ${p}`),
         '',
-        'This is a partial drizzle-kit state. Restore _journal.json from version control (or run `void db generate`), or delete the orphaned metadata files above if you intended to revert to hand-written migrations.',
+        'This is a partial drizzle-kit state. Restore _journal.json from version control, or delete the orphaned metadata files above if you intended to revert to hand-written migrations.',
       ].join('\n'),
     );
   }
@@ -242,38 +235,31 @@ export function assertJournalCoherence(
   const journalTags = new Set(journal.entries.map((e) => e.tag));
   const collectedTags = new Set(collected.map((m) => stripSqlExt(m.name)));
 
-  const orphans = collected.flatMap((m) => {
-    const name = m.name;
-    return !journalTags.has(stripSqlExt(name)) ? [name] : [];
-  });
-  const missing = journal.entries
-    .filter((e) => !collectedTags.has(e.tag))
-    .map((e) => `${e.tag}.sql`);
-
-  if (orphans.length === 0 && missing.length === 0) {
+  const orphans = collected.filter((m) => !journalTags.has(stripSqlExt(m.name)));
+  const mismatches = [
+    ...orphans.map((m) => `${dir}/${m.name} has no entry in _journal.json`),
+    ...journal.entries
+      .filter((e) => !collectedTags.has(e.tag))
+      .map((e) => `${dir}/${e.tag}.sql is missing, but _journal.json has an entry for it`),
+    ...(snapshots ? listSnapshotMismatches(migrationsDir, dir, [...journalTags]) : []),
+  ];
+  if (mismatches.length === 0) {
     return;
   }
-
-  const lines: Array<string> = [
-    `Migration drift detected between ${dir}/ and ${dir}/meta/_journal.json.`,
-  ];
-  if (orphans.length > 0) {
-    lines.push('', 'These files exist on disk but are not tracked in _journal.json:');
-    for (const f of orphans) {
-      lines.push(`  - ${dir}/${f}`);
-    }
-    lines.push(
+  throw new Error(
+    [
+      `The files in ${dir}/ don't match each other:`,
+      ...mismatches.map((mismatch) => `  - ${mismatch}`),
       '',
-      `If \`void db generate\` created them, commit the changes it made in ${dir}/meta/ too.`,
-      `Otherwise, delete the orphan file(s), or move their contents into \`${sourceRelative('db/schema.ts')}\` and re-run \`void db generate\`.`,
-    );
-  }
-  if (missing.length > 0) {
-    lines.push('', 'These entries are in _journal.json but the matching file is missing:');
-    for (const f of missing) {
-      lines.push(`  - ${dir}/${f}`);
-    }
-    lines.push('', 'Restore the missing file(s) from version control, or regenerate migrations.');
-  }
-  throw new Error(lines.join('\n'));
+      `If you forgot to commit something, commit everything in ${dir}/.`,
+      '',
+      ...describeMergeRepair(dir),
+      ...(orphans.length > 0
+        ? [
+            '',
+            'If you wrote a SQL file yourself, delete it, run `void gen migration <name>`, and put your SQL in the file that creates.',
+          ]
+        : []),
+    ].join('\n'),
+  );
 }
