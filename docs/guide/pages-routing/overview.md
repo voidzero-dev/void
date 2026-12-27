@@ -874,11 +874,21 @@ Void follows imports to decide what a page shares with the layout, before unused
 
 A lazy component's chunk loads only when something renders it: React's `lazy()`, Vue's `defineAsyncComponent()`, Solid's `lazy()` or a Svelte `{#await import()}` block. When the server renders one, the page's HTML links its stylesheets, in dev and in a build, so it shows styled before the browser loads its chunk. A lazy component the page keeps but doesn't render adds nothing.
 
-React sends the page once the lazy components in its shell have loaded, along with any lazy components they render, so their markup and stylesheets arrive together. A lazy component that starts loading later, inside a Suspense boundary that waits for data, gets its stylesheets when the browser loads its chunk. Svelte renders an `{#await}` block's pending branch on the server, and the component renders in the browser, already styled. [Island pages](./islands.md) don't link a lazy component's stylesheets yet.
+React sends the page once the lazy components in its shell have loaded, along with any lazy components they render, so their markup and stylesheets arrive together. A lazy component that calls `import()` later gets its stylesheets when the browser loads its chunk. That happens inside a Suspense boundary that waits for data, or on the first request when the function you pass to `lazy()` waits for something else first. Svelte renders an `{#await}` block's pending branch on the server, and the component renders in the browser, already styled. [Island pages](./islands.md) don't link a lazy component's stylesheets yet.
 
-Frameworks keep a lazy component once it loads, so later requests render it without importing it again. When Void can't tell which module such a render used, the page links the component's stylesheets only on the first request that loads it, and later pages arrive unstyled until the browser loads its chunk. That happens when:
+With React and Solid, load the component any way you like: `import()`, a loader from `import.meta.glob()`, a computed path such as ``import(`./charts/${name}.tsx`)``, or your own helper that retries.
 
-- **React and Solid:** Void reads the one `import()` in each `lazy()` call. A helper or your own wrapper that calls `import()` for the component hides it, such as `lazy(() => load('./Chart.tsx'))` or a `lazyWithRetry()` that calls `lazy()` itself. So does a computed specifier, such as ``import(`./charts/${name}.tsx`)``, or a `lazy()` call that picks between imports.
+```tsx [pages/dashboard.tsx]
+import { lazy } from 'react'; // or 'solid-js'
+
+type Chart = typeof import('../src/charts/Revenue.tsx');
+const charts = import.meta.glob<Chart>('../src/charts/*.tsx');
+const Revenue = lazy(charts['../src/charts/Revenue.tsx']);
+```
+
+Frameworks keep a lazy component once it loads, so later requests render it without importing it again. When Void can't tell which module such a render used, the page links the component's stylesheets at most on the first request, and later pages arrive unstyled until the browser loads its chunk. That happens when:
+
+- **React and Solid:** the function you pass to `lazy()` returns a promise from an `import()` that something else started, such as `const chart = import('./Chart.tsx')` at the top of a module. Call `import()` in the function instead. Void also needs your app's code to import `lazy` from `react` or `solid-js` and call it. It doesn't see a `lazy()` call inside an npm package, or a `lazy` your own module re-exports.
 - **Vue:** Void learns which components rendered from `@vitejs/plugin-vue`, which lists `.vue` files only. An async component that imports something else misses out, such as a barrel `charts/index.ts` that re-exports `LineChart.vue`, or a render-function component in a `.tsx` file.
 - **Svelte:** an `{#await}` block that reuses a promise created once, in `<script module>` or a caching helper, imports the component only once. Call `import()` in the block instead.
 
