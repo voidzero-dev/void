@@ -8,7 +8,12 @@
  * read the same store through `globalThis`, so that module never imports this one.
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { onWorkerd, REQUEST_SCOPE_SYMBOL, REQUEST_SERVER_API_SYMBOL } from './request-local.ts';
+import {
+  onWorkerd,
+  outsideRequestError,
+  REQUEST_SCOPE_SYMBOL,
+  REQUEST_SERVER_API_SYMBOL,
+} from './request-local.ts';
 import type { RequestLocal, RequestScopeView, RequestServerApi } from './request-local.ts';
 import { isPrerender } from './routing/prerender-context.ts';
 
@@ -60,19 +65,16 @@ function settled(promise: Promise<unknown>, onError = logBackgroundError): Promi
 }
 
 function trackBackgroundWork(scope: RuntimeRequestScope, promise: Promise<unknown>): void {
-  // workerd cancels a request's work once the response ends unless its own `waitUntil` holds
-  // it, so every entry point there passes one. Node targets have none: the server process
-  // keeps the work running.
-  if (!scope.host && onWorkerd()) {
-    throw new Error(
-      "waitUntil() can't keep this invocation alive: the entry point that opened the request " +
-        "passed Void no execution context. This is a bug in Void's integration; please report it.",
-    );
+  // workerd cancels a request's work once the response ends unless a `waitUntil` holds it. At
+  // module scope there is none. Node targets need none: the server process keeps the work running.
+  const keeper = scope.host ?? serverApi;
+  if (!keeper.waitUntil && onWorkerd()) {
+    throw outsideRequestError('waitUntil()');
   }
   const work = settled(promise, scope.onBackgroundError);
   scope.background.add(work);
   void work.then(() => scope.background.delete(work));
-  scope.host?.waitUntil(work);
+  keeper.waitUntil?.(work);
 }
 
 /** @internal Read a local without throwing outside a request. */
@@ -103,8 +105,7 @@ function createScope(
 
 function beginNewRequest<T>(fn: () => T): T {
   const outer = requestScopeStorage.getStore();
-  const invocation = serverApi.waitUntil && { waitUntil: serverApi.waitUntil };
-  const scope = createScope(false, outer?.host ?? invocation, false);
+  const scope = createScope(false, outer?.host, false);
   // Whoever waits for the outer request's work, such as a test's `run()`, waits for this too.
   if (outer) {
     scope.background = outer.background;

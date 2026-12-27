@@ -4,7 +4,7 @@ import {
   withRuntimeEnv,
   withRuntimeRequest,
 } from '../../src/runtime/env/runtime.ts';
-import { waitUntil } from '../../src/runtime/handler/index.ts';
+import { beginRequest, waitUntil } from '../../src/runtime/handler/index.ts';
 import { withPrerender } from '../../src/runtime/routing/prerender-context.ts';
 
 function fakeHost() {
@@ -82,12 +82,12 @@ describe('waitUntil', () => {
     await vi.waitFor(() => expect(events).toEqual(['done']));
   });
 
-  it('throws on workerd when the entry point passed no waitUntil', () => {
-    // workerd would cancel the work once the response ends, so a missing hand-off fails loudly.
+  it('throws on workerd where nothing can keep the work alive, such as at module scope', () => {
     vi.stubGlobal('navigator', { userAgent: 'Cloudflare-Workers' });
-    expect(() => withRuntimeEnv({}, () => waitUntil(Promise.resolve()))).toThrow(
-      "waitUntil() can't keep this invocation alive",
-    );
+    const start = () => waitUntil(Promise.resolve());
+    for (const run of [start, () => beginRequest(start), () => withRuntimeEnv({}, start)]) {
+      expect(run).toThrow('waitUntil() ran outside a request.');
+    }
   });
 
   it('throws outside a request', () => {
