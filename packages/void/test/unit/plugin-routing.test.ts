@@ -1588,20 +1588,24 @@ describe('routingPlugin files on native Cloudflare', () => {
     expect(await pathExists(headersPath(root))).toBe(false);
   });
 
-  it('starts the app for scripts of an earlier deploy in a managed build, unless it leaves them out', async () => {
-    vi.stubEnv('VOID_DEPLOY_PROJECT_ID', 'project-id');
-    const root = await createBuildRoot();
-    await mkdir(join(root, 'middleware'));
-    const listed = async (paths: Array<string>) => {
-      await writeFile(
-        join(root, 'middleware', '01.guard.ts'),
-        `export const paths = ${JSON.stringify(paths)};\nexport default async (_c, next) => next();\n`,
-      );
-      return runClientBuild(root);
-    };
-    expect(await listed(['/**', '!/login'])).toContain('/assets/*');
-    expect(await listed(['/**', '!/assets/**'])).not.toContain('/assets/*');
-  });
+  // `void deploy --skip-build` can send a build for Cloudflare to a platform.
+  it.each(['', 'project-id'])(
+    'runs middleware for scripts of an earlier deploy (%j)',
+    async (id) => {
+      vi.stubEnv('VOID_DEPLOY_PROJECT_ID', id);
+      const root = await createBuildRoot();
+      await mkdir(join(root, 'middleware'));
+      const listed = async (paths: Array<string>) => {
+        await writeFile(
+          join(root, 'middleware', '01.guard.ts'),
+          `export const paths = ${JSON.stringify(paths)};\nexport default async (_c, next) => next();\n`,
+        );
+        return runClientBuild(root);
+      };
+      expect(await listed(['/**', '!/login'])).toContain('/assets/*');
+      expect(await listed(['/**', '!/assets/**'])).not.toContain('/assets/*');
+    },
+  );
 
   describe('output: "static" pages', () => {
     const PAGE_RULE = [...INTERNAL, '/api/hello', '/contact', '/products', '/items/*'];

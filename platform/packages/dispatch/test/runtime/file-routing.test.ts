@@ -22,6 +22,7 @@ import {
   withPages,
   writeFileRoutingApp,
 } from '../../../../../packages/void/test/helpers/file-routing.ts';
+import { execFileAsync } from '../../../../../test/child-process.ts';
 import type { IsolatedPlayground } from '../../../../../test/integration-helpers.ts';
 import { EARLIER_SCRIPT, startDeployedApp } from './deployed-app.ts';
 import type { DeployedApp } from './deployed-app.ts';
@@ -91,9 +92,10 @@ describe.each([
 });
 
 describe.each([
-  [['/**', '!/login'], 401],
-  [['/**', '!/assets/**'], 200],
-])('a script of an earlier deploy with middleware on %j', (paths, signedOut) => {
+  [['/**', '!/login'], 401, 'void deploy'],
+  [['/**', '!/login'], 401, 'vp build and void deploy --skip-build'],
+  [['/**', '!/assets/**'], 200, 'void deploy'],
+] as const)('a script of an earlier deploy with middleware on %j', (paths, signedOut, command) => {
   let fixture: IsolatedPlayground;
   let deployed: DeployedApp;
 
@@ -109,18 +111,25 @@ describe.each([
         ),
       },
     });
-    deployed = await startDeployedApp(fixture.root);
+    const skipBuild = command !== 'void deploy';
+    if (skipBuild) {
+      await execFileAsync('vp', ['build'], { cwd: fixture.root, stdio: 'pipe', timeout: 60_000 });
+    }
+    deployed = await startDeployedApp(fixture.root, { skipBuild });
   }, 180_000);
   afterAll(async () => {
     await deployed?.stop();
     await fixture?.cleanup();
   });
 
-  it('is found by whoever middleware lets through', async () => {
+  it(`is returned only if middleware allows it (${command})`, async () => {
     const refused = await deployed.ask(EARLIER_SCRIPT);
     expect(refused.status).toBe(signedOut);
     expect((await refused.text()) === 'earlier script').toBe(signedOut === 200);
     const found = await deployed.ask(EARLIER_SCRIPT, { headers: { 'X-Signed-In': 'yes' } });
-    expect([found.status, await found.text()]).toEqual([200, 'earlier script']);
+    // An app from `vp build` doesn't tell dispatch which files are missing.
+    expect([found.status, await found.text()]).toEqual(
+      command === 'void deploy' ? [200, 'earlier script'] : [404, 'Not Found'],
+    );
   });
 });

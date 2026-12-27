@@ -140,18 +140,14 @@ describe('planCloudflareFiles', () => {
   it.each([
     [['/**', '!/login'], ['/assets/*']],
     [['/**', '!/assets/open/**'], ['/assets/*']],
-    [
-      ['/assets/admin/**', '!/assets/admin/open/**'],
-      ['/assets/admin', '/assets/admin/*'],
-    ],
+    [['/assets/admin/**', '!/assets/admin/open/**'], ['/assets/admin/*']],
     [['/**', '!/assets/**'], []],
     [['/**', '!/:folder/**'], []],
     [['/docs/**', '!/docs/open/**'], []],
-  ])('covers files of an earlier deploy on a platform with %j', (paths, rules) => {
-    const options = { files: [], middleware: [paths], buildFolder: '/assets/' };
-    const always = plan(options).runWorkerFirst;
-    const { runWorkerFirst } = plan({ ...options, sendsEarlierFiles: true });
-    expect(runWorkerFirst.filter((rule) => !always.includes(rule))).toEqual(rules);
+    [['/a/**', '!/a/login'], []],
+  ])('covers files of an earlier deploy with %j', (paths, rules) => {
+    const { runWorkerFirst } = plan({ middleware: [paths], buildFolder: '/assets/' });
+    expect(runWorkerFirst.filter((rule) => rule.startsWith('/assets'))).toEqual(rules);
   });
 
   it('leaves out rules that another one covers, which Cloudflare refuses', () => {

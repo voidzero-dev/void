@@ -89,9 +89,12 @@ export type DeployedApp = {
   stop: () => Promise<void>;
 };
 
-/** Deploys the app in `root` and serves it. */
-export async function startDeployedApp(root: string): Promise<DeployedApp> {
-  const sent = await deployToFakePlatform(root, { filesFirst: true });
+/** Deploys the app in `root` and serves it. `skipBuild` deploys the output of an earlier build. */
+export async function startDeployedApp(
+  root: string,
+  options: { skipBuild?: boolean } = {},
+): Promise<DeployedApp> {
+  const sent = await deployToFakePlatform(root, { filesFirst: true, ...options });
   const { manifest } = sent;
   const workerDir = join(root, 'dist/ssr');
   // Cloudflare's asset layer has what the CLI uploads, which isn't everything in the output.

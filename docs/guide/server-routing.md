@@ -259,6 +259,7 @@ export const paths = ['/**', '!/assets/**'];
 
 Without `paths`, middleware runs for every request, including each script, style and image, and starts your app each time. `/assets/` is the folder for the files that the build makes, unless you set Vite's `assetsDir`. `void deploy` tells you when middleware covers those files or [cached pages](./edge/revalidation.md#middleware-and-cached-pages), and which line skips the files.
 
+- Leave out the build's whole folder. With only a part of it, such as `!/assets/open/**`, middleware doesn't run for the files there, but every script in `/assets/` still starts your app.
 - An entry is an exact path or a folder ending in `/**`, with or without `!`. The order doesn't matter, and `!` always wins within a file. Other middleware files aren't affected.
 - Leaving out a folder makes it public if this file is your sign-in check. That's fine for scripts of a public page, but it also covers anything you put in `public/assets/`.
 - A URL that could be read in more than one way, such as one with a doubled or an encoded slash, still runs the middleware.

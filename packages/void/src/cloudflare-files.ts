@@ -140,8 +140,9 @@ function routedFolderRules(
 const isFolder = (entry: string): boolean => entry.endsWith('/**');
 
 /**
- * Where lists with `!` cover files of an earlier deploy, which this build can't name. A platform
- * sends such a file when a page from before a deploy asks for it.
+ * The rules for files of an earlier deploy that lists with `!` cover. A platform returns such a file
+ * for a missing one, and this build doesn't know its name. A build for Cloudflare has these rules too,
+ * because `void deploy --skip-build` can send it to a platform.
  */
 function earlierFileRules(
   lists: ReadonlyArray<MiddlewarePathList>,
@@ -160,8 +161,9 @@ function earlierFileRules(
     return paths
       .filter((entry) => !entry.startsWith('!') && isFolder(entry))
       .flatMap(appFirstRules)
+      .filter((rule) => rule.endsWith('*'))
       .flatMap((rule) => {
-        const prefix = rule.replace(/\*$/, '');
+        const prefix = rule.slice(0, -1);
         return buildFolder.startsWith(prefix)
           ? [`${buildFolder}*`]
           : prefix.startsWith(buildFolder)
@@ -428,8 +430,6 @@ export function planCloudflareFiles(options: {
   /** Files that a route's or page's own middleware runs for. */
   routed?: ReadonlyArray<string>;
   buildFolder?: string;
-  /** Whether a missing file in that folder can come from an earlier deploy, as on a platform. */
-  sendsEarlierFiles?: boolean;
   /**
    * With `routing.alwaysUseHttps`, the build's folder. Only the files there skip its redirect, so none
    * do when it is empty.
@@ -451,8 +451,7 @@ export function planCloudflareFiles(options: {
       return [url, url.replace(/(.)\/$/, '$1')].some(covers) ? [path] : [];
     }),
   ];
-  const earlier =
-    options.sendsEarlierFiles && buildFolder ? earlierFileRules(lists, buildFolder) : [];
+  const earlier = buildFolder ? earlierFileRules(lists, buildFolder) : [];
   const urls = [
     ...urlsOf(resolveDeployFiles(files, headerRules, htmlHandling), htmlHandling),
     ...redirectedUrls(files, headerRules, htmlHandling),
@@ -485,7 +484,7 @@ export function planCloudflareFiles(options: {
     return {
       runWorkerFirst: ['/**'],
       headers,
-      problem: `Cloudflare takes at most ${MAX_RULES} ${rules ? 'paths that start the Worker before their file' : 'header rules'}, and this app needs more. Every file starts the Worker instead.`,
+      problem: `Cloudflare takes at most ${MAX_RULES} ${rules ? 'paths that start the Worker before their file' : 'header rules'}, and this app needs more. Every file starts the Worker instead. Combine ${rules ? 'redirects, rewrites and middleware `paths`' : 'header rules'} with patterns such as \`/docs/*\`.`,
     };
   }
   const problem = longHeaders && { problem: longHeaders };

@@ -937,7 +937,6 @@ export function routingPlugin(
           ...findSocketFiles(files, completedScan().websockets ?? [], htmlHandling),
         ],
         buildFolder: list.buildFolder?.path,
-        sendsEarlierFiles: managed,
         httpFolder:
           options.routing?.alwaysUseHttps && !managed ? (list.buildFolder?.path ?? '') : undefined,
       });
