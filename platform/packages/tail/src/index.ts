@@ -69,6 +69,7 @@ export function buildLogDataPoint(
   runtimeLogs?: 'minimal',
 ): AnalyticsEngineDataPoint {
   const fetchEvent = isFetchEvent(event.event) ? event.event : null;
+  const asked = fetchEvent && visitorRequest(fetchEvent.request);
   const minimal = runtimeLogs === 'minimal';
   return {
     indexes: [parsed.projectKey],
@@ -76,14 +77,29 @@ export function buildLogDataPoint(
       event.outcome,
       JSON.stringify(minimal ? minimalLogs(event.logs) : event.logs),
       JSON.stringify(minimal ? minimalExceptions(event.exceptions) : event.exceptions),
-      minimal ? '' : (fetchEvent?.request.url ?? ''),
-      fetchEvent?.request.method ?? '',
+      minimal ? '' : (asked?.url ?? ''),
+      asked?.method ?? '',
       String(fetchEvent?.response?.status ?? ''),
       parsed.deployId,
       ...(minimal ? [fetchEvent?.request.headers['cf-ray'] ?? ''] : []),
     ],
     doubles: [event.eventTimestamp ?? Date.now(), fetchEvent?.response?.status ?? 0],
   };
+}
+
+/**
+ * Dispatch hands an app its stored copy of a page as the body of a `POST` to this path and the
+ * page's own, so that middleware can decide about it. `STORED_PAGE_PATH` in `@void/edge`.
+ */
+const STORED_PAGE_PATH = '/__void/stored-page';
+
+/** The method and URL that the visitor asked with. */
+function visitorRequest({ method, url }: { method: string; url: string }) {
+  const { origin, pathname } = new URL(url);
+  const isStoredPage = method === 'POST' && pathname.startsWith(`${STORED_PAGE_PATH}/`);
+  return isStoredPage
+    ? { method: 'GET', url: origin + url.slice(origin.length + STORED_PAGE_PATH.length) }
+    : { method, url };
 }
 
 function minimalLogs(logs: ReadonlyArray<TraceLog> | undefined) {
