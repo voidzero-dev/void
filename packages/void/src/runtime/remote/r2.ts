@@ -168,6 +168,10 @@ export class ProxyR2Bucket {
   }
 
   async delete(keys: string | Array<string>): Promise<void> {
+    // The proxy and the binding handler refuse a request without keys. A local bucket resolves.
+    if (Array.isArray(keys) && keys.length === 0) {
+      return;
+    }
     const body: Record<'binding', string> &
       Partial<Record<'key' | 'keys', string | Array<string>>> = { binding: this.binding };
     if (Array.isArray(keys)) {
