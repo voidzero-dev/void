@@ -146,7 +146,10 @@ export async function updateDomainVerificationData(
   await db.update(domains).set({ verification_data: data }).where(eq(domains.id, id));
 }
 
-/** Active domains without a route of their own, such as one added on an older platform version. */
+/**
+ * Active domains without a route of their own, such as one added on an older platform version. In
+ * no order, so that domains that can't get a route never keep the others from theirs.
+ */
 export async function getActiveDomainsWithoutRoute(
   db: Db,
   limit: number,
@@ -160,7 +163,7 @@ export async function getActiveDomainsWithoutRoute(
         or(isNull(domains.route), sql`${domains.route}->>'state' = 'creating'`),
       ),
     )
-    .orderBy(asc(domains.created_at))
+    .orderBy(sql`random()`)
     .limit(limit);
 }
 
