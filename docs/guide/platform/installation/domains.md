@@ -111,7 +111,7 @@ Before the project's first deploy with the setting:
 2. Turn on [Advanced Certificate Manager](https://developers.cloudflare.com/ssl/edge-certificates/advanced-certificate-manager/), a paid add-on.
 3. Order a certificate for `*.previews.example.app` **and nothing else**. With other names on it, such as `*.example.app`, it would start serving every app. If a CAA record on the domain limits who may issue certificates, choose an issuer it allows.
 4. When it is **Active**, open the same app again. If an app stops opening, delete the new certificate.
-5. Give the platform's runtime token **SSL and Certificates: Read** on the zone, so Void can check the certificate. A token created for project custom domains has Edit already, which is enough.
+5. Give the platform's runtime token **SSL and Certificates: Read**, so Void can check the certificate. Edit the token in Cloudflare and add the permission to its group for domains: **Specified Domains** with the zone of your application domain, or **All Domains**. Adding it for the entire account isn't enough. The token's value stays the same. A token created for project custom domains has Edit already, which is enough.
 6. Check the [plan](../administration/plans.md) of the project's owner. Anyone can send requests to these names, and on a plan with a monthly limit they can use up what all of that owner's projects share. On a plan without one, nothing stops them and your Cloudflare bill grows.
 
 The permission in step 5 decides who can turn the setting on:

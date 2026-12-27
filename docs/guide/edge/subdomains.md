@@ -116,14 +116,14 @@ Names under the same domain are the same _site_ for a browser. A page on one of 
 
 ## How the Names Behave
 
-| Address                                       | Answer                                                 |
-| --------------------------------------------- | ------------------------------------------------------ |
-| `x7k2.previews.example.app`                   | The app. HTTP redirects to HTTPS                       |
-| `a.b.previews.example.app`                    | 404. Names are one level deep                          |
-| `x7k2.www.example.com`, below a custom domain | Nothing. Only the project's platform address has names |
-| Any name after a deploy without the setting   | 404, within about a minute                             |
-| Any name after the project is protected       | A sign-in, like the project's own address              |
-| Any name after the project is deleted         | Blocked by Access or 404, within about a minute        |
+| Address                                       | Answer                                                                                             |
+| --------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `x7k2.previews.example.app`                   | The app. HTTP redirects to HTTPS                                                                   |
+| `a.b.previews.example.app`                    | Usually doesn't open, because no certificate covers it. Names are one level deep                   |
+| `x7k2.www.example.com`, below a custom domain | Nothing. Only the project's platform address has names                                             |
+| Any name after a deploy without the setting   | 404, within about a minute. On a platform that protects its projects, a 403 from Access right away |
+| Any name after the project is protected       | A sign-in, like the project's own address                                                          |
+| Any name after the project is deleted         | Blocked by Access or 404, within about a minute                                                    |
 
 - **No shared cache.** Every request reaches the app. [Revalidation](./revalidation.md) and the edge cache for files only apply to the project's own address.
 - **Usage.** Requests to these names count toward the [plan](../platform/administration/plans.md) of the project's owner, like requests to its own address. On a plan with a monthly limit, a flood of requests can use it up, and Void then stops all of that owner's projects. Give the project an owner of its own to keep it apart.
