@@ -60,7 +60,9 @@ jobs:
         # Weighted integration shards own separate checkouts and build only the
         # fixtures they exercise. No generated playground state crosses runners.
         os: [ubuntu-latest]
-        shard: [unit, '1/2', '2/2']
+        # Six integration shards bring their time down to about that of the unit job. A release
+        # requires every job here, so keep the count in .github/scripts/release-gate.ts the same.
+        shard: [unit, '1/6', '2/6', '3/6', '4/6', '5/6', '6/6']
         # Windows uses one integration worker per runner to reduce browser socket pressure.
         # Split unit tests separately so unit jobs skip browser installation.
         include: >-

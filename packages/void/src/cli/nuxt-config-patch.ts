@@ -42,6 +42,23 @@ function givesBindings(date: unknown): boolean {
   );
 }
 
+/**
+ * Whether the Nitro options of a Nuxt or Analog app leave the server and the public files where the
+ * preset builds them, which is where Void deploys them from: no key moves or leaves out one of them,
+ * replaces or renames the server's entry, or loads options from another config.
+ */
+export function keepsNitroOutput(nitroKeys: Map<string, Node>): boolean {
+  const bundler = nitroKeys.get('rollupConfig');
+  const bundlerKeys = bundler ? entries(bundler) : new Map<string, Node>();
+  return (
+    bundlerKeys !== undefined &&
+    !['static', 'noPublicDir', 'rootDir', 'output', 'entry', 'extends'].some((key) =>
+      nitroKeys.has(key),
+    ) &&
+    !['input', 'output'].some((key) => bundlerKeys.has(key))
+  );
+}
+
 export type NuxtConfigPatch = {
   /** The config with the setup. */
   code: string;
@@ -116,8 +133,8 @@ export function patchNuxtConfig(filePath: string, code: string): NuxtConfigPatch
     !cloudflareKeys ||
     !devKeys ||
     dates.some((date) => date && !givesBindings(date.value)) ||
-    // Void deploys the Worker from `.output` in this folder, and a static site has none.
-    ['static', 'rootDir', 'output'].some((key) => nitroKeys.has(key)) ||
+    // Void deploys `.output/server/index.mjs` and `.output/public` of this folder.
+    !keepsNitroOutput(nitroKeys) ||
     // Nitro reads `cloudflare_module`, the spelling of its own docs, as the same preset.
     (nitroKeys.has('preset') && preset !== 'cloudflare-module' && preset !== 'cloudflare_module') ||
     (modules && modules.type !== 'ArrayExpression') ||

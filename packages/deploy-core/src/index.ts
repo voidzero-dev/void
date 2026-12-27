@@ -24,6 +24,7 @@ export {
   ANALYTICS_AND_MEDIA_MANIFEST_VERSION,
   APP_CALLS_MANIFEST_VERSION,
   APP_CALL_SOCKETS_MANIFEST_VERSION,
+  SANDBOX_IMAGES_MANIFEST_VERSION,
   ARTIFACTS_MANIFEST_VERSION,
   BROWSER_MANIFEST_VERSION,
   DURABLE_OBJECTS_MANIFEST_VERSION,
@@ -278,16 +279,13 @@ export type SandboxMigrationMeta = {
   deletedClasses?: ReadonlyArray<string>;
 };
 
-/** Named images under the Durable Object scheduling policy must be digest-pinned. */
-export function isSandboxRegistryImage(image: string): boolean {
-  return /^registry\.cloudflare\.com\/[^/@\s]+\/[^@\s]+@sha256:[a-f\d]{64}$/.test(image);
-}
-
 export type SandboxManifestMeta = {
   bindingName: string;
   className: string;
   containerName: string;
   image: string;
+  /** The images besides the default, by name. Absent when the app lists none. */
+  images?: Readonly<Record<string, string>>;
   instanceType?: SandboxInstanceType;
   maxInstances?: number;
   migrations?: ReadonlyArray<SandboxMigrationMeta>;
@@ -441,8 +439,8 @@ export type DeployManifest = {
   /** Omitted values inherit the platform default; preserve explicit false. */
   alwaysUseHttps?: boolean;
   /**
-   * Also answer every `<name>.<project>.<domain>`, one level deep. Platforms without the
-   * `subdomains` capability ignore it.
+   * Also answer every `<name>.<project>.<domain>`, one level deep. New builds that set it use
+   * manifest version 19 or later, because older platforms ignore it. Saved builds can have it on 3.
    */
   subdomains?: boolean;
   fallbackRules?: Array<RedirectRule>;
@@ -521,6 +519,8 @@ export type DeployEvent =
       workers: number;
       migrations?: number;
       published?: boolean;
+      /** Opening project subdomains required a certificate check at admission. */
+      certificateWarning?: string;
     }
   | {
       event: 'error';
@@ -584,6 +584,14 @@ export { deployArtifactDigest } from './artifact-digest.ts';
 export { hex, sha256Hex } from './digest.ts';
 export { errorMessage } from './error-message.ts';
 export { isRecord } from './is-record.ts';
+export {
+  DEFAULT_SANDBOX_IMAGE_NAME,
+  isSandboxPlatformImage,
+  isSandboxRegistryImage,
+  SANDBOX_NODE_IMAGE,
+  sandboxImageNamesError,
+  sortedSandboxImageNames,
+} from './sandbox-images.ts';
 export {
   DEFAULT_SANDBOX_INSTANCE_TYPE,
   DEFAULT_SANDBOX_MAX_INSTANCE_TYPE,

@@ -17,6 +17,7 @@ export function formatCloudflareUserMessage(message: string): string {
   };
 
   let result = message
+    .replaceAll(/`void platform upgrade\b[^`\r\n]*`/g, protect)
     .replaceAll(/Cloudflare Worker "[^"\r\n]*(?:"|\.{3}$)/gm, protect)
     .replaceAll(/(?:[A-Za-z]:)?[^\s`"']*wrangler\.jsonc?/gi, protect)
     .replaceAll(/\bWRANGLER_[A-Z0-9_]+\b/g, protect)
@@ -46,9 +47,9 @@ export function logCloudflareUserError(
 ): void {
   const lines = formatCloudflareUserMessage(message).split('\n');
   const linkIndex = lines.indexOf(ROLLBACK_GUIDE);
+  const output = { columns: Infinity, write: process.stderr.write.bind(process.stderr) };
   if (linkIndex >= 0) {
     // Unwrapped, so the guide's URL stays whole.
-    const output = { columns: Infinity, write: process.stderr.write.bind(process.stderr) };
     log.error(style(lines.slice(0, linkIndex).join('\n')), {
       output: output as typeof process.stderr,
     });
@@ -59,6 +60,12 @@ export function logCloudflareUserError(
   }
   const details = lines.slice(linkIndex + 1).join('\n');
   if (linkIndex < 0 || details.trim()) {
-    log.error(linkIndex < 0 ? style(details) : details.trimStart());
+    // A hard line break before a feature flag changes the command when pasted.
+    log.error(
+      linkIndex < 0 ? style(details) : details.trimStart(),
+      details.includes('`void platform upgrade ')
+        ? { output: output as typeof process.stderr }
+        : undefined,
+    );
   }
 }

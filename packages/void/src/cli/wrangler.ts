@@ -412,9 +412,13 @@ export function ensureWranglerCompat(
   root: string,
   config?: VoidConfig,
   buildOutputDir?: string,
-  options?: { rootWrangler?: boolean },
+  options?: { rootWrangler?: boolean; preferBuildFlags?: boolean },
 ): WranglerCompat {
   const fields = readWranglerCompatFields(root, config, buildOutputDir);
+  if (options?.preferBuildFlags && fields.buildFlags) {
+    // The Void plugin combines worker, Cloudflare and inferred flags before prerendering.
+    fields.voidFlags = fields.buildFlags;
+  }
   const hasExplicitDate = fields.voidDate ?? fields.wranglerDate ?? fields.buildDate;
   const defaultDate = hasExplicitDate
     ? undefined

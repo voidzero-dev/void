@@ -27,7 +27,9 @@ const route = [
 
 async function app(remote: boolean, devOnly = false): Promise<string> {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'void-flags-app-')));
-  onTestFinished(async () => await rm(root, { recursive: true, force: true }));
+  onTestFinished(
+    async () => await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }),
+  );
   await Promise.all(
     ['node_modules', 'routes', '.void'].map((directory) => mkdir(join(root, directory))),
   );

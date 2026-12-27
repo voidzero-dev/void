@@ -70,7 +70,7 @@ The dev server and [`void/testing`](./testing.md) use Cloudflare's local Artifac
 
 ## Void platform {#void-platform}
 
-A Void platform binds `cloudflare.artifacts` once its administrator [turns Artifacts on](/reference/cli/platform-installation#lifecycle-commands). Deploys to a platform without Artifacts fail before building.
+A Void platform binds `cloudflare.artifacts` once its administrator [turns Artifacts on](/reference/cli/platform-installation#lifecycle-commands). Deploys to a platform without Artifacts fail before building. [`void platform status`](/reference/cli/platform#platform-features) shows whether yours has it.
 
 Each binding gets its own namespace for your project, and the platform ignores `namespace`. Your code doesn't change: `create()`, `get()`, `fork()`, `delete()`, `createToken()` and `revokeToken()` work as above, and repositories from other projects aren't visible.
 

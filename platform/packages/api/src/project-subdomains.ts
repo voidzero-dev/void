@@ -124,10 +124,13 @@ export async function inspectProjectSubdomains(
     console.error('[subdomains] certificate check failed', { projectId: project.id, error });
     // Cloudflare answers 403 for a missing permission and for an invalid token alike. It also does
     // when the token has the permission for the account but not for the zone.
+    const zone = env.PLATFORM_APPLICATION
+      ? application.zoneName
+      : `the zone containing ${application.baseDomain}`;
     return error instanceof CloudflareApiError && (error.status === 401 || error.status === 403)
       ? {
           hostname,
-          certificateWarning: `Cloudflare didn't let this Void platform check certificates. The project's names open only if a certificate covers ${hostname}. A platform administrator can check that the runtime token is valid and has SSL and Certificates: Read for the domain ${application.zoneName}, not only for the account: ${DOMAINS_GUIDE}#project-subdomains.`,
+          certificateWarning: `Cloudflare didn't let this Void platform check certificates. The project's names open only if a certificate covers ${hostname}. A platform administrator can check that the runtime token is valid and has SSL and Certificates: Read for ${zone}, not only for the account: ${DOMAINS_GUIDE}#project-subdomains.`,
         }
       : refuse(
           'certificate_check_failed',

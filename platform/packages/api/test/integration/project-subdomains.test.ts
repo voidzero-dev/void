@@ -10,6 +10,7 @@ import {
   vi,
 } from 'vite-plus/test';
 import { getProject } from '../../src/db.ts';
+import { processDeploymentBatch } from '../../src/deployment-execution.ts';
 import type { ApiEnv } from '../../src/env.ts';
 import app from '../../src/index.ts';
 import { settleDeploymentForSandboxDrain } from '../../src/routes/deploy.ts';
@@ -27,6 +28,7 @@ import {
   createTestPreviewProject,
   createTestProject,
   createTestUser,
+  readAllEvents,
   setupEnv,
   teardownEnv,
 } from './helpers.ts';
@@ -37,7 +39,7 @@ import { saveSecurityPolicy, securityBindings } from './security-fixtures.ts';
 
 const OWN = 'previews.example.app';
 const CERTIFICATE_WARNING =
-  "Cloudflare didn't let this Void platform check certificates. The project's names open only if a certificate covers *.previews.example.app. A platform administrator can check that the runtime token is valid and has SSL and Certificates: Read for the domain example.app, not only for the account: https://void.cloud/guide/platform/installation/domains#project-subdomains.";
+  "Cloudflare didn't let this Void platform check certificates. The project's names open only if a certificate covers *.previews.example.app. A platform administrator can check that the runtime token is valid and has SSL and Certificates: Read for the zone containing example.app, not only for the account: https://void.cloud/guide/platform/installation/domains#project-subdomains.";
 
 /** Cloudflare's answer to an invalid or deleted token. A missing permission is a 403 too. */
 const invalidToken = () =>
@@ -597,6 +599,38 @@ describe('refusals before anything changes', () => {
 });
 
 describe("a platform that Cloudflare doesn't let check certificates", () => {
+  it.each([false, true])(
+    'returns the admission warning when names reopen during a build (queued: %s)',
+    async (queued) => {
+      const fixture = await platform({ zeroTrust: false, certificate: invalidToken });
+      await fixture.deploy(true);
+      expect(await (await fixture.send('/deploy/subdomains')).json()).toEqual({ hostname: NAMES });
+      await fixture.deploy(false);
+      if (queued) {
+        Object.assign(fixture.bindings, {
+          DEPLOYMENTS_QUEUE: { send: vi.fn() },
+          PLATFORM_INSTALLATION_ID: undefined,
+        });
+      }
+      const response = await fixture.send('/deploy', fixture.deployBody(true));
+      expect(response.status).toBe(200);
+      if (queued) {
+        const body = { deploymentId: response.headers.get('x-void-deployment-id') };
+        await processDeploymentBatch(
+          {
+            queue: 'void-deployments',
+            messages: [{ body, ack: vi.fn(), retry: vi.fn() }],
+          } as unknown as MessageBatch<unknown>,
+          fixture.bindings,
+        );
+      }
+      expect((await readAllEvents(response)).at(-1)).toMatchObject({
+        event: 'done',
+        certificateWarning: CERTIFICATE_WARNING,
+      });
+    },
+  );
+
   it.each([
     ['a static site', 'an invalid token', false, invalidToken],
     ['a Worker app', 'an invalid token', true, invalidToken],
@@ -615,6 +649,19 @@ describe("a platform that Cloudflare doesn't let check certificates", () => {
     await expectSettled(fixture, true);
   });
 
+  it('does not assume the application domain is the zone when only SITE_DOMAIN is configured', async () => {
+    const fixture = await platform({
+      zeroTrust: false,
+      certificate: invalidToken,
+      bindings: { SITE_DOMAIN: 'apps.example.app' },
+    });
+
+    expect(await (await fixture.send('/deploy/subdomains')).json()).toEqual({
+      hostname: '*.previews.apps.example.app',
+      certificateWarning: expect.stringContaining('the zone containing apps.example.app'),
+    });
+  });
+
   it('names the zone of a nested application domain', async () => {
     const fixture = await platform({
       zeroTrust: false,
@@ -630,7 +677,7 @@ describe("a platform that Cloudflare doesn't let check certificates", () => {
 
     expect(await (await fixture.send('/deploy/subdomains')).json()).toEqual({
       hostname: '*.previews.apps.example.app',
-      certificateWarning: expect.stringContaining('for the domain example.app, not only'),
+      certificateWarning: expect.stringContaining('for example.app, not only'),
     });
   });
 
