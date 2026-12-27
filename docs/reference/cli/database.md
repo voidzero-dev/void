@@ -51,7 +51,20 @@ On D1, generation also keeps [triggers](../../guide/database.md#triggers) in ste
 
 ## `void db status` {#void-db-status}
 
-Show applied and pending migrations locally and on the saved deployment target. Direct Cloudflare PostgreSQL and MySQL projects use `DATABASE_URL` from the current shell for remote status. If the system keychain is locked, a linked project warns and shows local status only.
+Show applied and pending migrations locally and on the saved deployment target, then check your migration files the way `void deploy` does.
+
+The command exits with status 1 and prints how to fix it when:
+
+- your schema, including Void-managed auth tables, has a change without a migration
+- the SQL files don't match the Drizzle journal
+- a migration is destructive and doesn't have `-- void:allow-destructive` on its own line
+- a migration pending on the deployed D1 database [would delete related rows](#void-db-migrate-related-rows)
+
+Pending migrations alone exit with status 0. These checks work for D1, PostgreSQL, and MySQL without a login or a database, so you can [run them in CI](../../guide/database.md#migrations-in-ci). They don't change your migrations.
+
+Whether a migration would delete related rows depends on what the deployed database has applied. If Void can't read that, it prints a warning and still exits with status 0.
+
+Direct Cloudflare PostgreSQL and MySQL projects use `DATABASE_URL` from the current shell for remote status. If the local database can't be reached, or the system keychain is locked, Void warns and shows the rest.
 
 ## `void db reset` {#void-db-reset}
 
@@ -166,7 +179,7 @@ These pending migrations would change rows in other tables:
   - 20260410161500_add_default.sql drops users: deletes rows in comments, posts; clears user_id in notes
 ```
 
-`void db migrate`, `void db migrate --remote`, the dev server, and `void deploy` all check this before they apply anything. How to continue depends on the migration:
+`void db migrate`, `void db migrate --remote`, the dev server, and `void deploy` all check this before they apply anything, and [`void db status`](#void-db-status) reports it. How to continue depends on the migration:
 
 - **Void generated it, and no database has applied it.** First copy any SQL you wrote yourself out of this migration and every later one, because generating again doesn't bring it back. Then delete the SQL file, its snapshot in `meta/`, its entry in `meta/_journal.json`, and the same for every later migration. Run `void db generate` again, which writes [a migration that keeps the rows](#void-db-generate-rebuilds), and add your own SQL back.
 - **A teammate or another environment has applied it.** Don't delete or rename it, or that database will no longer match your files. Check out the commit that added the migration in a separate copy of the project, delete its files there, and run `void db generate`. Then replace the SQL in your original file with the new SQL. Databases that already applied the file don't run it again.

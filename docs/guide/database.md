@@ -490,6 +490,16 @@ npm install arktype
 
 See the [CLI reference](../reference/cli/database.md#database) for connection setup, SQL execution, Studio, exports, and other commands.
 
+### Catch a missing migration in CI {#migrations-in-ci}
+
+If you change `db/schema.ts` and forget `void db generate`, `void deploy` stops. Run `void db status` in CI to find out on the pull request instead:
+
+```yaml [.github/workflows/ci.yml]
+- run: npx void db status
+```
+
+The step fails until you run `void db generate` and commit the migration. It also fails for a destructive migration without `-- void:allow-destructive`. It needs no login or database, and pending migrations don't fail it. See [`void db status`](../reference/cli/database.md#void-db-status) for every check.
+
 ## Adopt an existing Drizzle PostgreSQL database {#adopt-existing-drizzle}
 
 To use Void with a PostgreSQL database that Drizzle has already migrated, record its applied migrations before your first deployment:
