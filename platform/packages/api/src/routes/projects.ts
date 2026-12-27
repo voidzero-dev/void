@@ -43,6 +43,7 @@ import {
   getTerminalFailedDeployments,
   getDomainsByProjectId,
   getDomainsByProjectIds,
+  getProjectOwnDomain,
   getDeployment,
   getActiveDeployment,
   createDeployment,
@@ -1303,6 +1304,7 @@ const app = new Hono<ApiEnv>()
             ? Object.keys(legacyAssets).length > 0
             : (target.asset_count ?? 0) > 0;
 
+          const ownDomain = await getProjectOwnDomain(tx, projectId);
           let routingJson: string;
           if (isStaticDeployment) {
             const assetConfig = manifest?.assetConfig ?? {
@@ -1315,6 +1317,7 @@ const app = new Hono<ApiEnv>()
               deploymentId: target.id,
               assetConfig,
               manifest,
+              ownDomain,
               suspended: existingEntry?.suspended,
               zeroTrust,
             });
@@ -1325,6 +1328,7 @@ const app = new Hono<ApiEnv>()
               projectId,
               userId: lockedProject.user_id,
               manifest,
+              ownDomain,
               deploymentId: target.id,
               dispatchLimits,
               suspended: existingEntry?.suspended,

@@ -22,6 +22,7 @@ import {
   updateDeploymentManifest,
   updateDeploymentStatus,
   getDomainsByProjectId,
+  getProjectOwnDomain,
   countUserDeploymentsToday,
   getActiveDeployment,
 } from '../db.ts';
@@ -338,6 +339,7 @@ export async function runDeploymentPipeline(input: {
           refreshPolicy && currentProject.active_deployment_id
             ? await getDeployment(txDb, currentProject.active_deployment_id)
             : null;
+        const ownDomain = await getProjectOwnDomain(txDb, projectId);
         const committedManifest = committedDeployment?.manifest
           ? (JSON.parse(committedDeployment.manifest) as DeployManifest)
           : null;
@@ -370,6 +372,7 @@ export async function runDeploymentPipeline(input: {
                       limits: currentLimits,
                       suspended: routingSuspensionReason(currentOwner.suspended_reason),
                       zeroTrust,
+                      ownDomain,
                     })
                   : withProjectZeroTrustRouting(value, zeroTrust, projectId);
               }

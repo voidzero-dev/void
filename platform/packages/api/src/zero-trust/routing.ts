@@ -4,6 +4,7 @@ import type { Db, DbOrTx } from '../db.ts';
 import {
   getDomainsByProjectId,
   getProject,
+  getProjectOwnDomain,
   getRoutedDeployment,
   getUser,
   routedDeploymentManifest,
@@ -11,6 +12,7 @@ import {
 import type { ApiEnv } from '../env.ts';
 import { resolvePlanLimits } from '../plans.ts';
 import { computeDispatchLimits } from '../routing-limits.ts';
+import type { OwnDomainRoute } from '../routing-records.ts';
 import { domainRouteKey, projectRouteKey } from '../routing.ts';
 import { domains } from '../schema.ts';
 import { routingSuspensionReason } from '../suspension.ts';
@@ -20,6 +22,7 @@ import type { ManagedAccessApplication, ZeroTrustConfiguration } from './configu
 import { ZeroTrustUnavailableError } from './errors.ts';
 import { lockZeroTrustConfiguration } from './lock.ts';
 import {
+  domainDestinations,
   getProjectZeroTrustState,
   MAX_ZERO_TRUST_CUSTOM_DOMAINS_PER_PROJECT,
   putProjectState,
@@ -150,7 +153,7 @@ async function readProjectZeroTrustRouting(
     return routingProtection(configuration, null);
   }
   const protectedApplication = managedProtectedApplication(row, [
-    ...(await getDomainsByProjectId(db as Db, projectId)).map((domain) => domain.hostname),
+    ...(await getDomainsByProjectId(db as Db, projectId)).flatMap(domainDestinations),
     ...(await protectedSubdomainHostnames(db, projectId, configuration, next)),
   ]);
   return routingProtection(configuration, protectedApplication);
@@ -232,8 +235,10 @@ export function withProjectZeroTrustRouting(
 
 /**
  * Rewrite the fields of a live route that can change after deployment: the
- * owner, plan limits (Worker routes only), suspension and protection. The
- * deployment payload itself is immutable and left as published.
+ * owner, plan limits (Worker routes only), suspension, protection and the
+ * project's own domain. The deployment payload itself is immutable and left as
+ * published: whether its names answer comes from the route, so a project that
+ * lost its own domain never answers below its platform address by itself.
  */
 export function rewriteProjectRouteMetadata(
   entry: Record<string, unknown>,
@@ -243,6 +248,9 @@ export function rewriteProjectRouteMetadata(
     limits: ReturnType<typeof computeDispatchLimits>;
     suspended: string | null;
     zeroTrust: ProjectZeroTrustRouting | null;
+    ownDomain: string | null;
+    /** The routed deployment has `routing.subdomains`. Without it, the route's own answer stands. */
+    names?: boolean;
   }>,
 ): string {
   assertRouteBelongsToProject(entry, metadata.projectId);
@@ -258,6 +266,18 @@ export function rewriteProjectRouteMetadata(
     entry.suspended = metadata.suspended;
   } else {
     delete entry.suspended;
+  }
+  const published = entry.ownDomain as OwnDomainRoute | undefined;
+  delete entry.ownDomain;
+  if (metadata.ownDomain) {
+    entry.ownDomain = {
+      hostname: metadata.ownDomain,
+      names: metadata.names ?? (entry.subdomains === true || published?.names === true),
+    } satisfies OwnDomainRoute;
+    // An older platform publishes it for a project with its own domain, too.
+    delete entry.subdomains;
+  } else if (metadata.names === false) {
+    delete entry.subdomains;
   }
   if (metadata.zeroTrust) {
     entry.zeroTrust = metadata.zeroTrust;
@@ -291,20 +311,48 @@ function routingMatchesDeployment(
   );
 }
 
+type RoutedProject = Pick<
+  Project,
+  'id' | 'slug' | 'preview_client_id' | 'user_id' | 'active_deployment_id'
+>;
+
 export async function publishProjectZeroTrustRoutingLocked(
   env: Pick<ApiEnv['Bindings'], 'ROUTING'>,
   db: Db,
-  project: Pick<Project, 'id' | 'slug' | 'preview_client_id' | 'user_id' | 'active_deployment_id'>,
+  project: RoutedProject,
   protection: ProjectZeroTrustRouting | null,
   budget = { remaining: MAX_ROUTING_KEYS_PER_RUN },
 ): Promise<boolean> {
   const row = await getProjectZeroTrustState(db, project.id);
+  // Protected destinations are capped separately. Clearing public routing has
+  // no domain cap and checkpoints progress while holding the project lock.
+  const cursor = protection ? null : (row?.routing_cursor ?? null);
+  const next = await publishProjectRoutesLocked(env, db, project, protection, { budget, cursor });
+  await putProjectState(db, project.id, {
+    routing_cursor: next,
+    ...(next === null ? {} : { status: 'reconciling' as const }),
+  });
+  return next === null;
+}
+
+/**
+ * Rewrite what can change after deployment on every route of a project. Returns null once all are
+ * written, or the cursor to go on from. The caller holds the project lock.
+ */
+export async function publishProjectRoutesLocked(
+  env: Pick<ApiEnv['Bindings'], 'ROUTING'>,
+  db: Db,
+  project: RoutedProject,
+  protection: ProjectZeroTrustRouting | null,
+  { budget, cursor }: Readonly<{ budget: { remaining: number }; cursor: string | null }>,
+): Promise<string | null> {
   // Cutover publishes before committing the project pointer. Read its target
   // once under the project lock so metadata changes can accompany that route,
   // but cannot republish a stale previous deployment from KV.
-  const [routeDeployment, owner] = await Promise.all([
+  const [routeDeployment, owner, ownDomain] = await Promise.all([
     getRoutedDeployment(db, project),
     getUser(db, project.user_id),
+    getProjectOwnDomain(db, project.id),
   ]);
   if (!owner) {
     throw new ZeroTrustUnavailableError('Project owner is unavailable.');
@@ -318,12 +366,9 @@ export async function publishProjectZeroTrustRoutingLocked(
     manifest?.limits,
   );
   const suspensionReason = routingSuspensionReason(owner.suspended_reason);
-  // Protected destinations are capped separately. Clearing public routing has
-  // no domain cap and checkpoints progress while holding the project lock.
-  const cursor = protection ? null : (row?.routing_cursor ?? null);
   const domainBudget = Math.max(0, budget.remaining - (cursor === null ? 1 : 0));
   const projectDomains = await db
-    .select({ hostname: domains.hostname, status: domains.status })
+    .select({ hostname: domains.hostname, status: domains.status, zone_id: domains.zone_id })
     .from(domains)
     .where(
       and(
@@ -336,17 +381,30 @@ export async function publishProjectZeroTrustRoutingLocked(
   const page = projectDomains.slice(0, domainBudget);
   const keys = [
     ...(cursor === null
-      ? [{ key: projectRouteKey(project), expected: !!expectedDeploymentId, pending: false }]
+      ? [
+          {
+            key: projectRouteKey(project),
+            expected: !!expectedDeploymentId,
+            pending: false,
+            own: false,
+          },
+        ]
       : []),
     ...page.map((domain) => ({
       key: domainRouteKey(domain.hostname),
-      expected: domain.status === 'active',
+      // The project's own domain is active before its first deployment, which writes the route.
+      expected: domain.status === 'active' && (!domain.zone_id || !!expectedDeploymentId),
       pending: domain.status === 'pending',
+      own: domain.zone_id !== null,
     })),
   ];
-  for (const { key, expected, pending } of keys) {
+  let projectRoute: string | null = null;
+  for (const { key, expected, pending, own } of keys) {
     budget.remaining -= 1;
-    const raw = await env.ROUTING.get(key);
+    const raw =
+      (await env.ROUTING.get(key)) ??
+      // No activation copies the project's route to its own domain, so this does.
+      (own ? (projectRoute ?? (await env.ROUTING.get(projectRouteKey(project)))) : null);
     if (!raw) {
       // KV can return a cached miss even after a route was published. Keep its
       // cleanup checkpoint retryable instead of permanently skipping live keys.
@@ -383,21 +441,19 @@ export async function publishProjectZeroTrustRoutingLocked(
     }
     // A fresh project lock does not make a cached KV snapshot fresh, so every
     // mutable field is rewritten from PostgreSQL.
-    await env.ROUTING.put(
-      key,
-      rewriteProjectRouteMetadata(entry, {
-        projectId: project.id,
-        userId: owner.id,
-        limits: dispatchLimits,
-        suspended: suspensionReason,
-        zeroTrust: protection,
-      }),
-    );
+    const published = rewriteProjectRouteMetadata(entry, {
+      projectId: project.id,
+      userId: owner.id,
+      limits: dispatchLimits,
+      suspended: suspensionReason,
+      zeroTrust: protection,
+      ownDomain,
+      names: manifest?.subdomains === true,
+    });
+    await env.ROUTING.put(key, published);
+    if (key === projectRouteKey(project)) {
+      projectRoute = published;
+    }
   }
-  const complete = projectDomains.length <= domainBudget;
-  await putProjectState(db, project.id, {
-    routing_cursor: complete ? null : (page.at(-1)?.hostname ?? cursor ?? ''),
-    ...(!complete ? { status: 'reconciling' as const } : {}),
-  });
-  return complete;
+  return projectDomains.length <= domainBudget ? null : (page.at(-1)?.hostname ?? cursor ?? '');
 }

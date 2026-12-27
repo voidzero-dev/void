@@ -1,4 +1,4 @@
-import { and, asc, eq, lt, gte, inArray, or } from 'drizzle-orm';
+import { and, asc, eq, lt, gte, inArray, isNotNull, or } from 'drizzle-orm';
 import { generateId } from '../id.ts';
 import type { DomainVerificationData } from '../schema.ts';
 import { domains } from '../schema.ts';
@@ -26,6 +26,27 @@ export async function createDomain(
     })
     .returning();
   return row;
+}
+
+/**
+ * Give a zone of the platform's own account to a project. It needs no verification, so it is active
+ * from the start.
+ */
+export async function createOwnDomain(
+  db: Db,
+  projectId: string,
+  hostname: string,
+  zoneId: string,
+): Promise<void> {
+  await db.insert(domains).values({
+    id: generateId('dom'),
+    project_id: projectId,
+    hostname,
+    cf_hostname_id: zoneId,
+    zone_id: zoneId,
+    zone_setup: { step: 'access', error: null },
+    status: 'active',
+  });
 }
 
 export async function getDomainsByProjectId(
@@ -74,6 +95,16 @@ export async function getDomainByHostnameOrCfHostnameId(
     .where(or(eq(domains.hostname, hostname), eq(domains.cf_hostname_id, cfHostnameId)))
     .limit(1);
   return row ?? null;
+}
+
+/** The hostname of the project's own domain, or null. A project has at most one. */
+export async function getProjectOwnDomain(db: Db, projectId: string): Promise<string | null> {
+  const [row] = await db
+    .select({ hostname: domains.hostname })
+    .from(domains)
+    .where(and(eq(domains.project_id, projectId), isNotNull(domains.zone_id)))
+    .limit(1);
+  return row?.hostname ?? null;
 }
 
 export async function getDomain(db: Db, id: string): Promise<Domain | null> {

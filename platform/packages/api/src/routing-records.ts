@@ -20,6 +20,13 @@ export function previewRouteKey(slug: string): string {
   return `preview:${slug}`;
 }
 
+/** A domain that belongs to one project, with every name one level below it. */
+export type OwnDomainRoute = Readonly<{
+  hostname: string;
+  /** The deployment has `routing.subdomains`, so the names answer. */
+  names: boolean;
+}>;
+
 export type RoutingEntry = Readonly<{
   workerName?: string;
   projectId: string;
@@ -44,6 +51,12 @@ export type RoutingEntry = Readonly<{
   alwaysUseHttps?: boolean;
   /** Dispatch also serves this route, with its protection, on every `<name>.<slug>.<domain>`. */
   subdomains?: boolean;
+  /**
+   * The project has a domain of its own. Its names answer there, and `<name>.<slug>.<domain>`
+   * forwards to them. An entry with it never has `subdomains`, so an older dispatch that doesn't
+   * know this field answers 404 on both.
+   */
+  ownDomain?: OwnDomainRoute;
   fallbackRules?: ReadonlyArray<RedirectRule>;
   // Per-pathname allowlist of query params that are part of the ISR variant
   // key on a rewrite. Default (no entry / no allowlist) drops every param,
@@ -160,6 +173,10 @@ function isZeroTrust(value: unknown): boolean {
   );
 }
 
+function isOwnDomainRoute(value: unknown): boolean {
+  return isRecord(value) && typeof value.hostname === 'string' && typeof value.names === 'boolean';
+}
+
 function isRoutingEntry(value: Record<string, unknown>): value is RoutingEntry {
   const {
     type,
@@ -173,6 +190,7 @@ function isRoutingEntry(value: Record<string, unknown>): value is RoutingEntry {
     queryAllowlist,
     assetConfig,
     zeroTrust,
+    ownDomain,
     appCallers,
     appCallRoutes,
     appCallSocketRoutes,
@@ -211,6 +229,7 @@ function isRoutingEntry(value: Record<string, unknown>): value is RoutingEntry {
       (isRecord(queryAllowlist) && Object.values(queryAllowlist).every(isStringArray))) &&
     (assetConfig === undefined || isAssetConfig(assetConfig)) &&
     (zeroTrust === undefined || isZeroTrust(zeroTrust)) &&
+    (ownDomain === undefined || isOwnDomainRoute(ownDomain)) &&
     (appCallers === undefined ||
       (isRecord(appCallers) &&
         Object.values(appCallers).every((app) => typeof app === 'string'))) &&

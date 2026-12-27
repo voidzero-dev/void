@@ -466,12 +466,26 @@ export async function setProjectsRoutingSuspension(
   }
 }
 
+/** Where a deployment with `routing.subdomains` answers its names. */
+function namesRouteFields(
+  manifest: DeployManifest | null,
+  ownDomain: string | null,
+): Pick<RoutingEntry, 'subdomains' | 'ownDomain'> {
+  const names = manifest?.subdomains === true;
+  if (ownDomain) {
+    return { ownDomain: { hostname: ownDomain, names } };
+  }
+  return names ? { subdomains: true } : {};
+}
+
 export function buildRoutingJson(opts: {
   privatePreview?: boolean;
   workerName: string;
   projectId: string;
   userId: string;
   manifest: DeployManifest | null;
+  /** From `getProjectOwnDomain`. */
+  ownDomain: string | null;
   deploymentId: string;
   dispatchLimits: { cpuMs?: number; subRequests?: number } | null;
   suspended?: string;
@@ -498,7 +512,7 @@ export function buildRoutingJson(opts: {
     ...(manifest?.hashedAssetsPrefix ? { hashedAssetsPrefix: manifest.hashedAssetsPrefix } : {}),
     ...(manifest?.headerRules?.length ? { headerRules: manifest.headerRules } : {}),
     ...(manifest?.alwaysUseHttps !== undefined ? { alwaysUseHttps: manifest.alwaysUseHttps } : {}),
-    ...(manifest?.subdomains ? { subdomains: true } : {}),
+    ...namesRouteFields(manifest, opts.ownDomain),
     ...(manifest?.redirectRules?.length ? { redirectRules: manifest.redirectRules } : {}),
     ...(manifest?.fallbackRules?.length ? { fallbackRules: manifest.fallbackRules } : {}),
     ...(manifest?.revalidateQueryAllowlist
@@ -522,6 +536,8 @@ export function buildStaticRoutingJson(opts: {
   deploymentId: string;
   assetConfig: AssetConfig;
   manifest: DeployManifest | null;
+  /** From `getProjectOwnDomain`. */
+  ownDomain: string | null;
   suspended?: string;
   zeroTrust?: ProjectZeroTrustRouting | null;
 }): string {
@@ -537,7 +553,7 @@ export function buildStaticRoutingJson(opts: {
     ...(manifest?.hashedAssetsPrefix ? { hashedAssetsPrefix: manifest.hashedAssetsPrefix } : {}),
     ...(manifest?.headerRules?.length ? { headerRules: manifest.headerRules } : {}),
     ...(manifest?.alwaysUseHttps !== undefined ? { alwaysUseHttps: manifest.alwaysUseHttps } : {}),
-    ...(manifest?.subdomains ? { subdomains: true } : {}),
+    ...namesRouteFields(manifest, opts.ownDomain),
     ...(manifest?.redirectRules?.length ? { redirectRules: manifest.redirectRules } : {}),
     ...(manifest?.fallbackRules?.length ? { fallbackRules: manifest.fallbackRules } : {}),
     ...(manifest?.revalidateQueryAllowlist

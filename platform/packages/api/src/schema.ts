@@ -1011,6 +1011,7 @@ export const projectCleanupJobs = pgTable(
         | 'artifacts-namespace'
         | 'artifacts-tokens'
         | 'ai-search-namespace'
+        | 'project-domain'
       >(),
     payload: jsonb('payload').notNull().$type<Record<string, string>>(),
     attempts: integer('attempts').notNull().default(0),
@@ -1125,6 +1126,13 @@ export type DomainVerificationData = Readonly<{
   >;
 }>;
 
+/** How far a domain of the project's own has come, and why its last step failed. */
+export type ProjectDomainSetup = Readonly<{
+  /** The next step: Access and the routes, then DNS and the Workers routes. */
+  step: 'access' | 'dns' | 'done';
+  error: string | null;
+}>;
+
 export const domains = pgTable(
   'domains',
   {
@@ -1134,6 +1142,11 @@ export const domains = pgTable(
       .references(() => projects.id),
     hostname: text('hostname').notNull().unique(),
     cf_hostname_id: text('cf_hostname_id').notNull(),
+    // Set for a domain of the project's own (`void platform domain add`): a whole zone of the platform's
+    // account, which has no custom hostname. `cf_hostname_id` then repeats it, because older
+    // platforms read that column of every row.
+    zone_id: text('zone_id'),
+    zone_setup: jsonb('zone_setup').$type<ProjectDomainSetup | null>(),
     status: text('status').notNull().default('pending').$type<'pending' | 'active'>(),
     verification_data: jsonb('verification_data').$type<DomainVerificationData | null>(),
     created_at: timestamp('created_at', { mode: 'string' }).notNull().defaultNow(),

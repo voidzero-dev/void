@@ -32,6 +32,7 @@ describe.each([
           deploymentId: 'dep_1',
           dispatchLimits: null,
           assetConfig: { not_found_handling: 'none' },
+          ownDomain: null,
           manifest: {
             version: 3,
             bindings: {},
@@ -58,6 +59,7 @@ describe.each([
         deploymentId: 'dep_1',
         dispatchLimits: null,
         assetConfig: { not_found_handling: 'none' },
+        ownDomain: null,
         manifest: {
           version: 3,
           bindings: {},
@@ -372,6 +374,7 @@ describe('buildRoutingJson', () => {
     projectId: 'proj_1',
     userId: 'user_1',
     manifest: null,
+    ownDomain: null,
     deploymentId: 'dep_1',
     dispatchLimits: null,
   };
@@ -464,6 +467,7 @@ describe('buildStaticRoutingJson', () => {
         deploymentId: 'dep_1',
         assetConfig: { not_found_handling: 'single-page-application' },
         manifest: null,
+        ownDomain: null,
       }),
     );
     expect(parsed.staticDeploymentId).toBe('dep_1');

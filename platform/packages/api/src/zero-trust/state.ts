@@ -24,10 +24,23 @@ export const MAX_ZERO_TRUST_CUSTOM_DOMAINS_PER_PROJECT = 100;
 
 /**
  * An Access application takes 100 destinations. In a protected project's one, the names of
- * `routing.subdomains` use one of them.
+ * `routing.subdomains` use one of them, and the names of a domain of the project's own another.
  */
-export function projectCustomDomainLimit(protectedSubdomains: boolean): number {
-  return MAX_ZERO_TRUST_CUSTOM_DOMAINS_PER_PROJECT - (protectedSubdomains ? 1 : 0);
+export function projectCustomDomainLimit(
+  uses: Readonly<{ protectedSubdomains: boolean; ownDomain: boolean }>,
+): number {
+  return (
+    MAX_ZERO_TRUST_CUSTOM_DOMAINS_PER_PROJECT -
+    (uses.protectedSubdomains ? 1 : 0) -
+    (uses.ownDomain ? 1 : 0)
+  );
+}
+
+/** What Access protects for a domain row: `*.<domain>` doesn't cover the domain itself. */
+export function domainDestinations(
+  domain: Readonly<{ hostname: string; zone_id: string | null }>,
+): ReadonlyArray<string> {
+  return domain.zone_id ? [domain.hostname, `*.${domain.hostname}`] : [domain.hostname];
 }
 
 export function installationId(env: ApiEnv['Bindings']): string {
@@ -193,6 +206,16 @@ export async function updateProjectState(
   return row;
 }
 
+/** Every address of the platform itself that a project must not cover. */
+export function platformServiceHostnames(env: PlatformAddressEnv): ReadonlyArray<string> {
+  return urlHostnames([
+    env.AUTH_REDIRECT_URI,
+    env.DASHBOARD_URL,
+    env.PROXY_URL,
+    env.EMAIL_GATEWAY_ORIGIN,
+  ]);
+}
+
 function urlHostnames(values: ReadonlyArray<string | undefined>): ReadonlyArray<string> {
   return values.flatMap((value) =>
     !!value && URL.canParse(value) ? [new URL(value).hostname.toLowerCase()] : [],
@@ -207,14 +230,7 @@ type PlatformAddressEnv = Pick<
 /** A platform hostname that `wildcard` covers at any depth, or null. */
 export function platformHostnameUnder(env: PlatformAddressEnv, wildcard: string): string | null {
   const suffix = wildcard.slice(1).toLowerCase();
-  return (
-    urlHostnames([
-      env.AUTH_REDIRECT_URI,
-      env.DASHBOARD_URL,
-      env.PROXY_URL,
-      env.EMAIL_GATEWAY_ORIGIN,
-    ]).find((hostname) => hostname.endsWith(suffix)) ?? null
-  );
+  return platformServiceHostnames(env).find((hostname) => hostname.endsWith(suffix)) ?? null;
 }
 
 function assertOutsidePlatformHostnames(
@@ -240,6 +256,7 @@ function assertOutsidePlatformHostnames(
 /** The hostnames an Access application of the project lists. */
 export type ProjectDestinations = Readonly<{
   platform: ReadonlyArray<string>;
+  /** Custom domains, and the project's own domain with `*.<domain>`, whatever the deployment asks for. */
   custom: ReadonlyArray<string>;
   /**
    * `*.<project>.<domain>` while the routed deployment has `routing.subdomains`. The shared
@@ -281,22 +298,18 @@ export async function projectDestinations(
   ) {
     return { platform, custom: [], subdomains };
   }
-  const custom = [
-    ...new Set(
-      (await getDomainsByProjectId(db, project.id))
-        // Public rules must never authorize an unverified hostname. Activation passes
-        // its freshly verified domain while the durable row is still pending.
-        .filter(
-          (domain) =>
-            protectedProject ||
-            domain.status === 'active' ||
-            domain.id === options.verifiedDomainId,
-        )
-        .map((domain) => domain.hostname),
-    ),
-  ];
-  const limit = projectCustomDomainLimit(protectedProject && subdomains.length > 0);
-  if (custom.length > limit) {
+  // Public rules must never authorize an unverified hostname. Activation passes
+  // its freshly verified domain while the durable row is still pending.
+  const listed = (await getDomainsByProjectId(db, project.id)).filter(
+    (domain) =>
+      protectedProject || domain.status === 'active' || domain.id === options.verifiedDomainId,
+  );
+  const custom = [...new Set(listed.flatMap(domainDestinations))];
+  const limit = projectCustomDomainLimit({
+    protectedSubdomains: protectedProject && subdomains.length > 0,
+    ownDomain: listed.some((domain) => domain.zone_id),
+  });
+  if (listed.length > limit) {
     throw new ZeroTrustUnavailableError(
       `Project Zero Trust supports at most ${limit} custom domains for this project.`,
     );

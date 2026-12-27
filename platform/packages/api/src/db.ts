@@ -123,6 +123,8 @@ export {
   getDomainsByProjectId,
   getDomainsByProjectIds,
   getDomainByHostname,
+  getProjectOwnDomain,
+  createOwnDomain,
   getDomainByHostnameOrCfHostnameId,
   getDomain,
   getPendingDomainsOlderThan,

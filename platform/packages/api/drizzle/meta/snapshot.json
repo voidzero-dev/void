@@ -1,6 +1,6 @@
 {
-  "id": "f19f2aa1-b5d0-418b-b6dd-dd0fb6b49a13",
-  "prevId": "af598a43-9223-4ad9-b8ba-656e60a35f68",
+  "id": "4cdbce68-317e-4601-bea6-681a1b441bdc",
+  "prevId": "f19f2aa1-b5d0-418b-b6dd-dd0fb6b49a13",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -1074,6 +1074,18 @@
           "type": "text",
           "primaryKey": false,
           "notNull": true
+        },
+        "zone_id": {
+          "name": "zone_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "zone_setup": {
+          "name": "zone_setup",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
         },
         "status": {
           "name": "status",

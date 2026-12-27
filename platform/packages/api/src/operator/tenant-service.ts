@@ -835,6 +835,7 @@ async function republishProjectOwnerState(
           limits: dispatchLimits,
           suspended: routingSuspensionReason(owner.suspended_reason),
           zeroTrust: protection,
+          ownDomain: domains.find((domain) => domain.zone_id)?.hostname ?? null,
         }),
       );
     }

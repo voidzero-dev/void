@@ -15,6 +15,7 @@ import {
   deleteRollbackLease,
   updateRollbackLeaseState,
   getDomainsByProjectId,
+  getProjectOwnDomain,
   getProjectResources,
   getAllProjectDeployments,
   markDeploymentRetained,
@@ -382,6 +383,7 @@ export async function replayDeploymentCutover(
     options,
   );
   const hasAssets = deploymentAssetCount(deployment) > 0;
+  const ownDomain = await getProjectOwnDomain(db, project.id);
   const routingJson = isStatic
     ? buildStaticRoutingJson({
         privatePreview: Boolean(project.preview_client_id),
@@ -394,6 +396,7 @@ export async function replayDeploymentCutover(
             not_found_handling: targetType === 'spa' ? 'single-page-application' : '404-page',
           } as const),
         manifest,
+        ownDomain,
         suspended: existingEntry.suspended,
         zeroTrust,
       })
@@ -403,6 +406,7 @@ export async function replayDeploymentCutover(
         projectId: project.id,
         userId: project.user_id,
         manifest,
+        ownDomain,
         deploymentId: deployment.id,
         dispatchLimits: computeDispatchLimits(planLimits, manifest.limits),
         suspended: existingEntry.suspended,
