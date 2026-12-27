@@ -171,7 +171,7 @@ if (!name) {
 }
 ```
 
-The [typed client](./typed-fetch.md#error-handling) throws a `FetchError` for every status outside 2xx, also when you set it with `c.status()`. Its response type includes the values a handler returns, but not a `Response`. With `c.json()` for errors, the type is only what a successful call returns, here `{ created: boolean }`.
+The [typed client](./typed-fetch.md#error-handling) throws a `FetchError` for a `4xx` or `5xx` status, also when you set it with `c.status()`. A `3xx` status doesn't throw: a browser follows its `Location`, and a call on the server returns the value. The response type of a call includes the values a handler returns, but not a `Response`. With `c.json()` for errors, the type is only what a successful call returns, here `{ created: boolean }`.
 
 A handler with middleware or validators returns a `Response` when another handler calls it, so the caller's `c.status()` doesn't apply to that result. Move the shared code to a plain function and call that from both handlers.
 
