@@ -4,6 +4,7 @@
  */
 import { once } from 'node:events';
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { connect } from 'node:net';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -90,6 +91,7 @@ class LibraryObject extends DurableObject {
     socket.send(JSON.stringify({ message, ...(await this.look('message')) }));
   }
   webSocketClose() { return this.record('close'); }
+  webSocketError() { return this.record('error'); }
 
   stream() {
     const { readable, writable } = new TransformStream();
@@ -116,8 +118,12 @@ class LibraryObject extends DurableObject {
       let direct;
       try { direct = visit.get().id; } catch { direct = 'no request'; }
       this.ctx.waitUntil(this.ctx.storage.put('listener ' + data, direct));
-      this.ctx.waitUntil(Library.getById(this.ctx.id).record('own stub ' + data));
+      this.ctx.waitUntil(Library.getById(this.ctx.id).receive(String(data)));
     });
+  }
+  // As in the guide: the work begins directly in the method Cloudflare calls.
+  receive(message) {
+    waitUntil(this.ctx.storage.put('own stub ' + message, { id: visit.get().id, same: true }));
   }
   announce(text) {
     for (const socket of this.ctx.getWebSockets()) socket.send(text);
@@ -297,6 +303,21 @@ async function expectRequests({ call, recorded, url }: LibraryClient, name: stri
   });
 }
 
+/** A listener on a socket the object opened has no request. A call to its own stub has one. */
+async function expectListener({ call, recorded }: LibraryClient, name: string) {
+  await call(name, 'follow', `${name} feed`);
+  await call(`${name} feed`, 'announce', 'one');
+  await call(`${name} feed`, 'announce', 'two');
+  const all = await recorded(name, 'listener one', 'listener two', 'own stub one', 'own stub two');
+  expect(all).toMatchObject({
+    'listener one': 'no request',
+    'listener two': 'no request',
+    'own stub one': oneRequest,
+    'own stub two': oneRequest,
+  });
+  expect(all['own stub one'].id).not.toBe(all['own stub two'].id);
+}
+
 describe('a class registered with defineDurableObject() on a built Worker', () => {
   let projectDir: string;
   let server: ReturnType<typeof createTestServer>;
@@ -373,6 +394,20 @@ describe('a class registered with defineDurableObject() on a built Worker', () =
     });
   });
 
+  it('begins a request for a socket error', async () => {
+    const { hostname, port, pathname, search } = library.url('broken', {});
+    const socket = connect(Number(port), hostname);
+    onTestFinished(() => void socket.destroy());
+    socket.write(
+      `GET ${pathname}${search} HTTP/1.1\r\nHost: ${hostname}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n` +
+        'Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n',
+    );
+    await once(socket, 'data');
+    // A client must mask its frames, and reserved bits must be zero.
+    socket.write(Uint8Array.from([0xf1, 0x01, 0x61]));
+    expect(await library.recorded('broken', 'error')).toMatchObject({ error: oneRequest });
+  });
+
   it('keeps the request of a call while it writes the stream it returned', async () => {
     const chunks = (await library.call<string>('main', 'stream')).trim().split('\n');
     const looks = chunks.map((chunk) => JSON.parse(chunk) as Look);
@@ -389,19 +424,8 @@ describe('a class registered with defineDurableObject() on a built Worker', () =
     expect(await library.call('main', 'abortedSocket')).toBe('The caller gave up');
   });
 
-  it("begins no request for events on a socket the object opened, and one through the object's own stub", async () => {
-    await library.call('relay', 'follow', 'feed');
-    await library.call('feed', 'announce', 'one');
-    await library.call('feed', 'announce', 'two');
-    const all = await library.recorded('relay', 'listener two', 'own stub one', 'own stub two');
-    expect(all).toMatchObject({
-      'listener one': 'no request',
-      'listener two': 'no request',
-      'own stub one': oneRequest,
-      'own stub two': oneRequest,
-    });
-    expect(all['own stub one'].id).not.toBe(all['own stub two'].id);
-  });
+  it("begins a request for each socket event passed to the object's own stub", () =>
+    expectListener(library, 'relay'));
 
   it('runs the class as the app wrote it', async () => {
     expect(await library.call('main', 'describe')).toEqual({
@@ -426,6 +450,7 @@ it.each(['dev', 'preview'])(
     onTestFinished(() => killChild(server.child));
     // Dev and preview keep the app's local storage, so each uses an object of its own.
     await expectRequests(libraryAt(server.base), script);
+    await expectListener(libraryAt(server.base), `${script} relay`);
   },
   60_000,
 );

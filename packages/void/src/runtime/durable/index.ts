@@ -26,51 +26,75 @@ export type DurableObjectApi<TClass extends NativeDurableClass> = {
   ): DurableObjectStub<InstanceType<TClass>>;
 };
 
-type NativeObjectMethod = (this: object, ...args: Array<unknown>) => unknown;
+type NativeObjectCall = { object: object; env: unknown; ctx: DurableObjectState };
 
-/** The method `key` names on `object`, or `undefined` for a getter or a plain value. */
-function findMethod(object: object, key: PropertyKey): NativeObjectMethod | undefined {
-  let owner: object | null = object;
-  while (owner) {
-    const property = Object.getOwnPropertyDescriptor(owner, key);
-    if (property) {
-      const value: unknown = property.value;
-      return typeof value === 'function' ? (value as NativeObjectMethod) : undefined;
-    }
-    owner = Object.getPrototypeOf(owner) as object | null;
-  }
-  return undefined;
+/** Reads `key` from the app's object for Cloudflare. The read and a call to it are requests. */
+function readNativeObject({ object, env, ctx }: NativeObjectCall, key: PropertyKey): unknown {
+  // oxlint-disable-next-line quality/no-reflect-get -- Reads through the app's own getters and Proxy.
+  const value = withNativeObjectRequest(env, () => Reflect.get(object, key) as unknown, ctx);
+  // An RPC stub is callable too, but it isn't a Function, and Cloudflare can only send it as it is.
+  return value instanceof Function
+    ? new Proxy(value, {
+        // Tracing libraries hand out functions whose own `apply` and `bind` drop `this`. Vite's dev
+        // server calls through both, so they are the built-in ones here and below.
+        get: (method, name) =>
+          // oxlint-disable-next-line quality/no-reflect-get -- Reads the app's function as it is.
+          Reflect.get(
+            name === 'apply' || name === 'bind' ? Function.prototype : method,
+            name,
+          ) as unknown,
+        apply: (method, _this, args: Array<unknown>) =>
+          withNativeObjectRequest(
+            env,
+            Function.prototype.bind.call(method, object, ...args) as () => unknown,
+            ctx,
+          ),
+      })
+    : value;
 }
 
 /**
- * The class the generated Worker exports for an app's own class. Each method or getter that
- * Cloudflare reads from an instance runs as one Void request.
+ * The class the generated Worker exports for an app's own class. Cloudflare holds a front object,
+ * which answers from the app's object and begins a request for each read and call.
  *
- * Only Cloudflare holds the proxies. The app's code runs with its own instance as `this`, so
- * private fields work, a method that calls another stays in one request, and Cloudflare Agents
- * finds its `@callable()` methods, which it looks up by identity. A subclass or a patched
- * prototype would put wrappers where that code looks.
+ * The app's object is built and used as if the front didn't exist. So `this`, private fields, a
+ * Proxy its constructor returns, and the function identity by which Cloudflare Agents finds
+ * `@callable()` methods all stay as the app wrote them.
  */
 function createDurableObjectEntrypoint<TClass extends NativeDurableClass>(AppClass: TClass) {
-  return new Proxy(AppClass, {
-    // Local tools export a class that extends this one, and `newTarget` is theirs.
-    construct(_target, args, newTarget) {
-      const [ctx, env] = args as [DurableObjectState, unknown];
-      const instance = Reflect.construct(AppClass, args, newTarget) as InstanceType<TClass>;
-      return new Proxy(instance, {
-        get(_instance, key): unknown {
-          const method = findMethod(instance, key);
-          return method
-            ? new Proxy(method, {
-                apply: (_method, _this, callArgs: Array<unknown>) =>
-                  withNativeObjectRequest(env, () => method.call(instance, ...callArgs), ctx),
-              })
-            : // oxlint-disable-next-line quality/no-reflect-get -- Runs an app's getter with its own instance as `this`.
-              withNativeObjectRequest(env, () => Reflect.get(instance, key) as unknown, ctx);
-        },
-      });
+  const calls = new WeakMap<object, NativeObjectCall>();
+
+  function DurableObjectFront(this: object, ctx: DurableObjectState, env: unknown) {
+    const object = Reflect.construct(AppClass, [ctx, env]) as object;
+    const front = new Proxy(this, {
+      has: (target, key) => Reflect.has(object, key) || Reflect.has(target, key),
+      // Cloudflare refuses to read an object's own properties over RPC, so the front owns what the
+      // app's object owns. Its target lacks them, which a Proxy only allows for configurable ones.
+      getOwnPropertyDescriptor(_target, key) {
+        const property = Reflect.getOwnPropertyDescriptor(object, key);
+        return property && { ...property, configurable: true };
+      },
+    });
+    calls.set(front, { object, env, ctx });
+    return front;
+  }
+
+  // Reads of a front end here, also when a local tool exports a class that extends this one.
+  // Vite's dev server reads methods from the prototype itself, with the front as receiver.
+  DurableObjectFront.prototype = new Proxy(AppClass.prototype as object, {
+    // So a front is an instance of the app's class too.
+    getPrototypeOf: (prototype) => prototype,
+    get(prototype, key, receiver: object): unknown {
+      const call = calls.get(receiver);
+      // oxlint-disable-next-line quality/no-reflect-get -- Keeps the receiver for the app's getters.
+      return call ? readNativeObject(call, key) : Reflect.get(prototype, key, receiver);
     },
   });
+  Object.defineProperty(DurableObjectFront, 'name', { value: AppClass.name });
+  // For static members, and for Cloudflare, which looks for a class that extends DurableObject.
+  Object.setPrototypeOf(DurableObjectFront, AppClass);
+  // oxlint-disable-next-line quality/no-chained-type-assertions -- It stands in for the app's class.
+  return DurableObjectFront as unknown as TClass;
 }
 
 /**
