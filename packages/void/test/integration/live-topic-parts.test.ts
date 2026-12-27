@@ -61,7 +61,7 @@ export const slow = defineLiveStream({
 `,
     );
     // Its checks need a service that a PUT to the route turns on or off: one topic answers 503
-    // without it, and one throws.
+    // without it, one throws, and the 'hangs' ones time out.
     await write(
       'src/checked.ts',
       `import { defineLiveStream } from 'void/live';
@@ -69,8 +69,12 @@ export const service = { up: false };
 export const checked = defineLiveStream({
   id: 'checked',
   allowAnonymousControl: true,
-  onSubscribe({ topic }) {
-    if (service.up || topic === 'open') return;
+  async onSubscribe({ topic }) {
+    if (service.up || topic.startsWith('open')) return;
+    if (topic.startsWith('hangs')) {
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      throw new Error('timed out');
+    }
     if (topic === 'throws') throw new Error('service detail');
     return new Response('service detail', { status: 503 });
   },
@@ -414,7 +418,13 @@ export const DELETE = defineHandler(async (c) => {
     for (const topic of ['unavailable', 'throws']) {
       expect(statuses[topic].at(-1)).toMatchObject({
         state: 'retrying',
-        error: { code: 'INTERNAL_ERROR', message: 'live: internal error.' },
+        error: {
+          code: 'INTERNAL_ERROR',
+          message:
+            topic === 'throws'
+              ? 'live: internal error.'
+              : 'live: the check of this topic answered 503.',
+        },
       });
     }
 
@@ -473,6 +483,38 @@ export const DELETE = defineHandler(async (c) => {
     await put('n=3');
     await vi.waitFor(() => expect(received).toEqual([{ n: 1 }, { n: 3 }]));
     expect(statuses.some(({ state }) => state === 'refused')).toBe(false);
+    expect(sources).toHaveLength(2);
+  }, 30_000);
+
+  it('restores a topic, and takes a new one, while the checks of ten others time out', async () => {
+    const url = new URL(`${base}/api/checked`);
+    await fetch(`${url}?up=true`, { method: 'PUT' });
+    const sources: Array<FetchEventSource> = [];
+    const client = connectLiveStream(url, {
+      eventSource: class extends FetchEventSource {
+        constructor(source: string) {
+          super(source);
+          sources.push(this);
+        }
+      },
+      retryDelay: 50,
+      releaseHiddenAfter: false,
+      fetch,
+    });
+    onTestFinished(() => client.close());
+    const last = new Map<string, LiveSubscriptionStatus>();
+    const subscribe = (topic: string) =>
+      client.subscribe({ id: topic, topic, onStatus: (status) => last.set(topic, status) });
+    const hanging = Array.from({ length: 10 }, (_, index) => `hangs:${index}`);
+    await within(Promise.all([...hanging, 'open'].map(subscribe)), 'the first subscribes');
+
+    await fetch(`${url}?up=false`, { method: 'PUT' });
+    sources[0].dispatchEvent(new Event('error'));
+    expect(last.get('open')?.state).not.toBe('live');
+    // One after another, the ten checks take 10 seconds.
+    await vi.waitFor(() => expect(last.get('open')?.state).toBe('live'), 5000);
+    await within(subscribe('open:new'), 'a new topic');
+    expect(hanging.map((topic) => last.get(topic)?.state)).not.toContain('live');
     expect(sources).toHaveLength(2);
   }, 30_000);
 

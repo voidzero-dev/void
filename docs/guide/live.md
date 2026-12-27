@@ -376,7 +376,7 @@ export const live = defineLiveStream({
 
 ### When A Check Fails
 
-A permission check can depend on a service that's down for a moment. Return a `5xx` for that topic, and the browser client tries it again instead of giving up on it:
+A permission check can depend on a service that's down for a moment. Return a `5xx` for that topic, and the browser client tries it again instead of giving up on it. In this example, the permission service answers `403` when the reader may not read the topic:
 
 ```ts
 // src/live.ts
@@ -385,28 +385,37 @@ import { defineLiveStream } from 'void/live';
 export const live = defineLiveStream({
   id: 'app',
   async onSubscribe(ctx) {
-    const url = `https://permissions.example.com/check?topic=${encodeURIComponent(ctx.topic)}`;
-    const response = await fetch(url, { signal: AbortSignal.timeout(2000) });
+    const query = new URLSearchParams({ topic: ctx.topic, reader: ctx.owner ?? '' });
+    const response = await fetch(`https://permissions.example.com/check?${query}`, {
+      signal: AbortSignal.timeout(2000),
+    });
     if (response.ok) return;
-    return new Response(null, { status: response.status >= 500 ? 503 : 403 });
+    // Only a 403 is a no. After any other answer, such as a 429, the client asks again.
+    return new Response(null, { status: response.status === 403 ? 403 : 503 });
   },
 });
 ```
 
 The check runs again for each topic when a stream reconnects, so this also protects a reader whose topic was already live. When the topic comes back, `missed` tells them whether to [read it again](#subscription-status).
 
-Only that topic waits. Its status is `retrying` with `INTERNAL_ERROR`, and the other topics on the connection stay live. A check that throws, as this one does on a timeout, is treated the same way, and Void logs the error. The browser gets a fixed message, never the body of a `5xx` or the error, except that the dev server sends the error's message.
+Only that topic is `retrying`, with `INTERNAL_ERROR`. The other topics on the connection stay live. A check that throws an error, as this one does on a timeout, is treated the same way. The browser gets the status of a `5xx` but never its body, and a fixed message for an error, except that the dev server sends the error's own message. Void logs the first failure of each request and how many there were.
 
-| `onSubscribe`           | Code             | The client            |
-| ----------------------- | ---------------- | --------------------- |
-| Returns nothing         | None             | Receives the topic    |
-| Returns `401` or `403`  | `FORBIDDEN`      | Gives up on the topic |
-| Returns another status  | `BAD_REQUEST`    | Gives up on the topic |
-| Returns `5xx` or throws | `INTERNAL_ERROR` | Tries the topic again |
+| `onSubscribe` returns or throws              | Code             | The client            |
+| -------------------------------------------- | ---------------- | --------------------- |
+| Returns nothing                              | None             | Receives the topic    |
+| `401` or `403`, such as from `requireAuth()` | `FORBIDDEN`      | Gives up on the topic |
+| `5xx`, or throws any other error             | `INTERNAL_ERROR` | Tries the topic again |
+| Another status                               | `BAD_REQUEST`    | Gives up on the topic |
 
-While the service stays down, each visible tab sends one request with all its waiting topics after a random wait, which grows to at most 30 seconds. The checks in one request run one after another, so give a slow service a short timeout, as above.
+A status counts the same whether you return a `Response`, throw it, or throw Hono's `HTTPException`.
 
-Earlier versions refused a topic for good on a `5xx`, and a check that threw made the client reconnect every topic. Only the server needs the new version for the retry; the browser client has retried `INTERNAL_ERROR` since Void 1.16. Before that, `subscribe()` rejects.
+While the service stays down, each visible tab tries its waiting topics together after a random wait, which grows to at most 30 seconds.
+
+#### Many Topics On One Page
+
+The client subscribes to its topics in requests of up to 100 (by default), for example when a stream reconnects. Void checks all topics of a request at the same time and answers when the slowest check is done, so give each check a timeout. Otherwise one that hangs holds up the other topics of that tab.
+
+This also means that one tab can start 100 checks at once. A Worker waits for [at most six responses at a time](https://developers.cloudflare.com/workers/platform/limits/#simultaneous-open-connections), so with a slow service, later checks can time out while they queue. If your pages have many topics, load what the reader may read once per request, with a [request cache](./request-state.md#a-request-cache), and answer every topic from it.
 
 ### Revoke Access
 

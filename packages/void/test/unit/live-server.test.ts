@@ -1,5 +1,7 @@
+import { HTTPException } from 'hono/http-exception';
 import { describe, expect, it, onTestFinished, vi } from 'vite-plus/test';
 import type { CloudContext } from '../../src/runtime/handler/index.ts';
+import { UsageLimit } from '../../src/runtime/limits/index.ts';
 import { __setLiveDev, defineLiveStream, forwardLiveStream } from '../../src/runtime/live/index.ts';
 import type { LiveControlOperationResult, LiveLimits } from '../../src/runtime/live/index.ts';
 import { createLiveDurableObject } from '../../src/runtime/live/server.ts';
@@ -1085,6 +1087,8 @@ describe('live Durable Object runtime', () => {
   it.each([500, 503, 599])(
     'refuses only the topic whose check answers %i, as an error the client retries',
     async (status) => {
+      const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+      onTestFinished(() => consoleError.mockRestore());
       const harness = createHarness();
       const stream = defineLiveStream({
         id: `subscribe-unavailable-${crypto.randomUUID()}`,
@@ -1114,11 +1118,20 @@ describe('live Durable Object runtime', () => {
           {
             ok: false,
             id: 'card',
-            error: { code: 'INTERNAL_ERROR', message: 'live: internal error.' },
+            error: {
+              code: 'INTERNAL_ERROR',
+              message: `live: the check of this topic answered ${status}.`,
+            },
           },
           { ok: true, id: 'other' },
         ],
       });
+      expect(consoleError.mock.calls).toEqual([
+        [
+          'live: failed topic checks in this request: 1. First, "post:12":',
+          `live: the check of this topic answered ${status}.`,
+        ],
+      ]);
       await opened.body!.cancel();
     },
   );
@@ -1149,6 +1162,89 @@ describe('live Durable Object runtime', () => {
     });
   });
 
+  it.each([
+    ['an HTTPException', () => new HTTPException(403, { message: 'Ask an editor' }), 'FORBIDDEN'],
+    ['a 401, as from requireAuth()', () => new HTTPException(401), 'FORBIDDEN'],
+    ['a Response', () => new Response('Ask an editor', { status: 403 }), 'FORBIDDEN'],
+    ['a 404', () => new HTTPException(404), 'BAD_REQUEST'],
+    ['a 503', () => new HTTPException(503), 'INTERNAL_ERROR'],
+    // Its 429 says that a service is out of room for now, not that the reader may not read.
+    [
+      'a usage limit',
+      () => new UsageLimit({ resource: 'ai', reason: 'rate_limit', message: 'Busy' }),
+      'INTERNAL_ERROR',
+    ],
+  ])('answers a check that throws %s as if it returned it', async (_name, thrown, code) => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    onTestFinished(() => consoleError.mockRestore());
+    const stream = defineLiveStream({
+      id: `subscribe-throws-${crypto.randomUUID()}`,
+      allowAnonymousControl: true,
+      onSubscribe() {
+        // oxlint-disable-next-line typescript/only-throw-error -- Apps throw a Response to answer.
+        throw thrown();
+      },
+    });
+    const response = await stream.control(
+      liveContext(createHarness().env, 'https://void.live/live', {
+        connectionId: 'connection-subscribe-throws',
+        operations: [{ kind: 'subscribe', id: 'card', topic: 'post:12' }],
+      }),
+    );
+
+    expect(await response.json()).toMatchObject({
+      accepted: true,
+      results: [{ ok: false, error: { code } }],
+    });
+    expect(consoleError).toHaveBeenCalledTimes(code === 'INTERNAL_ERROR' ? 1 : 0);
+  });
+
+  it('runs the checks of one request at the same time, and logs their failures once', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    onTestFinished(() => consoleError.mockRestore());
+    const harness = createHarness();
+    const topics = Array.from({ length: 100 }, (_, index) => `post:${index}`);
+    const error = new Error('timed out');
+    let started = 0;
+    let allStarted!: () => void;
+    const together = new Promise<void>((resolve) => {
+      allStarted = resolve;
+    });
+    const stream = defineLiveStream({
+      id: `subscribe-together-${crypto.randomUUID()}`,
+      allowAnonymousControl: true,
+      async onSubscribe({ topic }) {
+        started += 1;
+        if (started === topics.length) {
+          allStarted();
+        }
+        await together;
+        if (topic !== 'post:7') {
+          throw error;
+        }
+      },
+    });
+    const url = 'https://void.live/live';
+    const connectionId = 'connection-subscribe-together';
+    const opened = await stream.connect(
+      liveContext(harness.env, `${url}?connectionId=${connectionId}`),
+    );
+    const response = await stream.control(
+      liveContext(harness.env, url, {
+        connectionId,
+        operations: topics.map((topic) => ({ kind: 'subscribe', id: topic, topic })),
+      }),
+    );
+
+    const { results } = await response.json<{ results: Array<LiveControlOperationResult> }>();
+    expect(results.map(({ id }) => id)).toEqual(topics);
+    expect(results.filter(({ ok }) => ok).map(({ id }) => id)).toEqual(['post:7']);
+    expect(consoleError.mock.calls).toEqual([
+      ['live: failed topic checks in this request: 99. First, "post:0":', error],
+    ]);
+    await opened.body!.cancel();
+  });
+
   it('hides internal error text when a subscribe hook throws', async () => {
     const harness = createHarness();
     const error = new Error('secret detail');
@@ -1177,7 +1273,7 @@ describe('live Durable Object runtime', () => {
         ],
       });
       expect(text).not.toContain('secret detail');
-      expect(consoleError).toHaveBeenCalledWith(error);
+      expect(consoleError).toHaveBeenCalledWith(expect.any(String), error);
     } finally {
       consoleError.mockRestore();
     }
@@ -2429,15 +2525,37 @@ describe('forwardLiveStream', () => {
         },
       },
     );
-    const error = { code: 'INTERNAL_ERROR', message: 'live: internal error.' };
+    const error = (message: string) => ({ code: 'INTERNAL_ERROR', message });
     expect(await response.json()).toEqual({
       accepted: true,
       connectionId: 'test-client-connection',
       results: [
-        { ok: false, kind: 'subscribe', id: 'down', error },
-        { ok: false, kind: 'subscribe', id: 'throws', error },
+        {
+          ok: false,
+          kind: 'subscribe',
+          id: 'down',
+          error: error('live: the check of this topic answered 502.'),
+        },
+        { ok: false, kind: 'subscribe', id: 'throws', error: error('live: internal error.') },
         { ok: true, kind: 'subscribe', id: 'public' },
       ],
+    });
+  });
+
+  // In Node, canceling a clone waits for its original, which nobody reads.
+  it('answers when a check returns a clone of a failed response', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    onTestFinished(() => consoleError.mockRestore());
+    const original = new Response('service detail', { status: 503 });
+    const response = await forwardLiveStream(
+      jsonRequest('/live', {
+        connectionId: 'test-client-connection',
+        operations: [{ kind: 'subscribe', id: 'a', topic: 'down' }],
+      }),
+      { authorize: () => original.clone(), fetch: vi.fn() },
+    );
+    expect(await response.json()).toMatchObject({
+      results: [{ ok: false, error: { code: 'INTERNAL_ERROR' } }],
     });
   });
 
