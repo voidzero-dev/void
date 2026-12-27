@@ -23,6 +23,8 @@ Choose the relevant page under that docs root.
 - For one Void app calling another, read `guide/calling-another-app.md`. Use `callApp()` from
   `void/apps` with `apps` and `callers` in `void.config.ts`, not a public endpoint, a shared
   secret or an Access service token.
+  A call is for the signed-in person only in the first 60 seconds of their request, and goes as
+  the app alone after that. For longer work, have the page send a new request for each part.
   To let machines hold a WebSocket into a protected app, put a small public app in front and pass
   the connection on with `callApp()` and an `upgrade` header, to a `.ws.ts` file with `allowApps`.
   Connections close within an hour, so the client must reconnect.
