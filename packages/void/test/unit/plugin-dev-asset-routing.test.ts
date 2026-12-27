@@ -867,6 +867,13 @@ describe('resolveDevSourceRoutingExclusions', () => {
     ['/~[user]', []],
     ['/~:name', []],
     ['/src/:file', ['src']],
+    // The last segment is text that no source module ends in.
+    ['/:user/followers', []],
+    ['/[locale]/about/', []],
+    ['/src/about', []],
+    ['/:user/data.json', []],
+    ['/*/followers', []],
+    ['/:path{.+}/followers', []],
     // Text before the parameter: only directories that start with it.
     ['/~:name/posts', []],
     ['/~[user]/:post', []],
@@ -884,6 +891,11 @@ describe('resolveDevSourceRoutingExclusions', () => {
     ['/:path{.+}', ['lib', 'lib-old', 'src', 'styles']],
     ['/[...path]', ['lib', 'lib-old', 'src', 'styles']],
     ['/%73rc/:file', ['lib', 'lib-old', 'src', 'styles']],
+    ['/:user/file.ts', ['lib', 'lib-old', 'src', 'styles']],
+    ['/:user/:path{a/b}', ['lib', 'lib-old', 'src', 'styles']],
+    // A rule in `public/_headers` doesn't need a slash in front.
+    ['*', ['lib', 'lib-old', 'src', 'styles']],
+    ['*.ts', ['lib', 'lib-old', 'src', 'styles']],
   ])('%s keeps %j on the worker', (pattern, kept) => {
     const directories = ['lib', 'lib-old', 'src', 'styles'];
     expect(resolveDevSourceRoutingExclusions(directories, ['/', pattern])).toEqual(

@@ -116,6 +116,8 @@ describe('app modules in dev', () => {
     await mkdir(join(root, 'routes', 'people'));
     await writeFile(join(root, 'routes', 'people', '[name].ts'), answer);
     await writeFile(join(root, 'routes', '[slug].ts'), answer);
+    await mkdir(join(root, 'routes', '[user]'));
+    await writeFile(join(root, 'routes', '[user]', 'followers.ts'), answer);
     await mkdir(join(root, 'routes', 'sr[rest]'));
     await writeFile(join(root, 'routes', 'sr[rest]', '[file].ts'), answer);
     await mkdir(join(root, 'lib'));
@@ -128,6 +130,7 @@ describe('app modules in dev', () => {
       expect(await text('/~ada')).toBe('route /people/ada');
       expect(await text('/@ada/posts')).toBe('route /people/ada');
       expect(await text('/greeting.ts')).toBe('route /greeting.ts');
+      expect(await text('/lib/followers')).toBe('route /lib/followers');
       // `sr[rest]/[file]` matches this path, so the route keeps the folder.
       expect(await text('/src/other.ts')).toBe('route /src/other.ts');
       const { seen } = JSON.parse(await text('/api/seen')) as { seen: Array<string> };
@@ -189,7 +192,35 @@ describe('app modules in dev', () => {
     }
   });
 
-  it('applies a header rule to modules under a directory once it claims the directory', async () => {
+  it('runs middleware for modules in a directory that its paths name', async () => {
+    const root = await createApp();
+    const guard = (paths: string) =>
+      writeFile(
+        join(root, 'middleware', 'guard.ts'),
+        [
+          "import { defineMiddleware } from 'void';",
+          `export const paths = ['${paths}'];`,
+          "export default defineMiddleware((c) => c.text('sign in', 401));",
+          '',
+        ].join('\n'),
+      );
+    await guard('/secret/**');
+    await mkdir(join(root, 'secret'));
+    await writeFile(join(root, 'secret', 'key.ts'), "export const key = 'secret';\n");
+    const server = await startDevServer(root);
+    try {
+      expect(await statusOf(server, '/secret/key.ts')).toBe(401);
+      expect(await statusOf(server, '/src/greeting.ts')).toBe(200);
+
+      await guard('/src/**');
+
+      await expect.poll(() => statusOf(server, '/src/greeting.ts'), { timeout: 30_000 }).toBe(401);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it.each(['/src/*', '*'])('applies a header rule for %s to modules', async (pattern) => {
     const root = await createApp();
     await mkdir(join(root, 'public'));
     const server = await startDevServer(root);
@@ -202,7 +233,7 @@ describe('app modules in dev', () => {
 
       await writeFile(
         join(root, 'public', '_headers'),
-        '/src/*\n  Cross-Origin-Embedder-Policy: require-corp\n',
+        `${pattern}\n  Cross-Origin-Embedder-Policy: require-corp\n`,
       );
 
       await expect.poll(header, { timeout: 30_000 }).toBe('require-corp');

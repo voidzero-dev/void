@@ -173,6 +173,23 @@ export async function scanRoutes(
   return { ...inventory, routes, pages, middleware, middlewareDiagnostic };
 }
 
+/**
+ * The paths that middleware files list in `paths`, such as `/secret/**`. Leaves out `/**`, which is
+ * the same as no `paths`, and entries with `!`.
+ */
+export function listMiddlewarePaths(paths: ProjectPaths): Array<string> {
+  return scanMiddlewareSync(paths.root, paths).flatMap(({ filePath }) => {
+    const entries = readMiddlewarePaths(
+      join(paths.middlewareDir, filePath),
+      paths.sourceRelative(`middleware/${filePath}`),
+    );
+    // The scan that generates the routes reports `paths` that it can't read.
+    return Array.isArray(entries)
+      ? entries.filter((entry) => entry !== '/**' && !entry.startsWith('!'))
+      : [];
+  });
+}
+
 export function scanMiddlewareSync(
   root: string,
   paths: ProjectPaths = readProjectPaths(root),

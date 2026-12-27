@@ -49,14 +49,27 @@ export function coversSourceModules(pattern: string): boolean {
 
 /**
  * Whether a route or rule pattern can match a file in the top-level directory `name`, such as
- * `/src/main.tsx` in `src`. It only compares the text before the first parameter, so it can say yes
- * for a pattern that doesn't match any, but never no for one that does.
+ * `/src/main.tsx` in `src`. It only compares the text before the first parameter and a last segment
+ * without one, so it can say yes for a pattern that doesn't match any, but never no for one that
+ * does.
  */
 function canMatchFileIn(name: string, pattern: string): boolean {
+  // `public/_headers` can have a rule such as `*`, which matches every path.
+  if (!pattern.startsWith('/')) {
+    return true;
+  }
   const [segment, ...rest] = pattern.slice(1).split('/');
   // `*`, `:name*`, `:name{.+}` and `[...name]` also match slashes, and so can an encoded character.
   const spansSegments = /[*{%]|\[\.{3}/.test(segment);
   if (!spansSegments && rest.every((part) => part === '')) {
+    return false;
+  }
+  // `/:user/followers` only matches paths that end in `/followers`.
+  const last = rest.filter((part) => part !== '').at(-1) ?? segment;
+  if (
+    !/[:[*{}%]/.test(last) &&
+    !SOURCE_MODULE_EXTENSIONS.some((extension) => last.endsWith(`.${extension}`))
+  ) {
     return false;
   }
   const parameter = segment.search(/[:[*%]/);
@@ -76,8 +89,8 @@ function canMatchFileIn(name: string, pattern: string): boolean {
  *
  * An excluded path never reaches the Worker: a miss in Vite goes to the asset Worker and 404s.
  * So a directory stays on the Worker when one of `patterns` can match a file in it. Those are the
- * routes and pages, the sources of redirects, rewrites and fallbacks, and the header rules, because
- * the Worker sets those headers.
+ * routes and pages, the sources of redirects, rewrites and fallbacks, the `paths` of middleware
+ * files, and the header rules, because the Worker sets those headers.
  */
 export function resolveDevSourceRoutingExclusions(
   directories: Iterable<string>,

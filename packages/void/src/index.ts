@@ -104,6 +104,7 @@ import { onProjectChange } from './project/index.ts';
 import { hasEmailHandlers } from './router/email.ts';
 import { isRouteEnabledForEnvironment } from './router/parse-filename.ts';
 import type { RouteEnvironment } from './router/parse-filename.ts';
+import { listMiddlewarePaths } from './router/scan.ts';
 import { resolveSandboxConfig } from './sandbox/config.ts';
 import { CLOUDFLARE_DEPLOY_BUILD_ENV, loadLocalEnv, resolveRemoteMode } from './shared/env.ts';
 import { getSsrServerEntryPath, validateSsrEntry } from './ssr/entry.ts';
@@ -1232,7 +1233,8 @@ export function voidPlugin(options?: {
       ...application.allWebsockets.map((route) => route.pattern),
       ...[...rules.redirectRules, ...(rules.fallbackRules ?? [])].map((rule) => rule.source),
       ...rules.headerRules.map((rule) => rule.pattern).filter(coversSourceModules),
-      ...(authEnabled ? ['/api/auth'] : []),
+      ...listMiddlewarePaths(paths),
+      ...(authEnabled ? ['/api/auth/*'] : []),
     ];
     try {
       claims.push(...listPagePatternsSync(paths.pagesDir));

@@ -1651,8 +1651,9 @@ export function routingPlugin(
             generatedRouteInputs = undefined;
           }
 
+          // Saving a middleware file can change its `paths`.
           const shouldRestartForAssetRouting =
-            event !== 'change' &&
+            (event !== 'change' || isInDirectory(normalizedPath, normalizedMiddlewareDir)) &&
             options.onDevAssetRoutingPolicyChange?.(resolveCurrentAssetRoutingPolicy()) === true;
           if (shouldRestartForAssetRouting) {
             return true;
