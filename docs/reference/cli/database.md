@@ -19,6 +19,8 @@ Generate SQL migration files from schema changes.
 
 Compares your schema with the last Drizzle snapshot and writes migrations under `db/migrations/`. It includes Void-managed auth tables and configured auth plugins, even without an application schema. Review and commit the generated files before deploying.
 
+The command changes nothing if the files in `db/migrations/` don't match each other, for example after [merging two branches that both added a migration](../../guide/database.md#merged-migrations).
+
 For SQLite, Void checks that the migration history applies to a fresh database. If generation fails this check, the previous SQL, snapshots, and journal are restored. If an existing migration fails, repair that unapplied migration first: rerunning generation compares snapshots and does not repair existing SQL. Review the migration before you apply it: the check doesn't cover SQL you add or change yourself.
 
 ### Table rebuilds on D1 {#void-db-generate-rebuilds}
@@ -55,17 +57,16 @@ Show applied and pending migrations locally and on the saved deployment target, 
 
 The command exits with status 1 and says what to do when:
 
-- the SQL files don't match the Drizzle journal, for example because `db/migrations/meta/` wasn't committed
-- two merged branches each added a migration after the same earlier one
+- the files in `db/migrations/` don't match each other, because one wasn't committed or because [two merged branches both added a migration](../../guide/database.md#merged-migrations)
 - your schema, including Void-managed auth tables, has a change without a migration
 - a migration is destructive and doesn't have `-- void:allow-destructive` on its own line
 - a migration pending on the deployed D1 database [would delete related rows](#void-db-migrate-related-rows)
 
-Pending migrations alone exit with status 0. These checks work for D1, PostgreSQL, and MySQL without a login or a database, so you can [run them in CI](../../guide/database.md#migrations-in-ci). They don't change your migrations. If `auth.ts` exists, the command runs it, so it needs the variables that file reads.
+Pending migrations alone exit with status 0. The checks work for D1, PostgreSQL, and MySQL. They need no login and no database, so you can [run them in CI](../../guide/database.md#migrations-in-ci). They don't change your migrations. If your app has an `auth.ts`, the command runs it, so set the variables that file reads.
 
 The checks run for every app with a schema in `db/`. A direct Cloudflare deploy skips them for an app that doesn't use a database, so if you keep `db/schema.ts` for another tool, `void db status` can fail although that deploy works.
 
-Whether a migration would delete related rows depends on what the deployed database has applied. If Void can't read that, it prints a warning and still exits with status 0.
+Whether a migration would delete related rows depends on what the deployed database has applied. To read that, Void needs a login and a linked project. Without them, it prints a warning and exits with status 0.
 
 Direct Cloudflare PostgreSQL and MySQL projects use `DATABASE_URL` from the current shell for remote status. If the local or deployed database can't be read, or the system keychain is locked, Void warns and shows the rest.
 

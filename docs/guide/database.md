@@ -498,11 +498,52 @@ If you change `db/schema.ts` and forget `void db generate`, `void deploy` stops.
 - run: npx void db status
 ```
 
-When the migration is missing, the step fails and tells you to run `void db generate`. Commit the SQL file together with the changes in `db/migrations/meta/`. The step also fails when two merged branches each added a migration, and for a destructive migration without `-- void:allow-destructive`. It needs no login or database, and pending migrations don't fail it.
+The step needs no login and no database. Pending migrations don't fail it.
+
+When the migration is missing, the step fails and tells you to run `void db generate`. Commit everything the command writes in `db/migrations/`. That includes the `meta/` folder, where Drizzle keeps a list of your migrations and a snapshot of the schema after each one.
 
 If your app has an `auth.ts`, the command runs it to find the auth tables. Set the variables that file needs in the CI step.
 
 See [`void db status`](../reference/cli/database.md#void-db-status) for every check.
+
+### Merge branches that both added a migration {#merged-migrations}
+
+Each branch generated its migration without knowing about the other one. Drizzle can't continue from both, so `void db status`, `void db generate` and `void deploy` stop. Keep the main branch's migrations and generate yours again. This works during the merge and after it:
+
+1. Resolve the conflicts in `db/schema.ts`, so it has the changes from both branches.
+2. Copy any SQL you wrote yourself out of `db/migrations/`.
+3. Delete the `db/migrations/` folder.
+4. Restore the folder from the main branch, then generate your migration:
+
+   ```sh
+   git restore --source=main --staged --worktree -- db/migrations
+   void db generate
+   ```
+
+5. Add your own SQL back with [`void gen migration`](../reference/cli.md#void-gen-migration), and commit.
+
+If the merge is already on the main branch, use the commit before it as the source, such as `--source=main~1`.
+
+Your local database may have run the old files. Run `void db reset` to start over with the new ones.
+
+#### If a deployed database ran your old migrations {#merged-migrations-deployed}
+
+A staging database may have run your branch's files before the merge. It would then run the same changes again from the new file, and fail. Tell it that it already has the new file, before you deploy:
+
+1. Compare the new file with the old ones that database ran. If the new file has a statement that database didn't run, run that statement now with `void db execute --remote`.
+2. Give the record of one old file the new name:
+
+   ```sh
+   void db execute --remote "UPDATE _void_migrations SET name = '20260412090000_new.sql' WHERE name = '20260410120000_old.sql'"
+   ```
+
+3. If it ran more than one old file, delete the other records:
+
+   ```sh
+   void db execute --remote "DELETE FROM _void_migrations WHERE name = '20260410130000_old_too.sql'"
+   ```
+
+Do this for every database that ran the old files. With a direct Cloudflare deploy on D1, the table is `d1_migrations`, or the `migrations_table` in your Cloudflare config.
 
 ## Adopt an existing Drizzle PostgreSQL database {#adopt-existing-drizzle}
 
