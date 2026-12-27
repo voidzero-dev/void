@@ -161,7 +161,19 @@ export const POST = defineHandler(async (c) => {
 });
 ```
 
-`null` and `undefined` always answer `204`. If a handler calls another `defineHandler()` handler that has middleware or validators, it gets a `Response`, so returning that result doesn't apply the status on `c`.
+`null` and `undefined` always answer `204`. Any other value after `c.status(204)`, `205` or `304` answers `500`, because those statuses can't have a body.
+
+For an error, return `c.json()` with its status:
+
+```ts
+if (!name) {
+  return c.json({ error: 'Name is required' }, 400);
+}
+```
+
+The [typed client](./typed-fetch.md#error-handling) throws a `FetchError` for every status outside 2xx, also when you set it with `c.status()`. Its response type includes the values a handler returns, but not a `Response`. With `c.json()` for errors, the type is only what a successful call returns, here `{ created: boolean }`.
+
+A handler with middleware or validators returns a `Response` when another handler calls it, so the caller's `c.status()` doesn't apply to that result. Move the shared code to a plain function and call that from both handlers.
 
 ## Validation
 
