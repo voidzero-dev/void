@@ -1,5 +1,5 @@
 import { once } from 'node:events';
-import { mkdir, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { get } from 'node:http';
 import type { IncomingMessage } from 'node:http';
 import { dirname, join } from 'node:path';
@@ -395,6 +395,99 @@ describe.each(['cloudflare', 'node'] as const)(
     });
   },
 );
+
+describe("the warnings about Cloudflare's limit of 100 rules", () => {
+  /** Builds an app, and returns what it printed and which paths invoke the Worker first. */
+  async function buildApp(app: FileRoutingApp) {
+    const fixture = await writeFileRoutingApp('cloudflare', app);
+    try {
+      const build = await spawnAsync('vp', ['build'], {
+        cwd: fixture.root,
+        encoding: 'utf8',
+        timeout: 60_000,
+      });
+      const output = build.stdout + build.stderr;
+      expect(build.status, output).toBe(0);
+      const config = await readFile(join(fixture.root, 'dist/ssr/wrangler.json'), 'utf8');
+      const { assets } = JSON.parse(config) as { assets: { run_worker_first: Array<string> } };
+      return { output, rules: assets.run_worker_first };
+    } finally {
+      await fixture.cleanup();
+    }
+  }
+  const files = (folder: string) =>
+    Object.fromEntries(
+      Array.from({ length: 120 }, (_, i) => [`public/${folder}${i}.txt`, String(i)]),
+    );
+  const guard = (paths: Array<string>) =>
+    `export const paths = ${JSON.stringify(paths)};\nexport default async (_c, next) => next();\n`;
+  const home = { 'pages/index.tsx': page('home') };
+
+  it('gives patterns for paths that bring the app below the limit', async () => {
+    const paths = Array.from({ length: 60 }, (_, i) => `/docs/${i}`);
+    const { output, rules } = await buildApp({
+      files: {
+        ...home,
+        ...files(''),
+        'middleware/01.guard.ts': guard(['/**', '!/assets/**']),
+        'middleware/02.docs.ts': guard(paths),
+      },
+      routing: { redirects: Object.fromEntries(paths.map((path) => [`/old${path}`, path])) },
+    });
+    expect(output).toContain('at most 100 paths');
+    expect(rules).toEqual(['/**']);
+
+    // The patterns and the folder come from the warning.
+    const redirect = /`([^`]+)` in redirects/.exec(output)![1];
+    const middleware = /`([^`]+)` in the `paths`/.exec(output)![1];
+    const folder = /`public\/([^`]+)`/.exec(output.slice(output.indexOf('such as')))![1];
+    const fixed = await buildApp({
+      files: {
+        ...home,
+        ...files(folder),
+        'middleware/01.guard.ts': guard(['/**', '!/assets/**']),
+        'middleware/02.docs.ts': guard([middleware]),
+      },
+      routing: { redirects: { [`/old${redirect}`]: '/docs/:splat' } },
+    });
+    expect(fixed.output).not.toContain('at most 100');
+    expect(fixed.rules).not.toContain('/**');
+  }, 180_000);
+
+  it('gives a pattern for headers, and a folder for the scripts, that need fewer rules', async () => {
+    const headers = (count: number, pattern = (i: number) => `/docs/${i}.txt`) =>
+      Object.fromEntries(Array.from({ length: count }, (_, i) => [pattern(i), [`X-File: ${i}`]]));
+    const app = { files: { ...home, ...files('docs/') } };
+    const { output, rules } = await buildApp({ ...app, routing: { headers: headers(110) } });
+    expect(output).toContain('at most 100 header rules');
+    expect(rules).toEqual(['/**']);
+    const pattern = /one rule, such as `([^`]+)`/.exec(output)![1];
+    const fixed = await buildApp({ ...app, routing: { headers: headers(1, () => pattern) } });
+    expect(fixed.output).not.toContain('at most 100');
+    expect(fixed.rules).not.toContain('/**');
+
+    // Scripts between other files need a rule each, without any rule of the app.
+    const modules = Object.fromEntries(
+      Array.from({ length: 110 }, (_, i) => [`src/part-${i}.ts`, `export default 'part ${i}';`]),
+    );
+    const withFolder = async (assetsDir: string) =>
+      buildApp({
+        files: {
+          ...modules,
+          ...files(''),
+          'pages/index.tsx': `globalThis.__parts = import.meta.glob('../src/part-*.ts');\n${page('home')}`,
+          'vite.config.ts': `import { voidReact } from '@void/react/plugin';
+import { defineConfig } from 'vite-plus';
+import { voidPlugin } from 'void';
+export default defineConfig({ build: { assetsDir: '${assetsDir}' }, plugins: [voidPlugin(), voidReact()] });
+`,
+        },
+        routing: {},
+      });
+    expect((await withFolder('')).output).toContain('build.assetsDir');
+    expect((await withFolder('static')).output).not.toContain('at most 100');
+  }, 240_000);
+});
 
 it('prepares an artifact of `vp build` that runs middleware for scripts of an earlier deploy', async () => {
   const guard = 'middleware/01.guard.ts';

@@ -417,6 +417,16 @@ export type CloudflareFilePlan = Readonly<{
 const leavesOut = (paths: MiddlewarePathList): boolean =>
   paths.some((entry) => entry.startsWith('!'));
 
+const TOO_MANY_PATHS =
+  `Cloudflare takes at most ${MAX_RULES} paths that start the Worker before their file, and this app needs more. ` +
+  'Every file starts the Worker instead. Use one pattern for many paths: `/docs/*` in redirects and rewrites, ' +
+  'or `/docs/**` in the `paths` of middleware. Files in the root of `public/` need a path each, and files in a folder ' +
+  'such as `public/docs/` need one path together.';
+const TOO_MANY_HEADER_RULES =
+  `Cloudflare takes at most ${MAX_RULES} header rules, and this app needs more. ` +
+  'Every file starts the Worker instead. Files in one folder with the same headers need one rule, such as `/docs/*`. ' +
+  "Keep the build's files in a folder of their own with `build.assetsDir`, because they are cached for a year.";
+
 /** Turns the files of a build and the rules for them into Cloudflare's two lists. */
 export function planCloudflareFiles(options: {
   /** Every file that is deployed. `fingerprinted` files are kept for a year unless a rule differs. */
@@ -484,7 +494,7 @@ export function planCloudflareFiles(options: {
     return {
       runWorkerFirst: ['/**'],
       headers,
-      problem: `Cloudflare takes at most ${MAX_RULES} ${rules ? 'paths that start the Worker before their file' : 'header rules'}, and this app needs more. Every file starts the Worker instead. Combine ${rules ? 'redirects, rewrites and middleware `paths`' : 'header rules'} with patterns such as \`/docs/*\`.`,
+      problem: rules ? TOO_MANY_PATHS : TOO_MANY_HEADER_RULES,
     };
   }
   const problem = longHeaders && { problem: longHeaders };
