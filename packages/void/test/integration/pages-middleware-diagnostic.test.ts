@@ -109,6 +109,6 @@ it('warns and finishes the next watch build after adding misplaced middleware', 
       await killChild(child);
     }
   } finally {
-    await rm(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 }, 30_000);

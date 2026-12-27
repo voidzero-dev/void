@@ -13,6 +13,7 @@ import { createDb } from './db.ts';
 import type { ApiEnv } from './env.ts';
 import { resolvePlan, resolvePlanLimits } from './plans.ts';
 import { platformDisabled } from './platform-gate.ts';
+import { admissionProtocol } from './provisioning/sandbox-controller.ts';
 import type { SandboxControllerIdentity } from './provisioning/sandbox-controller.ts';
 import { sandboxBlockKey } from './routing.ts';
 import type { SandboxControlResult } from './sandbox-concurrency-counter.ts';
@@ -146,7 +147,7 @@ export class SandboxControl extends WorkerEntrypoint<
       project.user_id !== identity.userId ||
       owner.id !== identity.userId ||
       deployment.project_id !== project.id ||
-      deployment.admission_protocol < 3 ||
+      admissionProtocol(deployment) < 3 ||
       !(
         (deployment.status === 'live' && project.active_deployment_id === deployment.id) ||
         (candidateFresh &&

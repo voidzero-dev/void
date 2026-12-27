@@ -322,7 +322,7 @@ export const PUT = defineHandler(async (c) => {
 
 A snapshot holds the files, not memory or running processes. A restored container runs its entrypoint again, so start your servers again after a restore. The `snapshot` option applies whenever that Sandbox's container starts; a container that's already running isn't replaced. If the snapshot can't be restored, for example because it was deleted, expired or needs a larger disk, the operation rejects with `SandboxUnavailableError` instead of starting an empty Sandbox.
 
-To keep a Sandbox's files across idle stops, pass `snapshotOnIdle: true`. This option is experimental. In one test on Cloudflare, saving 3 GB took 14 seconds and 5 GB took up to 20, and both finished before the Sandbox stopped. The Sandbox takes a snapshot just before it stops for inactivity, and its next start restores it. It keeps one such snapshot, replacing it on each idle stop. Crashes and usage limits don't take one. `destroy()` discards it, so the next start begins without it. With a `snapshot` option as well, that snapshot seeds the first start; after that the idle snapshot, which descends from it, takes precedence. A start restores the idle snapshot only while the `snapshot` option is still the one it descends from. Pass a different `snapshot`, or none, and the next start uses that option or the image instead, even if the container was running when you changed it. The idle snapshot is kept until the next idle stop replaces it, so passing the original `snapshot` again before then restores it. The files come back after a deploy, until the Sandbox is destroyed or your app asks for a different [image](#images). A deploy that renames an image or takes it off the list counts as asking for a different one. Asking for the first image again before the next idle stop brings the files back, so after a rename, put the old name back before then. If you go back to `void` 1.21 on native Cloudflare, it leaves files saved from a named image alone, and they come back when you upgrade again. Turning `snapshotOnIdle` off keeps the last idle snapshot until `destroy()`, and turning it back on restores it.
+To keep a Sandbox's files across idle stops, pass `snapshotOnIdle: true`. This option is experimental. In one test on Cloudflare, saving 3 GB took 14 seconds and 5 GB took up to 20, and both finished before the Sandbox stopped. The Sandbox takes a snapshot just before it stops for inactivity, and its next start restores it. It keeps one such snapshot, replacing it on each idle stop. Crashes and usage limits don't take one. `destroy()` discards it, so the next start begins without it. With a `snapshot` option as well, that snapshot seeds the first start; after that the idle snapshot, which descends from it, takes precedence. A start restores the idle snapshot only while the `snapshot` option is still the one it descends from. Pass a different `snapshot`, or none, and the next start uses that option or the image instead, even if the container was running when you changed it. The idle snapshot is kept until the next idle stop replaces it, so passing the original `snapshot` again before then restores it. The files come back after a deploy, until the Sandbox is destroyed or your app asks for a different [image](#images). A deploy that renames an image or takes it off the list counts as asking for a different one. Asking for the first image again before the next idle stop brings the files back, so after a rename, put the old name back before then. See [Downgrading to 1.21](#downgrading-to-1-21) for what happens to them on earlier releases. Turning `snapshotOnIdle` off keeps the last idle snapshot until `destroy()`, and turning it back on restores it.
 
 When the saved files can't be restored, the start fails instead of losing them. For example, 3 GB of files don't fit on the 2 GB disk of a `lite` Sandbox:
 
@@ -353,6 +353,16 @@ On a managed platform, snapshots belong to the project and the platform checks e
 
 On native Cloudflare deployments, a Worker has no API token, so `deleteSandboxSnapshot()` throws `SandboxUnavailableError`. Run `cf containers snapshots delete <id>` instead, or let the snapshot expire. For the same reason, a replaced or destroyed idle snapshot stays in your account until it expires. Deleting a snapshot doesn't take effect at once: in a test, Sandboxes could still start from one up to three minutes after it was gone from Cloudflare's list.
 
+### Downgrading to 1.21 {#downgrading-to-1-21}
+
+`void` 1.21 and platforms on 1.21 support only the default image. If you downgrade an app or its platform and upgrade it again later:
+
+- Files saved from a named image before the downgrade are kept, and are restored when the app requests that image again.
+- If a Sandbox was running with a named image during the downgrade, and 1.21 saves files for that Sandbox, the files from before the downgrade are deleted. After the upgrade, the named image gets the files that 1.21 saved for it. If 1.21 has saved files of the default image since, it starts empty.
+- `destroy()` on 1.21 doesn't delete files that were saved from a named image before the downgrade. They are restored after the upgrade, even if 1.21 had saved newer ones. To delete them, call `destroy()` before the downgrade, or again after the upgrade and before the app uses that Sandbox ID.
+
+On a platform with 1.21, all Sandbox calls of an app with several images are rejected. See [Rolling back a platform with Sandboxes](./platform/installation/maintenance.md#sandboxes).
+
 ## Native and managed deployments
 
 The runtime API, idle stops, state, WebSockets and snapshots work the same on both. These differ:
@@ -374,6 +384,19 @@ The runtime API, idle stops, state, WebSockets and snapshots work the same on bo
 - **Use a WebSocket for long streams.** One `sandbox.fetch()` WebSocket carries a control channel or tunneled traffic without a request per message.
 - **Add flow control to bulk WebSocket traffic.** The Sandbox's Durable Object relays each WebSocket so it can track use, and it can't pause a sender. If one side falls more than 16 MiB behind, it closes both sides with code `1013` (try again later). Have the receiver acknowledge chunks, and send the next chunk after an acknowledgement.
 - **Keep heavy relays to a few Sandboxes.** An app's Sandboxes can share a Worker isolate and its 128 MB of memory. Several Sandboxes relaying at full speed at once can run that out, which restarts the isolate and closes their connections.
+
+## Logs
+
+Your app gets most Sandbox errors as rejections. What happens between its calls goes to the log instead, for example when `snapshotOnIdle` can't save the files before an idle stop. Read these entries with your app's own logs:
+
+```sh
+void project logs --filter void/sandbox
+```
+
+- **Native Cloudflare:** the Sandbox runs in your app's Worker, so its entries are in that Worker's logs. `void project logs` shows them live and keeps no history.
+- **Managed platform:** the entries are in your app's log history. They belong to the project, not to one deployment, so `--deployment` and `void platform deployment logs` leave them out. A background check that crashes shows as an entry without a message; drop `--filter` to see it. With [minimal runtime logs](./platform/installation/cli.md#runtime-logs), an entry shows only its level, so `--filter` can't find it.
+
+On a platform upgraded from a release without these entries, an app's Sandboxes start logging when a deploy next updates their controller. That's the first deploy after an upgrade that changes the controller, or one that changes the Sandbox image or default size. Other deploys leave the controller alone, because updating it restarts running Sandboxes. Older deployments that [keep their own Sandboxes](#state-persistence) log nothing.
 
 ## Configuration
 

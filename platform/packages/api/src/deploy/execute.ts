@@ -859,12 +859,14 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
     }
   }
   // Admission decides. The queued run checks protection again under the cutover lock.
+  let certificateWarning = execution?.operation.payload.certificateWarning;
   if (incomingManifest.subdomains && !execution) {
     const inspected = await inspectProjectSubdomains(context.env, context.get('db'), project);
     if ('refusal' in inspected) {
       const { status, code, message } = inspected.refusal;
       return deployRejected(context, status, code, message);
     }
+    certificateWarning = inspected.certificateWarning;
   }
   if (workerInput && uploadPrefix !== null && !storeInput) {
     const uploadProblem = await uploadedWorkerInputProblem(
@@ -1473,6 +1475,7 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
           input_prefix: stagedInput.prefix,
           payload: {
             ...stagedInput.input,
+            ...(certificateWarning && { certificateWarning }),
             ...((incomingManifest.apps || incomingManifest.callers) && {
               appCallProjects: appCallProjectIds(manifestWithAppCallProjects),
             }),
@@ -1716,6 +1719,7 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
     });
   return await runDeploymentPipeline({
     context,
+    certificateWarning,
     owner: precheckResult.owner,
     preDeployment,
     logger,

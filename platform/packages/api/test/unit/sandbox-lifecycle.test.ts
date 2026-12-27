@@ -116,7 +116,7 @@ describe.each(['native', 'managed'] as const)('%s Sandbox lifecycle', (target) =
   });
 
   it('lets a sandbox idle while the app reads output but waits for nothing', async () => {
-    expect(await call('/reading/reader')).toEqual({ read: true, running: false });
+    expect(await call('/reading/reader')).toBe(false);
   });
 
   it('keeps a sandbox with an open WebSocket running past its idle deadline', async () => {
@@ -437,18 +437,16 @@ describe.each(['native', 'managed'] as const)('%s Sandbox lifecycle', (target) =
 
   it('gives up on a stop that Cloudflare never confirms', async () => {
     const id = 'never-stops';
-    const within = async (work: Promise<unknown>) =>
-      Promise.race([work, delay(3000).then(() => 'still waiting')]);
     await size(id, 'basic', { inactivityTimeoutMs: 1 });
     await step(id, 'close', 'stop');
     try {
       const stop = call(`/idle/${id}`);
       await step(id, 'reached', 'stop');
-      expect(await within(size(id, 'standard-1'))).toMatchObject({
+      expect(await size(id, 'standard-1')).toMatchObject({
         sizes: ['basic', 'standard-1'],
       });
-      expect(await within(stop)).toBeTypeOf('object');
-      expect(await within(call(`/destroy/${id}`))).toEqual({
+      expect(await stop).toBeTypeOf('object');
+      expect(await call(`/destroy/${id}`)).toEqual({
         name: 'SandboxUnavailableError',
         message:
           "Cloudflare didn't confirm within 30 seconds that this Sandbox stopped. Try again.",
@@ -466,15 +464,13 @@ describe.each(['native', 'managed'] as const)('%s Sandbox lifecycle', (target) =
     await step(id, 'stick', 'stop');
     try {
       const stop = call(`/idle/${id}`);
-      await delay(100);
-      // The limit is 300 ms here: the rest of the idle stop's, and no second one.
-      const from = performance.now();
+      await step(id, 'reached', 'stuck');
+      // Only the idle stop's limit passes. A start that waited for another would never answer.
       expect(await size(id, 'standard-1')).toMatchObject({
         name: 'SandboxUnavailableError',
         message:
           "Cloudflare didn't confirm within 30 seconds that this Sandbox stopped. Try again.",
       });
-      expect(performance.now() - from).toBeLessThan(290);
       await stop;
     } finally {
       await step(id, 'unstick', 'stop');
@@ -937,14 +933,89 @@ describe.each(['native', 'managed'] as const)('%s Sandbox lifecycle', (target) =
       const python = { image: 'python', snapshotOnIdle: true };
       await run(id, python);
       await idle(id);
-      // The container ran on through the change. 1.21 saves it with the seed it finds.
-      await run('newer-files', python);
+      await run(id, python);
+      // The container ran on through the change. 1.21 saves it with the seed it finds, and records
+      // it as the default image's.
+      await run('newer-files', { snapshotOnIdle: true });
       const newer = await idle('newer-files');
       await post(`/stored/${id}`, { idle: { id: newer, seed: 'image/python' } });
+      await call(`/crash/${id}`);
       await call(`/restart/${id}`);
       expect((await run(id, { snapshotOnIdle: true })).starts.at(-1)).toBeNull();
       await call(`/crash/${id}`);
-      expect((await run(id, python)).starts.at(-1)).toBe(newer);
+      const { starts, snapshot } = await run(id, { ...python, then: 'snapshot' });
+      expect(starts.at(-1)).toBe(newer);
+      // It starts as python does: a copy taken now is recorded as python's.
+      if (target === 'managed') {
+        expect(await call('/recorded/any')).toContainEqual([snapshot, listed.python]);
+      }
+    });
+
+    // Writes the snapshot that 1.21 would store: it uses only the first key.
+    const savedBy121 = async (id: string, options: object, seed?: string) => {
+      const source = `${id}-there`;
+      await run(source, options);
+      const saved = await idle(source);
+      await post(`/stored/${id}`, { idle: { id: saved, ...(seed && { seed }) } });
+      await call(`/crash/${id}`);
+      await call(`/restart/${id}`);
+      return saved;
+    };
+
+    it.each(['saves it', 'saves it, then the default'])(
+      'never goes back to older files when 1.21 ends a named image that ran, and %s',
+      async (what) => {
+        const id = `ran-${what.length}`;
+        const python = { image: 'python', snapshotOnIdle: true };
+        await run(id, python);
+        await idle(id);
+        await run(id, python);
+        const seed = 'image/python';
+        if (what === 'saves it') {
+          const newer = await savedBy121(id, python, seed);
+          // The older files are not restored if the newer snapshot was deleted.
+          await call(`/break/${id}/${newer}`);
+          expect((await run(id, python)).starts).toEqual([newer, null]);
+        } else {
+          const byDefault = await savedBy121(id, { snapshotOnIdle: true });
+          expect((await run(id, python)).starts).toEqual([null]);
+          await call(`/crash/${id}`);
+          expect((await run(id, { snapshotOnIdle: true })).starts.at(-1)).toBe(byDefault);
+        }
+      },
+    );
+
+    it.each(['an alarm after a crash', 'a start without snapshotOnIdle'])(
+      'never goes back to older files when the first thing after the upgrade is %s',
+      async (first) => {
+        const id = `upgraded-${first.length}`;
+        const python = { image: 'python', snapshotOnIdle: true };
+        await run(id, python);
+        await idle(id);
+        await run(id, python);
+        // 1.21 saved the container, and then the default image in its place.
+        await savedBy121(id, { snapshotOnIdle: true });
+        if (first === 'an alarm after a crash') {
+          expect(await call(`/check/${id}`)).toBe(false);
+        } else {
+          await run(id, {});
+          await call(`/crash/${id}`);
+        }
+        expect((await run(id, python)).starts.at(-1)).toBeNull();
+      },
+    );
+
+    it('keeps the files of a named image that stopped without a save before the app went back', async () => {
+      const id = 'stopped-before';
+      const python = { image: 'python', snapshotOnIdle: true };
+      await run(id, python);
+      const saved = await idle(id);
+      await run(id, python);
+      await call(`/stop/${id}`);
+      const byDefault = await savedBy121(id, { snapshotOnIdle: true });
+      expect((await run(id, { snapshotOnIdle: true })).starts).toEqual([byDefault]);
+      await call(`/crash/${id}`);
+      expect((await run(id, python)).starts.at(-1)).toBe(saved);
     });
 
     it('restores a snapshot of a named image without naming it', async () => {
@@ -1159,7 +1230,9 @@ export const platform = {
   // What the live deployment lists.
   images: { default: 'registry.example/app@sha256:1' },
   // Where a sandbox waits until the test opens the gate, and what fails there next.
-  gates: new Map(), failures: new Map(), stuck: new Set(),
+  gates: new Map(), failures: new Map(),
+  // Sandboxes whose container never stops, and how many stops were tried.
+  stuck: new Map(),
   snapshots: new Map(), taken: 0, broken: new Set(), running: new Set(), failInit: new Set(), down: new Set(),
 };
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -1227,7 +1300,10 @@ export function stubbed(Base, envFor = (env) => env) {
       // Stopping a container kills its processes and drops its TCP connections.
       // It says it isn't running before that's done.
       destroy: async () => {
-        if (platform.stuck.has(this.ctx.id.name)) return new Promise(() => {});
+        if (platform.stuck.has(this.ctx.id.name)) {
+          platform.gates.set(this.ctx.id.name + '/stuck', 'reached');
+          return new Promise(() => {});
+        }
         this.#native.running = false;
         await gate(this.ctx.id.name, 'stop');
         if (/^(restarted|discarding)$/.test(this.ctx.id.name)) await new Promise((resolve) => setTimeout(resolve, 100));
@@ -1337,6 +1413,18 @@ export function stubbed(Base, envFor = (env) => env) {
       };
     }
     get container() { return this.#native; }
+    // While the container never stops, the limit passes for the first stop only.
+    async stopContainer() {
+      const id = this.ctx.id.name;
+      const tried = platform.stuck.get(id);
+      if (tried === undefined) return super.stopContainer();
+      platform.stuck.set(id, tried + 1);
+      try {
+        await super.stopContainer();
+      } finally {
+        while (tried > 0 && platform.stuck.has(id)) await wait(5);
+      }
+    }
     async allowSnapshot(id) {
       if (this.ctx.id.name === 'change-during-start') {
         // Another getSandbox() clears the seed while this start waits for authorization.
@@ -1378,7 +1466,7 @@ export function stubbed(Base, envFor = (env) => env) {
     async step(action, key) {
       if (action === 'close') platform.gates.set(key, 'closed');
       if (action === 'open') platform.gates.delete(key);
-      if (action === 'stick') platform.stuck.add(this.ctx.id.name);
+      if (action === 'stick') platform.stuck.set(this.ctx.id.name, 0);
       if (action === 'unstick') platform.stuck.delete(this.ctx.id.name);
       if (action === 'fail') platform.failures.set(key, 1);
       if (action === 'fail-twice') platform.failures.set(key, 2);
@@ -1594,18 +1682,16 @@ export async function handle(request, env) {
   if (route === 'reading') {
     const sandbox = await getSandbox(id, { inactivityTimeoutMs: 50 });
     const process = await sandbox.exec(['chatty']);
-    // Read the logs as they arrive, past the idle deadline, without waiting
+    // Read several logs as they arrive, past the idle deadline, without waiting
     // for the process to exit.
     const reader = process.stdout.getReader();
     const until = Date.now() + 150;
-    let chunks = 0;
-    while (Date.now() < until) {
+    for (let chunks = 0; chunks < 6 || Date.now() < until; chunks++) {
       await reader.read();
-      chunks++;
     }
     const running = await probe.check();
     await reader.cancel();
-    return Response.json({ read: chunks > 5, running });
+    return Response.json(running);
   }
   if (route === 'ws') {
     const sandbox = await getSandbox(id, { inactivityTimeoutMs: 50 });

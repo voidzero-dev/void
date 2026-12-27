@@ -87,7 +87,7 @@ The dev server, tests and [prerendered pages](./edge/prerendering.md) accept eve
 
 ## Void platform {#void-platform}
 
-A Void platform creates the pipeline for you once its administrator [turns Pipelines on](/reference/cli/platform-installation#lifecycle-commands). Deploys to a platform without it fail before building.
+A Void platform creates the pipeline for you once its administrator [turns Pipelines on](/reference/cli/platform-installation#lifecycle-commands). Deploys to a platform without it fail before building. [`void platform status`](/reference/cli/platform#platform-features) shows whether yours has it.
 
 Your project gets one pipeline, so declare one binding, and tell events apart with a field such as `type`. The platform ignores `stream`. Your app must use `void/storage`, because the files go to its bucket. Other projects can't send events to your pipeline or read its files.
 

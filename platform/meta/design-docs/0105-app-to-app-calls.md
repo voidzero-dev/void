@@ -274,8 +274,8 @@ export type AllowApps = readonly CallerName[];
   It is for routes that need to know which app called, for audit and rate limits.
 - **`callApp(name, input, init?)`** returns a plain `Response`. There is no person flag. The call
   carries the person automatically when the current request has a verified person, and otherwise
-  goes as the app alone. Calls from crons, queues, or from `waitUntil()` more than 60 seconds after
-  the request began carry no person.
+  goes as the app alone. Calls from crons or queues, and calls made 60 seconds or more after the
+  request began, as from late `waitUntil()` work, carry no person. That holds on every target.
 
 The callee stays an ordinary route. The call is a plain `Request` and `Response`: JSON,
 multipart with files, binary and streamed bodies all pass through unchanged. Dispatch passes
@@ -737,10 +737,12 @@ give the same project, so removing one also works with `--skip-build`.
   `undefined` Cloudflare keys already are (`docs/reference/cloudflare-platform-support.md:36-59`).
 - **Pointing at another `void dev`.** `VOID_APP_INBOX_URL=http://localhost:5174` sends calls to the
   inbox's dev server over HTTP, with `Void-Caller-*` headers set by the caller's dev server. The
-  person is the caller's dev identity, `VOID_DEV_ACCESS_EMAIL`. The callee's dev server checks the
-  calling project against its `callers`, strips the call as dispatch does (dev servers on one host
-  share its cookies), then applies the same route gate and local-account rules as production. There
-  is
+  person is the caller's dev identity, `VOID_DEV_ACCESS_EMAIL`, on calls in the first 60 seconds of
+  an HTTP request. Crons, queues, Workflows, rooms, other Durable Objects and code at module scope
+  call as the app alone, also when a cron or queue is started through `/__void/scheduled` or
+  `/__void/queue`. The callee's dev server checks the calling project against its `callers`, strips
+  the call as dispatch does (dev servers on one host share its cookies), then applies the same route
+  gate and local-account rules as production. There is
   no dev credential. The dev person is a free-form variable, so a key would protect nothing. A
   browser can't send these headers cross-origin without a preflight that the dev server doesn't
   answer. As with `VOID_DEV_ACCESS_EMAIL`, this code is only in the dev route module, never in a
@@ -779,6 +781,10 @@ which Workers Free includes:
   `fetch`, where the route gate checks `allowApps` as on a platform.
 - There is no dispatch, so no grant. The caller's runtime sends the person it signed in itself
   through `cloudflareAccess()`, which verifies the Access token on native deploys.
+- The caller's runtime also ends that after `PERSON_GRANT_TTL_SECONDS`, as a grant does. The time
+  counts from when the request entered the app, which can be earlier than when
+  `cloudflareAccess()` verified the person. The callee doesn't check it: it trusts the Workers on
+  its account for who the person is, and so for this too.
 - **On native deploys, requirements 1 and 2 hold only as far as you trust every Worker on the
   account.** The `props` are set by the caller's own Wrangler config, so any Worker on the account
   can claim to be any caller, and claim any person. Whoever can deploy one Worker there can deploy

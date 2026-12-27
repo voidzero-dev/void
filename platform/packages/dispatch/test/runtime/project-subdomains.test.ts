@@ -249,11 +249,17 @@ describe('names one level below a project', () => {
     expect(response.headers.get('X-Url')).toBeNull();
   });
 
-  it('redirects HTTP to HTTPS', async () => {
-    const response = await visit('http://x.previews.example.app/page?a=1');
+  // A project can have the setting without a certificate, so its names must not work over HTTP.
+  it.each([
+    ['public', 'previews'],
+    ['protected', 'guarded'],
+    ['static', 'site'],
+  ])('redirects HTTP to HTTPS on a %s project', async (_name, slug) => {
+    const response = await visit(`http://x.${slug}.example.app/page?a=1`);
 
     expect(response.status).toBe(308);
-    expect(response.headers.get('Location')).toBe('https://x.previews.example.app/page?a=1');
+    expect(response.headers.get('Location')).toBe(`https://x.${slug}.example.app/page?a=1`);
+    expect(await response.text()).toBe('');
   });
 
   it("drops an identity a visitor sends, and doesn't count page views", async () => {
