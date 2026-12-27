@@ -14,6 +14,8 @@ const built = (count: number) =>
     fingerprinted: true,
   }));
 
+const publicFile = (path: string) => ({ path, fingerprinted: false });
+
 const matchesRule = (rules: ReadonlyArray<string>, path: string) =>
   rules.some((rule) => matchPattern(rule, path));
 
@@ -111,6 +113,45 @@ describe('planCloudflareFiles', () => {
     // Cloudflare sends these. A missing one isn't in any list, so it starts the app.
     expect(['/assets/app-1.js', '/assets/gone.js', '/open/a.txt'].filter(isAppFirst)).toEqual([]);
     expect(['//robots.txt', '/%72obots.txt'].filter(isAppFirst)).toHaveLength(2);
+  });
+
+  it("names an app's own index.html without covering every path", () => {
+    const files = [...built(9), ...['/index.html', '/robots.txt'].map(publicFile)];
+    const { runWorkerFirst } = plan({ files, middleware: [['/**', '!/assets/**']] });
+    expect(runWorkerFirst).toEqual(expect.arrayContaining(['/', '/index*', '/robots.txt']));
+    expect(matchesRule(runWorkerFirst, '/assets/chunk-0.js')).toBe(false);
+    // Too many files to name.
+    const many = [...files, ...Array.from({ length: 100 }, (_, i) => publicFile(`/docs/${i}.txt`))];
+    const folders = plan({ files: many, middleware: [['/**', '!/assets/**']] }).runWorkerFirst;
+    expect(folders).toEqual(expect.arrayContaining(['/', '/index*', '/docs/*']));
+    expect(matchesRule(folders, '/assets/chunk-0.js')).toBe(false);
+  });
+
+  it('names a file as a browser asks for it too, whose redirect would say that it exists', () => {
+    const files = ['/@me/x.txt', '/a b.txt'].map(publicFile);
+    const { runWorkerFirst } = plan({ files, middleware: [['/**', '!/open/**']] });
+    expect(runWorkerFirst).toEqual(
+      expect.arrayContaining(['/%40me/x.txt', '/@me/x.txt', '/a%20b.txt']),
+    );
+    // No browser sends a space.
+    expect(runWorkerFirst).not.toContain('/a b.txt');
+  });
+
+  it.each([
+    [['/**', '!/login'], ['/assets/*']],
+    [['/**', '!/assets/open/**'], ['/assets/*']],
+    [
+      ['/assets/admin/**', '!/assets/admin/open/**'],
+      ['/assets/admin', '/assets/admin/*'],
+    ],
+    [['/**', '!/assets/**'], []],
+    [['/**', '!/:folder/**'], []],
+    [['/docs/**', '!/docs/open/**'], []],
+  ])('covers files of an earlier deploy on a platform with %j', (paths, rules) => {
+    const options = { files: [], middleware: [paths], buildFolder: '/assets/' };
+    const always = plan(options).runWorkerFirst;
+    const { runWorkerFirst } = plan({ ...options, sendsEarlierFiles: true });
+    expect(runWorkerFirst.filter((rule) => !always.includes(rule))).toEqual(rules);
   });
 
   it('leaves out rules that another one covers, which Cloudflare refuses', () => {
@@ -218,6 +259,35 @@ describe('planCloudflareFiles', () => {
     expect(plan({ files, headerRules }).headers).toBe(
       '/about.html\n  x-rule: a\n/docs\n  x-rule: a\n',
     );
+  });
+
+  it.each([
+    ['the root', '/', ['/hdocs', '/hdocs/index.html', '/plain.html', '/plain/']],
+    ['a folder', '/assets/', ['/assets/hdocs', '/assets/plain.html']],
+  ])('lets no browser keep a redirect to a page in %s', (_name, folder, redirects) => {
+    const files = [
+      ...built(3).map(({ path }) => ({
+        path: path.replace('/assets/', folder),
+        fingerprinted: true,
+      })),
+      ...['hdocs/index.html', 'plain.html'].map((name) => publicFile(folder + name)),
+    ];
+    const cacheControl = (headers: string, path: string) =>
+      headers
+        .split(/\n(?=\/)/)
+        .filter((rule) => matchPattern(rule.split('\n')[0], path))
+        .flatMap((rule) => /cache-control: (.*)/.exec(rule)?.[1] ?? [])
+        .at(-1);
+    const { headers } = plan({ files });
+    expect(cacheControl(headers, `${folder}chunk-1.js`)).toBe(YEAR);
+    for (const path of redirects) {
+      expect(cacheControl(headers, path), path).not.toBe(YEAR);
+    }
+    // A rule of the app may say so.
+    const headerRules = [
+      { pattern: `${folder}plain.html`, headers: [['Cache-Control', YEAR] as [string, string]] },
+    ];
+    expect(cacheControl(plan({ files, headerRules }).headers, `${folder}plain.html`)).toBe(YEAR);
   });
 
   it('follows html_handling', () => {

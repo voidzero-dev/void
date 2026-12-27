@@ -23,7 +23,7 @@ import {
   writeFileRoutingApp,
 } from '../../../../../packages/void/test/helpers/file-routing.ts';
 import type { IsolatedPlayground } from '../../../../../test/integration-helpers.ts';
-import { startDeployedApp } from './deployed-app.ts';
+import { EARLIER_SCRIPT, startDeployedApp } from './deployed-app.ts';
 import type { DeployedApp } from './deployed-app.ts';
 
 describe.each([
@@ -87,5 +87,40 @@ describe.each([
       });
       expect(again.status, script).toBe(304);
     }
+  });
+});
+
+describe.each([
+  [['/**', '!/login'], 401],
+  [['/**', '!/assets/**'], 200],
+])('a script of an earlier deploy with middleware on %j', (paths, signedOut) => {
+  let fixture: IsolatedPlayground;
+  let deployed: DeployedApp;
+
+  beforeAll(async () => {
+    const guard = excluded.app.files['middleware/01.guard.ts'];
+    fixture = await writeFileRoutingApp('cloudflare', {
+      ...excluded.app,
+      files: {
+        ...excluded.app.files,
+        'middleware/01.guard.ts': guard.replace(
+          /export const paths = .*;/,
+          `export const paths = ${JSON.stringify(paths)};`,
+        ),
+      },
+    });
+    deployed = await startDeployedApp(fixture.root);
+  }, 180_000);
+  afterAll(async () => {
+    await deployed?.stop();
+    await fixture?.cleanup();
+  });
+
+  it('is found by whoever middleware lets through', async () => {
+    const refused = await deployed.ask(EARLIER_SCRIPT);
+    expect(refused.status).toBe(signedOut);
+    expect((await refused.text()) === 'earlier script').toBe(signedOut === 200);
+    const found = await deployed.ask(EARLIER_SCRIPT, { headers: { 'X-Signed-In': 'yes' } });
+    expect([found.status, await found.text()]).toEqual([200, 'earlier script']);
   });
 });

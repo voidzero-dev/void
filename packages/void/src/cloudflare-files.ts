@@ -4,6 +4,7 @@ import {
   decodeFilePath,
   findDeployFile,
   matchPattern,
+  middlewarePathMatcher,
   PUBLIC_FILE_CACHE_CONTROL,
   resolveDeployFiles,
 } from '@void/edge';
@@ -93,16 +94,30 @@ function planAppFirstPaths(options: {
   return fitsRunWorkerFirst(needed) ? needed : null;
 }
 
+/**
+ * A file's path as a URL can have it: encoded, and as it is where a browser sends it so. Cloudflare
+ * redirects `/@me/x.txt` to `/%40me/x.txt`, which tells that the file exists.
+ */
+function urlSpellings(url: string): Array<string> {
+  const plain = decodeFilePath(url);
+  return plain !== url && new URL(plain, 'https://void.invalid').pathname === plain
+    ? [url, plain]
+    : [url];
+}
+
 /** Every spelling of each file, which only runs the app for a few more paths: `/about*`. */
 function routedFileRules(
   files: ReadonlyArray<string>,
   htmlHandling: AssetConfig['html_handling'],
 ): Array<string> {
-  return files.map((path) =>
-    path.endsWith('.html')
-      ? `${answeredPath(path, htmlHandling).replace(/(.)\/$/, '$1')}*`
-      : answeredPath(path, htmlHandling),
-  );
+  return files.flatMap((path) => {
+    const url = answeredPath(path, htmlHandling);
+    // `/*` would be every path.
+    const rules = url === '/' ? ['/', '/index*'] : [url.replace(/(.)\/$/, '$1')];
+    return rules
+      .flatMap(urlSpellings)
+      .map((rule) => (path.endsWith('.html') && url !== '/' ? `${rule}*` : rule));
+  });
 }
 
 /** One rule for each folder at the root, where there are too many files to name. */
@@ -110,12 +125,50 @@ function routedFolderRules(
   files: ReadonlyArray<string>,
   buildFolder: string | undefined,
 ): Array<string> {
-  const folders = files.map((path) => {
+  const folders = files.map((path): Array<string> => {
     const folder = path.slice(0, path.indexOf('/', 1) + 1);
     const holdsScripts = buildFolder?.startsWith(folder) === true;
-    return folder === '' || holdsScripts ? answeredPath(path) : `${answeredPath(folder)}*`;
+    return folder === '' || holdsScripts
+      ? path === '/index.html'
+        ? ['/', '/index*']
+        : urlSpellings(answeredPath(path))
+      : urlSpellings(answeredPath(folder)).map((rule) => `${rule}*`);
   });
-  return [...new Set(folders)];
+  return [...new Set(folders.flat())];
+}
+
+const isFolder = (entry: string): boolean => entry.endsWith('/**');
+
+/**
+ * Where lists with `!` cover files of an earlier deploy, which this build can't name. A platform
+ * sends such a file when a page from before a deploy asks for it.
+ */
+function earlierFileRules(
+  lists: ReadonlyArray<MiddlewarePathList>,
+  buildFolder: string,
+): Array<string> {
+  return lists.flatMap((paths) => {
+    const leavesOutFolder = paths.some(
+      (entry) =>
+        entry.startsWith('!') &&
+        isFolder(entry) &&
+        middlewarePathMatcher([entry.slice(1)])(buildFolder.slice(0, -1)),
+    );
+    if (leavesOutFolder) {
+      return [];
+    }
+    return paths
+      .filter((entry) => !entry.startsWith('!') && isFolder(entry))
+      .flatMap(appFirstRules)
+      .flatMap((rule) => {
+        const prefix = rule.replace(/\*$/, '');
+        return buildFolder.startsWith(prefix)
+          ? [`${buildFolder}*`]
+          : prefix.startsWith(buildFolder)
+            ? [rule]
+            : [];
+      });
+  });
 }
 
 type HeadersFileRule = Readonly<{
@@ -264,6 +317,29 @@ function redirectedUrls(
   return urlsOf(resolveDeployFiles(listed, rules, 'none'), 'none');
 }
 
+/**
+ * The names that redirect to a page's file, such as `/about.html` and `/docs`. A page can take the
+ * file's place in a later deploy, so no browser may keep such a redirect.
+ */
+function pageRedirects(
+  files: ReadonlyArray<Readonly<{ path: string }>>,
+  htmlHandling: AssetConfig['html_handling'],
+): Array<string> {
+  const names = Object.fromEntries(files.map(({ path }) => [path, 0]));
+  return files.flatMap(({ path }) => {
+    const page = path.replace(/(?:\/index)?\.html$/, '');
+    const others = path.endsWith('.html') ? [path, page, `${page}/`, `${page}/index`] : [];
+    return others.filter((name) => {
+      const url = name.split('/').map(encodeURIComponent).join('/');
+      const match = url !== '' && findDeployFile(names, url, htmlHandling);
+      return match && 'redirect' in match;
+    });
+  });
+}
+
+const cacheControl = (policy: FilePolicy): string | undefined =>
+  new Map(policy).get('cache-control');
+
 const renderHeader = ([name, value]: readonly [string, string]): string => `  ${name}: ${value}`;
 
 /** Whether `_headers` can't give a file its headers, so that the app has to. */
@@ -273,6 +349,32 @@ function needsAppForHeaders({ url, policy }: ListedUrls[number]): boolean {
     // Cloudflare reads every `*` in a rule as a wildcard, and refuses one with two.
     (url.includes('*') && JSON.stringify(policy) !== JSON.stringify(DEFAULT_POLICY))
   );
+}
+
+/** The rules for every file, which must not make a browser keep a redirect to a page's file. */
+function planRulesForFiles(
+  urls: ListedUrls,
+  redirects: ReadonlyArray<string>,
+  headerRules: ReadonlyArray<HeaderRule>,
+): Array<HeadersFileRule> | null {
+  const rules = planHeaderRules(urls);
+  const list = (names: ReadonlyArray<string>): ListedUrls =>
+    urlsOf(
+      resolveDeployFiles(
+        names.map((path) => ({ path, fingerprinted: false })),
+        headerRules,
+        'none',
+      ),
+      'none',
+    );
+  const sent = (url: string) => cacheControl(cloudflareHeaders(rules ?? [], url));
+  const kept = redirects.filter((name) => {
+    const policy = sent(answeredPath(name, 'none'));
+    return policy !== undefined && policy !== PUBLIC_FILE_CACHE_CONTROL;
+  });
+  // A rule of the app may say so for that name.
+  const isWrong = list(kept).some(({ url, policy }) => sent(url) !== cacheControl(policy));
+  return isWrong ? planHeaderRules([...urls, ...list(redirects)]) : rules;
 }
 
 /** The headers of every URL as Cloudflare rules, or null when 100 rules can't say them. */
@@ -326,6 +428,8 @@ export function planCloudflareFiles(options: {
   /** Files that a route's or page's own middleware runs for. */
   routed?: ReadonlyArray<string>;
   buildFolder?: string;
+  /** Whether a missing file in that folder can come from an earlier deploy, as on a platform. */
+  sendsEarlierFiles?: boolean;
   /**
    * With `routing.alwaysUseHttps`, the build's folder. Only the files there skip its redirect, so none
    * do when it is empty.
@@ -347,19 +451,26 @@ export function planCloudflareFiles(options: {
       return [url, url.replace(/(.)\/$/, '$1')].some(covers) ? [path] : [];
     }),
   ];
+  const earlier =
+    options.sendsEarlierFiles && buildFolder ? earlierFileRules(lists, buildFolder) : [];
   const urls = [
     ...urlsOf(resolveDeployFiles(files, headerRules, htmlHandling), htmlHandling),
     ...redirectedUrls(files, headerRules, htmlHandling),
   ];
   const unsayable = urls.filter(needsAppForHeaders);
-  const rules = planHeaderRules(urls.filter((entry) => !unsayable.includes(entry)));
+  const named = new Set(urls.map(({ url }) => url));
+  const rules = planRulesForFiles(
+    urls.filter((entry) => !unsayable.includes(entry)),
+    pageRedirects(files, htmlHandling).filter((name) => !named.has(answeredPath(name, 'none'))),
+    headerRules,
+  );
   const plan = (routedUrls: Array<string>) =>
     planAppFirstPaths({
       middleware: [
         ...middleware.filter((paths) => !leavesOut(paths)).flat(),
         ...lists.flat().filter((entry) => !entry.startsWith('!') && !entry.endsWith('/**')),
       ],
-      patterns: appFirst,
+      patterns: [...appFirst, ...earlier],
       routedUrls,
       headerUrls: unsayable.length > MAX_RULES ? ['/*'] : unsayable.map(({ url }) => url),
     });

@@ -15,11 +15,16 @@ import {
   buildDeploymentAssetIndex,
 } from '../../../api/src/asset-segments/deployment-index.ts';
 import { resolveAssetFilePolicies } from '../../../api/src/asset-segments/file-policies.ts';
+import { recentAssetDeploymentsKey } from '../../../api/src/routing-records.ts';
 import { buildRoutingJson, buildStaticRoutingJson } from '../../../api/src/routing.ts';
 
 const PROJECT = 'proj_deployedapp';
 const SLUG = 'deployed-app';
 const DEPLOYMENT = 'dpl_1';
+
+/** A script that only an earlier deployment of the app has. */
+export const EARLIER_SCRIPT = '/assets/earlier-abcdefgh.js';
+const EARLIER_DEPLOYMENT = 'dpl_0';
 
 type LocalPlatform = {
   ready: Promise<unknown>;
@@ -171,6 +176,15 @@ export async function startDeployedApp(root: string): Promise<DeployedApp> {
     locations,
     resolveAssetFilePolicies(assets, manifest),
   );
+  const earlierBytes = new TextEncoder().encode('earlier script');
+  const earlier = {
+    [EARLIER_SCRIPT]: { hash: 'e'.repeat(64), size: earlierBytes.length, fingerprinted: true },
+  };
+  const earlierIndex = buildDeploymentAssetIndex(
+    earlier,
+    new Map([['e'.repeat(64), { key: 'earlier', offset: 0, size: earlierBytes.length }]]),
+    resolveAssetFilePolicies(earlier, manifest),
+  );
   const isStatic = manifest.type === 'static' || manifest.type === 'spa';
   const common = {
     projectId: PROJECT,
@@ -179,7 +193,15 @@ export async function startDeployedApp(root: string): Promise<DeployedApp> {
     manifest: { ...manifest, subdomains: true },
   };
   await Promise.all([
-    ...assetIndexKvEntries(DEPLOYMENT, index).map(async ([key, value]) => routing.put(key, value)),
+    ...[
+      ...assetIndexKvEntries(DEPLOYMENT, index),
+      ...assetIndexKvEntries(EARLIER_DEPLOYMENT, earlierIndex),
+    ].map(async ([key, value]) => routing.put(key, value)),
+    bucket.put('earlier', earlierBytes),
+    bucket.put(
+      recentAssetDeploymentsKey(PROJECT),
+      new TextEncoder().encode(JSON.stringify({ deployments: [DEPLOYMENT, EARLIER_DEPLOYMENT] })),
+    ),
     routing.put(
       SLUG,
       isStatic
