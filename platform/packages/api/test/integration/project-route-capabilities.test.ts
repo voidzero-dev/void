@@ -65,6 +65,7 @@ const PROJECT_ROUTE_CAPABILITIES: Record<string, PermissionKey | 'unchecked'> = 
   'PATCH /projects/:id/github': 'settings',
   'PATCH /projects/:id/members/:userId': 'members',
   'POST /projects/:id/database': 'configure',
+  'POST /projects/:id/database/restore': 'configure',
   'POST /projects/:id/deploy': 'deploy',
   'POST /projects/:id/deploy/asset-segment-urls': 'deploy',
   'POST /projects/:id/deploy/preflight': 'deploy',
