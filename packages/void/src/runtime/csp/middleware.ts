@@ -17,28 +17,28 @@ type CspRequestState = {
   nonce: RequestLocal<string>;
   /** Policies this request's CSP steps sent, so a rewrite's outer pass knows the response has one. */
   sent: RequestLocal<Set<string>>;
-  /** Bodies of pages sent with `csp: false`. If `/old` rewrites to one, `/old` adds no policy. */
-  withoutPolicy: WeakSet<ReadableStream>;
+  /**
+   * Bodies of pages sent with `csp: false`. If `/old` rewrites to one, `/old` adds no policy.
+   * An older Void creates the state without this.
+   */
+  withoutPolicy?: WeakSet<ReadableStream>;
 };
 
 /**
  * On `globalThis` under a `Symbol.for` key, so a second copy of this module (Vite's SSR
- * module runner beside the bundled runtime) reads the same request's nonce.
+ * module runner beside the bundled runtime) reads the same request's nonce. A dependency can load
+ * an older Void beside the app's, so keep the key and only add fields.
  */
-const CSP_STATE_SYMBOL: unique symbol = Symbol.for('void.cspRequestState.v2');
+const CSP_STATE_SYMBOL: unique symbol = Symbol.for('void.cspRequestState.v1');
 const shared = globalThis as { [CSP_STATE_SYMBOL]?: CspRequestState };
 shared[CSP_STATE_SYMBOL] ??= {
   nonce: requestLocal(() =>
     btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16)))),
   ),
   sent: requestLocal(() => new Set<string>()),
-  withoutPolicy: new WeakSet(),
 };
-const {
-  nonce: cspNonce,
-  sent: sentPolicies,
-  withoutPolicy,
-}: CspRequestState = shared[CSP_STATE_SYMBOL];
+const { nonce: cspNonce, sent: sentPolicies }: CspRequestState = shared[CSP_STATE_SYMBOL];
+const withoutPolicy = (shared[CSP_STATE_SYMBOL].withoutPolicy ??= new WeakSet());
 
 export type CspMiddlewareOptions = {
   config: true | CspConfig;
