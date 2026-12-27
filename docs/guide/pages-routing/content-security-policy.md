@@ -295,4 +295,6 @@ export default defineMiddleware(async (c, next) => {
 });
 ```
 
+If your middleware sets the header after `next()`, reuse a nonce that is already set: `const nonce = c.get('secureHeadersNonce') ?? …`. Otherwise the header and the page get different nonces after a [rewrite](../edge/rewrites.md), and the browser blocks the page's scripts.
+
 Use one or the other. With `csp` set, a `secureHeaders` policy built with `NONCE`, or middleware that sets its own `secureHeadersNonce`, is an error in `void dev` and a warning in production, and `void build` warns about middleware that sets `contentSecurityPolicy`. `c.get('secureHeadersNonce')` keeps returning Void's nonce under `csp`.

@@ -78,7 +78,7 @@ describe('CSP step', () => {
       const shared = globalThis as unknown as Record<symbol, OlderCspState | undefined>;
       const loadOlderCopy = () =>
         (shared[key] ??= {
-          nonce: requestLocal(() => 'older copy'),
+          nonce: requestLocal(() => 'older-copy'),
           sent: requestLocal(() => new Set<string>()),
         });
       const current = shared[key];
