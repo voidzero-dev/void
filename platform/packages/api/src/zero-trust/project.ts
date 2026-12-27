@@ -770,6 +770,8 @@ export async function openProjectSubdomains(
   projectId: string,
   next: DeployManifest | null,
   undo?: SubdomainsUndo,
+  /** Putting back the committed deployment after a failure, which must not fail on Access drift. */
+  restoring = false,
 ): Promise<() => Promise<void>> {
   const opens = next?.subdomains === true;
   if (!opens && !(await mayHaveSubdomainsAtAccess(lockedDb, projectId))) {
@@ -785,7 +787,7 @@ export async function openProjectSubdomains(
   if (row.desired_protected) {
     // Until the project is protected, its reconciliation owns the application.
     if (opens && row.effective_protected) {
-      await protectProjectSubdomains(env, lockedDb, project, row, configuration, next);
+      await protectProjectSubdomains(env, lockedDb, project, row, configuration, next, restoring);
     }
     return nothingToClose;
   }
@@ -831,36 +833,51 @@ async function protectProjectSubdomains(
   row: ProjectZeroTrust,
   configuration: ZeroTrustConfiguration,
   next: DeployManifest,
+  restoring: boolean,
 ): Promise<void> {
   if (!row.protected_application_name) {
     throw new ZeroTrustUnavailableError('The Access application for the project is not ready.');
   }
   const { custom, subdomains } = await projectDestinations(env, lockedDb, project, true, { next });
   const client = await clientForConfiguration(env, configuration);
-  const application = await client.ensureApplication(
-    {
-      name: row.protected_application_name,
-      destinations: [
-        ...(row.managed_oauth ? (row.protected_application_platform_hostnames ?? []) : []),
-        ...custom,
-        ...subdomains,
-      ],
-      allowedIdentityProviderIds: configuration.identityProviderIds,
-      policies: reusablePolicyReferences(configuration.policyIds),
-      managedOAuth: row.managed_oauth,
-    },
-    projectApplicationReference(row, 'protected'),
-    {
-      // This switch can't keep a new audience if the answer is lost; the reconciliation can.
-      beforeCreate: row.managed_oauth
-        ? async () => {
-            throw new ZeroTrustUnavailableError(
-              'The Managed OAuth application is missing. Run `void project zero-trust reconcile`, then deploy again.',
-            );
-          }
-        : undefined,
-    },
-  );
+  const missing = new Error('The Managed OAuth application is missing.');
+  let application: ManagedAccessApplication;
+  try {
+    application = await client.ensureApplication(
+      {
+        name: row.protected_application_name,
+        destinations: [
+          ...(row.managed_oauth ? (row.protected_application_platform_hostnames ?? []) : []),
+          ...custom,
+          ...subdomains,
+        ],
+        allowedIdentityProviderIds: configuration.identityProviderIds,
+        policies: reusablePolicyReferences(configuration.policyIds),
+        managedOAuth: row.managed_oauth,
+      },
+      projectApplicationReference(row, 'protected'),
+      {
+        beforeCreate: row.managed_oauth
+          ? async () => {
+              throw missing;
+            }
+          : undefined,
+      },
+    );
+  } catch (error) {
+    if (error !== missing) {
+      throw error;
+    }
+    // A replacement has a new audience this switch can't keep if the answer is lost, so the
+    // reconciliation creates it behind the pending flag. A restore must still finish.
+    if (!restoring) {
+      throw new ZeroTrustUnavailableError(
+        'The Managed OAuth application is missing. Run `void project zero-trust reconcile`, then deploy again.',
+      );
+    }
+    await markProjectCustomDomainsChanged(lockedDb, project.id);
+    return;
+  }
   await updateProjectState(lockedDb, project.id, {
     protected_application_id: application.id,
     protected_application_audience: application.audience,
@@ -888,7 +905,14 @@ export async function switchProjectProtection(
   if (options.restoreCommitted) {
     await markUnusedProjectSubdomains(lockedDb, projectId, next);
   }
-  const afterRouting = await openProjectSubdomains(env, lockedDb, projectId, next, options.undo);
+  const afterRouting = await openProjectSubdomains(
+    env,
+    lockedDb,
+    projectId,
+    next,
+    options.undo,
+    options.restoreCommitted,
+  );
   return { zeroTrust: zeroTrust && next?.subdomains ? await resolve() : zeroTrust, afterRouting };
 }
 

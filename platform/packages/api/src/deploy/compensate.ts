@@ -536,6 +536,8 @@ export async function recoverFailedDeployment(input: {
               tx,
               projectId,
               committedManifest,
+              undefined,
+              true,
             );
             await closeSubdomains();
             if (!routingSwitched) {
