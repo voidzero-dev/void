@@ -33,7 +33,8 @@ import {
   stripSqlExt,
   writeJournal,
 } from '../migrations/collect.ts';
-import { assertPendingMigrationsKeepRows } from '../migrations/row-loss.ts';
+import { describeRowLoss } from '../migrations/row-loss-error.ts';
+import { assertPendingMigrationsKeepRows, findBundledRowLoss } from '../migrations/row-loss.ts';
 import type { MySqlClient } from '../migrations/runner-mysql.ts';
 import type { SqliteDatabase, SqliteStatement } from '../migrations/runner.ts';
 import { assertJournalCoherence, validateMigrations } from '../migrations/validate.ts';
@@ -691,17 +692,57 @@ async function runGenerate(root: string, dialect: DatabaseDialect): Promise<void
 
 async function runStatus(root: string, dialect: DatabaseDialect): Promise<void> {
   const paths = readProjectPaths(root);
-  const migrationsDir = paths.migrationsDir;
-  const allMigrations = collectMigrations(migrationsDir);
+  const migrations = collectMigrations(paths.migrationsDir);
 
-  assertJournalCoherence(migrationsDir, allMigrations, paths.sourceRelative);
-
-  if (allMigrations.length === 0) {
+  let remoteApplied: Set<string> | null = null;
+  if (migrations.length === 0) {
     log.info(`No migration files found in ${paths.sourceRelative('db/migrations')}/`);
-
-    return;
+  } else {
+    remoteApplied = await printAppliedMigrations(root, dialect, migrations);
   }
 
+  // The deploy's own checks, so a problem shows up here and in CI before anyone deploys.
+  const { prepareAdditionalAuthSchemas } = await import('../codegen/prepare.ts');
+  const { assertRemoteMigrationsDeployable } = await import('./deploy-migrations.ts');
+  // A fresh checkout has no generated auth schema yet, and drizzle-kit compares it too.
+  await prepareAdditionalAuthSchemas(root);
+  assertRemoteMigrationsDeployable(root, dialect, paths.migrationsDir, migrations);
+  if (dialect !== 'sqlite') {
+    return;
+  }
+  if (remoteApplied) {
+    assertPendingMigrationsKeepRows({
+      migrations,
+      applied: remoteApplied,
+      migrationsDir: paths.migrationsDir,
+      directory: paths.sourceRelative('db/migrations'),
+    });
+    return;
+  }
+  // Deploy refuses these only while they are pending, which only the deployed database knows.
+  const losses = migrations.flatMap(({ name }, index) => {
+    const loss = findBundledRowLoss(migrations, index);
+    return loss ? [`  - ${describeRowLoss({ name, loss })}`] : [];
+  });
+  if (losses.length > 0) {
+    log.warn(
+      [
+        'These migrations would change rows in other tables:',
+        ...losses,
+        '',
+        'Deploy refuses them if they are pending on a database that has earlier migrations. Void could not read which migrations the deployed database has, so it did not fail for them.',
+        'See https://void.cloud/reference/cli/database#void-db-migrate-related-rows',
+      ].join('\n'),
+    );
+  }
+}
+
+/** Print where each migration is applied. Returns the deployed ones, or null if unknown. */
+async function printAppliedMigrations(
+  root: string,
+  dialect: DatabaseDialect,
+  allMigrations: Array<{ name: string; sql: string }>,
+): Promise<Set<string> | null> {
   // A local database that cannot be read has an unknown status, not "pending".
   let localApplied: Array<string> | undefined;
   let localError: unknown;
@@ -787,11 +828,7 @@ async function runStatus(root: string, dialect: DatabaseDialect): Promise<void> 
   const remoteSet = remoteApplied ? new Set(remoteApplied.map((m) => m.name)) : null;
 
   if (localSet === null) {
-    const message = `Local migration status is unavailable: ${getErrorMessage(localError)}`;
-    if (remoteSet === null) {
-      throw new Error(message);
-    }
-    log.warn(message);
+    log.warn(`Local migration status is unavailable: ${getErrorMessage(localError)}`);
   }
 
   const lines: Array<string> = [];
@@ -831,6 +868,7 @@ async function runStatus(root: string, dialect: DatabaseDialect): Promise<void> 
     }
   }
   outro(parts.join(', '));
+  return remoteSet;
 }
 
 // Hyperdrive reaches only public hosts, so a loopback or socket database is never the deployed one.

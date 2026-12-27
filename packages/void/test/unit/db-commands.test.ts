@@ -136,6 +136,8 @@ vi.mock('../../src/migrations/collect', async () => {
 const mockGetToken = vi.fn<() => string | null>(() => null);
 const mockReadProjectConfig = vi.fn<() => { projectId: string; slug: string } | null>(() => null);
 const mockReadDeploymentPlatform = vi.fn<() => string | null>(() => 'void');
+const mockGetMigrationStatus =
+  vi.fn<() => Promise<{ applied: Array<{ name: string; applied_at: string }> }>>();
 const mockRenameMigrations =
   vi.fn<
     (projectId: string, renames: Array<{ from: string; to: string }>) => Promise<{ ok: boolean }>
@@ -151,7 +153,11 @@ vi.mock('../../src/cli/project', () => ({
 }));
 
 vi.mock('../../src/cli/client', () => ({
+  isPlatformBusyError: () => false,
   PlatformClient: class {
+    getMigrationStatus(): ReturnType<typeof mockGetMigrationStatus> {
+      return mockGetMigrationStatus();
+    }
     renameMigrations(
       projectId: string,
       renames: Array<{ from: string; to: string }>,
@@ -1283,20 +1289,71 @@ describe('void db status', () => {
       Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:5432'), { code: 'ECONNREFUSED' }),
     );
 
-    await expect(runDbCommand(root, { action: 'status' })).rejects.toThrow('ECONNREFUSED');
+    await runDbCommand(root, { action: 'status' });
 
-    expect(mockLog.info).not.toHaveBeenCalled();
+    expect(mockLog.warn).toHaveBeenCalledWith(expect.stringContaining('ECONNREFUSED'));
+    expect(mockLog.info).toHaveBeenCalledWith(expect.stringContaining('unknown'));
+    expect(mockLog.info).not.toHaveBeenCalledWith(expect.stringContaining('pending'));
   });
 
   it('PostgreSQL: reports a missing DATABASE_URL instead of pending migrations', async () => {
     const root = await createRenameProjectRoot({ files: { '0000_init.sql': 'SELECT 1;' } });
     await writeFile(join(root, 'void.json'), JSON.stringify({ database: 'pg' }));
 
-    await expect(runDbCommand(root, { action: 'status' })).rejects.toThrow(
-      'DATABASE_URL not found in .env',
-    );
+    await runDbCommand(root, { action: 'status' });
 
-    expect(mockLog.info).not.toHaveBeenCalled();
+    expect(mockLog.warn).toHaveBeenCalledWith(
+      expect.stringContaining('DATABASE_URL not found in .env'),
+    );
+    expect(mockLog.info).not.toHaveBeenCalledWith(expect.stringContaining('pending'));
+  });
+
+  describe('a migration that deletes rows of another table', () => {
+    const LOSSY = '0001_rebuild_users.sql';
+    const createLossyProject = () =>
+      createRenameProjectRoot({
+        files: {
+          '0000_init.sql':
+            'CREATE TABLE users (id INTEGER PRIMARY KEY); CREATE TABLE posts (id INTEGER PRIMARY KEY, user_id INTEGER REFERENCES users(id) ON DELETE CASCADE);',
+          [LOSSY]:
+            '-- void:allow-destructive\nCREATE TABLE new_users (id INTEGER PRIMARY KEY, name TEXT); INSERT INTO new_users (id) SELECT id FROM users; DROP TABLE users; ALTER TABLE new_users RENAME TO users;',
+        },
+      });
+    const linkWithApplied = (...names: Array<string>) => {
+      mockGetToken.mockReturnValueOnce('token');
+      mockReadProjectConfig.mockReturnValueOnce({ projectId: 'prj_1', slug: 'app' });
+      mockGetMigrationStatus.mockResolvedValueOnce({
+        applied: names.map((name) => ({ name, applied_at: '' })),
+      });
+    };
+
+    it('fails while it is pending on the deployed database', async () => {
+      const root = await createLossyProject();
+      linkWithApplied('0000_init.sql');
+
+      await expect(runDbCommand(root, { action: 'status' })).rejects.toThrow(
+        `${LOSSY} drops users: deletes rows in posts`,
+      );
+    });
+
+    it('passes once the deployed database has applied it', async () => {
+      const root = await createLossyProject();
+      linkWithApplied('0000_init.sql', LOSSY);
+
+      await runDbCommand(root, { action: 'status' });
+
+      expect(mockLog.warn).not.toHaveBeenCalled();
+    });
+
+    it('warns when the deployed migrations are unknown', async () => {
+      const root = await createLossyProject();
+
+      await runDbCommand(root, { action: 'status' });
+
+      expect(mockLog.warn).toHaveBeenCalledWith(
+        expect.stringContaining(`${LOSSY} drops users: deletes rows in posts`),
+      );
+    });
   });
 
   it('counts remote pending files, not tracked names, in the status summary', async () => {
