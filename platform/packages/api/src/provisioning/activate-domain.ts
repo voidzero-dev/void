@@ -13,12 +13,19 @@ import {
 } from '../zero-trust/routing.ts';
 import { getCustomHostname, patchCustomHostname } from './cloudflare-api.ts';
 import type { CfFetchOptions, CustomHostnameInfo } from './cloudflare-api.ts';
+import {
+  CustomDomainRouteError,
+  ensureCustomDomainRoute,
+  needsCustomDomainRoute,
+} from './custom-domain-routes.ts';
 
 export type ActivateDomainResult = Readonly<{
   cf: CustomHostnameInfo;
   gateOk: boolean;
   activated: boolean; // true iff THIS call wrote KV + flipped status -> active
   awaitingDeployment: boolean; // gate passed but project has no slug routing yet
+  /** Why the domain can't have its Workers route yet, when an administrator has to act. */
+  routeProblem?: string;
 }>;
 
 // Polls CF, evaluates the activation gate, and — when satisfied and the project
@@ -41,12 +48,17 @@ export type ActivateDomainResult = Readonly<{
 //
 // `options.checkResponse` sees the raw custom-hostname read response; the
 // status route passes the read budget's check so a 429 is recorded.
+// `options.spend` pays for the calls that a missing Workers route takes.
 export async function tryActivateDomain(
   env: ApiEnv['Bindings'],
   db: Db,
   domain: Domain,
   project: Project,
-  options?: { retriggerDcv?: boolean; checkResponse?: CfFetchOptions['checkResponse'] },
+  options?: {
+    retriggerDcv?: boolean;
+    checkResponse?: CfFetchOptions['checkResponse'];
+    spend?: (calls: number) => Promise<void>;
+  },
 ): Promise<ActivateDomainResult> {
   // Capture original pending status before any mutation so awaitingDeployment
   // is computed against the pre-mutation state.
@@ -101,6 +113,24 @@ export async function tryActivateDomain(
     // reachable. Reconciliation is idempotent and fails closed: a Cloudflare
     // API failure leaves the domain pending with no routing entry.
     await reconcileProjectZeroTrustDomains(env, db, project.id, { verifiedDomainId: domain.id });
+    // The route comes before the routing entry, so an active domain always answers.
+    if (needsCustomDomainRoute(env, domain)) {
+      await options?.spend?.(2);
+      try {
+        await ensureCustomDomainRoute(env, db, domain);
+      } catch (error) {
+        if (error instanceof CustomDomainRouteError) {
+          return {
+            cf,
+            gateOk,
+            activated: false,
+            awaitingDeployment: false,
+            routeProblem: error.message,
+          };
+        }
+        throw error;
+      }
+    }
     await db.transaction(async (tx) => {
       await tx.execute(drizzleSql`SELECT id FROM projects WHERE id = ${project.id} FOR UPDATE`);
       const [lockedProject, lockedDomain] = await Promise.all([

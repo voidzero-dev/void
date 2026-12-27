@@ -30,6 +30,7 @@ import {
   deleteProjectEmailDestinations,
   getActiveDeployment,
   getPendingDeploymentOperation,
+  getDomainByHostname,
   getDomainsByProjectId,
   getProject,
   getProjectResources,
@@ -84,6 +85,7 @@ import {
   findContainerApplication,
   perDeployContainerApplicationName,
 } from './containers.ts';
+import { deleteCustomDomainRoute, runCustomDomainRouteCleanup } from './custom-domain-routes.ts';
 import { deleteManagedDurableObject, finishDurableObjectDeletion } from './durable-objects.ts';
 import { runEmailDestinationCleanup } from './email-destination-cleanup.ts';
 import { deleteProjectPipeline } from './pipelines.ts';
@@ -161,6 +163,7 @@ const RETRYABLE_CLEANUP_JOB_KINDS = [
   'routing-key',
   'routing-put',
   'cron',
+  'custom-domain-route',
   'custom-hostname',
   'project-ingress',
 ] as const satisfies ReadonlyArray<ProjectCleanupJobInput['kind']>;
@@ -271,6 +274,9 @@ async function executeCleanupJob(
     case 'cron':
       await clearCronScheduler(env, jobValue(job, 'projectId'));
       return;
+    case 'custom-domain-route':
+      await deleteCustomDomainRoute(env, jobValue(job, 'hostname'), job.payload.routeId);
+      return;
     case 'custom-hostname':
       await ignoreMissingCloudflareObject(() =>
         deleteCustomHostname(
@@ -341,6 +347,13 @@ async function executeDueCleanupJob(
   if (job.kind === 'retired-deployment') {
     await runRetiredDeploymentCleanup(env, db, job.project_id, jobValue(job, 'deploymentId'));
     return;
+  }
+  // A project added the domain again. Its activation deletes the old route before it adds one.
+  if (
+    job.kind === 'custom-domain-route' &&
+    (await getDomainByHostname(db, jobValue(job, 'hostname')))
+  ) {
+    return { payload: job.payload, retryInSeconds: 60 * 60 };
   }
   return executeCleanupJob(env, job);
 }
@@ -1244,12 +1257,19 @@ export async function teardownProject(
   // deleteProjectCascade re-terminalizes under the project lock to catch a build
   // that raced in after step 1 committed (build creation takes the same lock),
   // and returns both that build and every resource row it deleted.
-  const { cancelledBuilds, deletedResources } = await deleteProjectCascade(
+  const { cancelledBuilds, deletedResources, removedDomains } = await deleteProjectCascade(
     context.get('db'),
     projectId,
     cleanedCfIds,
   );
   await cancelContainerBuildDos(context.env, cancelledBuilds, 'project deleted');
+  // Deleting the domains queued their routes. The scheduled runner retries what fails here.
+  for (const { hostname } of removedDomains) {
+    await runCustomDomainRouteCleanup(context.env, context.get('db'), hostname).catch(
+      (error: unknown) =>
+        console.warn(`[project-cleanup] the route of ${hostname} will be deleted later:`, error),
+    );
+  }
   // Close the orphan-on-concurrent-create window: delete the CF object behind any
   // resource whose row was created AFTER the best-effort snapshot above (so its
   // cf_id isn't in `cleanedCfIds`) and just cascade-deleted. Normally empty.

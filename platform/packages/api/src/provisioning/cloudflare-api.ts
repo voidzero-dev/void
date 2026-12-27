@@ -646,6 +646,8 @@ export type CustomHostnameInfo = Readonly<{
         status?: string;
       }>
     >;
+    /** Why the certificate can't be issued, such as a CAA record that forbids it. */
+    validation_errors?: ReadonlyArray<Readonly<{ message: string }>>;
   }>;
   ownership_verification?: Readonly<{
     type: 'txt';

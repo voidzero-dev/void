@@ -240,6 +240,8 @@ export async function verifyPlatformRuntimeTokenPermissions(
     /** Projects get Artifacts namespaces, which the API cleans up with this token. */
     artifacts?: boolean;
     customDomains: boolean;
+    /** Each custom domain gets a Workers route in the zone, which the API adds with this token. */
+    customDomainRoutes?: boolean;
     /** Where the token came from, so a failure can name it. */
     credential?: PlatformCredentialLabel;
     /** The shared email zone, only when platform email is on. */
@@ -342,6 +344,11 @@ export async function verifyPlatformRuntimeTokenPermissions(
     if (input.customDomains) {
       await check('Zone → SSL and Certificates → Edit', () =>
         client.request(`${apiPath`/zones/${zoneId}/custom_hostnames`}?per_page=1`),
+      );
+    }
+    if (input.customDomainRoutes) {
+      await check('Zone → Workers Routes → Edit', () =>
+        client.request(apiPath`/zones/${zoneId}/workers/routes`),
       );
     }
   }

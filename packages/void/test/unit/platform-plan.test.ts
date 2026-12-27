@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { stripVTControlCharacters } from 'node:util';
 import {
+  createApplicationRoutes,
   createPlatformDeploymentManifest,
   createPlatformInstallationManifest,
   createPlatformResourceNames,
@@ -1571,6 +1572,35 @@ describe('platform installation planning', () => {
       null,
     );
     expect(nested.deployment.application.baseDomain).toBe('apps.example.app');
+  });
+
+  it('turns custom domains on without a dedicated zone, and adds no catch-all route', async () => {
+    const plan = await createPlatformInstallPlan(
+      client({ findZone: async () => activeZone }),
+      { ...input, features: { customDomains: true } },
+      null,
+    );
+    expect(plan.deployment.capabilities.customDomains).toBe(true);
+    expect(createApplicationRoutes(plan.deployment.application)).toEqual([
+      { pattern: '*.example.app/*', zoneName: 'example.app' },
+      { pattern: '*.example.app', zoneName: 'example.app' },
+    ]);
+  });
+
+  it('refuses custom domains on workers.dev and says how to get a domain', async () => {
+    await expect(
+      createPlatformInstallPlan(
+        client(),
+        {
+          ...input,
+          applicationDomain: '',
+          zoneName: '',
+          workersDev: true,
+          features: { customDomains: true },
+        },
+        null,
+      ),
+    ).rejects.toThrow('void platform domain set <domain>');
   });
 
   it('preserves unrelated apex custom domains against dedicated-zone catch-all routes', async () => {

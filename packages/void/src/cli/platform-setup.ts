@@ -1,4 +1,4 @@
-import { platformRuntimeTokenPermissions } from '@void/platform';
+import { platformCustomDomainZone, platformRuntimeTokenPermissions } from '@void/platform';
 import type { PlatformDeploymentManifest } from '@void/platform';
 import { isCancel } from '@voidzero-dev/vite-plus-prompts';
 import type { CANCEL_SYMBOL } from '@voidzero-dev/vite-plus-prompts';
@@ -180,7 +180,10 @@ export function platformSetupPages(plan: PlatformInstallPlan): PlatformSetupPage
   const permissions = [
     ...platformAccountTokenPermissions(needsGateway),
     ...(plan.deployment.application.zoneName ? [{ key: 'cache', type: 'purge' }] : []),
-    ...platformRuntimeTokenPermissions(plan.deployment.capabilities),
+    ...platformRuntimeTokenPermissions(
+      plan.deployment.capabilities,
+      platformCustomDomainZone(plan.deployment),
+    ),
   ];
   const zoneName = plan.deployment.application.zoneName;
   const query = new URLSearchParams({

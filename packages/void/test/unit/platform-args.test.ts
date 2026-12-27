@@ -153,11 +153,12 @@ describe('platform args', () => {
     for (const command of ['enable', 'disable', 'rollback', 'uninstall']) {
       expect(() => parsePlatformArgs([command, '--custom-domains'])).toThrow();
     }
-    for (const flag of ['--workers-dev', '--no-dedicated-zone']) {
-      expect(() => parsePlatformArgs(['install', '--custom-domains', flag])).toThrow(
-        'dedicated application zone',
-      );
-    }
+    expect(parsePlatformArgs(['install', '--custom-domains', '--no-dedicated-zone'])).toMatchObject(
+      { customDomains: true, dedicatedZone: false },
+    );
+    expect(() => parsePlatformArgs(['install', '--custom-domains', '--workers-dev'])).toThrow(
+      'needs an application domain',
+    );
   });
   it('turns on Cloudflare Images only in install, upgrade, and repair', () => {
     for (const command of ['install', 'upgrade', 'repair']) {

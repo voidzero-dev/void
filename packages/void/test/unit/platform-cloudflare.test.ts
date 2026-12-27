@@ -808,6 +808,25 @@ describe('platform Cloudflare client', () => {
     expect(paths.at(-1)).toBe('/client/v4/zones/zone/custom_hostnames');
   });
 
+  it('checks access to Workers routes when each custom domain needs one', async () => {
+    const denied = new PlatformCloudflareClient('token', {
+      fetcher: async (input) =>
+        new URL(String(input)).pathname.endsWith('/zones/zone/workers/routes')
+          ? Response.json({ success: false, errors: [] }, { status: 403 })
+          : Response.json({ success: true, result: [] }),
+    });
+    const verify = async (customDomainRoutes: boolean) =>
+      verifyPlatformRuntimeTokenPermissions(denied, {
+        accountId: 'account',
+        applicationDomain: 'example.com',
+        customDomains: true,
+        customDomainRoutes,
+        zoneId: 'zone',
+      });
+    await expect(verify(true)).rejects.toThrow('Zone → Workers Routes → Edit');
+    await expect(verify(false)).resolves.toBeUndefined();
+  });
+
   it('checks Artifacts access only when the installation enables it', async () => {
     const probe = async (artifacts: boolean) => {
       const requests: Array<string> = [];

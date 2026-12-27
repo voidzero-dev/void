@@ -144,6 +144,7 @@ export type RolledUpStatus = {
   state:
     | 'error'
     | 'awaiting_deployment'
+    | 'awaiting_platform'
     | 'awaiting_dns'
     | 'verifying_dns'
     | 'issuing_cert'
@@ -169,6 +170,10 @@ export function computeRollup(status: DomainStatusResponse): RolledUpStatus {
       diagnostic:
         'Your project has no live deployment yet. Run `void deploy` to bring the domain online.',
     };
+  }
+
+  if (status.route_problem) {
+    return { state: 'awaiting_platform', diagnostic: status.route_problem };
   }
 
   if (status.cf_status === 'pending' && status.ownership_verification) {

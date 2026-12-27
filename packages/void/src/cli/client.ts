@@ -812,6 +812,8 @@ export type DomainStatusResponse = DomainResponse & {
   verification_errors?: Array<string>;
   cf_status?: string;
   awaiting_deployment?: boolean;
+  /** Why the platform can't route the verified domain yet. An administrator has to act. */
+  route_problem?: string;
 };
 
 export type GithubInstallation = {

@@ -108,6 +108,7 @@ import {
   deleteCustomHostname,
   getCustomHostname,
 } from './provisioning/cloudflare-api.ts';
+import { addMissingCustomDomainRoutes } from './provisioning/custom-domain-routes.ts';
 import { reconcileEmailDestinationCleanups } from './provisioning/email-destination-cleanup.ts';
 import { refreshPipelineStorageKeys } from './provisioning/pipelines.ts';
 import { retrySandboxControllerCleanup } from './provisioning/sandbox-controller.ts';
@@ -1094,6 +1095,9 @@ async function runScheduledMaintenance(
     await cleanupStalePendingDomains(env, db, controller.scheduledTime).catch((err: unknown) =>
       console.error('[scheduled] failed to clean up stale pending domains:', err),
     );
+    await addMissingCustomDomainRoutes(env, db).catch((err: unknown) =>
+      console.error('[scheduled] failed to add missing custom domain routes:', err),
+    );
   }
 
   // Usage rollover: one budgeted slice. A pass that does not fit keeps the
@@ -1159,6 +1163,9 @@ async function reconcilePendingDomains(
       const result = await tryActivateDomain(env, db, domain, project, { retriggerDcv });
       if (result.activated) {
         activated += 1;
+      }
+      if (result.routeProblem) {
+        console.warn(`[scheduled] ${domain.hostname} stays pending: ${result.routeProblem}`);
       }
     } catch (err) {
       console.error('[scheduled] failed to reconcile pending domain ' + domain.hostname + ':', err);

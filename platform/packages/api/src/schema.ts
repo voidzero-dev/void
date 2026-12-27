@@ -1005,6 +1005,7 @@ export const projectCleanupJobs = pgTable(
         | 'routing-key'
         | 'routing-put'
         | 'cron'
+        | 'custom-domain-route'
         | 'custom-hostname'
         | 'project-ingress'
         | 'proxy-token-rotation'
@@ -1125,6 +1126,15 @@ export type DomainVerificationData = Readonly<{
   >;
 }>;
 
+/**
+ * The Workers route that sends a custom domain to the router, on a platform whose zone isn't
+ * dedicated. `creating` is saved before Cloudflare is asked, so a route whose answer was lost is
+ * known to be ours. `external` was there already: the domain uses it and never deletes it.
+ */
+export type CustomDomainRoute = Readonly<
+  { state: 'creating' } | { state: 'created'; id: string } | { state: 'external' }
+>;
+
 export const domains = pgTable(
   'domains',
   {
@@ -1136,6 +1146,8 @@ export const domains = pgTable(
     cf_hostname_id: text('cf_hostname_id').notNull(),
     status: text('status').notNull().default('pending').$type<'pending' | 'active'>(),
     verification_data: jsonb('verification_data').$type<DomainVerificationData | null>(),
+    // Null until the domain has a route, and always when it needs none.
+    route: jsonb('route').$type<CustomDomainRoute | null>(),
     created_at: timestamp('created_at', { mode: 'string' }).notNull().defaultNow(),
   },
   (table) => [index('idx_domains_project_id').on(table.project_id, table.created_at)],

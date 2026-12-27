@@ -262,10 +262,10 @@ export async function createPlatformInstallPlan(
     ...(enableEmail ? { email: true } : {}),
     ...input.features,
   };
-  // Custom hostnames reach dispatch through the dedicated zone's catch-all routes.
-  if (capabilities.customDomains && (testing || !input.dedicatedZone)) {
+  // Cloudflare for SaaS runs on the application zone, which a workers.dev platform doesn't have.
+  if (capabilities.customDomains && testing) {
     throw new Error(
-      'platform: Custom domains need a dedicated application zone. Install with a domain and --dedicated-zone.',
+      'platform: Custom domains need an application domain, and this platform uses workers.dev. Add one with `void platform domain set <domain>`, then try again.',
     );
   }
   if (capabilities.email && options?.includeEmailGateway !== false && !enableEmail) {

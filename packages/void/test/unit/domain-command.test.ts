@@ -258,6 +258,12 @@ describe('computeRollup', () => {
       'Your project has no live deployment yet. Run `void deploy` to bring the domain online.',
     ],
     [
+      'awaiting_platform once Cloudflare is done and the route is missing',
+      { cf_status: 'active', ssl_status: 'active', route_problem: 'example.com is full.' },
+      'awaiting_platform',
+      'example.com is full.',
+    ],
+    [
       'awaiting_dns on pending + ownership',
       {
         cf_status: 'pending',

@@ -1629,6 +1629,20 @@ describe('installed platform upgrade', () => {
       });
     });
 
+    it('also checks Workers Routes on a platform without a dedicated zone', async () => {
+      state.manifest = {
+        ...state.manifest!,
+        deployment: createPlatformDeploymentManifest({
+          ...state.manifest!.deployment,
+          application: { baseDomain: 'example.com', zoneName: 'example.com' },
+        }),
+      };
+      await upgrade({ customDomains: true });
+      const probe = state.events.indexOf('request:/zones/zone/workers/routes');
+      expect(probe).toBeGreaterThan(-1);
+      expect(probe).toBeLessThan(state.events.indexOf('installer-start'));
+    });
+
     it.each(['upgrade', 'repair'] as const)(
       'checks the retained token before %s can pause traffic',
       async (subcommand) => {
