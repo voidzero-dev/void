@@ -659,7 +659,11 @@ export async function processDeploymentBatch(
           id,
           ownerId,
           result.event.event === 'done'
-            ? { ...result.event, workers: operation.payload.modules.length }
+            ? {
+                ...result.event,
+                workers: operation.payload.modules.length,
+                certificateWarning: operation.payload.certificateWarning,
+              }
             : result.event,
         );
       } else {

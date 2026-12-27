@@ -80,6 +80,7 @@ import { uploadDeploymentWorker } from './upload-worker.ts';
 
 export async function runDeploymentPipeline(input: {
   readonly context: Context<ApiEnv>;
+  readonly certificateWarning?: string;
   readonly owner: ApiEnv['Variables']['user'];
   readonly preDeployment: Deployment;
   readonly logger: DeployLogger;
@@ -154,6 +155,9 @@ export async function runDeploymentPipeline(input: {
   let persistedEvents = Promise.resolve();
   let terminalEvent: DeployEvent | undefined;
   const emit = (event: DeployEvent): void => {
+    if (event.event === 'done' && input.certificateWarning) {
+      event = { ...event, certificateWarning: input.certificateWarning };
+    }
     if (execution) {
       if (event.event === 'done' || event.event === 'error') {
         terminalEvent = event;

@@ -2471,15 +2471,16 @@ void platform use [id]
 
 #### `void platform status` {#void-platform-status}
 
-Inspect a platform and its health.
+Inspect a platform, its health and its optional features.
 
 ```
-void platform status [id] [--check]
+void platform status [id] [--check] [--json]
 ```
 
 | Option    | Description                                                                                             |
 | --------- | ------------------------------------------------------------------------------------------------------- |
 | `--check` | Also check the saved installation in Cloudflare, such as signup grants that still name GitHub usernames |
+| `--json`  | Print structured output                                                                                 |
 
 #### `void platform discover` {#void-platform-discover}
 

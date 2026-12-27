@@ -82,6 +82,7 @@ async function startPlugin(root: string, command: 'serve' | 'build') {
         config: { root, logger, server: { watch: null } },
         moduleGraph: { getModuleById: () => undefined },
         watcher: {
+          options: {},
           on(event: string, callback: WatcherListener) {
             if (event === 'change') {
               listener = callback;

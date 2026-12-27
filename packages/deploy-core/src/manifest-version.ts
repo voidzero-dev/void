@@ -5,7 +5,8 @@
  *
  * Add a version when a platform that predates a manifest field would accept
  * the manifest and silently ignore the field. The new version makes that
- * platform reject the deployment instead.
+ * platform reject the deployment instead. Void's `manifest-field-versions.ts`
+ * lists every field with the version it needs.
  */
 export const SUPPORTED_MANIFEST_VERSIONS: ReadonlyArray<number> = [
   3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
