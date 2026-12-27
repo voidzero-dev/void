@@ -100,7 +100,10 @@ describe('testLiveApp() in createTestEnv', () => {
       // This request carries a person, as a tab's subscribe does.
       recordAppCallScope({
         incoming: null,
-        outgoing: { person: { email: 'person@example.test', name: null, sub: null } },
+        outgoing: {
+          person: { email: 'person@example.test', name: null, sub: null },
+          endsAt: Date.now() + 60_000,
+        },
       });
       const own = await callApp('dashboard', '/live');
       expect(own.status).toBe(400);

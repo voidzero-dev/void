@@ -687,7 +687,10 @@ export const platformCommand: CliCommand = defineCommand({
     }),
     rollback: defineCommand({
       description: 'Restore a compatible earlier platform runtime',
-      summary: 'Restore a compatible earlier runtime without reversing database migrations.',
+      // The link is on a line of its own so that it isn't wrapped at 80 columns.
+      summary:
+        'Restore a compatible earlier runtime without reversing database migrations. If apps on the platform use Sandboxes, first read\n' +
+        'https://void.cloud/guide/platform/installation/maintenance#sandboxes',
       usage: ['void platform rollback [id] --runtime <earlier-path> [options]'],
       args: ['[id]'],
       options: {

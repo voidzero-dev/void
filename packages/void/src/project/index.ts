@@ -23,11 +23,15 @@ const DROPPED_CHANGE_MS = 60;
 /** Larger files are compared by size only, so a database in the project isn't read on every write. */
 const COMPARED_FILE_BYTES = 1024 * 1024;
 
-/** The file's size and contents, or undefined when it is missing or can't be read. */
-function readFileVersion(file: string): string | undefined {
+/** Never open special files such as named pipes, where a read can block indefinitely. */
+function readFileVersion(file: string) {
   try {
-    const { size } = statSync(file);
-    return `${size}:${size > COMPARED_FILE_BYTES ? '' : readFileSync(file, 'latin1')}`;
+    const stats = statSync(file);
+    if (!stats.isFile()) {
+      return undefined;
+    }
+    const contents = stats.size > COMPARED_FILE_BYTES ? '' : readFileSync(file, 'latin1');
+    return { stats, version: `${stats.size}:${contents}` };
   } catch {
     return undefined;
   }
@@ -46,15 +50,15 @@ function droppedChanges(watcher: ViteDevServer['watcher']) {
     if (watcher.options.useFsEvents) {
       return;
     }
-    const reported = readFileVersion(file);
+    const reported = readFileVersion(file)?.version;
     clearTimeout(checks.get(file));
     const timer = setTimeout(() => {
       checks.delete(file);
       const current = readFileVersion(file);
-      if (current !== undefined && current !== reported) {
+      if (current && current.version !== reported) {
         // The watcher emits both events for every change.
-        watcher.emit('change', file);
-        watcher.emit('all', 'change', file);
+        watcher.emit('change', file, current.stats);
+        watcher.emit('all', 'change', file, current.stats);
       }
     }, DROPPED_CHANGE_MS);
     timer.unref();

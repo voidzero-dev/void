@@ -4379,7 +4379,8 @@ https://void.cloud
 ╭─void platform rollback───────────────────────────────────────────────────────╮
 │                                                                              │
 │  Restore a compatible earlier runtime without reversing database             │
-│  migrations.                                                                 │
+│  migrations. If apps on the platform use Sandboxes, first read               │
+│  https://void.cloud/guide/platform/installation/maintenance#sandboxes        │
 │                                                                              │
 │  Usage                                                                       │
 │    void platform rollback [id] --runtime <earlier-path> [options]            │

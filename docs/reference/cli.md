@@ -2599,7 +2599,8 @@ void platform upgrade [id] [options]
 
 #### `void platform rollback` {#void-platform-rollback}
 
-Restore a compatible earlier runtime without reversing database migrations.
+Restore a compatible earlier runtime without reversing database migrations. If apps on the platform use Sandboxes, first read
+https://void.cloud/guide/platform/installation/maintenance#sandboxes
 
 ```
 void platform rollback [id] --runtime <earlier-path> [options]

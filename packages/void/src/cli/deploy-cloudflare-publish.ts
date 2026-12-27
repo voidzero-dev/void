@@ -1,7 +1,7 @@
 import { parseRootWranglerConfig } from '@void/deploy-cloudflare';
 import type { VoidConfig } from '../config.ts';
 import type { detectFramework } from '../plugin-inference.ts';
-import { sandboxDefaultInstanceType } from '../sandbox/config.ts';
+import { sandboxDefaultInstanceType, sandboxImageNames } from '../sandbox/config.ts';
 import { readVersionMetadataBinding } from '../shared/version-metadata.ts';
 import { clearCloudflareCandidate } from './cloudflare-candidate.ts';
 import type { CloudflareCandidateReceipt } from './cloudflare-candidate.ts';
@@ -183,7 +183,12 @@ export async function publishCloudflareWorker(input: {
       // Existing Worker handoffs preserve remote triggers rather than publishing source jobs.
       cronJobs: existingWorker ? undefined : analysis.jobs.length,
       queues: existingWorker ? undefined : desired.queues.length,
-      sandboxInstanceType: needsSandbox ? sandboxDefaultInstanceType(input.voidConfig) : undefined,
+      sandbox: needsSandbox
+        ? {
+            images: sandboxImageNames(input.voidConfig),
+            instanceType: sandboxDefaultInstanceType(input.voidConfig),
+          }
+        : undefined,
       framework: detectedFramework?.name,
       calledBy,
       timing: input.progress?.timing(),
