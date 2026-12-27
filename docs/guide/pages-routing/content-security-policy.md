@@ -122,6 +122,8 @@ export default defineMiddleware(async (c, next) => {
 });
 ```
 
+When a [rewrite](../edge/rewrites.md) serves `/new` at `/old`, the browser gets the policy your middleware sets for `/new`. If that is `false`, the page has no policy at `/old` either.
+
 Middleware can also add sources read at request time, such as embed domains from your settings. A source with whitespace, `;` or `,` is dropped with a warning, so a stored value can't end the directive and start another:
 
 ```ts
