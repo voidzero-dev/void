@@ -17,7 +17,7 @@ void platform status [id] [--check] [--json]
 
 `list` shows the currently selected platform first, followed by other saved platforms. For a platform with local installation records, its installation slug appears beside its name, such as `Cloudflare Void (cloudflare)`. Select it with `void platform use cloudflare`. For a connected platform without a local installation slug, use its printed API URL.
 
-`use` and `status` accept an installation slug, display name, saved ID, or API URL. If a slug or name matches several platforms, use the API URL to choose one. They auto-select the only configured platform; with multiple platforms they show a picker interactively and require an explicit selector in non-interactive use. A project with a recorded platform URL keeps using that platform when the global default changes.
+`use` and `status` accept an installation slug, display name, saved ID, or API URL. If a slug or name matches several platforms, use the API URL to choose one. Without one, they take the only configured platform; with multiple platforms they show a picker interactively and require an explicit selector in non-interactive use. `use` makes the platform the default. `status` only looks at it, so checking another platform leaves your default alone. A project with a recorded platform URL keeps using that platform when the global default changes.
 
 For a self-hosted installation, `status <installation-id>` prints locally saved
 lifecycle progress before checking the live API. The saved checkpoint may be out
@@ -28,7 +28,7 @@ checkpoint and exits with an error; it does not confirm current availability.
 
 ### See which features a platform has {#platform-features}
 
-`void platform status` ends with the platform's optional features. Anyone who connected to the platform can run it, also without signing in to it, so you can check for AI Search before you build on it. Here the platform was released before Basin Pipelines:
+`void platform status` ends with the platform's optional features. Anyone who connected to the platform can run it, also without signing in to it, so you can check for AI Search before you build on it. Here the platform was released before Vectorize and Basin Pipelines:
 
 ```txt
 Features   AI                      on
@@ -46,12 +46,14 @@ Features   AI                      on
            Media Transformations   off
            Web Search              off
            Dynamic Workers         off
-           Vectorize               off
+           Vectorize               unknown
            Basin Pipelines         unknown
 ```
 
 - **off:** the platform has the feature turned off. An administrator can turn most of them on with [a flag of `void platform upgrade`](./platform-installation.md#lifecycle-commands).
 - **unknown:** the platform is older than the feature, so it can't say. Ask its administrator to upgrade.
+
+A feature that is newer than your copy of Void isn't in the list, so update `void` to see it.
 
 The list leaves out sign-in methods and what every platform of a version supports, such as `routing.subdomains`. If your app needs one of those and the platform is too old, `void deploy` stops before it builds and says so.
 

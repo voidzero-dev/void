@@ -87,8 +87,9 @@ Choose the relevant page under that docs root.
 Respect the app's saved deployment destination. A Void platform requires an explicit
 `void connect <url>`. Follow the documented one-time target workflow when deploying
 elsewhere. Before building on a feature a platform may have off, such as AI Search, check
-`void platform status <url> --json` for it under `features`. Before moving deployed Durable State, native Durable Objects or WebSockets,
-use `void info` and the relevant guide to preserve resource names and instance keys.
+`void platform status <url> --json` for it under `features`. Before moving deployed Durable State,
+native Durable Objects or WebSockets, use `void info` and the relevant guide to preserve resource
+names and instance keys.
 For platform changes, preview with `--plan` where supported and inspect status and
 events before retrying an interrupted operation.
 

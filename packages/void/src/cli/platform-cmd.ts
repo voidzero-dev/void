@@ -10,6 +10,7 @@ import {
   getActivePlatformConnection,
   listPlatformConnections,
   normalizePlatformApiUrl,
+  resolvePlatformConnection,
   savePlatformConnection,
   selectPlatformConnection,
   listInstallationManifests,
@@ -70,19 +71,20 @@ export async function promptPlatformUrl(): Promise<string> {
   return value;
 }
 
+/** The saved platform a command names or the user picks. Only `use` then makes it the default. */
 async function resolveConnection(
   selector: string,
   interactive = process.stdin.isTTY,
 ): Promise<PlatformConnection> {
   if (selector) {
-    return selectPlatformConnection(selector);
+    return resolvePlatformConnection(selector);
   }
   const connections = listPlatformConnections();
   if (connections.length === 0) {
     throw new Error('platform: No platforms configured. Run `void connect <url>`.');
   }
   if (connections.length === 1) {
-    return selectPlatformConnection(connections[0].id);
+    return connections[0];
   }
   if (!interactive) {
     throw new Error(
@@ -100,7 +102,7 @@ async function resolveConnection(
   if (isCancel(picked)) {
     throw new Error('platform: Cancelled.');
   }
-  return selectPlatformConnection(String(picked));
+  return resolvePlatformConnection(String(picked));
 }
 
 function showPlatform(
@@ -173,7 +175,7 @@ export async function runPlatformCommand(_root: string, args: PlatformArgs): Pro
   }
 
   if (args.subcommand === 'use') {
-    const connection = await resolveConnection(args.selector);
+    const connection = selectPlatformConnection((await resolveConnection(args.selector)).id);
     printSuccess(`Using ${pc.bold(connection.displayName)} (${connection.apiUrl}).`);
     return;
   }
@@ -334,21 +336,6 @@ function printPlatformStatusJson({
           ? Object.fromEntries(
               platformFeatureStates(discovery).map(({ name, enabled }) => [name, enabled]),
             )
-          : null,
-        savedInstallation: saved
-          ? {
-              id: saved.id,
-              status: saved.status,
-              updatedAt: saved.updatedAt,
-              operation: saved.operation
-                ? {
-                    action: saved.operation.action,
-                    phase: saved.operation.phase,
-                    fromVersion: saved.operation.fromVersion,
-                    toVersion: saved.operation.toVersion,
-                  }
-                : null,
-            }
           : null,
       },
       null,

@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
@@ -7,12 +7,20 @@ import {
   createPlatformInstallationManifest,
 } from '@void/platform';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
+import { select } from '../../src/cli/interactive-prompts.ts';
 import { parsePlatformArgs } from '../../src/cli/platform-argv.ts';
 import { discoverPlatform, runPlatformCommand } from '../../src/cli/platform-cmd.ts';
 import {
+  findPlatformConnections,
+  getActivePlatformConnection,
   savePlatformConnection,
   writeInstallationManifest,
 } from '../../src/cli/platform-registry.ts';
+
+vi.mock('../../src/cli/interactive-prompts.ts', async (original) => ({
+  ...(await original<typeof import('../../src/cli/interactive-prompts.ts')>()),
+  select: vi.fn(),
+}));
 
 const document = {
   apiUrl: 'https://api.example.com',
@@ -49,13 +57,17 @@ describe('void platform status features', () => {
     );
   }
 
-  function connect(apiUrl: string = document.apiUrl, displayName: string = document.displayName) {
+  function connect(
+    apiUrl: string = document.apiUrl,
+    displayName: string = document.displayName,
+    installationId: string | null = document.installationId,
+  ) {
     savePlatformConnection({
       accountId: null,
       apiUrl,
       applicationDomain: document.applicationDomain,
       displayName,
-      installationId: document.installationId,
+      installationId,
       kind: 'connected',
       proxyUrl: document.proxyUrl,
     });
@@ -135,7 +147,6 @@ describe('void platform status features', () => {
       installationId: document.installationId,
       version: '1.0.0',
       features: { ai: true, sandbox: true, images: false, aiSearch: null, pipelines: null },
-      savedInstallation: null,
     });
     // Sign-in methods aren't features an app can use.
     expect(json().features).not.toHaveProperty('githubOAuth');
@@ -145,10 +156,7 @@ describe('void platform status features', () => {
     saveInstallation(document.apiUrl);
     servePlatform({ aiSearch: true });
     await status(document.installationId, '--json');
-    expect(json()).toMatchObject({
-      features: { aiSearch: true },
-      savedInstallation: { id: document.installationId, operation: null },
-    });
+    expect(json()).toMatchObject({ features: { aiSearch: true } });
 
     lines = [];
     vi.stubGlobal(
@@ -168,6 +176,66 @@ describe('void platform status features', () => {
       'Use either --check or --json.',
     );
     expect(lines).toEqual([]);
+  });
+
+  /** Saves Example, with its installation records, and then Other, which becomes the default. */
+  function connectBoth(): void {
+    saveInstallation(document.apiUrl);
+    connect();
+    connect('https://other.example.com', 'Other', null);
+  }
+
+  it.each([
+    ['its slug', () => 'example'],
+    ['its name', () => 'Example'],
+    ['its installation id', () => document.installationId],
+    ['its saved id', () => findPlatformConnections(document.apiUrl)[0].id],
+    ['its URL', () => document.apiUrl],
+  ])('leaves the default platform alone when it checks another by %s', async (_label, selector) => {
+    connectBoth();
+    const saved = await readFile(join(directory, 'registry.json'), 'utf8');
+
+    servePlatform();
+    await status(selector());
+    expect(lines).toContain(`API: ${document.apiUrl}`);
+    expect(await readFile(join(directory, 'registry.json'), 'utf8')).toBe(saved);
+
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('fetch failed')));
+    await expect(status(selector())).rejects.toThrow('fetch failed');
+    expect(await readFile(join(directory, 'registry.json'), 'utf8')).toBe(saved);
+
+    await runPlatformCommand('.', parsePlatformArgs(['use', selector()]));
+    expect(getActivePlatformConnection()?.apiUrl).toBe(document.apiUrl);
+  });
+
+  it('leaves the default platform alone when another is picked', async () => {
+    connectBoth();
+    vi.stubGlobal('process', Object.create(process, { stdin: { value: { isTTY: true } } }));
+    const [{ id }] = findPlatformConnections(document.apiUrl);
+    vi.mocked(select).mockResolvedValue(id);
+
+    servePlatform();
+    await status();
+    expect(lines).toContain(`API: ${document.apiUrl}`);
+    expect(getActivePlatformConnection()?.displayName).toBe('Other');
+
+    await runPlatformCommand('.', parsePlatformArgs(['use']));
+    expect(getActivePlatformConnection()?.displayName).toBe('Example');
+  });
+
+  it('checks the only saved platform while another process holds the registry', async () => {
+    connect();
+    servePlatform();
+    const saved = await readFile(join(directory, 'registry.json'), 'utf8');
+    await writeFile(join(directory, '.registry.lock'), JSON.stringify({ pid: process.pid }));
+    await chmod(directory, 0o500);
+    try {
+      await status();
+      expect(lines).toContain(`API: ${document.apiUrl}`);
+      expect(await readFile(join(directory, 'registry.json'), 'utf8')).toBe(saved);
+    } finally {
+      await chmod(directory, 0o700);
+    }
   });
 
   it('asks for a platform instead of opening the picker on the JSON output', async () => {
