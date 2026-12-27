@@ -157,6 +157,8 @@ Apply pending migrations to the local database. To allow a destructive migration
 
 Pass `--remote` to apply pending migrations to the saved target. Hosted projects require a Void login and link. Direct Cloudflare D1 projects use the binding's configured migration directory, table, and pattern. The D1 binding must set `migrations_dir`. Direct PostgreSQL and MySQL projects use the shell `DATABASE_URL`.
 
+On D1, `--remote` saves a restore point before it applies anything and prints the [`void db restore`](#void-db-restore) command for it. If it can't save one, it applies nothing.
+
 ### Migrations that would delete related rows {#void-db-migrate-related-rows}
 
 On D1, dropping a table deletes the rows that reference it with `onDelete: 'cascade'`, and clears references with `'set null'` or `'set default'`. A migration can't turn this off: D1 ignores `PRAGMA foreign_keys=OFF`. Void refuses a pending migration that would change other tables this way, and says what would happen to each:
@@ -205,9 +207,9 @@ void db restore --bookmark <bookmark> [--platform cloudflare] [--yes]
 void db restore --timestamp <iso-time> [--platform cloudflare] [--yes]
 ```
 
-Restore a directly deployed Cloudflare D1 database using [Time Travel](https://developers.cloudflare.com/d1/reference/time-travel/). Use the bookmark printed before deployment migrations, or an ISO 8601 timestamp with a timezone, such as `2026-10-16T09:30:00Z`.
+Restore the deployed D1 database using [Time Travel](https://developers.cloudflare.com/d1/reference/time-travel/), on your own Cloudflare account or in the linked Void platform project. Use the bookmark printed before `void deploy` or `void db migrate --remote` applied migrations, or an ISO 8601 timestamp with a timezone, such as `2026-10-16T09:30:00Z`.
 
-Time Travel keeps 7 days of history on Workers Free and 30 days on Workers Paid. Reverse older migrations with a new migration.
+Time Travel keeps 7 days of history on Workers Free and 30 days on Workers Paid. On a Void platform, the plan of the platform's Cloudflare account counts. Reverse older migrations with a new migration.
 
 Restoring discards every write made after the selected point. Void asks for confirmation and prints a command to undo the restore afterward. Pass `--yes` for scripts and CI.
 
@@ -218,6 +220,14 @@ To recover from a bad migration:
 3. Fix or remove the failed migration before deploying again. The restore also rewinds migration history, so the next deploy reapplies pending files.
 
 For a one-off Cloudflare deployment, add `--platform cloudflare` to restore, rollback, and deploy commands.
+
+PostgreSQL and MySQL have no restore point. Use your database provider's backups.
+
+On a Void platform:
+
+- You need permission to change the project's configuration: the collaborator, admin, or owner role. The platform's [audit log](../../guide/platform/administration/projects.md#project-audit-log) records who restored the database.
+- While a deploy or rollback runs, the command stops without restoring. Run it again when that completes.
+- An older platform can't restore a database. The command says so before it changes anything. Ask the platform's administrator to run `void platform upgrade`.
 
 ## `void db rename-migrations` {#void-db-rename-migrations}
 

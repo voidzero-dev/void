@@ -32,7 +32,7 @@ To keep a name from being claimed after the hold ends, sign in as a platform adm
 
 ### Project Audit Log {#project-audit-log}
 
-Each project has one audit log of who changed its team, secrets, database URL and security settings, who deleted stored data, and who deleted the project. Read it newest first with the project ID:
+Each project has one audit log of who changed its team, secrets, database URL and security settings, who deleted stored data or restored the database, and who deleted the project. Read it newest first with the project ID:
 
 ```sh
 void platform project audit-log <project-id>

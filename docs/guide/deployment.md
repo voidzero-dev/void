@@ -50,7 +50,7 @@ void deploy --skip-migrations
 
 The app must work with the database's current schema. Both deployment destinations support this option, and the next deploy without it applies pending migrations. See [`--skip-migrations`](../reference/cli/deploy.md#void-deploy) for requirements and [`void db migrate`](../reference/cli/database.md#void-db-migrate) to apply migrations separately.
 
-For D1 on your own Cloudflare account, deploy saves a restore point before applying migrations and prints a [`void db restore`](../reference/cli/database.md#void-db-restore) command. Use it to recover from a bad migration, then fix the migration before deploying again. A restore discards writes made after that point; check that your deployed code works with the restored schema. See the command reference for the recovery steps and retention limits.
+For D1, deploy saves a restore point before applying migrations and prints a [`void db restore`](../reference/cli/database.md#void-db-restore) command. If it can't save one, the deploy stops before it migrates. Use the command to recover from a bad migration, then fix the migration before deploying again. A restore discards writes made after that point; check that your deployed code works with the restored schema. See the command reference for the recovery steps and retention limits.
 
 On a Void platform, migrations run once per deploy without the per-request CPU and subrequest limits: neither the plan's limits nor your `worker.limits.cpu_ms` apply to them. The readiness check and prerendering run under those limits, like requests. If the readiness check goes over one twice, the deploy fails and names the limit and where it was set. A page that goes over one is not prerendered, and the deploy warning gives the reason.
 
