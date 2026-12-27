@@ -51,7 +51,7 @@ export type AppFileList = DeployFileList &
     notFoundPages?: ReadonlyArray<string>;
     /** Files in that folder that a deploy leaves out. */
     ignored?: ReadonlyArray<string>;
-    /** The names in that folder of files that have another one there, by path. */
+    /** File names in that folder that differ from the path, such as `/a%3Fb.html` for `/a?b.html`. */
     portableNames?: Readonly<Record<string, string>>;
   }>;
 

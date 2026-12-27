@@ -86,6 +86,7 @@ import type { BuiltMiddleware } from './shared/built-middleware.ts';
 import { cloudflareAssetIgnore } from './shared/cloudflare-asset-ignore.ts';
 import { DIRECTORY_MIDDLEWARE_FILES } from './shared/convention-files.ts';
 import { CLOUDFLARE_DEPLOY_BUILD_ENV, loadLocalEnv } from './shared/env.ts';
+import { readPortableFileName } from './shared/portable-file-name.ts';
 import { invalidateSourceAnalysis } from './shared/source-analysis-cache.ts';
 import {
   validateSsrEntries,
@@ -861,12 +862,19 @@ export function routingPlugin(
     const files: Array<AppFile> = [];
     const internal: Array<string> = [];
     const leftOut: Array<string> = [];
-    for (const path of existsSync(clientDir) ? listPublicFiles(clientDir) : []) {
-      if (!isDeployed(path.slice(1))) {
-        leftOut.push(path);
+    const portableNames: Record<string, string> = {};
+    for (const name of existsSync(clientDir) ? listPublicFiles(clientDir) : []) {
+      if (!isDeployed(name.slice(1))) {
+        leftOut.push(name);
         continue;
       }
-      const built = bundleFiles.has(path.slice(1));
+      const built = bundleFiles.has(name.slice(1));
+      // Prerendered files for Node.js, Bun and Deno are written with `portableFileName()`.
+      const path =
+        options.target && !built && !copied.has(name) ? readPortableFileName(name) : name;
+      if (path !== name) {
+        portableNames[path] = name;
+      }
       if (
         !copied.has(path) &&
         // The build's records are for the app. HTML that no build step emitted was rendered from a
@@ -896,6 +904,7 @@ export function routingPlugin(
       ...appFileList(files, findBuildFolder(files), rules, internal),
       // Only Node.js, Bun and Deno read the folder themselves.
       ...(options.target && { internal, ignored: leftOut }),
+      ...(Object.keys(portableNames).length > 0 && { portableNames }),
     };
     for (const dir of serverDirs) {
       const output = join(dir, FILE_LIST_OUTPUT);

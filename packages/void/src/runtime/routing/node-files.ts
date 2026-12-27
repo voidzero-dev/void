@@ -138,7 +138,10 @@ export function readNodeFileList(
     // The build couldn't compare these with the routes and pages, so the router does it.
     routed: [...(list.routed ?? []), ...added],
     notFoundPages: list.notFoundPages?.concat(added.filter((path) => path.endsWith('/404.html'))),
-    portableNames: Object.fromEntries([...names].filter(([path, name]) => path !== name)),
+    portableNames: {
+      ...list.portableNames,
+      ...Object.fromEntries([...names].filter(([path, name]) => path !== name)),
+    },
   };
 }
 

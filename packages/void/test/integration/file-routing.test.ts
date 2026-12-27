@@ -9,6 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import { execFileAsync, spawnAsync } from '../../../../test/child-process.ts';
 import { killChild, spawnTestServer, startServer } from '../../../../test/integration-helpers.ts';
 import type { IsolatedPlayground } from '../../../../test/integration-helpers.ts';
+import { prepareDeployArtifact } from '../../src/deploy.ts';
 import { deployToFakePlatform } from '../helpers/deploy-to-fake-platform.ts';
 import {
   checked,
@@ -394,6 +395,63 @@ describe.each(['cloudflare', 'node'] as const)(
     });
   },
 );
+
+it('prepares an artifact of `vp build` that runs middleware for scripts of an earlier deploy', async () => {
+  const guard = 'middleware/01.guard.ts';
+  const fixture = await writeFileRoutingApp('cloudflare', {
+    ...excluded.app,
+    files: {
+      ...excluded.app.files,
+      [guard]: excluded.app.files[guard].replace(
+        /export const paths = .*;/,
+        "export const paths = ['/**', '!/login'];",
+      ),
+    },
+  });
+  try {
+    await execFileAsync('vp', ['build'], { cwd: fixture.root, stdio: 'pipe', timeout: 60_000 });
+    const { artifact } = await prepareDeployArtifact(fixture.root, { filesFirst: true });
+    expect(artifact.manifest.assetConfig?.run_worker_first).toContain('/assets/*');
+  } finally {
+    await fixture.cleanup();
+  }
+}, 120_000);
+
+describe('prerendered pages whose parameters contain characters that Windows rejects', () => {
+  const slugs = ['plain', 'a b?c#d', 'a*b', '%3F', '100%'];
+  const app = serveApp('node', {
+    files: {
+      'pages/index.tsx': page('home'),
+      'pages/p/[slug].tsx':
+        'export default function Page({ slug }) { return <h1>{"slug:" + slug}</h1>; }\n',
+      'pages/p/[slug].server.ts': `export const getPrerenderPaths = () => ${JSON.stringify(slugs.map((slug) => ({ slug })))};
+export const loader = (c) => ({ slug: c.req.param('slug') });
+`,
+    },
+    routing: {},
+    output: 'static',
+  });
+
+  it('writes valid file names and returns the HTML and page data of each', async () => {
+    const names = await readdir(join(app.root, 'dist/client/p'));
+    expect(names).toHaveLength(slugs.length);
+    expect(names.filter((name) => /["*:<>?\\|]/.test(name))).toEqual([]);
+    const base = app.servers.get('production')!;
+    for (const slug of slugs) {
+      const path = `/p/${encodeURIComponent(slug)}`;
+      const html = await fetch(base + path);
+      expect([html.status, await html.text()], slug).toEqual([
+        200,
+        expect.stringContaining(`slug:${slug}</h1>`),
+      ]);
+      const data = await fetch(`${base}/_void/pages${path}.json`);
+      expect([data.status, await data.text()], slug).toEqual([
+        200,
+        expect.stringContaining(JSON.stringify(slug)),
+      ]);
+    }
+  });
+});
 
 describe.each(['cloudflare', 'node'] as const)("Vite's base on %s", (target) => {
   const { servers } = serveApp(target, {
