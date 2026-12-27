@@ -61,18 +61,22 @@ export const slow = defineLiveStream({
 `,
     );
     // Its checks need a service that a PUT to the route turns on or off: one topic answers 503
-    // without it, one throws, and the 'hangs' ones time out.
+    // without it, one throws, and the 'hangs' ones time out. A PUT answers how many of those ran at
+    // the same time.
     await write(
       'src/checked.ts',
       `import { defineLiveStream } from 'void/live';
-export const service = { up: false };
+export const service = { up: false, hanging: 0, mostHanging: 0 };
 export const checked = defineLiveStream({
   id: 'checked',
   allowAnonymousControl: true,
   async onSubscribe({ topic }) {
     if (service.up || topic.startsWith('open')) return;
     if (topic.startsWith('hangs')) {
+      service.hanging += 1;
+      service.mostHanging = Math.max(service.mostHanging, service.hanging);
       await new Promise((resolve) => setTimeout(resolve, 1000));
+      service.hanging -= 1;
       throw new Error('timed out');
     }
     if (topic === 'throws') throw new Error('service detail');
@@ -91,7 +95,7 @@ export const PUT = defineHandler(async (c) => {
   const up = c.req.query('up');
   if (up) service.up = up === 'true';
   else await checked.publish('unavailable', { n: Number(c.req.query('n')) });
-  return c.text('done');
+  return c.text(String(service.mostHanging));
 });
 `,
     );
@@ -423,7 +427,7 @@ export const DELETE = defineHandler(async (c) => {
           message:
             topic === 'throws'
               ? 'live: internal error.'
-              : 'live: the check of this topic answered 503.',
+              : 'live: checking this topic failed with status 503.',
         },
       });
     }
@@ -490,6 +494,7 @@ export const DELETE = defineHandler(async (c) => {
     const url = new URL(`${base}/api/checked`);
     await fetch(`${url}?up=true`, { method: 'PUT' });
     const sources: Array<FetchEventSource> = [];
+    const requests: Array<string> = [];
     const client = connectLiveStream(url, {
       eventSource: class extends FetchEventSource {
         constructor(source: string) {
@@ -499,7 +504,10 @@ export const DELETE = defineHandler(async (c) => {
       },
       retryDelay: 50,
       releaseHiddenAfter: false,
-      fetch,
+      fetch: async (input, init) => {
+        requests.push(String(init?.body));
+        return await fetch(input, init);
+      },
     });
     onTestFinished(() => client.close());
     const last = new Map<string, LiveSubscriptionStatus>();
@@ -511,12 +519,20 @@ export const DELETE = defineHandler(async (c) => {
     await fetch(`${url}?up=false`, { method: 'PUT' });
     sources[0].dispatchEvent(new Event('error'));
     expect(last.get('open')?.state).not.toBe('live');
-    // One after another, the ten checks take 10 seconds.
-    await vi.waitFor(() => expect(last.get('open')?.state).toBe('live'), 5000);
-    await within(subscribe('open:new'), 'a new topic');
+    // The first request on the new stream has every topic. The slow checks run at the same time, so
+    // it takes as long as one of them. This counts instead of timing, for a busy machine.
+    const restore = requests.length;
+    await vi.waitFor(() => expect(last.get('open')?.state).toBe('live'), 20_000);
+    expect(requests[restore]).toContain('"open"');
+    expect(await (await fetch(`${url}?up=false`, { method: 'PUT' })).text()).toBe('10');
+    // A new topic waits for the request that's out, if any, and goes in the next one.
+    const before = requests.length;
+    await within(subscribe('open:new'), 'a new topic', 20_000);
+    expect(requests.findIndex((body) => body.includes('"open:new"'))).toBe(before);
+    expect(requests.filter((body) => body.includes('"open:new"'))).toHaveLength(1);
     expect(hanging.map((topic) => last.get(topic)?.state)).not.toContain('live');
     expect(sources).toHaveLength(2);
-  }, 30_000);
+  }, 60_000);
 
   it('restores on a new stream without waiting for an answer the dropped stream still owes', async () => {
     const url = new URL(`${base}/api/swap`);
@@ -709,14 +725,14 @@ export const DELETE = defineHandler(async (c) => {
   );
 });
 
-/** Rejects with `label` if the promise takes more than five seconds. */
-async function within<Value>(promise: Promise<Value>, label: string): Promise<Value> {
+/** Rejects with `label` if the promise takes longer than `limit` milliseconds. */
+async function within<Value>(promise: Promise<Value>, label: string, limit = 5000): Promise<Value> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
       promise,
       new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error(`${label} took over 5 s`)), 5000);
+        timer = setTimeout(() => reject(new Error(`${label} took over ${limit} ms`)), limit);
       }),
     ]);
   } finally {
