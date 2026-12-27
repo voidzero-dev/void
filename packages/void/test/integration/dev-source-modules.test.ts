@@ -103,6 +103,41 @@ describe('app modules in dev', () => {
     }
   });
 
+  it('serves them from Vite beside routes and rules that start with a parameter', async () => {
+    const root = await createApp();
+    await writeFile(
+      join(root, 'void.json'),
+      JSON.stringify({
+        worker: { compatibility_date: '2026-02-24' },
+        routing: { rewrites: { '/~:name': '/people/:name', '/@:name/posts': '/people/:name' } },
+      }),
+    );
+    const answer = "export const GET = (c) => 'route ' + c.req.path;\n";
+    await mkdir(join(root, 'routes', 'people'));
+    await writeFile(join(root, 'routes', 'people', '[name].ts'), answer);
+    await writeFile(join(root, 'routes', '[slug].ts'), answer);
+    await mkdir(join(root, 'routes', 'sr[rest]'));
+    await writeFile(join(root, 'routes', 'sr[rest]', '[file].ts'), answer);
+    await mkdir(join(root, 'lib'));
+    await writeFile(join(root, 'lib', 'greeting.ts'), "export const greeting = 'hello';\n");
+    const server = await startDevServer(root);
+    try {
+      const text = async (path: string) =>
+        (await fetch(new URL(path, server.resolvedUrls!.local[0]))).text();
+      expect(await text('/lib/greeting.ts')).toContain('hello');
+      expect(await text('/~ada')).toBe('route /people/ada');
+      expect(await text('/@ada/posts')).toBe('route /people/ada');
+      expect(await text('/greeting.ts')).toBe('route /greeting.ts');
+      // `sr[rest]/[file]` matches this path, so the route keeps the folder.
+      expect(await text('/src/other.ts')).toBe('route /src/other.ts');
+      const { seen } = JSON.parse(await text('/api/seen')) as { seen: Array<string> };
+      expect(seen).not.toContain('/lib/greeting.ts');
+      expect(seen).toContain('/src/other.ts');
+    } finally {
+      await server.close();
+    }
+  });
+
   it('sends them to the Worker when the app has too many directories for its rules', async () => {
     const root = await createApp();
     await Promise.all(

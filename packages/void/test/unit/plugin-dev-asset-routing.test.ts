@@ -447,7 +447,7 @@ describe('voidPlugin dev asset routing', () => {
 
     expect(assets?.run_worker_first).toEqual([
       ...viteInternals,
-      ...sourceModules('pages', 'routes', 'src'),
+      ...sourceModules('docs', 'pages', 'routes', 'src'),
       '/**',
     ]);
   });
@@ -468,7 +468,7 @@ describe('voidPlugin dev asset routing', () => {
   });
 
   it.each([
-    ['a dynamic top-level page', 'pages/[slug].tsx'],
+    ['a page with two parameters', 'pages/[team]/[project].tsx'],
     ['a catch-all route', 'routes/[...path].ts'],
   ])('keeps every directory on the worker for %s', async (_, file) => {
     const root = await createPagesProjectRoot();
@@ -856,10 +856,38 @@ describe('resolveDevSourceRoutingExclusions', () => {
     }
   });
 
-  it.each(['/:slug', '/*', '/:path{.+}', '/[id].json', '/~[user]', 'docs'])(
-    'keeps every directory on the worker for %s',
-    (claim) => {
-      expect(resolveDevSourceRoutingExclusions(['src'], ['/docs', claim])).toEqual([]);
-    },
-  );
+  // Each claim with the directories it keeps on the worker.
+  it.each<[claim: string, claimed: Array<string>]>([
+    // One segment can't match a path under a directory.
+    ['/', []],
+    ['/src', []],
+    ['/src/', []],
+    ['/:slug', []],
+    ['/[id].json', []],
+    ['/~[user]', []],
+    ['/~:name', []],
+    ['/src/:file', ['src']],
+    // Text before the parameter: only directories that start with it.
+    ['/~:name/posts', []],
+    ['/~[user]/:post', []],
+    ['/@:name/:post', []],
+    ['/s[rest]/:file', ['src', 'styles']],
+    ['/s:rest/:file', ['src', 'styles']],
+    ['/s*', ['src', 'styles']],
+    ['/lib:rest*', ['lib', 'lib-old']],
+    // These can match any directory.
+    ['/:team/:project', ['lib', 'lib-old', 'src', 'styles']],
+    ['/:my-team/:project', ['lib', 'lib-old', 'src', 'styles']],
+    ['/[repo].git/:file', ['lib', 'lib-old', 'src', 'styles']],
+    ['/*', ['lib', 'lib-old', 'src', 'styles']],
+    ['/:path*', ['lib', 'lib-old', 'src', 'styles']],
+    ['/:path{.+}', ['lib', 'lib-old', 'src', 'styles']],
+    ['/[...path]', ['lib', 'lib-old', 'src', 'styles']],
+    ['/%73rc/:file', ['lib', 'lib-old', 'src', 'styles']],
+  ])('%s keeps %j on the worker', (claim, claimed) => {
+    const directories = ['lib', 'lib-old', 'src', 'styles'];
+    expect(resolveDevSourceRoutingExclusions(directories, ['/', claim])).toEqual(
+      sourceModules(...directories.filter((name) => !claimed.includes(name))),
+    );
+  });
 });

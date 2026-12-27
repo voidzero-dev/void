@@ -48,6 +48,22 @@ export function coversSourceModules(pattern: string): boolean {
 }
 
 /**
+ * Whether a route or rule pattern can match a path with two or more segments under the top-level
+ * directory `name`. Only the text before the first parameter counts, so this can say yes for a
+ * pattern that never matches one, but not no for a pattern that does.
+ */
+function canMatchUnder(name: string, pattern: string): boolean {
+  const [segment, ...rest] = pattern.slice(1).split('/');
+  // `*`, `:name*`, `:name{.+}` and `[...name]` also match slashes, and so can an encoded character.
+  const spansSegments = /[*{%]|\[\.{3}/.test(segment);
+  if (!spansSegments && rest.every((part) => part === '')) {
+    return false;
+  }
+  const parameter = segment.search(/[:[*%]/);
+  return parameter === -1 ? name === segment : name.startsWith(segment.slice(0, parameter));
+}
+
+/**
  * Dev exclusions that let the browser fetch the app's source modules straight from Vite, one per
  * top-level project directory and source extension: `!/src/*.tsx`, `!/pages/*.ts`. A page load
  * fetches each module with its own request, and through the Worker each one runs every app
@@ -59,29 +75,15 @@ export function coversSourceModules(pattern: string): boolean {
  * skips the Worker already.
  *
  * An excluded path never reaches the Worker: a miss in Vite goes to the asset Worker and 404s.
- * So a directory stays on the Worker when the first segment of a path the Worker answers names
- * it, and every directory does when that segment is dynamic. `claims` are those paths: route and
- * page patterns, redirect, rewrite and fallback sources, and header rule patterns, because the
- * Worker sets those headers.
+ * So a directory stays on the Worker when a pattern the Worker answers can match a path under it.
+ * `claims` are those patterns: routes and pages, redirect, rewrite and fallback sources, and
+ * header rules, because the Worker sets those headers.
  */
 export function resolveDevSourceRoutingExclusions(
   directories: Iterable<string>,
   claims: Iterable<string>,
 ): Array<string> {
-  const claimed = new Set<string>();
-  for (const claim of claims) {
-    if (!claim.startsWith('/')) {
-      return [];
-    }
-    const segment = claim.slice(1).split('/', 1)[0];
-    if (segment === '') {
-      continue;
-    }
-    if (!PLAIN_PATH_SEGMENT.test(segment)) {
-      return [];
-    }
-    claimed.add(segment);
-  }
+  const patterns = [...claims];
   const exclusions = [...directories]
     .filter(
       (name) =>
@@ -90,7 +92,7 @@ export function resolveDevSourceRoutingExclusions(
         !name.startsWith('.') &&
         !name.startsWith('_') &&
         name !== 'node_modules' &&
-        !claimed.has(name),
+        !patterns.some((pattern) => canMatchUnder(name, pattern)),
     )
     .sort()
     .flatMap((name) => SOURCE_MODULE_EXTENSIONS.map((extension) => `!/${name}/*.${extension}`));
