@@ -1,8 +1,8 @@
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { hasStandalonePragma, isDestructiveSql } from '@void/deploy-core';
 import type { DestructiveSqlDialect } from '@void/deploy-core';
 import { join } from 'pathslash';
-import { readJournal, stripSqlExt } from './collect.ts';
+import { listRegeneratedFiles, readJournal, stripSqlExt } from './collect.ts';
 import { DESTRUCTIVE_PRAGMA } from './plan.ts';
 
 export type MigrationFile = {
@@ -68,6 +68,62 @@ export function listDrizzleArtifacts(
     out.push(sourceRelative('db/migrations/migrations.js'));
   }
   return out;
+}
+
+/**
+ * How to repair migrations that merged branches each added after the same one, or undefined when
+ * there are none. drizzle-kit refuses to generate from such snapshots.
+ */
+export function describeMergedMigrations(
+  migrationsDir: string,
+  sourceRelative: (path: string) => string = (path) => path,
+): string | undefined {
+  const directory = sourceRelative('db/migrations');
+  const tags = readJournal(migrationsDir, sourceRelative)?.entries.map((entry) => entry.tag) ?? [];
+  const snapshots = tags.flatMap((tag) => {
+    const file = join(migrationsDir, 'meta', `${tag.split('_')[0]}_snapshot.json`);
+    if (!existsSync(file)) {
+      return [];
+    }
+    try {
+      const { id, prevId } = JSON.parse(readFileSync(file, 'utf8')) as {
+        id: string;
+        prevId: string;
+      };
+      return [{ tag, id, prevId }];
+    } catch {
+      // drizzle-kit names a snapshot it can't read, so leave that to its own error.
+      return [];
+    }
+  });
+  snapshots.sort((a, b) => (a.tag < b.tag ? -1 : 1));
+  const siblings = snapshots
+    .map(({ prevId }) => snapshots.filter((snapshot) => snapshot.prevId === prevId))
+    .find((group) => group.length > 1);
+  if (!siblings) {
+    return undefined;
+  }
+  // A branch can have more migrations on top of the one that collides, and they go with it.
+  const later = new Set(siblings.slice(1));
+  for (const parent of later) {
+    for (const snapshot of snapshots) {
+      if (snapshot.prevId === parent.id) {
+        later.add(snapshot);
+      }
+    }
+  }
+  return [
+    'These migrations come from different branches, and each was generated after the same earlier one:',
+    ...siblings.map(({ tag }) => `  - ${directory}/${tag}.sql`),
+    '',
+    'Keep the first. Copy any SQL you wrote yourself out of the files below, then delete these and run `void db generate`. It writes their schema changes again, after the first:',
+    ...listRegeneratedFiles(
+      directory,
+      [...later].map(({ tag }) => tag),
+    ).map((entry) => `  - ${entry}`),
+    '',
+    'If a database has already applied one of them, give the new SQL file, snapshot and journal entry its old name, so it does not run there again. For local data you can lose, `void db reset` is enough.',
+  ].join('\n');
 }
 
 /**
@@ -208,7 +264,8 @@ export function assertJournalCoherence(
     }
     lines.push(
       '',
-      `Delete the orphan file(s), or move their contents into \`${sourceRelative('db/schema.ts')}\` and re-run \`void db generate\`.`,
+      `If \`void db generate\` created them, commit the changes it made in ${dir}/meta/ too.`,
+      `Otherwise, delete the orphan file(s), or move their contents into \`${sourceRelative('db/schema.ts')}\` and re-run \`void db generate\`.`,
     );
   }
   if (missing.length > 0) {

@@ -1,5 +1,16 @@
-import { mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import {
+  cp,
+  mkdir,
+  readFile,
+  readdir,
+  rename,
+  rm,
+  symlink,
+  utimes,
+  writeFile,
+} from 'node:fs/promises';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { afterEach, beforeEach, describe, expect, it } from 'vite-plus/test';
 import { spawnAsync } from '../../../../test/child-process.ts';
 import { createPackageFixtureDir } from '../../../../test/fixture-dir.ts';
@@ -44,6 +55,11 @@ async function runVoid(...args: Array<string>) {
 }
 
 const migrationsDir = () => join(root, 'db/migrations');
+
+/** drizzle-kit names files by the second, and names have to differ and sort in order. */
+async function waitForNextMigrationName(): Promise<void> {
+  await delay(1000 - (Date.now() % 1000) + 5);
+}
 
 async function readMigrations(): Promise<Record<string, string>> {
   const entries = await readdir(migrationsDir(), { recursive: true, withFileTypes: true });
@@ -96,6 +112,133 @@ describe('void db status', { timeout: 90_000 }, () => {
       expect(await readMigrations()).toEqual(before);
     },
   );
+
+  it.each(['sqlite', 'pg'] as const)(
+    '%s: names the file when the journal does not have it, instead of generating it twice',
+    async (dialect) => {
+      await writeSchema(dialect, ['name']);
+      expect((await runVoid('db', 'generate')).status).toBe(0);
+      await cp(join(migrationsDir(), 'meta'), join(root, 'committed-meta'), { recursive: true });
+      await waitForNextMigrationName();
+      await writeSchema(dialect, ['name', 'email']);
+      expect((await runVoid('db', 'generate')).status).toBe(0);
+      // The commit has the new SQL file, but not the changes in meta/.
+      await rm(join(migrationsDir(), 'meta'), { recursive: true });
+      await rename(join(root, 'committed-meta'), join(migrationsDir(), 'meta'));
+
+      const status = await runVoid('db', 'status');
+
+      expect(status.output).toContain('not tracked in _journal.json');
+      expect(status.output).not.toContain('Schema drift');
+      expect(status.status).toBe(1);
+    },
+  );
+
+  it('names the journal when a merge left conflict markers in it', async () => {
+    await writeSchema('sqlite', ['name']);
+    expect((await runVoid('db', 'generate')).status).toBe(0);
+    const journal = join(migrationsDir(), 'meta/_journal.json');
+    await writeFile(journal, `<<<<<<< HEAD\n${await readFile(journal, 'utf8')}`);
+
+    const status = await runVoid('db', 'status');
+
+    expect(status.output).toContain('Failed to parse db/migrations/meta/_journal.json');
+    expect(status.output).not.toContain('void db generate');
+    expect(status.status).toBe(1);
+  });
+
+  it.each(['sqlite', 'pg'] as const)(
+    '%s: explains how to repair migrations of two merged branches, and that works',
+    async (dialect) => {
+      const journalPath = join(migrationsDir(), 'meta/_journal.json');
+      const readJournal = async () =>
+        JSON.parse(await readFile(journalPath, 'utf8')) as { entries: Array<{ tag: string }> };
+      await writeSchema(dialect, ['name']);
+      expect((await runVoid('db', 'generate')).status).toBe(0);
+      const base = join(root, 'base');
+      await cp(migrationsDir(), base, { recursive: true });
+
+      await waitForNextMigrationName();
+      await writeSchema(dialect, ['name', 'email']);
+      expect((await runVoid('db', 'generate')).status).toBe(0);
+      const ours = join(root, 'ours');
+      await rename(migrationsDir(), ours);
+      const oursJournal = JSON.parse(await readFile(join(ours, 'meta/_journal.json'), 'utf8')) as {
+        entries: Array<{ tag: string }>;
+      };
+
+      await rename(base, migrationsDir());
+      await waitForNextMigrationName();
+      await writeSchema(dialect, ['name', 'phone']);
+      expect((await runVoid('db', 'generate')).status).toBe(0);
+      const theirs = (await readJournal()).entries.at(-1)!;
+
+      // Merge both: every file, both journal entries, and the schema with both columns.
+      await cp(ours, migrationsDir(), { recursive: true });
+      const merged = { ...oursJournal, entries: [...oursJournal.entries, theirs] };
+      await writeFile(journalPath, JSON.stringify(merged));
+      await writeSchema(dialect, ['name', 'email', 'phone']);
+
+      const status = await runVoid('db', 'status');
+      expect(status.output).toContain('come from different branches');
+      expect(status.output).toContain(`${theirs.tag}.sql`);
+      expect(status.status).toBe(1);
+      const generate = await runVoid('db', 'generate');
+      expect(generate.output).toContain('come from different branches');
+      expect(generate.output).not.toContain('Migration generation complete');
+      expect(generate.status).toBe(1);
+
+      await rm(join(migrationsDir(), `${theirs.tag}.sql`));
+      await rm(join(migrationsDir(), `meta/${theirs.tag.split('_')[0]}_snapshot.json`));
+      await writeFile(journalPath, JSON.stringify(oursJournal));
+      await waitForNextMigrationName();
+      expect((await runVoid('db', 'generate')).status).toBe(0);
+      const added = (await readJournal()).entries.at(-1)!;
+      const sql = await readFile(join(migrationsDir(), `${added.tag}.sql`), 'utf8');
+      expect(sql).toContain('phone');
+      expect(sql).not.toContain('email');
+      expect((await runVoid('db', 'status')).status).toBe(0);
+    },
+  );
+
+  it('reports a renamed column as drift, although drizzle-kit has a question about it', async () => {
+    await writeSchema('sqlite', ['name']);
+    expect((await runVoid('db', 'generate')).status).toBe(0);
+    await writeSchema('sqlite', ['title']);
+
+    const status = await runVoid('db', 'status');
+
+    expect(status.output).toContain('Schema drift detected');
+    expect(status.output).not.toContain('TTY');
+    expect(status.status).toBe(1);
+  });
+
+  it('names auth.ts when it needs a variable', async () => {
+    await writeFile(
+      join(root, 'auth.ts'),
+      "if (!process.env.STRIPE_KEY) throw new Error('STRIPE_KEY is required');\nexport default {};\n",
+    );
+
+    const status = await runVoid('db', 'status');
+
+    expect(status.output).toContain('auth.ts failed to load: STRIPE_KEY is required');
+    expect(status.status).toBe(1);
+  });
+
+  it('removes what a killed check left, but not a check that may still run', async () => {
+    await writeSchema('sqlite', ['name']);
+    expect((await runVoid('db', 'generate')).status).toBe(0);
+    const [old, recent] = ['drift-check-old', 'drift-check-recent'];
+    await mkdir(join(root, '.void', old, 'migrations'), { recursive: true });
+    await mkdir(join(root, '.void', recent));
+    const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000);
+    await utimes(join(root, '.void', old), twoHoursAgo, twoHoursAgo);
+
+    expect((await runVoid('db', 'status')).status).toBe(0);
+
+    const left = (await readdir(join(root, '.void'))).filter((name) => name.includes('drift'));
+    expect(left).toEqual([recent]);
+  });
 
   it('fails for a destructive migration that is not allowed', async () => {
     await mkdir(migrationsDir(), { recursive: true });

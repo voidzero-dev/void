@@ -658,12 +658,26 @@ async function runGenerate(root: string, dialect: DatabaseDialect): Promise<void
   const configPath = writeDrizzleConfig(root, PLACEHOLDER_DB_URL[dialect], dialect, {
     additionalSchemas,
   });
+  const { migrationsDir } = readProjectPaths(root);
+  const migrationCount = collectMigrations(migrationsDir).length;
+  /** drizzle-kit also exits 0 after some errors, but then it writes no migration. */
+  const assertGenerated = async (): Promise<void> => {
+    if (collectMigrations(migrationsDir).length > migrationCount) {
+      return;
+    }
+    const { hasDeploySchemaDrift } = await import('./deploy-drift.ts');
+    if (hasDeploySchemaDrift(root, dialect)) {
+      throw new Error(
+        'db: drizzle-kit wrote no migration, but your schema has changes that need one. Fix what it reported above, then run `void db generate` again.',
+      );
+    }
+  };
 
   if (dialect === 'sqlite') {
     const { generateValidatedSqliteMigrations } = await import('../drizzle/generate.ts');
     const { readSchemaSqliteTriggers } = await import('../drizzle/schema-triggers.ts');
     const report = await generateValidatedSqliteMigrations(
-      readProjectPaths(root).migrationsDir,
+      migrationsDir,
       () => runDrizzleKit(root, ['generate', '--config', configPath]),
       {
         declared: () => readSchemaSqliteTriggers(root),
@@ -678,6 +692,7 @@ async function runGenerate(root: string, dialect: DatabaseDialect): Promise<void
           ]),
       },
     );
+    await assertGenerated();
     printSqliteGenerationReport(root, report);
     if (report.triggers.some((change) => change.kind === 'removed')) {
       log.warn(
@@ -686,6 +701,7 @@ async function runGenerate(root: string, dialect: DatabaseDialect): Promise<void
     }
   } else {
     runDrizzleKit(root, ['generate', '--config', configPath]);
+    await assertGenerated();
   }
   printSuccess('Migration generation complete.');
 }
@@ -703,10 +719,10 @@ async function runStatus(root: string, dialect: DatabaseDialect): Promise<void> 
 
   // The deploy's own checks, so a problem shows up here and in CI before anyone deploys.
   const { prepareAdditionalAuthSchemas } = await import('../codegen/prepare.ts');
-  const { assertRemoteMigrationsDeployable } = await import('./deploy-migrations.ts');
+  const { validateDeployMigrations } = await import('./deploy-migrations.ts');
   // A fresh checkout has no generated auth schema yet, and drizzle-kit compares it too.
   await prepareAdditionalAuthSchemas(root);
-  assertRemoteMigrationsDeployable(root, dialect, paths.migrationsDir, migrations);
+  validateDeployMigrations(root, dialect, migrations);
   if (dialect !== 'sqlite') {
     return;
   }
@@ -730,11 +746,16 @@ async function runStatus(root: string, dialect: DatabaseDialect): Promise<void> 
         'These migrations would change rows in other tables:',
         ...losses,
         '',
-        'Deploy refuses them if they are pending on a database that has earlier migrations. Void could not read which migrations the deployed database has, so it did not fail for them.',
+        'Deploy refuses them if they are pending on a database that has earlier migrations. Void could not read which ones the deployed database has. To find out, log in and run `void db status` in a folder linked to the deployed project.',
         'See https://void.cloud/reference/cli/database#void-db-migrate-related-rows',
       ].join('\n'),
     );
   }
+}
+
+/** Local status and the file checks work offline, so a failed remote read doesn't stop them. */
+function warnRemoteUnavailable(error: unknown): void {
+  log.warn(`Deployed migration status is unavailable: ${getErrorMessage(error)}`);
 }
 
 /** Print where each migration is applied. Returns the deployed ones, or null if unknown. */
@@ -761,9 +782,13 @@ async function printAppliedMigrations(
       localError = error;
     }
   } else {
-    const { getAppliedMigrations } = await import('../migrations/runner.ts');
-    const { databasePath: dbPath } = getLocalD1Target(root);
-    localApplied = (await getAppliedMigrations(dbPath)).map((m) => m.name);
+    try {
+      const { getAppliedMigrations } = await import('../migrations/runner.ts');
+      const { databasePath: dbPath } = getLocalD1Target(root);
+      localApplied = (await getAppliedMigrations(dbPath)).map((m) => m.name);
+    } catch (error) {
+      localError = error;
+    }
   }
   const localSet = localApplied ? new Set(localApplied) : null;
 
@@ -792,8 +817,8 @@ async function printAppliedMigrations(
           applied_at: '',
         }));
       }
-    } catch {
-      // Graceful degradation — local migration status remains useful offline.
+    } catch (error) {
+      warnRemoteUnavailable(error);
     }
   } else {
     // Local status works offline; only a linked project reads the saved login, and a locked
@@ -816,10 +841,10 @@ async function printAppliedMigrations(
         const result = await client.getMigrationStatus(config.projectId, dialect);
         remoteApplied = result.applied;
       } catch (error) {
-        // Graceful degradation: local status stays useful. A busy platform
-        // says so, so a missing remote column is not a surprise.
         if (isPlatformBusyError(error)) {
           log.warn(error.message);
+        } else {
+          warnRemoteUnavailable(error);
         }
       }
     }

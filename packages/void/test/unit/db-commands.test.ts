@@ -1308,6 +1308,27 @@ describe('void db status', () => {
     expect(mockLog.info).not.toHaveBeenCalledWith(expect.stringContaining('pending'));
   });
 
+  it('SQLite: shows the rest when the local database cannot be read', async () => {
+    const root = await createRenameProjectRoot({ files: { '0000_init.sql': 'SELECT 1;' } });
+    mockGetAppliedMigrations.mockRejectedValueOnce(new Error('file is not a database'));
+
+    await runDbCommand(root, { action: 'status' });
+
+    expect(mockLog.warn).toHaveBeenCalledWith(expect.stringContaining('file is not a database'));
+    expect(mockLog.info).toHaveBeenCalledWith(expect.stringContaining('unknown'));
+  });
+
+  it('says when the deployed migrations cannot be read', async () => {
+    const root = await createRenameProjectRoot({ files: { '0000_init.sql': 'SELECT 1;' } });
+    mockGetToken.mockReturnValueOnce('token');
+    mockReadProjectConfig.mockReturnValueOnce({ projectId: 'prj_1', slug: 'app' });
+    mockGetMigrationStatus.mockRejectedValueOnce(new Error('HTTP 401'));
+
+    await runDbCommand(root, { action: 'status' });
+
+    expect(mockLog.warn).toHaveBeenCalledWith('Deployed migration status is unavailable: HTTP 401');
+  });
+
   describe('a migration that deletes rows of another table', () => {
     const LOSSY = '0001_rebuild_users.sql';
     const createLossyProject = () =>

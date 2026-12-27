@@ -92,3 +92,18 @@ export function writeJournal(migrationsDir: string, journal: DrizzleJournal): vo
 export function stripSqlExt(name: string): string {
   return name.endsWith('.sql') ? name.slice(0, -4) : name;
 }
+
+/** The files and journal entries to delete before Drizzle can generate `names` again. */
+export function listRegeneratedFiles(
+  directory: string,
+  names: ReadonlyArray<string>,
+): Array<string> {
+  return names.flatMap((name) => {
+    const tag = stripSqlExt(name);
+    return [
+      `${directory}/${tag}.sql`,
+      `${directory}/meta/${tag.split('_')[0]}_snapshot.json`,
+      `the "${tag}" entry in ${directory}/meta/_journal.json`,
+    ];
+  });
+}

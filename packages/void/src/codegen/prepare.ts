@@ -1,6 +1,6 @@
 import { existsSync, rmSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { join } from 'pathslash';
+import { join, relative } from 'pathslash';
 import { analyzeApplicationBindings } from '../application-analysis.ts';
 import { analyzeApplication } from '../application-routing.ts';
 import { loadVoidAuthConfig, projectAuthConfigImporter } from '../auth/config.ts';
@@ -63,7 +63,14 @@ async function generateProjectAuthSchema(
     dialect: getDatabaseDialect(config),
     authDateType: getDatabaseAuthDateType(config),
     providers: config.auth?.providers ?? null,
-    userConfig: await loadVoidAuthConfig(authConfigPath, projectAuthConfigImporter(root)),
+    userConfig: await loadVoidAuthConfig(authConfigPath, projectAuthConfigImporter(root)).catch(
+      (cause: unknown) => {
+        throw new Error(
+          `${relative(root, authConfigPath ?? root)} failed to load: ${cause instanceof Error ? cause.message : String(cause)}\nVoid runs it to find the auth tables. If it needs a variable, set that where you run this command, also in CI.`,
+          { cause },
+        );
+      },
+    ),
   };
   const env = { ...loadLocalEnv(root), ...process.env };
   return generateVoidAuthDrizzleSchema(authRuntime, env);

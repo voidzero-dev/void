@@ -8,6 +8,7 @@ import type { DatabaseDialect } from '../config.ts';
 import { assertPendingMigrationsKeepRows } from '../migrations/row-loss.ts';
 import { openMigrationValidationDatabase } from '../migrations/sqlite-validation.ts';
 import { assertJournalCoherence, validateMigrations } from '../migrations/validate.ts';
+import type { MigrationFile } from '../migrations/validate.ts';
 import { readProjectPaths } from '../project-paths.ts';
 import { isCleanCloudflareExit } from './cloudflare-child-report.ts';
 import { hasDeploySchemaDrift, getDeploySchemaDriftMessage } from './deploy-drift.ts';
@@ -385,22 +386,23 @@ export function formatCloudflareDriftMessage(
 }
 
 /**
- * Run the managed deploy's migration checks (schema drift, journal coherence, destructive
- * statements without a pragma). Throws instead of exiting, so the caller handles the failure.
+ * The checks every deploy and `void db status` make on the migration files. Throws with the fix.
+ * Returns the migrations with their destructive flags, or undefined when there are none.
+ *
+ * The journal comes first: drizzle-kit reads only the journal and its snapshots, so with a file
+ * they don't have, generating again would write the same change twice.
  */
-export function assertRemoteMigrationsDeployable(
+export function validateDeployMigrations(
   root: string,
   dialect: DatabaseDialect,
-  migrationsDir: string,
   migrations: Array<{ name: string; sql: string }>,
-): void {
+): Array<MigrationFile> | undefined {
+  const { migrationsDir, sourceRelative } = readProjectPaths(root);
+  assertJournalCoherence(migrationsDir, migrations, sourceRelative);
   if (hasDeploySchemaDrift(root, dialect)) {
     throw new Error(getDeploySchemaDriftMessage(root));
   }
-  assertJournalCoherence(migrationsDir, migrations, readProjectPaths(root).sourceRelative);
-  if (migrations.length > 0) {
-    validateMigrations(migrations, dialect);
-  }
+  return migrations.length > 0 ? validateMigrations(migrations, dialect) : undefined;
 }
 
 /**

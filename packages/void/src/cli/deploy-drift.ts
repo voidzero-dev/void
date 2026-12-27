@@ -7,6 +7,7 @@ import {
   readFileSync,
   readdirSync,
   rmSync,
+  statSync,
 } from 'node:fs';
 import { join, relative } from 'pathslash';
 import type { DatabaseDialect } from '../config.ts';
@@ -21,17 +22,17 @@ import {
 import type { SqliteTriggerDefinition } from '../drizzle/sqlite-triggers.ts';
 import { collectMigrations } from '../migrations/collect.ts';
 import { openMigrationValidationDatabase } from '../migrations/sqlite-validation.ts';
-import { listDrizzleArtifacts } from '../migrations/validate.ts';
+import { describeMergedMigrations, listDrizzleArtifacts } from '../migrations/validate.ts';
 import { readProjectPaths } from '../project-paths.ts';
 import { buildEnv } from '../shared/untrusted-env.ts';
 import { getErrorMessage } from './output.ts';
 import { drizzleKitBin } from './yarn-pnp.ts';
 
-export function assertDeploySchemaDriftFree(root: string, dialect: DatabaseDialect): void {
-  if (hasDeploySchemaDrift(root, dialect)) {
-    throw new Error(getDeploySchemaDriftMessage(root));
-  }
-}
+/** How drizzle-kit fails when it has a question and nobody can answer. */
+const DRIZZLE_NEEDS_TTY = 'Interactive prompts require a TTY';
+
+/** A check takes seconds, so an older folder is left from one that was killed. */
+const STALE_CHECK_MS = 60 * 60 * 1000;
 
 export function hasDeploySchemaDrift(root: string, dialect: DatabaseDialect): boolean {
   const authSchemaPath = join(root, '.void', 'better-auth-schema.ts');
@@ -67,7 +68,15 @@ export function hasDeploySchemaDrift(root: string, dialect: DatabaseDialect): bo
     // The app's migrations match the copy's when the snapshots are equal.
     return !snapshotsEqual || (dialect === 'sqlite' && hasSqliteTriggerDrift(root));
   } catch (error) {
-    throw new Error(formatDeploySchemaDriftCheckError(error), { cause: error });
+    // drizzle-kit asks whether a column or table was renamed only when the schema changed.
+    if (getErrorMessage(error).includes(DRIZZLE_NEEDS_TTY)) {
+      return true;
+    }
+    throw new Error(
+      describeMergedMigrations(paths.migrationsDir, paths.sourceRelative) ??
+        formatDeploySchemaDriftCheckError(error),
+      { cause: error },
+    );
   } finally {
     if (driftRoot !== undefined) {
       rmSync(driftRoot, { recursive: true, force: true });
@@ -159,8 +168,16 @@ function formatDeploySchemaDriftCheckError(error: unknown): string {
 
 /** Each check gets its own folder: `void db status` can run while a deploy does. */
 function mkDeployDriftCheckRoot(root: string): string {
-  mkdirSync(join(root, '.void'), { recursive: true });
-  return mkdtempSync(join(root, '.void', 'drift-check-'));
+  const outDir = join(root, '.void');
+  mkdirSync(outDir, { recursive: true });
+  for (const name of readdirSync(outDir)) {
+    const folder = join(outDir, name);
+    const stats = name.startsWith('drift-check-') && statSync(folder, { throwIfNoEntry: false });
+    if (stats && Date.now() - stats.mtimeMs > STALE_CHECK_MS) {
+      rmSync(folder, { recursive: true, force: true });
+    }
+  }
+  return mkdtempSync(join(outDir, 'drift-check-'));
 }
 
 function snapshotDir(root: string) {

@@ -33,7 +33,6 @@ import { managedWorkflowDefinitions } from '../workflows/config.ts';
 import { resolveDistDir, resolveWorkerDirName } from './build-output-dir.ts';
 import type { PlatformClient } from './client.ts';
 import { buildOrExit, runDeployBuild } from './deploy-build.ts';
-import { assertDeploySchemaDriftFree } from './deploy-drift.ts';
 import {
   resolveFullDeployBuildCommand,
   log,
@@ -44,7 +43,6 @@ import {
   resolveDeployWorkerMain,
   generateDeployWrapperIfNeeded,
   assertWorkerMainUploaded,
-  validateDeployMigrations,
   assertEnvSchemaValid,
   ensureManagedHyperdrive,
   toManifestSchedulesAndQueues,
@@ -55,6 +53,7 @@ import {
   warnUnpublishedRouting,
 } from './deploy-managed-events.ts';
 import { runStaticDeploy, assembleVoidManifest } from './deploy-managed-static.ts';
+import { validateDeployMigrations } from './deploy-migrations.ts';
 import { DeployProgress, withDeployEstimate } from './deploy-progress.ts';
 import { printDeploySecurityNotice } from './deploy-security-notice.ts';
 import { printDeploySuccess, printDeploySummary } from './deploy-summary.ts';
@@ -256,15 +255,8 @@ export async function runFullDeploy(
     voidConfig.routing,
   );
 
-  assertDeploySchemaDriftFree(root, dialect);
-
   // Validate migrations before the Hyperdrive check so migrations can gate provisioning.
-  const validatedMigrations = validateDeployMigrations(
-    paths.migrationsDir,
-    analysis.migrations,
-    dialect,
-    paths.sourceRelative,
-  );
+  const validatedMigrations = validateDeployMigrations(root, dialect, analysis.migrations);
 
   const rawJobs = analysis.jobs;
   const rawQueues = analysis.queues;
