@@ -152,7 +152,7 @@ function lazyWithRetry(factory) {
     expect(code).toContain(`return __voidRecordLazy(lazy, () => retry(factory), );`);
   });
 
-  it('leaves a scope alone that declares its own binding with the name', async () => {
+  it('leaves a module alone that declares its own binding with the name', async () => {
     const code = await transform(
       plugin,
       `import { lazy } from 'react';
@@ -161,17 +161,9 @@ function wrap() {
   const lazy = (load) => load;
   return lazy(() => import('./Other.tsx'));
 }
-const image = ({ lazy }) => lazy(() => import('./Image.tsx'));
-{
-  const lazy = (load) => load;
-  lazy(() => import('./Block.tsx'));
-}
 `,
     );
-    expect(code).toContain(`const Chart = __voidRecordLazy(lazy, () => import('./Chart.tsx'));`);
-    expect(code).toContain(`return lazy(() => import('./Other.tsx'));`);
-    expect(code).toContain(`=> lazy(() => import('./Image.tsx'));`);
-    expect(code).toContain(`  lazy(() => import('./Block.tsx'));`);
+    expect(code).toBeUndefined();
   });
 
   it('wraps lazy() in a linked workspace package outside the app root', async () => {

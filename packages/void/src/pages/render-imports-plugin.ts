@@ -193,7 +193,7 @@ function isLazyCallee(callee: AstNode | undefined, bindings: ReturnType<typeof l
   );
 }
 
-/** Every name `node` declares, in any scope inside it. */
+/** Every name the module declares other than by import, in any scope. */
 function declaredNames(node: unknown, names: Set<string>): void {
   if (Array.isArray(node)) {
     for (const child of node) {
@@ -250,16 +250,7 @@ function bindingNames(node: unknown, names: Set<string>): void {
   }
 }
 
-const SCOPE_RE = /Function|^(?:BlockStatement|CatchClause|StaticBlock|SwitchStatement|For)/;
-
-/** Whether a scope declares its own binding with an imported name, which its calls may mean. */
-function shadows(scope: AstNode, { calls, namespaces }: ReturnType<typeof lazyBindings>): boolean {
-  const declared = new Set<string>();
-  declaredNames(scope, declared);
-  return [...calls, ...namespaces].some((name) => declared.has(name));
-}
-
-/** Every call of the imported `lazy` in the program. */
+/** Every `lazy(…)` call node in the program. */
 function lazyCalls(
   node: unknown,
   bindings: ReturnType<typeof lazyBindings>,
@@ -275,9 +266,6 @@ function lazyCalls(
     return;
   }
   const ast = node as AstNode;
-  if (SCOPE_RE.test(ast.type) && shadows(ast, bindings)) {
-    return;
-  }
   if (ast.type === 'CallExpression' && isLazyCallee(ast.callee as AstNode | undefined, bindings)) {
     found.push(ast);
   }
@@ -331,6 +319,12 @@ export function createLazyRenderPlugin(options: LazyRenderPluginOptions): Plugin
           return;
         }
         const program = asAstProgram(parsed.program);
+        // A module that declares its own binding with an imported name may call that instead.
+        const declared = new Set<string>();
+        declaredNames(program.body, declared);
+        if ([...bindings.calls, ...bindings.namespaces].some((name) => declared.has(name))) {
+          return;
+        }
         const calls: Array<AstNode> = [];
         lazyCalls(program.body, bindings, calls);
         const output = new MagicString(code);
