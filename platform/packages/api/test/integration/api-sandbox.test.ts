@@ -21,7 +21,6 @@ import {
 } from '../../src/provisioning/sandbox-controller.ts';
 import { SandboxControl } from '../../src/sandbox-control.ts';
 import { deployments, projects, resources, sandboxDrainCheckpoints } from '../../src/schema.ts';
-import type { DeployManifest } from '../../src/types.ts';
 import {
   setupEnv,
   teardownEnv,
@@ -1447,12 +1446,9 @@ describe('project Sandbox controller', () => {
       list: JSON.stringify({ node: images.node, python: images.python }),
     });
     expect(prepared).toContain(named('python'));
-    // Releases up to 1.21 know only `sandbox.image`, and refuse an admission protocol below 3.
+    // Releases up to 1.21 support only the default image, and reject values below 3.
     const [stored] = await env.db.select().from(deployments).where(eq(deployments.id, several!));
     expect(stored.admission_protocol).toBeLessThan(3);
-    const { sandbox } = JSON.parse(stored.manifest!) as DeployManifest;
-    expect(sandbox).not.toHaveProperty('image');
-    expect(sandbox!.images).toEqual({ ...images, default: SANDBOX_IMAGE_V1 });
     expect(await reserve(project, user.id, plain!)).toEqual({ ok: true });
     expect(prepared).not.toContain('cloudflare/debian-trixie');
 

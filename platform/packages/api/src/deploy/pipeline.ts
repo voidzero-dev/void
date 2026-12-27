@@ -37,7 +37,7 @@ import { getPlatformSetting } from '../platform-settings.ts';
 import { ensureProjectIngress, projectIngressCleanupJob } from '../project-ingress.ts';
 import { restoreQueueConsumer, snapshotQueueConsumer } from '../provisioning/cloudflare-api.ts';
 import type { QueueConsumerInfo } from '../provisioning/cloudflare-api.ts';
-import { storedSandbox } from '../provisioning/sandbox-controller.ts';
+import { SEVERAL_IMAGES_ADMISSION_PROTOCOL } from '../provisioning/sandbox-controller.ts';
 import {
   computeDispatchLimits,
   isDomainRouteKey,
@@ -567,10 +567,10 @@ export async function runDeploymentPipeline(input: {
 
       const previousManifest = readPreviousDeployManifest(currentLiveDeployment?.manifest);
       manifest = hostRoomAndLiveClasses(incomingManifest);
-      const stored = manifest.sandbox && storedSandbox(manifest.sandbox);
-      if (stored) {
-        manifest = { ...manifest, sandbox: { ...stored.sandbox, runtime: { protocol: 2 } } };
+      if (manifest.sandbox) {
+        manifest = { ...manifest, sandbox: { ...manifest.sandbox, runtime: { protocol: 2 } } };
       }
+      const admissionProtocol = manifest.sandbox?.images && SEVERAL_IMAGES_ADMISSION_PROTOCOL;
       if (hasWorkerFiles && manifest.type === undefined) {
         // Rollback identifies retained Workers from their manifest, including
         // older clients that omit type and workerMain but configure asset fallbacks.
@@ -667,7 +667,7 @@ export async function runDeploymentPipeline(input: {
             repositoryUrl,
             commitUrl,
             gitRef,
-            admissionProtocol: stored?.admissionProtocol,
+            admissionProtocol,
           },
         );
       });
