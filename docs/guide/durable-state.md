@@ -86,36 +86,48 @@ export default Room;
 
 ### Query PostgreSQL or MySQL in a storage transaction {#query-in-a-storage-transaction}
 
-This method updates the object's storage and inserts a row in PostgreSQL. If the insert fails, `context.storage.transaction()` rolls back the storage write:
+This method sells one of 100 tickets. It counts the sale in the object's storage and inserts a row in PostgreSQL. If the insert fails, `context.storage.transaction()` rolls back the count:
 
 ```ts
-// durable-objects/stock.ts
+// durable-objects/tickets.ts
 import { orders } from '@schema';
 import { db } from 'void/db';
 import { defineDurableState } from 'void/durable';
 
-export const Stock = defineDurableState({
+export const Tickets = defineDurableState({
   initialState: {},
   methods: {
     async order(context, customerId: string) {
       await context.storage.transaction(async (txn) => {
-        const left = (await txn.get<number>('left')) ?? 0;
-        await txn.put('left', left - 1);
+        const sold = (await txn.get<number>('sold')) ?? 0;
+        if (sold === 100) {
+          throw new Error('Sold out');
+        }
+        await txn.put('sold', sold + 1);
         await db.insert(orders).values({ customerId });
       });
     },
   },
 });
 
-export default Stock;
+export default Tickets;
 ```
 
 Queries in a call use one connection. A query inside `storage.transaction()` uses a separate connection, which closes when the callback returns or throws. This also applies to `ctx.storage` in [rooms](./websockets.md#room-storage).
 
-While the callback runs, Cloudflare doesn't deliver data on connections opened before it. With PostgreSQL and MySQL, a query inside the callback hangs if it uses:
+While the callback runs, Cloudflare doesn't deliver data on connections opened before it. With PostgreSQL and MySQL, the callback hangs if it awaits:
 
-- A `createDb()` client that ran a query before the callback. Create the client inside the callback.
-- The `tx` of a `db.transaction()` that started before the callback. Start the database transaction inside the callback.
+- A query on a `createDb()` client that ran a query before the callback. Create the client inside the callback. Its connection stays open after the callback and closes when it has been idle for 10 seconds on PostgreSQL or 60 seconds on MySQL.
+- A query on the `tx` of a `db.transaction()` that started before the callback. Start the database transaction inside the callback.
+- A query that started before the callback. Await it before the callback.
+
+After 30 seconds, Cloudflare resets the object and the call fails with this error, although your code doesn't call `blockConcurrencyWhile()`:
+
+```txt
+A call to blockConcurrencyWhile() in a Durable Object waited for too long. The call was canceled and the Durable Object was reset.
+```
+
+A callback that takes longer than 30 seconds for another reason fails with the same error.
 
 If the callback throws after `db.insert()` succeeded, the storage writes are rolled back and the row is not. Do the insert last.
 
