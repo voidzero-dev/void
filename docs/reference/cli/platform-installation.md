@@ -78,7 +78,13 @@ Existing workers.dev URLs remain available, and the platform API origin, OAuth c
 void platform domain add <domain> --project <name> [--plan] [--yes] [--json] [--connection <slug-or-url>] [--timeout <seconds>]
 ```
 
-Give a whole domain of the platform's Cloudflare account to one project, with every name one level below it. The running platform does the work, so this needs an [operator login](./platform.md#operator-commands) and no Cloudflare token. It shows a plan first, and running it again finishes what stopped. When Cloudflare is still issuing the certificate, the command says so and ends. Run it again later to finish: the old addresses forward only once the domain has answered over HTTPS. See [A Domain for One Project](../../guide/platform/installation/domains.md#project-domain) for the permissions it needs and what happens to the old names.
+Assign a separate domain to a project. The project is then served on the domain. If its deployment has [`routing.subdomains`](../../guide/edge/subdomains.md), it is also served on the subdomains. The domain has to be active in the platform's Cloudflare account.
+
+The command needs an [operator login](./platform.md#operator-commands), but no Cloudflare token. It shows the changes and asks for confirmation. `--plan` only shows the changes.
+
+If a step fails, or if Cloudflare is still issuing the certificate, run the command again later to finish. The old subdomains keep working until the domain has passed the HTTPS check. After that, they are redirected to the new domain.
+
+See [Separate Domain for a Project](../../guide/platform/installation/domains.md#project-domain) for the required token permissions.
 
 ## `void platform domain remove` {#void-platform-domain-remove}
 
@@ -86,7 +92,9 @@ Give a whole domain of the platform's Cloudflare account to one project, with ev
 void platform domain remove <domain> [--plan] [--yes] [--json] [--connection <slug-or-url>] [--timeout <seconds>]
 ```
 
-Remove the domain from its project. The project stops answering on it first, then Void deletes the DNS records and routes it created. It also works after the project was deleted. The domain stays in the Cloudflare account.
+Remove the separate domain of a project. The project is no longer served on the domain. Void then deletes the DNS records and Workers routes that it created. The domain stays in the Cloudflare account.
+
+You can also run this command after the project was deleted.
 
 ## Lifecycle commands {#lifecycle-commands}
 

@@ -33,7 +33,9 @@ Direct Cloudflare projects apply the change immediately. Deleting the final cust
 void domain list [--project <name>]
 ```
 
-List all custom domains. Hosted projects show active/pending state from the platform, and [a domain of the project's own](../../guide/platform/installation/domains.md#project-domain), which only a platform administrator can change and which stays pending until it has answered over HTTPS; direct Cloudflare projects list the custom-domain routes currently configured in `void.config.ts`.
+List all custom domains. Hosted projects show active/pending state from the platform; direct Cloudflare projects list the custom-domain routes currently configured in `void.config.ts`.
+
+The list also contains [the separate domain of the project](../../guide/platform/installation/domains.md#project-domain), if it has one. Only a platform administrator can change it. It is pending until it has passed the HTTPS check.
 
 ## `void domain status` {#void-domain-status}
 

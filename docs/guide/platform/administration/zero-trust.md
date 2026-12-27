@@ -74,7 +74,7 @@ Installation administrators can do the same from the project page in the adminis
 
 Deploys and rollbacks wait until a project's protection change is finished. If one is refused, run `void project zero-trust status` to see why; the owner or a project administrator can run `void project zero-trust reconcile` before you try again. A protected project can have up to 100 custom domains.
 
-A project with [`routing.subdomains`](../../edge/subdomains.md) also answers names one level below its own, with the same protection. When you protect it, they ask for a sign-in before its own address does. When you make it public, they close for a moment and then open. In a protected project they use one of the 100 places, so it can have up to 99 custom domains.
+A project with [`routing.subdomains`](../../edge/subdomains.md) is also served on its subdomains, with the same protection. When you protect the project, the subdomains require a sign-in before the project hostname does. When you make it public, the subdomains are unavailable for a moment. In a protected project, the subdomains use one of the 100 places, so it can have up to 99 custom domains.
 
 ## Approve Public Projects
 

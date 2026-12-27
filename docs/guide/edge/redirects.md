@@ -57,7 +57,7 @@ Path-only sources apply to every domain on the project. Host-prefixed sources ap
 
 The source must use `https://` and a literal hostname without wildcards or a port. Add the domain to your project with `void domain add` before deploying the rule. A domain awaiting certificate verification starts redirecting once it becomes active.
 
-The project's own platform address works without that step. To move an app to another domain, first wait until the new domain is active, then deploy:
+The project's platform hostname, such as `my-app.example.app`, works without that step. To redirect it to a new domain, wait until the new domain is active, then deploy:
 
 ```ts [void.config.ts]
 import { defineConfig } from 'void/config';
@@ -71,7 +71,9 @@ export default defineConfig({
 });
 ```
 
-Everything on the old address follows, including API calls, webhooks and sign-in callbacks, so register new callback URLs first. A `307` keeps the method and body. Sessions don't move, so people sign in again. A protected project asks for a sign-in on both addresses.
+All requests to the old hostname are redirected, including API calls, webhooks and sign-in callbacks. Register the new callback URLs before you deploy. A `307` keeps the method and body of the request.
+
+Users have to sign in again, because the new domain doesn't have their session cookies. In a protected project, visitors also sign in through Access on both hostnames.
 
 ## HTTP to HTTPS
 
