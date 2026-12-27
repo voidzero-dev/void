@@ -72,7 +72,7 @@ export type ProjectDomainRefusalCode =
   | 'project_not_found'
   | 'zone_not_found';
 
-/** Why a project can't get or lose a domain of its own now. The message says what to do. */
+/** Why the separate domain of a project can't be added or removed now. The message says what to do. */
 export class ProjectDomainRefusal extends Error {
   constructor(
     readonly status: 400 | 404 | 409 | 503,
@@ -127,7 +127,7 @@ function refusePlatformDomain(env: ApiEnv['Bindings'], hostname: string): void {
     throw new ProjectDomainRefusal(
       409,
       'domain_in_use',
-      `This Void platform uses ${platform} itself, so ${hostname} can't belong to one project. Use another domain.`,
+      `${hostname} can't be assigned to a project because this Void platform uses ${platform}. Use another domain.`,
     );
   }
 }
@@ -152,7 +152,7 @@ function describeRunningDeployment(running: Deployment, { slug }: Project): stri
     return `A rollback of ${slug} to deployment ${targetDeploymentId} is running. Try again when it's done. If it's stuck, start the same rollback again 30 minutes after it began.`;
   }
   if (running.status === 'cutover' || running.status === 'compensating') {
-    return `Deployment ${running.id} of ${slug} is going live and can't be canceled now. Try again when it's done. If it's stuck, deploy ${slug} again 90 minutes after it began. That finishes it or restores the one before.`;
+    return `Deployment ${running.id} of ${slug} is going live and can't be canceled now. Try again when it's done. If it's stuck, deploy ${slug} again 90 minutes after it began. That completes it or restores the previous deployment.`;
   }
   return `Deployment ${running.id} of ${slug} is running. Try again when it's done. If it's stuck, stop it: void platform deployment cancel ${running.id}. If it still runs 10 minutes later, deploy ${slug} again.`;
 }
@@ -190,7 +190,7 @@ async function requireAvailableDomain(
     throw new ProjectDomainRefusal(
       409,
       'domain_in_use',
-      `${hostname} belongs to the project ${owner?.slug ?? existing.project_id}. Remove it first: ${existing.zone_id ? `void platform domain remove ${hostname}` : `void domain delete ${hostname} --project ${owner?.slug ?? existing.project_id}`}`,
+      `${hostname} is already used by the project ${owner?.slug ?? existing.project_id}. Remove it first: ${existing.zone_id ? `void platform domain remove ${hostname}` : `void domain delete ${hostname} --project ${owner?.slug ?? existing.project_id}`}`,
     );
   }
   refusePlatformDomain(env, hostname);
@@ -230,7 +230,7 @@ async function requireAvailableDomain(
       throw new ProjectDomainRefusal(
         409,
         'domain_limit_reached',
-        `A protected project with a domain of its own can have at most ${limit} domains, and ${project.slug} has ${rows.length} already. Remove one first.`,
+        `A protected project with a separate domain can have at most ${limit} domains, and ${project.slug} has ${rows.length} already. Remove one first.`,
       );
     }
   }
@@ -319,7 +319,7 @@ async function requireZone(env: ApiEnv['Bindings'], hostname: string): Promise<P
     throw new ProjectDomainRefusal(
       409,
       'zone_not_found',
-      `No active domain ${hostname} in this platform's Cloudflare account, or the platform's runtime token can't read it. Add the domain to the account, then give the token Zone Read, DNS Edit and Workers Routes Write on it.`,
+      `${hostname} is not an active domain in the platform's Cloudflare account, or the platform's runtime token has no access to it. Add the domain to the account. Then give the token these permissions for the domain: Zone Read, DNS Edit, Workers Routes Write.`,
       { permissions: ['Zone Read', 'DNS Edit', 'Workers Routes Write'] },
     );
   }
@@ -338,7 +338,7 @@ async function check<T>(hostname: string, ask: () => Promise<T>): Promise<T> {
     throw new ProjectDomainRefusal(
       503,
       'check_failed',
-      `Cloudflare didn't answer, so Void couldn't check ${hostname}. Nothing changed. Try again.`,
+      `${hostname} couldn't be checked because a Cloudflare API request failed. Nothing changed. Try again.`,
     );
   }
 }
@@ -371,7 +371,7 @@ export async function addProjectDomain(
     throw new ProjectDomainRefusal(
       400,
       'invalid_domain',
-      'Enter a whole domain, such as example-previews.dev.',
+      'Enter a domain, such as example-previews.dev.',
     );
   }
   const found =
@@ -393,7 +393,7 @@ export async function addProjectDomain(
     throw new ProjectDomainRefusal(
       409,
       'domain_has_records',
-      `${hostname} is in use. This project would answer in place of what is there. Remove it, or use another domain.`,
+      `${hostname} is already in use. Remove the conflicting DNS records, Workers routes and Worker domains, or use another domain.`,
       { conflicts },
     );
   }
@@ -407,7 +407,7 @@ export async function addProjectDomain(
       throw new ProjectDomainRefusal(
         409,
         'private_preview',
-        "A private preview can't have a domain of its own. Publish the app to a project of its own.",
+        "A private preview can't have a separate domain. Publish the app to a regular project first.",
       );
     }
     await requireStableZeroTrust(tx, project.id);
@@ -491,7 +491,7 @@ export async function continueProjectDomain(
     throw new ProjectDomainRefusal(
       404,
       'domain_not_found',
-      `No project has ${hostname} as a domain of its own.`,
+      `${hostname} isn't assigned to a project.`,
     );
   }
   const { step } = domain.zone_setup;
@@ -547,7 +547,7 @@ async function requireOwnAnswer(
     throw new ProjectDomainRefusal(
       409,
       'answered_elsewhere',
-      `${hostname} answers, but not from this Void platform yet. After a change of DNS that can take a few minutes. Try again then.`,
+      `${hostname} responds over HTTPS, but the response isn't from this Void platform. DNS changes can take a few minutes. Try again later.`,
     );
   }
 }
@@ -698,7 +698,7 @@ export async function removeProjectDomain(
     if (!closed) {
       throw permissionRefusal(error);
     }
-    unfinished.push(`DNS and routes: ${error instanceof Error ? error.message : String(error)}`);
+    unfinished.push(`DNS records and Workers routes: ${error instanceof Error ? error.message : String(error)}`);
   }
   return {
     hostname,

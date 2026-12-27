@@ -7269,7 +7269,7 @@ describe('runCloudflareDeploy — full Void app queues', () => {
       'deploy: routing.subdomains needs a Void platform with a domain.',
     );
     expect(messages.join('\n')).toContain(
-      'create proxied DNS records for "my-previews.dev" and "*.my-previews.dev"',
+      'Create proxied DNS records for "my-previews.dev" and "*.my-previews.dev"',
     );
   });
 

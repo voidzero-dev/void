@@ -138,7 +138,7 @@ async function reachedProtectedDomainLimit(
         limit,
         uses: [
           ...(protectedSubdomains ? ['routing.subdomains'] : []),
-          ...(ownDomain ? ['a domain of their own'] : []),
+          ...(ownDomain ? ['a separate domain'] : []),
         ],
       }
     : null;

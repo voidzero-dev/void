@@ -28,7 +28,7 @@ export function projectDomainOperatorError(error: unknown): OperatorError {
   console.error('[project-domain] change failed', error);
   return new OperatorError(
     502,
-    'Cloudflare did not finish this step. Void saved where it stopped, so run it again.',
+    'This step failed because of a Cloudflare error. The completed steps are saved. Try again to continue.',
     'project_domain_step_failed',
   );
 }

@@ -44,7 +44,7 @@ export class ProjectDomainPermissionError extends Error {
     readonly permissions: ReadonlyArray<ProjectDomainPermission>,
   ) {
     super(
-      `The platform's runtime token can't manage ${hostname}. Give it ${permissions.join(' and ')} on that domain, then try again.`,
+      `The platform's runtime token is missing permissions for ${hostname}: ${permissions.join(', ')}. Add them to the token, then try again.`,
     );
     this.name = 'ProjectDomainPermissionError';
   }
@@ -207,8 +207,9 @@ async function permitted<T>(
 }
 
 /**
- * Send the domain and its names to dispatch. A create whose answer was lost is found again by the
- * next run, because each one first reads what is there.
+ * Create the DNS records and Workers routes that send the domain and its subdomains to the dispatch
+ * Worker. If the response of a create is lost, the next run finds the created record or route,
+ * because each run first reads what exists.
  */
 export async function createProjectDomainTraffic(
   env: TrafficEnv,
@@ -218,7 +219,7 @@ export async function createProjectDomainTraffic(
   const { creates, conflicts } = await inspectProjectDomainTraffic(env, zone);
   if (conflicts.length > 0) {
     throw new Error(
-      `${zone.name} is in use: ${conflicts.map(({ type, name, target }) => `${type} ${name} ${target}`).join(', ')}.`,
+      `${zone.name} is already in use: ${conflicts.map(({ type, name, target }) => `${type} ${name} ${target}`).join(', ')}.`,
     );
   }
   try {

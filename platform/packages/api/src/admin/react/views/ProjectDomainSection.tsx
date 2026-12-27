@@ -31,7 +31,7 @@ import { SectionStack } from './SectionStack.tsx';
 import { StatusBadge } from './StatusBadge.tsx';
 
 const TOKENS = 'https://dash.cloudflare.com/profile/api-tokens';
-/** How often an open page asks the domain again until it answers. */
+/** How often an open page repeats the HTTPS check until it passes. */
 const HTTPS_RETRY_MS = 15_000;
 
 type DomainRefusal = Readonly<{
@@ -74,16 +74,16 @@ async function change<T>(projectId: string, action: string, body: object = {}): 
 function refusalOf(error: unknown): DomainRefusal {
   return error instanceof DomainRequestError
     ? error.refusal
-    : { code: 'request_failed', message: 'The platform did not answer. Try again.' };
+    : { code: 'request_failed', message: 'The platform did not respond. Try again.' };
 }
 
-/** What the domain said over HTTPS: the platform's own answer, or one that this page can't read. */
+/** The result of the HTTPS check: the platform's response, or `reached` if it can't be read. */
 type HttpsAnswer = Readonly<{ answer: ProjectDomainAnswer } | { reached: true }>;
 
 /**
- * Ask the domain and one of its names over HTTPS, and return null when either doesn't answer. Only a
- * browser can tell whether it accepts the certificate. The platform decides whether the answer is
- * its own.
+ * Request the domain and a random subdomain over HTTPS. Returns null if one of the requests fails,
+ * for example because there is no certificate yet. The platform then checks that the response came
+ * from itself.
  */
 async function askOverHttps(hostname: string): Promise<HttpsAnswer | null> {
   const name = `x${Math.random().toString(36).slice(2, 10)}.${hostname}`;
@@ -105,7 +105,7 @@ async function askOverHttps(hostname: string): Promise<HttpsAnswer | null> {
       ? { answer: subdomain }
       : { reached: true };
   } catch {
-    // A sign-in or another server doesn't let this page read its answer. Did anything answer?
+    // CORS blocks the response of a sign-in page or another server. Check if there is a response.
     return ask('no-cors').then(
       () => ({ reached: true }) as const,
       () => null,
@@ -113,7 +113,7 @@ async function askOverHttps(hostname: string): Promise<HttpsAnswer | null> {
   }
 }
 
-/** `started`: the project has the domain already, so an earlier step did change something. */
+/** `started`: the domain is already assigned, so earlier steps have changed something. */
 function Refusal({ refusal, started }: { refusal: DomainRefusal; started: boolean }) {
   const { permissions, conflicts } = refusal.details ?? {};
   return (
@@ -122,12 +122,14 @@ function Refusal({ refusal, started }: { refusal: DomainRefusal; started: boolea
       role="alert"
       title={
         conflicts
-          ? 'The domain has something on it'
-          : permissions
-            ? 'The platform is missing a permission'
-            : started
-              ? "This step didn't finish"
-              : 'Nothing changed'
+          ? 'The domain is already in use'
+          : refusal.code === 'zone_not_found'
+            ? 'Domain not found'
+            : permissions
+              ? 'Missing permissions'
+              : started
+                ? 'This step failed'
+                : 'The domain can’t be assigned'
       }
       description={
         <SectionStack as="div" gap={3} className="void-admin-domain-refusal">
@@ -148,7 +150,7 @@ function Refusal({ refusal, started }: { refusal: DomainRefusal; started: boolea
                 <a href={TOKENS} target="_blank" rel="noopener noreferrer">
                   Edit the runtime token in Cloudflare
                 </a>
-                . Its value stays the same.
+                . The token&apos;s value doesn&apos;t change.
               </p>
             </>
           )}
@@ -178,8 +180,8 @@ function Fact({ icon, label, children }: { icon: ReactNode; label: string; child
   );
 }
 
-/** The old addresses, and where each of them leads. */
-function OldAddresses({
+/** The old subdomains and the subdomains they redirect to. */
+function SubdomainRedirect({
   label,
   forwards,
   hostname,
@@ -191,17 +193,17 @@ function OldAddresses({
   return (
     <Fact icon={<CornerDownRight size={15} aria-hidden="true" />} label={label}>
       <span>
-        <code>{forwards}</code> → the same name on <code>{hostname}</code>
+        <code>{forwards}</code> → <code>*.{hostname}</code>
       </span>
     </Fact>
   );
 }
 
-function SubdomainsNeedSetting() {
+function EnableSubdomains() {
   return (
     <>
-      Subdomains need <code>routing.subdomains</code> in the app&apos;s config. They open with the
-      next deploy that has it.
+      To enable them, set <code>routing.subdomains</code> in <code>void.config.ts</code> and deploy
+      the project.
     </>
   );
 }
@@ -218,39 +220,43 @@ function DomainPlan({
   return (
     <SectionStack as="div" className="void-admin-domain-panel">
       <h3>
-        Give <code>{plan.hostname}</code> to <code>{plan.project.slug}</code>
+        Assign <code>{plan.hostname}</code> to <code>{plan.project.slug}</code>
       </h3>
       <dl className="void-admin-domain-facts">
-        <Fact icon={<Globe size={15} aria-hidden="true" />} label="Answers">
+        <Fact icon={<Globe size={15} aria-hidden="true" />} label="Hostnames">
           <code>{plan.hostname}</code>
           <code>*.{plan.hostname}</code>
         </Fact>
         {plan.forwards && plan.names && (
-          <OldAddresses label="Forwards" forwards={plan.forwards} hostname={plan.hostname} />
+          <SubdomainRedirect label="Redirects" forwards={plan.forwards} hostname={plan.hostname} />
         )}
         <Fact icon={<ShieldCheck size={15} aria-hidden="true" />} label="Access">
-          {plan.project.protected ? 'sign-in, like the project' : 'public, like the project'}
+          {plan.project.protected
+            ? 'Sign-in required (same as the project)'
+            : 'Public (same as the project)'}
         </Fact>
         <Fact icon={<Waypoints size={15} aria-hidden="true" />} label="Creates in Cloudflare">
           {plan.creates.length === 0
-            ? 'Nothing, everything is there'
+            ? 'Nothing. All DNS records and Workers routes exist.'
             : plan.creates.map(({ kind, name }) => (
                 <span key={`${kind} ${name}`} className="void-admin-domain-create">
-                  {kind === 'route' ? 'Route' : 'DNS'} <code>{name}</code>
+                  {kind === 'route' ? 'Workers route' : 'DNS record'} <code>{name}</code>
                 </span>
               ))}
         </Fact>
       </dl>
       <p>
         {plan.names ? (
-          <>Old addresses start forwarding when the new domain&apos;s certificate is ready.</>
+          <>The old subdomains are redirected once the new domain works over HTTPS.</>
         ) : (
-          <SubdomainsNeedSetting />
+          <>
+            Subdomains are disabled. <EnableSubdomains />
+          </>
         )}
       </p>
       <div className="void-admin-team-actions">
         <Button variant="primary" onClick={onConfirm}>
-          Give to this project
+          Assign domain
         </Button>
         <Button variant="quiet" onClick={onCancel}>
           Cancel
@@ -288,8 +294,8 @@ function Step({ state, children }: { state: StepState; children: ReactNode }) {
 }
 
 /**
- * Why the last step waits, as this page last saw it: not checked yet, no certificate, or what the
- * platform said about the answer.
+ * The state of the HTTPS check on this page: not run yet, no certificate, or the error that the
+ * platform returned for the response.
  */
 type HttpsWait = Readonly<
   { kind: 'unchecked' } | { kind: 'certificate' } | { kind: 'refused'; why: string }
@@ -303,20 +309,23 @@ function RemovalResult({ removal }: { removal: ProjectDomainRemoval }) {
       description={
         <SectionStack as="div" gap={3}>
           {removal.unfinished.length > 0 ? (
-            <p>It is closed. Void tries the rest again by itself: {removal.unfinished.join(' ')}</p>
+            <p>
+              The project is no longer served on this domain. Void tries the remaining steps again
+              automatically: {removal.unfinished.join(' ')}
+            </p>
           ) : (
-            <p>The domain stays in your Cloudflare account.</p>
+            <p>The domain is still in your Cloudflare account.</p>
           )}
           {removal.forwards &&
             (removal.oldNamesStay ? (
               <p>
-                <code>{removal.forwards}</code> answers as before.
+                <code>{removal.forwards}</code> keeps working.
               </p>
             ) : (
               <p>
-                <code>{removal.forwards}</code> answers 404 until a deploy with{' '}
-                <code>routing.subdomains</code>. Delete its certificate if you won&apos;t use those
-                addresses again. Otherwise a later owner of this project&apos;s name could open
+                <code>{removal.forwards}</code> returns 404 until the next deploy or rollback with{' '}
+                <code>routing.subdomains</code>. If you no longer need these subdomains, delete
+                their certificate in Cloudflare. Otherwise the next project with this name can use
                 them.
               </p>
             ))}
@@ -343,7 +352,7 @@ export function ProjectDomainSection({
   const [busy, setBusy] = useState(false);
   const [wait, setWait] = useState<HttpsWait>({ kind: 'unchecked' });
 
-  /** Run one request, and show a refusal where the person looks. */
+  /** Run one request, and show its error in this section. */
   const attempt = async (work: () => Promise<void>) => {
     setBusy(true);
     setRefusal(null);
@@ -381,7 +390,7 @@ export function ProjectDomainSection({
       setPlan(await change<ProjectDomainPlan>(projectId, '/plan', { hostname })),
     );
   };
-  const give = (planned: ProjectDomainPlan) =>
+  const assign = (planned: ProjectDomainPlan) =>
     attempt(async () => {
       const added = await change<ProjectDomainPlan>(projectId, '', { hostname: planned.hostname });
       const status: ProjectDomainStatus = {
@@ -465,9 +474,8 @@ export function ProjectDomainSection({
       {!domain && !plan && (
         <>
           <p>
-            Give this project a whole domain from the platform&apos;s Cloudflare account. The domain
-            and every subdomain one level below it belong to the project until you remove them. For
-            a browser, they are a separate site from your other apps.
+            Serve this project and its subdomains on a separate domain. Browsers then treat it as a
+            different site from your other projects.
           </p>
           <form className="void-admin-stack void-admin-domain-form" onSubmit={review}>
             <FormTextInput
@@ -476,7 +484,7 @@ export function ProjectDomainSection({
               required
               maxLength={253}
               placeholder="example-previews.dev"
-              description="Add it to the account first and wait until it is active."
+              description="The domain has to be active in the platform's Cloudflare account."
               autoComplete="off"
               width={320}
             />
@@ -487,7 +495,7 @@ export function ProjectDomainSection({
         </>
       )}
       {plan && !domain && (
-        <DomainPlan plan={plan} onConfirm={() => void give(plan)} onCancel={() => setPlan(null)} />
+        <DomainPlan plan={plan} onConfirm={() => void assign(plan)} onCancel={() => setPlan(null)} />
       )}
       {domain && (
         <>
@@ -502,7 +510,7 @@ export function ProjectDomainSection({
                       ? 'waiting for the certificate'
                       : 'checking'
                     : domain.setup.error && !busy
-                      ? 'needs attention'
+                      ? 'setup failed'
                       : 'setting up'
               }
               variant={active ? 'success' : domain.setup.error && stopped ? 'error' : 'info'}
@@ -511,12 +519,12 @@ export function ProjectDomainSection({
           <dl className="void-admin-domain-facts">
             <Fact icon={<Globe size={15} aria-hidden="true" />} label="Subdomains">
               <code>*.{domain.hostname}</code>
-              {active && domain.names && <StatusBadge label="open" variant="success" />}
-              {!domain.names && <StatusBadge label="closed" variant="neutral" />}
+              {active && domain.names && <StatusBadge label="enabled" variant="success" />}
+              {!domain.names && <StatusBadge label="disabled" variant="neutral" />}
             </Fact>
             {domain.forwards && domain.names && (
-              <OldAddresses
-                label={active ? 'Forwards' : 'Will forward'}
+              <SubdomainRedirect
+                label={active ? 'Redirects' : 'Redirects once active'}
                 forwards={domain.forwards}
                 hostname={domain.hostname}
               />
@@ -530,22 +538,22 @@ export function ProjectDomainSection({
           {!domain.names && (
             <Notice
               status="info"
-              title="Subdomains are closed"
+              title="Subdomains are disabled"
               description={
                 <p>
-                  <SubdomainsNeedSetting />
+                  <EnableSubdomains />
                 </p>
               }
             />
           )}
           {!active && (
             <ol className="void-admin-domain-steps" aria-live="polite">
-              <Step state={stepState('access')}>Access and routing</Step>
-              <Step state={stepState('dns')}>DNS and routes</Step>
+              <Step state={stepState('access')}>Cloudflare Access and routing</Step>
+              <Step state={stepState('dns')}>DNS records and Workers routes</Step>
               <Step
                 state={!waiting ? 'waiting' : wait.kind === 'certificate' ? 'issuing' : 'running'}
               >
-                HTTPS answers at <code>{domain.hostname}</code>
+                HTTPS check for <code>{domain.hostname}</code>
               </Step>
             </ol>
           )}
@@ -555,19 +563,20 @@ export function ProjectDomainSection({
               title={
                 wait.kind === 'certificate'
                   ? 'Cloudflare is still issuing the certificate'
-                  : 'The domain answers, but it isn’t ready yet'
+                  : 'The HTTPS check hasn’t passed yet'
               }
               description={
                 <SectionStack as="div" gap={3}>
                   <p>
                     {wait.kind === 'certificate'
-                      ? 'This takes up to 24 hours for a new domain.'
+                      ? 'This can take up to 24 hours for a new domain.'
                       : wait.why}
                   </p>
                   <p>
                     {domain.setup.oldNames === 'answer' &&
-                      'Old addresses keep working until the certificate is ready. '}
-                    Come back to this page to finish. While it is open, it checks again by itself.
+                      'The old subdomains keep working until then. '}
+                    Keep this page open or come back later. It checks again automatically while it
+                    is open.
                   </p>
                 </SectionStack>
               }
@@ -581,7 +590,7 @@ export function ProjectDomainSection({
           {!refusal && domain.setup.error && (
             <Notice
               status="error"
-              title="This step didn't finish"
+              title="This step failed"
               description={domain.setup.error}
             />
           )}
@@ -606,21 +615,23 @@ export function ProjectDomainSection({
           </h3>
           <ul>
             <li>
-              <code>{domain.hostname}</code> and every subdomain stop answering.
+              The project is no longer served on <code>{domain.hostname}</code> and{' '}
+              <code>*.{domain.hostname}</code>.
             </li>
             {domain.forwards && domain.setup.oldNames === 'answer' && (
               <li>
-                <code>{domain.forwards}</code> goes on answering as before.
+                <code>{domain.forwards}</code> keeps working.
               </li>
             )}
             {domain.forwards && domain.setup.oldNames === 'forward' && domain.names && (
               <li>
-                <code>{domain.forwards}</code> stops forwarding. Those addresses answer 404 until a
-                deploy with <code>routing.subdomains</code>. That deploy checks their certificate.
+                <code>{domain.forwards}</code> is no longer redirected. It returns 404 until the
+                next deploy or rollback with <code>routing.subdomains</code>.
               </li>
             )}
             <li>
-              Void deletes its two DNS records and two routes. The domain stays in your account.
+              Void deletes the DNS records and Workers routes that it created. The domain stays in
+              your Cloudflare account.
             </li>
           </ul>
           <div className="void-admin-team-actions">

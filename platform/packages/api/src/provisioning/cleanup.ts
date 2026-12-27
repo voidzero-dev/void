@@ -1182,7 +1182,7 @@ async function subdomainCertificateReminder(
       (await getProjectOwnDomain(db, project.id)));
   return used
     ? [
-        `If Cloudflare has a certificate for ${names}, a platform administrator should delete it. Otherwise a later owner of the name ${project.slug} could open those addresses.`,
+        `If Cloudflare has a certificate for ${names}, a platform administrator should delete it. Otherwise the next project named ${project.slug} can use these subdomains.`,
       ]
     : [];
 }

@@ -90,7 +90,7 @@ async function review(page: Page): Promise<void> {
   await section.getByRole('button', { name: 'Review' }).click();
 }
 
-describe("the admin page of a project's own domain", () => {
+describe('the admin page of a separate project domain', () => {
   it('goes from a missing permission to a working domain and back', async () => {
     const { fixture, zone, page, section, answerWith, route } = await openProject();
     await section.getByRole('button', { name: 'Review' }).waitFor();
@@ -108,30 +108,30 @@ describe("the admin page of a project's own domain", () => {
 
     zone.denied.clear();
     await review(page);
-    const give = section.getByRole('button', { name: 'Give to this project' });
-    await give.waitFor();
+    const assign = section.getByRole('button', { name: 'Assign domain' });
+    await assign.waitFor();
     expect(await section.textContent()).toContain(
-      `*.previews.example.app → the same name on ${OWN}`,
+      `*.previews.example.app → *.${OWN}`,
     );
     expect(await section.textContent()).toContain(
-      "Old addresses start forwarding when the new domain's certificate is ready.",
+      'The old subdomains are redirected once the new domain works over HTTPS.',
     );
     expect(zone.writes).toEqual([]);
     // state: plan
 
-    await give.click();
+    await assign.click();
     await section.getByText('Cloudflare is still issuing the certificate').waitFor();
     expect(await section.textContent()).toContain(
-      'Old addresses keep working until the certificate is ready. Come back to this page to finish.',
+      'The old subdomains keep working until then. Keep this page open or come back later.',
     );
     expect(zone.writes).toHaveLength(4);
     expect(await route()).toMatchObject({ subdomains: true, ownDomain: { forwards: false } });
     // state: certificate
 
-    // Another server on the domain must not end the old addresses.
+    // A response from another server must not redirect the old subdomains.
     answerWith('other');
     await page.reload();
-    await section.getByText('not from this Void platform yet').waitFor();
+    await section.getByText("the response isn't from this Void platform").waitFor();
     expect(await route()).toMatchObject({ subdomains: true, ownDomain: { forwards: false } });
 
     answerWith('router');
@@ -143,7 +143,7 @@ describe("the admin page of a project's own domain", () => {
 
     await section.getByRole('button', { name: 'Remove domain' }).click();
     const confirmation = section.getByRole('group');
-    expect(await confirmation.textContent()).toContain('*.previews.example.app stops forwarding');
+    expect(await confirmation.textContent()).toContain('*.previews.example.app is no longer redirected');
     expect(await env.ROUTING.get(`domain:${OWN}`)).not.toBeNull();
     // state: removal
 
@@ -159,7 +159,7 @@ describe("the admin page of a project's own domain", () => {
     const { zone, page, section } = await openProject();
     await review(page);
     zone.fail = { at: 2, applied: false };
-    await section.getByRole('button', { name: 'Give to this project' }).click();
+    await section.getByRole('button', { name: 'Assign domain' }).click();
     await section.getByRole('alert').waitFor();
     expect(await section.getByRole('listitem').nth(1).getAttribute('data-state')).toBe('failed');
     // state: failed
@@ -172,15 +172,15 @@ describe("the admin page of a project's own domain", () => {
     expect(zone.routes).toHaveLength(2);
   }, 60_000);
 
-  it('says what subdomains need when the live deployment lacks it', async () => {
+  it('explains how to enable subdomains when the live deployment has them disabled', async () => {
     const { page, section, answerWith } = await openProject({}, { subdomains: false });
     answerWith('router');
     await review(page);
-    await section.getByRole('button', { name: 'Give to this project' }).click();
+    await section.getByRole('button', { name: 'Assign domain' }).click();
 
     await section.getByText('active', { exact: true }).waitFor();
     expect(await section.textContent()).toContain(
-      "Subdomains need routing.subdomains in the app's config.",
+      'To enable them, set routing.subdomains in void.config.ts and deploy the project.',
     );
     // state: setting
   }, 60_000);
@@ -189,7 +189,7 @@ describe("the admin page of a project's own domain", () => {
     const { page, section, answerWith, route } = await openProject({}, { protect: true });
     answerWith('sign-in');
     await review(page);
-    await section.getByRole('button', { name: 'Give to this project' }).click();
+    await section.getByRole('button', { name: 'Assign domain' }).click();
 
     await section.getByText('active', { exact: true }).waitFor();
     expect(await route()).toMatchObject({ ownDomain: { forwards: true } });

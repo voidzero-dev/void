@@ -27,14 +27,14 @@ type ProjectDomainRemoval = {
 
 const text = sanitizeTerminalText;
 
-/** A refusal with what stands in the way, one line each. */
+/** Adds the conflicting records and routes to the error message, one per line. */
 function explained(error: unknown): Error {
   if (!(error instanceof OperatorClientError)) {
     return error as Error;
   }
   if (error.status === 404 && error.code === 'not_found') {
     return new OperatorClientError(
-      "This Void platform can't give a project a domain of its own. Upgrade it with `void platform upgrade`. Nothing changed.",
+      "This Void platform doesn't support separate domains for projects. Upgrade it with `void platform upgrade`. Nothing changed.",
       'platform_outdated',
       error.status,
     );
@@ -80,19 +80,25 @@ function planLines(plan: ProjectDomainPlan): string {
   const access = plan.project.protected ? 'protected' : 'public';
   const rows: Array<[label: string, value: string]> = [
     ['Project', `${pc.bold(text(plan.project.slug))} (${access})`],
-    ['Answers', pc.bold(plan.hostname)],
+    ['Hostnames', pc.bold(plan.hostname)],
     ['', pc.bold(`*.${plan.hostname}`)],
   ];
   if (plan.forwards && plan.names) {
-    rows.push(['Forwards', `${text(plan.forwards)} → the same name on ${plan.hostname}`]);
+    rows.push(['Redirects', `${text(plan.forwards)} → *.${plan.hostname}`]);
   }
-  rows.push(['Access', `${plan.project.protected ? 'sign-in' : 'public'}, like the project`]);
+  rows.push([
+    'Access',
+    `${plan.project.protected ? 'Sign-in required' : 'Public'} (same as the project)`,
+  ]);
   for (const { kind, name } of plan.creates) {
-    rows.push(['create', `${kind.padEnd(10)}  ${text(name)}`]);
+    rows.push([
+      'create',
+      `${(kind === 'route' ? 'Workers route' : 'DNS record').padEnd(13)}  ${text(name)}`,
+    ]);
   }
   return rows
     .map(([label, value]) => {
-      const padded = label.padEnd(8);
+      const padded = label.padEnd(9);
       return `${label === 'create' ? pc.green(padded) : pc.dim(padded)}  ${value}`;
     })
     .join('\n');
@@ -108,12 +114,13 @@ async function confirmed(args: OperatorArgs, message: string): Promise<boolean> 
 
 const step = (message: string) => log.message(message, { symbol: pc.green('✔') });
 
-/** What the domain said over HTTPS: the platform's own answer, or something else. */
+/** The result of the HTTPS check: the platform's response, or `reached` for any other response. */
 type HttpsAnswer = { answer: ProjectDomainAnswer } | { reached: true };
 
 /**
- * Ask the domain and a random name over HTTPS from here, and return null when either doesn't answer.
- * The platform decides whether the answer is its own.
+ * Request the domain and a random subdomain over HTTPS. Returns null if one of the requests fails,
+ * for example because there is no certificate yet. The platform then checks that the response came
+ * from itself.
  */
 async function askOverHttps(hostname: string): Promise<HttpsAnswer | null> {
   const name = `x${randomBytes(6).toString('hex')}`;
@@ -138,12 +145,12 @@ async function askOverHttps(hostname: string): Promise<HttpsAnswer | null> {
       return { answer: subdomain };
     }
   } catch {
-    // A sign-in, or another server.
+    // A sign-in page or another server.
   }
   return { reached: true };
 }
 
-/** The last step. Returns why it has to wait, or null when it is done. */
+/** Run the HTTPS check. Returns the reason if it hasn't passed yet, or null. */
 async function finishOverHttps(
   client: OperatorClient,
   args: OperatorArgs,
@@ -151,7 +158,7 @@ async function finishOverHttps(
 ): Promise<string | null> {
   const answer = await askOverHttps(hostname);
   if (!answer) {
-    return 'Cloudflare is still issuing the certificate. This takes up to 24 hours for a new domain.';
+    return 'Cloudflare is still issuing the certificate. This can take up to 24 hours for a new domain.';
   }
   try {
     await request(
@@ -169,14 +176,14 @@ async function finishOverHttps(
   }
 }
 
-const SETTING_MISSING =
-  "Subdomains need routing.subdomains in the app's config. They open with the next deploy that has it.";
+const SUBDOMAINS_DISABLED =
+  'Subdomains are disabled. To enable them, set routing.subdomains in void.config.ts and deploy the project.';
 
 async function addProjectDomain(client: OperatorClient, args: OperatorArgs): Promise<void> {
   const hostname = String(args.body.domain).toLowerCase();
   if (typeof args.body.project !== 'string') {
     throw new OperatorClientError(
-      'Name the project: void platform domain add <domain> --project <name>.',
+      'Specify the project: void platform domain add <domain> --project <name>.',
       'invalid_argument',
     );
   }
@@ -195,21 +202,24 @@ async function addProjectDomain(client: OperatorClient, args: OperatorArgs): Pro
     note(planLines(preview), 'Project domain plan');
     log.info(
       preview.names
-        ? "Old addresses start forwarding when the new domain's certificate is ready."
-        : SETTING_MISSING,
+        ? 'The old subdomains are redirected once the new domain works over HTTPS.'
+        : SUBDOMAINS_DISABLED,
     );
   }
   if (args.plan) {
     return;
   }
-  if (!(await confirmed(args, `Give this domain to ${text(preview.project.slug)}?`))) {
+  if (!(await confirmed(args, `Assign this domain to ${text(preview.project.slug)}?`))) {
     log.info('Nothing changed.');
     return;
   }
   await request(client, args, path, { hostname });
-  const steps = { access: 'Access and routing', dns: 'DNS and routes' } as const;
+  const steps = {
+    access: 'Cloudflare Access and routing',
+    dns: 'DNS records and Workers routes',
+  } as const;
   let progress: ProjectDomainProgress | undefined;
-  // The platform saves how far it is, so a rerun starts over and finds what is there.
+  // Running the command again repeats all steps. They skip what already exists.
   for (const [name, label] of Object.entries(steps)) {
     progress = await request<ProjectDomainProgress>(
       client,
@@ -217,7 +227,7 @@ async function addProjectDomain(client: OperatorClient, args: OperatorArgs): Pro
       `/project-domains/${encodeURIComponent(hostname)}/continue`,
     );
     if (progress.setup.step === name) {
-      throw new OperatorClientError(`${label} did not finish. Run the same command again.`);
+      throw new OperatorClientError(`This step didn't complete: ${label}. Run the same command again.`);
     }
     if (!args.json) {
       step(label);
@@ -234,7 +244,7 @@ async function addProjectDomain(client: OperatorClient, args: OperatorArgs): Pro
       [
         waiting,
         ...(progress?.setup.oldNames === 'answer'
-          ? ['Old addresses keep working until the certificate is ready.']
+          ? ['The old subdomains keep working until then.']
           : []),
         'Run the same command again to finish.',
       ].join('\n'),
@@ -242,8 +252,8 @@ async function addProjectDomain(client: OperatorClient, args: OperatorArgs): Pro
     );
     return;
   }
-  step(`HTTPS answers at ${hostname}`);
-  log.message(preview.names ? 'Subdomains are open, and old addresses forward.' : SETTING_MISSING);
+  step(`HTTPS check for ${hostname}`);
+  log.message(preview.names ? 'Subdomains are enabled. The old subdomains are redirected.' : SUBDOMAINS_DISABLED);
 }
 
 async function removeProjectDomain(client: OperatorClient, args: OperatorArgs): Promise<void> {
@@ -257,13 +267,13 @@ async function removeProjectDomain(client: OperatorClient, args: OperatorArgs): 
     note(
       [
         preview.removedFrom
-          ? `${hostname} and every subdomain stop answering for ${text(preview.removedFrom.slug)}.`
-          : `No project has ${hostname}. This deletes what Void left in Cloudflare.`,
+          ? `${text(preview.removedFrom.slug)} is no longer served on ${hostname} and *.${hostname}.`
+          : `${hostname} isn't assigned to a project. This deletes the DNS records and Workers routes that Void created for it.`,
         ...(preview.removedFrom && preview.forwards
           ? [
               preview.oldNamesStay
-                ? `${text(preview.forwards)} goes on answering as before.`
-                : `${text(preview.forwards)} answers 404 until a deploy with routing.subdomains.`,
+                ? `${text(preview.forwards)} keeps working.`
+                : `${text(preview.forwards)} returns 404 until the next deploy or rollback with routing.subdomains.`,
             ]
           : []),
       ].join('\n'),
@@ -283,26 +293,26 @@ async function removeProjectDomain(client: OperatorClient, args: OperatorArgs): 
     return;
   }
   if (removal.removedFrom) {
-    step(`${text(removal.removedFrom.slug)} stopped answering`);
+    step(`${text(removal.removedFrom.slug)} is no longer served on ${hostname}`);
     if (!removal.unfinished.some((entry) => entry.startsWith('Access:'))) {
-      step('Access: domain and subdomains removed');
+      step('Domain removed from Cloudflare Access');
     }
   }
   if (removal.deleted) {
-    step(`${removal.deleted.routes} routes and ${removal.deleted.records} DNS records deleted`);
+    step(`${removal.deleted.routes} Workers routes and ${removal.deleted.records} DNS records deleted`);
   }
   for (const entry of removal.unfinished) {
-    log.warn(`${text(entry)}\nThe platform tries this again by itself.`);
+    log.warn(`${text(entry)}\nThe platform tries this again automatically.`);
   }
   if (removal.forwards && !removal.oldNamesStay) {
     log.warn(
-      `Delete the certificate for\n${text(removal.forwards)}\nif you won't use those addresses again.`,
+      `If you no longer need the subdomains ${text(removal.forwards)}, delete their certificate in Cloudflare.`,
     );
   }
-  printSuccess(`${hostname} was removed. It stays in your Cloudflare account.`);
+  printSuccess(`${hostname} was removed. The domain is still in your Cloudflare account.`);
 }
 
-/** `void platform domain add` and `remove`: the running platform does the work. */
+/** `void platform domain add` and `remove`. They call the platform's operator API. */
 export async function runProjectDomainOperatorCommand(
   client: OperatorClient,
   args: OperatorArgs,

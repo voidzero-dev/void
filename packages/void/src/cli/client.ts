@@ -791,7 +791,7 @@ export type DomainResponse = {
   project_id: string;
   hostname: string;
   cf_hostname_id: string;
-  /** Set for a domain of the project's own, which a platform administrator manages. */
+  /** Set for a separate domain that a platform administrator assigned to the project. */
   zone_id?: string | null;
   status: string;
   created_at: string;

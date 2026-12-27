@@ -120,9 +120,9 @@ describe('void platform domain add', () => {
 
     expect(requests).toEqual(['/projects/previews/domain (plan)']);
     expect(printed()).toContain('Project previews (public)');
-    expect(printed()).toContain(`Answers ${DOMAIN} *.${DOMAIN}`);
-    expect(printed()).toContain(`Forwards *.previews.example.app → the same name on ${DOMAIN}`);
-    expect(printed()).toContain(`create route *.${DOMAIN}/*`);
+    expect(printed()).toContain(`Hostnames ${DOMAIN} *.${DOMAIN}`);
+    expect(printed()).toContain(`Redirects *.previews.example.app → *.${DOMAIN}`);
+    expect(printed()).toContain(`create Workers route *.${DOMAIN}/*`);
   });
 
   it('runs one step after the other, then hands on what the domain says over HTTPS', async () => {
@@ -143,10 +143,10 @@ describe('void platform domain add', () => {
       `/project-domains/${DOMAIN}/continue ${JSON.stringify({ installationId: 'installation-1', hostname: DOMAIN })}`,
     ]);
     expect(printed()).toMatch(
-      /Access and routing .*DNS and routes .*HTTPS answers at example-previews\.dev/,
+      /Cloudflare Access and routing .*DNS records and Workers routes .*HTTPS check for example-previews\.dev/,
     );
     expect(printed()).toContain(
-      "Subdomains need routing.subdomains in the app's config. They open with the next deploy that has it.",
+      'Subdomains are disabled. To enable them, set routing.subdomains in void.config.ts and deploy the project.',
     );
   });
 
@@ -159,7 +159,7 @@ describe('void platform domain add', () => {
     await run('add', DOMAIN, '--project', 'previews', '--yes');
 
     expect(requests).toHaveLength(4);
-    expect(printed()).toContain('Subdomains are open, and old addresses forward.');
+    expect(printed()).toContain('Subdomains are enabled. The old subdomains are redirected.');
   });
 
   it.each([
@@ -175,7 +175,7 @@ describe('void platform domain add', () => {
             ? Response.json(
                 {
                   error: 'answered_elsewhere',
-                  message: `${DOMAIN} answers, but not from this Void platform yet.`,
+                  message: `${DOMAIN} responds over HTTPS, but the response isn't from this Void platform.`,
                 },
                 { status: 409 },
               )
@@ -188,9 +188,9 @@ describe('void platform domain add', () => {
 
     expect(requests.at(-1)).toBe(`/project-domains/${DOMAIN}/continue "reached"`);
     expect(printed()).toContain(
-      `${DOMAIN} answers, but not from this Void platform yet. Old addresses keep working until the certificate is ready. Run the same command again to finish.`,
+      `${DOMAIN} responds over HTTPS, but the response isn't from this Void platform. The old subdomains keep working until then. Run the same command again to finish.`,
     );
-    expect(printed()).not.toContain('HTTPS answers');
+    expect(printed()).not.toContain('HTTPS check');
   });
 
   it('says to come back while Cloudflare issues the certificate', async () => {
@@ -205,18 +205,18 @@ describe('void platform domain add', () => {
     await run('add', DOMAIN, '--project', 'previews', '--yes');
 
     expect(printed()).toContain(
-      'Cloudflare is still issuing the certificate. This takes up to 24 hours for a new domain. Old addresses keep working until the certificate is ready. Run the same command again to finish.',
+      'Cloudflare is still issuing the certificate. This can take up to 24 hours for a new domain. The old subdomains keep working until then. Run the same command again to finish.',
     );
-    expect(printed()).not.toContain('HTTPS answers');
+    expect(printed()).not.toContain('HTTPS check');
   });
 
-  it('lists what stands in the way', async () => {
+  it('lists the conflicting records', async () => {
     servePlatform({
       '/projects/previews/domain': () =>
         Response.json(
           {
             error: 'domain_has_records',
-            message: `${DOMAIN} is in use.`,
+            message: `${DOMAIN} is already in use.`,
             details: {
               conflicts: [
                 { type: 'A', name: DOMAIN, target: '192.0.2.10' },
@@ -230,7 +230,7 @@ describe('void platform domain add', () => {
 
     await expect(run('add', DOMAIN, '--project', 'previews', '--yes')).rejects.toThrow(
       [
-        'example-previews.dev is in use.',
+        'example-previews.dev is already in use.',
         '  A       example-previews.dev       192.0.2.10',
         '  Worker  docs.example-previews.dev  docs',
       ].join('\n'),
@@ -274,10 +274,10 @@ describe('void platform domain remove', () => {
 
     expect(requests).toEqual([`${path} (plan)`, path]);
     for (const line of [
-      'previews stopped answering',
-      'Access: domain and subdomains removed',
-      '2 routes and 2 DNS records deleted',
-      "Delete the certificate for *.previews.example.app if you won't use those addresses again.",
+      'previews is no longer served on example-previews.dev',
+      'Domain removed from Cloudflare Access',
+      '2 Workers routes and 2 DNS records deleted',
+      'If you no longer need the subdomains *.previews.example.app, delete their certificate in Cloudflare.',
     ]) {
       expect(printed()).toContain(line);
     }
@@ -291,19 +291,19 @@ describe('void platform domain remove', () => {
           forwards: null,
           oldNamesStay: false,
           deleted: null,
-          unfinished: ['Access: Cloudflare did not answer', 'DNS and routes: refused'],
+          unfinished: ['Access: Cloudflare did not answer', 'DNS records and Workers routes: refused'],
         }),
     });
 
     await run('remove', DOMAIN, '--yes');
 
-    expect(printed()).not.toContain('Access: domain and subdomains removed');
+    expect(printed()).not.toContain('Domain removed from Cloudflare Access');
     expect(printed()).toContain('Access: Cloudflare did not answer The platform tries this again');
-    expect(printed()).toContain('DNS and routes: refused The platform tries this again');
+    expect(printed()).toContain('DNS records and Workers routes: refused The platform tries this again');
   });
 });
 
-describe('void domain with a domain of the project’s own', () => {
+describe('void domain with a separate project domain', () => {
   it('lists it as managed by an administrator', async () => {
     vi.stubGlobal(
       'fetch',
@@ -321,7 +321,7 @@ describe('void domain with a domain of the project’s own', () => {
     await runDomainCommand(directory, { subcommand: 'list', projectSlug: 'previews' });
 
     expect(printed()).toContain(
-      `${DOMAIN} active and every name one level below it managed by a platform administrator www.example.com pending`,
+      `${DOMAIN} active including *.${DOMAIN} managed by a platform administrator www.example.com pending`,
     );
   });
 });

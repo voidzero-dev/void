@@ -635,9 +635,9 @@ export const platformCommand: CliCommand = defineCommand({
       run: runPlatform,
     }),
     domain: defineCommand({
-      description: 'Add an application domain, or give a project a domain of its own',
+      description: 'Add an application domain, or assign a separate domain to a project',
       summary:
-        'Add an application domain while keeping existing workers.dev URLs, or give one project a whole domain. Without a command, asks for the application domain.',
+        'Add an application domain while keeping existing workers.dev URLs, or assign a separate domain to a project. Without a command, asks for the application domain.',
       prompt: { hint: 'Set an application domain' },
       run: runPlatform,
       subcommands: {

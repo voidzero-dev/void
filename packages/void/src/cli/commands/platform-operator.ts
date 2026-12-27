@@ -1261,15 +1261,15 @@ export const platformOperatorCommands: Record<PlatformOperatorGroup, CliCommand>
 /** `void platform domain add` and `remove`, beside `domain set`, which works on the installation. */
 export const projectDomainCommands: Record<'add' | 'remove', CliCommand> = {
   add: defineCommand({
-    description: 'Give a domain of the platform account to one project',
+    description: 'Assign a separate domain to a project',
     summary:
-      'Give a whole domain to one project, with every name one level below it. Shows a plan first; rerun to finish what stopped.',
+      'Serve a project and its subdomains on a separate domain. Shows the changes first. Run it again to continue an unfinished setup.',
     args: ['<domain>'],
     options: {
       project: {
         type: 'string',
         value: '<name>',
-        description: 'The project that gets the domain (required)',
+        description: 'The project to assign the domain to (required)',
       },
       ...OPERATOR_OPTIONS,
       ...OPERATOR_CHANGE_OPTIONS,
@@ -1277,9 +1277,9 @@ export const projectDomainCommands: Record<'add' | 'remove', CliCommand> = {
     run: runOperator,
   }),
   remove: defineCommand({
-    description: 'Remove a domain from the project that has it',
+    description: 'Remove the separate domain of a project',
     summary:
-      'Close the domain first, then delete its DNS records and routes. The domain stays in the Cloudflare account.',
+      'Stop serving a project on its separate domain, then delete the DNS records and Workers routes. The domain stays in the Cloudflare account.',
     args: ['<domain>'],
     options: { ...OPERATOR_OPTIONS, ...OPERATOR_CHANGE_OPTIONS },
     run: runOperator,

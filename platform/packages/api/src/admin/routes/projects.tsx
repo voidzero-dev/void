@@ -44,7 +44,7 @@ import { renderAdminPage } from '../react/server.ts';
 const app = new Hono<ApiEnv>();
 app.onError(renderOperationError);
 
-/** Record a change like the other pages do, and hand back what it answered. */
+/** Record a change in the audit log and return its result. */
 async function auditedDomainChange<T extends object>(
   context: Context<ApiEnv>,
   intent: ReturnType<typeof operatorAuditIntent>,
@@ -293,7 +293,7 @@ app.post('/:id/zero-trust/reconcile', async (context) => {
   );
 });
 
-/** The domain section asks with `fetch`, so its answers and refusals are JSON. */
+/** The domain section uses `fetch`, so results and errors are JSON. */
 async function answerDomainSection(
   context: Context<ApiEnv>,
   work: () => Promise<object>,
@@ -309,7 +309,7 @@ async function answerDomainSection(
 async function projectOwnDomain(context: Context<ApiEnv, '/:id/*'>): Promise<string> {
   const domain = await getProjectOwnDomain(context.get('db'), context.req.param('id'));
   if (!domain) {
-    throw new OperatorError(404, 'This project has no domain of its own.', 'domain_not_found');
+    throw new OperatorError(404, 'This project has no separate domain.', 'domain_not_found');
   }
   return domain.hostname;
 }

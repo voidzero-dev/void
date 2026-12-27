@@ -139,7 +139,7 @@ async function domainList(client: PlatformClient, projectId: string): Promise<vo
       `  ${d.hostname}  ${status}`,
       ...(d.zone_id
         ? [
-            pc.dim('  and every name one level below it'),
+            pc.dim(`  including *.${d.hostname}`),
             pc.dim('  managed by a platform administrator'),
           ]
         : []),
@@ -234,7 +234,7 @@ async function domainStatus(
   const domain = await findProjectDomain(client, projectId, hostname);
   if (domain.zone_id) {
     note(
-      `Hostname: ${hostname} and every name one level below it\nA platform administrator manages it. Ask them about its DNS and certificate.`,
+      `Hostname: ${hostname}\nSubdomains: *.${hostname}\nA platform administrator manages this domain. Ask them about its DNS and certificate.`,
       'Domain Status',
     );
     return;

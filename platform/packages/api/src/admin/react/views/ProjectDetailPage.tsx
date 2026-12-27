@@ -208,7 +208,7 @@ export function ProjectDetailPage({ path, platformName, username }: AdminPagePro
         <form
           method="post"
           action={`/admin/projects/${project.id}/delete`}
-          data-confirm={`Permanently delete project "${project.slug}" and all its resources? This cannot be undone.${ownDomain?.forwards ? ` Then delete the certificate for ${ownDomain.forwards} in Cloudflare, or a later owner of the name could open those addresses.` : ''}`}
+          data-confirm={`Permanently delete project "${project.slug}" and all its resources? This cannot be undone.${ownDomain?.forwards ? ` Then delete the certificate for ${ownDomain.forwards} in Cloudflare. Otherwise the next project with this name can use these subdomains.` : ''}`}
         >
           <Button type="submit" variant="quiet" tone="danger">
             Delete Project

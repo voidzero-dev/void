@@ -117,7 +117,7 @@ const RECORDS = [OWN, OWN_NAMES];
 const ROUTES = [`${OWN}/*`, `${OWN_NAMES}/*`];
 const CREATED = [...RECORDS, ...ROUTES].map((name) => `create ${name}`);
 
-describe('giving a project a domain of its own', () => {
+describe('assigning a separate domain to a project', () => {
   it('says what it would do and changes nothing', async () => {
     const fixture = await platform();
     await fixture.deploy(true);
@@ -435,7 +435,7 @@ describe('refusals before anything changes', () => {
       status: 409,
       code: 'zone_not_found',
       message:
-        "No active domain example-previews.dev in this platform's Cloudflare account, or the platform's runtime token can't read it. Add the domain to the account, then give the token Zone Read, DNS Edit and Workers Routes Write on it.",
+        "example-previews.dev is not an active domain in the platform's Cloudflare account, or the platform's runtime token has no access to it. Add the domain to the account. Then give the token these permissions for the domain: Zone Read, DNS Edit, Workers Routes Write.",
     };
     expect(await refusal(fixture)).toMatchObject(expected);
 
@@ -457,7 +457,7 @@ describe('refusals before anything changes', () => {
 
     expect(await refusal(fixture)).toMatchObject({
       code: 'permission_missing',
-      message: `The platform's runtime token can't manage example-previews.dev. Give it ${permissions.join(' and ')} on that domain, then try again.`,
+      message: `The platform's runtime token is missing permissions for example-previews.dev: ${permissions.join(', ')}. Add them to the token, then try again.`,
       details: { permissions },
     });
   });
@@ -474,7 +474,7 @@ describe('refusals before anything changes', () => {
       status: 503,
       code: 'check_failed',
       message:
-        "Cloudflare didn't answer, so Void couldn't check example-previews.dev. Nothing changed. Try again.",
+        "example-previews.dev couldn't be checked because a Cloudflare API request failed. Nothing changed. Try again.",
     });
   });
 
@@ -546,7 +546,7 @@ describe('refusals before anything changes', () => {
         actorUserId: null,
       });
     await expect(add('docs', OWN)).rejects.toThrow(
-      'example-previews.dev belongs to the project previews. Remove it first: void platform domain remove example-previews.dev',
+      'example-previews.dev is already used by the project previews. Remove it first: void platform domain remove example-previews.dev',
     );
     await expect(add('previews', 'example-other.dev')).rejects.toThrow(
       'previews already has example-previews.dev.',
@@ -583,7 +583,7 @@ describe('refusals before anything changes', () => {
     });
     await env.db.update(deployments).set({ status: 'cutover' });
     expect(await refusal(fixture)).toMatchObject({
-      message: `Deployment ${building.id} of previews is going live and can't be canceled now. Try again when it's done. If it's stuck, deploy previews again 90 minutes after it began. That finishes it or restores the one before.`,
+      message: `Deployment ${building.id} of previews is going live and can't be canceled now. Try again when it's done. If it's stuck, deploy previews again 90 minutes after it began. That completes it or restores the previous deployment.`,
     });
     await env.db
       .update(deployments)
@@ -805,7 +805,7 @@ describe('removing the domain', () => {
 
     expect(await fixture.remove()).toMatchObject({
       deleted: null,
-      unfinished: [expect.stringContaining('DNS and routes: ')],
+      unfinished: [expect.stringContaining('DNS records and Workers routes: ')],
     });
     expect(await fixture.route(`domain:${OWN}`)).toBeNull();
 
