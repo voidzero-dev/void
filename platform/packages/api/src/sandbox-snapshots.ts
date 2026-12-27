@@ -41,6 +41,11 @@ const DELETE_RETRY = sql`interval '50 minutes'`;
  * five minutes, and deploys need theirs at the same time.
  */
 const SWEEP_BATCH = 200;
+/** When a sweep stops. The hourly job has 15 minutes for this and all its other work. */
+const SWEEP_MS = 120_000;
+/** From when a delete is due: now, or once the start that's under way has had its time. */
+const DELETE_ASKED = sql`CASE WHEN ${sandboxSnapshots.state} = 'deleting' THEN ${sandboxSnapshots.delete_after}
+  ELSE GREATEST(${sandboxSnapshots.delete_after}, now()) END`;
 const MB = 1_000_000;
 
 /** Bounds a snapshot a controller reports, whose id comes from Cloudflare. */
@@ -298,6 +303,7 @@ export async function commitSandboxSnapshot(
         size: snapshot.size,
         // Over the quota, the row stays to delete the snapshot on a later sweep.
         state: refusal ? 'deleting' : 'ready',
+        delete_after: refusal ? sql`now()` : null,
         expires_at: sql`now() + ${SNAPSHOT_TTL}`,
       })
       .where(reserved);
@@ -398,7 +404,7 @@ export async function deleteSandboxSnapshot(
 ): Promise<SandboxControlResult> {
   const [row] = await db
     .update(sandboxSnapshots)
-    .set({ state: 'deleting' })
+    .set({ state: 'deleting', delete_after: DELETE_ASKED })
     .where(
       and(
         eq(sandboxSnapshots.snapshot_id, id),
@@ -410,9 +416,9 @@ export async function deleteSandboxSnapshot(
   if (!row) {
     return { ok: false, reason: 'snapshot_unavailable' };
   }
-  const [deletable] = await deletableSandboxSnapshots(db, 1, eq(sandboxSnapshots.id, row.id));
+  const deletable = await nextDeletableSandboxSnapshot(db, eq(sandboxSnapshots.id, row.id));
   if (deletable) {
-    await finishSandboxSnapshotDelete(db, env, deletable, sandboxSnapshotsInUse(env));
+    await finishSandboxSnapshotDelete(db, env, deletable);
   }
   return { ok: true };
 }
@@ -425,77 +431,79 @@ type DeletableSandboxSnapshot = {
 };
 
 /**
- * Snapshots Cloudflare may be asked to delete now, the one due longest first. A
- * delete that couldn't finish is due again later, behind those that wait
- * already, so none keeps the others from their turn.
+ * The snapshot whose delete has waited longest, of those Cloudflare may be asked
+ * for now. A delete that couldn't finish is due again later, behind those that
+ * wait already, so none keeps the others from their turn. One that others are
+ * built on keeps its place, and has its turn right after the last of them.
  */
-async function deletableSandboxSnapshots(
+async function nextDeletableSandboxSnapshot(
   db: Db,
-  limit: number,
   only?: SQL,
-): Promise<Array<DeletableSandboxSnapshot>> {
-  return (
-    db
-      .select({
-        id: sandboxSnapshots.id,
-        snapshotId: sandboxSnapshots.snapshot_id,
-        userId: projects.user_id,
-      })
-      .from(sandboxSnapshots)
-      .leftJoin(projects, eq(projects.id, sandboxSnapshots.project_id))
-      // A row that expires within the denial window needs no delete: either
-      // Cloudflare confirmed it, or it expires there too. A reservation that
-      // project deletion marked has no expiry and no snapshot yet.
-      .where(
-        and(
-          eq(sandboxSnapshots.state, 'deleting'),
-          sql`(${sandboxSnapshots.expires_at} IS NULL OR ${sandboxSnapshots.expires_at} > now() + ${DENIAL_TTL})`,
-          sql`(${sandboxSnapshots.delete_after} IS NULL OR ${sandboxSnapshots.delete_after} <= now())`,
-          sql`NOT ${hasChild}`,
-          only,
-        ),
-      )
-      .orderBy(sql`COALESCE(${sandboxSnapshots.delete_after}, ${sandboxSnapshots.created_at})`)
-      .limit(limit)
-  );
+): Promise<DeletableSandboxSnapshot | undefined> {
+  const [next] = await db
+    .select({
+      id: sandboxSnapshots.id,
+      snapshotId: sandboxSnapshots.snapshot_id,
+      userId: projects.user_id,
+    })
+    .from(sandboxSnapshots)
+    .leftJoin(projects, eq(projects.id, sandboxSnapshots.project_id))
+    // A row that expires within the denial window needs no delete: either
+    // Cloudflare confirmed it, or it expires there too. A reservation that
+    // project deletion marked has no expiry and no snapshot yet.
+    .where(
+      and(
+        eq(sandboxSnapshots.state, 'deleting'),
+        sql`(${sandboxSnapshots.expires_at} IS NULL OR ${sandboxSnapshots.expires_at} > now() + ${DENIAL_TTL})`,
+        sql`(${sandboxSnapshots.delete_after} IS NULL OR ${sandboxSnapshots.delete_after} <= now())`,
+        sql`NOT ${hasChild}`,
+        only,
+      ),
+    )
+    // A platform that was rolled back doesn't say when it was asked for a delete.
+    .orderBy(sql`COALESCE(${sandboxSnapshots.delete_after}, ${sandboxSnapshots.created_at})`)
+    .limit(1);
+  return next;
 }
 
-/** Asks each account's run counter once which snapshots its running sandboxes started from. */
-function sandboxSnapshotsInUse(env: SandboxSnapshotEnv): (userId: string) => Promise<Set<string>> {
-  const accounts = new Map<string, Promise<Set<string>>>();
-  return async (userId) => {
-    const known = accounts.get(userId);
-    if (known) {
-      return known;
-    }
-    const counters = env.SANDBOX_CONCURRENCY_COUNTER;
-    const used = counters
-      .get(counters.idFromName(`account:${userId}`))
-      .snapshotsInUse()
-      .then((ids) => new Set(ids));
-    accounts.set(userId, used);
-    return used;
-  };
+/** Whether a running sandbox of this account started from the snapshot. */
+async function isSandboxSnapshotInUse(
+  { SANDBOX_CONCURRENCY_COUNTER: counters }: SandboxSnapshotEnv,
+  userId: string,
+  snapshotId: string,
+): Promise<boolean> {
+  const used = await counters.get(counters.idFromName(`account:${userId}`)).snapshotsInUse();
+  return used.includes(snapshotId);
 }
+
+/** Whether every other delete would fail like this one: a rate limit, an outage or a timeout. */
+const isCloudflareUnavailable = (error: unknown) =>
+  !(error instanceof CloudflareApiError) || error.status === 429 || error.status >= 500;
 
 /**
  * Deletes one at Cloudflare and drops its row. Whatever keeps it from that is
- * the sweep's to retry, and the platform's problem, not the app's.
+ * the sweep's to retry, and the platform's problem, not the app's. Says whether
+ * it asked Cloudflare, and whether Cloudflare couldn't answer.
  */
 async function finishSandboxSnapshotDelete(
   db: Db,
   env: SandboxSnapshotEnv,
   { id, snapshotId, userId }: DeletableSandboxSnapshot,
-  inUse: (userId: string) => Promise<Set<string>>,
-): Promise<void> {
-  let deleted = false;
+): Promise<'not-asked' | 'asked' | 'unavailable'> {
+  let deleted = snapshotId === null;
+  let outcome: 'not-asked' | 'asked' | 'unavailable' = 'not-asked';
   try {
-    deleted =
-      snapshotId === null ||
-      (!(userId !== null && (await inUse(userId)).has(snapshotId)) &&
-        (await deleteCloudflareSnapshot(env, snapshotId)));
+    if (
+      snapshotId !== null &&
+      !(userId !== null && (await isSandboxSnapshotInUse(env, userId, snapshotId)))
+    ) {
+      outcome = 'asked';
+      deleted = await deleteCloudflareSnapshot(env, snapshotId);
+    }
   } catch (error) {
     console.error('Sandbox snapshot delete failed; the sweep retries it', { snapshotId, error });
+    // Asked, or the account's run counter failed, which says nothing about the others.
+    outcome = outcome === 'asked' && isCloudflareUnavailable(error) ? 'unavailable' : outcome;
   }
   await (deleted
     ? db.delete(sandboxSnapshots).where(eq(sandboxSnapshots.id, id))
@@ -503,13 +511,14 @@ async function finishSandboxSnapshotDelete(
         .update(sandboxSnapshots)
         .set({ delete_after: sql`now() + ${DELETE_RETRY}` })
         .where(eq(sandboxSnapshots.id, id)));
+  return outcome;
 }
 
 /** Project deletion: the sweep deletes every snapshot the project still has. */
 export async function deleteProjectSandboxSnapshots(db: Db, projectId: string): Promise<void> {
   await db
     .update(sandboxSnapshots)
-    .set({ state: 'deleting' })
+    .set({ state: 'deleting', delete_after: DELETE_ASKED })
     .where(eq(sandboxSnapshots.project_id, projectId));
 }
 
@@ -530,17 +539,15 @@ export async function sweepSandboxSnapshots(db: Db, env: SandboxSnapshotEnv): Pr
     .update(sandboxSnapshots)
     .set({ state: 'deleting' })
     .where(and(eq(sandboxSnapshots.state, 'ready'), lt(sandboxSnapshots.expires_at, sql`now()`)));
-  const inUse = sandboxSnapshotsInUse(env);
-  for (let tried = 0; tried < SWEEP_BATCH;) {
-    // Read again each time: deleting the last one built on a snapshot frees that one.
-    const deletable = await deletableSandboxSnapshots(db, SWEEP_BATCH - tried);
-    if (!deletable.length) {
+  const deadline = Date.now() + SWEEP_MS;
+  for (let asked = 0; asked < SWEEP_BATCH && Date.now() < deadline;) {
+    // One at a time: a delete frees the one below, and sandboxes start and stop meanwhile.
+    const next = await nextDeletableSandboxSnapshot(db);
+    const outcome = next && (await finishSandboxSnapshotDelete(db, env, next));
+    if (!outcome || outcome === 'unavailable') {
       break;
     }
-    for (const snapshot of deletable) {
-      await finishSandboxSnapshotDelete(db, env, snapshot, inUse);
-    }
-    tried += deletable.length;
+    asked += outcome === 'asked' ? 1 : 0;
   }
   // Cloudflare has removed the expired ones, unless a copy that hasn't expired needs them.
   await db.execute(sql`

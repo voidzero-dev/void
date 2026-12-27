@@ -758,6 +758,94 @@ describe('Sandbox snapshots built on others', () => {
     expect(deleted.filter((id) => id.startsWith('oldest'))).toHaveLength(20);
   });
 
+  it.each([
+    ['a rate limit', () => 429],
+    ['an outage', () => 503],
+    [
+      'a timeout',
+      () => {
+        throw new DOMException('The operation timed out.', 'TimeoutError');
+      },
+    ],
+  ])('leaves the rest for the next hour after %s', async (_, answer: () => number) => {
+    const identity = await owner();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    await deleting(identity, 'waits', 5, 60);
+    const failed = snapshotApi(answer);
+    await sweepSandboxSnapshots(env.db, env);
+    expect(failed).toHaveLength(1);
+    // The one that failed isn't first next time.
+    const deleted = snapshotApi((id) => (id === failed[0] ? 503 : 200));
+    await hourLater();
+    await sweepSandboxSnapshots(env.db, env);
+    expect(deleted.slice(0, 4)).not.toContain(failed[0]);
+    expect(Object.keys(await states())).toEqual(failed);
+  });
+
+  it('stops after two minutes, however many deletes are left', async () => {
+    const identity = await owner();
+    await deleting(identity, 'slow', 10, 60);
+    let now = Date.now();
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const deleted = snapshotApi(() => {
+      now += 50_000;
+      return 200;
+    });
+    await sweepSandboxSnapshots(env.db, env);
+    expect(deleted).toHaveLength(3);
+  });
+
+  it('asks which snapshots are in use right before each delete', async () => {
+    const identity = await owner();
+    await deleting(identity, 'one', 1, 60);
+    await deleting(identity, 'two', 1, 30);
+    // A sandbox that started from the second one comes up during the first delete.
+    const deleted = snapshotApi(() => {
+      inUse.add('two-0');
+      return 200;
+    });
+    await sweepSandboxSnapshots(env.db, env);
+    expect(deleted).toEqual(['one-0']);
+  });
+
+  it('goes by when a delete was asked for, not by the age of the snapshot', async () => {
+    const identity = await owner();
+    // Both wait for a snapshot in progress that's built on them.
+    const waits: Array<string> = [];
+    for (const id of ['young', 'old']) {
+      await take(identity, id, 1, { parent: null });
+      const reserved = await reserveSandboxSnapshot(env.db, identity, IMAGE, 0, undefined, {
+        parent: id,
+      });
+      waits.push(reserved.ok ? reserved.reservation : '');
+    }
+    await env.db
+      .update(sandboxSnapshots)
+      .set({ created_at: sql`now() - interval '10 days'` })
+      .where(eq(sandboxSnapshots.snapshot_id, 'old'));
+    await deleteSandboxSnapshot(env.db, env, identity, 'young');
+    await deleteSandboxSnapshot(env.db, env, identity, 'old');
+    for (const reservation of waits) {
+      await commitSandboxSnapshot(env.db, env, identity, reservation, null, 0);
+    }
+    const deleted = snapshotApi();
+    await sweepSandboxSnapshots(env.db, env);
+    expect(deleted).toEqual(['young', 'old']);
+  });
+
+  it('goes down a whole chain while many others wait', async () => {
+    const identity = await owner();
+    const ids = await saveChain(identity, 'long', 10, 1);
+    await deleting(identity, 'stuck', 250, 60);
+    await env.db.update(sandboxSnapshots).set({
+      state: 'deleting',
+      delete_after: sql`now() - CASE WHEN ${sandboxSnapshots.snapshot_id} LIKE 'long%' THEN interval '2 hours' ELSE interval '10 minutes' END`,
+    });
+    const deleted = snapshotApi((id) => (id.startsWith('stuck') ? 409 : 200));
+    await sweepSandboxSnapshots(env.db, env);
+    expect(deleted.slice(0, 10)).toEqual([...ids].reverse());
+  });
+
   it('drops the records of an expired chain in one sweep', async () => {
     const identity = await owner();
     const deleted = snapshotApi();
