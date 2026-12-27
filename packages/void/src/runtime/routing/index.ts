@@ -176,8 +176,14 @@ export type RoutingRuntime = {
 
 const directoryDenials = new WeakSet<Request>();
 export const isDirectoryDenial = (request: Request): boolean => directoryDenials.has(request);
+/** Whether a 404 on the Node target is an answer, not a path for Vite to look up. */
+export const isIntentionalNotFound = (request: Request): boolean =>
+  intentionalNotFoundRequests.has(request);
 
-type NotFoundOrigin = 'miss' | 'rewritten-miss' | 'guard' | 'endpoint';
+type NotFoundOrigin = 'miss' | 'rewritten-miss' | 'guard' | 'endpoint' | 'returned-value';
+
+/** Set on `c` when its route answered 404 with a returned value, which no file or page replaces. */
+const VALUE_NOT_FOUND_KEY = '__voidValueNotFound';
 
 // Match Hono's default response for apps that do not install a Pages error handler.
 const defaultDirectoryError: ErrorHandler = (error, c) => {
@@ -394,13 +400,15 @@ export function createRoutingRuntime(
       // The enclosing response may depend on auth even if middleware clones or replaces it.
       authDependentRequests.add(c.req.raw);
     }
-    if (response.status === 404 && (trackAssetMisses || trackDirectoryDenials)) {
+    if (response.status === 404) {
       if (isDirectoryDenial(request)) {
         markOrigin(c, response, 'guard');
         intentionalResponses.add(response);
-      } else if (trackAssetMisses && intentionalNotFoundRequests.has(request)) {
+      } else if (intentionalNotFoundRequests.has(request)) {
         intentionalResponses.add(response);
-        if (trackDirectoryDenials) {
+        if (!trackAssetMisses) {
+          markOrigin(c, response, 'returned-value');
+        } else if (trackDirectoryDenials) {
           markOrigin(c, response, 'endpoint');
         }
       } else {
@@ -489,15 +497,13 @@ export function createRoutingRuntime(
   };
   const contextMiddleware: MiddlewareHandler = async (context, next) => {
     const c = context as RoutingContext;
+    // Middleware can replace `c.req.raw`. The file fallbacks ask about this one.
+    const received = c.req.raw;
     if (options.segmentParams) {
       stripSegmentParams(c, options.segmentParams);
     }
-    if (directoryDenials.delete(c.req.raw)) {
-      intentionalNotFoundRequests.delete(c.req.raw);
-    }
-    if (trackAssetMisses) {
-      intentionalNotFoundRequests.delete(c.req.raw);
-    }
+    directoryDenials.delete(received);
+    intentionalNotFoundRequests.delete(received);
     if (trackAssetMisses || options.nodeTarget) {
       const notFound = c.notFound.bind(c);
       // Hono calls its fallback directly when the router runs out of handlers.
@@ -575,6 +581,12 @@ export function createRoutingRuntime(
         directoryDenials.add(c.req.raw);
         intentionalNotFoundRequests.add(c.req.raw);
         c.header('X-Void-No-Match', undefined);
+      }
+      if (
+        origin === 'returned-value' ||
+        (c.get(VALUE_NOT_FOUND_KEY) && origin !== 'miss' && origin !== 'rewritten-miss')
+      ) {
+        intentionalNotFoundRequests.add(received);
       }
       if (trackAssetMisses && origin !== 'miss' && origin !== 'rewritten-miss') {
         intentionalNotFoundRequests.add(c.req.raw);
@@ -933,15 +945,22 @@ function routeResponse(c: Context, value: unknown): Response {
     empty.headers.delete('Content-Type');
     return empty;
   }
+  const answer = (body: string, contentType: string) => {
+    const response = c.newResponse(body, { headers: { 'Content-Type': contentType } });
+    if (response.status === 404) {
+      c.set(VALUE_NOT_FOUND_KEY, true);
+    }
+    return response;
+  };
   if (typeof value === 'string') {
-    return c.newResponse(value, { headers: { 'Content-Type': 'text/html; charset=utf-8' } });
+    return answer(value, 'text/html; charset=utf-8');
   }
   const json = JSON.stringify(value);
   if (json === undefined) {
     // Hono 4's c.json() would answer with an empty body.
     throw new TypeError('Value is not JSON serializable');
   }
-  return c.newResponse(json, { headers: { 'Content-Type': 'application/json' } });
+  return answer(json, 'application/json');
 }
 
 /**

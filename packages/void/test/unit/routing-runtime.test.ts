@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import type { Context, MiddlewareHandler } from 'hono';
+import { compress } from 'hono/compress';
 import { setCookie } from 'hono/cookie';
 import { etag } from 'hono/etag';
 import { HTTPException } from 'hono/http-exception';
@@ -31,6 +32,7 @@ import {
   createRoutingRuntime,
   hasRuntimeCredential,
   isDirectoryDenial,
+  isIntentionalNotFound,
   serveNodeRequest,
 } from '../../src/runtime/routing/index.ts';
 import type {
@@ -599,6 +601,100 @@ describe('typed HTTP execution', () => {
     expect((await read('/private', 'HEAD')).status).toBe(404);
     expect(files).not.toHaveBeenCalled();
     expect(await (await read('/missing', 'GET')).text()).toBe('same-path asset');
+  });
+
+  it.each([
+    ['a managed SPA', { managedDispatch: true }],
+    ['the Node dev server', { nodeTarget: true }],
+  ])('keeps the 404 of a returned value out of the file fallback of %s', async (_name, options) => {
+    const app = new Hono();
+    const routing = createRoutingRuntime(app, options);
+    app.use(routing.contextMiddleware);
+    app.use('/compressed', compress({ threshold: 0 }));
+    app.use('/cloned', async (c, next) => {
+      await next();
+      c.res = c.res.clone();
+      c.header('x-after', 'yes');
+    });
+    app.use('/wrapped', async (c, next) => {
+      await next();
+      c.res = c.json({ data: await c.res.json() }, c.res.status as 404);
+      c.header('x-route', 'yes');
+    });
+    app.use('/retried', async (c, next) => {
+      await next();
+      c.res = undefined;
+      c.res = await (c as unknown as CloudContext).rewrite('/unknown');
+    });
+    app.use('/new-request', async (c, next) => {
+      c.req.raw = new Request(c.req.raw);
+      await next();
+    });
+    app.use('/rewritten', (c) => (c as unknown as CloudContext).rewrite('/plain'));
+    app.use('/dropped', async (c, next) => {
+      await (c as unknown as CloudContext).rewrite('/plain');
+      await next();
+    });
+    const missing = createHttpRouteHandler(
+      async () => ({
+        GET: (c: CloudContext) => {
+          c.status(404);
+          c.header('x-route', 'yes');
+          return { missing: true };
+        },
+      }),
+      'GET',
+    );
+    for (const path of [
+      '/plain',
+      '/compressed',
+      '/cloned',
+      '/wrapped',
+      '/new-request',
+      '/retried',
+    ]) {
+      app.get(path, missing);
+    }
+    app.get(
+      '/guarded',
+      routing.directoryMiddleware([['_middleware.ts', (_c, next) => next()]], missing, (c) =>
+        c.text('not found', 404),
+      ),
+    );
+    const files = vi.fn(async () => new Response('file'));
+    const assets = createAssetFallback({ serveSpaFallback: true });
+    const read = async (path: string, method = 'GET') => {
+      const request = new Request(`https://app.test${path}`, {
+        method,
+        headers: { 'Accept-Encoding': 'gzip' },
+      });
+      const env = { ASSETS: { fetch: files } };
+      const response = await assets(request, env, await app.fetch(request, env, {} as never));
+      return { response, kept: isIntentionalNotFound(request) };
+    };
+    for (const path of [
+      '/plain',
+      '/compressed',
+      '/cloned',
+      '/wrapped',
+      '/new-request',
+      '/rewritten',
+      '/guarded',
+    ]) {
+      for (const method of ['GET', 'HEAD']) {
+        const { response, kept } = await read(path, method);
+        expect(response.status, `${method} ${path}`).toBe(404);
+        expect(response.headers.get('x-route'), `${method} ${path}`).toBe('yes');
+        expect(kept, `${method} ${path}`).toBe(true);
+      }
+    }
+    expect(await (await read('/plain')).response.json()).toEqual({ missing: true });
+    expect(files).not.toHaveBeenCalled();
+    for (const path of ['/dropped', '/retried', '/unknown']) {
+      const { response, kept } = await read(path);
+      expect(await response.text(), path).toBe('file');
+      expect(kept, path).toBe(false);
+    }
   });
 
   it('keeps a reused bodyless denial from accumulating clone wrappers', async () => {
