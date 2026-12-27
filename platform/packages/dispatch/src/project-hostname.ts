@@ -3,9 +3,10 @@ import {
   platformWorkersDevAliasKey,
   readPlatformApplication,
 } from '@void/platform';
-import { readProjectAlias } from '@voidcloud/api/routing-records';
+import { domainRouteKey, readProjectAlias, readRoutingEntry } from '@voidcloud/api/routing-records';
+import type { RoutingEntry } from '@voidcloud/api/routing-records';
 import type { Env } from './env.ts';
-import { extractSlug } from './hostname.ts';
+import { extractSlug, splitName } from './hostname.ts';
 
 export async function resolveProjectHostname(
   hostname: string,
@@ -32,23 +33,57 @@ export async function resolveProjectHostname(
   return { slug: null, workersDev: true };
 }
 
-/** workers.dev has no operator-owned zone to purge. Retain shared ISR and omit this edge layer. */
-function isTestHostname(request: RequestInfo | URL): boolean {
-  return new URL(
-    typeof request === 'string' || request instanceof URL ? request : request.url,
-  ).hostname.endsWith('.workers.dev');
+/**
+ * The edge cache of a route's requests. The platform's token purges only its application zone, so
+ * workers.dev and a project's own domain do without this layer and keep the shared ISR cache.
+ */
+export function applicationEdgeCache(routing: Pick<RoutingEntry, 'ownDomain'>): Cache {
+  const skips = (request: RequestInfo | URL) => {
+    const { hostname } = new URL(
+      typeof request === 'string' || request instanceof URL ? request : request.url,
+    );
+    return hostname.endsWith('.workers.dev') || hostname === routing.ownDomain?.hostname;
+  };
+  return {
+    async match(request, options) {
+      return skips(request) ? undefined : caches.default.match(request, options);
+    },
+    async put(request, response) {
+      if (!skips(request)) {
+        await caches.default.put(request, response);
+      }
+    },
+    async delete(request, options) {
+      return skips(request) ? false : caches.default.delete(request, options);
+    },
+  };
 }
 
-export const applicationEdgeCache: Cache = {
-  async match(request, options) {
-    return isTestHostname(request) ? undefined : caches.default.match(request, options);
-  },
-  async put(request, response) {
-    if (!isTestHostname(request)) {
-      await caches.default.put(request, response);
-    }
-  },
-  async delete(request, options) {
-    return isTestHostname(request) ? false : caches.default.delete(request, options);
-  },
-};
+/**
+ * The route of a project whose own domain `hostname` is one level below, or null. Ask only for a
+ * hostname without a route of its own. A project's other custom domains have no names.
+ */
+export async function readOwnDomainRoute(
+  hostname: string,
+  env: Pick<Env, 'ROUTING'>,
+): Promise<string | null> {
+  const name = splitName(hostname);
+  const raw = name && (await env.ROUTING.get(domainRouteKey(name.parent), { cacheTtl: 60 }));
+  return raw && readRoutingEntry(raw)?.ownDomain?.hostname === name.parent ? raw : null;
+}
+
+/** Whether a request that dispatch answered before it looked for a route is for such a name. */
+export async function isOwnDomainName(hostname: string, env: Env): Promise<boolean> {
+  if (extractSlug(hostname, env.BASE_HOSTNAME) || hostname.endsWith('.workers.dev')) {
+    return false;
+  }
+  try {
+    return (
+      (await env.ROUTING.get(domainRouteKey(hostname), { cacheTtl: 60 })) === null &&
+      (await readOwnDomainRoute(hostname, env)) !== null
+    );
+  } catch {
+    // The caller only adds a stricter policy to its own answer, so take it for one.
+    return true;
+  }
+}

@@ -33,7 +33,31 @@ const site = {
   hashedAssetsPrefix: 'assets',
   assetConfig: { not_found_handling: '404-page' },
 };
+/** The same record is stored for the project's address and for every domain it has. */
+const owned = {
+  ...app,
+  subdomains: undefined,
+  assetManifestId: 'app-release',
+  ownDomain: { hostname: 'example-previews.dev', names: true },
+};
+const quiet = { ...owned, ownDomain: { hostname: 'example-quiet.dev', names: false } };
+const redirectRules = [
+  { source: '/*', destination: 'https://example-previews.dev/app', status: 302 },
+];
 const routes: Record<string, object | string> = {
+  owned,
+  'domain:example-previews.dev': owned,
+  'domain:www.example.com': owned,
+  quiet,
+  'domain:example-quiet.dev': quiet,
+  'owned-ruled': { ...owned, redirectRules, headerRules },
+  'owned-suspended': { ...owned, suspended: 'admin_suspended' },
+  'owned-guarded': { ...owned, zeroTrust: { teamDomain: '', audiences: [] } },
+  'domain:example-guarded.dev': {
+    ...owned,
+    ownDomain: { hostname: 'example-guarded.dev', names: true },
+    zeroTrust: { teamDomain: '', audiences: [] },
+  },
   previews: app,
   images: { ...app, assetManifestId: 'app-release' },
   ruled: { ...app, headerRules },
@@ -378,5 +402,161 @@ describe('content policy on those names', () => {
       expect(response.status).toBe(status);
       expect(policy(response)).toBe(FILE_POLICY);
     }
+  });
+});
+
+describe("a project's own domain", () => {
+  it.each([
+    ['the domain', 'https://example-previews.dev/x?a=1', 'domain:example-previews.dev'],
+    [
+      'a name below it',
+      'https://x7k2.example-previews.dev/x?a=1',
+      'domain:x7k2.example-previews.dev domain:example-previews.dev',
+    ],
+    [
+      'www',
+      'https://www.example-previews.dev/',
+      'domain:www.example-previews.dev domain:example-previews.dev',
+    ],
+  ])('answers %s with the app', async (_name, url, keys) => {
+    const response = await visit(url);
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('X-Url')).toBe(url);
+    expect(response.headers.get('X-Test-Keys')).toBe(keys);
+    expect(policy(response)).toBeNull();
+  });
+
+  it.each([
+    ['two levels below it', 'a.b.example-previews.dev'],
+    ["a name below the project's other custom domain", 'x.www.example.com'],
+    ['a name without the setting', 'x.example-quiet.dev'],
+    ['an unknown domain', 'x.example.org'],
+  ])('answers 404 for %s', async (_name, host) => {
+    const response = await visit(`https://${host}/`);
+
+    expect(response.status).toBe(404);
+    expect(response.headers.get('X-Url')).toBeNull();
+  });
+
+  it('answers on the domain itself without the setting', async () => {
+    expect((await visit('https://example-quiet.dev/')).status).toBe(200);
+  });
+
+  it.each(['example-previews.dev', 'x7k2.example-previews.dev'])(
+    'redirects HTTP to HTTPS on %s',
+    async (host) => {
+      const response = await visit(`http://${host}/page`);
+
+      expect(response.status).toBe(308);
+      expect(response.headers.get('Location')).toBe(`https://${host}/page`);
+    },
+  );
+
+  it.each(['example-guarded.dev', 'x7k2.example-guarded.dev'])(
+    'asks for a sign-in on %s of a protected project',
+    async (host) => {
+      const response = await visit(`https://${host}/`);
+
+      expect(response.status).toBe(403);
+      expect(response.headers.get('X-Url')).toBeNull();
+    },
+  );
+
+  it.each(['/page', '/assets/app-1234.js', '/logo.svg'])(
+    'keeps %s out of the edge cache, which the platform could not purge there',
+    async (path) => {
+      for (const host of ['example-previews.dev', 'x7k2.example-previews.dev']) {
+        for (let visits = 0; visits < 2; visits += 1) {
+          const response = await visit(`https://${host}${path}`);
+          expect(response.status).toBe(200);
+          const writes = response.headers.get('X-Test-Writes')?.split(',');
+          expect(writes).not.toContain('put');
+          expect(writes).not.toContain('match');
+          if (host !== 'example-previews.dev') {
+            expect(writes?.join()).not.toMatch(/isr/);
+          }
+        }
+      }
+    },
+  );
+
+  it.each([
+    ['a reserved path', '/__void/x', 404],
+    ['maintenance', '/?test=maintenance', 503],
+    ['a failed routing read', '/?test=routing-error', 500],
+    ['an app that throws', '/unknown?test=throw', 500],
+  ])("adds the router's policy to its own answer on a name: %s", async (_name, path, status) => {
+    const response = await visit(`https://x7k2.example-previews.dev${path}`);
+
+    expect(response.status).toBe(status);
+    expect(policy(response)).toBe(ROUTER_POLICY);
+  });
+
+  it("leaves the router's answers on a custom domain as they are", async () => {
+    const response = await visit('https://www.example.com/__void/x');
+
+    expect(response.status).toBe(404);
+    expect(policy(response)).toBeNull();
+  });
+});
+
+describe('the names below the platform address of a project with its own domain', () => {
+  it.each([
+    ['a path and a query', 'https://x7k2.owned.example.app/cart?step=2', '/cart?step=2'],
+    [
+      'a path that looks like a host',
+      'https://x7k2.owned.example.app//other.example/',
+      '//other.example/',
+    ],
+    ['a port', 'https://x7k2.owned.example.app:8443/a', '/a'],
+    ['a file', 'https://x7k2.owned.example.app/logo.svg', '/logo.svg'],
+    ['a prerendered page', 'https://x7k2.owned.example.app/page', '/page'],
+    ['an encoded path', 'https://x7k2.owned.example.app/a%2Fb%20c', '/a%2Fb%20c'],
+  ])('forward %s to the same name on the domain', async (_name, url, target) => {
+    const response = await visit(url);
+
+    expect(response.status).toBe(307);
+    expect(response.headers.get('Location')).toBe(`https://x7k2.example-previews.dev${target}`);
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    expect(response.headers.get('X-Url')).toBeNull();
+    expect(policy(response)).toBe(ROUTER_POLICY);
+    expect(response.headers.get('X-Test-Writes')).toContain('row plain');
+  });
+
+  it('forward a POST and a WebSocket without the app', async () => {
+    const post = await runtime.dispatchFetch('https://x7k2.owned.example.app/form', {
+      method: 'POST',
+      body: 'a=1',
+      redirect: 'manual',
+    });
+    const socket = await visit('https://x7k2.owned.example.app/live', { Upgrade: 'websocket' });
+
+    for (const response of [post, socket]) {
+      expect(response.status).toBe(307);
+      expect(response.headers.get('X-Url')).toBeNull();
+    }
+  });
+
+  it("forward before the app's own rules and headers", async () => {
+    const response = await visit('https://x7k2.owned-ruled.example.app/');
+
+    expect(response.headers.get('Location')).toBe('https://x7k2.example-previews.dev/');
+    expect(policy(response)).toBe(ROUTER_POLICY);
+  });
+
+  it.each([
+    ['without the setting', 'x7k2.quiet.example.app', 404],
+    ['of a suspended project', 'x7k2.owned-suspended.example.app', 429],
+    ['of a protected project without a sign-in', 'x7k2.owned-guarded.example.app', 403],
+  ])('do not forward %s', async (_name, host, status) => {
+    const response = await visit(`https://${host}/`);
+
+    expect(response.status).toBe(status);
+    expect(response.headers.get('Location')).toBeNull();
+  });
+
+  it("leave the project's own platform address with the app", async () => {
+    expect((await visit('https://owned.example.app/')).status).toBe(200);
   });
 });

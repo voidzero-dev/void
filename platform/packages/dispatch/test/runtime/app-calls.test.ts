@@ -743,6 +743,21 @@ describe('a call dispatch refuses before the callee runs', () => {
     }
   });
 
+  it('delivers a call to a project whose names moved to its own domain', async () => {
+    await putRouting('inbox', {
+      ...routingEntries.inbox,
+      ownDomain: { hostname: 'example-inbox.dev', names: true },
+    });
+    try {
+      const answer = await rawCall('inbox', '/api/whoami', {});
+      expect(answer.status).toBe(200);
+      expect(answer.headers.location).toBeUndefined();
+      expect(await visitsOf('inbox')).toHaveLength(1);
+    } finally {
+      await putRouting('inbox', routingEntries.inbox);
+    }
+  });
+
   it.each([
     ['a forged grant', () => mintGrant({}, 'not-the-grant-key')],
     ["another project's grant", () => mintGrant({ project: PROJECT_IDS.other })],
