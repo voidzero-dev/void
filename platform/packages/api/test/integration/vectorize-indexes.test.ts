@@ -198,7 +198,8 @@ const rows = (projectId: string) =>
     .from(resources)
     .where(eq(resources.project_id, projectId));
 
-const cloudflareName = (project: { id: string }) => `${project.id.replace('_', '-')}-products`;
+const cloudflareName = (project: { id: string }, indexName = 'products') =>
+  `${project.id.replace('_', '-')}-${indexName}`;
 
 it('gives two projects that use the same name an index each', async () => {
   const user = await createTestUser(env.db);
@@ -231,7 +232,13 @@ it('keeps names that differ only in a hyphen or underscore apart', async () => {
     { ...products, name: 'OTHER', indexName: 'my-index', dimensions: 1024 },
   ]);
   expect(result).toMatchObject({ done: true });
-  expect([...indexes.values()].map(({ dimensions }) => dimensions)).toEqual([768, 1024]);
+  // By name: the deploy creates them at the same time, so either can be first.
+  expect(new Map([...indexes].map(([name, { dimensions }]) => [name, dimensions]))).toEqual(
+    new Map([
+      [cloudflareName(project, 'my_index'), 768],
+      [cloudflareName(project, 'my-index'), 1024],
+    ]),
+  );
 });
 
 it('binds the index in the script of void/live as well as the app', async () => {

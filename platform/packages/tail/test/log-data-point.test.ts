@@ -1,3 +1,4 @@
+import { createPlatformResourceNames } from '@void/platform';
 import { describe, it, expect } from 'vite-plus/test';
 import worker, { buildLogDataPoint } from '../src/index.ts';
 
@@ -98,9 +99,9 @@ describe('buildLogDataPoint', () => {
 });
 
 describe('tail handler', () => {
-  async function run(env: Record<string, unknown>) {
+  async function run(env: Record<string, unknown>, events = [fetchTrace()]) {
     const writes: Array<AnalyticsEngineDataPoint> = [];
-    await worker.tail([fetchTrace()], {
+    await worker.tail(events, {
       ANALYTICS: { writeDataPoint: (dp: AnalyticsEngineDataPoint) => writes.push(dp) },
       ...env,
     });
@@ -110,6 +111,51 @@ describe('tail handler', () => {
   it('writes the full row when the setting is absent', async () => {
     const [dp] = await run({});
     expect((dp.blobs as Array<string>)[3]).toBe('https://my-app.void.app/account?token=secret');
+  });
+
+  it.each(['sb', 'sb-team', 'do-team'])(
+    'keeps relay errors and quiet requests for the %s installation dispatch Worker',
+    async (slug) => {
+      const { dispatchWorker: scriptName } = createPlatformResourceNames(slug);
+      const failure = { ...fetchTrace(), scriptName, event: { queue: 'jobs', batchSize: 1 } };
+      const request = { ...fetchTrace(), scriptName, outcome: 'ok', logs: [], exceptions: [] };
+      const writes = await run({ PLATFORM_DISPATCH_WORKER_NAME: scriptName }, [failure, request]);
+      const dispatch = { projectKey: '__platform-dispatch', deployId: '' };
+      expect(writes).toEqual([
+        buildLogDataPoint(failure, dispatch),
+        buildLogDataPoint(request, dispatch),
+      ]);
+    },
+  );
+
+  it('writes what a Sandbox controller logs, and alarms that fail without a log line', async () => {
+    const alarm = { scheduledTime: new Date(1) };
+    const call = { rpcMethod: 'invoke' };
+    const warning = [{ level: 'warn', timestamp: 1, message: ['idle snapshot failed'] }];
+    const writes: Array<AnalyticsEngineDataPoint> = [];
+    await worker.tail(
+      [
+        { event: alarm, outcome: 'ok', logs: warning },
+        { event: alarm, outcome: 'exception', logs: [] },
+        { event: alarm, outcome: 'exceededMemory', logs: [] },
+        // Quiet heartbeats, and errors the app's own call already received.
+        { event: alarm, outcome: 'ok', logs: [] },
+        { event: call, outcome: 'ok', logs: [] },
+        { event: call, outcome: 'exception', logs: [] },
+      ].map((item) => ({
+        scriptName: 'void-sb-proj-example-dpl-abc123',
+        scriptTags: ['void-project:user-my-app'],
+        eventTimestamp: 1,
+        exceptions: [],
+        ...item,
+      })) as unknown as Array<TraceItem>,
+      { ANALYTICS: { writeDataPoint: (row) => writes.push(row!) } },
+    );
+    expect(writes.map(({ indexes, blobs }) => [indexes![0], blobs![0], blobs![1]])).toEqual([
+      ['user-my-app', 'ok', JSON.stringify(warning)],
+      ['user-my-app', 'exception', '[]'],
+      ['user-my-app', 'exceededMemory', '[]'],
+    ]);
   });
 
   it('writes the minimal row when PLATFORM_RUNTIME_LOGS is minimal', async () => {
