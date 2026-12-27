@@ -112,6 +112,36 @@ describe('tail handler', () => {
     expect((dp.blobs as Array<string>)[3]).toBe('https://my-app.void.app/account?token=secret');
   });
 
+  it('writes what a Sandbox controller logs, and alarms that fail without a log line', async () => {
+    const alarm = { scheduledTime: new Date(1) };
+    const call = { rpcMethod: 'invoke' };
+    const warning = [{ level: 'warn', timestamp: 1, message: ['idle snapshot failed'] }];
+    const writes: Array<AnalyticsEngineDataPoint> = [];
+    await worker.tail(
+      [
+        { event: alarm, outcome: 'ok', logs: warning },
+        { event: alarm, outcome: 'exception', logs: [] },
+        { event: alarm, outcome: 'exceededMemory', logs: [] },
+        // Quiet heartbeats, and errors the app's own call already received.
+        { event: alarm, outcome: 'ok', logs: [] },
+        { event: call, outcome: 'ok', logs: [] },
+        { event: call, outcome: 'exception', logs: [] },
+      ].map((item) => ({
+        scriptName: 'void-sb-proj-example-dpl-abc123',
+        scriptTags: ['void-project:user-my-app'],
+        eventTimestamp: 1,
+        exceptions: [],
+        ...item,
+      })) as unknown as Array<TraceItem>,
+      { ANALYTICS: { writeDataPoint: (row) => writes.push(row!) } },
+    );
+    expect(writes.map(({ indexes, blobs }) => [indexes![0], blobs![0], blobs![1]])).toEqual([
+      ['user-my-app', 'ok', JSON.stringify(warning)],
+      ['user-my-app', 'exception', '[]'],
+      ['user-my-app', 'exceededMemory', '[]'],
+    ]);
+  });
+
   it('writes the minimal row when PLATFORM_RUNTIME_LOGS is minimal', async () => {
     const [dp] = await run({ PLATFORM_RUNTIME_LOGS: 'minimal' });
     expect(dp).toEqual(buildLogDataPoint(fetchTrace(), parsed, 'minimal'));
