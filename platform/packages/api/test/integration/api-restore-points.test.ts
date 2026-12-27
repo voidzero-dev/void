@@ -284,8 +284,13 @@ it('says when Cloudflare refuses a restore, and records nothing', async () => {
 it('returns the way back when the answer to a restore is lost', async () => {
   const database = timeTravelDatabase();
   const { restoreD1 } = database.mocks;
+  let lost = false;
   database.mocks.restoreD1 = async (url) => {
-    await restoreD1!(url);
+    const answer = await restoreD1!(url);
+    if (lost) {
+      return answer;
+    }
+    lost = true;
     return new Response('bad gateway', { status: 502 });
   };
   const { project, post, migrate } = await setUp(database);
