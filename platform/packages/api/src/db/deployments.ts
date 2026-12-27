@@ -847,39 +847,37 @@ export async function migrationRenameExists(
 }
 
 /**
- * Invalidate stale `migration_renames` rows whose `to_name` matches a
- * migration that is now being renamed AWAY.
+ * Before recording a rename of `from` to `to`, move the earlier renames that landed at `from` on
+ * to `to`. A restored database can have the oldest name again, and only this record leads from it
+ * to the name the files have now. It also keeps a recycled name safe: once another migration is
+ * renamed to `from`, no record says that the first one is still there.
  *
- * Migration names can be recycled: if `(a, a1)` is logged, then `a1` is
- * later renamed to `b`, then a different migration `x` is renamed INTO
- * `a1`, the original `(a, a1)` row is stale. A fat-fingered retry of
- * `a → a1` would then pass the classifier on corroborated-by-audit
- * grounds even though `a1` now represents `x`'s migration, not `a`'s
- * lineage — silently rewriting any retained-deployment rows that still
- * mention `a`.
- *
- * Invariant: whenever we record a new rename X→Y, delete any prior
- * `migration_renames` rows where `to_name = X`. Rationale: those rows
- * assume X is still the canonical landing spot, but X is now being
- * renamed away, so their "landed at X" claim is no longer valid.
- *
- * Only `to_name` is invalidated, not `from_name`. If the user previously
- * renamed `a → a1` and now renames `a → a2`, both intents should remain
- * auditable. The stale-lineage issue is specifically about a previously
- * logged LANDING being recycled as a new SOURCE.
- *
- * Must be called inside the same locked tx as `recordMigrationRenames`
- * and `renameAppliedMigrationsForProject` so a rollback also rolls back
- * the invalidation.
+ * Call it in the locked transaction of `recordMigrationRenames`.
  */
-export async function invalidateMigrationRenamesForOldName(
+export async function followMigrationRename(
   db: Db,
   projectId: string,
-  oldName: string,
+  from: string,
+  to: string,
 ): Promise<void> {
-  await db
-    .delete(migrationRenames)
-    .where(and(eq(migrationRenames.project_id, projectId), eq(migrationRenames.to_name, oldName)));
+  const landed = and(
+    eq(migrationRenames.project_id, projectId),
+    eq(migrationRenames.to_name, from),
+  );
+  // Renamed back to its first name, or already recorded with this one.
+  await db.delete(migrationRenames).where(
+    and(
+      landed,
+      or(
+        eq(migrationRenames.from_name, to),
+        sql`${migrationRenames.from_name} IN (
+          SELECT known.from_name FROM migration_renames known
+          WHERE known.project_id = ${projectId} AND known.to_name = ${to}
+        )`,
+      ),
+    ),
+  );
+  await db.update(migrationRenames).set({ to_name: to }).where(landed);
 }
 
 export async function getRetainedDeploymentsExcluding(

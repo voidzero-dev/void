@@ -93,7 +93,7 @@ export {
   getMigrationRenames,
   recordMigrationRenames,
   migrationRenameExists,
-  invalidateMigrationRenamesForOldName,
+  followMigrationRename,
   getRetainedDeploymentsExcluding,
   getActivatedDeployments,
   getTerminalFailedDeployments,

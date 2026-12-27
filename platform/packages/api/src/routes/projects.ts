@@ -63,7 +63,7 @@ import {
   renameProjectMigrations,
   recordMigrationRenames,
   migrationRenameExists,
-  invalidateMigrationRenamesForOldName,
+  followMigrationRename,
   upsertProjectDatabaseUrl,
   getProjectDatabaseUrl,
   tryCreateEmailDestination,
@@ -2684,19 +2684,14 @@ const app = new Hono<ApiEnv>()
         // `activeDeploymentContainsMigration` check would otherwise reject
         // the committed prefix on retry and wedge the operator.
         //
-        // Before recording each committed pair, invalidate any prior audit
-        // rows whose `to_name` matches the new pair's `from`. Those rows
-        // claim "some earlier rename landed at `from`", but `from` is now
-        // being renamed AWAY — the landing claim is no longer valid, and
-        // a fat-fingered retry quoting a recycled lineage must not be
-        // corroborated by the stale row. Invalidation runs inside the
-        // same locked tx as the heal/record, so a rollback unwinds all
-        // three together.
+        // Before recording each committed pair, move any prior audit row
+        // that landed at the new pair's `from` on to its `to`, inside the
+        // same locked tx. See `followMigrationRename`.
         if (committed.length > 0) {
           await renameProjectMigrations(tx, projectId, committed);
           await renameAppliedMigrationsForProject(tx, projectId, committed);
-          for (const { from } of committed) {
-            await invalidateMigrationRenamesForOldName(tx, projectId, from);
+          for (const { from, to } of committed) {
+            await followMigrationRename(tx, projectId, from, to);
           }
           await recordMigrationRenames(tx, projectId, committed);
         }
