@@ -20,7 +20,7 @@ For any other config, such as one that sets `outDir` or `build` through a variab
 - A script passes `--outDir` or `--out-dir`, to Astro or to another tool such as `tsc`.
 - The Astro or `@astrojs/cloudflare` release that you have installed, or that package.json asks for, is not one that the steps below work with. Init reads a version or a caret range in package.json, and prints the step for another range, a tag such as `latest` or a catalog entry.
 
-Init does not evaluate your Astro config or the modules it imports. It also does not check `vite.environments` or `vite.build`, which can rename, move or leave out files of the Worker. If an integration or another module of yours registers `voidPlugin()` or sets the adapter, check after init that your app gets each one once.
+Init does not evaluate your Astro config or the modules it imports, and does not check `vite.environments` or `vite.build`. Check that these do not rename, move or leave out files of the Worker, and that your app gets the adapter and `voidPlugin()` once.
 
 ### 1. Create a new project
 
