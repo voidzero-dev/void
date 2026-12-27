@@ -46,6 +46,6 @@ Non-client keys are server values and use remote secret storage in production. `
 /// <reference types="void/env" />
 ```
 
-Declares the global `Cloudflare.Env` interface with `DB`, `KV`, `STORAGE`, `AI`, `SANDBOX`, and `ASSETS`. It adds no other Cloudflare type: import those from [`void/cloudflare`](../../guide/type-safety.md#cloudflare-types).
+Declares the global `Cloudflare.Env` interface with `DB`, `KV`, `STORAGE`, `AI`, `SANDBOX`, and `ASSETS`. Import other Cloudflare types from [`void/cloudflare`](../../guide/type-safety.md#cloudflare-types).
 
 For handler context variables such as `c.set()` and `c.get()`, augment [`CloudContextVariables`](./types.md#cloudcontextvariables). This is separate from `Cloudflare.Env`, which types worker bindings. Framework adapters such as `@void/vue`, `@void/react`, and `@void/svelte` also augment `CloudContextVariables` to add the `shared` key used by `useShared()`.

@@ -5,6 +5,8 @@ import { spawnAsync } from '../../../../test/child-process.ts';
 import { createIsolatedPlayground } from '../../../../test/integration-helpers.ts';
 import type { IsolatedPlayground } from '../../../../test/integration-helpers.ts';
 import { generateBindingTypes } from '../../src/codegen/binding-types.ts';
+import { prepareProject } from '../../src/codegen/prepare.ts';
+import { scanWorkflowModules } from '../../src/workflows/scan.ts';
 
 const workspaceRoot = join(import.meta.dirname, '..', '..', '..', '..');
 let playground: IsolatedPlayground;
@@ -105,11 +107,9 @@ export const upload = defineHandler(async (c) => {
 const workerCode = `
 import { DurableObject, WorkerEntrypoint, env } from 'cloudflare:workers';
 import { EmailMessage } from 'cloudflare:email';
-import type { D1Database, DurableObjectNamespace, Fetcher, IncomingRequestCfProperties, RequestInitCfProperties } from 'void/cloudflare';
+import type { D1Database, DurableObjectNamespace, Fetcher } from 'void/cloudflare';
 import { createDb, db, getBookmark, sql } from 'void/db';
-import type { DrizzleD1Database } from 'void/db';
 import { drizzle } from 'drizzle-orm/d1';
-import type { DrizzleD1Database as DrizzleOwnDatabase } from 'drizzle-orm/d1';
 
 export class Counter extends DurableObject {
   add(by: number) { this.ctx.storage.sql.exec('select 1'); return by; }
@@ -136,21 +136,63 @@ const [batched] = await db.batch([db.run(sql\`select 1\`)]);
 // @ts-expect-error the result is typed, not any
 void batched.missing;
 
-// Drizzle's own type and Void's are interchangeable.
-export const own: DrizzleOwnDatabase = db;
-export const ours: DrizzleD1Database = drizzle(env.DB);
-getBookmark(drizzle(env.DB));
+const direct = drizzle(env.DB);
+getBookmark(direct);
+const directResult = await direct.run(sql\`select 1\`);
+export const directChanges: number = directResult.meta.changes;
+// @ts-expect-error the result is typed, not any
+void directResult.missing;
+// @ts-expect-error a string is not a database
+drizzle('nope');
 
-export const country = (request: Request) =>
-  (request as Request & { cf?: IncomingRequestCfProperties }).cf?.country;
-export const cached = fetch('https://example.com', {
-  cf: { cacheTtl: 60 },
-} as RequestInit & { cf: RequestInitCfProperties });
+export const country = (request: Request) => request.cf?.country;
+// @ts-expect-error the country is typed, not any
+export const wrongCountry = (request: Request): number | undefined => request.cf?.country;
+export const cached = fetch('https://example.com', { cf: { cacheTtl: 60 } });
+// @ts-expect-error the options are typed, not any
+export const wrong = fetch('https://example.com', { cf: { cacheTtl: 'long' } });
 `;
 
 const bindings = generateBindingTypes({
   cloudflare: { services: [{ binding: 'JOBS_API' }] },
 })!;
+
+/** One binding of each kind that the `cloudflare` config takes. */
+const everyBinding = {
+  ...Object.fromEntries(
+    [
+      'kv_namespaces',
+      'd1_databases',
+      'r2_buckets',
+      'services',
+      'workflows',
+      'hyperdrive',
+      'vectorize',
+      'analytics_engine_datasets',
+      'dispatch_namespaces',
+      'mtls_certificates',
+      'secrets_store_secrets',
+      'worker_loaders',
+      'vpc_services',
+      'ai_search_namespaces',
+      'ai_search',
+      'agent_memory',
+      'artifacts',
+      'pipelines',
+      'k2',
+    ].map((kind) => [kind, [{ binding: `MY_${kind.toUpperCase()}` }]]),
+  ),
+  ...Object.fromEntries(
+    ['ai', 'browser', 'analytics', 'images', 'stream', 'media', 'version_metadata'].map((kind) => [
+      kind,
+      { binding: `MY_${kind.toUpperCase()}` },
+    ]),
+  ),
+  send_email: [{ name: 'MY_EMAIL' }],
+  ratelimits: [{ name: 'MY_RATE_LIMITER' }],
+  queues: { producers: [{ binding: 'MY_QUEUE', queue: 'jobs' }] },
+  durable_objects: { bindings: [{ name: 'MY_ROOM', class_name: 'Room' }] },
+};
 
 const app = {
   'client.ts': browserCode,
@@ -164,12 +206,11 @@ describe("Cloudflare's types in an app", () => {
     expect(await typecheck('app', app)).toEqual([]);
   });
 
-  it('adds no globals', async () => {
+  it('makes only the D1 types that Drizzle uses global', async () => {
     const errors = await typecheck('globals', {
-      'server.ts': `import type {} from 'void';\nimport type {} from 'void/db';\nexport type Named = [D1Database, KVNamespace, ExecutionContext];\n`,
+      'server.ts': `import type {} from 'void';\nimport type {} from 'void/db';\nexport type Named = [D1Database, D1Result, KVNamespace, ExecutionContext];\n`,
     });
     expect(errors.map((error) => error.match(/'(\w+)'/)?.[1])).toEqual([
-      'D1Database',
       'KVNamespace',
       'ExecutionContext',
     ]);
@@ -224,6 +265,27 @@ export async function load() {
     expect(errors).toEqual([]);
   });
 
+  it("types an app without the browser's types that lists @cloudflare/workers-types", async () => {
+    const errors = await typecheck(
+      'opted-in-no-browser-types',
+      {
+        'server.ts': `
+import { defineHandler } from 'void';
+export const GET = defineHandler((c) => {
+  // @ts-expect-error the request is typed, not any
+  void c.req.raw.missing;
+  return Response.json(c.req.raw.cf);
+});
+`,
+      },
+      {
+        lib: ['ES2022'],
+        types: ['void/env', join(workspaceRoot, 'node_modules/@cloudflare/workers-types')],
+      },
+    );
+    expect(errors).toEqual([]);
+  });
+
   it('refuses to use a Cloudflare class as a value', async () => {
     const errors = await typecheck('values', {
       'server.ts': `import { HTMLRewriter } from 'void/cloudflare';\nexport const rewriter = new HTMLRewriter();\n`,
@@ -235,7 +297,10 @@ export async function load() {
 
 // With skipLibCheck, a declaration that names an unknown type turns it into `any` in every app.
 describe('shipped declarations', () => {
-  /** Errors in Void's own declarations. Those of its dependencies aren't ours to fix. */
+  /**
+   * Errors in Void's own declarations, and every type that its dependencies name and an app can't
+   * find. Other errors in a dependency aren't ours to fix.
+   */
   async function checkDeclarations(
     name: string,
     files: Array<string>,
@@ -255,11 +320,14 @@ describe('shipped declarations', () => {
       [join(workspaceRoot, 'node_modules/tsrs/bin/tsrs'), '--project', root, '--pretty', 'false'],
       { encoding: 'utf8' },
     );
-    return stdout
-      .split('\n')
-      .filter(
-        (line) => line.includes('error TS') && !line.split('(')[0]?.includes('node_modules/'),
-      );
+    return stdout.split('\n').filter(
+      (line) =>
+        line.includes('error TS') &&
+        (!line.split('(')[0]?.includes('node_modules/') ||
+          (/Cannot find (?:name|namespace) /.test(line) &&
+            // Drizzle's internal session class names more D1 types. Apps don't see them.
+            !line.includes('/drizzle-orm/d1/session.d.ts'))),
+    );
   }
 
   it('resolve every type they name', async () => {
@@ -275,6 +343,50 @@ describe('shipped declarations', () => {
     ).flat();
     expect(files.length).toBeGreaterThan(100);
     expect(await checkDeclarations('declarations', files, { types: ['node'] })).toEqual([]);
+  });
+
+  it('resolve every type in the files that `void prepare` writes', async () => {
+    const app = await createIsolatedPlayground(workspaceRoot, 'playground/kitchen-sink');
+    try {
+      await mkdir(join(app.root, 'workflows'));
+      await writeFile(
+        join(app.root, 'workflows/welcome.ts'),
+        `import { defineWorkflow } from 'void/workflows';\nexport default defineWorkflow({ async run() {} });\n`,
+      );
+      await prepareProject(app.root);
+      const generated = join(app.root, '.void');
+      await writeFile(
+        join(generated, 'bindings.d.ts'),
+        generateBindingTypes({ cloudflare: everyBinding }, scanWorkflowModules(app.root), true)!,
+      );
+      const names = (await readdir(generated)).filter((name) => name.endsWith('.d.ts')).sort();
+      expect(names).toEqual(['bindings.d.ts', 'db.d.ts', 'env.d.ts', 'queues.d.ts', 'routes.d.ts']);
+      await writeFile(
+        join(generated, 'tsconfig.check.json'),
+        JSON.stringify({
+          extends: '../tsconfig.json',
+          compilerOptions: { skipLibCheck: false },
+          include: [],
+          files: names,
+        }),
+      );
+      const { stdout } = await spawnAsync(
+        process.execPath,
+        [
+          join(workspaceRoot, 'node_modules/tsrs/bin/tsrs'),
+          '--project',
+          join(generated, 'tsconfig.check.json'),
+          '--pretty',
+          'false',
+        ],
+        { encoding: 'utf8' },
+      );
+      expect(stdout.split('\n').filter((line) => line.split('(')[0]?.includes('.void/'))).toEqual(
+        [],
+      );
+    } finally {
+      await app.cleanup();
+    }
   });
 
   it.each([

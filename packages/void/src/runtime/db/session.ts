@@ -1,6 +1,6 @@
+import type { DrizzleD1Database } from 'drizzle-orm/d1';
 import { getRuntimeRequestResource, requireRuntimeBinding } from '../env/runtime.ts';
 import { getRequestScope } from '../request-scope.ts';
-import type { DrizzleD1Database } from './drizzle-d1.ts';
 
 export type DbSessionStart = D1SessionConstraint | { bookmark: D1SessionBookmark };
 

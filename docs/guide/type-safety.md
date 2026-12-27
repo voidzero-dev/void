@@ -606,44 +606,41 @@ Augmentation can refine a generated binding or add one you provide separately. V
 
 ## Cloudflare Types
 
-Import the types of Cloudflare's runtime from `void/cloudflare`:
+Import Cloudflare's types from `void/cloudflare`:
 
 ```ts
-// src/posts.ts
-import type { D1Database } from 'void/cloudflare';
+// src/settings.ts
+import type { KVNamespace } from 'void/cloudflare';
 
-export async function countPosts(database: D1Database) {
-  const row = await database
-    .prepare('SELECT count(*) AS total FROM posts')
-    .first<{ total: number }>();
-  return row?.total ?? 0;
+export async function readTheme(settings: KVNamespace) {
+  return (await settings.get('theme')) ?? 'light';
 }
 ```
 
-`countPosts(c.env.DB)` accepts your binding. The entry has types only, so use `import type`.
+You can pass a binding to this function: `readTheme(c.env.KV)`. The module only contains types, so use `import type`.
 
-Classes that browsers have too, such as `Request`, `Response`, and `ReadableStream`, are your app's own global types. An R2 object's `body` therefore works in `new Response(object.body)`.
+`Request`, `Response`, `ReadableStream`, and other classes that browsers also have are the global types of your project. You can therefore pass the `body` of an R2 object to `new Response(object.body)`.
+
+`D1Database` and `D1Result` are also global, because the types of `drizzle-orm/d1` use them without an import.
 
 ### Read `cf` from a request {#read-cf-from-a-request}
 
-The standard `Request` has no [`cf`](https://developers.cloudflare.com/workers/runtime-apis/request/#incomingrequestcfproperties) field, and the standard `fetch()` has no `cf` option. Add their types where you use them:
+Void adds Cloudflare's [`cf`](https://developers.cloudflare.com/workers/runtime-apis/request/#incomingrequestcfproperties) to the global `Request` type and to the options of `fetch()`. You don't need an import:
 
 ```ts
 import { defineHandler } from 'void';
-import type { IncomingRequestCfProperties, RequestInitCfProperties } from 'void/cloudflare';
 
 export const GET = defineHandler(async (c) => {
-  const request = c.req.raw as Request & { cf?: IncomingRequestCfProperties };
-  const weather = await fetch(`https://weather.example.com/${request.cf?.country}`, {
+  const weather = await fetch(`https://weather.example.com/${c.req.raw.cf?.country}`, {
     cf: { cacheTtl: 300 },
-  } as RequestInit & { cf: RequestInitCfProperties });
+  });
   return weather.json();
 });
 ```
 
-### Use the Workers globals {#use-the-workers-globals}
+### Make all of Cloudflare's types global {#global-cloudflare-types}
 
-`HTMLRewriter`, `WebSocketPair`, and the `webSocket` option of `Response` exist only in the Workers runtime, so there is nothing to import. To type them, install Cloudflare's package and list it:
+`void/cloudflare` can't provide `HTMLRewriter`, `WebSocketPair`, or the `webSocket` option of `Response`, because they are global values in the Workers runtime. To use them, install `@cloudflare/workers-types` and add it to `types`:
 
 ```sh
 npm install --save-dev @cloudflare/workers-types
@@ -657,31 +654,19 @@ npm install --save-dev @cloudflare/workers-types
 }
 ```
 
-Every Cloudflare type is then global in the whole project, `cf` included. That also changes the browser's types: `element.append(child)` no longer type-checks, because Cloudflare's `Element` is a different class. Use `appendChild()` there.
+All of Cloudflare's types are then global in the whole project. This also changes the browser's `Element` type, and `element.append(child)` no longer type-checks. Use `element.appendChild(child)` instead.
 
-Do the same in a project without the browser's types, such as one with `"lib": ["ES2022"]`. It needs `Response` and `fetch` from somewhere.
+Also add the package if your `lib` doesn't include `DOM`, for example `"lib": ["ES2022"]`. Void, Hono, and Zod use the global types `Request`, `Response`, and `URL`.
 
-### Move an app off the globals {#move-an-app-off-the-globals}
+### Upgrade from Void 1.21 {#upgrade-to-imported-cloudflare-types}
 
-Up to Void 1.21, importing Void made Cloudflare's types global. After you upgrade:
+In Void 1.21 and earlier, an import from Void made all of Cloudflare's types global. After you upgrade:
 
-1. Run `void prepare` to write the files in `.void/` again.
-2. Run your type check. For each `Cannot find name 'D1Database'`, import the type from `void/cloudflare`.
-3. For `HTMLRewriter`, `WebSocketPair`, or `webSocket`, [list Cloudflare's package](#use-the-workers-globals).
-4. Search for `drizzle-orm/d1`. Its types need the globals, and without them `db.run()` returns `any` **with no error**. Use `db` or `createDb()` from `void/db`, or name the type yourself:
+1. Run `void prepare` to update the files in `.void/`.
+2. Run your type check. For each `Cannot find name` error about a Cloudflare type, such as `KVNamespace` or `WorkflowInstance`, import the type from `void/cloudflare`.
+3. If you use `HTMLRewriter`, `WebSocketPair`, or `webSocket`, or if your `lib` doesn't include `DOM`, [add `@cloudflare/workers-types`](#global-cloudflare-types).
 
-```ts
-import * as schema from '@schema';
-import { drizzle } from 'drizzle-orm/d1';
-import type { D1Database } from 'void/cloudflare';
-import type { DrizzleD1Database } from 'void/db';
-
-export function connect(database: D1Database): DrizzleD1Database<typeof schema> {
-  return drizzle(database, { schema });
-}
-```
-
-This changes types only. Your Worker runs the same code.
+Only the types change. The built Worker is the same.
 
 ## Setup
 

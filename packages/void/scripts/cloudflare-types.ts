@@ -9,6 +9,7 @@ import { parseSync } from 'vite';
 // body still fits in a `new Response()`. An app without the browser's types gets Cloudflare's own.
 
 const TYPES_FILE = 'cloudflare.d.mts';
+const TYPES_MODULE = 'cloudflare.mjs';
 const MODULES_FILE = 'cloudflare-modules.d.ts';
 const MODULES_NAMESPACE = 'CloudflareWorkersModule';
 const OWN_CLASS_PREFIX = 'Cloudflare_';
@@ -275,7 +276,15 @@ export function generateCloudflareTypes(
       source.trimEnd(),
       '// The classes that browsers have too.',
       ...aliases,
-      'declare global { namespace Cloudflare { interface Env {} interface GlobalProps {} } }',
+      'declare global {',
+      '  namespace Cloudflare { interface Env {} interface GlobalProps {} }',
+      // Browsers have none of these names, so declaring them doesn't change the browser's types.
+      '  interface Request { readonly cf?: IncomingRequestCfProperties | undefined }',
+      '  interface RequestInit { cf?: RequestInitCfProperties | undefined }',
+      // `drizzle-orm/d1` uses these two as globals. Without them, `db.run()` returns `any`.
+      `  type D1Database = import('./${TYPES_MODULE}').D1Database;`,
+      `  type D1Result<T = unknown> = import('./${TYPES_MODULE}').D1Result<T>;`,
+      '}',
       // Types only: a class such as HTMLRewriter exists in the Workers runtime, not in this module.
       `export type { ${exported.join(', ')} };`,
       '',
@@ -371,7 +380,7 @@ type CloudflareTypesPlugin = {
 
 /**
  * Void's sources name Cloudflare's types as globals. Import them in every declaration that ships,
- * so that no Void entry changes an app's global types.
+ * so that no Void entry changes the types that an app gets from the browser.
  */
 export function cloudflareTypesPlugin(): CloudflareTypesPlugin {
   return {
