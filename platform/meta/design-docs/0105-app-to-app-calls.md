@@ -274,8 +274,8 @@ export type AllowApps = readonly CallerName[];
   It is for routes that need to know which app called, for audit and rate limits.
 - **`callApp(name, input, init?)`** returns a plain `Response`. There is no person flag. The call
   carries the person automatically when the current request has a verified person, and otherwise
-  goes as the app alone. Calls from crons, queues, or from `waitUntil()` more than 60 seconds after
-  the request began carry no person.
+  goes as the app alone. Calls from crons or queues, and calls made 60 seconds or more after the
+  request began, as from late `waitUntil()` work, carry no person. That holds on every target.
 
 The callee stays an ordinary route. The call is a plain `Request` and `Response`: JSON,
 multipart with files, binary and streamed bodies all pass through unchanged. Dispatch passes
@@ -569,10 +569,8 @@ above. The dashboard pushes it over its own `void/live` stream. Its client then 
 
 When one app is the source of truth for data another shows live, such as presence or a people
 directory, the other app subscribes instead (see [live subscriptions](#live-subscriptions)).
-Cross-project rooms (shared presence) are not in v1, but nothing here rules them out. An app call is a `Request` through a service binding,
-which can carry a WebSocket upgrade. An upgrade for a person to a callee room would reuse
-`allowApps` and `getAccessIdentity()`, with the person fixed when the connection opens, as rooms already fix
-`onConnect`'s user. v1 refuses upgrades on app calls with `refused`.
+Cross-project rooms (shared presence) are not in v1. An app can open a WebSocket on another app, but
+only as itself (see [WebSockets](#websockets)).
 
 ### Live subscriptions
 
@@ -631,7 +629,7 @@ export const live = defineLiveStream({
   per-person change signals with no content. Per-person content still goes through a call for that
   person: the tab that receives `changed` refetches through its own request.
 - **Transport.** SSE, the existing `void/live` protocol, as a streamed response. No WebSocket
-  upgrade, so v1's refusal of upgrades stays. The relay doesn't use `callApp()`'s 5-second default
+  upgrade. The relay doesn't use `callApp()`'s 5-second default
   timeout.
 - **Reconnects and revocation.** The relay reconnects with `void/live`'s backoff and resumes from
   its last cursor, passing `missed: true` on when it can't tell what it missed: its tabs get a
@@ -685,6 +683,52 @@ export const live = defineLiveStream({
 - **Records.** Per-record topics relay as the app alone too. The relaying app checks each tab in its
   `onSubscribe`, which runs in the tab's request, with a `callApp()` that carries the tab's person.
 
+### WebSockets
+
+Added after v1, for a public app that lets machines into a protected one. `callApp()` with an
+`Upgrade: websocket` header returns the callee's 101, and the caller returns that. The Workers
+runtime joins the two sockets, so neither the caller nor dispatch runs code while it's open.
+
+- **Entry points.** Only a `.ws.ts` file with `allowApps` takes one, and it takes the listed apps
+  and nobody else, for any request: anyone who can sign in could otherwise pose as the app's client.
+  The build stops when it finds an `onRequest` there, which never runs, and the room itself does when
+  the hook comes from another file. A rewrite in the callee can't lead a call to any other room.
+  Before this, `allowApps` in such a file was ignored.
+- **Two checks, as for plain calls.** Dispatch matches `appCallSocketRoutes`, a routing-entry field of
+  its own, since an older dispatch would read WebSocket routes in `appCallRoutes` as HTTP ones. The
+  callee's route gate checks the handler its router matched.
+- **Always the app alone.** Dispatch refuses an upgrade that carries a grant. The room stores the
+  caller with the connection, so `getCaller()` and the depth count hold in every hook, also after
+  hibernation.
+- **What ends one.** The room closes it 45 to 60 minutes after it opened, from its Durable Object
+  alarm. On every wake it closes the ones the running code wouldn't open, before the event reaches the
+  app: an app that `callers` or `allowApps` no longer grants, and people from before the file had
+  `allowApps`. The room asks the same of each new connection, since a Worker from before a deploy can
+  reach a room from after it. The timer catches what that can't: a caller that was suspended or
+  deleted. The class that replaces a removed room, on Cloudflare or a platform, closes them too when
+  their timer or a message wakes it. The timer goes with the last connection.
+- **1,000 per calling app and route.** An instance of the room's own class counts them, with one
+  total per room, so clients that reconnect after a restart replace their own. A connection has its
+  place from before its hooks run, and gives it back as soon as it closes, before `onClose` and
+  whether or not the client answers. One that is still in `onBeforeConnect` after a minute loses it.
+  A room that restarts can't say so, and its places stay taken until it's used again or its timer
+  goes. All totals are one stored value, and each carries a rising number, so one that arrives late is
+  ignored. `void/live`'s counter doesn't fit: it keeps a row per connection, reads them all when it
+  wakes, and asks each connection's own object whether it's still there.
+- **A caller that gives up** while the callee is accepting closes the socket when it arrives.
+  A signal passed to the binding would stay attached to the open connection.
+
+An older callee build lists no `appCallSocketRoutes`, so it takes none. A busy room can run such a
+build for minutes after the Worker has the new one, and would take the app for a visitor. So the
+Worker first asks the room, over an RPC that only newer rooms have, and answers 503 without it.
+Manifest version 19 makes an older platform refuse the deploy, and the CLI stops before the build, or
+after it when the build adds the first `allowApps`.
+
+The build records `callers` and both route lists as it compiled them, beside the Worker. The manifest,
+the platform check and the deploy summary read that record, since a build can write route files and put
+them back. A platform deploy allows only the callers that the record and `callers` in the config both
+give the same project, so removing one also works with `--skip-build`.
+
 ### Local dev and tests
 
 - **Target unset.** In `void dev` an app with no target throws `AppCallError('not_configured')` on
@@ -693,10 +737,12 @@ export const live = defineLiveStream({
   `undefined` Cloudflare keys already are (`docs/reference/cloudflare-platform-support.md:36-59`).
 - **Pointing at another `void dev`.** `VOID_APP_INBOX_URL=http://localhost:5174` sends calls to the
   inbox's dev server over HTTP, with `Void-Caller-*` headers set by the caller's dev server. The
-  person is the caller's dev identity, `VOID_DEV_ACCESS_EMAIL`. The callee's dev server checks the
-  calling project against its `callers`, strips the call as dispatch does (dev servers on one host
-  share its cookies), then applies the same route gate and local-account rules as production. There
-  is
+  person is the caller's dev identity, `VOID_DEV_ACCESS_EMAIL`, on calls in the first 60 seconds of
+  an HTTP request. Crons, queues, Workflows, rooms, other Durable Objects and code at module scope
+  call as the app alone, also when a cron or queue is started through `/__void/scheduled` or
+  `/__void/queue`. The callee's dev server checks the calling project against its `callers`, strips
+  the call as dispatch does (dev servers on one host share its cookies), then applies the same route
+  gate and local-account rules as production. There is
   no dev credential. The dev person is a free-form variable, so a key would protect nothing. A
   browser can't send these headers cross-origin without a preflight that the dev server doesn't
   answer. As with `VOID_DEV_ACCESS_EMAIL`, this code is only in the dev route module, never in a
@@ -731,10 +777,14 @@ which Workers Free includes:
   `services: [{ binding: '__VOID_APP_INBOX', service: 'inbox-prod', entrypoint: 'VoidAppCall', props: { caller: 'dashboard-prod' } }]`,
   where `inbox-prod` is the other app's Worker name.
 - The callee's `callers` generate a `VoidAppCall` entrypoint that checks `ctx.props.caller`,
-  the depth and that the call isn't a WebSocket upgrade, sets the caller and runs the app's
+  the depth and that a WebSocket is for nobody, sets the caller and runs the app's
   `fetch`, where the route gate checks `allowApps` as on a platform.
 - There is no dispatch, so no grant. The caller's runtime sends the person it signed in itself
   through `cloudflareAccess()`, which verifies the Access token on native deploys.
+- The caller's runtime also ends that after `PERSON_GRANT_TTL_SECONDS`, as a grant does. The time
+  counts from when the request entered the app, which can be earlier than when
+  `cloudflareAccess()` verified the person. The callee doesn't check it: it trusts the Workers on
+  its account for who the person is, and so for this too.
 - **On native deploys, requirements 1 and 2 hold only as far as you trust every Worker on the
   account.** The `props` are set by the caller's own Wrangler config, so any Worker on the account
   can claim to be any caller, and claim any person. Whoever can deploy one Worker there can deploy
@@ -858,7 +908,7 @@ trusted (see [native deploys](#native-cloudflare-deploys)).
 
 ## Decisions
 
-All ten decisions are approved. Decision 3 was revised after review and approved again. It narrows
+All eleven decisions are approved. Decision 3 was revised after review and approved again. It narrows
 what `getUser()` returns on app calls under decision 4.
 
 1. **Platform-routed calls through a dispatch entrypoint** (approved), not HTTPS through the edge.
@@ -897,6 +947,12 @@ what `getUser()` returns on app calls under decision 4.
     an app relays another app's `void/live` topics, gated by `callers` and `allowApps`, always
     as the app alone, closed after 15 minutes, at most 1,000 per calling app per stream. This
     replaces "subscriptions come later". Cross-project rooms still come later.
+11. **[WebSockets](#websockets) through `callApp()`** (approved 2026-12-25): the public app checks a
+    connection, passes it on and drops out of the middle. A protected app takes one only in a
+    `.ws.ts` file with `allowApps`, from the listed apps and nobody else, not even signed-in people.
+    It never acts for a person, and closes within an hour. `void deploy` lists every way in, plain
+    calls included. No administrator approval for a public app that calls a protected one: a rule
+    should cover every call, so it needs its own design.
 
 ## Open questions
 
@@ -921,6 +977,13 @@ real account.
 - **Framework Workers.** Astro and TanStack Start Workers are not supported as callers or callees
   in v1. Both sides need Void's runtime for the grant, the depth counter and the local-account
   rules.
+- **Rolling a callee back past WebSocket calls.** Code from before them reads an open connection as an
+  anonymous visitor's and has no timer for it. The runtime drops the pending alarm with one log
+  line. Suspending the caller doesn't close it. The guide says to remove the caller, deploy and wait
+  an hour first. A Durable Object class of its own for these rooms would fix it, but adding
+  `allowApps` would then make a room's storage look empty.
+- **WebSockets across real deploys** are untested on a real account: whether an open connection
+  survives a caller's deploy or a platform upgrade.
 - **Page files.** `allowApps` is read from route files under `routes/` in v1, not from pages.
 - **Renaming the callee.** The caller's binding names the callee by slug and ID. After the callee
   is renamed, calls fail closed with `unavailable` until the caller redeploys.
@@ -989,8 +1052,10 @@ real account.
 - **Subscriptions for a person.** The person would be fixed when the connection opens, as rooms
   do, but the caller's server would then hold a channel acting for someone after they leave, which
   breaks decision 2. Signals plus refetch give the same result.
-- **WebSocket upgrades between apps.** Subscriptions flow one way, and SSE reuses `void/live`'s
-  reconnect, resume and limits.
+- **WebSockets for subscriptions.** They flow one way, and SSE reuses `void/live`'s reconnect, resume
+  and limits.
+- **A relay in the caller for WebSockets.** It would keep one Durable Object awake per client and
+  lose messages when it restarts.
 - **Tabs subscribing to the other app directly.** Cross-origin to another Access-protected
   hostname means CORS and a second Access login, which this record avoids.
 - **One upstream per tab.** 500 tabs would be 500 app connections and 500 pinned Durable Objects.

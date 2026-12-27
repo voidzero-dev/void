@@ -54,10 +54,12 @@ export type PlatformRuntimeProtocol =
   | 'managedWorkflows'
   | 'projectLimits'
   | 'sandboxSnapshotLimits'
+  | 'sandboxSizeLimit'
   | 'runtimeLogs'
   | 'storageLocationHint'
   | 'securityAudits'
   | 'images'
+  | 'projectBindings'
   | 'outboundPolicy'
   | 'cloudflareArtifacts'
   | 'aiSearch'
@@ -65,6 +67,8 @@ export type PlatformRuntimeProtocol =
   | 'media'
   | 'webSearch'
   | 'dynamicWorkers'
+  | 'vectorize'
+  | 'pipelines'
   | 'deploymentExecution'
   | 'privatePreviews'
   | 'emailProtocolVersion';
@@ -83,6 +87,8 @@ export const PLATFORM_RUNTIME_PROTOCOLS: Readonly<
   projectLimits: { label: 'project limit protocol' },
   /** The API parses plan catalogs that save Sandbox snapshot limits such as `sandboxMaxSnapshots`. */
   sandboxSnapshotLimits: { label: 'Sandbox snapshot limit protocol' },
+  /** The API applies a plan's `sandboxMaxInstanceType`. */
+  sandboxSizeLimit: { label: 'Sandbox size limit protocol' },
   /** The runtime honours `runtimeLogs: minimal` (PLATFORM_RUNTIME_LOGS). */
   runtimeLogs: { label: 'runtime logs protocol' },
   storageLocationHint: { label: 'storage location hint protocol' },
@@ -91,6 +97,7 @@ export const PLATFORM_RUNTIME_PROTOCOLS: Readonly<
   /** The proxy meters the `Images` entrypoint and the API counts its usage. */
   images: { label: 'Cloudflare Images protocol' },
   /** The tail Worker serves the outbound network policy (`network.outbound`). */
+  projectBindings: { label: 'project binding broker protocol' },
   outboundPolicy: { label: 'outbound network policy protocol' },
   /** The API provisions, cleans up and revokes tokens in per-project Artifacts namespaces. */
   cloudflareArtifacts: { label: 'Cloudflare Artifacts protocol' },
@@ -104,6 +111,10 @@ export const PLATFORM_RUNTIME_PROTOCOLS: Readonly<
   webSearch: { label: 'Web Search protocol' },
   /** The API binds the Worker Loader to projects. */
   dynamicWorkers: { label: 'Dynamic Workers protocol' },
+  /** The API creates and deletes per-project Vectorize indexes. */
+  vectorize: { label: 'Vectorize protocol' },
+  /** The API creates, re-keys and deletes a stream, sink and pipeline per project. */
+  pipelines: { label: 'Basin Pipelines protocol' },
   /** Durable deployment Queue payload and PostgreSQL operation journal contract. */
   deploymentExecution: { label: 'deployment execution protocol' },
   privatePreviews: { label: 'private preview protocol' },

@@ -355,6 +355,21 @@ it.each([true, false, undefined])(
   },
 );
 
+it.each(['static', 'spa', 'void'])(
+  'preserves project subdomains in a prepared %s artifact',
+  async (appType) => {
+    const inference = appType === 'void' ? undefined : { appType, outputDir: 'dist/client' };
+    await writeConfig({ inference, routing: { subdomains: true } });
+    const { artifact } = await prepareDeployArtifact(root);
+    expect(artifact.manifest.type).toBe(appType);
+    expect(artifact.manifest.subdomains).toBe(true);
+    expect(validateManifestShape(artifact.manifest)).toBeNull();
+
+    await writeConfig({ inference, routing: { subdomains: false } });
+    expect((await prepareDeployArtifact(root)).artifact.manifest).not.toHaveProperty('subdomains');
+  },
+);
+
 async function writeConfig(config: Record<string, unknown>): Promise<void> {
   await writeFile(join(root, 'void.config.ts'), `export default ${JSON.stringify(config)};`);
 }
@@ -576,4 +591,49 @@ it('refuses a Sandbox whose image only exists as a local Dockerfile', async () =
   await expect(prepareDeployArtifact(root)).rejects.toThrow(
     '`sandbox.image` points at a local Dockerfile. Add `sandbox.platformImage`',
   );
+});
+
+// The manifest versions these platform releases accept, as they shipped. 1.10.0 was the first with
+// version 5, 1.13.0 with 6 and 7, and 1.21.0 with 17 to 19. An older one ignores the setting.
+it.each([
+  ['routing: { subdomains: true }', { refused: 16, accepted: 19 }],
+  [
+    "routing: { subdomains: true }, inference: { appType: 'static', outputDir: 'dist/client' }",
+    { refused: 16, accepted: 19 },
+  ],
+  [
+    'database: { readReplication: false }, inference: { bindings: { db: true } }',
+    { refused: 5, accepted: 7 },
+  ],
+  // Platforms that don't know the setting turn replication on for every database.
+  ['database: { readReplication: true }, inference: { bindings: { db: true } }', { accepted: 3 }],
+  ['routing: { alwaysUseHttps: true }', { refused: 4, accepted: 5 }],
+  // They never redirect to HTTPS either.
+  ['routing: { alwaysUseHttps: false }', { accepted: 3 }],
+  ['', { accepted: 3 }],
+] as const)(
+  'asks for a manifest version that platforms without the setting refuse: %s',
+  async (config, platform: { refused?: number; accepted: number }) => {
+    await writeFile(join(root, 'void.config.ts'), `export default { ${config} };`);
+    const { manifest } = (await prepareDeployArtifact(root)).artifact;
+    expect(validateManifestShape(manifest)).toBeNull();
+    expect(manifest.version).toBeLessThanOrEqual(platform.accepted);
+    expect(manifest.version).toBeGreaterThan(platform.refused ?? 0);
+  },
+);
+
+it('asks for a manifest version that platforms without queue concurrency limits refuse', async () => {
+  await mkdir(join(root, 'queues'));
+  const queue = (config: string) =>
+    `import { defineQueue } from 'void/queues';\n${config}\nexport default defineQueue(async () => {});`;
+  await writeFile(join(root, 'queues/mail.ts'), queue('export const maxRetries = 2;'));
+  expect((await prepareDeployArtifact(root)).artifact.manifest).toMatchObject({
+    version: 3,
+    queues: [{ name: 'mail', maxRetries: 2 }],
+  });
+  await writeFile(join(root, 'queues/mail.ts'), queue('export const maxConcurrency = 1;'));
+  expect((await prepareDeployArtifact(root)).artifact.manifest).toMatchObject({
+    version: 5,
+    queues: [{ name: 'mail', maxConcurrency: 1 }],
+  });
 });

@@ -1,6 +1,6 @@
 import { describe, expect, it, onTestFinished, vi } from 'vite-plus/test';
 import type { CloudContext } from '../../src/runtime/handler/index.ts';
-import { __setLiveDev, defineLiveStream } from '../../src/runtime/live/index.ts';
+import { __setLiveDev, defineLiveStream, forwardLiveStream } from '../../src/runtime/live/index.ts';
 import type { LiveControlOperationResult, LiveLimits } from '../../src/runtime/live/index.ts';
 import { createLiveDurableObject } from '../../src/runtime/live/server.ts';
 
@@ -1285,6 +1285,46 @@ describe('live Durable Object runtime', () => {
     expect(checks).toEqual([]);
   });
 
+  it('gives back the slot of an app connection whose caller left before reading it, on time', async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const checks: Array<string> = [];
+    const harness = createHarness({ fetch: countChecks(checks) });
+    const terms = { ...APP_CALL_TERMS, maxConnections: 1 };
+    const left = await harness
+      .stub('live:app:connection:connection-left')
+      .fetch(jsonRequest('/connect', appCallMessage('connection-left', terms)));
+    expect(left.status).toBe(200);
+    await vi.advanceTimersByTimeAsync(terms.lifetimeMs);
+    // The close gives up on the unread events one task later.
+    await vi.advanceTimersByTimeAsync(1);
+    await openAppConnection(harness, 'connection-next', terms);
+    expect(checks).toEqual([]);
+  });
+
+  it('keeps an app connection whose caller starts reading late', async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const harness = createHarness();
+    const connection = harness.stub('live:app:connection:connection-late');
+    const response = await connection.fetch(
+      jsonRequest('/connect', appCallMessage('connection-late', APP_CALL_TERMS)),
+    );
+    // Middleware may hold the response this long after `next()`.
+    await vi.advanceTimersByTimeAsync(APP_CALL_TERMS.lifetimeMs - 1000);
+    const reader = response.body!.getReader();
+    let text = '';
+    while (!text.includes('event: ready')) {
+      text += new TextDecoder().decode((await reader.read()).value);
+    }
+    const check = await connection.fetch(jsonRequest('/check', { subscriptions: [] }));
+    expect(check.status).toBe(200);
+  });
+
   it("asks a calling app's connections once for a burst of connects at its limit", async () => {
     const checks: Array<string> = [];
     const harness = createHarness({ fetch: countChecks(checks) });
@@ -2288,3 +2328,90 @@ async function flushMicrotasks(count = 10): Promise<void> {
     await Promise.resolve();
   }
 }
+
+describe('forwardLiveStream', () => {
+  it('forwards only approved operations with their generation and restores every result in order', async () => {
+    const operations = [
+      { kind: 'subscribe', id: 'a', topic: 'public', resume: 'cursor' },
+      { kind: 'subscribe', id: 'b', topic: 'other' },
+      { kind: 'subscribe', id: 'c', topic: '' },
+      { kind: 'unsubscribe', id: 'd' },
+    ];
+    const request = new Request('https://host/live?ignored=1', {
+      method: 'POST',
+      headers: { cookie: 'private' },
+      body: JSON.stringify({ connectionId: 'test-client-connection', generation: 2, operations }),
+    });
+    const fetch = vi.fn(async (req: Request) => {
+      expect(req.headers.has('cookie')).toBe(false);
+      expect(req.url).toBe('https://host/live');
+      expect(await req.json()).toEqual({
+        connectionId: 'test-client-connection',
+        generation: 2,
+        operations: [operations[0], operations[3]],
+      });
+      return Response.json({
+        accepted: true,
+        connectionId: 'test-client-connection',
+        results: [
+          { kind: 'subscribe', id: 'a', ok: true, missed: true, cursor: 'now' },
+          { kind: 'unsubscribe', id: 'd', ok: true },
+        ],
+      });
+    });
+    const response = await forwardLiveStream(request, {
+      fetch,
+      authorize: (topic) =>
+        topic !== 'public' ? new Response('Denied', { status: 403 }) : undefined,
+    });
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(await response.json()).toMatchObject({
+      accepted: true,
+      results: [
+        { id: 'a', ok: true, missed: true, cursor: 'now' },
+        { id: 'b', ok: false, error: { code: 'FORBIDDEN' } },
+        { id: 'c', ok: false, error: { code: 'INVALID_TOPIC' } },
+        { id: 'd', ok: true },
+      ],
+    });
+  });
+  it('keeps only the connection ID when opening and stops malformed or oversized requests locally', async () => {
+    const fetch = vi.fn(async (req: Request) => new Response(req.url));
+    const options = { authorize: vi.fn(), fetch, maxOperationsPerControlRequest: 1 };
+    const opened = await forwardLiveStream(
+      new Request('https://host/app?graph=x&connectionId=test-client-connection'),
+      options,
+    );
+    expect(await opened.text()).toBe('https://host/app?connectionId=test-client-connection');
+    expect((await forwardLiveStream(new Request('https://host/app'), options)).status).toBe(400);
+    expect(
+      (
+        await forwardLiveStream(
+          jsonRequest('/live', { connectionId: 'test-client-connection', operations: [{}, {}] }),
+          options,
+        )
+      ).status,
+    ).toBe(413);
+    expect(options.authorize).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+});
+
+it.each([401, 403, 413])(
+  'preserves middleware refusals from a remote stream (%i)',
+  async (status) => {
+    const request = jsonRequest('/live', {
+      connectionId: 'test-connection-id',
+      operations: [{ kind: 'subscribe', id: 'a', topic: 'public' }],
+    });
+    const response = await forwardLiveStream(request, {
+      authorize: () => {},
+      fetch: async () => new Response('Private detail', { status }),
+    });
+    expect(response.status).toBe(status);
+    expect(await response.json()).toMatchObject({
+      accepted: false,
+      error: { code: status === 413 ? 'PAYLOAD_TOO_LARGE' : 'FORBIDDEN' },
+    });
+  },
+);

@@ -24,7 +24,7 @@ A new installation gives new accounts the `standard` plan. It has the limits of 
 
 The first administrator starts on `standard` too. To lift your own limits, move your account to `custom` with `void platform user plan <user-id> custom --yes`.
 
-The `custom` plan has no limits. An installation that had accounts before `standard` existed keeps `custom` as its signup default, and every account keeps its plan. To bound new accounts there, make `standard` the default:
+The `custom` plan has no limits except the [Sandbox size](#sandbox-size). An installation that had accounts before `standard` existed keeps `custom` as its signup default, and every account keeps its plan. To bound new accounts there, make `standard` the default:
 
 ```sh
 void platform config plans default standard --yes
@@ -131,6 +131,32 @@ Each project has one Sandbox controller. After `void platform upgrade`, the app'
 [Sandbox snapshots](../../sandboxes.md#snapshots) are stored in the platform's Cloudflare account and belong to the project that took them. `sandboxMaxSnapshots` caps how many a project keeps, 10 by default, and `sandboxMaxSnapshotBytes` caps their total size, 20 GB by default. A snapshot past either limit fails with `SandboxLimitError`, and one that would go over the size limit is deleted. Lowering a limit keeps existing snapshots, but the project can't take more until it's below the limit. The platform deletes a project's snapshots when the app deletes them or the project is deleted, and Cloudflare deletes any snapshot 30 days after it was taken or last restored.
 
 A plan that sets `sandboxMaxSnapshots` or `sandboxMaxSnapshotBytes` to anything other than its default blocks a [rollback](../installation/maintenance.md#upgrade-the-platform) to a runtime from before these limits.
+
+#### Sandbox size
+
+Runtime seconds count the same at any size, but an hour on `standard-4` costs up to 55 times an hour on `lite`. `sandboxMaxInstanceType` sets the largest Sandbox an account can start. In `team-plan.json`, next to `limits`:
+
+```json
+{
+  "sandboxMaxInstanceType": "standard-2"
+}
+```
+
+```sh
+void platform config plans set standard --file team-plan.json --plan
+```
+
+The preview shows the change:
+
+```txt
+Largest Sandbox: standard-4 → standard-2
+```
+
+You can also choose it on the plan's page in the dashboard. Every plan starts at `standard-4`, `custom` included. Use `lite`, `basic` or `standard-1` through `standard-4`, or `none` to leave it to Cloudflare's own limits. A Sandbox fits when its vCPU, memory and disk are each within [that size](../../sandboxes.md#sizes).
+
+A larger Sandbox fails to start with `SandboxLimitError`, and a deploy whose `sandbox.instanceType` is larger stops. Lowering the limit also stops larger Sandboxes that already run, within about 30 seconds.
+
+A plan with any value other than `standard-4` blocks a [rollback](../installation/maintenance.md#upgrade-the-platform) to a runtime from before this limit, which would ignore it. Apps with a `sandbox.instanceType` [in numbers](../../sandboxes.md#sizes) don't block it, but until you upgrade again, they can deploy only with a named size, and moving one to another owner or rolling back to a deployment with numbers fails.
 
 ### Workflow limits
 

@@ -843,6 +843,8 @@ export const deployments = pgTable(
     cli_version: text('cli_version'),
     // 3: managed Sandbox controller with live admission. 4: the controller also reports
     // whether each Sandbox starts with internet access, so the outbound policy can refuse it.
+    // Negative for deployments with several Sandbox images, because releases up to 1.21 support one
+    // and reject values below 3. Read it with `admissionProtocol()`.
     admission_protocol: integer('admission_protocol')
       .notNull()
       .default(0)
@@ -999,6 +1001,8 @@ export const projectCleanupJobs = pgTable(
         | 'cf-resource'
         | 'worker'
         | 'worker-bundle'
+        | 'retired-deployment'
+        | 'durable-object-storage'
         | 'project-assets'
         | 'routing-key'
         | 'routing-put'
@@ -1091,6 +1095,8 @@ export const resources = pgTable(
         | 'flagship'
         | 'artifacts'
         | 'ai-search'
+        | 'vectorize'
+        | 'pipeline'
       >(),
     cf_id: text('cf_id').notNull(),
     binding_name: text('binding_name').notNull(),
@@ -1450,7 +1456,7 @@ export const sandboxDrainCheckpoints = pgTable('sandbox_drain_checkpoints', {
 /**
  * One row per snapshot reservation. Snapshot ids are bearer handles to the
  * platform's account, so a restore is allowed only for a `ready` row of the
- * same project whose image matches the deployment's.
+ * same project, with the image it was taken from.
  */
 export const sandboxSnapshots = pgTable(
   'sandbox_snapshots',

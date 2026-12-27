@@ -100,6 +100,10 @@ export function connectLiveStream(
       } satisfies LiveControlRequest),
       signal: stream?.signal,
     });
+    if (response.status === 413) {
+      void response.body?.cancel().catch(() => {});
+      throw new LiveSubscriptionError('PAYLOAD_TOO_LARGE', 'live: control request too large.');
+    }
     const text = await response.text();
     const result = parseControlResponse(text);
     if (response.ok && result?.accepted) {

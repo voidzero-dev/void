@@ -1,4 +1,4 @@
-import { isDestructiveSql, tokenizeSql } from '@void/deploy-core';
+import { isDestructiveSql, NON_ERROR_REQUEST_OUTCOMES, tokenizeSql } from '@void/deploy-core';
 import { readTextPrefix, retry, sleep } from '@void/deploy-core/async';
 import type { ProjectZeroTrustRouting } from '@void/edge';
 import { sql as drizzleSql } from 'drizzle-orm';
@@ -90,6 +90,7 @@ import { userActor } from '../project-audit.ts';
 import { MAX_SLUG_LENGTH, heldProjectNameMessage, projectNameError } from '../project-names.ts';
 import { encryptProjectSecret, decryptProjectSecret } from '../project-secrets.ts';
 import { ProjectRequiresNormalizationError, requireNormalizedProject } from '../project-state.ts';
+import { inspectProjectSubdomains } from '../project-subdomains.ts';
 import { projectWithUrl } from '../project-url.ts';
 import {
   CloudflareApiError,
@@ -115,6 +116,7 @@ import {
 } from '../provisioning/email-routing.ts';
 import { reconcileManagedResources } from '../provisioning/reconcile.ts';
 import {
+  admissionProtocol,
   isManagedSandbox,
   prepareSandboxControllerRestore,
   sandboxRedeployWarning,
@@ -142,9 +144,14 @@ import { retargetOpenPublicRequest } from '../security/public-gate.ts';
 import type { Build, DeployManifest, Project, ProjectRole, User } from '../types.ts';
 import { ZeroTrustUnavailableError, zeroTrustNotReadyMessage } from '../zero-trust/errors.ts';
 import { lockZeroTrustConfiguration } from '../zero-trust/lock.ts';
-import { initializeNewProjectZeroTrust } from '../zero-trust/project.ts';
 import {
-  resolveProjectZeroTrustRouting,
+  checkpointProjectSubdomains,
+  initializeNewProjectZeroTrust,
+  markUnusedProjectSubdomains,
+  repairProjectSubdomains,
+  switchProjectProtection,
+} from '../zero-trust/project.ts';
+import {
   resolveProjectZeroTrustRoutingForPublication,
   withProjectZeroTrustRouting,
 } from '../zero-trust/routing.ts';
@@ -880,13 +887,22 @@ const app = new Hono<ApiEnv>()
     if (!preCheck.retained) {
       return deploymentNotRetained(context, deploymentId);
     }
+    let certificateWarning: string | undefined;
     if (preCheck.manifest) {
       const manifest = JSON.parse(preCheck.manifest) as DeployManifest;
       if (manifest.sandbox && !getPlatformCapabilities(context.env).sandbox) {
         return sandboxRollbackUnavailable(context);
       }
-      if (manifest.sandbox && (!isManagedSandbox(manifest) || preCheck.admission_protocol < 3)) {
+      if (manifest.sandbox && (!isManagedSandbox(manifest) || admissionProtocol(preCheck) < 3)) {
         return sandboxRedeployRequired(context);
+      }
+      if (manifest.subdomains) {
+        const inspected = await inspectProjectSubdomains(context.env, context.get('db'), project);
+        if ('refusal' in inspected) {
+          const { status, code, message } = inspected.refusal;
+          return apiError(context, status, code, message);
+        }
+        certificateWarning = inspected.certificateWarning;
       }
     }
 
@@ -1091,6 +1107,12 @@ const app = new Hono<ApiEnv>()
             ? (JSON.parse(unlockedTarget.manifest) as DeployManifest)
             : null;
           await rollbackLimits(context, context.get('db'), rollbackLease.ownerPlan, targetManifest);
+          await checkpointProjectSubdomains(
+            context.env,
+            context.get('db'),
+            projectId,
+            targetManifest,
+          );
           hostsMovedBeforeLock = true;
           await reconcileManagedDurableObjects(
             context.env,
@@ -1134,7 +1156,7 @@ const app = new Hono<ApiEnv>()
               throw new RollbackError(sandboxRollbackUnavailable(context));
             }
             if (manifest.sandbox) {
-              if (!isManagedSandbox(manifest) || target.admission_protocol < 3) {
+              if (!isManagedSandbox(manifest) || admissionProtocol(target) < 3) {
                 throw new RollbackError(sandboxRedeployRequired(context));
               }
               try {
@@ -1217,14 +1239,36 @@ const app = new Hono<ApiEnv>()
           const existingEntry = existingRouting
             ? (JSON.parse(existingRouting) as { suspended?: string })
             : null;
-          const zeroTrust = await resolveProjectZeroTrustRouting(tx, projectId).catch(
-            (error: unknown) => {
-              const message = zeroTrustNotReadyMessage(error);
-              throw message
-                ? new RollbackError(apiError(context, 409, 'zero_trust_not_ready', message))
-                : error;
+          const outgoing = lockedProject.active_deployment_id
+            ? await getDeployment(tx, lockedProject.active_deployment_id)
+            : null;
+          const outgoingManifest = outgoing?.manifest
+            ? (JSON.parse(outgoing.manifest) as DeployManifest)
+            : null;
+          const { zeroTrust, afterRouting } = await switchProjectProtection(
+            context.env,
+            tx,
+            projectId,
+            manifest,
+            {
+              undo: {
+                outgoing: outgoingManifest,
+                record: (undo) => externalUndo.push(async () => undo()),
+              },
             },
-          );
+          ).catch((error: unknown) => {
+            const message = zeroTrustNotReadyMessage(error);
+            throw message
+              ? new RollbackError(apiError(context, 409, 'zero_trust_not_ready', message))
+              : error;
+          });
+          // What a failed rollback puts back on the outgoing deployment's routes.
+          const outgoingZeroTrust =
+            zeroTrust && (manifest?.subdomains || outgoingManifest?.subdomains)
+              ? await resolveProjectZeroTrustRoutingForPublication(tx, projectId, {
+                  next: outgoingManifest,
+                })
+              : zeroTrust;
           const targetType =
             manifest?.type ??
             (manifest?.framework
@@ -1301,6 +1345,7 @@ const app = new Hono<ApiEnv>()
           await setActiveDeployment(tx, projectId, target.id);
           // An open public request follows the live deployment (spec §5.5, edge #73).
           await retargetOpenPublicRequest(tx, projectId, target.id);
+          await markUnusedProjectSubdomains(tx, projectId, manifest);
 
           const snapshottedRoutingKeys = new Set<string>();
           const snapshotRoutingKey = async (key: string): Promise<void> => {
@@ -1352,19 +1397,11 @@ const app = new Hono<ApiEnv>()
           // before the transaction releases the project lock.
           // The controller switch below restarts running Sandboxes on the
           // target's image; a failed rollback puts the outgoing one back.
-          const outgoing = outgoingDeploymentId
-            ? await getDeployment(tx, outgoingDeploymentId)
-            : null;
           const restoreSandboxController = await prepareSandboxControllerRestore(
             context.env,
             tx,
             projectId,
-            outgoing && {
-              id: outgoing.id,
-              manifest: outgoing.manifest
-                ? (JSON.parse(outgoing.manifest) as DeployManifest)
-                : null,
-            },
+            outgoing && { id: outgoing.id, manifest: outgoingManifest },
           );
           if (restoreSandboxController) {
             externalUndo.push(restoreSandboxController);
@@ -1429,6 +1466,7 @@ const app = new Hono<ApiEnv>()
                 await putRouting(domainRouteKey(domain.hostname), routingJson);
               }
             }
+            await afterRouting();
 
             // Update queue routing. Rewrite every queue route that target
             // binds AND delete any queue route left over from older
@@ -1581,7 +1619,7 @@ const app = new Hono<ApiEnv>()
             const compensationErrors: Array<unknown> = [];
             for (const undo of externalUndo.reverse()) {
               try {
-                await undo(zeroTrust);
+                await undo(outgoingZeroTrust);
               } catch (compensationError) {
                 compensationErrors.push(compensationError);
               }
@@ -1882,6 +1920,7 @@ const app = new Hono<ApiEnv>()
     if (leaseReleaseError) {
       throw leaseReleaseError;
     }
+    await repairProjectSubdomains(context.env, context.get('db'), projectId);
     if (rollbackErrorResponse) {
       return rollbackErrorResponse;
     }
@@ -1905,6 +1944,7 @@ const app = new Hono<ApiEnv>()
       ok: true,
       deploymentId,
       migrationDiff: rollbackResult.migrationDiff,
+      certificateWarning,
     });
   })
 
@@ -2620,10 +2660,13 @@ const app = new Hono<ApiEnv>()
     const deployFilter = deploymentId ? `\n        AND blob7 = '${deploymentId}'` : '';
     let levelFilter = '';
     if (level === 'error') {
-      // Catch non-ok outcomes (blob1), captured exceptions (blob3 non-empty
+      // Catch outcomes that are errors by themselves (blob1), captured exceptions (blob3 non-empty
       // array), console.error logs (blob2 has level:"error"), and 5xx responses
       // (blob6 statusCode) even when the worker neither threw nor logged.
-      levelFilter = `\n        AND (blob1 != 'ok' OR blob3 != '[]' OR blob2 LIKE '%"level":"error"%' OR blob6 LIKE '5%')`;
+      const nonErrorOutcomes = NON_ERROR_REQUEST_OUTCOMES.map((outcome) => `'${outcome}'`).join(
+        ', ',
+      );
+      levelFilter = `\n        AND (blob1 NOT IN (${nonErrorOutcomes}) OR blob3 != '[]' OR blob2 LIKE '%"level":"error"%' OR blob6 LIKE '5%')`;
     } else if (level !== null) {
       levelFilter = `\n        AND blob2 LIKE '%"level":"${level}"%'`;
     }

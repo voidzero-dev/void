@@ -166,6 +166,17 @@ export function platformProjectHostname(
   return `${project.slug}.${application.baseDomain}`;
 }
 
+/**
+ * The wildcard for the names one level below a project's own hostname (`routing.subdomains`); null
+ * without an application domain, because `workers.dev` has no such names.
+ */
+export function platformProjectSubdomains(
+  project: Pick<PlatformApplicationProject, 'slug'>,
+  application: PlatformApplication,
+): string | null {
+  return application.zoneName ? `*.${project.slug}.${application.baseDomain}` : null;
+}
+
 export function platformProjectHostnames(
   project: PlatformApplicationProject,
   application: PlatformApplication,

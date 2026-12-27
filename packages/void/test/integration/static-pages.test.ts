@@ -8,6 +8,7 @@ import type { IsolatedPlayground } from '../../../../test/integration-helpers.ts
 import { pathExists } from '../../../../test/path-exists.ts';
 import { GENERATED_ASSET_HEADERS_MARKER } from '../../src/asset-worker-bypass.ts';
 import type { ManifestOnlyDeployPayload, PlatformClient } from '../../src/cli/client.ts';
+import { resolveDeployWranglerCompat } from '../../src/cli/deploy-helpers.ts';
 import { runFullDeploy } from '../../src/cli/deploy-managed-full.ts';
 import { savePlatformConnection } from '../../src/cli/platform-registry.ts';
 import { renderVoidConfig } from '../../src/config-write.ts';
@@ -140,6 +141,37 @@ async function prerenderAboutPage(cloudflare: Record<string, unknown>, loader: s
   return readFile(join(root, 'dist/client/about.html'), 'utf8');
 }
 
+it('prerenders with the compatibility flags the build added to the ones the app sets', async () => {
+  const { root, cleanup } = await createIsolatedPlayground(ROOT, PLAYGROUND);
+  onTestFinished(cleanup);
+  await removeWranglerConfig(root);
+  await writeFile(
+    join(root, 'void.config.ts'),
+    renderVoidConfig({
+      ...readConfig(root),
+      worker: {
+        compatibility_date: '2026-02-12',
+        compatibility_flags: ['global_fetch_strictly_public'],
+      },
+      cloudflare: { compatibility_flags: ['no_global_navigator'] },
+    }),
+  );
+
+  await execFileAsync('vp', ['build'], { cwd: root, stdio: 'pipe' });
+
+  expect(await readFile(join(root, 'dist/client/about.html'), 'utf8')).toContain(
+    'About page content',
+  );
+  const built = JSON.parse(await readFile(join(root, 'dist/ssr/wrangler.json'), 'utf8')) as {
+    compatibility_flags?: Array<string>;
+  };
+  expect(built.compatibility_flags).toEqual(
+    expect.arrayContaining(['global_fetch_strictly_public', 'no_global_navigator', 'nodejs_als']),
+  );
+  const deployed = resolveDeployWranglerCompat(root, readConfig(root), join(root, 'dist/ssr'));
+  expect(deployed?.compatibilityFlags).toEqual(built.compatibility_flags);
+});
+
 it('runs a Dynamic Worker while prerendering', async () => {
   const page = await prerenderAboutPage(
     { worker_loaders: [{ binding: 'LOADER' }] },
@@ -155,6 +187,27 @@ it('runs a Dynamic Worker while prerendering', async () => {
 }`,
   );
   expect(page).toContain('Made at build time');
+});
+
+it('names a Vectorize binding that a prerendered page calls', async () => {
+  // Vectorize has no local version, so the build has to say more than "undefined".
+  await expect(
+    prerenderAboutPage(
+      { vectorize: [{ binding: 'PRODUCTS', index_name: 'products' }] },
+      `async (c) => ({ content: String((await c.env.PRODUCTS.query([1])).count) })`,
+    ),
+  ).rejects.toThrow('PRODUCTS needs to be run remotely');
+});
+
+it('accepts pipeline events from a prerendered page', async () => {
+  const page = await prerenderAboutPage(
+    { pipelines: [{ binding: 'EVENTS', stream: 'events' }] },
+    `async (c) => {
+  await c.env.EVENTS.send([{ type: 'view' }]);
+  return { content: 'Sent' };
+}`,
+  );
+  expect(page).toContain('Sent');
 });
 
 it('deploys prerendered flag fallbacks as a static site when feature flags are available', async () => {

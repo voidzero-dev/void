@@ -96,6 +96,14 @@ function auditTarget(
 ): string | undefined {
   const segments = path.split('/');
   const id = pathIdentifier(segments[1]);
+  if (segments[0] === 'bindings') {
+    return JSON.stringify({
+      projectId: boundedString(body.projectId, 128),
+      resourceId: boundedString(body.resourceId, 64),
+      alias: boundedString(body.alias, 63),
+      grantId: boundedString(body.grantId, 64),
+    });
+  }
   if (segments[0] === 'oauth' && segments[1] === 'clients') {
     if (segments[2] === 'register') {
       return JSON.stringify({
@@ -144,6 +152,7 @@ function auditTarget(
       defaultPlanId: boundedString(body.planId, 64),
       archived: typeof body.archived === 'boolean' ? body.archived : undefined,
       buildInstanceType: boundedString(body.buildInstanceType, 32),
+      sandboxMaxInstanceType: boundedString(body.sandboxMaxInstanceType, 32),
       allowShortSlugs: typeof body.allowShortSlugs === 'boolean' ? body.allowShortSlugs : undefined,
       aiLogging: isAiLoggingMode(body.aiLogging) ? body.aiLogging : undefined,
       securityCap:

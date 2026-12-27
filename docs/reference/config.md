@@ -178,6 +178,8 @@ export const GET = defineHandler((c) => c.json({ unread: 3 }));
 
 Without `callers`, or in a route file without `allowApps`, the app accepts no calls from other apps. A call is checked against the route file the app's own router matches for its path and method, before any middleware or handler runs, so `allowApps` in a dynamic route such as `routes/api/items/[id].ts` doesn't open a static route beside it, such as `routes/api/items/archived.ts`. `allowApps` must be an array of string literals declared with `export const` in the route file; Void reads it at build time. It applies to route files under `routes/`, not to pages.
 
+In a `.ws.ts` file, `allowApps` lets the listed apps open the WebSocket and [turns every other request away](../guide/calling-another-app.md#websockets), signed-in people included.
+
 To revoke a project, remove it from `callers` and deploy. Route files that still name it don't need to change: the build ignores a name that isn't in `callers` and warns about each file that lists it. Annotating `allowApps` with `AllowApps` makes such a name a type error too, since `void prepare` and the dev server generate `CallerName` from the keys of `callers`. A value left unset, such as `process.env.DASHBOARD_PROJECT` when the variable isn't set, grants nothing, and the build treats that name as removed. Two names can't list the same project.
 
 See [Calling Another App](../guide/calling-another-app.md) for what a route receives on a call, and `appCallUsers` for local accounts.
@@ -380,17 +382,22 @@ Enable and configure Cloudflare Sandboxes. Importing from `void/sandbox` enables
 }
 ```
 
-| Field               | Type     | Default                     |
-| ------------------- | -------- | --------------------------- |
-| `binding`           | `string` | `SANDBOX`                   |
-| `className`         | `string` | `SandboxV1`                 |
-| `containerName`     | `string` | `void-sandbox-v1`           |
-| `image`             | `string` | Packaged Node.js Dockerfile |
-| `imageBuildContext` | `string` | Directory of `image`        |
-| `platformImage`     | `string` | `cloudflare/debian-trixie`  |
-| `instanceType`      | `string` | `lite`                      |
+| Field               | Type                 | Default                     |
+| ------------------- | -------------------- | --------------------------- |
+| `binding`           | `string`             | `SANDBOX`                   |
+| `className`         | `string`             | `SandboxV1`                 |
+| `containerName`     | `string`             | `void-sandbox-v1`           |
+| `image`             | `string`             | Packaged Node.js Dockerfile |
+| `imageBuildContext` | `string`             | Directory of `image`        |
+| `platformImage`     | `string`             | `cloudflare/debian-trixie`  |
+| `images`            | `object`             | None                        |
+| `instanceType`      | `string` or `object` | `lite`                      |
 
-Supported sizes are `lite`, `basic`, and `standard-1` through `standard-4`. Native deploys build Dockerfiles with Docker; registry images must be digest-pinned references from the Cloudflare managed registry. Custom images must include the matching Sandbox SDK helper. For a local Dockerfile, supply `platformImage` when deploying to a managed platform. See [Sandboxes](../guide/sandboxes.md) for image setup and runtime examples.
+`images` lists up to nine more images by name, such as `{ "python": { "image": "./python.Dockerfile" } }`. Each takes `image`, which is required, `imageBuildContext` and `platformImage`. Code [picks one](../guide/sandboxes.md#images) with `getSandbox(id, { image: 'python' })`. The name `default` is the top-level `image`.
+
+`instanceType` is the size of a Sandbox whose code doesn't [pick one](../guide/sandboxes.md#sizes): `lite`, `basic`, `standard-1` through `standard-4`, or your own numbers, such as `{ "vcpu": 1, "memoryMib": 8192, "diskMb": 10000 }`. The smallest is 0.0625 vCPU, 256 MiB and 2,000 MB. On a managed platform, the plan can limit it.
+
+Native deploys build Dockerfiles with Docker; registry images must be digest-pinned references from the Cloudflare managed registry. Custom images must include the matching Sandbox SDK helper. For a local Dockerfile, supply `platformImage` when deploying to a managed platform. See [Sandboxes](../guide/sandboxes.md) for image setup and runtime examples.
 
 Sandbox requires [Workers Paid](https://dash.cloudflare.com/?to=/:account/workers/plans) and Containers access. Managed runtime tokens need Account / Containers: Edit and Account / Cloudchamber: Edit. See [Sandbox deployment](../guide/sandboxes.md#deployment).
 
@@ -479,7 +486,7 @@ cloudflare: {
 
 To [keep an existing Worker entrypoint](../integrations/cloudflare.md#keep-your-worker-entrypoint), set `cloudflare.main` to your module path. A detected framework or Void backend takes precedence.
 
-On direct Cloudflare deployments, [`cloudflare.durable_objects.code_update_strategy`](../guide/durable-state.md#deploy-updates-to-active-objects) controls when active objects switch to new code. In deferred mode, `max_delay` accepts 0 to 86400 seconds with millisecond precision.
+On staged deployments directly to Cloudflare, [`cloudflare.durable_objects.code_update_strategy`](../guide/durable-state.md#deploy-updates-to-active-objects) controls when active objects switch to new code. In deferred mode, `max_delay` accepts 0 to 86400 seconds with millisecond precision. Void skips this setting on [atomic deployments](../guide/durable-state.md#deploy-a-class-migration).
 
 On direct Cloudflare deployments, [`void/flags`](../guide/flags.md#deploy-directly-to-cloudflare) reads its Flagship app from `cloudflare.flagship`, as in `flagship: [{ binding: 'FLAGS', app_id: 'your-app-id' }]`. Name the binding `FLAGS` and use an app that already exists, because Void doesn't create one. `void deploy` checks the app, and `void flags set` writes to it. A Void platform provides its own app and refuses this key. To deploy to both, [set the key only for direct deploys](./cloudflare-platform-support.md#deploying-to-both).
 
@@ -525,7 +532,7 @@ Void uses `staged` for direct Cloudflare deploys and checks the new version befo
 deploy: { cloudflare: { mode: 'atomic' } },
 ```
 
-This choice applies to subsequent `void deploy` runs. Atomic deployment sends traffic to the new Worker before Void checks readiness; a Durable Object class migration cannot be rolled back across its migration boundary. Use `--atomic` for a single deployment instead. `deploy` is a Void setting and is not passed to Cloudflare's Worker config.
+This setting applies to every subsequent `void deploy` run. For a single deployment, use `--atomic`. In either case, Void warns if you set `cloudflare.durable_objects.code_update_strategy` and uses [Cloudflare's default](../guide/durable-state.md#deploy-a-class-migration). You cannot roll back across a Durable Object class migration. Void keeps `deploy` out of Cloudflare's Worker config.
 
 ### `routing`
 
@@ -540,6 +547,18 @@ routing: {
   alwaysUseHttps: true,
 }
 ```
+
+#### `routing.subdomains`
+
+Also answer every `<name>.<project>.<domain>`, one level below the project's own address, with the same routes, middleware and files. Omitted or `false` means off.
+
+```ts
+routing: {
+  subdomains: true,
+}
+```
+
+The names get the project's own protection: open on a public project, a Cloudflare Access sign-in on a protected one. The setting needs a Void platform with a domain and a certificate for these names. `void deploy` checks before it builds, and only warns when Cloudflare doesn't let the platform look up certificates. Other targets and direct Cloudflare deployments refuse the setting. See [Subdomains](../guide/edge/subdomains.md), above all [before you show pages nobody reviewed](../guide/edge/subdomains.md#unreviewed-pages).
 
 #### `routing.trailingSlash`
 
@@ -769,6 +788,14 @@ App type. If omitted, auto-detected on first deploy. See [Supported App Types](.
 - `"framework"`: a meta-framework app such as TanStack Start, React Router, SvelteKit, Nuxt, or Astro
 - `"static"`: fully rendered HTML files from VitePress, plain HTML, or external tools. Non-matching paths return `404.html` or a 404 response.
 - `"spa"`: static output with SPA fallback. Non-file paths fall back to `index.html` with a `200` status so client-side routing works out of the box.
+
+#### `inference.framework`
+
+Name a framework that Void can't detect from `package.json`. The only value is `"solid-start"`, for Solid 2's SSR start mode. The Vite plugin and every CLI command then treat the app as that framework, and the setting wins over a framework package in `package.json`. `inference.appType` must be `"framework"` or unset. See [Solid start mode](../integrations/frameworks/solid-start.md).
+
+```json
+{ "inference": { "framework": "solid-start" } }
+```
 
 #### `inference.outputDir`
 

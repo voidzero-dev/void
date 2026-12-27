@@ -44,7 +44,18 @@ export function appCallErrorResponse(code: AppCallErrorCode): Response {
   );
 }
 
-/** How long a person grant lasts: the request and the `waitUntil()` work after it. */
+/** Marks a room's connections from other apps, so what replaces its class can find them too. */
+export const APP_SOCKET_TAG = 'void:app';
+
+/** Whether `request` opens a WebSocket. As an app call it needs `allowApps` on a WebSocket route. */
+export function isWebSocketUpgrade(request: Pick<Request, 'headers'>): boolean {
+  return request.headers.get('upgrade')?.toLowerCase() === 'websocket';
+}
+
+/**
+ * How long calls can be for a person, from when their request began: the request and the `waitUntil()`
+ * work after it. A platform grant lasts this long, and elsewhere the calling app ends it itself.
+ */
 export const PERSON_GRANT_TTL_SECONDS = 60;
 
 /** An app's routes in the order its router tries them, from `appCallRoutes` in its manifest. */

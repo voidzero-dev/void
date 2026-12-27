@@ -18,6 +18,7 @@ import { voidWarn } from './log.ts';
 import { assertAssetSymlinksInside, isPathInside, realPathThroughMissing } from './path-inside.ts';
 import {
   addLocalQueueProducers,
+  deferContainerImages,
   mergeCloudflareConfig,
   nativeAuxiliaryWorkers,
   removeLocalContainer,
@@ -39,6 +40,8 @@ import {
   SANDBOX_DOCKER_UNAVAILABLE_MESSAGE,
 } from './runtime/sandbox/dev.ts';
 import { writeFileAtomic } from './shared/atomic-write.ts';
+import type { BuiltAppCalls } from './shared/built-app-calls.ts';
+import { recordBuiltAppCalls } from './shared/built-app-calls.ts';
 import { CLOUDFLARE_DEPLOY_BUILD_ENV } from './shared/env.ts';
 import {
   collectOriginalSources,
@@ -191,6 +194,8 @@ export function cloudflare(options: {
   localQueueProducers?: LocalQueueProducers;
   /** The Sandbox Durable Object class, when the app uses `void/sandbox`. */
   sandboxClassName?: string;
+  /** Which apps the Worker built in this environment lets call it. */
+  appCallGate?: (environment: BuildEnvironment | undefined) => BuiltAppCalls | undefined;
   finalizeAssets?: (
     clientDir: string,
     environment: BuildEnvironment | undefined,
@@ -302,15 +307,8 @@ export function cloudflare(options: {
       native = toNativeCloudflareConfig(workerConfig, root, environment.command);
       pluginNative = structuredClone(native);
       configureD1(pluginNative.worker, process.env.CLOUDFLARE_ENV && raw.env ? raw : workerConfig);
-      if (environment.command === 'build' && (native.containers?.length ?? 0) > 0) {
-        // Void builds images during deployment preparation. Managed builds consume
-        // the Worker bundle and must not acquire a local Docker prerequisite.
-        pluginNative.containers = [];
-        for (const declaration of Object.values(pluginNative.worker?.exports ?? {})) {
-          if ('container' in declaration) {
-            delete declaration.container;
-          }
-        }
+      if (environment.command === 'build') {
+        deferContainerImages(pluginNative);
       } else if (environment.command === 'serve') {
         restoreLocalContainerBindings(pluginNative.worker);
         if (options.sandboxClassName && !(await isDockerReachable())) {
@@ -480,6 +478,7 @@ export function cloudflare(options: {
         } else {
           rmSync(originalSourcesPath, { force: true });
         }
+        recordBuiltAppCalls(destination, options.appCallGate?.(builder.environments[environment]));
         if (worker.assetsDir) {
           mkdirSync(client, { recursive: true });
           cpSync(worker.assetsDir, client, { recursive: true });
@@ -537,7 +536,7 @@ export function cloudflare(options: {
         if (native.worker?.entrypoint === join(root, '.void', 'entry.ts')) {
           recordWorkerReadiness(destination, worker.config.manifest.mainModule);
         }
-        if ((native.containers?.length ?? 0) > 0) {
+        if ((native.containers?.length ?? 0) > (pluginNative.containers?.length ?? 0)) {
           writeFileAtomic(
             join(dirname(getRootConfigPath(root)), 'void-containers.json'),
             JSON.stringify({ workerDirectory: relative(root, destination) }),

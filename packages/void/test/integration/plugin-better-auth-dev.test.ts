@@ -140,7 +140,9 @@ describe('void dev better-auth module', () => {
       // A physical Void install exercises the explicit optimizer entries.
       const sdk = join(repoRoot, 'packages/void');
       const fixture = await createPackageFixtureDir(sdk, 'installed-better-auth-');
-      onTestFinished(() => rm(fixture, { recursive: true, force: true }));
+      onTestFinished(() =>
+        rm(fixture, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }),
+      );
       const root = hoisted ? join(fixture, 'app[1]') : fixture;
       const installed = join(root, 'node_modules/void');
       const directoryLink = process.platform === 'win32' ? 'junction' : 'dir';

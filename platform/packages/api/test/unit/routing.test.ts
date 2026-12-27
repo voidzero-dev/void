@@ -45,6 +45,31 @@ describe.each([
   );
 });
 
+describe.each([
+  ['worker', buildRoutingJson],
+  ['static', buildStaticRoutingJson],
+] as const)('%s routing with subdomains', (_kind, build) => {
+  it.each([true, false, undefined])('publishes only true: %s', (subdomains) => {
+    const published = JSON.parse(
+      build({
+        workerName: 'worker',
+        projectId: 'proj_1',
+        userId: 'user_1',
+        deploymentId: 'dep_1',
+        dispatchLimits: null,
+        assetConfig: { not_found_handling: 'none' },
+        manifest: {
+          version: 3,
+          bindings: {},
+          ...(subdomains !== undefined ? { subdomains } : {}),
+        },
+      }),
+    );
+    expect(Object.hasOwn(published, 'subdomains')).toBe(subdomains === true);
+    expect(published.subdomains).toBe(subdomains === true ? true : undefined);
+  });
+});
+
 function createKvStore(initial: Record<string, string> = {}): {
   store: Map<string, string>;
   puts: Array<string>;

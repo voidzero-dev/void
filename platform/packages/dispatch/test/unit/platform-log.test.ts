@@ -1,3 +1,4 @@
+import { NON_ERROR_REQUEST_OUTCOMES } from '@void/deploy-core';
 import { describe, it, expect } from 'vite-plus/test';
 // The tail worker owns the `void_logs` row shape and the script-name split.
 // Import its real implementation so the two cannot drift apart silently — a
@@ -137,7 +138,7 @@ describe('recordPlatformLog', () => {
     const [outcome, logData, exceptionData, , , statusCode] = dp.blobs;
 
     const matches =
-      outcome !== 'ok' ||
+      !NON_ERROR_REQUEST_OUTCOMES.includes(outcome) ||
       exceptionData !== '[]' ||
       logData.includes('"level":"error"') ||
       statusCode.startsWith('5');

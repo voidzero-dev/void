@@ -10,18 +10,18 @@ import { admitAppCall } from './admit.ts';
 import type { EnteredAppCall } from './entry.ts';
 
 /**
- * The call another dev server sent with `request`, or its refusal. As dispatch does on a platform,
- * the app gets the call without a client address, cookie or Access header the caller sent. Dev
- * servers on one host share its cookies, so a caller could otherwise pass on a browser's session
- * with this app.
+ * The call another dev server sent with `request`, its refusal, or `null` when it isn't one. As
+ * dispatch does on a platform, the app gets the call without a client address, cookie or Access
+ * header the caller sent. Dev servers on one host share its cookies, so a caller could otherwise
+ * pass on a browser's session with this app.
  */
 export function enterDevAppCall(
   request: Request,
   callers: AppCallGate['callers'],
-): EnteredAppCall | Response {
+): EnteredAppCall | Response | null {
   const caller = request.headers.get(VoidHeader.CallerProject.name);
   if (caller === null) {
-    return { scope: { incoming: null, outgoing: null }, request };
+    return null;
   }
   const admitted = admitAppCall(callers, caller, request, '');
   if (admitted instanceof Response) {

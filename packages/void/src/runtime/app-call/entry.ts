@@ -12,7 +12,12 @@
  * `admit.ts` and `dev-entry.ts`, which only an app with `callers` imports.
  */
 import { ACCESS_IDENTITY_BINDING, VoidHeader } from '@void/edge';
-import { appCallErrorResponse, readAppCallHeaders } from '@void/edge/app-call';
+import {
+  appCallErrorResponse,
+  isWebSocketUpgrade,
+  PERSON_GRANT_TTL_SECONDS,
+  readAppCallHeaders,
+} from '@void/edge/app-call';
 import type { DeliveredAppCall } from '@void/edge/app-call';
 import { recordAppCallScope } from './state.ts';
 import type { AppCallScope } from './state.ts';
@@ -20,8 +25,8 @@ import type { AppCallScope } from './state.ts';
 /** What the entry found for a request, and the request to hand the app. */
 export type EnteredAppCall = Readonly<{ scope: AppCallScope; request: Request }>;
 
-/** The dev entry's check of a call from another dev server, from `dev-entry.ts`. */
-export type DevAppCallEntry = (request: Request) => EnteredAppCall | Response;
+/** The dev entry's check of a call from another dev server, or `null` for any other request. */
+export type DevAppCallEntry = (request: Request) => EnteredAppCall | Response | null;
 
 // Every copy of the runtime shares one map, so the entrypoint and the Worker's fetch agree. Made
 // on first use, so a bundle that never calls into this module can drop it.
@@ -44,6 +49,8 @@ export function deliverInProcessAppCall(request: Request, call: DeliveredAppCall
  * later), so the caller headers count when they name this project, and the person grant goes back
  * to dispatch with this app's own calls. On `void dev`, `enterDev` (`enterDevAppCall`) checks a
  * call from another dev server, and returns its refusal or the request stripped as dispatch would.
+ *
+ * Off a platform, this app's own calls can be for a person from now for as long as a grant lasts.
  */
 export function enterAppCall(
   request: Request,
@@ -61,7 +68,12 @@ export function enterAppCall(
     const grant = incoming ? null : request.headers.get(VoidHeader.PersonAuth.name);
     return { scope: { incoming, outgoing: grant ? { grant } : null }, request };
   }
-  return enterDev?.(request) ?? { scope: { incoming: null, outgoing: null }, request };
+  const devCall = enterDev?.(request);
+  if (devCall) {
+    return devCall;
+  }
+  const outgoing = { person: null, endsAt: Date.now() + PERSON_GRANT_TTL_SECONDS * 1000 };
+  return { scope: { incoming: null, outgoing }, request };
 }
 
 /**
@@ -69,7 +81,17 @@ export function enterAppCall(
  * `callApp()` throws `AppCallError('refused')` on every host. Call it after the header boundary
  * strips the response, so only the gate can set `Void-App-Error` here.
  */
-export function answerAppCall(scope: AppCallScope | null, response: Response): Response {
+export function answerAppCall(
+  scope: AppCallScope | null,
+  response: Response,
+  request: Request,
+): Response {
+  if (response.webSocket && !isWebSocketUpgrade(request)) {
+    // A route opened one for a client that didn't ask. The runtime would throw and leave it open.
+    response.webSocket.accept();
+    response.webSocket.close(1000, 'The client did not ask for a WebSocket');
+    return new Response('Upgrade Required', { status: 426, headers: { Upgrade: 'websocket' } });
+  }
   if (scope?.routeGate !== 'refused') {
     return response;
   }
@@ -78,8 +100,8 @@ export function answerAppCall(scope: AppCallScope | null, response: Response): R
 }
 
 /**
- * The runtime entry's app-call steps: `enter` before the header boundary, `record` in the scope,
- * and `answer` once the boundary has stripped the response.
+ * The runtime entry's app-call steps: `enter` before the header boundary, `record` before the
+ * app runs, and `answer` once the boundary has stripped the response.
  */
 export type AppCallEntry = Readonly<{
   enter: typeof enterAppCall;

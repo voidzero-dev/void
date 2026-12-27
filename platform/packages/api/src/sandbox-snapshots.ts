@@ -15,6 +15,10 @@ export type SandboxSnapshotOwner = Pick<
 export type SandboxSnapshotReservation =
   | { ok: true; reservation: string }
   | Extract<SandboxControlResult, { ok: false }>;
+/** Whether a project may restore a snapshot, and the image it was taken from. */
+export type SandboxSnapshotAuthorization =
+  | { ok: true; image: string }
+  | Extract<SandboxControlResult, { ok: false }>;
 type CloudflareCredentials = Pick<ApiEnv['Bindings'], 'CF_ACCOUNT_ID' | 'CF_API_TOKEN'>;
 
 /** Cloudflare expires a snapshot this long after it's taken or last restored. */
@@ -71,7 +75,7 @@ async function lockProjectSnapshots(tx: Pick<Db, 'execute'>, projectId: string):
   );
 }
 
-/** Leaves out the snapshot a new one replaces, which committing the new one deletes. */
+/** Leaves out the snapshot a new one replaces, which the controller deletes next. */
 function excludeReplaced(replaces: string | undefined) {
   return replaces === undefined
     ? undefined
@@ -80,7 +84,7 @@ function excludeReplaced(replaces: string | undefined) {
 
 /**
  * Reserves a record within the project's quota (0 means unlimited). The
- * snapshot `replaces` names doesn't count: committing the new one deletes it.
+ * snapshot `replaces` names doesn't count: the controller deletes it next.
  */
 export async function reserveSandboxSnapshot(
   db: Db,
@@ -120,8 +124,9 @@ export async function reserveSandboxSnapshot(
 /**
  * Records a taken snapshot within the project's storage quota, or drops the
  * reservation when `snapshot` is null. A snapshot over the quota is deleted.
- * The snapshot `replaces` names doesn't count toward the quota, and is marked
- * for deletion in the same transaction that records the new one.
+ * The snapshot `replaces` names doesn't count toward the quota. The controller
+ * deletes it once it has saved the new one's id, so a lost answer never leaves
+ * the sandbox without a copy.
  *
  * Committing the same snapshot again returns the first commit's outcome, so
  * a controller whose commit timed out after the platform recorded it can
@@ -171,18 +176,6 @@ export async function commitSandboxSnapshot(
       })
       .where(reserved)
       .returning({ id: sandboxSnapshots.id });
-    if (row && !overQuota && replaces !== undefined && replaces !== snapshot.id) {
-      await tx
-        .update(sandboxSnapshots)
-        .set({ state: 'deleting' })
-        .where(
-          and(
-            eq(sandboxSnapshots.project_id, owner.projectId),
-            eq(sandboxSnapshots.snapshot_id, replaces),
-            eq(sandboxSnapshots.state, 'ready'),
-          ),
-        );
-    }
     return { row, overQuota };
   });
   if (!row) {
@@ -213,13 +206,13 @@ export async function commitSandboxSnapshot(
   return { ok: false, reason: 'snapshots' };
 }
 
-/** Allows restoring this project's ready snapshot of the same image, and renews its expiry. */
+/** Allows restoring this project's ready snapshot, only of `image` if given, and renews its expiry. */
 export async function authorizeSandboxSnapshot(
   db: Db,
   owner: SandboxSnapshotOwner,
   id: string,
-  image: string,
-): Promise<SandboxControlResult> {
+  image?: string,
+): Promise<SandboxSnapshotAuthorization> {
   const [row] = await db
     .update(sandboxSnapshots)
     .set({ expires_at: sql`now() + ${SNAPSHOT_TTL}` })
@@ -228,12 +221,12 @@ export async function authorizeSandboxSnapshot(
         eq(sandboxSnapshots.snapshot_id, id),
         eq(sandboxSnapshots.project_id, owner.projectId),
         eq(sandboxSnapshots.state, 'ready'),
-        eq(sandboxSnapshots.image, image),
+        image === undefined ? undefined : eq(sandboxSnapshots.image, image),
         sql`${sandboxSnapshots.expires_at} > now()`,
       ),
     )
-    .returning({ id: sandboxSnapshots.id });
-  return row ? { ok: true } : { ok: false, reason: 'snapshot_unavailable' };
+    .returning({ image: sandboxSnapshots.image });
+  return row ? { ok: true, image: row.image } : { ok: false, reason: 'snapshot_unavailable' };
 }
 
 /** Deletes this project's snapshot. A delete Cloudflare can't finish yet is retried by the sweep. */

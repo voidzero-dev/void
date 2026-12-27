@@ -1,6 +1,6 @@
 /** @jsxImportSource react */
 
-import { Button } from '@astryxdesign/core/Button';
+import { Button } from '@nkzw/design';
 import { AdminCard } from './AdminCard.tsx';
 import { FormTextInput, FormTextArea, FormCheckbox } from './FormControls.tsx';
 import { Layout } from './Layout.tsx';
@@ -69,7 +69,9 @@ export function ConnectedAppsPage({
               name="preview"
               submitValue="true"
             />
-            <Button type="submit" label="Register" />
+            <Button type="submit" variant="primary">
+              Register
+            </Button>
           </SectionStack>
         </AdminCard>
         {clients.map((client) => (
@@ -86,14 +88,11 @@ export function ConnectedAppsPage({
                   name="enabled"
                   defaultValue={client.scopes.includes('preview:deploy') ? 'false' : 'true'}
                 />
-                <Button
-                  type="submit"
-                  label={
-                    client.scopes.includes('preview:deploy')
-                      ? 'Disable private previews'
-                      : 'Enable private previews'
-                  }
-                />
+                <Button type="submit" variant="primary">
+                  {client.scopes.includes('preview:deploy')
+                    ? 'Disable private previews'
+                    : 'Enable private previews'}
+                </Button>
               </form>
             )}
             {client.enabled && (
@@ -102,7 +101,9 @@ export function ConnectedAppsPage({
                 action={`/admin/connected-apps/${client.id}/disable`}
                 data-confirm="Disable this app and revoke all of its access?"
               >
-                <Button type="submit" label="Disable and revoke access" />
+                <Button type="submit" variant="primary">
+                  Disable and revoke access
+                </Button>
               </form>
             )}
           </AdminCard>

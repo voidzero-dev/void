@@ -1,5 +1,7 @@
 import { parseRootWranglerConfig } from '@void/deploy-cloudflare';
+import type { VoidConfig } from '../config.ts';
 import type { detectFramework } from '../plugin-inference.ts';
+import { sandboxDefaultInstanceType, sandboxImageNames } from '../sandbox/config.ts';
 import { readVersionMetadataBinding } from '../shared/version-metadata.ts';
 import { clearCloudflareCandidate } from './cloudflare-candidate.ts';
 import type { CloudflareCandidateReceipt } from './cloudflare-candidate.ts';
@@ -27,6 +29,7 @@ import { readWranglerManagedQueueCleanupCandidates } from './wrangler.ts';
 /** Upload the verified Worker as a candidate version, probe it, and activate it. */
 export async function publishCloudflareWorker(input: {
   readonly root: string;
+  readonly voidConfig: VoidConfig;
   readonly exit: (code: number) => never;
   readonly cliLog: CliLogger;
   readonly reporter: CloudflareChildReporter;
@@ -60,7 +63,7 @@ export async function publishCloudflareWorker(input: {
     operatorWorkersDevSubdomain,
     readinessAccessOrigin,
   } = input.preflight;
-  const { d1MigrateToken, generatedConfigPath, prepareBuildOutput } = input.build;
+  const { calledBy, d1MigrateToken, generatedConfigPath, prepareBuildOutput } = input.build;
   const { workerWasMissingBeforeSecretProvisioning, initialAuthSecret, message, applyMigrations } =
     input.migration;
 
@@ -180,7 +183,14 @@ export async function publishCloudflareWorker(input: {
       // Existing Worker handoffs preserve remote triggers rather than publishing source jobs.
       cronJobs: existingWorker ? undefined : analysis.jobs.length,
       queues: existingWorker ? undefined : desired.queues.length,
+      sandbox: needsSandbox
+        ? {
+            images: sandboxImageNames(input.voidConfig),
+            instanceType: sandboxDefaultInstanceType(input.voidConfig),
+          }
+        : undefined,
       framework: detectedFramework?.name,
+      calledBy,
       timing: input.progress?.timing(),
     },
     execution.previewUrl,

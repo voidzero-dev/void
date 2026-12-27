@@ -93,7 +93,12 @@ describe('provisionBindings', () => {
         storage: hint ? { locationHint: hint } : undefined,
       },
       'void-proxy',
-      { projectSlug: PROJECT_SLUG, proxyToken: PROXY_TOKEN, storageLocationHint: fallback },
+      {
+        projectSlug: PROJECT_SLUG,
+        proxyToken: PROXY_TOKEN,
+        deploymentId: 'dpl_test',
+        storageLocationHint: fallback,
+      },
     );
     expect(createR2Bucket).toHaveBeenCalledWith(
       ACCOUNT_ID,
@@ -114,7 +119,7 @@ describe('provisionBindings', () => {
       PROJECT_ID,
       { version: 5, bindings: { r2: ['STORAGE'] }, storage: { locationHint: 'apac' } },
       'void-proxy',
-      { projectSlug: PROJECT_SLUG, proxyToken: PROXY_TOKEN },
+      { projectSlug: PROJECT_SLUG, proxyToken: PROXY_TOKEN, deploymentId: 'dpl_test' },
     );
     expect(createR2Bucket).not.toHaveBeenCalled();
     expect(bindings).toContainEqual({
@@ -133,7 +138,7 @@ describe('provisionBindings', () => {
       PROJECT_ID,
       manifest,
       'void-proxy',
-      { projectSlug: PROJECT_SLUG, proxyToken: PROXY_TOKEN },
+      { projectSlug: PROJECT_SLUG, proxyToken: PROXY_TOKEN, deploymentId: 'dpl_test' },
     );
 
     expect(createD1Database).toHaveBeenCalledWith(ACCOUNT_ID, API_TOKEN, 'proj-abc123-db', {
@@ -156,6 +161,7 @@ describe('provisionBindings', () => {
       provisionBindings(mockDb, ACCOUNT_ID, API_TOKEN, PROJECT_ID, manifest, 'void-proxy', {
         projectSlug: PROJECT_SLUG,
         proxyToken: PROXY_TOKEN,
+        deploymentId: 'dpl_test',
       }),
     ).rejects.toThrow('insert failed');
 
@@ -181,6 +187,7 @@ describe('provisionBindings', () => {
       provisionBindings(mockDb, ACCOUNT_ID, API_TOKEN, PROJECT_ID, manifest, 'void-proxy', {
         projectSlug: PROJECT_SLUG,
         proxyToken: PROXY_TOKEN,
+        deploymentId: 'dpl_test',
       }),
     ).rejects.toThrow('insert failed');
 
@@ -197,7 +204,7 @@ describe('provisionBindings', () => {
       PROJECT_ID,
       manifest,
       'void-proxy',
-      { projectSlug: PROJECT_SLUG, proxyToken: PROXY_TOKEN },
+      { projectSlug: PROJECT_SLUG, proxyToken: PROXY_TOKEN, deploymentId: 'dpl_test' },
     );
 
     expect(createKVNamespace).toHaveBeenCalledWith(ACCOUNT_ID, API_TOKEN, 'proj-abc123-kv');
@@ -216,7 +223,7 @@ describe('provisionBindings', () => {
       PROJECT_ID,
       manifest,
       'void-proxy',
-      { projectSlug: PROJECT_SLUG, proxyToken: PROXY_TOKEN },
+      { projectSlug: PROJECT_SLUG, proxyToken: PROXY_TOKEN, deploymentId: 'dpl_test' },
     );
 
     expect(createR2Bucket).toHaveBeenCalledWith(
@@ -254,7 +261,7 @@ describe('provisionBindings', () => {
       PROJECT_ID,
       manifest,
       'void-proxy',
-      { projectSlug: PROJECT_SLUG, proxyToken: PROXY_TOKEN },
+      { projectSlug: PROJECT_SLUG, proxyToken: PROXY_TOKEN, deploymentId: 'dpl_test' },
     );
 
     expect(createQueue).toHaveBeenCalledWith(ACCOUNT_ID, API_TOKEN, 'proj-abc123-emails');
@@ -296,7 +303,7 @@ describe('provisionBindings', () => {
       PROJECT_ID,
       manifest,
       'void-proxy',
-      { projectSlug: PROJECT_SLUG, proxyToken: PROXY_TOKEN },
+      { projectSlug: PROJECT_SLUG, proxyToken: PROXY_TOKEN, deploymentId: 'dpl_test' },
     );
 
     expect(createD1Database).not.toHaveBeenCalled();
@@ -331,7 +338,7 @@ describe('provisionBindings', () => {
         PROJECT_ID,
         manifest,
         'void-proxy',
-        { projectSlug: PROJECT_SLUG, proxyToken: PROXY_TOKEN },
+        { projectSlug: PROJECT_SLUG, proxyToken: PROXY_TOKEN, deploymentId: 'dpl_test' },
       );
 
       expect(ensureHyperdriveCachingDisabled).toHaveBeenCalledWith(
@@ -352,6 +359,7 @@ describe('provisionBindings', () => {
         provisionBindings(mockDb, ACCOUNT_ID, API_TOKEN, PROJECT_ID, manifest, 'void-proxy', {
           projectSlug: PROJECT_SLUG,
           proxyToken: PROXY_TOKEN,
+          deploymentId: 'dpl_test',
         }),
       ).rejects.toThrow('not found');
     });
@@ -378,7 +386,7 @@ describe('provisionBindings', () => {
         PROJECT_ID,
         { version: 3, bindings: {}, queues: [{ name: 'emails', bindingName: 'QUEUE_EMAILS' }] },
         'void-proxy',
-        { projectSlug: PROJECT_SLUG, proxyToken: PROXY_TOKEN },
+        { projectSlug: PROJECT_SLUG, proxyToken: PROXY_TOKEN, deploymentId: 'dpl_test' },
       );
       expect(bindings[0]).toMatchObject({ type: 'queue', queue_id: id });
       expect(getQueueByName).not.toHaveBeenCalled();
@@ -400,7 +408,7 @@ describe('provisionBindings', () => {
       PROJECT_ID,
       manifest,
       'void-proxy',
-      { projectSlug: PROJECT_SLUG, proxyToken: PROXY_TOKEN },
+      { projectSlug: PROJECT_SLUG, proxyToken: PROXY_TOKEN, deploymentId: 'dpl_test' },
     );
 
     expect(createD1Database).toHaveBeenCalledOnce();
@@ -427,7 +435,7 @@ describe('provisionBindings', () => {
       PROJECT_ID,
       manifest,
       'void-proxy',
-      { projectSlug: PROJECT_SLUG, proxyToken: PROXY_TOKEN },
+      { projectSlug: PROJECT_SLUG, proxyToken: PROXY_TOKEN, deploymentId: 'dpl_test' },
     );
 
     expect(createD1Database).not.toHaveBeenCalled();
@@ -449,7 +457,7 @@ describe('provisionBindings', () => {
       PROJECT_ID,
       manifest,
       'void-proxy',
-      { projectSlug: PROJECT_SLUG, proxyToken: PROXY_TOKEN },
+      { projectSlug: PROJECT_SLUG, proxyToken: PROXY_TOKEN, deploymentId: 'dpl_test' },
     );
 
     expect(bindings).toHaveLength(5);
@@ -476,7 +484,7 @@ describe('provisionBindings', () => {
       PROJECT_ID,
       manifest,
       'void-proxy',
-      { projectSlug: PROJECT_SLUG, proxyToken: PROXY_TOKEN },
+      { projectSlug: PROJECT_SLUG, proxyToken: PROXY_TOKEN, deploymentId: 'dpl_test' },
     );
 
     expect(bindings).toContainEqual({
@@ -502,6 +510,7 @@ describe('provisionBindings', () => {
       {
         projectSlug: PROJECT_SLUG,
         proxyToken: PROXY_TOKEN,
+        deploymentId: 'dpl_test',
         emailSenderDomain: 'mail.voidcloud.dev',
       },
     );
@@ -526,7 +535,12 @@ describe('provisionBindings', () => {
       PROJECT_ID,
       manifest,
       'void-proxy',
-      { projectSlug: PROJECT_SLUG, proxyToken: PROXY_TOKEN, emailSenderDomain: '' },
+      {
+        projectSlug: PROJECT_SLUG,
+        proxyToken: PROXY_TOKEN,
+        deploymentId: 'dpl_test',
+        emailSenderDomain: '',
+      },
     );
 
     expect(bindings.some((b) => b.name === '__VOID_EMAIL_DOMAIN')).toBe(false);
@@ -542,7 +556,7 @@ describe('provisionBindings', () => {
       PROJECT_ID,
       manifest,
       'void-proxy',
-      { projectSlug: PROJECT_SLUG, proxyToken: PROXY_TOKEN },
+      { projectSlug: PROJECT_SLUG, proxyToken: PROXY_TOKEN, deploymentId: 'dpl_test' },
     );
 
     // D1 + 5 platform bindings
@@ -567,7 +581,7 @@ describe('provisionBindings', () => {
       PROJECT_ID,
       manifest,
       'void-proxy',
-      { projectSlug: PROJECT_SLUG, proxyToken: PROXY_TOKEN },
+      { projectSlug: PROJECT_SLUG, proxyToken: PROXY_TOKEN, deploymentId: 'dpl_test' },
     );
 
     expect(bindings).toContainEqual({
@@ -590,7 +604,7 @@ describe('provisionBindings', () => {
       PROJECT_ID,
       { version: 6, bindings: { browser: 'RENDERER' } },
       'void-proxy',
-      { projectSlug: PROJECT_SLUG, proxyToken: PROXY_TOKEN },
+      { projectSlug: PROJECT_SLUG, proxyToken: PROXY_TOKEN, deploymentId: 'dpl_test' },
     );
 
     expect(bindings).toContainEqual(
@@ -611,7 +625,7 @@ describe('provisionBindings', () => {
       PROJECT_ID,
       { version: 6, bindings: {} },
       'void-proxy',
-      { projectSlug: PROJECT_SLUG, proxyToken: PROXY_TOKEN },
+      { projectSlug: PROJECT_SLUG, proxyToken: PROXY_TOKEN, deploymentId: 'dpl_test' },
     );
 
     expect(bindings.some((binding) => binding.entrypoint === 'BrowserRun')).toBe(false);
@@ -644,7 +658,7 @@ describe('provisionBindings', () => {
       PROJECT_ID,
       manifest,
       'void-proxy',
-      { projectSlug: PROJECT_SLUG, proxyToken: PROXY_TOKEN },
+      { projectSlug: PROJECT_SLUG, proxyToken: PROXY_TOKEN, deploymentId: 'dpl_test' },
     );
 
     expect(createD1Database).not.toHaveBeenCalled();
@@ -681,7 +695,7 @@ describe('ensureResource — already exists fallback', () => {
             ...(readReplication !== undefined && { database: { readReplication } }),
           },
           'void-proxy',
-          { projectSlug: PROJECT_SLUG, proxyToken: PROXY_TOKEN },
+          { projectSlug: PROJECT_SLUG, proxyToken: PROXY_TOKEN, deploymentId: 'dpl_test' },
         );
         if (state !== 'reused') {
           expect(createD1Database).toHaveBeenCalledWith(ACCOUNT_ID, API_TOKEN, 'proj-abc123-db', {
@@ -715,7 +729,7 @@ describe('ensureResource — already exists fallback', () => {
       PROJECT_ID,
       manifest,
       'void-proxy',
-      { projectSlug: PROJECT_SLUG, proxyToken: PROXY_TOKEN },
+      { projectSlug: PROJECT_SLUG, proxyToken: PROXY_TOKEN, deploymentId: 'dpl_test' },
     );
 
     expect(createD1Database).toHaveBeenCalledOnce();
@@ -738,7 +752,7 @@ describe('ensureResource — already exists fallback', () => {
       PROJECT_ID,
       manifest,
       'void-proxy',
-      { projectSlug: PROJECT_SLUG, proxyToken: PROXY_TOKEN },
+      { projectSlug: PROJECT_SLUG, proxyToken: PROXY_TOKEN, deploymentId: 'dpl_test' },
     );
 
     expect(createKVNamespace).toHaveBeenCalledOnce();
@@ -763,7 +777,7 @@ describe('ensureResource — already exists fallback', () => {
       PROJECT_ID,
       manifest,
       'void-proxy',
-      { projectSlug: PROJECT_SLUG, proxyToken: PROXY_TOKEN },
+      { projectSlug: PROJECT_SLUG, proxyToken: PROXY_TOKEN, deploymentId: 'dpl_test' },
     );
 
     expect(createQueue).toHaveBeenCalledOnce();
@@ -786,6 +800,7 @@ describe('ensureResource — already exists fallback', () => {
       provisionBindings(mockDb, ACCOUNT_ID, API_TOKEN, PROJECT_ID, manifest, 'void-proxy', {
         projectSlug: PROJECT_SLUG,
         proxyToken: PROXY_TOKEN,
+        deploymentId: 'dpl_test',
       }),
     ).rejects.toThrow('rate limit exceeded');
 
@@ -810,6 +825,7 @@ it.each([false, true])(
       provisionBindings(mockDb, ACCOUNT_ID, API_TOKEN, PROJECT_ID, manifest, 'void-proxy', {
         projectSlug: PROJECT_SLUG,
         proxyToken: PROXY_TOKEN,
+        deploymentId: 'dpl_test',
       }),
     ).rejects.toBe(failedSave);
     expect(ensureFlagshipApp).toHaveBeenCalledWith(ACCOUNT_ID, API_TOKEN, 'proj-abc123-flags');

@@ -1,5 +1,3 @@
-import { Theme } from '@astryxdesign/core/theme';
-import { neutralTheme } from '@astryxdesign/theme-neutral/built';
 import { useShared } from '@void/react';
 import type { ReactNode } from 'react';
 import type { DashboardShared } from '../../middleware/01.auth.ts';
@@ -49,16 +47,14 @@ export default function DashboardLayout({ children }: { children: ReactNode }) {
 
   return (
     <Layout>
-      <Theme theme={neutralTheme}>
-        <div className="dashboard-layout">
-          <AppHeader accountMenuLabel={user.login} />
-          <div className="dashboard-content">
-            {children}
-            <FlexibleFooterSpacer />
-          </div>
-          <FooterNav footer={footerConfig} />
+      <div className="dashboard-layout" data-nkzw="auto">
+        <AppHeader accountMenuLabel={user.login} />
+        <div className="dashboard-content">
+          {children}
+          <FlexibleFooterSpacer />
         </div>
-      </Theme>
+        <FooterNav footer={footerConfig} />
+      </div>
     </Layout>
   );
 }

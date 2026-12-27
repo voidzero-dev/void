@@ -1,6 +1,6 @@
 /** @jsxImportSource react */
 
-import { Button } from '@astryxdesign/core/Button';
+import { Button } from '@nkzw/design';
 import type { PlatformLoginConfiguration } from '@void/platform';
 import { CodeBlock } from './CodeBlock.tsx';
 import { FormTextInput } from './FormControls.tsx';
@@ -87,7 +87,9 @@ export function ConnectionForm({
         />
       )}
       <p>Save a pending configuration, then test it before enabling it.</p>
-      <Button type="submit" label="Save configuration" />
+      <Button type="submit" variant="primary">
+        Save configuration
+      </Button>
     </SectionStack>
   );
 }

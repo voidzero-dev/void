@@ -4,6 +4,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { dirname, isAbsolute, join } from 'pathslash';
 import { convertPathToPattern } from 'tinyglobby';
 import type { DevEnvironment, Plugin } from 'vite';
+import { fitsRunWorkerFirstLimits } from './asset-worker-bypass.ts';
 import { ensureWranglerCompat } from './cli/wrangler.ts';
 import type { WranglerCompat } from './cli/wrangler.ts';
 import { isNodeTarget } from './config.ts';
@@ -39,6 +40,12 @@ const PLAIN_PATH_SEGMENT = /^[\w.~-]+$/;
 // extension is paired with a project directory.
 const SOURCE_MODULE_EXTENSIONS = ['ts', 'tsx', 'jsx', 'vue', 'svelte'];
 
+/** Whether a header rule can match a source module: `/*` and `/*.ts` can, `/*.html` can't. */
+export function coversSourceModules(pattern: string): boolean {
+  const extension = /\.(\w+)$/.exec(pattern)?.[1];
+  return extension === undefined || SOURCE_MODULE_EXTENSIONS.includes(extension);
+}
+
 /**
  * Dev exclusions that let the browser fetch the app's source modules straight from Vite, one per
  * top-level project directory and source extension: `!/src/*.tsx`, `!/pages/*.ts`. A page load
@@ -53,7 +60,8 @@ const SOURCE_MODULE_EXTENSIONS = ['ts', 'tsx', 'jsx', 'vue', 'svelte'];
  * An excluded path never reaches the Worker: a miss in Vite goes to the asset Worker and 404s.
  * So a directory stays on the Worker when the first segment of a path the Worker answers names
  * it, and every directory does when that segment is dynamic. `claims` are those paths: route and
- * page patterns and redirect, rewrite and fallback sources.
+ * page patterns, redirect, rewrite and fallback sources, and header rule patterns, because the
+ * Worker sets those headers.
  */
 export function resolveDevSourceRoutingExclusions(
   directories: Iterable<string>,
@@ -73,7 +81,7 @@ export function resolveDevSourceRoutingExclusions(
     }
     claimed.add(segment);
   }
-  return [...directories]
+  const exclusions = [...directories]
     .filter(
       (name) =>
         PLAIN_PATH_SEGMENT.test(name) &&
@@ -85,6 +93,10 @@ export function resolveDevSourceRoutingExclusions(
     )
     .sort()
     .flatMap((name) => SOURCE_MODULE_EXTENSIONS.map((extension) => `!/${name}/*.${extension}`));
+  // With more rules than Cloudflare accepts, the dev server doesn't start.
+  return fitsRunWorkerFirstLimits([...DEV_ASSET_ROUTING_EXCLUSIONS, ...exclusions, '/**'])
+    ? exclusions
+    : [];
 }
 
 function resolveSandboxSdkEntry(): string {

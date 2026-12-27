@@ -445,6 +445,13 @@ export class LiveClientSubscriptions {
 
   /** The request failed as a whole, so the server's view is unknown. A new stream resets it. */
   private failed(batch: Array<ControlEntry>, error: LiveSubscriptionError): void {
+    // A forwarding route can have a smaller body or operation limit than the owner.
+    if (error.code === 'PAYLOAD_TOO_LARGE' && batch.length > 1) {
+      this.connection.maxOperations = Math.min(
+        this.connection.maxOperations,
+        Math.floor(batch.length / 2),
+      );
+    }
     // The stream's limit dropped below this request while it was out (a `ready` after the
     // fallback). The server applied none of it, so the next pass sends it again within the limit.
     const resend = batch.length > this.connection.maxOperations;

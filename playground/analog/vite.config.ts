@@ -8,6 +8,7 @@ export default defineConfig({
     mainFields: ['module'],
   },
   plugins: [
+    voidPlugin(),
     analog({
       ssr: true,
       nitro: {
@@ -16,6 +17,5 @@ export default defineConfig({
         cloudflareDev: { configPath: './.void-wrangler.jsonc' },
       },
     }),
-    voidPlugin(),
   ],
 });

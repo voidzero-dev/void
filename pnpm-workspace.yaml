@@ -22,7 +22,6 @@ update:
     - '@astrojs/cloudflare'
 
 allowBuilds:
-  '@astryxdesign/core': false
   '@parcel/watcher': false
   '@prisma/engines': false
   better-sqlite3: false
@@ -40,21 +39,18 @@ catalog:
   '@cloudflare/workers-utils': ^0.67.1
   '@pierre/highlights': ^0.7.0
   '@types/node': ^26.6.12
-  '@voidzero-dev/vite-plus-prompts': 1.11.1
+  '@voidzero-dev/vite-plus-prompts': 1.12.0
   typescript: 7.1.2
   # Match the tsrs version bundled with vite-plus so `vp check` and `typecheck` agree.
-  tsrs: 7.1.0-rc.5
+  tsrs: 7.1.0
   '@voidzero-dev/vitepress-theme': ^5.1.1
   pathslash: ^0.1.0
   svelte2tsx: ^0.7.67
-  vite: npm:@voidzero-dev/vite-plus-core@8.4.4001
-  vite-plus: 1.11.1
+  vite: npm:@voidzero-dev/vite-plus-core@8.4.5000
+  vite-plus: 1.12.0
   wrangler: ^4.176.1
   oauth4webapi: ^3.8.9
   openapi-typescript: ^7.13.0
-  '@astryxdesign/core': 0.7.30
-  '@astryxdesign/theme-neutral': 0.7.30
-  '@stylexjs/stylex': 0.19.2
   '@angular/build': ^22.3.2
   # Adapter 15 removes configPath and changes the build output layout used by Void's Astro preset.
   '@astrojs/cloudflare': ^14.4.11
@@ -65,6 +61,7 @@ catalog:
   '@cloudflare/test-server': 0.3.1
   '@cloudflare/vite-plugin': 2.2.1
   '@cloudflare/workers-auth': ^0.20.4
+  '@nkzw/design': 1.4.1
   '@nkzw/fate': 3.3.0
   '@vitejs/plugin-react': ^6.3.1
   '@vitejs/plugin-rsc': ^0.5.41
@@ -138,6 +135,10 @@ catalog:
 catalogs:
   angular:
     typescript: 6.0.3
+  solid2:
+    '@solidjs/vite-plugin': ^3.0.1
+    '@solidjs/web': ^2.0.5
+    solid-js: ^2.0.5
   platform:
     '@cloudflare/workers-types': ^5.20261217.1
     wrangler: ^4.176.1
@@ -189,3 +190,4 @@ minimumReleaseAgeExclude:
   - 'wrangler'
   - hono
   - react-fate
+  - vite-plus@1.12.0

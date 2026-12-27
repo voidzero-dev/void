@@ -144,6 +144,10 @@ export function getOriginalFrameworkEntry(
       return 'vinext/server/app-router-entry';
     case 'vinext-pages':
       return 'vinext/server/pages-router-entry';
+    case 'solid-start':
+      return configuredMain === undefined
+        ? 'virtual:solid-ssr-handler'
+        : resolveCustomWorkerEntry(framework, root, configuredMain);
   }
 }
 
@@ -201,7 +205,9 @@ export function generateClassATriggerWrapper(
     prepareEnv +
     (isBuild
       ? assetFallback
-        ? `    return serveWithAssets(request, env, await original.fetch(request, env, ctx));`
+        ? `    return serveWithAssets(request, env, await original.fetch(request, env, ctx), (page) =>
+      original.fetch(page, env, ctx),
+    );`
         : `    return original.fetch(request, env, ctx);`
       : `    if (request.method === "POST") {
       const pathname = new URL(request.url).pathname;

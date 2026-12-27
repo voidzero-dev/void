@@ -37,6 +37,7 @@ import { getPlatformSetting } from '../platform-settings.ts';
 import { ensureProjectIngress, projectIngressCleanupJob } from '../project-ingress.ts';
 import { restoreQueueConsumer, snapshotQueueConsumer } from '../provisioning/cloudflare-api.ts';
 import type { QueueConsumerInfo } from '../provisioning/cloudflare-api.ts';
+import { SEVERAL_IMAGES_ADMISSION_PROTOCOL } from '../provisioning/sandbox-controller.ts';
 import {
   computeDispatchLimits,
   isDomainRouteKey,
@@ -79,6 +80,7 @@ import { uploadDeploymentWorker } from './upload-worker.ts';
 
 export async function runDeploymentPipeline(input: {
   readonly context: Context<ApiEnv>;
+  readonly certificateWarning?: string;
   readonly owner: ApiEnv['Variables']['user'];
   readonly preDeployment: Deployment;
   readonly logger: DeployLogger;
@@ -153,6 +155,9 @@ export async function runDeploymentPipeline(input: {
   let persistedEvents = Promise.resolve();
   let terminalEvent: DeployEvent | undefined;
   const emit = (event: DeployEvent): void => {
+    if (event.event === 'done' && input.certificateWarning) {
+      event = { ...event, certificateWarning: input.certificateWarning };
+    }
     if (execution) {
       if (event.event === 'done' || event.event === 'error') {
         terminalEvent = event;
@@ -569,6 +574,7 @@ export async function runDeploymentPipeline(input: {
       if (manifest.sandbox) {
         manifest = { ...manifest, sandbox: { ...manifest.sandbox, runtime: { protocol: 2 } } };
       }
+      const admissionProtocol = manifest.sandbox?.images && SEVERAL_IMAGES_ADMISSION_PROTOCOL;
       if (hasWorkerFiles && manifest.type === undefined) {
         // Rollback identifies retained Workers from their manifest, including
         // older clients that omit type and workerMain but configure asset fallbacks.
@@ -665,6 +671,7 @@ export async function runDeploymentPipeline(input: {
             repositoryUrl,
             commitUrl,
             gitRef,
+            admissionProtocol,
           },
         );
       });
@@ -985,8 +992,6 @@ export async function runDeploymentPipeline(input: {
             cutoverCommitted = value;
           },
           planLimits,
-          dispatchNamespace,
-          evictStoredWorkerBundle,
           get orphanSweepAfterResponse() {
             return orphanSweepAfterResponse;
           },

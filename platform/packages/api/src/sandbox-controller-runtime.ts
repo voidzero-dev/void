@@ -1,3 +1,4 @@
+import { DEFAULT_SANDBOX_INSTANCE_TYPE, SANDBOX_NODE_IMAGE } from '@void/deploy-core';
 import { within } from '@void/deploy-core/async';
 import { RpcTarget, WorkerEntrypoint } from 'cloudflare:workers';
 import {
@@ -11,8 +12,11 @@ import {
   validateSandboxOptions,
 } from 'void/_sandbox-container';
 import type {
+  SandboxIdleSave,
+  SandboxImageReferences,
   SandboxOptions,
-  SandboxInstance,
+  SandboxInstanceType,
+  SandboxRun,
   SandboxSnapshot,
   SandboxSnapshotOptions,
 } from 'void/_sandbox-container';
@@ -35,19 +39,25 @@ type Control = Pick<
 type ControllerEnv = {
   SANDBOX: DurableObjectNamespace<SandboxController>;
   __VOID_SANDBOX_CONTROL: Control;
+  /** The deployment's default image. */
   __VOID_SANDBOX_IMAGE?: string;
-  __VOID_SANDBOX_INSTANCE?: SandboxInstance;
+  /** The JSON of its other images by name, when it lists any. */
+  __VOID_SANDBOX_IMAGES?: string;
+  /** The deployment's size: a name, or the JSON of its numbers. */
+  __VOID_SANDBOX_INSTANCE?: string;
 };
 /**
- * The controller's admission record for one run. `internet` is the internet
- * access the platform admitted the run with. `admittedAt` is the last
- * successful admission check.
+ * The controller's admission record for one run. `internet` and `instanceType`
+ * are what the platform admitted the run with. `image` is what its container
+ * started from. `admittedAt` is the last successful admission check.
  */
 type Lease = {
   generation: string;
   phase: 'pending' | 'running' | 'stopped';
   /** Missing on leases from controllers that didn't report it. */
   internet?: boolean;
+  instanceType?: SandboxInstanceType;
+  image?: string | undefined;
   admittedAt?: number;
 };
 const LEASE_KEY = '__voidSandboxLease';
@@ -66,11 +76,14 @@ const ADMISSION_GRACE_MS = SANDBOX_HEARTBEAT_MS * 2;
 let helperBytes: Uint8Array<ArrayBuffer> | undefined;
 
 const DENIALS = new Set(['concurrency', 'runtime_budget', 'snapshots', 'snapshot_unavailable']);
-function denied(reason: string): Error {
+function denied(reason: string, message?: string): Error {
   // App SDKs before this reason map any `VOID_SANDBOX_unavailable` message to
   // SandboxUnavailableError, so they still get the documented error.
   if (reason === 'internet_disabled') {
     return new Error('VOID_SANDBOX_unavailable: internet_disabled');
+  }
+  if (reason === 'instance_type') {
+    return new Error(`VOID_SANDBOX_unavailable: instance_type: ${message}`);
   }
   return new Error(`VOID_SANDBOX_${DENIALS.has(reason) ? reason : 'unavailable'}`);
 }
@@ -157,19 +170,21 @@ export default class SandboxDefaultEntrypoint extends SandboxService {
  */
 export class SandboxController extends SandboxContainer<ControllerEnv> {
   #finishing: Promise<void> | undefined;
-  // The current run's admitted internet access. `configure()` can change the
-  // options while admission waits on the platform, so the container starts
-  // with what was admitted.
-  #internet: boolean | undefined;
+  // What the current run was admitted with, and its image once it's known.
+  #admitted: Pick<Lease, 'internet' | 'instanceType' | 'image'> = {};
 
   async #lease(): Promise<Lease | undefined> {
     return this.ctx.storage.get<Lease>(LEASE_KEY);
   }
-  async #saveLease(lease: Lease): Promise<void> {
+  async #saveLease(run: SandboxRun, lease: Lease): Promise<void> {
+    // An answer for an earlier run must not replace a later one's lease.
+    run.check();
     await this.ctx.storage.put(LEASE_KEY, {
       generation: lease.generation,
       phase: lease.phase,
       internet: lease.internet,
+      instanceType: lease.instanceType,
+      image: lease.image,
       admittedAt: lease.admittedAt,
     } satisfies Lease);
   }
@@ -184,21 +199,18 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
     // start runs the full check once.
     const reused =
       method === 'started' && Date.now() - (lease.admittedAt ?? 0) < ADMISSION_REUSE_MS;
+    const run = {
+      instance: this.ctx.id.toString(),
+      generation: lease.generation,
+      internet: lease.internet,
+      instanceType: lease.instanceType,
+    };
     let result: Admission;
     try {
       result = await bounded(
         method === 'started'
-          ? this.env.__VOID_SANDBOX_CONTROL.started(
-              this.ctx.id.toString(),
-              lease.generation,
-              reused,
-              lease.internet,
-            )
-          : this.env.__VOID_SANDBOX_CONTROL[method](
-              this.ctx.id.toString(),
-              lease.generation,
-              lease.internet,
-            ),
+          ? this.env.__VOID_SANDBOX_CONTROL.started({ ...run, reused })
+          : this.env.__VOID_SANDBOX_CONTROL[method](run),
       );
     } catch (error) {
       if (method === 'heartbeat' && Date.now() - (lease.admittedAt ?? 0) < ADMISSION_GRACE_MS) {
@@ -208,56 +220,79 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
       throw error;
     }
     if (!result.ok) {
-      throw denied(result.reason);
+      throw denied(result.reason, 'message' in result ? result.message : undefined);
     }
     return reused ? lease : { ...lease, admittedAt: Date.now() };
   }
 
-  protected override get image(): string {
-    return this.env.__VOID_SANDBOX_IMAGE === 'cloudflare/debian-trixie'
-      ? 'cloudflare/debian-trixie'
-      : this.container.images.default;
+  protected override get images(): SandboxImageReferences {
+    const { __VOID_SANDBOX_IMAGE: image, __VOID_SANDBOX_IMAGES: images = '{}' } = this.env;
+    return {
+      ...(JSON.parse(images) as SandboxImageReferences),
+      default: image ?? this.container.images.default,
+    };
   }
-  protected override get entrypoint(): Array<string> | undefined {
-    return this.image === 'cloudflare/debian-trixie' ? ['sleep', 'infinity'] : undefined;
+  // Cloudflare's own Node image isn't in the container's map.
+  protected override startImage(name: string): string {
+    return this.images[name] === SANDBOX_NODE_IMAGE ? SANDBOX_NODE_IMAGE : super.startImage(name);
   }
-  protected override instanceType: SandboxInstance = 'lite';
-  // Only an admitted run's value, never the app's options: a container can
+  protected override entrypoint(image: string | undefined): Array<string> | undefined {
+    return image === SANDBOX_NODE_IMAGE ? ['sleep', 'infinity'] : undefined;
+  }
+  // The lease holds it. A start saves its lease once it's admitted, so only a
+  // container that restarts within an admitted run needs a write of its own.
+  protected override async beforeBoot(image: string | undefined): Promise<void> {
+    const { run } = this;
+    this.#admitted = { ...this.#admitted, image };
+    const lease = await this.#lease();
+    if (lease?.phase === 'running') {
+      await this.#saveLease(run, { ...lease, image });
+    }
+  }
+  // Only an admitted run's values, never the app's options: a container can
   // also restart while an adopted run is admitted.
   protected override get enableInternet(): boolean {
-    return this.#internet ?? false;
+    return this.#admitted.internet ?? false;
+  }
+  protected override get startInstanceType(): SandboxInstanceType {
+    return this.#admitted.instanceType ?? this.instanceType;
   }
 
   protected override async beforeStart(): Promise<void> {
-    this.instanceType = this.env.__VOID_SANDBOX_INSTANCE ?? 'lite';
+    const { run } = this;
+    const size = this.env.__VOID_SANDBOX_INSTANCE ?? DEFAULT_SANDBOX_INSTANCE_TYPE;
+    this.instanceType = (size.startsWith('{') ? JSON.parse(size) : size) as SandboxInstanceType;
     let lease = await this.#lease();
+    run.check();
     if (lease?.phase === 'running' && this.container.running) {
-      this.#internet = lease.internet ?? false;
-      await this.#saveLease(await this.#admit('heartbeat', lease));
+      this.#admitted = lease;
+      await this.#saveLease(run, await this.#admit('heartbeat', lease));
       await this.armAlarm();
       return;
     }
-    if (lease) {
-      if (this.container.running) {
-        await this.container.destroy();
-      }
-      await this.stopped();
-    }
     // A container with no durable admission record must never be adopted.
-    if (this.container.running) {
-      await this.container.destroy();
-    }
-    lease = { generation: crypto.randomUUID(), phase: 'pending', internet: super.enableInternet };
-    this.#internet = lease.internet;
-    await this.#saveLease(lease);
+    await this.stopContainer();
+    run.check();
+    await this.stopped();
+    run.check();
+    lease = {
+      generation: crypto.randomUUID(),
+      phase: 'pending',
+      internet: super.enableInternet,
+      instanceType: super.startInstanceType,
+    };
+    this.#admitted = lease;
+    await this.#saveLease(run, lease);
     // A start that dies before it finishes still releases its reservation.
     await this.armAlarm();
-    await this.#saveLease(await this.#admit('reserve', lease));
+    await this.#saveLease(run, await this.#admit('reserve', lease));
   }
   protected override async initialize(): Promise<void> {
+    const { run } = this;
     await super.initialize();
-    if (this.env.__VOID_SANDBOX_IMAGE === 'cloudflare/debian-trixie') {
+    if ((this.#admitted.image ?? this.images.default) === SANDBOX_NODE_IMAGE) {
       helperBytes ??= await this.#helper();
+      run.check();
       const result = await this.initializationOutput(
         [
           'node',
@@ -272,40 +307,48 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
       }
     }
   }
-  get #snapshotImage(): string {
-    return this.env.__VOID_SANDBOX_IMAGE ?? this.image;
-  }
   protected override async takeSnapshot(
     options: SandboxSnapshotOptions,
-    replaces?: string,
+    save?: SandboxIdleSave,
   ): Promise<SandboxSnapshot> {
+    const { run } = this;
     const control = this.env.__VOID_SANDBOX_CONTROL;
-    const reserved = await bounded(control.reserveSnapshot(this.#snapshotImage, replaces));
+    const image = (await this.#lease())?.image ?? this.images.default;
+    const reserved = await bounded(control.reserveSnapshot({ image, replaces: save?.replaces }));
     if (!reserved.ok) {
       throw denied(reserved.reason);
     }
+    const { reservation } = reserved;
     let snapshot: SandboxSnapshot;
     try {
-      snapshot = await super.takeSnapshot(options);
+      run.check();
+      snapshot = await super.takeSnapshot(options, save);
     } catch (error) {
-      await bounded(control.commitSnapshot(reserved.reservation, null)).catch(() => {});
+      await bounded(control.commitSnapshot({ reservation, snapshot: null })).catch(() => {});
       throw error;
     }
     // A commit can time out after the platform recorded it. A repeated commit
     // returns the first one's outcome, so retry once rather than lose a
     // snapshot that exists and counts toward the project's limits.
-    const commit = () => bounded(control.commitSnapshot(reserved.reservation, snapshot, replaces));
+    const commit = () =>
+      bounded(control.commitSnapshot({ reservation, snapshot, replaces: save?.replaces }));
     const committed = await commit().catch(commit);
     if (!committed.ok) {
       throw denied(committed.reason);
     }
     return snapshot;
   }
-  protected override async allowSnapshot(id: string): Promise<boolean> {
-    const result = await bounded(
-      this.env.__VOID_SANDBOX_CONTROL.authorizeSnapshot(id, this.#snapshotImage),
-    );
-    return result.ok;
+  protected override async allowSnapshot(id: string): Promise<{ image: string } | null> {
+    const result = await bounded(this.env.__VOID_SANDBOX_CONTROL.authorizeSnapshot(id));
+    if (result.ok) {
+      return { image: result.image };
+    }
+    // Only a snapshot that's gone may give way to an empty sandbox, which would replace the
+    // saved files. Any other refusal fails the start.
+    if (result.reason === 'snapshot_unavailable') {
+      return null;
+    }
+    throw denied(result.reason);
   }
   protected override async discardSnapshot(id: string): Promise<void> {
     await bounded(this.env.__VOID_SANDBOX_CONTROL.deleteSnapshot(id));
@@ -324,15 +367,19 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
     }
   }
   protected override async afterStart(): Promise<void> {
+    const { run } = this;
     const lease = await this.#lease();
     if (!lease || lease.phase === 'stopped' || !this.container.running) {
       throw denied('unavailable');
     }
     if (lease.phase === 'pending') {
-      await this.#saveLease({ ...(await this.#admit('started', lease)), phase: 'running' });
+      const { image } = this.#admitted;
+      const admitted = await this.#admit('started', lease);
+      await this.#saveLease(run, { ...admitted, image, phase: 'running' });
     }
   }
   protected override async beforeUse(): Promise<void> {
+    const { run } = this;
     const lease = await this.#lease();
     if (!lease || lease.phase !== 'running') {
       throw denied('unavailable');
@@ -343,20 +390,21 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
     try {
       const admitted = await this.#admit('heartbeat', lease);
       if (admitted !== lease) {
-        await this.#saveLease(admitted);
+        await this.#saveLease(run, admitted);
       }
     } catch (error) {
-      await this.fail(error);
+      await this.fail(run, error);
       throw error;
     }
   }
   protected override async heartbeat(): Promise<void> {
+    const { run } = this;
     const lease = await this.#lease();
     // A running container without an admitted run is never kept.
     if (lease?.phase !== 'running') {
       throw denied('unavailable');
     }
-    await this.#saveLease(await this.#admit('heartbeat', lease));
+    await this.#saveLease(run, await this.#admit('heartbeat', lease));
   }
   protected override async stopped(): Promise<void> {
     if (this.#finishing) {
@@ -370,11 +418,14 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
       if (!lease) {
         return;
       }
-      await this.#saveLease({ ...lease, phase: 'stopped' });
+      await this.ctx.storage.put(LEASE_KEY, { ...lease, phase: 'stopped' } satisfies Lease);
       // Retried by the alarm until the platform confirms the release.
       await this.armAlarm();
       await bounded(
-        this.env.__VOID_SANDBOX_CONTROL.stopped(this.ctx.id.toString(), lease.generation),
+        this.env.__VOID_SANDBOX_CONTROL.stopped({
+          instance: this.ctx.id.toString(),
+          generation: lease.generation,
+        }),
       );
       await this.ctx.storage.delete(LEASE_KEY);
     })();

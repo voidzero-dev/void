@@ -37,6 +37,7 @@ import {
   planFromCatalog,
 } from '../../plans.ts';
 import { getPlatformApiUrl, platformConnectCommand } from '../../platform-identity.ts';
+import { projectBindingSettings } from '../../project-bindings.ts';
 import { projectUrl, projectWithUrl } from '../../project-url.ts';
 import { invitations, platformLoginTests } from '../../schema.ts';
 import { listPublicRequestsWaitingApproval } from '../../security/public-gate.ts';
@@ -80,6 +81,11 @@ export function requestTimezone(context: AdminContext): string | undefined {
 
 function pageNumber(url: URL) {
   return Math.max(1, Number.parseInt(url.searchParams.get('page') ?? '1', 10) || 1);
+}
+
+export async function loadBindingsPage(context: AdminContext, path: string) {
+  pageLocation(path, '/admin/bindings');
+  return { id: path, ...(await projectBindingSettings(context.get('db'), context.env)) };
 }
 
 export async function loadUsersPage(context: AdminContext, path: string) {

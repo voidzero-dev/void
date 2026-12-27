@@ -10,6 +10,7 @@ import { adminFateHandler } from './admin/fate/server.ts';
 import { adminAuthMiddleware } from './admin/middleware/auth.ts';
 import { adminCsrfMiddleware } from './admin/middleware/csrf.ts';
 import adminAuthConfig from './admin/routes/auth-config.tsx';
+import adminBindings from './admin/routes/bindings.ts';
 import adminBuilds from './admin/routes/builds.tsx';
 import connectedApps from './admin/routes/connected-apps.ts';
 import adminDeployments from './admin/routes/deployments.tsx';
@@ -108,6 +109,7 @@ import {
   getCustomHostname,
 } from './provisioning/cloudflare-api.ts';
 import { reconcileEmailDestinationCleanups } from './provisioning/email-destination-cleanup.ts';
+import { refreshPipelineStorageKeys } from './provisioning/pipelines.ts';
 import { retrySandboxControllerCleanup } from './provisioning/sandbox-controller.ts';
 import { reconcileProxyTokenRotations } from './proxy-token-rotation.ts';
 import { oidcRoutes } from './routes/auth-oidc.ts';
@@ -115,6 +117,7 @@ import auth from './routes/auth.ts';
 import deleteRoute from './routes/delete.ts';
 import deploy from './routes/deploy.ts';
 import domains from './routes/domains.ts';
+import durableObjects from './routes/durable-objects.ts';
 import emailConfirm from './routes/email-confirm.ts';
 import emailRoutes from './routes/email.ts';
 import { githubProjectRoutes, githubRoutes } from './routes/github.ts';
@@ -146,6 +149,7 @@ import { projectUsage, accountUsage } from './routes/usage.ts';
 import { webhookRoutes } from './routes/webhooks.ts';
 import { domainRouteKey } from './routing.ts';
 import { SandboxConcurrencyCounter } from './sandbox-concurrency-counter.ts';
+export { ProjectService, ProjectSecret } from './project-binding-broker.ts';
 import { SandboxControl } from './sandbox-control.ts';
 import { sweepSandboxSnapshots } from './sandbox-snapshots.ts';
 import { platformAuthAttempts, platformLoginTests, platformHumanSessions } from './schema.ts';
@@ -582,13 +586,21 @@ const app = new Hono<ApiEnv>()
     context.json({
       acceptsExecutionPlans: true,
       skipMigrations: true,
+      // Dispatch answers `<name>.<project>.<domain>` for a deployment with `routing.subdomains`.
+      subdomains: true,
       d1ReadReplication: true,
       browserRun: true,
       originalSources: true,
+      // `sandbox.instanceType` can be numbers instead of a name.
+      sandboxSizes: true,
+      // `sandbox.images` lists images besides the default.
+      sandboxImages: true,
       // Manifest v10: placement, subrequest limits, version metadata and a named Workers AI binding.
       workerSettings: true,
       // Manifest v13.
       rateLimits: true,
+      // Manifest v19.
+      appCallSockets: true,
       // flagship, images, artifacts and workersAi: one field per PLATFORM_FEATURES deployCapability.
       ...deployCapabilities(context.env),
       migrationProtocolVersion: 2,
@@ -665,6 +677,7 @@ const app = new Hono<ApiEnv>()
   .route('/projects', deleteRoute)
   .route('/projects', revalidate)
   .route('/projects', secrets)
+  .route('/projects', durableObjects)
   .route('/projects', domains)
   .route('/projects', emailRoutes)
   .route('/projects', githubProjectRoutes)
@@ -693,6 +706,7 @@ app.route('/admin/builds', adminBuilds);
 app.route('/admin/deployments', adminDeployments);
 app.route('/admin/signup-control', adminSignupControl);
 app.route('/admin/config/auth', adminAuthConfig);
+app.route('/admin/bindings', adminBindings);
 app.route('/admin/connected-apps', connectedApps);
 app.route('/admin/config/plans', adminPlans);
 app.route('/admin/invitations', adminInvitations);
@@ -890,6 +904,12 @@ async function runScheduledMaintenance(
   await sweepEndedDeploymentBundles(env.STATIC_ASSETS_R2, env.ROUTING, db).catch((error: unknown) =>
     console.error('[scheduled] ended deployment bundle sweep failed', error),
   );
+
+  if (capabilities.pipelines) {
+    await refreshPipelineStorageKeys(db, env).catch((error: unknown) =>
+      console.error('[scheduled] pipeline storage key refresh failed:', error),
+    );
+  }
 
   // Security audits: reaper, re-poke, backlog skip, sweeps, retention, daily probe.
   if (capabilities.securityAudits) {

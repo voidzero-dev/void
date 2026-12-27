@@ -21,6 +21,7 @@ import type {
 } from './analytics-api-types.ts';
 import { getApiUrl } from './auth.ts';
 import { ensurePlatformAccessToken, isCloudflareAccessChallenge } from './cf-access.ts';
+import { CliCommandError } from './cli-command.ts';
 import type { CliLogger } from './log-file.ts';
 import { Buffer } from './node-buffer.ts';
 import { readPlatformDiscoveryResponse } from './platform-discovery.ts';
@@ -77,7 +78,7 @@ function readCliVersion(): string | null {
 const VOID_CLI_VERSION = readCliVersion();
 
 /** The oldest Void platform release this CLI supports. */
-export const MIN_PLATFORM_VERSION = '1.18.1';
+export const MIN_PLATFORM_VERSION = '1.21.0';
 
 const RELEASE_VERSION = /^(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/;
 
@@ -98,7 +99,13 @@ const platformVersionProbes = new Map<string, Promise<PlatformVersionProbe>>();
  *   Access login page, or an invalid document)
  */
 type PlatformVersionProbe =
-  | { kind: 'version'; version: string; workerModuleStore: boolean; assetSegments: boolean }
+  | {
+      kind: 'version';
+      version: string;
+      installationId: string | null;
+      workerModuleStore: boolean;
+      assetSegments: boolean;
+    }
   | { kind: 'missing' }
   | { kind: 'unknown' };
 
@@ -127,6 +134,16 @@ export function isOlderPlatformVersion(version: string, minimumVersion: string):
 const UPGRADE_PLATFORM_ACTION =
   'Ask its administrator to upgrade the platform runtime with `void platform upgrade`.';
 
+/**
+ * Adds the installation's id to the `void platform upgrade` that `message` tells an administrator
+ * to run, since one with several installations has to name it.
+ */
+function nameInstallationToUpgrade(message: string, probe: PlatformVersionProbe): string {
+  return probe.kind === 'version' && probe.installationId
+    ? message.replace('`void platform upgrade', (command) => `${command} ${probe.installationId}`)
+    : message;
+}
+
 function assertSupportedPlatform(apiUrl: string, probe: PlatformVersionProbe): void {
   if (probe.kind === 'unknown') {
     // Let the real request run and report its own error.
@@ -148,7 +165,7 @@ function assertSupportedPlatform(apiUrl: string, probe: PlatformVersionProbe): v
     return;
   }
   throw new Error(
-    `The Void platform at ${apiUrl} runs version ${version}, but this CLI requires ${MIN_PLATFORM_VERSION} or later. ${UPGRADE_PLATFORM_ACTION}`,
+    `The Void platform at ${apiUrl} runs version ${version}, but this CLI requires ${MIN_PLATFORM_VERSION} or later. ${nameInstallationToUpgrade(UPGRADE_PLATFORM_ACTION, probe)}`,
   );
 }
 
@@ -198,6 +215,31 @@ export class PlatformApiError extends Error {
     this.code = platformErrorCode(parsePlatformErrorBody(body));
   }
 }
+
+export type DurableObjectClassResponse = {
+  className: string;
+  inUse: boolean;
+  /** Null when every deploy with the class failed. */
+  lastDeployedAt: string | null;
+  /** How many older deployments can't be rolled back to once the class is deleted. */
+  rollbackTargets: number;
+};
+
+/** What deleting a class would remove. */
+export type DurableObjectDeletionResponse = {
+  className: string;
+  /** False for a class that was never created, which holds no data. */
+  storesData: boolean;
+  /** Older deployments that can't be rolled back to afterwards, newest first. */
+  rollbackDeployments: Array<{ id: string; deployedAt: string | null }>;
+  /** Sent with the delete, so the platform removes only this. */
+  confirmation: string;
+};
+
+export type DurableObjectClassesResponse = {
+  limit: number;
+  classes: Array<DurableObjectClassResponse>;
+};
 
 /** Whether `error` is a platform API refusal with `code`. */
 export function hasPlatformErrorCode(
@@ -461,17 +503,27 @@ type ProjectZeroTrustState = {
   updated_at: string;
 };
 
-/** `/capabilities` flags that a `cloudflare` key's platform entry can require. */
+/** `/capabilities` flags that a deploy can require before it builds. */
 export type PlatformCapability =
   | 'aiSearch'
   | 'analyticsEngine'
+  | 'appCallSockets'
   | 'artifacts'
   | 'browserRun'
   | 'images'
   | 'media'
+  | 'pipelines'
+  | 'vectorize'
   | 'dynamicWorkers'
   | 'rateLimits'
+  | 'sandboxImages'
+  | 'sandboxSizes'
   | 'workersAi'
+  | 'd1ReadReplication'
+  | 'flagship'
+  | 'originalSources'
+  | 'skipMigrations'
+  | 'subdomains'
   | 'workerSettings';
 
 /** `GET /projects/:id/zero-trust`. */
@@ -881,6 +933,7 @@ function parseDeployEvent(value: unknown): SequencedDeployEvent {
         event.assets < 0 ||
         !Number.isSafeInteger(event.workers) ||
         event.workers < 0 ||
+        (event.certificateWarning !== undefined && typeof event.certificateWarning !== 'string') ||
         (event.published !== undefined && typeof event.published !== 'boolean'))) ||
     (event.event === 'error' &&
       (typeof event.message !== 'string' ||
@@ -893,6 +946,14 @@ function parseDeployEvent(value: unknown): SequencedDeployEvent {
   }
   return event;
 }
+
+/** The names below a project's own, from `routing.subdomains`. */
+export type ProjectSubdomains = {
+  /** Such as `*.my-app.example.app`. */
+  hostname: string;
+  /** Why the platform couldn't check the certificate of the names, and who can change that. */
+  certificateWarning?: string;
+};
 
 /**
  * HTTP client for the Void platform API.
@@ -1014,43 +1075,64 @@ export class PlatformClient {
    */
   async requireCapability(capability: PlatformCapability, unavailable: string): Promise<void> {
     if ((await this.capabilities())?.[capability] !== true) {
-      throw new Error(unavailable);
+      throw new Error(nameInstallationToUpgrade(unavailable, await this.platformProbe()));
     }
   }
 
   /** Older servers otherwise ignore the execution mode and apply SQL anyway. */
   async requireMigrationSkipSupport(): Promise<void> {
-    if ((await this.capabilities())?.skipMigrations !== true) {
-      throw new Error(
-        'deploy: This Void platform does not support --skip-migrations. Ask its administrator to upgrade with `void platform upgrade`.',
-      );
-    }
+    await this.requireCapability(
+      'skipMigrations',
+      'deploy: This Void platform does not support --skip-migrations. Ask its administrator to upgrade with `void platform upgrade`.',
+    );
   }
 
   /** Platforms that predate the flag ignore the setting and keep replication on. */
   async requireD1ReadReplicationSupport(): Promise<void> {
-    if ((await this.capabilities())?.d1ReadReplication !== true) {
-      throw new Error(
-        'deploy: This Void platform cannot apply `database.readReplication` from void.config.ts. Ask its administrator to upgrade with `void platform upgrade`.',
-      );
-    }
+    await this.requireCapability(
+      'd1ReadReplication',
+      'deploy: This Void platform cannot apply `database.readReplication` from void.config.ts. Ask its administrator to upgrade with `void platform upgrade`.',
+    );
   }
 
   /** Older platforms accept a deploy and drop its original sources, which its maps no longer hold. */
   async requireOriginalSourcesSupport(): Promise<void> {
-    if ((await this.capabilities())?.originalSources !== true) {
-      throw new Error(
-        "deploy: This Void platform cannot keep the deployment's original sources, which Worker source maps no longer carry. Ask its administrator to upgrade with `void platform upgrade`.",
+    await this.requireCapability(
+      'originalSources',
+      "deploy: This Void platform cannot keep the deployment's original sources, which Worker source maps no longer carry. Ask its administrator to upgrade with `void platform upgrade`.",
+    );
+  }
+
+  /** Platforms that predate `routing.subdomains` ignore it, and its names would answer 404. */
+  async requireSubdomainsSupport(): Promise<void> {
+    await this.requireCapability(
+      'subdomains',
+      'deploy: This Void platform does not support `routing.subdomains` from void.config.ts. Ask its administrator to upgrade with `void platform upgrade`.',
+    );
+  }
+
+  /** The names a deploy with `routing.subdomains` would answer. */
+  async getProjectSubdomains(projectId: string): Promise<ProjectSubdomains> {
+    try {
+      return await this.json<ProjectSubdomains>(
+        `${this.baseUrl}/projects/${projectId}/deploy/subdomains`,
+        'Failed to check routing.subdomains',
+        { permission: 'deploy' },
       );
+    } catch (error) {
+      // The platform's sentence says what is missing and who can add it.
+      if (error instanceof PlatformApiError && (error.status === 409 || error.status === 503)) {
+        error.message = platformErrorMessage(parsePlatformErrorBody(error.body)) ?? error.message;
+      }
+      throw error;
     }
   }
 
   async requireFlagsSupport(): Promise<void> {
-    if ((await this.capabilities())?.flagship !== true) {
-      throw new Error(
-        'deploy: Feature flags are unavailable on this Void platform. Choose a platform with feature flags enabled or configure flags for a direct Cloudflare deployment. See https://void.cloud/guide/flags.',
-      );
-    }
+    await this.requireCapability(
+      'flagship',
+      'deploy: Feature flags are unavailable on this Void platform. Choose a platform with feature flags enabled or configure flags for a direct Cloudflare deployment. See https://void.cloud/guide/flags.',
+    );
   }
 
   /** Reads the platform version from public discovery, without credentials. */
@@ -1075,6 +1157,7 @@ export class PlatformClient {
       return {
         kind: 'version',
         version: discovery.platformVersion,
+        installationId: discovery.installationId,
         workerModuleStore: discovery.workerModuleStore === true,
         assetSegments: discovery.assetSegments === true,
       };
@@ -1611,6 +1694,79 @@ export class PlatformClient {
     );
   }
 
+  async listDurableObjectClasses(projectId: string): Promise<DurableObjectClassesResponse> {
+    return this.durableObjects(projectId, '', 'Failed to list Durable Object classes', {
+      permission: 'read',
+    });
+  }
+
+  /** What deleting a class would remove. Fails with the reason when it can't be deleted. */
+  async reviewDurableObjectDeletion(
+    projectId: string,
+    className: string,
+  ): Promise<DurableObjectDeletionResponse> {
+    return this.durableObjects(
+      projectId,
+      `/${encodeURIComponent(className)}/deletion`,
+      'Failed to review the Durable Object class',
+      { permission: 'settings' },
+    );
+  }
+
+  async deleteDurableObjectClass(
+    projectId: string,
+    { className, confirmation }: DurableObjectDeletionResponse,
+  ): Promise<{
+    className: string;
+    /** `pending` while the platform still has to retry deleting the data at Cloudflare. */
+    storage: 'deleted' | 'pending';
+    retiredDeployments: Array<string>;
+    /** Classes the project has left. */
+    remaining: number;
+    limit: number;
+  }> {
+    return this.durableObjects(
+      projectId,
+      `/${encodeURIComponent(className)}?confirmation=${encodeURIComponent(confirmation)}`,
+      'Failed to delete the Durable Object class',
+      { method: 'DELETE', permission: 'settings' },
+    );
+  }
+
+  private async durableObjects<T>(
+    projectId: string,
+    path: string,
+    action: string,
+    options: { method?: string; permission: ProjectPermission },
+  ): Promise<T> {
+    try {
+      return await this.json<T>(
+        `${this.baseUrl}/projects/${projectId}/durable-objects${path}`,
+        action,
+        options,
+      );
+    } catch (error) {
+      if (
+        error instanceof PlatformApiError &&
+        error.status === 404 &&
+        parsePlatformErrorBody(error.body) === null
+      ) {
+        throw new Error(
+          'project: This Void platform cannot list or delete Durable Object classes yet. Ask its administrator to upgrade with `void platform upgrade`.',
+          { cause: error },
+        );
+      }
+      // A refusal is one sentence with its next step, such as deploying without the class first.
+      const message =
+        error instanceof PlatformApiError
+          ? platformErrorMessage(parsePlatformErrorBody(error.body))
+          : undefined;
+      throw error instanceof PlatformApiError && error.status < 500 && message
+        ? new CliCommandError(`project: ${message}`, error.code ?? 'request_failed', error.status)
+        : error;
+    }
+  }
+
   async revokeProjectToken(projectId: string, credentialId: string): Promise<{ ok: boolean }> {
     return this.json(
       `${this.baseUrl}/projects/${projectId}/tokens/${encodeURIComponent(credentialId)}`,
@@ -1678,6 +1834,7 @@ export class PlatformClient {
     ok: boolean;
     deploymentId?: string;
     migrationDiff?: Array<string>;
+    certificateWarning?: string;
     error?: string;
   }> {
     const body: RollbackRequest = {

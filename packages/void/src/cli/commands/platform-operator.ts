@@ -65,6 +65,7 @@ type PlatformOperatorGroup =
   | 'security'
   | 'deployment'
   | 'build'
+  | 'bindings'
   | 'signup'
   | 'invitation'
   | 'system'
@@ -773,6 +774,39 @@ const operatorGroups: Record<PlatformOperatorGroup, CliCommand> = {
             description: 'Poll new logs until interrupted or the build ends',
           },
         },
+        run: runOperator,
+      }),
+    },
+  }),
+  bindings: defineCommand({
+    description: 'Manage approved service and Secrets Store bindings for production projects',
+    prompt: { hint: OPERATOR_GROUP_HINT },
+    subcommands: {
+      list: defineCommand({
+        description: 'Show approved resources and grant IDs',
+        options: OPERATOR_OPTIONS,
+        run: runOperator,
+      }),
+      enable: defineCommand({
+        description: 'Allow admins to grant approved resources',
+        options: { ...OPERATOR_OPTIONS, ...OPERATOR_CHANGE_OPTIONS },
+        run: runOperator,
+      }),
+      disable: defineCommand({
+        description: 'Disable bindings and revoke all grants',
+        options: { ...OPERATOR_OPTIONS, ...OPERATOR_CHANGE_OPTIONS },
+        run: runOperator,
+      }),
+      grant: defineCommand({
+        description: 'Bind an approved resource on the next production deploy',
+        args: ['<resourceId>', '<projectId>', '<alias>'],
+        options: { ...OPERATOR_OPTIONS, ...OPERATOR_CHANGE_OPTIONS },
+        run: runOperator,
+      }),
+      revoke: defineCommand({
+        description: 'Stop future calls through a grant on all deployments',
+        args: ['<grantId>'],
+        options: { ...OPERATOR_OPTIONS, ...OPERATOR_CHANGE_OPTIONS },
         run: runOperator,
       }),
     },

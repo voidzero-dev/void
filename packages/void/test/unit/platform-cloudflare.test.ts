@@ -846,6 +846,34 @@ describe('platform Cloudflare client', () => {
     expect(failure).toContain('Account → Artifacts → Write');
   });
 
+  it.each([
+    ['vectorize', '/vectorize/', 'Account → Vectorize → Write'],
+    ['pipelines', '/pipelines/', 'Account → Pipelines → Write'],
+  ])('checks %s access only when it is enabled', async (feature, path, permission) => {
+    const probe = async (enabled: boolean) => {
+      const requests: Array<string> = [];
+      const client = new PlatformCloudflareClient('token', {
+        fetcher: async (input) => {
+          const { pathname } = new URL(String(input));
+          requests.push(pathname);
+          return pathname.includes(path)
+            ? Response.json({ success: false, errors: [] }, { status: 403 })
+            : Response.json({ success: true, result: [] });
+        },
+      });
+      const failure = await verifyPlatformRuntimeTokenPermissions(client, {
+        accountId: 'account',
+        applicationDomain: '',
+        customDomains: false,
+        [feature]: enabled,
+        zoneId: null,
+      }).then(() => '', String);
+      return { failure, asked: requests.some((request) => request.includes(path)) };
+    };
+    expect(await probe(false)).toEqual({ failure: '', asked: false });
+    expect((await probe(true)).failure).toContain(permission);
+  });
+
   it('checks AI Search access, and for a service token, only when it is enabled', async () => {
     const probe = async (aiSearch: boolean, tokens: () => Response) => {
       const requests: Array<string> = [];

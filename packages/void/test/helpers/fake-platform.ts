@@ -137,6 +137,33 @@ export type FakePlatform = {
   close: () => Promise<void>;
 };
 
+/**
+ * Where fake platforms ran in this process. The CLI keeps what it learned about a platform for as
+ * long as it runs, so a new one at the same address would answer for the earlier one.
+ */
+const usedOrigins = new Set<string>();
+
+/** Listens on `port`, or on a free one that no earlier fake platform in this process had. */
+async function listenAtNewOrigin(server: Server, port?: number): Promise<string> {
+  for (;;) {
+    await new Promise<void>((resolve) => {
+      server.listen(port ?? 0, '127.0.0.1', resolve);
+    });
+    const address = server.address();
+    if (address === null || typeof address === 'string') {
+      throw new Error('fake platform: could not read the listening address');
+    }
+    const origin = `http://127.0.0.1:${address.port}`;
+    if (port !== undefined || !usedOrigins.has(origin)) {
+      usedOrigins.add(origin);
+      return origin;
+    }
+    await new Promise((resolve) => {
+      server.close(resolve);
+    });
+  }
+}
+
 /** Arbitrary: higher than any real release, so every CLI minimum-version check passes. */
 const DEFAULT_PLATFORM_VERSION = '99.0.0';
 
@@ -827,14 +854,7 @@ export async function startFakePlatform(options: FakePlatformOptions): Promise<F
       }
     });
   });
-  await new Promise<void>((resolve) => {
-    server.listen(options.port ?? 0, '127.0.0.1', resolve);
-  });
-  const address = server.address();
-  if (address === null || typeof address === 'string') {
-    throw new Error('fake platform: could not read the listening address');
-  }
-  origin = `http://127.0.0.1:${address.port}`;
+  origin = await listenAtNewOrigin(server, options.port);
 
   return {
     url: origin,

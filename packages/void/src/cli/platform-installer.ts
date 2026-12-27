@@ -415,11 +415,14 @@ export async function installPlatform(
   const checkResourceCompatibility = async (
     lock: Pick<PlatformDatabaseLifecycleLock, 'assertRollbackSafe'>,
   ) => {
-    // Protocols the installed runtime or the rollback source had and the new runtime lacks.
+    // An older CLI can drop the Sandbox size marker when saving a checkpoint.
+    // Check the catalog on existing databases even when the marker is gone.
+    const checkSandboxSize = hadPriorWorkers || !!existing?.databaseSchemaDigest;
     const removed = PLATFORM_ROLLBACK_GUARDED_PROTOCOLS.filter(
       (protocol) =>
         runtime[protocol] !== 1 &&
-        (state.manifest[protocol] === 1 ||
+        ((protocol === 'sandboxSizeLimit' && checkSandboxSize) ||
+          state.manifest[protocol] === 1 ||
           dependencies.databaseRollbackSource?.manifest[protocol] === 1),
     );
     if (removed.length === 0) {
@@ -547,6 +550,7 @@ export async function installPlatform(
       previousOperation.toVersion === version &&
       previousOperation.runtimeManifestSha256 === resolvedRuntime.manifestSha256 &&
       previousOperation.phase !== 'complete';
+    const fromVersion = resuming ? previousOperation.fromVersion : sourcePlatformVersion;
     const startedAt = now();
     operationStarted = true;
     state.manifest = {
@@ -554,7 +558,7 @@ export async function installPlatform(
       operation: {
         id: resuming ? previousOperation.id : randomUUID(),
         action,
-        fromVersion: resuming ? previousOperation.fromVersion : sourcePlatformVersion,
+        fromVersion,
         toVersion: version,
         runtimeManifestSha256: resolvedRuntime.manifestSha256,
         phase: 'preparing',
@@ -932,6 +936,7 @@ export async function installPlatform(
         managedWorkflows: runtime.managedWorkflows ?? 0,
         projectLimits: runtime.projectLimits,
         sandboxSnapshotLimits: runtime.sandboxSnapshotLimits,
+        sandboxSizeLimit: runtime.sandboxSizeLimit,
         schemaVersion: runtime.managedWorkflows === 1 ? 2 : 1,
         platformVersion: version,
         runtime: runtimeProvenance,
@@ -1081,6 +1086,7 @@ export async function installPlatform(
     }
     const healthCheckContext: PlatformHealthCheckContext = {
       accountName: state.plan.account.name,
+      ...(fromVersion && fromVersion !== version ? { previousVersion: fromVersion } : {}),
       onProgress: dependencies.onProgress,
       ...(state.plan.deployment.authentication.accessProtection ? { accessProtected: true } : {}),
       workers: [
