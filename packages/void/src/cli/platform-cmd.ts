@@ -198,15 +198,15 @@ export async function runPlatformCommand(_root: string, args: PlatformArgs): Pro
     if (saved && !args.json) {
       showSavedInstallationStatus(saved);
     }
+    const apiUrl = local?.endpoints.apiUrl ?? connection?.apiUrl;
     if (args.check) {
       if (!saved) {
         throw new Error(
           'platform: --check reads the installation in your Cloudflare account, so it needs an installation saved on this machine. Recover it with `void platform discover`.',
         );
       }
-      await checkSavedInstallation(saved);
+      await checkSavedInstallation(saved, apiUrl ?? saved.id);
     }
-    const apiUrl = local?.endpoints.apiUrl ?? connection?.apiUrl;
     if (!apiUrl) {
       if (args.json) {
         printPlatformStatusJson({ traffic: 'unknown', apiUrl: null, saved });
@@ -272,7 +272,10 @@ export async function runPlatformCommand(_root: string, args: PlatformArgs): Pro
 }
 
 /** Checks the installation's state in Cloudflare for settings an upgrade could not fix on its own. */
-async function checkSavedInstallation(manifest: PlatformInstallationManifest): Promise<void> {
+async function checkSavedInstallation(
+  manifest: PlatformInstallationManifest,
+  connection: string,
+): Promise<void> {
   const [auth, cloudflare, provisioning, registry] = await Promise.all([
     import('./platform-auth.ts'),
     import('./platform-cloudflare.ts'),
@@ -295,7 +298,7 @@ async function checkSavedInstallation(manifest: PlatformInstallationManifest): P
     await provisioning.readSignupAllowlist(client, manifest.account.id, routingKv),
   );
   if (logins.length > 0) {
-    log.warn(provisioning.signupAllowlistUsernameWarning(logins));
+    log.warn(provisioning.signupAllowlistUsernameWarning(logins, manifest.id, connection));
   } else {
     log.info('Signup allowlist: every GitHub grant names an account, not a username.');
   }

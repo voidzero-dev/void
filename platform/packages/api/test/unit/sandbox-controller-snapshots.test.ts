@@ -25,7 +25,7 @@ import { WorkerEntrypoint, RpcTarget } from 'cloudflare:workers';
 import { SandboxService as Service, SandboxController } from ${JSON.stringify(join(root, 'platform/packages/api/src/sandbox-controller-runtime.ts'))};
 export { default } from ${JSON.stringify(join(root, 'platform/packages/api/src/sandbox-controller-runtime.ts'))};
 // The platform's snapshot records, shared by every sandbox in this isolate.
-const platform = { snapshots: new Map(), deleted: [], commits: [], replaced: [], full: false, overLimit: false, dropReply: false, limit: Infinity, taken: 0 };
+const platform = { snapshots: new Map(), expired: new Set(), deleted: [], commits: [], replaced: [], full: false, overLimit: false, dropReply: false, limit: Infinity, taken: 0 };
 const image = 'registry.example/app@sha256:1';
 const control = {
   reserve: async () => ({ ok: true }),
@@ -55,8 +55,10 @@ const control = {
     }
     return platform.overLimit && snapshot ? { ok: false, reason: 'snapshots' } : { ok: true };
   },
-  authorizeSnapshot: async (id, snapshotImage) =>
-    platform.snapshots.get(id) === snapshotImage ? { ok: true } : { ok: false, reason: 'snapshot_unavailable' },
+  authorizeSnapshot: async (id) => {
+    const image = platform.snapshots.get(id);
+    return image && !platform.expired.has(id) ? { ok: true, image } : { ok: false, reason: 'snapshot_unavailable' };
+  },
   deleteSnapshot: async (id) => {
     if (platform.failDeletes) throw new Error('connection lost');
     platform.deleted.push(id);
@@ -114,8 +116,8 @@ export class SandboxService extends Service {
   failDeletes(value) { platform.failDeletes = value; }
   dropReply() { platform.dropReply = true; }
   forget(id) { platform.snapshots.delete(id); }
-  // As after an image change: the record still counts but no longer restores.
-  retag(id) { platform.snapshots.set(id, 'registry.example/app@sha256:0'); }
+  // The record still counts until the clean-up, but is refused.
+  expire(id) { platform.expired.add(id); }
   limit(value) { platform.limit = value; }
 }
 // A platform from before snapshots: its controller has no snapshot operation,
@@ -195,7 +197,7 @@ export default { async fetch(request, env) {
       return Response.json(null);
     }
     if (route === 'idle') return Response.json(await service.idle(id));
-    if (route === 'retag') return Response.json(await service.retag(value) ?? null);
+    if (route === 'expire') return Response.json(await service.expire(value) ?? null);
     if (route === 'limit') return Response.json(await service.limit(Number(value)) ?? null);
     if (route === 'forget') return Response.json(await service.forget(value) ?? null);
     return Response.json(await service.platform());
@@ -457,12 +459,12 @@ export default { async fetch(request, env) {
     expect(await call('/idle-run/raced')).toEqual({ starts: [null, null], running: true });
   });
 
-  it('replaces an idle snapshot the image no longer allows, even at the snapshot limit', async () => {
+  it('replaces an idle snapshot that expired, even at the snapshot limit', async () => {
     await call('/idle-run/rebuilt');
     await call('/idle/rebuilt');
     const before = (await call('/platform')) as { snapshots: Array<string> };
     const stale = before.snapshots.at(-1)!;
-    await call('/retag/x/' + stale);
+    await call('/expire/x/' + stale);
     await call(`/limit/x/${before.snapshots.length}`);
     try {
       // The stale snapshot is skipped, and the next idle stop replaces it.

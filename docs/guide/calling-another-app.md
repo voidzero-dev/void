@@ -82,9 +82,11 @@ export const GET = defineHandler(async (c) => {
 There's no flag to set. When the dashboard's request comes from a person Void verified through Cloudflare Access, every call made while handling it is for that person. Otherwise the call goes as the dashboard alone, and the inbox sees `getAccessIdentity()` return `null`. That's the case for:
 
 - crons, queues, Workflows and rooms or other Durable Objects;
-- calls made more than 60 seconds after the person's request began, such as late `waitUntil()` work;
+- calls made 60 seconds or more after the person's request began, such as late `waitUntil()` work or a response that's still streaming;
 - a dashboard that signs people in some other way, such as GitHub through Better Auth;
 - a request that is itself a call from another app. Calls for a person don't chain: if the inbox calls a third app while it handles the dashboard's call, that call goes as the inbox alone.
+
+The 60 seconds are the same on a Void platform, on [native Cloudflare](#native-cloudflare) and in `void dev`. When work for a person takes longer, split it up and have the page send a new request for each part. Every request from the person starts a new 60 seconds.
 
 A call for a person only needs the person to be using the dashboard right now. They don't need a session in the inbox, and they never see a sign-in prompt for it.
 
@@ -256,7 +258,7 @@ If the connection drops, the relay reconnects with the live client's backoff and
 
 ### The App Alone
 
-A subscription outlives any request, and the 60-second grant that carries a person can't cover it. So the relay always subscribes as the inbox alone, even when a person's subscribe started it, and the dashboard refuses an app subscription that carries a person.
+A call is for a person only during the [first 60 seconds](#who-the-call-is-for) of their request, and a subscription lasts much longer. So the relay always subscribes as the inbox alone, even when a person's subscribe started it, and the dashboard refuses an app subscription that carries a person.
 
 That decides what a relayed topic may carry: org-wide data, such as presence or a people directory, and per-person change signals with no content. Per-person content still goes through a call for that person: when a tab receives `changed`, it fetches again through its own request, which calls the dashboard as that person.
 
@@ -462,7 +464,7 @@ cd dashboard
 VOID_APP_INBOX_URL=http://localhost:5174 VOID_PROJECT=dashboard-prod VOID_DEV_ACCESS_EMAIL=dev@example.com vp dev
 ```
 
-The inbox's dev server checks the call against its `callers` and `allowApps`, as in production, and the person is the dashboard's `VOID_DEV_ACCESS_EMAIL`. This code exists only on the dev server.
+The inbox's dev server checks the call against its `callers` and `allowApps`, as in production, and the person is the dashboard's `VOID_DEV_ACCESS_EMAIL`. As in production, calls are for that person for the first 60 seconds of a request. Crons, queues, Workflows, rooms and other Durable Objects call as the dashboard alone. This code exists only on the dev server.
 
 To leave an app unset in a deploy, use an unset variable: `apps: { inbox: { project: process.env.INBOX_PROJECT } }` builds without a target when `INBOX_PROJECT` isn't set.
 
@@ -532,7 +534,7 @@ To test a room that [other apps open](#websockets), connect as one: `t.room('/co
 
 ## Native Cloudflare
 
-With `void deploy --platform cloudflare`, `project` in `apps` and the values in `callers` are Worker names. The build gives the dashboard a service binding to the inbox Worker, and the inbox Worker checks `callers` and `allowApps` itself. The person is the one `cloudflareAccess()` verified on the dashboard's request.
+With `void deploy --platform cloudflare`, `project` in `apps` and the values in `callers` are Worker names. The build gives the dashboard a service binding to the inbox Worker, and the inbox Worker checks `callers` and `allowApps` itself. The person is the one `cloudflareAccess()` verified on the dashboard's request, for calls in the first 60 seconds of that request, as on a platform.
 
 There's no platform in between, so the inbox trusts the binding's claim of which Worker is calling, and of which person. Any Worker on the account can make that claim. On native deploys, who's calling and for whom are only as trustworthy as everyone who can deploy a Worker to that Cloudflare account.
 

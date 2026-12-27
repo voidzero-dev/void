@@ -265,6 +265,18 @@ describe('Sandbox usage-limit rejections', () => {
       );
     });
   });
+  it('tells apps on an older platform to upgrade before they pick an image', async () => {
+    const service = {
+      getSandbox: vi.fn().mockRejectedValue(new TypeError('Unsupported Sandbox option: image')),
+    };
+    await envContext.run({ __VOID_SANDBOX: service }, async () => {
+      const named = getSandbox('default', { image: 'python' });
+      await expect(named).rejects.toBeInstanceOf(SandboxUnavailableError);
+      await expect(named).rejects.toThrow(
+        'This Void platform runs one Sandbox image per app. Upgrade it and redeploy.',
+      );
+    });
+  });
   it('treats an option set to undefined as left out, also on an older platform', async () => {
     const service = { getSandbox: vi.fn(async (_id: string, _options: object) => capability()) };
     await envContext.run({ __VOID_SANDBOX: service }, async () => {
@@ -272,6 +284,17 @@ describe('Sandbox usage-limit rejections', () => {
     });
     // An older controller refuses even the name of an option it doesn't know.
     expect(Object.keys(service.getSandbox.mock.calls[0][1])).toEqual(['enableInternet']);
+  });
+  it('asks for the default image by name on an older platform too', async () => {
+    const service = { getSandbox: vi.fn(async (_id: string, _options: object) => capability()) };
+    await envContext.run({ __VOID_SANDBOX: service }, async () => {
+      await getSandbox('default', { image: 'default', enableInternet: true });
+      const both = getSandbox('default', { image: 'default', snapshot: 'snap-1' });
+      await expect(both).rejects.toThrow(
+        'Pass either image or snapshot to getSandbox(), not both.',
+      );
+    });
+    expect(service.getSandbox.mock.calls).toEqual([['default', { enableInternet: true }]]);
   });
   it("answers an uncaught size over the plan's limit with a structured 429", async () => {
     const message = 'This Sandbox asks for standard-4, and the plan allows up to standard-2.';

@@ -1,10 +1,33 @@
+import { stripVTControlCharacters } from 'node:util';
 import { describe, expect, it, vi } from 'vite-plus/test';
 import {
   formatCloudflareUserMessage,
   logCloudflareUserError,
 } from '../../src/cli/cloudflare-user-output.ts';
+import { styleDeployFailure } from '../../src/cli/deploy-errors.ts';
 
 describe('Cloudflare user output', () => {
+  it.each(['engineering-team', 'wrangler-demo'])(
+    'keeps the entire %s upgrade command copyable',
+    (name) => {
+      const command = `void platform upgrade ${name}-a1b2c3d4e5f6 --ai-search`;
+      const chunks: Array<string> = [];
+      const write = vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
+        chunks.push(String(chunk));
+        return true;
+      });
+      try {
+        logCloudflareUserError(
+          `deploy: This Void platform does not enable AI Search, which \`cloudflare.ai_search_namespaces\` in void.config.ts binds. Ask its administrator to run \`${command}\`, or deploy with \`void deploy --platform cloudflare\`.`,
+          styleDeployFailure,
+        );
+      } finally {
+        write.mockRestore();
+      }
+      expect(stripVTControlCharacters(chunks.join(''))).toContain(command);
+    },
+  );
+
   it('styles an error after rewriting the commands it names', () => {
     const chunks: Array<string> = [];
     const write = vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => {

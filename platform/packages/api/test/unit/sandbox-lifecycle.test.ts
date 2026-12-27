@@ -1,7 +1,7 @@
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vite-plus/test';
 import { DEFAULT_WORKER_COMPAT_DATE } from '../../../../../packages/void/src/shared/browser-compat.ts';
 import { SANDBOX_CONTROLLER_COMPATIBILITY_DATE } from '../../src/constants.ts';
 import {
@@ -521,6 +521,22 @@ describe.each(['native', 'managed'] as const)('%s Sandbox lifecycle', (target) =
     },
   );
 
+  it.runIf(target === 'managed')(
+    'keeps the saved files when the platform refuses them for another reason',
+    async () => {
+      const id = 'refused-files';
+      const snapshot = await saveFiles(id);
+      // As after a rollback to a platform that doesn't understand the question.
+      await step(id, 'fail', 'authorize,platform');
+      expect(await size(id, 'standard-1', idleOptions)).toMatchObject({
+        name: 'SandboxUnavailableError',
+      });
+      expect(await startsOf(id)).toEqual([null]);
+      await size(id, 'standard-1', idleOptions);
+      expect(await startsOf(id)).toEqual([null, snapshot]);
+    },
+  );
+
   it('restores the last saved files when the next snapshot fails as the run ends', async () => {
     const id = 'save-fails';
     const last = await saveFiles(id);
@@ -686,6 +702,346 @@ describe.each(['native', 'managed'] as const)('%s Sandbox lifecycle', (target) =
       __voidSandboxActivity: 1,
       ...(target === 'managed' && { __voidSandboxLease: 3 }),
     });
+  });
+
+  describe('images', () => {
+    const one = 'registry.example/app@sha256:1';
+    const python = 'registry.example/python@sha256:1';
+    const python2 = 'registry.example/python@sha256:2';
+    const listed = { default: one, python, browser: 'registry.example/browser@sha256:1' };
+    type ImageRun = {
+      images: Array<string | null>;
+      starts: Array<string | null>;
+      snapshot?: string;
+      error?: { name: string; message: string };
+    };
+    const post = async <Reply>(path: string, body: object) =>
+      (await request(path, { method: 'POST', body: JSON.stringify(body) })).json<Reply>();
+    const run = (id: string, options: object = {}) => post<ImageRun>(`/run/${id}`, options);
+    const deploy = (images: Record<string, string>) => post('/deploy/deployer', images);
+    const idle = async (id: string) =>
+      ((await call(`/idle/${id}`)) as { snapshot: string }).snapshot;
+    beforeEach(async () => {
+      await deploy(listed);
+    });
+    afterAll(async () => {
+      await deploy({ default: one });
+    });
+
+    it('starts from the image the code names, and keeps it until the sandbox stops', async () => {
+      expect(await run('named', { image: 'python' })).toMatchObject({ images: [python] });
+      expect(await run('named', { image: 'default' })).toMatchObject({ images: [python] });
+      await call('/crash/named');
+      expect(await run('named', { image: 'default' })).toMatchObject({ images: [python, one] });
+      await call('/crash/named');
+      expect(await run('named')).toMatchObject({ images: [python, one, one] });
+    });
+
+    it('writes nothing about images for an app that lists none', async () => {
+      await deploy({ default: one });
+      await run('unlisted', { snapshotOnIdle: true });
+      expect(await call('/started/unlisted')).toEqual({
+        image: one,
+        instance: 'lite',
+        enableInternet: false,
+      });
+      await idle('unlisted');
+      const keys = (await call('/keys/unlisted')) as Array<string>;
+      expect(keys.filter((key) => /Named|Seed/.test(key))).toEqual([]);
+      expect(await call('/stored/unlisted')).toEqual({ idle: { id: expect.any(String) } });
+    });
+
+    it('refuses an unknown name before anything starts', async () => {
+      expect(await run('unknown', { image: 'pyton' })).toEqual({
+        images: [],
+        starts: [],
+        error: {
+          name: 'TypeError',
+          message:
+            'Unknown Sandbox image "pyton". This deployment lists default, browser and python. Add it to sandbox.images in void.config.ts.',
+        },
+      });
+      for (const image of [
+        '',
+        'constructor',
+        '__proto__',
+        'Default',
+        // A name from a request can't choose another error.
+        'VOID_SANDBOX_concurrency',
+        'Unsupported Sandbox option: image',
+      ]) {
+        expect(await run('unknown', { image })).toMatchObject({
+          images: [],
+          error: { name: 'TypeError' },
+        });
+      }
+      await deploy({ default: one });
+      const { error } = await run('unknown', { image: 'python' });
+      expect(error?.message).toContain('This deployment lists default. Add it');
+    });
+
+    it('refuses an image together with a snapshot', async () => {
+      expect(await run('both', { image: 'python', snapshot: 'snap-1' })).toEqual({
+        images: [],
+        starts: [],
+        error: {
+          name: 'TypeError',
+          message:
+            'Pass either image or snapshot to getSandbox(), not both. A snapshot already has its image.',
+        },
+      });
+    });
+
+    it('refuses a name that a deploy removed before the start', async () => {
+      const { images, error } = await run('removed', {
+        image: 'python',
+        then: { deploy: { default: one } },
+      });
+      expect(images).toEqual([]);
+      expect(error).toMatchObject({
+        name: 'TypeError',
+        message: expect.stringContaining('Unknown Sandbox image "python"'),
+      });
+      // The sandbox itself still works.
+      expect(await run('removed')).toMatchObject({ images: [one] });
+    });
+
+    it.each(['switch', 'switch-restarted'])(
+      'keeps saved files while the app uses another image (%s)',
+      async (id) => {
+        await run(id, { image: 'python', snapshotOnIdle: true });
+        if (id.endsWith('restarted')) {
+          await call(`/restart/${id}`);
+        }
+        const snapshot = await idle(id);
+        await run(id, { snapshotOnIdle: true });
+        await call(`/crash/${id}`);
+        const { starts, images } = await run(id, { image: 'python', snapshotOnIdle: true });
+        expect(starts.slice(-2)).toEqual([null, snapshot]);
+        expect(images.slice(-2)).toEqual([one, null]);
+        // The next idle stop on another image replaces them.
+        await call(`/crash/${id}`);
+        await run(id, { snapshotOnIdle: true });
+        const other = await idle(id);
+        const after = await run(id, { snapshotOnIdle: true });
+        expect(after.starts.at(-1)).toBe(other);
+      },
+    );
+
+    it('brings saved files back after any deploy, for the image they came from', async () => {
+      await run('redeployed', { image: 'python', snapshotOnIdle: true });
+      await run('redeployed-default', { snapshotOnIdle: true });
+      const newer = { ...listed, default: 'registry.example/app@sha256:2', python: python2 };
+      await deploy(newer);
+      // Taken after the deploy, from containers that started before it.
+      const named = await idle('redeployed');
+      const base = await idle('redeployed-default');
+      expect(await run('redeployed', { image: 'python', snapshotOnIdle: true })).toMatchObject({
+        starts: [null, named],
+      });
+      expect(await run('redeployed-default', { snapshotOnIdle: true })).toMatchObject({
+        starts: [null, base],
+      });
+      // And again from the snapshot of a restored container.
+      const again = await idle('redeployed');
+      expect(await run('redeployed', { image: 'python', snapshotOnIdle: true })).toMatchObject({
+        starts: [null, named, again],
+      });
+      // destroy() ends it: the next start is from the new image.
+      await size('redeployed', undefined, { destroy: true });
+      const fresh = await run('redeployed', { image: 'python', snapshotOnIdle: true });
+      expect(fresh.starts.at(-1)).toBeNull();
+      expect(fresh.images.at(-1)).toBe(python2);
+    });
+
+    it('starts the app’s own snapshot after a deploy changed or removed its image', async () => {
+      const { snapshot } = await run('own', { image: 'python', then: 'snapshot' });
+      const { snapshot: base } = await run('own-default', { then: 'snapshot' });
+      await deploy({ ...listed, default: 'registry.example/app@sha256:2', python: python2 });
+      expect(await run('own-copy', { snapshot })).toMatchObject({ starts: [snapshot] });
+      expect(await run('own-default-copy', { snapshot: base })).toMatchObject({ starts: [base] });
+      await deploy({ default: one });
+      expect(await run('own-removed', { snapshot })).toMatchObject({ starts: [snapshot] });
+      // The name itself is gone.
+      const { error } = await run('own-removed-name', { image: 'python' });
+      expect(error?.message).toContain('Unknown Sandbox image "python"');
+    });
+
+    it('starts from the image the code names when the saved files are gone', async () => {
+      await run('gone-files', { image: 'python', snapshotOnIdle: true });
+      const snapshot = await idle('gone-files');
+      await call(`/break/gone-files/${snapshot}`);
+      const python1 = { image: 'python', snapshotOnIdle: true } as const;
+      expect(await run('gone-files', python1)).toMatchObject({
+        starts: [null, snapshot, null],
+        images: [python, null, python],
+      });
+      expect(await call(`/has/gone-files/${snapshot}`)).toBe(false);
+    });
+
+    it('keeps the default’s files from another image, also those saved before there were several', async () => {
+      await run('older-pointer', { snapshotOnIdle: true });
+      const snapshot = await idle('older-pointer');
+      await run('older-pointer', { image: 'python', snapshotOnIdle: true });
+      await call('/crash/older-pointer');
+      expect(await run('older-pointer', { snapshotOnIdle: true })).toMatchObject({
+        starts: [null, null, snapshot],
+      });
+    });
+
+    it('keeps the image of files that finish saving after the sandbox crashed', async () => {
+      const id = 'late-image';
+      const options = { image: 'python', snapshotOnIdle: true };
+      await run(id, options);
+      await call(`/step/${id}/close,snapshot`);
+      const stopped = idle(id);
+      await call(`/step/${id}/reached,snapshot`);
+      await call(`/crash/${id}`);
+      const next = run(id, options);
+      await delay(20);
+      await call(`/step/${id}/open,snapshot`);
+      const snapshot = await stopped;
+      expect(await next).toMatchObject({ starts: [null, snapshot] });
+      expect(await call(`/stored/${id}`)).toMatchObject({
+        named: { id: snapshot, seed: 'image/python' },
+      });
+    });
+
+    it('keeps each image’s files apart when the app goes back to 1.21 and forward again', async () => {
+      const id = 'went-back';
+      const python = { image: 'python', snapshotOnIdle: true };
+      await run(id, python);
+      const first = await idle(id);
+      // 1.21 reads only `idle`, and restores it when its seed is the `snapshot` option.
+      const seed = 'image/python';
+      expect(await call(`/stored/${id}`)).toEqual({ named: { id: first, seed }, seed });
+      // It starts the default, which resets the seed, and saves that.
+      await run('other-files', { snapshotOnIdle: true });
+      const byOlder = await idle('other-files');
+      await post(`/stored/${id}`, { idle: { id: byOlder }, seed: null });
+      await call(`/restart/${id}`);
+      expect((await run(id, { snapshotOnIdle: true })).starts.at(-1)).toBe(byOlder);
+      await call(`/crash/${id}`);
+      expect((await run(id, python)).starts.at(-1)).toBe(first);
+      // From then on there's one copy again.
+      const next = await idle(id);
+      expect(await call(`/stored/${id}`)).toEqual({ named: { id: next, seed }, seed });
+    });
+
+    it('knows the files that 1.21 saved from a container this release started', async () => {
+      const id = 'kept-running';
+      const python = { image: 'python', snapshotOnIdle: true };
+      await run(id, python);
+      await idle(id);
+      await run(id, python);
+      // The container ran on through the change. 1.21 saves it with the seed it finds, and records
+      // it as the default image's.
+      await run('newer-files', { snapshotOnIdle: true });
+      const newer = await idle('newer-files');
+      await post(`/stored/${id}`, { idle: { id: newer, seed: 'image/python' } });
+      await call(`/crash/${id}`);
+      await call(`/restart/${id}`);
+      expect((await run(id, { snapshotOnIdle: true })).starts.at(-1)).toBeNull();
+      await call(`/crash/${id}`);
+      const { starts, snapshot } = await run(id, { ...python, then: 'snapshot' });
+      expect(starts.at(-1)).toBe(newer);
+      // It starts as python does: a copy taken now is recorded as python's.
+      if (target === 'managed') {
+        expect(await call('/recorded/any')).toContainEqual([snapshot, listed.python]);
+      }
+    });
+
+    // Writes the snapshot that 1.21 would store: it uses only the first key.
+    const savedBy121 = async (id: string, options: object, seed?: string) => {
+      const source = `${id}-there`;
+      await run(source, options);
+      const saved = await idle(source);
+      await post(`/stored/${id}`, { idle: { id: saved, ...(seed && { seed }) } });
+      await call(`/crash/${id}`);
+      await call(`/restart/${id}`);
+      return saved;
+    };
+
+    it.each(['saves it', 'saves it, then the default'])(
+      'never goes back to older files when 1.21 ends a named image that ran, and %s',
+      async (what) => {
+        const id = `ran-${what.length}`;
+        const python = { image: 'python', snapshotOnIdle: true };
+        await run(id, python);
+        await idle(id);
+        await run(id, python);
+        const seed = 'image/python';
+        if (what === 'saves it') {
+          const newer = await savedBy121(id, python, seed);
+          // The older files are not restored if the newer snapshot was deleted.
+          await call(`/break/${id}/${newer}`);
+          expect((await run(id, python)).starts).toEqual([newer, null]);
+        } else {
+          const byDefault = await savedBy121(id, { snapshotOnIdle: true });
+          expect((await run(id, python)).starts).toEqual([null]);
+          await call(`/crash/${id}`);
+          expect((await run(id, { snapshotOnIdle: true })).starts.at(-1)).toBe(byDefault);
+        }
+      },
+    );
+
+    it.each(['an alarm after a crash', 'a start without snapshotOnIdle'])(
+      'never goes back to older files when the first thing after the upgrade is %s',
+      async (first) => {
+        const id = `upgraded-${first.length}`;
+        const python = { image: 'python', snapshotOnIdle: true };
+        await run(id, python);
+        await idle(id);
+        await run(id, python);
+        // 1.21 saved the container, and then the default image in its place.
+        await savedBy121(id, { snapshotOnIdle: true });
+        if (first === 'an alarm after a crash') {
+          expect(await call(`/check/${id}`)).toBe(false);
+        } else {
+          await run(id, {});
+          await call(`/crash/${id}`);
+        }
+        expect((await run(id, python)).starts.at(-1)).toBeNull();
+      },
+    );
+
+    it('keeps the files of a named image that stopped without a save before the app went back', async () => {
+      const id = 'stopped-before';
+      const python = { image: 'python', snapshotOnIdle: true };
+      await run(id, python);
+      const saved = await idle(id);
+      await run(id, python);
+      await call(`/stop/${id}`);
+      const byDefault = await savedBy121(id, { snapshotOnIdle: true });
+      expect((await run(id, { snapshotOnIdle: true })).starts).toEqual([byDefault]);
+      await call(`/crash/${id}`);
+      expect((await run(id, python)).starts.at(-1)).toBe(saved);
+    });
+
+    it('restores a snapshot of a named image without naming it', async () => {
+      const { snapshot } = await run('python-source', { image: 'python', then: 'snapshot' });
+      expect(snapshot).toBeDefined();
+      expect(await run('python-copy', { snapshot })).toMatchObject({ starts: [snapshot] });
+    });
+
+    it.runIf(target === 'managed')(
+      'records each snapshot with the image it came from, and never takes another project’s',
+      async () => {
+        const records = async () =>
+          (await call('/recorded/any')) as Array<[id: string, image: string]>;
+        await run('recorded', { image: 'python' });
+        await deploy({ ...listed, python: python2 });
+        // The container started before the deploy, so these are the old image's files.
+        const { snapshot: old } = await run('recorded', { image: 'python', then: 'snapshot' });
+        expect(await records()).toContainEqual([old, python]);
+        // A sandbox restored from it, without naming an image, still has that image.
+        const { snapshot: copy } = await run('recorded-copy', { snapshot: old, then: 'snapshot' });
+        expect(await records()).toContainEqual([copy, python]);
+        const { error, starts } = await run('recorded-other', { snapshot: 'another-project' });
+        expect(error?.name).toBe('SandboxUnavailableError');
+        expect(starts).toEqual([]);
+      },
+    );
   });
 
   it.runIf(target === 'managed')("refuses a size over the plan's limit", async () => {
@@ -871,6 +1227,8 @@ import { sandboxSize } from ${source('packages/deploy-core/src/sandbox-size.ts')
 const instanceVcpu = (instance) => sandboxSize(instance).vcpu;
 export const platform = {
   max: 'standard-4', needsDisk: new Map(),
+  // What the live deployment lists.
+  images: { default: 'registry.example/app@sha256:1' },
   // Where a sandbox waits until the test opens the gate, and what fails there next.
   gates: new Map(), failures: new Map(),
   // Sandboxes whose container never stops, and how many stops were tried.
@@ -902,6 +1260,7 @@ export function stubbed(Base, envFor = (env) => env) {
   return class extends Base {
     starts = [];
     sizes = [];
+    startImages = [];
     closes = [];
     writes = {};
     timeouts = 0;
@@ -910,13 +1269,15 @@ export function stubbed(Base, envFor = (env) => env) {
     #exits = new Set();
     #refusal;
     #native = {
-      running: false, images: { default: 'custom' },
+      running: false,
       // A snapshot that no longer restores, as after an image change, never
       // comes up: the container stops, and exec finds nothing running.
       start: (options) => {
         this.#booted = options.containerSnapshot?.id;
         this.starts.push(this.#booted ?? null);
         this.sizes.push(options.instance);
+        this.startImages.push(options.image ?? null);
+        this.lastStart = options;
         const diskMb = sandboxSize(options.instance).diskMb;
         const fits = diskMb >= (platform.needsDisk.get(this.#booted) ?? 0);
         // A sandbox whose containers can't start at all, as in an outage.
@@ -1040,6 +1401,7 @@ export function stubbed(Base, envFor = (env) => env) {
     };
     constructor(ctx, env) {
       super(ctx, envFor(env));
+      Object.defineProperty(this.#native, 'images', { get: () => platform.images });
       Object.defineProperty(this.#native, 'running', {
         get: () => platform.running.has(ctx.id.name),
         set: (running) => platform.running[running ? 'add' : 'delete'](ctx.id.name),
@@ -1113,6 +1475,20 @@ export function stubbed(Base, envFor = (env) => env) {
     // A snapshot that only restores onto a disk of at least this many MB.
     needDisk(id, diskMb) { platform.needsDisk.set(id, diskMb); }
     crash() { this.#native.running = false; }
+    // As a deploy that changes the list, on a platform or natively.
+    deploy(images) { platform.images = images; }
+    recorded() { return [...platform.snapshots]; }
+    imagesSeen() { return this.startImages; }
+    started() { return this.lastStart; }
+    // Where releases up to 1.21 keep the saved files, where named images' files go, and what the
+    // last start was from.
+    async stored(values) {
+      const keys = { idle: '__voidSandboxIdleSnapshot', named: '__voidSandboxNamedIdleSnapshot', seed: '__voidSandboxSeed' };
+      for (const [name, value] of Object.entries(values ?? {})) {
+        await (value === null ? this.ctx.storage.delete(keys[name]) : this.ctx.storage.put(keys[name], value));
+      }
+      return Object.fromEntries(await Promise.all(Object.entries(keys).map(async ([name, key]) => [name, await this.ctx.storage.get(key)])));
+    }
     // Managed only: makes the last admission old, so the next operation asks the platform again.
     async age() {
       const lease = await this.ctx.storage.get('__voidSandboxLease');
@@ -1159,6 +1535,38 @@ export async function handle(request, env) {
     return Response.json(await probe.writeCounts());
   }
   if (route === 'record') return Response.json(await probe.record());
+  if (route === 'deploy') {
+    return Response.json((await probe.deploy(await request.json())) ?? null);
+  }
+  if (route === 'started') return Response.json(await probe.started());
+  if (route === 'recorded') return Response.json(await probe.recorded());
+  if (route === 'keys') return Response.json(await probe.writtenKeys());
+  if (route === 'stored') return Response.json(await probe.stored(request.method === 'POST' ? await request.json() : undefined));
+  if (route === 'restart') {
+    await probe.restart().catch(() => {});
+    return Response.json(null);
+  }
+  // Runs a command with the options in the body. Reports each start's image, and its snapshot.
+  if (route === 'run') {
+    const { then, ...options } = await request.json();
+    const failure = ({ name, message }) => ({ name, message });
+    let error;
+    let snapshot;
+    try {
+      const sandbox = await getSandbox(id, { inactivityTimeoutMs: 1, ...options });
+      if (then?.deploy) await probe.deploy(then.deploy);
+      if (then === 'snapshot') snapshot = (await sandbox.snapshot()).id;
+      else await sandbox.run(['true']);
+    } catch (thrown) {
+      error = failure(thrown);
+    }
+    return Response.json({
+      images: await probe.imagesSeen(),
+      starts: (await probe.record()).starts,
+      ...(snapshot && { snapshot }),
+      ...(error && { error }),
+    });
+  }
   if (route === 'destroy') {
     try {
       await (await getSandbox(id)).destroy();
@@ -1170,10 +1578,6 @@ export async function handle(request, env) {
   if (route === 'step') {
     const [action, step, owner = id] = value.split(',');
     return Response.json((await probe.step(action, owner + '/' + step)) ?? null);
-  }
-  if (route === 'restart') {
-    await probe.restart().catch(() => {});
-    return Response.json(null);
   }
   if (route === 'until-stopped') {
     while ((await probe.record()).running) await wait(5);
@@ -1413,7 +1817,6 @@ import { SandboxService as Service, SandboxController } from ${source('platform/
 import { gate, platform, stubbed } from './stub.ts';
 import { sandboxSizeLimitError } from ${source('packages/deploy-core/src/sandbox-size.ts')};
 export { default } from ${source('platform/packages/api/src/sandbox-controller-runtime.ts')};
-const image = 'registry.example/app@sha256:1';
 // Applies the plan's size limit as the platform does.
 const admit = (size) => {
   const message = sandboxSizeLimitError(size, platform.max);
@@ -1433,22 +1836,35 @@ const control = {
     return admit(instanceType);
   },
   stopped: () => gate('platform', 'stopped'),
-  reserveSnapshot: async () => ({ ok: true, reservation: 'r' }),
+  reserveSnapshot: async ({ image }) => ({ ok: true, reservation: image }),
   // The platform records the copy whether or not its answer arrives.
-  commitSnapshot: async ({ snapshot }) => {
-    if (snapshot) platform.snapshots.set(snapshot.id, image);
+  commitSnapshot: async ({ reservation, snapshot }) => {
+    if (snapshot) platform.snapshots.set(snapshot.id, reservation);
     if (snapshot) await gate('platform', 'commit');
     return { ok: true };
   },
-  authorizeSnapshot: async (id, snapshotImage) =>
-    platform.snapshots.get(id) === snapshotImage ? { ok: true } : { ok: false, reason: 'snapshot_unavailable' },
+  authorizeSnapshot: async (id) => {
+    try {
+      await gate('platform', 'authorize');
+    } catch {
+      return { ok: false, reason: 'unavailable' };
+    }
+    const image = platform.snapshots.get(id);
+    return image ? { ok: true, image } : { ok: false, reason: 'snapshot_unavailable' };
+  },
   deleteSnapshot: async (id) => {
     await gate('platform', 'delete');
     return { ok: platform.snapshots.delete(id) };
   },
 };
 export class Managed extends stubbed(SandboxController, (env) => ({
-  ...env, __VOID_SANDBOX_IMAGE: image, __VOID_SANDBOX_CONTROL: control,
+  ...env,
+  __VOID_SANDBOX_CONTROL: control,
+  get __VOID_SANDBOX_IMAGE() { return platform.images.default; },
+  get __VOID_SANDBOX_IMAGES() {
+    const { default: _, ...named } = platform.images;
+    return Object.keys(named).length ? JSON.stringify(named) : undefined;
+  },
 })) {}
 export class SandboxService extends Service {
   constructor(ctx, env) { super(ctx, { ...env, __VOID_SANDBOX_CONTROL: control }); }
@@ -1456,6 +1872,11 @@ export class SandboxService extends Service {
   step(id, action, key) { return this.env.SANDBOX.getByName(id).step(action, key); }
   needDisk(id, snapshot, diskMb) { return this.env.SANDBOX.getByName(id).needDisk(snapshot, diskMb); }
   writeCounts(id) { return this.env.SANDBOX.getByName(id).writeCounts(); }
+  deploy(id, images) { return this.env.SANDBOX.getByName(id).deploy(images); }
+  recorded(id) { return this.env.SANDBOX.getByName(id).recorded(); }
+  started(id) { return this.env.SANDBOX.getByName(id).started(); }
+  imagesSeen(id) { return this.env.SANDBOX.getByName(id).imagesSeen(); }
+  stored(id, values) { return this.env.SANDBOX.getByName(id).stored(values); }
   crash(id) { return this.env.SANDBOX.getByName(id).crash(); }
   stop(id) { return this.env.SANDBOX.getByName(id).stop(); }
   age(id) { return this.env.SANDBOX.getByName(id).age(); }
