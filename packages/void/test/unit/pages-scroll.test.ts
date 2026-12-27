@@ -393,7 +393,11 @@ describe('Pages scroll restoration', () => {
     const returned = await setup(state, page.storage);
     returned.engine.start();
     returned.engine.commitInitialRender();
-    expect(returned.window.scrollTo).toHaveBeenCalledExactlyOnceWith(0, 3500);
+    expect(returned.window.scrollTo).toHaveBeenCalledExactlyOnceWith({
+      left: 0,
+      top: 3500,
+      behavior: 'instant',
+    });
   });
 
   it('keeps one saved position for an entry that is replaced again and again', async () => {
@@ -421,7 +425,11 @@ describe('Pages scroll restoration', () => {
     const returned = await setup(state, page.storage);
     returned.engine.start();
     returned.engine.commitInitialRender();
-    expect(returned.window.scrollTo).toHaveBeenCalledExactlyOnceWith(0, 900);
+    expect(returned.window.scrollTo).toHaveBeenCalledExactlyOnceWith({
+      left: 0,
+      top: 900,
+      behavior: 'instant',
+    });
   });
 
   it('uses the latest in-memory position when a storage write fails', async () => {

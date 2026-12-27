@@ -113,7 +113,7 @@ const topInMain = (page: Page, id: string) =>
   page.evaluate((target) => {
     const top = (element: string) =>
       document.getElementById(element)?.getBoundingClientRect().top ?? Number.NaN;
-    return Math.round(top(target) - top('main'));
+    return top(target) - top('main');
   }, id);
 
 /** Records what each frame shows. A message sent from an animation frame arrives after it paints. */
@@ -321,12 +321,12 @@ export default {
         const page = await openIndex();
         const sectionTop = () => topInMain(page, 'section');
         await visit(page, 'section', 'other');
-        await expect.poll(sectionTop).toBe(0);
+        await expect.poll(sectionTop).toBeCloseTo(0, 0);
         // A new page starts the other elements at the top. A link on the same page leaves them.
         expect((await offsets(page)).nav).toBe(0);
         await scrollAll(page, { window: 0, nav: 150, main: 0, list: null });
         await page.getByTestId('section-link').click();
-        await expect.poll(sectionTop).toBe(0);
+        await expect.poll(sectionTop).toBeCloseTo(0, 0);
         expect((await offsets(page)).nav).toBe(150);
         await page.close();
       });
@@ -335,12 +335,12 @@ export default {
         const page = await browser.newPage();
         await page.goto(`${base}/other`, { waitUntil: 'networkidle' });
         await page.getByTestId('section-anchor').click();
-        await expect.poll(() => topInMain(page, 'section')).toBe(0);
+        await expect.poll(() => topInMain(page, 'section')).toBeCloseTo(0, 0);
         const requests: Array<string> = [];
         page.on('request', (request) => requests.push(request.url()));
         await scrollAll(page, { window: 0, nav: 150, main: 0, list: null });
         await page.getByTestId('section-anchor').click();
-        await expect.poll(() => topInMain(page, 'section')).toBe(0);
+        await expect.poll(() => topInMain(page, 'section')).toBeCloseTo(0, 0);
         await page.waitForLoadState('networkidle');
         expect((await offsets(page)).nav).toBe(150);
         expect(requests).toEqual([]);
@@ -372,11 +372,9 @@ export default {
         );
         expect(await offsets(page)).toEqual(scrolled);
         await page.locator('#other').evaluate((other) => {
-          const late = document.createElement('h2');
-          late.id = 'late';
-          other.append(late);
+          other.insertAdjacentHTML('beforeend', '<h2 id="late">late</h2>');
         });
-        await expect.poll(() => topInMain(page, 'late')).toBe(0);
+        await expect.poll(() => topInMain(page, 'late')).toBeCloseTo(0, 0);
         expect((await offsets(page)).nav).toBe(150);
 
         await page.getByTestId('top-anchor').click();
