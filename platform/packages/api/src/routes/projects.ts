@@ -116,6 +116,7 @@ import {
 } from '../provisioning/email-routing.ts';
 import { reconcileManagedResources } from '../provisioning/reconcile.ts';
 import {
+  admissionProtocol,
   isManagedSandbox,
   prepareSandboxControllerRestore,
   sandboxRedeployWarning,
@@ -886,12 +887,13 @@ const app = new Hono<ApiEnv>()
     if (!preCheck.retained) {
       return deploymentNotRetained(context, deploymentId);
     }
+    let certificateWarning: string | undefined;
     if (preCheck.manifest) {
       const manifest = JSON.parse(preCheck.manifest) as DeployManifest;
       if (manifest.sandbox && !getPlatformCapabilities(context.env).sandbox) {
         return sandboxRollbackUnavailable(context);
       }
-      if (manifest.sandbox && (!isManagedSandbox(manifest) || preCheck.admission_protocol < 3)) {
+      if (manifest.sandbox && (!isManagedSandbox(manifest) || admissionProtocol(preCheck) < 3)) {
         return sandboxRedeployRequired(context);
       }
       if (manifest.subdomains) {
@@ -900,6 +902,7 @@ const app = new Hono<ApiEnv>()
           const { status, code, message } = inspected.refusal;
           return apiError(context, status, code, message);
         }
+        certificateWarning = inspected.certificateWarning;
       }
     }
 
@@ -1153,7 +1156,7 @@ const app = new Hono<ApiEnv>()
               throw new RollbackError(sandboxRollbackUnavailable(context));
             }
             if (manifest.sandbox) {
-              if (!isManagedSandbox(manifest) || target.admission_protocol < 3) {
+              if (!isManagedSandbox(manifest) || admissionProtocol(target) < 3) {
                 throw new RollbackError(sandboxRedeployRequired(context));
               }
               try {
@@ -1941,6 +1944,7 @@ const app = new Hono<ApiEnv>()
       ok: true,
       deploymentId,
       migrationDiff: rollbackResult.migrationDiff,
+      certificateWarning,
     });
   })
 

@@ -106,6 +106,9 @@ export async function runRollbackCommand(
     throw new Error(result.error ?? 'Rollback failed.');
   }
   log.info('Traffic is now serving the rolled-back deployment.');
+  if (result.certificateWarning) {
+    log.warn(result.certificateWarning);
+  }
   printSuccess(`Rolled back to ${targetId}.`);
 }
 

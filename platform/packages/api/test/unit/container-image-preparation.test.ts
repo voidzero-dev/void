@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
-import { prepareContainerImage } from '../../src/provisioning/containers.ts';
+import { prepareContainerImages } from '../../src/provisioning/containers.ts';
 
 const image = 'registry.cloudflare.com/account/sandbox@sha256:' + 'a'.repeat(64);
 const response = (status: string, returnedImage = image) =>
@@ -18,7 +18,7 @@ describe('managed Container image preparation', () => {
       .mockResolvedValueOnce(response('pending'))
       .mockResolvedValue(response('ready'));
     vi.stubGlobal('fetch', fetch);
-    const result = prepareContainerImage('account', 'token', image);
+    const result = prepareContainerImages('account', 'token', [image]);
     await vi.advanceTimersByTimeAsync(2000);
     await result;
     expect(fetch).toHaveBeenCalledTimes(2);
@@ -30,14 +30,49 @@ describe('managed Container image preparation', () => {
 
   it.each(['error', 'unknown'])('rejects a %s result', async (status) => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response(status)));
-    await expect(prepareContainerImage('account', 'token', image)).rejects.toThrow(
+    await expect(prepareContainerImages('account', 'token', [image])).rejects.toThrow(
       'preparation failed',
     );
   });
 
+  it('prepares several images together, each once, and stops them all when one fails', async () => {
+    vi.useFakeTimers();
+    const [python, browser] = ['b', 'c'].map(
+      (digit) => `registry.cloudflare.com/account/sandbox@sha256:${digit.repeat(64)}`,
+    );
+    const asked: Array<string> = [];
+    let failing = '';
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init: RequestInit) => {
+        const { image: name } = JSON.parse(init.body as string) as { image: string };
+        asked.push(name);
+        return response(name === failing ? 'error' : failing ? 'pending' : 'ready', name);
+      }),
+    );
+    await prepareContainerImages('account', 'token', [
+      image,
+      python,
+      'cloudflare/debian-trixie',
+      browser,
+      python,
+    ]);
+    expect(asked).toEqual([image, python, browser]);
+
+    failing = python;
+    asked.length = 0;
+    await expect(
+      prepareContainerImages('account', 'token', [image, python, browser]),
+    ).rejects.toThrow(`preparation failed for ${python}`);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(asked).toHaveLength(3);
+  });
+
   it('rejects preparation of a different image', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response('ready', 'another-image')));
-    await expect(prepareContainerImage('account', 'token', image)).rejects.toThrow('another image');
+    await expect(prepareContainerImages('account', 'token', [image])).rejects.toThrow(
+      'another image',
+    );
   });
 
   it('bounds an image that remains pending', async () => {
@@ -46,7 +81,7 @@ describe('managed Container image preparation', () => {
       'fetch',
       vi.fn().mockImplementation(async () => response('pending')),
     );
-    const result = expect(prepareContainerImage('account', 'token', image)).rejects.toThrow(
+    const result = expect(prepareContainerImages('account', 'token', [image])).rejects.toThrow(
       'timed out',
     );
     await vi.advanceTimersByTimeAsync(15 * 60_000);
@@ -66,7 +101,7 @@ describe('managed Container image preparation', () => {
       });
     });
     vi.stubGlobal('fetch', fetch);
-    const result = expect(prepareContainerImage('account', 'token', image)).rejects.toThrow(
+    const result = expect(prepareContainerImages('account', 'token', [image])).rejects.toThrow(
       'Cloudflare Container image preparation timed out',
     );
     await vi.advanceTimersByTimeAsync(15 * 60_000);
@@ -76,7 +111,7 @@ describe('managed Container image preparation', () => {
   it('does not probe Cloudflare for its built-in base image', async () => {
     const fetch = vi.fn();
     vi.stubGlobal('fetch', fetch);
-    await prepareContainerImage('account', 'token', 'cloudflare/debian-trixie');
+    await prepareContainerImages('account', 'token', ['cloudflare/debian-trixie']);
     expect(fetch).not.toHaveBeenCalled();
   });
 });

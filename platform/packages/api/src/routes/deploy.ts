@@ -1124,7 +1124,8 @@ app.get('/:id/deployments/:deploymentId/events', projectAccess('read'), async (c
   return context.json(deploymentEventPage(operation, since));
 });
 
-// Asked before the build by a deploy with `routing.subdomains`: the names it would answer, or why not.
+// Asked before the build by a deploy with `routing.subdomains`: the names it would answer, with a
+// warning when their certificate couldn't be checked, or why not.
 app.get('/:id/deploy/subdomains', projectAccess('deploy'), async (context) => {
   const { project } = context.get('projectAccess');
   if (project.status === 'deleting') {

@@ -43,13 +43,15 @@ export async function subdomainsDomainLimitMessage(
 /**
  * Check that a project can answer `*.<project>.<domain>` before a deploy with `routing.subdomains`
  * changes anything. The certificate is checked only when the live deployment lacks the setting: an
- * administrator orders it, so it is also their permission to turn the setting on.
+ * administrator orders it, so it is also their permission to turn the setting on. When Cloudflare
+ * doesn't let the platform's token read certificates, the answer has a `certificateWarning` instead
+ * of a refusal: without a certificate the names don't open, and dispatch sends plain HTTP to HTTPS.
  */
 export async function inspectProjectSubdomains(
   env: ApiEnv['Bindings'],
   db: Db,
   project: Project,
-): Promise<{ hostname: string } | { refusal: SubdomainRefusal }> {
+): Promise<{ hostname: string; certificateWarning?: string } | { refusal: SubdomainRefusal }> {
   const refuse = (
     code: SubdomainRefusal['code'],
     message: string,
@@ -61,7 +63,8 @@ export async function inspectProjectSubdomains(
       "routing.subdomains doesn't work in a private preview. Publish the app to a project of its own.",
     );
   }
-  const hostname = platformProjectSubdomains(project, readPlatformApplication(env));
+  const application = readPlatformApplication(env);
+  const hostname = platformProjectSubdomains(project, application);
   if (!hostname) {
     return refuse(
       'subdomains_unavailable',
@@ -106,11 +109,16 @@ export async function inspectProjectSubdomains(
     }
   } catch (error) {
     console.error('[subdomains] certificate check failed', { projectId: project.id, error });
+    // Cloudflare answers 403 for a missing permission and for an invalid token alike. It also does
+    // when the token has the permission for the account but not for the zone.
+    const zone = env.PLATFORM_APPLICATION
+      ? application.zoneName
+      : `the zone containing ${application.baseDomain}`;
     return error instanceof CloudflareApiError && (error.status === 401 || error.status === 403)
-      ? refuse(
-          'certificate_check_failed',
-          `This Void platform can't check the certificate for ${hostname}. A platform administrator has to give its runtime token SSL and Certificates: Read on the zone: ${DOMAINS_GUIDE}#project-subdomains.`,
-        )
+      ? {
+          hostname,
+          certificateWarning: `Cloudflare didn't let this Void platform check certificates. The project's names open only if a certificate covers ${hostname}. A platform administrator can check that the runtime token is valid and has SSL and Certificates: Read for ${zone}, not only for the account: ${DOMAINS_GUIDE}#project-subdomains.`,
+        }
       : refuse(
           'certificate_check_failed',
           `The certificate for ${hostname} could not be checked. Try again.`,
