@@ -251,6 +251,14 @@ const corruptCases: Array<{ name: string; seed: () => KvRecord }> = [
     }),
   },
   {
+    // It can contain headers that middleware set for one visitor.
+    name: 'stored by a release that cached pages without running middleware',
+    seed: () => ({
+      value: packEntry({}, 'x'),
+      metadata: { s: 200, c: BASE, t: 60, p: 5 as unknown as typeof SHARED_CACHE_POLICY_VERSION },
+    }),
+  },
+  {
     name: 'malformed packed value',
     seed: () => ({
       value: new ArrayBuffer(2),

@@ -4,8 +4,11 @@ import { hasAccessIdentityHeaders, matchLiteralPattern, matchSegmentPattern } fr
  * Bump when a cached response accepted by an older writer can no longer be
  * proven safe to share. Readers reject entries from earlier policies instead
  * of replaying opaque bodies whose private headers were stripped at write time.
+ *
+ * 6: Middleware runs for stored pages. Entries of version 5 can contain headers that middleware set for
+ * one visitor, and pages that a fallback rule led to.
  */
-export const SHARED_CACHE_POLICY_VERSION = 5 as const;
+export const SHARED_CACHE_POLICY_VERSION = 6 as const;
 export const SHARED_CACHE_POLICY_HEADER = 'x-void-shared-cache-policy';
 
 /** Stamp an internal edge-cache representation with the policy that admitted it. */
