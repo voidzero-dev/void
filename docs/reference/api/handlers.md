@@ -311,7 +311,9 @@ interface RequestLocal<T> {
 
 Runs `fn` as a new request and returns what it returns. It begins a new one inside another request too. Use it where Void begins none, such as in a native Durable Object class, so that `requestLocal()` works. See [Background work and request state](../../guide/durable-state.md#native-requests).
 
-The new request starts empty: no signed-in user, no person for [`callApp()`](../../guide/calling-another-app.md), no `requestLocal()` values, and its own database connections. So don't use it in middleware. With `beginRequest(() => next())`, the route wouldn't see who is signed in.
+The new request starts without a signed-in user, a person for [`callApp()`](../../guide/calling-another-app.md), or `requestLocal()` values, and it opens its own database connections. Inside a call from another app, `getCaller()` still returns that app, and calls you make still count towards the nesting limit.
+
+Don't use it in middleware. With `beginRequest(() => next())`, the route wouldn't see who is signed in.
 
 ```ts
 import { beginRequest } from 'void';

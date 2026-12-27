@@ -128,6 +128,18 @@ export default defineMiddleware(async (c, next) => {
 `,
     'routes/api/notifications.ts': `export const allowApps = ['dashboard'];\n${report}`,
     'routes/api/private.ts': report,
+    // Reports from a request of its own, which it also rewrites from.
+    'routes/api/apart.ts': `import { beginRequest, defineHandler, getAccessIdentity, getCaller } from 'void';
+import { getUser } from 'void/auth';
+export const allowApps = ['dashboard'];
+export const GET = defineHandler((c) =>
+  beginRequest(() =>
+    c.req.query('rewrite')
+      ? c.rewrite('/api/rewrite-target')
+      : c.json({ caller: getCaller(), person: getAccessIdentity(c.req.raw), user: getUser()?.email ?? null }),
+  ),
+);
+`,
     'routes/api/feeds-only.ts': `export const allowApps = ['feeds'];\n${report}`,
     // 'retired' was removed from callers; this file still names it.
     'routes/api/retired.ts': `export const allowApps = ['retired'];\n${report}`,
@@ -610,6 +622,18 @@ describe('the VoidAppCall entrypoint of a built Worker', () => {
         caller: dashboard(KNOWN),
       }),
     );
+  });
+
+  it('keeps the calling app but not the person in beginRequest()', async () => {
+    const answer = await app.fetch('/api/apart', { caller: dashboard(KNOWN) });
+    expect(await reportFrom(answer, app)).toEqual({
+      caller: { app: 'dashboard' },
+      person: null,
+      user: null,
+    });
+    const rewritten = await app.fetch('/api/apart?rewrite=1', { caller: dashboard(KNOWN) });
+    // The gate admitted this call before the route ran, so it may still rewrite.
+    expect(await rewritten.json()).toEqual({ target: true });
   });
 
   it('refuses a call past the depth limit and takes one at it', async () => {

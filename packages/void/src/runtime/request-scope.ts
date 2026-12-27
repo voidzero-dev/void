@@ -8,6 +8,7 @@
  * read the same store through `globalThis`, so that module never imports this one.
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { readAppCallScope, recordAppCallScope } from './app-call/state.ts';
 import {
   onWorkerd,
   outsideRequestError,
@@ -111,7 +112,15 @@ function beginNewRequest<T>(fn: () => T): T {
     scope.background = outer.background;
     scope.onBackgroundError = outer.onBackgroundError;
   }
-  return requestScopeStorage.run(scope, fn);
+  const appCall = readAppCallScope();
+  return requestScopeStorage.run(scope, () => {
+    if (appCall?.incoming) {
+      // Still the same app call, so `callApp()` counts towards its depth limit, but for nobody.
+      const incoming = { ...appCall.incoming, person: null };
+      recordAppCallScope({ ...appCall, incoming, outgoing: null });
+    }
+    return fn();
+  });
 }
 
 const serverApi: RequestServerApi = (shared[REQUEST_SERVER_API_SYMBOL] ??= {
