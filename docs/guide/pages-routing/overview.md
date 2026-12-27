@@ -738,9 +738,27 @@ export default function Layout({ children }: { children: React.ReactNode }) {
 }
 ```
 
+Give the element a fixed height and `overflow: auto`. Without them, the window scrolls instead:
+
+```css
+.app {
+  display: flex;
+  height: 100dvh;
+}
+
+main {
+  flex: 1;
+  overflow: auto;
+}
+```
+
 Void then treats `<main>` like the window. Scroll down a list in it, open an item and press Back, and you're at the same place in the list. A new page starts at the top, a reload keeps your place, and `preserveScroll` and `scrollRestoration: false` apply to it too. The attribute works the same in Vue, Svelte, and Solid.
 
-Give each element on a page its own name. Void restores an element by its name, so a page can render a new element and still get its position back. Leave the attribute off an element that should stay where it is on every page, such as a sidebar in the layout. Void doesn't move those.
+Void restores the position when the page renders. An element that renders later starts at the top. A list also starts at the top if its items load later, such as with `defer()` or a request from the browser. To restore the position in a list, return its items from the loader.
+
+Give each element on a page a different value. Void uses the value to find the element, so a page can render a new element and still get its position back. Don't leave the value out: in JSX, `data-void-scroll` without a value is the same as `data-void-scroll="true"`, so all such elements have the same name. Leave the attribute off an element that should stay where it is on every page, such as a sidebar in the layout.
+
+A hash link on the same page scrolls only the elements that contain its target. A link to `#top` scrolls the window and every named element to the top.
 
 [Island pages](./islands.md) load a new document on every navigation, so the browser restores the window there and Void doesn't restore named elements.
 
