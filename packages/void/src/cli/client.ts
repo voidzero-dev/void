@@ -932,6 +932,7 @@ function parseDeployEvent(value: unknown): SequencedDeployEvent {
         event.assets < 0 ||
         !Number.isSafeInteger(event.workers) ||
         event.workers < 0 ||
+        (event.certificateWarning !== undefined && typeof event.certificateWarning !== 'string') ||
         (event.published !== undefined && typeof event.published !== 'boolean'))) ||
     (event.event === 'error' &&
       (typeof event.message !== 'string' ||

@@ -521,6 +521,8 @@ export type DeployEvent =
       workers: number;
       migrations?: number;
       published?: boolean;
+      /** Opening project subdomains required a certificate check at admission. */
+      certificateWarning?: string;
     }
   | {
       event: 'error';

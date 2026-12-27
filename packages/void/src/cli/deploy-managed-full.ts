@@ -565,6 +565,7 @@ export async function runFullDeploy(
   printDeploySummary(
     {
       subdomains,
+      certificateWarning: result.certificateWarning,
       workers: result.workers,
       assets: result.assets,
       unchangedAssets: skipped,

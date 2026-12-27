@@ -7,6 +7,7 @@ import type { DeployTiming } from './deploy-progress.ts';
 import {
   formatCountBold,
   formatDuration,
+  log,
   note,
   pc,
   printSuccess,
@@ -29,6 +30,7 @@ export function printDeploySuccess(published = true): void {
 type DeploySummaryDetails = {
   /** The names below the project's own hostname, when `routing.subdomains` is on. */
   subdomains?: ProjectSubdomains;
+  certificateWarning?: string;
   workerName?: string;
   workers?: number;
   assets?: number;
@@ -52,6 +54,9 @@ type DeploySummaryDetails = {
 
 /** The box that closes a deploy, titled with the deployed URL when there is one. */
 export function printDeploySummary(details: DeploySummaryDetails, url?: string): void {
+  if (details.certificateWarning && !details.subdomains?.certificateWarning) {
+    log.warn(details.certificateWarning);
+  }
   note(formatDeploySummary(details), url);
 }
 
@@ -89,9 +94,10 @@ export function formatDeploySummary(details: DeploySummaryDetails): string {
   const rows: Array<[label: string, value: string]> = [];
   if (details.subdomains) {
     const { hostname, certificateWarning } = details.subdomains;
-    const unchecked = certificateWarning
-      ? `${pc.dim(' · ')}${pc.yellow('certificate not checked')}`
-      : '';
+    const unchecked =
+      certificateWarning || details.certificateWarning
+        ? `${pc.dim(' · ')}${pc.yellow('certificate not checked')}`
+        : '';
     rows.push(['Names', pc.bold(hostname) + unchecked]);
   }
   if (details.typeLabel) {

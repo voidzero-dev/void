@@ -190,6 +190,7 @@ export async function runStaticDeploy(
   printDeploySummary(
     {
       subdomains,
+      certificateWarning: result.certificateWarning,
       typeLabel,
       assets: result.assets,
       unchangedAssets: skipped,

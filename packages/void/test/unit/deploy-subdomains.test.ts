@@ -25,6 +25,7 @@ type FakePlatform = {
   capabilities?: Record<string, unknown>;
   refusal?: { status: number; body: object };
   certificateWarning?: string;
+  admissionWarning?: string;
   projectExists?: boolean;
 };
 
@@ -33,6 +34,7 @@ function servePlatform({
   capabilities = { subdomains: true },
   refusal,
   certificateWarning,
+  admissionWarning = certificateWarning,
   projectExists = true,
 }: FakePlatform = {}): void {
   const project = { id: 'proj_1', slug: 'previews', role: 'owner', status: 'active' };
@@ -67,7 +69,7 @@ function servePlatform({
         case 'POST /projects/proj_1/deploy':
           deployed = JSON.parse(String(init?.body)) as typeof deployed;
           return new Response(
-            `${JSON.stringify({ event: 'done', deployment: 'dpl_1', url: 'https://previews.example.app', urls: ['https://previews.example.app'], assets: 1, workers: 0 })}\n`,
+            `${JSON.stringify({ event: 'done', deployment: 'dpl_1', url: 'https://previews.example.app', urls: ['https://previews.example.app'], assets: 1, workers: 0, certificateWarning: admissionWarning })}\n`,
             {
               headers: {
                 'Content-Type': 'application/x-ndjson',
@@ -150,6 +152,17 @@ describe('void deploy with routing.subdomains', () => {
     expect(deployed?.manifest.subdomains).toBe(true);
     expect(stripVTControlCharacters(output)).toMatch(/Names\s+\*\.previews\.example\.app/);
     expect(output).not.toContain('certificate');
+  });
+
+  it('shows a warning that first arrived at admission after the build', async () => {
+    servePlatform({ admissionWarning: CERTIFICATE_WARNING });
+    await writeProject({ subdomains: true });
+
+    await deploy();
+
+    const lines = terminalText();
+    expect(lines.split(CERTIFICATE_WARNING)).toHaveLength(2);
+    expect(lines).toMatch(/Names \*\.previews\.example\.app · certificate not checked/);
   });
 
   it("warns before the build when the platform couldn't check the certificate", async () => {

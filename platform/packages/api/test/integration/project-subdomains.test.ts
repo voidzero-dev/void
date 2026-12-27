@@ -11,6 +11,7 @@ import {
 } from 'vite-plus/test';
 import { computeAssetHash } from '../../src/assets.ts';
 import { getDeployment, getProject } from '../../src/db.ts';
+import { processDeploymentBatch } from '../../src/deployment-execution.ts';
 import type { ApiEnv } from '../../src/env.ts';
 import app from '../../src/index.ts';
 import { settleDeploymentForSandboxDrain } from '../../src/routes/deploy.ts';
@@ -916,6 +917,38 @@ describe('refusals before anything changes', () => {
 });
 
 describe("a platform that Cloudflare doesn't let check certificates", () => {
+  it.each([false, true])(
+    'returns the admission warning when names reopen during a build (queued: %s)',
+    async (queued) => {
+      const fixture = await platform({ zeroTrust: false, certificate: invalidToken });
+      await fixture.deploy(true);
+      expect(await (await fixture.send('/deploy/subdomains')).json()).toEqual({ hostname: NAMES });
+      await fixture.deploy(false);
+      if (queued) {
+        Object.assign(fixture.bindings, {
+          DEPLOYMENTS_QUEUE: { send: vi.fn() },
+          PLATFORM_INSTALLATION_ID: undefined,
+        });
+      }
+      const response = await fixture.send('/deploy', fixture.deployBody(true));
+      expect(response.status).toBe(200);
+      if (queued) {
+        const body = { deploymentId: response.headers.get('x-void-deployment-id') };
+        await processDeploymentBatch(
+          {
+            queue: 'void-deployments',
+            messages: [{ body, ack: vi.fn(), retry: vi.fn() }],
+          } as unknown as MessageBatch<unknown>,
+          fixture.bindings,
+        );
+      }
+      expect((await readAllEvents(response)).at(-1)).toMatchObject({
+        event: 'done',
+        certificateWarning: CERTIFICATE_WARNING,
+      });
+    },
+  );
+
   it.each([
     ['a static site', 'an invalid token', false, invalidToken],
     ['a Worker app', 'an invalid token', true, invalidToken],
