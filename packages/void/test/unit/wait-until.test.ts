@@ -83,7 +83,7 @@ describe('waitUntil', () => {
   });
 
   it('throws on workerd where nothing can keep the work alive, such as at module scope', () => {
-    vi.stubGlobal('navigator', { userAgent: 'Cloudflare-Workers' });
+    vi.stubGlobal('Cloudflare', { compatibilityFlags: {} });
     const start = () => waitUntil(Promise.resolve());
     for (const run of [start, () => beginRequest(start), () => withRuntimeEnv({}, start)]) {
       expect(run).toThrow('waitUntil() ran outside a request.');

@@ -21,8 +21,15 @@ export interface RequestLocal<T> {
  */
 export const REQUEST_SCOPE_SYMBOL: unique symbol = Symbol.for('void.runtimeRequestScope.v4');
 
+/**
+ * @internal Whether this runs in a Worker. Every Worker has this global. `navigator` is missing with
+ * `no_global_navigator`, or a compatibility date before 2022-03-21.
+ */
 export function onWorkerd(): boolean {
-  return typeof navigator !== 'undefined' && navigator.userAgent === 'Cloudflare-Workers';
+  return (
+    (globalThis as { Cloudflare?: { compatibilityFlags?: object } }).Cloudflare
+      ?.compatibilityFlags !== undefined
+  );
 }
 
 /** @internal What every copy of this module reads from the current scope. */

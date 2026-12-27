@@ -42,12 +42,12 @@ export function injectSvelteKitBuildHooks(
   return editGetHooks(
     code,
     id,
-    `\n  const { withFrameworkRequest } = await import(${JSON.stringify(envModule)});`,
+    `\n  const { onWorkerd, withFrameworkRequest } = await import(${JSON.stringify(envModule)});`,
     `const __origHandle = handle ?? (({ event, resolve }) => resolve(event));\n` +
       `  handle = async ({ event, resolve }) => {\n` +
       // Kit 3's adapter passes no platform. In workerd, its module has the env and this
       // request's own waitUntil; Kit's Node prerender has neither.
-      "    const __voidWorkers = !(event.platform?.env && event.platform?.ctx) && typeof navigator !== 'undefined' && navigator.userAgent === 'Cloudflare-Workers'\n" +
+      '    const __voidWorkers = !(event.platform?.env && event.platform?.ctx) && onWorkerd()\n' +
       "      ? await import('cloudflare:workers')\n" +
       '      : undefined;\n' +
       '    const __voidEnv = event.platform?.env ?? __voidWorkers?.env;\n' +

@@ -1,4 +1,4 @@
-import { readRequestResource } from '../request-local.ts';
+import { onWorkerd, readRequestResource } from '../request-local.ts';
 import { getRequestScope, openRequest, runRequestToCompletion } from '../request-scope.ts';
 import type { WaitUntilHost } from '../request-scope.ts';
 /**
@@ -19,6 +19,8 @@ import {
 import type { RuntimeEnv } from './raw.ts';
 
 export type { RuntimeEnv };
+/** @internal SvelteKit's generated hooks ask it. */
+export { onWorkerd };
 
 /**
  * @internal Reuse a resource only within the current runtime request. Database clients pass

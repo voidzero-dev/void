@@ -85,6 +85,7 @@ class LibraryObject extends DurableObject {
       return { ownRequest: inner !== outer, outerKept: visit.get().id === outer };
     });
   }
+  hasNavigator() { return typeof navigator !== 'undefined'; }
   bare() {
     try { return visit.get(); } catch (error) { return error.message; }
   }
@@ -247,10 +248,11 @@ function libraryAt(base: string | URL) {
 
 type RunningApp = { base: string | URL; output?: () => string; stop(): Promise<void> };
 
-async function startBuilt(): Promise<RunningApp> {
+async function startBuilt(...flags: Array<string>): Promise<RunningApp> {
   const projectDir = await mkdtemp(join(tmpdir(), 'native-durable-object-'));
   const worker = JSON.parse(await readFile(getWorkerConfigPath(fixture.root), 'utf8')) as {
     env?: Record<string, unknown>;
+    compatibilityFlags?: Array<string>;
   };
   await cp(getWorkerDir(fixture.root), getWorkerDir(projectDir), { recursive: true });
   await cp(getRootConfigPath(fixture.root), getRootConfigPath(projectDir));
@@ -258,6 +260,7 @@ async function startBuilt(): Promise<RunningApp> {
     getWorkerConfigPath(projectDir),
     JSON.stringify({
       ...worker,
+      compatibilityFlags: [...(worker.compatibilityFlags ?? []), ...flags],
       env: {
         ...worker.env,
         DATABASE_URL: { type: 'text', value: databaseUrl },
@@ -290,7 +293,11 @@ async function startServed(script: string): Promise<RunningApp> {
 }
 
 describe.each([
-  { mode: 'a built Worker', start: startBuilt },
+  { mode: 'a built Worker', start: () => startBuilt() },
+  {
+    mode: 'a built Worker without a global navigator',
+    start: () => startBuilt('no_global_navigator'),
+  },
   { mode: 'dev', start: () => startServed('dev') },
   { mode: 'preview', start: () => startServed('preview') },
 ])('a native Durable Object class in $mode', ({ mode, start }) => {
@@ -306,6 +313,10 @@ describe.each([
 
   afterAll(async () => {
     await app?.stop();
+  });
+
+  it('has a global navigator, except where the app turned it off', async () => {
+    expect(await library.call(named('navigator'), 'hasNavigator')).toBe(!mode.includes('without'));
   });
 
   it('finishes waitUntil() work from wherever the class started it', async () => {

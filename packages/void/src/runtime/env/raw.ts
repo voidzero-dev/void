@@ -5,6 +5,7 @@
  * via "void/..." subpaths. Only framework modules can import it by relative path.
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { onWorkerd } from '../request-local.ts';
 import {
   CLOUDFLARE_MODULE_ENV_SYMBOL,
   ENV_CONTEXT_SYMBOL,
@@ -45,10 +46,9 @@ const shared = globalThis as {
 shared[ENV_CONTEXT_SYMBOL] ??= new AsyncLocalStorage<RuntimeEnv>();
 export const envContext: AsyncLocalStorage<RuntimeEnv> = shared[ENV_CONTEXT_SYMBOL];
 
-// Synchronous detection: navigator.userAgent is "Cloudflare-Workers" in workerd
-// (default since compat date 2022-03-21). Only attempt the dynamic import when
-// we know we're in workerd — avoids silent .catch() on Node/Bun/Deno.
-if (typeof navigator !== 'undefined' && navigator.userAgent === 'Cloudflare-Workers') {
+// Only attempt the dynamic import when we know we're in workerd — avoids silent .catch() on
+// Node/Bun/Deno.
+if (onWorkerd()) {
   // Only env is consumed; avoid instantiating the Workers RPC exports as PromiseLike types.
   (import('cloudflare:workers') as Promise<{ env?: unknown }>)
     .then((mod) => {
