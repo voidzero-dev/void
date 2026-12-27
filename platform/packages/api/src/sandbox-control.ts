@@ -1,7 +1,6 @@
 import {
   DEFAULT_SANDBOX_INSTANCE_TYPE,
   isSandboxInstanceType,
-  sandboxSize,
   sandboxSizeLimitError,
 } from '@void/deploy-core';
 import type { SandboxInstanceType } from '@void/deploy-core';
@@ -59,14 +58,14 @@ type SandboxRunRequest = SandboxRunIdentity & {
   internet?: boolean | undefined;
   /** Its size. Unknown for a run from before sizes. */
   instanceType?: SandboxInstanceType | undefined;
+  /** The snapshot its container started from, or null for an image. Controllers from 1.21 don't say. */
+  snapshot?: string | null | undefined;
 };
 
 /** What a controller reports once a run's container is up. */
 type SandboxStartedRun = SandboxRunRequest & {
   /** Its reservation was made within the reuse window. */
   reused: boolean;
-  /** The snapshot it started from. */
-  snapshot?: string | undefined;
 };
 
 /**
@@ -221,7 +220,7 @@ export class SandboxControl extends WorkerEntrypoint<
       !identity ||
       !validIdentifier(instance) ||
       !validIdentifier(generation) ||
-      (snapshot !== undefined && !validIdentifier(snapshot)) ||
+      (snapshot !== undefined && snapshot !== null && !validIdentifier(snapshot)) ||
       (instanceType !== undefined && !isSandboxInstanceType(instanceType))
     ) {
       return unavailable;
@@ -257,7 +256,7 @@ export class SandboxControl extends WorkerEntrypoint<
         })
       : action === 'started'
         ? counter.started(id, generation, limit, snapshot)
-        : counter.heartbeat(id, generation, limit);
+        : counter.heartbeat(id, generation, limit, snapshot);
   }
 
   /** Reserves capacity for a run that is about to start. */
@@ -336,8 +335,7 @@ export class SandboxControl extends WorkerEntrypoint<
       image,
       authority.plan.limits.sandboxMaxSnapshots,
       replaces,
-      // Controllers from before this don't say it. Their app's own size is the closest.
-      { parent, diskMb: diskMb ?? sandboxSize(authority.instanceType).diskMb },
+      { parent, diskMb },
     );
   }
 

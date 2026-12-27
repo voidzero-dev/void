@@ -23,6 +23,7 @@ vi.mock('cloudflare:workers', () => ({
     }
   },
 }));
+import { SandboxConcurrencyCounter } from '../../src/sandbox-concurrency-counter.ts';
 import { SandboxService, SandboxController } from '../../src/sandbox-controller-runtime.ts';
 
 function fixture() {
@@ -136,6 +137,7 @@ describe('trusted Sandbox lifecycle', () => {
       reused: true,
       internet: false,
       instanceType: 'lite',
+      snapshot: null,
     });
     expect(f.data.get('__voidSandboxLease')).toMatchObject({ phase: 'running' });
   });
@@ -156,12 +158,14 @@ describe('trusted Sandbox lifecycle', () => {
       reused: true,
       internet: true,
       instanceType: 'lite',
+      snapshot: null,
     });
     expect(f.control.heartbeat).toHaveBeenCalledWith({
       instance: 'namespace-instance',
       generation: expect.any(String),
       internet: true,
       instanceType: 'lite',
+      snapshot: null,
     });
     expect(f.container.start).toHaveBeenCalledWith(
       expect.objectContaining({ enableInternet: true }),
@@ -189,6 +193,7 @@ describe('trusted Sandbox lifecycle', () => {
       generation: expect.any(String),
       internet: false,
       instanceType: 'lite',
+      snapshot: null,
     });
   });
   it("reports and starts at the deployment's size in numbers when the app picks none", async () => {
@@ -477,6 +482,51 @@ describe('trusted Sandbox lifecycle', () => {
       expect.objectContaining({ enableInternet: false }),
     );
   });
+  it('protects the snapshot that a container restarts from while its run is adopted', async () => {
+    const f = fixture();
+    const entries = new Map<string, unknown>();
+    const counter = new SandboxConcurrencyCounter(
+      {
+        storage: {
+          get: async (keys: Array<string>) =>
+            new Map(keys.flatMap((key) => (entries.has(key) ? [[key, entries.get(key)]] : []))),
+          put: async (key: string, value: unknown) => {
+            entries.set(key, structuredClone(value));
+          },
+        },
+      } as never,
+      {} as never,
+    );
+    const account = { projectId: 'p', userId: 'u', slug: 'project' };
+    f.control.reserve.mockImplementation(({ instance, generation }) =>
+      counter.reserve(instance, generation, 0, account),
+    );
+    f.control.started.mockImplementation(({ instance, generation, snapshot }) =>
+      counter.started(instance, generation, 0, snapshot),
+    );
+    f.control.heartbeat.mockImplementation(({ instance, generation, snapshot }) =>
+      counter.heartbeat(instance, generation, 0, snapshot),
+    );
+    const authorizeSnapshot = vi.fn().mockResolvedValue({ ok: true, image: 'image' });
+    Object.assign(f.control, { authorizeSnapshot });
+    await f.controller.configure({ snapshot: 'snap-a' });
+    await f.start();
+    expect(await counter.snapshotsInUse()).toEqual(['snap-a']);
+    // The Durable Object restarts, the app asks for another snapshot, and the
+    // container stops during the heartbeat that adopts the running lease.
+    const resumed = new SandboxController(f.ctx as never, f.env as never);
+    await resumed.configure({ snapshot: 'snap-b' });
+    f.control.heartbeat.mockImplementationOnce(async ({ instance, generation, snapshot }) => {
+      f.container.running = false;
+      return counter.heartbeat(instance, generation, 0, snapshot);
+    });
+    await resumed.invoke('exec', [['true']]);
+    expect(f.container.start).toHaveBeenLastCalledWith(
+      expect.objectContaining({ containerSnapshot: { id: 'snap-b' } }),
+    );
+    expect(f.data.get('__voidSandboxLease')).toMatchObject({ snapshot: 'snap-b' });
+    expect(await counter.snapshotsInUse()).toEqual(['snap-b']);
+  });
   it('reports no internet access for a run leased before controllers reported it', async () => {
     const f = fixture();
     await f.controller.configure({ enableInternet: true });
@@ -496,6 +546,7 @@ describe('trusted Sandbox lifecycle', () => {
       generation: expect.any(String),
       internet: undefined,
       instanceType: 'lite',
+      snapshot: null,
     });
     expect(f.container.start).toHaveBeenLastCalledWith(
       expect.objectContaining({ enableInternet: false }),

@@ -212,16 +212,13 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
       generation: lease.generation,
       internet: lease.internet,
       instanceType: lease.instanceType,
+      snapshot: lease.snapshot,
     };
     let result: Admission;
     try {
       result = await bounded(
         method === 'started'
-          ? this.env.__VOID_SANDBOX_CONTROL.started({
-              ...run,
-              reused,
-              snapshot: this.#admitted.snapshot ?? undefined,
-            })
+          ? this.env.__VOID_SANDBOX_CONTROL.started({ ...run, reused })
           : this.env.__VOID_SANDBOX_CONTROL[method](run),
       );
     } catch (error) {
@@ -251,15 +248,16 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
   protected override entrypoint(image: string | undefined): Array<string> | undefined {
     return image === SANDBOX_NODE_IMAGE ? ['sleep', 'infinity'] : undefined;
   }
-  // The lease holds it. A start saves its lease once it's admitted, so only a
-  // container that restarts within an admitted run needs a write of its own.
+  // The lease holds it, and the platform keeps the snapshot while the container
+  // runs from it. A start reports and saves it once it's admitted, so only a
+  // container that restarts within an admitted run needs to do that here.
   protected override async beforeBoot(source: SandboxStartSource): Promise<void> {
     const { run } = this;
     const started = { image: source.image, snapshot: source.snapshot?.id ?? null };
     this.#admitted = { ...this.#admitted, ...started };
     const lease = await this.#lease();
     if (lease?.phase === 'running') {
-      await this.#saveLease(run, { ...lease, ...started });
+      await this.#saveLease(run, await this.#admit('heartbeat', { ...lease, ...started }));
     }
   }
   // Only an admitted run's values, never the app's options: a container can
@@ -394,8 +392,8 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
     }
     if (lease.phase === 'pending') {
       const { image, snapshot } = this.#admitted;
-      const admitted = await this.#admit('started', lease);
-      await this.#saveLease(run, { ...admitted, image, snapshot, phase: 'running' });
+      const admitted = await this.#admit('started', { ...lease, image, snapshot });
+      await this.#saveLease(run, { ...admitted, phase: 'running' });
     }
   }
   protected override async beforeUse(): Promise<void> {

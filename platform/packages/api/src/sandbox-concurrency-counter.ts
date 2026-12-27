@@ -41,8 +41,8 @@ type Entry = {
   /** Only a confirmed container start begins billing. Reservations are unbilled. */
   startedAt?: number;
   meteredThrough?: number;
-  /** The snapshot its container started from, which must stay while it runs. */
-  snapshot?: string | undefined;
+  /** The snapshot its container runs from, which must stay until it stops. Null for an image. */
+  snapshot?: string | null | undefined;
   /** Persist before publishing, so a queue outage cannot bill time after stop. */
   stoppedAt?: number;
 };
@@ -307,7 +307,7 @@ export class SandboxConcurrencyCounter extends DurableObject<ApiEnv['Bindings']>
     id: string,
     generation: string,
     limit: number,
-    snapshot?: string,
+    snapshot?: string | null,
   ): Promise<SandboxControlResult> {
     return this.serialize(async () => {
       const entries = await this.getEntries();
@@ -318,24 +318,34 @@ export class SandboxConcurrencyCounter extends DurableObject<ApiEnv['Bindings']>
       if (!this.withinLimit(entries, id, limit)) {
         return { ok: false, reason: 'concurrency' };
       }
-      if (current.startedAt === undefined) {
-        entries[id] = { ...current, startedAt: Date.now(), snapshot };
-        await this.saveEntries(entries);
-      }
+      entries[id] = {
+        ...current,
+        startedAt: current.startedAt ?? Date.now(),
+        snapshot: snapshot === undefined ? current.snapshot : snapshot,
+      };
+      await this.saveEntries(entries);
       return { ok: true };
     });
   }
 
-  /** The snapshots this account's running Sandboxes started from. */
+  /**
+   * The snapshots this account's running Sandboxes run from. Reads what was last saved instead of
+   * waiting for its turn: a heartbeat can hold up the queue while it sends a usage event.
+   */
   async snapshotsInUse(): Promise<Array<string>> {
-    return this.serialize(async () =>
-      Object.values(await this.getEntries()).flatMap(({ snapshot, stoppedAt }) =>
-        snapshot !== undefined && stoppedAt === undefined ? [snapshot] : [],
-      ),
+    const entries = this.entries ?? (await this.ctx.storage.get<EntriesMap>(STORAGE_KEY)) ?? {};
+    return Object.values(entries).flatMap(({ snapshot, stoppedAt }) =>
+      snapshot && stoppedAt === undefined ? [snapshot] : [],
     );
   }
 
-  async heartbeat(id: string, generation: string, limit: number): Promise<SandboxControlResult> {
+  /** Each one says again which snapshot the run's container started from, which a restart changes. */
+  async heartbeat(
+    id: string,
+    generation: string,
+    limit: number,
+    snapshot?: string | null,
+  ): Promise<SandboxControlResult> {
     return this.serialize(async () => {
       const entries = await this.getEntries();
       const current = entries[id];
@@ -345,7 +355,11 @@ export class SandboxConcurrencyCounter extends DurableObject<ApiEnv['Bindings']>
       if (!this.withinLimit(entries, id, limit)) {
         return { ok: false, reason: 'concurrency' };
       }
-      entries[id] = await this.meterThrough(id, current, Date.now());
+      entries[id] = await this.meterThrough(
+        id,
+        { ...current, snapshot: snapshot === undefined ? current.snapshot : snapshot },
+        Date.now(),
+      );
       await this.saveEntries(entries);
       return { ok: true };
     });

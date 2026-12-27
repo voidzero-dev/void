@@ -179,6 +179,16 @@ describe('private SandboxControl authority', () => {
     );
     await control.started({ ...run, reused: true, snapshot: 'snap-1' });
     expect(counter.started).toHaveBeenLastCalledWith(expect.any(String), 'run', 0, 'snap-1');
+    // Null for a start from an image.
+    for (const snapshot of ['snap-1', null]) {
+      expect(await control.heartbeat({ ...run, snapshot })).toEqual({ ok: true });
+      expect(counter.heartbeat).toHaveBeenLastCalledWith(
+        expect.any(String),
+        'run',
+        expect.any(Number),
+        snapshot,
+      );
+    }
     // The identity still comes only from the private binding.
     const anonymous = setup({});
     expect(await anonymous.control.started({ ...run, reused: true })).toEqual({
@@ -417,7 +427,7 @@ describe('private SandboxControl authority', () => {
       undefined,
       origin,
     );
-    // An older controller doesn't say its disk, so the deployment's size stands in.
+    // An older controller doesn't say its disk. The app can have asked for another size.
     await control.reserveSnapshot({ image: 'image' });
     expect(mocks.reserveSnapshot).toHaveBeenLastCalledWith(
       expect.anything(),
@@ -425,7 +435,7 @@ describe('private SandboxControl authority', () => {
       'image',
       10,
       undefined,
-      { parent: undefined, diskMb: 2000 },
+      { parent: undefined, diskMb: undefined },
     );
     mocks.reserveSnapshot.mockClear();
     const row = authority();
