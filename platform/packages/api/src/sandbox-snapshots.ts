@@ -1,3 +1,4 @@
+import { deadline } from '@void/deploy-core/async';
 import { and, asc, eq, inArray, isNotNull, lt, sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 import type { SandboxSnapshot } from 'void/_sandbox-container';
@@ -539,8 +540,9 @@ export async function sweepSandboxSnapshots(db: Db, env: SandboxSnapshotEnv): Pr
     .update(sandboxSnapshots)
     .set({ state: 'deleting' })
     .where(and(eq(sandboxSnapshots.state, 'ready'), lt(sandboxSnapshots.expires_at, sql`now()`)));
-  const deadline = Date.now() + SWEEP_MS;
-  for (let asked = 0; asked < SWEEP_BATCH && Date.now() < deadline;) {
+  // Checked between deletes, so the last one still gets its answer.
+  using timeLimit = deadline(SWEEP_MS);
+  for (let asked = 0; asked < SWEEP_BATCH && !timeLimit.aborted;) {
     // One at a time: a delete frees the one below, and sandboxes start and stop meanwhile.
     const next = await nextDeletableSandboxSnapshot(db);
     const outcome = next && (await finishSandboxSnapshotDelete(db, env, next));

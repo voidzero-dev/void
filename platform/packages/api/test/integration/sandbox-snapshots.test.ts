@@ -54,6 +54,7 @@ beforeEach(async () => {
   } as unknown as TestEnv['SANDBOX_CONCURRENCY_COUNTER'];
 });
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -785,10 +786,9 @@ describe('Sandbox snapshots built on others', () => {
   it('stops after two minutes, however many deletes are left', async () => {
     const identity = await owner();
     await deleting(identity, 'slow', 10, 60);
-    let now = Date.now();
-    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const deleted = snapshotApi(() => {
-      now += 50_000;
+      vi.advanceTimersByTime(50_000);
       return 200;
     });
     await sweepSandboxSnapshots(env.db, env);
