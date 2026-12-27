@@ -1,4 +1,4 @@
-import { deadline } from '@void/deploy-core/async';
+import { deadline, within } from '@void/deploy-core/async';
 import { and, asc, eq, inArray, isNotNull, lt, sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 import type { SandboxSnapshot } from 'void/_sandbox-container';
@@ -44,6 +44,8 @@ const DELETE_RETRY = sql`interval '50 minutes'`;
 const SWEEP_BATCH = 200;
 /** When a sweep stops. The hourly job has 15 minutes for this and all its other work. */
 const SWEEP_MS = 120_000;
+/** How long a delete that an app asked for may take. Its controller waits five seconds. */
+const APP_DELETE_MS = 4000;
 /** From when a delete is due: now, or once the start that's under way has had its time. */
 const DELETE_ASKED = sql`CASE WHEN ${sandboxSnapshots.state} = 'deleting' THEN ${sandboxSnapshots.delete_after}
   ELSE GREATEST(${sandboxSnapshots.delete_after}, now()) END`;
@@ -71,9 +73,13 @@ const cloudflareSnapshotUrl = (env: SandboxSnapshotEnv, id: string) =>
  * Deletes a snapshot through the REST API. Resolves `false` while Cloudflare
  * can't delete it yet (in use, or it has children), so a later sweep retries.
  */
-async function deleteCloudflareSnapshot(env: SandboxSnapshotEnv, id: string): Promise<boolean> {
+async function deleteCloudflareSnapshot(
+  env: SandboxSnapshotEnv,
+  id: string,
+  signal?: AbortSignal,
+): Promise<boolean> {
   try {
-    await cfFetch(cloudflareSnapshotUrl(env, id), env.CF_API_TOKEN, { method: 'DELETE' });
+    await cfFetch(cloudflareSnapshotUrl(env, id), env.CF_API_TOKEN, { method: 'DELETE', signal });
     return true;
   } catch (error) {
     // A 202 may answer with an empty body, which isn't an envelope.
@@ -109,7 +115,7 @@ const hasChild = sql`EXISTS (
 
 type CountedSandboxSnapshot = Pick<
   typeof sandboxSnapshots.$inferSelect,
-  'snapshot_id' | 'parent_snapshot_id' | 'size' | 'disk_mb' | 'state' | 'replaced'
+  'snapshot_id' | 'parent_snapshot_id' | 'replaces_snapshot_id' | 'size' | 'disk_mb' | 'state'
 >;
 
 /** One snapshot of a chain: what it wrote, all the files on it, and how much of it counts. */
@@ -134,9 +140,14 @@ type SandboxSnapshotLayer = {
  * its own 6 and 4 of the template, and so does B. That counts 6 + 6 + 4 = 16 GB. With the template
  * itself still there, all 8 of it count, which makes 20.
  *
+ * A copy doesn't count while the one that replaces it is there. Discarding the new one brings the
+ * old one back.
+ *
  * Takes the project's rows, oldest first, so what a copy is built on comes before it.
  */
 export function countedSandboxSnapshotBytes(rows: ReadonlyArray<CountedSandboxSnapshot>): number {
+  const ready = rows.filter(({ state }) => state === 'ready');
+  const replaced = new Set(ready.map((row) => row.replaces_snapshot_id));
   const layers = new Map<string | null, SandboxSnapshotLayer>();
   for (const row of rows) {
     const below = layers.get(row.parent_snapshot_id);
@@ -144,7 +155,7 @@ export function countedSandboxSnapshotBytes(rows: ReadonlyArray<CountedSandboxSn
     const disk = row.disk_mb === null ? Infinity : row.disk_mb * MB;
     const own = { size, files: Math.min((below?.files ?? 0) + size, disk), below, counted: 0 };
     layers.set(row.snapshot_id, own);
-    if (row.state !== 'ready' || row.replaced) {
+    if (row.state !== 'ready' || replaced.has(row.snapshot_id)) {
       continue;
     }
     let left = own.files;
@@ -169,10 +180,10 @@ async function projectSandboxSnapshots(
     .select({
       snapshot_id: sandboxSnapshots.snapshot_id,
       parent_snapshot_id: sandboxSnapshots.parent_snapshot_id,
+      replaces_snapshot_id: sandboxSnapshots.replaces_snapshot_id,
       size: sandboxSnapshots.size,
       disk_mb: sandboxSnapshots.disk_mb,
       state: sandboxSnapshots.state,
-      replaced: sandboxSnapshots.replaced,
     })
     .from(sandboxSnapshots)
     .where(and(eq(sandboxSnapshots.project_id, projectId), isNotNull(sandboxSnapshots.snapshot_id)))
@@ -192,8 +203,9 @@ const overStorage = (total: number, max: number) =>
   );
 
 /**
- * Reserves a record within the project's quota (0 means unlimited). The
- * snapshot `replaces` names doesn't count: recording the new one replaces it.
+ * Reserves a record within the project's quota (0 means unlimited). It takes
+ * the place of the snapshot `replaces` names, which doesn't count while this
+ * record is there.
  * From here on, Cloudflare's copy that this one is built on isn't deleted.
  */
 export async function reserveSandboxSnapshot(
@@ -213,10 +225,16 @@ export async function reserveSandboxSnapshot(
         and(
           eq(sandboxSnapshots.project_id, owner.projectId),
           inArray(sandboxSnapshots.state, ['pending', 'ready']),
-          eq(sandboxSnapshots.replaced, false),
+          sql`NOT EXISTS (
+            SELECT 1 FROM sandbox_snapshots newer
+            WHERE newer.project_id = ${owner.projectId} AND newer.state IN ('pending', 'ready')
+              AND newer.replaces_snapshot_id = ${sandboxSnapshots.snapshot_id}
+          )`,
           replaces === undefined
             ? undefined
-            : sql`${sandboxSnapshots.snapshot_id} IS DISTINCT FROM ${replaces}`,
+            : // A sandbox saves one at a time, so another record that replaces it was given up.
+              sql`${sandboxSnapshots.snapshot_id} IS DISTINCT FROM ${replaces}
+                AND ${sandboxSnapshots.replaces_snapshot_id} IS DISTINCT FROM ${replaces}`,
         ),
       );
     if (maxSnapshots !== 0 && count >= maxSnapshots) {
@@ -230,6 +248,7 @@ export async function reserveSandboxSnapshot(
       user_id: owner.userId,
       image,
       parent_snapshot_id: parent ?? null,
+      replaces_snapshot_id: replaces ?? null,
       disk_mb: diskMb ?? null,
       state: 'pending',
     });
@@ -240,9 +259,10 @@ export async function reserveSandboxSnapshot(
 /**
  * Records a taken snapshot within the project's storage quota, or drops the
  * reservation when `snapshot` is null. A snapshot over the quota is deleted.
- * The snapshot `replaces` names stops counting with it, but can still be
- * restored. The controller deletes it once it has saved the new one's id, so a
- * lost answer never leaves the sandbox without a copy.
+ * The snapshot `replaces` names doesn't count while this one is there, but can
+ * still be restored. The controller deletes it once it has saved the new one's
+ * id, so a lost answer never leaves the sandbox without a copy. If it deletes
+ * the new one instead, the last one counts again.
  *
  * Committing the same snapshot again returns the first commit's outcome, so
  * a controller whose commit timed out after the platform recorded it can
@@ -267,14 +287,6 @@ export async function commitSandboxSnapshot(
     await db.delete(sandboxSnapshots).where(reserved);
     return { ok: true };
   }
-  const replaced =
-    replaces === undefined || replaces === snapshot.id
-      ? undefined
-      : and(
-          eq(sandboxSnapshots.project_id, owner.projectId),
-          eq(sandboxSnapshots.snapshot_id, replaces),
-          eq(sandboxSnapshots.state, 'ready'),
-        );
   const recorded = await db.transaction(async (tx) => {
     await lockProjectSnapshots(tx, owner.projectId);
     const [row] = await tx
@@ -288,12 +300,17 @@ export async function commitSandboxSnapshot(
     if (!row) {
       return null;
     }
-    const others = (await projectSandboxSnapshots(tx, owner.projectId)).map((other) =>
-      other.snapshot_id === replaces ? { ...other, replaced: true } : other,
-    );
+    // A platform from before this reserved without it.
+    const replaces_snapshot_id = replaces ?? null;
     const total = countedSandboxSnapshotBytes([
-      ...others,
-      { ...row, snapshot_id: snapshot.id, size: snapshot.size, state: 'ready', replaced: false },
+      ...(await projectSandboxSnapshots(tx, owner.projectId)),
+      {
+        ...row,
+        replaces_snapshot_id,
+        snapshot_id: snapshot.id,
+        size: snapshot.size,
+        state: 'ready',
+      },
     ]);
     const refusal = maxBytes !== 0 && total > maxBytes ? overStorage(total, maxBytes) : null;
     await tx
@@ -302,15 +319,13 @@ export async function commitSandboxSnapshot(
         snapshot_id: snapshot.id,
         name: snapshot.name ?? null,
         size: snapshot.size,
+        replaces_snapshot_id,
         // Over the quota, the row stays to delete the snapshot on a later sweep.
         state: refusal ? 'deleting' : 'ready',
         delete_after: refusal ? sql`now()` : null,
         expires_at: sql`now() + ${SNAPSHOT_TTL}`,
       })
       .where(reserved);
-    if (!refusal && replaced) {
-      await tx.update(sandboxSnapshots).set({ replaced: true }).where(replaced);
-    }
     return { refusal };
   });
   if (!recorded) {
@@ -346,8 +361,9 @@ export async function commitSandboxSnapshot(
  * Allows restoring this project's snapshot, only of `image` if given, says which
  * image it has, and renews its expiry with that of everything it's built on.
  * Cloudflare doesn't document whether a restore renews those too, but it can't
- * drop them while this one is kept. The run that starts from it reports that only once it's up, so until
- * then nothing deletes the snapshot.
+ * drop them while this one is kept. One that had expired itself is kept only for
+ * this one: it can't be restored anymore. The run that starts from it reports
+ * that only once it's up, so until then nothing deletes the snapshot.
  */
 export async function authorizeSandboxSnapshot(
   db: Db,
@@ -358,7 +374,6 @@ export async function authorizeSandboxSnapshot(
   const [row] = await db
     .update(sandboxSnapshots)
     .set({
-      replaced: false,
       expires_at: sql`now() + ${SNAPSHOT_TTL}`,
       delete_after: sql`now() + ${START_GRACE}`,
     })
@@ -385,7 +400,8 @@ export async function authorizeSandboxSnapshot(
         JOIN chain ON parent.snapshot_id = chain.parent_snapshot_id
         WHERE parent.project_id = ${owner.projectId}
       )
-      UPDATE sandbox_snapshots SET expires_at = now() + ${SNAPSHOT_TTL}
+      UPDATE sandbox_snapshots SET expires_at = now() + ${SNAPSHOT_TTL},
+        state = CASE WHEN expires_at > now() THEN state ELSE 'deleting' END
       FROM chain WHERE sandbox_snapshots.snapshot_id = chain.snapshot_id`);
   }
   return { ok: true, image: row.image };
@@ -419,7 +435,8 @@ export async function deleteSandboxSnapshot(
   }
   const deletable = await nextDeletableSandboxSnapshot(db, eq(sandboxSnapshots.id, row.id));
   if (deletable) {
-    await finishSandboxSnapshotDelete(db, env, deletable);
+    using timeLimit = deadline(APP_DELETE_MS);
+    await finishSandboxSnapshotDelete(db, env, deletable, timeLimit);
   }
   return { ok: true };
 }
@@ -467,13 +484,15 @@ async function nextDeletableSandboxSnapshot(
   return next;
 }
 
-/** Whether a running sandbox of this account started from the snapshot. */
+/** Whether a running sandbox of this account runs from the snapshot. */
 async function isSandboxSnapshotInUse(
   { SANDBOX_CONCURRENCY_COUNTER: counters }: SandboxSnapshotEnv,
   userId: string,
   snapshotId: string,
+  signal: AbortSignal,
 ): Promise<boolean> {
-  const used = await counters.get(counters.idFromName(`account:${userId}`)).snapshotsInUse();
+  const counter = counters.get(counters.idFromName(`account:${userId}`));
+  const used = await within(signal, async () => counter.snapshotsInUse());
   return used.includes(snapshotId);
 }
 
@@ -482,24 +501,26 @@ const isCloudflareUnavailable = (error: unknown) =>
   !(error instanceof CloudflareApiError) || error.status === 429 || error.status >= 500;
 
 /**
- * Deletes one at Cloudflare and drops its row. Whatever keeps it from that is
- * the sweep's to retry, and the platform's problem, not the app's. Says whether
- * it asked Cloudflare, and whether Cloudflare couldn't answer.
+ * Deletes one at Cloudflare and drops its row. Whatever keeps it from that,
+ * such as `signal` aborting, is the sweep's to retry, and the platform's
+ * problem, not the app's. Says whether it asked Cloudflare, and whether
+ * Cloudflare couldn't answer.
  */
 async function finishSandboxSnapshotDelete(
   db: Db,
   env: SandboxSnapshotEnv,
   { id, snapshotId, userId }: DeletableSandboxSnapshot,
+  signal: AbortSignal,
 ): Promise<'not-asked' | 'asked' | 'unavailable'> {
   let deleted = snapshotId === null;
   let outcome: 'not-asked' | 'asked' | 'unavailable' = 'not-asked';
   try {
     if (
       snapshotId !== null &&
-      !(userId !== null && (await isSandboxSnapshotInUse(env, userId, snapshotId)))
+      !(userId !== null && (await isSandboxSnapshotInUse(env, userId, snapshotId, signal)))
     ) {
       outcome = 'asked';
-      deleted = await deleteCloudflareSnapshot(env, snapshotId);
+      deleted = await deleteCloudflareSnapshot(env, snapshotId, signal);
     }
   } catch (error) {
     console.error('Sandbox snapshot delete failed; the sweep retries it', { snapshotId, error });
@@ -544,12 +565,11 @@ export async function sweepSandboxSnapshots(
     .update(sandboxSnapshots)
     .set({ state: 'deleting' })
     .where(and(eq(sandboxSnapshots.state, 'ready'), lt(sandboxSnapshots.expires_at, sql`now()`)));
-  // Checked between deletes, so the last one still gets its answer.
   using timeLimit = deadline(SWEEP_MS);
   for (let asked = 0; asked < maxDeletes && !timeLimit.aborted;) {
     // One at a time: a delete frees the one below, and sandboxes start and stop meanwhile.
     const next = await nextDeletableSandboxSnapshot(db);
-    const outcome = next && (await finishSandboxSnapshotDelete(db, env, next));
+    const outcome = next && (await finishSandboxSnapshotDelete(db, env, next, timeLimit));
     if (!outcome || outcome === 'unavailable') {
       break;
     }

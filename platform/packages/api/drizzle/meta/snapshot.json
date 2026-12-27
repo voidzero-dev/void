@@ -6195,12 +6195,11 @@
           "primaryKey": false,
           "notNull": true
         },
-        "replaced": {
-          "name": "replaced",
-          "type": "boolean",
+        "replaces_snapshot_id": {
+          "name": "replaces_snapshot_id",
+          "type": "text",
           "primaryKey": false,
-          "notNull": true,
-          "default": false
+          "notNull": false
         },
         "created_at": {
           "name": "created_at",

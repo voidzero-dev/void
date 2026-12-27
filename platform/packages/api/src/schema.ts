@@ -1479,10 +1479,10 @@ export const sandboxSnapshots = pgTable(
     parent_snapshot_id: text('parent_snapshot_id'),
     state: text('state').notNull().$type<'pending' | 'ready' | 'deleting'>(),
     /**
-     * A newer one was recorded in its place, so it doesn't count. It can still be restored until its
-     * delete. Not a state: a platform that was rolled back would take that one for gone.
+     * The sandbox's last idle snapshot, which this one replaces. While this one is there, that one
+     * doesn't count. It can still be restored until the controller deletes it.
      */
-    replaced: boolean('replaced').notNull().default(false),
+    replaces_snapshot_id: text('replaces_snapshot_id'),
     created_at: timestamp('created_at', { mode: 'string' }).notNull().defaultNow(),
     /** Cloudflare expires a snapshot 30 days after it's taken or last restored. */
     expires_at: timestamp('expires_at', { mode: 'string' }),

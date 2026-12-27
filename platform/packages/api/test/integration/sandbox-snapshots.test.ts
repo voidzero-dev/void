@@ -320,9 +320,50 @@ describe('Sandbox snapshot store', () => {
       { id: 'idle-2', state: 'ready' },
     ]);
     expect(await reserveSandboxSnapshot(env.db, identity, IMAGE, 2)).toMatchObject({ ok: true });
-    // Restored after all, because the sandbox never learned about the second: it counts again.
+  });
+
+  it('counts an idle snapshot again when the one that replaced it is discarded', async () => {
+    const identity = await owner();
+    snapshotApi();
+    await take(identity, 'idle-1', 15 * GB);
+    await take(identity, 'other', GB);
+    const reserve = async () => (await reserveSandboxSnapshot(env.db, identity, IMAGE, 2)).ok;
+    expect(await take(identity, 'idle-2', 15 * GB, { replaces: 'idle-1' })).toEqual({ ok: true });
+    // The controller never got the answer. It restores the first one, and both
+    // still count as one until it has discarded the second.
     expect(await authorizeSandboxSnapshot(env.db, identity, 'idle-1')).toMatchObject({ ok: true });
-    expect(await reserveSandboxSnapshot(env.db, identity, IMAGE, 3)).toMatchObject({ ok: false });
+    expect(await take(identity, 'fits', 4 * GB)).toEqual({ ok: true });
+    await deleteSandboxSnapshot(env.db, env, identity, 'fits');
+    expect(await reserve()).toBe(false);
+    await deleteSandboxSnapshot(env.db, env, identity, 'idle-2');
+    expect(await reserve()).toBe(false);
+    expect(await take(identity, 'too-large', 5 * GB)).toMatchObject({ ok: false });
+    // The sandbox's next save replaces it like any other.
+    expect(await take(identity, 'idle-3', 15 * GB, { replaces: 'idle-1' })).toEqual({ ok: true });
+    await deleteSandboxSnapshot(env.db, env, identity, 'idle-1');
+    expect(await reserve()).toBe(false);
+    await deleteSandboxSnapshot(env.db, env, identity, 'idle-3');
+    expect(await reserve()).toBe(true);
+  });
+
+  it('lets sandboxes at the limit save at the same time', async () => {
+    const identity = await owner();
+    snapshotApi();
+    await take(identity, 'first-1');
+    await take(identity, 'second-1');
+    const reserve = (replaces?: string) =>
+      reserveSandboxSnapshot(env.db, identity, IMAGE, 2, replaces);
+    const saving = await reserve('first-1');
+    expect(saving).toMatchObject({ ok: true });
+    expect(await reserve('second-1')).toMatchObject({ ok: true });
+    // The answer to that one was lost, so the sandbox asks again at its next save.
+    expect(await reserve('second-1')).toMatchObject({ ok: true });
+    expect(await reserve()).toMatchObject({ ok: false });
+    // A failed save leaves the last copy, which counts.
+    if (saving.ok) {
+      await commitSandboxSnapshot(env.db, env, identity, saving.reservation, null, 0);
+    }
+    expect(await reserve()).toMatchObject({ ok: false });
   });
 
   it('drops a reservation whose snapshot failed', async () => {
@@ -549,7 +590,7 @@ describe('Sandbox snapshots built on others', () => {
       disk_mb,
       parent_snapshot_id,
       state: 'ready',
-      replaced: false,
+      replaces_snapshot_id: null,
       ...row,
     });
     const count = (...rows: Array<Layer>) => countedSandboxSnapshotBytes(rows) / GB;
@@ -557,14 +598,24 @@ describe('Sandbox snapshots built on others', () => {
 
     // 20 stops that each rewrote 0.5 GB on a 2 GB disk, then a move to a 20 GB one.
     const history = Array.from({ length: 20 }, (_, index) =>
-      layer(`small-${index}`, 0.5, 2000, index ? `small-${index - 1}` : null, { replaced: true }),
+      layer(
+        `small-${index}`,
+        0.5,
+        2000,
+        index ? `small-${index - 1}` : null,
+        index < 19 ? gone : {},
+      ),
     );
-    const last = { ...history[19], replaced: false };
+    const last = history[19];
     const moved = layer('large', 0.1, 20_000, 'small-19');
-    expect(count(...history.slice(0, 19), last)).toBe(2);
-    expect(count(...history, moved)).toBeCloseTo(2.1);
+    expect(count(...history)).toBe(2);
+    expect(count(...history, { ...moved, replaces_snapshot_id: 'small-19' })).toBeCloseTo(2.1);
+    // Until the controller deletes the last one, both are there.
+    expect(
+      count(...history, { ...layer('new', 0.1, 2000), replaces_snapshot_id: 'small-19' }),
+    ).toBe(0.1);
     // Two copies of it. Deleting the older one doesn't raise what counts.
-    expect(count(...history.slice(0, 19), last, moved)).toBeCloseTo(2.1);
+    expect(count(...history, moved)).toBeCloseTo(2.1);
     expect(count(...history.slice(0, 19), { ...last, ...gone }, moved)).toBeCloseTo(2.1);
 
     // Moved to a smaller disk, the copy holds less than what it's built on.
@@ -629,11 +680,12 @@ describe('Sandbox snapshots built on others', () => {
           parent_snapshot_id: parent === null ? null : String(parent),
           size: size * MB,
           disk_mb: disk,
-          state: 'ready',
-          replaced: random(3) === 0,
+          replaces_snapshot_id: null,
+          state: random(3) ? 'ready' : 'deleting',
         });
       }
-      const live = <Item>(items: Array<Item>) => items.filter((_, index) => !rows[index].replaced);
+      const live = <Item>(items: Array<Item>) =>
+        items.filter((_, index) => rows[index].state === 'ready');
       const real = new Set(live(disks).flatMap((disk) => [...disk.values()])).size;
       const counted = countedSandboxSnapshotBytes(rows) / MB;
       expect(counted).toBeGreaterThanOrEqual(0.7 * real);
@@ -699,6 +751,34 @@ describe('Sandbox snapshots built on others', () => {
     await sweepSandboxSnapshots(env.db, env);
     expect(Object.keys(await states()).sort()).toEqual(['kept-1', 'kept-2', 'kept-3']);
     expect(deleted).toEqual([]);
+  });
+
+  it("doesn't make an expired snapshot restorable again by restoring one built on it", async () => {
+    const identity = await owner();
+    const deleted = snapshotApi();
+    await take(identity, 'expired', GB, { parent: null });
+    await take(identity, 'template', GB, { parent: 'expired' });
+    await take(identity, 'copy', GB, { parent: 'template' });
+    await env.db
+      .update(sandboxSnapshots)
+      .set({ expires_at: sql`now() - interval '1 minute'` })
+      .where(eq(sandboxSnapshots.snapshot_id, 'expired'));
+    const restorable = async (id: string) =>
+      (await authorizeSandboxSnapshot(env.db, identity, id)).ok;
+    // The hourly sweep hasn't seen it yet.
+    expect(await restorable('expired')).toBe(false);
+    expect(await restorable('copy')).toBe(true);
+    expect(await restorable('expired')).toBe(false);
+    expect(await restorable('template')).toBe(true);
+    expect(await reserveSandboxSnapshot(env.db, identity, IMAGE, 3)).toMatchObject({ ok: true });
+    // It stays at Cloudflare for the ones built on it, and is deleted after them.
+    await sweepSandboxSnapshots(env.db, env);
+    expect(deleted).toEqual([]);
+    await later();
+    await deleteSandboxSnapshot(env.db, env, identity, 'template');
+    await deleteSandboxSnapshot(env.db, env, identity, 'copy');
+    await sweepSandboxSnapshots(env.db, env);
+    expect(deleted).toEqual(['copy', 'template', 'expired']);
   });
 
   it('deletes a chain from its newest copy, and frees each one it was built on', async () => {
@@ -794,6 +874,33 @@ describe('Sandbox snapshots built on others', () => {
     });
     await sweepSandboxSnapshots(env.db, env);
     expect(deleted).toHaveLength(3);
+  });
+
+  it("doesn't wait for a run counter that doesn't answer", async () => {
+    const identity = await owner();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const deleted = snapshotApi();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const silentFor = (ms: number) => {
+      env.SANDBOX_CONCURRENCY_COUNTER = {
+        idFromName: (name: string) => name,
+        get: () => ({
+          snapshotsInUse: () => {
+            queueMicrotask(() => vi.advanceTimersByTime(ms));
+            return new Promise(() => {});
+          },
+        }),
+      } as unknown as TestEnv['SANDBOX_CONCURRENCY_COUNTER'];
+    };
+    await take(identity, 'asked', 1, { parent: null });
+    // The app's controller waits five seconds. The snapshot is gone for the app by then.
+    silentFor(5000);
+    expect(await deleteSandboxSnapshot(env.db, env, identity, 'asked')).toEqual({ ok: true });
+    await later();
+    silentFor(120_000);
+    await sweepSandboxSnapshots(env.db, env);
+    expect(deleted).toEqual([]);
+    expect(await states()).toEqual({ asked: 'deleting' });
   });
 
   it('asks which snapshots are in use right before each delete', async () => {
