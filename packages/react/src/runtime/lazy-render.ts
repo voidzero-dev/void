@@ -1,5 +1,4 @@
-import { createElement } from 'react';
-import type { ComponentType, FunctionComponent, lazy, ReactElement } from 'react';
+import type { ElementType, lazy, ReactNode } from 'react';
 import {
   createLazyImports,
   loadLazyComponent,
@@ -7,7 +6,10 @@ import {
   recordLazyRendered,
 } from 'void/_pages-render';
 
-type LazyModule<P> = { default: ComponentType<P> };
+/** React's renderers read a lazy component through `_init`, which throws until it loads. */
+type ReactLazyComponent = ReturnType<typeof lazy> & {
+  _init?: (payload: object) => ElementType | ReactNode;
+};
 
 /**
  * @internal What Void's server build calls in place of `lazy(factory)`. React keeps a lazy
@@ -16,33 +18,27 @@ type LazyModule<P> = { default: ComponentType<P> };
  * links its CSS.
  *
  * React sends the head once the shell is ready, before it finishes rendering, so the head waits
- * for each lazy component it reached to render: the loaded component reports that it rendered,
- * and the lazy components it renders in turn have started loading by then.
+ * for each lazy component it reached to render. React reads the component right before it renders
+ * it, and the lazy components it renders in turn are reached before the wait resumes.
  *
- * Neither wrapper uses hooks, so they don't shift `useId` against the client, which renders `lazy`
- * unwrapped.
+ * It returns React's own lazy component, which renders as it does on the client: with the same
+ * `useId` values, and as an element where the factory resolves to one.
  */
-export function recordLazy<P extends object>(
+export function recordLazy(
   createLazy: typeof lazy,
-  factory: () => Promise<LazyModule<P>>,
-): FunctionComponent<P> {
+  factory: Parameters<typeof lazy>[0],
+): ReturnType<typeof lazy> {
   const imports = createLazyImports();
-  const component = createLazy(async (): Promise<LazyModule<P>> => {
-    const module: LazyModule<P> | undefined = await loadLazyComponent(imports, factory);
-    const Loaded = module?.default;
-    // Leave a module without a component for React to report.
-    if (Loaded === undefined) {
-      return module;
-    }
-    return {
-      default: function RecordLazyRendered(props: P): ReactElement {
-        recordLazyRendered(imports);
-        return createElement(Loaded, props);
-      },
+  const component: ReactLazyComponent = createLazy(() => loadLazyComponent(imports, factory));
+  const init = component._init;
+  // React doesn't document `_init`. Without it, pages would only miss the styles.
+  if (init) {
+    component._init = (payload) => {
+      recordLazyReached(imports);
+      const loaded = init(payload);
+      recordLazyRendered(imports);
+      return loaded;
     };
-  });
-  return function RecordLazy(props: P): ReactElement {
-    recordLazyReached(imports);
-    return createElement(component, props);
-  };
+  }
+  return component;
 }

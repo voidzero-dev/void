@@ -1,6 +1,6 @@
 import { createElement, lazy } from 'react';
 import type { FunctionComponent } from 'react';
-import { expect, it } from 'vite-plus/test';
+import { expect, it, vi } from 'vite-plus/test';
 import { recordPageRenderModules, recordRenderImport } from 'void/_pages-render';
 import { openRequest } from '../../../void/src/runtime/request-scope.ts';
 import { recordLazy } from '../../src/runtime/lazy-render.ts';
@@ -96,17 +96,25 @@ it('holds the head for a factory that waits between a failed import and the next
   }
 });
 
-it("sends the head before a lazy component whose factory hasn't imported anything", async () => {
-  let finish: ((module: LoadedComponent) => void) | undefined;
-  const Lazy = recordLazy(
-    lazy,
-    () =>
-      new Promise<LoadedComponent>((resolve) => {
-        finish = resolve;
-      }),
-  );
-  const page = await renderPage(Lazy);
-  expect(page.head).toEqual([]);
-  finish?.(loaded);
-  expect(await page.html).toContain('lazy content');
+it('waits a second once for a component whose factory never settles', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+  try {
+    const Lazy = recordLazy(lazy, async (): Promise<LoadedComponent> => {
+      await importLazily('src/Chart.tsx');
+      return await new Promise<never>(() => {});
+    });
+    let sent = 0;
+    const send = () => void renderPage(Lazy).then(() => sent++);
+    send();
+    // The import takes 20 ms, which doesn't count.
+    await vi.advanceTimersByTimeAsync(1015);
+    expect(sent).toBe(0);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(sent).toBe(1);
+    send();
+    await vi.advanceTimersByTimeAsync(5);
+    expect(sent).toBe(2);
+  } finally {
+    vi.useRealTimers();
+  }
 });

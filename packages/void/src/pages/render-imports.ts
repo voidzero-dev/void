@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { currentRequestResources, requestLocal } from '../runtime/request-local.ts';
 import type { RequestLocal } from '../runtime/request-local.ts';
+import { isPrerender } from '../runtime/routing/prerender-context.ts';
 
 /**
  * Records the client modules a page render uses, so the page's HTML can link the CSS of the lazy
@@ -10,35 +11,49 @@ import type { RequestLocal } from '../runtime/request-local.ts';
  */
 
 /**
+ * How long the head waits for a lazy component that isn't loading code, such as one whose factory
+ * waits for a feature flag. The time counts from when a render first reached the component, not per
+ * request, so one that never settles holds the head once.
+ */
+const LAZY_WAIT_MS = 1000;
+/** The same for a prerendered page, which no visitor waits for and which keeps its one answer. */
+const PRERENDER_LAZY_WAIT_MS = 30_000;
+
+/**
  * One lazy component, for as long as the framework keeps it. Once it has loaded, its factory
  * doesn't run again, so what the factory imported is kept here for the renders that come after.
  */
 export type LazyComponentImports = {
   /** The app modules its factory's `import()` calls loaded, or are loading, in order. */
   modules: Map<string, Promise<unknown>>;
-  /** Whether its factory has called `import()`, even if every module it asked for failed so far. */
-  importing: boolean;
+  /** Those still loading. */
+  loading: Set<Promise<unknown>>;
+  /** When a render first reached it, or a module last finished loading. */
+  waitingSince: number | undefined;
 };
 
 /** @internal What an adapter's wrapper around its `lazy()` keeps for one component. */
 export function createLazyImports(): LazyComponentImports {
-  return { modules: new Map(), importing: false };
+  return { modules: new Map(), loading: new Set(), waitingSince: undefined };
 }
 
 /** What one page render used, and what its head waits for. */
 type RenderModules = {
   /** The modules it imported and the lazy components it reached, in order. */
   used: Set<string | LazyComponentImports>;
-  loading: Array<Promise<unknown>>;
-  /** The lazy components that rendered, and how to end the wait for those that haven't yet. */
-  rendered: Set<LazyComponentImports>;
-  rendering: Map<LazyComponentImports, () => void>;
+  loading: Set<Promise<unknown>>;
+  /** The lazy components it reached that haven't rendered. */
+  waiting: Set<LazyComponentImports>;
+  /** Ends the current wait for one of them. */
+  wake?: () => void;
 };
+
+/** One run of a lazy component's factory. The component is cleared once the factory settles. */
+type LazyFactoryRun = { component: LazyComponentImports | undefined };
 
 type RenderImportsState = {
   render: RequestLocal<RenderModules | undefined>;
-  /** The lazy component whose factory is running. */
-  lazyComponent: AsyncLocalStorage<LazyComponentImports>;
+  factory: AsyncLocalStorage<LazyFactoryRun>;
   /** Modules some `import()` loaded, for any request. */
   imported: Set<string>;
 };
@@ -52,7 +67,7 @@ const RENDER_IMPORTS_SYMBOL: unique symbol = Symbol.for('void.pageRenderImports.
 const renderImportsGlobal = globalThis as { [RENDER_IMPORTS_SYMBOL]?: RenderImportsState };
 renderImportsGlobal[RENDER_IMPORTS_SYMBOL] ??= {
   render: requestLocal<RenderModules | undefined>(() => undefined),
-  lazyComponent: new AsyncLocalStorage(),
+  factory: new AsyncLocalStorage(),
   imported: new Set(),
 };
 const state: RenderImportsState = renderImportsGlobal[RENDER_IMPORTS_SYMBOL];
@@ -61,79 +76,78 @@ function currentRenderModules(): RenderModules | undefined {
   return currentRequestResources() ? state.render.get() : undefined;
 }
 
-/** Hold the head until a lazy component this render reached has rendered. */
-function awaitLazyRender(render: RenderModules, component: LazyComponentImports): void {
-  if (!render.rendered.has(component) && !render.rendering.has(component)) {
-    render.loading.push(
-      new Promise<void>((resolve) => {
-        render.rendering.set(component, resolve);
-      }),
-    );
-  }
-}
-
 /**
  * @internal What the server build calls in place of each `import()` of an app module. Returns the
  * same promise. A lazy component's factory adds the module to its component. Any other `import()`
- * during a page render adds it to the render, which waits for it before the head is sent.
+ * during a page render adds it to the render. The head waits for either to load.
  */
 export function recordRenderImport<T>(module: string, loaded: Promise<T>): Promise<T> {
   state.imported.add(module);
+  const component = state.factory.getStore()?.component;
   const render = currentRenderModules();
-  const component = state.lazyComponent.getStore();
+  const loading = component?.loading ?? render?.loading;
+  loading?.add(loaded);
+  component?.modules.set(module, loaded);
   if (!component) {
-    if (render) {
-      render.used.add(module);
-      render.loading.push(loaded);
-    }
-    return loaded;
+    render?.used.add(module);
   }
-  component.importing = true;
-  component.modules.set(module, loaded);
-  loaded.catch(() => {
-    // The factory may try the same module again, or load another in its place.
-    if (component.modules.get(module) === loaded) {
-      component.modules.delete(module);
-    }
-  });
-  if (render?.used.has(component)) {
-    awaitLazyRender(render, component);
-  }
+  loaded.then(
+    () => {
+      loading?.delete(loaded);
+      if (component) {
+        component.waitingSince = Date.now();
+      }
+    },
+    () => {
+      loading?.delete(loaded);
+      // The factory may try the same module again, or load another in its place.
+      if (component?.modules.get(module) === loaded) {
+        component.modules.delete(module);
+      }
+    },
+  );
   return loaded;
 }
 
-/** @internal Runs a lazy component's factory, adding what it imports to the component. */
-export function loadLazyComponent<T>(component: LazyComponentImports, factory: () => T): T {
-  return state.lazyComponent.run(component, () => factory());
+/**
+ * @internal Runs a lazy component's factory, adding what it imports to the component until it
+ * settles. What it started may import more later, which the component didn't need to render.
+ */
+export function loadLazyComponent<T>(
+  component: LazyComponentImports,
+  factory: () => Promise<T>,
+): Promise<T> {
+  const running: LazyFactoryRun = { component };
+  const loaded = state.factory.run(running, () => factory());
+  const settled = () => {
+    running.component = undefined;
+  };
+  loaded.then(settled, settled);
+  return loaded;
 }
 
 /**
  * @internal For a renderer that sends the head before it finishes rendering. Called when a render
- * reaches a lazy component, which may not have loaded yet. Once its factory calls `import()`, for
- * this request or another, the head waits until the component renders, through
- * `recordLazyRendered()`. By then the lazy components it renders in turn have started loading. A
- * factory that hasn't imported anything, such as one waiting for data, doesn't hold the head.
+ * reaches a lazy component, which may not have loaded yet. The head then waits for it to render,
+ * through `recordLazyRendered()`. By then the lazy components it renders in turn were reached too.
  */
 export function recordLazyReached(component: LazyComponentImports): void {
   const render = currentRenderModules();
-  if (!render) {
-    return;
-  }
-  render.used.add(component);
-  if (component.importing) {
-    awaitLazyRender(render, component);
+  if (render) {
+    component.waitingSince ??= Date.now();
+    render.used.add(component);
+    render.waiting.add(component);
   }
 }
 
 /** @internal Called each time a lazy component renders. */
 export function recordLazyRendered(component: LazyComponentImports): void {
   const render = currentRenderModules();
-  if (!render) {
-    return;
+  if (render) {
+    render.used.add(component);
+    render.waiting.delete(component);
+    render.wake?.();
   }
-  render.used.add(component);
-  render.rendered.add(component);
-  render.rendering.get(component)?.();
 }
 
 /**
@@ -152,33 +166,50 @@ export function recordRenderedModules(modules: Iterable<string>): void {
   }
 }
 
+/** Resolves when a lazy component renders, or after `ms`. */
+function nextLazyRender(render: RenderModules, ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    render.wake = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+  });
+}
+
 /**
- * @internal Start recording the modules this request's page render uses. The result waits until
- * every load the render noted has settled and every lazy component it awaits has rendered, along
- * with any that those start in turn, and returns the modules. A renderer whose render can fail
- * partway passes `stopped`, which ends the wait.
+ * @internal Start recording the modules this request's page render uses. The result waits for the
+ * code the render is loading and for the lazy components it reached, along with any that those
+ * reach in turn, and returns the modules. A renderer that sends the head before it finishes passes
+ * `stopped`, which ends the wait: a render that finished or failed renders nothing more.
  */
 export function recordPageRenderModules(): (stopped?: Promise<unknown>) => Promise<Array<string>> {
-  const render: RenderModules = {
-    used: new Set(),
-    loading: [],
-    rendered: new Set(),
-    rendering: new Map(),
-  };
+  const render: RenderModules = { used: new Set(), loading: new Set(), waiting: new Set() };
   if (currentRequestResources()) {
     state.render.set(render);
   }
   return async (stopped) => {
     let stop = false;
-    const waits: Array<Promise<unknown>> = [];
-    if (stopped) {
-      const end = () => {
-        stop = true;
-      };
-      waits.push(stopped.then(end, end));
-    }
-    while (!stop && render.loading.length > 0) {
-      await Promise.race([Promise.allSettled(render.loading.splice(0)), ...waits]);
+    const end = () => {
+      stop = true;
+      render.wake?.();
+    };
+    const ends = stopped ? [stopped.then(end, end)] : [];
+    const limit = isPrerender() ? PRERENDER_LAZY_WAIT_MS : LAZY_WAIT_MS;
+    while (!stop) {
+      const loading = [...render.loading];
+      let left = 0;
+      for (const component of render.waiting) {
+        loading.push(...component.loading);
+        left = Math.max(left, (component.waitingSince ?? 0) + limit - Date.now());
+      }
+      if (loading.length > 0) {
+        await Promise.race([Promise.allSettled(loading), ...ends]);
+      } else if (left > 0) {
+        await nextLazyRender(render, left);
+      } else {
+        break;
+      }
     }
     const modules = new Set<string>();
     for (const used of render.used) {
