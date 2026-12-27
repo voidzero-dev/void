@@ -15,7 +15,6 @@ import {
   hasSharedCacheOptOut,
   hasUnlistedQueryParams,
   isFrameworkDocumentRequest,
-  isHtmlResponse,
   isPageRedirect,
   isSharedCacheableResponse,
   isrCacheResponse,
@@ -310,6 +309,10 @@ function mediaType(response: Response): string | undefined {
 
 export function isEventStreamResponse(response: Response): boolean {
   return mediaType(response) === 'text/event-stream';
+}
+
+function isHtmlResponse(response: Response): boolean {
+  return mediaType(response) === 'text/html';
 }
 
 /** Whether a fresh render may be written to the shared KV and edge caches. */

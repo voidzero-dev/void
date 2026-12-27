@@ -1,7 +1,6 @@
 import { isrCacheKey, isrCacheVariantPrefix, isrEdgeCacheUrl } from '@void/isr';
 import {
   decodeIsrCacheEntry,
-  matchedPageTtl,
   packIsrValue,
   SHARED_CACHE_POLICY_VERSION,
   serializeHeaders,
@@ -9,6 +8,7 @@ import {
 import type { IsrCacheEntry, IsrCacheMetadata } from '@void/isr/core';
 import { MAX_ISR_VARIANTS_PER_PATH } from '@void/isr/runtime';
 import { createIsrStore } from '@voidcloud/api/isr-store';
+import { matchedPageTtl } from '@voidcloud/api/stored-page';
 import type { Env } from './env.ts';
 import { matchSegmentPattern } from './pattern.ts';
 
@@ -16,7 +16,6 @@ import { matchSegmentPattern } from './pattern.ts';
 export {
   extractPageDataFromHtml,
   isFrameworkDocumentRequest,
-  isHtmlResponse,
   hasCurrentPagesJsonCachePolicy,
   hasCurrentSharedCachePolicy,
   hasSharedCacheOptOut,
@@ -25,7 +24,6 @@ export {
   isrCacheResponse,
   isStale,
   normalizePageDataForJsonCache,
-  pageToStore,
   packIsrValue,
   resolvePageTtl,
   resolvePathTtl,
@@ -36,11 +34,11 @@ export {
   SHARED_CACHE_POLICY_VERSION,
   markPagesJsonCachePolicy,
   markSharedCachePolicy,
-  matchesLiteralPage,
   unpackIsrValue,
   usesCspNonce,
 } from '@void/isr/core';
 export { isrCacheKey } from '@void/isr';
+export { isHtmlResponse, matchesLiteralPage, pageToStore } from '@voidcloud/api/stored-page';
 export type { IsrCacheEntry } from '@void/isr/core';
 
 /**

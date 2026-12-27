@@ -1,4 +1,4 @@
-import { isApiPath } from '@void/isr/core';
+import { isApiPath } from '@voidcloud/api/stored-page';
 import type { RequestType } from './metering.ts';
 
 export { isApiPath };

@@ -12,6 +12,7 @@
     "./routing-records": "./src/routing-records.ts",
     "./asset-index-records": "./src/asset-index-records.ts",
     "./isr-store": "./src/isr-store.ts",
+    "./stored-page": "./src/stored-page.ts",
     "./usage-auth": "./src/usage-auth.ts",
     "./person-grant-key": "./src/person-grant-key.ts",
     "./proxy-token": "./src/proxy-token.ts",

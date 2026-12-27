@@ -1,7 +1,7 @@
 import { errorMessage } from '@void/deploy-core';
 import { VoidHeader } from '@void/edge';
 import { isrCacheKey } from '@void/isr';
-import { pageToStore, resolveRevalidateTtl, SHARED_CACHE_POLICY_VERSION } from '@void/isr/core';
+import { resolveRevalidateTtl, SHARED_CACHE_POLICY_VERSION } from '@void/isr/core';
 import type { IsrCacheMetadata } from '@void/isr/core';
 import { platformProjectHostname, readPlatformApplication } from '@void/platform';
 import { sql as drizzleSql } from 'drizzle-orm';
@@ -40,6 +40,7 @@ import { domainRouteKey, projectRouteKey } from '../routing.ts';
 import { buildRoutingJson, computeDispatchLimits } from '../routing.ts';
 import { finishSecurityScanEnqueue } from '../security/enqueue.ts';
 import { recheckPublicRequestBestEffort } from '../security/public-gate-flow.ts';
+import { pageToStore } from '../stored-page.ts';
 import { REASON_REQUESTS_EXCEEDED } from '../suspension.ts';
 import type { PlanLimits } from '../tiers.ts';
 import type {

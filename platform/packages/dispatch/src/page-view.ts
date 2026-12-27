@@ -1,7 +1,7 @@
 import { parseUserAgent } from '@void/edge/visit-analytics';
 import type { VisitDevice } from '@void/edge/visit-analytics';
-import { isHtmlResponse } from '@void/isr/core';
 import type { RoutingEntry } from '@voidcloud/api/routing-records';
+import { isHtmlResponse } from '@voidcloud/api/stored-page';
 
 type PageViewKind = 'document' | 'nav';
 
