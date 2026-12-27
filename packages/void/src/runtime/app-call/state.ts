@@ -4,7 +4,7 @@
  * carry. The entry records both before app code runs.
  */
 import type { AppCallPerson, DeliveredAppCall } from '@void/edge/app-call';
-import { currentRequestResources } from '../request-local.ts';
+import { currentRequestResources, currentRequestScope } from '../request-local.ts';
 
 export type AppCallScope = {
   /** The app call this request is, or `null` for a browser request, cron or queue. */
@@ -42,7 +42,19 @@ export function readAppCallScope(): AppCallScope | undefined {
  * `scope` to read the route gate's decision once the app has answered.
  */
 export function recordAppCallScope(scope: AppCallScope): void {
-  currentRequestResources()?.set(appCallScopeKey(), scope);
+  const request = currentRequestScope();
+  request?.resources.set(appCallScopeKey(), scope);
+  const { incoming } = scope;
+  if (request && incoming) {
+    // `beginRequest()` in an app call is still that call, so its own calls count towards the depth
+    // limit, but for nobody. It reads `scope` then, since the route gate decides after this.
+    request.passOn = (inner) =>
+      inner.set(appCallScopeKey(), {
+        ...scope,
+        incoming: { ...incoming, person: null },
+        outgoing: null,
+      } satisfies AppCallScope);
+  }
 }
 
 /**

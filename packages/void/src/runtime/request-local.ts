@@ -33,6 +33,8 @@ export type RequestScopeView = {
   resources: RequestResources;
   /** Tracks `promise` for this request and hands it to the entry point's `waitUntil`. */
   waitUntil(promise: Promise<unknown>): void;
+  /** Adds what a request begun inside this one keeps of it to that request's `resources`. */
+  passOn?: ((inner: RequestResources) => void) | undefined;
 };
 
 type ScopeStore = { getStore(): RequestScopeView | undefined };
@@ -63,17 +65,18 @@ export function outsideRequestError(caller: string): Error {
   );
 }
 
-function currentScope(): RequestScopeView | undefined {
+/** @internal The current request, or `undefined` outside one. */
+export function currentRequestScope(): RequestScopeView | undefined {
   return (globalThis as { [REQUEST_SCOPE_SYMBOL]?: ScopeStore })[REQUEST_SCOPE_SYMBOL]?.getStore();
 }
 
 /** @internal This request's resources, or `undefined` outside a request. */
 export function currentRequestResources(): RequestResources | undefined {
-  return currentScope()?.resources;
+  return currentRequestScope()?.resources;
 }
 
 function requireScope(caller: string): RequestScopeView {
-  const scope = currentScope();
+  const scope = currentRequestScope();
   if (!scope) {
     throw outsideRequestError(caller);
   }
@@ -123,7 +126,7 @@ export function beginRequest<T>(fn: () => T): T {
  * it throws outside a request.
  */
 export function waitUntil(promise: Promise<unknown>): void {
-  const keeper = currentScope() ?? serverApi();
+  const keeper = currentRequestScope() ?? serverApi();
   if (!keeper?.waitUntil) {
     throw outsideRequestError('waitUntil()');
   }
