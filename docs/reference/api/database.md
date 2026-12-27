@@ -49,6 +49,8 @@ import { createDb } from 'void/db';
 const db = createDb('postgres://user:password@host:5432/app');
 ```
 
+In a Durable Object, a query inside `storage.transaction()` or `blockConcurrencyWhile()` hangs if its connection was opened before the callback. Create the client inside the callback. See [Query PostgreSQL or MySQL in a storage transaction](../../guide/durable-state.md#query-in-a-storage-transaction).
+
 **Signature:**
 
 ```ts

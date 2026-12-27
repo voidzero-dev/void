@@ -84,6 +84,41 @@ export const Room = defineDurableState({
 export default Room;
 ```
 
+### Query PostgreSQL or MySQL in a storage transaction {#query-in-a-storage-transaction}
+
+This method updates the object's storage and inserts a row in PostgreSQL. If the insert fails, `context.storage.transaction()` rolls back the storage write:
+
+```ts
+// durable-objects/stock.ts
+import { orders } from '@schema';
+import { db } from 'void/db';
+import { defineDurableState } from 'void/durable';
+
+export const Stock = defineDurableState({
+  initialState: {},
+  methods: {
+    async order(context, customerId: string) {
+      await context.storage.transaction(async (txn) => {
+        const left = (await txn.get<number>('left')) ?? 0;
+        await txn.put('left', left - 1);
+        await db.insert(orders).values({ customerId });
+      });
+    },
+  },
+});
+
+export default Stock;
+```
+
+Queries in a call use one connection. A query inside `storage.transaction()` uses a separate connection, which closes when the callback returns or throws. This also applies to `ctx.storage` in [rooms](./websockets.md#room-storage).
+
+While the callback runs, Cloudflare doesn't deliver data on connections opened before it. With PostgreSQL and MySQL, a query inside the callback hangs if it uses:
+
+- A `createDb()` client that ran a query before the callback. Create the client inside the callback.
+- The `tx` of a `db.transaction()` that started before the callback. Start the database transaction inside the callback.
+
+If the callback throws after `db.insert()` succeeded, the storage writes are rolled back and the row is not. Do the insert last.
+
 ## State migrations
 
 Version the persisted value when its shape changes. Versions start at `1`, must be contiguous, and run in order before an operation handles the migrated state.
