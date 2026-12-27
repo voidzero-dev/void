@@ -1,7 +1,7 @@
 import MagicString from 'magic-string';
 import { parseSync } from 'vite';
 import { calls, entries, prepend, usesName } from './astro-config-patch.ts';
-import { keepsServerOutput } from './nuxt-config-patch.ts';
+import { keepsNitroOutput } from './nuxt-config-patch.ts';
 import { lineIndent, unwrap } from './vite-config-patch.ts';
 import type { Node } from './vite-config-patch.ts';
 
@@ -102,9 +102,9 @@ export function patchAnalogConfig(filePath: string, code: string): string | unde
     !i18nKeys ||
     !nitroKeys ||
     !devKeys ||
-    // Void deploys `dist/analog/server/index.mjs` of this folder.
+    // Void deploys `dist/analog/server/index.mjs` and `dist/analog/public` of this folder.
     ['static', 'workspaceRoot'].some((key) => optionKeys.has(key)) ||
-    !keepsServerOutput(nitroKeys) ||
+    !keepsNitroOutput(nitroKeys) ||
     // With one of these keys, Analog runs a worker for each language, in a Node.js server only.
     // Without the workers, visitors can get each other's language.
     (['loader', 'workers'].some((key) => i18nKeys.has(key)) &&

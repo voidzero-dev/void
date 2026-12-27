@@ -15,7 +15,7 @@ For any other config, such as one that sets `nitro` or its `rollupConfig` throug
 
 - The config has overrides such as `$production`, layers (`extends`, `theme`, or a folder in `layers/`), another root (`rootDir`, `workspaceDir`), or another bundler or server builder (`builder`, `server`).
 - A `compatibilityDate`, for Nuxt or in `nitro`, is before `2025-07-15` or in another form than `YYYY-MM-DD` or `latest`.
-- The config builds no server, or builds it elsewhere or from another entry: `static`, `rootDir`, `output`, `entry` or `extends` in `nitro`, or `input` or `output` in `nitro.rollupConfig`.
+- The config makes Nitro build no server or no public files, or build them elsewhere or from another entry: `static`, `noPublicDir`, `rootDir`, `output`, `entry` or `extends` in `nitro`, or `input` or `output` in `nitro.rollupConfig`.
 - Nitro has options in a file of its own, `nitro.config.*` or `.nitrorc`.
 - A script passes Nuxt a directory, `--cwd`, `--target`, `--preset`, `--extends`, `NITRO_PRESET`, `SERVER_PRESET` or `COMPATIBILITY_DATE`, or the `build` script writes a static site with `nuxt generate` or `--prerender`.
 - The app depends on `nitro`, or a folder above it depends on `nitro` and the app does not declare `nitropack` itself. Nuxt then builds with Nitro 3.

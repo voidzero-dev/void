@@ -15,7 +15,7 @@ In an existing Analog app, [`void init`](../../reference/cli/setup.md#void-init)
 
 For any other config, such as one that sets `nitro` or its `rollupConfig` through a variable, and for an app without a config file, init prints the config of step 3 for you to apply. It does the same when it cannot tell that this config alone sets the app up for Cloudflare:
 
-- The config has another root (`root`, or `workspaceRoot` in `analog()`), or builds no server, or builds it elsewhere or from another entry: `static` in `analog()`, `static`, `rootDir`, `output`, `entry` or `extends` in `nitro`, or `input` or `output` in `nitro.rollupConfig`.
+- The config has another root (`root`, or `workspaceRoot` in `analog()`), or makes Nitro build no server or no public files, or build them elsewhere or from another entry: `static` in `analog()`, `static`, `noPublicDir`, `rootDir`, `output`, `entry` or `extends` in `nitro`, or `input` or `output` in `nitro.rollupConfig`.
 - The config sets `i18n.loader` or `i18n.workers`, and `workers` is not `false`. Analog then keeps the languages of your visitors apart in workers, which it builds for a Node.js server only.
 - Nitro has options in a file of its own, `nitro.config.*` or `.nitrorc`.
 - A script passes `--config` to Vite, directly or through `vp`, or sets a variable that builds the app for another platform: `BUILD_PRESET`, `NITRO_PRESET`, `SERVER_PRESET`, `VERCEL`, `NETLIFY`, `CF_PAGES` or `NG_BUILD_LOGS_JSON`.

@@ -154,6 +154,7 @@ it.each([
   ['a static site', config('nitro: { static: true }')],
   ['a root for Nitro', config("nitro: { rootDir: './backend' }")],
   ['another output folder', config("nitro: { output: { dir: './dist' } }")],
+  ['no public files', config('nitro: { noPublicDir: true }')],
   ['another server entry', config("nitro: { entry: './server.ts' }")],
   ['a Nitro config to extend', config("nitro: { extends: './base' }")],
   [

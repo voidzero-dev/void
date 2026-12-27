@@ -2457,7 +2457,7 @@ function noteManualViteConfigSetup(configPath: string): void {
 
 /**
  * The end of a manual step. The setup alone does not let Void deploy an app whose own options decide
- * where the build output goes, what the server is built from or that there is none. The build may
+ * where the build output goes, what the server is built from or what is left out. The build may
  * succeed all the same.
  */
 function keepDeployedOutput(name: 'astro' | 'nuxt' | 'analog'): string {
