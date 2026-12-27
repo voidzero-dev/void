@@ -30,6 +30,7 @@ export {
   resolveRevalidateTtl,
   serializeHeaders,
   shouldBypassIsr,
+  storedNowResponse,
   SHARED_CACHE_POLICY_HEADER,
   SHARED_CACHE_POLICY_VERSION,
   markPagesJsonCachePolicy,

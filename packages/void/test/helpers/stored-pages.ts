@@ -81,6 +81,46 @@ export default defineMiddleware(async (c, next) => {
   else if (!c.req.header('X-Name')) c.res = c.redirect('/plain');
 });
 `,
+    'middleware/09.words.ts': `import { defineMiddleware } from 'void';
+export const paths = ['/words/**'];
+export default defineMiddleware(async (c, next) => {
+  c.header('Vary', 'Accept-Language');
+  await next();
+});
+`,
+    'middleware/10.locale.ts': `import { defineMiddleware } from 'void';
+export const paths = ['/locale/**', '/greeting/**'];
+export default defineMiddleware(async (c, next) => {
+  c.header('Set-Cookie', 'locale=en; Path=/');
+  await next();
+});
+`,
+    'middleware/11.visit.ts': `import { defineMiddleware } from 'void';
+export const paths = ['/visit/**'];
+export default defineMiddleware(async (c, next) => {
+  await next();
+  c.header('Set-Cookie', 'visit=' + crypto.randomUUID(), { append: true });
+});
+`,
+    ...page(
+      'words/[id]',
+      60,
+      "(c) => ({ id: crypto.randomUUID() + ' in ' + c.req.header('Accept-Language') })",
+    ),
+    ...page(
+      'greeting/[id]',
+      60,
+      "(c) => (c.header('Set-Cookie', 'locale=de; Path=/'), { id: crypto.randomUUID() })",
+    ),
+    'routes/locale/[id].ts': `import { defineHandler } from 'void';
+export const GET = defineHandler((c) => {
+  c.header('Set-Cookie', 'locale=de; Path=/');
+  return c.text('hallo');
+});
+`,
+    ...page('visit/[id]'),
+    ...page('docs/[...slug]', 60, 'signedIn, () => ({ id: crypto.randomUUID() })'),
+    'public/docs/logo.txt': 'file logo',
     ...page('plain'),
     ...page('quiet/[id]', 1),
     ...page('closing/[id]', 1),
@@ -205,6 +245,52 @@ export function checkStoredPages(findServer: () => FileRoutingServer): void {
     expect(other.headers.getSetCookie()).toEqual(['name=bob']);
     expect(other.headers.get('Cache-Control')).toContain('private');
     expect(other.render).toBe(stored.render);
+  });
+
+  it('stores no page that depends on a header middleware names in Vary', async () => {
+    for (const language of ['en', 'de', 'en', 'de']) {
+      const answer = await get('/words/a', undefined, { headers: { 'Accept-Language': language } });
+      expect(answer.body).toContain(`in ${language}`);
+      expect(answer.store).toBeNull();
+      expect(answer.headers.get('Vary')).toContain('Accept-Language');
+    }
+  });
+
+  it.each(['/locale/a', '/greeting/a'])(
+    'lets the handler of %s replace a cookie that middleware set',
+    async (path) => {
+      for (let visit = 0; visit < 3; visit++) {
+        const { headers, status, store } = await get(path);
+        expect([status, store]).toEqual([200, null]);
+        expect(headers.getSetCookie()).toEqual(['locale=de; Path=/']);
+      }
+    },
+  );
+
+  it('stores no page that gets a cookie after it is rendered', async () => {
+    const [first, second] = [await get('/visit/a'), await get('/visit/a')];
+    expect([first.store, second.store]).toEqual([null, null]);
+    expect(second.render).not.toBe(first.render);
+    expect(second.headers.getSetCookie()).toHaveLength(1);
+    expect(second.headers.getSetCookie()).not.toEqual(first.headers.getSetCookie());
+  });
+
+  it("keeps a file behind a page's middleware out of the store", async () => {
+    expect((await get('/docs/logo.txt')).status).toBe(401);
+    const tags = new Set<string | null>();
+    for (let visit = 0; visit < 3; visit++) {
+      const { body, headers, store } = await get('/docs/logo.txt', 'ada');
+      expect([body, store]).toEqual(['file logo', null]);
+      expect(headers.get('X-Own')).toBe('ada');
+      tags.add(headers.get('ETag'));
+      const again = await get('/docs/logo.txt', 'ada', {
+        headers: { 'If-None-Match': headers.get('ETag') ?? '' },
+      });
+      expect([again.status, again.store]).toEqual([304, null]);
+    }
+    expect([...tags]).toEqual([expect.stringMatching(/^(W\/)?"/)]);
+    // The page itself is still stored.
+    expect((await storedAnswer('/docs/other', 'ada')).headers.get('X-Own')).toBe('ada');
   });
 
   it('stores no page that middleware makes private', async () => {

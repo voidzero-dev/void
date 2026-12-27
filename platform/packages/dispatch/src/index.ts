@@ -78,6 +78,7 @@ import {
   isrEdgeCacheKey,
   isrEdgeCacheKeyJson,
   pageToStore,
+  storedNowResponse,
   hasCurrentPagesJsonCachePolicy,
   hasCurrentSharedCachePolicy,
   hasSharedCacheOptOut,
@@ -129,7 +130,6 @@ type QueueRelayHeaders = {
   'x-void-internal'?: string;
 };
 
-const CLIENT_REVALIDATE_CACHE_CONTROL = 'public, max-age=0, must-revalidate';
 const PLATFORM_QUEUE_RETRY_DELAY_SECONDS = 300;
 // Batches of a project whose owner an administrator suspended wait here. Each
 // retry uses one of the queue's max_retries (3 unless the app sets maxRetries),
@@ -1420,15 +1420,12 @@ const dispatcher = {
               void page.body?.cancel();
             }
 
-            const clientHeaders = new Headers(workerResponse.headers);
-            clientHeaders.set('x-isr-cache', 'MISS');
-            clientHeaders.set('Cache-Control', CLIENT_REVALIDATE_CACHE_CONTROL);
-            const clientResponse = new Response(workerResponse.body, {
-              status: workerResponse.status,
-              headers: clientHeaders,
-            });
             return meter(
-              applyHeaderRules(clientResponse, pathname, routing.headerRules),
+              applyHeaderRules(
+                storedNowResponse(workerResponse, page.headers),
+                pathname,
+                routing.headerRules,
+              ),
               workerResponseFailureKind,
             );
           }
