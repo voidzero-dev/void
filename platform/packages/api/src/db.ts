@@ -89,6 +89,8 @@ export {
   activeDeploymentContainsMigration,
   renameAppliedMigrationsForProject,
   renameProjectMigrations,
+  replaceProjectMigrations,
+  getMigrationRenames,
   recordMigrationRenames,
   migrationRenameExists,
   invalidateMigrationRenamesForOldName,

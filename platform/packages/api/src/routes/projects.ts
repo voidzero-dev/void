@@ -1,3 +1,4 @@
+import { isD1Bookmark, isDefinitiveCloudflareRefusal } from '@void/deploy-cloudflare/api';
 import { isDestructiveSql, NON_ERROR_REQUEST_OUTCOMES, tokenizeSql } from '@void/deploy-core';
 import { readTextPrefix, retry, sleep } from '@void/deploy-core/async';
 import type { ProjectZeroTrustRouting } from '@void/edge';
@@ -74,6 +75,12 @@ import type { ApiEnv } from '../env.ts';
 import { projectAccess } from '../middleware/project-access.ts';
 import { validateSubmittedExecutionPlans } from '../migrations/execution-plan.ts';
 import { ensureTrackingTable, queryD1, runRemoteMigrations } from '../migrations/remote-runner.ts';
+import {
+  readD1Bookmark,
+  reconcileRestoredMigrations,
+  restoreD1Database,
+} from '../migrations/time-travel.ts';
+import type { RestoreTarget } from '../migrations/time-travel.ts';
 import { getProjectDeploymentWorkerName } from '../naming.ts';
 import { LOG_ROW_GROUP_BY, runtimeLogsField } from '../observability/log-rows.ts';
 import { hasSqlState } from '../pg-errors.ts';
@@ -86,7 +93,7 @@ import {
   workflowScheduleLimitError,
 } from '../plans.ts';
 import { PROJECT_PERMISSION_MESSAGES } from '../project-access.ts';
-import { userActor } from '../project-audit.ts';
+import { recordProjectAuditEvent, userActor } from '../project-audit.ts';
 import { MAX_SLUG_LENGTH, heldProjectNameMessage, projectNameError } from '../project-names.ts';
 import { encryptProjectSecret, decryptProjectSecret } from '../project-secrets.ts';
 import { ProjectRequiresNormalizationError, requireNormalizedProject } from '../project-state.ts';
@@ -319,6 +326,31 @@ function databaseUrlPersistFailed(context: Context<ApiEnv>) {
 
 function noD1Database(context: Context<ApiEnv>) {
   return apiError(context, 400, 'd1_database_not_found', 'This project has no D1 database.');
+}
+
+/** Cloudflare gave no bookmark to come back to, so the caller changed nothing. */
+function restorePointFailed(context: Context<ApiEnv>, error: unknown, unchanged: string) {
+  return apiError(
+    context,
+    502,
+    'restore_point_failed',
+    `Could not save a D1 restore point first. ${unchanged} Try again once Cloudflare can be reached. Cloudflare: ${apiErrorSentence(error instanceof Error ? error.message : String(error))}`,
+    { ok: false },
+  );
+}
+
+/** The bookmark or time to restore, or undefined for anything else. */
+function parseRestoreTarget(body: unknown): RestoreTarget | undefined {
+  const { bookmark, timestamp } = (body ?? {}) as Record<string, unknown>;
+  if (bookmark !== undefined && timestamp !== undefined) {
+    return undefined;
+  }
+  if (isD1Bookmark(bookmark)) {
+    return { bookmark };
+  }
+  return typeof timestamp === 'string' && !Number.isNaN(Date.parse(timestamp))
+    ? { timestamp: new Date(timestamp).toISOString() }
+    : undefined;
 }
 
 class DatabaseUrlPersistenceError extends Error {
@@ -2142,6 +2174,15 @@ const app = new Hono<ApiEnv>()
           );
         }
 
+        let restorePoint: string | undefined;
+        if (pending.length > 0) {
+          try {
+            restorePoint = await readD1Bookmark(context.env, d1Resource.cf_id);
+          } catch (error) {
+            return restorePointFailed(context, error, 'No migration was applied.');
+          }
+        }
+
         const result = await runRemoteMigrations(
           context.env.CF_ACCOUNT_ID,
           context.env.CF_API_TOKEN,
@@ -2206,6 +2247,7 @@ const app = new Hono<ApiEnv>()
               applied: result.applied,
               skipped: result.skipped,
               failed: result.failed,
+              ...(restorePoint && { restorePoint }),
               ...legacyProtocol,
             },
           );
@@ -2215,6 +2257,7 @@ const app = new Hono<ApiEnv>()
           ok: true,
           applied: result.applied,
           skipped: result.skipped,
+          ...(restorePoint && { restorePoint }),
           ...legacyProtocol,
           ...(body.migrationProtocolVersion === 2 && {
             warnings: [
@@ -2232,6 +2275,102 @@ const app = new Hono<ApiEnv>()
         { ok: false },
       );
     }
+  })
+
+  // Restore a project's D1 database to an earlier point, discarding every later write
+  .post('/:id/database/restore', projectAccess('configure'), async (context) => {
+    const projectId = context.get('projectAccess').project.id;
+    const target = parseRestoreTarget(await context.req.json().catch(() => undefined));
+    if (!target) {
+      return apiError(
+        context,
+        400,
+        'invalid_request',
+        'Send either a D1 `bookmark` or an ISO 8601 `timestamp`.',
+      );
+    }
+
+    const restore = context.get('db').transaction(async (tx) => {
+      // The lock that migrations and deploys take, so none of them runs during the restore.
+      await tx.execute(drizzleSql`SELECT id FROM projects WHERE id = ${projectId} FOR UPDATE`);
+      const access = await requireProjectRouteCapability(context, projectId, 'configure', tx);
+      if (access instanceof Response) {
+        return access;
+      }
+      if (access.project.status === 'deleting') {
+        return projectDeleting(context, 409);
+      }
+      // A deploy that already migrated would go live on the older schema.
+      const running =
+        (await getPendingDeploymentOperation(tx, projectId)) ??
+        (await getActiveDeployment(tx, projectId));
+      if (running) {
+        return apiError(
+          context,
+          409,
+          'deployment_in_progress',
+          'A deployment or rollback is in progress. Restore the database when it completes.',
+          { deployment: running.id },
+        );
+      }
+      const database = (await getProjectResources(tx, projectId)).find((r) => r.type === 'd1');
+      if (!database) {
+        return noD1Database(context);
+      }
+
+      // Known before the restore, so losing Cloudflare's answer doesn't lose the way back.
+      let previousBookmark: string;
+      try {
+        previousBookmark = await readD1Bookmark(context.env, database.cf_id);
+      } catch (error) {
+        return restorePointFailed(context, error, 'The database was not restored.');
+      }
+      let unconfirmed: string | undefined;
+      try {
+        previousBookmark =
+          (await restoreD1Database(context.env, database.cf_id, target)) ?? previousBookmark;
+      } catch (error) {
+        const reason = apiErrorSentence(error instanceof Error ? error.message : String(error));
+        if (isDefinitiveCloudflareRefusal(error)) {
+          return apiError(context, 400, 'restore_refused', `Cloudflare refused: ${reason}`);
+        }
+        unconfirmed = reason;
+      }
+
+      await recordProjectAuditEvent(tx, {
+        projectId,
+        actor: userActor(context.get('user').id, access.role),
+        action: 'database_restored',
+        details: {
+          restoredTo: 'bookmark' in target ? target.bookmark : target.timestamp,
+          previousBookmark,
+        },
+      });
+      // Also when the restore is unconfirmed: the records then match whatever the database has.
+      let applied: ReadonlyArray<string> | undefined;
+      let migrationsError: string | undefined;
+      try {
+        // In a savepoint, so a failure here keeps the audit event.
+        applied = await tx.transaction((records) =>
+          reconcileRestoredMigrations(records, context.env, projectId, database.cf_id),
+        );
+      } catch (error) {
+        migrationsError = apiErrorSentence(error instanceof Error ? error.message : String(error));
+      }
+      if (unconfirmed) {
+        return apiError(
+          context,
+          502,
+          'restore_unconfirmed',
+          `Cloudflare did not confirm the restore, so it may have finished: ${unconfirmed} Check the data. You can run the same restore again.`,
+          { previousBookmark },
+        );
+      }
+      return context.json({ ok: true, previousBookmark, applied, migrationsError });
+    });
+    // A CLI that disconnects must not leave the records behind the database.
+    await scheduleAfterResponse(context, restore);
+    return restore;
   })
 
   // Rename migration records in a project's remote D1 database

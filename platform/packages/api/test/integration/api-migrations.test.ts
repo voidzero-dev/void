@@ -35,6 +35,7 @@ import {
   mockCfApi,
   cfSuccess,
   cfError,
+  MOCK_D1_BOOKMARK,
   readBudgetNamespace,
   withTestTransaction,
 } from './helpers.ts';
@@ -1109,6 +1110,7 @@ describe('POST /projects/:id/migrations/apply', () => {
       ok: true,
       applied: ['001_init.sql'],
       skipped: [],
+      restorePoint: MOCK_D1_BOOKMARK,
     });
     expect(state.trackingRows.has('001_init.sql')).toBe(true);
   });
@@ -1140,6 +1142,7 @@ describe('POST /projects/:id/migrations/apply', () => {
       ok: true,
       applied: ['002_new.sql'],
       skipped: ['001_init.sql'],
+      restorePoint: MOCK_D1_BOOKMARK,
     });
   });
 
@@ -1170,6 +1173,7 @@ describe('POST /projects/:id/migrations/apply', () => {
       ok: true,
       applied: ['002_posts.sql'],
       skipped: ['001_init.sql'],
+      restorePoint: MOCK_D1_BOOKMARK,
     });
     // Legacy table was dropped and row was migrated into _void_migrations
     expect(state.legacyRows).toBeUndefined();
@@ -1309,6 +1313,7 @@ describe('POST /projects/:id/migrations/apply', () => {
       ok: true,
       applied: ['002_posts.sql'],
       skipped: ['001_init.sql'],
+      restorePoint: MOCK_D1_BOOKMARK,
     });
     // The winner's row is still there and the new migration was tracked.
     expect(state.trackingRows.get('001_init.sql')).toBe('2024-01-01T00:00:00Z');
@@ -1479,6 +1484,7 @@ describe('POST /projects/:id/migrations/apply', () => {
       ok: true,
       applied: ['001_audit.sql'],
       skipped: [],
+      restorePoint: MOCK_D1_BOOKMARK,
     });
   });
 
@@ -1521,6 +1527,7 @@ describe('POST /projects/:id/migrations/apply', () => {
       ok: true,
       applied: ['001_triggers.sql'],
       skipped: [],
+      restorePoint: MOCK_D1_BOOKMARK,
     });
 
     const dropped = await apply([
@@ -1591,6 +1598,7 @@ describe('POST /projects/:id/migrations/apply', () => {
       ok: true,
       applied: ['001_drop.sql'],
       skipped: [],
+      restorePoint: MOCK_D1_BOOKMARK,
     });
   });
 
@@ -2309,6 +2317,7 @@ describe('POST /projects/:id/migrations/apply', () => {
       ok: true,
       applied: ['002_add.sql'],
       skipped: ['001_drop.sql'],
+      restorePoint: MOCK_D1_BOOKMARK,
     });
   });
 
@@ -2488,6 +2497,7 @@ describe('POST /projects/:id/migrations/apply', () => {
       ok: true,
       applied: ['001_trigger.sql', '002_temp_trigger.sql'],
       skipped: [],
+      restorePoint: MOCK_D1_BOOKMARK,
     });
   });
 
@@ -2549,6 +2559,7 @@ describe('POST /projects/:id/migrations/apply', () => {
       ok: true,
       applied: ['001_delete.sql'],
       skipped: [],
+      restorePoint: MOCK_D1_BOOKMARK,
     });
   });
 
@@ -2582,6 +2593,7 @@ describe('POST /projects/:id/migrations/apply', () => {
       ok: true,
       applied: ['001_update.sql'],
       skipped: [],
+      restorePoint: MOCK_D1_BOOKMARK,
     });
   });
 
@@ -2615,6 +2627,7 @@ describe('POST /projects/:id/migrations/apply', () => {
       ok: true,
       applied: ['001_insert.sql'],
       skipped: [],
+      restorePoint: MOCK_D1_BOOKMARK,
     });
   });
 
@@ -2649,6 +2662,7 @@ describe('POST /projects/:id/migrations/apply', () => {
       ok: true,
       applied: ['001_audit.sql'],
       skipped: [],
+      restorePoint: MOCK_D1_BOOKMARK,
     });
   });
 
@@ -2682,6 +2696,7 @@ describe('POST /projects/:id/migrations/apply', () => {
       ok: true,
       applied: ['001_benign_trigger.sql'],
       skipped: [],
+      restorePoint: MOCK_D1_BOOKMARK,
     });
   });
 
@@ -2715,6 +2730,7 @@ describe('POST /projects/:id/migrations/apply', () => {
       ok: true,
       applied: ['001_delete.sql'],
       skipped: [],
+      restorePoint: MOCK_D1_BOOKMARK,
     });
     expect(state.queries.find((q) => /DELETE\s+FROM\s+users/i.test(q.sql))).toBeDefined();
     expect(state.trackingRows.has('001_delete.sql')).toBe(true);
@@ -3135,6 +3151,7 @@ describe('POST /projects/:id/migrations/apply', () => {
       ok: true,
       applied: ['001_init.sql'],
       skipped: [],
+      restorePoint: MOCK_D1_BOOKMARK,
     });
   });
 

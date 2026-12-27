@@ -589,6 +589,8 @@ const app = new Hono<ApiEnv>()
       // Dispatch answers `<name>.<project>.<domain>` for a deployment with `routing.subdomains`.
       subdomains: true,
       d1ReadReplication: true,
+      // `POST /projects/:id/database/restore`.
+      databaseRestore: true,
       browserRun: true,
       originalSources: true,
       // `sandbox.instanceType` can be numbers instead of a name.

@@ -69,6 +69,7 @@ import {
   mockCfApi,
   cfSuccess,
   cfError,
+  MOCK_D1_BOOKMARK,
   readAllEvents,
   CF_ACCOUNT_ID,
   JWT_SECRET,
@@ -3868,6 +3869,84 @@ describe('POST /projects/:id/deploy', () => {
         }
       },
     );
+
+    describe('a restore point before migrations', () => {
+      const deployMigration = async (mocks: Parameters<typeof mockCfApi>[0]) => {
+        const user = await createTestUser(env.db);
+        const project = await createTestProject(env.db, user.id, 'restore-point');
+        const calls: Array<string> = [];
+        mockCfApi({
+          createD1: () => cfSuccess({ uuid: 'd1-restore-point', name: 'test-db' }),
+          ...mocks,
+          readD1Bookmark: (url, init) => {
+            calls.push('bookmark');
+            return mocks?.readD1Bookmark?.(url, init) ?? cfSuccess({ bookmark: MOCK_D1_BOOKMARK });
+          },
+        });
+        const originalDispatch = env.DISPATCH;
+        env.DISPATCH = {
+          get: () => ({
+            fetch: async (request: Request) => {
+              const path = new URL(request.url).pathname;
+              if (path === '/__void/ready') {
+                return Response.json({ ready: true });
+              }
+              if (path === '/__void/migrate/capabilities') {
+                return sqliteMigrationCapabilities();
+              }
+              calls.push(path);
+              return Response.json({
+                ok: false,
+                protocolVersion: 2,
+                confirmedApplied: ['001_create_table.sql'],
+                confirmedSkipped: [],
+                error: 'migration 002_bad.sql failed',
+                migrations: [],
+              });
+            },
+          }),
+        } as unknown as DispatchNamespace;
+        try {
+          const response = await app.fetch(
+            await buildDeployRequest(env, project.id, user.jwt, {
+              manifest: { version: 3, bindings: { d1: ['DB'] }, migrations: SQLITE_MIGRATIONS },
+            }),
+            env,
+          );
+          return { calls, events: parseDeployStream(await response.text()) };
+        } finally {
+          env.DISPATCH = originalDispatch;
+        }
+      };
+
+      it('is saved and reported before the Worker migrates, so a failed deploy has it', async () => {
+        const { calls, events } = await deployMigration({});
+        expect(calls).toEqual(['bookmark', '/__void/migrate/app']);
+        expect(events).toContainEqual({
+          event: 'migration_restore_point',
+          bookmark: MOCK_D1_BOOKMARK,
+        });
+        expect(events.at(-1)).toMatchObject({ event: 'error' });
+      });
+
+      it('stops the deploy before it migrates when there is none', async () => {
+        const { calls, events } = await deployMigration({
+          readD1Bookmark: () => cfError('time travel unavailable', 500),
+        });
+        expect(calls).toEqual(['bookmark']);
+        expect(events.at(-1)).toMatchObject({
+          event: 'error',
+          message: expect.stringContaining('no migration was applied') as string,
+        });
+      });
+
+      it('is not saved when the database has every migration', async () => {
+        const { calls } = await deployMigration({
+          queryD1: () => cfSuccess([{ results: [{ planned: 1, applied: 1 }] }]),
+        });
+        expect(calls).toEqual(['/__void/migrate/app']);
+      });
+    });
 
     it('persists confirmed app migrations before a protocol v2 auth failure', async () => {
       const user = await createTestUser(env.db);

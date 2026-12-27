@@ -619,6 +619,23 @@ export async function appendProjectMigrations(
     .onConflictDoNothing();
 }
 
+/** Make the project's record of its database hold exactly `names`, after a restore. */
+export async function replaceProjectMigrations(
+  db: Db,
+  projectId: string,
+  names: ReadonlyArray<string>,
+): Promise<void> {
+  await db
+    .delete(projectMigrations)
+    .where(
+      and(
+        eq(projectMigrations.project_id, projectId),
+        names.length > 0 ? notInArray(projectMigrations.name, [...names]) : undefined,
+      ),
+    );
+  await appendProjectMigrations(db, projectId, names);
+}
+
 /**
  * Atomically append newly-applied migration names to a deployment's
  * applied_migrations JSON text column, de-duping against what's already there.
@@ -791,6 +808,18 @@ export async function recordMigrationRenames(
     .insert(migrationRenames)
     .values(pairs.map((p) => ({ project_id: projectId, from_name: p.from, to_name: p.to })))
     .onConflictDoNothing();
+}
+
+/** Every rename recorded for the project, oldest first. */
+export async function getMigrationRenames(
+  db: Db,
+  projectId: string,
+): Promise<ReadonlyArray<{ from: string; to: string }>> {
+  return db
+    .select({ from: migrationRenames.from_name, to: migrationRenames.to_name })
+    .from(migrationRenames)
+    .where(eq(migrationRenames.project_id, projectId))
+    .orderBy(asc(migrationRenames.created_at));
 }
 
 /**

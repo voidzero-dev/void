@@ -7,6 +7,7 @@ import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { generateId } from '../id.ts';
 import type { InvocationBudget } from '../invocation-budget.ts';
+import { isMigrationListApplied, readD1Bookmark } from '../migrations/time-travel.ts';
 import type { DeployLogger } from '../observability/logger.ts';
 import type { provisionBindings } from '../provisioning/provision.ts';
 import { DispatchLimitError, getDeployTimeWorker } from '../routing-limits.ts';
@@ -240,11 +241,42 @@ export async function migrateDeploymentWorker(input: {
 
     emit({ event: 'migration_start', pending: manifest.migrations.pending });
 
+    const migrations = manifest.migrations;
+    /**
+     * A Worker rollback doesn't undo a migration, but D1 can go back to a bookmark from right
+     * before it. Read it under the project lock, so no other migration comes in between.
+     */
+    const saveRestorePoint = async (): Promise<void> => {
+      // PostgreSQL and MySQL have no bookmark, and an app that uses them can have a D1 database too.
+      if (migrations.dialect === 'postgresql' || migrations.dialect === 'mysql') {
+        return;
+      }
+      const databaseId = workerBindings.find((binding) => binding.type === 'd1')?.id;
+      if (
+        !databaseId ||
+        (await isMigrationListApplied(context.env, databaseId, migrations.migrationListHash))
+      ) {
+        return;
+      }
+      let bookmark: string;
+      try {
+        bookmark = await readD1Bookmark(context.env, databaseId);
+      } catch (error) {
+        throw new Error(
+          `could not save a D1 restore point, so no migration was applied. Deploy again once Cloudflare can be reached. Cloudflare: ${error instanceof Error ? error.message : String(error)}`,
+          { cause: error },
+        );
+      }
+      logger.info('migrate', 'restore_point_saved', { bookmark });
+      emit({ event: 'migration_restore_point', bookmark });
+    };
+
     const runMigrations = async (): Promise<void> => {
       if (canUseStable) {
         const attemptId = generateId('migatt');
         const stableOutcome = await context.get('db').transaction(async (tx) => {
           await lockProjectForDeploy(tx);
+          await saveRestorePoint();
           const appResult = await dispatchStableAppMigration(
             migrationWorker(),
             proxyToken,
@@ -291,6 +323,7 @@ export async function migrateDeploymentWorker(input: {
       } else {
         const result = await context.get('db').transaction(async (tx) => {
           await lockProjectForDeploy(tx);
+          await saveRestorePoint();
           const externalResult = await retryWithBackoff<UserWorkerMigrationResult>(
             async (attempt) => {
               const attemptStart = Date.now();

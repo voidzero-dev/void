@@ -497,6 +497,8 @@ export type DeployEvent =
   | { event: 'provisioning_done' }
   | { event: 'worker_readiness' }
   | { event: 'migration_start'; pending: number }
+  /** The D1 bookmark from right before the migrations. Older CLIs ignore it. */
+  | { event: 'migration_restore_point'; bookmark: string }
   | { event: 'migration'; name: string; durationMs: number; stability?: 'stable' | 'legacy' }
   | { event: 'migration_warning'; message: string }
   | { event: 'worker_upload'; modules: number }
