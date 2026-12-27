@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { normalizePath } from 'vite';
@@ -115,7 +115,9 @@ describe('configRestartPlugin', () => {
   const CONFIG = "import { dir } from './shared.ts';\nexport default { sourceDir: dir };\n";
 
   async function startDev(files: Record<string, string>, hmr?: false, viteRoot = '.') {
-    const root = normalizePath(await mkdtemp(join(tmpdir(), 'void-config-restart-')));
+    const root = normalizePath(
+      await mkdtemp(join(await realpath(tmpdir()), 'void-config-restart-')),
+    );
     onTestFinished(() => rm(root, { recursive: true, force: true }));
     const write = (file: string, content: string) => writeFile(join(root, file), content);
     for (const [file, content] of Object.entries(files)) {
@@ -124,7 +126,11 @@ describe('configRestartPlugin', () => {
     const plugin = configRestartPlugin(root);
     const serve = () => {
       (plugin.config as () => void)();
-      const watcher = Object.assign(new EventEmitter(), { add: vi.fn(), close: vi.fn() });
+      const watcher = Object.assign(new EventEmitter(), {
+        add: vi.fn(),
+        close: vi.fn(),
+        options: {},
+      });
       const restart = vi.fn();
       const server = {
         watcher,
@@ -170,7 +176,9 @@ describe('configRestartPlugin', () => {
   });
 
   it('adds only config files outside the Vite root to the watcher', async () => {
-    const outside = normalizePath(await mkdtemp(join(tmpdir(), 'void-config-shared-')));
+    const outside = normalizePath(
+      await mkdtemp(join(await realpath(tmpdir()), 'void-config-shared-')),
+    );
     onTestFinished(() => rm(outside, { recursive: true, force: true }));
     await writeFile(join(outside, 'dir.ts'), "export const dir = 'app';\n");
     const dev = await startDev({
