@@ -1,4 +1,5 @@
 import type { Files } from '@cloudflare/sandbox';
+import { DEFAULT_SANDBOX_IMAGE_NAME } from '@void/deploy-core';
 import type { SandboxImageName } from '../../app-names.ts';
 import { withoutUnsetOptions } from '../../shared/unset-options.ts';
 import { getRawRuntimeEnv } from '../env/raw.ts';
@@ -309,8 +310,12 @@ export async function getSandbox(
     throw new TypeError('Sandbox normalizeId must be a boolean.');
   }
   validateSandboxOptions(rest);
-  // An older controller refuses an option it doesn't know even when it's `undefined`.
-  const sandboxOptions = withoutUnsetOptions(rest);
+  // An older controller refuses an option it doesn't know even when it's `undefined`. It only has
+  // the default image, so asking for that one by name is no different from leaving it out.
+  const sandboxOptions = withoutUnsetOptions({
+    ...rest,
+    image: rest.image === DEFAULT_SANDBOX_IMAGE_NAME ? undefined : rest.image,
+  });
   if (!isSandboxId(id)) {
     throw new TypeError(INVALID_SANDBOX_ID_MESSAGE);
   }
