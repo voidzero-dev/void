@@ -1,0 +1,174 @@
+import { mkdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import type spawn from 'cross-spawn';
+import { describe, expect, it, onTestFinished } from 'vite-plus/test';
+import { execFileAsync } from '../../../../test/child-process.ts';
+import {
+  createPackageFixtureDir,
+  killChild,
+  spawnTestServer,
+  startServer,
+} from '../../../../test/integration-helpers.ts';
+
+const packageRoot = join(import.meta.dirname, '../..');
+const vp = join(packageRoot, 'node_modules/vite-plus/bin/vp');
+
+/** A page that names the nonce it renders with. */
+const page = `export const GET = (c) =>
+  c.html('<script nonce="' + (c.get('secureHeadersNonce') ?? 'none') + '">1</script>');
+`;
+
+const FILES = {
+  'vite.config.ts':
+    "import { voidPlugin } from 'void';\nexport default { plugins: [voidPlugin()] };\n",
+  'routes/index.ts': "export const GET = () => 'home';\n",
+  'routes/new.ts': page,
+  'routes/people/[name].ts': page,
+  'middleware/02.rewrite.ts': `import { defineMiddleware } from 'void';
+export default defineMiddleware((c, next) => (c.req.path === '/old' ? c.rewrite('/new') : next()));
+`,
+};
+
+const routing = {
+  rewrites: { '/~:name': '/people/:name' },
+  fallbacks: { '/gone/*': '/new' },
+};
+
+/** Hono's middleware from the guide. */
+const secureHeaders = `import { NONCE, secureHeaders } from 'hono/secure-headers';
+export default secureHeaders({ contentSecurityPolicy: { scriptSrc: ["'self'", NONCE] } });
+`;
+
+/** The guide's middleware for an app that writes its own header. */
+const ownHeader = `import { defineMiddleware } from 'void';
+export default defineMiddleware(async (c, next) => {
+  const nonce = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16))));
+  c.set('secureHeadersNonce', nonce);
+  c.header('Content-Security-Policy', "script-src 'self' 'nonce-" + nonce + "'");
+  await next();
+});
+`;
+
+/** An app that has `csp` and turns it off for the pages that write their own. */
+const ownPolicy = `import { defineMiddleware } from 'void';
+export default defineMiddleware(async (c, next) => {
+  if (!c.req.path.startsWith('/people/')) return next();
+  c.set('secureHeadersNonce', 'own-' + c.req.path.slice(8));
+  await next();
+  c.header('Content-Security-Policy', "script-src 'nonce-" + c.get('secureHeadersNonce') + "'");
+  c.set('csp', false);
+});
+`;
+
+async function serve(
+  mode: 'dev' | 'cloudflare' | 'node',
+  middleware: string,
+  config: Record<string, unknown> = {},
+): Promise<string> {
+  const root = await createPackageFixtureDir(packageRoot, 'void-csp-rewrites-');
+  onTestFinished(() => rm(root, { recursive: true, force: true }));
+  for (const [file, source] of Object.entries({
+    ...FILES,
+    'package.json': JSON.stringify({ name: 'csp-rewrites', type: 'module' }),
+    'void.config.ts': `export default ${JSON.stringify({
+      ...(mode === 'node' ? { target: 'node' } : {}),
+      routing,
+      ...config,
+    })};\n`,
+    'middleware/01.csp.ts': middleware,
+  })) {
+    await mkdir(dirname(join(root, file)), { recursive: true });
+    await writeFile(join(root, file), source);
+  }
+  await mkdir(join(root, 'node_modules'));
+  await symlink(packageRoot, join(root, 'node_modules/void'), 'junction');
+  // A Node build imports its server from the app.
+  await symlink(
+    join(packageRoot, '../../playground/node-app/node_modules/@hono'),
+    join(root, 'node_modules/@hono'),
+    'junction',
+  );
+  if (mode !== 'dev') {
+    await execFileAsync(process.execPath, [vp, 'build'], { cwd: root, stdio: 'pipe' });
+  }
+  let child: ReturnType<typeof spawn> | undefined;
+  const { base } = await startServer((port) => {
+    const args =
+      mode === 'node'
+        ? ['dist/ssr/index.js']
+        : [
+            vp,
+            mode === 'dev' ? 'dev' : 'preview',
+            '--host',
+            '127.0.0.1',
+            '--port',
+            String(port),
+            '--strictPort',
+          ];
+    child = spawnTestServer(process.execPath, args, {
+      cwd: root,
+      env: { ...process.env, PORT: String(port), VOID_INSPECTOR_PORT: 'false' },
+    });
+    return child;
+  }, 30_000);
+  onTestFinished(async () => {
+    if (child) {
+      await killChild(child);
+    }
+  });
+  return base;
+}
+
+async function policyOf(base: string, path: string) {
+  const response = await fetch(base + path, { headers: { accept: 'text/html' } });
+  expect(response.status, path).toBe(200);
+  return {
+    policy: response.headers.get('content-security-policy'),
+    nonce: /nonce="([^"]*)"/.exec(await response.text())?.[1],
+  };
+}
+
+describe.each(['dev', 'cloudflare', 'node'] as const)(
+  'the policy of a rewritten page (%s)',
+  (mode) => {
+    it.each([
+      ['secureHeaders', secureHeaders],
+      ['a header the app writes', ownHeader],
+    ])(
+      'allows the scripts of the page: %s',
+      async (_name, middleware) => {
+        const base = await serve(mode, middleware);
+        for (const path of ['/new', '/old', '/gone/away', '/~ada']) {
+          const { policy, nonce } = await policyOf(base, path);
+          expect(nonce, path).not.toBe('none');
+          expect(policy?.match(/'nonce-[^']+'/g), path).toEqual([`'nonce-${nonce}'`]);
+        }
+      },
+      120_000,
+    );
+
+    it("is the destination's alone, also when it has turned csp off", async () => {
+      const base = await serve(mode, ownPolicy, {
+        csp: { directives: { frameAncestors: ["'none'"] } },
+      });
+      for (const path of ['/people/ada', '/~ada']) {
+        expect(await policyOf(base, path), path).toEqual({
+          policy: "script-src 'nonce-own-ada'",
+          nonce: 'own-ada',
+        });
+        const head = await fetch(base + path, { method: 'HEAD' });
+        expect(head.headers.get('content-security-policy'), path).toBe(
+          "script-src 'nonce-own-ada'",
+        );
+      }
+      for (const path of ['/new', '/old', '/gone/away']) {
+        const { policy, nonce } = await policyOf(base, path);
+        expect(policy, path).toContain("frame-ancestors 'none'");
+        expect(policy?.match(/'nonce-[^']+'/g), path).toEqual([
+          `'nonce-${nonce}'`,
+          `'nonce-${nonce}'`,
+        ]);
+      }
+    }, 120_000);
+  },
+);

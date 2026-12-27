@@ -17,21 +17,28 @@ type CspRequestState = {
   nonce: RequestLocal<string>;
   /** Policies this request's CSP steps sent, so a rewrite's outer pass knows the response has one. */
   sent: RequestLocal<Set<string>>;
+  /** Pages whose run ended with `csp: false`, so a rewrite's outer pass adds no policy either. */
+  withoutPolicy: WeakSet<ReadableStream>;
 };
 
 /**
  * On `globalThis` under a `Symbol.for` key, so a second copy of this module (Vite's SSR
  * module runner beside the bundled runtime) reads the same request's nonce.
  */
-const CSP_STATE_SYMBOL: unique symbol = Symbol.for('void.cspRequestState.v1');
+const CSP_STATE_SYMBOL: unique symbol = Symbol.for('void.cspRequestState.v2');
 const shared = globalThis as { [CSP_STATE_SYMBOL]?: CspRequestState };
 shared[CSP_STATE_SYMBOL] ??= {
   nonce: requestLocal(() =>
     btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16)))),
   ),
   sent: requestLocal(() => new Set<string>()),
+  withoutPolicy: new WeakSet(),
 };
-const { nonce: cspNonce, sent: sentPolicies }: CspRequestState = shared[CSP_STATE_SYMBOL];
+const {
+  nonce: cspNonce,
+  sent: sentPolicies,
+  withoutPolicy,
+}: CspRequestState = shared[CSP_STATE_SYMBOL];
 
 export type CspMiddlewareOptions = {
   config: true | CspConfig;
@@ -115,9 +122,15 @@ export function createCspMiddleware({
     if (existing.some((value) => sent.has(value))) {
       return;
     }
+    const { body } = c.res;
+    // A rewritten HEAD request has no body left, and its headers are the destination's.
+    if (!isHtml(c.res) || body === null || withoutPolicy.has(body)) {
+      return;
+    }
     const policy = c.get('csp');
     // A path that sends `csp: false` gets no Void policy, so another source can't conflict.
-    if (!policy || !isHtml(c.res)) {
+    if (!policy) {
+      withoutPolicy.add(body);
       return;
     }
     // Middleware that makes its own nonce, as apps did before `csp`, leaves Void's tags with a
