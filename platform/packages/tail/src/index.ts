@@ -44,6 +44,10 @@ export function parseScriptName(
   platformDispatchWorkerName?: string,
   scriptTags?: ReadonlyArray<string>,
 ): { projectKey: string; deployId: string } | null {
+  // Installation slugs like "sb-team" and "do-team" overlap the prefixes below.
+  if (platformDispatchWorkerName && scriptName === platformDispatchWorkerName) {
+    return { projectKey: '__platform-dispatch', deployId: '' };
+  }
   const controller = scriptName.startsWith(SANDBOX_CONTROLLER_PREFIX);
   if (controller || scriptName.startsWith('void-do-')) {
     const project = scriptTags
@@ -67,9 +71,6 @@ export function parseScriptName(
   }
   if (scriptName.startsWith('user-')) {
     return { projectKey: scriptName, deployId: '' };
-  }
-  if (platformDispatchWorkerName && scriptName === platformDispatchWorkerName) {
-    return { projectKey: '__platform-dispatch', deployId: '' };
   }
   if (scriptName === 'void-dispatch' || scriptName === 'void-dispatch-staging') {
     return { projectKey: `__platform-${scriptName.slice('void-'.length)}`, deployId: '' };
@@ -139,20 +140,21 @@ export function outboundFetch(request: Request, env: Env): Response | Promise<Re
 export default {
   fetch: outboundFetch,
   async tail(events: ReadonlyArray<TraceItem>, env: Env) {
+    const dispatch = env.PLATFORM_DISPATCH_WORKER_NAME;
     for (const event of events) {
       const scriptName = event.scriptName;
       if (!scriptName) {
         continue;
       }
-      if (scriptName.startsWith(SANDBOX_CONTROLLER_PREFIX) && isQuietSandboxEvent(event)) {
+      if (
+        scriptName !== dispatch &&
+        scriptName.startsWith(SANDBOX_CONTROLLER_PREFIX) &&
+        isQuietSandboxEvent(event)
+      ) {
         continue;
       }
 
-      const parsed = parseScriptName(
-        scriptName,
-        env.PLATFORM_DISPATCH_WORKER_NAME,
-        event.scriptTags,
-      );
+      const parsed = parseScriptName(scriptName, dispatch, event.scriptTags);
       if (!parsed) {
         continue;
       }
