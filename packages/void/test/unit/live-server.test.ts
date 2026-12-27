@@ -1082,6 +1082,73 @@ describe('live Durable Object runtime', () => {
     expect(await harness.subscriberCount(topicName)).toBe(0);
   });
 
+  it.each([500, 503, 599])(
+    'refuses only the topic whose check answers %i, as an error the client retries',
+    async (status) => {
+      const harness = createHarness();
+      const stream = defineLiveStream({
+        id: `subscribe-unavailable-${crypto.randomUUID()}`,
+        allowAnonymousControl: true,
+        onSubscribe: ({ topic }) =>
+          topic === 'post:12' ? new Response('secret detail', { status }) : undefined,
+      });
+      const url = 'https://void.live/live';
+      const connectionId = 'connection-subscribe-unavailable';
+      const opened = await stream.connect(
+        liveContext(harness.env, `${url}?connectionId=${connectionId}`),
+      );
+      const response = await stream.control(
+        liveContext(harness.env, url, {
+          connectionId,
+          operations: [
+            { kind: 'subscribe', id: 'card', topic: 'post:12' },
+            { kind: 'subscribe', id: 'other', topic: 'post:13' },
+          ],
+        }),
+      );
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        accepted: true,
+        results: [
+          {
+            ok: false,
+            id: 'card',
+            error: { code: 'INTERNAL_ERROR', message: 'live: internal error.' },
+          },
+          { ok: true, id: 'other' },
+        ],
+      });
+      await opened.body!.cancel();
+    },
+  );
+
+  it.each([
+    [401, 'FORBIDDEN'],
+    [403, 'FORBIDDEN'],
+    [404, 'BAD_REQUEST'],
+    [429, 'BAD_REQUEST'],
+    [499, 'BAD_REQUEST'],
+  ])('refuses a topic for good when its check answers %i', async (status, code) => {
+    const harness = createHarness();
+    const stream = defineLiveStream({
+      id: `subscribe-refused-${crypto.randomUUID()}`,
+      allowAnonymousControl: true,
+      onSubscribe: () => new Response('Ask an editor', { status }),
+    });
+    const response = await stream.control(
+      liveContext(harness.env, 'https://void.live/live', {
+        connectionId: 'connection-subscribe-refused',
+        operations: [{ kind: 'subscribe', id: 'card', topic: 'post:12' }],
+      }),
+    );
+
+    expect(await response.json()).toMatchObject({
+      accepted: true,
+      results: [{ ok: false, error: { code, message: 'Ask an editor' } }],
+    });
+  });
+
   it('hides internal error text when a subscribe hook throws', async () => {
     const harness = createHarness();
     const error = new Error('secret detail');
@@ -1102,10 +1169,12 @@ describe('live Durable Object runtime', () => {
       );
       const text = await response.text();
 
-      expect(response.status).toBe(500);
-      expect(JSON.parse(text)).toEqual({
-        accepted: false,
-        error: { code: 'INTERNAL_ERROR', message: 'live: internal error.' },
+      expect(response.status).toBe(200);
+      expect(JSON.parse(text)).toMatchObject({
+        accepted: true,
+        results: [
+          { ok: false, error: { code: 'INTERNAL_ERROR', message: 'live: internal error.' } },
+        ],
       });
       expect(text).not.toContain('secret detail');
       expect(consoleError).toHaveBeenCalledWith(error);
@@ -1189,18 +1258,14 @@ describe('live Durable Object runtime', () => {
     try {
       __setLiveDev(true);
       const devResponse = await control();
-      expect(devResponse.status).toBe(500);
-      await expect(devResponse.json()).resolves.toEqual({
-        accepted: false,
-        error: { code: 'INTERNAL_ERROR', message: 'hook detail' },
+      await expect(devResponse.json()).resolves.toMatchObject({
+        results: [{ error: { code: 'INTERNAL_ERROR', message: 'hook detail' } }],
       });
 
       __setLiveDev(false);
       const prodResponse = await control();
-      expect(prodResponse.status).toBe(500);
-      await expect(prodResponse.json()).resolves.toEqual({
-        accepted: false,
-        error: { code: 'INTERNAL_ERROR', message: 'live: internal error.' },
+      await expect(prodResponse.json()).resolves.toMatchObject({
+        results: [{ error: { code: 'INTERNAL_ERROR', message: 'live: internal error.' } }],
       });
     } finally {
       __setLiveDev(false);
@@ -2335,6 +2400,47 @@ describe('forwardLiveStream', () => {
       ],
     });
   });
+  it('keeps a check that fails to its own topic and forwards the others', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    onTestFinished(() => consoleError.mockRestore());
+    const response = await forwardLiveStream(
+      jsonRequest('/live', {
+        connectionId: 'test-client-connection',
+        operations: ['down', 'throws', 'public'].map((topic) => ({
+          kind: 'subscribe',
+          id: topic,
+          topic,
+        })),
+      }),
+      {
+        authorize(topic) {
+          if (topic === 'throws') {
+            throw new Error('secret detail');
+          }
+          return topic === 'down' ? new Response('secret detail', { status: 502 }) : undefined;
+        },
+        fetch: async (upstream) => {
+          const { connectionId, operations } = await upstream.json<{
+            connectionId: string;
+            operations: Array<{ id: string }>;
+          }>();
+          const results = operations.map(({ id }) => ({ ok: true, kind: 'subscribe', id }));
+          return Response.json({ accepted: true, connectionId, results });
+        },
+      },
+    );
+    const error = { code: 'INTERNAL_ERROR', message: 'live: internal error.' };
+    expect(await response.json()).toEqual({
+      accepted: true,
+      connectionId: 'test-client-connection',
+      results: [
+        { ok: false, kind: 'subscribe', id: 'down', error },
+        { ok: false, kind: 'subscribe', id: 'throws', error },
+        { ok: true, kind: 'subscribe', id: 'public' },
+      ],
+    });
+  });
+
   it('keeps only the connection ID when opening and stops malformed or oversized requests locally', async () => {
     const fetch = vi.fn(async (req: Request) => new Response(req.url));
     const options = { authorize: vi.fn(), fetch, maxOperationsPerControlRequest: 1 };

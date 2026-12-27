@@ -60,6 +60,37 @@ export const slow = defineLiveStream({
 });
 `,
     );
+    // Its checks need a service that a PUT to the route turns on or off: one topic answers 503
+    // without it, and one throws.
+    await write(
+      'src/checked.ts',
+      `import { defineLiveStream } from 'void/live';
+export const service = { up: false };
+export const checked = defineLiveStream({
+  id: 'checked',
+  allowAnonymousControl: true,
+  onSubscribe({ topic }) {
+    if (service.up || topic === 'open') return;
+    if (topic === 'throws') throw new Error('service detail');
+    return new Response('service detail', { status: 503 });
+  },
+});
+`,
+    );
+    await write(
+      'routes/api/checked.ts',
+      `import { defineHandler } from 'void';
+import { checked, service } from '../../src/checked.ts';
+export const GET = defineHandler((c) => checked.connect(c));
+export const POST = defineHandler((c) => checked.control(c));
+export const PUT = defineHandler(async (c) => {
+  const up = c.req.query('up');
+  if (up) service.up = up === 'true';
+  else await checked.publish('unavailable', { n: Number(c.req.query('n')) });
+  return c.text('done');
+});
+`,
+    );
     await write(
       'routes/api/slow.ts',
       `import { defineHandler } from 'void';
@@ -357,6 +388,94 @@ export const DELETE = defineHandler(async (c) => {
 
   // The server answers the first subscribe, but the answer is held and its signal ignored, like a
   // stalled proxy. Once the stream drops, that answer must not hold back restoring on the next one.
+  it('retries topics whose check failed until it passes, without disturbing another topic', async () => {
+    const url = new URL(`${base}/api/checked`);
+    await fetch(`${url}?up=false`, { method: 'PUT' });
+    let streams = 0;
+    const client = connectLiveStream(url, {
+      eventSource: class extends FetchEventSource {
+        constructor(source: string) {
+          super(source);
+          streams += 1;
+        }
+      },
+      retryDelay: 50,
+      releaseHiddenAfter: false,
+      fetch,
+    });
+    onTestFinished(() => client.close());
+    const statuses: Record<string, Array<LiveSubscriptionStatus>> = {};
+    const subscribe = (topic: string) => {
+      const seen: Array<LiveSubscriptionStatus> = (statuses[topic] = []);
+      return client.subscribe({ id: topic, topic, onStatus: (status) => seen.push(status) });
+    };
+    const failing = Promise.all([subscribe('unavailable'), subscribe('throws')]);
+    await within(subscribe('open'), 'the topic whose check passes');
+    for (const topic of ['unavailable', 'throws']) {
+      expect(statuses[topic].at(-1)).toMatchObject({
+        state: 'retrying',
+        error: { code: 'INTERNAL_ERROR', message: 'live: internal error.' },
+      });
+    }
+
+    await fetch(`${url}?up=true`, { method: 'PUT' });
+    await within(failing, 'the topics whose check failed');
+    expect(statuses.unavailable.at(-1)).toEqual({ state: 'live', missed: false });
+    expect(statuses.open.map(({ state }) => state)).toEqual(['connecting', 'live']);
+    expect(streams).toBe(1);
+  }, 30_000);
+
+  it('brings a live topic back, and says it missed events, when its check fails on a reconnect', async () => {
+    const url = new URL(`${base}/api/checked`);
+    const put = (query: string) => fetch(`${url}?${query}`, { method: 'PUT' });
+    await put('up=true');
+    const sources: Array<FetchEventSource> = [];
+    const client = connectLiveStream(url, {
+      eventSource: class extends FetchEventSource {
+        constructor(source: string) {
+          super(source);
+          sources.push(this);
+        }
+      },
+      retryDelay: 50,
+      releaseHiddenAfter: false,
+      fetch,
+    });
+    onTestFinished(() => client.close());
+    const statuses: Array<LiveSubscriptionStatus> = [];
+    const received: Array<unknown> = [];
+    await within(
+      client.subscribe({
+        id: 'card',
+        topic: 'unavailable',
+        onEvent: (event) => received.push(event.data),
+        onStatus: (status) => statuses.push(status),
+      }),
+      'the first subscribe',
+    );
+    await put('n=1');
+    await vi.waitFor(() => expect(received).toEqual([{ n: 1 }]));
+
+    await put('up=false');
+    sources[0].dispatchEvent(new Event('error'));
+    await vi.waitFor(
+      () =>
+        expect(statuses.at(-1)).toMatchObject({
+          state: 'retrying',
+          error: { code: 'INTERNAL_ERROR' },
+        }),
+      5000,
+    );
+    await put('n=2');
+    await put('up=true');
+    // The page reads again, as after any reconnect that missed something.
+    await vi.waitFor(() => expect(statuses.at(-1)).toEqual({ state: 'live', missed: true }), 5000);
+    await put('n=3');
+    await vi.waitFor(() => expect(received).toEqual([{ n: 1 }, { n: 3 }]));
+    expect(statuses.some(({ state }) => state === 'refused')).toBe(false);
+    expect(sources).toHaveLength(2);
+  }, 30_000);
+
   it('restores on a new stream without waiting for an answer the dropped stream still owes', async () => {
     const url = new URL(`${base}/api/swap`);
     const sources: Array<FetchEventSource> = [];

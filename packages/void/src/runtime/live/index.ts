@@ -166,7 +166,11 @@ export type LiveStreamOptions = {
     | ((ctx: LiveHookContext) => MaybePromise<string | null | undefined>)
     | undefined;
   onConnect?: ((ctx: LiveConnectHookContext) => MaybePromise<Response | void>) | undefined;
-  /** Decides who can read each topic. Without it, any connection that passes the owner check can subscribe to any topic. Return a Response to reject. */
+  /**
+   * Decides who can read each topic. Without it, any connection that passes the owner check can
+   * subscribe to any topic. Return a `Response` to refuse one: with a 5xx, or if this throws,
+   * the client tries that topic again later, and any other status refuses it for good.
+   */
   onSubscribe?: ((ctx: LiveSubscribeHookContext) => MaybePromise<Response | void>) | undefined;
   limits?: { [Limit in keyof LiveLimits]?: LiveLimits[Limit] | undefined } | undefined;
   /**
@@ -225,6 +229,7 @@ const APP_CALL_LIMITS: Omit<LiveAppCallTerms, 'caller'> = {
 // Only the worker entry compiled by the Vite dev server turns this on. Builds
 // never call the setter, so production clients get a fixed internal error.
 let liveDev = false;
+const INTERNAL_ERROR_MESSAGE = 'live: internal error.';
 // The dev server, a Vite plugin in Node and test runners evaluate an edited module
 // again while this module keeps its state, so a repeated stream id replaces the
 // earlier stream there. Each stream keeps its hooks in its own closure, and the
@@ -598,14 +603,9 @@ async function dispatchControl(
       authorized.push({ operation, index });
       continue;
     }
-    const decision = await authorize(operation);
-    if (decision instanceof Response) {
-      results[index] = {
-        ok: false,
-        kind: 'subscribe',
-        id: operation.id,
-        error: await responseToControlError(decision),
-      };
+    const error = await checkSubscribe(() => authorize(operation));
+    if (error) {
+      results[index] = { ok: false, kind: 'subscribe', id: operation.id, error };
       continue;
     }
     authorized.push({ operation, index });
@@ -972,24 +972,44 @@ function errorToResponse(error: unknown): Response {
       { status: error.status },
     );
   }
-  // Hooks, bindings and the Durable Object can fail with internal details; log them
-  // on the server and send clients a fixed message. Dev keeps the real message.
-  console.error(error);
-  const message = liveDev
-    ? error instanceof Error
-      ? error.message
-      : String(error)
-    : 'live: internal error.';
   return Response.json(
-    {
-      accepted: false,
-      error: { code: 'INTERNAL_ERROR', message },
-    } satisfies LiveControlResponse,
+    { accepted: false, error: internalError(error) } satisfies LiveControlResponse,
     { status: 500 },
   );
 }
 
+/**
+ * Hooks, bindings and the Durable Object can fail with internal details, so this logs them on
+ * the server and sends clients a fixed message. Dev keeps the real message.
+ */
+function internalError(error: unknown): LiveControlError {
+  console.error(error);
+  const message = error instanceof Error ? error.message : String(error);
+  return { code: 'INTERNAL_ERROR', message: liveDev ? message : INTERNAL_ERROR_MESSAGE };
+}
+
+/**
+ * Runs the app's check for one topic, and returns why the topic is refused, if it is. A check
+ * that fails refuses its own topic only: the client retries it, and the request's other topics
+ * go on.
+ */
+async function checkSubscribe(
+  authorize: () => MaybePromise<Response | void>,
+): Promise<LiveControlError | undefined> {
+  try {
+    const decision = await authorize();
+    return decision instanceof Response ? await responseToControlError(decision) : undefined;
+  } catch (error) {
+    return internalError(error);
+  }
+}
+
 async function responseToControlError(response: Response): Promise<LiveControlError> {
+  if (response.status >= 500) {
+    // The check couldn't decide. Its body can hold a failed service's internal details.
+    await response.body?.cancel().catch(() => {});
+    return { code: 'INTERNAL_ERROR', message: INTERNAL_ERROR_MESSAGE };
+  }
   const body = await response.text().catch(() => '');
   const message = body || response.statusText;
   if (response.status === 403 || response.status === 401) {
