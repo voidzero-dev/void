@@ -208,7 +208,9 @@ export const GET = defineHandler(async (c) => {
 
 afterAll(async () => {
   await Promise.all(servers.map((server) => killChild(server.child)));
-  await Promise.all(roots.map((root) => rm(root, { recursive: true, force: true })));
+  await Promise.all(
+    roots.map((root) => rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })),
+  );
 });
 
 type CallResult =

@@ -191,7 +191,7 @@ export function definePagesFirstLoadChunksTest(app: PagesFirstLoadApp): void {
         if (server) {
           await killChild(server.child);
         }
-        await rm(root, { recursive: true, force: true });
+        await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
       }
     },
     240_000,
