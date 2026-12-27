@@ -8,10 +8,8 @@ import type { ApplicationAnalysis } from './application-analysis.ts';
 import type { resolveLiveBindingConfig } from './cli/wrangler.ts';
 import {
   ensureWranglerCompat,
-  ensureWranglerCompatibilityDate,
-  ensureWranglerCompatibilityFlags,
-  ensureWranglerNodejsAlsFlag,
   readWranglerCompat,
+  syncFrameworkCompatibility,
   syncWranglerBindings,
 } from './cli/wrangler.ts';
 import type { readConfig } from './config.ts';
@@ -198,15 +196,14 @@ export function createFrameworkPlugins(input: {
   } = input;
   const frameworkPersistRoot = localD1.persistRoot;
   const syncFrameworkCompat = (compat: ReturnType<typeof readWranglerCompat>) => {
-    const syncedDate = ensureWranglerCompatibilityDate(root, compat.compatibilityDate);
-    if (syncedDate) {
-      voidLog('Synced compatibility_date to Cloudflare config');
-    }
-    if (compat.compatibilityFlags && compat.compatibilityFlags.length > 0) {
-      const syncedFlags = ensureWranglerCompatibilityFlags(root, compat.compatibilityFlags);
-      if (syncedFlags) {
-        voidLog('Synced compatibility_flags to Cloudflare config');
-      }
+    const synced = syncFrameworkCompatibility(root, {
+      compatibilityDate: compat.compatibilityDate,
+      workerFlags: config.worker?.compatibility_flags,
+      cloudflareFlags: config.cloudflare?.compatibility_flags,
+      requiredFlags: ['nodejs_als'],
+    });
+    if (synced) {
+      voidLog('Synced compatibility settings to Cloudflare config');
     }
   };
 
@@ -215,20 +212,13 @@ export function createFrameworkPlugins(input: {
   const ensureFrameworkCompat = () =>
     ensureWranglerCompat(root, config, undefined, { rootWrangler: true });
 
-  // Ensure required compat flags are written before framework adapters
+  // Ensure required compat settings are written before framework adapters
   // initialize Cloudflare dev runtime / Miniflare.
   const wranglerCompatPlugin: Plugin = {
     name: 'void:wrangler-compat',
     enforce: 'pre',
-    config(_, env) {
+    config() {
       syncFrameworkCompat(ensureFrameworkCompat());
-      if (env.command !== 'serve') {
-        return;
-      }
-      const synced = ensureWranglerNodejsAlsFlag(root);
-      if (synced) {
-        voidLog('Synced nodejs_als to Cloudflare config');
-      }
     },
     buildStart() {
       syncFrameworkCompat(ensureFrameworkCompat());

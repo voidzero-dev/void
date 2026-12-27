@@ -884,14 +884,7 @@ export function readWranglerDurableObjectTombstones(
 
 /** Write the resolved compatibility date for frameworks that read the Wrangler config. */
 export function ensureWranglerCompatibilityDate(root: string, compatibilityDate: string): boolean {
-  const { configPath, parsed } = readOrCreateProjectWranglerConfig(root);
-  if (parsed.compatibility_date === compatibilityDate) {
-    return false;
-  }
-
-  parsed.compatibility_date = compatibilityDate;
-  writeProjectWranglerFile(configPath, JSON.stringify(parsed, null, 2) + '\n');
-  return true;
+  return writeProvisionedWranglerConfig(root, { setCompatibilityDate: compatibilityDate }).modified;
 }
 
 /** Add compatibility flags without removing existing ones. Returns true if the file was written. */
@@ -902,30 +895,57 @@ export function ensureWranglerCompatibilityFlags(
   if (compatibilityFlags.length === 0) {
     return false;
   }
-  const { configPath, parsed } = readOrCreateProjectWranglerConfig(root);
-  const existing = Array.isArray(parsed.compatibility_flags)
-    ? (parsed.compatibility_flags as Array<unknown>)
-    : [];
-  const next = [...existing];
-  let modified = false;
-  for (const flag of compatibilityFlags) {
-    if (!next.includes(flag)) {
-      next.push(flag);
-      modified = true;
-    }
-  }
-  if (!modified) {
-    return false;
-  }
-
-  parsed.compatibility_flags = next;
-  writeProjectWranglerFile(configPath, JSON.stringify(parsed, null, 2) + '\n');
-  return true;
+  return writeProvisionedWranglerConfig(root, { compatibilityFlags: [...compatibilityFlags] })
+    .modified;
 }
 
 /** Add the `nodejs_als` compatibility flag. Returns true if the file was written. */
 export function ensureWranglerNodejsAlsFlag(root: string): boolean {
   return ensureWranglerCompatibilityFlags(root, [NODEJS_ALS_FLAG]);
+}
+
+function stringFlags(value: unknown, field: string): Array<string> {
+  if (value === undefined) {
+    return [];
+  }
+  if (!Array.isArray(value) || !value.every((flag): flag is string => typeof flag === 'string')) {
+    throw new Error(`config: "${field}" must be an array of strings.`);
+  }
+  return value;
+}
+
+/**
+ * Sync compatibility settings into the Wrangler config that framework adapters read.
+ *
+ * Typed projects reconcile the generated flags against the authored `cloudflare` and
+ * `worker` flags, so removing `worker.compatibility_flags` removes the flags it added.
+ * Legacy projects keep the root Wrangler config's authored flags and only add.
+ */
+export function syncFrameworkCompatibility(
+  root: string,
+  options: {
+    compatibilityDate: string;
+    workerFlags?: ReadonlyArray<string>;
+    cloudflareFlags?: ReadonlyArray<string>;
+    requiredFlags?: ReadonlyArray<string>;
+  },
+): boolean {
+  const workerFlags = stringFlags(options.workerFlags, 'worker.compatibility_flags');
+  const requiredFlags = stringFlags(options.requiredFlags, 'required compatibility flags');
+
+  if (existsSync(join(root, TYPED_CONFIG_FILE))) {
+    const cloudflareFlags = stringFlags(options.cloudflareFlags, 'cloudflare.compatibility_flags');
+    const flags = [...new Set([...cloudflareFlags, ...workerFlags, ...requiredFlags])];
+    return writeProvisionedWranglerConfig(root, {
+      setCompatibilityDate: options.compatibilityDate,
+      setCompatibilityFlags: flags,
+    }).modified;
+  }
+
+  return writeProvisionedWranglerConfig(root, {
+    setCompatibilityDate: options.compatibilityDate,
+    compatibilityFlags: [...workerFlags, ...requiredFlags],
+  }).modified;
 }
 
 /** A Wrangler `queues.producers[]` entry. */
@@ -957,8 +977,12 @@ export type ProvisionedWranglerPatch = {
   name?: string;
   /** Compatibility date → top-level `compatibility_date` (only written when absent). */
   compatibilityDate?: string;
+  /** Compatibility date to set even when the config already has one. */
+  setCompatibilityDate?: string;
   /** Compatibility flags to add without removing existing flags. */
   compatibilityFlags?: Array<string>;
+  /** Compatibility flags to set exactly, removing any others. */
+  setCompatibilityFlags?: Array<string>;
   /** Fills `migrations_dir` on the existing `d1_databases[]` entry with this binding. */
   d1MigrationsDir?: { binding: string; dir: string };
   /**
@@ -1161,10 +1185,34 @@ export function writeProvisionedWranglerConfig(
   if (patch.name !== undefined && parsed.name === undefined) {
     set(['name'], patch.name);
   }
-  if (patch.compatibilityDate !== undefined && parsed.compatibility_date === undefined) {
+  if (patch.setCompatibilityDate !== undefined) {
+    if (parsed.compatibility_date !== patch.setCompatibilityDate) {
+      set(['compatibility_date'], patch.setCompatibilityDate);
+    }
+  } else if (patch.compatibilityDate !== undefined && parsed.compatibility_date === undefined) {
     set(['compatibility_date'], patch.compatibilityDate);
   }
-  if (patch.compatibilityFlags !== undefined) {
+  if (patch.setCompatibilityFlags !== undefined) {
+    const existingFlags = parsed.compatibility_flags;
+    if (
+      existingFlags !== undefined &&
+      (!Array.isArray(existingFlags) ||
+        !existingFlags.every((flag): flag is string => typeof flag === 'string'))
+    ) {
+      throw new Error(
+        `deploy: cannot update "${configPath}" — "compatibility_flags" must be an array of strings.`,
+      );
+    }
+    const currentFlags = existingFlags ?? [];
+    if (
+      !isDeepStrictEqual(currentFlags, patch.setCompatibilityFlags) &&
+      (patch.setCompatibilityFlags.length > 0 || existingFlags !== undefined)
+    ) {
+      text = applyMemberEdit(text, ['compatibility_flags'], patch.setCompatibilityFlags, {
+        formattingOptions,
+      });
+    }
+  } else if (patch.compatibilityFlags !== undefined) {
     const existingFlags = parsed.compatibility_flags;
     if (
       existingFlags !== undefined &&
