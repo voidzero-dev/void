@@ -150,6 +150,25 @@ it('applies a Workflow save that finishes just after the watcher reported it', a
   await app.renamed();
 }, 60_000);
 
+it('restarts for a renamed Workflow while requests arrive', async () => {
+  // buildStart runs once the restarted Worker answers the old server's requests.
+  const app = await renameWorkflow(`{
+  name: 'request-during-restart',
+  buildStart: {
+    order: 'pre',
+    sequential: true,
+    async handler() {
+      if (readFileSync(file, 'utf8') === renamed) {
+        const { port } = this.environment.config.server;
+        await fetch('http://127.0.0.1:' + port + route).then((response) => response.text());
+      }
+    },
+  },
+}`);
+  await app.save(true);
+  await app.renamed();
+}, 60_000);
+
 it('discovers new routes when sourceDir is inside workflows/', async () => {
   const app = await project();
   await rm(join(app.root, 'routes'), { recursive: true });
