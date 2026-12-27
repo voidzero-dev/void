@@ -4,7 +4,7 @@
  * and the callee checks the calling project against its own `callers`.
  */
 import { once } from 'node:events';
-import { mkdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { dirname, join } from 'node:path';
@@ -81,8 +81,27 @@ export const GET = report;
 export const POST = report;
 `;
 
+/** Reports what callApp() got: the callee's status and body, or the AppCallError code. */
+const callRoute = `import { defineHandler } from 'void';
+import { callApp } from 'void/apps';
+export const GET = defineHandler(async (c) => {
+  try {
+    const response = await callApp(c.req.query('app') ?? 'inbox', c.req.query('path') ?? '/');
+    return c.json({
+      status: response.status,
+      cookies: response.headers.getSetCookie(),
+      location: response.headers.get('location') ?? undefined,
+      body: response.status === 302 ? null : await response.json(),
+    });
+  } catch (error) {
+    return c.json({ error: error.code ?? String(error) });
+  }
+});
+`;
+
 let inbox: StartedServer;
 let dashboard: StartedServer;
+let dashboardRoot: string;
 
 beforeAll(async () => {
   const inboxRoot = await fixture('inbox', {
@@ -163,7 +182,7 @@ export const GET = defineHandler((c) =>
 );
 `,
   });
-  const dashboardRoot = await fixture('dashboard', {
+  dashboardRoot = await fixture('dashboard', {
     'void.config.ts': `export default {
       cloudflare: { compatibility_date: '2026-03-24' },
       apps: {
@@ -178,23 +197,55 @@ export const GET = defineHandler(() =>
   callApp('inbox', '/computers/mac', { headers: { upgrade: 'websocket' } }),
 );
 `,
-    // Reports what callApp() got: the callee's status and body, or the AppCallError code.
-    'routes/call.ts': `import { defineHandler } from 'void';
-import { callApp } from 'void/apps';
+    // Who the inbox says a call was for, and what the cron and the queue below were told.
+    'src/ask.ts': `import { callApp } from 'void/apps';
+export async function whoIsAsking() {
+  const { person } = await (await callApp('inbox', '/api/notifications')).json();
+  return person?.email ?? null;
+}
+export const asked = {};
+`,
+    // Calls 'after' milliseconds into the request, by the clock the runtime reads.
+    'routes/late.ts': `import { defineHandler } from 'void';
+import { whoIsAsking } from '../src/ask';
+const real = Date.now;
+let now = null;
+Date.now = () => now ?? real();
+export const POST = defineHandler((c) => {
+  now = real();
+  return c.body(null, 204);
+});
 export const GET = defineHandler(async (c) => {
+  now += Number(c.req.query('after'));
   try {
-    const response = await callApp(c.req.query('app') ?? 'inbox', c.req.query('path') ?? '/');
-    return c.json({
-      status: response.status,
-      cookies: response.headers.getSetCookie(),
-      location: response.headers.get('location') ?? undefined,
-      body: response.status === 302 ? null : await response.json(),
-    });
-  } catch (error) {
-    return c.json({ error: error.code ?? String(error) });
+    return c.json({ person: await whoIsAsking() });
+  } finally {
+    now = null;
   }
 });
 `,
+    'routes/asked.ts': `import { defineHandler } from 'void';
+import { asked } from '../src/ask';
+export const GET = defineHandler((c) => c.json(asked));
+`,
+    'crons/nightly.ts': `import { asked, whoIsAsking } from '../src/ask';
+export const cron = '0 0 * * *';
+export default async () => { asked.cron = await whoIsAsking(); };
+`,
+    'queues/digest.ts': `import { asked, whoIsAsking } from '../src/ask';
+export default async () => { asked.queue = await whoIsAsking(); };
+`,
+    'routes/desk.ws.ts': `import { defineRoom } from 'void/ws';
+import { whoIsAsking } from '../src/ask';
+const anything = { '~standard': { version: 1, vendor: 'test', validate: (value) => ({ value }) } };
+export default defineRoom({
+  messages: { client: anything, server: anything },
+  async onMessage(ctx) {
+    await ctx.connection.send({ person: await whoIsAsking() });
+  },
+});
+`,
+    'routes/call.ts': callRoute,
   });
   inbox = await dev(inboxRoot, { VOID_DEV_ACCESS_EMAIL: CALLEE_DEV_EMAIL });
   dashboard = await dev(dashboardRoot, {
@@ -215,14 +266,14 @@ type CallResult =
   | { status: number; cookies: Array<string>; location?: string; body: Report | null }
   | { error: string };
 
-async function call(path: string, app = 'inbox'): Promise<CallResult> {
+async function call(path: string, app = 'inbox', from = dashboard): Promise<CallResult> {
   const response = await fetch(
-    `${dashboard.base}/call?${new URLSearchParams({ app, path }).toString()}`,
+    `${from.base}/call?${new URLSearchParams({ app, path }).toString()}`,
   );
   const text = await response.text();
   expect(
     response.status,
-    `${text}\n${dashboard.output().slice(-3000)}\n${inbox.output().slice(-3000)}`,
+    `${text}\n${from.output().slice(-3000)}\n${inbox.output().slice(-3000)}`,
   ).toBe(200);
   return JSON.parse(text) as CallResult;
 }
@@ -260,6 +311,63 @@ describe('app calls between two void dev servers', () => {
       direct.addEventListener('error', resolve);
       direct.addEventListener('open', () => reject(new Error('A person opened the entry point.')));
     });
+  });
+
+  it.each([
+    [59_999, CALLER_DEV_EMAIL],
+    [60_000, null],
+  ])('%i ms after the request began, calls for %s', async (after, person) => {
+    await fetch(`${dashboard.base}/late`, { method: 'POST' });
+    const response = await fetch(`${dashboard.base}/late?after=${after}`);
+    expect(await response.json(), dashboard.output().slice(-3000)).toEqual({ person });
+  });
+
+  it("carries the dev person to an app whose project isn't set yet", async () => {
+    const root = await fixture('unset-project', {
+      'void.config.ts': `export default {
+        cloudflare: { compatibility_date: '2026-03-24' },
+        apps: { inbox: { project: process.env.UNSET_INBOX_PROJECT } },
+      };`,
+      'routes/call.ts': callRoute,
+    });
+    const app = await dev(root, {
+      VOID_APP_INBOX_URL: inbox.base,
+      VOID_PROJECT: 'dashboard-dev',
+      VOID_DEV_ACCESS_EMAIL: CALLER_DEV_EMAIL,
+    });
+    expect(await call('/api/notifications', 'inbox', app)).toMatchObject({
+      body: { person: { email: CALLER_DEV_EMAIL } },
+    });
+  }, 60_000);
+
+  it('calls as the app alone from a cron and a queue', async () => {
+    const token = await readFile(join(dashboardRoot, '.void/dev-trigger-token'), 'utf8');
+    const trigger = async (path: string, body: unknown) => {
+      const response = await fetch(`${dashboard.base}/__void/${path}`, {
+        method: 'POST',
+        headers: { 'x-void-dev-trigger': token.trim() },
+        body: JSON.stringify(body),
+      });
+      expect(response.status, dashboard.output().slice(-3000)).toBe(200);
+    };
+    await trigger('scheduled', { cron: '0 0 * * *', scheduledTime: Date.now() });
+    await trigger('queue', {
+      queue: 'digest',
+      messages: [{ id: '1', timestamp: Date.now(), body: {}, attempts: 1 }],
+    });
+    const asked = await (await fetch(`${dashboard.base}/asked`)).json();
+    expect(asked, dashboard.output().slice(-3000)).toEqual({ cron: null, queue: null });
+  });
+
+  it('calls as the app alone from a room, whoever sent the message', async () => {
+    const socket = new WebSocket(`${dashboard.base.replace('http', 'ws')}/desk`);
+    onTestFinished(() => socket.close());
+    const answer = await new Promise((resolve, reject) => {
+      socket.addEventListener('open', () => socket.send('1'));
+      socket.addEventListener('message', ({ data }) => resolve(JSON.parse(String(data))));
+      socket.addEventListener('error', () => reject(new Error(dashboard.output().slice(-2000))));
+    });
+    expect(answer).toEqual({ person: null });
   });
 
   // The callee's route gate refuses as dispatch does on a platform, so callApp() throws.

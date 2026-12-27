@@ -12,16 +12,23 @@
  * `admit.ts` and `dev-entry.ts`, which only an app with `callers` imports.
  */
 import { ACCESS_IDENTITY_BINDING, VoidHeader } from '@void/edge';
-import { appCallErrorResponse, isWebSocketUpgrade, readAppCallHeaders } from '@void/edge/app-call';
+import {
+  appCallErrorResponse,
+  isWebSocketUpgrade,
+  PERSON_GRANT_TTL_SECONDS,
+  readAppCallHeaders,
+} from '@void/edge/app-call';
 import type { DeliveredAppCall } from '@void/edge/app-call';
+import { getPath } from 'hono/utils/url';
+import { isVoidInternalPath } from '../routing/internal-path.ts';
 import { recordAppCallScope } from './state.ts';
 import type { AppCallScope } from './state.ts';
 
 /** What the entry found for a request, and the request to hand the app. */
 export type EnteredAppCall = Readonly<{ scope: AppCallScope; request: Request }>;
 
-/** The dev entry's check of a call from another dev server, from `dev-entry.ts`. */
-export type DevAppCallEntry = (request: Request) => EnteredAppCall | Response;
+/** The dev entry's check of a call from another dev server, or `null` for any other request. */
+export type DevAppCallEntry = (request: Request) => EnteredAppCall | Response | null;
 
 // Every copy of the runtime shares one map, so the entrypoint and the Worker's fetch agree. Made
 // on first use, so a bundle that never calls into this module can drop it.
@@ -44,6 +51,9 @@ export function deliverInProcessAppCall(request: Request, call: DeliveredAppCall
  * later), so the caller headers count when they name this project, and the person grant goes back
  * to dispatch with this app's own calls. On `void dev`, `enterDev` (`enterDevAppCall`) checks a
  * call from another dev server, and returns its refusal or the request stripped as dispatch would.
+ *
+ * Off a platform, this app's own calls may be for a person for as long as a grant would last, from
+ * now. Void's own endpoints are no person's request: `void dev` runs crons and queues through them.
  */
 export function enterAppCall(
   request: Request,
@@ -61,7 +71,14 @@ export function enterAppCall(
     const grant = incoming ? null : request.headers.get(VoidHeader.PersonAuth.name);
     return { scope: { incoming, outgoing: grant ? { grant } : null }, request };
   }
-  return enterDev?.(request) ?? { scope: { incoming: null, outgoing: null }, request };
+  const devCall = enterDev?.(request);
+  if (devCall) {
+    return devCall;
+  }
+  const outgoing = isVoidInternalPath(getPath(request))
+    ? null
+    : { person: null, endsAt: Date.now() + PERSON_GRANT_TTL_SECONDS * 1000 };
+  return { scope: { incoming: null, outgoing }, request };
 }
 
 /**
