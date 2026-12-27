@@ -108,7 +108,7 @@ const PAGE_VIRTUAL_MODULE_IDS = [
 ];
 // Rolldown resolveId hook filters currently require RegExp for `id`.
 const RESOLVE_ID_FILTER =
-  /^(virtual:void-(routes|client-worker(?::(react|vue|svelte|solid))?|client-browser(?::(react|vue|svelte|solid))?)|void(\/client(\/(react|vue|svelte|solid))?|\/queues)?)$/;
+  /^(virtual:void-(routes|client-worker(?::(react|vue|svelte|solid))?|client-browser(?::(react|vue|svelte|solid))?)|void(\/client(\/(react|vue|svelte|solid))?|\/(apps|handler|queues))?)$/;
 const LOAD_ID_FILTER =
   /^virtual:void-(routes|client-worker(?::(react|vue|svelte|solid))?|client-browser(?::(react|vue|svelte|solid))?)$/;
 
@@ -1250,8 +1250,12 @@ export function routingPlugin(
         }
         // Redirect bare "void" imports to the lightweight handler
         // subpath to avoid pulling the entire plugin into the Worker bundle.
-        if (id === 'void') {
+        if (id === 'void' || id === 'void/handler') {
           return handlerFile;
+        }
+        // A dependency's older SDK must use the same caller, depth and deadline as the entry.
+        if (id === 'void/apps' && this.environment?.config.consumer !== 'client') {
+          return resolveFile('void/apps');
         }
         // Redirect void/queues to the built runtime module
         if (id === 'void/queues') {
