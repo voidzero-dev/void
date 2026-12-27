@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
@@ -24,6 +25,8 @@ type Site = {
   files?: Record<string, string>;
   /** Set in the Vite config that VitePress loads. */
   publicDir?: string | false;
+  /** The same for the folder of the client files. */
+  rootFolder?: string;
   /** Set in the VitePress config, as `srcDir`, `outDir` and `vite.publicDir`. */
   srcDir?: string;
   outDir?: string;
@@ -32,6 +35,10 @@ type Site = {
   folder?: string;
   /** The same through `output.dir`, which Vite prefers. */
   bundleDir?: string;
+  /** The folder that Rolldown reads a relative `bundleDir` from, instead of the project. */
+  bundleCwd?: string;
+  /** The folder that another plugin sets after Void's plugins have set theirs. */
+  lateFolder?: string;
   /** Whether these folders and `publicDir` are absolute, and lead through a link to the project. */
   absolute?: boolean;
   /** Whether this is the build of the server files, the only one in MPA mode. */
@@ -46,11 +53,12 @@ async function resolveInVitePress(
   config: Record<string, unknown>,
   site: Site = {},
 ): Promise<ResolvedConfig> {
-  const { dependencies = {}, publicDir, sitePublicDir, folder, bundleDir } = site;
+  const { dependencies = {}, publicDir, sitePublicDir, folder, bundleDir, bundleCwd } = site;
   const { absolute, ssr = false } = site;
   const temp = await realpath(await mkdtemp(join(tmpdir(), 'void-vitepress-guard-')));
   roots.push(temp);
-  const project = join(temp, 'project');
+  // To check the case: a capital, and a letter that JavaScript and disks convert differently.
+  const project = join(temp, 'ı-A');
   const files = {
     'package.json': JSON.stringify({ type: 'module', dependencies }),
     'void.json': JSON.stringify({ worker: { compatibility_date: '2026-02-24' }, ...config }),
@@ -69,7 +77,10 @@ async function resolveInVitePress(
   vi.spyOn(process, 'cwd').mockReturnValue(project);
   const build = {
     outDir: path(folder),
-    rolldownOptions: { output: { dir: path(bundleDir) } },
+    rolldownOptions: {
+      cwd: bundleCwd && join(root, bundleCwd),
+      output: { dir: path(bundleDir) },
+    },
   };
   const vite = {
     publicDir: sitePublicDir,
@@ -82,10 +93,21 @@ async function resolveInVitePress(
       configFile: false,
       logLevel: 'silent',
       publicDir: publicDir && path(publicDir),
+      environments: { client: { build: { outDir: site.rootFolder } } },
       ...(command === 'build' && {
         build: { ssr, outDir: ssr ? join(root, '.vitepress/.temp') : vitepress.outDir },
       }),
-      plugins: [voidPlugin(), { name: 'vitepress', config: () => ({ vitepress, ...vite }) }],
+      plugins: [
+        voidPlugin(),
+        { name: 'vitepress', config: () => ({ vitepress, ...vite }) },
+        {
+          name: 'late',
+          configEnvironment: {
+            order: 'post',
+            handler: (name) => (name === 'client' ? { build: { outDir: site.lateFolder } } : null),
+          },
+        },
+      ],
     },
     command,
   );
@@ -100,6 +122,9 @@ function checkInOlderVite(resolved: ResolvedConfig, environments?: object): void
   const { handler } = guard.configResolved as { handler: (config: unknown) => void };
   handler({ ...resolved, environments });
 }
+
+/** Whether the disk of the last project ignores the case of names. */
+const ignoresCase = () => existsSync(join(process.cwd(), 'PACKAGE.JSON'));
 
 const APP = {};
 const EXISTING_WORKER = { cloudflare: { main: 'worker.ts' } };
@@ -139,6 +164,8 @@ describe('voidPlugin() inside VitePress', () => {
       // Rolldown reads this path from the project too.
       ['that folder beside `srcDir`', { bundleDir: '.vitepress/dist', srcDir: 'src' }],
       ['the Worker, for Void to copy', { bundleDir: WORKER_ASSETS, folder: '.vitepress/dist' }],
+      // Vite reads this path from its root, which is `srcDir`.
+      ['its folder through a late plugin', { lateFolder: '../.vitepress/dist', srcDir: 'src' }],
     ])('stops nothing when the site sends its client files to %s', async (__, site) => {
       for (const absolute of [false, true]) {
         const resolved = await resolveInVitePress('build', config, { ...site, absolute });
@@ -148,11 +175,39 @@ describe('voidPlugin() inside VitePress', () => {
 
     it.each<[string, Site]>([
       ['another folder', { folder: 'dist/client' }],
+      ['a folder that the root config names', { rootFolder: 'dist/client' }],
       // Void reads the path from the project, not from `srcDir`.
       ['a path from `srcDir`', { folder: '../.vitepress/dist', srcDir: 'src' }],
       ['another folder through `output.dir`', { bundleDir: 'dist', folder: '.vitepress/dist' }],
+      ['the project through `output.dir`', { bundleDir: '', folder: '.vitepress/dist' }],
+      ['another folder through a late plugin', { lateFolder: '.vitepress/dist', srcDir: 'src' }],
     ])('stops it when they go to %s', async (__, site) => {
       await expect(resolveInVitePress('build', config, site)).rejects.toThrow(MESSAGE);
+    });
+
+    it("reads a relative `output.dir` from Rolldown's `cwd`", async () => {
+      const site = { srcDir: 'src', bundleCwd: 'src' };
+      const kept = resolveInVitePress('build', config, {
+        ...site,
+        bundleDir: '../.vitepress/dist',
+      });
+      await expect(kept).resolves.toBeDefined();
+      const lost = resolveInVitePress('build', config, { ...site, bundleDir: '.vitepress/dist' });
+      await expect(lost).rejects.toThrow(MESSAGE);
+    });
+
+    it.each<[string, Site]>([
+      ['the client folder', { folder: '.vitepress/Dist' }],
+      ['`output.dir`', { bundleDir: '.vitepress/Dist' }],
+    ])('asks the disk whether the case matters in %s', async (__, site) => {
+      for (const built of [undefined, '.vitepress/dist', '.vitepress/Dist']) {
+        const files = built ? { [`${built}/index.html`]: '' } : undefined;
+        const build = resolveInVitePress('build', config, { ...site, files });
+        const result = await build.then(() => 'works', String);
+        expect(result).toContain(ignoresCase() ? 'works' : MESSAGE);
+        // The check doesn't create the folder to find out.
+        expect(existsSync(join(process.cwd(), '.vitepress'))).toBe(built !== undefined);
+      }
     });
 
     it("stops nothing in VitePress 2's MPA mode, which builds only the server files", async () => {
@@ -221,6 +276,9 @@ describe('voidPlugin() inside VitePress', () => {
       expect(await publicDir({ publicDir: '.vitepress/dist' })).toBe('public');
       expect(await publicDir({ publicDir: './site/', outDir: 'site' })).toBe('public');
       expect(await publicDir({ publicDir: '.vitepress/dist', absolute: true })).toBe('public');
+      // The disk decides whether this is the same folder.
+      const dist = '.vitepress/Dist';
+      expect(await publicDir({ publicDir: dist })).toBe(ignoresCase() ? 'public' : dist);
       // The VitePress config has the last word.
       expect(await publicDir({ publicDir: '.vitepress/dist', sitePublicDir: 'static' })).toBe(
         'static',

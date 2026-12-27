@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, relative } from 'node:path';
 import { toSlash } from 'pathslash';
@@ -97,6 +98,10 @@ const NODE_TARGET = {
 export default defineConfig({ target: 'node' });
 `,
 };
+const PAGES_IN_SRC = {
+  'src/about.md': '# About\n',
+  'src/public/logo.svg': '<svg xmlns="http://www.w3.org/2000/svg"/>\n',
+};
 const siteConfig = (options: string) => ({
   '.vitepress/config.ts': `import { join } from 'node:path';
 
@@ -105,8 +110,19 @@ export default { ${options} };
 });
 const sendTo = (environment: string, folder: string) =>
   `environments: { ${environment}: { build: { outDir: ${folder} } } }`;
-const bundleTo = (folder: string) =>
-  `environments: { client: { build: { rolldownOptions: { output: { dir: ${folder} } } } } }`;
+const bundleTo = (folder: string, options = '') =>
+  `environments: { client: { build: { rolldownOptions: { output: { dir: ${folder} }, ${options} } } } }`;
+
+/** Builds the site, and checks that the files a page links to and the public files are there. */
+async function expectCompleteBuild(root: string): Promise<void> {
+  await execFileAsync(process.execPath, [VITEPRESS, 'build'], { cwd: root, stdio: 'pipe' });
+
+  const files = await readFiles(join(root, '.vitepress/dist'));
+  const links = files['about.html'].matchAll(/(?:href|src)="\/(assets\/[^"]+)"/g);
+  const linked = Array.from(links, ([, file]) => file);
+  expect(linked).toContainEqual(expect.stringMatching(/\.css$/));
+  expect(Object.keys(files)).toEqual(expect.arrayContaining([...linked, 'logo.svg']));
+}
 
 describe('a VitePress site with a Void backend', () => {
   it.each(['build', 'dev'])(
@@ -224,10 +240,18 @@ export default defineConfig({
     [
       'with the pages in another folder',
       {
-        'src/about.md': '# About\n',
-        'src/public/logo.svg': '<svg xmlns="http://www.w3.org/2000/svg"/>\n',
+        ...PAGES_IN_SRC,
         ...siteConfig(
           `srcDir: 'src', vite: { configFile: 'vite.config.ts', publicDir: 'public', ${sendTo('client', "'.vitepress/dist'")} }`,
+        ),
+      },
+    ],
+    [
+      "with `output.dir` relative to Rolldown's `cwd`",
+      {
+        ...PAGES_IN_SRC,
+        ...siteConfig(
+          `srcDir: 'src', vite: { configFile: 'vite.config.ts', publicDir: 'public', ${bundleTo("'../.vitepress/dist'", "cwd: join(import.meta.dirname, '../src')")} }`,
         ),
       },
     ],
@@ -238,13 +262,17 @@ export default defineConfig({
       siteConfig(`mpa: true, vite: { ${sendTo('ssr', "'.vitepress/.temp'")} }`),
     ],
   ])("keeps the site's files in a build %s", async (_, project) => {
-    const root = await siteFixture(project);
-    await execFileAsync(process.execPath, [VITEPRESS, 'build'], { cwd: root, stdio: 'pipe' });
-
-    const files = await readFiles(join(root, '.vitepress/dist'));
-    const links = files['about.html'].matchAll(/(?:href|src)="\/(assets\/[^"]+)"/g);
-    const linked = Array.from(links, ([, file]) => file);
-    expect(linked).toContainEqual(expect.stringMatching(/\.css$/));
-    expect(Object.keys(files)).toEqual(expect.arrayContaining([...linked, 'logo.svg']));
+    await expectCompleteBuild(await siteFixture(project));
   });
+
+  it.runIf(existsSync(join(PACKAGE, 'PACKAGE.JSON')))(
+    'keeps them when the config spells the output folder in another case',
+    async () => {
+      const config = siteConfig(`vite: { ${sendTo('client', "'.vitepress/Dist'")} }`);
+      const root = await siteFixture(config);
+      // The folder doesn't exist before the first build.
+      await expectCompleteBuild(root);
+      await expectCompleteBuild(root);
+    },
+  );
 });

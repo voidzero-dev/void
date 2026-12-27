@@ -1,4 +1,5 @@
-import { resolve } from 'pathslash';
+import { existsSync } from 'node:fs';
+import { dirname, resolve } from 'pathslash';
 import type { Plugin, ResolvedConfig, UserConfig } from 'vite';
 import { realPathThroughMissing } from './path-inside.ts';
 import type { OutputDirectoriesPlugin } from './plugin-cloudflare.ts';
@@ -11,13 +12,31 @@ const VITEPRESS_ERROR =
 /** Inside VitePress, the Vite config also carries the site's config. */
 type MaybeVitePress<Config> = Config & { vitepress?: { outDir: string } };
 
-/** Relative paths start at the project, and not at VitePress's `srcDir`. */
-const isSamePath = (a: string, b: string): boolean =>
-  realPathThroughMissing(a) === realPathThroughMissing(b);
+/** Whether the disk ignores the case of names. The closest folder that exists shows it. */
+function ignoresCase(folder: string): boolean {
+  if (!existsSync(folder)) {
+    return ignoresCase(dirname(folder));
+  }
+  // One ASCII letter is enough. JavaScript and disks don't agree on all others, such as `ı`.
+  const renamed = folder.replace(/[a-z](?=[^a-z]*$)/i, (letter) =>
+    letter < 'a' ? letter.toLowerCase() : letter.toUpperCase(),
+  );
+  return realPathThroughMissing(renamed) === folder;
+}
+
+/** Whether two paths lead to the same folder, even before it exists. */
+function isSameFolder(path: string, folder: string): boolean {
+  const first = realPathThroughMissing(path);
+  const second = realPathThroughMissing(folder);
+  return (
+    first === second ||
+    (first.toLowerCase() === second.toLowerCase() && [first, second].every(ignoresCase))
+  );
+}
 
 /** Whether VitePress finds the client files of a build beside Void's Worker plugins. */
 function keepsClientFiles(
-  { build, environments, plugins }: ResolvedConfig,
+  { build, environments, plugins, root }: ResolvedConfig,
   siteDir: string,
 ): boolean {
   if (build.ssr) {
@@ -27,14 +46,21 @@ function keepsClientFiles(
   // Vite 7 ignores `rolldownOptions`. In Vite 8, both names give the same options.
   const { outDir, rollupOptions } = environments.client.build;
   // Those plugins point `outDir` at the Worker, and copy it to the folder that the config names.
+  // Both paths start at the project, and not at VitePress's `srcDir`.
   const cloudflare = plugins.find(({ name }) => name === 'void:cloudflare-output-directories') as
     | OutputDirectoriesPlugin
     | undefined;
   const copyDir = cloudflare?.api?.outputDirectories.get('client') ?? outDir;
   return [rollupOptions.output].flat().some((output) => {
-    // Vite writes to `output.dir` instead if that is set, so there is nothing new to copy.
-    const dir = output?.dir ?? outDir;
-    return isSamePath(dir, siteDir) || (isSamePath(dir, outDir) && isSamePath(copyDir, siteDir));
+    // An `output.dir`, even an empty one, replaces `outDir`. Then there is nothing new to copy.
+    // Rolldown reads it from its `cwd`, and Vite reads `outDir` from its root.
+    const dir =
+      typeof output?.dir === 'string'
+        ? resolve(rollupOptions.cwd ?? '', output.dir)
+        : resolve(root, outDir);
+    return (
+      isSameFolder(dir, siteDir) || (isSameFolder(dir, outDir) && isSameFolder(copyDir, siteDir))
+    );
   });
 }
 
@@ -59,7 +85,7 @@ export function vitePressGuardPlugin(kind: 'worker' | 'ssr' | 'node' | 'framewor
       handler({ publicDir, root = '', vitepress }: MaybeVitePress<UserConfig>) {
         // The guide sets `publicDir` to VitePress's output for Void's build. In VitePress, that would
         // leave out the site's `public/` files and serve pages from the last build.
-        if (vitepress && publicDir && isSamePath(resolve(root, publicDir), vitepress.outDir)) {
+        if (vitepress && publicDir && isSameFolder(resolve(root, publicDir), vitepress.outDir)) {
           return { publicDir: 'public' };
         }
       },
@@ -75,7 +101,7 @@ export function vitePressGuardPlugin(kind: 'worker' | 'ssr' | 'node' | 'framewor
         const hasEnvironments = environments?.client?.consumer !== undefined;
         let works: boolean;
         if (command === 'serve') {
-          // A Worker would answer every request in place of the pages.
+          // A Worker would answer requests for the pages.
           works = hasEnvironments && (kind === 'node' || kind === 'framework');
         } else {
           // `ssr` and `node` would build the app's entries in place of the pages.
