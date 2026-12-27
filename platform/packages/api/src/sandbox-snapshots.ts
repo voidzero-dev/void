@@ -529,7 +529,11 @@ export async function deleteProjectSandboxSnapshots(db: Db, projectId: string): 
  * expired is built on it, whatever its own state and age. Anything this misses
  * expires within 30 days of its last restore.
  */
-export async function sweepSandboxSnapshots(db: Db, env: SandboxSnapshotEnv): Promise<void> {
+export async function sweepSandboxSnapshots(
+  db: Db,
+  env: SandboxSnapshotEnv,
+  maxDeletes: number = SWEEP_BATCH,
+): Promise<void> {
   await db
     .delete(sandboxSnapshots)
     .where(
@@ -542,7 +546,7 @@ export async function sweepSandboxSnapshots(db: Db, env: SandboxSnapshotEnv): Pr
     .where(and(eq(sandboxSnapshots.state, 'ready'), lt(sandboxSnapshots.expires_at, sql`now()`)));
   // Checked between deletes, so the last one still gets its answer.
   using timeLimit = deadline(SWEEP_MS);
-  for (let asked = 0; asked < SWEEP_BATCH && !timeLimit.aborted;) {
+  for (let asked = 0; asked < maxDeletes && !timeLimit.aborted;) {
     // One at a time: a delete frees the one below, and sandboxes start and stop meanwhile.
     const next = await nextDeletableSandboxSnapshot(db);
     const outcome = next && (await finishSandboxSnapshotDelete(db, env, next));

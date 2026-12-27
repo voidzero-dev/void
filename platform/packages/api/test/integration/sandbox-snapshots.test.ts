@@ -712,37 +712,36 @@ describe('Sandbox snapshots built on others', () => {
       alive.delete(id);
       return 200;
     });
-    const ids = await saveChain(identity, 'long', 210, 1);
+    const ids = await saveChain(identity, 'long', 30, 1);
     ids.forEach((id, index) => alive.set(id, ids[index - 1]));
     const newestFirst = [...ids].reverse();
     // Nothing was asked of Cloudflare for the ones that others are built on.
     expect(deleted).toEqual([]);
-    await deleteSandboxSnapshot(env.db, env, identity, 'long-210');
-    expect(deleted).toEqual(['long-210']);
-    await sweepSandboxSnapshots(env.db, env);
-    expect(deleted).toEqual(newestFirst.slice(0, 201));
-    await sweepSandboxSnapshots(env.db, env);
+    await deleteSandboxSnapshot(env.db, env, identity, 'long-30');
+    expect(deleted).toEqual(['long-30']);
+    await sweepSandboxSnapshots(env.db, env, 20);
+    expect(deleted).toEqual(newestFirst.slice(0, 21));
+    await sweepSandboxSnapshots(env.db, env, 20);
     expect(deleted).toEqual(newestFirst);
     expect(await states()).toEqual({});
   });
 
   it("doesn't let copies that can't be deleted yet block the others", async () => {
     const identity = await owner();
-    // 450 that Cloudflare refuses, for a copy the platform doesn't know, older than the others.
+    // 45 that Cloudflare refuses, for a copy the platform doesn't know, older than the others.
     const deleted = snapshotApi((id) => (id.startsWith('stuck') ? 409 : 200));
-    await deleting(identity, 'stuck', 450, 60);
+    await deleting(identity, 'stuck', 45, 60);
     await deleting(identity, 'free', 3, 0);
-    // A sweep asks for at most 200.
-    await sweepSandboxSnapshots(env.db, env);
-    expect(deleted).toHaveLength(200);
+    await sweepSandboxSnapshots(env.db, env, 20);
+    expect(deleted).toHaveLength(20);
     await hourLater();
-    await sweepSandboxSnapshots(env.db, env);
-    expect(deleted).toHaveLength(400);
+    await sweepSandboxSnapshots(env.db, env, 20);
+    expect(deleted).toHaveLength(40);
     // By now the first ones are due again, but behind these.
     await hourLater();
-    await sweepSandboxSnapshots(env.db, env);
+    await sweepSandboxSnapshots(env.db, env, 20);
     expect(deleted.filter((id) => id.startsWith('free'))).toHaveLength(3);
-    expect(Object.keys(await states())).toHaveLength(450);
+    expect(Object.keys(await states())).toHaveLength(45);
   });
 
   it("doesn't let new deletes keep the oldest from their turn", async () => {
@@ -757,6 +756,8 @@ describe('Sandbox snapshots built on others', () => {
     await deleting(identity, 'new', 250, 0);
     await sweepSandboxSnapshots(env.db, env);
     expect(deleted.filter((id) => id.startsWith('oldest'))).toHaveLength(20);
+    // The default limit of a sweep.
+    expect(deleted).toHaveLength(200);
   });
 
   it.each([
@@ -836,13 +837,13 @@ describe('Sandbox snapshots built on others', () => {
   it('goes down a whole chain while many others wait', async () => {
     const identity = await owner();
     const ids = await saveChain(identity, 'long', 10, 1);
-    await deleting(identity, 'stuck', 250, 60);
+    await deleting(identity, 'stuck', 30, 60);
     await env.db.update(sandboxSnapshots).set({
       state: 'deleting',
       delete_after: sql`now() - CASE WHEN ${sandboxSnapshots.snapshot_id} LIKE 'long%' THEN interval '2 hours' ELSE interval '10 minutes' END`,
     });
     const deleted = snapshotApi((id) => (id.startsWith('stuck') ? 409 : 200));
-    await sweepSandboxSnapshots(env.db, env);
+    await sweepSandboxSnapshots(env.db, env, 20);
     expect(deleted.slice(0, 10)).toEqual([...ids].reverse());
   });
 
