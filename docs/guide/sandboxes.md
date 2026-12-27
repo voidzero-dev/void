@@ -302,6 +302,19 @@ The runtime API, idle stops, state, WebSockets and snapshots work the same on bo
 - **Add flow control to bulk WebSocket traffic.** The Sandbox's Durable Object relays each WebSocket so it can track use, and it can't pause a sender. If one side falls more than 16 MiB behind, it closes both sides with code `1013` (try again later). Have the receiver acknowledge chunks, and send the next chunk after an acknowledgement.
 - **Keep heavy relays to a few Sandboxes.** An app's Sandboxes can share a Worker isolate and its 128 MB of memory. Several Sandboxes relaying at full speed at once can run that out, which restarts the isolate and closes their connections.
 
+## Logs
+
+Your app gets most Sandbox errors as rejections. What happens between its calls goes to the log instead, for example when `snapshotOnIdle` can't save the files before an idle stop. Read these entries with your app's own logs:
+
+```sh
+void project logs --filter void/sandbox
+```
+
+- **Native Cloudflare:** the Sandbox runs in your app's Worker, so its entries are in that Worker's logs. `void project logs` shows them live and keeps no history.
+- **Managed platform:** the entries are in your app's log history. They belong to the project, not to one deployment, so `--deployment` and `void platform deployment logs` leave them out. A background check that crashes shows as an entry without a message; drop `--filter` to see it. With [minimal runtime logs](./platform/installation/cli.md#runtime-logs), an entry shows only its level, so `--filter` can't find it.
+
+On a platform upgraded from a release without these entries, an app's Sandboxes start logging when a deploy next updates their controller. That's the first deploy after an upgrade that changes the controller, or one that changes the Sandbox image or default size. Other deploys leave the controller alone, because updating it restarts running Sandboxes. Older deployments that [keep their own Sandboxes](#state-persistence) log nothing.
+
 ## Configuration
 
 The default environment provides Node.js 26 on Debian Trixie. Managed platform deploys use Cloudflare's managed `cloudflare/debian-trixie` image, which provides Node.js 24.

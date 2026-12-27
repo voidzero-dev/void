@@ -265,6 +265,8 @@ void project logs --level error --filter websocket
 
 Logs include top-level `console.*` calls and uncaught errors captured by Cloudflare Tail. If you catch an error and save it only to your database, it won't appear here. Also log it with `console.error()` or `logger.error()` from `void/log`. On hosted Void targets, pass the `Error` object itself to `console.error()`, as in `console.error('Save failed:', error)`, to see its stack trace under the log line. Logging only `error.message` shows no stack.
 
+Entries that start with `[void/sandbox]` come from your app's [Sandboxes](../../guide/sandboxes.md#logs). On hosted Void targets they have no deployment, so `--deployment` leaves them out.
+
 For errors that never reach your Worker, such as edge routing errors or static site requests, use `void project requests --status 5xx`.
 
 On a direct Cloudflare target, `--filter` becomes Cloudflare's live search, `--deployment` selects a Worker Version, and `--level error` selects error invocations. Other individual console levels cannot be filtered, and `--range` does not select history. `void project requests` is hosted-only.
