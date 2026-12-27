@@ -128,7 +128,7 @@ type SandboxSnapshotLayer = {
  * platform doesn't know which older files a copy replaced, so it assumes the oldest: a copy fills
  * its files from its own layer down. Each layer then counts for the most that any one copy holds of
  * it. So what copies share counts once, and deleting one can't raise the count. When two copies
- * replaced different files, it counts a little too little.
+ * replaced different files, it counts too little.
  *
  * An example with 10 GB disks: a template wrote 8 GB, and A and B, built on it, 6 GB each. A holds
  * its own 6 and 4 of the template, and so does B. That counts 6 + 6 + 4 = 16 GB. With the template
