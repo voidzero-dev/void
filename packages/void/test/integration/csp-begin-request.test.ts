@@ -50,5 +50,7 @@ it('sends one policy, with the nonce of the page it rewrote to', async () => {
   const nonce = /nonce="([^"]+)"/.exec(await response.text())?.[1];
   const policy = response.headers.get('content-security-policy');
   expect(nonce).toBeDefined();
-  expect(policy?.match(/'nonce-[^']+'/g)).toEqual([`'nonce-${nonce}'`]);
+  // Policies are joined with ", ". One policy names its nonce in several directives.
+  expect(policy?.split(', ')).toHaveLength(1);
+  expect(new Set(policy?.match(/'nonce-[^']+'/g))).toEqual(new Set([`'nonce-${nonce}'`]));
 });

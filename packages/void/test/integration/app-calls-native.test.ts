@@ -139,6 +139,7 @@ export const GET = defineHandler((c) =>
       : c.json({ caller: getCaller(), person: getAccessIdentity(c.req.raw), user: getUser()?.email ?? null }),
   ),
 );
+export const DELETE = GET;
 `,
     'routes/api/feeds-only.ts': `export const allowApps = ['feeds'];\n${report}`,
     // 'retired' was removed from callers; this file still names it.
@@ -631,8 +632,9 @@ describe('the VoidAppCall entrypoint of a built Worker', () => {
       person: null,
       user: null,
     });
+    // The root catch-all answers any GET, so these use a method it doesn't have.
     const rewrite = (path: string) =>
-      app.fetch(`/api/apart?rewrite=${path}`, { caller: dashboard(KNOWN) });
+      app.fetch(`/api/apart?rewrite=${path}`, { method: 'DELETE', caller: dashboard(KNOWN) });
     // The gate admitted this call before the route ran, so it may still rewrite.
     expect(await (await rewrite('/api/rewrite-target')).json()).toEqual({ target: true });
     // And routing rules still leave it alone: a fallback would answer this path.
