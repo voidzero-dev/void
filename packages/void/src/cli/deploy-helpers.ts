@@ -112,13 +112,16 @@ export function resolveDeployWranglerCompat(
   requirements?: {
     authEnabled?: boolean;
     dialect?: DatabaseDialect;
+    framework?: boolean;
     needsSandbox?: boolean;
   },
 ): WranglerCompat | undefined {
   if (isNodeTarget(config.target)) {
     return undefined;
   }
-  const compat = ensureWranglerCompat(root, config, buildOutputDir);
+  const compat = ensureWranglerCompat(root, config, buildOutputDir, {
+    preferBuildFlags: !requirements?.framework,
+  });
   const compatibilityFlags = normalizeWranglerCompatibilityFlags(compat.compatibilityFlags, {
     needsNodejsCompat:
       requirements?.authEnabled === true ||

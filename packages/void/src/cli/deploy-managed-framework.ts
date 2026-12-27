@@ -194,7 +194,10 @@ export async function runFrameworkDeploy(
 
   // Read compat settings from the original workerDir: bundleEntry() may move
   // actualWorkerDir to a temporary output without the generated wrangler.json.
-  const wranglerCompat = resolveDeployWranglerCompat(root, voidConfig, workerDir, { dialect });
+  const wranglerCompat = resolveDeployWranglerCompat(root, voidConfig, workerDir, {
+    dialect,
+    framework: true,
+  });
 
   const revalidate = collectRevalidate(voidConfig, null);
   const prerender = voidConfig.routing?.isr === false ? undefined : voidConfig.routing?.prerender;
