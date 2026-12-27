@@ -3,17 +3,33 @@ import { createPageNavigationEngine } from '../../src/pages/navigation-engine.ts
 import { parseCacheFor } from '../../src/pages/prefetch.ts';
 import { createScrollRestoration } from '../../src/pages/scroll-restoration.ts';
 
+/** An element with `data-void-scroll`. */
+function scrollElement(name: string, scrollTop = 0) {
+  const element = {
+    scrollLeft: 0,
+    scrollTop,
+    getAttribute: () => name,
+    scrollTo(to: { left: number; top: number }) {
+      element.scrollLeft = to.left;
+      element.scrollTop = to.top;
+    },
+  };
+  return element;
+}
+
 async function setup(
   state: Record<string, unknown> | null = null,
   storage = new Map<string, string>(),
   {
     scrollRestoration,
     elements = {},
+    scrollElements = [],
     hash = '',
     navigationType,
   }: {
     scrollRestoration?: boolean;
     elements?: Record<string, object>;
+    scrollElements?: Array<ReturnType<typeof scrollElement>>;
     hash?: string;
     navigationType?: NavigationTimingType;
   } = {},
@@ -70,6 +86,7 @@ async function setup(
           : (elements[id] ?? null),
     head: { querySelectorAll: () => [], querySelector: () => null },
     querySelector: () => null,
+    querySelectorAll: () => scrollElements,
   });
   const engine = await createPageNavigationEngine({
     adapter: {
@@ -146,6 +163,7 @@ function stubTraversalGlobals() {
     pushState: vi.fn(updateHistory),
   };
   vi.stubGlobal('window', windowStub);
+  vi.stubGlobal('document', { querySelectorAll: () => [] });
   vi.stubGlobal('history', { ...historyStub, scrollRestoration: 'auto' });
   return { window: windowStub, history: historyStub, positions };
 }
@@ -244,6 +262,45 @@ describe('Pages scroll restoration', () => {
     returned.engine.commitInitialRender();
     expect(returned.window.scrollTo).toHaveBeenCalledExactlyOnceWith(40, 3500);
     expect(returned.history.state).toEqual(departing);
+  });
+
+  it('restores named elements with the window, and starts one without a position at the top', async () => {
+    const { state, storage } = await departedPage({
+      scrollElements: [scrollElement('main', 900), scrollElement('__proto__', 50)],
+    });
+    // Two of these names are also on every object. The page that was left had only one of them.
+    const main = scrollElement('main');
+    const proto = scrollElement('__proto__');
+    const added = scrollElement('constructor', 300);
+    const page = await setup(state, storage, { scrollElements: [added, proto, main] });
+    page.engine.start();
+    page.engine.commitInitialRender();
+    expect(page.window.scrollTo).toHaveBeenCalledExactlyOnceWith(40, 3500);
+    expect([main.scrollTop, proto.scrollTop, added.scrollTop]).toEqual([900, 50, 0]);
+  });
+
+  it('starts named elements at the top when restoration is off', async () => {
+    const { state, storage } = await departedPage({
+      scrollRestoration: false,
+      scrollElements: [scrollElement('main', 900)],
+    });
+    const main = scrollElement('main', 120);
+    const page = await setup(state, storage, { scrollRestoration: false, scrollElements: [main] });
+    page.engine.start();
+    page.engine.commitInitialRender();
+    expect(main.scrollTop).toBe(0);
+  });
+
+  it('leaves a named element the reader scrolled before a page with a hash hydrated', async () => {
+    const target = { scrollIntoView: vi.fn() };
+    const page = await setup(null, undefined, {
+      hash: '#details',
+      elements: { details: target },
+      scrollElements: [scrollElement('main', 120)],
+    });
+    page.engine.start();
+    page.engine.commitInitialRender();
+    expect(target.scrollIntoView).not.toHaveBeenCalled();
   });
 
   it('restores an entry captured before pagehide, including reloads, only after render commit', async () => {
@@ -574,7 +631,12 @@ describe('Pages scroll restoration', () => {
 
     it('scrolls a document resumed from the back-forward cache to its hash target or the top', async () => {
       const target = { scrollIntoView: vi.fn() };
-      const page = await setup(null, undefined, { ...disabled, elements: { api: target } });
+      const nav = scrollElement('nav');
+      const page = await setup(null, undefined, {
+        ...disabled,
+        elements: { api: target },
+        scrollElements: [nav],
+      });
       page.engine.start();
       page.engine.commitInitialRender();
       page.window.scrollY = 3500;
@@ -585,9 +647,11 @@ describe('Pages scroll restoration', () => {
       page.window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }));
       expect(page.window.scrollTo).toHaveBeenCalledExactlyOnceWith(0, 0);
 
+      nav.scrollTop = 200;
       page.window.location.hash = '#api';
       page.window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }));
       expect(target.scrollIntoView).toHaveBeenCalledOnce();
+      expect(nav.scrollTop).toBe(0);
       expect(page.storage.size).toBe(0);
     });
 

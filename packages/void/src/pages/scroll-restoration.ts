@@ -1,7 +1,70 @@
 import { currentHistoryEntry, historyPlaceState, startHistoryRun } from './history-entry.ts';
 import type { HistoryEntryPosition, HistoryPlace } from './history-entry.ts';
 
-type ScrollPosition = { x: number; y: number };
+/** Names an element whose scroll Void keeps with the window's: `<main data-void-scroll="main">`. */
+const SCROLL_ELEMENT_ATTRIBUTE = 'data-void-scroll';
+
+/** The window's position and those of the named elements, as `[name, left, top]`. */
+export type ScrollPosition = {
+  x: number;
+  y: number;
+  elements?: ReadonlyArray<readonly [name: string, left: number, top: number]> | undefined;
+};
+
+function namedScrollElements(): Array<readonly [name: string, element: Element]> {
+  return Array.from(
+    document.querySelectorAll(`[${SCROLL_ELEMENT_ATTRIBUTE}]`),
+    (element) => [element.getAttribute(SCROLL_ELEMENT_ATTRIBUTE) ?? '', element] as const,
+  );
+}
+
+function currentPosition(): ScrollPosition {
+  const elements = namedScrollElements().map(
+    ([name, element]) => [name, element.scrollLeft, element.scrollTop] as const,
+  );
+  return {
+    x: window.scrollX,
+    y: window.scrollY,
+    ...(elements.length > 0 ? { elements } : {}),
+  };
+}
+
+/** Whether nothing Void restores has scrolled. */
+export function isUnscrolled(): boolean {
+  const { x, y, elements = [] } = currentPosition();
+  return x === 0 && y === 0 && elements.every(([, left, top]) => left === 0 && top === 0);
+}
+
+/** Moves the named elements to their saved positions. One without a position starts at the top. */
+export function scrollNamedElements(saved: ScrollPosition['elements'] = []): void {
+  const positions = new Map(saved.map(([name, left, top]) => [name, { left, top }]));
+  for (const [name, element] of namedScrollElements()) {
+    element.scrollTo(positions.get(name) ?? { left: 0, top: 0 });
+  }
+}
+
+/**
+ * For a visit that keeps scroll. The window keeps its position whatever the next page renders,
+ * but an element the page replaces starts over. The returned function moves such a replacement to
+ * where the element was when the visit began.
+ */
+export function keepNamedElementScroll(): () => void {
+  const departing = new Map(
+    namedScrollElements().map(([name, element]) => [
+      name,
+      { element, position: { left: element.scrollLeft, top: element.scrollTop } },
+    ]),
+  );
+  return () => {
+    for (const [name, element] of namedScrollElements()) {
+      const kept = departing.get(name);
+      if (kept && kept.element !== element) {
+        element.scrollTo(kept.position);
+      }
+    }
+  };
+}
+
 /**
  * A saved position, or 'reset' when restoration is off and the entry was shown before:
  * it scrolls to its hash target or the top, like a new visit. `null` means the entry has
@@ -100,11 +163,12 @@ export function createScrollRestoration(restore = true): ScrollRestoration {
       return position;
     }
     try {
-      const saved = readPosition(
-        JSON.parse(sessionStorage.getItem(STORAGE_PREFIX + key) || 'null'),
-      );
-      if (saved) {
-        return saved;
+      const saved = JSON.parse(
+        sessionStorage.getItem(STORAGE_PREFIX + key) || 'null',
+      ) as ScrollPosition | null;
+      const position = readPosition(saved);
+      if (position) {
+        return { ...position, elements: saved?.elements };
       }
     } catch {
       // Same-document restoration still works when session storage is unavailable.
@@ -124,7 +188,7 @@ export function createScrollRestoration(restore = true): ScrollRestoration {
     if (!restore || !ready || !renderedKey) {
       return;
     }
-    const position = { x: window.scrollX, y: window.scrollY };
+    const position = currentPosition();
     positions.set(renderedKey, position);
     try {
       sessionStorage.setItem(STORAGE_PREFIX + renderedKey, JSON.stringify(position));
