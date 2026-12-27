@@ -8,6 +8,7 @@ import type { HeaderRule } from '@void/edge';
 import { parseAccept } from 'hono/utils/accept';
 import mime from 'mime';
 import { join, relative } from 'pathslash';
+import { readPortableFileName } from '../../shared/portable-file-name.ts';
 import { PRIVATE_PROJECT_FILES } from '../../shared/private-project-files.ts';
 import type { AssetBinding } from '../env/bindings.ts';
 import type { AppFileList } from './files.ts';
@@ -87,20 +88,27 @@ const NEVER_SERVED = new RegExp(
   `/(?:${PRIVATE_PROJECT_FILES.map((name) => name.replaceAll('.', String.raw`\.`).replaceAll('*', '[^/]*')).join('|')}|\\.DS_Store)(?:/|$)|^/(?:\\.vite/|\\.assetsignore$|_headers$|_redirects$)`,
 );
 
-/** Files that were added to the output after the build, which its list can't have. */
-function listAddedFiles(directory: string, list: AppFileList): Array<string> {
+/**
+ * Files that were added to the output after the build, which its list can't have, such as prerendered
+ * pages. Each path has its name on disk.
+ */
+function listAddedFiles(directory: string, list: AppFileList): Map<string, string> {
   if (!existsSync(directory)) {
-    return [];
+    return new Map();
   }
   const known = new Set([
     ...Object.keys(list.files),
     ...(list.internal ?? []),
     ...(list.ignored ?? []),
   ]);
-  return readdirSync(directory, { recursive: true, withFileTypes: true })
-    .filter((entry) => !entry.isDirectory())
-    .map((entry) => `/${relative(directory, join(entry.parentPath, entry.name))}`)
-    .filter((path) => !known.has(path) && !NEVER_SERVED.test(path));
+  return new Map(
+    readdirSync(directory, { recursive: true, withFileTypes: true })
+      .filter((entry) => !entry.isDirectory())
+      .map((entry) => `/${relative(directory, join(entry.parentPath, entry.name))}`)
+      .filter((name) => !known.has(name) && !NEVER_SERVED.test(name))
+      .map((name) => [readPortableFileName(name), name] as const)
+      .filter(([path]) => !known.has(path)),
+  );
 }
 
 /** The build's list with the files that are in `directory` now. */
@@ -109,10 +117,13 @@ export function readNodeFileList(
   list: AppFileList,
   rules: ReadonlyArray<HeaderRule>,
 ): AppFileList {
-  const added = directory ? listAddedFiles(fileURLToPath(directory), list) : [];
-  if (added.length === 0) {
+  const names = directory
+    ? listAddedFiles(fileURLToPath(directory), list)
+    : new Map<string, string>();
+  if (names.size === 0) {
     return list;
   }
+  const added = [...names.keys()];
   const { files, policies } = resolveDeployFiles(
     added.map((path) => ({ path, fingerprinted: false })),
     rules,
@@ -127,6 +138,7 @@ export function readNodeFileList(
     // The build couldn't compare these with the routes and pages, so the router does it.
     routed: [...(list.routed ?? []), ...added],
     notFoundPages: list.notFoundPages?.concat(added.filter((path) => path.endsWith('/404.html'))),
+    portableNames: Object.fromEntries([...names].filter(([path, name]) => path !== name)),
   };
 }
 
@@ -180,6 +192,7 @@ export function createNodeAssets(
     ...list.files,
     ...Object.fromEntries((list.internal ?? []).map((path) => [path, 0] as const)),
   };
+  const pathOnDisk = (name: string) => root + (list.portableNames?.[name] ?? name).slice(1);
   const encoded = new Map(
     [...precompressed].flatMap(([encoding, url]) => {
       const path = fileURLToPath(url);
@@ -203,7 +216,7 @@ export function createNodeAssets(
     if (request.method !== 'HEAD' || response.status !== 200 || !match || 'redirect' in match) {
       return undefined;
     }
-    const path = root + match.name.slice(1);
+    const path = pathOnDisk(match.name);
     const file = await findTag(path);
     return file && response.headers.get('ETag') === `W/${file.etag}`
       ? { path, start: 0, end: file.size, variants: findVariants(match.name) }
@@ -256,7 +269,7 @@ export function createNodeAssets(
         return new Response(null, { status: 307, headers });
       }
       const { name } = match;
-      const path = root + name.slice(1);
+      const path = pathOnDisk(name);
       const file = await findTag(path);
       if (!file) {
         return new Response('Not Found', { status: 404 });

@@ -51,6 +51,8 @@ export type AppFileList = DeployFileList &
     notFoundPages?: ReadonlyArray<string>;
     /** Files in that folder that a deploy leaves out. */
     ignored?: ReadonlyArray<string>;
+    /** The names in that folder of files that have another one there, by path. */
+    portableNames?: Readonly<Record<string, string>>;
   }>;
 
 const FINGERPRINTED_POLICY: FilePolicy = [['cache-control', FINGERPRINTED_CACHE_CONTROL]];

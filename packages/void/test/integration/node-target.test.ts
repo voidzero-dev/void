@@ -88,7 +88,7 @@ describe('playground/node-app dev', () => {
   });
 });
 
-const PRERENDERED_SLUGS = ['plain', 'a b?c#d', 'a%b', '%20', 'café'];
+const PRERENDERED_SLUGS = ['plain', 'a b?c#d', 'a%b', '%20', 'café', 'a*b', '?', '%3F', '%25'];
 
 function prerenderedPage(slug: string) {
   const path = buildPrerenderPath('/assets/prerender/:slug', { slug }, 'pages/[slug].server.ts', 0);
@@ -129,8 +129,15 @@ describe('playground/node-app build + production', () => {
         [...pages.keys()],
         join(playground.root, 'dist/client'),
         async (path) => new Response(pages.get(path)),
+        undefined,
+        undefined,
+        'node',
       ),
     ).toEqual({ rendered: [...pages.keys()], failed: [] });
+    // Windows can't store these characters, and a build there may run on another system.
+    const names = await readdir(join(playground.root, 'dist/client/assets/prerender'));
+    expect(names).toContain('a b%3Fc#d.html');
+    expect(names.filter((name) => /["*:<>?\\|]/.test(name))).toEqual([]);
 
     const server = await startServer((port) => {
       child = spawnTestServer('node', ['dist/ssr/index.js'], {

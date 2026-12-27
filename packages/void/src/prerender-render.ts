@@ -4,6 +4,7 @@ import { decodeFilePath } from '@void/edge';
 import { extractPageDataFromHtml } from '@void/isr/core';
 import type { Plugin } from 'miniflare';
 import { dirname, isAbsolute, join, relative } from 'pathslash';
+import { portableFileName } from './shared/portable-file-name.ts';
 
 // The Node prerender runner imports this module, so it shares the scope the built app reads.
 export { withPrerender } from './runtime/routing/prerender-context.ts';
@@ -67,14 +68,25 @@ export function assertNoPrerenderFailures(failed: PrerenderResult['failed']): vo
   throw new Error(`${failed.length} page(s) failed to prerender:\n${details}`);
 }
 
-export function outputFileForPath(path: string): string {
+/**
+ * What serves the prerendered files. Cloudflare looks a file up by its decoded name. Void's own server
+ * reads the names itself, so there a page such as `/a%3Fb` gets a name that Windows can store too.
+ */
+export type PrerenderHost = 'cloudflare' | 'node';
+
+function filePathForPath(path: string, host: PrerenderHost): string {
+  const name = decodeFilePath(path).slice(1);
+  return host === 'node' ? portableFileName(name) : name;
+}
+
+export function outputFileForPath(path: string, host: PrerenderHost = 'cloudflare'): string {
   if (path === '/404/') {
     return '404.html';
   }
   if (path.endsWith('/')) {
-    return `${decodeFilePath(path).slice(1)}index.html`;
+    return `${filePathForPath(path, host)}index.html`;
   }
-  return path === '/' ? 'index.html' : `${decodeFilePath(path).slice(1)}.html`;
+  return path === '/' ? 'index.html' : `${filePathForPath(path, host)}.html`;
 }
 
 export async function readPrerenderPathsResponse(response: Response): Promise<Array<string>> {
@@ -97,10 +109,10 @@ export async function readPrerenderPathsResponse(response: Response): Promise<Ar
   return payload.paths;
 }
 
-function pageDataFileForPath(path: string): string {
+function pageDataFileForPath(path: string, host: PrerenderHost = 'cloudflare'): string {
   return path === '/'
     ? '_void/pages/index.json'
-    : `_void/pages/${decodeFilePath(path).slice(1)}${path.endsWith('/') ? 'index' : ''}.json`;
+    : `_void/pages/${filePathForPath(path, host)}${path.endsWith('/') ? 'index' : ''}.json`;
 }
 
 /** Whether `path` resolves strictly inside `directory`. */
@@ -193,15 +205,16 @@ export async function renderPrerenderPaths(
   fetchPath: (path: string) => Promise<Response>,
   fetchPageData?: (path: string) => Promise<Response>,
   onResult?: (path: string, outputFile: string, error?: string) => void,
+  host: PrerenderHost = 'cloudflare',
 ): Promise<PrerenderResult> {
   const results = paths.map((): PrerenderResult => ({ rendered: [], failed: [] }));
   await mapPool(
     paths,
     async (path, index) => {
       const result = results[index];
-      const outputFile = outputFileForPath(path);
+      const outputFile = outputFileForPath(path, host);
       const outputPath = join(clientDir, outputFile);
-      const pageDataPath = join(clientDir, pageDataFileForPath(path));
+      const pageDataPath = join(clientDir, pageDataFileForPath(path, host));
       // Paths come from getPrerenderPaths and may include unencoded user data
       // such as '../', which must not write files outside the output directory.
       if (
