@@ -516,6 +516,7 @@ export type PlatformCapability =
   | 'vectorize'
   | 'dynamicWorkers'
   | 'rateLimits'
+  | 'sandboxImages'
   | 'sandboxSizes'
   | 'workersAi'
   | 'd1ReadReplication'

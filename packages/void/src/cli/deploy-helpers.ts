@@ -8,7 +8,7 @@ import type { JobDefinition } from '../crons/scan.ts';
 import { assertJournalCoherence, validateMigrations } from '../migrations/validate.ts';
 import type { MigrationFile } from '../migrations/validate.ts';
 import type { QueueDefinition } from '../queues/scan.ts';
-import { requiresSandboxPlatformImage, resolveSandboxConfig } from '../sandbox/config.ts';
+import { resolveSandboxConfig, sandboxImagesWithoutPlatformImage } from '../sandbox/config.ts';
 import type { ResolvedSandboxConfig } from '../sandbox/config.ts';
 import { buildEnv } from '../shared/untrusted-env.ts';
 import type { PlatformClient } from './client.ts';
@@ -71,7 +71,7 @@ export async function generateDeployWrapperIfNeeded(
 
 /**
  * Resolve the Sandbox configuration a managed deployment ships, refusing what it can't: a framework
- * adapter app, or a local Dockerfile with no pushed `sandbox.platformImage`. Managed deployment
+ * adapter app, or local Dockerfiles with no pushed `platformImage`. Managed deployment
  * never builds or pushes an image.
  */
 export function resolveManagedSandboxConfig(
@@ -85,9 +85,13 @@ export function resolveManagedSandboxConfig(
   if (opts.isFrameworkMode) {
     throw new Error('deploy: Cloudflare Sandboxes are currently supported in Void apps only.');
   }
-  if (requiresSandboxPlatformImage(config)) {
+  const local = sandboxImagesWithoutPlatformImage(config);
+  if (local.length > 0) {
+    const options = local.map((option) => `\`${option}\``).join(', ');
     throw new Error(
-      'deploy: `sandbox.image` points at a local Dockerfile. Add `sandbox.platformImage` with a pushed registry image for `void deploy`, or deploy this sandbox directly with Wrangler.',
+      local.length === 1
+        ? `deploy: ${options} points at a local Dockerfile. Add \`${local[0].replace(/image$/, 'platformImage')}\` with a pushed registry image for \`void deploy\`, or deploy this sandbox directly with Wrangler.`
+        : `deploy: These options point at local Dockerfiles: ${options}. Add a \`platformImage\` with a pushed registry image next to each for \`void deploy\`, or deploy this sandbox directly with Wrangler.`,
     );
   }
   return resolveSandboxConfig(config, root);

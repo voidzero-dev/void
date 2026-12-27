@@ -8,7 +8,7 @@
  * platform reject the deployment instead.
  */
 export const SUPPORTED_MANIFEST_VERSIONS: ReadonlyArray<number> = [
-  3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19,
+  3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
 ];
 
 /** The first version that can declare custom Durable Objects. */
@@ -61,6 +61,9 @@ export const PIPELINES_MANIFEST_VERSION = 18;
 
 /** The first version that can let other apps open WebSockets: `appCallSocketRoutes`. */
 export const APP_CALL_SOCKETS_MANIFEST_VERSION = 19;
+
+/** The first version that can list several Sandbox images: `sandbox.images`. */
+export const SANDBOX_IMAGES_MANIFEST_VERSION = 20;
 
 export function isSupportedManifestVersion(version: unknown): version is number {
   return typeof version === 'number' && SUPPORTED_MANIFEST_VERSIONS.includes(version);

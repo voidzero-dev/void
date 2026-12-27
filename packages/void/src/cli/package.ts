@@ -3,6 +3,7 @@ import { closeSync, existsSync, openSync, readFileSync, readSync, readdirSync } 
 import {
   APP_CALLS_MANIFEST_VERSION,
   APP_CALL_SOCKETS_MANIFEST_VERSION,
+  SANDBOX_IMAGES_MANIFEST_VERSION,
   FLAGS_MANIFEST_VERSION,
   DURABLE_OBJECTS_MANIFEST_VERSION,
   WORKFLOWS_MANIFEST_VERSION,
@@ -355,6 +356,11 @@ function toSandboxManifest(sandbox: ResolvedSandboxConfig): SandboxManifestMeta 
     className: sandbox.className,
     containerName: sandbox.containerName,
     image: sandbox.platformImage,
+    ...(Object.keys(sandbox.images).length > 0 && {
+      images: Object.fromEntries(
+        Object.entries(sandbox.images).map(([name, { platformImage }]) => [name, platformImage]),
+      ),
+    }),
     ...(sandbox.instanceType && { instanceType: sandbox.instanceType }),
   };
 }
@@ -612,6 +618,9 @@ export function buildVoidManifest(opts: {
       ...options.sandbox,
       binding: options.bindingNames?.sandbox ?? options.sandbox.binding,
     });
+    if (manifest.sandbox.images) {
+      requireManifestVersion(manifest, SANDBOX_IMAGES_MANIFEST_VERSION);
+    }
   }
   if (bindings.needsLive) {
     manifest.live = toLiveManifest(options?.live);
