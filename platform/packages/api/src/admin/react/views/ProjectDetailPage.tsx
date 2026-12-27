@@ -173,7 +173,7 @@ export function ProjectDetailPage({ path, platformName, username }: AdminPagePro
         <BuildTable builds={builds} tz={tz} />
       </SectionStack>
 
-      <ProjectDomainSection projectId={project.id} slug={project.slug} domain={ownDomain} />
+      <ProjectDomainSection projectId={project.id} domain={ownDomain} tz={tz} />
 
       <ProjectZeroTrustSection projectId={project.id} zeroTrust={zeroTrust} />
 

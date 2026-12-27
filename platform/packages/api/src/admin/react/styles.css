@@ -1209,15 +1209,18 @@ body {
 }
 .void-admin-domain-facts > div {
   display: grid;
-  align-items: start;
+  align-items: baseline;
   grid-template-columns: 190px minmax(0, 1fr);
   gap: 4px 16px;
 }
 .void-admin-domain-facts dt {
   display: flex;
-  align-items: center;
+  align-items: baseline;
   gap: 8px;
   color: var(--nkzw-muted);
+}
+.void-admin-domain-facts dt svg {
+  align-self: center;
 }
 .void-admin-domain-facts dd {
   display: flex;

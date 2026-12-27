@@ -15,7 +15,10 @@ import type { ApiEnv } from '../../env.ts';
 import { cancelContainerBuildDos } from '../../github/cancel-builds.ts';
 import { executeAuditedMutation, operatorAuditIntent } from '../../operator/audit.ts';
 import { OperatorError } from '../../operator/common.ts';
-import { projectDomainOperatorError } from '../../operator/project-domain-routes.ts';
+import {
+  projectDomainAnswer,
+  projectDomainOperatorError,
+} from '../../operator/project-domain-routes.ts';
 import {
   deleteOperatorProject,
   previewOperatorProjectOwner,
@@ -304,11 +307,11 @@ async function answerDomainSection(
 }
 
 async function projectOwnDomain(context: Context<ApiEnv, '/:id/*'>): Promise<string> {
-  const hostname = await getProjectOwnDomain(context.get('db'), context.req.param('id'));
-  if (!hostname) {
+  const domain = await getProjectOwnDomain(context.get('db'), context.req.param('id'));
+  if (!domain) {
     throw new OperatorError(404, 'This project has no domain of its own.', 'domain_not_found');
   }
-  return hostname;
+  return domain.hostname;
 }
 
 async function domainInput(context: Context<ApiEnv, '/:id/*'>) {
@@ -324,6 +327,7 @@ app.post('/:id/domain/plan', (context) =>
     addProjectDomain(context.env, context.get('db'), {
       ...(await domainInput(context)),
       dryRun: true,
+      actorUserId: context.get('user').id,
     }),
   ),
 );
@@ -333,18 +337,24 @@ app.post('/:id/domain', (context) =>
     return auditedDomainChange(
       context,
       operatorAuditIntent(`projects/${input.project}/domain`, { hostname: input.hostname }),
-      () => addProjectDomain(context.env, context.get('db'), { ...input, dryRun: false }),
+      () =>
+        addProjectDomain(context.env, context.get('db'), {
+          ...input,
+          dryRun: false,
+          actorUserId: context.get('user').id,
+        }),
     );
   }),
 );
 app.post('/:id/domain/continue', (context) =>
   answerDomainSection(context, async () => {
     const hostname = await projectOwnDomain(context);
+    const answer = projectDomainAnswer(await context.req.json());
     return auditedDomainChange(
       context,
       operatorAuditIntent(`project-domains/${hostname}/continue`),
       async () => ({
-        setup: await continueProjectDomain(context.env, context.get('db'), hostname),
+        setup: await continueProjectDomain(context.env, context.get('db'), hostname, answer),
       }),
     );
   }),
@@ -355,7 +365,7 @@ app.post('/:id/domain/remove', (context) =>
     return auditedDomainChange(
       context,
       operatorAuditIntent(`project-domains/${hostname}/remove`),
-      () => removeProjectDomain(context.env, context.get('db'), hostname),
+      () => removeProjectDomain(context.env, context.get('db'), hostname, context.get('user').id),
     );
   }),
 );
