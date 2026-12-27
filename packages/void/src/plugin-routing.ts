@@ -1196,9 +1196,13 @@ export function routingPlugin(
       },
     },
 
-    // In dev this repeats configureServer's pass, for files saved before the watcher was ready.
-    buildStart() {
-      return generate(compileOptions.dev ? undefined : this);
+    async buildStart() {
+      // In dev, configureServer generates the files for the Cloudflare target.
+      if (!compileOptions.dev) {
+        await generate(this);
+      } else if (options.target) {
+        await generate();
+      }
     },
 
     // `vite build --watch` reruns buildStart without the dev watcher below, so
@@ -1557,9 +1561,9 @@ export function routingPlugin(
       }
 
       // Later configureServer hooks start the Worker and can load app modules before buildStart.
-      // On a restart, the old server's requests already reach the new Worker, and one that loaded
-      // the previous entry with a renamed Workflow would fail the restart.
-      if (!options.target || options.isAuthEnabled()) {
+      // During a restart, the new Worker also gets the old server's requests. If one of them loads
+      // an entry with the previous name of a renamed Workflow, the restart fails.
+      if (!options.target) {
         await generate();
       }
     },
