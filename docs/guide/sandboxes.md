@@ -357,8 +357,9 @@ On native Cloudflare deployments, a Worker has no API token, so `deleteSandboxSn
 
 `void` 1.21 and platforms on 1.21 support only the default image. If you downgrade an app or its platform and upgrade it again later:
 
-- Files saved from a named image are kept, and are restored when the app requests that image again. If a Sandbox was running with a named image during the downgrade and 1.21 saves files for it, the files saved before the downgrade are deleted.
-- `destroy()` on 1.21 doesn't delete files saved from a named image. To delete them, call `destroy()` before the downgrade, or again after the upgrade and before the app uses that Sandbox ID.
+- Files saved from a named image before the downgrade are kept, and are restored when the app requests that image again.
+- If a Sandbox was running with a named image during the downgrade, and 1.21 saves files for that Sandbox, the files from before the downgrade are deleted. After the upgrade, the named image gets the files that 1.21 saved for it. If 1.21 has saved files of the default image since, it starts empty.
+- `destroy()` on 1.21 doesn't delete files that were saved from a named image before the downgrade. They are restored after the upgrade, even if 1.21 had saved newer ones. To delete them, call `destroy()` before the downgrade, or again after the upgrade and before the app uses that Sandbox ID.
 
 On a platform with 1.21, all Sandbox calls of an app with several images are rejected. See [Rolling back a platform with Sandboxes](./platform/installation/maintenance.md#sandboxes).
 
