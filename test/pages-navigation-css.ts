@@ -135,7 +135,7 @@ export default defineConfig({ output: 'static', worker: { compatibility_date: '2
       if (server) {
         await killChild(server.child);
       }
-      await rm(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
     });
 
     async function openPage(path: string): Promise<Page> {

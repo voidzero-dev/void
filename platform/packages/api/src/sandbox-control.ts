@@ -13,6 +13,7 @@ import { createDb } from './db.ts';
 import type { ApiEnv } from './env.ts';
 import { resolvePlan, resolvePlanLimits } from './plans.ts';
 import { platformDisabled } from './platform-gate.ts';
+import { admissionProtocol } from './provisioning/sandbox-controller.ts';
 import type { SandboxControllerIdentity } from './provisioning/sandbox-controller.ts';
 import { sandboxBlockKey } from './routing.ts';
 import type { SandboxControlResult } from './sandbox-concurrency-counter.ts';
@@ -29,7 +30,10 @@ import {
   isSandboxSnapshot,
   reserveSandboxSnapshot,
 } from './sandbox-snapshots.ts';
-import type { SandboxSnapshotReservation } from './sandbox-snapshots.ts';
+import type {
+  SandboxSnapshotAuthorization,
+  SandboxSnapshotReservation,
+} from './sandbox-snapshots.ts';
 import { deployments, projects, users } from './schema.ts';
 import { REASON_SANDBOX_RUNTIME_EXCEEDED } from './suspension.ts';
 
@@ -143,7 +147,7 @@ export class SandboxControl extends WorkerEntrypoint<
       project.user_id !== identity.userId ||
       owner.id !== identity.userId ||
       deployment.project_id !== project.id ||
-      deployment.admission_protocol < 3 ||
+      admissionProtocol(deployment) < 3 ||
       !(
         (deployment.status === 'live' && project.active_deployment_id === deployment.id) ||
         (candidateFresh &&
@@ -360,12 +364,17 @@ export class SandboxControl extends WorkerEntrypoint<
     );
   }
 
-  /** Whether this project may restore the snapshot into a sandbox of this image. */
-  async authorizeSnapshot(id: string, image: string): Promise<SandboxControlResult> {
+  /**
+   * Whether this project may restore the snapshot, and which image it has: a
+   * snapshot starts whatever a deploy did to that image since. Controllers from
+   * 1.21 send their own `image` and take the entrypoint and helper from it, so
+   * they only get a snapshot of that image.
+   */
+  async authorizeSnapshot(id: string, image?: string): Promise<SandboxSnapshotAuthorization> {
     const identity = this.identity();
     // oxlint-disable-next-line quality/no-known-value-widening -- Validate RPC arguments at runtime even when TypeScript callers see strings.
-    if (!identity || !validIdentifier(id) || !validImage(image)) {
-      return unavailable;
+    if (!identity || !validIdentifier(id) || (image !== undefined && !validImage(image))) {
+      return { ok: false, reason: 'unavailable' };
     }
     const db = createDb(this.env.HYPERDRIVE.connectionString);
     return authorizeSandboxSnapshot(db, identity, id, image);

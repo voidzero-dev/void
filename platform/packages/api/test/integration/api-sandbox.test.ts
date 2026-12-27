@@ -65,11 +65,12 @@ const SANDBOX_IMAGE_V1 =
 
 function buildSandboxManifest(overrides?: {
   image?: string;
+  images?: Record<string, string>;
   containerName?: string;
   instanceType?: unknown;
 }): Record<string, unknown> {
   return {
-    version: 3,
+    version: overrides?.images ? 20 : 3,
     bindings: {},
     sandbox: {
       controllerProtocol: 2,
@@ -77,6 +78,7 @@ function buildSandboxManifest(overrides?: {
       className: 'Sandbox',
       containerName: overrides?.containerName ?? 'void-sandbox',
       image: overrides?.image ?? SANDBOX_IMAGE_V1,
+      ...(overrides?.images && { images: overrides.images }),
       instanceType: overrides?.instanceType ?? 'lite',
       maxInstances: 20,
       migrations: [{ tag: 'sandbox-v1', newSqliteClasses: ['Sandbox'] }],
@@ -1309,39 +1311,47 @@ describe('project Sandbox controller', () => {
       .set({ sandbox_controller_deployment_id: null })
       .where(eq(projects.id, projectId));
 
+  /** Asks for a run as the controller that this deployment names. */
+  const reserve = async (
+    project: Readonly<{ id: string; slug: string }>,
+    userId: string,
+    deploymentId: string,
+  ) => {
+    await env.db
+      .insert(sandboxDrainCheckpoints)
+      .values({
+        singleton: true,
+        admission_protocol: 3,
+        generation: 'test',
+        state: 'complete',
+        phase: 'resources',
+        cursor: { pass: '2' },
+      })
+      .onConflictDoNothing();
+    const counter = { reserve: vi.fn(async () => ({ ok: true })) };
+    const ctx = { props: { projectId: project.id, deploymentId, userId, slug: project.slug } };
+    const control = new SandboxControl(ctx as never, env as never);
+    Object.assign(control, {
+      ctx,
+      env: {
+        ...env,
+        PLATFORM_TRAFFIC_STATE: 'active',
+        SANDBOX_CONCURRENCY_COUNTER: { idFromName: (id: string) => id, get: () => counter },
+      },
+    });
+    return control.reserve({ instance: 'instance', generation: 'run' });
+  };
+
   it('promotes the live controller, keeps older ones for rollback, and authorizes only what the live deployment uses', async () => {
     const user = await createTestUser(env.db, 'sb-promote-user', 'github', undefined, 'solo');
     const project = await createTestProject(env.db, user.id, 'sb-promote');
     const cf = mockCfApi();
-    await env.db.insert(sandboxDrainCheckpoints).values({
-      singleton: true,
-      admission_protocol: 3,
-      generation: 'test',
-      state: 'complete',
-      phase: 'resources',
-      cursor: { pass: '2' },
-    });
     const deployed = async (manifest?: Record<string, unknown>) => {
       const done = getDoneEvent(await readAllEvents(await deploy(project.id, user.jwt, manifest)));
       expect(done).toBeDefined();
       return done!.deployment;
     };
-    const reserve = (deploymentId: string) => {
-      const counter = { reserve: vi.fn(async () => ({ ok: true })) };
-      const ctx = {
-        props: { projectId: project.id, deploymentId, userId: user.id, slug: project.slug },
-      };
-      const control = new SandboxControl(ctx as never, env as never);
-      Object.assign(control, {
-        ctx,
-        env: {
-          ...env,
-          PLATFORM_TRAFFIC_STATE: 'active',
-          SANDBOX_CONCURRENCY_COUNTER: { idFromName: (id: string) => id, get: () => counter },
-        },
-      });
-      return control.reserve({ instance: 'instance', generation: 'run' });
-    };
+    const starts = (deploymentId: string) => reserve(project, user.id, deploymentId);
 
     // Two deployments from before per-project controllers, each with its own.
     const older = await deployed();
@@ -1355,7 +1365,7 @@ describe('project Sandbox controller', () => {
     const olderController = sandboxControllerWorkerName(project.id, older);
     const namespace = cf.state.hostScripts.get(liveController)!.classes.get('SandboxController');
     expect(cf.state.hostScripts.has(olderController)).toBe(true);
-    expect(await reserve(live)).toEqual({ ok: true });
+    expect(await starts(live)).toEqual({ ok: true });
 
     // The next deploy binds the live controller, with its Durable Objects.
     const next = await deployed();
@@ -1365,13 +1375,13 @@ describe('project Sandbox controller', () => {
     expect(cf.state.hostScripts.get(liveController)!.classes.get('SandboxController')).toBe(
       namespace,
     );
-    expect(await reserve(live)).toEqual({ ok: true });
-    expect(await reserve(older)).toEqual({ ok: false, reason: 'unavailable' });
+    expect(await starts(live)).toEqual({ ok: true });
+    expect(await starts(older)).toEqual({ ok: false, reason: 'unavailable' });
 
     // Rollback to the older deployment uses its own controller.
     expect((await rollback(project.id, user.jwt, older)).status).toBe(200);
-    expect(await reserve(older)).toEqual({ ok: true });
-    expect(await reserve(live)).toEqual({ ok: false, reason: 'unavailable' });
+    expect(await starts(older)).toEqual({ ok: true });
+    expect(await starts(live)).toEqual({ ok: false, reason: 'unavailable' });
 
     // A new image updates the project's controller, and rollback restores it.
     const image = SANDBOX_IMAGE_V1.replace(/a{64}$/, 'c'.repeat(64));
@@ -1383,8 +1393,99 @@ describe('project Sandbox controller', () => {
     expect(cf.state.hostScripts.get(liveController)!.metadata.containers).toEqual([
       expect.objectContaining({ images: { default: SANDBOX_IMAGE_V1 } }),
     ]);
-    expect(await reserve(live)).toEqual({ ok: true });
-    expect(await reserve(older)).toEqual({ ok: false, reason: 'unavailable' });
+    expect(await starts(live)).toEqual({ ok: true });
+    expect(await starts(older)).toEqual({ ok: false, reason: 'unavailable' });
+  });
+
+  it('gives the controller the listed images, and takes them away with a deploy or rollback', async () => {
+    const user = await createTestUser(env.db, 'sb-images', 'github', undefined, 'pro');
+    const project = await createTestProject(env.db, user.id, 'sb-images');
+    const named = (name: string, digit = 'b') =>
+      `registry.cloudflare.com/account/${name}@sha256:${digit.repeat(64)}`;
+    let failing = '';
+    const prepared: Array<string> = [];
+    const cf = mockCfApi({
+      prepareContainerImage: (_url, init) => {
+        const { image } = JSON.parse(String(init?.body)) as { image: string };
+        prepared.push(image);
+        const status = image === failing ? 'error' : 'ready';
+        return Response.json({ success: true, result: { image, status } });
+      },
+    });
+    const deployed = async (manifest?: Record<string, unknown>) =>
+      getDoneEvent(await readAllEvents(await deploy(project.id, user.jwt, manifest)))?.deployment;
+    const uploads = () =>
+      cf.mock.calls.filter(
+        ([url, init]) =>
+          String(url).includes('/workers/scripts/void-sb-') &&
+          (init as RequestInit | undefined)?.method === 'PUT',
+      ).length;
+    const plain = await deployed();
+    const controller = sandboxControllerWorkerName(project.id, plain!);
+    const live = () => {
+      const { metadata, bindings } = cf.state.hostScripts.get(controller)!;
+      const list = (bindings as Array<{ name: string; text?: string }>).find(
+        ({ name }) => name === '__VOID_SANDBOX_IMAGES',
+      )?.text;
+      return { containers: metadata.containers, list };
+    };
+    expect(live()).toEqual({
+      containers: [expect.objectContaining({ images: { default: SANDBOX_IMAGE_V1 } })],
+      list: undefined,
+    });
+
+    // Cloudflare's own Node image has no reference, so only the list has it.
+    const images = { python: named('python'), node: 'cloudflare/debian-trixie' };
+    const several = await deployed(buildSandboxManifest({ images }));
+    expect(live()).toEqual({
+      containers: [
+        expect.objectContaining({
+          images: { default: SANDBOX_IMAGE_V1, python: named('python') },
+        }),
+      ],
+      list: JSON.stringify({ node: images.node, python: images.python }),
+    });
+    expect(prepared).toContain(named('python'));
+    // Releases up to 1.21 support only the default image, and reject values below 3.
+    const [stored] = await env.db.select().from(deployments).where(eq(deployments.id, several!));
+    expect(stored.admission_protocol).toBeLessThan(3);
+    expect(await reserve(project, user.id, plain!)).toEqual({ ok: true });
+    expect(prepared).not.toContain('cloudflare/debian-trixie');
+
+    // Another order is the same list, so it restarts nothing.
+    const before = uploads();
+    const reordered = { node: images.node, python: images.python };
+    expect(await deployed(buildSandboxManifest({ images: reordered }))).toBeDefined();
+    expect(uploads()).toBe(before);
+
+    // Without a list, the names must be gone although the default is the same.
+    expect(await deployed()).toBeDefined();
+    expect(live()).toEqual({
+      containers: [expect.objectContaining({ images: { default: SANDBOX_IMAGE_V1 } })],
+      list: undefined,
+    });
+
+    // A rollback whose image is gone changes nothing, and works once it's back.
+    failing = named('python');
+    const settled = uploads();
+    expect((await rollback(project.id, user.jwt, several!)).status).not.toBe(200);
+    expect(live().list).toBeUndefined();
+    expect(uploads()).toBe(settled);
+    failing = '';
+    expect((await rollback(project.id, user.jwt, several!)).status).toBe(200);
+    expect(live().list).toBe(JSON.stringify({ node: images.node, python: images.python }));
+  });
+
+  it.each([
+    [{ default: SANDBOX_IMAGE_V1 }, "can't list an image named default"],
+    [{ python: 'docker.io/python:3' }, 'sandbox.images.python must be a digest-pinned'],
+  ])('refuses the images %j', async (images, message) => {
+    const user = await createTestUser(env.db, 'sb-bad-images', 'github', undefined, 'pro');
+    const project = await createTestProject(env.db, user.id, 'sb-bad-images');
+    mockCfApi();
+    const res = await deploy(project.id, user.jwt, buildSandboxManifest({ images }));
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ message: expect.stringContaining(message) });
   });
 
   // A running container restarts whenever its controller's image changes, so
@@ -1935,33 +2036,44 @@ describe('project Sandbox controller', () => {
     expect(row.active_deployment_id).toBe(live);
   }, 30_000);
 
-  it('goes live when deleting the candidate controller fails, and the sweep deletes it', async () => {
-    const user = await createTestUser(env.db, 'sb-candidate-delete', 'github', undefined, 'solo');
-    const project = await createTestProject(env.db, user.id, 'sb-candidate-delete');
-    const cf = mockCfApi();
-    const live = await deployedBy(project.id, user.jwt);
-    const controller = sandboxControllerWorkerName(project.id, live);
-    let failDelete = true;
-    const images = watchControllerImages(cf, controller, async (url, init) =>
-      failDelete &&
-      init?.method === 'DELETE' &&
-      url.includes('/workers/scripts/void-sb-') &&
-      !url.endsWith(`/scripts/${controller}`)
-        ? new Response('unavailable', { status: 503 })
-        : undefined,
-    );
+  it.each([
+    ['one image', undefined],
+    ['several images', { python: SANDBOX_IMAGE_V1 }],
+  ])(
+    'deletes a candidate controller later when its delete fails (%s)',
+    async (_, named) => {
+      const user = await createTestUser(env.db, 'sb-candidate-delete', 'github', undefined, 'solo');
+      const project = await createTestProject(env.db, user.id, 'sb-candidate-delete');
+      const cf = mockCfApi();
+      const live = await deployedBy(project.id, user.jwt);
+      const controller = sandboxControllerWorkerName(project.id, live);
+      let failDelete = true;
+      const images = watchControllerImages(cf, controller, async (url, init) =>
+        failDelete &&
+        init?.method === 'DELETE' &&
+        url.includes('/workers/scripts/void-sb-') &&
+        !url.endsWith(`/scripts/${controller}`)
+          ? new Response('unavailable', { status: 503 })
+          : undefined,
+      );
 
-    const next = await deployedBy(project.id, user.jwt, buildSandboxManifest({ image: IMAGE_B }));
-    // Live Sandboxes restart once, onto the new image, and stay there.
-    expect(images).toEqual([SANDBOX_IMAGE_V1, IMAGE_B]);
-    const candidate = sandboxControllerWorkerName(project.id, next);
-    expect(cf.state.hostScripts.has(candidate)).toBe(true);
+      const next = await deployedBy(
+        project.id,
+        user.jwt,
+        buildSandboxManifest({ image: IMAGE_B, images: named }),
+      );
+      // Live Sandboxes restart once, onto the new image, and stay there.
+      expect(images).toEqual([SANDBOX_IMAGE_V1, IMAGE_B]);
+      const candidate = sandboxControllerWorkerName(project.id, next);
+      expect(cf.state.hostScripts.has(candidate)).toBe(true);
 
-    failDelete = false;
-    await retrySandboxControllerCleanup(env.db, env);
-    expect(cf.state.hostScripts.has(candidate)).toBe(false);
-    expect(controllerImage(cf, controller)).toBe(IMAGE_B);
-  }, 30_000);
+      failDelete = false;
+      await retrySandboxControllerCleanup(env.db, env);
+      expect(cf.state.hostScripts.has(candidate)).toBe(false);
+      expect(controllerImage(cf, controller)).toBe(IMAGE_B);
+    },
+    30_000,
+  );
 
   it("deletes a failed deploy's Worker and then its candidate once a Cloudflare outage ends", async () => {
     const user = await createTestUser(env.db, 'sb-outage-user', 'github', undefined, 'solo');

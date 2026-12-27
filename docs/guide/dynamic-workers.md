@@ -97,6 +97,6 @@ A request can use four Dynamic Workers at once. Workers Paid includes 1,000 a mo
 
 ## Void platform {#void-platform}
 
-A Void platform binds the same setting once its administrator [turns Dynamic Workers on](/reference/cli/platform-installation#lifecycle-commands). Deploys to a platform without it fail before building.
+A Void platform binds the same setting once its administrator [turns Dynamic Workers on](/reference/cli/platform-installation#lifecycle-commands). Deploys to a platform without it fail before building. [`void platform status`](/reference/cli/platform#platform-features) shows whether yours has it.
 
 Your code doesn't change. Other projects never get a Worker you loaded, even if they use the same ID. Plans set no limit on Dynamic Workers.
