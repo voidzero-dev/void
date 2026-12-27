@@ -1,3 +1,4 @@
+import { createPlatformResourceNames } from '@void/platform';
 import { describe, it, expect } from 'vite-plus/test';
 import worker, { buildLogDataPoint } from '../src/index.ts';
 
@@ -98,9 +99,9 @@ describe('buildLogDataPoint', () => {
 });
 
 describe('tail handler', () => {
-  async function run(env: Record<string, unknown>) {
+  async function run(env: Record<string, unknown>, events = [fetchTrace()]) {
     const writes: Array<AnalyticsEngineDataPoint> = [];
-    await worker.tail([fetchTrace()], {
+    await worker.tail(events, {
       ANALYTICS: { writeDataPoint: (dp: AnalyticsEngineDataPoint) => writes.push(dp) },
       ...env,
     });
@@ -111,6 +112,21 @@ describe('tail handler', () => {
     const [dp] = await run({});
     expect((dp.blobs as Array<string>)[3]).toBe('https://my-app.void.app/account?token=secret');
   });
+
+  it.each(['sb', 'sb-team', 'do-team'])(
+    'keeps relay errors and quiet requests for the %s installation dispatch Worker',
+    async (slug) => {
+      const { dispatchWorker: scriptName } = createPlatformResourceNames(slug);
+      const failure = { ...fetchTrace(), scriptName, event: { queue: 'jobs', batchSize: 1 } };
+      const request = { ...fetchTrace(), scriptName, outcome: 'ok', logs: [], exceptions: [] };
+      const writes = await run({ PLATFORM_DISPATCH_WORKER_NAME: scriptName }, [failure, request]);
+      const dispatch = { projectKey: '__platform-dispatch', deployId: '' };
+      expect(writes).toEqual([
+        buildLogDataPoint(failure, dispatch),
+        buildLogDataPoint(request, dispatch),
+      ]);
+    },
+  );
 
   it('writes what a Sandbox controller logs, and alarms that fail without a log line', async () => {
     const alarm = { scheduledTime: new Date(1) };
