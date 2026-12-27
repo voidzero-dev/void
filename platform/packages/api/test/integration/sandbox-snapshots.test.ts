@@ -59,7 +59,8 @@ afterEach(() => {
 });
 
 const IMAGE = 'registry.cloudflare.com/account/app@sha256:' + 'a'.repeat(64);
-const GB = 1_000_000_000;
+const MB = 1_000_000;
+const GB = 1000 * MB;
 
 async function owner(slug = 'snap') {
   const user = await createTestUser(env.db, `${slug}-user`);
@@ -568,25 +569,82 @@ describe('Sandbox snapshots built on others', () => {
     // Moved to a smaller disk, the copy holds less than what it's built on.
     const base = layer('base', 6, 8000);
     const shrunk = layer('shrunk', 1, 4000, 'base');
-    expect(count(base, shrunk)).toBe(6);
+    expect(count(base, shrunk)).toBe(7);
     expect(count({ ...base, ...gone }, shrunk)).toBe(4);
-    // Another copy still counts the rest of it, and deleting the smaller one changes nothing.
+    // Another copy still counts all of it, and each what it wrote itself.
     const other = layer('other', 1, 8000, 'base');
-    expect(count({ ...base, ...gone }, shrunk, other)).toBe(7);
+    expect(count({ ...base, ...gone }, shrunk, other)).toBe(8);
     expect(count({ ...base, ...gone }, other)).toBe(7);
-    expect(count({ ...base, ...gone }, shrunk, other, layer('third', 1, 8000, 'base'))).toBe(8);
+    expect(count({ ...base, ...gone }, shrunk, other, layer('third', 1, 8000, 'base'))).toBe(9);
 
     // Two copies share a part of what counts for a third.
     const middle = layer('middle', 2, 14_000, 'base');
     const tree = [layer('tight', 4, 4000, 'middle'), layer('wide', 1, 16_000, 'middle')];
-    expect(count(base, middle, ...tree)).toBe(9);
-    expect(count(base, { ...middle, ...gone }, ...tree)).toBe(9);
+    expect(count(base, middle, ...tree)).toBe(13);
+    expect(count(base, { ...middle, ...gone }, ...tree)).toBe(13);
+
+    // Copies that replaced a whole template share nothing with it.
+    const full = Array.from({ length: 9 }, (_, index) =>
+      layer(`full-${index}`, 20, 20_000, 'template'),
+    );
+    expect(count(layer('template', 20, 20_000), ...full)).toBe(200);
+    // The example in the comment.
+    const example = [layer('a', 6, 10_000, 'template'), layer('b', 6, 10_000, 'template')];
+    expect(count(layer('template', 8, 10_000, null, gone), ...example)).toBe(16);
+    expect(count(layer('template', 8, 10_000), ...example)).toBe(20);
 
     // Without a stored disk there's no cap. A parent that isn't known adds nothing.
     expect(count(layer('a', 9, null), layer('b', 1, null, 'a'))).toBe(10);
     expect(count(layer('b', 1, 4000, 'missing'))).toBe(1);
     expect(count(layer('a', 1, 4000, 'b'), layer('b', 1, 4000, 'a'))).toBe(2);
     expect(count()).toBe(0);
+  });
+
+  it('counts close to the files that random copies really hold', () => {
+    let seed = 7;
+    const random = (below: number) => (seed = (seed * 48_271) % 2_147_483_647) % below;
+    for (let round = 0; round < 3000; round++) {
+      // Disks of one-MB blocks, each with the number of the write it's from.
+      const disks: Array<Map<number, number>> = [];
+      const rows: Array<Parameters<typeof countedSandboxSnapshotBytes>[0][number]> = [];
+      // The most each copy can hold, from what the platform knows.
+      const files: Array<number> = [];
+      let write = 0;
+      for (let index = 0; index < 2 + random(8); index++) {
+        const parent = index && random(4) ? random(index) : null;
+        const before = parent === null ? new Map<number, number>() : disks[parent];
+        const disk =
+          [5, 10, 20, 40].find((size) => size > Math.max(-1, ...before.keys()) && random(3) > 0) ??
+          40;
+        const after = new Map(before);
+        for (let left = random(disk + 1); left > 0; left--) {
+          after.set(random(disk), ++write);
+        }
+        const size = [...after].filter(([block, by]) => before.get(block) !== by).length;
+        disks.push(after);
+        files.push(Math.min(disk, (parent === null ? 0 : files[parent]) + size));
+        rows.push({
+          snapshot_id: String(index),
+          parent_snapshot_id: parent === null ? null : String(parent),
+          size: size * MB,
+          disk_mb: disk,
+          state: 'ready',
+          replaced: random(3) === 0,
+        });
+      }
+      const live = <Item>(items: Array<Item>) => items.filter((_, index) => !rows[index].replaced);
+      const real = new Set(live(disks).flatMap((disk) => [...disk.values()])).size;
+      const counted = countedSandboxSnapshotBytes(rows) / MB;
+      expect(counted).toBeGreaterThanOrEqual(0.7 * real);
+      expect(counted).toBeLessThanOrEqual(live(files).reduce((sum, size) => sum + size, 0));
+      // Deleting any copy never raises it.
+      for (const deleted of rows) {
+        const without = rows.map((row) =>
+          row === deleted ? { ...row, state: 'deleting' as const } : row,
+        );
+        expect(countedSandboxSnapshotBytes(without) / MB).toBeLessThanOrEqual(counted);
+      }
+    }
   });
 
   it('counts a copy from before disk sizes were stored by its chain alone', async () => {

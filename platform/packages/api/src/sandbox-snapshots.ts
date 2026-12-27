@@ -106,46 +106,53 @@ type CountedSandboxSnapshot = Pick<
   'snapshot_id' | 'parent_snapshot_id' | 'size' | 'disk_mb' | 'state' | 'replaced'
 >;
 
+/** One snapshot of a chain: what it wrote, all the files on it, and how much of it counts. */
+type SandboxSnapshotLayer = {
+  size: number;
+  files: number;
+  below: SandboxSnapshotLayer | undefined;
+  counted: number;
+};
+
 /**
- * What a project's copies count toward its storage limit. Cloudflare stores
- * and reports only what changed since the copy before, so a copy's files are
- * those of the one it's built on and its own size, but never more than its disk
- * held: the rest is history that the app can't change. What several copies
- * share counts once.
+ * What a project's copies count toward its storage limit.
+ *
+ * Cloudflare stores and reports only what a copy wrote since the one it's built on, so it holds its
+ * own size and files of the layers below. All of that never exceeds the disk it was taken on. The
+ * platform doesn't know which older files a copy replaced, so it assumes the oldest: a copy fills
+ * its files from its own layer down. Each layer then counts for the most that any one copy holds of
+ * it. So what copies share counts once, and deleting one can't raise the count. When two copies
+ * replaced different files, it counts a little too little.
+ *
+ * An example with 10 GB disks: a template wrote 8 GB, and A and B, built on it, 6 GB each. A holds
+ * its own 6 and 4 of the template, and so does B. That counts 6 + 6 + 4 = 16 GB. With the template
+ * itself still there, all 8 of it count, which makes 20.
  *
  * Takes the project's rows, oldest first, so what a copy is built on comes before it.
  */
 export function countedSandboxSnapshotBytes(rows: ReadonlyArray<CountedSandboxSnapshot>): number {
-  /** Each layer's files, and how much of them counts already. */
-  const layers = new Map<
-    string | null,
-    { parent: string | null; files: number; counted: number }
-  >();
-  let total = 0;
+  const layers = new Map<string | null, SandboxSnapshotLayer>();
   for (const row of rows) {
-    const parent = row.parent_snapshot_id;
-    const files = Math.min(
-      (layers.get(parent)?.files ?? 0) + (row.size ?? 0),
-      row.disk_mb === null ? Infinity : row.disk_mb * MB,
-    );
-    layers.set(row.snapshot_id, { parent, files, counted: 0 });
+    const below = layers.get(row.parent_snapshot_id);
+    const size = row.size ?? 0;
+    const disk = row.disk_mb === null ? Infinity : row.disk_mb * MB;
+    const own = { size, files: Math.min((below?.files ?? 0) + size, disk), below, counted: 0 };
+    layers.set(row.snapshot_id, own);
     if (row.state !== 'ready' || row.replaced) {
       continue;
     }
-    // What this copy holds of each layer, and the most of it that counts already.
-    let held = files;
-    let shared = 0;
-    for (let layer = layers.get(row.snapshot_id); layer; layer = layers.get(layer.parent)) {
-      held = Math.min(held, layer.files);
-      shared = Math.max(shared, Math.min(held, layer.counted));
-      if (layer.counted >= held) {
-        break;
-      }
-      layer.counted = held;
+    let left = own.files;
+    for (
+      let layer: SandboxSnapshotLayer | undefined = own;
+      layer && left > 0;
+      layer = layer.below
+    ) {
+      const held = Math.min(left, layer.size);
+      layer.counted = Math.max(layer.counted, held);
+      left -= held;
     }
-    total += files - shared;
   }
-  return total;
+  return [...layers.values()].reduce((total, { counted }) => total + counted, 0);
 }
 
 async function projectSandboxSnapshots(
