@@ -278,7 +278,13 @@ class WorkspaceObject extends DurableObject {
 }
 ```
 
-No request is running in the constructor, in the methods of an `RpcTarget` you return, or in the `pull()` of a byte stream you return. The same goes for a listener you add to a WebSocket the object opened itself, which can run hours after the call that opened it. There, `waitUntil()` and `requestLocal()` throw. To handle each event as a request of its own, call the object through its own stub:
+Some code in the class runs outside a request, so `waitUntil()` and `requestLocal()` throw there:
+
+- The constructor.
+- What you return for the caller to use later: a function, a method on an `RpcTarget` or inside an object, and the `pull()` of a byte stream.
+- A listener on a WebSocket the object opened itself, which can run hours after the call that opened it.
+
+To handle each event of such a WebSocket as a request of its own, call the object through its own stub:
 
 ```ts
 class WorkspaceObject extends DurableObject {
@@ -300,5 +306,7 @@ class WorkspaceObject extends DurableObject {
 ```
 
 Queries through `db` from `void/db` work in all of these. Each opens its own PostgreSQL or MySQL connection, or reads D1 from the primary, so a query inside `ctx.blockConcurrencyWhile()` or `ctx.storage.transaction()` never waits on a connection opened before it. With a client of your own from `createDb()`, create it inside the callback.
+
+The stack of an error thrown before a method's first `await` has a few frames from Void below your own.
 
 `Workspace.class` is your own class, unchanged. If you construct or export it yourself, its calls begin no request.
