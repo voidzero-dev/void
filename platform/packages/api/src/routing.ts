@@ -4,7 +4,7 @@ import { eq, sql as drizzleSql } from 'drizzle-orm';
 import type { AppCallRouting } from './app-calls.ts';
 import { readProjectBrowserRateOverride, writeProjectBrowserRateOverride } from './browser-rate.ts';
 import { getDomainsByProjectIds, getProject } from './db.ts';
-import type { Db, DbOrTx } from './db.ts';
+import type { Db, DbOrTx, ProjectOwnDomain } from './db.ts';
 import type { ApiEnv } from './env.ts';
 import { resolvePlanLimits } from './plans.ts';
 import { computeDispatchLimits } from './routing-limits.ts';
@@ -467,15 +467,23 @@ export async function setProjectsRoutingSuspension(
 }
 
 /** Where a deployment with `routing.subdomains` answers its names. */
-function namesRouteFields(
-  manifest: DeployManifest | null,
-  ownDomain: string | null,
+export function namesRouteFields(
+  names: boolean,
+  ownDomain: ProjectOwnDomain | null,
 ): Pick<RoutingEntry, 'subdomains' | 'ownDomain'> {
-  const names = manifest?.subdomains === true;
-  if (ownDomain) {
-    return { ownDomain: { hostname: ownDomain, names } };
-  }
-  return names ? { subdomains: true } : {};
+  const belowPlatformAddress = names && (!ownDomain || ownDomain.oldNames === 'answer');
+  return {
+    ...(belowPlatformAddress ? { subdomains: true } : {}),
+    ...(ownDomain
+      ? {
+          ownDomain: {
+            hostname: ownDomain.hostname,
+            names,
+            forwards: ownDomain.oldNames === 'forward',
+          },
+        }
+      : {}),
+  };
 }
 
 export function buildRoutingJson(opts: {
@@ -485,7 +493,7 @@ export function buildRoutingJson(opts: {
   userId: string;
   manifest: DeployManifest | null;
   /** From `getProjectOwnDomain`. */
-  ownDomain: string | null;
+  ownDomain: ProjectOwnDomain | null;
   deploymentId: string;
   dispatchLimits: { cpuMs?: number; subRequests?: number } | null;
   suspended?: string;
@@ -512,7 +520,7 @@ export function buildRoutingJson(opts: {
     ...(manifest?.hashedAssetsPrefix ? { hashedAssetsPrefix: manifest.hashedAssetsPrefix } : {}),
     ...(manifest?.headerRules?.length ? { headerRules: manifest.headerRules } : {}),
     ...(manifest?.alwaysUseHttps !== undefined ? { alwaysUseHttps: manifest.alwaysUseHttps } : {}),
-    ...namesRouteFields(manifest, opts.ownDomain),
+    ...namesRouteFields(manifest?.subdomains === true, opts.ownDomain),
     ...(manifest?.redirectRules?.length ? { redirectRules: manifest.redirectRules } : {}),
     ...(manifest?.fallbackRules?.length ? { fallbackRules: manifest.fallbackRules } : {}),
     ...(manifest?.revalidateQueryAllowlist
@@ -537,7 +545,7 @@ export function buildStaticRoutingJson(opts: {
   assetConfig: AssetConfig;
   manifest: DeployManifest | null;
   /** From `getProjectOwnDomain`. */
-  ownDomain: string | null;
+  ownDomain: ProjectOwnDomain | null;
   suspended?: string;
   zeroTrust?: ProjectZeroTrustRouting | null;
 }): string {
@@ -553,7 +561,7 @@ export function buildStaticRoutingJson(opts: {
     ...(manifest?.hashedAssetsPrefix ? { hashedAssetsPrefix: manifest.hashedAssetsPrefix } : {}),
     ...(manifest?.headerRules?.length ? { headerRules: manifest.headerRules } : {}),
     ...(manifest?.alwaysUseHttps !== undefined ? { alwaysUseHttps: manifest.alwaysUseHttps } : {}),
-    ...namesRouteFields(manifest, opts.ownDomain),
+    ...namesRouteFields(manifest?.subdomains === true, opts.ownDomain),
     ...(manifest?.redirectRules?.length ? { redirectRules: manifest.redirectRules } : {}),
     ...(manifest?.fallbackRules?.length ? { fallbackRules: manifest.fallbackRules } : {}),
     ...(manifest?.revalidateQueryAllowlist

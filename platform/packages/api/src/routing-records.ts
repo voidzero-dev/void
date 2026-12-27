@@ -25,6 +25,8 @@ export type OwnDomainRoute = Readonly<{
   hostname: string;
   /** The deployment has `routing.subdomains`, so the names answer. */
   names: boolean;
+  /** The domain has answered, so `<name>.<slug>.<domain>` forwards to it. */
+  forwards: boolean;
 }>;
 
 export type RoutingEntry = Readonly<{
@@ -52,9 +54,8 @@ export type RoutingEntry = Readonly<{
   /** Dispatch also serves this route, with its protection, on every `<name>.<slug>.<domain>`. */
   subdomains?: boolean;
   /**
-   * The project has a domain of its own. Its names answer there, and `<name>.<slug>.<domain>`
-   * forwards to them. An entry with it never has `subdomains`, so an older dispatch that doesn't
-   * know this field answers 404 on both.
+   * The project has a domain of its own, and its names answer there. An entry that forwards never
+   * has `subdomains`, so an older dispatch that doesn't know this field answers 404 on both.
    */
   ownDomain?: OwnDomainRoute;
   fallbackRules?: ReadonlyArray<RedirectRule>;
@@ -174,7 +175,12 @@ function isZeroTrust(value: unknown): boolean {
 }
 
 function isOwnDomainRoute(value: unknown): boolean {
-  return isRecord(value) && typeof value.hostname === 'string' && typeof value.names === 'boolean';
+  return (
+    isRecord(value) &&
+    typeof value.hostname === 'string' &&
+    typeof value.names === 'boolean' &&
+    typeof value.forwards === 'boolean'
+  );
 }
 
 function isRoutingEntry(value: Record<string, unknown>): value is RoutingEntry {

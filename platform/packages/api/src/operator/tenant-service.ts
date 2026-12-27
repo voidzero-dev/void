@@ -32,6 +32,8 @@ import {
   countUserDeploymentsToday,
   deleteUser,
   getDomainsByProjectId,
+  ownDomainOf,
+  shownDomain,
   getProject,
   getProjectBuilds,
   getProjectDeployments,
@@ -297,7 +299,16 @@ export async function getOperatorProject(
     initialPlanDefaultFor(env),
   );
   const browserRate = await readProjectBrowserRate(db, project);
-  return { project, deployments, resources, owner, domains, builds, aiLogging, browserRate };
+  return {
+    project,
+    deployments,
+    resources,
+    owner,
+    domains: domains.map(shownDomain),
+    builds,
+    aiLogging,
+    browserRate,
+  };
 }
 
 /** A project's Browser Run Quick Actions per 10 seconds: its own override, or its plan's. */
@@ -835,7 +846,7 @@ async function republishProjectOwnerState(
           limits: dispatchLimits,
           suspended: routingSuspensionReason(owner.suspended_reason),
           zeroTrust: protection,
-          ownDomain: domains.find((domain) => domain.zone_id)?.hostname ?? null,
+          ownDomain: ownDomainOf(domains),
         }),
       );
     }

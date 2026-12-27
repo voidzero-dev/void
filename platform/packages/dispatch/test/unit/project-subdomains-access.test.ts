@@ -27,7 +27,7 @@ const route = (project: string, extra: object = {}) => ({
 const OWN = 'example-previews.dev';
 const owned = route('owned', {
   subdomains: undefined,
-  ownDomain: { hostname: OWN, names: true },
+  ownDomain: { hostname: OWN, names: true, forwards: true },
   zeroTrust: {
     teamDomain,
     audiences: [

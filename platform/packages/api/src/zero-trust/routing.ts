@@ -1,6 +1,6 @@
 import type { ProjectZeroTrustRouting } from '@void/edge';
 import { and, eq, gt } from 'drizzle-orm';
-import type { Db, DbOrTx } from '../db.ts';
+import type { Db, DbOrTx, ProjectOwnDomain } from '../db.ts';
 import {
   getDomainsByProjectId,
   getProject,
@@ -13,7 +13,7 @@ import type { ApiEnv } from '../env.ts';
 import { resolvePlanLimits } from '../plans.ts';
 import { computeDispatchLimits } from '../routing-limits.ts';
 import type { OwnDomainRoute } from '../routing-records.ts';
-import { domainRouteKey, projectRouteKey } from '../routing.ts';
+import { domainRouteKey, namesRouteFields, projectRouteKey } from '../routing.ts';
 import { domains } from '../schema.ts';
 import { routingSuspensionReason } from '../suspension.ts';
 import type { DeployManifest, Project, ProjectZeroTrust } from '../types.ts';
@@ -248,7 +248,7 @@ export function rewriteProjectRouteMetadata(
     limits: ReturnType<typeof computeDispatchLimits>;
     suspended: string | null;
     zeroTrust: ProjectZeroTrustRouting | null;
-    ownDomain: string | null;
+    ownDomain: ProjectOwnDomain | null;
     /** The routed deployment has `routing.subdomains`. Without it, the route's own answer stands. */
     names?: boolean;
   }>,
@@ -267,17 +267,15 @@ export function rewriteProjectRouteMetadata(
   } else {
     delete entry.suspended;
   }
+  const open = entry.subdomains === true;
   const published = entry.ownDomain as OwnDomainRoute | undefined;
+  delete entry.subdomains;
   delete entry.ownDomain;
   if (metadata.ownDomain) {
-    entry.ownDomain = {
-      hostname: metadata.ownDomain,
-      names: metadata.names ?? (entry.subdomains === true || published?.names === true),
-    } satisfies OwnDomainRoute;
-    // An older platform publishes it for a project with its own domain, too.
-    delete entry.subdomains;
-  } else if (metadata.names === false) {
-    delete entry.subdomains;
+    const names = metadata.names ?? (open || published?.names === true);
+    Object.assign(entry, namesRouteFields(names, metadata.ownDomain));
+  } else if (open && metadata.names !== false) {
+    entry.subdomains = true;
   }
   if (metadata.zeroTrust) {
     entry.zeroTrust = metadata.zeroTrust;

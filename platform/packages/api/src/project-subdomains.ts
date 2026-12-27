@@ -70,7 +70,9 @@ export async function inspectProjectSubdomains(
   const application = readPlatformApplication(env);
   const platformNames = platformProjectSubdomains(project, application);
   const ownDomain = await getProjectOwnDomain(db, project.id);
-  const hostname = ownDomain ? `*.${ownDomain}` : platformNames;
+  // Until its own domain has answered, names that were open before stay where they are.
+  const hostname =
+    ownDomain && ownDomain.oldNames !== 'answer' ? `*.${ownDomain.hostname}` : platformNames;
   if (!hostname) {
     return refuse(
       'subdomains_unavailable',

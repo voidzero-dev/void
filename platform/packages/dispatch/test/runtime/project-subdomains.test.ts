@@ -1,3 +1,4 @@
+import { PROJECT_DOMAIN_CHECK_PATH } from '@void/platform';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import { createAssetStore, writeShardedDeployment } from '../asset-index-fixture.ts';
 import { bundleFixture, dispatchSource, startRuntime } from './bundle.ts';
@@ -38,9 +39,18 @@ const owned = {
   ...app,
   subdomains: undefined,
   assetManifestId: 'app-release',
-  ownDomain: { hostname: 'example-previews.dev', names: true },
+  ownDomain: { hostname: 'example-previews.dev', names: true, forwards: true },
 };
-const quiet = { ...owned, ownDomain: { hostname: 'example-quiet.dev', names: false } };
+const quiet = {
+  ...owned,
+  ownDomain: { hostname: 'example-quiet.dev', names: false, forwards: true },
+};
+/** The domain is set up, but nobody has seen it answer yet. */
+const waiting = {
+  ...owned,
+  subdomains: true,
+  ownDomain: { hostname: 'example-waiting.dev', names: true, forwards: false },
+};
 const redirectRules = [
   { source: '/*', destination: 'https://example-previews.dev/app', status: 302 },
 ];
@@ -50,12 +60,15 @@ const routes: Record<string, object | string> = {
   'domain:www.example.com': owned,
   quiet,
   'domain:example-quiet.dev': quiet,
+  waiting,
+  'domain:example-waiting.dev': waiting,
+  'waiting-closed': { ...waiting, subdomains: undefined },
   'owned-ruled': { ...owned, redirectRules, headerRules },
   'owned-suspended': { ...owned, suspended: 'admin_suspended' },
   'owned-guarded': { ...owned, zeroTrust: { teamDomain: '', audiences: [] } },
   'domain:example-guarded.dev': {
     ...owned,
-    ownDomain: { hostname: 'example-guarded.dev', names: true },
+    ownDomain: { hostname: 'example-guarded.dev', names: true, forwards: true },
     zeroTrust: { teamDomain: '', audiences: [] },
   },
   previews: app,
@@ -493,6 +506,34 @@ describe("a project's own domain", () => {
     expect(policy(response)).toBe(ROUTER_POLICY);
   });
 
+  it.each(['example-waiting.dev', 'x7k2.example-waiting.dev'])(
+    'says on %s that this installation answers, for any page to read',
+    async (host) => {
+      const response = await visit(`https://${host}${PROJECT_DOMAIN_CHECK_PATH}`);
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({
+        installationId: 'installation',
+        hostname: 'example-waiting.dev',
+      });
+      expect(response.headers.get('Access-Control-Allow-Origin')).toBe('*');
+      expect(response.headers.get('Cache-Control')).toBe('no-store');
+    },
+  );
+
+  it.each([
+    'http://example-waiting.dev',
+    'https://waiting.example.app',
+    'https://x7k2.waiting.example.app',
+    'https://www.example.com',
+    'https://x.example.org',
+  ])('says nothing of that kind on %s', async (origin) => {
+    const response = await visit(`${origin}${PROJECT_DOMAIN_CHECK_PATH}`);
+
+    expect(response.status).toBe(404);
+    expect(response.headers.get('Access-Control-Allow-Origin')).toBeNull();
+  });
+
   it("leaves the router's answers on a custom domain as they are", async () => {
     const response = await visit('https://www.example.com/__void/x');
 
@@ -554,6 +595,19 @@ describe('the names below the platform address of a project with its own domain'
 
     expect(response.status).toBe(status);
     expect(response.headers.get('Location')).toBeNull();
+  });
+
+  it('answer with the app until the domain has answered', async () => {
+    for (const host of ['x7k2.waiting.example.app', 'x7k2.example-waiting.dev']) {
+      const response = await visit(`https://${host}/cart`);
+
+      expect(response.status).toBe(200);
+      expect(response.headers.get('X-Url')).toBe(`https://${host}/cart`);
+    }
+    // They weren't open before the project got the domain.
+    const closed = await visit('https://x7k2.waiting-closed.example.app/cart');
+    expect(closed.status).toBe(404);
+    expect(closed.headers.get('Location')).toBeNull();
   });
 
   it("leave the project's own platform address with the app", async () => {

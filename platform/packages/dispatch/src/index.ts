@@ -93,6 +93,7 @@ import type { FailureKind, RequestType } from './metering.ts';
 import { classifyPageView, isHtmlResponse } from './page-view.ts';
 import type { PageView } from './page-view.ts';
 import {
+  answerProjectDomainCheck,
   applicationEdgeCache,
   isOwnDomainName,
   readOwnDomainRoute,
@@ -786,7 +787,9 @@ const dispatcher = {
     // Block Void-internal routes from external HTTP access, at the edge so we don't rely solely
     // on worker-side token checks.
     if (isReservedWorkerPath(getPath(request))) {
-      return createErrorResponse(request, 404, 'Not Found');
+      return (
+        (await answerProjectDomainCheck(url, env)) ?? createErrorResponse(request, 404, 'Not Found')
+      );
     }
 
     const selected: Awaited<ReturnType<typeof resolveProjectHostname>> = subdomainSlug
@@ -834,8 +837,9 @@ const dispatcher = {
     const { ownDomain } = routing;
     // One of the project's names, on its own domain or below its platform address.
     const isName = subdomainSlug !== null || ownDomainName;
+    const forwards = subdomainSlug !== null && ownDomain?.forwards === true;
     if (isName) {
-      const answers = ownDomain ? ownDomain.names : routing.subdomains;
+      const answers = forwards || ownDomainName ? ownDomain?.names : routing.subdomains;
       if (!answers || privatePreview) {
         return createErrorResponse(request, 404, 'Not Found', {
           'Cache-Control': 'public, max-age=30',
@@ -1050,8 +1054,8 @@ const dispatcher = {
 
     // The project's names moved to its own domain. Forward before the app's rules, files and code,
     // so nothing of the app answers on a site it shares with other apps. Temporary and not stored:
-    // the domain can be taken away again.
-    if (subdomainSlug && ownDomain) {
+    // the domain can be removed again.
+    if (forwards) {
       const target = new URL(request.url);
       target.protocol = 'https:';
       target.port = '';

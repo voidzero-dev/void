@@ -20,6 +20,7 @@ import {
   deleteDomain,
   getProject,
   mayServeSubdomains,
+  shownDomain,
 } from '../db.ts';
 import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
@@ -154,7 +155,7 @@ const app = new Hono<ApiEnv>()
     ) {
       return capabilityUnavailable(context, 'customDomains');
     }
-    return context.json(domains);
+    return context.json(domains.map(shownDomain));
   })
 
   .use('/:id/domains/*', capabilityMiddleware('customDomains'))

@@ -1,5 +1,6 @@
 import { retry } from '@void/deploy-core/async';
 import { platformProjectSubdomains, readPlatformApplication } from '@void/platform';
+import type { ProjectDomainAnswer } from '@void/platform';
 import { and, eq, isNotNull, or, sql } from 'drizzle-orm';
 import { CUSTOM_HOSTNAME_SHAPE } from './custom-domain-verification.ts';
 import {
@@ -8,6 +9,7 @@ import {
   enqueueProjectCleanupJobs,
   getActiveDeployment,
   getDeployment,
+  getDomain,
   getDomainByHostname,
   getDomainsByProjectId,
   getProject,
@@ -17,6 +19,7 @@ import {
 } from './db.ts';
 import type { Db, DbOrTx } from './db.ts';
 import type { ApiEnv } from './env.ts';
+import { installationAdminActor, recordProjectAuditEvent } from './project-audit.ts';
 import {
   createProjectDomainTraffic,
   deleteProjectDomainTraffic,
@@ -35,7 +38,7 @@ import type {
 import { domainRouteKey } from './routing.ts';
 import { deployments, domains, projectCleanupJobs, projects, projectZeroTrust } from './schema.ts';
 import type { ProjectDomainSetup } from './schema.ts';
-import type { DeployManifest, Domain, Project } from './types.ts';
+import type { DeployManifest, Deployment, Domain, Project } from './types.ts';
 import { readZeroTrustConfigurationStrict } from './zero-trust/configuration.ts';
 import { ZeroTrustUnavailableError } from './zero-trust/errors.ts';
 import { lockZeroTrustConfiguration } from './zero-trust/lock.ts';
@@ -47,11 +50,14 @@ import {
 } from './zero-trust/routing.ts';
 import {
   getProjectZeroTrustState,
+  installationId,
   platformServiceHostnames,
   projectCustomDomainLimit,
 } from './zero-trust/state.ts';
 
 export type ProjectDomainRefusalCode =
+  | 'answered_elsewhere'
+  | 'check_failed'
   | 'deployment_in_progress'
   | 'domain_has_records'
   | 'domain_in_use'
@@ -69,7 +75,7 @@ export type ProjectDomainRefusalCode =
 /** Why a project can't get or lose a domain of its own now. The message says what to do. */
 export class ProjectDomainRefusal extends Error {
   constructor(
-    readonly status: 400 | 404 | 409,
+    readonly status: 400 | 404 | 409 | 503,
     readonly code: ProjectDomainRefusalCode,
     message: string,
     readonly details?: Readonly<{
@@ -129,13 +135,26 @@ function refusePlatformDomain(env: ApiEnv['Bindings'], hostname: string): void {
 async function requireSettledProject(db: Db, project: Project): Promise<void> {
   // A running switch publishes and restores whole routes, so a change below it would be undone. A
   // deploy that is still building passed the check for the names this project had then.
-  if (await getActiveDeployment(db, project.id)) {
+  const running = await getActiveDeployment(db, project.id);
+  if (running) {
     throw new ProjectDomainRefusal(
       409,
       'deployment_in_progress',
-      `A deployment or rollback of ${project.slug} is running. Try again when it's done.`,
+      describeRunningDeployment(running, project),
     );
   }
+}
+
+/** Which deployment holds the project, and the way on when it is stuck. */
+function describeRunningDeployment(running: Deployment, { slug }: Project): string {
+  if (running.source === 'rollback-lease' && running.manifest) {
+    const { targetDeploymentId } = JSON.parse(running.manifest) as { targetDeploymentId: string };
+    return `A rollback of ${slug} to deployment ${targetDeploymentId} is running. Try again when it's done. If it's stuck, start the same rollback again 30 minutes after it began.`;
+  }
+  if (running.status === 'cutover' || running.status === 'compensating') {
+    return `Deployment ${running.id} of ${slug} is going live and can't be canceled now. Try again when it's done. If it's stuck, deploy ${slug} again 90 minutes after it began. That finishes it or restores the one before.`;
+  }
+  return `Deployment ${running.id} of ${slug} is running. Try again when it's done. If it's stuck, stop it: void platform deployment cancel ${running.id}. If it still runs 10 minutes later, deploy ${slug} again.`;
 }
 
 /** A project that is only behind can go on: its reconciliation is part of adding the domain. */
@@ -171,7 +190,7 @@ async function requireAvailableDomain(
     throw new ProjectDomainRefusal(
       409,
       'domain_in_use',
-      `${hostname} belongs to the project ${owner?.slug ?? existing.project_id}. Take it away first: ${existing.zone_id ? `void platform domain remove ${hostname}` : `void domain delete ${hostname} --project ${owner?.slug ?? existing.project_id}`}`,
+      `${hostname} belongs to the project ${owner?.slug ?? existing.project_id}. Remove it first: ${existing.zone_id ? `void platform domain remove ${hostname}` : `void domain delete ${hostname} --project ${owner?.slug ?? existing.project_id}`}`,
     );
   }
   refusePlatformDomain(env, hostname);
@@ -181,7 +200,7 @@ async function requireAvailableDomain(
     throw new ProjectDomainRefusal(
       409,
       'project_has_domain',
-      `${project.slug} already has ${own.hostname}. Take it away first: void platform domain remove ${own.hostname}`,
+      `${project.slug} already has ${own.hostname}. Remove it first: void platform domain remove ${own.hostname}`,
     );
   }
   const [nested] = await db
@@ -271,7 +290,7 @@ export type ProjectDomainPlan = Readonly<{
   hostname: string;
   /** The names that forward to the domain, or null on a platform without a domain. */
   forwards: string | null;
-  /** The live deployment has `routing.subdomains`, so the names answer right away. */
+  /** The live deployment has `routing.subdomains`. The names need it. */
   names: boolean;
   /** The DNS records and Workers routes that don't exist yet. */
   creates: ReadonlyArray<ProjectDomainTraffic>;
@@ -307,6 +326,23 @@ async function requireZone(env: ApiEnv['Bindings'], hostname: string): Promise<P
   return zone;
 }
 
+/** Ask Cloudflare before anything is saved. No answer says nothing about the token or the domain. */
+async function check<T>(hostname: string, ask: () => Promise<T>): Promise<T> {
+  try {
+    return await ask();
+  } catch (error) {
+    if (error instanceof ProjectDomainRefusal || error instanceof ProjectDomainPermissionError) {
+      throw permissionRefusal(error);
+    }
+    console.error('[project-domain] check failed', { hostname, error });
+    throw new ProjectDomainRefusal(
+      503,
+      'check_failed',
+      `Cloudflare didn't answer, so Void couldn't check ${hostname}. Nothing changed. Try again.`,
+    );
+  }
+}
+
 function permissionRefusal(error: unknown): Error {
   return error instanceof ProjectDomainPermissionError
     ? new ProjectDomainRefusal(409, 'permission_missing', error.message, {
@@ -317,12 +353,18 @@ function permissionRefusal(error: unknown): Error {
 
 /**
  * Give a whole zone of the platform's account to one project, or with `dryRun` say what that would
- * do. This only saves it. `continueProjectDomain` does the work, one step for each call.
+ * do. This only saves it. `continueProjectDomain` does the work, one step for each call. For the
+ * same project again, it starts over and repairs what is missing.
  */
 export async function addProjectDomain(
   env: ApiEnv['Bindings'],
   db: Db,
-  input: Readonly<{ project: string; hostname: string; dryRun: boolean }>,
+  input: Readonly<{
+    project: string;
+    hostname: string;
+    dryRun: boolean;
+    actorUserId: string | null;
+  }>,
 ): Promise<ProjectDomainPlan> {
   const { hostname } = input;
   if (!CUSTOM_HOSTNAME_SHAPE.test(hostname)) {
@@ -343,12 +385,10 @@ export async function addProjectDomain(
   }
   // What this platform knows comes first: it needs no Cloudflare request.
   await requireAvailableDomain(env, db, found, hostname);
-  const zone = await requireZone(env, hostname);
-  const { creates, conflicts } = await inspectProjectDomainTraffic(env, zone).catch(
-    (error: unknown) => {
-      throw permissionRefusal(error);
-    },
-  );
+  const { zone, creates, conflicts } = await check(hostname, async () => {
+    const visible = await requireZone(env, hostname);
+    return { zone: visible, ...(await inspectProjectDomainTraffic(env, visible)) };
+  });
   if (conflicts.length > 0) {
     throw new ProjectDomainRefusal(
       409,
@@ -374,11 +414,24 @@ export async function addProjectDomain(
     await lockDomainNames(tx);
     await requireSettledProject(tx, project);
     const existing = await requireAvailableDomain(env, tx, project, hostname);
+    const described = await describeProject(env, tx, project);
     if (!input.dryRun) {
-      if (existing) {
-        await saveSetup(tx, existing.id, { step: 'access', error: null });
+      if (existing?.zone_setup) {
+        await saveSetup(tx, existing.id, { ...existing.zone_setup, step: 'access', error: null });
       } else {
-        await createOwnDomain(tx, project.id, hostname, zone.id);
+        await createOwnDomain(
+          tx,
+          project.id,
+          hostname,
+          zone.id,
+          described.names && described.forwards ? 'answer' : 'closed',
+        );
+        await recordProjectAuditEvent(tx, {
+          projectId: project.id,
+          actor: installationAdminActor(input.actorUserId),
+          action: 'domain_given',
+          details: { hostname },
+        });
         // A project that had this domain before may have left its DNS to the cleanup.
         await tx
           .delete(projectCleanupJobs)
@@ -391,37 +444,47 @@ export async function addProjectDomain(
       }
       await markDomainsChanged(tx, project.id);
     }
-    return { ...(await describeProject(env, tx, project)), hostname, creates };
+    return { ...described, hostname, creates };
   });
 }
 
-/** With `from`, only when no other run has gone past that step meanwhile. */
-async function saveSetup(
+async function saveSetup(db: DbOrTx, domainId: string, setup: ProjectDomainSetup): Promise<void> {
+  await db.update(domains).set({ zone_setup: setup }).where(eq(domains.id, domainId));
+}
+
+/**
+ * Only when no other run has gone past `from` meanwhile. It leaves the rest as it is: a deployment
+ * that ended during the step may have closed the old names.
+ */
+async function saveStep(
   db: DbOrTx,
   domainId: string,
-  setup: ProjectDomainSetup,
-  from?: ProjectDomainSetup['step'],
+  from: ProjectDomainSetup['step'],
+  step: ProjectDomainSetup['step'],
+  error: string | null,
 ): Promise<void> {
   await db
     .update(domains)
-    .set({ zone_setup: setup })
-    .where(
-      and(
-        eq(domains.id, domainId),
-        from === undefined ? undefined : sql`${domains.zone_setup}->>'step' = ${from}`,
-      ),
-    );
+    .set({
+      zone_setup: sql`${domains.zone_setup} || ${JSON.stringify({ step, error })}::jsonb`,
+    })
+    .where(and(eq(domains.id, domainId), sql`${domains.zone_setup}->>'step' = ${from}`));
 }
 
 /**
  * Do the next step of a saved domain: Access and the project's routes, then DNS and the Workers
  * routes. Nothing reaches the domain before Access and the routes agree. A failure is saved with the
  * domain, and the hourly job tries that step again.
+ *
+ * The last step needs an `answer` that the caller got from the domain over HTTPS: Cloudflare may
+ * take a day for the certificate, and only a request from outside sees whether it works. Without
+ * one, that step waits.
  */
 export async function continueProjectDomain(
   env: ApiEnv['Bindings'],
   db: Db,
   hostname: string,
+  answer: ProjectDomainAnswer | 'unreadable' | null = null,
 ): Promise<ProjectDomainSetup> {
   const domain = await getDomainByHostname(db, hostname);
   if (!domain?.zone_id || !domain.zone_setup) {
@@ -432,8 +495,12 @@ export async function continueProjectDomain(
     );
   }
   const { step } = domain.zone_setup;
-  if (step === 'done') {
+  if (step === 'done' || (step === 'https' && !answer)) {
     return domain.zone_setup;
+  }
+  if (step === 'https' && answer) {
+    await requireOwnAnswer(env, db, domain, answer);
+    return forwardOldNames(env, db, domain);
   }
   try {
     if (step === 'access') {
@@ -445,15 +512,90 @@ export async function continueProjectDomain(
     const message = (error instanceof Error ? error.message : String(error))
       .replaceAll(env.CF_API_TOKEN, '[redacted]')
       .slice(0, 500);
-    await saveSetup(db, domain.id, { step, error: message }, step);
+    await saveStep(db, domain.id, step, step, message);
     throw permissionRefusal(error);
   }
-  const next: ProjectDomainSetup = { step: step === 'access' ? 'dns' : 'done', error: null };
-  await saveSetup(db, domain.id, next, step);
-  return next;
+  const next = step === 'access' ? 'dns' : domain.zone_setup.answeredAt === null ? 'https' : 'done';
+  await saveStep(db, domain.id, step, next, null);
+  return { ...domain.zone_setup, step: next, error: null };
 }
 
-/** Finish domains whose setup stopped, because the page was closed or a step failed. */
+/** The answer has to come from this installation, not from what the domain pointed at before. */
+async function requireOwnAnswer(
+  env: ApiEnv['Bindings'],
+  db: Db,
+  { project_id: projectId, hostname, cf_hostname_id: zoneId }: Domain,
+  answer: ProjectDomainAnswer | 'unreadable',
+): Promise<void> {
+  let ours: boolean;
+  if (answer === 'unreadable') {
+    // Access stops the check of a protected project, and before the first deployment there is no
+    // route to answer it. The domain's records and routes then say where the answer came from.
+    const project = await getProject(db, projectId);
+    const zone = { id: zoneId, name: hostname };
+    ours =
+      (!project?.active_deployment_id ||
+        (await getProjectZeroTrustState(db, projectId))?.desired_protected === true) &&
+      (await check(hostname, async () => {
+        const { creates, conflicts } = await inspectProjectDomainTraffic(env, zone);
+        return creates.length === 0 && conflicts.length === 0;
+      }));
+  } else {
+    ours = answer.installationId === installationId(env) && answer.hostname === hostname;
+  }
+  if (!ours) {
+    throw new ProjectDomainRefusal(
+      409,
+      'answered_elsewhere',
+      `${hostname} answers, but not from this Void platform yet. After a change of DNS that can take a few minutes. Try again then.`,
+    );
+  }
+}
+
+/** The domain works, so the names below the platform address can lead to it. */
+async function forwardOldNames(
+  env: ApiEnv['Bindings'],
+  db: Db,
+  { id, project_id: projectId }: Domain,
+): Promise<ProjectDomainSetup> {
+  return retry(
+    () =>
+      db.transaction(async (tx) => {
+        await tx.execute(sql`SELECT id FROM projects WHERE id = ${projectId} FOR UPDATE`);
+        const project = await getProject(tx, projectId);
+        const setup = (await getDomain(tx, id))?.zone_setup;
+        if (!project || !setup) {
+          throw new ProjectDomainRefusal(404, 'domain_not_found', 'The domain was removed.');
+        }
+        if (setup.step !== 'https') {
+          return setup;
+        }
+        await lockZeroTrustConfiguration(tx, 'shared');
+        await requireSettledProject(tx, project);
+        const next: ProjectDomainSetup = {
+          step: 'done',
+          error: null,
+          oldNames: 'forward',
+          answeredAt: new Date().toISOString(),
+        };
+        await saveSetup(tx, id, next);
+        await publishProjectRoutesLocked(
+          env,
+          tx,
+          project,
+          await resolveProjectZeroTrustRoutingForPublication(tx, projectId),
+          everyRoute(),
+        );
+        return next;
+      }),
+    { delays: [1100], retryOn: (error) => !(error instanceof ProjectDomainRefusal) },
+  );
+}
+
+/**
+ * Go on with domains whose setup stopped, because the page was closed or a step failed. The last
+ * step needs an answer over HTTPS and waits for an administrator.
+ */
 export async function continueUnfinishedProjectDomains(
   env: ApiEnv['Bindings'],
   db: Db,
@@ -461,14 +603,15 @@ export async function continueUnfinishedProjectDomains(
   const unfinished = await db
     .select({ hostname: domains.hostname })
     .from(domains)
-    .where(and(isNotNull(domains.zone_id), sql`${domains.zone_setup}->>'step' <> 'done'`))
+    .where(
+      and(isNotNull(domains.zone_id), sql`${domains.zone_setup}->>'step' IN ('access', 'dns')`),
+    )
     .orderBy(domains.created_at)
     .limit(20);
   for (const { hostname } of unfinished) {
     try {
-      let setup = await continueProjectDomain(env, db, hostname);
-      if (setup.step !== 'done') {
-        setup = await continueProjectDomain(env, db, hostname);
+      if ((await continueProjectDomain(env, db, hostname)).step === 'dns') {
+        await continueProjectDomain(env, db, hostname);
       }
     } catch (error) {
       console.warn('[project-domain] setup is still unfinished', { hostname, error });
@@ -480,47 +623,58 @@ export type ProjectDomainRemoval = Readonly<{
   hostname: string;
   /** The project that had it. Null when none does, for example after it was deleted. */
   removedFrom: ProjectDomainPlan['project'] | null;
-  /** The names below its platform address. They stay closed until a deploy asks for them. */
+  /** The names below its platform address. */
   forwards: string | null;
+  /**
+   * Those names go on answering: the domain never took them over. Otherwise they are closed until a
+   * deploy asks for them and passes the certificate check.
+   */
+  oldNamesStay: boolean;
   /** What was deleted at Cloudflare. Null when that failed and the cleanup job has it. */
   deleted: DeletedProjectDomainTraffic | null;
   /** What this call couldn't finish. The platform tries it again by itself. */
   unfinished: ReadonlyArray<string>;
 }>;
 
-/** Whose domain it is and which names stop forwarding, without a change. */
+/** Whose domain it is and what happens to the old names, without a change. */
 export async function planProjectDomainRemoval(
   env: ApiEnv['Bindings'],
   db: Db,
   hostname: string,
-): Promise<Pick<ProjectDomainRemoval, 'removedFrom' | 'forwards'>> {
+): Promise<Pick<ProjectDomainRemoval, 'removedFrom' | 'forwards' | 'oldNamesStay'>> {
   refusePlatformDomain(env, hostname);
   const domain = await getDomainByHostname(db, hostname);
   const project = domain?.zone_id ? await getProject(db, domain.project_id) : null;
   if (!project) {
-    return { removedFrom: null, forwards: null };
+    return { removedFrom: null, forwards: null, oldNamesStay: false };
   }
   const described = await describeProject(env, db, project);
-  return { removedFrom: described.project, forwards: described.forwards };
+  return {
+    removedFrom: described.project,
+    forwards: described.forwards,
+    oldNamesStay: domain?.zone_setup?.oldNames === 'answer',
+  };
 }
 
 /**
- * Take a domain away from the project that has it, or finish that after the project is gone. It
+ * Remove a domain from the project that has it, or finish that after the project is gone. It
  * closes first: the domain's route, then the names below the project's platform address, then
  * Access. The Workers routes and DNS records go last.
  *
- * The live deployment loses `routing.subdomains` with the domain. Those names forwarded, and
- * nothing has checked their certificate since. Now every reader of the manifest agrees that they are
- * off, and the next deploy or rollback that asks for them checks it.
+ * Once the old names forwarded, this also **changes the saved manifest of the live deployment**: it
+ * takes `routing.subdomains` out. Nothing has checked the certificate of those names since. Now
+ * every reader of the manifest agrees that they are off, and the next deploy or rollback that asks
+ * for them checks it. The project's audit log names the deployment that was changed.
  */
 export async function removeProjectDomain(
   env: ApiEnv['Bindings'],
   db: Db,
   hostname: string,
+  actorUserId: string | null,
 ): Promise<ProjectDomainRemoval> {
   refusePlatformDomain(env, hostname);
   const domain = await getDomainByHostname(db, hostname);
-  const closed = domain ? await closeProjectDomain(env, db, domain) : null;
+  const closed = domain ? await closeProjectDomain(env, db, domain, actorUserId) : null;
   const unfinished: Array<string> = [];
   if (closed) {
     await settleAccess(env, db, closed.project.id).catch((error: unknown) => {
@@ -550,6 +704,7 @@ export async function removeProjectDomain(
     hostname,
     removedFrom: closed?.project ?? null,
     forwards: closed?.forwards ?? null,
+    oldNamesStay: closed?.oldNamesStay ?? false,
     deleted,
     unfinished,
   };
@@ -559,7 +714,10 @@ async function closeProjectDomain(
   env: ApiEnv['Bindings'],
   db: Db,
   { project_id: projectId, hostname }: Domain,
-): Promise<Pick<ProjectDomainPlan, 'project' | 'forwards'> | null> {
+  actorUserId: string | null,
+): Promise<
+  (Pick<ProjectDomainPlan, 'project' | 'forwards'> & { readonly oldNamesStay: boolean }) | null
+> {
   return db.transaction(async (tx) => {
     await tx.execute(sql`SELECT id FROM projects WHERE id = ${projectId} FOR UPDATE`);
     const project = await getProject(tx, projectId);
@@ -567,7 +725,7 @@ async function closeProjectDomain(
     if (!project || domain?.project_id !== projectId) {
       return null;
     }
-    if (!domain.zone_id) {
+    if (!domain.zone_setup) {
       throw new ProjectDomainRefusal(
         409,
         'not_a_project_domain',
@@ -580,13 +738,21 @@ async function closeProjectDomain(
       ? await getDeployment(tx, project.active_deployment_id)
       : null;
     const manifest = live?.manifest ? (JSON.parse(live.manifest) as DeployManifest) : null;
-    if (live && manifest?.subdomains) {
+    const oldNamesStay = domain.zone_setup.oldNames === 'answer';
+    const closes = manifest?.subdomains && !oldNamesStay ? live : null;
+    if (closes && manifest) {
       const { subdomains: _closed, ...rest } = manifest;
       await tx
         .update(deployments)
         .set({ manifest: JSON.stringify(rest) })
-        .where(eq(deployments.id, live.id));
+        .where(eq(deployments.id, closes.id));
     }
+    await recordProjectAuditEvent(tx, {
+      projectId,
+      actor: installationAdminActor(actorUserId),
+      action: 'domain_removed',
+      details: { hostname, ...(closes ? { subdomainsOffIn: closes.id } : {}) },
+    });
     await deleteDomain(tx, domain.id);
     await markDomainsChanged(tx, projectId);
     await enqueueProjectCleanupJobs(tx, [projectDomainCleanupJob(domain)]);
@@ -599,7 +765,7 @@ async function closeProjectDomain(
       await resolveProjectZeroTrustRoutingForPublication(tx, projectId),
       everyRoute(),
     );
-    return described;
+    return { ...described, oldNamesStay };
   });
 }
 

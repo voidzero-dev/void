@@ -44,6 +44,8 @@ export function cloudflareZone() {
     routes: [] as Array<WorkerRoute>,
     workers: [] as Array<{ hostname: string; service: string }>,
     denied: new Set<Denied>(),
+    /** Every request for the zone gets this status, or no answer when null. */
+    broken: undefined as number | null | undefined,
     writes: [] as Array<string>,
     /** Breaks the write with this index, before it takes effect or, with `applied`, after it. */
     fail: undefined as { at: number; applied: boolean } | undefined,
@@ -64,6 +66,12 @@ export function cloudflareZone() {
         return undefined;
       }
       const dns = resource === 'dns_records';
+      if (zone.broken === null) {
+        throw new TypeError('no answer');
+      }
+      if (zone.broken) {
+        return Response.json({ success: false, errors: [] }, { status: zone.broken });
+      }
       if (method !== 'GET' && zone.denied.has(dns ? 'dns' : 'routes')) {
         return refused();
       }

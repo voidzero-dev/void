@@ -1,7 +1,7 @@
 import { retry } from '@void/deploy-core/async';
 import type { ProjectZeroTrustRouting } from '@void/edge';
 import type { Db } from '../db.ts';
-import { getProject, mayHaveSubdomainsAtAccess, mayServeSubdomains } from '../db.ts';
+import { closeOldNames, getProject, mayHaveSubdomainsAtAccess, mayServeSubdomains } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { requireProjectCapability } from '../project-access.ts';
 import { installationAdminActor, userActor } from '../project-audit.ts';
@@ -785,6 +785,9 @@ export async function markUnusedProjectSubdomains(
   projectId: string,
   committed: Pick<DeployManifest, 'subdomains'> | null,
 ): Promise<void> {
+  if (!committed?.subdomains) {
+    await closeOldNames(lockedDb, projectId);
+  }
   const row = await getProjectZeroTrustState(lockedDb, projectId);
   if (
     !committed?.subdomains &&

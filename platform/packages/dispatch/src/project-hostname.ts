@@ -1,8 +1,10 @@
 import {
   platformProjectWorkersDevHostname,
   platformWorkersDevAliasKey,
+  PROJECT_DOMAIN_CHECK_PATH,
   readPlatformApplication,
 } from '@void/platform';
+import type { ProjectDomainAnswer } from '@void/platform';
 import { domainRouteKey, readProjectAlias, readRoutingEntry } from '@voidcloud/api/routing-records';
 import type { RoutingEntry } from '@voidcloud/api/routing-records';
 import type { Env } from './env.ts';
@@ -86,4 +88,32 @@ export async function isOwnDomainName(hostname: string, env: Env): Promise<boole
     // The caller only adds a stricter policy to its own answer, so take it for one.
     return true;
   }
+}
+
+/**
+ * Says that a project's own domain reaches this installation, for the page or command that sets it
+ * up. It asks for no sign-in: Access is in front of it where the project is protected.
+ */
+export async function answerProjectDomainCheck(url: URL, env: Env): Promise<Response | null> {
+  if (
+    url.pathname !== PROJECT_DOMAIN_CHECK_PATH ||
+    url.protocol !== 'https:' ||
+    extractSlug(url.hostname, env.BASE_HOSTNAME)
+  ) {
+    return null;
+  }
+  const raw =
+    (await env.ROUTING.get(domainRouteKey(url.hostname))) ??
+    (await readOwnDomainRoute(url.hostname, env));
+  const hostname = raw ? readRoutingEntry(raw)?.ownDomain?.hostname : undefined;
+  if (!hostname || (url.hostname !== hostname && !url.hostname.endsWith(`.${hostname}`))) {
+    return null;
+  }
+  return Response.json(
+    {
+      installationId: env.PLATFORM_INSTALLATION_ID ?? 'installation',
+      hostname,
+    } satisfies ProjectDomainAnswer,
+    { headers: { 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' } },
+  );
 }

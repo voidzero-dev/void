@@ -746,7 +746,7 @@ describe('a call dispatch refuses before the callee runs', () => {
   it('delivers a call to a project whose names moved to its own domain', async () => {
     await putRouting('inbox', {
       ...routingEntries.inbox,
-      ownDomain: { hostname: 'example-inbox.dev', names: true },
+      ownDomain: { hostname: 'example-inbox.dev', names: true, forwards: true },
     });
     try {
       const answer = await rawCall('inbox', '/api/whoami', {});

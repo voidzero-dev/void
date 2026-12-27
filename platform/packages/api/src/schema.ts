@@ -1128,9 +1128,20 @@ export type DomainVerificationData = Readonly<{
 
 /** How far a domain of the project's own has come, and why its last step failed. */
 export type ProjectDomainSetup = Readonly<{
-  /** The next step: Access and the routes, then DNS and the Workers routes. */
-  step: 'access' | 'dns' | 'done';
+  /**
+   * The next step: Access and the routes, then DNS and the Workers routes, then an answer over
+   * HTTPS. Only an administrator's browser or CLI can see that one.
+   */
+  step: 'access' | 'dns' | 'https' | 'done';
   error: string | null;
+  /**
+   * The names below the platform address. The app keeps answering on them until the domain has
+   * answered once, so no link breaks. Closed when they weren't open before: nothing has checked
+   * their certificate.
+   */
+  oldNames: 'answer' | 'closed' | 'forward';
+  /** When the domain first answered over HTTPS. */
+  answeredAt: string | null;
 }>;
 
 export const domains = pgTable(

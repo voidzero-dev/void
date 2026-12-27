@@ -92,7 +92,8 @@ async function missingWritePermissions(
   api: CloudflareApi,
   zoneId: string,
 ): Promise<ReadonlyArray<ProjectDomainPermission>> {
-  const absent = '0'.repeat(32);
+  // Random, so it can't be the ID of anything.
+  const absent = crypto.randomUUID().replaceAll('-', '');
   const denied = async (path: string) => {
     try {
       await api.request('DELETE', path);

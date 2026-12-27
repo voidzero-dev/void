@@ -21,6 +21,8 @@ const PROJECT_AUDIT_ACTIONS = [
   'secret_set',
   'secret_deleted',
   'database_url_set',
+  'domain_given',
+  'domain_removed',
   // Data
   'durable_object_deleted',
   'durable_object_deletion_canceled',
@@ -66,6 +68,13 @@ export type ProjectAuditDetails = Readonly<{
   className?: string;
   /** For `durable_object_deleted`: the deployments that lost rollback with the class. */
   retiredDeployments?: ReadonlyArray<string>;
+  /** For `domain_given` and `domain_removed`: the domain of the project's own. */
+  hostname?: string;
+  /**
+   * For `domain_removed`: the live deployment whose saved manifest lost `routing.subdomains` with
+   * it. That manifest is otherwise exactly what was deployed.
+   */
+  subdomainsOffIn?: string;
 }>;
 
 export type ProjectAuditEvent = Readonly<{

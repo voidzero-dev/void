@@ -1,9 +1,9 @@
-import { and, asc, eq, lt, gte, inArray, isNotNull, or } from 'drizzle-orm';
+import { and, asc, eq, lt, gte, inArray, isNotNull, or, sql } from 'drizzle-orm';
 import { generateId } from '../id.ts';
-import type { DomainVerificationData } from '../schema.ts';
+import type { DomainVerificationData, ProjectDomainSetup } from '../schema.ts';
 import { domains } from '../schema.ts';
 import type { Domain } from '../types.ts';
-import type { Db } from './client.ts';
+import type { Db, DbOrTx } from './client.ts';
 
 // --- Domains ---
 
@@ -37,6 +37,7 @@ export async function createOwnDomain(
   projectId: string,
   hostname: string,
   zoneId: string,
+  oldNames: ProjectDomainSetup['oldNames'],
 ): Promise<void> {
   await db.insert(domains).values({
     id: generateId('dom'),
@@ -44,7 +45,7 @@ export async function createOwnDomain(
     hostname,
     cf_hostname_id: zoneId,
     zone_id: zoneId,
-    zone_setup: { step: 'access', error: null },
+    zone_setup: { step: 'access', error: null, oldNames, answeredAt: null },
     status: 'active',
   });
 }
@@ -97,14 +98,52 @@ export async function getDomainByHostnameOrCfHostnameId(
   return row ?? null;
 }
 
-/** The hostname of the project's own domain, or null. A project has at most one. */
-export async function getProjectOwnDomain(db: Db, projectId: string): Promise<string | null> {
-  const [row] = await db
-    .select({ hostname: domains.hostname })
-    .from(domains)
-    .where(and(eq(domains.project_id, projectId), isNotNull(domains.zone_id)))
-    .limit(1);
-  return row?.hostname ?? null;
+/**
+ * The domain as people see it. The row of a project's own domain is active from the start, because
+ * its route is. Until it has answered over HTTPS, it is still pending for everyone else.
+ */
+export function shownDomain(domain: Domain): Domain {
+  return domain.zone_setup && !domain.zone_setup.answeredAt
+    ? { ...domain, status: 'pending' }
+    : domain;
+}
+
+/** What a project's routes need to know about its own domain. */
+export type ProjectOwnDomain = Readonly<{
+  hostname: string;
+  oldNames: ProjectDomainSetup['oldNames'];
+}>;
+
+export function ownDomainOf(rows: ReadonlyArray<Domain>): ProjectOwnDomain | null {
+  const row = rows.find((domain) => domain.zone_setup);
+  return row?.zone_setup ? { hostname: row.hostname, oldNames: row.zone_setup.oldNames } : null;
+}
+
+/** The project's own domain, or null. A project has at most one. */
+export async function getProjectOwnDomain(
+  db: Db,
+  projectId: string,
+): Promise<ProjectOwnDomain | null> {
+  return ownDomainOf(
+    await db
+      .select()
+      .from(domains)
+      .where(and(eq(domains.project_id, projectId), isNotNull(domains.zone_id)))
+      .limit(1),
+  );
+}
+
+/**
+ * The live deployment doesn't have `routing.subdomains` any more, so nothing answers below the
+ * platform address. A later deployment with the setting must not open those names again unchecked.
+ */
+export async function closeOldNames(db: DbOrTx, projectId: string): Promise<void> {
+  await db
+    .update(domains)
+    .set({ zone_setup: sql`jsonb_set(${domains.zone_setup}, '{oldNames}', '"closed"')` })
+    .where(
+      and(eq(domains.project_id, projectId), sql`${domains.zone_setup}->>'oldNames' = 'answer'`),
+    );
 }
 
 export async function getDomain(db: Db, id: string): Promise<Domain | null> {
