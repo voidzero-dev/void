@@ -119,7 +119,10 @@ beforeAll(async () => {
         script: entry.code,
         bindings: {
           PLATFORM_PROXY_KEY,
-          ...(capabilities ? { PLATFORM_CAPABILITIES: capabilities } : {}),
+          // An installed platform has both, and hosted Void Cloud neither.
+          ...(capabilities
+            ? { PLATFORM_CAPABILITIES: capabilities, PLATFORM_INSTALLATION_ID: 'team' }
+            : {}),
         },
         kvNamespaces: { ROUTING: 'routing' },
         serviceBindings: { AI: { name: 'fake-ai', entrypoint: 'FakeAi' } },
@@ -134,6 +137,11 @@ beforeAll(async () => {
               MODELS: { name: 'proxy', entrypoint: 'WorkersAi', props: { projectId: PROJECT_ID } },
               SEARCH: {
                 name: 'proxy-web-search',
+                entrypoint: 'WorkersAi',
+                props: { projectId: PROJECT_ID },
+              },
+              SEARCH_OFF: {
+                name: 'proxy-search-off',
                 entrypoint: 'WorkersAi',
                 props: { projectId: PROJECT_ID },
               },
@@ -152,6 +160,7 @@ beforeAll(async () => {
           }),
           proxy('proxy'),
           proxy('proxy-ai-off', JSON.stringify({ ai: false })),
+          proxy('proxy-search-off', JSON.stringify({ ai: true })),
           proxy('proxy-web-search', JSON.stringify({ ai: true, webSearch: true })),
           worker({ name: 'fake-ai', script: fakeAi }),
         ],
@@ -243,9 +252,12 @@ describe('Workers AI proxy entrypoint over RPC', () => {
 
   // Hosted Void Cloud sets no capabilities, like the `MODELS` proxy here.
   it('refuses websearch() until the platform enables it', async () => {
-    const response = await call('/websearch');
-    expect(response.status).toBe(500);
-    expect(await response.text()).toContain('void platform upgrade --web-search');
+    const hosted = await call('/websearch');
+    expect(hosted.status).toBe(500);
+    expect(await hosted.text()).toContain('This Void platform does not enable Web Search.');
+    const installed = await call('/websearch', 'SEARCH_OFF');
+    expect(installed.status).toBe(500);
+    expect(await installed.text()).toContain('`void platform upgrade team --web-search`');
   });
 
   it('refuses gateway() with a pointer to direct Cloudflare deploys', async () => {
