@@ -945,6 +945,14 @@ function parseDeployEvent(value: unknown): SequencedDeployEvent {
   return event;
 }
 
+/** The names below a project's own, from `routing.subdomains`. */
+export type ProjectSubdomains = {
+  /** Such as `*.my-app.example.app`. */
+  hostname: string;
+  /** Why the platform couldn't check the certificate of the names, and who can change that. */
+  certificateWarning?: string;
+};
+
 /**
  * HTTP client for the Void platform API.
  */
@@ -1101,15 +1109,14 @@ export class PlatformClient {
     );
   }
 
-  /** The names a deploy with `routing.subdomains` would answer, such as `*.my-app.example.app`. */
-  async getProjectSubdomains(projectId: string): Promise<string> {
+  /** The names a deploy with `routing.subdomains` would answer. */
+  async getProjectSubdomains(projectId: string): Promise<ProjectSubdomains> {
     try {
-      const { hostname } = await this.json<{ hostname: string }>(
+      return await this.json<ProjectSubdomains>(
         `${this.baseUrl}/projects/${projectId}/deploy/subdomains`,
         'Failed to check routing.subdomains',
         { permission: 'deploy' },
       );
-      return hostname;
     } catch (error) {
       // The platform's sentence says what is missing and who can add it.
       if (error instanceof PlatformApiError && (error.status === 409 || error.status === 503)) {
@@ -1825,6 +1832,7 @@ export class PlatformClient {
     ok: boolean;
     deploymentId?: string;
     migrationDiff?: Array<string>;
+    certificateWarning?: string;
     error?: string;
   }> {
     const body: RollbackRequest = {
