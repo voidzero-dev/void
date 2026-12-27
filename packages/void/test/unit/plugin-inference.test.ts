@@ -976,7 +976,7 @@ describe('detectFramework', () => {
       expect(entry).toContain('/durable-objects/shopping-cart.ts');
       expect(entry).toContain('__voidDurableObject0.__bind("SHOPPING_CART")');
       expect(entry).toContain(
-        'export const ShoppingCartDurableObject = __voidDurableObject0.__entrypoint',
+        'export const ShoppingCartDurableObject = __voidDurableObject0.class',
       );
     } finally {
       cwd.mockRestore();

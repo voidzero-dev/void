@@ -5,10 +5,8 @@ import { withRuntimeEnv } from '../../src/runtime/env/runtime.ts';
 
 vi.mock('cloudflare:workers', () => ({ DurableObject: class {} }));
 
-const state = { waitUntil() {} } as unknown as DurableObjectState;
-
 describe('defineDurableObject', () => {
-  it('resolves a named namespace', () => {
+  it('retains the native class and resolves a named namespace without wrapping its lifecycle', () => {
     class Native extends DurableObject {
       async ask() {
         return 'answer';
@@ -24,6 +22,7 @@ describe('defineDurableObject', () => {
       idFromName: vi.fn(() => id),
       get: vi.fn(() => stub),
     } as unknown as DurableObjectNamespace<Native>;
+    expect(Agent.class).toBe(Native);
     expect(() => Agent.get('room')).toThrow('not bound');
     Agent.__bind('WORKSPACE', 'workspace');
     expect(withRuntimeEnv({ WORKSPACE: namespace }, () => Agent.get('room'))).toBe(stub);
@@ -37,23 +36,5 @@ describe('defineDurableObject', () => {
     const Agent = defineDurableObject({ name: 'workspace', class: Native });
     expect(() => Agent.__bind('WORKSPACE', 'other')).toThrow('statically discoverable');
     expect(() => defineDurableObject({ name: '123', class: Native })).toThrow('name must contain');
-  });
-
-  it("exports a class that stands in for the app's own", () => {
-    class Shelf extends DurableObject {
-      static section = 'fiction';
-      #books = ['Emma'];
-      count() {
-        return this.#books.length;
-      }
-    }
-    const { class: OwnClass, __entrypoint: Exported } = defineDurableObject({ class: Shelf });
-    expect(OwnClass).toBe(Shelf);
-    expect(Exported.name).toBe('Shelf');
-    expect(Exported.section).toBe('fiction');
-    const shelf = new Exported(state, {} as never);
-    expect(shelf).toBeInstanceOf(Shelf);
-    expect(shelf).toBeInstanceOf(Exported);
-    expect(shelf.count()).toBe(1);
   });
 });

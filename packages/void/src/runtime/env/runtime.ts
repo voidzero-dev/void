@@ -20,20 +20,17 @@ import type { RuntimeEnv } from './raw.ts';
 
 export type { RuntimeEnv };
 
-/**
- * @internal Reuse a resource only within the current runtime request. Database clients pass
- * `outsideScope`, which also applies where a request doesn't share connections.
- */
+/** @internal Reuse a resource only within the current runtime request. */
 export function getRuntimeRequestResource<T>(
   key: object,
   initialize: () => T,
   outsideScope?: () => T,
 ): T {
   const scope = getRequestScope();
-  if (outsideScope && !scope?.sharesConnections) {
-    return outsideScope();
-  }
   if (!scope) {
+    if (outsideScope) {
+      return outsideScope();
+    }
     throw new Error('env: Request-scoped resource is unavailable outside a runtime handler.');
   }
   return readRequestResource(scope.resources, key, initialize);
@@ -57,25 +54,15 @@ export function withFrameworkRequest<T>(env: unknown, fn: () => T, host?: WaitUn
   return enterRequest(env, fn, false, host);
 }
 
-/**
- * @internal Run a call to an app's native Durable Object class as one request. `void/db` works
- * there as it does outside a request: each query has its own connection and reads D1 from the
- * primary.
- */
-export function withNativeObjectRequest<T>(env: unknown, fn: () => T, host: WaitUntilHost): T {
-  return enterRequest(env, fn, false, host, false);
-}
-
 function enterRequest<T>(
   env: unknown,
   fn: () => T,
   sharesD1Session: boolean,
   host: WaitUntilHost | undefined,
-  sharesConnections?: boolean,
 ): T {
   const resolved = asEnv(env);
   const run = resolved ? () => envContext.run(resolved, fn) : fn;
-  return getRequestScope() ? run() : openRequest(run, sharesD1Session, host, sharesConnections);
+  return getRequestScope() ? run() : openRequest(run, sharesD1Session, host);
 }
 
 /**

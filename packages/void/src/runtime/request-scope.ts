@@ -27,12 +27,6 @@ export type RuntimeRequestScope = RequestScopeView & {
    * `db/session.ts` is the only reader.
    */
   sharesD1Session: boolean;
-  /**
-   * `void/db` keeps one connection pool for the request. False in a native Durable Object class:
-   * inside `blockConcurrencyWhile()` or `storage.transaction()`, a query on a connection opened
-   * before it never gets its answer.
-   */
-  sharesConnections: boolean;
   /** The entry point's own `waitUntil`, where it has one. */
   host: WaitUntilHost | undefined;
   /** `waitUntil()` work that hasn't settled, so tests and prerendering can wait for it. */
@@ -85,12 +79,10 @@ export function getRequestScope(): RuntimeRequestScope | undefined {
 function createScope(
   sharesD1Session: boolean,
   host: WaitUntilHost | undefined,
-  sharesConnections = true,
 ): RuntimeRequestScope {
   const scope: RuntimeRequestScope = {
     resources: new Map(),
     sharesD1Session,
-    sharesConnections,
     host,
     background: new Set(),
     waitUntil: (promise) => trackBackgroundWork(scope, promise),
@@ -106,13 +98,8 @@ async function settleBackground(scope: RuntimeRequestScope): Promise<void> {
 }
 
 /** @internal Run `fn` as a new request, even inside another. */
-export function openRequest<T>(
-  fn: () => T,
-  sharesD1Session: boolean,
-  host?: WaitUntilHost,
-  sharesConnections?: boolean,
-): T {
-  const scope = createScope(sharesD1Session, host, sharesConnections);
+export function openRequest<T>(fn: () => T, sharesD1Session: boolean, host?: WaitUntilHost): T {
+  const scope = createScope(sharesD1Session, host);
   const result = requestScopeStorage.run(scope, fn);
   // The build moves on once a prerendered page returns, so the page's background work
   // finishes first. This covers Void's own pages, whose requests open here; work started while

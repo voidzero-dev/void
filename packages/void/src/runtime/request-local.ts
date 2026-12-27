@@ -19,7 +19,7 @@ export interface RequestLocal<T> {
  * isolate can evaluate the runtime more than once (Vite's SSR module runner beside a bundled
  * copy), and every copy must share one store. Change the key when the scope's shape changes.
  */
-export const REQUEST_SCOPE_SYMBOL: unique symbol = Symbol.for('void.runtimeRequestScope.v4');
+export const REQUEST_SCOPE_SYMBOL: unique symbol = Symbol.for('void.runtimeRequestScope.v3');
 
 export function onWorkerd(): boolean {
   return typeof navigator !== 'undefined' && navigator.userAgent === 'Cloudflare-Workers';

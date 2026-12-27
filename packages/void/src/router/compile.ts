@@ -1640,12 +1640,13 @@ export function compileWorkerEntry(options: WorkerEntryOptions = {}): string {
         const local = (workflow ? '__voidWorkflow' : '__voidDurableObject') + index;
         const file = relativePath ?? basename(filePath.replaceAll('\\', '/'));
         const message = `${prefix}: ${directory}/${file} must default-export ${helpers}.`;
+        const resourceClass = `${local}.class`;
         // Namespace imports let the startup guard diagnose a missing default export.
         return `import * as ${local}Module from ${JSON.stringify(filePath)};
 const ${local} = ${local}Module.default;
 if (typeof ${local}?.__bind !== "function") throw new Error(${JSON.stringify(message)});
 ${local}.__bind(${JSON.stringify(bindingName)}${name === undefined ? '' : ', ' + JSON.stringify(name)});
-export const ${className} = ${workflow ? `__createWorkflowEntrypoint(${local}.class, { ${workflowOptions} })` : `${local}.__entrypoint`};`;
+export const ${className} = ${workflow ? `__createWorkflowEntrypoint(${resourceClass}, { ${workflowOptions} })` : resourceClass};`;
       })
       .join('\n');
   }

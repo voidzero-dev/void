@@ -1,6 +1,6 @@
 import { DurableObject as CloudflareDurableObject } from 'cloudflare:workers';
 import { isResourceName } from '../../shared/resource-name.ts';
-import { withNativeObjectRequest, withRuntimeEnv } from '../env/runtime.ts';
+import { withRuntimeEnv } from '../env/runtime.ts';
 import { createResourceBinding } from '../resource-binding.ts';
 
 const DEFAULT_STORAGE_KEY = '__void_durable_state';
@@ -8,10 +8,7 @@ const DEFAULT_STORAGE_KEY = '__void_durable_state';
 type NativeDurableClass = new (...args: Array<never>) => CloudflareDurableObject<unknown>;
 
 export type DurableObjectApi<TClass extends NativeDurableClass> = {
-  /** Your own class. Cloudflare constructs one that begins a request for each call to it. */
   class: TClass;
-  /** @internal The class the generated Worker entry exports. */
-  __entrypoint: TClass;
   /** @internal Called by the generated Worker entry. */
   __bind(bindingName: string, resourceName?: string): void;
   get(name: string): DurableObjectStub<InstanceType<TClass>>;
@@ -26,81 +23,7 @@ export type DurableObjectApi<TClass extends NativeDurableClass> = {
   ): DurableObjectStub<InstanceType<TClass>>;
 };
 
-type NativeObjectCall = { object: object; env: unknown; ctx: DurableObjectState };
-
-/** Reads `key` from the app's object for Cloudflare. The read and a call to it are requests. */
-function readNativeObject({ object, env, ctx }: NativeObjectCall, key: PropertyKey): unknown {
-  // oxlint-disable-next-line quality/no-reflect-get -- Reads through the app's own getters and Proxy.
-  const value = withNativeObjectRequest(env, () => Reflect.get(object, key) as unknown, ctx);
-  // An RPC stub is callable too, but it isn't a Function, and Cloudflare can only send it as it is.
-  return value instanceof Function
-    ? new Proxy(value, {
-        // Tracing libraries hand out functions whose own `apply` and `bind` drop `this`. Vite's dev
-        // server calls through both, so they are the built-in ones here and below.
-        get: (method, name) =>
-          // oxlint-disable-next-line quality/no-reflect-get -- Reads the app's function as it is.
-          Reflect.get(
-            name === 'apply' || name === 'bind' ? Function.prototype : method,
-            name,
-          ) as unknown,
-        apply: (method, _this, args: Array<unknown>) =>
-          withNativeObjectRequest(
-            env,
-            Function.prototype.bind.call(method, object, ...args) as () => unknown,
-            ctx,
-          ),
-      })
-    : value;
-}
-
-/**
- * The class the generated Worker exports for an app's own class. Cloudflare holds a front object,
- * which answers from the app's object and begins a request for each read and call.
- *
- * The app's object is built and used as if the front didn't exist. So `this`, private fields, a
- * Proxy its constructor returns, and the function identity by which Cloudflare Agents finds
- * `@callable()` methods all stay as the app wrote them.
- */
-function createDurableObjectEntrypoint<TClass extends NativeDurableClass>(AppClass: TClass) {
-  const calls = new WeakMap<object, NativeObjectCall>();
-
-  function DurableObjectFront(this: object, ctx: DurableObjectState, env: unknown) {
-    const object = Reflect.construct(AppClass, [ctx, env]) as object;
-    const front = new Proxy(this, {
-      has: (target, key) => Reflect.has(object, key) || Reflect.has(target, key),
-      // Cloudflare refuses to read an object's own properties over RPC, so the front owns what the
-      // app's object owns. Its target lacks them, which a Proxy only allows for configurable ones.
-      getOwnPropertyDescriptor(_target, key) {
-        const property = Reflect.getOwnPropertyDescriptor(object, key);
-        return property && { ...property, configurable: true };
-      },
-    });
-    calls.set(front, { object, env, ctx });
-    return front;
-  }
-
-  // Reads of a front end here, also when a local tool exports a class that extends this one.
-  // Vite's dev server reads methods from the prototype itself, with the front as receiver.
-  DurableObjectFront.prototype = new Proxy(AppClass.prototype as object, {
-    // So a front is an instance of the app's class too.
-    getPrototypeOf: (prototype) => prototype,
-    get(prototype, key, receiver: object): unknown {
-      const call = calls.get(receiver);
-      // oxlint-disable-next-line quality/no-reflect-get -- Keeps the receiver for the app's getters.
-      return call ? readNativeObject(call, key) : Reflect.get(prototype, key, receiver);
-    },
-  });
-  Object.defineProperty(DurableObjectFront, 'name', { value: AppClass.name });
-  // For static members, and for Cloudflare, which looks for a class that extends DurableObject.
-  Object.setPrototypeOf(DurableObjectFront, AppClass);
-  // oxlint-disable-next-line quality/no-chained-type-assertions -- It stands in for the app's class.
-  return DurableObjectFront as unknown as TClass;
-}
-
-/**
- * Register a native Durable Object class. Each call Cloudflare makes to it is one Void request;
- * its constructor, storage, methods and results stay the class's own.
- */
+/** Register a native Durable Object class without altering its lifecycle or RPC methods. */
 export function defineDurableObject<TClass extends NativeDurableClass>(definition: {
   name?: string | undefined;
   class: TClass;
@@ -115,7 +38,6 @@ export function defineDurableObject<TClass extends NativeDurableClass>(definitio
   );
   return {
     class: definition.class,
-    __entrypoint: createDurableObjectEntrypoint(definition.class),
     __bind: binding.bind,
     get(
       namespaceOrName: DurableObjectNamespace<InstanceType<TClass>> | string,
@@ -215,8 +137,6 @@ export type DurableStateDefinition<
 
 export type DurableStateApi<TMethods> = {
   class: DurableStateClass<TMethods>;
-  /** @internal The class the generated Worker entry exports. */
-  __entrypoint: DurableStateClass<TMethods>;
   /** @internal Called by Void's generated worker entry. */
   __bind(bindingName: string, resourceName?: string): void;
   get(name: string): TypedDurableObjectStub<TMethods>;
@@ -422,10 +342,8 @@ export function defineDurableState<
     }
   }
 
-  const StateClass = VoidDurableState as DurableStateClass<TMethods>;
   return {
-    class: StateClass,
-    __entrypoint: StateClass,
+    class: VoidDurableState as DurableStateClass<TMethods>,
     __bind: binding.bind,
     get(namespaceOrName: DurableObjectNamespace | string, maybeName?: string) {
       const namespace = typeof namespaceOrName === 'string' ? binding.get() : namespaceOrName;

@@ -237,7 +237,7 @@ If you've used all 32 and want to replace a class the live app still uses, deplo
 
 ## Native Durable Object classes
 
-Use `defineDurableObject` to keep a native Cloudflare class, including classes extending Cloudflare Agents. Void discovers its binding, and its constructor, storage, methods, return values and errors stay your own. Like Durable State, this supports Void platforms and direct Cloudflare deployments.
+Use `defineDurableObject` to keep a native Cloudflare class, including classes extending Cloudflare Agents. Void discovers its binding and exports the class without replacing its constructor, lifecycle, or RPC methods. Like Durable State, this supports Void platforms and direct Cloudflare deployments.
 
 ```ts
 // durable-objects/workspace.ts
@@ -258,55 +258,3 @@ export default Workspace;
 ```
 
 Call `Workspace.get('project-id')` from a server handler to obtain its typed stub. Keep the resource name and instance name stable across deployments to retain storage.
-
-### Requests inside the class {#native-requests}
-
-Each call Cloudflare makes to the object is one [request](./request-state.md#what-counts-as-a-request): `fetch`, `alarm`, `webSocketMessage`, `webSocketClose`, `webSocketError`, and your own methods and getters called through a stub. Inside one, [`waitUntil()`](./server-routing.md#background-work) and [`requestLocal()`](./request-state.md) work. A method that calls another method of the class stays in the same request.
-
-```ts
-// durable-objects/workspace.ts
-import { DurableObject } from 'cloudflare:workers';
-import { waitUntil } from 'void';
-import { defineDurableObject } from 'void/durable';
-import { recordRename } from '../src/audit';
-
-class WorkspaceObject extends DurableObject {
-  async rename(title: string) {
-    await this.ctx.storage.put('title', title);
-    waitUntil(recordRename(title));
-  }
-}
-```
-
-Some code in the class runs outside a request, so `waitUntil()` and `requestLocal()` throw there:
-
-- The constructor.
-- What you return for the caller to use later: a function, a method on an `RpcTarget` or inside an object, and the `pull()` of a byte stream.
-- A listener on a WebSocket the object opened itself, which can run hours after the call that opened it.
-
-To handle each event of such a WebSocket as a request of its own, call the object through its own stub:
-
-```ts
-class WorkspaceObject extends DurableObject {
-  async follow(url: string) {
-    const { webSocket } = await fetch(url, { headers: { Upgrade: 'websocket' } });
-    if (!webSocket) throw new Error('The server refused the WebSocket.');
-    webSocket.accept();
-    webSocket.addEventListener('message', ({ data }) => {
-      this.ctx.waitUntil(Workspace.getById(this.ctx.id).receive(String(data)));
-    });
-  }
-
-  // One request per message.
-  async receive(message: string) {
-    await this.ctx.storage.put('latest', message);
-    waitUntil(recordMessage(message));
-  }
-}
-```
-
-Queries through `db` from `void/db` work in all of these. Each opens its own PostgreSQL or MySQL connection, or reads D1 from the primary, so a query inside `ctx.blockConcurrencyWhile()` or `ctx.storage.transaction()` never waits on a connection opened before it. With a client of your own from `createDb()`, create it inside the callback.
-
-The stack of an error thrown before a method's first `await` has a few frames from Void below your own.
-
-`Workspace.class` is your own class, unchanged. If you construct or export it yourself, its calls begin no request.

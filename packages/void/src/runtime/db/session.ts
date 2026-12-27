@@ -37,8 +37,7 @@ export interface DbSessionAccess {
 
 /**
  * Only requests Void handles end to end share one D1 session, since only they carry its
- * bookmarks. A framework's request, or a call to a native Durable Object class, has a scope too,
- * but reads as if it had none.
+ * bookmarks. A framework's request has a scope too, but reads as if it had none.
  */
 function inSharedSession<T>(key: object, initialize: () => T, outsideScope: () => T): T {
   return getRequestScope()?.sharesD1Session
@@ -58,7 +57,7 @@ export function createD1SessionAccess(bindingName: string): DbSessionAccess {
       () => {
         throw new Error(
           getRequestScope()
-            ? `db: ${helper}() isn't available in a framework's handlers or a native Durable Object class, where Void carries no D1 bookmark. Use createDb(binding, { session }) and getBookmark(client).`
+            ? `db: ${helper}() isn't available in a framework's handlers, where Void carries no D1 bookmark. Use createDb(binding, { session }) and getBookmark(client).`
             : `db: ${helper}() requires Void's request scope. In framework-owned handlers, use createDb(binding, { session }) and getBookmark(client).`,
         );
       },
