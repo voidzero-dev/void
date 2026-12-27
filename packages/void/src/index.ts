@@ -52,6 +52,7 @@ import {
   onServerListening,
   selectVoidCloudflareLogin,
 } from './plugin-dev-config.ts';
+import { devSubdomainsPlugin } from './plugin-dev-subdomains.ts';
 import { devTriggersHintPlugin } from './plugin-dev-triggers-hint.ts';
 import { drizzlePlugin } from './plugin-drizzle.ts';
 import { emailDevInboxPlugin } from './plugin-email-dev-inbox.ts';
@@ -1338,6 +1339,7 @@ export function voidPlugin(options?: {
     createUnresolvedImportRecoveryPlugin(),
     createWorkerEnvironmentSanitizerPlugin([DEFAULT_WORKER_ENVIRONMENT_NAME]),
     createWranglerCompatPersistPlugin(root, config),
+    ...(config.routing?.subdomains ? [devSubdomainsPlugin()] : []),
     devTriggerSecretGuardPlugin(),
     restartPlugin(),
     bindingWatchPlugin,

@@ -64,7 +64,9 @@ export default defineMiddleware(async (c, next) => {
 
 Anyone can make up a name, so answer 404 for the ones you don't know. On a public project the names are public too, so check the visitor here if not everyone may see a page.
 
-On `void dev`, open `http://x7k2.localhost:5173`. It reaches the app without any setup.
+On `void dev`, open `http://x7k2.localhost:5173`. It reaches the app without any setup. As on the platform, and with `routing.subdomains` on, your middleware gets every request for the name first, including paths such as `/src/main.tsx` and `/@vite/client`, and WebSockets. The app's own pages still hot reload there: Vite's client connects to `localhost` after one failed WebSocket, which the browser console shows. If you set `server.host` to a name in your Vite config, the names below that one work too.
+
+In a [framework app](../../integrations/frameworks/overview.md), the framework's dev server still answers its own files on these names.
 
 ### On a Protected Project
 

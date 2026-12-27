@@ -157,7 +157,7 @@ export async function createIsolatedPlayground(
 }
 
 /** Returns a port that is free right now. Another process can still take it before use. */
-async function getFreePort(): Promise<number> {
+export async function getFreePort(): Promise<number> {
   const server = createServer();
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
