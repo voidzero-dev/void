@@ -1,5 +1,6 @@
 import { deleteVectorizeIndex } from '@void/deploy-cloudflare/api';
 import { mapPool, sleep } from '@void/deploy-core/async';
+import { platformProjectSubdomains, readPlatformApplication } from '@void/platform';
 import {
   sql as drizzleSql,
   and,
@@ -30,10 +31,13 @@ import {
   deleteProjectEmailDestinations,
   getActiveDeployment,
   getPendingDeploymentOperation,
+  getDomainByHostname,
   getDomainsByProjectId,
   getProject,
+  getProjectOwnDomain,
   getProjectResources,
   getUser,
+  routedDeploymentManifest,
   terminateBuildsForProject,
 } from '../db.ts';
 import type { Db, ProjectCleanupJobInput } from '../db.ts';
@@ -49,6 +53,7 @@ import { getLegacyProjectWorkerName, getProjectDeploymentWorkerName } from '../n
 import { requireProjectCapability } from '../project-access.ts';
 import { recordProjectAuditEvent, SYSTEM_ACTOR } from '../project-audit.ts';
 import type { ProjectAuditActor } from '../project-audit.ts';
+import { deleteProjectDomainTraffic, projectDomainCleanupJob } from '../project-domain-traffic.ts';
 import {
   deleteProjectIngress,
   projectIngressCleanup,
@@ -163,6 +168,7 @@ const RETRYABLE_CLEANUP_JOB_KINDS = [
   'cron',
   'custom-hostname',
   'project-ingress',
+  'project-domain',
 ] as const satisfies ReadonlyArray<ProjectCleanupJobInput['kind']>;
 
 /**
@@ -280,6 +286,12 @@ async function executeCleanupJob(
         ),
       );
       return;
+    case 'project-domain':
+      await deleteProjectDomainTraffic(env, {
+        id: jobValue(job, 'zoneId'),
+        name: jobValue(job, 'hostname'),
+      });
+      return;
     case 'project-ingress':
       await deleteProjectIngress(env, {
         name: jobValue(job, 'name'),
@@ -337,6 +349,10 @@ async function executeDueCleanupJob(
     // comes back once deleted, such as one deployment or a deleted project's resource.
     await finishDurableObjectDeletion(env, db, job.project_id, jobValue(job, 'cfId'));
     return 'removed';
+  }
+  // The domain may belong to a project again, and the records with it.
+  if (job.kind === 'project-domain' && (await getDomainByHostname(db, jobValue(job, 'hostname')))) {
+    return;
   }
   if (job.kind === 'retired-deployment') {
     await runRetiredDeploymentCleanup(env, db, job.project_id, jobValue(job, 'deploymentId'));
@@ -751,6 +767,11 @@ async function cleanupBestEffortResources(
 
   // Custom hostnames from CF. Their routing keys were removed above.
   for (const domain of projectDomains) {
+    // The project's own domain has none. Its DNS records and Workers routes go with the project.
+    if (domain.zone_id) {
+      cleanup.push(projectDomainCleanupJob(domain));
+      continue;
+    }
     cleanup.push(
       cleanupJob(
         projectId,
@@ -1145,6 +1166,28 @@ export async function reconcileProjectCleanupJobs(
 }
 
 /**
+ * Void ordered no certificate for the names below the project's platform address, so it can't delete
+ * one. While it exists, a later owner of the project's name could open them.
+ */
+async function subdomainCertificateReminder(
+  context: Context<ApiEnv>,
+  projectId: string,
+): Promise<ReadonlyArray<string>> {
+  const db = context.get('db');
+  const project = await getProject(db, projectId);
+  const names = project && platformProjectSubdomains(project, readPlatformApplication(context.env));
+  const used =
+    names &&
+    ((await routedDeploymentManifest(db, project))?.subdomains ||
+      (await getProjectOwnDomain(db, project.id)));
+  return used
+    ? [
+        `If Cloudflare has a certificate for ${names}, a platform administrator should delete it. Otherwise a later owner of the name ${project.slug} could open those addresses.`,
+      ]
+    : [];
+}
+
+/**
  * Tear down a project end-to-end:
  *   1. Take FOR UPDATE on the project row, flip status='deleting' (if not
  *      already), mark all non-terminal deployments as 'canceling' so any
@@ -1196,6 +1239,7 @@ export async function teardownProject(
   if (deletion === null) {
     return { warnings: [], ownerChanged: true };
   }
+  const certificateReminder = await subdomainCertificateReminder(context, projectId);
   // Stop the container DOs for the builds revoked above BEFORE any CF cleanup
   // begins (post-commit, never under the row lock — it's a DO round-trip), so
   // their tokens are dead and their containers stopped before we touch CF.
@@ -1283,7 +1327,14 @@ export async function teardownProject(
   ).catch((error: unknown) =>
     console.error('[project-cleanup] ingress retry record failed:', error),
   );
-  return { warnings: [...bestEffortWarnings, ...orphanWarnings, ...lateKeys.warnings] };
+  return {
+    warnings: [
+      ...bestEffortWarnings,
+      ...orphanWarnings,
+      ...lateKeys.warnings,
+      ...certificateReminder,
+    ],
+  };
 }
 
 /** Renewal and this expiry claim both serialize on the project row. */

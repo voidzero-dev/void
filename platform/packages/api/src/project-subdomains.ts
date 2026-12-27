@@ -1,7 +1,7 @@
 import { CloudflareApiError, hasActiveCertificateForHostname } from '@void/deploy-cloudflare/api';
 import { platformProjectSubdomains, readPlatformApplication } from '@void/platform';
 import { platformCloudflareApi } from './cloudflare-client.ts';
-import { getDeployment, getDomainsByProjectId } from './db.ts';
+import { getDeployment, getDomainsByProjectId, getProjectOwnDomain } from './db.ts';
 import type { Db } from './db.ts';
 import type { ApiEnv } from './env.ts';
 import type { DeployManifest, Project } from './types.ts';
@@ -33,8 +33,12 @@ export async function subdomainsDomainLimitMessage(
   if (!(await getProjectZeroTrustState(db, project.id))?.desired_protected) {
     return null;
   }
-  const limit = projectCustomDomainLimit(true);
-  const count = (await getDomainsByProjectId(db, project.id)).length;
+  const domains = await getDomainsByProjectId(db, project.id);
+  const limit = projectCustomDomainLimit({
+    protectedSubdomains: true,
+    ownDomain: domains.some((domain) => domain.zone_id),
+  });
+  const count = domains.length;
   return count > limit
     ? `A protected project with routing.subdomains can have at most ${limit} custom domains, and ${project.slug} has ${count}. Remove one first.`
     : null;
@@ -64,7 +68,9 @@ export async function inspectProjectSubdomains(
     );
   }
   const application = readPlatformApplication(env);
-  const hostname = platformProjectSubdomains(project, application);
+  const platformNames = platformProjectSubdomains(project, application);
+  const ownDomain = await getProjectOwnDomain(db, project.id);
+  const hostname = ownDomain ? `*.${ownDomain}` : platformNames;
   if (!hostname) {
     return refuse(
       'subdomains_unavailable',
@@ -84,12 +90,17 @@ export async function inspectProjectSubdomains(
   if (domainLimitMessage) {
     return refuse('subdomains_unavailable', domainLimitMessage);
   }
-  const platformHostname = platformHostnameUnder(env, hostname);
+  // With a domain of its own, Access still lists the names below the platform address.
+  const platformHostname = platformNames && platformHostnameUnder(env, platformNames);
   if (platformHostname) {
     return refuse(
       'subdomains_unavailable',
-      `${hostname} covers ${platformHostname}, an address of this Void platform. Use a project with another name.`,
+      `${platformNames} covers ${platformHostname}, an address of this Void platform. Use a project with another name.`,
     );
+  }
+  // An administrator gave the project this domain, and Cloudflare's own certificate covers it.
+  if (ownDomain) {
+    return { hostname };
   }
   const live = project.active_deployment_id
     ? await getDeployment(db, project.active_deployment_id)

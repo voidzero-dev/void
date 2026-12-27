@@ -86,6 +86,7 @@ export async function runRevalidate(
   const cache = createIsrStore(context.env.STATIC_ASSETS_R2, context.env.ISR_CACHE);
 
   const customDomains = await getDomainsByProjectId(db, projectId);
+  const ownDomain = customDomains.find((domain) => domain.zone_id)?.hostname;
   // Include `pending` domains, not only `active`. Activation writes the
   // `domain:<host>` KV route BEFORE flipping the DB row to `active`
   // (`activate-domain.ts` — `ROUTING.put` then `updateDomainStatus`), so a
@@ -169,7 +170,7 @@ export async function runRevalidate(
           await mapPool(listed.keys, (key) => cache.delete(key.name), {
             concurrency: R2_CALLS_AWAITING_HEADERS,
           });
-          await purgeEdgeCache(context, [...pageDirect.values(), ...pageVariants]);
+          await purgeEdgeCache(context, [...pageDirect.values(), ...pageVariants], ownDomain);
         }
         cursor = listed.list_complete ? undefined : listed.cursor;
       } while (cursor);
@@ -213,7 +214,7 @@ export async function runRevalidate(
           await mapPool(listed.keys, (key) => cache.delete(key.name), {
             concurrency: R2_CALLS_AWAITING_HEADERS,
           });
-          await purgeEdgeCache(context, [...pageDirect.values(), ...pageVariants]);
+          await purgeEdgeCache(context, [...pageDirect.values(), ...pageVariants], ownDomain);
         }
         legacyCursor = listed.list_complete ? undefined : listed.cursor;
       } while (legacyCursor);
@@ -317,7 +318,7 @@ export async function runRevalidate(
     }
   }
 
-  await purgeEdgeCache(context, edgeTargets);
+  await purgeEdgeCache(context, edgeTargets, ownDomain);
   // `purged` = unique path entries the caller asked for. The per-host storage
   // deletes above are an implementation detail of the drift-handling hedge.
   return context.json({ purged: body.paths.length });
@@ -355,8 +356,12 @@ type PurgeEdgeTarget = Readonly<{
 async function purgeEdgeCache(
   context: Context<ApiEnv>,
   targets: ReadonlyArray<PurgeEdgeTarget>,
+  ownDomain: string | undefined,
 ): Promise<void> {
-  targets = targets.filter((target) => !target.host.endsWith('.workers.dev'));
+  // Dispatch keeps neither in the edge cache: this token can purge only the application zone.
+  targets = targets.filter(
+    (target) => !target.host.endsWith('.workers.dev') && target.host !== ownDomain,
+  );
   if (targets.length === 0) {
     return;
   }
