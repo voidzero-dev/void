@@ -128,7 +128,7 @@ function Refusal({ refusal, started }: { refusal: DomainRefusal; started: boolea
             : permissions
               ? 'Missing permissions'
               : started
-                ? 'This step failed'
+                ? 'Setup failed'
                 : 'The domain can’t be assigned'
       }
       description={
@@ -592,7 +592,7 @@ export function ProjectDomainSection({
       {domain && stopped && (
         <>
           {!refusal && domain.setup.error && (
-            <Notice status="error" title="This step failed" description={domain.setup.error} />
+            <Notice status="error" title="Setup failed" description={domain.setup.error} />
           )}
           <div className="void-admin-team-actions">
             <Button variant="primary" onClick={() => void attempt(() => finish(domain))}>
