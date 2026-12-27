@@ -1342,6 +1342,54 @@ describe('registered OAuth applications', () => {
     expect(liveStorage(third, 'VOID_LIVE_a1b2c3d4')).toContain(className);
     expect(liveStorage(third, 'VOID_LIVE')).toBeUndefined();
   });
+  it("lets an app read why the certificate of routing.subdomains wasn't checked, and publish", async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-prepared-subdomains-'));
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
+    await mkdir(join(root, 'dist'));
+    await writeFile(join(root, 'dist/index.html'), '<h1>Previews</h1>');
+    await writeFile(
+      join(root, 'void.config.ts'),
+      "export default { inference: { appType: 'static' }, routing: { subdomains: true } };",
+    );
+    const { artifact: prepared, assets } = await prepareDeployArtifact(root);
+    const { token } = await connect();
+    const project = await createTestProject(env.db, user.id, 'previews');
+    mockCfApi();
+    const cloudflare = globalThis.fetch;
+    vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) =>
+      new URL(input instanceof Request ? input.url : input).pathname.endsWith('/certificate_packs')
+        ? Response.json(
+            { success: false, errors: [{ code: 9109, message: 'Invalid access token' }] },
+            { status: 403 },
+          )
+        : cloudflare(input, init),
+    );
+    const { headers, flowId } = await approvedHeaders(token.access_token, project.slug, prepared);
+    const { segment, bytes } = packSegment(
+      Object.entries(prepared.assetManifest).map(([path, entry]) => ({
+        path,
+        hash: entry.blake3,
+        bytes: Uint8Array.from(atob(assets[path]), (char) => char.charCodeAt(0)),
+      })),
+    );
+    const upload = await signSegment(project.id, headers, segment);
+    expect((await putPresigned(env.STATIC_ASSETS_R2, upload, bytes)).status).toBe(200);
+
+    const inspected = await request('/projects/' + project.id + '/deploy/subdomains', { headers });
+    expect(inspected.status).toBe(200);
+    expect(await inspected.json()).toEqual({
+      hostname: '*.previews.void.app',
+      certificateWarning: expect.stringContaining('SSL and Certificates: Read'),
+    });
+    const result = await request('/projects/' + project.id + '/deploy', {
+      method: 'POST',
+      headers: { ...headers, 'x-void-deploy-idempotency-key': flowId },
+      body: JSON.stringify(prepared),
+    });
+    expect(await readAllEvents(result)).toContainEqual(expect.objectContaining({ event: 'done' }));
+    const route = await env.ROUTING.get(project.slug);
+    expect(JSON.parse(route ?? '{}')).toMatchObject({ subdomains: true });
+  });
   it('keeps connected-app Worker modules inside the approved artifact', async () => {
     const { token } = await connect();
     const project = await createTestProject(env.db, user.id, 'static-approved-app');

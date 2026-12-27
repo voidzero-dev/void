@@ -21,7 +21,13 @@ import {
   normalizePath,
   parseSync,
 } from 'vite';
-import type { DevEnvironment, Plugin, ResolvedConfig, RunnableDevEnvironment } from 'vite';
+import type {
+  DevEnvironment,
+  Plugin,
+  ResolvedConfig,
+  Rolldown,
+  RunnableDevEnvironment,
+} from 'vite';
 import type { ApplicationAnalysis } from './application-analysis.ts';
 import { completeApplicationAnalysis } from './application-routing.ts';
 import { hasApiRoutes, hasDocumentRoutes, resolveAssetRoutingPolicy } from './asset-routing.ts';
@@ -940,6 +946,100 @@ export function routingPlugin(
     }
   }
 
+  /** Scan the app and write the generated files. `build` is the build's context, if there is one. */
+  function generate(build?: Rolldown.PluginContext): Promise<void> {
+    return regenerateInOrder(async () => {
+      generatedRouteInputs = undefined;
+      if (build?.meta.watchMode && existsSync(routesDir)) {
+        // A new directory guard is not in the previous build's module graph.
+        build.addWatchFile(routesDir);
+      }
+      await rescan(build?.meta.watchMode);
+      warnCspBuild();
+      if (build) {
+        const misplacedMiddleware = completedScan().pages.misplacedMiddleware ?? [];
+        if (build.meta.watchMode && existsSync(pagesDir)) {
+          build.addWatchFile(pagesDir);
+          for (const file of misplacedMiddleware) {
+            build.addWatchFile(join(pagesDir, file));
+          }
+        }
+        const middlewareDiagnostic =
+          directoryMiddleware?.diagnostic ?? completedScan().middlewareDiagnostic;
+        if (middlewareDiagnostic) {
+          throw new Error(middlewareDiagnostic);
+        }
+        const diagnostic = pageMiddlewareMessage(misplacedMiddleware);
+        if (diagnostic) {
+          build.warn(diagnostic);
+        }
+      }
+      if (options.target && (scan?.websockets?.length ?? 0) > 0) {
+        throw new Error('routing: WebSocket routes require the default Cloudflare target.');
+      }
+      resolveAuthCompileOptions();
+      const nextRouteInputs = routeInputsKey();
+      await writeAuthDatabaseFiles();
+      writeRouteTypes();
+      writeQueueTypes();
+
+      // Bundle migrations into the worker for CF targets (in-worker migration runner)
+      if (!options.target) {
+        const migrationsDir = paths.migrationsDir;
+        if (existsSync(migrationsDir) || compileOptions.auth) {
+          const { collectMigrations } = await import('./migrations/collect.ts');
+          const { buildMigrationPlanBundle } = await import('./migrations/plan.ts');
+          const migrations = existsSync(migrationsDir) ? collectMigrations(migrationsDir) : [];
+          const dialect = getDatabaseDialect(readConfig(root));
+          compileOptions.migrationHandlerPath = resolveFile(
+            dialect === 'postgresql'
+              ? '#self/runtime/migration-handler-pg'
+              : dialect === 'mysql'
+                ? '#self/runtime/migration-handler-mysql'
+                : '#self/runtime/migration-handler',
+          );
+          compileOptions.migrations = migrations;
+          compileOptions.migrationPlanBundle =
+            dialect === 'sqlite' ? buildMigrationPlanBundle(migrations) : undefined;
+        }
+      }
+      // Re-write entries from the completed scan.
+      if (options.target) {
+        writeNodeEntries(options.target);
+      } else {
+        // Only a non-managed production build bakes ISR in; managed deploys leave it to the platform.
+        const buildConfig = readConfig(root);
+        const { pages } = completedScan();
+        const merged = collectRevalidate(buildConfig, pages);
+        const configuredRevalidate = buildConfig.routing?.revalidate;
+        const emitIsr =
+          resolvedConfig?.command === 'build' &&
+          !process.env.VOID_DEPLOY_PROJECT_ID &&
+          hasRevalidate(merged);
+        // Route table + worker entry must agree within one build. All constants
+        // derive from `emitIsr` so they are present or absent together.
+        isrRevalidate = emitIsr ? merged : undefined;
+        isrPages = emitIsr ? collectPages(pages, configuredRevalidate) : undefined;
+        isrPathRevalidate =
+          emitIsr && configuredRevalidate && typeof configuredRevalidate === 'object'
+            ? configuredRevalidate
+            : undefined;
+        // Resolve the ISR runtime path LAZILY — only when ISR is actually emitted
+        // — so non-ISR/managed/dev builds never depend on it.
+        const isr = emitIsr
+          ? {
+              runtimePath: resolveFile('@void/isr/runtime'),
+              queryAllowlist: buildConfig.routing?.revalidateQueryAllowlist,
+            }
+          : undefined;
+        writeWorkerEntry(isr);
+      }
+
+      generatedRouteInputs = nextRouteInputs;
+      generatedFiles = generatedFilesSignature();
+    });
+  }
+
   return {
     name: 'void:routing',
     api: { appCallGate: compiledAppCallGate, finalizeCloudflareAssets },
@@ -1096,98 +1196,13 @@ export function routingPlugin(
       },
     },
 
-    buildStart() {
-      return regenerateInOrder(async () => {
-        generatedRouteInputs = undefined;
-        const watchBuild = !compileOptions.dev && this.meta.watchMode;
-        if (watchBuild && existsSync(routesDir)) {
-          // A new directory guard is not in the previous build's module graph.
-          this.addWatchFile(routesDir);
-        }
-        await rescan(watchBuild);
-        warnCspBuild();
-        if (!compileOptions.dev) {
-          const misplacedMiddleware = completedScan().pages.misplacedMiddleware ?? [];
-          if (this.meta.watchMode && existsSync(pagesDir)) {
-            this.addWatchFile(pagesDir);
-            for (const file of misplacedMiddleware) {
-              this.addWatchFile(join(pagesDir, file));
-            }
-          }
-          const middlewareDiagnostic =
-            directoryMiddleware?.diagnostic ?? completedScan().middlewareDiagnostic;
-          if (middlewareDiagnostic) {
-            throw new Error(middlewareDiagnostic);
-          }
-          const diagnostic = pageMiddlewareMessage(misplacedMiddleware);
-          if (diagnostic) {
-            this.warn(diagnostic);
-          }
-        }
-        if (options.target && (scan?.websockets?.length ?? 0) > 0) {
-          throw new Error('routing: WebSocket routes require the default Cloudflare target.');
-        }
-        resolveAuthCompileOptions();
-        const nextRouteInputs = routeInputsKey();
-        await writeAuthDatabaseFiles();
-        writeRouteTypes();
-        writeQueueTypes();
-
-        // Bundle migrations into the worker for CF targets (in-worker migration runner)
-        if (!options.target) {
-          const migrationsDir = paths.migrationsDir;
-          if (existsSync(migrationsDir) || compileOptions.auth) {
-            const { collectMigrations } = await import('./migrations/collect.ts');
-            const { buildMigrationPlanBundle } = await import('./migrations/plan.ts');
-            const migrations = existsSync(migrationsDir) ? collectMigrations(migrationsDir) : [];
-            const dialect = getDatabaseDialect(readConfig(root));
-            compileOptions.migrationHandlerPath = resolveFile(
-              dialect === 'postgresql'
-                ? '#self/runtime/migration-handler-pg'
-                : dialect === 'mysql'
-                  ? '#self/runtime/migration-handler-mysql'
-                  : '#self/runtime/migration-handler',
-            );
-            compileOptions.migrations = migrations;
-            compileOptions.migrationPlanBundle =
-              dialect === 'sqlite' ? buildMigrationPlanBundle(migrations) : undefined;
-          }
-        }
-        // Re-write entries from the completed scan.
-        if (options.target) {
-          writeNodeEntries(options.target);
-        } else {
-          // Only a non-managed production build bakes ISR in; managed deploys leave it to the platform.
-          const buildConfig = readConfig(root);
-          const { pages } = completedScan();
-          const merged = collectRevalidate(buildConfig, pages);
-          const configuredRevalidate = buildConfig.routing?.revalidate;
-          const emitIsr =
-            resolvedConfig?.command === 'build' &&
-            !process.env.VOID_DEPLOY_PROJECT_ID &&
-            hasRevalidate(merged);
-          // Route table + worker entry must agree within one build. All constants
-          // derive from `emitIsr` so they are present or absent together.
-          isrRevalidate = emitIsr ? merged : undefined;
-          isrPages = emitIsr ? collectPages(pages, configuredRevalidate) : undefined;
-          isrPathRevalidate =
-            emitIsr && configuredRevalidate && typeof configuredRevalidate === 'object'
-              ? configuredRevalidate
-              : undefined;
-          // Resolve the ISR runtime path LAZILY — only when ISR is actually emitted
-          // — so non-ISR/managed/dev builds never depend on it.
-          const isr = emitIsr
-            ? {
-                runtimePath: resolveFile('@void/isr/runtime'),
-                queryAllowlist: buildConfig.routing?.revalidateQueryAllowlist,
-              }
-            : undefined;
-          writeWorkerEntry(isr);
-        }
-
-        generatedRouteInputs = nextRouteInputs;
-        generatedFiles = generatedFilesSignature();
-      });
+    async buildStart() {
+      // In dev, configureServer generates the files for the Cloudflare target.
+      if (!compileOptions.dev) {
+        await generate(this);
+      } else if (options.target) {
+        await generate();
+      }
     },
 
     // `vite build --watch` reruns buildStart without the dev watcher below, so
@@ -1545,14 +1560,11 @@ export function routingPlugin(
         });
       }
 
-      // Later configureServer hooks can load app modules before buildStart.
-      // Their imports may already reference the generated authentication tables.
-      if (options.isAuthEnabled()) {
-        await regenerateInOrder(async () => {
-          await rescan();
-          resolveAuthCompileOptions();
-          await writeAuthDatabaseFiles();
-        });
+      // Later configureServer hooks start the Worker and can load app modules before buildStart.
+      // During a restart, the new Worker also gets the old server's requests. If one of them loads
+      // an entry with the previous name of a renamed Workflow, the restart fails.
+      if (!options.target) {
+        await generate();
       }
     },
   };

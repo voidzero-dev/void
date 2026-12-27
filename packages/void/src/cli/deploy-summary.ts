@@ -2,6 +2,7 @@ import { formatSandboxInstanceType } from '@void/deploy-core';
 import type { SandboxInstanceType } from '@void/deploy-core';
 import { formatAppCallEntryPoints } from '../router/app-call-entry-points.ts';
 import type { AppCallEntryPoint } from '../router/app-call-entry-points.ts';
+import type { ProjectSubdomains } from './client.ts';
 import type { DeployTiming } from './deploy-progress.ts';
 import {
   formatCountBold,
@@ -27,7 +28,7 @@ export function printDeploySuccess(published = true): void {
 
 type DeploySummaryDetails = {
   /** The names below the project's own hostname, when `routing.subdomains` is on. */
-  subdomains?: string;
+  subdomains?: ProjectSubdomains;
   workerName?: string;
   workers?: number;
   assets?: number;
@@ -87,7 +88,11 @@ function counted(count: number, text: string): string {
 export function formatDeploySummary(details: DeploySummaryDetails): string {
   const rows: Array<[label: string, value: string]> = [];
   if (details.subdomains) {
-    rows.push(['Names', pc.bold(details.subdomains)]);
+    const { hostname, certificateWarning } = details.subdomains;
+    const unchecked = certificateWarning
+      ? `${pc.dim(' · ')}${pc.yellow('certificate not checked')}`
+      : '';
+    rows.push(['Names', pc.bold(hostname) + unchecked]);
   }
   if (details.typeLabel) {
     rows.push(['Type', details.typeLabel]);
