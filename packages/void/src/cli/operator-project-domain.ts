@@ -227,7 +227,9 @@ async function addProjectDomain(client: OperatorClient, args: OperatorArgs): Pro
       `/project-domains/${encodeURIComponent(hostname)}/continue`,
     );
     if (progress.setup.step === name) {
-      throw new OperatorClientError(`This step didn't complete: ${label}. Run the same command again.`);
+      throw new OperatorClientError(
+        `This step didn't complete: ${label}. Run the same command again.`,
+      );
     }
     if (!args.json) {
       step(label);
@@ -253,7 +255,11 @@ async function addProjectDomain(client: OperatorClient, args: OperatorArgs): Pro
     return;
   }
   step(`HTTPS check for ${hostname}`);
-  log.message(preview.names ? 'Subdomains are enabled. The old subdomains are redirected.' : SUBDOMAINS_DISABLED);
+  log.message(
+    preview.names
+      ? 'Subdomains are enabled. The old subdomains are redirected.'
+      : SUBDOMAINS_DISABLED,
+  );
 }
 
 async function removeProjectDomain(client: OperatorClient, args: OperatorArgs): Promise<void> {
@@ -299,7 +305,9 @@ async function removeProjectDomain(client: OperatorClient, args: OperatorArgs): 
     }
   }
   if (removal.deleted) {
-    step(`${removal.deleted.routes} Workers routes and ${removal.deleted.records} DNS records deleted`);
+    step(
+      `${removal.deleted.routes} Workers routes and ${removal.deleted.records} DNS records deleted`,
+    );
   }
   for (const entry of removal.unfinished) {
     log.warn(`${text(entry)}\nThe platform tries this again automatically.`);

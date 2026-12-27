@@ -138,10 +138,7 @@ async function domainList(client: PlatformClient, projectId: string): Promise<vo
     return [
       `  ${d.hostname}  ${status}`,
       ...(d.zone_id
-        ? [
-            pc.dim(`  including *.${d.hostname}`),
-            pc.dim('  managed by a platform administrator'),
-          ]
+        ? [pc.dim(`  including *.${d.hostname}`), pc.dim('  managed by a platform administrator')]
         : []),
     ];
   });

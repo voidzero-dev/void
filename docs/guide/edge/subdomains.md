@@ -140,14 +140,14 @@ Use a new random subdomain for each preview. Service workers and stored data of 
 
 ## Behavior
 
-| Request                                                         | Response                                                                                           |
-| --------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| `x7k2.previews.example.app`                                     | The app. HTTP is redirected to HTTPS                                                               |
-| `a.b.previews.example.app`                                      | Usually a TLS error, because no certificate covers it. Only one level of subdomains is supported   |
-| `x7k2.www.example.com`, a subdomain of a custom domain          | Not served. Only the project hostname and [its separate domain](#own-domain) have subdomains       |
-| Any subdomain after a deploy without the setting                | 404, within about a minute. On a platform that protects its projects, a 403 from Access right away |
-| Any subdomain after the project is protected                    | A sign-in, like the project hostname                                                               |
-| Any subdomain after the project is deleted                      | Blocked by Access or 404, within about a minute                                                    |
+| Request                                                | Response                                                                                           |
+| ------------------------------------------------------ | -------------------------------------------------------------------------------------------------- |
+| `x7k2.previews.example.app`                            | The app. HTTP is redirected to HTTPS                                                               |
+| `a.b.previews.example.app`                             | Usually a TLS error, because no certificate covers it. Only one level of subdomains is supported   |
+| `x7k2.www.example.com`, a subdomain of a custom domain | Not served. Only the project hostname and [its separate domain](#own-domain) have subdomains       |
+| Any subdomain after a deploy without the setting       | 404, within about a minute. On a platform that protects its projects, a 403 from Access right away |
+| Any subdomain after the project is protected           | A sign-in, like the project hostname                                                               |
+| Any subdomain after the project is deleted             | Blocked by Access or 404, within about a minute                                                    |
 
 - **No shared cache.** Every request reaches the app. [Revalidation](./revalidation.md) and the edge cache for files only apply to the project hostname. On a separate domain, revalidated pages are cached and files are not.
 - **Usage.** Requests to subdomains count toward the [plan](../platform/administration/plans.md) of the project's owner, like requests to the project hostname. On a plan with a monthly limit, many requests can use up the limit. Void then stops all of that owner's projects. To avoid this, use a separate owner for the project.

@@ -698,7 +698,9 @@ export async function removeProjectDomain(
     if (!closed) {
       throw permissionRefusal(error);
     }
-    unfinished.push(`DNS records and Workers routes: ${error instanceof Error ? error.message : String(error)}`);
+    unfinished.push(
+      `DNS records and Workers routes: ${error instanceof Error ? error.message : String(error)}`,
+    );
   }
   return {
     hostname,

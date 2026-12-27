@@ -291,7 +291,10 @@ describe('void platform domain remove', () => {
           forwards: null,
           oldNamesStay: false,
           deleted: null,
-          unfinished: ['Access: Cloudflare did not answer', 'DNS records and Workers routes: refused'],
+          unfinished: [
+            'Access: Cloudflare did not answer',
+            'DNS records and Workers routes: refused',
+          ],
         }),
     });
 
@@ -299,7 +302,9 @@ describe('void platform domain remove', () => {
 
     expect(printed()).not.toContain('Domain removed from Cloudflare Access');
     expect(printed()).toContain('Access: Cloudflare did not answer The platform tries this again');
-    expect(printed()).toContain('DNS records and Workers routes: refused The platform tries this again');
+    expect(printed()).toContain(
+      'DNS records and Workers routes: refused The platform tries this again',
+    );
   });
 });
 

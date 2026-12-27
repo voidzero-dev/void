@@ -495,7 +495,11 @@ export function ProjectDomainSection({
         </>
       )}
       {plan && !domain && (
-        <DomainPlan plan={plan} onConfirm={() => void assign(plan)} onCancel={() => setPlan(null)} />
+        <DomainPlan
+          plan={plan}
+          onConfirm={() => void assign(plan)}
+          onCancel={() => setPlan(null)}
+        />
       )}
       {domain && (
         <>
@@ -588,11 +592,7 @@ export function ProjectDomainSection({
       {domain && stopped && (
         <>
           {!refusal && domain.setup.error && (
-            <Notice
-              status="error"
-              title="This step failed"
-              description={domain.setup.error}
-            />
+            <Notice status="error" title="This step failed" description={domain.setup.error} />
           )}
           <div className="void-admin-team-actions">
             <Button variant="primary" onClick={() => void attempt(() => finish(domain))}>

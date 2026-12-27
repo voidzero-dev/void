@@ -110,9 +110,7 @@ describe('the admin page of a separate project domain', () => {
     await review(page);
     const assign = section.getByRole('button', { name: 'Assign domain' });
     await assign.waitFor();
-    expect(await section.textContent()).toContain(
-      `*.previews.example.app → *.${OWN}`,
-    );
+    expect(await section.textContent()).toContain(`*.previews.example.app → *.${OWN}`);
     expect(await section.textContent()).toContain(
       'The old subdomains are redirected once the new domain works over HTTPS.',
     );
@@ -143,7 +141,9 @@ describe('the admin page of a separate project domain', () => {
 
     await section.getByRole('button', { name: 'Remove domain' }).click();
     const confirmation = section.getByRole('group');
-    expect(await confirmation.textContent()).toContain('*.previews.example.app is no longer redirected');
+    expect(await confirmation.textContent()).toContain(
+      '*.previews.example.app is no longer redirected',
+    );
     expect(await env.ROUTING.get(`domain:${OWN}`)).not.toBeNull();
     // state: removal
 

@@ -118,10 +118,10 @@ Before the project's first deploy with the setting:
 
 The permission in step 5 decides who can enable the setting:
 
-| The runtime token       | A deploy or rollback that enables the setting                                                          |
-| ----------------------- | ------------------------------------------------------------------------------------------------------ |
+| The runtime token       | A deploy or rollback that enables the setting                                                            |
+| ----------------------- | -------------------------------------------------------------------------------------------------------- |
 | Can read certificates   | Fails until the project's certificate is active. By ordering it, you allow the project to use subdomains |
-| Can't read certificates | Succeeds for any project, with a warning. The subdomains work once you order a certificate             |
+| Can't read certificates | Succeeds for any project, with a warning. The subdomains work once you order a certificate               |
 
 The subdomains have the same protection as the project. Cloudflare Access covers one level with `*.example.app`, so Void lists `*.previews.example.app` separately while the project's live deployment has the setting. For a public project, it is in the [public exception](../administration/zero-trust.md#access-applications-void-creates). For a protected project, it has your company policies.
 
