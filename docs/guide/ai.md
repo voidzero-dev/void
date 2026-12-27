@@ -36,7 +36,7 @@ This also applies to model listing, Markdown conversion, and provider-native req
 
 ## Basic Usage
 
-Call `ai.run()` with a model name and inputs. Model names and input types are fully typed from `@cloudflare/workers-types`.
+Call `ai.run()` with a model name and inputs. Model names and inputs are typed from Cloudflare's own model list.
 
 ```ts
 import { defineHandler } from 'void';
