@@ -19,8 +19,6 @@ import {
   readAppCallHeaders,
 } from '@void/edge/app-call';
 import type { DeliveredAppCall } from '@void/edge/app-call';
-import { getPath } from 'hono/utils/url';
-import { isVoidInternalPath } from '../routing/internal-path.ts';
 import { recordAppCallScope } from './state.ts';
 import type { AppCallScope } from './state.ts';
 
@@ -52,8 +50,7 @@ export function deliverInProcessAppCall(request: Request, call: DeliveredAppCall
  * to dispatch with this app's own calls. On `void dev`, `enterDev` (`enterDevAppCall`) checks a
  * call from another dev server, and returns its refusal or the request stripped as dispatch would.
  *
- * Off a platform, this app's own calls may be for a person for as long as a grant would last, from
- * now. Void's own endpoints are no person's request: `void dev` runs crons and queues through them.
+ * Off a platform, this app's own calls can be for a person from now for as long as a grant lasts.
  */
 export function enterAppCall(
   request: Request,
@@ -75,9 +72,7 @@ export function enterAppCall(
   if (devCall) {
     return devCall;
   }
-  const outgoing = isVoidInternalPath(getPath(request))
-    ? null
-    : { person: null, endsAt: Date.now() + PERSON_GRANT_TTL_SECONDS * 1000 };
+  const outgoing = { person: null, endsAt: Date.now() + PERSON_GRANT_TTL_SECONDS * 1000 };
   return { scope: { incoming: null, outgoing }, request };
 }
 
@@ -105,8 +100,8 @@ export function answerAppCall(
 }
 
 /**
- * The runtime entry's app-call steps: `enter` before the header boundary, `record` in the scope,
- * and `answer` once the boundary has stripped the response.
+ * The runtime entry's app-call steps: `enter` before the header boundary, `record` before the
+ * app runs, and `answer` once the boundary has stripped the response.
  */
 export type AppCallEntry = Readonly<{
   enter: typeof enterAppCall;

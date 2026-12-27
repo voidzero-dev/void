@@ -11,11 +11,11 @@ export type AppCallScope = {
   incoming: DeliveredAppCall | null;
   /**
    * Who this app's calls are for while it handles a person's request, or `null` when the request
-   * is no person's: an app call, or a cron or queue that arrives over HTTP. On a platform it is
-   * dispatch's grant, which says itself when it ends and which `callApp()` hands back to dispatch.
-   * Elsewhere it is the person `cloudflareAccess()` verifies, which the callee trusts as far as it
-   * trusts every Worker on the account, until `endsAt` (milliseconds since the epoch). The entry
-   * sets `endsAt`, since the person may be verified long after their request began.
+   * is an app call, or one dispatch issued no grant for. On a platform it is dispatch's grant, which
+   * says itself when it ends and which `callApp()` hands back to dispatch. Elsewhere it is the
+   * person `cloudflareAccess()` verifies, which the callee trusts as far as it trusts every Worker
+   * on the account, until `endsAt` (milliseconds since the epoch). The entry sets `endsAt`, since
+   * the person may be verified long after their request began.
    */
   outgoing: { grant: string } | { person: AppCallPerson | null; endsAt: number } | null;
   /**
@@ -35,14 +35,16 @@ function appCallScopeKey(): object {
   return (shared[APP_CALL_SCOPE_SYMBOL] ??= {});
 }
 
-/** This request's app-call state, or `undefined` outside a request. */
+/** This request's app-call state, or `undefined` where the routed app isn't handling one. */
 export function readAppCallScope(): AppCallScope | undefined {
   return currentRequestResources()?.get(appCallScopeKey()) as AppCallScope | undefined;
 }
 
 /**
- * Records what the entry found. Call it once the entry opens the request scope. The entry keeps
- * `scope` to read the route gate's decision once the app has answered.
+ * Records what the entry found, just before the routed app runs. Void's own endpoints get none, so a
+ * cron or queue that `void dev` starts over HTTP is no person's request. ISR can run the app twice
+ * for one request, with the same `scope`. The entry keeps it to read the route gate's decision once
+ * the app has answered.
  */
 export function recordAppCallScope(scope: AppCallScope): void {
   currentRequestResources()?.set(appCallScopeKey(), scope);
