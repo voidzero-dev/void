@@ -62,7 +62,10 @@ export type RequestScopeView = {
 
 type ScopeStore = { getStore(): RequestScopeView | undefined };
 
-/** @internal The `globalThis` key of {@link RequestServerApi}. */
+/**
+ * @internal The `globalThis` key of {@link RequestServerApi}. The first copy of `request-scope.ts`
+ * that has it sets it for every copy, so only add optional fields. void 1.21 and older don't set it.
+ */
 export const REQUEST_SERVER_API_SYMBOL: unique symbol = Symbol.for('void.requestServerApi.v1');
 
 /** @internal What `request-scope.ts` does for this module, which can't import it. */
@@ -152,7 +155,10 @@ export function requestLocal<T>(init: () => T): RequestLocal<T> {
 export function beginRequest<T>(fn: () => T): T {
   const api = serverApi();
   if (!api) {
-    throw new Error("beginRequest() needs Void's server runtime, which this code runs without.");
+    throw new Error(
+      'beginRequest() needs a Void server runtime that supports it. A browser has none. On the ' +
+        'server, the app uses an older version of void than this code: upgrade void in the app.',
+    );
   }
   return api.begin(fn);
 }

@@ -19,6 +19,27 @@ beforeEach(() => {
   }
 });
 
+it("keeps to what the app's older version can do when only that one runs the server", async () => {
+  const old = await loadOld();
+  // What a dependency gets from `void` alone.
+  const { beginRequest, requestLocal, waitUntil } =
+    await import('../../src/runtime/request-local.ts');
+  const visits = requestLocal(() => 0);
+  const kept: Array<Promise<unknown>> = [];
+  const work = Promise.resolve();
+  old.openRequest(
+    () => {
+      visits.set(1);
+      expect(visits.get()).toBe(1);
+      waitUntil(work);
+      expect(() => beginRequest(() => {})).toThrow('upgrade void in the app');
+    },
+    (promise) => void kept.push(promise),
+  );
+  expect(kept).toEqual([work]);
+  expect(() => waitUntil(work)).toThrow('waitUntil() ran outside a request');
+});
+
 describe.each(['older', 'newer'])('with the %s version loaded first', (first) => {
   async function load() {
     if (first === 'older') {

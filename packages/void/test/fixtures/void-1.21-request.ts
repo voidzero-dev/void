@@ -52,14 +52,14 @@ export function getUser(): OldAuthState['user'] {
 }
 
 /** What its entry points do for a request. */
-export function openRequest<T>(fn: () => T): T {
+export function openRequest<T>(fn: () => T, waitUntil: OldRequestScope['waitUntil'] = () => {}): T {
   return requests.run(
     {
       resources: new Map(),
       sharesD1Session: true,
       host: undefined,
       background: new Set(),
-      waitUntil: () => {},
+      waitUntil,
     },
     fn,
   );
