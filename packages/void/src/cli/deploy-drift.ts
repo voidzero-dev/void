@@ -27,8 +27,6 @@ import { buildEnv } from '../shared/untrusted-env.ts';
 import { getErrorMessage } from './output.ts';
 import { drizzleKitBin } from './yarn-pnp.ts';
 
-const deployDriftCheckDir = join('.void', 'deploy-drift-check');
-
 export function assertDeploySchemaDriftFree(root: string, dialect: DatabaseDialect): void {
   if (hasDeploySchemaDrift(root, dialect)) {
     throw new Error(getDeploySchemaDriftMessage(root));
@@ -74,7 +72,6 @@ export function hasDeploySchemaDrift(root: string, dialect: DatabaseDialect): bo
     if (driftRoot !== undefined) {
       rmSync(driftRoot, { recursive: true, force: true });
     }
-    cleanupDeployDriftCheckRoot(root);
   }
 }
 
@@ -147,36 +144,23 @@ export function getDeploySchemaDriftMessage(root: string): string {
 
   return [
     `Schema drift detected between your Drizzle schema and ${relative(root, migrationsDir)}/.`,
-    'Run `void db generate`, review the generated migration, commit it yourself, then rerun `void deploy`.',
+    'Run `void db generate`, review the generated migration, commit it yourself, then deploy.',
   ].join('\n');
 }
 
 function formatDeploySchemaDriftCheckError(error: unknown): string {
   const detail = getErrorMessage(error);
   return [
-    'Failed to check Drizzle schema drift during deploy.',
-    'Run `void db generate` locally, fix any reported issues, review the generated migration, commit it yourself, then rerun `void deploy`.',
+    'Failed to check Drizzle schema drift.',
+    'Run `void db generate` locally, fix any reported issues, review the generated migration, commit it yourself, then deploy.',
     ...(detail ? [detail] : []),
   ].join('\n\n');
 }
 
+/** Each check gets its own folder: `void db status` can run while a deploy does. */
 function mkDeployDriftCheckRoot(root: string): string {
-  const driftCheckDir = join(root, deployDriftCheckDir);
-  rmSync(driftCheckDir, { recursive: true, force: true });
-  mkdirSync(driftCheckDir, { recursive: true });
-  return mkdtempSync(join(driftCheckDir, 'check-'));
-}
-
-function cleanupDeployDriftCheckRoot(root: string): void {
-  const driftCheckDir = join(root, deployDriftCheckDir);
-  try {
-    if (existsSync(driftCheckDir) && readdirSync(driftCheckDir).length === 0) {
-      rmSync(driftCheckDir, { recursive: true, force: true });
-    }
-  } catch {
-    // Best-effort cleanup only. The deploy drift check must not mask
-    // the original Drizzle Kit error with a cleanup failure.
-  }
+  mkdirSync(join(root, '.void'), { recursive: true });
+  return mkdtempSync(join(root, '.void', 'drift-check-'));
 }
 
 function snapshotDir(root: string) {
