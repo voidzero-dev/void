@@ -894,19 +894,38 @@ export function ensureWranglerCompatibilityDate(root: string, compatibilityDate:
   return true;
 }
 
-/** Add the `nodejs_als` compatibility flag. Returns true if the file was written. */
-export function ensureWranglerNodejsAlsFlag(root: string): boolean {
+/** Add compatibility flags without removing existing ones. Returns true if the file was written. */
+export function ensureWranglerCompatibilityFlags(
+  root: string,
+  compatibilityFlags: ReadonlyArray<string>,
+): boolean {
+  if (compatibilityFlags.length === 0) {
+    return false;
+  }
   const { configPath, parsed } = readOrCreateProjectWranglerConfig(root);
-  const compatibilityFlags = Array.isArray(parsed.compatibility_flags)
+  const existing = Array.isArray(parsed.compatibility_flags)
     ? (parsed.compatibility_flags as Array<unknown>)
     : [];
-  if (compatibilityFlags.includes(NODEJS_ALS_FLAG)) {
+  const next = [...existing];
+  let modified = false;
+  for (const flag of compatibilityFlags) {
+    if (!next.includes(flag)) {
+      next.push(flag);
+      modified = true;
+    }
+  }
+  if (!modified) {
     return false;
   }
 
-  parsed.compatibility_flags = [...compatibilityFlags, NODEJS_ALS_FLAG];
+  parsed.compatibility_flags = next;
   writeProjectWranglerFile(configPath, JSON.stringify(parsed, null, 2) + '\n');
   return true;
+}
+
+/** Add the `nodejs_als` compatibility flag. Returns true if the file was written. */
+export function ensureWranglerNodejsAlsFlag(root: string): boolean {
+  return ensureWranglerCompatibilityFlags(root, [NODEJS_ALS_FLAG]);
 }
 
 /** A Wrangler `queues.producers[]` entry. */

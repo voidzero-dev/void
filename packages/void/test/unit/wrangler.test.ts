@@ -12,6 +12,7 @@ import {
   bindingNamesForField,
   ensureWranglerCompat,
   ensureWranglerCompatibilityDate,
+  ensureWranglerCompatibilityFlags,
   ensureWranglerNodejsAlsFlag,
   LATEST_KNOWN_COMPAT_DATE,
   readExistingLiveBindingConfig,
@@ -413,6 +414,26 @@ const noBindings: InferredBindings = {
   needsSandbox: false,
 };
 
+describe('ensureWranglerCompatibilityFlags', () => {
+  it('adds flags without removing existing ones', async () => {
+    await setup('wrangler.jsonc', '{ "compatibility_flags": ["nodejs_als"] }');
+    expect(ensureWranglerCompatibilityFlags(tmpDir, ['nodejs_compat'])).toBe(true);
+    const parsed = JSON.parse(await readFile(join(tmpDir, 'wrangler.jsonc'), 'utf8'));
+    expect(parsed.compatibility_flags).toEqual(['nodejs_als', 'nodejs_compat']);
+  });
+
+  it('does not duplicate existing flags', async () => {
+    await setup('wrangler.jsonc', '{ "compatibility_flags": ["nodejs_compat"] }');
+    expect(ensureWranglerCompatibilityFlags(tmpDir, ['nodejs_compat'])).toBe(false);
+  });
+
+  it('does nothing for an empty flag list', async () => {
+    await setup('wrangler.jsonc', '{ "name": "test" }');
+    expect(ensureWranglerCompatibilityFlags(tmpDir, [])).toBe(false);
+    expect(await readRaw('wrangler.jsonc')).toBe('{ "name": "test" }');
+  });
+});
+
 describe('ensureWranglerNodejsAlsFlag', () => {
   it('creates wrangler.jsonc when no wrangler config exists', async () => {
     await rm(tmpDir, { recursive: true, force: true });
@@ -457,6 +478,10 @@ describe('unparseable project Wrangler config', () => {
     [
       'ensureWranglerCompatibilityDate',
       () => ensureWranglerCompatibilityDate(tmpDir, '2026-02-24'),
+    ],
+    [
+      'ensureWranglerCompatibilityFlags',
+      () => ensureWranglerCompatibilityFlags(tmpDir, ['nodejs_compat']),
     ],
     ['ensureWranglerNodejsAlsFlag', () => ensureWranglerNodejsAlsFlag(tmpDir)],
   ];

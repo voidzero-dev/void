@@ -9,6 +9,7 @@ import type { resolveLiveBindingConfig } from './cli/wrangler.ts';
 import {
   ensureWranglerCompat,
   ensureWranglerCompatibilityDate,
+  ensureWranglerCompatibilityFlags,
   ensureWranglerNodejsAlsFlag,
   readWranglerCompat,
   syncWranglerBindings,
@@ -200,6 +201,12 @@ export function createFrameworkPlugins(input: {
     const syncedDate = ensureWranglerCompatibilityDate(root, compat.compatibilityDate);
     if (syncedDate) {
       voidLog('Synced compatibility_date to Cloudflare config');
+    }
+    if (compat.compatibilityFlags && compat.compatibilityFlags.length > 0) {
+      const syncedFlags = ensureWranglerCompatibilityFlags(root, compat.compatibilityFlags);
+      if (syncedFlags) {
+        voidLog('Synced compatibility_flags to Cloudflare config');
+      }
     }
   };
 
