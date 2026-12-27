@@ -6,8 +6,8 @@
  * This stub exists for the published npm package and type declarations.
  */
 import { drizzle as _drizzle } from 'drizzle-orm/d1';
-import type { DrizzleD1Database } from 'drizzle-orm/d1';
 import { getRuntimeBinding, requireRuntimeBinding } from '../env/runtime.ts';
+import type { DrizzleD1Database } from './drizzle-d1.ts';
 import { createD1SessionAccess, resolveD1SessionStart } from './session.ts';
 import type { DbSessionStart } from './session.ts';
 
@@ -45,7 +45,7 @@ export {
 } from 'drizzle-orm';
 export type { AnyColumn, SQL, SQLWrapper } from 'drizzle-orm';
 export type { BatchItem } from 'drizzle-orm/batch';
-export type { DrizzleD1Database } from 'drizzle-orm/d1';
+export type { DrizzleD1Database } from './drizzle-d1.ts';
 
 export type { DbSessionStart };
 
