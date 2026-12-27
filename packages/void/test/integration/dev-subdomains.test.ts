@@ -1,3 +1,4 @@
+import dns from 'node:dns';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { request as httpRequest } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -70,6 +71,12 @@ async function start(
   return { dev, port: listening.port };
 }
 
+/** Added to each failure, because the plugin rests on how two other packages work inside. */
+const UPSTREAM =
+  'If this broke with an update of Vite or @cloudflare/vite-plugin, see src/plugin-dev-subdomains.ts: ' +
+  'the Cloudflare plugin has to compare req.url with its rules and send req.originalUrl, and both have ' +
+  "to find Vite's sockets by the exact text of Sec-WebSocket-Protocol.";
+
 /** Requests `path` with a Host header, since not every system resolves `*.localhost`. */
 function get(port: number, host: string, path: string): Promise<{ status: number; text: string }> {
   return new Promise((resolve, reject) => {
@@ -119,6 +126,10 @@ function openSocket(
       socket.on('error', reject);
       read(head);
     });
+    // A socket that neither Vite nor the Worker takes stays open without an answer.
+    request.setTimeout(4000, () => {
+      request.destroy(new Error(`Nothing answered the ${protocol} socket. ${UPSTREAM}`));
+    });
     request.on('response', (response) => {
       response.resume();
       resolve({ status: response.statusCode ?? 0 });
@@ -142,7 +153,7 @@ describe('names below the app in dev', () => {
       '/node_modules/void/package.json',
       '/__debug',
     ]) {
-      expect(await get(port, name, path)).toEqual({
+      expect(await get(port, name, path), `${path} didn't reach the Worker. ${UPSTREAM}`).toEqual({
         status: 200,
         text: `worker x7k2.localhost ${path}`,
       });
@@ -162,7 +173,10 @@ describe('names below the app in dev', () => {
     const { dev, port } = await start();
     const token = `/?token=${dev.config.webSocketToken}`;
     for (const protocol of ['vite-hmr', 'vite-ping', 'chat']) {
-      expect(await openSocket(port, `x7k2.localhost:${port}`, token, protocol)).toEqual({
+      expect(
+        await openSocket(port, `x7k2.localhost:${port}`, token, protocol),
+        `The ${protocol} socket didn't reach the Worker. ${UPSTREAM}`,
+      ).toEqual({
         protocol,
         message: `worker x7k2.localhost ${token} ${protocol}`,
       });
@@ -183,6 +197,11 @@ describe('names below the app in dev', () => {
   });
 
   it('takes the app own name from server.host', async () => {
+    // Windows doesn't resolve names below localhost.
+    const lookup = dns.lookup as (name: string, ...rest: Array<unknown>) => void;
+    vi.spyOn(dns, 'lookup').mockImplementation((name: string, ...rest: Array<unknown>) => {
+      lookup(name === 'dev.localhost' ? '127.0.0.1' : name, ...rest);
+    });
     const { dev, port } = await start({ host: 'dev.localhost' });
     const token = `/?token=${dev.config.webSocketToken}`;
     expect((await get(port, `dev.localhost:${port}`, '/src/main.ts')).text).toContain('the app');

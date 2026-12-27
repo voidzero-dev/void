@@ -98,18 +98,20 @@ export const GET = async () => {
     const added: Array<string> = [];
     server.watcher.on('add', (file) => added.push(normalizePath(file)));
     await server.listen();
-    const note = join(root, 'src/note.ts');
+    // The watcher reports no file from before it was ready, so each round adds new ones. After three
+    // notes it has also had time to report the data that was written before them.
+    let round = 0;
     await expect
       .poll(
         async () => {
-          await writeFile(join(data, String(added.length)), 'saved');
-          await rm(note, { force: true });
-          await writeFile(note, 'export {};\n');
-          return added;
+          round++;
+          await writeFile(join(data, `blob-${round}`), 'saved');
+          await writeFile(join(root, `src/note-${round}.ts`), 'export {};\n');
+          return added.filter((file) => file.includes('/src/note-')).length;
         },
         { timeout: 10_000, interval: 200 },
       )
-      .toContain(normalizePath(note));
+      .toBeGreaterThanOrEqual(3);
     expect(added.filter((file) => file.includes('/.wrangler/'))).toEqual([]);
   });
 });
