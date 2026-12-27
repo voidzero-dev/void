@@ -63,7 +63,8 @@ export async function inspectProjectSubdomains(
       "routing.subdomains doesn't work in a private preview. Publish the app to a project of its own.",
     );
   }
-  const hostname = platformProjectSubdomains(project, readPlatformApplication(env));
+  const application = readPlatformApplication(env);
+  const hostname = platformProjectSubdomains(project, application);
   if (!hostname) {
     return refuse(
       'subdomains_unavailable',
@@ -108,11 +109,12 @@ export async function inspectProjectSubdomains(
     }
   } catch (error) {
     console.error('[subdomains] certificate check failed', { projectId: project.id, error });
-    // Cloudflare answers 403 for a missing permission and for an invalid token alike.
+    // Cloudflare answers 403 for a missing permission and for an invalid token alike. It also does
+    // when the token has the permission for the account but not for the zone.
     return error instanceof CloudflareApiError && (error.status === 401 || error.status === 403)
       ? {
           hostname,
-          certificateWarning: `Cloudflare didn't let this Void platform check certificates. The project's names open only if a certificate covers ${hostname}. A platform administrator can check that the runtime token is valid and has SSL and Certificates: Read on the zone: ${DOMAINS_GUIDE}#project-subdomains.`,
+          certificateWarning: `Cloudflare didn't let this Void platform check certificates. The project's names open only if a certificate covers ${hostname}. A platform administrator can check that the runtime token is valid and has SSL and Certificates: Read for the domain ${application.zoneName}, not only for the account: ${DOMAINS_GUIDE}#project-subdomains.`,
         }
       : refuse(
           'certificate_check_failed',
