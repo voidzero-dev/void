@@ -891,6 +891,7 @@ const app = new Hono<ApiEnv>()
     if (!preCheck.retained) {
       return deploymentNotRetained(context, deploymentId);
     }
+    let certificateWarning: string | undefined;
     if (preCheck.manifest) {
       const manifest = JSON.parse(preCheck.manifest) as DeployManifest;
       if (manifest.sandbox && !getPlatformCapabilities(context.env).sandbox) {
@@ -905,6 +906,7 @@ const app = new Hono<ApiEnv>()
           const { status, code, message } = inspected.refusal;
           return apiError(context, status, code, message);
         }
+        certificateWarning = inspected.certificateWarning;
       }
     }
 
@@ -1948,6 +1950,7 @@ const app = new Hono<ApiEnv>()
       ok: true,
       deploymentId,
       migrationDiff: rollbackResult.migrationDiff,
+      certificateWarning,
     });
   })
 

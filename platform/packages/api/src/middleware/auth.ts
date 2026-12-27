@@ -61,6 +61,7 @@ const DEPLOY_ROUTES: ReadonlyArray<CredentialRoute> = [
 /** A publish approval uploads and finalizes the one approved deployment, then reads its receipt. */
 const PUBLISH_ROUTES: ReadonlyArray<CredentialRoute> = [
   { method: 'GET', segments: ['projects', null] },
+  { method: 'GET', segments: ['projects', null, 'deploy', 'subdomains'] },
   { method: 'POST', segments: ['projects', null, 'deploy', 'upload-urls'] },
   { method: 'POST', segments: ['projects', null, 'deploy', 'asset-segment-urls'] },
   { method: 'POST', segments: ['projects', null, 'deploy'] },

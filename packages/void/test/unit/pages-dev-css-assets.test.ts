@@ -194,6 +194,7 @@ function createCollector({
       },
     },
     watcher: {
+      options: {},
       on(event: string, listener: (file: string) => void) {
         watchers.set(event, [...(watchers.get(event) ?? []), listener]);
       },

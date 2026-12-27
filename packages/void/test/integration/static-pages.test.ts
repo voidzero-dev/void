@@ -139,6 +139,32 @@ async function prerenderAboutPage(cloudflare: Record<string, unknown>, loader: s
   return readFile(join(root, 'dist/client/about.html'), 'utf8');
 }
 
+it('prerenders with the compatibility flags the build added to the ones the app sets', async () => {
+  const { root, cleanup } = await createIsolatedPlayground(ROOT, PLAYGROUND);
+  onTestFinished(cleanup);
+  await removeWranglerConfig(root);
+  await writeFile(
+    join(root, 'void.config.ts'),
+    renderVoidConfig({
+      ...readConfig(root),
+      worker: {
+        compatibility_date: '2026-02-12',
+        compatibility_flags: ['global_fetch_strictly_public'],
+      },
+    }),
+  );
+
+  await execFileAsync('vp', ['build'], { cwd: root, stdio: 'pipe' });
+
+  expect(await readFile(join(root, 'dist/client/about.html'), 'utf8')).toContain(
+    'About page content',
+  );
+  const built = JSON.parse(await readFile(join(root, 'dist/ssr/wrangler.json'), 'utf8')) as {
+    compatibility_flags?: Array<string>;
+  };
+  expect(built.compatibility_flags).toEqual(['global_fetch_strictly_public', 'nodejs_als']);
+});
+
 it('runs a Dynamic Worker while prerendering', async () => {
   const page = await prerenderAboutPage(
     { worker_loaders: [{ binding: 'LOADER' }] },

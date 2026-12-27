@@ -340,7 +340,7 @@ function describeApp(mode: 'dev' | 'production') {
         await killChild(server.child);
       }
       if (root) {
-        await rm(root, { recursive: true, force: true });
+        await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
       }
     });
 
@@ -849,7 +849,7 @@ describe('a production build behind Void platform dispatch', () => {
       await killChild(server.child);
     }
     if (root) {
-      await rm(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
     }
   });
 

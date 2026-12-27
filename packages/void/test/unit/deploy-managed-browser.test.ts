@@ -318,7 +318,7 @@ describe.each(['void', 'framework'] as const)('managed %s deployment with Images
         undefined,
         false,
       ),
-    ).rejects.toThrow('This Void platform does not enable Cloudflare Images');
+    ).rejects.toThrow('void platform upgrade --images');
     expect(await pathExists(join(root, 'built'))).toBe(false);
     expect(upload).not.toHaveBeenCalled();
   });
