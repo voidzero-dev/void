@@ -498,7 +498,11 @@ If you change `db/schema.ts` and forget `void db generate`, `void deploy` stops.
 - run: npx void db status
 ```
 
-The step fails until you run `void db generate` and commit the migration. It also fails for a destructive migration without `-- void:allow-destructive`. It needs no login or database, and pending migrations don't fail it. See [`void db status`](../reference/cli/database.md#void-db-status) for every check.
+When the migration is missing, the step fails and tells you to run `void db generate`. Commit the SQL file together with the changes in `db/migrations/meta/`. The step also fails when two merged branches each added a migration, and for a destructive migration without `-- void:allow-destructive`. It needs no login or database, and pending migrations don't fail it.
+
+If your app has an `auth.ts`, the command runs it to find the auth tables. Set the variables that file needs in the CI step.
+
+See [`void db status`](../reference/cli/database.md#void-db-status) for every check.
 
 ## Adopt an existing Drizzle PostgreSQL database {#adopt-existing-drizzle}
 

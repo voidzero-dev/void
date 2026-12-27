@@ -53,18 +53,21 @@ On D1, generation also keeps [triggers](../../guide/database.md#triggers) in ste
 
 Show applied and pending migrations locally and on the saved deployment target, then check your migration files the way `void deploy` does.
 
-The command exits with status 1 and prints how to fix it when:
+The command exits with status 1 and says what to do when:
 
+- the SQL files don't match the Drizzle journal, for example because `db/migrations/meta/` wasn't committed
+- two merged branches each added a migration after the same earlier one
 - your schema, including Void-managed auth tables, has a change without a migration
-- the SQL files don't match the Drizzle journal
 - a migration is destructive and doesn't have `-- void:allow-destructive` on its own line
 - a migration pending on the deployed D1 database [would delete related rows](#void-db-migrate-related-rows)
 
-Pending migrations alone exit with status 0. These checks work for D1, PostgreSQL, and MySQL without a login or a database, so you can [run them in CI](../../guide/database.md#migrations-in-ci). They don't change your migrations.
+Pending migrations alone exit with status 0. These checks work for D1, PostgreSQL, and MySQL without a login or a database, so you can [run them in CI](../../guide/database.md#migrations-in-ci). They don't change your migrations. If `auth.ts` exists, the command runs it, so it needs the variables that file reads.
+
+The checks run for every app with a schema in `db/`. A direct Cloudflare deploy skips them for an app that doesn't use a database, so if you keep `db/schema.ts` for another tool, `void db status` can fail although that deploy works.
 
 Whether a migration would delete related rows depends on what the deployed database has applied. If Void can't read that, it prints a warning and still exits with status 0.
 
-Direct Cloudflare PostgreSQL and MySQL projects use `DATABASE_URL` from the current shell for remote status. If the local database can't be reached, or the system keychain is locked, Void warns and shows the rest.
+Direct Cloudflare PostgreSQL and MySQL projects use `DATABASE_URL` from the current shell for remote status. If the local or deployed database can't be read, or the system keychain is locked, Void warns and shows the rest.
 
 ## `void db reset` {#void-db-reset}
 
