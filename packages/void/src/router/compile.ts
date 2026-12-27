@@ -69,7 +69,6 @@ export function addSegmentParams(segmentParams: SegmentParams, pattern: string):
   }
 }
 
-/** The pattern a page is registered with: Hono can't match a named catch-all followed by `/`. */
 /**
  * The URL with or without the slash at the end, which a page or route doesn't answer but a file can:
  * `docs/index.html` is at `/docs/`.
@@ -77,6 +76,7 @@ export function addSegmentParams(segmentParams: SegmentParams, pattern: string):
 const otherSlash = (pattern: string): string =>
   pattern.endsWith('/') ? pattern.slice(0, -1) : `${pattern}/`;
 
+/** The pattern a page is registered with: Hono can't match a named catch-all followed by `/`. */
 function pageRoutePattern(page: { pattern: string; catchAll: boolean }, options: CompileOptions) {
   return options.trailingSlash && page.catchAll ? page.pattern.slice(0, -1) : page.pattern;
 }
