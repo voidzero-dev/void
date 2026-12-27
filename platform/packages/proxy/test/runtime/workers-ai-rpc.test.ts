@@ -214,7 +214,7 @@ describe('Workers AI proxy entrypoint over RPC', () => {
   it('refuses calls when the platform disables AI', async () => {
     const response = await call('/run', 'AI_OFF');
     expect(response.status).toBe(500);
-    expect(await response.text()).toContain('This Void platform does not enable AI.');
+    expect(await response.text()).toContain('This Void platform does not enable Workers AI.');
   });
 
   it('searches the web through the platform gateway, never one the app names', async () => {
