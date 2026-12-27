@@ -133,9 +133,9 @@ You can give one project a whole domain. It then answers on that domain and on e
 
 Cloudflare's free certificate covers the domain and one level below it. There is no certificate to order.
 
-**1. Add the domain to the platform's Cloudflare account.** Wait until it is active, and until its certificate under **SSL/TLS > Edge Certificates** is active too. Leave it empty except for mail and other records that don't go through Cloudflare's proxy: the project would answer in place of anything else.
+**1. Add the domain to the platform's Cloudflare account.** Wait until it is active. Leave it empty except for mail and other records that don't go through Cloudflare's proxy: the project would answer in place of anything else.
 
-**2. Let the platform manage it.** Edit the platform's runtime token in Cloudflare. Its value stays the same. For this domain, add:
+**2. Let the platform manage it.** The platform's runtime token needs these permissions for this domain:
 
 | Scope | Permission     | Access |
 | ----- | -------------- | ------ |
@@ -143,11 +143,13 @@ Cloudflare's free certificate covers the domain and one level below it. There is
 | Zone  | DNS            | Edit   |
 | Zone  | Workers Routes | Write  |
 
+Put them in a zone policy of their own, limited to this domain, and leave the token's existing policy as it is. That keeps DNS Edit away from your application domain.
+
 ::: warning
-With these, whoever takes over the running platform can point any name in the listed domains somewhere else. List only the domains you give to projects, not **All Domains**.
+With these permissions, whoever takes over the running platform can point any name on the domain somewhere else. Limit the policy to the domains you give to projects. Void can't read which domains its token reaches, so it doesn't warn you when there are more.
 :::
 
-**3. Give it to the project.** Sign in at `/admin/`, open the project and go to **Domain of Its Own**. Enter the domain and choose **Review**. Void shows what it creates and what happens to the old names, and changes nothing until you confirm. You can do the same from a terminal with an [operator login](../../../reference/cli/platform.md#operator-commands):
+**3. Give it to the project.** Sign in at `/admin/`, open the project and go to **Project Domain**. Enter the domain and choose **Review**. Void shows what it creates and what happens to the old addresses, and changes nothing until you confirm. You can do the same from a terminal with an [operator login](../../../reference/cli/platform.md#operator-commands):
 
 ```sh
 void platform domain add example-previews.dev --project previews
@@ -155,11 +157,13 @@ void platform domain add example-previews.dev --project previews
 
 Void sets up Access and the routing first, then the DNS records and Workers routes. If a step fails, the page says what to do. Continue there or run the command again. Void also tries it again every hour.
 
-The names open right away if the live deployment has the setting. Otherwise they open with the next deploy that has it.
+**4. Wait for the certificate.** Cloudflare can take up to 24 hours for a new domain. The page keeps checking whether the domain answers over HTTPS while you have it open, and the command checks once. If you left, come back to the page or run the command again to finish. The domain is **active** once it has answered from your platform. Void doesn't check it again after that.
 
-### The Old Names
+The subdomains answer when the live deployment has `routing.subdomains`. Otherwise they open with the next deploy that has it.
 
-Names below the project's platform address, such as `x7k2.previews.example.app`, forward to the same name, path and query on the new domain. The app no longer answers there. The redirect is a temporary `307`, so a form still arrives and no browser remembers it.
+### The Old Addresses
+
+Until the domain is active, subdomains of the project's platform address, such as `x7k2.previews.example.app`, keep working as before. Then they forward to the same name, path and query on the new domain, and the app no longer answers there. The redirect is a temporary `307`, so a form still arrives and no browser remembers it.
 
 - They forward for as long as their certificate exists. Delete it to end that.
 - WebSockets don't follow a redirect. An open page loses its connection until someone reloads it.
@@ -168,27 +172,37 @@ Names below the project's platform address, such as `x7k2.previews.example.app`,
 
 ### Protection
 
-The domain and its names have the project's protection. A protected project asks for a sign-in on both, and an old name asks for one before it forwards. If you use Default-Deny, a public project's domain and everything below it are outside Access, including hostnames you create there yourself.
+The domain and its names have the project's protection. A protected project asks for a sign-in on both, and an old address asks for one before it forwards. If you use Default-Deny, a public project's domain and everything below it are outside Access, including hostnames you create there yourself.
 
 Beside this domain, a protected project can have 97 custom domains while its deployment has `routing.subdomains`, and 98 otherwise.
 
-### Take It Away
+### Removing the Domain
 
-Choose **Take the domain away** on the project's page, or run:
+Choose **Remove domain** on the project's page, or run:
 
 ```sh
 void platform domain remove example-previews.dev
 ```
 
-The project stops answering first. Then Void deletes its two DNS records and two routes. The domain stays in your account. The old names answer 404 until a deploy asks for them again, and that deploy checks their certificate.
+The project stops answering first. Then Void deletes its two DNS records and two routes. The domain stays in your account.
 
-**Delete the certificate for `*.previews.example.app`** if you won't use those names again, also when you delete the project. Void holds a deleted project's name for 30 days. After that someone else could take it and open the old names, if the certificate is still there.
+If the old addresses forwarded, they answer 404 until a deploy or rollback to a version with `routing.subdomains`, which checks their certificate. To keep them closed until then, Void turns the setting off in the live deployment's saved configuration. The [project's audit log](../administration/projects.md#project-audit-log) names that deployment. If the domain never became active, the old addresses go on as before.
+
+**Delete the certificate for `*.previews.example.app`** if you won't use those addresses again, also when you delete the project. Void holds a deleted project's name for 30 days. After that someone else could take it and open them, if the certificate is still there.
 
 Deleting the project deletes its records and routes too. Cookies and service workers stay in people's browsers, so use a new domain for a different project.
 
+### When a Deployment Is Running
+
+Void doesn't add, activate or remove a domain while the project deploys or rolls back. The message names the deployment. If it's stuck:
+
+- **Still building or uploading:** stop it with `void platform deployment cancel <deployment-id>`. If it still runs 10 minutes later, deploy the project again.
+- **Going live:** it can't be canceled then. Deploy the project again 90 minutes after it began. That finishes it or restores the one before.
+- **A rollback:** start the same rollback again 30 minutes after it began.
+
 ### Upgrades and Rollbacks
 
-An upgrade keeps the domain's routes. If you go back to a version without this feature, the names answer 404 and nothing forwards, and the domain itself keeps the project's protection. Don't deploy the project there: that version would answer on the old names again while their certificate exists. After upgrading again, deploy the project, or run `void platform zero-trust project-reconcile <project-id>`.
+An upgrade keeps the domain's routes. If you go back to a version without this feature, an active domain's subdomains answer 404 and nothing forwards, and the domain itself keeps the project's protection. Don't deploy the project there: that version would answer on the old addresses again while their certificate exists. After upgrading again, deploy the project, or run `void platform zero-trust project-reconcile <project-id>`.
 
 ## Optional Dashboard
 

@@ -54,7 +54,7 @@ Names below `example.app` are one site with every other app on the platform. A p
 │ Took    38s
 ```
 
-The names below `previews.example.app` then forward to the same name on that domain. In the examples below, match `.example-previews.dev`.
+Once that domain answers over HTTPS, the names below `previews.example.app` forward to the same name on it. Until then they keep working. In the examples below, match `.example-previews.dev`.
 
 If another app shows the names in a frame, that frame is now on another site. A cookie your app sets there needs `SameSite=None; Secure; Partitioned`, and the other app's `frame-src` needs the new domain.
 

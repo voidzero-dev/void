@@ -78,7 +78,7 @@ Existing workers.dev URLs remain available, and the platform API origin, OAuth c
 void platform domain add <domain> --project <name> [--plan] [--yes] [--json] [--connection <slug-or-url>] [--timeout <seconds>]
 ```
 
-Give a whole domain of the platform's Cloudflare account to one project, with every name one level below it. The running platform does the work, so this needs an [operator login](./platform.md#operator-commands) and no Cloudflare token. It shows a plan first, and running it again finishes what stopped. When Cloudflare is still issuing the certificate, the command says so and ends: run it again later to check. See [A Domain for One Project](../../guide/platform/installation/domains.md#project-domain) for the permissions it needs and what happens to the old names.
+Give a whole domain of the platform's Cloudflare account to one project, with every name one level below it. The running platform does the work, so this needs an [operator login](./platform.md#operator-commands) and no Cloudflare token. It shows a plan first, and running it again finishes what stopped. When Cloudflare is still issuing the certificate, the command says so and ends. Run it again later to finish: the old addresses forward only once the domain has answered over HTTPS. See [A Domain for One Project](../../guide/platform/installation/domains.md#project-domain) for the permissions it needs and what happens to the old names.
 
 ## `void platform domain remove` {#void-platform-domain-remove}
 
@@ -86,7 +86,7 @@ Give a whole domain of the platform's Cloudflare account to one project, with ev
 void platform domain remove <domain> [--plan] [--yes] [--json] [--connection <slug-or-url>] [--timeout <seconds>]
 ```
 
-Take the domain away. The project stops answering on it first, then Void deletes the DNS records and routes it created. It also works after the project was deleted. The domain stays in the Cloudflare account.
+Remove the domain from its project. The project stops answering on it first, then Void deletes the DNS records and routes it created. It also works after the project was deleted. The domain stays in the Cloudflare account.
 
 ## Lifecycle commands {#lifecycle-commands}
 
