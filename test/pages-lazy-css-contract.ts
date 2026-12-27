@@ -27,6 +27,7 @@ const shared = {
   'src/lazy.css': '.lazy-marker { color: rgb(1, 2, 3); }\n',
   'src/nested.css': '.nested-marker { color: rgb(4, 5, 6); }\n',
   'src/unused.css': '.unused-marker { color: rgb(7, 8, 9); }\n',
+  'src/changed.css': '.changed-marker { color: rgb(13, 14, 15); }\n',
 };
 
 export type PagesLazyCssFixture = {
@@ -52,6 +53,11 @@ export type PagesLazyCssFixture = {
    * Pages import them through `__WORKSPACE__`, such as `__WORKSPACE__/Panel.tsx`.
    */
   workspace?: Record<string, string>;
+  /**
+   * A lazy component's file on `/glob` that the `vp dev` test rewrites while the server runs. The
+   * page must then link `.changed-marker`, from the `src/changed.css` the new contents import.
+   */
+  changed?: { file: string; contents: string };
   /** Checks `/lazy` once it hydrates in `vp dev`. Any console error fails the test. */
   hydrated?: (page: Page) => Promise<void>;
 };
@@ -64,8 +70,8 @@ export type PagesLazyCssRoute = {
   css?: ReadonlyArray<string>;
 };
 
-/** Markers of the server-only recording, which the client build must not carry. */
-const RECORDING_MARKERS = ['void.pageRenderModules', 'void.pageImportedModules'];
+/** Marks the server-only recording, which the client build must not carry. */
+const RECORDING_MARKER = 'void.pageRenderImports';
 
 async function clientScripts(directory: string): Promise<Array<string>> {
   return await Promise.all(
@@ -87,9 +93,9 @@ function expectLazyCss(
   route: PagesLazyCssRoute,
 ): void {
   const styles = compact(css);
-  expect(styles).toContain('.lazy-marker{');
+  expect(styles, route.path).toContain('.lazy-marker{');
   if (fixture.nested) {
-    expect(styles).toContain('.nested-marker{');
+    expect(styles, route.path).toContain('.nested-marker{');
   }
   // The page keeps a lazy component it never renders, so its CSS stays out.
   expect(styles).not.toContain('.unused-marker{');
@@ -207,9 +213,7 @@ export default { plugins: [voidPlugin(), ${fixture.plugin.name}()] };
       const scripts = await clientScripts(join(root, 'dist/client'));
       expect(scripts.length).toBeGreaterThan(0);
       for (const script of scripts) {
-        for (const marker of RECORDING_MARKERS) {
-          expect(script).not.toContain(marker);
-        }
+        expect(script).not.toContain(RECORDING_MARKER);
       }
     });
 
@@ -230,7 +234,16 @@ export default { plugins: [voidPlugin(), ${fixture.plugin.name}()] };
             expectLazyCss(html, css.join('\n'), fixture, route);
           },
         );
-        const { hydrated } = fixture;
+        const { changed, hydrated } = fixture;
+        if (changed) {
+          await writeFile(join(root, changed.file), changed.contents);
+          const changedPage = async () => await (await fetch(`${server.base}/glob`)).text();
+          await expect.poll(changedPage, { timeout: 20_000 }).toContain('changed content');
+          for (const html of [await changedPage(), await changedPage()]) {
+            expect(html).toContain('changed content');
+            expect(compact(headOf(html))).toContain('.changed-marker{');
+          }
+        }
         if (hydrated) {
           const browser = await launchPagesBrowser();
           try {

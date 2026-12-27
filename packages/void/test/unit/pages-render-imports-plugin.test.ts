@@ -93,7 +93,7 @@ describe('the lazy() render plugin', () => {
     expect(appliesTo(scoped, 'server')).toBe(false);
   });
 
-  it("wraps the framework's lazy() with the modules its factory imports", async () => {
+  it("wraps the framework's lazy()", async () => {
     const code = await transform(
       plugin,
       `import { lazy as load } from 'react';
@@ -104,7 +104,7 @@ const Chart = load(() => import('../src/Chart.tsx').then(({ Chart }) => ({ defau
       `import { recordLazy as __voidRecordLazy } from "@void/react/pages-render";`,
     );
     expect(code).toContain(
-      `__voidRecordLazy(load, () => import('../src/Chart.tsx').then(({ Chart }) => ({ default: Chart })), ["src/Chart.tsx"])`,
+      `__voidRecordLazy(load, () => import('../src/Chart.tsx').then(({ Chart }) => ({ default: Chart })))`,
     );
   });
 
@@ -117,10 +117,8 @@ const A = React.lazy(() => import('./A.tsx'));
 const B = R.lazy(() => import('./B.tsx'));
 `,
     );
-    expect(code).toContain(
-      `__voidRecordLazy(React.lazy, () => import('./A.tsx'), ["pages/A.tsx"])`,
-    );
-    expect(code).toContain(`__voidRecordLazy(R.lazy, () => import('./B.tsx'), ["pages/B.tsx"])`);
+    expect(code).toContain(`__voidRecordLazy(React.lazy, () => import('./A.tsx'))`);
+    expect(code).toContain(`__voidRecordLazy(R.lazy, () => import('./B.tsx'))`);
   });
 
   it('leaves lazy() from another module alone', async () => {
@@ -133,22 +131,28 @@ const Chart = lazy(() => import('./Chart.tsx'));
     expect(code).toBeUndefined();
   });
 
-  it('leaves factories without exactly one app import() alone', async () => {
+  it('wraps lazy() whatever its factory looks like', async () => {
     const code = await transform(
       plugin,
       `import { lazy } from 'react';
 import { load } from './load.ts';
-const Chart = lazy(() => load('./Chart.tsx'));
-const Map = lazy(() => import(\`./\${name}.tsx\`));
-const Package = lazy(() => import('some-package'));
-const Either = lazy(() => (wide ? import('./Wide.tsx') : import('./Narrow.tsx')));
-const OrPackage = lazy(() => (wide ? import('./Wide.tsx') : import('some-package')));
+const Glob = lazy(charts['./Chart.tsx']);
+const Helper = lazy(() => load('./Chart.tsx'));
+const Either = lazy((wide ? loadWide : loadNarrow));
+function lazyWithRetry(factory) {
+  return lazy( /* once */ () => retry(factory), );
+}
 `,
     );
-    expect(code).toBeUndefined();
+    expect(code).toContain(`const Glob = __voidRecordLazy(lazy, charts['./Chart.tsx']);`);
+    expect(code).toContain(`const Helper = __voidRecordLazy(lazy, () => load('./Chart.tsx'));`);
+    expect(code).toContain(
+      `const Either = __voidRecordLazy(lazy, (wide ? loadWide : loadNarrow));`,
+    );
+    expect(code).toContain(`return __voidRecordLazy(lazy, () => retry(factory), );`);
   });
 
-  it('leaves a module alone that declares its own binding with the name', async () => {
+  it('leaves a scope alone that declares its own binding with the name', async () => {
     const code = await transform(
       plugin,
       `import { lazy } from 'react';
@@ -157,9 +161,17 @@ function wrap() {
   const lazy = (load) => load;
   return lazy(() => import('./Other.tsx'));
 }
+const image = ({ lazy }) => lazy(() => import('./Image.tsx'));
+{
+  const lazy = (load) => load;
+  lazy(() => import('./Block.tsx'));
+}
 `,
     );
-    expect(code).toBeUndefined();
+    expect(code).toContain(`const Chart = __voidRecordLazy(lazy, () => import('./Chart.tsx'));`);
+    expect(code).toContain(`return lazy(() => import('./Other.tsx'));`);
+    expect(code).toContain(`=> lazy(() => import('./Image.tsx'));`);
+    expect(code).toContain(`  lazy(() => import('./Block.tsx'));`);
   });
 
   it('wraps lazy() in a linked workspace package outside the app root', async () => {
@@ -174,9 +186,7 @@ const Chart = lazy(() => import('./Chart.tsx'));
     expect(code).toContain(
       `import { recordLazy as __voidRecordLazy } from "${root}/node_modules/@void/react/pages-render/index.js";`,
     );
-    expect(code).toContain(
-      `__voidRecordLazy(lazy, () => import('./Chart.tsx'), ["../ui/src/Chart.tsx"])`,
-    );
+    expect(code).toContain(`__voidRecordLazy(lazy, () => import('./Chart.tsx'))`);
   });
 
   it("leaves Void's own linked packages alone", async () => {

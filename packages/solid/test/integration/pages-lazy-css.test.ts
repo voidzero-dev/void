@@ -1,6 +1,56 @@
 import { expect } from 'vite-plus/test';
 import { definePagesLazyCssContract } from '../../../../test/pages-lazy-css-contract.ts';
 
+/** A lazy component loaded from a glob, which renders another. */
+function globLazy(css: string, text: string) {
+  return `import { lazy, Suspense } from 'solid-js';
+import '../${css}.css';
+
+const siblings = import.meta.glob('./*.tsx');
+const Nested = lazy(siblings['./Nested.tsx']);
+
+export default function Lazy() {
+  return (
+    <section class="lazy-marker">
+      <p>${text}</p>
+      <Suspense>
+        <Nested />
+      </Suspense>
+    </section>
+  );
+}
+`;
+}
+
+const NESTED = `import '../nested.css';
+
+export default function Nested() {
+  return <p class="nested-marker">nested content</p>;
+}
+`;
+
+// Rejects as it loads, so its CSS stays out even where a factory tries it first.
+const BROKEN = `import '../unused.css';
+
+throw new Error('broken module');
+`;
+
+function lazyPage(declarations: string) {
+  return `import { lazy, Suspense } from 'solid-js';
+${declarations}
+
+export default function LazyPage() {
+  return (
+    <main>
+      <Suspense>
+        <Lazy />
+      </Suspense>
+    </main>
+  );
+}
+`;
+}
+
 definePagesLazyCssContract({
   playground: 'playground/solid-pages',
   plugin: { name: 'voidSolid', module: '@void/solid/plugin' },
@@ -28,6 +78,40 @@ export default function LazyPage() {
   );
 }
 `,
+    // The factory is a value the page looks up, so nothing in its source names the module.
+    'pages/glob.tsx': lazyPage(`const files = import.meta.glob('../src/glob/*.tsx');
+const Lazy = lazy(files['../src/glob/Lazy.tsx']);
+const Unused = lazy(files['../src/glob/Broken.tsx']);`),
+    'src/glob/Lazy.tsx': globLazy('lazy', 'lazy content'),
+    'src/glob/Nested.tsx': NESTED,
+    'src/glob/Broken.tsx': BROKEN,
+    // The first attempt loads a module that throws, after a wait.
+    'src/lazy-with-retry.ts': `import { lazy } from 'solid-js';
+
+export function lazyWithRetry(load) {
+  return lazy(async () => {
+    try {
+      return await load();
+    } catch {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      return await load();
+    }
+  });
+}
+`,
+    'pages/retry.tsx': lazyPage(`import { lazyWithRetry } from '../src/lazy-with-retry.ts';
+
+let attempts = 0;
+const Lazy = lazyWithRetry(() =>
+  attempts++ === 0 ? import('../src/retry/Broken.tsx') : import('../src/retry/Lazy.tsx'),
+);`),
+    'src/retry/Lazy.tsx': globLazy('lazy', 'lazy content'),
+    'src/retry/Nested.tsx': NESTED,
+    'src/retry/Broken.tsx': BROKEN,
+    'pages/computed.tsx': lazyPage(`const name = ['La', 'zy'].join('');
+const Lazy = lazy(() => import(\`../src/computed/\${name}.tsx\`));`),
+    'src/computed/Lazy.tsx': globLazy('lazy', 'lazy content'),
+    'src/computed/Nested.tsx': NESTED,
     'src/Lazy.tsx': `import { createSignal, lazy, onMount, Suspense } from 'solid-js';
 import './lazy.css';
 
@@ -61,6 +145,8 @@ export default function Unused() {
   },
   rendersLazy: true,
   nested: true,
+  routes: [{ path: '/lazy' }, { path: '/glob' }, { path: '/retry' }, { path: '/computed' }],
+  changed: { file: 'src/glob/Lazy.tsx', contents: globLazy('changed', 'changed content') },
   // The server wraps each lazy component and the client doesn't, so hydration keys must still match.
   async hydrated(page) {
     await page.locator('.lazy-marker[data-hydrated]').waitFor();

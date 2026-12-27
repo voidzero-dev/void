@@ -193,7 +193,7 @@ function isLazyCallee(callee: AstNode | undefined, bindings: ReturnType<typeof l
   );
 }
 
-/** Every name the module declares other than by import, in any scope. */
+/** Every name `node` declares, in any scope inside it. */
 function declaredNames(node: unknown, names: Set<string>): void {
   if (Array.isArray(node)) {
     for (const child of node) {
@@ -250,7 +250,16 @@ function bindingNames(node: unknown, names: Set<string>): void {
   }
 }
 
-/** Every `lazy(…)` call node in the program. */
+const SCOPE_RE = /Function|^(?:BlockStatement|CatchClause|StaticBlock|SwitchStatement|For)/;
+
+/** Whether a scope declares its own binding with an imported name, which its calls may mean. */
+function shadows(scope: AstNode, { calls, namespaces }: ReturnType<typeof lazyBindings>): boolean {
+  const declared = new Set<string>();
+  declaredNames(scope, declared);
+  return [...calls, ...namespaces].some((name) => declared.has(name));
+}
+
+/** Every call of the imported `lazy` in the program. */
 function lazyCalls(
   node: unknown,
   bindings: ReturnType<typeof lazyBindings>,
@@ -266,6 +275,9 @@ function lazyCalls(
     return;
   }
   const ast = node as AstNode;
+  if (SCOPE_RE.test(ast.type) && shadows(ast, bindings)) {
+    return;
+  }
   if (ast.type === 'CallExpression' && isLazyCallee(ast.callee as AstNode | undefined, bindings)) {
     found.push(ast);
   }
@@ -284,18 +296,18 @@ export type LazyRenderPluginOptions = Readonly<{
   /** The framework module whose `lazy` the app imports, such as `react`. */
   source: string;
   /**
-   * The module that exports the adapter's server `recordLazy(lazy, factory, modules)`, which
-   * returns the component `lazy(factory)` would.
+   * The module that exports the adapter's server `recordLazy(lazy, factory)`, which returns the
+   * component `lazy(factory)` would.
    */
   recordFrom: string;
 }>;
 
 /**
  * @internal For adapters whose framework keeps a lazy component after its first load, so later
- * renders never call `import()` again. Turns each `lazy(() => import('./Chart'))` in the server
- * environment into `recordLazy(lazy, () => import('./Chart'), ['src/Chart.tsx'])`, so that every
- * render of the component notes `src/Chart.tsx`. Client builds and
- * `lazy` from any other module stay as they are.
+ * renders never call `import()` again. Turns each `lazy(factory)` in the server environment into
+ * `recordLazy(lazy, factory)`, which keeps the modules the factory imports as it runs and notes
+ * them on every render of the component. Client builds and `lazy` from any other module stay as
+ * they are.
  */
 export function createLazyRenderPlugin(options: LazyRenderPluginOptions): Plugin {
   let root = '';
@@ -319,43 +331,18 @@ export function createLazyRenderPlugin(options: LazyRenderPluginOptions): Plugin
           return;
         }
         const program = asAstProgram(parsed.program);
-        // A module that declares its own binding with an imported name may call that instead.
-        const declared = new Set<string>();
-        declaredNames(program.body, declared);
-        if ([...bindings.calls, ...bindings.namespaces].some((name) => declared.has(name))) {
-          return;
-        }
         const calls: Array<AstNode> = [];
         lazyCalls(program.body, bindings, calls);
         const output = new MagicString(code);
         for (const call of calls) {
-          const factory = (call.arguments as Array<AstNode> | undefined)?.[0];
-          if (
-            factory?.start === undefined ||
-            factory.end === undefined ||
-            call.start === undefined
-          ) {
-            continue;
-          }
-          const { start: factoryStart, end: factoryEnd } = factory;
-          const imports = parsed.module.dynamicImports.filter(
-            ({ start, end }) => start >= factoryStart && end <= factoryEnd,
-          );
-          // A factory that hides its import() behind a helper has nothing to record. One that can
-          // import several modules, such as a computed specifier Vite expands into one import()
-          // per match, can't say which it rendered. Its first load still records the one it loaded.
-          if (imports.length !== 1) {
-            continue;
-          }
-          const module = await importedAppModule(this, code, imports[0], id, root);
-          if (module !== undefined) {
-            const callee = call.callee as AstNode;
+          const callee = call.callee as AstNode;
+          const factory = (call.arguments as Array<AstNode>)[0];
+          if (factory) {
             output.overwrite(
-              call.start,
-              factoryStart,
+              call.start as number,
+              factory.start as number,
               `${RECORD_LAZY}(${code.slice(callee.start, callee.end)}, `,
             );
-            output.overwrite(factoryEnd, call.end as number, `, ${JSON.stringify([module])})`);
           }
         }
         if (!output.hasChanged()) {

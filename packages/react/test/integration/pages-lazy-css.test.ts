@@ -31,6 +31,53 @@ export const Nested = memo(function Nested() {
   };
 }
 
+/** `Lazy` and the `Nested` it renders, as default exports, loaded the way `nested` says. */
+function defaultLazyFiles(directory: string, nested: string, text = 'lazy content') {
+  return {
+    [`src/${directory}/Lazy.tsx`]: `import { lazy } from 'react';
+import '../${text === 'lazy content' ? 'lazy' : 'changed'}.css';
+${nested}
+
+export default function Lazy() {
+  return (
+    <section className="lazy-marker">
+      <p>${text}</p>
+      <Nested />
+    </section>
+  );
+}
+`,
+    [`src/${directory}/Nested.tsx`]: `import '../nested.css';
+
+export default function Nested() {
+  return <p className="nested-marker">nested content</p>;
+}
+`,
+    // Rejects as it loads, so its CSS stays out even where a factory tries it first.
+    [`src/${directory}/Broken.tsx`]: `import '../unused.css';
+
+throw new Error('broken module');
+`,
+  };
+}
+
+const GLOB_NESTED = `const siblings = import.meta.glob('./*.tsx');
+const Nested = lazy(siblings['./Nested.tsx']);`;
+
+function lazyPage(declarations: string) {
+  return `import { lazy } from 'react';
+${declarations}
+
+export default function LazyPage() {
+  return (
+    <main>
+      <Lazy />
+    </main>
+  );
+}
+`;
+}
+
 definePagesLazyCssContract({
   playground: 'playground/react-pages',
   plugin: { name: 'voidReact', module: '@void/react/plugin' },
@@ -96,6 +143,78 @@ export default function EagerPage() {
 }
 `,
     ...namedLazyFiles('src/eager', `import '../lazy.css';`, ''),
+    // The factory is a value the page looks up, so nothing in its source names the module.
+    'pages/glob.tsx': lazyPage(`const files = import.meta.glob('../src/glob/*.tsx');
+const Lazy = lazy(files['../src/glob/Lazy.tsx']);
+const Unused = lazy(files['../src/glob/Broken.tsx']);`),
+    ...defaultLazyFiles('glob', GLOB_NESTED),
+    // The first attempt loads a module that throws, after a wait.
+    'src/lazy-with-retry.ts': `import { lazy } from 'react';
+
+export function lazyWithRetry(load: () => Promise<{ default: () => React.ReactNode }>) {
+  return lazy(async () => {
+    try {
+      return await load();
+    } catch {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      return await load();
+    }
+  });
+}
+`,
+    'pages/retry.tsx': lazyPage(`import { lazyWithRetry } from '../src/lazy-with-retry.ts';
+
+let attempts = 0;
+const Lazy = lazyWithRetry(() =>
+  attempts++ === 0 ? import('../src/retry/Broken.tsx') : import('../src/retry/Lazy.tsx'),
+);`),
+    ...defaultLazyFiles(
+      'retry',
+      `import { lazyWithRetry } from '../lazy-with-retry.ts';
+const Nested = lazyWithRetry(() => import('./Nested.tsx'));`,
+    ),
+    'pages/computed.tsx': lazyPage(`const name = ['La', 'zy'].join('');
+const Lazy = lazy(() => import(\`../src/computed/\${name}.tsx\`));`),
+    ...defaultLazyFiles('computed', `const Nested = lazy(() => import('./Nested.tsx'));`),
+    // One factory that loads two modules, each with its own CSS.
+    'pages/several.tsx': lazyPage(`const Lazy = lazy(async () => {
+  const [{ default: Outer }, { default: Nested }] = await Promise.all([
+    import('../src/several/Outer.tsx'),
+    import('../src/several/Nested.tsx'),
+  ]);
+  return { default: () => <Outer><Nested /></Outer> };
+});`),
+    'src/several/Outer.tsx': `import '../lazy.css';
+
+export default function Outer({ children }: { children: React.ReactNode }) {
+  return <section className="lazy-marker">lazy content{children}</section>;
+}
+`,
+    'src/several/Nested.tsx': `import '../nested.css';
+
+export default function Nested() {
+  return <p className="nested-marker">nested content</p>;
+}
+`,
+    // Two pages render one component. The second page finds it loaded.
+    'src/shared-lazy.ts': `import { lazy } from 'react';
+
+const files = import.meta.glob('./shared/*.tsx');
+export const Shared = lazy(files['./shared/Lazy.tsx']);
+`,
+    'pages/first.tsx': `import { Shared } from '../src/shared-lazy.ts';
+
+export default function FirstPage() {
+  return <main><Shared /></main>;
+}
+`,
+    'pages/second.tsx': `import { Shared } from '../src/shared-lazy.ts';
+
+export default function SecondPage() {
+  return <main><Shared /></main>;
+}
+`,
+    ...defaultLazyFiles('shared', GLOB_NESTED),
     'src/IdProbe.tsx': `import { useEffect, useId, useState } from 'react';
 
 export function IdProbe() {
@@ -134,7 +253,17 @@ export default function Unused() {
       css: ['.workspace-marker'],
     },
     { path: '/eager' },
+    { path: '/glob' },
+    { path: '/retry' },
+    { path: '/computed' },
+    { path: '/several' },
+    { path: '/first' },
+    { path: '/second' },
   ],
+  changed: {
+    file: 'src/glob/Lazy.tsx',
+    contents: defaultLazyFiles('glob', GLOB_NESTED, 'changed content')['src/glob/Lazy.tsx'],
+  },
   // A linked workspace package that doesn't depend on Void declares its own lazy component.
   workspace: {
     'package.json': JSON.stringify({ name: 'lazy-css-workspace', private: true }),
