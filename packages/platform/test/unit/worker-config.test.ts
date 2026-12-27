@@ -1,5 +1,7 @@
 import { DEPLOY_ASSET_LIMIT } from '@void/deploy-core';
 import { describe, expect, it } from 'vite-plus/test';
+import { readPlatformZone } from '../../src/application.ts';
+import { platformFeatureOffMessage } from '../../src/features.ts';
 import {
   createPlatformDeploymentManifest,
   parsePlatformDeploymentManifest,
@@ -32,6 +34,57 @@ describe('platform email deployment manifest', () => {
     expect(() => parsePlatformDeploymentManifest(senderOnly)).toThrow(
       'requires both emailSenderDomain and emailSharedZoneId',
     );
+  });
+});
+
+describe('platform zone', () => {
+  it.each([false, true])('tells the API its zone, dedicated: %s', (dedicated) => {
+    const { api, dispatch } = workerConfigs({
+      deployment: createPlatformDeploymentManifest({
+        ...deploymentInput,
+        application: {
+          baseDomain: dedicated ? 'example.com' : 'apps.example.com',
+          zoneName: 'example.com',
+          dedicatedZone: dedicated,
+        },
+      }),
+    });
+    const vars = api.vars as Record<string, string>;
+    expect(readPlatformZone(vars)).toEqual({ name: 'example.com', dedicated });
+    // It marks a platform that started on workers.dev, and discovery refuses it anywhere else.
+    expect(vars).not.toHaveProperty('PLATFORM_APPLICATION');
+    expect(dispatch.vars).not.toHaveProperty('PLATFORM_ZONE');
+  });
+
+  it('knows no zone on Void Cloud or on workers.dev', () => {
+    expect(readPlatformZone({})).toBeNull();
+    const application = {
+      baseDomain: 'team.workers.dev',
+      zoneName: '',
+      dedicatedZone: false,
+      workersDev: { subdomain: 'team', installationId: 'team-a1b2c3d4' },
+    };
+    expect(readPlatformZone({ PLATFORM_APPLICATION: JSON.stringify(application) })).toBeNull();
+  });
+});
+
+describe('what an app is told about a feature that is off', () => {
+  it.each([
+    [
+      'aiSearch',
+      'does not enable AI Search. A platform administrator can turn this on: `void platform upgrade team --ai-search`.',
+    ],
+    ['sandbox', 'can turn this on: `void platform upgrade team`.'],
+    [
+      'email',
+      'does not enable email. Steps for the administrator: https://void.cloud/guide/platform/installation/credentials#enable-email',
+    ],
+    // No command turns these on.
+    ['flagship', 'This Void platform does not enable feature flags.'],
+    ['managedBuilds', 'This Void platform does not enable managed builds.'],
+  ] as const)('names the way to turn %s on', (name, message) => {
+    expect(platformFeatureOffMessage(name, 'team').endsWith(message)).toBe(true);
+    expect(platformFeatureOffMessage(name, undefined)).not.toContain('administrator');
   });
 });
 

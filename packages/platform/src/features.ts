@@ -94,6 +94,8 @@ export type PlatformFeature = PlatformDeploymentEntry &
     runtimeTokenCheck?: string;
     /** The field of the API's deploy `/capabilities` response that reports the capability. */
     deployCapability?: PlatformDeployCapability;
+    /** The docs page with an administrator's steps, when the command alone isn't enough. */
+    guide?: `https://void.cloud/guide/${string}`;
   }>;
 
 /** A deployment manifest setting that is not a capability but moves the schema version. */
@@ -131,7 +133,9 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
       commands: ['install', 'upgrade', 'repair'],
     },
     runtimeTokenPermissions: [{ key: 'ssl_and_certificates', type: 'edit' }],
-    runtimeTokenCheck: 'Zone → SSL and Certificates → Edit on the application zone',
+    runtimeTokenCheck:
+      'Zone → SSL and Certificates → Edit and, unless the zone is dedicated, Zone → Workers Routes → Edit on the application zone',
+    guide: 'https://void.cloud/guide/platform/installation/domains#project-custom-domains',
   },
   email: {
     label: 'email',
@@ -146,6 +150,7 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
       { key: 'email_routing_rule', type: 'edit' },
       { key: 'email_sending', type: 'edit' },
     ],
+    guide: 'https://void.cloud/guide/platform/installation/credentials#enable-email',
   },
   githubActions: { label: 'GitHub Actions', default: false, hosted: true, schemaVersion: 1 },
   githubOAuth: {
@@ -567,9 +572,52 @@ export const PLATFORM_FLAG_FEATURES: ReadonlyArray<
   return feature.flag ? [{ capability, flag: feature.flag }] : [];
 });
 
-/** Runtime token permission groups the enabled capabilities need, once each, in table order. */
+/**
+ * Why a request for a feature that is off was refused, and how an administrator turns it on. An
+ * installation that has no command or guide for the feature, and Void Cloud, only say that it's off.
+ */
+export function platformFeatureOffMessage(
+  name: PlatformCapabilityName,
+  installationId: string | undefined,
+): string {
+  const { label, flag, guide } = PLATFORM_FEATURES[name];
+  const off = `This Void platform does not enable ${label}.`;
+  if (!installationId) {
+    return off;
+  }
+  // An upgrade turns Sandbox on without a flag.
+  const upgrade = flag ? ` ${flag.name}` : name === 'sandbox' ? '' : undefined;
+  return [
+    off,
+    ...(upgrade === undefined
+      ? []
+      : [
+          `A platform administrator can turn this on: \`void platform upgrade ${installationId}${upgrade}\`.`,
+        ]),
+    ...(guide ? [`Steps for the administrator: ${guide}`] : []),
+  ].join(' ');
+}
+
+/**
+ * The zone where each project's custom domain needs a Workers route of its own, or null when none
+ * does: custom domains are off, or a dedicated zone sends all of its traffic to the router.
+ */
+export function platformCustomDomainZone(
+  deployment: Pick<PlatformDeploymentManifestContent, 'application' | 'capabilities'>,
+): string | null {
+  const { application, capabilities } = deployment;
+  return capabilities.customDomains && !application.dedicatedZone && application.zoneName
+    ? application.zoneName
+    : null;
+}
+
+/**
+ * Runtime token permission groups the enabled capabilities need, once each, in table order.
+ * `customDomainZone` is what `platformCustomDomainZone` returned for the deployment.
+ */
 export function platformRuntimeTokenPermissions(
   capabilities: PlatformCapabilities,
+  customDomainZone: string | null = null,
 ): ReadonlyArray<PlatformTokenPermission> {
   const permissions = new Map<string, PlatformTokenPermission>();
   for (const name of PLATFORM_CAPABILITY_NAMES) {
@@ -580,6 +628,9 @@ export function platformRuntimeTokenPermissions(
     for (const permission of feature.runtimeTokenPermissions ?? []) {
       permissions.set(`${permission.key}:${permission.type}`, permission);
     }
+  }
+  if (customDomainZone) {
+    permissions.set('workers_routes:edit', { key: 'workers_routes', type: 'edit' });
   }
   return [...permissions.values()];
 }
