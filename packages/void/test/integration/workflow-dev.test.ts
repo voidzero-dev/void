@@ -111,9 +111,10 @@ async function renameWorkflow(plugin: string, server = '{}') {
 export const GET = defineHandler(c => Response.json(Object.keys(c.env).filter(key => key.startsWith('WORKFLOW_'))));`,
   );
   await app.write(file, workflow('welcome'));
+  await app.write('src/locked/note.ts', '');
   await app.write(
     'vite.config.ts',
-    `import { readFileSync, writeFileSync } from 'node:fs';
+    `import { chmodSync, readFileSync, writeFileSync } from 'node:fs';
 import react from '@vitejs/plugin-react';
 import { normalizePath } from 'vite';
 import { defineConfig } from 'vite-plus';
@@ -121,18 +122,23 @@ import { voidPlugin } from 'void';
 const file = normalizePath(${JSON.stringify(join(app.root, file))});
 const renamed = ${JSON.stringify(workflow('onboarding'))};
 const route = ${JSON.stringify(route)};
+const locked = normalizePath(${JSON.stringify(join(app.root, 'src/locked'))});
 export default defineConfig({ server: ${server}, plugins: [react(), ${plugin}, voidPlugin()] });`,
   );
   const wait = await app.dev();
   await wait(route, '["WORKFLOW_WELCOME"]');
   return {
+    wait,
+    write: app.write,
     save: (finished: boolean) => app.write(file, finished ? workflow('onboarding') : ''),
     renamed: () => wait(route, '["WORKFLOW_ONBOARDING"]'),
   };
 }
 
+// Polling reports a second write within the 50 ms in which the watcher drops it.
+const POLLING = '{ watch: { usePolling: true, interval: 15 } }';
+
 it('applies a Workflow save that finishes just after the watcher reported it', async () => {
-  // Polling sees the rest of the save within the 50 ms in which the watcher drops it.
   const app = await renameWorkflow(
     `{
   name: 'finish-save',
@@ -144,9 +150,61 @@ it('applies a Workflow save that finishes just after the watcher reported it', a
     });
   },
 }`,
-    '{ watch: { usePolling: true, interval: 15 } }',
+    POLLING,
   );
   await app.save(false);
+  await app.renamed();
+}, 60_000);
+
+it('does not repeat a change when a plugin rewrites the changed file with the same contents', async () => {
+  // With fs.watch on macOS, Vite itself repeats the change every 100 ms.
+  const app = await renameWorkflow(
+    `{
+  name: 'rewrite-same-contents',
+  configureServer({ watcher, middlewares }) {
+    let changes = 0;
+    watcher.on('change', (path) => {
+      if (normalizePath(path) === locked + '/note.ts') {
+        changes++;
+        writeFileSync(path, readFileSync(path));
+      }
+    });
+    // Answers 1.5 s after the request, enough for 20 repeated changes.
+    middlewares.use('/changes', (_request, response) => {
+      setTimeout(() => response.end(changes > 0 && changes < 5 ? 'settled' : 'changes: ' + changes), 1500);
+    });
+  },
+}`,
+    POLLING,
+  );
+  await app.write('src/locked/note.ts', 'saved');
+  await app.wait('/changes', 'settled');
+}, 60_000);
+
+it('keeps serving when a saved file becomes unreadable', async () => {
+  const app = await renameWorkflow(
+    `{
+  name: 'lock-directory',
+  configureServer({ watcher, middlewares }) {
+    let unlocked = false;
+    watcher.on('change', (path) => {
+      if (normalizePath(path) === locked + '/note.ts' && !unlocked) {
+        chmodSync(locked, 0o000);
+        setTimeout(() => {
+          chmodSync(locked, 0o755);
+          unlocked = true;
+        }, 300);
+      }
+    });
+    middlewares.use('/unlocked', (_request, response) => response.end(String(unlocked)));
+  },
+}`,
+    // Linux and Windows use fs.watch. macOS uses it only without FSEvents.
+    '{ watch: { useFsEvents: false } }',
+  );
+  await app.write('src/locked/note.ts', 'saved');
+  await app.wait('/unlocked', 'true');
+  await app.save(true);
   await app.renamed();
 }, 60_000);
 

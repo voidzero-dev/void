@@ -1,4 +1,4 @@
-import { statSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { normalizePath } from 'vite';
 import type { ViteDevServer } from 'vite';
 import {
@@ -17,29 +17,44 @@ type ProjectWatch = { listeners: Set<ProjectChangeListener> };
 
 const watches = new WeakMap<ViteDevServer['watcher'], ProjectWatch>();
 
-/** Longer than the 50 ms in which Vite's watcher drops a file's further changes. */
+/** Vite's watcher drops changes to a file for 50 ms after it emits one. */
 const DROPPED_CHANGE_MS = 60;
 
-function fileVersion(file: string): string | undefined {
-  const stat = statSync(file, { throwIfNoEntry: false });
-  return stat && `${stat.ino}:${stat.size}:${stat.mtimeMs}`;
+/** Larger files are compared by size only, so a database in the project isn't read on every write. */
+const COMPARED_FILE_BYTES = 1024 * 1024;
+
+/** The file's size and contents, or undefined when it is missing or can't be read. */
+function readFileVersion(file: string): string | undefined {
+  try {
+    const { size } = statSync(file);
+    return `${size}:${size > COMPARED_FILE_BYTES ? '' : readFileSync(file, 'latin1')}`;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
- * Report a change that Vite's watcher dropped. It reports the first of several quick changes and
- * nothing for the last, so a save that empties a file before filling it can leave everyone with
- * the empty file. Call `check` with each file the watcher reports, before anything reads it.
+ * Emits another change when a file's contents differ 60 ms after the watcher emitted one. A write
+ * that truncates the file first can emit a change for the empty file and none for the final
+ * contents. Contents are compared because a plugin can rewrite the file it was notified about, and
+ * comparing the modification time would emit a change for each rewrite.
  */
 function droppedChanges(watcher: ViteDevServer['watcher']) {
   const checks = new Map<string, NodeJS.Timeout>();
   const check = (file: string): void => {
-    const reported = fileVersion(file);
+    // FSEvents emits a change for the end of a write, more than 50 ms after the first one.
+    if (watcher.options.useFsEvents) {
+      return;
+    }
+    const reported = readFileVersion(file);
     clearTimeout(checks.get(file));
     const timer = setTimeout(() => {
       checks.delete(file);
-      const current = fileVersion(file);
+      const current = readFileVersion(file);
       if (current !== undefined && current !== reported) {
+        // The watcher emits both events for every change.
         watcher.emit('change', file);
+        watcher.emit('all', 'change', file);
       }
     }, DROPPED_CHANGE_MS);
     timer.unref();
