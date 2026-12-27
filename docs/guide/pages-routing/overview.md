@@ -874,9 +874,9 @@ Void follows imports to decide what a page shares with the layout, before unused
 
 A lazy component's chunk loads only when something renders it: React's `lazy()`, Vue's `defineAsyncComponent()`, Solid's `lazy()` or a Svelte `{#await import()}` block. When the server renders one, the page's HTML links its stylesheets, in dev and in a build, so it shows styled before the browser loads its chunk. A lazy component the page keeps but doesn't render adds nothing.
 
-React sends the page once the lazy components in its shell have loaded, along with any lazy components they render, so their markup and stylesheets arrive together. A lazy component that calls `import()` later gets its stylesheets when the browser loads its chunk. That happens inside a Suspense boundary that waits for data, or on the first request when the function you pass to `lazy()` waits for something else first. Svelte renders an `{#await}` block's pending branch on the server, and the component renders in the browser, already styled. [Island pages](./islands.md) don't link a lazy component's stylesheets yet.
+React sends the page once its lazy components have rendered, along with any lazy components they render, so their markup and stylesheets arrive together. A lazy component inside a Suspense boundary that waits for data starts loading later. Its stylesheets load with its chunk in the browser. Svelte renders an `{#await}` block's pending branch on the server, and the component renders in the browser, already styled. [Island pages](./islands.md) don't link a lazy component's stylesheets yet.
 
-With React and Solid, load the component any way you like: `import()`, a loader from `import.meta.glob()`, a computed path such as ``import(`./charts/${name}.tsx`)``, or your own helper that retries.
+With React and Solid, call `import()` inside the function you pass to `lazy()`. A loader from `import.meta.glob()`, a computed path such as ``import(`./charts/${name}.tsx`)``, and your own helper that retries all work.
 
 ```tsx [pages/dashboard.tsx]
 import { lazy } from 'react'; // or 'solid-js'
@@ -886,9 +886,13 @@ const charts = import.meta.glob<Chart>('../src/charts/*.tsx');
 const Revenue = lazy(charts['../src/charts/Revenue.tsx']);
 ```
 
+The page links the stylesheets of every module this function imports, including a module the component doesn't use. To preload another module, import it somewhere else, such as in an effect.
+
+In React, this function can also wait for something that isn't an `import()`, such as a feature flag. The server waits up to one second for it, then sends the page with the Suspense fallback. The component's stylesheets then load with its chunk in the browser. The server waits for a component once after it starts, not on every request. If the function usually takes longer than a second, import the component's stylesheet from the page. A [prerendered](../ssg.md) page waits up to 30 seconds, because every visitor gets the same HTML.
+
 Frameworks keep a lazy component once it loads, so later requests render it without importing it again. When Void can't tell which module such a render used, the page links the component's stylesheets at most on the first request, and later pages arrive unstyled until the browser loads its chunk. That happens when:
 
-- **React and Solid:** the function you pass to `lazy()` returns a promise from an `import()` that something else started, such as `const chart = import('./Chart.tsx')` at the top of a module. Call `import()` in the function instead. Void also needs your app's code to import `lazy` from `react` or `solid-js` and call it. It doesn't see a `lazy()` call inside an npm package, or a `lazy` your own module re-exports.
+- **React and Solid:** the function you pass to `lazy()` returns a promise from an `import()` that something else started, such as `const chart = import('./Chart.tsx')` at the top of a module. It also happens when `lazy()` is called inside an npm package, when your own module re-exports `lazy`, when you assign `lazy` to another variable, and in a file that declares another variable or prop named `lazy`.
 - **Vue:** Void learns which components rendered from `@vitejs/plugin-vue`, which lists `.vue` files only. An async component that imports something else misses out, such as a barrel `charts/index.ts` that re-exports `LineChart.vue`, or a render-function component in a `.tsx` file.
 - **Svelte:** an `{#await}` block that reuses a promise created once, in `<script module>` or a caching helper, imports the component only once. Call `import()` in the block instead.
 
