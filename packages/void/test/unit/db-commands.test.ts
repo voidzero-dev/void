@@ -25,6 +25,12 @@ const mockWriteJournal = vi.fn<typeof import('../../src/migrations/collect.ts').
 
 vi.mock('node:child_process', () => ({
   execFileSync: (...args: Parameters<typeof mockExecFileSync>) => mockExecFileSync(...args),
+  // The mocked generate writes no migration, so `void db generate` checks whether one is missing.
+  spawnSync: () => ({
+    status: 0,
+    stdout: 'No schema changes, nothing to migrate',
+    stderr: '',
+  }),
 }));
 
 // These cases cover drizzle-kit's arguments; db-triggers-d1.test.ts runs the trigger probe.

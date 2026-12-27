@@ -216,7 +216,7 @@ describe('void db status', { timeout: 90_000 }, () => {
   it('names auth.ts when it needs a variable', async () => {
     await writeFile(
       join(root, 'auth.ts'),
-      "if (!process.env.STRIPE_KEY) throw new Error('STRIPE_KEY is required');\nexport default {};\n",
+      "import { defineAuth } from 'void/auth';\nif (!process.env.STRIPE_KEY) throw new Error('STRIPE_KEY is required');\nexport default defineAuth({});\n",
     );
 
     const status = await runVoid('db', 'status');

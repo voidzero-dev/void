@@ -122,7 +122,7 @@ export function describeMergedMigrations(
       [...later].map(({ tag }) => tag),
     ).map((entry) => `  - ${entry}`),
     '',
-    'If a database has already applied one of them, give the new SQL file, snapshot and journal entry its old name, so it does not run there again. For local data you can lose, `void db reset` is enough.',
+    'If a database has already applied a file you delete, give the new SQL file, snapshot and journal entry the old name, so it does not run there again. For local data you can lose, `void db reset` is enough.',
   ].join('\n');
 }
 
