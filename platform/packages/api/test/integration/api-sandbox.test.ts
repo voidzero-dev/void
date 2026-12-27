@@ -477,6 +477,23 @@ describe('per-deploy sandbox integration', () => {
       .update(projects)
       .set({ sandbox_controller_deployment_id: null })
       .where(eq(projects.id, project.id));
+    // A run counter that doesn't answer leaves the controller to the next hour.
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const revokeDeployment = vi.fn(() => {
+      queueMicrotask(() => vi.advanceTimersByTime(10_000));
+      return new Promise(() => {});
+    });
+    await retrySandboxControllerCleanup(env.db, {
+      ...env,
+      SANDBOX_CONCURRENCY_COUNTER: {
+        idFromName: (id: string) => id,
+        get: () => ({ revokeDeployment }),
+      },
+    } as unknown as TestEnv);
+    vi.useRealTimers();
+    expect(revokeDeployment).toHaveBeenCalledOnce();
+    expect(cf.state.hostScripts.has(controllerName)).toBe(true);
     await retrySandboxControllerCleanup(env.db, env);
     expect(cf.state.hostScripts.has(workerName)).toBe(false);
     expect(cf.state.hostScripts.has(controllerName)).toBe(false);

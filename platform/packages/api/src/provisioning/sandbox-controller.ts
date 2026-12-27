@@ -5,6 +5,7 @@ import {
   sandboxInstanceTypeText,
   sortedSandboxImageNames,
 } from '@void/deploy-core';
+import { within } from '@void/deploy-core/async';
 import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { deleteDispatchScript } from '../cf-api.ts';
 import { platformCloudflareApi } from '../cloudflare-client.ts';
@@ -1052,6 +1053,9 @@ export async function deleteSandboxController(
   await setCleanupComplete(db, deploymentId, cleanupComplete);
 }
 
+/** How long to wait for an account's run counter. A delete that fails here is tried again later. */
+const REVOKE_TIMEOUT_MS = 10_000;
+
 async function revokeDeploymentCapacity(
   counters: SandboxCounterNamespace,
   db: Db,
@@ -1074,7 +1078,9 @@ async function revokeDeploymentCapacity(
   }
   for (const userId of userIds) {
     const counter = counters.get(counters.idFromName(`account:${userId}`));
-    await counter.revokeDeployment(projectId, deploymentId);
+    await within({ ms: REVOKE_TIMEOUT_MS }, async () =>
+      counter.revokeDeployment(projectId, deploymentId),
+    );
   }
 }
 
