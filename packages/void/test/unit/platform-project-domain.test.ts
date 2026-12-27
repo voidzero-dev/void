@@ -69,23 +69,27 @@ afterEach(async () => {
   await rm(directory, { recursive: true, force: true });
 });
 
-/** A platform that answers `answers` by path. The domain itself answers unless `https` is false. */
+/** A platform that answers `answers` by path. `https` is what the domain itself answers, if anything. */
 function servePlatform(
   answers: Record<string, (body: Record<string, unknown>) => Response>,
-  { https = true } = {},
+  https: (() => Response) | null = () =>
+    Response.json({ installationId: 'installation-1', hostname: DOMAIN }),
 ): void {
   vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(input instanceof Request ? input.url : input);
     if (url.hostname !== 'api.test') {
-      requests.push(`https ${url.hostname.replace(/^x[0-9a-f]+\./, '<name>.')}`);
+      requests.push(`https ${url.hostname.replace(/^x[0-9a-f]+\./, '<name>.')}${url.pathname}`);
       if (!https) {
         throw new TypeError('fetch failed');
       }
-      return new Response('sign in', { status: 403 });
+      return https();
     }
     const path = url.pathname.replace('/operator/v1', '');
     const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
-    requests.push(`${path}${body.dryRun ? ' (plan)' : ''}`);
+    const said = body.answer ?? (body.reached ? 'reached' : undefined);
+    requests.push(
+      `${path}${body.dryRun ? ' (plan)' : ''}${said ? ` ${JSON.stringify(said)}` : ''}`,
+    );
     return (
       answers[path]?.(body) ??
       Response.json(
@@ -102,27 +106,29 @@ const printed = () =>
     .replaceAll(/[│┌└├╭╮╰╯─]/g, ' ')
     .replaceAll(/\s+/g, ' ');
 
-function setupSteps(...steps: Array<'dns' | 'done'>) {
-  return () => Response.json({ setup: { step: steps.shift(), error: null } });
+function setupSteps(...steps: Array<'dns' | 'https' | 'done'>) {
+  return () => Response.json({ setup: { step: steps.shift(), error: null, oldNames: 'answer' } });
 }
 
 describe('void platform domain add', () => {
   it('only shows the plan with --plan', async () => {
-    servePlatform({ '/projects/previews/domain': () => Response.json(PLAN) });
+    servePlatform({
+      '/projects/previews/domain': () => Response.json({ ...PLAN, names: true }),
+    });
 
     await run('add', DOMAIN, '--project', 'previews', '--plan');
 
     expect(requests).toEqual(['/projects/previews/domain (plan)']);
     expect(printed()).toContain('Project previews (public)');
     expect(printed()).toContain(`Answers ${DOMAIN} *.${DOMAIN}`);
-    expect(printed()).toContain('Forwards *.previews.example.app');
+    expect(printed()).toContain(`Forwards *.previews.example.app → the same name on ${DOMAIN}`);
     expect(printed()).toContain(`create route *.${DOMAIN}/*`);
   });
 
-  it('runs one step after the other, then checks HTTPS from here', async () => {
+  it('runs one step after the other, then hands on what the domain says over HTTPS', async () => {
     servePlatform({
       '/projects/previews/domain': () => Response.json(PLAN),
-      [`/project-domains/${DOMAIN}/continue`]: setupSteps('dns', 'done'),
+      [`/project-domains/${DOMAIN}/continue`]: setupSteps('dns', 'https', 'done'),
     });
 
     await run('add', DOMAIN, '--project', 'previews', '--yes');
@@ -132,27 +138,75 @@ describe('void platform domain add', () => {
       '/projects/previews/domain',
       `/project-domains/${DOMAIN}/continue`,
       `/project-domains/${DOMAIN}/continue`,
-      `https ${DOMAIN}`,
-      `https <name>.${DOMAIN}`,
+      `https ${DOMAIN}/__void/domain-check`,
+      `https <name>.${DOMAIN}/__void/domain-check`,
+      `/project-domains/${DOMAIN}/continue ${JSON.stringify({ installationId: 'installation-1', hostname: DOMAIN })}`,
     ]);
     expect(printed()).toMatch(
       /Access and routing .*DNS and routes .*HTTPS answers at example-previews\.dev/,
     );
-    expect(printed()).toContain('Names open with the next deploy that has routing.subdomains.');
+    expect(printed()).toContain(
+      "Subdomains need routing.subdomains in the app's config. They open with the next deploy that has it.",
+    );
+  });
+
+  it('goes back to a domain that has answered before without asking it again', async () => {
+    servePlatform({
+      '/projects/previews/domain': () => Response.json({ ...PLAN, names: true }),
+      [`/project-domains/${DOMAIN}/continue`]: setupSteps('dns', 'done'),
+    });
+
+    await run('add', DOMAIN, '--project', 'previews', '--yes');
+
+    expect(requests).toHaveLength(4);
+    expect(printed()).toContain('Subdomains are open, and old addresses forward.');
+  });
+
+  it.each([
+    ['a sign-in', () => Response.redirect('https://team.cloudflareaccess.com/login')],
+    ['another server', () => new Response('<h1>Parked</h1>')],
+  ])('leaves %s for the platform to judge', async (_name, https) => {
+    const steps = setupSteps('dns', 'https');
+    servePlatform(
+      {
+        '/projects/previews/domain': () => Response.json({ ...PLAN, names: true }),
+        [`/project-domains/${DOMAIN}/continue`]: ({ reached }) =>
+          reached
+            ? Response.json(
+                {
+                  error: 'answered_elsewhere',
+                  message: `${DOMAIN} answers, but not from this Void platform yet.`,
+                },
+                { status: 409 },
+              )
+            : steps(),
+      },
+      https,
+    );
+
+    await run('add', DOMAIN, '--project', 'previews', '--yes');
+
+    expect(requests.at(-1)).toBe(`/project-domains/${DOMAIN}/continue "reached"`);
+    expect(printed()).toContain(
+      `${DOMAIN} answers, but not from this Void platform yet. Old addresses keep working until the certificate is ready. Run the same command again to finish.`,
+    );
+    expect(printed()).not.toContain('HTTPS answers');
   });
 
   it('says to come back while Cloudflare issues the certificate', async () => {
     servePlatform(
       {
         '/projects/previews/domain': () => Response.json(PLAN),
-        [`/project-domains/${DOMAIN}/continue`]: setupSteps('dns', 'done'),
+        [`/project-domains/${DOMAIN}/continue`]: setupSteps('dns', 'https'),
       },
-      { https: false },
+      null,
     );
 
     await run('add', DOMAIN, '--project', 'previews', '--yes');
 
-    expect(printed()).toContain('Cloudflare is still issuing the certificate.');
+    expect(printed()).toContain(
+      'Cloudflare is still issuing the certificate. This takes up to 24 hours for a new domain. Old addresses keep working until the certificate is ready. Run the same command again to finish.',
+    );
     expect(printed()).not.toContain('HTTPS answers');
   });
 
@@ -210,6 +264,7 @@ describe('void platform domain remove', () => {
         Response.json({
           removedFrom: { slug: 'previews' },
           forwards: '*.previews.example.app',
+          oldNamesStay: false,
           deleted: { routes: 2, records: 2 },
           unfinished: [],
         }),
@@ -220,9 +275,9 @@ describe('void platform domain remove', () => {
     expect(requests).toEqual([`${path} (plan)`, path]);
     for (const line of [
       'previews stopped answering',
-      'Access: domain and names removed',
+      'Access: domain and subdomains removed',
       '2 routes and 2 DNS records deleted',
-      "Delete the certificate for *.previews.example.app if you won't use them again.",
+      "Delete the certificate for *.previews.example.app if you won't use those addresses again.",
     ]) {
       expect(printed()).toContain(line);
     }
@@ -234,6 +289,7 @@ describe('void platform domain remove', () => {
         Response.json({
           removedFrom: { slug: 'previews' },
           forwards: null,
+          oldNamesStay: false,
           deleted: null,
           unfinished: ['Access: Cloudflare did not answer', 'DNS and routes: refused'],
         }),
@@ -241,7 +297,7 @@ describe('void platform domain remove', () => {
 
     await run('remove', DOMAIN, '--yes');
 
-    expect(printed()).not.toContain('Access: domain and names removed');
+    expect(printed()).not.toContain('Access: domain and subdomains removed');
     expect(printed()).toContain('Access: Cloudflare did not answer The platform tries this again');
     expect(printed()).toContain('DNS and routes: refused The platform tries this again');
   });

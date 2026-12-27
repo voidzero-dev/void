@@ -1277,7 +1277,7 @@ export const projectDomainCommands: Record<'add' | 'remove', CliCommand> = {
     run: runOperator,
   }),
   remove: defineCommand({
-    description: 'Take a domain away from the project that has it',
+    description: 'Remove a domain from the project that has it',
     summary:
       'Close the domain first, then delete its DNS records and routes. The domain stays in the Cloudflare account.',
     args: ['<domain>'],
