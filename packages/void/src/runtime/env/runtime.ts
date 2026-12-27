@@ -1,5 +1,10 @@
 import { readRequestResource } from '../request-local.ts';
-import { getRequestScope, openRequest, runRequestToCompletion } from '../request-scope.ts';
+import {
+  getRequestScope,
+  openRequest,
+  readRequestPool,
+  runRequestToCompletion,
+} from '../request-scope.ts';
 import type { WaitUntilHost } from '../request-scope.ts';
 /**
  * Public runtime env API — exposed via "void/_env".
@@ -20,11 +25,15 @@ import type { RuntimeEnv } from './raw.ts';
 
 export type { RuntimeEnv };
 
-/** @internal Reuse a resource only within the current runtime request. */
+/**
+ * @internal Reuse a resource only within the current runtime request. Database pools pass
+ * `closePool`: each `storage.transaction()` callback then uses a separate pool and closes it.
+ */
 export function getRuntimeRequestResource<T>(
   key: object,
   initialize: () => T,
   outsideScope?: () => T,
+  closePool?: (pool: T) => void,
 ): T {
   const scope = getRequestScope();
   if (!scope) {
@@ -33,7 +42,9 @@ export function getRuntimeRequestResource<T>(
     }
     throw new Error('env: Request-scoped resource is unavailable outside a runtime handler.');
   }
-  return readRequestResource(scope.resources, key, initialize);
+  return closePool
+    ? readRequestPool(scope, key, initialize, closePool)
+    : readRequestResource(scope.resources, key, initialize);
 }
 
 /**

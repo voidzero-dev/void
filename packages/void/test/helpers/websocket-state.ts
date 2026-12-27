@@ -11,7 +11,7 @@ export function fakeWebSocketState(fields: Partial<DurableObjectState> = {}): Du
     ) {}
   };
   return {
-    storage: {},
+    storage: { transaction: async () => {} },
     getWebSockets: () => [],
     setWebSocketAutoResponse: () => {},
     ...fields,

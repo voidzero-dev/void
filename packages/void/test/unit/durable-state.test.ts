@@ -37,6 +37,7 @@ function createObjectState(initial?: unknown): {
       alarms.length = 0;
       return Promise.resolve();
     },
+    transaction: async () => {},
   } as unknown as DurableObjectStorage;
   const state = {
     id: { name: 'counter' },

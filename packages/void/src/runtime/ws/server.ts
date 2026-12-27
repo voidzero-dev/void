@@ -16,6 +16,7 @@ import { FORWARDED_SESSION_HEADER, requestSessionCookies } from '../auth/respons
 import { withAuthState } from '../auth/state.ts';
 import { withRuntimeEnv } from '../env/runtime.ts';
 import type { CloudEnv } from '../handler/index.ts';
+import { separateTransactionPools } from '../request-scope.ts';
 import { HEARTBEAT_PING, HEARTBEAT_PONG } from './heartbeat.ts';
 import type {
   AnyWebSocketDefinition,
@@ -507,6 +508,7 @@ export function createWebSocketDurableObject(
       state.setWebSocketAutoResponse(
         new WebSocketRequestResponsePair(HEARTBEAT_PING, HEARTBEAT_PONG),
       );
+      separateTransactionPools(state.storage);
       this.#alarm = route.apps ? this.#keepAlarm(state.storage) : state.storage;
       // Before the event that woke the room reaches the app: a deploy may have changed `allowApps`.
       if (this.#closeEndedAppSockets().ended) {
