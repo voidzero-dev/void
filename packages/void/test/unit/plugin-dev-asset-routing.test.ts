@@ -856,8 +856,8 @@ describe('resolveDevSourceRoutingExclusions', () => {
     }
   });
 
-  // Each claim with the directories it keeps on the worker.
-  it.each<[claim: string, claimed: Array<string>]>([
+  // Each pattern with the directories whose modules go to the worker because of it.
+  it.each<[pattern: string, kept: Array<string>]>([
     // One segment can't match a path under a directory.
     ['/', []],
     ['/src', []],
@@ -884,10 +884,10 @@ describe('resolveDevSourceRoutingExclusions', () => {
     ['/:path{.+}', ['lib', 'lib-old', 'src', 'styles']],
     ['/[...path]', ['lib', 'lib-old', 'src', 'styles']],
     ['/%73rc/:file', ['lib', 'lib-old', 'src', 'styles']],
-  ])('%s keeps %j on the worker', (claim, claimed) => {
+  ])('%s keeps %j on the worker', (pattern, kept) => {
     const directories = ['lib', 'lib-old', 'src', 'styles'];
-    expect(resolveDevSourceRoutingExclusions(directories, ['/', claim])).toEqual(
-      sourceModules(...directories.filter((name) => !claimed.includes(name))),
+    expect(resolveDevSourceRoutingExclusions(directories, ['/', pattern])).toEqual(
+      sourceModules(...directories.filter((name) => !kept.includes(name))),
     );
   });
 });

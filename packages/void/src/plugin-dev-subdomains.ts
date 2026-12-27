@@ -1,16 +1,17 @@
 import type { IncomingHttpHeaders, IncomingMessage } from 'node:http';
 import type { Plugin } from 'vite';
 
-/** A path that no dev middleware answers and no rule keeps from the Worker. */
+/** A path that always goes to the Worker: no dev middleware answers it and no rule excludes it. */
 const WORKER_PATH = '/__void/subdomain';
 
 /**
- * With `routing.subdomains`, sends every request for a name one level below the app's own to the
- * Worker in dev, as a deploy does. Vite's own URLs, source modules and WebSockets with Vite's
- * protocol are otherwise answered before the Worker, with this app's files.
+ * With `routing.subdomains`, sends every request for a subdomain, such as `x7k2.localhost`, to the
+ * Worker in dev, as a deploy does. Without this, Vite answers requests for its own URLs, source
+ * modules and hot reload socket first, with this app's files.
  *
- * What the Worker then asks its `ASSETS` binding for comes back through the same middleware, with
- * the same host. Only requests that arrive on the HTTP server are the browser's.
+ * When the Worker asks its `ASSETS` binding for a file, that request goes through the same
+ * middleware with the same host, and has to reach Vite. So only requests that arrive on the HTTP
+ * server, which are the browser's, are sent to the Worker.
  */
 export function devSubdomainsPlugin(): Plugin {
   return {
@@ -21,17 +22,17 @@ export function devSubdomainsPlugin(): Plugin {
       order: 'pre',
       handler({ config, httpServer, middlewares }) {
         const { host } = config.server;
-        const ownNames = new Set(['localhost', ...(typeof host === 'string' ? [host] : [])]);
-        const isBelowApp = (headers: IncomingHttpHeaders): boolean => {
+        const appHosts = new Set(['localhost', ...(typeof host === 'string' ? [host] : [])]);
+        const isSubdomain = (headers: IncomingHttpHeaders): boolean => {
           // HTTP/2 sends `:authority` and no Host.
           const authority = headers[':authority'] ?? headers.host ?? '';
           const name = String(authority).replace(/:\d+$/, '').toLowerCase();
-          return !ownNames.has(name) && ownNames.has(name.slice(name.indexOf('.') + 1));
+          return !appHosts.has(name) && appHosts.has(name.slice(name.indexOf('.') + 1));
         };
 
         const fromBrowser = new WeakSet<IncomingMessage>();
         httpServer?.prependListener('request', (request: IncomingMessage) => {
-          if (isBelowApp(request.headers)) {
+          if (isSubdomain(request.headers)) {
             fromBrowser.add(request);
           }
         });
@@ -45,10 +46,10 @@ export function devSubdomainsPlugin(): Plugin {
 
         httpServer?.prependListener('upgrade', ({ headers }: IncomingMessage) => {
           const protocol = headers['sec-websocket-protocol'];
-          if (protocol?.startsWith('vite') && isBelowApp(headers)) {
-            // Vite takes these sockets and the Cloudflare plugin leaves them to it. Both look at the
-            // text as this event runs. A space in front, which means nothing in a header, hides it
-            // from them, and the Worker still gets the protocol as the browser sent it.
+          if (protocol?.startsWith('vite') && isSubdomain(headers)) {
+            // Vite answers these sockets, and the Cloudflare plugin leaves them to it. Both compare
+            // the protocol while this event runs, so a leading space hides it from them. The Worker
+            // gets the protocol as the browser sent it.
             headers['sec-websocket-protocol'] = ` ${protocol}`;
             process.nextTick(() => {
               headers['sec-websocket-protocol'] = protocol;

@@ -166,10 +166,11 @@ function readLocalD1PersistState(root: string): LocalD1PersistState | undefined 
 }
 
 /**
- * Matches the local data, for `server.watch.ignored`: Vite would report each write to its plugins
- * as a changed file, and one of them can reload the page for it. Only Miniflare's own folder,
- * because `persistTo` can name one that also holds source files, such as `.`. A function, because
- * the watcher turns the backslashes that would escape a glob into slashes.
+ * Matches the folder Miniflare keeps local data in, for `server.watch.ignored`. Vite would report
+ * each write there to its plugins as a changed file, and a plugin can reload the page for that.
+ *
+ * It leaves the rest of `persistTo` watched, because that can be a folder with source files, such as
+ * `.`. It's a function because the watcher turns the backslashes that escape a glob into slashes.
  */
 export function localDataMatcher(persistRoot: string): (path: string) => boolean {
   const data = join(persistRoot, 'v3');

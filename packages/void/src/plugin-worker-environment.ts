@@ -48,11 +48,11 @@ export function coversSourceModules(pattern: string): boolean {
 }
 
 /**
- * Whether a route or rule pattern can match a path with two or more segments under the top-level
- * directory `name`. Only the text before the first parameter counts, so this can say yes for a
- * pattern that never matches one, but not no for a pattern that does.
+ * Whether a route or rule pattern can match a file in the top-level directory `name`, such as
+ * `/src/main.tsx` in `src`. It only compares the text before the first parameter, so it can say yes
+ * for a pattern that doesn't match any, but never no for one that does.
  */
-function canMatchUnder(name: string, pattern: string): boolean {
+function canMatchFileIn(name: string, pattern: string): boolean {
   const [segment, ...rest] = pattern.slice(1).split('/');
   // `*`, `:name*`, `:name{.+}` and `[...name]` also match slashes, and so can an encoded character.
   const spansSegments = /[*{%]|\[\.{3}/.test(segment);
@@ -75,15 +75,14 @@ function canMatchUnder(name: string, pattern: string): boolean {
  * skips the Worker already.
  *
  * An excluded path never reaches the Worker: a miss in Vite goes to the asset Worker and 404s.
- * So a directory stays on the Worker when a pattern the Worker answers can match a path under it.
- * `claims` are those patterns: routes and pages, redirect, rewrite and fallback sources, and
- * header rules, because the Worker sets those headers.
+ * So a directory stays on the Worker when one of `patterns` can match a file in it. Those are the
+ * routes and pages, the sources of redirects, rewrites and fallbacks, and the header rules, because
+ * the Worker sets those headers.
  */
 export function resolveDevSourceRoutingExclusions(
   directories: Iterable<string>,
-  claims: Iterable<string>,
+  patterns: Array<string>,
 ): Array<string> {
-  const patterns = [...claims];
   const exclusions = [...directories]
     .filter(
       (name) =>
@@ -92,7 +91,7 @@ export function resolveDevSourceRoutingExclusions(
         !name.startsWith('.') &&
         !name.startsWith('_') &&
         name !== 'node_modules' &&
-        !patterns.some((pattern) => canMatchUnder(name, pattern)),
+        !patterns.some((pattern) => canMatchFileIn(name, pattern)),
     )
     .sort()
     .flatMap((name) => SOURCE_MODULE_EXTENSIONS.map((extension) => `!/${name}/*.${extension}`));

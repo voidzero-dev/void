@@ -19,7 +19,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-/** An app that answers every name below its own itself, as the Subdomains guide shows. */
+/** An app whose middleware answers every request for a subdomain, as in the Subdomains guide. */
 const FILES = {
   'package.json': JSON.stringify({ type: 'module' }),
   'middleware/01.preview.ts': `import { defineMiddleware } from 'void';
@@ -71,7 +71,7 @@ async function start(
   return { dev, port: listening.port };
 }
 
-/** Added to each failure, because the plugin rests on how two other packages work inside. */
+/** Added to each failure, because the plugin relies on how two other packages work inside. */
 const UPSTREAM =
   'If this broke with an update of Vite or @cloudflare/vite-plugin, see src/plugin-dev-subdomains.ts: ' +
   'the Cloudflare plugin has to compare req.url with its rules and send req.originalUrl, and both have ' +
@@ -139,8 +139,8 @@ function openSocket(
   });
 }
 
-describe('names below the app in dev', () => {
-  it('sends every request for them to the Worker, and none of the requests for the app', async () => {
+describe('subdomains in dev', () => {
+  it('sends every request for a subdomain to the Worker, and none for localhost', async () => {
     const { port } = await start();
     const name = `x7k2.localhost:${port}`;
     for (const path of [
@@ -169,7 +169,7 @@ describe('names below the app in dev', () => {
     }
   });
 
-  it("sends their WebSockets to the Worker, also with Vite's protocol", async () => {
+  it("sends the WebSockets of a subdomain to the Worker, also with Vite's protocol", async () => {
     const { dev, port } = await start();
     const token = `/?token=${dev.config.webSocketToken}`;
     for (const protocol of ['vite-hmr', 'vite-ping', 'chat']) {
@@ -196,8 +196,8 @@ describe('names below the app in dev', () => {
     });
   });
 
-  it('takes the app own name from server.host', async () => {
-    // Windows doesn't resolve names below localhost.
+  it('works for subdomains of server.host', async () => {
+    // Windows doesn't resolve subdomains of localhost.
     const lookup = dns.lookup as (name: string, ...rest: Array<unknown>) => void;
     vi.spyOn(dns, 'lookup').mockImplementation((name: string, ...rest: Array<unknown>) => {
       lookup(name === 'dev.localhost' ? '127.0.0.1' : name, ...rest);
