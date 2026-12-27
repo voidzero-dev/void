@@ -309,15 +309,19 @@ const OPTIONS_KEY = '__voidSandboxOptions';
 const ACTIVITY_KEY = '__voidSandboxActivity';
 // The snapshot `snapshotOnIdle` took before the last idle stop.
 const IDLE_SNAPSHOT_KEY = '__voidSandboxIdleSnapshot';
-// The same for files of a named image that doesn't run. Releases up to 1.21 don't look here, so
-// going back to one can't replace them.
+// The same for a named image. Releases up to 1.21 don't read this key, so they can't replace it.
 const NAMED_IDLE_SNAPSHOT_KEY = '__voidSandboxNamedIdleSnapshot';
 // `seed` is what its files descend from, as in `SEED_KEY`. A deploy can change what an image name
 // stands for: a snapshot has its own image, so that doesn't matter.
 // `failedDiskMb` is the largest disk it didn't restore on. It may need a larger one.
-// `ownImage` goes with a seed: the snapshot is recorded with the image it has. 1.21 doesn't set it,
-// because it records the default for every container, also one that this release left running.
-type SandboxIdleSnapshot = { id: string; seed?: string; failedDiskMb?: number; ownImage?: true };
+// `beside` is set while a container of a named image runs: the ID under `IDLE_SNAPSHOT_KEY` when it
+// started. If that ID has changed, 1.21 has saved a container since, and this copy can be outdated.
+type SandboxIdleSnapshot = {
+  id: string;
+  seed?: string;
+  failedDiskMb?: number;
+  beside?: string | null;
+};
 type SandboxSavedCopy = { key: string; saved: SandboxIdleSnapshot };
 // What the running container started from: a `snapshot` id, `image/<name>`, or nothing for the
 // default image. The options can change while it runs; an idle snapshot descends from this one.
@@ -840,10 +844,10 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
         if (diskMb <= failedDiskMb) {
           throw this.#diskTooSmall(diskMb);
         }
-        const { image } =
-          copy.saved.ownImage || seed === undefined
-            ? allowed
-            : ((await this.#seedSource(name, explicit)) ?? allowed);
+        // 1.21 records the default image for every snapshot. If it may have taken this one, use the
+        // image of its seed instead.
+        const maybeFrom121 = copy.key === IDLE_SNAPSHOT_KEY && seed !== undefined;
+        const { image } = (maybeFrom121 && (await this.#seedSource(name, explicit))) || allowed;
         return { image, snapshot: { id, copy } };
       }
     }
@@ -896,9 +900,7 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
         : this.ctx.storage.put(SEED_KEY, seed));
     }
     if (source) {
-      if (source.snapshot?.copy) {
-        await this.#useSavedCopy(run, source.snapshot.copy);
-      }
+      await this.#noteNamedCopy(seed, run);
       run.check();
       await this.beforeBoot(source.image);
     }
@@ -1036,6 +1038,7 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
       }
       await previous?.catch(() => {});
       await this.stopContainer();
+      await this.#noteNamedCopy();
       await this.stopped();
       this.#lastActivity = undefined;
       this.#savedActivity = undefined;
@@ -1095,8 +1098,7 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
       const discards = (await this.#discards()).filter((discard) => discard !== id);
       if (this.#saving === save) {
         const target = seed?.startsWith(IMAGE_SEED) ? NAMED_IDLE_SNAPSHOT_KEY : IDLE_SNAPSHOT_KEY;
-        const copy: SandboxIdleSnapshot =
-          seed === undefined ? { id } : { id, seed, ownImage: true };
+        const copy: SandboxIdleSnapshot = seed === undefined ? { id } : { id, seed };
         await Promise.all([
           this.ctx.storage.put(target, copy),
           ...last.flatMap(({ key }) => (key === target ? [] : this.ctx.storage.delete(key))),
@@ -1128,39 +1130,39 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
 
   /**
    * The saved files, normally one copy: a save replaces the last one, whatever
-   * image that came from. After going back to a release from before named images
-   * and forward again there can be two, each image's own.
+   * image that came from. After a downgrade to 1.21 and an upgrade there can be two,
+   * one for the default and one for a named image.
    */
   async #savedCopies(): Promise<Array<SandboxSavedCopy>> {
-    const copies = await Promise.all(
-      [IDLE_SNAPSHOT_KEY, NAMED_IDLE_SNAPSHOT_KEY].map(async (key) => ({
-        key,
-        saved: await this.ctx.storage.get<SandboxIdleSnapshot>(key),
-      })),
-    );
-    const [idle, named] = copies.flatMap(({ key, saved }) => (saved ? [{ key, saved }] : []));
-    if (idle && named && idle.saved.seed === named.saved.seed) {
-      // That release saved this image's files again, but knows only the first key.
-      await this.#forgetSavedCopies([named]);
-      return [idle];
+    const [idle, named] = await this.#readSavedCopies();
+    const copies = [
+      ...(idle ? [{ key: IDLE_SNAPSHOT_KEY, saved: idle }] : []),
+      ...(named ? [{ key: NAMED_IDLE_SNAPSHOT_KEY, saved: named }] : []),
+    ];
+    if (named?.beside !== undefined && named.beside !== (idle?.id ?? null)) {
+      await this.#forgetSavedCopies(copies.splice(-1));
     }
-    return [idle, named].filter((copy) => copy !== undefined);
+    return copies;
   }
-  /**
-   * Moves the copy a container starts from to the key that every release replaces when it saves the
-   * container. Otherwise this one would come back after such a save, once another replaced that.
-   */
-  async #useSavedCopy(run: SandboxRun, copy: SandboxSavedCopy): Promise<void> {
-    if (copy.key === NAMED_IDLE_SNAPSHOT_KEY) {
-      const other = await this.ctx.storage.get<SandboxIdleSnapshot>(IDLE_SNAPSHOT_KEY);
-      run.check();
-      copy.key = IDLE_SNAPSHOT_KEY;
-      await Promise.all([
-        this.ctx.storage.put(IDLE_SNAPSHOT_KEY, copy.saved),
-        other
-          ? this.ctx.storage.put(NAMED_IDLE_SNAPSHOT_KEY, other)
-          : this.ctx.storage.delete(NAMED_IDLE_SNAPSHOT_KEY),
-      ]);
+  async #readSavedCopies(): Promise<Array<SandboxIdleSnapshot | undefined>> {
+    return Promise.all([
+      this.ctx.storage.get<SandboxIdleSnapshot>(IDLE_SNAPSHOT_KEY),
+      this.ctx.storage.get<SandboxIdleSnapshot>(NAMED_IDLE_SNAPSHOT_KEY),
+    ]);
+  }
+  /** Sets `beside` on the named image's copy if a container with that seed starts, or removes it. */
+  async #noteNamedCopy(seed?: string, run?: SandboxRun): Promise<void> {
+    const [idle, named] = await this.#readSavedCopies();
+    run?.check();
+    if (named) {
+      const { beside, ...copy } = named;
+      const now = named.seed === seed ? (idle?.id ?? null) : undefined;
+      if (beside !== now) {
+        await this.ctx.storage.put(NAMED_IDLE_SNAPSHOT_KEY, {
+          ...copy,
+          ...(now !== undefined && { beside: now }),
+        } satisfies SandboxIdleSnapshot);
+      }
     }
   }
   /** Stops restoring these. The next `#retryDiscards()` discards them. */
