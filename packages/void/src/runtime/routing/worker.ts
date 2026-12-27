@@ -388,14 +388,15 @@ export function createWorkerFetch(
         env,
         async () => {
           recordRuntimeCredentials(credentials);
-          if (appCall) {
-            options.appCalls?.record(appCall);
-          }
           const userEnv = options.filterBindings(env);
-          const render = async (req: Request): Promise<Response> =>
-            options.assets(req, env, await options.app.fetch(req, userEnv, ctx), (page) =>
+          const render = async (req: Request): Promise<Response> => {
+            if (appCall) {
+              options.appCalls?.record(appCall);
+            }
+            return options.assets(req, env, await options.app.fetch(req, userEnv, ctx), (page) =>
               options.app.fetch(page, userEnv, ctx),
             );
+          };
           // An app call reaches only the routed app, whose route gate decides (record 0105).
           if (appCall?.incoming) {
             return render(request);

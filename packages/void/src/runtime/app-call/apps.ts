@@ -16,9 +16,9 @@ export type { AppCallErrorCode, AppName };
 /**
  * Calls `input` (a path such as `/api/notifications`, or a `Request`) on the app this app's config
  * names `name` in `apps`, and returns the callee's response, whatever its status. The call carries
- * the person on the current request when Void verified one, and otherwise goes as this app alone,
- * as from crons, queues and Durable Objects. Throws `AppCallError` when the call was refused or
- * couldn't be delivered.
+ * the person on the current request when Void verified one, for the first 60 seconds of that
+ * request. Otherwise it goes as this app alone, as from crons, queues and Durable Objects. Throws
+ * `AppCallError` when the call was refused or couldn't be delivered.
  *
  * A redirect comes back as the response too, whatever `redirect` says, so the call never says who
  * it is for to another site.

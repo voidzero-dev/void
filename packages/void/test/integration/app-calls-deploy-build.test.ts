@@ -90,7 +90,7 @@ describe('a native Cloudflare deploy build', () => {
     const { code } = await plain();
     // runtime/app-call/entry.ts and state.ts, by the keys they register.
     expect(code).not.toContain('void.inProcessAppCalls.v1');
-    expect(code).not.toContain('void.appCallScope.v1');
+    expect(code).not.toContain('void.appCallScope.');
     expect(code).not.toMatch(/\bappCallRouteGate\b/);
   }, 120_000);
 

@@ -32,6 +32,7 @@ account shown by `void cloudflare status`, or set `CLOUDFLARE_API_TOKEN`.
 For a team platform, use `void connect <platform-url>` and link your project.
 Development requests use that platform's account and usage limits.
 If the platform reports that AI is disabled, ask your administrator to enable it.
+[`void platform status`](/reference/cli/platform#platform-features) shows whether it is on.
 This also applies to model listing, Markdown conversion, and provider-native requests.
 
 ## Basic Usage
@@ -192,7 +193,7 @@ export const GET = defineHandler(async (c) => {
 
 Each result in `items` has a `url`, `title` and `description`. A search returns at most 10. It's paid from your [AI Gateway credits](https://developers.cloudflare.com/ai-gateway/features/unified-billing/) or with your own key for the [provider](https://developers.cloudflare.com/web-search/providers/). Results are text from other sites, so don't let a model treat them as instructions.
 
-A Void platform supports it once its administrator [turns Web Search on](/reference/cli/platform-installation#lifecycle-commands). Until then, `websearch()` throws. The platform uses its own gateway and pays for the searches, so it ignores `gatewayId` and `byokAlias`. Cloudflare logs the text of each search, so it also throws if an administrator has set the project's [AI logging](./platform/administration/projects.md#ai-logging) to `off` or `metadata`.
+A Void platform supports it once its administrator [turns Web Search on](/reference/cli/platform-installation#lifecycle-commands). Until then, `websearch()` throws. [`void platform status`](/reference/cli/platform#platform-features) shows whether yours has it. The platform uses its own gateway and pays for the searches, so it ignores `gatewayId` and `byokAlias`. Cloudflare logs the text of each search, so it also throws if an administrator has set the project's [AI logging](./platform/administration/projects.md#ai-logging) to `off` or `metadata`.
 
 ## Provider-Native Requests
 
