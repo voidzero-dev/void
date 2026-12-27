@@ -201,6 +201,20 @@ describe('configRestartPlugin', () => {
     expect(dev.restart).toHaveBeenCalledTimes(2);
   });
 
+  it('retries a missing import when it is created, ignoring unrelated files', async () => {
+    const dev = await startDev({ 'void.config.ts': 'export default {};' });
+    dev.started();
+    await dev.write('void.config.ts', CONFIG);
+    await dev.emit('change', 'void.config.ts');
+    await dev.write('other.ts', '');
+    await dev.emit('add', 'other.ts');
+    expect(dev.restart).toHaveBeenCalledTimes(1);
+
+    await dev.write('shared.ts', "export const dir = 'app';");
+    await dev.emit('add', 'shared.ts');
+    expect(dev.restart).toHaveBeenCalledTimes(2);
+  });
+
   it('restarts when env.ts is created or deleted, once a new one has a schema', async () => {
     const dev = await startDev({ 'void.json': '{}' });
     dev.started();

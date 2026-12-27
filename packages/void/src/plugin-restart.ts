@@ -15,6 +15,7 @@ import {
   loadVoidConfig,
   readInput,
   readVoidConfigFiles,
+  readVoidConfigInputs,
 } from './config-loader.ts';
 import { PAGE_FALLBACK_ATTRIBUTE } from './pages/page-fallback/index.ts';
 import { safeJsonStringify } from './pages/protocol.ts';
@@ -205,21 +206,26 @@ export function configRestartPlugin(root: string): Plugin {
       const startedEnvFile = findEnvFileForPaths(root, paths);
       let started: Map<string, string | undefined> | undefined;
       let restartFailed = false;
+      const { watcher } = server;
+      // Adding files under the Vite root can stop Vite from seeing new files next to them.
+      const watchExternal = (files: Map<string, string | undefined>) => {
+        watcher.add([...files.keys()].filter((file) => !isPathInside(server.config.root, file)));
+      };
+      watchExternal(loaded);
       const restart = async (path: string) => {
         server.config.logger.info(`${relative(root, path)} changed, restarting server...`, {
           clear: true,
           timestamp: true,
         });
         await server.restart();
-        // A successful restart closes this server. After a failed one, every save tries again.
-        restartFailed = true;
+        // A failed restart leaves this watcher alive. The broken config may import new files.
+        if (watcher.listenerCount('unlink') > 0) {
+          restartFailed = true;
+          started = readVoidConfigInputs(root).files;
+          watchExternal(started);
+        }
       };
-      // Vite watches its own root. Adding a file from it can stop Vite from seeing new files next
-      // to that file.
-      const viteRoot = server.config.root;
-      const { watcher } = server;
-      watcher.add([...loaded.keys()].filter((file) => !isPathInside(viteRoot, file)));
-      onProjectChange(server, async ({ path }) => {
+      onProjectChange(server, async ({ path, event }) => {
         if (envFiles.has(path)) {
           const envFile = findEnvFileForPaths(root, paths);
           // An editor can create the file empty.
@@ -234,6 +240,10 @@ export function configRestartPlugin(root: string): Plugin {
         // Vite restarts itself for a file that vite.config.ts imports too, unless HMR is off.
         const watchedByVite =
           server.config.server.hmr !== false && server.config.configFileDependencies.includes(path);
+        // A missing import can only resolve once the file appears.
+        if (restartFailed && event === 'add') {
+          started = readVoidConfigInputs(root).files;
+        }
         if (!started?.has(path) || watchedByVite) {
           return;
         }

@@ -99,3 +99,17 @@ it('restarts the dev server when void.config.ts changes', async () => {
   );
   expect(await helloAfterRestart('Hello from three/'), output()).toContain('Hello from three/');
 }, 60_000);
+
+it('recovers when only a newly imported config dependency is fixed', async () => {
+  const settings = join(fixture.root, 'settings.ts');
+  await writeFile(settings, "throw new Error('Invalid settings');\n");
+  await writeFile(
+    join(fixture.root, 'void.config.ts'),
+    "import { sourceDir } from './settings.ts';\nexport default { target: 'node', sourceDir };\n",
+  );
+  await expect.poll(output, { timeout: 15_000 }).toContain('server restart failed');
+  expect(await hello()).not.toContain('Hello from two/');
+
+  await writeFile(settings, "export const sourceDir = 'two';\n");
+  expect(await helloAfterRestart('Hello from two/'), output()).toContain('Hello from two/');
+}, 60_000);

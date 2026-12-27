@@ -160,6 +160,17 @@ function addImportedModules(file: string, source: string, inputs: ConfigInputs):
   }
 }
 
+/** Discover local imports even if evaluating the config would throw. */
+export function readVoidConfigInputs(root: string): ConfigInputs {
+  const inputs: ConfigInputs = { files: readVoidConfigFiles(root), imports: [] };
+  const typedPath = join(toSlash(resolve(root)), TYPED_CONFIG_FILE);
+  const source = inputs.files.get(typedPath);
+  if (source !== undefined) {
+    addImportedModules(typedPath, source, inputs);
+  }
+  return inputs;
+}
+
 function inputsUnchanged(inputs: ConfigInputs): boolean {
   for (const [path, content] of inputs.files) {
     if (readInput(path) !== content) {
@@ -192,18 +203,7 @@ export function loadVoidConfig(
     return cached.loaded;
   }
   // Read before evaluating: a file written meanwhile then reads as changed on the next load.
-  const typedPath = join(key, TYPED_CONFIG_FILE);
-  const typedSource = readInput(typedPath);
-  const inputs: ConfigInputs = {
-    files: new Map([
-      [typedPath, typedSource],
-      [join(key, LEGACY_CONFIG_FILE), readInput(join(key, LEGACY_CONFIG_FILE))],
-    ]),
-    imports: [],
-  };
-  if (typedSource !== undefined) {
-    addImportedModules(typedPath, typedSource, inputs);
-  }
+  const inputs = readVoidConfigInputs(key);
   const loaded = evaluateVoidConfig(root, options);
   loadedConfigs.set(key, { inputs, loaded });
   return loaded;
