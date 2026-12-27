@@ -112,7 +112,7 @@ Void adds one Workers route to your zone for each active domain, such as `shop.e
 - **A zone holds 1,000 routes**, so about 990 domains. After that, new domains wait and `void domain status` says why.
 - **A platform installed with `--dedicated-zone`** gets no routes, because its `*/*` route already covers every domain.
 
-Upgrades leave the routes in place. If you roll back to a version from before them, active domains keep answering. A domain added there may only answer with a proxied record, and the platform adds the route within an hour of the next upgrade. A domain removed there leaves its route, which then answers 404 and which you can delete in Cloudflare.
+Upgrades leave the routes in place. If you roll back to a version from before them, active domains keep answering. A domain added there may only answer with a proxied record, and after the next upgrade the platform adds the missing routes, up to 20 an hour. A domain removed there leaves its route, which then answers 404 and which you can delete in Cloudflare.
 
 ### Require a TXT Record in Company Zones {#verified-zones}
 
