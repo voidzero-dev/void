@@ -208,7 +208,7 @@ function closeIdleConnections(pool, idleTimeout) {
   return pool;
 }
 
-function createPools() {
+function createPools(idleTimeout = 1000) {
   const pool = closeIdleConnections(
     drizzle({
       connection: {
@@ -218,7 +218,7 @@ function createPools() {
         disableEval: true,
       },
     }).$client,
-    1000,
+    idleTimeout,
   );
   return { pool, promisePool: pool.promise() };
 }
@@ -226,7 +226,8 @@ function createPools() {
 function getPools() {
   // Framework entries that Void does not own run outside its request scope:
   // they get a client for each use, never one shared across requests.
-  return getRuntimeRequestResource(_requestResourceKey, createPools, createPools);
+  // Nothing uses that client again, so its connection doesn't wait for another query.
+  return getRuntimeRequestResource(_requestResourceKey, createPools, () => createPools(0));
 }
 ${REQUEST_POOL_PROXY}
 const promiseClient = requestPool(() => getPools().promisePool);
@@ -274,12 +275,13 @@ function getConnectionString() {
   throw new Error("db: PostgreSQL is not configured. Add DATABASE_URL to .env for local dev, or configure Hyperdrive for production.");
 }
 
-function createPool() {
+function createPool(options) {
   return drizzle({
     connection: {
       connectionString: getConnectionString(),
       max: 1,
       idleTimeoutMillis: 1000,
+      ...options,
     },
   }).$client;
 }
@@ -287,7 +289,8 @@ function createPool() {
 function getPool() {
   // Framework entries that Void does not own run outside its request scope:
   // they get a client for each use, never one shared across requests.
-  return getRuntimeRequestResource(_requestResourceKey, createPool, createPool);
+  // Nothing uses that client again, so its connection doesn't wait for another query.
+  return getRuntimeRequestResource(_requestResourceKey, createPool, () => createPool({ maxUses: 1 }));
 }
 ${REQUEST_POOL_PROXY}
 let instance;
