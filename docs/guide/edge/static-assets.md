@@ -19,7 +19,7 @@ So `public/docs/logo.png` is served beside `pages/docs/[...slug].tsx`, and the p
 
 - An HTML file answers without its extension. `/about.html` redirects to `/about`, and `/docs/index.html` to `/docs/`.
 - Names have to match exactly, including capitals.
-- Files answer `GET` and `HEAD`. Other methods get `405`.
+- Files answer `GET` and `HEAD`. Other methods get `405`, also `OPTIONS`. See [Files for another origin](#files-for-another-origin).
 - Anything missing in the build's own folder is a `404` that browsers don't keep. A page or route answers there only if it is in that folder, such as `pages/assets/[id].tsx`. One that matches every path, such as `pages/[...slug].tsx`, doesn't.
 
 A page or route with a parameter can match a file's URL and have middleware of its own, as an argument of `defineHandler()` or in a `_middleware` file. That middleware runs first, and the file is sent when it lets the request through. So `pages/private/[name].server.ts` with `defineHandler(auth, loader)` also protects `public/private/report.pdf`.
@@ -44,7 +44,7 @@ For example, Vite might write `assets/app-Ab3xK9.js`. The hash in the filename i
 Cache-Control: public, max-age=31536000, immutable
 ```
 
-A URL without the hash that a [rewrite or fallback](./rewrites.md) leads to such a file, such as `/latest.js`, isn't kept. Browsers ask for it again on every visit, so they get the file of your next deploy. A `Cache-Control` rule in [`routing.headers`](./headers.md) for the file takes precedence.
+If a [rewrite or fallback](./rewrites.md) sends such a file at a URL without the hash, such as `/latest.js`, browsers check it on every visit. They then get the new file after your next deploy. A URL that ends with the file's whole path, such as `/app/assets/app-Ab3xK9.js`, is still kept for a year. To choose another policy, add a `Cache-Control` rule for the file in [`routing.headers`](./headers.md).
 
 To change the directory for hashed assets, set `build.assetsDir`:
 
@@ -73,11 +73,11 @@ This needs a build by Void, which records the files that have a hash. For anothe
 
 A file of an earlier version keeps the headers it was deployed with. A header rule that you add in a later version doesn't change them, and doesn't stop the file from being found.
 
-When `middleware/` covers the path, your app answers first and can refuse the file. The platform then only finds the file if `void deploy` built both the current version and the earlier one. If you built either with `vp build` and deployed it with `--skip-build`, an open tab gets a `404` for a script that the current version doesn't have.
+If `middleware/` covers the build's folder, let `void deploy` build every version. Don't run `vp build` yourself and deploy with `--skip-build`. Your app then answers first, and only a build by `void deploy` tells the platform which files are missing. Without it, an open tab gets a `404` for a script of an earlier version.
 
 ### Native Cloudflare deployments
 
-For apps that use Void routing, `void deploy --platform cloudflare` keeps every fingerprinted file for a year. Files copied from `public/`, files with stable filenames, and rewritten URLs keep normal revalidation, and explicit `Cache-Control` rules take precedence. Framework integrations use their own asset configuration and `_headers` file.
+For apps that use Void routing, `void deploy --platform cloudflare` keeps every fingerprinted file for a year. Files copied from `public/`, files with stable filenames, and rewritten URLs without the fingerprint keep normal revalidation, and explicit `Cache-Control` rules take precedence. Framework integrations use their own asset configuration and `_headers` file.
 
 Use [Custom Headers](./headers) to choose a cache policy for other files. Apply immutable caching only to URLs that change whenever their content changes.
 
@@ -104,6 +104,23 @@ On Cloudflare and Void platforms, Void adds `charset=utf-8` to `text/*` types by
 Void doesn't add a charset to JSON, source maps, web manifests, XML, or SVG. This lets XML and SVG files declare their own encoding. A Void platform keeps explicit content types stored with existing assets, including any charset.
 
 You can override caching headers or add your own for any static asset path using [Custom Headers](./headers).
+
+## Files for another origin
+
+To let another site read a file, add `Access-Control-Allow-Origin` in [`routing.headers`](./headers.md). That is enough for a simple request, such as `fetch(url)`.
+
+With a header such as `Authorization`, the browser first sends an `OPTIONS` request, which a file refuses. Answer it with Hono's `cors()` in `middleware/`:
+
+```ts
+// middleware/01.cors.ts
+import { cors } from 'hono/cors';
+
+export const paths = ['/data/**'];
+
+export default cors({ origin: 'https://app.example.com' });
+```
+
+Your app then starts for each request below `/data/`.
 
 ## Navigation and middleware
 

@@ -3,6 +3,7 @@ import {
   decodeFilePath,
   findDeployFile,
   FINGERPRINTED_CACHE_CONTROL,
+  hasFilePath,
   isInFolder,
   matchLiteralPattern,
   matchPattern,
@@ -57,7 +58,7 @@ export type AppFileList = DeployFileList &
   }>;
 
 const FINGERPRINTED_POLICY: FilePolicy = [['cache-control', FINGERPRINTED_CACHE_CONTROL]];
-const REWRITTEN_POLICY: FilePolicy = [['cache-control', PUBLIC_FILE_CACHE_CONTROL]];
+const STABLE_URL_POLICY: FilePolicy = [['cache-control', PUBLIC_FILE_CACHE_CONTROL]];
 
 /** Whether an answer is a file, and not a redirect to its own spelling or a failed range. */
 const sendsFile = ({ status }: Response): boolean => [200, 206, 304].includes(status);
@@ -210,10 +211,11 @@ export function createAppFiles(
       if (!sendsFile(response)) {
         return answer;
       }
-      const original = (c as RoutingContext).originalUrl?.()?.pathname;
-      const rewritten = original !== undefined && original !== pathname;
-      // Only the file's own name has the fingerprint, not the URL it was rewritten from.
-      const own = rewritten ? REWRITTEN_POLICY : (policy(pathname) ?? FINGERPRINTED_POLICY);
+      const asked = (c as RoutingContext).originalUrl?.()?.pathname ?? pathname;
+      // The next deploy can have another file at a URL without the fingerprint.
+      const own = hasFilePath(asked, decodeFilePath(pathname))
+        ? (policy(pathname) ?? FINGERPRINTED_POLICY)
+        : STABLE_URL_POLICY;
       const file = withFilePolicy(
         answer,
         options.dev ? [] : own.filter(([header]) => header !== 'set-cookie'),

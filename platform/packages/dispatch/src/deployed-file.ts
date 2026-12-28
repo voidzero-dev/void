@@ -10,6 +10,7 @@ import {
   decodeFilePath,
   encodeFilePath,
   FINGERPRINTED_CACHE_CONTROL,
+  hasFilePath,
   isClientManifest,
   isInFolder,
   PUBLIC_FILE_CACHE_CONTROL,
@@ -86,7 +87,6 @@ export type DeployedFileRequest = Readonly<{
   routing: RoutingEntry;
   /** After redirects and rewrites. */
   pathname: string;
-  isRewritten: boolean;
   /** Whether a rule sends the HTML file at this path under its own name. */
   isNamedFile: boolean;
   /** Not on a name below the project's own, which anyone can make up. */
@@ -161,10 +161,13 @@ export async function answerWithFile(options: DeployedFileRequest): Promise<Depl
     return {};
   }
   const { index, match } = found;
+  if (match && !readsFile(request)) {
+    const refusal = new Response(null, { status: 405 });
+    const path = 'asset' in match ? match.url : options.pathname;
+    return { isFile: true, response: applyDeploymentHeaders(refusal, path, routing) };
+  }
   if (match) {
-    return readsFile(request)
-      ? { isFile: true, ...(await sendMatch(options, match, deploymentId)) }
-      : { isFile: true, response: new Response(null, { status: 405 }) };
+    return { isFile: true, ...(await sendMatch(options, match, deploymentId)) };
   }
   return { isFile: false, ...(await answerMissing(options, index, deploymentId)) };
 }
@@ -477,20 +480,19 @@ async function findFingerprintedFile(
 /** What a file is sent with. */
 function fileHeaders(options: DeployedFileRequest, file: DeployedFile): Headers {
   const { policy } = file.asset;
+  const url = file.url ?? encodeFilePath(file.path);
   const headers = policy
     ? new Headers(policy.headers.map(([name, value]) => [name, value]))
     : headersFromRules(options, file);
   if (file.from === 'pending') {
     replaceCachePolicy(headers, PENDING_CACHE_CONTROL);
   } else if (
-    options.isRewritten &&
     headers.get('Cache-Control') === FINGERPRINTED_CACHE_CONTROL &&
-    !resolveHeaderRules(options.routing.headerRules ?? [], encodeFilePath(file.path)).has(
-      'cache-control',
-    )
+    !hasFilePath(new URL(options.request.url).pathname, decodeFilePath(url))
   ) {
-    // Only the file's own name has the fingerprint, not the URL it was rewritten from.
-    headers.set('Cache-Control', PUBLIC_FILE_CACHE_CONTROL);
+    // The next deploy can have another file at this URL, so only a rule of this one makes it last.
+    const rules = resolveHeaderRules(options.routing.headerRules ?? [], url);
+    headers.set('Cache-Control', rules.get('cache-control')?.[1] ?? PUBLIC_FILE_CACHE_CONTROL);
   }
   return headers;
 }

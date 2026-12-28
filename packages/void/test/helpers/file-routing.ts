@@ -77,6 +77,8 @@ export type FileRoutingCase = {
   /** Only in a build. In dev the browser always asks again. */
   cache?: string | null;
   rule?: string | null;
+  /** The other origin that may read it. */
+  sharedWith?: string;
   /** Whether the answer names its version. */
   tag?: boolean;
   /** Not in dev, where Vite answers for `index.html` and ignores `If-Range`. */
@@ -159,6 +161,8 @@ const cases: Array<FileRoutingCase> = [
   { path: '/robots.txt', init: { method: 'HEAD' }, status: 200, type: 'text/plain; charset=utf-8' },
   { path: '/robots.txt', init: { method: 'POST' }, status: 405 },
   { path: '/files/a.txt', init: { method: 'DELETE' }, status: 405 },
+  { path: '/ruled.txt', init: { method: 'POST' }, status: 405, rule: 'named' },
+  { path: '/ruled.txt', init: { method: 'OPTIONS' }, status: 405, rule: 'named' },
   // Middleware comes first, however the path is spelled.
   { path: '/account/welcome.txt', status: 401, body: 'sign in' },
   { path: '/account/welcome.txt', init: { method: 'POST' }, status: 401 },
@@ -499,6 +503,7 @@ export default { plugins: [voidPlugin()] };
 };
 
 /** Who gets the page of a path that nothing answers. No cache keeps it, whatever a rule says. */
+const otherOrigin = 'https://other.test';
 const missing = (body: string, status: number): Array<FileRoutingCase> => [
   { path: '/settings', init: asked('document'), status, body, cache: 'no-store' },
   // Link previews and curl don't say what they need.
@@ -819,7 +824,9 @@ const withFallbacks = (
       {
         path: '/shop/none',
         init: { method: 'POST' },
-        status: kind.files['pages/index.tsx'] ? 404 : 405,
+        ...(kind.files['pages/index.tsx']
+          ? { status: 404 }
+          : { status: 405, rule: kind.output === undefined ? 'shop' : undefined }),
       },
       // Another file, and the URL of an HTML file.
       { path: '/latest.js', status: 200, body: 'file demo', cache: REVALIDATE },
@@ -904,8 +911,12 @@ export default defineMiddleware(async (c, next) => {
   await next();
 });
 `,
+        'middleware/02.cors.ts': `import { cors } from 'hono/cors';
+export const paths = ['/shared/**'];
+export default cors({ origin: '${otherOrigin}' });
+`,
       },
-      client: { ...shellClient, 'plans.html': 'file plans' },
+      client: { ...shellClient, 'plans.html': 'file plans', 'shared/data.json': '"file shared"' },
       fallbacks: {
         '/team/*': '/members/list.txt',
         '/prices/*': '/plans',
@@ -915,6 +926,27 @@ export default defineMiddleware(async (c, next) => {
       cases: [
         shellHome,
         ...returnedNotFound,
+        // Another site reads a file with a header that the browser asks about first.
+        {
+          path: '/shared/data.json',
+          init: {
+            method: 'OPTIONS',
+            headers: {
+              Origin: otherOrigin,
+              'Access-Control-Request-Method': 'GET',
+              'Access-Control-Request-Headers': 'authorization',
+            },
+          },
+          status: 204,
+          sharedWith: otherOrigin,
+        },
+        {
+          path: '/shared/data.json',
+          init: { headers: { Origin: otherOrigin, Authorization: 'Bearer 1' } },
+          status: 200,
+          body: 'file shared',
+          sharedWith: otherOrigin,
+        },
         // Middleware at the asked path and at the destination decides.
         ...['/team/a', '/prices/a', '/members/old/a'].map((path) => ({ path, ...signIn })),
         { path: '/team/a', init: signedIn, status: 200, body: 'file members' },
@@ -997,11 +1029,12 @@ const stableRouting = {
     // For caches between the app and its visitors, beside the policy that Void picks.
     '/assets/shared-*': ['CDN-Cache-Control: public, max-age=60'],
     '/latest/*': ['X-Rule: request'],
+    '/shop': ['Cache-Control: public, max-age=31536000, immutable'],
   },
-  rewrites: { '/latest/*': '/assets/:splat', '/newest': '/shop.html' },
-  fallbacks: { '/current/*': '/assets/:splat', '/old-shop': '/shop.html' },
+  rewrites: { '/latest/*': '/assets/:splat', '/newest': '/shop.html', '/app/*': '/:splat' },
+  fallbacks: { '/current/*': '/assets/:splat', '/old-shop': '/shop.html', '/old-app/*': '/:splat' },
 };
-/** Rules from URLs that stay the same to files whose names change, in each kind of app. */
+/** Rules that lead to files whose names change, in each kind of app. */
 export const stableNames: ReadonlyArray<readonly [string, FileRoutingApp]> = [
   [
     'a single-page app without routes',
@@ -1054,7 +1087,7 @@ export const stableNames: ReadonlyArray<readonly [string, FileRoutingApp]> = [
   ],
 ];
 
-/** Only a file's own name has the fingerprint, so a rule's URL keeps it only if a header rule says so. */
+/** A URL is kept for a year if it has the file's whole path, and so the fingerprint, or if a header rule says so. */
 export async function checkStableNames(
   scripts: ReadonlyArray<string>,
   { ask, origin }: FileRoutingServer,
@@ -1070,6 +1103,9 @@ export async function checkStableNames(
       ['assets', cache ?? year],
       ['latest', cache ?? REVALIDATE],
       ['current', cache ?? REVALIDATE],
+      // As with `base: '/app/'`.
+      ['app/assets', cache ?? year],
+      ['old-app/assets', cache ?? year],
     ]) {
       const path = `/${folder}/${script}`;
       const send = async (method: string, headers: Record<string, string>) => {
@@ -1099,10 +1135,11 @@ export async function checkStableNames(
       }
     }
   }
-  for (const path of ['/newest', '/old-shop']) {
+  // An HTML file has no fingerprint, so only a rule for it can say this.
+  for (const path of ['/shop', '/newest', '/old-shop']) {
     const response = await ask(path, { headers: {}, redirect: 'manual' });
     answers[path] = [await response.text(), response.headers.get('Cache-Control')];
-    wanted[path] = ['file shop', REVALIDATE];
+    wanted[path] = ['file shop', year];
   }
   expect(answers).toEqual(wanted);
 }
@@ -1303,6 +1340,9 @@ export default defineMiddleware(async (c, next) => {
       { path, init: signedIn, status: 200, body: `file guard/${name}` },
     ]),
     { path: '/guard-fresh', init: signedIn, status: 200, cache: 'no-store' },
+    // A refusal has them too.
+    { path: '/guard-html', ...signIn, rule: 'page' },
+    { path: '/guard-folder', ...signIn, rule: 'folder' },
     // A visitor who picks the name.
     { path: '/to/a%20b.txt', status: 200, body: 'file a b.txt' },
     { path: '/to/%C3%BC.txt', status: 200, body: 'file ü.txt' },
@@ -1447,6 +1487,9 @@ export function checkFileRouting(
       }
       if (expected.rule !== undefined) {
         expect(response.headers.get('X-Rule')).toBe(expected.rule);
+      }
+      if (expected.sharedWith !== undefined) {
+        expect(response.headers.get('Access-Control-Allow-Origin')).toBe(expected.sharedWith);
       }
       if (expected.cache !== undefined && mode === 'production') {
         expect(response.headers.get('Cache-Control')).toBe(expected.cache);

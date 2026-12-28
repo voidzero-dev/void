@@ -29,7 +29,15 @@ export default defineConfig({
 - All matching rules are merged. When multiple rules set the same header name, the **last match wins**.
 - User-defined `Cache-Control` overrides the built-in default, also for the hashed files of your build. The default still applies when no rule matches. Avoid a `Cache-Control` rule for `/*`: browsers would then ask for each script again on every visit.
 - With [authentication](../auth.md), responses to requests with cookies or credentials stay private, and auth endpoints stay uncached, in development, on direct Cloudflare deployments, and on [other runtimes](../deployment.md#other-runtimes). On a [Void platform](../deployment.md#deploy-to-a-team-platform), header rules can replace those cache settings. Keep public cache rules away from signed-in pages and `/api/auth/*`.
-- Rules also apply to errors, including 404s. When nothing answers a URL, the answer has `no-store`, whatever a rule says about caching. A `404` from a route of your own keeps its policy. In a framework app, a Void platform can't tell the two apart, so any `404` keeps the cache policy that the app or its middleware sets. The headers that count as a policy are `Cache-Control`, `CDN-Cache-Control`, `Cloudflare-CDN-Cache-Control`, `Surrogate-Control` and `Expires`.
+- Rules also apply to errors, such as a `401` from middleware or a `404`.
+
+### Caching of a missing URL
+
+- When nothing answers a URL, the answer gets `Cache-Control: no-store`, even if a rule sets another policy. Your next deploy can add what is missing.
+- When a route of yours returns a `404`, it keeps the policy that the route or a rule sets.
+- In a framework app, a Void platform can't tell these two apart. Any `404` keeps the policy that the app or its middleware sets.
+
+This is about `Cache-Control`, `CDN-Cache-Control`, `Cloudflare-CDN-Cache-Control`, `Surrogate-Control` and `Expires`.
 
 ## Scope
 

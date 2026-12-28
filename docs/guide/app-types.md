@@ -82,6 +82,29 @@ export default defineConfig({
 
 Add `voidPlugin()` only to the root `vite.config.ts`.
 
+If your VitePress source directory is the project root (the default when you run `vitepress build` without setting `srcDir`), VitePress also loads the root `vite.config.ts`. Tell VitePress to skip this file so that only the Void build uses it:
+
+```ts
+// .vitepress/config.ts
+import { defineConfig } from 'vitepress';
+
+export default defineConfig({
+  vite: { configFile: false },
+});
+```
+
+If your site already uses options from the root `vite.config.ts`, such as `plugins` or `resolve.alias`, move them into this `vite` object. Options that your API routes also need belong in both files.
+
+`vitepress dev` serves the pages without your API. To try both together, build them and start a preview:
+
+```sh
+npx vitepress build
+npx vite build
+npx vite preview
+```
+
+If `.vitepress/` is in a subfolder such as `docs/`, you don't need `configFile: false`, because VitePress looks for a Vite config in that folder. Use `vitepress build docs` in `void.config.ts` and the commands above, and set `publicDir` to `docs/.vitepress/dist`.
+
 The Worker handles unmatched requests. Set [`routing.notFound`](../reference/config.md#routing-notfound) to serve the generator's `404.html` for those requests:
 
 ```ts
