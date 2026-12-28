@@ -4678,7 +4678,7 @@ https://void.cloud
 │  --name <label>                     Token label                              │
 │  --secrets                          The token can only set secrets, not      │
 │  deploy                                                                      │
-│  --expires-in <days>                Expiry from 1 to 90 days                 │
+│  --expires-in <days>                Expiry from 1 to 90 days (default: 30)   │
 │  --json                             Print machine-readable output            │
 │                                                                              │
 ╰──────────────────────────────────────────────────────────────────────────────╯
@@ -4710,7 +4710,7 @@ https://void.cloud
 │                                                                              │
 │  Options                                                                     │
 │  --project <name>                   Project name override                    │
-│  --expires-in <days>                Expiry from 1 to 90 days                 │
+│  --expires-in <days>                Expiry from 1 to 90 days (default: 30)   │
 │  --json                             Print machine-readable output            │
 │                                                                              │
 ╰──────────────────────────────────────────────────────────────────────────────╯

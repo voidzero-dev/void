@@ -1649,7 +1649,7 @@ export class PlatformClient {
     { projectId, slug }: Readonly<{ projectId: string; slug: string }>,
     input: { name?: string; expiresInDays?: number },
   ): Promise<IssuedProjectDeployCredentialResponse> {
-    let issued: IssuedProjectDeployCredentialResponse;
+    let issued: IssuedProjectDeployCredentialResponse | null;
     try {
       issued = await this.json(
         `${this.baseUrl}/projects/${projectId}/tokens/secrets`,
@@ -1671,6 +1671,11 @@ export class PlatformClient {
         );
       }
       throw error;
+    }
+    if (!issued?.id) {
+      throw new Error(
+        `project: The platform gave an unexpected answer, so no token is shown. If \`void project token list --project ${slug}\` shows a new one, revoke it.`,
+      );
     }
     if (issued.scopes?.length === 1 && issued.scopes[0] === 'secrets') {
       return issued;

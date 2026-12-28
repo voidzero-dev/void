@@ -15,7 +15,11 @@ const jsonOption = {
 const projectJsonOptions = { ...projectOption, ...jsonOption } as const;
 
 const expiresInOption = {
-  'expires-in': { type: 'string', value: '<days>', description: 'Expiry from 1 to 90 days' },
+  'expires-in': {
+    type: 'string',
+    value: '<days>',
+    description: 'Expiry from 1 to 90 days (default: 30)',
+  },
 } as const satisfies Record<string, CliOption>;
 
 const commentOption = {

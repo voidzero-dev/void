@@ -2751,7 +2751,7 @@ void project token create [options]
 | `--project <name>`    | Project name override                      |
 | `--name <label>`      | Token label                                |
 | `--secrets`           | The token can only set secrets, not deploy |
-| `--expires-in <days>` | Expiry from 1 to 90 days                   |
+| `--expires-in <days>` | Expiry from 1 to 90 days (default: 30)     |
 | `--json`              | Print machine-readable output              |
 
 #### `void project token list` {#void-project-token-list}
@@ -2775,11 +2775,11 @@ Replace a token with a new one; the old one stops working.
 void project token renew <credential-id> [--project <name>] [--expires-in <days>] [--json]
 ```
 
-| Option                | Description                   |
-| --------------------- | ----------------------------- |
-| `--project <name>`    | Project name override         |
-| `--expires-in <days>` | Expiry from 1 to 90 days      |
-| `--json`              | Print machine-readable output |
+| Option                | Description                            |
+| --------------------- | -------------------------------------- |
+| `--project <name>`    | Project name override                  |
+| `--expires-in <days>` | Expiry from 1 to 90 days (default: 30) |
+| `--json`              | Print machine-readable output          |
 
 #### `void project token revoke` {#void-project-token-revoke}
 

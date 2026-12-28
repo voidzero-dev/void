@@ -42,7 +42,7 @@ const ENDED =
 const DEPLOY_ONLY =
   'This project token can only deploy. To set secrets, ask the project owner to create a token with `void project token create --secrets`.';
 const secretsOnly = (slug: string) =>
-  `This project token can only set the secrets of ${slug}. To deploy, create a token with \`void project token create\`. For anything else, sign in with your account.`;
+  `This project token can only set the secrets of ${slug}, with \`void secret put\` or \`void secret sync\` from a version of Void that supports it. To deploy, create a token with \`void project token create\`. For anything else, sign in with your account.`;
 
 let env: TestEnv;
 let owner: Awaited<ReturnType<typeof createTestUser>>;
@@ -390,6 +390,28 @@ describe('a project token that deploys', () => {
   });
 });
 
+describe('a signed-in owner whose project gets another owner while a request waits', () => {
+  it.each([
+    ['PUT', 'secrets/STRIPE_KEY', 'secret_set'],
+    ['POST', 'database', 'database_url_set'],
+    ['PUT', 'database-url', 'database_url_set'],
+  ])('%s /%s is recorded with the role they have now', async (method, route, action) => {
+    mockCfApi();
+    const paused = pausedCall(method, `/projects/${project.id}/${route}`, owner.jwt);
+    await paused.admitted;
+    await transferProject();
+    const connectionString = 'postgres://user:password@db.example.com/app';
+    const response = await paused.finish({ value: 'new-value', connectionString });
+    expect(response.status, await response.clone().text()).toBe(200);
+    const page = { page: 1, limit: 10, offset: 0 };
+    const { entries } = await readProjectAuditLog(env.db, project.id, page);
+    expect(entries.find((entry) => entry.action === action)).toMatchObject({
+      actor_user_id: owner.id,
+      actor_role: 'admin',
+    });
+  });
+});
+
 /** The built CLI against the API, as a CI job runs it. */
 // Each test starts the CLI several times.
 describe('the CLI', { timeout: 60_000 }, () => {
@@ -565,9 +587,7 @@ globalThis.fetch = async (url, init) => {
     ]) {
       const refused = await run([...args, ...target], token);
       expect(refused.code).toBe(1);
-      expect(refused.output.replaceAll(/\s+/g, ' ')).toContain(
-        'can only set the secrets of storefront',
-      );
+      expect(refused.output.replaceAll(/\s+/g, ' ')).toContain(secretsOnly('storefront'));
     }
 
     const deploys = await run([...create, '--name', 'ci'], owner.jwt);
@@ -706,6 +726,19 @@ globalThis.fetch = async (url, init) => {
       expect(row.revoked_at !== null).toBe(status === 200);
     },
   );
+
+  it.each([[{}], [[]], [null]])('shows no token when the platform answers %j', async (answer) => {
+    const { run } = await checkout();
+    await run(['connect', origin, '--no-login'], undefined);
+    olderPlatform = (_, method) => (method === 'POST' ? Response.json(answer) : undefined);
+    const { code, output } = await run(
+      ['project', 'token', 'create', '--project', 'storefront', '--secrets'],
+      owner.jwt,
+    );
+    expect(code).toBe(1);
+    expect(output.replaceAll(/\s+/g, ' ')).toContain('The platform gave an unexpected answer');
+    expect(output).not.toMatch(/undefined|null/);
+  });
 
   it('says which command creates a token that sets secrets', async () => {
     const { run } = await checkout();

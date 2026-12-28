@@ -302,11 +302,9 @@ function credentialForbiddenMessage(
 ): string {
   const { method, path } = context.req;
   if (projectSlug !== null) {
-    const message = `This project token can only set the secrets of ${projectSlug}. To deploy, create a token with \`void project token create\`. For anything else, sign in with your account.`;
-    // Older CLIs look up the project's ID before they set a secret.
-    return method === 'GET' && path === '/projects'
-      ? `${message} If you ran \`void secret put\` or \`void secret sync\`, update Void to use this token.`
-      : message;
+    // An older CLI's `secret sync` lists the projects first and ends up here, as does a current
+    // CLI's `secret list`. The request doesn't say which it is, so the text has to fit both.
+    return `This project token can only set the secrets of ${projectSlug}, with \`void secret put\` or \`void secret sync\` from a version of Void that supports it. To deploy, create a token with \`void project token create\`. For anything else, sign in with your account.`;
   }
   if (credential.kind === 'approval') {
     return 'This credential permits only the approved deployment.';
