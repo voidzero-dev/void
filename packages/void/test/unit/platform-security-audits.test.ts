@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { SECURITY_SCANNER_STEP } from '@void/platform';
 import type { PlatformInstallationManifest } from '@void/platform';
 import { describe, expect, it } from 'vite-plus/test';
 import { PlatformCloudflareApiError } from '../../src/cli/platform-cloudflare.ts';
@@ -50,6 +51,39 @@ describe('security scanner uninstall', () => {
   const sandbox = `${ACCOUNT}/workers/scripts/void-security-copy-sandbox-${SUFFIX}`;
   const namespace = `${ACCOUNT}/workers/dispatch/namespaces/void-security-copies-${SUFFIX}`;
   const prefix = `void-sec-copy-${SUFFIX}-`;
+
+  it('still removes the scanner after security audits were turned off', async () => {
+    const controller = `${ACCOUNT}/workers/scripts/${names.worker}`;
+    const off = {
+      ...manifest,
+      deployment: { ...manifest.deployment, capabilities: { securityAudits: false } },
+      steps: [],
+    } as unknown as PlatformInstallationManifest;
+    const reads = {
+      [`${controller}/settings`]: owner(MARKER),
+      ...Object.fromEntries(
+        [
+          names.application,
+          ...Object.values(names.engines).map((engine) => engine.application),
+        ].map((name) => [`${ACCOUNT}/containers/applications?name=${name}`, []]),
+      ),
+      [`${ACCOUNT}/d1/database?name=${encodeURIComponent(prefix)}&per_page=100&page=1`]: [],
+      [`${ACCOUNT}/storage/kv/namespaces?per_page=100&page=1`]: [],
+    };
+    const never = fakeClient(reads);
+    expect((await deletePlatformSecurityScanner(never.client, off)).deleted).toEqual([]);
+
+    const { client, calls } = fakeClient(reads);
+    const turnedOff = {
+      ...off,
+      steps: [
+        { key: SECURITY_SCANNER_STEP, completedAt: '2026-10-05T00:00:00.000Z', resultHash: '1' },
+      ],
+    };
+    const { deleted } = await deletePlatformSecurityScanner(client, turnedOff);
+    expect(deleted).toContain('controller');
+    expect(calls).toContain(`DELETE ${controller}`);
+  });
 
   it('derives the copy names the API creates', () => {
     expect([names.copyNamespace, names.copySandbox, names.copyPrefix]).toEqual([
