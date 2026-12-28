@@ -17,6 +17,7 @@ export default defineConfig({
       'src/prerender-render.ts',
       'src/database-provider.ts',
       'src/edge.ts',
+      'src/oxlint-plugin/index.ts',
       'src/runtime/handler/index.ts',
       'src/runtime/handler/response.ts',
       'src/runtime/app-call/apps.ts',

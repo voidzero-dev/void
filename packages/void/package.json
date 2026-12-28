@@ -148,6 +148,10 @@
       "import": "./dist/nitro.mjs",
       "require": "./dist/nitro.mjs"
     },
+    "./oxlint-plugin": {
+      "types": "./dist/oxlint-plugin/index.d.mts",
+      "import": "./dist/oxlint-plugin/index.mjs"
+    },
     "./sveltekit": {
       "types": "./dist/sveltekit.d.mts",
       "import": "./dist/sveltekit.mjs",

@@ -677,7 +677,7 @@ You can also [add `@cloudflare/workers-types`](#global-cloudflare-types) instead
 In Void 1.21 and earlier, an import from Void made all of Cloudflare's types global. After you upgrade:
 
 1. Run `void prepare` to update the files in `.void/`.
-2. Run your type check. For each `Cannot find name` error about a Cloudflare type, such as `KVNamespace` or `WorkflowInstance`, import the type from `void/cloudflare`.
+2. Run your type check. For each `Cannot find name` error about a Cloudflare type, such as `KVNamespace` or `WorkflowInstance`, import the type from `void/cloudflare`. The [lint rule `void/import-cloudflare-types`](../reference/lint-rules.md#import-cloudflare-types) adds these imports when you run `vp lint --fix`.
 3. If you use `HTMLRewriter`, `WebSocketPair`, or `webSocket`, [add `@cloudflare/workers-types`](#global-cloudflare-types).
 4. If your `lib` doesn't include `DOM`, [add it](#without-the-dom-library).
 

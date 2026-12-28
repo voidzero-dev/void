@@ -76,6 +76,7 @@ const referenceItems: Array<SidebarItem> = [
       { text: 'Deployment Target Features', link: '/reference/deployment-target-features' },
       { text: 'Cloudflare Keys on a Platform', link: '/reference/cloudflare-platform-support' },
       { text: 'HTTP Headers', link: '/reference/headers' },
+      { text: 'Lint Rules', link: '/reference/lint-rules' },
       { text: 'Platform API Errors', link: '/reference/platform-api-errors' },
     ],
   },
