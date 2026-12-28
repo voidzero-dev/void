@@ -60,7 +60,7 @@ The React, Vue, Svelte and Solid plugins use the same folder. A relative `root` 
 - **Astro:** run `astro dev --root apps/storefront`.
 - **Nuxt:** run `nuxt dev apps/storefront`. In `nitro.cloudflare.dev`, set `configPath` to an absolute path, such as `resolve(import.meta.dirname, '.void-wrangler.jsonc')`.
 
-Start a SvelteKit app in its own folder. SvelteKit reads the current folder itself, so its dev server fails in another one.
+Start SvelteKit and Analog apps in their own folder. Their dev servers don't work from another one, even with `root`.
 
 Commands such as `void deploy` and `void db generate` still use the current folder, so run them in the app's folder.
 
