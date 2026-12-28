@@ -64,6 +64,7 @@ export {
   type PlatformCapabilityName,
   type PlatformDeployCapability,
   type PlatformFeatureCommand,
+  type PlatformFeatureGroup,
   type PlatformFeatureWhenOff,
   type PlatformTokenCheck,
 } from './features.ts';

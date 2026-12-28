@@ -90,6 +90,14 @@ describe('what an app is told about a feature that is off', () => {
     expect(platformFeatureOffMessage(name, platform)).toBe(message);
     expect(platformFeatureOffMessage(name, {})).not.toContain('administrator');
   });
+
+  it('links to the Features page of the platform', () => {
+    for (const { vars } of [workerConfigs().api, workerConfigs().proxy]) {
+      expect(platformFeatureOffMessage('vectorize', vars as Record<string, string>)).toContain(
+        'A platform administrator can turn it on: https://api.example.com/admin/features',
+      );
+    }
+  });
 });
 
 describe('platform usage queue bindings', () => {
