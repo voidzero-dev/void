@@ -72,7 +72,13 @@ describe.each([
           return response.headers.get('Content-Security-Policy');
         }),
       );
-      expect(policies[0]).toContain('sandbox');
+      // An app without built files has no folder that the platform answers for: its routes do.
+      if (deployed.sent.manifest.hashedAssetsPrefix) {
+        expect(policies[0]).toContain('sandbox');
+      } else {
+        expect(await readdir(join(fixture.root, 'dist/client/assets')).catch(() => [])).toEqual([]);
+        expect(policies[0]).toBeNull();
+      }
       expect(policies[1] ?? null).toBeNull();
     });
   });
