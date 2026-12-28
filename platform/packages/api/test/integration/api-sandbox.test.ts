@@ -2149,6 +2149,15 @@ describe('project Sandbox controller', () => {
     expect(row.active_deployment_id).toBe(active);
   }, 30_000);
 
+  it('keeps the single-image admission protocol for an empty image map', async () => {
+    const user = await createTestUser(env.db, 'sb-empty-images', 'github', undefined, 'solo');
+    const project = await createTestProject(env.db, user.id, 'sb-empty-images');
+    mockCfApi();
+    const id = await deployedBy(project.id, user.jwt, buildSandboxManifest({ images: {} }));
+    const [row] = await env.db.select().from(deployments).where(eq(deployments.id, id));
+    expect(row.admission_protocol).toBe(4);
+  });
+
   it("keeps the live deployment's admission protocol while a candidate prerenders", async () => {
     const user = await createTestUser(env.db, 'sb-candidate-protocol', 'github', undefined, 'solo');
     const project = await createTestProject(env.db, user.id, 'sb-candidate-protocol');
