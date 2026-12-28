@@ -91,7 +91,7 @@ import { userActor } from '../project-audit.ts';
 import { MAX_SLUG_LENGTH, heldProjectNameMessage, projectNameError } from '../project-names.ts';
 import { encryptProjectSecret, decryptProjectSecret } from '../project-secrets.ts';
 import { ProjectRequiresNormalizationError, requireNormalizedProject } from '../project-state.ts';
-import { inspectProjectSubdomains } from '../project-subdomains.ts';
+import { inspectProjectSubdomains, projectDomainChangedMessage } from '../project-subdomains.ts';
 import { projectWithUrl } from '../project-url.ts';
 import {
   CloudflareApiError,
@@ -889,6 +889,7 @@ const app = new Hono<ApiEnv>()
       return deploymentNotRetained(context, deploymentId);
     }
     let certificateWarning: string | undefined;
+    let inspectedDomain: string | null | undefined;
     if (preCheck.manifest) {
       const manifest = JSON.parse(preCheck.manifest) as DeployManifest;
       if (manifest.sandbox && !getPlatformCapabilities(context.env).sandbox) {
@@ -904,6 +905,7 @@ const app = new Hono<ApiEnv>()
           return apiError(context, status, code, message);
         }
         certificateWarning = inspected.certificateWarning;
+        inspectedDomain = inspected.ownDomain;
       }
     }
 
@@ -1054,6 +1056,12 @@ const app = new Hono<ApiEnv>()
             }
           }
           throw deploymentInProgress(activeDeploy.id);
+        }
+        if (inspectedDomain !== undefined) {
+          const changed = await projectDomainChangedMessage(tx, lockedProject, inspectedDomain);
+          if (changed) {
+            throw new RollbackError(apiError(context, 409, 'project_domain_changed', changed));
+          }
         }
         const lease = await createDeployment(
           tx,

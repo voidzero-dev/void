@@ -1140,7 +1140,8 @@ app.get('/:id/deploy/subdomains', projectAccess('deploy'), async (context) => {
     const { status, code, message } = inspected.refusal;
     return apiError(context, status, code, message);
   }
-  return context.json(inspected);
+  const { hostname, certificateWarning } = inspected;
+  return context.json({ hostname, certificateWarning });
 });
 
 // Deploy preflight — returns which assets need uploading based on diff with last deploy

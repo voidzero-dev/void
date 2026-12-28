@@ -45,6 +45,22 @@ export async function subdomainsDomainLimitMessage(
 }
 
 /**
+ * Why a deploy or rollback has to start again, or null. The domain decides whether the certificate is
+ * checked, so it must be the same in the transaction that starts the deployment. From then on, a
+ * domain can't be assigned or removed until the deployment ends.
+ */
+export async function projectDomainChangedMessage(
+  db: Db,
+  project: Pick<Project, 'id' | 'slug'>,
+  inspectedDomain: string | null,
+): Promise<string | null> {
+  const current = (await getProjectOwnDomain(db, project.id))?.hostname ?? null;
+  return current === inspectedDomain
+    ? null
+    : `The domain of ${project.slug} was assigned or removed while this was starting. Try again.`;
+}
+
+/**
  * Check that a project can answer `*.<project>.<domain>` before a deploy with `routing.subdomains`
  * changes anything. The certificate is checked only when the live deployment lacks the setting: an
  * administrator orders it, so it is also their permission to turn the setting on. When Cloudflare
@@ -55,7 +71,10 @@ export async function inspectProjectSubdomains(
   env: ApiEnv['Bindings'],
   db: Db,
   project: Project,
-): Promise<{ hostname: string; certificateWarning?: string } | { refusal: SubdomainRefusal }> {
+): Promise<
+  | { hostname: string; ownDomain: string | null; certificateWarning?: string }
+  | { refusal: SubdomainRefusal }
+> {
   const refuse = (
     code: SubdomainRefusal['code'],
     message: string,
@@ -102,13 +121,13 @@ export async function inspectProjectSubdomains(
   }
   // An administrator gave the project this domain, and Cloudflare's own certificate covers it.
   if (ownDomain) {
-    return { hostname };
+    return { hostname, ownDomain: ownDomain.hostname };
   }
   const live = project.active_deployment_id
     ? await getDeployment(db, project.active_deployment_id)
     : null;
   if (live?.manifest && (JSON.parse(live.manifest) as DeployManifest).subdomains) {
-    return { hostname };
+    return { hostname, ownDomain: null };
   }
   try {
     if (
@@ -118,7 +137,7 @@ export async function inspectProjectSubdomains(
         hostname,
       )
     ) {
-      return { hostname };
+      return { hostname, ownDomain: null };
     }
   } catch (error) {
     console.error('[subdomains] certificate check failed', { projectId: project.id, error });
@@ -130,6 +149,7 @@ export async function inspectProjectSubdomains(
     return error instanceof CloudflareApiError && (error.status === 401 || error.status === 403)
       ? {
           hostname,
+          ownDomain: null,
           certificateWarning: `Cloudflare didn't let this Void platform check certificates. The project's names open only if a certificate covers ${hostname}. A platform administrator can check that the runtime token is valid and has SSL and Certificates: Read for ${zone}, not only for the account: ${DOMAINS_GUIDE}#project-subdomains.`,
         }
       : refuse(
