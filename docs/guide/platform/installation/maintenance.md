@@ -69,12 +69,31 @@ secret manager to an object keyed by each exact API/proxy origin, with
 and stops if the gate still rejects its checks. Account-wide Default-Deny and
 deployed-application policies remain your responsibility.
 
-If your company put its own Access application in front of the API or the proxy,
+If your company put its own Access application in front of the platform,
 `void platform upgrade`, `repair`, `rollback`, and `enable` sign in to it before
-they change anything. They use the Access sign-ins saved on this machine, and open
-the browser through `cloudflared` if one is missing or expired. Without a
-terminal, set `VOID_ACCESS_CREDENTIALS` with an entry for each protected origin.
-Otherwise the command stops and the platform keeps running.
+they change anything. They sign in to each address that the health check requests
+after the deployment:
+
+- the API and the proxy
+- `https://void-platform-health.<application-domain>`, or the `workers.dev` URL of the
+  dispatch Worker if the platform has no application domain
+- the email gateway, if platform email is on
+
+The commands use the Access sign-ins saved on this machine, and open the browser
+through `cloudflared` if one is missing or expired. Without a terminal, set
+`VOID_ACCESS_CREDENTIALS` with an entry for each protected address, and add a
+**Service Auth** policy for the service token to the Access application:
+
+```json
+{
+  "https://void-team-api.example.workers.dev": {
+    "CF_ACCESS_CLIENT_ID": "<service-token client ID>",
+    "CF_ACCESS_CLIENT_SECRET": "<service-token client secret>"
+  }
+}
+```
+
+If the sign-in fails, the command stops and changes nothing.
 
 ### Accounts with Default-Deny {#default-deny}
 
@@ -406,7 +425,7 @@ void platform discover --account <account-id> --installation <id-or-name>
 
 Discovery restores local installation records after verifying the resources belong to your platform. It also works for interrupted or disabled installations. If infrastructure is missing, run `void platform repair [id]` after discovery. If ownership cannot be verified, the command stops without changing resources.
 
-If Cloudflare Access protects the API, `discover` uses the Access sign-in saved on this machine. If there is none, or it expired, `discover` opens the browser through `cloudflared`. Without a terminal, set `VOID_ACCESS_ORIGIN` to the API URL, and set `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET` to an Access service token that the Access application allows.
+If Cloudflare Access protects the API, `discover` uses the Access sign-in saved on this machine. If there is none, or it expired, `discover` opens the browser through `cloudflared`. Without a terminal, set `VOID_ACCESS_ORIGIN` to the API URL, and set `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET` to a service token that a **Service Auth** policy of the Access application allows.
 
 After discovery, set `VOID_PLATFORM_DATABASE_URL` for migrations and administrator commands. An upgrade that preserves all deployed Workers can use their existing secrets. If you need to recreate a missing Worker, restore its original credentials from your secret manager:
 
