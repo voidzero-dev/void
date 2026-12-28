@@ -57,8 +57,10 @@ function readGlobalFiles(root: string): Array<SourceFile> {
     })
       .map((path) => ({ path, source: readFileSync(join(root, path), 'utf8') }))
       .filter(
-        ({ source }) =>
-          /\bdeclare\s+global\b/.test(source) || !/^\s*(?:import|export)\b/m.test(source),
+        ({ path, source }) =>
+          /\.d\.[cm]?ts$/.test(path) ||
+          /\bdeclare\s+global\b/.test(source) ||
+          !/^(?:import|export)\b/m.test(source),
       );
     globalFiles.set(root, files);
   }
@@ -101,39 +103,14 @@ export function isGlobalInPackage(filename: string, name: string): boolean {
   );
 }
 
-function usesType(node: unknown, name: string): boolean {
-  if (Array.isArray(node)) {
-    return node.some((child) => usesType(child, name));
-  }
-  if (typeof node !== 'object' || node === null) {
-    return false;
-  }
-  const { type, typeName } = node as { type?: string; typeName?: { name?: string } };
-  return (
-    (type === 'TSTypeReference' && typeName?.name === name) ||
-    Object.values(node).some((child) => usesType(child, name))
-  );
-}
-
 /**
- * Whether another script block of a Vue or Svelte component takes care of `name`: it declares or
- * imports it, or it comes first and uses it too. The blocks share their names, and oxlint checks
- * them one at a time.
+ * The rest of a Vue or Svelte component that has another script block besides `block`. The blocks
+ * share their names, and oxlint checks them one at a time.
  */
-export function isHandledByOtherBlock(filename: string, block: string, name: string): boolean {
+export function readOtherBlocks(filename: string, block: string): string | undefined {
   if (!/\.(?:vue|svelte)$/.test(filename)) {
-    return false;
+    return undefined;
   }
-  const blocks = [
-    ...readFileSync(filename, 'utf8').matchAll(/<script\b[^>]*>(?:\r?\n)?([\s\S]*?)<\/script>/g),
-  ].map((match) => match[1] ?? '');
-  const position = blocks.indexOf(block);
-  const declaration = new RegExp(
-    String.raw`\b(?:interface|type|class|enum|import|const|let|function)\s+${name}\b|[{,]\s*(?:type\s+)?(?:\w+\s+as\s+)?${name}\s*[,}]`,
-  );
-  return blocks.some(
-    (other, index) =>
-      index !== position &&
-      (declaration.test(other) || (index < position && usesType(parse('block.tsx', other), name))),
-  );
+  const component = readFileSync(filename, 'utf8');
+  return component.split('<script').length > 2 ? component.replace(block, () => '') : undefined;
 }

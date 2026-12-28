@@ -43,10 +43,20 @@ import type { KVNamespace } from 'void/cloudflare';
 export function readTheme(settings: KVNamespace) {}
 ```
 
-`vp lint --fix` only adds a type that has methods or can be called, and whose name has more than one word. Examples are `KVNamespace`, `R2Bucket`, and `ExecutionContext`. Apps often have their own types with the other names, such as `Message` or `UserMessage`. The rule reports those too, and you choose:
+`vp lint --fix` only adds a type that has methods or can be called, and whose name has more than one word. Examples are `KVNamespace`, `R2Bucket`, and `ExecutionContext`. Check the added imports. If your app has its own type with one of these names, such as `RateLimit`, import that one instead.
+
+Apps often have their own types with the other names, such as `Message` or `UserMessage`. The rule reports those too, and you choose:
 
 - If you mean your app's type, import it from your own code.
-- If you mean Cloudflare's type, run `vp lint --fix-suggestions` to add the import. This accepts the suggestions of all rules, so check the result. If the file also has a problem that `--fix` solves, run the command twice.
+- If you mean Cloudflare's type, run `vp lint --fix-suggestions` to add the import. This accepts the suggestions of all rules, so check the result. If the file needs both kinds of imports, run the command twice. The first run adds only one of them.
+
+The import is also only a suggestion where it could break the file:
+
+- In a Vue or Svelte component with two script blocks.
+- Next to a comment such as `@ts-expect-error`, which has to stay above its line.
+- If the last import has other code on the same line.
+
+The two script blocks of a component share their imports. If both mention the type, the rule doesn't report it. Your type check still reports a missing import.
 
 A file without imports and exports is a script, and its types are global. An import would make them local, so the rule doesn't fix these files. Write the import inside the type instead:
 

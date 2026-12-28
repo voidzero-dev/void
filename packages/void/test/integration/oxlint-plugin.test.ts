@@ -111,8 +111,8 @@ async function typecheck(root: string): Promise<Array<string>> {
 const useBucket = 'export const f = (bucket: R2Bucket) => bucket;\n';
 const bucketImport = "import type { R2Bucket } from 'void/cloudflare';\n";
 
-/** Each file as an app wrote it, and after `vp lint --fix`. */
-const fixes: Record<string, { before: string; after: string }> = {
+/** Each file as an app wrote it, and after `vp lint --fix`. No `after`: the import is a suggestion. */
+const fixes: Record<string, { before: string; after?: string }> = {
   'plain.ts': { before: useBucket, after: bucketImport + useBucket },
   'imports.ts': {
     before:
@@ -139,7 +139,15 @@ const fixes: Record<string, { before: string; after: string }> = {
   },
   'expected-statement.ts': {
     before: `// A comment about the number.\n// @ts-expect-error a number\nexport const n: number = 'x';\n${useBucket}`,
-    after: `${bucketImport}// A comment about the number.\n// @ts-expect-error a number\nexport const n: number = 'x';\n${useBucket}`,
+  },
+  'expected-gap.ts': {
+    before: `// @ts-expect-error a number\n\nexport const n: number = 'x';\n${useBucket}`,
+  },
+  'expected-below-import.ts': {
+    before: `import { x } from './plain-value.ts'; // @ts-expect-error a number\nexport const n: number = 'x';\nexport { x };\n${useBucket}`,
+  },
+  'expected-one-line.ts': {
+    before: `// @ts-expect-error a number\nimport { x } from './plain-value.ts'; export const n: number = 'x';\nexport { x };\n${useBucket}`,
   },
   'same-line.ts': {
     before: `import { x } from './plain-value.ts'; // keep\nexport { x }; ${useBucket}`,
@@ -147,16 +155,13 @@ const fixes: Record<string, { before: string; after: string }> = {
   },
   'one-line.ts': {
     before: `import { x } from './plain-value.ts'; export { x }; ${useBucket}`,
-    after: `import { x } from './plain-value.ts';\n${bucketImport.trimEnd()} export { x }; ${useBucket}`,
   },
   'open-comment.ts': {
     before: `import { x } from './plain-value.ts'; /* two\nlines */ export { x };\n${useBucket}`,
-    after: `import { x } from './plain-value.ts';\n${bucketImport.trimEnd()} /* two\nlines */ export { x };\n${useBucket}`,
   },
   // A comment for the whole file stays on top.
   'unchecked.ts': {
     before: `// @ts-nocheck\n// @ts-expect-error a number\nexport const n: number = 'x';\nexport const m: number = 'x';\n${useBucket}`,
-    after: `// @ts-nocheck\n${bucketImport}// @ts-expect-error a number\nexport const n: number = 'x';\nexport const m: number = 'x';\n${useBucket}`,
   },
   'license.ts': {
     before: `/** License */\n\n/** Returns the bucket. */\n${useBucket}`,
@@ -167,8 +172,8 @@ const fixes: Record<string, { before: string; after: string }> = {
     after: `/// <reference types="node" />\n${bucketImport}${useBucket}export const d = __dirname;\n`,
   },
   'shebang.ts': {
-    before: `#!/usr/bin/env node\n// @ts-expect-error a number\nexport const n: number = 'x';\n${useBucket}`,
-    after: `#!/usr/bin/env node\n${bucketImport}// @ts-expect-error a number\nexport const n: number = 'x';\n${useBucket}`,
+    before: `#!/usr/bin/env node\n// Returns the bucket.\n${useBucket}`,
+    after: `#!/usr/bin/env node\n${bucketImport}// Returns the bucket.\n${useBucket}`,
   },
   'empty-export.ts': {
     before: 'export {};\nconst f = (bucket: R2Bucket) => bucket;\nvoid f;\n',
@@ -191,16 +196,13 @@ const fixes: Record<string, { before: string; after: string }> = {
   // An import would make the types of these files local to them.
   'script.ts': {
     before: 'interface BucketHolder { bucket: R2Bucket; store: KVNamespace }\n',
-    after: 'interface BucketHolder { bucket: R2Bucket; store: KVNamespace }\n',
   },
   'script-alias.ts': {
     before:
       'import Settings = Intl.DateTimeFormat;\ninterface Alias { a: Settings; b: R2Bucket }\n',
-    after: 'import Settings = Intl.DateTimeFormat;\ninterface Alias { a: Settings; b: R2Bucket }\n',
   },
   'script-user.ts': {
     before: 'export const h = (holder: BucketHolder, alias: Alias) => [holder, alias];\n',
-    after: 'export const h = (holder: BucketHolder, alias: Alias) => [holder, alias];\n',
   },
 };
 
@@ -243,7 +245,7 @@ describe('void/import-cloudflare-types', () => {
     ]);
   });
 
-  it('fixes the missing types and adds no type error', async () => {
+  it('fixes a file only where that adds no type error', async () => {
     const values = {
       'src/plain-value.ts': 'export const x = 1;\n',
       'src/untyped.js': 'module.exports = 1;\n',
@@ -264,58 +266,111 @@ describe('void/import-cloudflare-types', () => {
       ]),
     );
     expect(Object.fromEntries(written)).toEqual(
-      Object.fromEntries(Object.entries(fixes).map(([file, { after }]) => [file, after])),
+      Object.fromEntries(
+        Object.entries(fixes).map(([file, { before, after }]) => [file, after ?? before]),
+      ),
     );
-    const changed = Object.keys(fixes).filter((file) => fixes[file]?.before !== fixes[file]?.after);
-    // Every file but the unchecked one had an error for its missing type, and only that one.
-    expect([...new Set(errorsBefore)]).toEqual(
-      [...changed.filter((file) => file !== 'unchecked.ts'), 'script-alias.ts', 'script.ts']
-        .map((file) => `${file}: TS2304`)
-        .sort(),
+    const fixed = Object.keys(fixes).filter((file) => fixes[file]?.after !== undefined);
+    expect(errorsBefore).toEqual(expect.arrayContaining(fixed.map((file) => `${file}: TS2304`)));
+    // The missing types were the only errors, and the fix removes them without adding any.
+    expect(await typecheck(root)).toEqual(
+      errorsBefore.filter((error) => !fixed.includes(error.split(':')[0] ?? '')),
     );
-    expect([...new Set(await typecheck(root))]).toEqual([
-      'script-alias.ts: TS2304',
-      'script.ts: TS2304',
-    ]);
     const local = "An import statement would make this file's own types local.";
-    expect(reports).toEqual([
-      `src/script-alias.ts: Write import('void/cloudflare').R2Bucket. ${local}`,
-      `src/script.ts: Write import('void/cloudflare').KVNamespace, and the same for R2Bucket. ${local}`,
-    ]);
+    const suggested = [
+      'expected-below-import',
+      'expected-gap',
+      'expected-one-line',
+      'expected-statement',
+      'one-line',
+      'open-comment',
+      'unchecked',
+    ];
+    expect(reports).toEqual(
+      [
+        ...suggested.map((file) => `src/${file}.ts: Import R2Bucket from 'void/cloudflare'.`),
+        `src/script-alias.ts: Write import('void/cloudflare').R2Bucket. ${local}`,
+        `src/script.ts: Write import('void/cloudflare').KVNamespace, and the same for R2Bucket. ${local}`,
+      ].sort(),
+    );
   });
 
-  it('adds the import once to a component', async () => {
-    const vue = (first: string, second: string) =>
-      `<script lang="ts">\n${first}</script>\n<script setup lang="ts">\n${second}</script>\n<template><p /></template>\n`;
-    const svelte = (first: string, second: string) =>
-      `<script module lang="ts">\n${first}</script>\n<script lang="ts">\n${second}</script>\n<p />\n`;
+  it('leaves a component with two script blocks as it is', async () => {
+    const vue = (first: string, second: string, attributes = '') =>
+      `<script lang="ts">\n${first}</script>\n<script setup lang="ts"${attributes}>\n${second}</script>\n<template><p /></template>\n`;
+    const svelte = (first: string, second: string, attributes = '') =>
+      `<script module lang="ts">\n${first}</script>\n<script lang="ts"${attributes}>\n${second}</script>\n<p />\n`;
     const first = 'export type First = R2Bucket;\n';
     const second = '  const b: R2Bucket | undefined = undefined;\n  void b;\n';
-    const mention = '// R2Bucket is a type.\nexport const a = 1;\n';
-    const { reports, read } = await lint(
-      'components',
-      rules,
-      {
-        'src/two.vue': vue(first, second),
-        'src/two.svelte': svelte(first, second),
-        'src/second.vue': vue(mention, second),
-        'src/second.svelte': svelte(mention, second),
-        'src/imported.vue': vue(first, `  ${bucketImport}${second}`),
-        'src/astro.astro': `---\n${second}---\n<p />\n<script>\n${second}</script>\n`,
-      },
-      { args: ['--fix'] },
-    );
-    expect(reports).toEqual([]);
-    expect(await read('src/two.vue')).toBe(vue(bucketImport + first, second));
-    expect(await read('src/two.svelte')).toBe(svelte(bucketImport + first, second));
-    expect(await read('src/second.vue')).toBe(vue(mention, `  ${bucketImport}${second}`));
-    expect(await read('src/second.svelte')).toBe(svelte(mention, `  ${bucketImport}${second}`));
-    expect(await read('src/imported.vue')).toBe(vue(first, `  ${bucketImport}${second}`));
+    const other = 'export const a = 1;\n';
+    const imported = `  ${bucketImport}${second}`;
+    // The blocks share an import, so adding one to each block would be an error.
+    const shared = {
+      'src/two.vue': vue(first, second),
+      'src/two.svelte': svelte(first, second),
+      'src/imported.vue': vue(first, imported),
+      'src/arrow.vue': vue(`export const same = <T>(value: T) => value;\n${first}`, second),
+      'src/cast.vue': vue(`export const a = <unknown>1;\n${first}`, second),
+      'src/generic.vue': vue(first, second, ' generic="T extends Array<string>"'),
+      'src/generic.svelte': svelte(first, second, ' generics="T extends Array<string>"'),
+      'src/extends.vue': vue('export interface Mine extends R2Bucket {}\n', second),
+    };
+    const files = {
+      ...shared,
+      'src/one.vue': `<script setup lang="ts">\n${second}</script>\n`,
+      'src/second.vue': vue(other, second),
+      'src/second.svelte': svelte(other, second),
+      'src/astro.astro': `---\n${second}---\n<p />\n<script>\n${second}</script>\n`,
+    };
+    const readAll = async ({ read }: LintRun) =>
+      Object.fromEntries(
+        await Promise.all(Object.keys(files).map(async (file) => [file, await read(file)])),
+      ) as typeof files;
     // Each script of an Astro page is a module.
-    const fixed = `  ${bucketImport}${second}`;
-    expect(await read('src/astro.astro')).toBe(
-      `---\n${fixed}---\n<p />\n<script>\n${fixed}</script>\n`,
+    const fixed = {
+      ...files,
+      'src/one.vue': `<script setup lang="ts">\n${imported}</script>\n`,
+      'src/astro.astro': `---\n${imported}---\n<p />\n<script>\n${imported}</script>\n`,
+    };
+    const run = await lint('components', rules, files, { args: ['--fix'] });
+    expect(run.reports).toEqual([
+      "src/second.svelte: Import R2Bucket from 'void/cloudflare'.",
+      "src/second.vue: Import R2Bucket from 'void/cloudflare'.",
+    ]);
+    expect(await readAll(run)).toEqual(fixed);
+    const suggested = await lint('components', rules, fixed, { args: ['--fix-suggestions'] });
+    expect(suggested.reports).toEqual([]);
+    expect(await readAll(suggested)).toEqual({
+      ...fixed,
+      'src/second.vue': vue(other, imported),
+      'src/second.svelte': svelte(other, imported),
+    });
+  });
+
+  it('knows the global types of declaration files', async () => {
+    const wrangler = join(playground.root, '.tmp-wrangler-types');
+    await mkdir(wrangler);
+    await writeFile(
+      join(wrangler, 'wrangler.json'),
+      JSON.stringify({ name: 'app', compatibility_date: '2026-06-01' }),
     );
+    await spawnAsync(
+      process.execPath,
+      [join(workspaceRoot, 'packages/void/node_modules/wrangler/bin/wrangler.js'), 'types'],
+      { cwd: wrangler, encoding: 'utf8', env: { ...process.env, WRANGLER_SEND_METRICS: 'false' } },
+    );
+    const types = await readFile(join(wrangler, 'worker-configuration.d.ts'), 'utf8');
+    const { reports } = await lint('declarations', rules, {
+      'packages/a/package.json': '{}',
+      'packages/a/worker-configuration.d.ts': types,
+      'packages/a/src/index.ts':
+        'export const f = (kv: KVNamespace, b: R2Bucket, m: Message) => [kv, b, m];\n',
+      'packages/b/package.json': '{}',
+      'packages/b/types.d.ts':
+        "interface KVNamespace { mine: 1 }\ndeclare module '*.sql' {\n  const text: string;\n  export default text;\n}\n",
+      'packages/b/src/index.ts': 'export const f = (kv: KVNamespace) => kv;\n',
+    });
+    expect(reports).toEqual([]);
   });
 
   it("looks for global types only in the file's own package", async () => {
