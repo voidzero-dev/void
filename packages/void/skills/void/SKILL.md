@@ -76,6 +76,9 @@ Choose the relevant page under that docs root.
   `reference/cli/database.md`. Generate the migration with `void db generate`. Don't write the
   rebuild yourself: dropping a referenced table on D1 deletes rows in the tables below it. When Void
   refuses a pending migration for this, don't delete the file until you know no database applied it.
+- To undo a bad migration on a deployed D1 database, read "void db restore" in
+  `reference/cli/database.md`. It discards every write made after the point it restores, so ask the
+  user first.
 - For a Durable Object class change on Cloudflare, follow `guide/durable-state.md#deploy-a-class-migration`.
   Leave `cloudflare.durable_objects.code_update_strategy` in place. Void skips it on atomic deploys and applies it again on staged deploys.
 - Find the command group in `reference/cli.md` and read its page for syntax and target.

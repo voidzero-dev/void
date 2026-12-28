@@ -211,7 +211,7 @@ Restore the deployed D1 database using [Time Travel](https://developers.cloudfla
 
 Time Travel keeps 7 days of history on Workers Free and 30 days on Workers Paid. On a Void platform, the plan of the platform's Cloudflare account counts. Reverse older migrations with a new migration.
 
-Restoring discards every write made after the selected point. Void asks for confirmation and prints a command to undo the restore afterward. Pass `--yes` for scripts and CI.
+Restoring discards every write made after the selected point. Void asks for confirmation and prints a command to undo the restore afterward. Pass `--yes` for scripts and CI. Cloudflare allows 10 restores of a database in 10 minutes.
 
 To recover from a bad migration:
 
@@ -225,8 +225,10 @@ PostgreSQL and MySQL have no restore point. Use your database provider's backups
 
 On a Void platform:
 
-- You need permission to change the project's configuration: the collaborator, admin, or owner role. The platform's [audit log](../../guide/platform/administration/projects.md#project-audit-log) records who restored the database.
-- While a deploy or rollback runs, the command stops without restoring. Run it again when that completes.
+- You need permission to change the project's configuration: the collaborator, admin, or owner role. The platform's [audit log](../../guide/platform/administration/projects.md#project-audit-log) records who restored the database and the bookmark that undoes it. Only platform administrators can read it.
+- While a deploy or rollback runs, the command stops without restoring. Run it again when that completes. If a deploy stopped halfway, the platform ends it, usually within 90 minutes.
+- If Cloudflare or the platform doesn't confirm the restore, it may have finished. Check the data. To undo it, run the first command that Void prints. If you run the restore again, the next one only goes back to the restored data. Deploys wait up to 10 minutes after an unconfirmed restore.
+- `void project rollback` can't switch to a deployment that needs a migration the restore removed. Roll back to an older deployment, or deploy.
 - An older platform can't restore a database. The command says so before it changes anything. Ask the platform's administrator to run `void platform upgrade`.
 
 ## `void db rename-migrations` {#void-db-rename-migrations}
