@@ -781,6 +781,33 @@ describe('typed HTTP execution', () => {
       });
     });
 
+    it.each(['direct', 'clone', 'body', 'pretty'])(
+      'keeps a saved %s response after a fallback rewrite misses',
+      async (kind) => {
+        const { app, read } = setup();
+        app.use('/saved', async (c, next) => {
+          await next();
+          const original =
+            kind === 'clone'
+              ? c.res.clone()
+              : kind === 'body'
+                ? new Response(c.res.body, c.res)
+                : c.res;
+          c.res = await (c as unknown as CloudContext).rewrite('/none');
+          if (c.res.status === 404) {
+            c.res = original;
+          }
+        });
+        if (kind === 'pretty') {
+          app.use('/saved', prettyJSON());
+        }
+        app.get('/saved', missing);
+        const { status, body, kept } = await read('/saved?pretty');
+        expect({ status, kept }).toEqual({ status: 404, kept: true });
+        expect(JSON.parse(body)).toEqual({ missing: true });
+      },
+    );
+
     // No directory middleware here, because it makes the runtime track every rewritten 404.
     it('serves the file for a miss that middleware saved before the route ran', async () => {
       const { app, read } = setup();

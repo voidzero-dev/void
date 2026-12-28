@@ -188,8 +188,12 @@ type NotFoundOrigin = 'miss' | 'rewritten-miss' | 'guard' | 'endpoint' | 'return
 
 /** Requests answered 404 with a value that a route returned, which no file or page replaces. */
 const valueNotFoundRequests = new WeakSet<Request>();
-/** Set on `c` when its route answered 404 with a returned value, or used a rewrite that did. A later miss clears it. */
-const VALUE_NOT_FOUND_KEY = '__voidValueNotFound';
+// Route handlers are created outside the runtime. Register its response tracker so
+// direct 404s follow the same middleware copies and rewrites as dispatched ones.
+const responseTrackers = new WeakMap<
+  Context,
+  (c: Context, response: Response, origin: NotFoundOrigin) => void
+>();
 
 // Match Hono's default response for apps that do not install a Pages error handler.
 const defaultDirectoryError: ErrorHandler = (error, c) => {
@@ -338,11 +342,16 @@ export function createRoutingRuntime(
           if (fromError) {
             guardErrors.delete(c);
           }
-          const origin = fromError && response.status === 404 ? 'guard' : originOf(c, response);
-          if (origin === 'returned-value') {
-            c.set(VALUE_NOT_FOUND_KEY, true);
-          } else if (origin === 'miss' || origin === 'rewritten-miss') {
-            c.set(VALUE_NOT_FOUND_KEY, false);
+          let origin = fromError && response.status === 404 ? 'guard' : originOf(c, response);
+          // Middleware such as prettyJSON creates a new body. An actual rewrite miss
+          // already has its own origin and takes precedence.
+          if (
+            !origin &&
+            response.status === 404 &&
+            before &&
+            originOf(c, before) === 'returned-value'
+          ) {
+            origin = 'returned-value';
           }
           if (origin) {
             markOrigin(c, c.res, origin);
@@ -512,6 +521,7 @@ export function createRoutingRuntime(
     const c = context as RoutingContext;
     // Middleware can replace `c.req.raw`. The file fallbacks ask about this one.
     const received = c.req.raw;
+    responseTrackers.set(c, markOrigin);
     if (options.segmentParams) {
       stripSegmentParams(c, options.segmentParams);
     }
@@ -596,7 +606,7 @@ export function createRoutingRuntime(
         intentionalNotFoundRequests.add(c.req.raw);
         c.header('X-Void-No-Match', undefined);
       }
-      if (c.get(VALUE_NOT_FOUND_KEY) && origin !== 'miss' && origin !== 'rewritten-miss') {
+      if (origin === 'returned-value') {
         valueNotFoundRequests.add(received);
         intentionalNotFoundRequests.add(received);
       }
@@ -960,7 +970,7 @@ function routeResponse(c: Context, value: unknown): Response {
   const answer = (body: string, contentType: string) => {
     const response = c.newResponse(body, { headers: { 'Content-Type': contentType } });
     if (response.status === 404) {
-      c.set(VALUE_NOT_FOUND_KEY, true);
+      responseTrackers.get(c)?.(c, response, 'returned-value');
     }
     return response;
   };

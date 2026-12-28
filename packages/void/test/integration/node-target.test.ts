@@ -32,7 +32,21 @@ export const GET = defineHandler((c) => {
 });
 `,
   );
+  await mkdir(join(root, 'middleware'), { recursive: true });
+  await writeFile(
+    join(root, 'middleware/fallback.ts'),
+    `import { defineMiddleware } from 'void';
+export default defineMiddleware(async (c, next) => {
+  await next();
+  if (c.req.path !== '/api/items/restored.json') return;
+  const original = c.res;
+  c.res = await c.rewrite('/missing-backup');
+  if (c.res.status === 404) c.res = original;
+});
+`,
+  );
   await mkdir(join(root, 'public/api/items'), { recursive: true });
+  await writeFile(join(root, 'public/api/items/restored.json'), '{"stale":true}');
   await writeFile(join(root, 'public/api/items/test.json'), '{"stale":true}');
 }
 
@@ -41,6 +55,7 @@ async function expectMissingItems(base: string): Promise<void> {
   for (const [id, headers] of [
     ['7', {}],
     ['test.json', {}],
+    ['restored.json', {}],
     ['8', { 'void-access-email': 'ceo@example.com' }],
   ] as const) {
     const response = await fetch(`${base}/api/items/${id}`, { headers });
