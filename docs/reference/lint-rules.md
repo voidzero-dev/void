@@ -51,6 +51,7 @@ The import is also only a suggestion where it could break the file:
 
 - In a Vue or Svelte component with two script blocks.
 - In a file with a comment such as `@ts-expect-error` or `@ts-ignore`. The import could fix the error that the comment expects.
+- In a `.cts` file. With `"module": "Node16"`, TypeScript doesn't accept the import there without a `resolution-mode` attribute.
 - If the last import has other code on the same line.
 
 The rule checks one script block of a component at a time. If the rest of the component also mentions the type, for example in the `generic` attribute, the rule doesn't report it. Your type check still reports a missing import.
@@ -65,6 +66,20 @@ interface AppBindings {
 
 The rule ignores a type if your app declares it in the same file, or as a global in the same package. The package is the folder with the nearest `package.json`. Globals can come from `declare global` or from a file without imports and exports, such as the output of `wrangler types`. The rule treats every `.ts` file without imports and exports as global, also if your `tsconfig.json` makes it a module. If it can't read a file that mentions the type, it doesn't report the type.
 
-The rule doesn't report a class that you use as a value, such as `new HTMLRewriter()`. To use it, [make all of Cloudflare's types global](../guide/type-safety.md#global-cloudflare-types).
+The rule also reports nothing where TypeScript reports nothing: in a file with `@ts-nocheck`, and on a line below `@ts-ignore` or `@ts-expect-error`. It skips types inside a `namespace` or `declare module` block, because these can come from another file.
 
-If a `tsconfig.json` of your app includes `@cloudflare/workers-types`, its types are global and the rule reports nothing.
+### Projects that the rule checks {#import-cloudflare-types-projects}
+
+A global type can come from any file or package that your `tsconfig.json` includes. The rule only checks a file if it can read all of them. Otherwise it reports nothing, and your type check still reports a missing import. The rule needs all of these:
+
+- The package has a `tsconfig.json`, for example the one that `void init` creates.
+- `extends`, `files`, `include` and `references` only name files inside the package. A shared config from `node_modules` or from the root of a monorepo turns the rule off.
+- `compilerOptions.types` is set, and only has names from this list: `void/env`, `node`, `react`, `react-dom`, `vite/client`, `vite-plus/client`, `vite-plus/test/globals` and `vitest/globals`. The rule doesn't know the types of other packages, such as `@cloudflare/workers-types`.
+- `compilerOptions.typeRoots` isn't set.
+- No file of the package imports a file outside it by a relative path, or names one in a `/// <reference>` comment.
+
+In Nuxt, SvelteKit and Astro apps, the `tsconfig.json` extends a config from the framework, so the rule reports nothing.
+
+A dependency that you import can also declare global types. The rule doesn't see these. It can then report a type that your type check accepts. The import from `void/cloudflare` works there too.
+
+The rule doesn't report a class that you use as a value, such as `new HTMLRewriter()`. To use it, [make all of Cloudflare's types global](../guide/type-safety.md#global-cloudflare-types).
