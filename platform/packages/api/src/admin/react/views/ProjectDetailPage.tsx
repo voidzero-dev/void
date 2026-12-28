@@ -65,21 +65,24 @@ export function ProjectDetailPage({ path, platformName, username }: AdminPagePro
                 <ProjectUrlLink url={deployUrl} />
               </td>
             </tr>
+            {projectDomain && (
+              <tr>
+                <th>Project Domain</th>
+                <td>
+                  <ProjectUrlLink url={`https://${projectDomain.hostname}`} /> (
+                  {projectDomain.setup.activatedAt ? 'active' : 'pending'})
+                </td>
+              </tr>
+            )}
             <tr>
               <th>Custom Domain</th>
               <td>
-                {projectDomain && (
-                  <span>
-                    <ProjectUrlLink url={`https://${projectDomain.hostname}`} /> (
-                    {projectDomain.setup.activatedAt ? 'active' : 'pending'}){' '}
-                  </span>
-                )}
                 {domains.map((d) => (
                   <span key={d.id}>
                     <ProjectUrlLink url={`https://${d.hostname}`} /> ({d.status}){' '}
                   </span>
                 ))}
-                {!projectDomain && domains.length === 0 && <>—</>}
+                {domains.length === 0 && <>—</>}
               </td>
             </tr>
             <tr>

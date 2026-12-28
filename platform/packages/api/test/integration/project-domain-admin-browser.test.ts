@@ -334,30 +334,35 @@ describe('the admin page of a separate project domain', () => {
 
   it('shows the same domain in the details and before a deletion after each change', async () => {
     const { page, section, answerWith } = await openProject();
-    const details = page.getByRole('row', { name: 'Custom Domain' }).getByRole('cell').last();
+    const row = (name: string) => page.getByRole('row', { name }).getByRole('cell').last();
     const deletion = page.locator('form[action$="/delete"]');
     const certificate = 'Then delete the certificate for *.previews.example.app in Cloudflare.';
     const shown = async () => ({
-      details: (await details.textContent())?.trim(),
+      details: (await row('Project Domain').allTextContents()).map((text) => text.trim()),
+      custom: (await row('Custom Domain').textContent())?.trim(),
       certificate: (await deletion.getAttribute('data-confirm'))?.includes(certificate),
     });
     await section.getByRole('button', { name: 'Review' }).waitFor();
-    expect(await shown()).toEqual({ details: '—', certificate: false });
+    expect(await shown()).toEqual({ details: [], custom: '—', certificate: false });
 
     await assign(page);
-    expect(await shown()).toEqual({ details: `${OWN} (pending)`, certificate: true });
+    expect(await shown()).toEqual({
+      details: [`${OWN} (pending)`],
+      custom: '—',
+      certificate: true,
+    });
 
     answerWith('router');
     await section.getByText('active', { exact: true }).waitFor();
-    expect(await shown()).toEqual({ details: `${OWN} (active)`, certificate: true });
+    expect(await shown()).toEqual({ details: [`${OWN} (active)`], custom: '—', certificate: true });
     await page.reload();
     await section.getByText('active', { exact: true }).waitFor();
-    expect(await shown()).toEqual({ details: `${OWN} (active)`, certificate: true });
+    expect(await shown()).toEqual({ details: [`${OWN} (active)`], custom: '—', certificate: true });
 
     await section.getByRole('button', { name: 'Remove domain' }).click();
     await section.getByRole('group').getByRole('button', { name: 'Remove domain' }).click();
     await section.getByText(`${OWN} was removed`).waitFor();
-    expect(await shown()).toEqual({ details: '—', certificate: false });
+    expect(await shown()).toEqual({ details: [], custom: '—', certificate: false });
   }, 60_000);
 
   it('returns the ID of the audit entry with each change', async () => {
