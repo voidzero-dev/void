@@ -87,7 +87,7 @@ function ErrorMessage({
   );
 }
 
-export default function ActionErrorPage({ successfulSubmissions, lastMessage }: Props) {
+export default function ActionErrorPage({ successfulSubmissions, lastForm }: Props) {
   const router = useRouter();
   const navigation = useNavigation();
   const successForm = useForm('/action-error?success', { message: '' });
@@ -107,7 +107,7 @@ export default function ActionErrorPage({ successfulSubmissions, lastMessage }: 
         Successful submissions: <strong>{successfulSubmissions}</strong>
       </p>
       <p>
-        Last message: <strong>{lastMessage}</strong>
+        Last form submitted: <strong>{lastForm}</strong>
       </p>
       <p>
         Router navigation: <strong>{navigation.state}</strong>

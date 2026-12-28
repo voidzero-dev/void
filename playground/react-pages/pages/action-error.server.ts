@@ -2,11 +2,12 @@ import { email as valibotEmail, minLength, object, pipe, string } from 'valibot'
 import { defineHandler } from 'void';
 
 let successfulSubmissions = 0;
-let lastMessage = 'No successful submission yet.';
+// All visitors share these, so they hold no text that a visitor submitted.
+let lastForm = 'none';
 
 export type Props = Readonly<{
   successfulSubmissions: number;
-  lastMessage: string;
+  lastForm: string;
 }>;
 
 const messageSchema = object({
@@ -34,7 +35,7 @@ function json(body: unknown, status: number, statusText: string): Response {
 
 export const loader = defineHandler<Props>(() => ({
   successfulSubmissions,
-  lastMessage,
+  lastForm,
 }));
 
 export const actions = {
@@ -44,16 +45,16 @@ export const actions = {
 
   success: defineHandler.withValidator({
     body: messageSchema,
-  })(async (_c, { body }) => {
+  })(async () => {
     successfulSubmissions += 1;
-    lastMessage = body.message.trim();
+    lastForm = 'message';
   }),
 
   validation: defineHandler.withValidator({
     body: profileSchema,
   })(async () => {
     successfulSubmissions += 1;
-    lastMessage = 'Validation form submitted successfully.';
+    lastForm = 'validation';
   }),
 
   missing: defineHandler(() => {
@@ -78,9 +79,9 @@ export const actions = {
 
   slow: defineHandler.withValidator({
     body: messageSchema,
-  })(async (_c, { body }) => {
+  })(async () => {
     await sleep(1500);
     successfulSubmissions += 1;
-    lastMessage = `Slow action finished: ${body.message.trim()}`;
+    lastForm = 'slow';
   }),
 };
