@@ -87,10 +87,12 @@ With `custom-domains` off, existing domains keep working, and projects can still
 
 `void platform upgrade`, `repair` and `rollback` keep every feature as it is. While one of them runs, features can't change.
 
+Features also can't change after a newer CLI saved settings that the platform's version doesn't know, such as after a rollback. The command then says to upgrade the platform.
+
 - **Upgrade with a current CLI.** A CLI from before `void platform feature` turns Sandboxes on again when it upgrades a platform. With security audits off, uninstalling with CLI 1.21.1 leaves the scanner in the Cloudflare account. The current CLI removes it.
 - **Roll back to a version that lacks a feature.** The rollback stops and says which feature to turn off first. `void platform rollback --plan` does too.
 - **Don't roll platform Workers back in the Cloudflare dashboard.** A version from before this setting uses the features it was deployed with. Use `void platform rollback`.
 
 If a platform is too old for `void platform feature`, the command says how to upgrade it.
 
-Every change, also one that failed, is in `void platform system events`. A command that finds the feature already on or off logs nothing.
+Every change, also one that failed, is in `void platform system events`.
