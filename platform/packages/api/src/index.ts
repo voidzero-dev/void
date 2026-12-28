@@ -936,12 +936,11 @@ async function runScheduledMaintenance(
     console.error('[scheduled] pipeline storage key refresh failed:', error),
   );
 
-  // Security audits: reaper, re-poke, backlog skip, sweeps, retention, daily probe.
-  if (capabilities.securityAudits) {
-    await runSecurityMaintenance(env, db, Date.now()).catch((error: unknown) =>
-      console.error('[scheduled] security audit maintenance failed:', error),
-    );
-  }
+  // Security audits: reaper, re-poke, backlog skip, sweeps, retention, daily probe. The cleanup of
+  // earlier scans also runs after they're turned off.
+  await runSecurityMaintenance(env, db, Date.now()).catch((error: unknown) =>
+    console.error('[scheduled] security audit maintenance failed:', error),
+  );
 
   await retrySandboxControllerCleanup(db, env).catch((error: unknown) =>
     console.error('[scheduled] Sandbox controller cleanup failed:', error),

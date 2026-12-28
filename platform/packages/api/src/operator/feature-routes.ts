@@ -4,6 +4,7 @@ import { readBudgetFor } from '../cloudflare-read-budget.ts';
 import type { ApiEnv } from '../env.ts';
 import {
   changePlatformFeature,
+  parseFeatureConfirmation,
   parsePlatformFeature,
   previewPlatformFeature,
 } from '../platform-features.ts';
@@ -46,11 +47,18 @@ featureOperatorRoutes.post('/features/:name', async (context) => {
         )
       : (await respond()).response;
   }
+  const confirmed = parseFeatureConfirmation(body.confirmed);
   return executeAuditedMutation(
     context,
     operatorAuditIntent(`features/${target.feature}`, target),
     async () => {
-      const result = await changePlatformFeature(context.get('db'), context.env, budget, change);
+      const result = await changePlatformFeature(
+        context.get('db'),
+        context.env,
+        budget,
+        change,
+        confirmed,
+      );
       return {
         succeeded: true,
         changed: result.changed,

@@ -100,7 +100,7 @@ zeroTrustOperatorRoutes.post('/zero-trust/configure', async (context) => {
     let saved: ZeroTrustConfiguration | null = null;
     try {
       if (input.publicAccess) {
-        await assertPublicGateOff(context.get('db'), context.env);
+        await assertPublicGateOff(context.get('db'));
       }
       saved = await readZeroTrustConfigurationStrict(context.get('db'));
       assertExistingProjectsChoice(saved, input);
@@ -156,7 +156,7 @@ zeroTrustOperatorRoutes.post('/zero-trust/disable', async (context) => {
   const body = await readBody(context);
   if (dryRun(body)) {
     try {
-      await assertPublicGateOff(context.get('db'), context.env);
+      await assertPublicGateOff(context.get('db'));
     } catch (error) {
       operationError(error);
     }

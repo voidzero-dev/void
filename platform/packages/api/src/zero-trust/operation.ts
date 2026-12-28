@@ -121,7 +121,7 @@ export async function claimConfiguration(
      * goes public" is on (spec §5.5). The policy is read under the exclusive lock, so
      * this claim and a gate turn-on, which holds the lock shared, run one at a time.
      */
-    refuseWhileGateOn?: Pick<ApiEnv['Bindings'], 'PLATFORM_CAPABILITIES'>;
+    refuseWhileGateOn?: boolean;
   }>,
 ): Promise<ZeroTrustConfiguration> {
   return db.transaction(async (tx) => {
@@ -131,7 +131,7 @@ export async function claimConfiguration(
       throw new ZeroTrustUnavailableError('Another Zero Trust operation is already running.');
     }
     if (options?.refuseWhileGateOn && current?.operation?.kind !== 'disable') {
-      await assertPublicGateOff(tx, options.refuseWhileGateOn);
+      await assertPublicGateOff(tx);
     }
     const configuration = await claim(current, crypto.randomUUID(), await operationStartedAt(tx));
     await writeZeroTrustConfiguration(tx, configuration);

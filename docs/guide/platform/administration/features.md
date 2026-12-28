@@ -15,6 +15,8 @@ void platform feature vectorize on
 
 The command checks the permission, shows what the change means, and asks before it applies it. If the permission is missing, it says which one to add and changes nothing. The check can't tell Read from Write, so check in Cloudflare that Vectorize is **Write**.
 
+A change does only what the command showed. If another administrator changes the feature before you confirm, or another project starts to use a feature you're turning off, the command fails and changes nothing. Run it again to see the difference.
+
 [`void platform status`](/reference/cli/platform#platform-features) lists every feature. The CLI, the API and your apps' logs use the same message when an app needs a feature that is off:
 
 ```txt
@@ -59,7 +61,7 @@ See which projects use a feature before you turn it off:
 void platform feature images off --plan
 ```
 
-`Used by` lists the projects whose live version uses the feature, and for custom domains the projects that have one. Void doesn't know which projects search the web.
+`Used by` lists the projects whose live version uses the feature. For custom domains, it lists the projects that have one, also before their first deploy. For security audits, it lists the projects that the scan mode covers and those with a scan that hasn't finished. Void doesn't know which projects search the web.
 
 Turning a feature off deletes nothing. When it applies depends on the feature:
 
@@ -69,7 +71,7 @@ Turning a feature off deletes nothing. When it applies depends on the feature:
 | At the next deploy or rollback that uses it | `ai-search`, `vectorize`, `media`, `analytics-engine`, `pipelines`, `artifacts`, `dynamic-workers` |
 | To new domains only                         | `custom-domains`                                                                                   |
 
-With `ai` off, `web-search` doesn't work either. AI Search can still use a gateway.
+With `ai` off, `web-search` doesn't work either, and an app that uses AI can't be deployed or rolled back to. AI Search can still use a gateway.
 
 With `sandbox` off, no new sandbox starts. Running sandboxes continue, and snapshots stay.
 
@@ -77,14 +79,14 @@ In the second group, live apps keep using the feature until they're deployed aga
 
 With `custom-domains` off, existing domains keep working, and projects can still list and remove them.
 
-`security-audits` can't be turned off while [a scan is required before a project goes public](./security-audits.md#scan-before-public).
+`security-audits` can't be turned off while [a scan is required before a project goes public](./security-audits.md#scan-before-public). A scan that is running when you turn them off ends without a result. Void still deletes old scan output on schedule, and [uninstalling the platform](../installation/uninstall.md) removes the scanner. The scan mode stays saved. When you turn security audits on again, scans start with that mode, and the command says which one it is.
 
 ## Upgrades and rollbacks {#upgrades}
 
 `void platform upgrade`, `repair` and `rollback` keep every feature as it is. While one of them runs, features can't change.
 
 - **Upgrade with a current CLI.** A CLI from before `void platform feature` turns Sandboxes on again when it upgrades a platform.
-- **Roll back to a version that lacks a feature.** The rollback stops and says which feature to turn off first.
+- **Roll back to a version that lacks a feature.** The rollback stops and says which feature to turn off first. `void platform rollback --plan` does too.
 - **Don't roll platform Workers back in the Cloudflare dashboard.** A version from before this setting uses the features it was deployed with. Use `void platform rollback`.
 
 If a platform is too old for `void platform feature`, the command says how to upgrade it.
