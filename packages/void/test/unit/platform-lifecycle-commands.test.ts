@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { PGlite } from '@electric-sql/pglite';
 import { getPlatformRuntimeDirectory, readPlatformRuntimeManifest } from '@void/platform/installer';
+import type { PlatformRuntimeManifest } from '@void/platform/installer';
 import { afterEach, expect, it, vi } from 'vite-plus/test';
 import { createTestPostgres, pgQueryConnection } from '../../../../test/postgres.ts';
 import { parsePlatformArgs } from '../../src/cli/platform-argv.ts';
@@ -25,7 +26,6 @@ vi.mock('pg', () => ({
 
 type Json = Record<string, unknown>;
 
-const RUNTIME = getPlatformRuntimeDirectory();
 const directories: Array<string> = [];
 
 function temporaryDirectory(): string {
@@ -34,20 +34,34 @@ function temporaryDirectory(): string {
   return directory;
 }
 
-/**
- * The runtime of the last release that doesn't create Workers routes for custom domains, as far as a
- * rollback can tell: its version and manifest.
- */
-function olderRuntime(): { directory: string; version: string } {
+/** The built runtime with another manifest. */
+function runtimeCopy(manifest: PlatformRuntimeManifest): string {
   const directory = temporaryDirectory();
-  cpSync(RUNTIME, directory, { recursive: true });
-  const { customDomainRoutes, ...manifest } = readPlatformRuntimeManifest(directory);
+  cpSync(getPlatformRuntimeDirectory(), directory, { recursive: true });
+  writeFileSync(join(directory, 'manifest.json'), JSON.stringify(manifest));
+  return directory;
+}
+
+/**
+ * Two releases, as far as a rollback can tell: the older one doesn't create Workers routes for
+ * custom domains, and the newer one lists it as safe to roll back to.
+ */
+function twoRuntimes() {
+  const manifest = readPlatformRuntimeManifest();
+  const { customDomainRoutes, ...withoutRoutes } = manifest;
   expect(customDomainRoutes).toBe(1);
-  const { platformVersion } = [...manifest.database.rollbackSafeFrom]
-    .reverse()
-    .find(({ schemaDigest }) => schemaDigest === manifest.database.schemaDigest)!;
-  writeFileSync(join(directory, 'manifest.json'), JSON.stringify({ ...manifest, platformVersion }));
-  return { directory, version: platformVersion };
+  const { schemaDigest } = manifest.database;
+  return {
+    older: runtimeCopy({ ...withoutRoutes, platformVersion: '1.0.0' }),
+    newer: runtimeCopy({
+      ...manifest,
+      platformVersion: '2.0.0',
+      database: {
+        ...manifest.database,
+        rollbackSafeFrom: [{ platformVersion: '1.0.0', schemaDigest }],
+      },
+    }),
+  };
 }
 
 afterEach(async () => {
@@ -86,6 +100,7 @@ it('installs, upgrades, repairs, rolls back and uninstalls a platform with custo
   const run = (...args: Array<string>) =>
     runPlatformLifecycleCommand(parsePlatformArgs([...args, '--yes']));
 
+  const { older, newer } = twoRuntimes();
   await run(
     'install',
     '--name=team',
@@ -95,7 +110,7 @@ it('installs, upgrades, repairs, rolls back and uninstalls a platform with custo
     '--display-name=Team',
     '--control-plane-domain=void.example.com',
     '--runtime',
-    RUNTIME,
+    newer,
   );
   const router = cloudflare.workerNames().find((name) => name.endsWith('-dispatch'))!;
   const api = cloudflare.workerNames().find((name) => name.endsWith('-api'))!;
@@ -104,7 +119,7 @@ it('installs, upgrades, repairs, rolls back and uninstalls a platform with custo
     (JSON.parse(String(cloudflare.variable(api, 'PLATFORM_CAPABILITIES'))) as Json).customDomains;
   expect(customDomains()).toBe(false);
 
-  await run('upgrade', 'team', '--custom-domains', '--runtime', RUNTIME);
+  await run('upgrade', 'team', '--custom-domains', '--runtime', newer);
   expect(customDomains()).toBe(true);
   expect(cloudflare.routes()).toEqual(platformRoutes);
 
@@ -112,21 +127,19 @@ it('installs, upgrades, repairs, rolls back and uninstalls a platform with custo
   cloudflare.addRoute('shop.example.test/*', router);
   const withProjectRoute = cloudflare.routes();
 
-  await run('repair', 'team', '--runtime', RUNTIME);
+  await run('repair', 'team', '--runtime', newer);
   expect(cloudflare.routes()).toEqual(withProjectRoute);
 
-  const older = olderRuntime();
-  await run('rollback', 'team', '--runtime', older.directory, '--from-runtime', RUNTIME);
-  expect(cloudflare.variable(api, 'PLATFORM_VERSION')).toBe(older.version);
+  await run('rollback', 'team', '--runtime', older, '--from-runtime', newer);
+  expect(cloudflare.variable(api, 'PLATFORM_VERSION')).toBe('1.0.0');
   expect(customDomains()).toBe(true);
   expect(cloudflare.routes()).toEqual(withProjectRoute);
 
-  // Only an upgrade continues from the older runtime.
-  await expect(run('repair', 'team', '--runtime', older.directory)).rejects.toThrow(
-    'this runtime does not create Workers routes',
+  await expect(run('repair', 'team', '--runtime', older)).rejects.toThrow(
+    'this runtime does not create Workers routes for them. Choose a newer runtime. If the platform was rolled back, this ends the rollback.',
   );
-  await run('upgrade', 'team', '--runtime', RUNTIME);
-  expect(cloudflare.variable(api, 'PLATFORM_VERSION')).not.toBe(older.version);
+  await run('upgrade', 'team', '--runtime', newer);
+  expect(cloudflare.variable(api, 'PLATFORM_VERSION')).toBe('2.0.0');
   expect(cloudflare.routes()).toEqual(withProjectRoute);
 
   // The API deletes this route with its project, which has to happen before an uninstall.
