@@ -25,7 +25,7 @@ import { WorkerEntrypoint, RpcTarget } from 'cloudflare:workers';
 import { SandboxService as Service, SandboxController } from ${JSON.stringify(join(root, 'platform/packages/api/src/sandbox-controller-runtime.ts'))};
 export { default } from ${JSON.stringify(join(root, 'platform/packages/api/src/sandbox-controller-runtime.ts'))};
 // The platform's snapshot records, shared by every sandbox in this isolate.
-const platform = { snapshots: new Map(), expired: new Set(), deleted: [], commits: [], replaced: [], full: false, overLimit: false, dropReply: false, limit: Infinity, taken: 0 };
+const platform = { snapshots: new Map(), authorized: [], expired: new Set(), deleted: [], commits: [], replaced: [], full: false, overLimit: false, dropReply: false, limit: Infinity, taken: 0 };
 const image = 'registry.example/app@sha256:1';
 const control = {
   reserve: async () => ({ ok: true }),
@@ -56,6 +56,7 @@ const control = {
     return platform.overLimit && snapshot ? { ok: false, reason: 'snapshots' } : { ok: true };
   },
   authorizeSnapshot: async (id) => {
+    platform.authorized.push(id);
     const image = platform.snapshots.get(id);
     return image && !platform.expired.has(id) ? { ok: true, image } : { ok: false, reason: 'snapshot_unavailable' };
   },
@@ -161,7 +162,7 @@ export default { async fetch(request, env) {
     if (route === 'full') return Response.json(await service.full(value === 'on') ?? null);
     if (route === 'over-limit') return Response.json(await service.overLimit(value === 'on') ?? null);
     if (route === 'idle-run') {
-      const sandbox = await getSandbox(id, { inactivityTimeoutMs: 1, snapshotOnIdle: true });
+      const sandbox = await getSandbox(id, { inactivityTimeoutMs: 1, snapshotOnIdle: true, snapshot: value });
       await sandbox.run(['true']);
       return Response.json(await service.record(id));
     }
@@ -318,6 +319,18 @@ export default { async fetch(request, env) {
       starts: [snapshot.id],
       running: true,
     });
+  });
+
+  it('authorizes only the idle copy when resuming a seeded Sandbox', async () => {
+    const { id } = (await call('/snapshot/seed')) as { id: string };
+    const start = () => call(`/idle-run/seeded/${id}`);
+    await start();
+    await call('/idle/seeded');
+    const { snapshots } = (await call('/platform')) as { snapshots: Array<string> };
+    const idle = snapshots.at(-1);
+    expect(await start()).toMatchObject({ starts: [id, idle] });
+    const { authorized } = (await call('/platform')) as { authorized: Array<string> };
+    expect(authorized.slice(-2)).toEqual([id, idle]);
   });
 
   it('snapshots an idle sandbox before stopping it and resumes from that snapshot', async () => {

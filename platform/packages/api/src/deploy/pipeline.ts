@@ -574,7 +574,9 @@ export async function runDeploymentPipeline(input: {
       if (manifest.sandbox) {
         manifest = { ...manifest, sandbox: { ...manifest.sandbox, runtime: { protocol: 2 } } };
       }
-      const admissionProtocol = manifest.sandbox?.images && SEVERAL_IMAGES_ADMISSION_PROTOCOL;
+      const admissionProtocol = Object.keys(manifest.sandbox?.images ?? {}).length
+        ? SEVERAL_IMAGES_ADMISSION_PROTOCOL
+        : undefined;
       if (hasWorkerFiles && manifest.type === undefined) {
         // Rollback identifies retained Workers from their manifest, including
         // older clients that omit type and workerMain but configure asset fallbacks.

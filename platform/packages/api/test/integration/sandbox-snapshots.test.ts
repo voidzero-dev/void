@@ -247,6 +247,19 @@ describe('Sandbox snapshot store', () => {
     expect(await reserveSandboxSnapshot(env.db, identity, IMAGE, 1)).toMatchObject({ ok: true });
   });
 
+  it('reads a legacy idle copy’s seed image without renewing its expiry', async () => {
+    const identity = await owner('snapshot-seed');
+    await take(identity, 'seed');
+    await env.db.update(sandboxSnapshots).set({ expires_at: sql`now() + interval '1 day'` });
+    const expiry = async () => (await env.db.select().from(sandboxSnapshots))[0].expires_at;
+    const before = await expiry();
+    expect(await authorizeSandboxSnapshot(env.db, identity, 'seed', undefined, 'inspect')).toEqual({
+      ok: true,
+      image: IMAGE,
+    });
+    expect(await expiry()).toEqual(before);
+  });
+
   it("restores only the project's own unexpired snapshot, says its image and renews it", async () => {
     const identity = await owner('snap-a');
     const other = await owner('snap-b');

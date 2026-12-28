@@ -14,7 +14,7 @@ function createClient() {
 type StoredValue = { value: string | ArrayBuffer; metadata: unknown };
 
 /** Send ProxyClient requests to the binding handler that a deployed worker runs. */
-function connectNamespace() {
+function connectNamespace(overrides: Partial<Record<keyof KVNamespace, unknown>> = {}) {
   const store = new Map<string, StoredValue>();
   const read = (key: string, type?: string): unknown => {
     const value = store.get(key)?.value;
@@ -38,6 +38,7 @@ function connectNamespace() {
     put: async (key: string, value: string | ArrayBuffer, options?: KVNamespacePutOptions) => {
       store.set(key, { value, metadata: options?.metadata });
     },
+    ...overrides,
   };
   const handler = createBindingHandler({ __VOID_PROXY_TOKEN: 'internal', KV: namespace });
   globalThis.fetch = vi.fn(async (input, init) =>
@@ -278,6 +279,23 @@ describe('ProxyKVNamespace', () => {
       await expect(
         new ProxyKVNamespace(createClient(), 'KV').put('key', 'val', { metadata: { a: 1 } }),
       ).rejects.toThrow('remote: KV put() stored "key" without metadata.');
+    });
+
+    it('reports the KV error of a failed put', async () => {
+      const failure = new Error(
+        'KV PUT failed: 400 Invalid expiration_ttl of 30. Expiration TTL must be at least 60.',
+      );
+      const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const kv = connectNamespace({
+        put: async () => {
+          throw failure;
+        },
+      });
+
+      await expect(kv.put('key', 'val', { expirationTtl: 30 })).rejects.toThrow(
+        `remote: Proxy request failed with 500: ${failure.message}`,
+      );
+      expect(logged).toHaveBeenCalledExactlyOnceWith(failure);
     });
   });
 

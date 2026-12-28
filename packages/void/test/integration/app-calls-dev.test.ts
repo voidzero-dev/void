@@ -217,6 +217,23 @@ export const POST = defineHandler((c) => {
 });
 export const GET = defineHandler(async (c) => {
   now += Number(c.req.query('after'));
+  if (c.req.query('stream')) {
+    const encoder = new TextEncoder();
+    return new Response(new ReadableStream({
+      start(controller) { controller.enqueue(encoder.encode('[')); },
+      async pull(controller) {
+        try {
+          const first = await whoIsAsking();
+          now++;
+          const last = await whoIsAsking();
+          controller.enqueue(encoder.encode(JSON.stringify(first) + ',' + JSON.stringify(last) + ']'));
+          controller.close();
+        } finally {
+          now = null;
+        }
+      },
+    }));
+  }
   try {
     return c.json({ person: await whoIsAsking() });
   } finally {
@@ -322,6 +339,15 @@ describe('app calls between two void dev servers', () => {
     await fetch(`${dashboard.base}/late`, { method: 'POST' });
     const response = await fetch(`${dashboard.base}/late?after=${after}`);
     expect(await response.json(), dashboard.output().slice(-3000)).toEqual({ person });
+  });
+
+  it('keeps the original person and deadline when the server pulls the response body', async () => {
+    await fetch(`${dashboard.base}/late`, { method: 'POST' });
+    const response = await fetch(`${dashboard.base}/late?after=59999&stream=1`);
+    expect(await response.json(), dashboard.output().slice(-3000)).toEqual([
+      CALLER_DEV_EMAIL,
+      null,
+    ]);
   });
 
   it("carries the dev person to an app whose project isn't set yet", async () => {
