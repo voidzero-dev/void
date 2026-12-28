@@ -34,6 +34,27 @@ const PERSON = 'person@example.test';
 const LIMIT = 60_000;
 
 const dashboardFiles: Record<string, string> = {
+  // A dependency with its own older SDK. Its sender and handler don't share the app's scope.
+  'node_modules/helper/package.json': JSON.stringify({ type: 'module', main: 'index.js' }),
+  'node_modules/helper/index.js': `export { callApp } from 'void/apps';
+export { getCaller } from 'void/handler';`,
+  'node_modules/helper/node_modules/void/package.json': JSON.stringify({
+    type: 'module',
+    exports: { './apps': './apps.js', './handler': './handler.js' },
+  }),
+  'node_modules/helper/node_modules/void/apps.js':
+    'export function callApp() { throw new Error("old sender"); }',
+  'node_modules/helper/node_modules/void/handler.js':
+    'export function getCaller() { return null; }',
+  'routes/helper.ts': `import { callApp, getCaller } from 'helper';
+import { defineHandler } from 'void';
+import { advance } from '../src/clock';
+export const allowApps = ['inbox'];
+export const GET = defineHandler(async (c) => {
+  advance(Number(c.req.query('after') ?? 0));
+  const { person } = await (await callApp('inbox', '/api/person')).json();
+  return c.json({ person, caller: getCaller()?.app ?? null });
+});`,
   'void.config.ts': `export default {
     cloudflare: { compatibility_date: '2026-03-24' },
     apps: { inbox: { project: 'inbox-prod' } },
@@ -138,7 +159,7 @@ export const GET = defineHandler((c) =>
   'routes/api/bounce.ts': `import { defineHandler } from 'void';
 import { callApp } from 'void/apps';
 export const GET = defineHandler((c) =>
-  callApp('dashboard', '/call', { headers: { 'x-late-token': c.req.header('x-late-token') ?? '' } }),
+  callApp('dashboard', c.req.query('helper') ? '/helper' : '/call', { headers: { 'x-late-token': c.req.header('x-late-token') ?? '' } }),
 );
 `,
 };
@@ -183,7 +204,7 @@ async function build(name: string, files: Record<string, string>): Promise<strin
       await writeFile(join(root, file), source);
     }),
   );
-  await mkdir(join(root, 'node_modules'));
+  await mkdir(join(root, 'node_modules'), { recursive: true });
   await symlink(packageRoot, join(root, 'node_modules/void'), 'junction');
   await execFileAsync('vp', ['build'], { cwd: root, stdio: 'pipe' });
   return root;
@@ -265,6 +286,23 @@ const stopClock = () => dashboard('/stop-clock', { method: 'POST' });
 const signedIn = async () => ({ headers: { 'cf-access-jwt-assertion': await accessToken() } });
 
 describe('a call for a person on a native deploy', () => {
+  it('uses the app’s sender, deadline and caller in a dependency with its own SDK', async () => {
+    await stopClock();
+    const init = await signedIn();
+    expect(await (await dashboard('/helper', init)).json()).toEqual({
+      person: PERSON,
+      caller: null,
+    });
+    expect(await (await dashboard('/helper?after=60000', init)).json()).toEqual({
+      person: null,
+      caller: null,
+    });
+    const bounced = await server
+      .getWorker(inboxName)
+      .fetch('https://inbox.invalid/api/bounce?helper=1');
+    expect(await bounced.json()).toEqual({ person: null, caller: 'inbox' });
+  });
+
   it.each([
     ['at once', 0, PERSON],
     ['just before 60 seconds', LIMIT - 1, PERSON],
