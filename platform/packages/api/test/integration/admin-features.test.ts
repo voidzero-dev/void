@@ -205,3 +205,30 @@ it('changes nothing when the dialog is cancelled, and returns to the switch', as
     .toBe(true);
   expect(await savedCapabilities()).toMatchObject({ vectorize: true });
 }, 30_000);
+
+it('keeps the menu open when the page finishes loading', async () => {
+  await installed({});
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`${ORIGIN}/admin/features`);
+  const menu = page.getByRole('button', { name: 'Admin sections' });
+  let finishLoading = () => {};
+  const loading = new Promise<void>((resolve) => {
+    finishLoading = resolve;
+  });
+  hold = (url) => (url.pathname === '/admin/config/plans' ? loading : undefined);
+  await menu.click();
+  await page.getByRole('link', { name: 'Plans' }).click();
+  await page.getByText('Loading plans…').waitFor({ state: 'attached' });
+  expect(await menu.getAttribute('aria-expanded')).toBe('false');
+
+  await menu.click();
+  finishLoading();
+  await page.getByText('Loading plans…').waitFor({ state: 'detached' });
+  expect(await menu.getAttribute('aria-expanded')).toBe('true');
+  await expect.poll(() => menu.evaluate((button) => button === document.activeElement)).toBe(true);
+
+  // Another page starts with the menu closed, however it was reached.
+  await page.getByRole('link', { name: 'Example' }).click();
+  await page.getByRole('heading', { name: 'Dashboard', level: 1 }).waitFor();
+  expect(await menu.getAttribute('aria-expanded')).toBe('false');
+}, 30_000);
