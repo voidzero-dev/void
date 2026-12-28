@@ -54,7 +54,7 @@ For a script or coding agent, pass flags directly. Without a terminal, `void ini
 
 Use a terminal to add demo code through init. For a supported deployment target, see [GitHub Actions deployment](../../guide/deployment.md#github). To associate your app with a Void platform project, see [project linking](./project.md#void-project-link-name).
 
-Starters include [`@cloudflare/oxlint-config`](https://github.com/cloudflare/oxlint-config). Run `vp check` to format, lint, and typecheck your code.
+Starters include [`@cloudflare/oxlint-config`](https://github.com/cloudflare/oxlint-config) and [Void's lint rules](../lint-rules.md). Run `vp check` to format, lint, and typecheck your code.
 
 Void preserves existing package-manager versions and lockfiles. New projects without a package-manager configuration use pnpm without pinning a version.
 

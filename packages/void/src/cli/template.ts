@@ -280,6 +280,8 @@ import { defineConfig } from "vite-plus";`;
     options: { typeAware: true, typeCheck: true },
     extends: [cloudflare],
     env: cloudflare.env,
+    jsPlugins: ["void/oxlint-plugin"],
+    rules: { "void/import-cloudflare-types": "error" },
     ignorePatterns: [
       ...cloudflare.ignorePatterns,
       "**/dist/**",
