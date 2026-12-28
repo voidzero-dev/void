@@ -1,8 +1,8 @@
 import { spawnSync } from 'node:child_process';
 import { cfAccessHeaders } from '../shared/cf-access.ts';
+import { printAboveSpinner } from './active-spinner.ts';
 import { readKeyringPassword, writeKeyringPassword } from './keyring.ts';
 import { Buffer } from './node-buffer.ts';
-import { printAboveSpinner } from './output.ts';
 import { normalizePlatformApiUrl, platformCredentialAccount } from './platform-registry.ts';
 
 const ACCESS_KEYRING_SERVICE = 'dev.void.cli.access';
