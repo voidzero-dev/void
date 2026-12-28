@@ -1,15 +1,13 @@
 import { Hono } from 'hono';
 import type { MiddlewareHandler } from 'hono';
 import { secureHeaders, NONCE } from 'hono/secure-headers';
-import { afterEach, describe, expect, it, onTestFinished, vi } from 'vite-plus/test';
+import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { compileRouteTable } from '../../src/router/compile.ts';
 import type { CompileOptions } from '../../src/router/compile.ts';
 import type { ScanResult } from '../../src/router/scan.ts';
 import { createCspMiddleware } from '../../src/runtime/csp/middleware.ts';
 import type { CspMiddlewareOptions } from '../../src/runtime/csp/middleware.ts';
 import type { CloudEnv } from '../../src/runtime/handler/index.ts';
-import { requestLocal } from '../../src/runtime/request-local.ts';
-import type { RequestLocal } from '../../src/runtime/request-local.ts';
 import { openRequest } from '../../src/runtime/request-scope.ts';
 import { createRoutingRuntime } from '../../src/runtime/routing/index.ts';
 import type { RoutingContext } from '../../src/runtime/routing/index.ts';
@@ -17,19 +15,13 @@ import { markStaticAsset } from '../../src/runtime/routing/static-asset-marker.t
 
 const HTML = '<!doctype html><title>page</title>';
 
-/** The state an older Void keeps under the same key. */
-type OlderCspState = { nonce: RequestLocal<string>; sent: RequestLocal<Set<string>> };
-
 /** An app in the generated order: context and request middleware, the CSP step, then the app's. */
-function createApp(
-  options: Partial<CspMiddlewareOptions> = {},
-  createStep: typeof createCspMiddleware = createCspMiddleware,
-) {
+function createApp(options: Partial<CspMiddlewareOptions> = {}) {
   const app = new Hono<CloudEnv>();
   const routing = createRoutingRuntime(app as unknown as Hono, { nodeTarget: true });
   app.use(routing.contextMiddleware);
   app.use(routing.requestMiddleware);
-  app.use(createStep({ config: true, ...options }));
+  app.use(createCspMiddleware({ config: true, ...options }));
   return app;
 }
 
@@ -69,45 +61,6 @@ describe('CSP step', () => {
     expect(policy?.split(', ')).toHaveLength(1);
     expect(await response.text()).toContain(`<p>${nonceOf(policy)}</p>`);
   });
-
-  // A dependency can bring an older Void, whose copy of this module has no `withoutPolicy`.
-  it.each(['before', 'after'])(
-    'shares the nonce with an older copy that loads %s this one',
-    async (order) => {
-      const key = Symbol.for('void.cspRequestState.v1');
-      const shared = globalThis as unknown as Record<symbol, OlderCspState | undefined>;
-      const loadOlderCopy = () =>
-        (shared[key] ??= {
-          nonce: requestLocal(() => 'older-copy'),
-          sent: requestLocal(() => new Set<string>()),
-        });
-      const current = shared[key];
-      onTestFinished(() => {
-        shared[key] = current;
-      });
-      shared[key] = undefined;
-      let older = order === 'before' ? loadOlderCopy() : undefined;
-      vi.resetModules();
-      const { createCspMiddleware: createStep } =
-        await import('../../src/runtime/csp/middleware.ts');
-      older ??= loadOlderCopy();
-
-      const app = createApp({}, createStep);
-      app.get('/', (c) => c.html(older.nonce.get()));
-      app.get('/old', (c) => (c as unknown as RoutingContext).rewrite('/plain'));
-      app.get('/plain', (c) => {
-        c.set('csp', false);
-        return c.html(HTML);
-      });
-      const page = await request(app, '/');
-      const policy = page.headers.get('content-security-policy');
-      expect(await page.text()).toBe(nonceOf(policy));
-      for (const path of ['/plain', '/old']) {
-        const plain = await request(app, path);
-        expect(plain.headers.get('content-security-policy'), path).toBeNull();
-      }
-    },
-  );
 
   it('sends the policy only on HTML', async () => {
     const app = createApp();

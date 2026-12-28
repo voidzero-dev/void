@@ -38,6 +38,7 @@ import {
   requestSessionCookies,
   withSessionCookie,
 } from '../auth/response.ts';
+import { keepWithoutPolicy } from '../csp/opt-out.ts';
 import {
   executeDefinedHandler,
   getHandlerComposition,
@@ -412,6 +413,7 @@ export function createRoutingRuntime(
     );
     keepRewrittenAsset(c, request, response);
     keepRenderedPage(c, request, response);
+    keepWithoutPolicy(c, request, response);
     if (authDependentRequests.has(request)) {
       // The enclosing response may depend on auth even if middleware clones or replaces it.
       authDependentRequests.add(c.req.raw);

@@ -8,6 +8,7 @@ import type { CloudEnv } from '../handler/index.ts';
 import { requestLocal } from '../request-local.ts';
 import type { RequestLocal } from '../request-local.ts';
 import { sendsStaticAssetBody } from '../routing/static-asset-marker.ts';
+import { markWithoutPolicy, sendsPageWithoutPolicy } from './opt-out.ts';
 import { CSP_REPORT_PATH, cspHeader, resolveCspConfig } from './policy.ts';
 import type { CspConfig } from './policy.ts';
 import { createCspReportHandler } from './report.ts';
@@ -17,17 +18,11 @@ type CspRequestState = {
   nonce: RequestLocal<string>;
   /** Policies this request's CSP steps sent, so a rewrite's outer pass knows the response has one. */
   sent: RequestLocal<Set<string>>;
-  /**
-   * Bodies of pages sent with `csp: false`. If `/old` rewrites to one, `/old` adds no policy.
-   * An older Void creates the state without this.
-   */
-  withoutPolicy?: WeakSet<ReadableStream>;
 };
 
 /**
  * On `globalThis` under a `Symbol.for` key, so a second copy of this module (Vite's SSR
- * module runner beside the bundled runtime) reads the same request's nonce. A dependency can load
- * an older Void beside the app's, so keep the key and only add fields.
+ * module runner beside the bundled runtime) reads the same request's nonce.
  */
 const CSP_STATE_SYMBOL: unique symbol = Symbol.for('void.cspRequestState.v1');
 const shared = globalThis as { [CSP_STATE_SYMBOL]?: CspRequestState };
@@ -38,7 +33,6 @@ shared[CSP_STATE_SYMBOL] ??= {
   sent: requestLocal(() => new Set<string>()),
 };
 const { nonce: cspNonce, sent: sentPolicies }: CspRequestState = shared[CSP_STATE_SYMBOL];
-const withoutPolicy = (shared[CSP_STATE_SYMBOL].withoutPolicy ??= new WeakSet());
 
 export type CspMiddlewareOptions = {
   config: true | CspConfig;
@@ -102,6 +96,7 @@ export function createCspMiddleware({
     if (handleReport && c.req.method === 'POST' && c.req.path === CSP_REPORT_PATH) {
       return handleReport(c.req.raw);
     }
+    const request = c.req.raw;
     const nonce = cspNonce.get();
     // Void's renderers and apps that read Hono's variable both get this nonce.
     c.set('secureHeadersNonce', nonce);
@@ -122,15 +117,14 @@ export function createCspMiddleware({
     if (existing.some((value) => sent.has(value))) {
       return;
     }
-    const { body } = c.res;
-    // After a rewritten HEAD request the body is gone, and the destination already set the headers.
-    if (!isHtml(c.res) || body === null || withoutPolicy.has(body)) {
+    if (!isHtml(c.res)) {
       return;
     }
     const policy = c.get('csp');
-    // A path that sends `csp: false` gets no Void policy, so another source can't conflict.
-    if (!policy) {
-      withoutPolicy.add(body);
+    // A path that sends `csp: false` gets no Void policy, so another source can't conflict. Nor does
+    // the path that was rewritten to it.
+    if (!policy || sendsPageWithoutPolicy(c)) {
+      markWithoutPolicy(request);
       return;
     }
     // Middleware that makes its own nonce, as apps did before `csp`, leaves Void's tags with a
