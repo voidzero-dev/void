@@ -122,7 +122,7 @@ export default defineMiddleware(async (c, next) => {
 });
 ```
 
-When a [rewrite](../edge/rewrites.md) serves `/new` at `/old`, the browser gets the policy your middleware sets for `/new`. If that is `false`, the page has no policy at `/old` either.
+When a [rewrite](../edge/rewrites.md) serves `/new` at `/old`, the browser gets the policy your middleware sets for `/new`. If that is `false`, the page has no policy at `/old` either, unless middleware for `/old` sends a copy of the page, such as `c.html(await response.text())`.
 
 Middleware can also add sources read at request time, such as embed domains from your settings. A source with whitespace, `;` or `,` is dropped with a warning, so a stored value can't end the directive and start another:
 
@@ -250,7 +250,7 @@ A stylesheet or font on another host, from `head.link` or `useHead()`, needs its
 
 A nonce changes on every request, so it can't be cached. Pages with [`revalidate`](../edge/revalidation.md) or [edge prerendering](../edge/prerendering.md), including Markdown pages, render on every request under a policy, and `void build` lists them.
 
-Pages that your middleware gives no policy with `c.set('csp', false)` can still be cached, if it does so before `next()`. Only requests that also turn the policy off get the cached page.
+A page can still be cached when middleware calls `c.set('csp', false)` before `next()`. Turning it off later, or in a loader or handler, is too late. Only responses without a nonce in their policy use the cached page. If your middleware turns `csp` off and then adds its own policy with a nonce, Void serves the request again to render the page, so your middleware runs twice.
 
 HTML served from assets, such as `output: 'static'` builds and `public/*.html`, has no nonce, so it gets no policy from `csp`, even when the request passes through the Worker. Send one with a [header rule](../edge/headers.md) that lists hashes if you need it.
 
