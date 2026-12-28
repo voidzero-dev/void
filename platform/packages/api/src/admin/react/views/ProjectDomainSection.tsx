@@ -250,7 +250,7 @@ function DomainPlan({
           <code>{plan.hostname}</code>
           <code>*.{plan.hostname}</code>
         </Fact>
-        {plan.oldSubdomains && plan.subdomains && (
+        {plan.oldSubdomains && plan.state.subdomains && (
           <SubdomainRedirect
             label="Redirects"
             oldSubdomains={plan.oldSubdomains}
@@ -258,7 +258,7 @@ function DomainPlan({
           />
         )}
         <Fact icon={<ShieldCheck size={15} aria-hidden="true" />} label="Access">
-          {plan.project.protected
+          {plan.state.protected
             ? 'Sign-in required (same as the project)'
             : 'Public (same as the project)'}
         </Fact>
@@ -272,20 +272,19 @@ function DomainPlan({
               ))}
         </Fact>
       </dl>
-      <p>
-        {plan.subdomains ? (
-          <>The old subdomains are redirected once the new domain works over HTTPS.</>
-        ) : (
-          <>
-            Subdomains are disabled. <EnableSubdomains />
-          </>
-        )}
-      </p>
-      {plan.oldSubdomains && plan.subdomains && (
+      {!plan.state.subdomains && (
         <p>
-          If the app reads the subdomain from the hostname, first deploy a version that accepts both{' '}
-          <code>{plan.oldSubdomains.slice(1)}</code> and <code>.{plan.hostname}</code>.
+          Subdomains are disabled. <EnableSubdomains />
         </p>
+      )}
+      {plan.oldSubdomains && plan.state.subdomains && (
+        <>
+          <p>The old subdomains are redirected once the new domain works over HTTPS.</p>
+          <p>
+            If the app reads the subdomain from the hostname, first deploy a version that accepts
+            both <code>{plan.oldSubdomains.slice(1)}</code> and <code>.{plan.hostname}</code>.
+          </p>
+        </>
       )}
       <div className="void-admin-team-actions">
         <Button variant="primary" disabled={busy} onClick={onConfirm}>
@@ -447,7 +446,6 @@ export function ProjectDomainSection({
     const status: ProjectDomainStatus = {
       hostname: assigned.hostname,
       oldSubdomains: assigned.oldSubdomains,
-      subdomains: assigned.subdomains,
       state: assigned.state,
       setup: {
         step: 'access',
@@ -651,10 +649,12 @@ export function ProjectDomainSection({
           <dl className="void-admin-domain-facts">
             <Fact icon={<Globe size={15} aria-hidden="true" />} label="Subdomains">
               <code>*.{domain.hostname}</code>
-              {active && domain.subdomains && <StatusBadge label="enabled" variant="success" />}
-              {!domain.subdomains && <StatusBadge label="disabled" variant="neutral" />}
+              {active && domain.state.subdomains && (
+                <StatusBadge label="enabled" variant="success" />
+              )}
+              {!domain.state.subdomains && <StatusBadge label="disabled" variant="neutral" />}
             </Fact>
-            {domain.oldSubdomains && domain.subdomains && (
+            {domain.oldSubdomains && domain.state.subdomains && (
               <SubdomainRedirect
                 label={active ? 'Redirects' : 'Redirects once active'}
                 oldSubdomains={domain.oldSubdomains}
@@ -667,7 +667,7 @@ export function ProjectDomainSection({
               </Fact>
             )}
           </dl>
-          {!domain.subdomains && (
+          {!domain.state.subdomains && (
             <Notice
               status="info"
               title="Subdomains are disabled"
@@ -763,7 +763,7 @@ export function ProjectDomainSection({
               </li>
             )}
             {confirming.oldSubdomains &&
-              confirming.subdomains &&
+              confirming.state.subdomains &&
               !confirming.state.oldSubdomainsServed && (
                 <li>
                   <code>{confirming.oldSubdomains}</code>{' '}

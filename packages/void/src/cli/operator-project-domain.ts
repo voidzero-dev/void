@@ -6,12 +6,16 @@ import type { OperatorClient } from './operator-client.ts';
 import { log, note, pc, printSuccess, sanitizeTerminalText } from './output.ts';
 
 /** What the administrator confirms. The platform compares it with the current state. */
-type ProjectDomainState = { assignment: string | null; oldSubdomainsServed: boolean };
+type ProjectDomainState = {
+  assignment: string | null;
+  protected: boolean;
+  subdomains: boolean;
+  oldSubdomainsServed: boolean;
+};
 type ProjectDomainPlan = {
-  project: { slug: string; protected: boolean };
+  project: { slug: string };
   hostname: string;
   oldSubdomains: string | null;
-  subdomains: boolean;
   creates: Array<{ kind: string; name: string }>;
   active: boolean;
   state: ProjectDomainState;
@@ -21,18 +25,16 @@ const SETUP_STEPS = ['access', 'dns', 'https', 'done'] as const;
 type ProjectDomainStatus = {
   setup: { step: (typeof SETUP_STEPS)[number] };
   oldSubdomains: string | null;
-  subdomains: boolean;
   state: ProjectDomainState;
 };
 type ProjectDomainRemovalPlan = {
   target: { hostname: string };
-  removedFrom: { slug: string } | null;
+  removedFrom: { slug: string };
   oldSubdomains: string | null;
-  oldSubdomainsServed: boolean;
-  state: ProjectDomainState | null;
+  state: ProjectDomainState;
 };
 type ProjectDomainRemoval = {
-  removedFrom: { slug: string } | null;
+  removedFrom: { slug: string };
   oldSubdomains: string | null;
   oldSubdomainsServed: boolean;
   deleted: { routes: number; records: number } | null;
@@ -63,6 +65,13 @@ function requestError(error: unknown, json: boolean): Error {
       error.status,
     );
   }
+  if (error.code === 'project_domain_step_failed') {
+    return new OperatorClientError(
+      `${error.message} To try it now, run the same command again.`,
+      error.code,
+      error.status,
+    );
+  }
   if (json) {
     return error;
   }
@@ -86,32 +95,40 @@ async function request<T>(
   args: OperatorArgs,
   path: string,
   body: Record<string, unknown> = {},
+  unknownOutcome = 'Run the same command again to finish it.',
 ): Promise<T> {
   try {
     return (await client.request(path, {
       method: 'POST',
       body,
       timeoutMs: args.timeoutMs,
-      unknownOutcome: 'Run the same command again to finish it.',
+      unknownOutcome,
     })) as T;
   } catch (error) {
     throw requestError(error, args.json);
   }
 }
 
+/** The old subdomains that are redirected while the domain is active, or null if there are none. */
+const redirectedSubdomains = ({
+  oldSubdomains,
+  state,
+}: Pick<ProjectDomainPlan, 'oldSubdomains' | 'state'>) => (state.subdomains ? oldSubdomains : null);
+
 function planLines(plan: ProjectDomainPlan): string {
-  const access = plan.project.protected ? 'protected' : 'public';
+  const access = plan.state.protected ? 'protected' : 'public';
   const rows: Array<[label: string, value: string]> = [
     ['Project', `${pc.bold(text(plan.project.slug))} (${access})`],
     ['Hostnames', pc.bold(plan.hostname)],
     ['', pc.bold(`*.${plan.hostname}`)],
   ];
-  if (plan.oldSubdomains && plan.subdomains) {
-    rows.push(['Redirects', `${text(plan.oldSubdomains)} → *.${plan.hostname}`]);
+  const redirected = redirectedSubdomains(plan);
+  if (redirected) {
+    rows.push(['Redirects', `${text(redirected)} → *.${plan.hostname}`]);
   }
   rows.push([
     'Access',
-    `${plan.project.protected ? 'Sign-in required' : 'Public'} (same as the project)`,
+    `${plan.state.protected ? 'Sign-in required' : 'Public'} (same as the project)`,
   ]);
   for (const { kind, name } of plan.creates) {
     rows.push([
@@ -189,10 +206,11 @@ async function finishOverHttps(
 
 /** What to deploy before the old subdomains are redirected, or null if none will be. */
 function appPreparation(
-  plan: Pick<ProjectDomainPlan, 'hostname' | 'oldSubdomains' | 'subdomains' | 'active'>,
+  plan: Pick<ProjectDomainPlan, 'hostname' | 'oldSubdomains' | 'active' | 'state'>,
 ): string | null {
-  return plan.oldSubdomains && plan.subdomains && !plan.active
-    ? `If the app reads the subdomain from the hostname, first deploy a version that accepts both \`${plan.oldSubdomains.slice(1)}\` and \`.${plan.hostname}\`.`
+  const redirected = redirectedSubdomains(plan);
+  return redirected && !plan.active
+    ? `If the app reads the subdomain from the hostname, first deploy a version that accepts both \`${redirected.slice(1)}\` and \`.${plan.hostname}\`.`
     : null;
 }
 
@@ -222,11 +240,14 @@ async function addProjectDomain(client: OperatorClient, args: OperatorArgs): Pro
     title: 'Project domain plan',
     plan: planLines(preview),
     notes: [
-      !preview.subdomains
-        ? SUBDOMAINS_DISABLED
-        : preview.active
-          ? 'The old subdomains are redirected.'
-          : 'The old subdomains are redirected once the new domain works over HTTPS.',
+      ...(preview.state.subdomains ? [] : [SUBDOMAINS_DISABLED]),
+      ...(redirectedSubdomains(preview)
+        ? [
+            preview.active
+              ? 'The old subdomains are redirected.'
+              : 'The old subdomains are redirected once the new domain works over HTTPS.',
+          ]
+        : []),
       ...(preparation ? [text(preparation)] : []),
     ],
     question: `Assign this domain to ${text(preview.project.slug)}?`,
@@ -273,8 +294,8 @@ async function addProjectDomain(client: OperatorClient, args: OperatorArgs): Pro
   }
   if (args.json) {
     // What applies now. A deployment can have changed it since the plan.
-    const { oldSubdomains, subdomains, state } = status;
-    const result = { ...assigned, oldSubdomains, subdomains, state };
+    const { oldSubdomains, state } = status;
+    const result = { ...assigned, oldSubdomains, state };
     console.log(
       JSON.stringify(
         {
@@ -305,9 +326,11 @@ async function addProjectDomain(client: OperatorClient, args: OperatorArgs): Pro
   }
   step(needsCheck ? `HTTPS check for ${hostname}` : `${hostname} is already active`);
   log.message(
-    status.subdomains
-      ? 'Subdomains are enabled. The old subdomains are redirected.'
-      : SUBDOMAINS_DISABLED,
+    !status.state.subdomains
+      ? SUBDOMAINS_DISABLED
+      : redirectedSubdomains(status)
+        ? 'Subdomains are enabled. The old subdomains are redirected.'
+        : 'Subdomains are enabled.',
   );
 }
 
@@ -323,12 +346,10 @@ async function removeProjectDomain(client: OperatorClient, args: OperatorArgs): 
   const confirmed = await confirmChange(args, {
     title: 'Project domain removal',
     plan: [
-      preview.removedFrom
-        ? `${text(preview.removedFrom.slug)} will no longer be served on ${hostname} and *.${hostname}.`
-        : `${hostname} isn't assigned to a project. This deletes the DNS records and Workers routes that Void created for it.`,
-      ...(preview.removedFrom && preview.oldSubdomains
+      `${text(preview.removedFrom.slug)} will no longer be served on ${hostname} and *.${hostname}.`,
+      ...(preview.oldSubdomains
         ? [
-            preview.oldSubdomainsServed
+            preview.state.oldSubdomainsServed
               ? `${text(preview.oldSubdomains)} keeps working.`
               : `${text(preview.oldSubdomains)} returns 404 until the next deploy or rollback with routing.subdomains.`,
           ]
@@ -345,17 +366,13 @@ async function removeProjectDomain(client: OperatorClient, args: OperatorArgs): 
     args,
     `/project-domains/${encodeURIComponent(hostname)}/remove`,
     { expected: preview.state },
+    'Run the same command again. If no project uses the domain, it was removed.',
   );
   if (args.json) {
     console.log(JSON.stringify(removal, null, 2));
     return;
   }
-  if (removal.removedFrom) {
-    step(`${text(removal.removedFrom.slug)} is no longer served on ${hostname}`);
-    if (!removal.unfinished.some((entry) => entry.startsWith('Access:'))) {
-      step('Domain removed from Cloudflare Access');
-    }
-  }
+  step(`${text(removal.removedFrom.slug)} is no longer served on ${hostname}`);
   if (removal.deleted) {
     step(
       `${removal.deleted.routes} Workers routes and ${removal.deleted.records} DNS records deleted`,

@@ -244,8 +244,8 @@ describe('the admin page of a separate project domain', () => {
     await review(page);
     const refusal = section.getByRole('alert');
     await refusal.waitFor();
-    expect((await refusal.textContent())?.split('DNS Edit')).toHaveLength(2);
-    expect((await refusal.textContent())?.split('Workers Routes Write')).toHaveLength(2);
+    expect((await refusal.textContent())?.split('DNS Write')).toHaveLength(2);
+    expect((await refusal.textContent())?.split('Workers Routes Edit')).toHaveLength(2);
     expect(await refusal.getByRole('link').getAttribute('href')).toContain('dash.cloudflare.com');
     expect(zone.writes).toEqual([]);
     // state: permission
@@ -429,7 +429,9 @@ describe('the admin page of a separate project domain', () => {
     await failure.waitFor();
     expect(await section.getByRole('listitem').nth(1).getAttribute('data-state')).toBe('failed');
     const text = await failure.textContent();
-    expect(text).toContain('The completed steps are saved. Choose Continue');
+    expect(text).toContain(
+      'The completed steps are saved. The platform tries this step again every hour.',
+    );
     // state: failed
 
     zone.fail = undefined;
@@ -837,7 +839,7 @@ describe('the admin page of a separate project domain', () => {
     await section.getByText('Cloudflare is still issuing the certificate').waitFor();
   }, 60_000);
 
-  it('finishes a removal whose response was lost', async () => {
+  it('says that no project has the domain when the response to the removal was lost', async () => {
     const { fixture, zone, page, section } = await openProject();
     await assign(page);
     await page.route(
@@ -860,8 +862,7 @@ describe('the admin page of a separate project domain', () => {
 
     await confirmation.getByRole('button', { name: 'Remove domain' }).click();
 
-    await section.getByText(`${OWN} was removed`).waitFor();
-    expect(await failure.count()).toBe(0);
+    await section.getByText(`No project uses ${OWN}. Reload the page.`).waitFor();
     expect(zone.records).toEqual([]);
   }, 60_000);
 

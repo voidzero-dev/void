@@ -33,10 +33,9 @@ const PLAN = {
   dryRun: true,
   action: 'project-domains.add',
   target: { projectId: 'proj_1', hostname: DOMAIN },
-  project: { id: 'proj_1', slug: 'previews', protected: false },
+  project: { id: 'proj_1', slug: 'previews' },
   hostname: DOMAIN,
-  oldSubdomains: '*.previews.example.app',
-  subdomains: false,
+  oldSubdomains: '*.previews.example.app' as string | null,
   active: false,
   state: STATE,
   creates: [
@@ -159,15 +158,16 @@ function domainStatus(step: SetupStep, subdomains = false) {
     hostname: DOMAIN,
     setup: { step, error: null },
     oldSubdomains: '*.previews.example.app',
-    subdomains,
-    state: { ...ASSIGNED, oldSubdomainsServed: true },
+    state: { ...ASSIGNED, subdomains, oldSubdomainsServed: true },
   };
 }
 
+const WITH_SUBDOMAINS = { ...PLAN, state: { ...STATE, subdomains: true } };
+
 /** The plan, and the assignment that follows it. */
-function planned(plan: object = PLAN) {
+function planned(plan: typeof PLAN | typeof WITH_SUBDOMAINS = PLAN) {
   return ({ dryRun }: Record<string, unknown>) =>
-    Response.json(dryRun ? plan : { ...plan, state: ASSIGNED });
+    Response.json(dryRun ? plan : { ...plan, state: { ...plan.state, assignment: 'dom_1' } });
 }
 
 /** Answers the question of the command and records what was on the terminal before it. */
@@ -188,7 +188,7 @@ async function answerConfirmation(answer: boolean) {
 describe('void platform domain add', () => {
   it('only shows the plan with --plan', async () => {
     servePlatform({
-      '/projects/previews/domain': () => Response.json({ ...PLAN, subdomains: true }),
+      '/projects/previews/domain': () => Response.json(WITH_SUBDOMAINS),
     });
 
     await run('add', DOMAIN, '--project', 'previews', '--plan');
@@ -203,7 +203,7 @@ describe('void platform domain add', () => {
   describe('an app that reads the subdomain from the hostname', () => {
     const PREPARATION =
       'If the app reads the subdomain from the hostname, first deploy a version that accepts both `.previews.example.app` and `.example-previews.dev`.';
-    const redirected = { ...PLAN, subdomains: true };
+    const redirected = WITH_SUBDOMAINS;
 
     it('is named before the confirmation', async () => {
       const { asked, before } = await answerConfirmation(false);
@@ -254,6 +254,40 @@ describe('void platform domain add', () => {
     });
   });
 
+  it.each([false, true])(
+    'mentions no old subdomains on a platform without an application domain (active: %s)',
+    async (active) => {
+      servePlatform({
+        '/projects/previews/domain': planned({ ...WITH_SUBDOMAINS, oldSubdomains: null, active }),
+        [`/project-domains/${DOMAIN}/continue`]: () => {
+          const step =
+            requests.length < 4 ? 'dns' : active || requests.length > 4 ? 'done' : 'https';
+          return Response.json({ domain: { ...domainStatus(step, true), oldSubdomains: null } });
+        },
+      });
+
+      await run('add', DOMAIN, '--project', 'previews', '--yes');
+
+      expect(printed()).toContain('Subdomains are enabled.');
+      expect(printed()).not.toContain('old subdomains');
+    },
+  );
+
+  it('says how to try a failed step again', async () => {
+    servePlatform({
+      '/projects/previews/domain': planned(),
+      [`/project-domains/${DOMAIN}/continue`]: () =>
+        Response.json(
+          { error: 'project_domain_step_failed', message: 'This step failed: no answer.' },
+          { status: 502 },
+        ),
+    });
+
+    await expect(run('add', DOMAIN, '--project', 'previews', '--yes')).rejects.toThrow(
+      'This step failed: no answer. To try it now, run the same command again.',
+    );
+  });
+
   // Another administrator assigns the domain again, which goes back to the first step.
   it.each<[during: string, steps: Array<SetupStep>, error: string]>([
     [
@@ -275,7 +309,7 @@ describe('void platform domain add', () => {
     for (const flags of [[], ['--json']]) {
       output = '';
       servePlatform({
-        '/projects/previews/domain': planned({ ...PLAN, subdomains: true }),
+        '/projects/previews/domain': planned(WITH_SUBDOMAINS),
         [`/project-domains/${DOMAIN}/continue`]: setupSteps(...steps),
       });
 
@@ -349,7 +383,7 @@ describe('void platform domain add', () => {
 
   it('says that a domain is already active instead of checking it again', async () => {
     servePlatform({
-      '/projects/previews/domain': planned({ ...PLAN, subdomains: true, active: true }),
+      '/projects/previews/domain': planned({ ...WITH_SUBDOMAINS, active: true }),
       [`/project-domains/${DOMAIN}/continue`]: () =>
         Response.json({ domain: domainStatus(requests.length < 4 ? 'dns' : 'done', true) }),
     });
@@ -369,7 +403,7 @@ describe('void platform domain add', () => {
     const steps = setupSteps('dns', 'https');
     servePlatform(
       {
-        '/projects/previews/domain': planned({ ...PLAN, subdomains: true }),
+        '/projects/previews/domain': planned(WITH_SUBDOMAINS),
         [`/project-domains/${DOMAIN}/continue`]: ({ responses }) =>
           responses
             ? Response.json(
@@ -441,7 +475,7 @@ describe('void platform domain add', () => {
     await run('add', DOMAIN, '--project', 'previews', '--yes', '--json');
 
     expect(JSON.parse(output)).toMatchObject({
-      subdomains: true,
+      state: { subdomains: true },
       preparation: expect.stringContaining('first deploy a version that accepts both'),
     });
   });
@@ -482,7 +516,7 @@ describe('void platform domain add', () => {
     const { before } = await answerConfirmation(true);
     const steps: Array<'dns' | 'https' | 'done'> = ['dns', 'https', 'done'];
     servePlatform({
-      '/projects/previews/domain': planned({ ...PLAN, subdomains: true }),
+      '/projects/previews/domain': planned(WITH_SUBDOMAINS),
       [`/project-domains/${DOMAIN}/continue`]: () =>
         Response.json({ domain: domainStatus(steps.shift()!, true) }),
     });
@@ -619,6 +653,7 @@ describe('void platform domain remove', () => {
         Response.json({
           target,
           removedFrom: { slug: 'previews' },
+          state: ASSIGNED,
           oldSubdomains: '*.previews.example.app',
           oldSubdomainsServed: false,
           deleted: { routes: 2, records: 2 },
@@ -632,12 +667,31 @@ describe('void platform domain remove', () => {
     for (const line of [
       'previews will no longer be served on example-previews.dev and *.example-previews.dev.',
       'previews is no longer served on example-previews.dev',
-      'Domain removed from Cloudflare Access',
       '2 Workers routes and 2 DNS records deleted',
       'If you no longer need the subdomains *.previews.example.app, delete their certificate in Cloudflare.',
     ]) {
       expect(printed()).toContain(line);
     }
+  });
+
+  it('says what to do when the response to the removal was lost', async () => {
+    servePlatform({
+      [path]: ({ dryRun }) => {
+        if (!dryRun) {
+          throw new TypeError('fetch failed');
+        }
+        return Response.json({
+          target,
+          removedFrom: { slug: 'previews' },
+          state: ASSIGNED,
+          oldSubdomains: null,
+        });
+      },
+    });
+
+    await expect(run('remove', DOMAIN, '--yes')).rejects.toThrow(
+      'If no project uses the domain, it was removed.',
+    );
   });
 
   it('says what the platform still has to finish', async () => {
@@ -646,6 +700,7 @@ describe('void platform domain remove', () => {
         Response.json({
           target,
           removedFrom: { slug: 'previews' },
+          state: ASSIGNED,
           oldSubdomains: null,
           oldSubdomainsServed: false,
           deleted: null,
@@ -658,7 +713,6 @@ describe('void platform domain remove', () => {
 
     await run('remove', DOMAIN, '--yes');
 
-    expect(printed()).not.toContain('Domain removed from Cloudflare Access');
     expect(printed()).toContain('Access: Cloudflare did not answer The platform tries this again');
     expect(printed()).toContain(
       'DNS records and Workers routes: refused The platform tries this again',
