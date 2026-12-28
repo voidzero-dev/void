@@ -209,12 +209,37 @@ it('counts visits', async () => {
 
 ### Replace a binding with a fake {#replace-a-binding}
 
-Pass a fake under the binding's name in `vars`. `void/db`, `void/kv`, `void/storage` and `t.env` then use the fake. If you replace every D1, KV and R2 binding of the app, `createTestEnv()` doesn't start Miniflare, the local Workers runtime.
+Pass a fake under the binding's name in `vars`. `void/db`, `void/kv`, `void/storage` and `t.env` then use the fake in `t.run()`. Use `vars` to test your code with Void's own `db`, `kv` or `storage`, and `vi.mock()` to replace the whole module.
 
-This test runs `countVisit()` from the previous section with a fake KV namespace:
+For example, this test runs `addUser()` from [Bindings](#bindings) with a fake D1 database:
 
 ```ts
-// src/visits-binding.test.ts
+// src/users-fake.test.ts
+import { expect, it } from 'vite-plus/test';
+import { createTestEnv } from 'void/testing';
+import { addUser } from './users';
+
+it('returns the users', async () => {
+  const result = {
+    run: async () => ({ success: true, results: [], meta: {} }),
+    // Each row lists its values in the order of the table's columns.
+    raw: async () => [[1, 'Ada', 'ada@example.com']],
+  };
+  const session = { prepare: () => ({ bind: () => result }) };
+  const DB = { withSession: () => session };
+  await using t = await createTestEnv({ vars: { DB } });
+
+  const rows = await t.run(() => addUser('Ada', 'ada@example.com'));
+  expect(rows[0].name).toBe('Ada');
+});
+```
+
+An insert, update or delete calls `run()`, or `raw()` with `.returning()`. A `select()` calls `raw()`, and `db.all()` calls `all()`.
+
+A fake KV namespace needs the methods that your code calls:
+
+```ts
+// src/visits-fake.test.ts
 import { expect, it } from 'vite-plus/test';
 import { createTestEnv } from 'void/testing';
 import { countVisit } from './visits';
@@ -234,11 +259,11 @@ it('counts visits', async () => {
 });
 ```
 
-To replace the database, pass a fake `DB`. It needs the D1 methods that your code calls. `void/db` calls `withSession()` and `prepare()`.
+`createTestEnv()` starts Miniflare, the local Workers runtime, for the D1, KV and R2 bindings that you don't replace. If your app also has a database, this KV test still starts Miniflare and migrates the database. Pass a fake for every D1, KV and R2 binding to run without Miniflare.
 
 Void doesn't run migrations or create Better Auth tables for a fake database. `t.reset()` doesn't clear fakes. Keep the real binding to test SQL, migrations or constraints.
 
-[Rooms](#rooms) can't use a fake, so `createTestEnv({ rooms: true })` fails if `vars` replaces a D1, KV or R2 binding.
+[Rooms](#rooms) always use the local bindings. A fake only reaches `t.run()` and `t.env`, and `rooms: true` always starts Miniflare.
 
 ### Request state {#request-state}
 
