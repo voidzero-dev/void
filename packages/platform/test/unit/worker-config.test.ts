@@ -90,6 +90,16 @@ describe('what an app is told about a feature that is off', () => {
     expect(platformFeatureOffMessage(name, platform)).toBe(message);
     expect(platformFeatureOffMessage(name, {})).not.toContain('administrator');
   });
+
+  // How the function was called before it knew the platform's display name.
+  it('also takes the ID of the installation, or undefined for Void Cloud', () => {
+    expect(platformFeatureOffMessage('images', undefined)).toBe(
+      platformFeatureOffMessage('images', {}),
+    );
+    expect(platformFeatureOffMessage('images', 'team')).toBe(
+      'Images are off on this platform. A platform administrator can turn them on with `void platform feature images on`.',
+    );
+  });
 });
 
 describe('platform usage queue bindings', () => {

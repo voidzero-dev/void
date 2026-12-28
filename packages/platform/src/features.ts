@@ -866,17 +866,23 @@ export function platformFeatureWorks(
  */
 export function platformFeatureOffMessage(
   name: PlatformCapabilityName,
-  platform: Readonly<{
-    PLATFORM_DISPLAY_NAME?: string | undefined;
-    PLATFORM_INSTALLATION_ID?: string | undefined;
-  }>,
+  platform:
+    | Readonly<{
+        PLATFORM_DISPLAY_NAME?: string | undefined;
+        PLATFORM_INSTALLATION_ID?: string | undefined;
+      }>
+    // The installation's ID, as this function first took it.
+    | string
+    | undefined,
   { usedByApp = false }: { usedByApp?: boolean } = {},
 ): string {
   const { title, plural, label, change, guide } = PLATFORM_FEATURES[name];
-  if (!platform.PLATFORM_INSTALLATION_ID) {
+  const { PLATFORM_DISPLAY_NAME, PLATFORM_INSTALLATION_ID } =
+    typeof platform === 'object' ? platform : { PLATFORM_INSTALLATION_ID: platform };
+  if (!PLATFORM_INSTALLATION_ID) {
     return `This Void platform does not enable ${label}.`;
   }
-  const isOff = `${plural ? 'are' : 'is'} off on ${platform.PLATFORM_DISPLAY_NAME ?? 'this platform'}`;
+  const isOff = `${plural ? 'are' : 'is'} off on ${PLATFORM_DISPLAY_NAME ?? 'this platform'}`;
   const off = usedByApp ? `This app uses ${title}, which ${isOff}.` : `${title} ${isOff}.`;
   const turnOn = `A platform administrator can turn ${plural ? 'them' : 'it'} on`;
   if (change === 'switch') {
