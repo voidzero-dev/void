@@ -307,6 +307,8 @@ If a page with many modules loads slowly in development, a route may be sending 
 | `/:slug`, `/~:name`, `/:user/followers` | None. They can't match a source module       |
 | `/t/:team/:project`                     | None, unless your source is in a folder `/t` |
 
+A public file that ends like a source module does the same for its folder. With `public/media/part.ts`, the modules in `/media` run your middleware, because the file has to.
+
 To speed the page up, start the route with fixed text, as `/t/:team/:project` does.
 
 Use `basicAuth()` for a temporary site gate. Void's reserved `/__void` endpoints remain accessible for deployment and development tooling. Read credentials through callbacks:

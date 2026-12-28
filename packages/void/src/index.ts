@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { join, resolve } from 'pathslash';
 import pc from 'picocolors';
 import type { BuildEnvironment, BuildEnvironmentOptions, Plugin, Rolldown } from 'vite';
+import { listPublicFiles } from './app-files.ts';
 import { analyzeApplicationSync, getNativeWorkerSourceFiles } from './application-analysis.ts';
 import type { ApplicationAnalysis } from './application-analysis.ts';
 import { applyBindingOverrides } from './application-features.ts';
@@ -1237,6 +1238,10 @@ export function voidPlugin(options?: {
       ...[...rules.redirectRules, ...(rules.fallbackRules ?? [])].map((rule) => rule.source),
       ...rules.headerRules.map((rule) => rule.pattern).filter(coversSourceModules),
       ...listMiddlewarePaths(paths),
+      // Middleware runs before a public file, such as a video segment that ends in `.ts`.
+      ...(assetRoutingPublicDir && existsSync(assetRoutingPublicDir)
+        ? listPublicFiles(assetRoutingPublicDir).filter(coversSourceModules)
+        : []),
       ...(authEnabled ? ['/api/auth/*'] : []),
     ];
     try {
