@@ -177,13 +177,16 @@ export async function inspectProjectDomainTraffic(
   conflicts: ReadonlyArray<ProjectDomainConflict>;
 }> {
   const api = platformCloudflareApi(env.CF_API_TOKEN, { requests });
-  const [records, existingRoutes, workers] = await Promise.all([
+  const [records, existingRoutes, workerDomains] = await Promise.all([
     listRecords(api, zone),
-    permitted(zone.name, 'Workers Routes Write', () => routes.list()),
-    api.paginate<WorkerDomain>(apiPath`/accounts/${env.CF_ACCOUNT_ID}/workers/domains`, {
-      perPage: 100,
-      maxPages: 50,
-    }),
+    permitted(zone.name, 'Workers Routes Edit', () => routes.list()),
+    // A Worker's custom domain also has a DNS record, which doesn't say that it belongs to a Worker.
+    // This list has no pages.
+    api.request<ReadonlyArray<WorkerDomain>>(
+      'GET',
+      apiPath`/accounts/${env.CF_ACCOUNT_ID}/workers/domains`,
+      { query: { zone_id: zone.id } },
+    ),
   ]);
   const hostnames = recordHostnames(zone.name);
   const patterns = routePatterns(zone.name);
@@ -203,10 +206,6 @@ export async function inspectProjectDomainTraffic(
     const record = ours.get(name);
     return !record || !sendsToCloudflare(record);
   });
-  // A Worker's custom domain also has a DNS record, which doesn't say that it belongs to a Worker.
-  const workerDomains = workers.filter(
-    ({ hostname }) => hostname === zone.name || hostname.endsWith(`.${zone.name}`),
-  );
   const servesHostname = (record: DnsRecord) =>
     record.proxied === true ||
     (hostnames.includes(record.name) && ['A', 'AAAA', 'CNAME'].includes(record.type));
