@@ -629,7 +629,7 @@ describe('model proxy on real SQL', () => {
             limits: { maxInputTokens: 10_000_000, maxScanUsd: null },
             expectedRevision: saved.revision,
           },
-          { userId: 'fixture', preview: false },
+          { env, userId: 'fixture', preview: false },
         );
       }
       const policy = await readSecurityPolicyLenient(env.db);

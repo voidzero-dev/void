@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
+  canHaveSecurityScanner,
   projectBindingCatalog,
   parsePlatformInstallationManifest,
   PLATFORM_DISABLED_KEY,
@@ -67,6 +68,7 @@ import {
   installPlatform,
   loadPlatformRuntime,
   readPendingProjectCleanup,
+  readPlatformLifecycleManifest,
   readPlatformProjectSlugs,
   readPlatformProjectZeroTrustState,
   REMOTE_INSTALLATION_MANIFEST_KEY,
@@ -604,7 +606,6 @@ export async function runInstalledPlatformCommand(
           `Login settings will be replaced from ${loginFile}; a new setup code is printed at the end.`,
         );
       }
-      // A plan holds no lifecycle lock, so it cannot read the database.
       const outsideChanges = await findPlatformWorkerOutsideChanges(client, plan, runtime, {
         manifest,
       });
@@ -985,7 +986,26 @@ export async function runInstalledPlatformCommand(
   };
 
   if (args.plan) {
-    await execute(manifest);
+    const databaseUrl = resolvePlatformInstallDatabaseUrl(
+      readInstallationRecoverySecrets(manifest),
+      manifest,
+    );
+    // The copy on this computer doesn't have what administrators changed since the last command.
+    const authoritative = databaseUrl
+      ? await withPlatformProgress('Reading platform state', () =>
+          readPlatformLifecycleManifest(databaseUrl, manifest.id, manifest.ownershipNonce),
+        )
+      : null;
+    if (!databaseUrl) {
+      log.warn(
+        'DATABASE_URL is not set, so this plan uses the settings saved on this computer. They can be out of date.',
+      );
+    }
+    await execute(
+      selectAuthoritativePlatformManifest(manifest, authoritative),
+      undefined,
+      authoritative !== null,
+    );
     return;
   }
   const release = acquirePlatformLifecycleLock(
@@ -1409,8 +1429,8 @@ export async function uninstallPlatform(
     writeRemoteManifest(client, state, dependencies.checkpoint);
   const retainData = !args.purgeData;
   const purgeResources = args.purgeResources;
-  const securityAudits = manifest.deployment.capabilities.securityAudits === true;
-  if (securityAudits && !dependencies.deleteSecurityScanner) {
+  const deletesSecurityScanner = canHaveSecurityScanner(manifest);
+  if (deletesSecurityScanner && !dependencies.deleteSecurityScanner) {
     throw new Error(
       'platform: Refusing to uninstall because the security scanner cannot be removed from here.',
     );
@@ -1446,7 +1466,7 @@ export async function uninstallPlatform(
               ]
             : ['Turn off project Zero Trust; no platform user exists yet.']
           : []),
-        ...(securityAudits
+        ...(deletesSecurityScanner
           ? [
               'Delete the security scanner Worker, its container applications, its scan copies, and the scanner images it copied.',
             ]
@@ -1674,7 +1694,7 @@ export async function uninstallPlatform(
         }
       }
     }
-    if (securityAudits && dependencies.deleteSecurityScanner) {
+    if (deletesSecurityScanner && dependencies.deleteSecurityScanner) {
       // The scanner holds no data. It is billable, so uninstall always removes it; an
       // object that is not this installation's is left alone.
       const teardown = await dependencies.deleteSecurityScanner(next);

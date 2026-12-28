@@ -7,7 +7,7 @@ import {
   SECURITY_POLICY_SETTINGS_KEY,
 } from '@void/platform/security-policy';
 import type { SecurityPolicy } from '@void/platform/security-policy';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { getPlatformCapabilities } from '../../src/capabilities.ts';
 import { getPlatformSetting, setPlatformSetting } from '../../src/platform-settings.ts';
 import {
@@ -25,6 +25,12 @@ import { createTestDeployment, createTestProject, createTestUser } from './helpe
 import type { TestEnv } from './helpers.ts';
 
 type Db = Pick<TestEnv, 'db'>;
+
+/** The installer's table, empty: the switches are then the ones in the bindings. */
+export async function createInstallationTable(env: Db): Promise<void> {
+  await env.db.execute(sql`CREATE TABLE __void_platform_installation (
+    singleton boolean PRIMARY KEY, installation_id text NOT NULL, lifecycle_manifest jsonb)`);
+}
 
 /** The bindings with the security audits capability on (plus any other flags). */
 export function securityOn(env: TestEnv, capabilities: Record<string, boolean> = {}): TestEnv {

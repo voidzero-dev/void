@@ -44,7 +44,10 @@ import type { LucideIcon } from 'lucide-react';
 import { useId, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { useRefetch, useRequest, useView } from 'react-fate';
-import type { PlatformFeatureProject } from '../../../platform-features.ts';
+import type {
+  PlatformFeatureConfirmation,
+  PlatformFeatureProject,
+} from '../../../platform-features.ts';
 import { FeaturesView, featuresRequest } from '../../fate/views.ts';
 import type { FeatureEventData, FeatureRowData } from '../../features-data.ts';
 import type { AdminPageProps } from '../page-utils.ts';
@@ -96,14 +99,13 @@ const FEATURE_GROUPS: Readonly<
   domains: { title: 'Domains and mail', color: 'blue', Icon: Globe },
 };
 
-type FeatureChangePreview = Readonly<{
-  changed: boolean;
-  projects: ReadonlyArray<PlatformFeatureProject>;
-}>;
+/** What the dialog shows, and sends back when it is confirmed. */
+type FeatureChangePreview = Omit<PlatformFeatureConfirmation, 'projects'> &
+  Readonly<{ projects: ReadonlyArray<PlatformFeatureProject> }>;
 type FeatureChangeDialog = Readonly<{
   feature: FeatureRowData;
   on: boolean;
-  projects: ReadonlyArray<PlatformFeatureProject>;
+  preview: FeatureChangePreview;
 }>;
 type FeatureResponse<T> = Readonly<
   { ok: true; body: T } | { ok: false; error?: string; message: string }
@@ -163,7 +165,7 @@ export function FeaturesPage({ path, platformName, username }: AdminPageProps) {
     isChecking.current = true;
     setChecking(feature.name);
     setMessage(null);
-    const result = await postFeature<FeatureChangePreview>(feature.name, {
+    const result = await postFeature<FeatureChangePreview & { changed: boolean }>(feature.name, {
       state: on ? 'on' : 'off',
       dryRun: true,
     });
@@ -174,7 +176,7 @@ export function FeaturesPage({ path, platformName, username }: AdminPageProps) {
         setMessage({ name: feature.name, text: result.message });
       }
     } else if (result.body.changed) {
-      setDialog({ feature, on, projects: result.body.projects });
+      setDialog({ feature, on, preview: result.body });
     }
     // The check itself changes what the page says about the token, and another administrator can
     // have changed the feature.
@@ -552,7 +554,7 @@ function FeaturesElsewhere({ signIn }: { signIn: Readonly<{ github: boolean; goo
 function FeatureDialog({
   feature,
   on,
-  projects,
+  preview: { current, projects, work },
   tz,
   onClose,
   onChanged,
@@ -576,7 +578,10 @@ function FeatureDialog({
     }
     setBusy(true);
     setError(null);
-    const result = await postFeature<{ published: boolean }>(name, { state: on ? 'on' : 'off' });
+    const result = await postFeature<{ published: boolean }>(name, {
+      state: on ? 'on' : 'off',
+      confirmed: { current, projects: projects.map(({ id }) => id), work },
+    });
     setBusy(false);
     if (result.ok) {
       await onChanged(result.body.published);
@@ -630,7 +635,9 @@ function FeatureDialog({
                 <b>{slug}</b>
                 <span suppressHydrationWarning>
                   {images === undefined
-                    ? `deployed ${formatProjectAge(deployedAt, tz)}`
+                    ? deployedAt === null
+                      ? 'not deployed yet'
+                      : `deployed ${formatProjectAge(deployedAt, tz)}`
                     : `${formatNumber(images)} ${images === 1 ? 'image' : 'images'} this month`}
                 </span>
               </li>

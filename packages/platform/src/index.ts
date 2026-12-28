@@ -106,6 +106,8 @@ export {
   PLATFORM_RESOURCE_OWNERSHIP_SCHEMA_VERSION,
   PLATFORM_SANDBOX_DRAIN_KEY,
   PLATFORM_USAGE_PROTOCOL_VERSION,
+  SECURITY_SCANNER_STEP,
+  canHaveSecurityScanner,
   createPlatformResourceOwnershipMarker,
   createPlatformInstallationManifest,
   parsePlatformResourceOwnershipMarker,

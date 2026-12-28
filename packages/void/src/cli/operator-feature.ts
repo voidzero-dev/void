@@ -16,7 +16,11 @@ type FeaturePreview = Readonly<{
   cost: string;
   permissions: ReadonlyArray<string>;
   platform: Readonly<{ name: string; domain: string }>;
-  projects: ReadonlyArray<Readonly<{ slug: string }>>;
+  /** Whether the feature is on now. */
+  current: 'on' | 'off';
+  projects: ReadonlyArray<Readonly<{ id: string; slug: string }>>;
+  /** What the change does besides the setting. */
+  work: ReadonlyArray<string>;
   whenOff: PlatformFeatureWhenOff;
 }>;
 
@@ -34,7 +38,7 @@ function projectList(projects: FeaturePreview['projects']): string {
 }
 
 function printPreview(preview: FeaturePreview, on: boolean): void {
-  const { cost, permissions, platform, projects, whenOff } = preview;
+  const { cost, permissions, platform, projects, whenOff, work } = preview;
   const title = cleanLine(preview.title);
   const rows: Array<[label: string, value: string]> = [
     ['Platform', `${cleanLine(platform.name)} (${cleanLine(platform.domain)})`],
@@ -58,6 +62,7 @@ function printPreview(preview: FeaturePreview, on: boolean): void {
     }
     rows.push(['Stays', cleanLine(keeps)]);
   }
+  rows.push(...work.map((entry): [string, string] => ['Also', cleanLine(entry)]));
   note(
     rows.map(([label, value]) => `${dim(label.padEnd(8))}  ${value}`).join('\n'),
     pc.bold(`Turn ${on ? 'on' : 'off'} ${title}`),
@@ -141,8 +146,16 @@ export async function runFeatureCommand(client: OperatorClient, args: OperatorAr
       throw new OperatorClientError('Cancelled.', 'cancelled');
     }
   }
-  // Also when nothing changes, because it sends a setting again that didn't reach the Workers.
-  const result = await send({ state });
+  // Also when nothing changes, because it sends a setting again that didn't reach the Workers. The
+  // platform compares what was shown, so this never changes more than that.
+  const result = await send({
+    state,
+    confirmed: {
+      current: preview.current,
+      projects: preview.projects.map(({ id }) => id),
+      work: preview.work,
+    },
+  });
   if (args.json) {
     console.log(JSON.stringify(result));
     return;

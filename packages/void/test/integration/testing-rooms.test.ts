@@ -285,6 +285,23 @@ describe('TestEnv.room()', () => {
     expect(typeof stats.bookmark).toBe('string');
   });
 
+  it('uses the local database in a room when vars replaces it for t.run()', async () => {
+    const statement = { bind: () => ({ all: async () => ({ results: [{ text: 'fake' }] }) }) };
+    const DB = { withSession: () => ({ prepare: () => statement }) };
+    await using replaced = await createTestEnv({ root, rooms: true, vars: { DB } });
+    const lobby = replaced.room('/testing/[room]', { params: { room: 'lobby' } });
+    await (await lobby.connect()).send({ type: 'say', text: 'local' });
+
+    const rows = await replaced.run(async () => {
+      const { db, sql } = await import('../../src/runtime/db/index.ts');
+      return db.all<{ text: string }>(sql`SELECT text FROM notes`);
+    });
+
+    expect((await lobby.actions.stats()).notes).toEqual(['local']);
+    expect(rows).toEqual([{ text: 'fake' }]);
+    expect(replaced.env.DB).toBe(DB);
+  });
+
   it('runs onClose for room-side closes and client closes', async () => {
     const lobby = t.room('/testing/[room]', { params: { room: 'lobby' } });
     const target = await lobby.connect({ user: ada });

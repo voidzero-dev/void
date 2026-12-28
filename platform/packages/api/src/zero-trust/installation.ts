@@ -239,7 +239,7 @@ export async function configurePlatformZeroTrust(
   // Fail before any Cloudflare call; the claim below checks again under the lock. The
   // gate refusal comes first: it names the real step for a public-only switch (#64).
   if (input.publicAccess) {
-    await assertPublicGateOff(db, env);
+    await assertPublicGateOff(db);
   }
   assertExistingProjectsChoice(previous, input);
   const replacingDisableCredential = previous?.operation?.kind === 'disable';
@@ -348,7 +348,7 @@ export async function configurePlatformZeroTrust(
         updatedAt: now,
       };
     },
-    input.publicAccess ? { refuseWhileGateOn: env } : undefined,
+    input.publicAccess ? { refuseWhileGateOn: true } : undefined,
   );
   // A cancelled request never reaches the after-request hook, so arm the two-minute
   // cron here; it resumes the operation once the lease frees.
@@ -459,7 +459,7 @@ export async function disablePlatformZeroTrust(
         updatedAt: now,
       };
     },
-    { refuseWhileGateOn: env },
+    { refuseWhileGateOn: true },
   );
   // A cancelled request never reaches the after-request hook, so arm the two-minute
   // cron here; it resumes the operation once the lease frees.

@@ -23,7 +23,9 @@ const PREVIEW = {
   cost: "billed to the platform's account",
   permissions: ['Account → Vectorize → Write'],
   platform: { name: 'Example', domain: 'example.app' },
+  current: 'off',
   projects: [],
+  work: [],
   whenOff: { applies: 'next-deploy', keeps: 'No index is deleted.' },
 };
 const CHANGED = { action: 'features.set', changed: true, published: true };
@@ -105,7 +107,10 @@ it('shows what turning a feature on means, asks, and turns it on', async () => {
   await run('vectorize', 'on');
 
   expect(prompt.confirm).toHaveBeenCalledWith(expect.objectContaining({ message: 'Turn it on?' }));
-  expect(bodies).toEqual([{ state: 'on', dryRun: true }, { state: 'on' }]);
+  expect(bodies).toEqual([
+    { state: 'on', dryRun: true },
+    { state: 'on', confirmed: { current: 'off', projects: [], work: [] } },
+  ]);
   expect(printed()).toContain('Turn on Vectorize');
   expect(printed()).toMatch(/Platform\s+Example \(example\.app\)/);
   expect(printed()).toMatch(/Token\s+can reach Vectorize/);
@@ -137,6 +142,27 @@ it('names the projects that use a feature before it is turned off', async () => 
   expect(printed()).toContain('Nothing changed.');
 });
 
+it('sends back what it showed, so the platform can compare it', async () => {
+  const shown = {
+    current: 'on',
+    projects: [{ id: 'project-web', slug: 'web' }],
+    work: ['does something else too'],
+  };
+  serve(
+    Response.json({ ...PREVIEW, ...shown }),
+    Response.json(
+      { error: 'preview_changed', message: 'The platform changed after the preview.' },
+      { status: 409 },
+    ),
+  );
+  await expect(run('images', 'off', '--yes')).rejects.toMatchObject({ code: 'preview_changed' });
+  expect(printed()).toMatch(/Also\s+does something else too/);
+  expect(bodies[1]).toEqual({
+    state: 'off',
+    confirmed: { ...shown, projects: ['project-web'] },
+  });
+});
+
 it('names the command that comes first when a feature needs another one', async () => {
   serve(
     Response.json(
@@ -156,11 +182,12 @@ it('names the command that comes first when a feature needs another one', async 
 
 it('sends the setting again when the feature already is on, without asking', async () => {
   serve(
-    Response.json({ ...PREVIEW, changed: false }),
+    Response.json({ ...PREVIEW, current: 'on', changed: false }),
     Response.json({ ...CHANGED, changed: false }),
   );
   await run('vectorize', 'on', '--yes');
-  expect(bodies).toHaveLength(2);
+  // The platform turns nothing on for this, also when someone turned it off in between.
+  expect(bodies[1]).toMatchObject({ state: 'on', confirmed: { current: 'on' } });
   expect(printed()).toContain('Vectorize is already on.');
   expect(printed()).not.toContain('Turn on Vectorize');
 });

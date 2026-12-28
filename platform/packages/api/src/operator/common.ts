@@ -25,6 +25,7 @@ export type OperatorErrorCode =
   | 'build_logs_read_failed'
   | 'build_not_found'
   | 'capability_unavailable'
+  | 'confirmation_required'
   | 'conflict'
   | 'custom_plan_reset'
   | 'default_plan'

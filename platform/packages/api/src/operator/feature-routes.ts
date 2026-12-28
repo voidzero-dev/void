@@ -5,6 +5,7 @@ import { readBudgetFor } from '../cloudflare-read-budget.ts';
 import type { ApiEnv } from '../env.ts';
 import {
   changePlatformFeature,
+  parseFeatureConfirmation,
   parsePlatformFeature,
   previewPlatformFeature,
 } from '../platform-features.ts';
@@ -18,7 +19,7 @@ featureOperatorRoutes.post('/features/:name', (context) =>
   respondToFeatureChange(context, context.req.param('name')),
 );
 
-/** Make or preview the change that `{ state, dryRun }` asks for. The Features page sends the same body. */
+/** Make or preview the change that `{ state, dryRun, confirmed }` asks for. The Features page sends the same body. */
 export async function respondToFeatureChange(
   context: Context<ApiEnv>,
   slug: string,
@@ -32,6 +33,7 @@ export async function respondToFeatureChange(
   const change: PlatformFeatureChange = { name, on: state === 'on' };
   const target = { feature: slug, state };
   if (!dryRun(body)) {
+    const confirmed = parseFeatureConfirmation(body.confirmed);
     return executeAuditedMutation(
       context,
       operatorAuditIntent(`features/${slug}`, target),
@@ -41,6 +43,7 @@ export async function respondToFeatureChange(
           context.env,
           readBudgetFor(context),
           change,
+          confirmed,
         );
         return {
           succeeded: true,

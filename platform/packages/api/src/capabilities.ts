@@ -91,28 +91,41 @@ export function capabilityUnavailable(
   );
 }
 
+/** The parts of a deployed version that say which features it uses. */
+export type DeployedVersionFeatures = Pick<DeployManifest, 'sandbox'> & {
+  /** A version that was deployed before bindings were recorded doesn't have them. */
+  bindings?: DeployManifest['bindings'];
+};
+
+/** Whether a version of an app uses a feature. Previews, deploys and rollbacks all ask this. */
+export function versionUsesFeature(
+  name: PlatformCapabilityName,
+  { bindings, sandbox }: DeployedVersionFeatures,
+): boolean {
+  const { deployBinding } = PLATFORM_FEATURES[name];
+  if (deployBinding === 'sandbox') {
+    return sandbox !== undefined;
+  }
+  // `void/ai` uses the platform's proxy, without a binding in the app's configuration.
+  return (
+    (deployBinding !== undefined && bindings?.[deployBinding] !== undefined) ||
+    (name === 'ai' && bindings?.ai === true)
+  );
+}
+
 /**
  * The feature that a version of an app needs and this platform has off, or null. Deploys and
  * rollbacks both ask, so a rollback can't bring a feature back.
  */
 export function unavailableDeployFeature(
   env: Pick<ApiEnv['Bindings'], 'PLATFORM_CAPABILITIES'>,
-  manifest: Pick<DeployManifest, 'sandbox'> & {
-    /** A version that was deployed before bindings were recorded doesn't have them. */
-    bindings?: DeployManifest['bindings'];
-  },
+  version: DeployedVersionFeatures,
 ): PlatformCapabilityName | null {
   const capabilities = getPlatformCapabilities(env);
   return (
-    PLATFORM_CAPABILITY_NAMES.find((name) => {
-      const { deployBinding } = PLATFORM_FEATURES[name];
-      return (
-        deployBinding !== undefined &&
-        !capabilities[name] &&
-        (deployBinding === 'sandbox' ? manifest.sandbox : manifest.bindings?.[deployBinding]) !==
-          undefined
-      );
-    }) ?? null
+    PLATFORM_CAPABILITY_NAMES.find(
+      (name) => !capabilities[name] && versionUsesFeature(name, version),
+    ) ?? null
   );
 }
 

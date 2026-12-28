@@ -17,7 +17,6 @@ import type { ApiEnv } from '../env.ts';
 import { getAuthenticationConfiguration } from '../operator/auth-config.ts';
 import {
   ACCOUNT_NOT_READY_STATUS,
-  readPlatformFeatureProjects,
   readPlatformFeatureSettings,
   TOKEN_CHECK_FAILED_STATUS,
   TOKEN_PERMISSION_MISSING_STATUS,
@@ -37,7 +36,7 @@ export type FeatureRowData = Readonly<{
   on: boolean;
   /** The feature that this one is a part of, while that one is off. */
   needs: Readonly<{ capability: PlatformCapabilityName; title: string }> | null;
-  /** The slugs of up to three live projects that use it, newest deploy first. */
+  /** The slugs of up to three projects that use it, newest deploy first. */
   projects: ReadonlyArray<string>;
   projectCount: number;
   tokenProblem: FeatureTokenProblem | null;
@@ -62,15 +61,14 @@ export type FeatureEventData = Readonly<{
 export async function loadFeatures(context: Context<ApiEnv>) {
   const { env } = context;
   const db = context.get('db');
-  const [settings, projects, tokenProblems, events, authentication] = await Promise.all([
+  const [settings, tokenProblems, events, authentication] = await Promise.all([
     readPlatformFeatureSettings(db, env),
-    readPlatformFeatureProjects(db),
     readTokenProblems(db),
     readFeatureEvents(db),
     getAuthenticationConfiguration(context),
   ]);
   const features: Array<FeatureRowData> = settings.features.map(({ name, on, needs }) => {
-    const users = projects.get(name) ?? [];
+    const users = settings.projects.get(name) ?? [];
     const slug = platformFeatureSlug(name);
     return {
       ...describeFeature(name, { customDomainRoutes: usesCustomDomainRoutes(env) }),
