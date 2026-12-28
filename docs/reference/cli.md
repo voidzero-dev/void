@@ -2740,22 +2740,23 @@ void project list
 
 #### `void project token create` {#void-project-token-create}
 
-Create a CI deploy credential.
+Create a token that can only deploy, or only set secrets.
 
 ```
 void project token create [options]
 ```
 
-| Option                | Description                   |
-| --------------------- | ----------------------------- |
-| `--project <name>`    | Project name override         |
-| `--name <label>`      | Credential label              |
-| `--expires-in <days>` | Expiry from 1 to 90 days      |
-| `--json`              | Print machine-readable output |
+| Option                | Description                                |
+| --------------------- | ------------------------------------------ |
+| `--project <name>`    | Project name override                      |
+| `--name <label>`      | Token label                                |
+| `--secrets`           | The token can only set secrets, not deploy |
+| `--expires-in <days>` | Expiry from 1 to 90 days                   |
+| `--json`              | Print machine-readable output              |
 
 #### `void project token list` {#void-project-token-list}
 
-List CI deploy credentials.
+List project tokens and what each can do.
 
 ```
 void project token list [--project <name>] [--json]
@@ -2768,7 +2769,7 @@ void project token list [--project <name>] [--json]
 
 #### `void project token renew` {#void-project-token-renew}
 
-Replace a credential with a new token; the old one stops working.
+Replace a token with a new one; the old one stops working.
 
 ```
 void project token renew <credential-id> [--project <name>] [--expires-in <days>] [--json]
@@ -2782,7 +2783,7 @@ void project token renew <credential-id> [--project <name>] [--expires-in <days>
 
 #### `void project token revoke` {#void-project-token-revoke}
 
-Revoke a credential now.
+Revoke a token now.
 
 ```
 void project token revoke <credential-id> [--project <name>] [--json]
