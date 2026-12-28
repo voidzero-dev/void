@@ -95,6 +95,7 @@ import { hasInstallerProbe } from './platform-probe.ts';
 import { processPlatformQueue } from './platform-queue.ts';
 import { reconcileProjectCleanupJobs, reapExpiredPreviews } from './provisioning/cleanup.ts';
 import { maintainCustomDomains } from './provisioning/custom-domain-maintenance.ts';
+import { DomainRequestLimit } from './provisioning/domain-request-limit.ts';
 import { reconcileEmailDestinationCleanups } from './provisioning/email-destination-cleanup.ts';
 import { refreshPipelineStorageKeys } from './provisioning/pipelines.ts';
 import { retrySandboxControllerCleanup } from './provisioning/sandbox-controller.ts';
@@ -776,8 +777,10 @@ async function runScheduledMaintenance(
     );
   }
 
+  const domainRequests = new DomainRequestLimit(controller.cron === FAST_CRON ? 'fast' : 'hourly');
+
   // A stepped job that made progress ends by itself; failed retries wait for the hourly cron.
-  await reconcileProjectCleanupJobs(db, env)
+  await reconcileProjectCleanupJobs(db, env, domainRequests)
     .then((continues) => {
       fastTier.unfinished ||= continues;
     })
@@ -853,8 +856,12 @@ async function runScheduledMaintenance(
       const cutoff = new Date(controller.scheduledTime - RECENT_PENDING_WINDOW_MS).toISOString();
       const recent = await getPendingDomainsNewerThan(db, cutoff);
       fastTier.unfinished ||= recent.length > 0;
-      await maintainCustomDomains(env, db, { nowMs: controller.scheduledTime, recent }).catch(
-        (error: unknown) => console.error('[scheduled] custom domain maintenance failed:', error),
+      await maintainCustomDomains(env, db, {
+        nowMs: controller.scheduledTime,
+        requests: domainRequests,
+        recent,
+      }).catch((error: unknown) =>
+        console.error('[scheduled] custom domain maintenance failed:', error),
       );
     }
     // Continue a usage rollover pass that did not fit the hourly slice.
@@ -997,7 +1004,7 @@ async function runScheduledMaintenance(
   await purgeExpiredOAuthRequests(db).catch((err: unknown) =>
     console.error('[scheduled] failed to purge expired connected-app grants:', err),
   );
-  await reapExpiredPreviews(db, env).catch((err: unknown) =>
+  await reapExpiredPreviews(db, env, domainRequests).catch((err: unknown) =>
     console.error('[scheduled] preview teardown failed:', err),
   );
   await purgeExpiredOAuthNonces(db).catch((err: unknown) =>
@@ -1039,8 +1046,11 @@ async function runScheduledMaintenance(
   if (capabilities.customDomains) {
     const cutoff = new Date(Date.now() - RECENT_PENDING_WINDOW_MS).toISOString();
     fastTier.unfinished ||= (await getPendingDomainsNewerThan(db, cutoff)).length > 0;
-    await maintainCustomDomains(env, db, { nowMs: controller.scheduledTime }).catch(
-      (error: unknown) => console.error('[scheduled] custom domain maintenance failed:', error),
+    await maintainCustomDomains(env, db, {
+      nowMs: controller.scheduledTime,
+      requests: domainRequests,
+    }).catch((error: unknown) =>
+      console.error('[scheduled] custom domain maintenance failed:', error),
     );
   }
 
