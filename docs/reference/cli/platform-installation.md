@@ -100,7 +100,7 @@ Remove the separate domain of a project. The project is no longer served on the 
 
 The command shows the changes and asks for confirmation, like `domain add`. It fails with `preview_changed` if the domain was assigned again in the meantime. It also fails if a deployment or the HTTPS check changed what happens to the old subdomains. The domain then stays assigned. Run the command again to review the current changes.
 
-If deleting them fails, the platform tries again automatically. You can also run this command after the project was deleted.
+If deleting them fails, the platform tries again automatically. If no project uses the domain, the command fails with `domain_not_found`. Deleting a project also removes its domain.
 
 ## Lifecycle commands {#lifecycle-commands}
 

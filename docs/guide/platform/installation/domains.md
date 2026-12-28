@@ -183,16 +183,18 @@ Cloudflare's free certificate covers the domain and its subdomains. You don't ha
 
 Other DNS records, such as mail records, can stay. Void checks this again before it creates the DNS records. If someone added a conflicting record in the meantime, the setup stops and the error lists it. Delete the record, then continue the setup.
 
+Void doesn't check for a Cloudflare Load Balancer, because it isn't a DNS record. If a load balancer serves a subdomain, such as `shop.example-previews.dev`, the project gets the requests for this subdomain after you assign the domain.
+
 **2. Add permissions to the platform's runtime token.** It needs these permissions for the domain:
 
 | Scope | Permission           | Access |
 | ----- | -------------------- | ------ |
 | Zone  | Zone                 | Read   |
-| Zone  | DNS                  | Edit   |
-| Zone  | Workers Routes       | Write  |
+| Zone  | DNS                  | Write  |
+| Zone  | Workers Routes       | Edit   |
 | Zone  | SSL and Certificates | Read   |
 
-Add a separate policy to the token and limit it to this domain. Don't change the token's existing policy. The token then has no DNS Edit permission for your application domain.
+Add a separate policy to the token and limit it to this domain. Don't change the token's existing policy. The token then has no DNS Write permission for your application domain.
 
 ::: warning
 Anyone who gains control of the running platform can change the DNS records of every domain in this policy. Only add domains that you assign to projects. Void can't read which domains its token has access to, so it doesn't warn you if there are more.
@@ -212,7 +214,7 @@ Void configures Cloudflare Access and routing first. Then it creates the DNS rec
 
 **4. Wait for the certificate.** Cloudflare can take up to 24 hours to issue it for a new domain. The setup is complete when the domain has passed an HTTPS check. Void requests the domain and one of its subdomains. Both must reach this platform directly, without a redirect. The admin page repeats the check while it is open. The command checks once. To finish later, open the page or run the command again.
 
-If the project is protected or has no deployment yet, the page and the command can't read the responses. Void then checks the domain's DNS records, Workers routes and certificates in Cloudflare instead. It can't read the domain's SSL/TLS encryption mode or rules. Make sure that the mode isn't **Off**, and that no rule redirects the domain or its subdomains.
+If the project is protected or has no deployment yet, the page and the command can't read the responses. Void then checks the domain's DNS records, Workers routes, certificates and SSL/TLS encryption mode in Cloudflare instead. It can't read the domain's rules. Make sure that no rule redirects the domain or its subdomains.
 
 The domain is then **active**. Void doesn't repeat the check for an active domain. If someone changes or deletes its DNS records or Workers routes later, run `void platform domain add` again to restore them.
 
@@ -238,7 +240,10 @@ The redirect has the status `307`. Browsers keep the method and body of the requ
 
 The domain and its subdomains have the same protection as the project. For a protected project, visitors have to sign in on the new domain. They also have to sign in on an old subdomain before they are redirected.
 
-If you use Default-Deny, the domain and all subdomains of a public project are outside Access. This includes subdomains you create yourself.
+For a public project on an account with [Default-Deny](./maintenance.md#default-deny), it depends on who configured Access:
+
+- **The Void installer:** the domain and all its subdomains are outside Access. This includes subdomains you create yourself.
+- **You, or nobody:** Void creates no Access application for the domain, so Default-Deny blocks it. The HTTPS check then fails and says that the response isn't from this Void platform. Create a self-hosted Access application for `example-previews.dev` and `*.example-previews.dev` with an **Action → Bypass**, **Include → Everyone** policy.
 
 A protected project with a separate domain can have up to 97 custom domains if its deployment has `routing.subdomains`. Otherwise it can have up to 98. If the Void installer configured Access, a public project with a separate domain can also have up to 98.
 
@@ -250,7 +255,9 @@ Choose **Remove domain** on the project's page, or run:
 void platform domain remove example-previews.dev
 ```
 
-The project is no longer served on the domain. Void then deletes the DNS records and Workers routes that it created. If this fails, Void tries again automatically. The domain stays in your Cloudflare account.
+The project is no longer served on the domain. Void then deletes the DNS records and Workers routes that it created. This also deletes a DNS record that Void created and you changed. If the deletion fails, Void tries again automatically. The domain stays in your Cloudflare account.
+
+Keep the token's permissions for the domain for 15 minutes after the removal. Void then checks once more that nothing is left. If you remove the permissions before the deletion succeeds, delete the DNS records and Workers routes in Cloudflare yourself.
 
 If the old subdomains were redirected, they return 404 after the removal. The next deploy or rollback with `routing.subdomains` enables them again, after checking their certificate.
 
@@ -276,7 +283,7 @@ If you go back to a platform version without this feature, the subdomains of an 
 
 If you deploy the project on the older version, its old subdomains work again as long as their certificate exists.
 
-After you upgrade again, Void restores the redirects, the subdomains and their protection within about an hour. To restore them immediately, deploy the project.
+After you upgrade again, deploy each project that you deployed or rolled back on the older version. For every other project with a separate domain, Void restores the redirects, the subdomains and their protection within about an hour. To restore them immediately, deploy the project.
 
 If you removed the domain or deleted the project on the older version, its DNS records and Workers routes stay in Cloudflare. Void deletes them after you upgrade again.
 
