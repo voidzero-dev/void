@@ -621,7 +621,7 @@ You can pass a binding to this function: `readTheme(c.env.KV)`. The module only 
 
 `Request`, `Response`, `ReadableStream`, and other classes that browsers also have are the global types of your project. You can therefore pass the `body` of an R2 object to `new Response(object.body)`.
 
-`D1Database` and `D1Result` are also global, because the types of `drizzle-orm/d1` use them without an import. The `Cloudflare` namespace is global too, so that you can add to `Cloudflare.Env`.
+`D1Database`, `D1PreparedStatement`, `D1Response` and `D1Result` are also global, because the types of `drizzle-orm/d1` use them without an import. The `Cloudflare` namespace is global too, so that you can add to `Cloudflare.Env`.
 
 ### Read `cf` from a request {#read-cf-from-a-request}
 
