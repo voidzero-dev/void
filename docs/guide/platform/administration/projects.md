@@ -54,7 +54,7 @@ The audit log stays after the project is deleted, so you can still find out who 
 | A request to make the project public, and its outcome                                | The request and the state it reached                                |
 | The project deleted                                                                  | Who deleted it                                                      |
 
-Secret values and database URLs are never recorded. What was recorded with each change is in the `details` field, which the command prints with `--json`. When a project token set the secret, the user is the one who created the token.
+Secret values and database URLs are never recorded. To see the details of each change, such as the token that set a secret, use `--json`. When a project token set a secret, the entry's user is the one who created the token.
 
 ### Platform Administrators
 
