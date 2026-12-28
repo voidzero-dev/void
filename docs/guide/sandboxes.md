@@ -358,13 +358,13 @@ On native Cloudflare deployments, a Worker has no API token, so `deleteSandboxSn
 
 ### Downgrading to 1.21 {#downgrading-to-1-21}
 
-`void` 1.21 and platforms on 1.21 support only the default image. If you downgrade an app or its platform and upgrade it again later:
+`void` 1.21 supports only the default image. What happens to saved files depends on which version of the Sandbox controller the app runs.
 
-- Files saved from a named image before the downgrade are kept, and are restored when the app requests that image again.
-- If a Sandbox was running with a named image during the downgrade, and 1.21 saves files for that Sandbox, the files from before the downgrade are deleted. After the upgrade, the named image gets the files that 1.21 saved for it. If 1.21 has saved files of the default image since, it starts empty.
-- `destroy()` on 1.21 doesn't delete files that were saved from a named image before the downgrade. They are restored after the upgrade, even if 1.21 had saved newer ones. To delete them, call `destroy()` before the downgrade, or again after the upgrade and before the app uses that Sandbox ID.
+**If you roll back only the platform**, the app keeps its newer controller. Apps with several images can't start Sandboxes, but `destroy()` still deletes saved files, including those from named images. See [Rolling back a platform with Sandboxes](./platform/installation/maintenance.md#sandboxes).
 
-On a platform with 1.21, all Sandbox calls of an app with several images are rejected. See [Rolling back a platform with Sandboxes](./platform/installation/maintenance.md#sandboxes).
+**If you redeploy the app with Void 1.21**, its older controller can't see or delete idle snapshots saved from named images. After you upgrade, requesting the same image restores those files. To delete them, call `destroy()` before the downgrade or after the upgrade, before reusing the Sandbox ID.
+
+If a named Sandbox was still running when you downgraded and 1.21 saved newer files for it, Void restores the newer files instead. If 1.21 then saved the default image under that ID, the named image starts empty.
 
 ## Native and managed deployments
 

@@ -70,5 +70,6 @@ AI requests use your platform’s account and allowance in both local and remote
 - **R2 metadata and list options:** custom metadata, HTTP metadata, and `list()` with `delimiter`, `startAfter`, or `include` require an updated project deployment. Without one, `list()` with these options and `put()` with metadata other than `contentType` throw an error.
 - **KV metadata:** `put(..., { metadata })` and `getWithMetadata()` require an updated project deployment. Without one, `put()` with metadata throws an error and `getWithMetadata()` returns `null` metadata.
 - **D1 rows from `run()`:** `run()` returns rows in `results`, for example from `INSERT ... RETURNING`, only with an updated project deployment. Without one, `results` is `undefined`. `all()` returns the rows in both cases.
+- **Error messages:** a failed D1, KV, or R2 call reports the binding's error after `remote: Proxy request failed with 500:`, for example `D1_ERROR: UNIQUE constraint failed: users.email`, only with an updated project deployment. Without one, the message does not include the binding's error.
 - **D1 dump:** `db.dump()` is not supported in remote mode.
 - **D1 batches:** `db.batch()` requires an updated platform and project deployment.

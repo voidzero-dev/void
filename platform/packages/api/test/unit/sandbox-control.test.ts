@@ -466,17 +466,20 @@ describe('private SandboxControl authority', () => {
   it('authorizes a snapshot by its project, and says which image it has', async () => {
     const { control } = setup();
     expect(await control.authorizeSnapshot('snap-1')).toEqual({ ok: true, image: 'python' });
-    const asked = (image?: string) =>
+    const asked = (image?: string, mode?: 'inspect') =>
       expect(mocks.authorizeSnapshot).toHaveBeenLastCalledWith(
         expect.anything(),
         identity,
         'snap-1',
         image,
+        mode,
       );
     asked();
     // A controller from 1.21 names its own image.
     await control.authorizeSnapshot('snap-1', 'node');
     asked('node');
+    await control.authorizeSnapshot('snap-1', undefined, 'inspect');
+    asked(undefined, 'inspect');
   });
 
   it('allows confirmed stop after project deletion or platform/database shutdown', async () => {

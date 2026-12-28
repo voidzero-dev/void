@@ -489,7 +489,9 @@ describe('trusted Sandbox lifecycle', () => {
       {
         storage: {
           get: async (keys: Array<string>) =>
-            new Map(keys.flatMap((key) => (entries.has(key) ? [[key, entries.get(key)]] : []))),
+            new Map(
+              keys.flatMap((key) => (entries.has(key) ? [[key, entries.get(key)] as const] : [])),
+            ),
           put: async (key: string, value: unknown) => {
             entries.set(key, structuredClone(value));
           },

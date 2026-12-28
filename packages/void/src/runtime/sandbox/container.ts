@@ -319,6 +319,8 @@ const NAMED_IDLE_SNAPSHOT_KEY = '__voidSandboxNamedIdleSnapshot';
 type SandboxIdleSnapshot = {
   id: string;
   seed?: string;
+  /** The controller recorded the actual image of a seeded copy, unlike 1.21. */
+  imageRecorded?: true;
   failedDiskMb?: number;
   beside?: string | null;
 };
@@ -539,7 +541,10 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
   protected async heartbeat(): Promise<void> {}
   protected async stopped(): Promise<void> {}
   /** Whether this sandbox may restore the snapshot, with its image's reference where known. */
-  protected async allowSnapshot(_id: string): Promise<{ image?: string } | null> {
+  protected async allowSnapshot(
+    _id: string,
+    _mode?: 'inspect',
+  ): Promise<{ image?: string } | null> {
     return {};
   }
   /** `save` is set for an idle snapshot. */
@@ -846,8 +851,10 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
         }
         // 1.21 records the default image for every snapshot. If it may have taken this one, use the
         // image of its seed instead.
-        const maybeFrom121 = copy.key === IDLE_SNAPSHOT_KEY && seed !== undefined;
-        const { image } = (maybeFrom121 && (await this.#seedSource(name, explicit))) || allowed;
+        const maybeFrom121 =
+          copy.key === IDLE_SNAPSHOT_KEY && seed !== undefined && !copy.saved.imageRecorded;
+        const { image } =
+          (maybeFrom121 && (await this.#seedSource(name, explicit, 'inspect'))) || allowed;
         return { image, snapshot: { id, copy } };
       }
     }
@@ -861,11 +868,12 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
   async #seedSource(
     name: string | undefined,
     explicit: string | undefined,
+    mode?: 'inspect',
   ): Promise<SandboxStartSource | null> {
     if (!explicit) {
       return { image: this.images[name ?? DEFAULT_SANDBOX_IMAGE_NAME] };
     }
-    const allowed = await this.allowSnapshot(explicit);
+    const allowed = await this.allowSnapshot(explicit, mode);
     return allowed && { image: allowed.image, snapshot: { id: explicit } };
   }
   async #boot(run: SandboxRun, source: SandboxStartSource | undefined): Promise<void> {
@@ -1098,6 +1106,13 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
       if (this.#saving === save) {
         const target = seed?.startsWith(IMAGE_SEED) ? NAMED_IDLE_SNAPSHOT_KEY : IDLE_SNAPSHOT_KEY;
         const copy: SandboxIdleSnapshot = seed === undefined ? { id } : { id, seed };
+        // This save clears the default copy. A write may still cancel the stop,
+        // so keep watching for a 1.21 save until stopContainer() succeeds.
+        if (target === NAMED_IDLE_SNAPSHOT_KEY) {
+          copy.beside = null;
+        } else if (seed !== undefined) {
+          copy.imageRecorded = true;
+        }
         await Promise.all([
           this.ctx.storage.put(target, copy),
           ...last.flatMap(({ key }) => (key === target ? [] : this.ctx.storage.delete(key))),

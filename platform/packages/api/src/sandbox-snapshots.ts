@@ -364,28 +364,38 @@ export async function commitSandboxSnapshot(
  * drop them while this one is kept. One that had expired itself is kept only for
  * this one: it can't be restored anymore. The run that starts from it reports
  * that only once it's up, so until then nothing deletes the snapshot.
+ *
+ * Only restoring does that. Looking up a 1.21 idle copy's seed image (`inspect`)
+ * changes nothing.
  */
 export async function authorizeSandboxSnapshot(
   db: Db,
   owner: SandboxSnapshotOwner,
   id: string,
   image?: string,
+  mode?: 'inspect',
 ): Promise<SandboxSnapshotAuthorization> {
+  const available = and(
+    eq(sandboxSnapshots.snapshot_id, id),
+    eq(sandboxSnapshots.project_id, owner.projectId),
+    eq(sandboxSnapshots.state, 'ready'),
+    image === undefined ? undefined : eq(sandboxSnapshots.image, image),
+    sql`${sandboxSnapshots.expires_at} > now()`,
+  );
+  if (mode === 'inspect') {
+    const [seed] = await db
+      .select({ image: sandboxSnapshots.image })
+      .from(sandboxSnapshots)
+      .where(available);
+    return seed ? { ok: true, image: seed.image } : { ok: false, reason: 'snapshot_unavailable' };
+  }
   const [row] = await db
     .update(sandboxSnapshots)
     .set({
       expires_at: sql`now() + ${SNAPSHOT_TTL}`,
       delete_after: sql`now() + ${START_GRACE}`,
     })
-    .where(
-      and(
-        eq(sandboxSnapshots.snapshot_id, id),
-        eq(sandboxSnapshots.project_id, owner.projectId),
-        eq(sandboxSnapshots.state, 'ready'),
-        image === undefined ? undefined : eq(sandboxSnapshots.image, image),
-        sql`${sandboxSnapshots.expires_at} > now()`,
-      ),
-    )
+    .where(available)
     .returning({ image: sandboxSnapshots.image, parent: sandboxSnapshots.parent_snapshot_id });
   if (!row) {
     return { ok: false, reason: 'snapshot_unavailable' };
