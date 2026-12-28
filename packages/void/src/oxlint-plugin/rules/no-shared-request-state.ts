@@ -13,6 +13,8 @@ const AUTH_FUNCTIONS: ReadonlyMap<string, string> = new Map([
   ['requireAuth', 'user'],
   ['getSession', 'session'],
 ]);
+/** The fields that say who the user is. Others, such as `emailVerified`, can be for everyone. */
+const PERSONAL_FIELDS = new Set(['id', 'email', 'name', 'image']);
 const ASSIGNMENTS = new Set(['=', '??=', '||=', '&&=']);
 
 function unwrap(node: SyntaxNode | null | undefined): SyntaxNode | undefined {
@@ -103,6 +105,12 @@ function signedInField(name: unknown): string | undefined {
   return name === 'user' || name === 'session' ? name : undefined;
 }
 
+/** Whether `path` leads to the whole user or session, or to a field that says who the user is. */
+function isPersonal(path: Array<string>): boolean {
+  const [field, ...others] = signedInField(path[0]) ? path.slice(1) : path;
+  return field === undefined || (PERSONAL_FIELDS.has(field) && others.length === 0);
+}
+
 /**
  * Reports a handler that keeps the signed-in user or session in a module variable, where the next
  * request can read it. Other request data can be meant for everyone, such as a banner that an admin
@@ -117,7 +125,7 @@ export const noSharedRequestStateRule: Rule = {
       /\.(?:vue|svelte|astro)$/.test(filename) ||
       // A test often keeps what a handler received, to check it.
       TEST_FILE.test(filename) ||
-      /(?:^|\/)(?:tests?|__tests__|fixtures?|__fixtures__|mocks?|__mocks__)\//.test(
+      /(?:^|\/)(?:tests?|__tests__|e2e|testing|fixtures?|__fixtures__|mocks?|__mocks__)\//.test(
         relative(cwd, filename),
       )
     ) {
@@ -180,18 +188,20 @@ export const noSharedRequestStateRule: Rule = {
       );
     }
 
-    /** `user` or `session`, if the value is the signed-in one or a field of it. */
+    /** `user` or `session`, if the value is the signed-in one or says who it is. */
     function signedInValue(value: SyntaxNode | undefined): string | undefined {
       const { node, path } = select(value) ?? { path: [] };
-      // The length of a name isn't the user's data.
-      if (!node || path.at(-1) === 'length') {
+      if (!node) {
         return undefined;
       }
       if (node.type !== 'CallExpression') {
-        const [first, second] = path;
-        return first === 'var' && isHandlerContext(variableOf(node))
-          ? signedInField(second)
+        const [first, ...fields] = path;
+        return first === 'var' && isPersonal(fields) && isHandlerContext(variableOf(node))
+          ? signedInField(fields[0])
           : undefined;
+      }
+      if (!isPersonal(path)) {
+        return undefined;
       }
       const callee = select(node.callee);
       const variable = variableOf(callee?.node);
