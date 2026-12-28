@@ -35,7 +35,7 @@ import {
   deleteCustomHostname,
   getCustomHostnameByHostname,
 } from '../provisioning/cloudflare-api.ts';
-import type { CustomHostnameInfo } from '../provisioning/cloudflare-api.ts';
+import type { CfFetchOptions, CustomHostnameInfo } from '../provisioning/cloudflare-api.ts';
 import {
   queueCustomDomainRouteDeletion,
   syncCustomDomainRoute,
@@ -415,24 +415,22 @@ const app = new Hono<ApiEnv>()
         'Ask them about its DNS and certificate.',
       );
     }
-    // The live read takes one unit from the shared Cloudflare read budget, and
+    // Every request takes one unit from the shared Cloudflare read budget, and
     // its raw response goes to the budget first, so a 429 with any body is
     // recorded. The reconcile cron still activates domains while this answers busy.
     const budget = readBudgetFor(context);
+    const requests: CfFetchOptions = {
+      beforeCall: () => budget.spend(1),
+      checkResponse: (response) => budget.checkResponse(response),
+    };
     let activation: Awaited<ReturnType<typeof tryActivateDomain>>;
     try {
-      await budget.spend(1);
       activation = await tryActivateDomain(context.env, context.get('db'), domain, project, {
-        checkResponse: (response) => budget.checkResponse(response),
-        routes: new RouterRoutes(context.env, context.env.CF_ZONE_ID, () => budget.spend(1)),
+        requests,
       });
     } catch (error) {
       if (error instanceof PlatformBusyError) {
         return busyResponse(context, error.retryAfterSeconds);
-      }
-      if (error instanceof CloudflareApiError && error.status === 429) {
-        const limited = await budget.rateLimited();
-        return busyResponse(context, limited.retryAfterSeconds);
       }
       throw error;
     }

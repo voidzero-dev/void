@@ -1,6 +1,8 @@
 import { apiPath, CloudflareApiError } from '@void/deploy-cloudflare/api';
 import { platformCloudflareApi } from '../cloudflare-client.ts';
+import { PlatformBusyError } from '../cloudflare-read-budget.ts';
 import type { ApiEnv } from '../env.ts';
+import type { CfFetchOptions } from './cloudflare-api.ts';
 
 /** A Workers route. `script` is missing on a route that turns Workers off for its pattern. */
 export type WorkerRoute = Readonly<{ id: string; pattern: string; script?: string | null }>;
@@ -12,6 +14,23 @@ export const ROUTES_PER_ZONE = 1000;
 export const isCloudflareDenied = (error: unknown): error is CloudflareApiError =>
   error instanceof CloudflareApiError && (error.status === 401 || error.status === 403);
 
+/** Whether Cloudflare limits the token's requests. Every other request of the platform uses it too. */
+export const isRateLimit = (error: unknown): boolean =>
+  error instanceof CloudflareApiError && error.status === 429;
+
+/**
+ * Whether Cloudflare can have created a route although the request failed. A 409 means that the
+ * pattern has a route, which can be the platform's own. After any other 4xx there is none.
+ */
+const mayHaveCreated = (error: unknown): boolean =>
+  !(error instanceof PlatformBusyError) &&
+  !(
+    error instanceof CloudflareApiError &&
+    error.status >= 400 &&
+    error.status < 500 &&
+    error.status !== 409
+  );
+
 /**
  * The Workers routes that send requests in one zone to the platform's router. A route belongs to
  * Void when it has a pattern that Void uses and goes to the router, whoever created it. So nothing
@@ -22,19 +41,19 @@ export const isCloudflareDenied = (error: unknown): error is CloudflareApiError 
 export class RouterRoutes {
   readonly #env: Pick<ApiEnv['Bindings'], 'CF_API_TOKEN' | 'DISPATCH_WORKER_NAME'>;
   readonly #zoneId: string;
-  readonly #beforeCall: () => Promise<void>;
+  readonly #requests: CfFetchOptions;
   #list: Promise<Map<string, WorkerRoute>> | undefined;
   #createDenied: CloudflareApiError | undefined;
 
-  /** `beforeCall` runs before each request to Cloudflare, for a caller that has a budget. */
+  /** `requests` counts the requests to Cloudflare and sees the responses of each one. */
   constructor(
     env: Pick<ApiEnv['Bindings'], 'CF_API_TOKEN' | 'DISPATCH_WORKER_NAME'>,
     zoneId: string,
-    beforeCall: () => Promise<void> = async () => {},
+    requests: CfFetchOptions = {},
   ) {
     this.#env = env;
     this.#zoneId = zoneId;
-    this.#beforeCall = beforeCall;
+    this.#requests = requests;
   }
 
   get #router(): string {
@@ -74,9 +93,10 @@ export class RouterRoutes {
     } catch (error) {
       if (isCloudflareDenied(error)) {
         this.#createDenied = error;
+      }
+      if (!mayHaveCreated(error)) {
         throw error;
       }
-      // Cloudflare may have created it although the response was lost.
       this.#list = undefined;
       if (!this.goesToRouter((await this.#routes()).get(pattern))) {
         throw error;
@@ -84,12 +104,45 @@ export class RouterRoutes {
     }
   }
 
-  /** Delete the route with exactly this pattern if it goes to the router. */
-  async delete(pattern: string): Promise<void> {
+  /** Read the listed route with this pattern again, because it can have changed since the list. */
+  async refresh(pattern: string): Promise<WorkerRoute | undefined> {
     const routes = await this.#routes();
-    const route = routes.get(pattern);
+    const listed = routes.get(pattern);
+    if (!listed) {
+      return undefined;
+    }
+    let current: WorkerRoute | undefined;
+    try {
+      current = await this.#request<WorkerRoute>(
+        'GET',
+        apiPath`/zones/${this.#zoneId}/workers/routes/${listed.id}`,
+      );
+    } catch (error) {
+      if (!(error instanceof CloudflareApiError && error.status === 404)) {
+        throw error;
+      }
+    }
+    routes.delete(pattern);
+    if (current) {
+      routes.set(current.pattern, current);
+    }
+    return routes.get(pattern);
+  }
+
+  /**
+   * Delete the route with exactly this pattern if it goes to the router. Reads it right before,
+   * because an administrator can have given it to another Worker since the list. Cloudflare has no
+   * delete that depends on the destination, so a change between these two requests is not noticed.
+   * Returns whether there was such a route.
+   */
+  async delete(pattern: string): Promise<boolean> {
+    const routes = await this.#routes();
+    if (!this.goesToRouter(routes.get(pattern))) {
+      return false;
+    }
+    const route = await this.refresh(pattern);
     if (!route || !this.goesToRouter(route)) {
-      return;
+      return false;
     }
     try {
       await this.#request('DELETE', apiPath`/zones/${this.#zoneId}/workers/routes/${route.id}`);
@@ -99,14 +152,14 @@ export class RouterRoutes {
       }
     }
     routes.delete(pattern);
+    return true;
   }
 
   async #request<T>(method: 'GET' | 'POST' | 'DELETE', path: string, json?: object): Promise<T> {
-    await this.#beforeCall();
-    return platformCloudflareApi(this.#env.CF_API_TOKEN).request<T>(
-      method,
-      path,
-      json ? { json } : {},
-    );
+    await this.#requests.beforeCall?.();
+    return platformCloudflareApi(this.#env.CF_API_TOKEN).request<T>(method, path, {
+      ...(json ? { json } : {}),
+      ...(this.#requests.checkResponse ? { inspectResponse: this.#requests.checkResponse } : {}),
+    });
   }
 }

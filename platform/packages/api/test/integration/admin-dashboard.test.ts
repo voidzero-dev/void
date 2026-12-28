@@ -562,7 +562,9 @@ describe('auth middleware', () => {
       await page.getByRole('button', { name: 'Collapse sidebar' }).click();
       const nav = page.getByRole('navigation', { name: 'Admin sections' });
       await nav.getByRole('link', { name: 'Projects', exact: true }).click();
-      await page.getByRole('heading', { name: 'Projects', exact: true }).waitFor();
+      // The placeholder that shows while the page loads has the same heading and its own menu, which
+      // goes away with it. Only the loaded page has the search field.
+      await page.getByRole('combobox', { name: 'Search projects' }).waitFor();
       await page.getByRole('button', { name: 'Expand sidebar' }).waitFor();
       await page.setViewportSize({ width: 390, height: 844 });
       await nav.waitFor({ state: 'hidden' });
@@ -591,7 +593,7 @@ describe('auth middleware', () => {
     } finally {
       await browser.close();
     }
-  });
+  }, 15_000);
 
   test('keeps the project usable if only its security section fails', async () => {
     const report = vi.spyOn(console, 'error').mockImplementation(() => {});

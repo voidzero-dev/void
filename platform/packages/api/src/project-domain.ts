@@ -37,6 +37,7 @@ import type {
   ProjectDomainTraffic,
   ProjectDomainZone,
 } from './project-domain-traffic.ts';
+import { isRateLimit } from './provisioning/router-routes.ts';
 import { readRoutingEntry } from './routing-records.ts';
 import { domainRouteKey, projectRouteKey } from './routing.ts';
 import { deployments, domains, projects, projectZeroTrust } from './schema.ts';
@@ -614,6 +615,8 @@ function stepFailure(env: ApiEnv['Bindings'], hostname: string, error: unknown):
     502,
     'project_domain_step_failed',
     `This step failed: ${cause}. The completed steps are saved. Choose Continue, or run the command again.`,
+    undefined,
+    { cause: error },
   );
 }
 
@@ -724,6 +727,7 @@ async function projectDomainsArePublished(
  * The HTTPS check waits for an administrator. For every other domain it
  * compares the routes and Access with the database and publishes them again when they differ. An
  * older platform version that ran after a rollback doesn't know the domain's fields and drops them.
+ * It stops when Cloudflare limits the requests, because deploys use the same token.
  */
 export async function reconcileProjectDomains(env: ApiEnv['Bindings'], db: Db): Promise<void> {
   const assigned = await db
@@ -749,6 +753,9 @@ export async function reconcileProjectDomains(env: ApiEnv['Bindings'], db: Db): 
       }
     } catch (error) {
       console.warn('[project-domain] hourly job failed', { hostname, error });
+      if (error instanceof ProjectDomainError && isRateLimit(error.cause)) {
+        return;
+      }
     }
   }
 }

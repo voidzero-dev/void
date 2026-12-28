@@ -1229,6 +1229,23 @@ describe('a domain that changed at Cloudflare', () => {
     expect(await fixture.remove()).toMatchObject({ deleted: { routes: 2, records: 2 } });
   });
 
+  it('keeps a route that an administrator gave to another Worker during the removal', async () => {
+    const fixture = await platform({ zeroTrust: false });
+    await fixture.deploy(true);
+    await fixture.give();
+    const [first, second] = fixture.zone.routes;
+    // Right after the first route is deleted, so after the routes were listed.
+    const splice = fixture.zone.routes.splice.bind(fixture.zone.routes);
+    vi.spyOn(fixture.zone.routes, 'splice').mockImplementationOnce((start, count) => {
+      second.script = 'other';
+      return splice(start, count ?? 0);
+    });
+
+    expect(await fixture.remove()).toMatchObject({ deleted: { routes: 1, records: 2 } });
+    expect(fixture.zone.routes).toEqual([{ ...second, script: 'other' }]);
+    expect(fixture.zone.writes).toContain(`delete ${first.pattern}`);
+  });
+
   it('is removed without its zone', async () => {
     const fixture = await platform({ zeroTrust: false });
     await fixture.deploy(true);
@@ -1284,6 +1301,51 @@ describe('a domain that changed at Cloudflare', () => {
 });
 
 // The tests do what an older platform version does. It doesn't know the domain's fields.
+it('stops the hourly job at a rate limit, without another request', async () => {
+  const fixture = await platform({ zeroTrust: false });
+  await fixture.deploy(true);
+  await fixture.add();
+  const [assigned] = await env.db.select().from(domains).where(eq(domains.hostname, OWN));
+  const owner = await createTestUser(env.db, 'second-owner');
+  const second = await createTestProject(env.db, owner.id, 'second');
+  await env.db.insert(domains).values({
+    ...assigned,
+    id: 'dom_second',
+    project_id: second.id,
+    hostname: 'second-previews.dev',
+    zone_setup: { ...assigned.zone_setup!, step: 'dns' },
+  });
+  await env.db
+    .update(domains)
+    .set({ zone_setup: { ...assigned.zone_setup!, step: 'dns' } })
+    .where(eq(domains.hostname, OWN));
+  fixture.zone.broken = 429;
+  const requests = vi.spyOn(globalThis, 'fetch');
+
+  await fixture.hourly();
+  // The three reads of the first domain's DNS step, which start together.
+  const paths = requests.mock.calls.map(([input]) =>
+    new URL(input instanceof Request ? input.url : String(input)).pathname.split('/').at(-1),
+  );
+  expect(paths).toHaveLength(3);
+  expect(new Set(paths)).toEqual(new Set(['dns_records', 'domains', 'routes']));
+});
+
+it('sends no other request after a rate limit on a new DNS record', async () => {
+  const fixture = await platform({ zeroTrust: false });
+  const answer = fixture.zone.answer.bind(fixture.zone);
+  vi.spyOn(fixture.zone, 'answer').mockImplementation((url, init) =>
+    init?.method === 'POST' ? new Response('Slow down', { status: 429 }) : answer(url, init),
+  );
+  const requests = vi.spyOn(globalThis, 'fetch');
+
+  await expect(
+    createProjectDomainTraffic(fixture.bindings, { id: ZONE, name: OWN }),
+  ).rejects.toMatchObject({ status: 429 });
+  // Three reads and the new record.
+  expect(requests.mock.calls).toHaveLength(4);
+});
+
 describe('the hourly job after a rollback to an older platform', () => {
   async function dropDomainFields() {
     for (const key of ['previews', `domain:${OWN}`]) {

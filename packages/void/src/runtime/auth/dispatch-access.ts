@@ -13,6 +13,7 @@ import {
   ACCESS_PROJECT_HEADER,
   ACCESS_SUB_HEADER,
 } from '@void/edge';
+import type { AppCallPerson } from '@void/edge/app-call';
 import { readAppCallScope } from '../app-call/state.ts';
 import { readRuntimeEnv } from '../env/current.ts';
 import type { RuntimeEnv } from '../env/current.ts';
@@ -40,6 +41,12 @@ export type AccessIdentity = {
  * `VOID_DEV_ACCESS_EMAIL`. Production builds never set it.
  */
 export const DEV_ACCESS_EMAIL: unique symbol = Symbol.for('void.devAccessEmail.v1');
+
+/** `VOID_DEV_ACCESS_EMAIL`, who a call from `void dev` is for when the app verified nobody. */
+export function devPerson(): AppCallPerson | null {
+  const email = (globalThis as { [DEV_ACCESS_EMAIL]?: unknown })[DEV_ACCESS_EMAIL];
+  return typeof email === 'string' ? { email, name: null, sub: null } : null;
+}
 
 function decodeName(value: string | null): string | null {
   if (!value) {

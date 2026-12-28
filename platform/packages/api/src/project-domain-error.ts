@@ -33,8 +33,9 @@ export class ProjectDomainError extends Error {
       permissions?: ReadonlyArray<ProjectDomainPermission>;
       conflicts?: ReadonlyArray<ProjectDomainConflict>;
     }>,
+    options?: ErrorOptions,
   ) {
-    super(message);
+    super(message, options);
     this.name = 'ProjectDomainError';
   }
 }
