@@ -42,7 +42,8 @@ import { defineHandler } from 'void/handler';
 it('loads void', () => expect(defineHandler).toBeTypeOf('function'));
 `;
 
-const reactPage = (name: string) => `export default () => <h1>Page of ${name}</h1>;\n`;
+const reactPage = (name: string) =>
+  `import './page.css';\n\nexport default () => <h1>Page of ${name}</h1>;\n`;
 const apps = [
   { name: 'react', adapter: 'React', page: 'index.tsx', source: reactPage('react') },
   { name: 'solid', adapter: 'Solid', page: 'index.tsx', source: reactPage('solid') },
@@ -50,13 +51,14 @@ const apps = [
     name: 'svelte',
     adapter: 'Svelte',
     page: 'index.svelte',
-    source: '<h1>Page of svelte</h1>\n',
+    source: "<script>import './page.css';</script>\n\n<h1>Page of svelte</h1>\n",
   },
   {
     name: 'vue',
     adapter: 'Vue',
     page: 'index.vue',
-    source: '<template><h1>Page of vue</h1></template>\n',
+    source:
+      "<script setup>import './page.css';</script>\n\n<template><h1>Page of vue</h1></template>\n",
   },
   {
     name: 'node',
@@ -76,14 +78,25 @@ async function write(path: string, source: string): Promise<void> {
   await writeFile(file, source);
 }
 
-/** Runs `vp` from the workspace's folder and returns its output. */
-async function vp(...args: Array<string>): Promise<string> {
+/** Changes a file of an app until the test ends. */
+async function edit(path: string, change: (source: string) => string): Promise<void> {
+  const source = await readFile(join(workspace, path), 'utf8');
+  onTestFinished(() => write(path, source));
+  await write(path, change(source));
+}
+
+/** Runs `vp` from the workspace's folder. */
+async function runVp(...args: Array<string>): Promise<{ status: number | null; output: string }> {
   const { status, stdout, stderr } = await spawnAsync(process.execPath, [VP, ...args], {
     cwd: workspace,
     encoding: 'utf8',
     env: { ...process.env, VOID_INSPECTOR_PORT: 'false' },
   });
-  const output = `${stdout}\n${stderr}`;
+  return { status, output: stripVTControlCharacters(`${stdout}\n${stderr}`) };
+}
+
+async function vp(...args: Array<string>): Promise<string> {
+  const { status, output } = await runVp(...args);
   expect(status, output).toBe(0);
   return output;
 }
@@ -122,6 +135,23 @@ async function expectApp(base: string, name: string): Promise<void> {
   expect(await page.text()).toContain(`Page of ${name}`);
   const api = await fetch(`${base}/api/name`);
   expect(await api.text()).toBe(name === 'node' ? 'node' : `${name} from .env`);
+}
+
+/** Fetches the script and the stylesheet that a built page asks for. */
+async function expectPageAssets(base: string, name: string): Promise<void> {
+  const html = await (await fetch(base)).text();
+  const script = /<script\b[^>]*\bsrc="([^"]+)"/.exec(html)?.[1];
+  const stylesheet = /<link\b[^>]*\brel="stylesheet"[^>]*\bhref="([^"]+)"/.exec(html)?.[1];
+  expect({ script, stylesheet }, html).toEqual({
+    script: expect.stringMatching(/^\/assets\/.+\.js$/),
+    stylesheet: expect.stringMatching(/^\/assets\/.+\.css$/),
+  });
+  const scriptResponse = await fetch(new URL(script!, base));
+  expect(scriptResponse.status).toBe(200);
+  expect(scriptResponse.headers.get('content-type')).toContain('javascript');
+  const styles = await fetch(new URL(stylesheet!, base));
+  expect(styles.status).toBe(200);
+  expect(await styles.text()).toContain(`--page-of:${name}`);
 }
 
 beforeAll(async () => {
@@ -163,6 +193,7 @@ beforeAll(async () => {
           : "import { env } from 'void/env';\n\nexport const GET = () => new Response(env.APP_NAME);\n",
       );
       await write(`${app}/pages/${page}`, source);
+      await write(`${app}/pages/page.css`, `h1 { --page-of: ${name}; }\n`);
       await write(`${app}/src/app.test.ts`, target === 'node' ? NODE_TEST : DATABASE_TEST);
       await write(`${app}/db/schema.ts`, DATABASE_SCHEMA);
       await write(
@@ -208,16 +239,15 @@ describe('several apps in a workspace, started from its folder', () => {
     await Promise.all(
       [
         { app: 'react', root: '.' },
-        { app: 'vue', root: './src' },
-      ].map(async ({ app, root }) => {
-        const file = `apps/${app}/vite.config.ts`;
-        const source = await readFile(join(workspace, file), 'utf8');
-        onTestFinished(() => write(file, source));
-        await write(file, source.replace('defineConfig({', `defineConfig({ root: '${root}',`));
-      }),
+        { app: 'vue', root: '../vue' },
+      ].map(({ app, root }) =>
+        edit(`apps/${app}/vite.config.ts`, (source) =>
+          source.replace('defineConfig({', `defineConfig({ root: '${root}',`),
+        ),
+      ),
     );
     const output = await vp('test', 'run', '--project', 'react', '--project', 'vue');
-    expect(stripVTControlCharacters(output)).toMatch(/Tests\s+2 passed/);
+    expect(output).toMatch(/Tests\s+2 passed/);
     await expectNoStrayFiles();
   });
 
@@ -252,16 +282,54 @@ describe('several apps in a workspace, started from its folder', () => {
           'src/app.test.ts': () =>
             `import { expect, it } from 'vite-plus/test';\n\nit('has its default', () => expect(import.meta.env.VITE_APP).toBe('${app}'));\n`,
         };
-        for (const [file, edit] of Object.entries(files)) {
-          const path = `apps/${app}/${file}`;
-          const source = await readFile(join(workspace, path), 'utf8');
-          onTestFinished(() => write(path, source));
-          await write(path, edit(source));
+        for (const [file, change] of Object.entries(files)) {
+          await edit(`apps/${app}/${file}`, change);
         }
       }),
     );
     const output = await vp('test', 'run', '--project', 'react', '--project', 'vue');
-    expect(stripVTControlCharacters(output)).toMatch(/Tests\s+2 passed/);
+    expect(output).toMatch(/Tests\s+2 passed/);
+  });
+
+  // Node runs the shared file once, for the app that comes first.
+  it('stops when two apps share the file that calls defineEnv()', async () => {
+    await write('apps/react/shared/env.ts', ENV_SCHEMA);
+    onTestFinished(() => rm(join(workspace, 'apps/react/shared'), { recursive: true }));
+    await edit('apps/react/env.ts', () => "export { default } from './shared/env.ts';\n");
+    await vp('test', 'run', '--project', 'react');
+
+    await edit('apps/vue/env.ts', () => "export { default } from '../react/shared/env.ts';\n");
+    const { status, output } = await runVp('test', 'run', '--project', 'react');
+    expect(status, output).toBe(1);
+    expect(output).toMatch(/apps\/(?:react|vue)\/env\.ts' doesn't call defineEnv\(\)/);
+  });
+
+  it("uses an app's edited env.ts in watch mode", async () => {
+    await edit('apps/react/env.ts', (source) =>
+      source.replace('string() }', "string(), VITE_APP: string().default('first') }"),
+    );
+    const test = (value: string) =>
+      `import { expect, it } from 'vite-plus/test';\n\nit('has its default', () => expect(import.meta.env.VITE_APP).toBe('${value}'));\n`;
+    await edit('apps/react/src/app.test.ts', () => test('first'));
+    const child = spawnTestServer(process.execPath, [VP, 'test', 'watch', '--project', 'react'], {
+      cwd: workspace,
+      env: { ...process.env, VOID_INSPECTOR_PORT: 'false' },
+    });
+    onTestFinished(() => killChild(child));
+    let output = '';
+    const read = (chunk: unknown) => (output += stripVTControlCharacters(String(chunk)));
+    child.stdout.on('data', read);
+    child.stderr.on('data', read);
+    const finished = /Tests\s+1 (?:passed|failed)[\s\S]*Waiting for file changes/;
+    await expect.poll(() => output, { timeout: 30_000 }).toMatch(finished);
+    expect(output).toMatch(/Tests\s+1 passed/);
+
+    output = '';
+    await edit('apps/react/env.ts', (source) => source.replace("'first'", "'edited'"));
+    await expect.poll(() => output, { timeout: 20_000 }).toContain('env.ts changed');
+    await edit('apps/react/src/app.test.ts', () => test('edited'));
+    await expect.poll(() => output, { timeout: 20_000 }).toMatch(finished);
+    expect(output).toMatch(/Tests\s+1 passed/);
   });
 
   it.each(apps)('starts the dev server of the $name app', async ({ name }) => {
@@ -302,7 +370,9 @@ describe('several apps in a workspace, started from its folder', () => {
   it.each(apps)('builds and previews the $name app', async ({ name }) => {
     await vp('build', `apps/${name}`);
     await expectNoStrayFiles();
-    await expectApp(await serve('preview', name), name);
+    const base = await serve('preview', name);
+    await expectApp(base, name);
+    await expectPageAssets(base, name);
     await expectNoStrayFiles();
   });
 });

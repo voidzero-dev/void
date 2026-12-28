@@ -2,10 +2,10 @@ import { existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { parseEnv } from 'node:util';
 import { join, resolve } from 'pathslash';
 import { loadEnv, normalizePath, resolveEnvPrefix } from 'vite';
-import type { Plugin, ResolvedConfig } from 'vite';
+import type { Plugin, ResolvedConfig, ViteDevServer } from 'vite';
 import { findEnvFile, generateEnvTypes } from './codegen/env-types.ts';
 import { writeFileIfChanged } from './codegen/write-if-changed.ts';
-import { loadUserEnvFile } from './host/load-user-env.ts';
+import { loadUserEnvFile, SharedEnvSchemaError } from './host/load-user-env.ts';
 import { voidLog, voidWarn } from './log.ts';
 import { afterServerReady } from './plugin-dev-config.ts';
 import { onProjectChange } from './project/index.ts';
@@ -26,6 +26,14 @@ import {
  * apps, such as the projects of a Vitest workspace, whose hooks run at the same time.
  */
 export type AppEnv = { schema: AppEnvSchema | null };
+
+/** With Vitest's own hook, which Vite's type doesn't have. */
+type EnvSchemaPlugin = Plugin & {
+  configureVitest(context: {
+    vitest: { vite: ViteDevServer };
+    project: { vite: ViteDevServer };
+  }): void;
+};
 
 export type EnvSchemaPluginOptions = {
   /**
@@ -185,7 +193,7 @@ export function envSchemaPlugin(
   root: string,
   appEnv: AppEnv,
   options: EnvSchemaPluginOptions = {},
-): Plugin {
+): EnvSchemaPlugin {
   const outDir = join(root, '.void');
   let envFile: string | null = null;
   // `config` finds the file again. The transform filter below keeps the ids found here: a hook
@@ -244,7 +252,7 @@ export function envSchemaPlugin(
     try {
       appEnv.schema = await loadUserEnvFile(envFile);
     } catch (err) {
-      if (strict) {
+      if (strict || err instanceof SharedEnvSchemaError) {
         throw err;
       }
       voidWarn((err as Error).message);
@@ -306,6 +314,21 @@ export function envSchemaPlugin(
       configEnv[key] = value;
       appliedClientDefaults.set(key, value);
     }
+  }
+
+  /** Updates the app of `server` when `watched` sees an edit to its env.ts. */
+  function followEnvFile(server: ViteDevServer, watched: ViteDevServer) {
+    onProjectChange(watched, async ({ event, path }) => {
+      if (event === 'change' && path === envFile) {
+        voidLog('env.ts changed — regenerating types');
+        regenerateTypes();
+        await importUserEnv();
+        await emitSchemaFacts();
+        await applyClientValuesToViteEnv(server.config);
+        await validateAndWarn();
+        server.ws.send({ type: 'full-reload' });
+      }
+    });
   }
 
   return {
@@ -392,17 +415,13 @@ export function envSchemaPlugin(
         void validateAndWarn();
       });
       server.watcher.add(envFile);
-      onProjectChange(server, async ({ event, path }) => {
-        if (event === 'change' && path === envFile) {
-          voidLog('env.ts changed — regenerating types');
-          regenerateTypes();
-          await importUserEnv();
-          await emitSchemaFacts();
-          await applyClientValuesToViteEnv(server.config);
-          await validateAndWarn();
-          server.ws.send({ type: 'full-reload' });
-        }
-      });
+      followEnvFile(server, server);
+    },
+    // Only the server of the whole test run watches files, not the ones of the apps in it.
+    configureVitest({ vitest, project }) {
+      if (envFile && project.vite !== vitest.vite) {
+        followEnvFile(project.vite, vitest.vite);
+      }
     },
     async buildStart() {
       // `config` runs once per `vite build --watch` session; re-import so

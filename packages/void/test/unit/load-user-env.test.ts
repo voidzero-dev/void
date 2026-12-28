@@ -86,13 +86,15 @@ describe('loadUserEnvFile', () => {
       Object.keys((await loadUserEnvFile(join(root, file))) ?? {});
 
     expect(await load('first.ts')).toEqual(['FIRST']);
-    // Another app of the workspace that uses the same file. Node doesn't run the file again.
-    await writeFile(join(root, 'same.ts'), "export * from './schema.ts';\n");
-    expect(await load('same.ts')).toEqual(['FIRST']);
     expect(await load('second.ts')).toEqual(['SECOND']);
     // A restarted dev server and each environment of a build load the file again.
     expect(await load('first.ts')).toEqual(['FIRST']);
-    expect(await load('same.ts')).toEqual(['FIRST']);
+    // Another app of the workspace that uses the same file. Node doesn't run the file again.
+    await writeFile(join(root, 'same.ts'), "export * from './schema.ts';\n");
+    await expect(load('same.ts')).rejects.toThrow(
+      /same\.ts' doesn't call defineEnv\(\), .* call defineEnv\(\) in the env\.ts of each app/,
+    );
+    expect(await load('first.ts')).toEqual(['FIRST']);
   });
 
   it('wraps runtime failures with the source file path', async () => {

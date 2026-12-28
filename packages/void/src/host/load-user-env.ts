@@ -21,30 +21,56 @@ import type { AppEnvSchema } from '../runtime/env/public.ts';
 import { aliasHint } from './alias-hint.ts';
 
 let loadCounter = 0;
-/** Files load one after another: `defineEnv` doesn't tell which file called it. */
-let lastLoad: Promise<unknown> = Promise.resolve();
 
-/** The schema of each env.ts that was loaded before. */
-const schemas = new Map<string, AppEnvSchema | null>();
+/** Apps of one workspace can have their own copy of Void, but the schema registry is for all. */
+const ENV_FILE_LOADS = Symbol.for('void.env.file-loads');
+type EnvFileLoads = {
+  /** Files load one after another: `defineEnv` doesn't tell which file called it. */
+  last: Promise<unknown>;
+  /** The schema of each env.ts that was loaded before. */
+  schemas: Map<string, AppEnvSchema | null>;
+};
+const loadsGlobal = globalThis as typeof globalThis & { [ENV_FILE_LOADS]?: EnvFileLoads };
+const loads: EnvFileLoads = (loadsGlobal[ENV_FILE_LOADS] ??= {
+  last: Promise.resolve(),
+  schemas: new Map(),
+});
+
+/**
+ * Several apps import the file that calls `defineEnv()`. Node runs it for the first app only, so
+ * nothing says which of the registered schemas the other apps mean.
+ */
+export class SharedEnvSchemaError extends Error {
+  constructor(envFile: string) {
+    super(
+      `env: '${envFile}' doesn't call defineEnv(), and another app already has a schema. ` +
+        'If apps share a file, export only the fields from it, and call defineEnv() in the env.ts of each app.',
+    );
+  }
+}
 
 /**
  * Loads an app's env.ts and returns its schema, or null when there is none.
  *
  * Node runs a file that env.ts imports only once, so a schema declared in one isn't registered
- * again when the config loads again. It is then the schema that this env.ts had before, or the
- * registered one when another app of the workspace loaded the shared file first.
+ * again when the config loads again. It is then the schema that this env.ts had before.
  */
 export function loadUserEnvFile(envFile: string): Promise<AppEnvSchema | null> {
-  const load = lastLoad.then(async () => {
+  const load = loads.last.then(async () => {
     const { _getRegisteredSchema, _readSchemaFrom } = await import('../runtime/env/public.ts');
-    const schema =
-      (await _readSchemaFrom(() => importEnvFile(envFile))) ??
-      schemas.get(envFile) ??
-      _getRegisteredSchema();
+    const { schemas } = loads;
+    let schema = (await _readSchemaFrom(() => importEnvFile(envFile))) ?? schemas.get(envFile);
+    if (schema === undefined) {
+      // For one app, something else has imported the shared file first, such as void.config.ts.
+      schema = _getRegisteredSchema();
+      if (schema && schemas.size > 0) {
+        throw new SharedEnvSchemaError(envFile);
+      }
+    }
     schemas.set(envFile, schema);
     return schema;
   });
-  lastLoad = load.catch(() => undefined);
+  loads.last = load.catch(() => undefined);
   return load;
 }
 
