@@ -159,14 +159,27 @@ it('repairs custom domains that are on without their setup', async () => {
   expect(printed()).toMatch(/Also\s+sets cname\.example\.app/);
   expect(printed()).toContain('Custom domains are already on.');
 
-  serve(Response.json(preview), Response.json({ published: true, repaired: true }));
+  serve(Response.json(preview), Response.json({ ...CHANGED, changed: false, repaired: true }));
   await run('custom-domains', 'on', '--yes');
-  // The request that sets the fallback origin can't turn them on.
-  expect(paths.at(-1)).toBe('/operator/v1/features/custom-domains/fallback-origin');
-  expect(bodies.at(-1)).toEqual({});
+  // The request says that they were on, so it can't turn them on again.
+  expect(paths.at(-1)).toBe('/operator/v1/features/custom-domains');
+  expect(bodies.at(-1)).toEqual({
+    state: 'on',
+    confirmed: { current: 'on', projects: [], work },
+  });
   expect(printed()).toContain('Void set the fallback origin.');
-  // Someone can have turned them off while Void set it.
-  expect(printed()).not.toContain('were already on');
+});
+
+it('sends security audits again that are on with work left', async () => {
+  const work = ['starts scanning again with the saved mode, All projects'];
+  serve(
+    Response.json({ ...PREVIEW, title: 'Security audits', changed: false, current: 'on', work }),
+    Response.json({ ...CHANGED, changed: false, repaired: false }),
+  );
+  await run('security-audits', 'on', '--yes');
+  expect(paths).toEqual(Array(2).fill('/operator/v1/features/security-audits'));
+  expect(bodies[1]).toEqual({ state: 'on', confirmed: { current: 'on', projects: [], work } });
+  expect(printed()).toContain('already on.');
 });
 
 it('names the projects that use a feature before it is turned off', async () => {

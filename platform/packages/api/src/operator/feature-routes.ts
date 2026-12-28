@@ -8,7 +8,6 @@ import {
   parseFeatureConfirmation,
   parsePlatformFeature,
   previewPlatformFeature,
-  repairCustomDomains,
 } from '../platform-features.ts';
 import type { PlatformFeatureChange } from '../platform-features.ts';
 import { executeAuditedMutation, operatorAuditIntent } from './audit.ts';
@@ -19,27 +18,6 @@ export const featureOperatorRoutes = new Hono<ApiEnv>();
 featureOperatorRoutes.post('/features/:name', (context) =>
   respondToFeatureChange(context, context.req.param('name')),
 );
-featureOperatorRoutes.post('/features/custom-domains/fallback-origin', respondToOriginRepair);
-
-/** Set a missing fallback origin while custom domains are on. The setup page sends the same. */
-export function respondToOriginRepair(context: Context<ApiEnv>): Promise<Response> {
-  return executeAuditedMutation(
-    context,
-    operatorAuditIntent('features/custom-domains/fallback-origin'),
-    async () => {
-      const result = await repairCustomDomains(
-        context.get('db'),
-        context.env,
-        readBudgetFor(context),
-      );
-      return {
-        succeeded: true,
-        changed: result.repaired,
-        response: context.json({ action: 'features.repair', ...result }),
-      };
-    },
-  );
-}
 
 /** Make or preview the change that `{ state, dryRun, confirmed }` asks for. The Features page sends the same body. */
 export async function respondToFeatureChange(
@@ -56,24 +34,22 @@ export async function respondToFeatureChange(
   const target = { feature: slug, state };
   if (!dryRun(body)) {
     const confirmed = parseFeatureConfirmation(body.confirmed);
-    return executeAuditedMutation(
-      context,
-      operatorAuditIntent(`features/${slug}`, target),
-      async () => {
-        const result = await changePlatformFeature(
-          context.get('db'),
-          context.env,
-          readBudgetFor(context),
-          change,
-          confirmed,
-        );
-        return {
-          succeeded: true,
-          changed: result.changed,
-          response: context.json({ action: 'features.set', target, ...result }),
-        };
-      },
-    );
+    // Asking for the state it already has changes no setting, so the log doesn't say that it did.
+    const action = confirmed.current === state ? `features/${slug}/repair` : `features/${slug}`;
+    return executeAuditedMutation(context, operatorAuditIntent(action, target), async () => {
+      const result = await changePlatformFeature(
+        context.get('db'),
+        context.env,
+        readBudgetFor(context),
+        change,
+        confirmed,
+      );
+      return {
+        succeeded: true,
+        changed: result.changed || result.repaired,
+        response: context.json({ action: 'features.set', target, ...result }),
+      };
+    });
   }
   const { title, plural, cost, whenOff } = PLATFORM_FEATURES[name];
   const respond = async () => {

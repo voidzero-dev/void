@@ -23,7 +23,7 @@ type FeaturePreview = Readonly<{
   projects: ReadonlyArray<Readonly<{ id: string; slug: string }>>;
   /**
    * What the change does besides the setting. When `changed` is false, the feature is on without it,
-   * and it can be repaired.
+   * and the same request does it.
    */
   work: ReadonlyArray<string>;
   whenOff: PlatformFeatureWhenOff;
@@ -123,14 +123,14 @@ export async function runFeatureCommand(client: OperatorClient, args: OperatorAr
   }
   const on = state === 'on';
   const slug = decodeURIComponent(args.path.slice('/features/'.length));
-  const send = (path: string, body: Record<string, unknown>) =>
+  const send = (body: Record<string, unknown>) =>
     client
-      .request(path, { method: 'POST', body, timeoutMs: args.timeoutMs })
+      .request(args.path, { method: 'POST', body, timeoutMs: args.timeoutMs })
       .catch((error: unknown) => {
         throw error instanceof OperatorClientError ? withNextCommand(error, slug, on) : error;
       });
 
-  const response = await send(args.path, { state, dryRun: true });
+  const response = await send({ state, dryRun: true });
   const preview = response as FeaturePreview;
   const title = cleanLine(preview.title);
   const titleIs = `${title} ${preview.plural ? 'are' : 'is'}`;
@@ -166,16 +166,14 @@ export async function runFeatureCommand(client: OperatorClient, args: OperatorAr
   }
   // Also when nothing changes, because it sends a setting again that didn't reach the Workers. The
   // platform compares what was shown, so this never changes more than that.
-  const result = isRepair
-    ? await send(`${args.path}/fallback-origin`, {})
-    : await send(args.path, {
-        state,
-        confirmed: {
-          current: preview.current,
-          projects: preview.projects.map(({ id }) => id),
-          work: preview.work,
-        },
-      });
+  const result = await send({
+    state,
+    confirmed: {
+      current: preview.current,
+      projects: preview.projects.map(({ id }) => id),
+      work: preview.work,
+    },
+  });
   if (args.json) {
     console.log(JSON.stringify(result));
     return;

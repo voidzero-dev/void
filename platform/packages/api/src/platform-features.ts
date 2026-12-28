@@ -91,6 +91,8 @@ type PlatformFeatureImpact = Readonly<{
 export type PlatformFeatureChangeResult = Readonly<{
   /** False when the feature already was on or off. */
   changed: boolean;
+  /** Whether the feature already was on, and Void set the fallback origin that it needs. */
+  repaired: boolean;
   /** False when the setting is saved, and the next maintenance run has to send it to the Workers. */
   published: boolean;
 }>;
@@ -258,6 +260,11 @@ function assertFeatureWouldWork(
   }
 }
 
+/** Custom domains can be on without their fallback origin, so asking for them again repairs them. */
+function needsCloudflare({ name, on }: PlatformFeatureChange, isOn: boolean): boolean {
+  return on && (!isOn || name === 'customDomains');
+}
+
 /** Throws unless the platform can turn the feature on: what it needs first, then its token. */
 async function assertFeatureCanTurnOn(
   db: Db,
@@ -408,6 +415,7 @@ export async function checkRuntimeToken(
   throw new OperatorError(409, refuse.message, 'invalid_state');
 }
 
+/** What a change of the setting affects. */
 async function readFeatureImpact(
   db: DbOrTx,
   { deployment }: PlatformInstallationManifest,
@@ -456,6 +464,7 @@ function assertFeatureChangeConfirmed(
   { name, on }: PlatformFeatureChange,
   confirmed: PlatformFeatureConfirmation,
   { projects, work }: PlatformFeatureImpact,
+  hasSetOrigin: boolean,
 ): void {
   const { title, plural } = PLATFORM_FEATURES[name];
   const confirmedIds = new Set(confirmed.projects);
@@ -471,7 +480,10 @@ function assertFeatureChangeConfirmed(
     ...(newWork.length > 0 ? [`this now also ${newWork.join(' and ')}`] : []),
   ];
   if (changes.length > 0) {
-    throw previewChangedError(changes);
+    throw previewChangedError(
+      changes,
+      hasSetOrigin ? 'Void only set the fallback origin' : undefined,
+    );
   }
 }
 
@@ -498,8 +510,7 @@ export async function previewPlatformFeature(
   assertFeatureWouldWork(manifest, { name, on });
   const wasOn = manifest.deployment.capabilities[name] === true;
   const changed = wasOn !== on;
-  // Custom domains can be on without their fallback origin, which needs the token to repair it.
-  if (on && (changed || name === 'customDomains')) {
+  if (needsCloudflare({ name, on }, wasOn)) {
     await assertFeatureCanTurnOn(db, env, budget, manifest, name);
   } else if (changed && name === 'securityAudits') {
     await db.transaction((tx) => assertPublicGateOff(tx));
@@ -517,7 +528,8 @@ export async function previewPlatformFeature(
     platform: { name: displayName, domain: application.baseDomain },
     permissions: permissions.checked,
     uncheckedPermissions: permissions.unchecked,
-    work: [...impact.work, ...originWork],
+    // What starts with the feature isn't left to do when it is on already.
+    work: [...(changed ? impact.work : []), ...originWork],
     projects:
       name === 'images' && !on && impact.projects.length > 0
         ? await withImagesThisMonth(env, budget, impact.projects)
@@ -617,8 +629,10 @@ function assertFeaturesCanChange(manifest: PlatformInstallationManifest): void {
  * a repair and a rollback, by any version of the CLI, start from it. The setting is saved under the
  * lock those commands hold, and then published for the Workers.
  *
- * Doing it again finishes a change whose answer or publication was lost. It only changes what was
- * `confirmed`, compared under the lock.
+ * Doing it again finishes a change whose answer or publication was lost, and sets the fallback
+ * origin of custom domains if it's missing. It only does what was `confirmed`, compared under the
+ * lock before and after Cloudflare is asked. So a request from a page that shows custom domains as
+ * on doesn't turn them on again after someone turned them off.
  */
 export async function changePlatformFeature(
   db: Db,
@@ -628,55 +642,33 @@ export async function changePlatformFeature(
   confirmed: PlatformFeatureConfirmation,
 ): Promise<PlatformFeatureChangeResult> {
   let saved = await savePlatformFeature(db, env, change, confirmed, { tokenChecked: !change.on });
+  let hasSetOrigin = false;
   if (saved.result === 'needs-token-check') {
     // Cloudflare can take seconds to respond, so the lock isn't held for it.
     await assertFeatureCanTurnOn(db, env, budget, saved.manifest, change.name);
     if (change.name === 'customDomains') {
-      await withFallbackOrigin(env, budget, false, (api) =>
+      const isFeatureOn = saved.manifest.deployment.capabilities.customDomains;
+      hasSetOrigin = await withFallbackOrigin(env, budget, isFeatureOn, (api) =>
         ensureFallbackOrigin(api, env, {
-          isFeatureOn: false,
+          isFeatureOn,
           canSet: confirmed.work.includes(setFallbackOriginWork(env)),
         }),
       );
     }
-    saved = await savePlatformFeature(db, env, change, confirmed, { tokenChecked: true });
+    saved = await savePlatformFeature(db, env, change, confirmed, {
+      tokenChecked: true,
+      hasSetOrigin,
+    });
   }
   if (saved.result === 'changed' && !change.on) {
     // A check from before it was on says nothing about the token now.
     await saveTokenProblem(db, change.name, null);
   }
-  return { changed: saved.result === 'changed', published: await publishSavedFeatures(db, env) };
-}
-
-export type CustomDomainRepairResult = Readonly<{
-  /** False when the fallback origin was there, or Cloudflare was setting it up already. */
-  repaired: boolean;
-  published: boolean;
-}>;
-
-/**
- * Set the fallback origin that custom domains need while they are on. This never turns them on, so
- * a request from a page that shows an old state can't undo that someone turned them off.
- */
-export async function repairCustomDomains(
-  db: Db,
-  env: FeatureEnv,
-  budget: ReadBudget,
-): Promise<CustomDomainRepairResult> {
-  const { manifest } = await requireInstallationRecord(db, env);
-  assertFeaturesCanChange(manifest);
-  if (!manifest.deployment.capabilities.customDomains) {
-    throw new OperatorError(
-      409,
-      "Custom domains are off, so Void didn't set the fallback origin. Turn them on instead, which also sets it.",
-      'capability_unavailable',
-    );
-  }
-  await assertFeatureCanTurnOn(db, env, budget, manifest, 'customDomains');
-  const repaired = await withFallbackOrigin(env, budget, true, (api) =>
-    ensureFallbackOrigin(api, env, { isFeatureOn: true, canSet: true }),
-  );
-  return { repaired, published: await publishSavedFeatures(db, env) };
+  return {
+    changed: saved.result === 'changed',
+    repaired: saved.result === 'unchanged' && hasSetOrigin,
+    published: await publishSavedFeatures(db, env),
+  };
 }
 
 /** Sends the settings to the Workers. When that fails, the next maintenance run does. */
@@ -695,7 +687,10 @@ async function savePlatformFeature(
   env: FeatureEnv,
   { name, on }: PlatformFeatureChange,
   confirmed: PlatformFeatureConfirmation,
-  { tokenChecked }: Readonly<{ tokenChecked: boolean }>,
+  {
+    tokenChecked,
+    hasSetOrigin = false,
+  }: Readonly<{ tokenChecked: boolean; hasSetOrigin?: boolean }>,
 ): Promise<
   Readonly<{
     result: 'changed' | 'unchanged' | 'needs-token-check';
@@ -719,8 +714,10 @@ async function savePlatformFeature(
     const { manifest } = await requireInstallationRecord(tx, env);
     assertFeaturesCanChange(manifest);
     assertFeatureWouldWork(manifest, { name, on });
-    if ((manifest.deployment.capabilities[name] === true) === on) {
-      return { result: 'unchanged', manifest };
+    const isOn = manifest.deployment.capabilities[name] === true;
+    if (isOn === on) {
+      const needsCheck = !tokenChecked && needsCloudflare({ name, on }, isOn);
+      return { result: needsCheck ? 'needs-token-check' : 'unchanged', manifest };
     }
     if (!on && name === 'securityAudits') {
       // Without scans, projects that wait for one could go public unchecked.
@@ -730,6 +727,7 @@ async function savePlatformFeature(
       { name, on },
       confirmed,
       await readFeatureImpact(tx, manifest, { name, on }),
+      hasSetOrigin,
     );
     if (!tokenChecked) {
       return { result: 'needs-token-check', manifest };

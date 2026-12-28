@@ -62,10 +62,14 @@ export function CustomDomainsSetupPage({ path, platformName, username }: AdminPa
     await work();
     setBusy(null);
   };
-  /** Turns custom domains on, or repairs them while they are on. Both set the fallback origin. */
-  const send = (path: string, body: object) =>
+  /** Turns custom domains on, or sets the fallback origin while the page shows them as on. */
+  const turnOn = (work: ReadonlyArray<string>) =>
     run('on', async () => {
-      const result = await postFeature<{ published: boolean }>(path, body);
+      const result = await postFeature<{ published: boolean }>(feature.name, {
+        state: 'on',
+        // The last step says what this does.
+        confirmed: { current: feature.on ? 'on' : 'off', projects: [], work },
+      });
       if (!result.ok) {
         setRefusal(result);
       } else if (!result.body.published) {
@@ -288,15 +292,7 @@ export function CustomDomainsSetupPage({ path, platformName, username }: AdminPa
                     label="Custom domains"
                     checked={feature.on}
                     disabled={readOnlyReason !== null || (!feature.on && stepsDone < 3)}
-                    onChange={(on) =>
-                      void (on
-                        ? send(feature.name, {
-                            state: 'on',
-                            // This step says what turning them on does.
-                            confirmed: { current: 'off', projects: [], work: setup.work },
-                          })
-                        : previewTurnOff())
-                    }
+                    onChange={(on) => void (on ? turnOn(setup.work) : previewTurnOff())}
                   />
                 </span>
               }
@@ -318,7 +314,7 @@ export function CustomDomainsSetupPage({ path, platformName, username }: AdminPa
                         size="small"
                         variant="primary"
                         disabled={readOnlyReason !== null || busy !== null}
-                        onClick={() => void send(`${feature.name}/fallback-origin`, {})}
+                        onClick={() => void turnOn(setup.work)}
                       >
                         {originNote.fix}
                       </Button>

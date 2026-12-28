@@ -163,7 +163,7 @@ async function readFeatureEvents(db: DbOrTx): Promise<ReadonlyArray<FeatureEvent
     FROM operator_events
     WHERE action LIKE 'features/%' AND status <> 'pending'
       AND NOT (action LIKE 'features/%/check' AND status = 'success')
-      AND action NOT LIKE 'features/%/fallback-origin'
+      AND action NOT LIKE 'features/%/repair'
     ORDER BY created_at DESC, id DESC
     LIMIT 3
   `);

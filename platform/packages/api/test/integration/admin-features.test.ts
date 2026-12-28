@@ -472,6 +472,10 @@ it('sets a missing fallback origin when custom domains are already on', async ()
   await expect.poll(() => page.getByLabel('Done').count()).toBe(4);
   expect(isActive).toBe(true);
   expect(await lastStep().getByRole('status').count()).toBe(0);
+  // They were on before, so the log doesn't say that someone turned them on.
+  await page.goto(`${ORIGIN}/admin/features`);
+  await page.getByRole('heading', { name: 'Features', level: 1 }).waitFor();
+  expect(await page.getByText('mira turned on Custom domains').count()).toBe(0);
   expect(pageErrors).toEqual([]);
 }, 30_000);
 
@@ -489,7 +493,7 @@ it('doesn’t turn custom domains on again from a page that still shows them as 
   await env.db.execute(sql`UPDATE __void_platform_installation SET lifecycle_manifest =
     jsonb_set(lifecycle_manifest, '{deployment,capabilities,customDomains}', 'false')`);
   await setOrigin.click();
-  await lastStep().getByRole('alert').getByText('Custom domains are off').waitFor();
+  await lastStep().getByRole('alert').getByText('Custom domains are off now').waitFor();
   await expect.poll(() => featureSwitch('Custom domains').isChecked()).toBe(false);
   expect(await savedCapabilities()).toMatchObject({ customDomains: false });
   expect(wasSet).toBe(false);
