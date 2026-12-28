@@ -177,16 +177,17 @@ describe('private SandboxControl authority', () => {
       0,
       undefined,
     );
-    await control.started({ ...run, reused: true, snapshot: 'snap-1' });
-    expect(counter.started).toHaveBeenLastCalledWith(expect.any(String), 'run', 0, 'snap-1');
+    const boot = { startedAt: 1, snapshot: 'snap-1' };
+    await control.started({ ...run, reused: true, boot });
+    expect(counter.started).toHaveBeenLastCalledWith(expect.any(String), 'run', 0, boot);
     // Null for a start from an image.
-    for (const snapshot of ['snap-1', null]) {
-      expect(await control.heartbeat({ ...run, snapshot })).toEqual({ ok: true });
+    for (const started of [boot, { ...boot, snapshot: null }]) {
+      expect(await control.heartbeat({ ...run, boot: started })).toEqual({ ok: true });
       expect(counter.heartbeat).toHaveBeenLastCalledWith(
         expect.any(String),
         'run',
         expect.any(Number),
-        snapshot,
+        started,
       );
     }
     // The identity still comes only from the private binding.

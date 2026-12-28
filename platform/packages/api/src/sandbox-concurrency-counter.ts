@@ -35,14 +35,22 @@ export type SandboxControlResult =
         | 'redeploy';
     };
 
+/** One start of a run's container. A container can stop and start again within a run. */
+export type SandboxBoot = {
+  /** Tells which of two starts is the later one. */
+  startedAt: number;
+  /** The snapshot it started from. Null for an image. */
+  snapshot: string | null;
+};
+
 type Entry = {
   generation: string;
   attribution: SandboxUsageAttribution;
   /** Only a confirmed container start begins billing. Reservations are unbilled. */
   startedAt?: number;
   meteredThrough?: number;
-  /** The snapshot its container runs from, which must stay until it stops. Null for an image. */
-  snapshot?: string | null | undefined;
+  /** The container that runs. Its snapshot must stay until it stops. */
+  boot?: SandboxBoot | undefined;
   /** Persist before publishing, so a queue outage cannot bill time after stop. */
   stoppedAt?: number;
 };
@@ -68,6 +76,9 @@ const unavailable: SandboxControlResult = { ok: false, reason: 'unavailable' };
 const dayOf = (time: number) => Math.floor(time / DAY_MS);
 const receiptDay = (day: number) => `${RECEIPT_PREFIX}${String(day).padStart(8, '0')}:`;
 const runKey = (id: string, generation: string) => JSON.stringify([id, generation]);
+/** A report can arrive after a later one. Controllers from 1.21 don't say which container runs. */
+const latestBoot = (known?: SandboxBoot, reported?: SandboxBoot) =>
+  known && (!reported || reported.startedAt < known.startedAt) ? known : reported;
 /** When the receipts of `day` expire. */
 const sweepTime = (day: number) => (day + 2) * DAY_MS;
 
@@ -307,7 +318,7 @@ export class SandboxConcurrencyCounter extends DurableObject<ApiEnv['Bindings']>
     id: string,
     generation: string,
     limit: number,
-    snapshot?: string | null,
+    boot?: SandboxBoot,
   ): Promise<SandboxControlResult> {
     return this.serialize(async () => {
       const entries = await this.getEntries();
@@ -321,7 +332,7 @@ export class SandboxConcurrencyCounter extends DurableObject<ApiEnv['Bindings']>
       entries[id] = {
         ...current,
         startedAt: current.startedAt ?? Date.now(),
-        snapshot: snapshot === undefined ? current.snapshot : snapshot,
+        boot: latestBoot(current.boot, boot),
       };
       await this.saveEntries(entries);
       return { ok: true };
@@ -334,17 +345,17 @@ export class SandboxConcurrencyCounter extends DurableObject<ApiEnv['Bindings']>
    */
   async snapshotsInUse(): Promise<Array<string>> {
     const entries = this.entries ?? (await this.ctx.storage.get<EntriesMap>(STORAGE_KEY)) ?? {};
-    return Object.values(entries).flatMap(({ snapshot, stoppedAt }) =>
-      snapshot && stoppedAt === undefined ? [snapshot] : [],
+    return Object.values(entries).flatMap(({ boot, stoppedAt }) =>
+      boot?.snapshot && stoppedAt === undefined ? [boot.snapshot] : [],
     );
   }
 
-  /** Each one says again which snapshot the run's container started from, which a restart changes. */
+  /** Each one says again which container runs, which a restart changes. */
   async heartbeat(
     id: string,
     generation: string,
     limit: number,
-    snapshot?: string | null,
+    boot?: SandboxBoot,
   ): Promise<SandboxControlResult> {
     return this.serialize(async () => {
       const entries = await this.getEntries();
@@ -357,7 +368,7 @@ export class SandboxConcurrencyCounter extends DurableObject<ApiEnv['Bindings']>
       }
       entries[id] = await this.meterThrough(
         id,
-        { ...current, snapshot: snapshot === undefined ? current.snapshot : snapshot },
+        { ...current, boot: latestBoot(current.boot, boot) },
         Date.now(),
       );
       await this.saveEntries(entries);

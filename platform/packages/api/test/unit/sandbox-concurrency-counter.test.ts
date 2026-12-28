@@ -288,13 +288,18 @@ describe('trusted Sandbox capacity and metering', () => {
 });
 
 describe('Sandbox snapshots in use', () => {
+  const boot = (startedAt: number, snapshot: string | null = `snap-${startedAt}`) => ({
+    startedAt,
+    snapshot,
+  });
+
   it('names what a running sandbox started from until it stops', async () => {
     const { counter } = makeCounter();
     for (const id of ['from-snapshot', 'from-image']) {
       await counter.reserve(id, 'run', 0, ATTRIBUTION);
     }
     expect(await counter.snapshotsInUse()).toEqual([]);
-    await counter.started('from-snapshot', 'run', 0, 'snap-1');
+    await counter.started('from-snapshot', 'run', 0, boot(1));
     await counter.started('from-image', 'run', 0);
     await counter.heartbeat('from-snapshot', 'run', 0);
     expect(await counter.snapshotsInUse()).toEqual(['snap-1']);
@@ -305,28 +310,29 @@ describe('Sandbox snapshots in use', () => {
   it('goes by what a run last reported', async () => {
     const { counter, reserve } = makeCounter();
     await reserve();
-    await counter.started('instance', 'run', 0, 'snap-1');
-    // A repeated report, whose first answer was lost.
-    await counter.started('instance', 'run', 0, 'snap-2');
-    expect(await counter.snapshotsInUse()).toEqual(['snap-2']);
-    await counter.heartbeat('instance', 'run', 0, 'snap-3');
+    await counter.started('instance', 'run', 0, boot(2));
+    await counter.heartbeat('instance', 'run', 0, boot(3));
+    expect(await counter.snapshotsInUse()).toEqual(['snap-3']);
+    // A report about a container that has stopped since, and arrives after the one about the next.
+    expect(await counter.heartbeat('instance', 'run', 0, boot(2))).toEqual({ ok: true });
+    await counter.started('instance', 'run', 0, boot(1, null));
     expect(await counter.snapshotsInUse()).toEqual(['snap-3']);
     // A controller that doesn't say it changes nothing, and null is a start from an image.
     await counter.heartbeat('instance', 'run', 0);
     expect(await counter.snapshotsInUse()).toEqual(['snap-3']);
-    await counter.heartbeat('instance', 'run', 0, null);
+    await counter.heartbeat('instance', 'run', 0, boot(4, null));
     expect(await counter.snapshotsInUse()).toEqual([]);
     // Another run's late report doesn't count.
-    await counter.heartbeat('instance', 'earlier', 0, 'snap-1');
+    await counter.heartbeat('instance', 'earlier', 0, boot(5));
     expect(await counter.snapshotsInUse()).toEqual([]);
   });
 
   it("answers while a heartbeat's usage event is being sent, also after a restart", async () => {
     const { counter, reserve, storage } = makeCounter({ send: () => new Promise(() => {}) });
     await reserve();
-    await counter.started('instance', 'run', 0, 'snap-1');
+    await counter.started('instance', 'run', 0, boot(1));
     vi.advanceTimersByTime(30_000);
-    void counter.heartbeat('instance', 'run', 0, 'snap-1');
+    void counter.heartbeat('instance', 'run', 0, boot(1));
     expect(await counter.snapshotsInUse()).toEqual(['snap-1']);
     const restarted = new SandboxConcurrencyCounter({ storage } as never, {} as never);
     Object.assign(restarted, { ctx: { storage } });
