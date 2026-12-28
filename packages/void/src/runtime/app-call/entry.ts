@@ -104,7 +104,9 @@ export function answerAppCall(
 
 /**
  * A body's length in bytes, where the runtime knows it. workerd shows it to `inspect()` only, and
- * sends it as `Content-Length`.
+ * sends it as `Content-Length`. The documented ways don't work: `Response.json()` sets no
+ * `Content-Length` header to read, and reading ahead to see whether the body ends holds the headers
+ * back until a stream's first part is ready.
  */
 function knownLength(body: ReadableStream<unknown>): unknown {
   const key = Object.getOwnPropertySymbols(ReadableStream.prototype).find(
