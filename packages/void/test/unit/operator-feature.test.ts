@@ -164,7 +164,9 @@ it('repairs custom domains that are on without their setup', async () => {
   // The request that sets the fallback origin can't turn them on.
   expect(paths.at(-1)).toBe('/operator/v1/features/custom-domains/fallback-origin');
   expect(bodies.at(-1)).toEqual({});
-  expect(printed()).toContain('Void repaired the setup in Cloudflare.');
+  expect(printed()).toContain('Void set the fallback origin.');
+  // Someone can have turned them off while Void set it.
+  expect(printed()).not.toContain('were already on');
 });
 
 it('names the projects that use a feature before it is turned off', async () => {

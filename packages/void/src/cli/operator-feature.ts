@@ -190,7 +190,7 @@ export async function runFeatureCommand(client: OperatorClient, args: OperatorAr
     result.changed === true
       ? `${titleIs} ${state}. ${preview.plural ? 'They reach' : 'It reaches'} every location within about a minute.`
       : result.repaired === true
-        ? `${title} ${preview.plural ? 'were' : 'was'} already on. Void repaired the setup in Cloudflare.`
+        ? 'Void set the fallback origin.'
         : `${titleIs} already ${state}.`,
   );
 }
