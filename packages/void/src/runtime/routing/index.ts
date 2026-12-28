@@ -101,9 +101,11 @@ export async function serveNodeRequest(
       appCalls?.record(appCall);
     }
     const stripped = stripUntrustedVoidResponseHeaders(await app.fetch(entry.request, env), env);
-    if (intentionalNotFoundRequests.has(entry.request)) {
-      // The entry can copy the request, and the Vite middleware asks about its own.
-      intentionalNotFoundRequests.add(request);
+    // The entry can copy the request, and the Vite middleware asks about its own.
+    for (const marked of [directoryDenials, valueNotFoundRequests, intentionalNotFoundRequests]) {
+      if (marked.has(entry.request)) {
+        marked.add(request);
+      }
     }
     return appCalls?.answer(appCall, stripped, request) ?? stripped;
   });
@@ -180,9 +182,12 @@ export type RoutingRuntime = {
 
 const directoryDenials = new WeakSet<Request>();
 export const isDirectoryDenial = (request: Request): boolean => directoryDenials.has(request);
-/** Whether a 404 on the Node target is an answer, not a path for Vite to look up. */
+/** Whether the app answered 404 itself, so it isn't a path that nothing matched. */
 export const isIntentionalNotFound = (request: Request): boolean =>
   intentionalNotFoundRequests.has(request);
+/** Whether that 404 stays even if Vite has a file at the path. */
+export const isFinalNotFound = (request: Request): boolean =>
+  directoryDenials.has(request) || valueNotFoundRequests.has(request);
 
 type NotFoundOrigin = 'miss' | 'rewritten-miss' | 'guard' | 'endpoint' | 'returned-value';
 
@@ -190,6 +195,8 @@ type NotFoundOrigin = 'miss' | 'rewritten-miss' | 'guard' | 'endpoint' | 'return
 const valueNotFoundRequests = new WeakSet<Request>();
 /** Set on `c` when its route answered 404 with a returned value, or used a rewrite that did. */
 const VALUE_NOT_FOUND_KEY = '__voidValueNotFound';
+/** Set on `c` when no route matched, which middleware can hide by replacing the 404. */
+const UNMATCHED_KEY = '__voidUnmatched';
 
 // Match Hono's default response for apps that do not install a Pages error handler.
 const defaultDirectoryError: ErrorHandler = (error, c) => {
@@ -603,7 +610,13 @@ export function createRoutingRuntime(
         valueNotFoundRequests.add(received);
         intentionalNotFoundRequests.add(received);
       }
-      if (trackAssetMisses && origin !== 'miss' && origin !== 'rewritten-miss') {
+      if (
+        trackAssetMisses &&
+        origin !== 'miss' &&
+        origin !== 'rewritten-miss' &&
+        // Vite still serves its page when middleware only gives a miss another body.
+        !(options.nodeTarget && c.get(UNMATCHED_KEY))
+      ) {
         intentionalNotFoundRequests.add(c.req.raw);
       }
     }
@@ -622,6 +635,7 @@ export function createRoutingRuntime(
         return Promise.resolve(response).then((miss) => {
           if (miss.status === 404 && !intentionalResponses.has(miss)) {
             markOrigin(c, miss, 'miss');
+            c.set(UNMATCHED_KEY, true);
           }
           return miss;
         });

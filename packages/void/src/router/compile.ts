@@ -652,8 +652,8 @@ export function compileRouteTable(
   }
   if (options.nodeTarget) {
     lines.push(
-      // The name stays, so that preview also reads it from an app that an older Void built.
-      `export { isIntentionalNotFound as __voidIsDirectoryDenial } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
+      // The first name stays, so that preview also reads it from an app that an older Void built.
+      `export { isFinalNotFound as __voidIsDirectoryDenial, isIntentionalNotFound as __voidIsAnsweredNotFound } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
     );
   }
 
@@ -674,7 +674,7 @@ export function compileRouteTable(
     lines.push('');
   }
 
-  const trackAssetMisses = !options.nodeTarget && (!managedDispatch || Boolean(pages || ssr));
+  const trackAssetMisses = options.nodeTarget === true || !managedDispatch || Boolean(pages || ssr);
   const registerNotFound = (handler: string): void => {
     const tracked = trackAssetMisses ? `__routingRuntime.trackNotFound(${handler})` : handler;
     lines.push(`app.notFound(${tracked});`);
@@ -1900,7 +1900,7 @@ import { parseAccept } from ${JSON.stringify(fileURLToPath(import.meta.resolve('
   return `${staticImport}
 ${precompressedImport}import { fileURLToPath } from "node:url";
 import { __voidCollectPrerenderPaths, __voidRenderStaticNotFound, __voidServeNode } from "virtual:void-routes";
-export { __voidIsDirectoryDenial } from "virtual:void-routes";
+export { __voidIsAnsweredNotFound, __voidIsDirectoryDenial } from "virtual:void-routes";
 import { Hono, prerenderPathsResponse as __prerenderPathsResponse } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};
 ${envSchemaImport}
 // dist/client, created on first use so a server that supplies its own ASSETS

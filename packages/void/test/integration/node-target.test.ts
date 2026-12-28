@@ -18,6 +18,14 @@ const ROOT = join(import.meta.dirname, '..', '..', '..', '..');
 let DEV_BASE: string;
 let PROD_BASE: string;
 
+const routeNotFounds = {
+  json: 'return c.json({ missing: true }, 404);',
+  text: "return c.text('missing', 404);",
+  explicit: 'return c.notFound();',
+  thrown:
+    "throw Object.assign(new Error('missing'), { getResponse: () => c.text('missing', 404) });",
+};
+
 // The file has the route's path, so the server would send it if it took the 404 for a miss.
 async function writeMissingItemRoute(root: string): Promise<void> {
   await mkdir(join(root, 'routes/api/items'), { recursive: true });
@@ -32,6 +40,22 @@ export const GET = defineHandler((c) => {
 });
 `,
   );
+  for (const [name, answer] of Object.entries(routeNotFounds)) {
+    await writeFile(
+      join(root, `routes/api/${name}.ts`),
+      `export const GET = (c) => { c.header('x-route', 'yes'); ${answer} };`,
+    );
+  }
+  // Answers every path without a route, and Vite still has to serve its files.
+  await mkdir(join(root, 'routes/any'), { recursive: true });
+  await writeFile(
+    join(root, 'routes/any/[...path].ts'),
+    "export const GET = (c) => c.json({ error: 'No such path' }, 404);",
+  );
+  await mkdir(join(root, 'any'), { recursive: true });
+  await writeFile(join(root, 'any/module.ts'), 'export const fromVite = 1;');
+  await mkdir(join(root, 'public/any'), { recursive: true });
+  await writeFile(join(root, 'public/any/logo.txt'), 'logo');
   await mkdir(join(root, 'public/api/items'), { recursive: true });
   await writeFile(join(root, 'public/api/items/test.json'), '{"stale":true}');
 }
@@ -49,6 +73,18 @@ async function expectMissingItems(base: string): Promise<void> {
     expect(response.headers.getSetCookie(), id).toEqual(['seen=1']);
     expect(await response.json(), id).toEqual({ missing: id });
   }
+}
+
+async function expectRouteNotFounds(base: string): Promise<void> {
+  for (const name of Object.keys(routeNotFounds)) {
+    const response = await fetch(`${base}/api/${name}`);
+    expect(response.status, name).toBe(404);
+    expect(response.headers.get('x-route'), name).toBe('yes');
+    expect(await response.text(), name).not.toBe('');
+  }
+  const caught = await fetch(`${base}/any/nothing`);
+  expect(caught.status).toBe(404);
+  expect(await caught.json()).toEqual({ error: 'No such path' });
 }
 
 describe('playground/node-app dev', () => {
@@ -116,6 +152,15 @@ describe('playground/node-app dev', () => {
     await expectMissingItems(DEV_BASE);
   });
 
+  it("sends a route's own 404 and still serves files that Vite has", async () => {
+    await expectRouteNotFounds(DEV_BASE);
+    const module = await fetch(`${DEV_BASE}/any/module.ts`);
+    expect(module.status).toBe(200);
+    expect(await module.text()).toContain('fromVite');
+    const file = await fetch(`${DEV_BASE}/any/logo.txt`);
+    expect(await file.text()).toBe('logo');
+  });
+
   // Nothing strips asserted headers in front of the dev server, so it does, both ways.
   it('dev server deletes asserted headers before app code and after it', async () => {
     const response = await fetch(`${DEV_BASE}/api/headers`, {
@@ -173,7 +218,7 @@ describe('playground/node-app build + production', () => {
     expect(index).toContain('@hono/node-server');
   });
 
-  it('preview server sends the 404 of a returned value', async () => {
+  it('preview server sends the 404 of a returned value and of a route', async () => {
     let preview: ReturnType<typeof spawn> | undefined;
     try {
       const { base } = await startServer((port) => {
@@ -185,6 +230,7 @@ describe('playground/node-app build + production', () => {
         return preview;
       }, 20_000);
       await expectMissingItems(base);
+      await expectRouteNotFounds(base);
     } finally {
       if (preview) {
         await killChild(preview);

@@ -1018,7 +1018,7 @@ describe('default-target dev parity', () => {
     expect(code).toContain('"source":"/docs/*"');
   });
 
-  it('leaves SSR notFound unchanged on node target (plain fetchFromAssets return)', () => {
+  it('tracks the SSR fallback on the node target too', () => {
     const ssrOptions = {
       serverEntryPath: '/project/src/main.ssr.ts',
       clientEntryRelativePath: 'src/main.client.ts',
@@ -1037,7 +1037,7 @@ describe('default-target dev parity', () => {
         fallbackRules,
       },
     );
-    expect(code).toContain('app.notFound(__createSsrFallback(');
+    expect(code).toContain('app.notFound(__routingRuntime.trackNotFound(__createSsrFallback(');
     expect(code).toContain('nodeTarget: true');
     expect(code).toContain('"source":"/docs/*"');
   });

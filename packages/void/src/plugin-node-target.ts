@@ -30,6 +30,8 @@ type NodeTarget = 'node' | 'bun' | 'deno';
 type HonoApp = {
   fetch: (request: Request) => Promise<Response>;
   __voidIsDirectoryDenial?: (request: Request) => boolean;
+  /** Missing in an app that an older Void built. */
+  __voidIsAnsweredNotFound?: (request: Request) => boolean;
 };
 
 /**
@@ -39,6 +41,7 @@ type HonoApp = {
 function honoMiddleware(
   getApp: () => Promise<HonoApp | null>,
   isViteFile?: (request: Request) => Promise<boolean>,
+  isPublicFile?: (request: Request) => Promise<boolean>,
 ) {
   return async (req: IncomingMessage, res: ServerResponse, next: (err?: unknown) => void) => {
     try {
@@ -79,14 +82,16 @@ function honoMiddleware(
 
       const response = await app.fetch(request);
 
-      // Preserve rendered not-found pages and Pages navigation payloads. Unhandled
-      // requests still fall through so Vite can serve assets and dev resources.
+      // Preserve rendered not-found pages, Pages navigation payloads and an app's own 404.
+      // Unhandled requests still fall through so Vite can serve assets and dev resources, and so
+      // do its files where a catch-all route answers 404.
       if (
         response.status === 404 &&
         !app.__voidIsDirectoryDenial?.(request) &&
         ((await isViteFile?.(request)) ||
           (!response.headers.get('content-type')?.includes('text/html') &&
-            !response.headers.has('X-VoidPages')))
+            !response.headers.has('X-VoidPages') &&
+            (!app.__voidIsAnsweredNotFound?.(request) || (await isPublicFile?.(request)))))
       ) {
         next();
         return;
@@ -297,12 +302,14 @@ export function nodeTargetPlugin(
             const mod = (await server.ssrLoadModule('virtual:void-routes')) as {
               __voidServeNode(request: Request, env: { ASSETS: typeof assets }): Promise<Response>;
               __voidIsDirectoryDenial?: HonoApp['__voidIsDirectoryDenial'];
+              __voidIsAnsweredNotFound?: HonoApp['__voidIsAnsweredNotFound'];
             };
             return {
               // Nothing stands in front of the dev server, so it enters the runtime as the built
               // Node server and Workers do (record 0103).
               fetch: (request: Request) => mod.__voidServeNode(request, { ASSETS: assets }),
               __voidIsDirectoryDenial: mod.__voidIsDirectoryDenial,
+              __voidIsAnsweredNotFound: mod.__voidIsAnsweredNotFound,
             };
           },
           async (request) => {
@@ -314,6 +321,9 @@ export function nodeTargetPlugin(
               return false;
             }
           },
+          async (request) =>
+            (request.method === 'GET' || request.method === 'HEAD') &&
+            (await assets.fetch(request)).ok,
         ),
       );
     },
@@ -331,9 +341,11 @@ export function nodeTargetPlugin(
               (m: {
                 default: HonoApp;
                 __voidIsDirectoryDenial?: HonoApp['__voidIsDirectoryDenial'];
+                __voidIsAnsweredNotFound?: HonoApp['__voidIsAnsweredNotFound'];
               }) => ({
                 fetch: (request) => m.default.fetch(request),
                 __voidIsDirectoryDenial: m.__voidIsDirectoryDenial,
+                __voidIsAnsweredNotFound: m.__voidIsAnsweredNotFound,
               }),
               () => null,
             );
