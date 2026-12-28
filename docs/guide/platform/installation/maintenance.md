@@ -238,13 +238,17 @@ void platform upgrade [id]
 
 An upgrade validates the runtime, applies supported pending migrations, deploys the Workers, and checks their health. Existing Worker secrets are preserved.
 
-`upgrade`, `repair` and `enable` install the version of Void that your CLI ships with. If the platform already runs a newer version, they fail before they change anything, also with `--plan`:
+`upgrade`, `repair`, `enable` and `install --resume` install the version of Void that your CLI ships with. If the platform already runs a newer version, they fail before they change the platform, also with `--plan`:
 
 ```text
 platform: This platform runs Void 1.22.0, but this CLI is 1.21.1. Run `npx void@1.22.0 platform repair example-a1b2c3d4`.
 ```
 
-Run the printed command, or update the CLI. To go back to an older version, use `void platform rollback`. The check doesn't apply when you pass `--runtime`.
+Run the printed command, or update the CLI. After a rollback, or on a platform installed with `--runtime`, the error has no command, because npm may not have that version. Run the command again with `--runtime` and the path to that version's runtime, or use a newer CLI.
+
+To go back to an older version, use `void platform rollback`. The check doesn't apply when you pass `--runtime`.
+
+`--plan` reads the installed version from the platform's database. If it can't reach the database within 10 seconds, it shows a warning and uses the installation record on your computer, which can be out of date.
 
 CLI versions up to 1.21.1 don't have this check, and install their own version without a warning. Update the CLI on every computer and CI job that manages the platform.
 
