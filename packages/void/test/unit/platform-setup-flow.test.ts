@@ -2461,7 +2461,7 @@ describe('platform credential onboarding', () => {
       ),
     ).rejects.toThrow(
       new RegExp(
-        `No platform Worker changed\\. This command did not pause application traffic\\.[\\s\\S]*platform install --resume --name ${manifest.id}$`,
+        `No platform Worker changed\\. This command did not pause application traffic\\.[\\s\\S]*platform install --resume --name ${manifest.id}\`$`,
       ),
     );
     expect(source).toHaveBeenCalledOnce();

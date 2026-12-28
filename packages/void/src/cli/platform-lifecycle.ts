@@ -8,7 +8,7 @@ import type { PlatformInstallationManifest } from '@void/platform';
 import { resolve } from 'pathslash';
 import { confirm, isCancel, log, outro, password, select, text } from './interactive-prompts.ts';
 import { Buffer } from './node-buffer.ts';
-import { printSuccess, cliCommandName, formatUrl, note, pc } from './output.ts';
+import { printSuccess, cliCommandName, formatUrl, note, pc, unwrappedOutput } from './output.ts';
 import {
   selectInstallationAppAccess,
   prepareInstallationAppAccess,
@@ -98,6 +98,7 @@ import {
 } from './platform-setup-draft.ts';
 import {
   formatPlatformInstallCommand,
+  formatPlatformResumeCommand,
   formatPlatformSetupPlan,
   openPlatformSetupPage,
   platformManagementSetupPage,
@@ -496,6 +497,17 @@ export async function runPlatformLifecycleCommand(commandArgs: PlatformArgs): Pr
     }
     dedicatedZone = catchAll;
   }
+  // The installation saves the other options, but not the path of its runtime.
+  const resumeCommand = (id: string) =>
+    formatPlatformResumeCommand(
+      cliCommandName(),
+      id,
+      args.runtime ? { runtime: args.runtime } : {},
+    );
+  const printResumeCommand = (id: string) => {
+    const line = `Continue with: ${resumeCommand(id)}`;
+    log.info(line, { output: unwrappedOutput(line) });
+  };
   const release = args.plan ? null : acquirePlatformLifecycleLock(accountId, installationSlug);
   let progress: ReturnType<typeof createPlatformProgress> | undefined;
   // Set while a step uses an unclaimed database URL, which a resume may still replace.
@@ -550,28 +562,10 @@ export async function runPlatformLifecycleCommand(commandArgs: PlatformArgs): Pr
         }
       }
       if (!args.runtime) {
-        const command = formatPlatformInstallCommand({
-          commandName: 'void',
-          resumeId: existing.id,
-          accountId,
-          installationSlug,
-          displayName,
-          applicationDomain,
-          zoneName,
-          controlPlaneDomain,
-          dedicatedZone,
-          workersDev,
-          features: requestedPlatformFeatures(args),
-          dashboardUrl: args.dashboardUrl ?? '',
-          hyperdrive: args.hyperdrive,
-          authConfig: args.authConfig,
-          runtime: '',
-          yes: args.yes,
-        });
         assertCliNotOlderThanPlatform(
           existing,
           runtime.manifest.platformVersion,
-          args.plan ? `${command} --plan` : command,
+          formatPlatformResumeCommand('void', existing.id, args.givenOptions),
         );
       }
     }
@@ -885,7 +879,6 @@ export async function runPlatformLifecycleCommand(commandArgs: PlatformArgs): Pr
         : {}),
       // A resume keeps the recorded value, so only a new install repeats it.
       ...(!existing && plan.deployment.runtimeLogs ? { runtimeLogs: 'minimal' as const } : {}),
-      ...(existing ? { resumeId: existing.id } : {}),
       yes: args.yes || process.stdin.isTTY !== true,
     };
     if (!existing) {
@@ -928,7 +921,14 @@ export async function runPlatformLifecycleCommand(commandArgs: PlatformArgs): Pr
       outro('Plan complete and ready to execute.');
       console.log(
         `\n${pc.bold(existing ? 'Next step: run this command to resume' : 'Next, run this command to install the platform')}\n\n${pc.blue(
-          formatPlatformInstallCommand(commandOptions),
+          existing
+            ? formatPlatformResumeCommand(commandOptions.commandName, existing.id, {
+                ...args.givenOptions,
+                ...(commandOptions.hyperdrive ? { hyperdrive: commandOptions.hyperdrive } : {}),
+                plan: false,
+                yes: commandOptions.yes,
+              })
+            : formatPlatformInstallCommand(commandOptions),
         )}\n`,
       );
       return;
@@ -1397,7 +1397,7 @@ export async function runPlatformLifecycleCommand(commandArgs: PlatformArgs): Pr
       runtime,
       installation: { manifest: existing },
       interactive: process.stdin.isTTY === true && process.stdout.isTTY === true && !args.yes,
-      command: `${cliCommandName()} platform install --resume --name ${existing.id}`,
+      command: resumeCommand(existing.id),
     });
     progress = createPlatformProgress('Installing the platform');
     if (credentialSetup) {
@@ -1431,7 +1431,7 @@ export async function runPlatformLifecycleCommand(commandArgs: PlatformArgs): Pr
           }
         : {}),
       runtime,
-      healthCheckResumeCommand: `${cliCommandName()} platform install --resume --name ${existing.id}`,
+      healthCheckResumeCommand: resumeCommand(existing.id),
       onProgress: (message) => progress?.message(message),
       ...(deferAuthentication
         ? {
@@ -1530,10 +1530,11 @@ export async function runPlatformLifecycleCommand(commandArgs: PlatformArgs): Pr
     if (result.waitingForDns) {
       note(
         result.zoneNameServers.length > 0
-          ? `Update the domain at your registrar to use:\n${result.zoneNameServers.join('\n')}\n\nThen rerun: void platform install --resume --name ${result.manifest.id}`
-          : `Wait for ${zoneName} to become active, then rerun:\nvoid platform install --resume --name ${result.manifest.id}`,
+          ? `Update the domain at your registrar to use:\n${result.zoneNameServers.join('\n')}\n\nThen continue the installation.`
+          : `Wait for ${zoneName} to become active, then continue the installation.`,
         pc.bold('Waiting for nameservers'),
       );
+      printResumeCommand(result.manifest.id);
       outro(`Installation ${result.manifest.id} is safely checkpointed.`);
       return;
     }
@@ -1577,9 +1578,7 @@ export async function runPlatformLifecycleCommand(commandArgs: PlatformArgs): Pr
     const namesCommand =
       error instanceof PlatformAccessBlockedError || error instanceof PlatformNewerThanCliError;
     if (existing && !args.plan && !namesCommand) {
-      log.info(
-        `Continue with: ${cliCommandName()} platform install --resume --name ${existing.id}`,
-      );
+      printResumeCommand(existing.id);
       if (usingUnboundDatabase) {
         log.info(
           'To use another PostgreSQL database, set VOID_PLATFORM_DATABASE_URL to its URL first.',

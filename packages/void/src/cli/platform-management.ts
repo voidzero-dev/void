@@ -19,6 +19,7 @@ import type {
   PlatformInstallationManifest,
 } from '@void/platform';
 import { ensurePlatformAccessToken } from './cf-access.ts';
+import { optionArguments } from './cli-command.ts';
 import { confirm, isCancel, log, outro, select } from './interactive-prompts.ts';
 import { printSuccess, formatUrl, note, pc } from './output.ts';
 import { activatePlatformAccessCredentials } from './platform-access-setup.ts';
@@ -45,7 +46,6 @@ import {
   assertPlatformRuntimeSupportsDeployment,
   assertRollbackTargetSupportsDeployment,
   enabledPlatformCapabilities,
-  platformFeatureFlagArguments,
   requestedPlatformFeatures,
 } from './platform-features.ts';
 import {
@@ -111,6 +111,7 @@ import {
 } from './platform-runtime-logs.ts';
 import { deletePlatformSecurityScanner } from './platform-security-audits.ts';
 import type { SecurityScannerTeardown } from './platform-security-audits.ts';
+import { commandArgument } from './platform-setup.ts';
 import {
   assertPlatformProjectsGone,
   checkPurgeResourcesCredentials,
@@ -268,12 +269,6 @@ export function selectAuthoritativePlatformManifest(
   return authoritative;
 }
 
-function commandArgument(value: string): string {
-  return /^[a-zA-Z0-9_./:@-]+$/.test(value)
-    ? value
-    : `'${value.replaceAll("'", String.raw`'\''`)}'`;
-}
-
 export function platformLifecycleResumeCommand(
   args: Extract<
     PlatformArgs,
@@ -281,41 +276,15 @@ export function platformLifecycleResumeCommand(
   >,
   installationId: string,
 ): string {
-  const command = ['void', 'platform', args.subcommand, commandArgument(installationId)];
-  if (args.runtime) {
-    command.push('--runtime', commandArgument(args.runtime));
-  }
-  if (args.subcommand === 'rollback' && args.fromRuntime) {
-    command.push('--from-runtime', commandArgument(args.fromRuntime));
-  }
-  if ('dashboardUrl' in args && args.dashboardUrl) {
-    command.push('--dashboard-url', commandArgument(args.dashboardUrl));
-  }
-  if (args.subcommand === 'upgrade' && args.controlPlaneDomain) {
-    command.push('--control-plane-domain', commandArgument(args.controlPlaneDomain));
-  }
-  if (args.subcommand === 'upgrade' || args.subcommand === 'repair') {
-    command.push(...platformFeatureFlagArguments(requestedPlatformFeatures(args), args.subcommand));
-  }
-  if ('runtimeLogs' in args && args.runtimeLogs) {
-    command.push('--runtime-logs', args.runtimeLogs);
-  }
-  if (args.subcommand === 'upgrade' && args.bindings) {
-    command.push('--bindings', commandArgument(args.bindings));
-  }
-  if ('outbound' in args && args.outbound) {
-    command.push('--outbound', args.outbound);
-  }
-  if ('outboundDeny' in args && args.outboundDeny) {
-    command.push('--outbound-deny', commandArgument(args.outboundDeny.join(',')));
-  }
-  if ('storageLocation' in args && args.storageLocation) {
-    command.push('--storage-location', args.storageLocation);
-  }
-  if (args.yes) {
-    command.push('--yes');
-  }
-  return command.join(' ');
+  return [
+    'void',
+    'platform',
+    args.subcommand,
+    installationId,
+    ...optionArguments(args.givenOptions),
+  ]
+    .map(commandArgument)
+    .join(' ');
 }
 
 /**
@@ -517,11 +486,7 @@ export async function runInstalledPlatformCommand(
       assertCliNotOlderThanPlatform(
         manifest,
         runtime.manifest.platformVersion,
-        [
-          platformLifecycleResumeCommand(args, manifest.id),
-          ...(args.authConfig ? ['--auth-config', commandArgument(args.authConfig)] : []),
-          ...(args.plan ? ['--plan'] : []),
-        ].join(' '),
+        platformLifecycleResumeCommand(args, manifest.id),
       );
     }
 
@@ -852,7 +817,10 @@ export async function runInstalledPlatformCommand(
         readAuthenticationState: databaseLock.readAuthenticationState,
       },
       interactive: process.stdin.isTTY === true && process.stdout.isTTY === true && !args.yes,
-      command: platformLifecycleResumeCommand({ ...args, yes: false }, manifest.id),
+      command: platformLifecycleResumeCommand(
+        { ...args, givenOptions: { ...args.givenOptions, yes: false } },
+        manifest.id,
+      ),
     });
     markPhase('outside changes');
     progress = createPlatformProgress();
