@@ -1,5 +1,6 @@
-import { mkdir, mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished } from 'vite-plus/test';
 import { spawnAsync } from '../../../../test/child-process.ts';
 import {
@@ -200,6 +201,23 @@ describe('several apps in a workspace, started from its folder', () => {
     for (const { name } of apps) {
       expect(await pathExists(join(workspace, 'apps', name, '.void')), output).toBe(true);
     }
+    await expectNoStrayFiles();
+  });
+
+  it('runs the tests of apps with a relative `root` in their Vite config', async () => {
+    await Promise.all(
+      [
+        { app: 'react', root: '.' },
+        { app: 'vue', root: './src' },
+      ].map(async ({ app, root }) => {
+        const file = `apps/${app}/vite.config.ts`;
+        const source = await readFile(join(workspace, file), 'utf8');
+        onTestFinished(() => write(file, source));
+        await write(file, source.replace('defineConfig({', `defineConfig({ root: '${root}',`));
+      }),
+    );
+    const output = await vp('test', 'run', '--project', 'react', '--project', 'vue');
+    expect(stripVTControlCharacters(output)).toMatch(/Tests\s+2 passed/);
     await expectNoStrayFiles();
   });
 

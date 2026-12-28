@@ -29,7 +29,10 @@ export function projectRootPlugin(root: string): Plugin {
           plugin.api?.[PROJECT_ROOT_API]?.(root);
         }
         // Vite keeps the drive letter and, with `preserveSymlinks`, the links of its root as typed.
-        return { root: config.root === undefined ? root : realPathThroughMissing(config.root) };
+        // Leave a root outside the app as it is: Vitest resolves a relative one from the project's
+        // folder after this hook, and any other fails below.
+        const viteRoot = realPathThroughMissing(config.root ?? root);
+        return isPathInside(root, viteRoot) ? { root: viteRoot } : undefined;
       },
     },
     configResolved(config) {
