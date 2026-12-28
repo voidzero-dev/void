@@ -5,6 +5,8 @@ import { OperatorClientError } from './operator-client.ts';
 import type { OperatorClient } from './operator-client.ts';
 import { log, note, pc, printSuccess, sanitizeTerminalText } from './output.ts';
 
+/** What the administrator confirms. The platform compares it with the current state. */
+type ProjectDomainState = { assignment: string | null };
 type ProjectDomainPlan = {
   project: { slug: string; protected: boolean };
   hostname: string;
@@ -12,9 +14,20 @@ type ProjectDomainPlan = {
   subdomains: boolean;
   creates: Array<{ kind: string; name: string }>;
   active: boolean;
+  state: ProjectDomainState;
 };
-type ProjectDomainProgress = {
+type ProjectDomainStatus = {
   setup: { step: 'access' | 'dns' | 'https' | 'done'; oldSubdomainsServed: boolean };
+  oldSubdomains: string | null;
+  subdomains: boolean;
+  state: ProjectDomainState;
+};
+type ProjectDomainRemovalPlan = {
+  target: { hostname: string };
+  removedFrom: { slug: string } | null;
+  oldSubdomains: string | null;
+  oldSubdomainsServed: boolean;
+  state: ProjectDomainState | null;
 };
 type ProjectDomainRemoval = {
   removedFrom: { slug: string } | null;
@@ -38,6 +51,13 @@ function requestError(error: unknown, json: boolean): Error {
     return new OperatorClientError(
       "This Void platform doesn't support separate domains for projects. Upgrade it with `void platform upgrade`. Nothing changed.",
       'platform_outdated',
+      error.status,
+    );
+  }
+  if (error.code === 'preview_changed') {
+    return new OperatorClientError(
+      `${error.message} To do that, run the same command again.`,
+      error.code,
       error.status,
     );
   }
@@ -105,44 +125,69 @@ function planLines(plan: ProjectDomainPlan): string {
     .join('\n');
 }
 
-async function confirmed(args: OperatorArgs, message: string): Promise<boolean> {
-  if (args.yes) {
+/**
+ * Show what the command would do and ask for a confirmation. Returns false if it should end here.
+ * With `--json`, stdout only contains the result, so this uses stderr.
+ */
+async function confirmChange(
+  args: OperatorArgs,
+  change: Readonly<{ title: string; plan: string; notes: Array<string>; question: string }>,
+): Promise<boolean> {
+  const output = args.json ? process.stderr : process.stdout;
+  // A script with `--json --yes` reads stderr only for an error.
+  if (!args.json || !args.yes) {
+    note(change.plan, change.title, { output });
+    change.notes.forEach((line) => log.info(line, { output }));
+  }
+  if (args.plan || args.yes) {
+    return !args.plan;
+  }
+  const answer = await confirm({ message: change.question, initialValue: false, output });
+  if (!isCancel(answer) && answer) {
     return true;
   }
-  const answer = await confirm({ message, initialValue: false });
-  return !isCancel(answer) && answer;
+  if (args.json) {
+    throw new OperatorClientError('Cancelled. Nothing changed.', 'cancelled');
+  }
+  log.info('Nothing changed.');
+  return false;
 }
 
 const step = (message: string) => log.message(message, { symbol: pc.green('✔') });
 
-/** Run the HTTPS check. Returns the reason if it hasn't passed yet, or null. */
+/** Run the HTTPS check. `waiting` is the reason if it hasn't passed yet. */
 async function finishOverHttps(
-  client: OperatorClient,
-  args: OperatorArgs,
   hostname: string,
-): Promise<string | null> {
-  const result = await checkProjectDomainOverHttps(hostname);
-  if (!result) {
-    return 'Cloudflare is still issuing the certificate. This can take up to 24 hours for a new domain.';
+  status: ProjectDomainStatus,
+  continueSetup: (body?: Record<string, unknown>) => Promise<ProjectDomainStatus>,
+): Promise<{ status: ProjectDomainStatus; waiting: string | null }> {
+  const responses = await checkProjectDomainOverHttps(hostname);
+  if (!responses) {
+    return {
+      status,
+      waiting:
+        'Cloudflare is still issuing the certificate. This can take up to 24 hours for a new domain.',
+    };
   }
   try {
-    const { setup } = await request<ProjectDomainProgress>(
-      client,
-      args,
-      `/project-domains/${encodeURIComponent(hostname)}/continue`,
-      result,
-    );
-    return setup.step === 'done' ? null : 'The setup started again while this command ran.';
+    const checked = await continueSetup({ responses });
+    return {
+      status: checked,
+      waiting:
+        checked.setup.step === 'done' ? null : 'The setup started again while this command ran.',
+    };
   } catch (error) {
     if (error instanceof OperatorClientError && error.code === 'https_check_failed') {
-      return text(error.message);
+      return { status, waiting: text(error.message) };
     }
     throw error;
   }
 }
 
 /** What to deploy before the old subdomains are redirected, or null if none will be. */
-function appPreparation(plan: ProjectDomainPlan): string | null {
+function appPreparation(
+  plan: Pick<ProjectDomainPlan, 'hostname' | 'oldSubdomains' | 'subdomains' | 'active'>,
+): string | null {
   return plan.oldSubdomains && plan.subdomains && !plan.active
     ? `If the app reads the subdomain from the hostname, first deploy a version that accepts both \`${plan.oldSubdomains.slice(1)}\` and \`.${plan.hostname}\`.`
     : null;
@@ -152,7 +197,6 @@ const SUBDOMAINS_DISABLED =
   'Subdomains are disabled. To enable them, set routing.subdomains in void.config.ts and deploy the project.';
 
 async function addProjectDomain(client: OperatorClient, args: OperatorArgs): Promise<void> {
-  const hostname = String(args.body.domain).toLowerCase();
   if (typeof args.body.project !== 'string') {
     throw new OperatorClientError(
       'Specify the project: void platform domain add <domain> --project <name>.',
@@ -160,51 +204,49 @@ async function addProjectDomain(client: OperatorClient, args: OperatorArgs): Pro
     );
   }
   const path = `/projects/${encodeURIComponent(args.body.project)}/domain`;
-  const preview = await request<{ changes?: ProjectDomainPlan } & ProjectDomainPlan>(
-    client,
-    args,
-    path,
-    { hostname, dryRun: true },
-  );
+  const preview = await request<ProjectDomainPlan>(client, args, path, {
+    hostname: args.body.domain,
+    dryRun: true,
+  });
+  // The platform normalizes the domain, so every later request uses its spelling.
+  const { hostname } = preview;
   const preparation = appPreparation(preview);
   if (args.json && args.plan) {
     console.log(JSON.stringify({ ...preview, preparation }, null, 2));
     return;
   }
-  if (!args.json) {
-    note(planLines(preview), 'Project domain plan');
-    log.info(
+  const confirmed = await confirmChange(args, {
+    title: 'Project domain plan',
+    plan: planLines(preview),
+    notes: [
       !preview.subdomains
         ? SUBDOMAINS_DISABLED
         : preview.active
           ? 'The old subdomains are redirected.'
           : 'The old subdomains are redirected once the new domain works over HTTPS.',
-    );
-    if (preparation) {
-      log.info(text(preparation));
-    }
-  }
-  if (args.plan) {
+      ...(preparation ? [text(preparation)] : []),
+    ],
+    question: `Assign this domain to ${text(preview.project.slug)}?`,
+  });
+  if (!confirmed) {
     return;
   }
-  if (!(await confirmed(args, `Assign this domain to ${text(preview.project.slug)}?`))) {
-    log.info('Nothing changed.');
-    return;
-  }
-  await request(client, args, path, { hostname });
-  const steps = {
-    access: 'Cloudflare Access and routing',
-    dns: 'DNS records and Workers routes',
-  } as const;
-  let progress: ProjectDomainProgress | undefined;
-  // Running the command again repeats all steps. They skip what already exists.
-  for (const [name, label] of Object.entries(steps)) {
-    progress = await request<ProjectDomainProgress>(
+  const assigned = await request<ProjectDomainPlan>(client, args, path, {
+    hostname,
+    expected: preview.state,
+  });
+  const continueSetup = async (body: Record<string, unknown> = {}) => {
+    const { domain } = await request<{ domain: ProjectDomainStatus }>(
       client,
       args,
       `/project-domains/${encodeURIComponent(hostname)}/continue`,
+      { assignment: assigned.state.assignment, ...body },
     );
-    if (progress.setup.step === name) {
+    return domain;
+  };
+  const runStep = async (name: 'access' | 'dns', label: string) => {
+    const next = await continueSetup();
+    if (next.setup.step === name) {
       throw new OperatorClientError(
         `This step didn't complete: ${label}. Run the same command again.`,
       );
@@ -212,13 +254,28 @@ async function addProjectDomain(client: OperatorClient, args: OperatorArgs): Pro
     if (!args.json) {
       step(label);
     }
-  }
-  const needsCheck = progress?.setup.step === 'https';
-  const waiting = needsCheck ? await finishOverHttps(client, args, hostname) : null;
+    return next;
+  };
+  // Running the command again repeats all steps. They skip what already exists.
+  await runStep('access', 'Cloudflare Access and routing');
+  const prepared = await runStep('dns', 'DNS records and Workers routes');
+  const needsCheck = prepared.setup.step === 'https';
+  const { status, waiting } = needsCheck
+    ? await finishOverHttps(hostname, prepared, continueSetup)
+    : { status: prepared, waiting: null };
   if (args.json) {
+    // What applies now. A deployment can have changed it since the plan.
+    const { oldSubdomains, subdomains, state } = status;
+    const result = { ...assigned, oldSubdomains, subdomains, state };
     console.log(
       JSON.stringify(
-        { ...preview, preparation, dryRun: false, active: !waiting, waiting },
+        {
+          ...result,
+          preparation: appPreparation(result),
+          dryRun: false,
+          active: !waiting,
+          waiting,
+        },
         null,
         2,
       ),
@@ -229,7 +286,7 @@ async function addProjectDomain(client: OperatorClient, args: OperatorArgs): Pro
     log.message(
       [
         waiting,
-        ...(progress?.setup.oldSubdomainsServed
+        ...(status.setup.oldSubdomainsServed
           ? ['The old subdomains keep working until then.']
           : []),
         'Run the same command again to finish.',
@@ -240,44 +297,47 @@ async function addProjectDomain(client: OperatorClient, args: OperatorArgs): Pro
   }
   step(needsCheck ? `HTTPS check for ${hostname}` : `${hostname} is already active`);
   log.message(
-    preview.subdomains
+    status.subdomains
       ? 'Subdomains are enabled. The old subdomains are redirected.'
       : SUBDOMAINS_DISABLED,
   );
 }
 
 async function removeProjectDomain(client: OperatorClient, args: OperatorArgs): Promise<void> {
-  const hostname = decodeURIComponent(args.path.split('/')[2]).toLowerCase();
-  const preview = await request<ProjectDomainRemoval>(client, args, args.path, { dryRun: true });
+  const preview = await request<ProjectDomainRemovalPlan>(client, args, args.path, {
+    dryRun: true,
+  });
+  const { hostname } = preview.target;
   if (args.json && args.plan) {
     console.log(JSON.stringify(preview, null, 2));
     return;
   }
-  if (!args.json) {
-    note(
-      [
-        preview.removedFrom
-          ? `${text(preview.removedFrom.slug)} will no longer be served on ${hostname} and *.${hostname}.`
-          : `${hostname} isn't assigned to a project. This deletes the DNS records and Workers routes that Void created for it.`,
-        ...(preview.removedFrom && preview.oldSubdomains
-          ? [
-              preview.oldSubdomainsServed
-                ? `${text(preview.oldSubdomains)} keeps working.`
-                : `${text(preview.oldSubdomains)} returns 404 until the next deploy or rollback with routing.subdomains.`,
-            ]
-          : []),
-      ].join('\n'),
-      'Project domain removal',
-    );
-  }
-  if (args.plan) {
+  const confirmed = await confirmChange(args, {
+    title: 'Project domain removal',
+    plan: [
+      preview.removedFrom
+        ? `${text(preview.removedFrom.slug)} will no longer be served on ${hostname} and *.${hostname}.`
+        : `${hostname} isn't assigned to a project. This deletes the DNS records and Workers routes that Void created for it.`,
+      ...(preview.removedFrom && preview.oldSubdomains
+        ? [
+            preview.oldSubdomainsServed
+              ? `${text(preview.oldSubdomains)} keeps working.`
+              : `${text(preview.oldSubdomains)} returns 404 until the next deploy or rollback with routing.subdomains.`,
+          ]
+        : []),
+    ].join('\n'),
+    notes: [],
+    question: `Remove ${hostname}?`,
+  });
+  if (!confirmed) {
     return;
   }
-  if (!(await confirmed(args, `Remove ${hostname}?`))) {
-    log.info('Nothing changed.');
-    return;
-  }
-  const removal = await request<ProjectDomainRemoval>(client, args, args.path);
+  const removal = await request<ProjectDomainRemoval>(
+    client,
+    args,
+    `/project-domains/${encodeURIComponent(hostname)}/remove`,
+    { expected: preview.state },
+  );
   if (args.json) {
     console.log(JSON.stringify(removal, null, 2));
     return;
