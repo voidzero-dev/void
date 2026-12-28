@@ -50,11 +50,11 @@ Browsers treat all subdomains of `example.app` as the same site, including the o
 
 ```text
 ┌ https://example-previews.dev
-│ Names   *.example-previews.dev
-│ Took    38s
+│ Subdomains  *.example-previews.dev
+│ Took        38s
 ```
 
-The old subdomains of `previews.example.app` keep working until the new domain works over HTTPS. After that, they are redirected to the new domain. In the examples below, use `.example-previews.dev` instead of `.previews.example.app`.
+The old subdomains of `previews.example.app` keep working until the new domain works over HTTPS. After that, they are redirected to the new domain, and your app gets requests for the new hostnames. If your app reads the subdomain from the hostname, deploy a version that accepts both before the administrator assigns the domain, as in the [example below](#handle-requests-to-a-subdomain).
 
 If another app shows a subdomain in a frame, the frame is now on a different site:
 
@@ -69,15 +69,19 @@ The app's routes, middleware and files work the same on every subdomain. Read th
 import { defineMiddleware } from 'void';
 import { loadPreview } from '../lib/previews';
 
+// The second one is only for a project with a separate domain.
 // With `void dev`, subdomains end in `.localhost`.
-const SUFFIX = import.meta.env.DEV ? '.localhost' : '.previews.example.app';
+const SUFFIXES = import.meta.env.DEV
+  ? ['.localhost']
+  : ['.previews.example.app', '.example-previews.dev'];
 
 export default defineMiddleware(async (c, next) => {
   const { hostname } = new URL(c.req.url);
-  if (!hostname.endsWith(SUFFIX)) {
+  const suffix = SUFFIXES.find((end) => hostname.endsWith(end));
+  if (!suffix) {
     return next();
   }
-  const subdomain = hostname.slice(0, -SUFFIX.length);
+  const subdomain = hostname.slice(0, -suffix.length);
   const page = await loadPreview(subdomain, c.req.path);
   return page ? c.html(page) : c.text('No such preview', 404);
 });

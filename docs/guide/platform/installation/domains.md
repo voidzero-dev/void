@@ -163,6 +163,8 @@ Add a separate policy to the token and limit it to this domain. Don't change the
 Anyone who gains control of the running platform can change the DNS records of every domain in this policy. Only add domains that you assign to projects. Void can't read which domains its token has access to, so it doesn't warn you if there are more.
 :::
 
+If the app reads the subdomain from the hostname, first deploy a version that accepts both `.previews.example.app` and `.example-previews.dev`. The [subdomains guide](../../edge/subdomains.md#handle-requests-to-a-subdomain) has an example.
+
 **3. Assign the domain to the project.** Sign in at `/admin/`, open the project and go to **Project Domain**. Enter the domain and choose **Review**. Void shows the changes. Choose **Assign domain** to apply them.
 
 You can also use the CLI with an [operator login](../../../reference/cli/platform.md#operator-commands):
