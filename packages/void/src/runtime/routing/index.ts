@@ -404,7 +404,13 @@ export function createRoutingRuntime(
       // The enclosing response may depend on auth even if middleware clones or replaces it.
       authDependentRequests.add(c.req.raw);
     }
-    if (response.status === 404) {
+    if (
+      response.status === 404 &&
+      (trackAssetMisses ||
+        trackDirectoryDenials ||
+        intentionalNotFoundRequests.has(request) ||
+        c.get(VALUE_NOT_FOUND_KEY))
+    ) {
       if (isDirectoryDenial(request)) {
         markOrigin(c, response, 'guard');
         intentionalResponses.add(response);
