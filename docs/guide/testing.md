@@ -313,3 +313,41 @@ Test files reuse the room build until a room, an imported file, an env file or t
 ## Email {#email}
 
 `void/email/testing` captures sent and received email in tests. See [Testing](./email/sending.md#testing) in Sending Email and [Testing inbound handlers](./email/receiving.md#testing-inbound-handlers) in Receiving Email.
+
+## Several apps in a workspace {#workspace}
+
+One Vitest run can test every app in a workspace. Set [`root`](../reference/api/plugin.md#root) in each app's Vite config, because Vitest loads them all from the workspace's folder:
+
+```ts
+// apps/storefront/vite.config.ts
+import { voidReact } from '@void/react/plugin';
+import { defineConfig } from 'vite-plus';
+import { voidPlugin } from 'void';
+
+export default defineConfig({
+  plugins: [voidPlugin({ root: import.meta.dirname }), voidReact()],
+});
+```
+
+List the apps in the workspace's own Vite config:
+
+```ts
+// vite.config.ts
+import { defineConfig } from 'vite-plus';
+
+export default defineConfig({
+  test: { projects: ['apps/*'] },
+});
+```
+
+Run `vp test` in the workspace's folder. Each app's tests use its own `void.config.ts`, `@schema` and generated files. Without `root`, Void looks for them in the workspace's folder and creates `.void/` there.
+
+The tests also run in the workspace's folder, so pass the app's folder to `createTestEnv()` and `createTestApp()`:
+
+```ts
+// apps/storefront/src/users.test.ts
+import { join } from 'node:path';
+import { createTestEnv } from 'void/testing';
+
+const t = await createTestEnv({ root: join(import.meta.dirname, '..') });
+```

@@ -19,6 +19,7 @@ export default defineConfig({
 
 | Option             | Type                      | Description                                                                                                                                                                                                                                 |
 | ------------------ | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `root`             | `string`                  | The app's folder, such as `import.meta.dirname`. Defaults to the current folder. Set it to [run Vite from another folder](#root).                                                                                                           |
 | `persistTo`        | `string`                  | Directory path for persisting local dev state (D1, KV, R2). Defaults to `.void/` in the project root.                                                                                                                                       |
 | `auxiliaryWorkers` | `AuxiliaryWorkerConfig[]` | Additional Workers to run alongside your app, such as a separate API Worker and dashboard that share bindings. Each entry accepts `configPath` (JSON, JSONC, or TOML), `config` (settings or a callback), `viteEnvironment`, and `devOnly`. |
 | `remoteBindings`   | `boolean`                 | Connect to deployed bindings. Builds and in-process prerender previews default to `false` and use local bindings. A binding's `remote: true` applies to `vp dev` and a standalone `vp preview`.                                             |
@@ -26,6 +27,36 @@ export default defineConfig({
 If your build script starts a separate `vite preview` process for prerendering, set `remoteBindings: false` in that process to use local data.
 
 Frameworks that run their own Cloudflare adapter configure remote bindings through that adapter.
+
+### Run from another folder {#root}
+
+`voidPlugin()` looks for `void.config.ts`, `routes/`, `pages/` and `.env` in the current folder, and creates `.void/` there. In a workspace with several apps, set `root` so that you can also run an app from the workspace's folder:
+
+```ts
+// apps/storefront/vite.config.ts
+import { voidReact } from '@void/react/plugin';
+import { defineConfig } from 'vite-plus';
+import { voidPlugin } from 'void';
+
+export default defineConfig({
+  plugins: [voidPlugin({ root: import.meta.dirname }), voidReact()],
+});
+```
+
+Then pass the app's folder to Vite:
+
+```sh
+vp dev apps/storefront
+vp build apps/storefront
+```
+
+The React, Vue, Svelte and Solid plugins use the same folder. A relative `root` starts at the current folder.
+
+Vite needs the same root. The commands above set it. If you start Vite with `--config apps/storefront/vite.config.ts` instead, its root is the current folder, and Void stops with an error that names both folders. Add `root: import.meta.dirname` to the Vite config to fix it.
+
+Commands such as `void deploy` and `void db generate` still use the current folder, so run them in the app's folder.
+
+To run the tests of every app at once, see [Several apps in a workspace](../../guide/testing.md#workspace).
 
 ## Project configuration {#project-configuration}
 
