@@ -1,6 +1,6 @@
 import { join, resolve } from 'pathslash';
 import type { Plugin } from 'vite';
-import { resolveDistDir, resolveWorkerDirName } from './cli/build-output-dir.ts';
+import type { BuildOutputDirs } from './cli/build-output-dir.ts';
 import { isNodeTarget } from './config.ts';
 import type { VoidConfig } from './config.ts';
 import { voidLog, setShowTimestamp } from './log.ts';
@@ -18,7 +18,10 @@ import { resolveRemoteMode } from './shared/env.ts';
  * are complete. Other targets run once when the client bundle closes.
  */
 export function prerenderPlugin(root: string, config: VoidConfig): Plugin {
-  const run = async () => {
+  const run = async ({
+    serverDir,
+    clientDir,
+  }: Pick<BuildOutputDirs, 'serverDir' | 'clientDir'>) => {
     if (config.output !== 'static') {
       return;
     }
@@ -30,27 +33,21 @@ export function prerenderPlugin(root: string, config: VoidConfig): Plugin {
     }
     setShowTimestamp(false);
 
-    // Prerender only applies to void apps (not meta-frameworks), so no preset needed
-    const distDir = resolveDistDir(root);
-    const clientDir = join(distDir, 'client');
-
     let result;
 
     if (isNodeTarget(config.target)) {
       result = await prerenderPagesNode({
         root,
-        ssrDir: join(distDir, 'ssr'),
+        ssrDir: serverDir,
         clientDir,
       });
     } else {
       const persistDir = join(root, '.void');
-      const workerDirName = resolveWorkerDirName(distDir);
-      const workerDir = join(distDir, workerDirName);
       const remoteMode = resolveRemoteMode(config.remote);
 
       result = await prerenderPages({
         root,
-        workerDir,
+        workerDir: serverDir,
         clientDir,
         persistDir,
         remoteMode,
@@ -71,14 +68,14 @@ export function prerenderPlugin(root: string, config: VoidConfig): Plugin {
     async closeBundle() {
       if (isNodeTarget(config.target) && this.environment?.name === 'client') {
         // The app finds its scripts in the build's list, which is written again with the pages.
-        const { environments, plugins } = this.environment.getTopLevelConfig();
+        const { environments, plugins, root: viteRoot } = this.environment.getTopLevelConfig();
+        const clientDir = resolve(viteRoot, environments.client.build.outDir);
+        const serverDir = resolve(viteRoot, environments.ssr.build.outDir);
         const routes = plugins.find(
           (plugin): plugin is Plugin<RoutingPluginApi> => plugin.name === 'void:routing',
         );
-        routes?.api?.finalizeFileList(resolve(root, environments.client.build.outDir), [
-          resolve(root, environments.ssr.build.outDir),
-        ]);
-        await run();
+        routes?.api?.finalizeFileList(clientDir, [serverDir]);
+        await run({ serverDir, clientDir });
       }
     },
     buildApp: {
@@ -87,13 +84,16 @@ export function prerenderPlugin(root: string, config: VoidConfig): Plugin {
         if (isNodeTarget(config.target)) {
           return;
         }
-        await run();
+        const output = builder.config.plugins.find(
+          (plugin): plugin is Plugin<CloudflareOutputApi> =>
+            plugin.name === CLOUDFLARE_OUTPUT_PLUGIN,
+        )?.api;
+        if (!output) {
+          return;
+        }
+        await run(output.outputDirs());
         if (config.output === 'static' && process.env.VOID_DEPLOY_BUILD !== '1') {
-          const output = builder.config.plugins.find(
-            (plugin): plugin is Plugin<CloudflareOutputApi> =>
-              plugin.name === CLOUDFLARE_OUTPUT_PLUGIN,
-          );
-          output?.api?.finalizeAssets();
+          output.finalizeAssets();
         }
       },
     },

@@ -1,10 +1,10 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { createDeployArtifact } from '@void/deploy-core';
 import type { DeployArtifact, DeployManifest } from '@void/deploy-core';
-import { resolve, join } from 'pathslash';
+import { resolve } from 'pathslash';
 import { analyzeApplication } from './application-routing.ts';
 import { hasApiRoutes, hasDocumentRoutes } from './asset-routing.ts';
-import { resolveDistDir, resolveWorkerDirName } from './cli/build-output-dir.ts';
+import { resolveBuildOutputDirs } from './cli/build-output-dir.ts';
 import { prepareCfBuildOutput as prepareInternalCfBuildOutput } from './cli/cf-build-output.ts';
 import { assertDeploySchemaDriftFree } from './cli/deploy-drift.ts';
 import {
@@ -199,9 +199,7 @@ export async function prepareDeployArtifact(
       'Artifact preparation requires a build without remote data or deploy-time prerendering.',
     );
   }
-  const dist = resolveDistDir(root);
-  const workerDir = join(dist, resolveWorkerDirName(dist));
-  const clientDir = join(dist, 'client');
+  const { serverDir: workerDir, clientDir } = resolveBuildOutputDirs(root);
   const { paths, dialect, bindings, authEnabled, scan } = analysis;
   const { gate, webSockets: websockets } = deployedAppCalls(workerDir, analysis);
   const builtMiddleware = readBuiltMiddleware(workerDir);

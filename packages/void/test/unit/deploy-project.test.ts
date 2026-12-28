@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { toSlash } from 'pathslash';
 import { afterEach, describe, expect, it } from 'vite-plus/test';
 import { pathExists } from '../../../../test/path-exists.ts';
-import { resolveDistDir, resolveWorkerDirName } from '../../src/cli/build-output-dir.ts';
+import { recordBuildOutputDirs, resolveBuildOutputDirs } from '../../src/cli/build-output-dir.ts';
 import type { ProjectResponse } from '../../src/cli/client.ts';
 import {
   generateDeployWrapperIfNeeded,
@@ -105,50 +105,74 @@ describe('inferDefaultSlug', () => {
   });
 });
 
-describe('resolveDistDir', () => {
-  it('returns dist/ for non-framework deploys', async () => {
+describe('resolveBuildOutputDirs', () => {
+  async function projectWith(...folders: Array<string>): Promise<string> {
     const root = await mkdtemp(join(tmpdir(), 'void-test-'));
     tempDirs.push(root);
-    await mkdir(join(root, 'dist'), { recursive: true });
+    await Promise.all(folders.map((folder) => mkdir(join(root, folder), { recursive: true })));
+    return toSlash(root);
+  }
 
-    expect(resolveDistDir(root)).toBe(toSlash(join(root, 'dist')));
+  it.each([
+    { name: 'a Void app', preset: undefined, serverDir: 'dist/ssr', clientDir: 'dist/client' },
+    {
+      name: 'a build with RSC',
+      preset: undefined,
+      serverDir: 'dist/rsc',
+      clientDir: 'dist/client',
+    },
+    {
+      name: 'React Router',
+      preset: FRAMEWORK_PRESETS['react-router'],
+      serverDir: 'build/server',
+      clientDir: 'build/client',
+    },
+    {
+      name: 'TanStack Start',
+      preset: FRAMEWORK_PRESETS['tanstack-start'],
+      serverDir: 'dist/server',
+      clientDir: 'dist/client',
+    },
+  ])('finds the output of $name without a record', async ({ preset, serverDir, clientDir }) => {
+    const root = await projectWith(serverDir);
+    expect(resolveBuildOutputDirs(root, preset)).toEqual({
+      serverDir: `${root}/${serverDir}`,
+      clientDir: `${root}/${clientDir}`,
+      viteRoot: root,
+    });
   });
 
-  it('returns dist/ for tanstack-start preset', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'void-test-'));
-    tempDirs.push(root);
-    await mkdir(join(root, 'dist'), { recursive: true });
-
-    expect(resolveDistDir(root, FRAMEWORK_PRESETS['tanstack-start'])).toBe(
-      toSlash(join(root, 'dist')),
-    );
+  it('returns the folders that the last build recorded', async () => {
+    // An older build left `dist/ssr`, which nothing may deploy.
+    const root = await projectWith('dist/ssr', 'server');
+    const dirs = {
+      serverDir: `${root}/server`,
+      clientDir: `${root}/client/dist/client`,
+      viteRoot: `${root}/client`,
+    };
+    recordBuildOutputDirs(root, dirs);
+    expect(resolveBuildOutputDirs(root)).toEqual(dirs);
   });
 
-  it('returns build/ for react-router preset', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'void-test-'));
-    tempDirs.push(root);
-    await mkdir(join(root, 'build'), { recursive: true });
-
-    expect(resolveDistDir(root, FRAMEWORK_PRESETS['react-router'])).toBe(
-      toSlash(join(root, 'build')),
-    );
+  it.each([
+    { folders: [], message: "deploy: Build output directory 'build' not found" },
+    { folders: ['build'], message: "deploy: Worker output 'build/server' not found" },
+  ])('names the missing folder of a framework: $message', async ({ folders, message }) => {
+    const root = await projectWith(...folders);
+    expect(() => resolveBuildOutputDirs(root, FRAMEWORK_PRESETS['react-router'])).toThrow(message);
   });
 
-  it('throws with framework-specific message when build dir missing', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'void-test-'));
-    tempDirs.push(root);
-
-    expect(() => resolveDistDir(root, FRAMEWORK_PRESETS['react-router'])).toThrow(
-      "deploy: Build output directory 'build' not found",
-    );
-  });
-
-  it('uses the resolved build command in framework error messages', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'void-test-'));
-    tempDirs.push(root);
-
-    expect(() => resolveDistDir(root, FRAMEWORK_PRESETS.sveltekit, 'vp build')).toThrow(
+  it('names the build command of a framework', async () => {
+    const root = await projectWith();
+    expect(() => resolveBuildOutputDirs(root, FRAMEWORK_PRESETS.sveltekit, 'vp build')).toThrow(
       "Run 'vp build' first.",
+    );
+  });
+
+  it('throws when a Void app has no output', async () => {
+    const root = await projectWith('dist');
+    expect(() => resolveBuildOutputDirs(root)).toThrow(
+      'Worker output not found. Expected dist/ssr/',
     );
   });
 });
@@ -361,66 +385,6 @@ describe('resolveStaticDeployPreset', () => {
     );
 
     expect(resolveStaticDeployPreset(root, {})).toBeNull();
-  });
-});
-
-describe('resolveWorkerDirName', () => {
-  it('returns preset worker subdir for react-router', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'void-test-'));
-    tempDirs.push(root);
-    const buildDir = join(root, 'build');
-    await mkdir(join(buildDir, 'server'), { recursive: true });
-
-    expect(resolveWorkerDirName(buildDir, FRAMEWORK_PRESETS['react-router'])).toBe('server');
-  });
-
-  it('returns preset worker subdir for tanstack-start', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'void-test-'));
-    tempDirs.push(root);
-    const dist = join(root, 'dist');
-    await mkdir(join(dist, 'server'), { recursive: true });
-
-    expect(resolveWorkerDirName(dist, FRAMEWORK_PRESETS['tanstack-start'])).toBe('server');
-  });
-
-  it('probes for ssr/ without a preset', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'void-test-'));
-    tempDirs.push(root);
-    const dist = join(root, 'dist');
-    await mkdir(join(dist, 'ssr'), { recursive: true });
-
-    expect(resolveWorkerDirName(dist)).toBe('ssr');
-  });
-
-  it('throws with framework-specific message when worker dir missing', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'void-test-'));
-    tempDirs.push(root);
-    const buildDir = join(root, 'build');
-    await mkdir(buildDir, { recursive: true });
-
-    expect(() => resolveWorkerDirName(buildDir, FRAMEWORK_PRESETS['react-router'])).toThrow(
-      "deploy: Worker output 'build/server' not found",
-    );
-  });
-
-  it('uses the resolved build command when worker output is missing', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'void-test-'));
-    tempDirs.push(root);
-    const dist = join(root, 'dist');
-    await mkdir(dist, { recursive: true });
-
-    expect(() => resolveWorkerDirName(dist, FRAMEWORK_PRESETS.sveltekit, 'vp build')).toThrow(
-      "Run 'vp build' first.",
-    );
-  });
-
-  it('throws when no worker dir exists without preset', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'void-test-'));
-    tempDirs.push(root);
-    const dist = join(root, 'dist');
-    await mkdir(dist, { recursive: true });
-
-    expect(() => resolveWorkerDirName(dist)).toThrow('Worker output not found');
   });
 });
 

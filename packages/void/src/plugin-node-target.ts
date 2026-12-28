@@ -6,6 +6,7 @@ import { matchLiteralPattern, replaceNotFound, requestsMissingPage } from '@void
 import { dirname, join, relative, resolve } from 'pathslash';
 import { isFileServingAllowed } from 'vite';
 import type { Plugin } from 'vite';
+import { recordBuildOutputDirs } from './cli/build-output-dir.ts';
 import { findVoidDependentPackages } from './installed-packages.ts';
 import { isViteModule } from './plugin-dev-config.ts';
 import type { RoutingPluginApi } from './plugin-routing.ts';
@@ -35,6 +36,9 @@ const CF_ONLY_REGEX = new RegExp(
 
 /** What Vite answers itself on both dev servers. Other paths that start with `/@` are the app's. */
 const VITE_PATHS = DEV_ASSET_ROUTING_EXCLUSIONS.map((rule) => rule.slice(1));
+
+/** Below Vite's root. The server looks for the client files in `client/` beside this folder. */
+const SERVER_OUT_DIR = 'dist/ssr';
 
 type NodeTarget = 'node' | 'bun' | 'deno';
 type HonoApp = {
@@ -206,7 +210,7 @@ export function nodeTargetPlugin(
       };
     },
 
-    config(_, { command }) {
+    config(_, { command, isPreview }) {
       // Vite's SSR graph leaves a bare import that resolves into node_modules to Node before
       // any plugin sees it. An installed void would then skip the guard above, and in a build
       // the app's `void/handler` would load beside the copy that the generated routes bundle,
@@ -217,12 +221,16 @@ export function nodeTargetPlugin(
         noExternal: ['void', /^@void\//, ...findVoidDependentPackages(root)],
       };
       if (command !== 'build') {
-        return { ssr };
+        // A preview loads the server from here.
+        return {
+          ssr,
+          ...(isPreview && { environments: { ssr: { build: { outDir: SERVER_OUT_DIR } } } }),
+        };
       }
 
       const voidDir = join(root, '.void');
       const ssrBuildOptions = {
-        outDir: 'dist/ssr',
+        outDir: SERVER_OUT_DIR,
         rollupOptions: {
           input: {
             app: join(voidDir, 'app.ts'),
@@ -261,13 +269,16 @@ export function nodeTargetPlugin(
     async buildApp(builder) {
       // SSR must build first so that dist/ssr/app.js exists when the
       // prerender plugin runs in the client environment's closeBundle hook.
+      const viteRoot = builder.config.root;
       const ssr = builder.environments.ssr;
       await builder.build(ssr);
+      const serverDir = resolve(viteRoot, ssr.config.build.outDir);
       const client = builder.environments.client;
+      const clientDir = client
+        ? resolve(viteRoot, client.config.build.outDir)
+        : join(dirname(serverDir), 'client');
       if (client) {
         await builder.build(client);
-        const clientDir = resolve(client.config.root, client.config.build.outDir);
-        const serverDir = resolve(ssr.config.root, ssr.config.build.outDir);
         (
           client.config.plugins.find(({ name }) => name === 'void:routing') as
             | Plugin<RoutingPluginApi>
@@ -280,6 +291,7 @@ export function nodeTargetPlugin(
           );
         }
       }
+      recordBuildOutputDirs(root, { serverDir, clientDir, viteRoot });
     },
 
     configureServer(server) {
@@ -347,7 +359,8 @@ export function nodeTargetPlugin(
 
     configurePreviewServer(server) {
       // Import the built app module (not index.js which starts a server).
-      const entryPath = join(root, 'dist', 'ssr', 'app.js');
+      const { root: viteRoot, environments } = server.config;
+      const entryPath = resolve(viteRoot, environments.ssr.build.outDir, 'app.js');
       let appPromise: Promise<HonoApp | null> | null = null;
 
       server.middlewares.use(

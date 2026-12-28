@@ -18,7 +18,7 @@ import {
 import { createIsolatedPlayground } from '../../../../test/integration-helpers.ts';
 import type { IsolatedPlayground } from '../../../../test/integration-helpers.ts';
 import { pathExists } from '../../../../test/path-exists.ts';
-import { resolveDistDir, resolveWorkerDirName } from '../../src/cli/build-output-dir.ts';
+import { readBuildOutputDirs } from '../../src/cli/build-output-dir.ts';
 import type { ProjectRole } from '../../src/cli/client.ts';
 import { Buffer } from '../../src/cli/node-buffer.ts';
 import { savePlatformConnection } from '../../src/cli/platform-registry.ts';
@@ -125,8 +125,7 @@ type Captured = {
  * app.
  */
 async function restoreBuiltWorkerAfterTest(): Promise<void> {
-  const dist = resolveDistDir(fixture);
-  const workerDir = join(dist, resolveWorkerDirName(dist));
+  const { serverDir: workerDir } = readBuildOutputDirs(fixture);
   const backup = `${workerDir}.backup`;
   await cp(workerDir, backup, { recursive: true });
   onTestFinished(async () => {
@@ -585,10 +584,8 @@ describe('managed deployment manifests (built Worker)', () => {
     expect(captured.finalizeBody?.manifest).toMatchObject({ workerReadiness: true });
     // Discovery doesn't advertise the module store here, as when it fails, but the platform said
     // it keeps original sources, which only the store takes. Per-module URLs would drop them.
-    const dist = resolveDistDir(fixture);
-    const originalSources = await readFile(
-      workerOriginalSourcesPath(join(dist, resolveWorkerDirName(dist))),
-    );
+    const { serverDir } = readBuildOutputDirs(fixture);
+    const originalSources = await readFile(workerOriginalSourcesPath(serverDir));
     const sha256 = createHash('sha256').update(originalSources).digest('hex');
     expect(captured.finalizeBody?.workerInput).toMatchObject({
       store: true,
@@ -633,10 +630,8 @@ export default { plugins: [voidPlugin()], build: { manifest: false } };`,
     await writeFile(join(root, 'routes', 'hello.ts'), 'export const GET = c => c.text("hello");');
     const build = spawn.sync('vp', ['build'], { cwd: root, encoding: 'utf8' });
     expect(build.status, build.stderr + build.stdout).toBe(0);
-    const dist = resolveDistDir(root);
-    expect(await pathExists(join(dist, resolveWorkerDirName(dist), '.vite', 'manifest.json'))).toBe(
-      false,
-    );
+    const { serverDir } = readBuildOutputDirs(root);
+    expect(await pathExists(join(serverDir, '.vite', 'manifest.json'))).toBe(false);
     const { artifact } = await prepareDeployArtifact(root);
     expect(artifact.manifest.workerReadiness).toBe(true);
     expect(
@@ -649,12 +644,8 @@ export default { plugins: [voidPlugin()], build: { manifest: false } };`,
     expect(prepared.artifact.manifest.workerReadiness).toBe(true);
     expect(Object.keys(prepared.artifact.workerFiles ?? {})).not.toContain('.vite/manifest.json');
 
-    const dist = resolveDistDir(fixture);
-    const entry = join(
-      dist,
-      resolveWorkerDirName(dist),
-      prepared.artifact.manifest.workerMain ?? 'index.js',
-    );
+    const { serverDir } = readBuildOutputDirs(fixture);
+    const entry = join(serverDir, prepared.artifact.manifest.workerMain ?? 'index.js');
     const original = await readFile(entry);
     onTestFinished(async () => await writeFile(entry, original));
     await writeFile(entry, 'export default { fetch() { return new Response("other"); } }');
@@ -822,10 +813,8 @@ export default { plugins: [voidPlugin()], build: { sourcemap: false } };`,
     await writeFile(join(root, '.void', 'project.json'), await readFile(projectJson));
     const build = spawn.sync('vp', ['build'], { cwd: root, encoding: 'utf8' });
     expect(build.status, build.stderr + build.stdout).toBe(0);
-    const dist = resolveDistDir(root);
-    expect(
-      await pathExists(workerOriginalSourcesPath(join(dist, resolveWorkerDirName(dist)))),
-    ).toBe(false);
+    const { serverDir } = readBuildOutputDirs(root);
+    expect(await pathExists(workerOriginalSourcesPath(serverDir))).toBe(false);
     const captured = installPlatformMocks('owner', { originalSources: false });
 
     await runDeploy(root, { skipBuild: true });

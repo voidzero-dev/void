@@ -25,7 +25,7 @@ import {
 } from '../shared/env.ts';
 import { CLOUDFLARE_PRESERVE_BINDINGS_BUILD_ENV } from '../shared/version-metadata.ts';
 import { workerAssetFiles } from '../shared/worker-assets.ts';
-import { resolveDistDir, resolveWorkerDirName } from './build-output-dir.ts';
+import { readBuildOutputDirs, resolveBuildOutputDirs } from './build-output-dir.ts';
 import { prepareCfBuildOutput, prepareCfFrameworkBuildOutput } from './cf-build-output.ts';
 import type { CfBuildOutput } from './cf-build-output.ts';
 import { record } from './cf-config-migrate.ts';
@@ -188,11 +188,13 @@ export async function buildCloudflareWorker(input: {
     ? parseRootWranglerConfig(configPath).compliance_region
     : undefined;
   await buildOrExit(async () => {
-    if (nativeBuild && existsSync(join(root, '.cloudflare/output'))) {
-      if (lstatSync(join(root, '.cloudflare')).isSymbolicLink()) {
+    // Remove the output of the last build, which this build may not replace.
+    const { viteRoot } = readBuildOutputDirs(root);
+    if (nativeBuild && existsSync(join(viteRoot, '.cloudflare/output'))) {
+      if (lstatSync(join(viteRoot, '.cloudflare')).isSymbolicLink()) {
         throw new Error('Cloudflare Build Output must be inside the project.');
       }
-      await cleanBuildOutputDir(root);
+      await cleanBuildOutputDir(viteRoot);
     }
     input.progress?.start('build');
     await deps.runBuild(buildChildEnv, input.progress);
@@ -213,7 +215,7 @@ export async function buildCloudflareWorker(input: {
       ? readGeneratedWranglerConfigFile(astroConfigPath)
       : undefined;
   let native: Awaited<ReturnType<typeof prepareNativeWorkerDeploy>> | undefined;
-  if (nativeBuild && existsSync(join(root, '.cloudflare/output'))) {
+  if (nativeBuild && existsSync(join(readBuildOutputDirs(root).viteRoot, '.cloudflare/output'))) {
     const path = resolveGeneratedDeployConfigPathDefault(root);
     if (
       !verifyCloudflareDeployArtifact(root, {
@@ -566,17 +568,15 @@ export async function buildCloudflareWorker(input: {
     return output;
   };
   await native?.output.verifySettings?.();
-  const distDir = resolveDistDir(root);
-  const builtMiddleware = detectedFramework
-    ? undefined
-    : readBuiltMiddleware(join(distDir, resolveWorkerDirName(distDir)));
-  if (builtMiddleware) {
+  const outputDirs = detectedFramework ? undefined : resolveBuildOutputDirs(root);
+  const builtMiddleware = outputDirs && readBuiltMiddleware(outputDirs.serverDir);
+  if (outputDirs && builtMiddleware) {
     const { scan } = await analyzeApplication(root, { config: voidConfig, environment: 'prod' });
     const note = noteMiddlewareStarts({
       middleware: builtMiddleware,
       pages: scan.pages,
       config: voidConfig,
-      clientDir: join(distDir, 'client'),
+      clientDir: outputDirs.clientDir,
       runsForStoredPages: true,
     });
     if (note) {

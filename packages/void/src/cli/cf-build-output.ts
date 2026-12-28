@@ -186,13 +186,13 @@ export async function prepareCfBuildOutput(
         isAbsolute(path) ||
         path.includes('\\') ||
         path.includes(':') ||
-        !isInside(source, resolve(source, path)) ||
+        !isInside(projectRoot, resolve(source, path)) ||
         resolve(source, path) === source
       ) {
         throw new Error('Invalid Void Container build output directory.');
       }
       const directory = realpathSync(resolve(source, path));
-      const canonicalRoot = realpathSync(source);
+      const canonicalRoot = realpathSync(projectRoot);
       if (directory === canonicalRoot || !isInside(canonicalRoot, directory)) {
         throw new Error('Void Container output must stay inside the project.');
       }

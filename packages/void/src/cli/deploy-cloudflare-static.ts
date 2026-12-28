@@ -30,6 +30,7 @@ import { hasEmailHandlers } from '../router/email.ts';
 import { cloudflareAssetIgnore, isPrivateProjectFile } from '../shared/cloudflare-asset-ignore.ts';
 import { selectNativeVersionMetadataBinding } from '../shared/version-metadata.ts';
 import { validateSsrEntry } from '../ssr/entry.ts';
+import { readBuildOutputDirs } from './build-output-dir.ts';
 import { prepareCfStaticBuildOutput } from './cf-build-output.ts';
 import { clearCloudflareCandidate } from './cloudflare-candidate.ts';
 import type { CloudflareCandidateReceipt } from './cloudflare-candidate.ts';
@@ -297,7 +298,10 @@ export async function resolveCloudflareVoidStaticPreset(
 
   return {
     buildCommand: resolveFullDeployBuildCommand(root, voidConfig.inference?.build).command,
-    outputDir: join(root, 'dist', 'client'),
+    // Only the build knows this folder, and this preset is made before the build.
+    get outputDir() {
+      return readBuildOutputDirs(root).clientDir;
+    },
     appType: 'static',
   };
 }

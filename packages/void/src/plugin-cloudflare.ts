@@ -11,6 +11,8 @@ import type { PluginConfig } from '@cloudflare/vite-plugin';
 import { dirname, isAbsolute, join, relative, resolve } from 'pathslash';
 import type { BuildEnvironment, Plugin } from 'vite';
 import { listPublicFiles } from './app-files.ts';
+import { recordBuildOutputDirs } from './cli/build-output-dir.ts';
+import type { BuildOutputDirs } from './cli/build-output-dir.ts';
 import { isDockerReachable } from './cli/container-image.ts';
 import { readGeneratedWranglerConfigFile } from './cli/generated-wrangler-config.ts';
 import { bindLocalAiSearch, localAiSearchEntry, localAiSearchWorker } from './local-ai-search.ts';
@@ -100,7 +102,7 @@ function skipOnVitestServer(plugins: Array<Plugin>): Array<Plugin> {
  * environment, so any config hook's value, top-level or per environment, still wins. The client is
  * not a Worker environment, so public assets get no maps.
  */
-function withWorkerSourcemaps(plugins: Array<Plugin>): Array<Plugin> {
+function withWorkerSourcemaps(root: string, plugins: Array<Plugin>): Array<Plugin> {
   const plugin = plugins.find((candidate) => candidate.name === 'vite-plugin-cloudflare:config');
   const config = plugin?.config;
   if (!plugin || !config) {
@@ -176,7 +178,7 @@ function withWorkerSourcemaps(plugins: Array<Plugin>): Array<Plugin> {
           }
           // Each environment builds with its own plugin instances, so the Worker's buildApp step
           // reads these files to write the artifact.
-          const pending = pendingOriginalSourcesDir(config.root);
+          const pending = pendingOriginalSourcesDir(root);
           mkdirSync(pending, { recursive: true });
           const outDir = resolve(config.root, config.build.outDir);
           writeFileAtomic(join(pending, `${name}.json`), JSON.stringify({ outDir, maps }));
@@ -189,6 +191,8 @@ function withWorkerSourcemaps(plugins: Array<Plugin>): Array<Plugin> {
 export const CLOUDFLARE_OUTPUT_PLUGIN = 'void:cloudflare-build-output';
 
 export type CloudflareOutputApi = {
+  /** Where the build puts the Worker and the client files. */
+  outputDirs(): BuildOutputDirs;
   /** Works out the file rules again and copies the client output, after a step added files to it. */
   finalizeAssets(): void;
 };
@@ -274,6 +278,8 @@ export function cloudflare(options: {
       }
     }
   }
+  /** Where Vite writes. Paths in the app's own settings are relative to `root` instead. */
+  let viteRoot = root;
   const outputDirectories = new Map<string, string>();
   const bridge: Plugin = {
     name: 'void:cloudflare-config',
@@ -361,6 +367,7 @@ export function cloudflare(options: {
     name: 'void:cloudflare-output-directories',
     enforce: 'post',
     config(userConfig, environment) {
+      viteRoot = resolve(userConfig.root ?? root);
       const environmentNames = [
         options.viteEnvironment.name ?? 'ssr',
         ...(options.viteEnvironment.childEnvironments ?? []),
@@ -369,7 +376,7 @@ export function cloudflare(options: {
         outputDirectories.set(
           name,
           resolve(
-            root,
+            viteRoot,
             userConfig.environments?.[name]?.build?.outDir ??
               join(userConfig.build?.outDir ?? 'dist', name),
           ),
@@ -385,7 +392,7 @@ export function cloudflare(options: {
       const clientBuild = userConfig.environments?.client?.build;
       if (
         source === outputDirectories.get('client') ||
-        existsSync(join(root, 'index.html')) ||
+        existsSync(join(viteRoot, 'index.html')) ||
         clientBuild?.rolldownOptions?.input ||
         clientBuild?.rollupOptions?.input ||
         userConfig.build?.rolldownOptions?.input ||
@@ -396,7 +403,7 @@ export function cloudflare(options: {
       if (environment.command === 'build') {
         // Never publish a previous Worker build or recursively copy client output.
         const input = realPathThroughMissing(source);
-        for (const out of [...outputDirectories.values(), join(root, '.cloudflare/output')]) {
+        for (const out of [...outputDirectories.values(), join(viteRoot, '.cloudflare/output')]) {
           const output = realPathThroughMissing(out);
           if (isPathInside(input, output) || isPathInside(output, input)) {
             throw new Error(
@@ -433,11 +440,19 @@ export function cloudflare(options: {
       });
     },
   };
+  function outputDirs(): BuildOutputDirs {
+    const serverDir = outputDirectories.get(options.viteEnvironment.name ?? 'ssr');
+    const clientDir = outputDirectories.get('client');
+    if (!serverDir || !clientDir) {
+      throw new Error('Void requires configured Worker and client output directories.');
+    }
+    return { serverDir, clientDir, viteRoot };
+  }
   let finalizeAssets: (() => void) | undefined;
   const output: Plugin<CloudflareOutputApi> = {
     name: CLOUDFLARE_OUTPUT_PLUGIN,
     enforce: 'post',
-    api: { finalizeAssets: () => finalizeAssets?.() },
+    api: { outputDirs, finalizeAssets: () => finalizeAssets?.() },
     writeBundle: {
       order: 'post',
       handler() {
@@ -446,7 +461,7 @@ export function cloudflare(options: {
         }
         // Frameworks such as React Router read the completed client manifest while
         // building their server, before the final Build Output hook runs.
-        const source = resolve(root, this.environment.config.build.outDir);
+        const source = resolve(viteRoot, this.environment.config.build.outDir);
         const destination = outputDirectories.get('client');
         if (destination && source !== destination && existsSync(source)) {
           mkdirSync(destination, { recursive: true });
@@ -460,22 +475,19 @@ export function cloudflare(options: {
         if (Object.values(native.worker?.env ?? {}).some((binding) => binding.type === 'assets')) {
           // API-only apps still expose ASSETS. Keep an empty asset service so
           // native preview can resolve that binding even without a client build.
-          mkdirSync(getWorkerAssetsDir(root), { recursive: true });
+          mkdirSync(getWorkerAssetsDir(viteRoot), { recursive: true });
         }
-        const built = await readBuildOutput(root);
+        const built = await readBuildOutput(viteRoot);
         if (previewIdsByWorker.size) {
           writeFileAtomic(
-            join(dirname(getRootConfigPath(root)), D1_PREVIEW_FILE),
+            join(dirname(getRootConfigPath(viteRoot)), D1_PREVIEW_FILE),
             JSON.stringify([...previewIdsByWorker]),
           );
         }
         const worker = built.workers.default;
         const environment = options.viteEnvironment.name ?? 'ssr';
-        const destination = outputDirectories.get(environment);
-        const client = outputDirectories.get('client');
-        if (!destination || !client) {
-          throw new Error('Void requires configured Worker and client output directories.');
-        }
+        const dirs = outputDirs();
+        const { serverDir: destination, clientDir: client } = dirs;
         if (!worker.bundleDir || !worker.config.manifest) {
           throw new Error('Void requires a built Cloudflare Worker.');
         }
@@ -603,8 +615,8 @@ export function cloudflare(options: {
         }
         if ((native.containers?.length ?? 0) > (pluginNative.containers?.length ?? 0)) {
           writeFileAtomic(
-            join(dirname(getRootConfigPath(root)), 'void-containers.json'),
-            JSON.stringify({ workerDirectory: relative(root, destination) }),
+            join(dirname(getRootConfigPath(viteRoot)), 'void-containers.json'),
+            JSON.stringify({ workerDirectory: relative(viteRoot, destination) }),
           );
         }
         // Existing framework tooling still locates its built Worker through this pointer.
@@ -628,6 +640,7 @@ export function cloudflare(options: {
             cpSync(source, target, { recursive: true });
           }
         }
+        recordBuildOutputDirs(root, dirs);
       },
     },
   };
@@ -656,6 +669,7 @@ export function cloudflare(options: {
     directories,
     ...withLocalPreviewBindings(
       withWorkerSourcemaps(
+        root,
         cloudflareV2({
           inspectorPort: options.inspectorPort,
           persistState: options.persistState,
