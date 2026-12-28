@@ -551,8 +551,15 @@
     {
       "idx": 85,
       "version": "7",
-      "when": 1798400521190,
-      "tag": "0085_project_domains",
+      "when": 1798322532795,
+      "tag": "0085_sandbox_snapshot_chains",
+      "breakpoints": true
+    },
+    {
+      "idx": 86,
+      "version": "7",
+      "when": 1798474007786,
+      "tag": "0086_project_domains",
       "breakpoints": true
     }
   ]

@@ -226,7 +226,6 @@ function namespaceJobProgress(
   }
 }
 
-/** Runs a job, or one step of a stepped job; returns what is left of an unfinished one. */
 /** The jobs that delete what Cloudflare has for a domain. */
 const DOMAIN_CLEANUP_JOB_KINDS: ReadonlySet<string> = new Set([
   'custom-hostname',
@@ -238,6 +237,7 @@ const DOMAIN_CLEANUP_JOB_KINDS: ReadonlySet<string> = new Set([
 const forDomain = <T>(limit: DomainRequestLimit | undefined, work: () => Promise<T>): Promise<T> =>
   limit ? limit.forDomain(work) : work();
 
+/** Runs a job, or one step of a stepped job; returns what is left of an unfinished one. */
 async function executeCleanupJob(
   env: ApiEnv['Bindings'],
   job: ProjectCleanupJobInput,
