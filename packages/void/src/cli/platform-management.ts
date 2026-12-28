@@ -643,6 +643,7 @@ export async function runInstalledPlatformCommand(
           `Login settings will be replaced from ${loginFile}; a new setup code is printed at the end.`,
         );
       }
+      // A plan holds no lifecycle lock, so it doesn't read the authentication state.
       const outsideChanges = await findPlatformWorkerOutsideChanges(client, plan, runtime, {
         manifest,
       });
