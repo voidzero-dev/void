@@ -482,6 +482,274 @@ body {
   }
 }
 
+.void-new-version-mark {
+  display: flex;
+  margin-left: auto;
+}
+#admin-sections a .void-new-version-mark svg {
+  color: var(--nkzw-accent);
+}
+.void-new-version {
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr) auto;
+  gap: 4px 14px;
+  align-items: center;
+  padding: 14px 16px;
+  border: 1px solid var(--nkzw-border);
+  border-radius: var(--nkzw-panel-radius, 16px);
+  background: var(--nkzw-selected);
+}
+.void-new-version-icon {
+  justify-self: center;
+  color: var(--nkzw-accent);
+}
+.void-new-version strong {
+  font-size: 15px;
+  font-weight: 640;
+  letter-spacing: -0.01em;
+}
+.void-new-version p {
+  margin: 0;
+  color: var(--nkzw-muted);
+  font-size: 13px;
+}
+.void-versions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  align-items: center;
+  font-variant-numeric: tabular-nums;
+}
+.void-versions > :is(strong, span:not(.nkzw-badge)) {
+  font-size: 30px;
+  font-weight: 660;
+  letter-spacing: -0.03em;
+  line-height: 1.1;
+}
+.void-versions > span:not(.nkzw-badge) {
+  color: var(--nkzw-muted);
+  font-weight: 500;
+}
+.void-versions > svg {
+  color: var(--nkzw-muted);
+}
+.void-versions .nkzw-badge {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  letter-spacing: normal;
+  white-space: nowrap;
+}
+.void-versions .nkzw-badge svg {
+  width: 1.15em;
+  height: 1.15em;
+}
+.void-platform-status-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  align-items: center;
+}
+.void-platform-status-actions .nkzw-switch {
+  flex-direction: row-reverse;
+  font-weight: 450;
+}
+.void-version-check {
+  display: grid;
+  gap: 10px;
+  padding: 12px 16px;
+  font-size: 13.5px;
+  line-height: 1.45;
+}
+.void-version-check > div {
+  display: flex;
+  gap: 9px;
+  align-items: center;
+}
+.void-version-check > div[data-state='error'] svg {
+  color: var(--nkzw-danger);
+}
+.void-version-check time {
+  margin-left: auto;
+  color: var(--nkzw-muted);
+  font-size: 12.5px;
+}
+.void-upgrade-header {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px 32px;
+  align-items: end;
+  justify-content: space-between;
+}
+.void-upgrade-header > div {
+  display: grid;
+  gap: 10px;
+}
+.void-upgrade-link {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  justify-self: start;
+  color: var(--nkzw-accent);
+  font-size: 13px;
+  font-weight: 550;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.void-upgrade-link:hover {
+  text-decoration: underline;
+}
+.void-upgrade [data-color='purple'] {
+  --note-color: var(--nkzw-purple-text);
+  --note-surface: var(--nkzw-purple-surface);
+}
+.void-upgrade [data-color='green'] {
+  --note-color: var(--nkzw-green-text);
+  --note-surface: var(--nkzw-green-surface);
+}
+.void-upgrade [data-color='orange'] {
+  --note-color: var(--nkzw-orange-text);
+  --note-surface: var(--nkzw-orange-surface);
+}
+.void-upgrade p {
+  margin: 0;
+}
+.void-upgrade-answers {
+  margin: 0;
+}
+.void-upgrade-answers > div {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr);
+  gap: 2px 9px;
+  padding: 13px 16px;
+}
+.void-upgrade-answers svg {
+  margin-top: 1px;
+  color: var(--note-color);
+}
+.void-upgrade-answers dt {
+  color: var(--nkzw-muted);
+  font-size: 12.5px;
+}
+.void-upgrade-answers dd {
+  grid-column: 2;
+  margin: 0;
+}
+.void-upgrade-answers strong {
+  font-size: 15px;
+  font-weight: 640;
+  letter-spacing: -0.01em;
+}
+.void-upgrade-answers p {
+  color: var(--nkzw-muted);
+  font-size: 13px;
+  line-height: 1.4;
+}
+:is(.void-upgrade-columns, .void-platform-status-columns) {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  gap: 24px;
+  align-items: start;
+}
+.void-upgrade-count {
+  color: var(--nkzw-muted);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.void-upgrade-columns .void-admin-card-content:has(> .void-upgrade-notes) {
+  padding: 4px 16px;
+}
+.void-upgrade-notes {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.void-upgrade-notes li {
+  display: grid;
+  grid-template-columns: 30px minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: start;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--nkzw-border);
+}
+.void-upgrade-notes li:last-child {
+  border-bottom: 0;
+}
+.void-upgrade-note-icon {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  background: var(--note-surface, var(--nkzw-subtle));
+  color: var(--note-color, var(--nkzw-muted));
+}
+.void-upgrade-notes strong {
+  font-weight: 620;
+}
+.void-upgrade-notes :is(p, small) {
+  color: var(--nkzw-muted);
+  font-size: 13px;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+}
+.void-upgrade-command {
+  display: grid;
+  gap: 10px;
+  padding: 12px 16px;
+  font-size: 13.5px;
+  line-height: 1.45;
+}
+.void-upgrade-command p {
+  display: flex;
+  gap: 8px;
+}
+.void-upgrade-command p svg {
+  flex: none;
+  margin-top: 1px;
+  color: var(--nkzw-muted);
+}
+.void-upgrade-copy {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
+  min-width: 0;
+  padding: 8px 8px 8px 12px;
+  border-radius: 10px;
+  background: var(--nkzw-subtle);
+}
+.void-upgrade-copy code {
+  font: 12.5px/1.5 var(--nkzw-mono);
+}
+/* A line break inside `--runtime` would look like a space. */
+.void-upgrade-copy code span {
+  display: inline-block;
+  max-width: 100%;
+  white-space: pre-wrap;
+}
+.void-upgrade-copy button {
+  flex: none;
+}
+@media (max-width: 900px) {
+  :is(.void-upgrade-columns, .void-platform-status-columns) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 560px) {
+  .void-new-version {
+    grid-template-columns: 40px minmax(0, 1fr);
+  }
+  .void-new-version > .nkzw-button {
+    grid-column: 2;
+    justify-self: start;
+    margin-top: 8px;
+  }
+  .void-versions > :is(strong, span:not(.nkzw-badge)) {
+    font-size: 25px;
+  }
+}
+
 .void-admin-owner-transfer-form {
   width: min(100%, 320px);
 }
@@ -1168,272 +1436,4 @@ body {
 }
 .void-usage p {
   margin: 0;
-}
-
-.void-new-version-mark {
-  display: flex;
-  margin-left: auto;
-}
-#admin-sections a .void-new-version-mark svg {
-  color: var(--nkzw-accent);
-}
-.void-new-version {
-  display: grid;
-  grid-template-columns: 40px minmax(0, 1fr) auto;
-  gap: 4px 14px;
-  align-items: center;
-  padding: 14px 16px;
-  border: 1px solid var(--nkzw-border);
-  border-radius: var(--nkzw-panel-radius, 16px);
-  background: var(--nkzw-selected);
-}
-.void-new-version-icon {
-  justify-self: center;
-  color: var(--nkzw-accent);
-}
-.void-new-version strong {
-  font-size: 15px;
-  font-weight: 640;
-  letter-spacing: -0.01em;
-}
-.void-new-version p {
-  margin: 0;
-  color: var(--nkzw-muted);
-  font-size: 13px;
-}
-.void-versions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px 14px;
-  align-items: center;
-  font-variant-numeric: tabular-nums;
-}
-.void-versions > :is(strong, span:not(.nkzw-badge)) {
-  font-size: 30px;
-  font-weight: 660;
-  letter-spacing: -0.03em;
-  line-height: 1.1;
-}
-.void-versions > span:not(.nkzw-badge) {
-  color: var(--nkzw-muted);
-  font-weight: 500;
-}
-.void-versions > svg {
-  color: var(--nkzw-muted);
-}
-.void-versions .nkzw-badge {
-  display: inline-flex;
-  gap: 5px;
-  align-items: center;
-  letter-spacing: normal;
-  white-space: nowrap;
-}
-.void-versions .nkzw-badge svg {
-  width: 1.15em;
-  height: 1.15em;
-}
-.void-platform-status-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px 16px;
-  align-items: center;
-}
-.void-platform-status-actions .nkzw-switch {
-  flex-direction: row-reverse;
-  font-weight: 450;
-}
-.void-version-check {
-  display: grid;
-  gap: 10px;
-  padding: 12px 16px;
-  font-size: 13.5px;
-  line-height: 1.45;
-}
-.void-version-check > div {
-  display: flex;
-  gap: 9px;
-  align-items: center;
-}
-.void-version-check > div[data-state='error'] svg {
-  color: var(--nkzw-danger);
-}
-.void-version-check time {
-  margin-left: auto;
-  color: var(--nkzw-muted);
-  font-size: 12.5px;
-}
-.void-upgrade-header {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 16px 32px;
-  align-items: end;
-  justify-content: space-between;
-}
-.void-upgrade-header > div {
-  display: grid;
-  gap: 10px;
-}
-.void-upgrade-link {
-  display: inline-flex;
-  gap: 4px;
-  align-items: center;
-  justify-self: start;
-  color: var(--nkzw-accent);
-  font-size: 13px;
-  font-weight: 550;
-  text-decoration: none;
-  white-space: nowrap;
-}
-.void-upgrade-link:hover {
-  text-decoration: underline;
-}
-.void-upgrade [data-color='purple'] {
-  --note-color: var(--nkzw-purple-text);
-  --note-surface: var(--nkzw-purple-surface);
-}
-.void-upgrade [data-color='green'] {
-  --note-color: var(--nkzw-green-text);
-  --note-surface: var(--nkzw-green-surface);
-}
-.void-upgrade [data-color='orange'] {
-  --note-color: var(--nkzw-orange-text);
-  --note-surface: var(--nkzw-orange-surface);
-}
-.void-upgrade p {
-  margin: 0;
-}
-.void-upgrade-answers {
-  margin: 0;
-}
-.void-upgrade-answers > div {
-  display: grid;
-  grid-template-columns: 20px minmax(0, 1fr);
-  gap: 2px 9px;
-  padding: 13px 16px;
-}
-.void-upgrade-answers svg {
-  margin-top: 1px;
-  color: var(--note-color);
-}
-.void-upgrade-answers dt {
-  color: var(--nkzw-muted);
-  font-size: 12.5px;
-}
-.void-upgrade-answers dd {
-  grid-column: 2;
-  margin: 0;
-}
-.void-upgrade-answers strong {
-  font-size: 15px;
-  font-weight: 640;
-  letter-spacing: -0.01em;
-}
-.void-upgrade-answers p {
-  color: var(--nkzw-muted);
-  font-size: 13px;
-  line-height: 1.4;
-}
-:is(.void-upgrade-columns, .void-platform-status-columns) {
-  display: grid;
-  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
-  gap: 24px;
-  align-items: start;
-}
-.void-upgrade-count {
-  color: var(--nkzw-muted);
-  font-size: 13px;
-  font-variant-numeric: tabular-nums;
-}
-.void-upgrade-columns .void-admin-card-content:has(> .void-upgrade-notes) {
-  padding: 4px 16px;
-}
-.void-upgrade-notes {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.void-upgrade-notes li {
-  display: grid;
-  grid-template-columns: 30px minmax(0, 1fr) auto;
-  gap: 12px;
-  align-items: start;
-  padding: 12px 0;
-  border-bottom: 1px solid var(--nkzw-border);
-}
-.void-upgrade-notes li:last-child {
-  border-bottom: 0;
-}
-.void-upgrade-note-icon {
-  display: grid;
-  place-items: center;
-  width: 30px;
-  height: 30px;
-  border-radius: 9px;
-  background: var(--note-surface, var(--nkzw-subtle));
-  color: var(--note-color, var(--nkzw-muted));
-}
-.void-upgrade-notes strong {
-  font-weight: 620;
-}
-.void-upgrade-notes :is(p, small) {
-  color: var(--nkzw-muted);
-  font-size: 13px;
-  line-height: 1.4;
-  font-variant-numeric: tabular-nums;
-}
-.void-upgrade-command {
-  display: grid;
-  gap: 10px;
-  padding: 12px 16px;
-  font-size: 13.5px;
-  line-height: 1.45;
-}
-.void-upgrade-command p {
-  display: flex;
-  gap: 8px;
-}
-.void-upgrade-command p svg {
-  flex: none;
-  margin-top: 1px;
-  color: var(--nkzw-muted);
-}
-.void-upgrade-copy {
-  display: flex;
-  gap: 10px;
-  align-items: center;
-  justify-content: space-between;
-  min-width: 0;
-  padding: 8px 8px 8px 12px;
-  border-radius: 10px;
-  background: var(--nkzw-subtle);
-}
-.void-upgrade-copy code {
-  font: 12.5px/1.5 var(--nkzw-mono);
-}
-/* A line break inside `--runtime` would look like a space. */
-.void-upgrade-copy code span {
-  display: inline-block;
-  max-width: 100%;
-  white-space: pre-wrap;
-}
-.void-upgrade-copy button {
-  flex: none;
-}
-@media (max-width: 900px) {
-  :is(.void-upgrade-columns, .void-platform-status-columns) {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-@media (max-width: 560px) {
-  .void-new-version {
-    grid-template-columns: 40px minmax(0, 1fr);
-  }
-  .void-new-version > .nkzw-button {
-    grid-column: 2;
-    justify-self: start;
-    margin-top: 8px;
-  }
-  .void-versions > :is(strong, span:not(.nkzw-badge)) {
-    font-size: 25px;
-  }
 }
