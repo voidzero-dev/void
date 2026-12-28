@@ -5,9 +5,10 @@ import type {
   createPlatformWorkerConfigs,
 } from '@void/platform';
 import type { PlatformRuntimeManifest } from '@void/platform/installer';
+import { STAY_PAUSED_REASONS } from './platform-install-health.ts';
 import { platformWorkerAction, platformWorkerDeployCallbacks } from './platform-install-workers.ts';
 import { readWorkerLiveVersion } from './platform-installer-cutover.ts';
-import { verifyPlatformHealth, bootstrapPlatformSharedEmail } from './platform-installer-health.ts';
+import { bootstrapPlatformSharedEmail } from './platform-installer-health.ts';
 import {
   requireId,
   inventoryUnmanagedPlatformWorkerTraffic,
@@ -25,7 +26,6 @@ import type {
   PlatformInstallationSecrets,
   PlatformInstallRunState,
   PlatformWorkerKey,
-  PlatformHealthCheckContext,
 } from './platform-installer-types.ts';
 import type { runPlatformWrangler } from './platform-installer-workers.ts';
 import {
@@ -37,7 +37,6 @@ import {
   platformWorkerApiReadRunner,
   verifyPlatformWorkerCutoverVersions,
 } from './platform-installer-workers.ts';
-import { platformWorkersDevUrl } from './platform-plan.ts';
 import type { PlatformInstallPlanAction } from './platform-plan.ts';
 import { writeInstallationManifest, writePendingInstallationSecrets } from './platform-registry.ts';
 import type { platformManagedWorkerTraffic } from './platform-traffic.ts';
@@ -64,7 +63,7 @@ export async function enableInstallationServices(input: {
   readonly releaseDatabaseLock: PlatformDatabaseLifecycleLock;
   readonly version: string;
   readonly targetUsageProtocolVersion: 0 | 1 | 2;
-  readonly healthCheckContext: PlatformHealthCheckContext;
+  readonly verifyHealth: () => Promise<void>;
   readonly runtime: PlatformRuntimeManifest;
   readonly runtimeProvenance: NonNullable<PlatformInstallationManifest['runtime']>;
 }): Promise<{ emailOperationId: string | undefined }> {
@@ -90,7 +89,7 @@ export async function enableInstallationServices(input: {
     releaseDatabaseLock,
     version,
     targetUsageProtocolVersion,
-    healthCheckContext,
+    verifyHealth,
     runtime,
     runtimeProvenance,
   } = input;
@@ -114,6 +113,7 @@ export async function enableInstallationServices(input: {
       writeInstallationManifest(state.manifest);
       await writeRemoteInstallationCheckpoint(dependencies.client, plan, state.manifest);
       state.workerRollbacks = [];
+      state.stayPausedReason = STAY_PAUSED_REASONS.newVersion;
     }
 
     state.workerCutoverGeneration = nextWorkerCutoverGeneration(state.manifest);
@@ -257,20 +257,7 @@ export async function enableInstallationServices(input: {
   );
   if (requiresStagedCommit) {
     dependencies.onProgress?.('Verifying the enabled platform');
-    await (dependencies.verifyHealth ?? verifyPlatformHealth)(
-      plan.apiUrl,
-      state.manifest.id,
-      plan.proxyUrl,
-      plan.deployment.application.baseDomain,
-      version,
-      targetUsageProtocolVersion,
-      createPlatformHealthProbeToken(state.manifest.ownershipNonce),
-      undefined,
-      !plan.deployment.application.zoneName
-        ? platformWorkersDevUrl(plan, plan.deployment.resources.dispatchWorker)
-        : undefined,
-      healthCheckContext,
-    );
+    await verifyHealth();
     await verifyCurrentWorkerCutover();
   }
   state.workerDeploymentCommitted = true;

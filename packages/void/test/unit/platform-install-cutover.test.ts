@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -13,6 +13,7 @@ import {
 } from '@void/platform';
 import type { PlatformInstallationManifest } from '@void/platform';
 import { resolvePlatformRuntime } from '@void/platform/installer';
+import type { PlatformRuntimeManifest } from '@void/platform/installer';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 import { Buffer } from '../../src/cli/node-buffer.ts';
 import { hyperdriveOriginFromConnectionString } from '../../src/cli/platform-cloudflare.ts';
@@ -30,6 +31,7 @@ import {
   createPlatformInstallationSecrets,
   installPlatform,
 } from '../../src/cli/platform-installer.ts';
+import { runInstalledPlatformCommand } from '../../src/cli/platform-management.ts';
 import {
   createPlatformInstallPlan,
   revalidatePlatformInstallActions,
@@ -38,6 +40,7 @@ import {
   listInstallationManifests,
   readInstallationRecoverySecrets,
   readPendingInstallationSecrets,
+  writeInstallationManifest,
 } from '../../src/cli/platform-registry.ts';
 import type { RunWrangler } from '../../src/cli/provision.ts';
 
@@ -49,6 +52,26 @@ vi.mock('../../src/cli/provision.ts', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../src/cli/provision.ts')>()),
   createDefaultRunWrangler: () => (args: CloudflareOperation, opts: Parameters<RunWrangler>[1]) =>
     wrangler.run!(args, opts),
+}));
+
+// `void platform` commands create their own Cloudflare client and database lock.
+const command = vi.hoisted(() => ({ client: {}, databaseLock: {} }));
+vi.mock('../../src/cli/platform-cloudflare.ts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/cli/platform-cloudflare.ts')>()),
+  PlatformCloudflareClient: class {
+    constructor() {
+      return command.client;
+    }
+  },
+}));
+vi.mock('../../src/cli/platform-installer-database.ts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/cli/platform-installer-database.ts')>()),
+  acquirePlatformDatabaseLifecycleLock: async () => command.databaseLock,
+  claimPlatformDatabase: async () => {},
+}));
+vi.mock('../../src/cli/output.ts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/cli/output.ts')>()),
+  note: () => {},
 }));
 
 const TEST_PLATFORM_JWT_SECRET = 'test-only-platform-jwt-secret-material';
@@ -64,6 +87,8 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
   wrangler.run = null;
   delete process.env.VOID_PLATFORM_RECOVERY_KEY;
   delete process.env.VOID_PLATFORM_REGISTRY_DIR;
@@ -125,6 +150,7 @@ async function createFakeCloudflare() {
   let failUpload: string | null = null;
   let failActivation: string | null = null;
   let failCreate: string | null = null;
+  let failCommand: ((args: CloudflareOperation, worker: string | null) => boolean) | null = null;
   // Each version's uploaded config, and every upload in order.
   const versionConfigs = new Map<string, Record<string, unknown>>();
   const uploads: Array<{ worker: string; versionId: string }> = [];
@@ -307,6 +333,9 @@ async function createFakeCloudflare() {
   const runProvider: RunWrangler = async (args, opts) => {
     const worker = await workerOf(args);
     commands.push({ args, worker });
+    if (failCommand?.(args, worker)) {
+      return failed('Cloudflare stopped responding');
+    }
     if (args.type === 'worker.deploy' || args.type === 'versions.upload') {
       const missing = await missingBoundWorker(args);
       if (missing) {
@@ -618,6 +647,10 @@ async function createFakeCloudflare() {
     failActivation: (worker: string) => {
       failActivation = worker;
     },
+    /** Fails every command that matches, until it is replaced. */
+    failCommands: (matches: typeof failCommand) => {
+      failCommand = matches;
+    },
     deleteWorker: (name: string) => {
       workers.delete(name);
       triggers.delete(name);
@@ -703,6 +736,7 @@ async function runInstall(
     secrets?: PlatformInstallationSecrets;
     verifyHealth?: PlatformInstallerDependencies['verifyHealth'];
     repairMissing?: boolean;
+    operation?: PlatformInstallerDependencies['operation'];
   } = {},
 ) {
   const plan = await planInstallation(
@@ -750,6 +784,7 @@ async function runInstall(
           options.repairMissing ? { repairMissing: true } : undefined,
         ),
       verifyHealth: options.verifyHealth ?? (async () => {}),
+      operation: options.operation,
       ...(options.bootstrapEmail ? { bootstrapEmail: options.bootstrapEmail } : {}),
     },
   );
@@ -1679,8 +1714,673 @@ it('counts the Cloudflare work of a fresh install and an upgrade', async () => {
     providerReads: 0,
     processLaunches: 34,
     peakParallelUploads: 2,
-    // Includes the signup allowlist read that converts any GitHub username grants.
-    apiCalls: 263,
+    // Includes the signup allowlist read that converts any GitHub username grants, and the read
+    // that finds out if traffic is already paused.
+    apiCalls: 264,
     checkpointWrites: 28,
   });
+});
+
+const INSTALLED_VERSION = '1.10.0';
+
+/** A database whose connection holds the lifecycle lock while `connected` returns true. */
+function fakeDatabaseLock(manifest: PlatformInstallationManifest, sessionsRequired: boolean) {
+  const database = {
+    connected: () => true,
+    sandboxDrain: 'complete' as 'complete' | 'pending',
+    manifest,
+    onPublishAiLogging: () => {},
+    /** Commands after the first one read the manifest that the last one saved. */
+    lock: () =>
+      Object.assign(async () => {}, {
+        authoritativeManifest: database.manifest,
+        checkpoint: async (next: PlatformInstallationManifest) => {
+          if (!database.connected()) {
+            throw new Error('Connection terminated unexpectedly');
+          }
+          database.manifest = next;
+        },
+        prepareDatabase: async () => ({
+          appliedMigrations: 0,
+          previousSchemaDigest: '',
+          schemaDigest: '',
+        }),
+        verifyDatabase: async () => {},
+        assertRollbackSafe: async () => {},
+        prepareSandboxDrain: async () => ({
+          admissionProtocol: 3 as const,
+          generation: 'generation-1',
+          state: database.sandboxDrain,
+        }),
+        publishAiLogging: async () => {
+          database.onPublishAiLogging();
+          return { projects: 0, published: 0, removed: 0 };
+        },
+        readAuthenticationState: async () => ({
+          enabledProviders: ['github'],
+          sessionsRequired,
+          protectedByAccess: false,
+        }),
+      }),
+  };
+  return database;
+}
+
+/**
+ * An installed platform on an earlier version. Commands on it run as `void platform` does:
+ * against the fake account, its Workers' health endpoints and a database lock.
+ */
+async function installedPlatform(
+  options: {
+    /** How the installed runtime differs from the packaged one. */
+    runtime?: Partial<PlatformRuntimeManifest>;
+    manifestSha256?: string;
+    configurable?: boolean;
+    change?: (manifest: PlatformInstallationManifest) => PlatformInstallationManifest;
+  } = {},
+) {
+  const cloud = await createFakeCloudflare();
+  const runtime = resolvePlatformRuntime();
+  const { manifest: created } = await runInstall(cloud, null, {
+    runtime: {
+      ...runtime,
+      manifestSha256: options.manifestSha256 ?? '0'.repeat(64),
+      manifest: {
+        ...runtime.manifest,
+        platformVersion: INSTALLED_VERSION,
+        // An upgrade that raises the header level pauses traffic.
+        safetyProtocols: { sandboxDrain: 3, headerStrip: 0 },
+        ...options.runtime,
+      },
+    },
+  });
+  const configurable = options.configurable ?? true;
+  const base: PlatformInstallationManifest = {
+    ...created,
+    deployment: createPlatformDeploymentManifest({
+      ...created.deployment,
+      authentication: {
+        ...created.deployment.authentication,
+        ...(configurable ? { configurable: true } : {}),
+      },
+    }),
+  };
+  const manifest = options.change?.(base) ?? base;
+  const routing = manifest.resources.find((resource) => resource.key === 'routing-kv')!.id;
+  const flag = `${routing}/${PLATFORM_DISABLED_KEY}`;
+  writeInstallationManifest(manifest);
+  cloud.kv.set(`${routing}/${PLATFORM_REMOTE_INSTALLATION_MANIFEST_KEY}`, JSON.stringify(manifest));
+  const database = fakeDatabaseLock(manifest, configurable);
+  database.connected = () => !connection.lost;
+  const names = manifest.deployment.resources;
+  const varsOf = (worker: string) =>
+    cloud.versionConfig(cloud.activeVersion(worker)).vars as Record<string, string>;
+  const health = { fails: (_version: string): boolean => false };
+  const connection = { lost: false };
+  const realFetch = fetch;
+  vi.stubEnv('CLOUDFLARE_API_TOKEN', 'management-token');
+  vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
+    const url = new URL(input);
+    if (url.hostname === '127.0.0.1') {
+      return realFetch(input, init);
+    }
+    const vars = varsOf(url.hostname.split('.')[0]);
+    if (health.fails(varsOf(names.apiWorker).PLATFORM_VERSION)) {
+      return new Response('unavailable', { status: 500 });
+    }
+    return url.pathname === '/.well-known/void-platform'
+      ? Response.json({
+          installationId: vars.PLATFORM_INSTALLATION_ID,
+          platformVersion: vars.PLATFORM_VERSION,
+          usageProtocolVersion: 2,
+        })
+      : Response.json({ ok: true });
+  });
+  const commandOnlyReads: Record<string, unknown> = {
+    getWorkerLastDeployedFrom: async () => 'cf_cli',
+  };
+  command.client = new Proxy(
+    {},
+    {
+      get: (_target, name: string) =>
+        name === 'request'
+          ? async (path: string) => {
+              if (connection.lost) {
+                throw new Error('Connection lost');
+              }
+              return path.includes('/r2/buckets/') ? {} : cloud.client.request(path);
+            }
+          : connection.lost
+            ? async () => {
+                throw new Error('Connection lost');
+              }
+            : (commandOnlyReads[name] ??
+              (cloud.client as Record<string, unknown>)[name] ??
+              (cloud.planningClient as Record<string, unknown>)[name]),
+    },
+  );
+  const run = async (
+    lifecycle:
+      | { subcommand: 'upgrade' | 'repair' }
+      | { subcommand: 'rollback'; runtime: string; fromRuntime: string },
+  ) => {
+    command.databaseLock = database.lock();
+    await runInstalledPlatformCommand({
+      runtime: '',
+      ...lifecycle,
+      selector: manifest.id,
+      plan: false,
+      yes: true,
+    });
+  };
+  return {
+    cloud,
+    connection,
+    database,
+    flag,
+    health,
+    manifest,
+    names,
+    /** What a visitor of an app gets: dispatch reads the flag and its own state. */
+    traffic: () =>
+      cloud.kv.has(flag) || varsOf(names.dispatchWorker).PLATFORM_TRAFFIC_STATE !== 'enabled'
+        ? 'offline'
+        : `online on ${varsOf(names.apiWorker).PLATFORM_VERSION}`,
+    inMaintenance: (worker: string) => varsOf(worker).PLATFORM_TRAFFIC_STATE === 'staging',
+    run,
+    /** The message of the error that the command fails with. */
+    failure: (lifecycle: Parameters<typeof run>[0]) =>
+      run(lifecycle).then(
+        () => 'no error',
+        (thrown: unknown) => (thrown as Error).message,
+      ),
+  };
+}
+
+type InstalledPlatform = Awaited<ReturnType<typeof installedPlatform>>;
+
+/** Returns true the first time that the condition holds. */
+function once(condition: () => boolean = () => true) {
+  let done = false;
+  return () => {
+    if (done || !condition()) {
+      return false;
+    }
+    done = true;
+    return true;
+  };
+}
+
+function failSavingManifest(
+  { cloud }: InstalledPlatform,
+  matches: (manifest: PlatformInstallationManifest) => boolean,
+) {
+  const put = cloud.client.putKvValue;
+  let failed = false;
+  cloud.client.putKvValue = async (account, namespace, key, value) => {
+    if (
+      !failed &&
+      key === PLATFORM_REMOTE_INSTALLATION_MANIFEST_KEY &&
+      matches(JSON.parse(value) as PlatformInstallationManifest)
+    ) {
+      failed = true;
+      throw new Error('Cloudflare stopped responding');
+    }
+    await put(account, namespace, key, value);
+  };
+}
+
+function failActivating(platform: InstalledPlatform, worker: string, enabling: boolean) {
+  const fails = once(() => platform.inMaintenance(worker) === enabling);
+  platform.cloud.failCommands(
+    (args, name) => args.type === 'versions.deploy' && name === worker && fails(),
+  );
+}
+
+const newVersionFails = (version: string) => version !== INSTALLED_VERSION;
+
+const FAILING_STEPS: ReadonlyArray<{
+  step: string;
+  fail: (platform: InstalledPlatform) => void;
+  error: string;
+  stillOffline?: string;
+}> = [
+  {
+    step: 'the response to the pause is lost',
+    fail: ({ cloud }) => {
+      const put = cloud.client.putKvValue;
+      const lost = once();
+      cloud.client.putKvValue = async (account, namespace, key, value) => {
+        await put(account, namespace, key, value);
+        if (key === PLATFORM_DISABLED_KEY && lost()) {
+          throw new Error('Cloudflare stopped responding');
+        }
+      };
+    },
+    error: 'Cloudflare stopped responding',
+  },
+  {
+    step: 'saving that traffic is paused',
+    fail: (platform) => failSavingManifest(platform, () => platform.cloud.kv.has(platform.flag)),
+    error: 'Cloudflare stopped responding',
+  },
+  {
+    step: 'uploading the first Worker',
+    fail: ({ cloud, names }) => cloud.failUpload(names.apiWorker),
+    error: 'upload failed',
+  },
+  {
+    step: 'uploading the last Worker',
+    fail: ({ cloud, names }) => cloud.failUpload(names.dispatchWorker),
+    error: 'upload failed',
+  },
+  {
+    step: 'activating the first Worker',
+    fail: (platform) => failActivating(platform, platform.names.apiWorker, false),
+    error: 'Cloudflare stopped responding',
+  },
+  {
+    step: 'activating the last Worker',
+    fail: (platform) => failActivating(platform, platform.names.dispatchWorker, false),
+    error: 'Cloudflare stopped responding',
+  },
+  {
+    step: 'uploading the version that serves traffic later',
+    fail: (platform) => {
+      const { dispatchWorker } = platform.names;
+      const fails = once(() => platform.inMaintenance(dispatchWorker));
+      platform.cloud.failCommands(
+        (args, name) => args.type === 'versions.upload' && name === dispatchWorker && fails(),
+      );
+    },
+    error: 'Cloudflare stopped responding',
+  },
+  {
+    step: 'publishing the AI logging settings',
+    fail: (platform) => {
+      const fails = once(() => platform.cloud.kv.has(platform.flag));
+      platform.database.onPublishAiLogging = () => {
+        if (fails()) {
+          throw new Error('AI logging settings were not published');
+        }
+      };
+    },
+    error: 'AI logging settings were not published',
+  },
+  {
+    step: 'checking the health of the new version',
+    fail: ({ health }) => {
+      health.fails = newVersionFails;
+    },
+    error: 'HTTP 500',
+  },
+  {
+    step: 'activating the first Worker for traffic',
+    fail: (platform) => failActivating(platform, platform.names.apiWorker, true),
+    error: 'Cloudflare stopped responding',
+    stillOffline: 'the new version is deployed',
+  },
+  {
+    step: 'activating the last Worker for traffic',
+    fail: (platform) => failActivating(platform, platform.names.dispatchWorker, true),
+    error: 'Cloudflare stopped responding',
+    stillOffline: 'the new version is deployed',
+  },
+  {
+    step: 'removing the pause',
+    fail: ({ cloud }) => {
+      const remove = cloud.client.deleteKvValue;
+      const fails = once();
+      cloud.client.deleteKvValue = async (account, namespace, key) => {
+        if (key === PLATFORM_DISABLED_KEY && fails()) {
+          throw new Error('Cloudflare stopped responding');
+        }
+        await remove(account, namespace, key);
+      };
+    },
+    error: 'Cloudflare stopped responding',
+    stillOffline: 'the new version is deployed',
+  },
+  {
+    step: 'checking the health after the pause is removed',
+    fail: ({ cloud, flag, health }) => {
+      health.fails = (version) => newVersionFails(version) && !cloud.kv.has(flag);
+    },
+    error: 'HTTP 500',
+    stillOffline: 'the new version is deployed',
+  },
+  {
+    step: 'saving the finished upgrade',
+    fail: (platform) => failSavingManifest(platform, ({ status }) => status === 'installed'),
+    error: 'Cloudflare stopped responding',
+    stillOffline: 'the new version is deployed',
+  },
+];
+
+it.each(FAILING_STEPS)(
+  'void platform upgrade that fails while $step',
+  async ({ fail, error, stillOffline }) => {
+    const platform = await installedPlatform();
+    expect(platform.traffic()).toBe(`online on ${INSTALLED_VERSION}`);
+    const workers = [
+      platform.names.apiWorker,
+      platform.names.proxyWorker,
+      platform.names.emailGatewayWorker,
+      platform.names.tailWorker,
+      platform.names.dispatchWorker,
+    ];
+    const before = workers.map((worker) => platform.cloud.activeVersion(worker));
+    fail(platform);
+
+    const failure = await platform.failure({ subcommand: 'upgrade' });
+
+    expect(failure).toContain(error);
+    expect(currentManifest().status).toBe('failed');
+    if (stillOffline) {
+      expect(platform.traffic()).toBe('offline');
+      expect(failure).toContain('Apps are offline');
+      expect(failure).toContain(stillOffline);
+      expect(failure).toContain(`void platform upgrade ${platform.manifest.id} --yes`);
+    } else {
+      expect(platform.traffic()).toBe(`online on ${INSTALLED_VERSION}`);
+      expect(workers.map((worker) => platform.cloud.activeVersion(worker))).toEqual(before);
+      expect(failure).toContain(`Apps are online on version ${INSTALLED_VERSION}`);
+    }
+
+    // The next run finishes the upgrade from either state.
+    platform.health.fails = () => false;
+    await platform.run({ subcommand: 'upgrade' });
+    expect(platform.traffic()).toBe(
+      `online on ${resolvePlatformRuntime().manifest.platformVersion}`,
+    );
+  },
+);
+
+const PAUSED_FAILURES: ReadonlyArray<{
+  reason: string;
+  setup?: Parameters<typeof installedPlatform>[0];
+  fail: (platform: InstalledPlatform) => void;
+  error: string;
+  /** Defaults to upgrade. */
+  subcommand?: 'repair';
+}> = [
+  {
+    reason: 'a Worker is not restored',
+    fail: ({ cloud, health, names }) => {
+      health.fails = newVersionFails;
+      const fails = once();
+      cloud.failCommands(
+        (args, worker) =>
+          args.type === 'versions.deploy' &&
+          args.message?.startsWith('Void platform restoration') === true &&
+          worker === names.apiWorker &&
+          fails(),
+      );
+    },
+    error: `Void did not restore every Worker of version ${INSTALLED_VERSION}`,
+  },
+  {
+    reason: 'a Worker was changed by someone else during the upgrade',
+    fail: ({ cloud, names }) => {
+      const changes = once();
+      cloud.failCommands((args, worker) => {
+        if (args.type === 'versions.deploy' && worker === names.apiWorker && changes()) {
+          cloud.replaceActiveVersion(names.dispatchWorker);
+        }
+        return false;
+      });
+    },
+    error: 'does not run its previous version',
+  },
+  {
+    reason: 'the previous version is not healthy',
+    fail: ({ cloud, flag, health }) => {
+      health.fails = () => cloud.kv.has(flag);
+    },
+    error: `Void could not confirm that version ${INSTALLED_VERSION} works again`,
+  },
+  {
+    reason: 'the run lost the database lock',
+    fail: ({ database, health }) => {
+      health.fails = (version) => {
+        database.connected = () => false;
+        return newVersionFails(version);
+      };
+    },
+    error: 'Connection terminated unexpectedly',
+  },
+  {
+    reason: 'credentials are replaced',
+    fail: ({ health }) => {
+      vi.stubEnv('VOID_PLATFORM_GITHUB_CLIENT_ID', 'new-id');
+      vi.stubEnv('VOID_PLATFORM_GITHUB_CLIENT_SECRET', 'new-secret');
+      health.fails = newVersionFails;
+    },
+    error: 'this command replaces credentials',
+  },
+  {
+    reason: 'the sign-in protocol changes',
+    setup: { configurable: false },
+    fail: ({ cloud, names }) => cloud.failUpload(names.dispatchWorker),
+    error: 'a change to the sign-in or app access settings had started',
+  },
+  {
+    reason: 'the database needs newer Sandbox protection',
+    setup: { runtime: { safetyProtocols: { sandboxDrain: 2, headerStrip: 0 } } },
+    fail: ({ health }) => {
+      health.fails = newVersionFails;
+    },
+    error: 'the database now requires protection for Sandboxes',
+  },
+  {
+    reason: 'Sandboxes have to stop first',
+    fail: ({ database }) => {
+      database.sandboxDrain = 'pending';
+    },
+    error: 'the database now requires protection for Sandboxes',
+  },
+  {
+    reason: 'the scheduler migration ran',
+    setup: { runtime: { securityAudits: undefined } },
+    fail: ({ health }) => {
+      health.fails = newVersionFails;
+    },
+    error: 'the new version is deployed, but this command did not finish',
+  },
+  {
+    reason: 'apps were offline before the run',
+    fail: ({ cloud, flag, health }) => {
+      cloud.kv.set(flag, 'disabled');
+      health.fails = newVersionFails;
+    },
+    error: 'they were already offline when this command started',
+  },
+  {
+    reason: 'an administrator disabled the platform',
+    setup: {
+      change: (manifest) => ({ ...manifest, desiredState: 'disabled', status: 'disabled' }),
+    },
+    fail: ({ cloud, flag, names }) => {
+      cloud.kv.set(flag, 'disabled');
+      cloud.failUpload(names.apiWorker);
+    },
+    error: 'the platform is disabled',
+  },
+  {
+    reason: 'the run creates a Worker',
+    fail: ({ cloud, health, names }) => {
+      cloud.deleteWorker(names.tailWorker);
+      health.fails = newVersionFails;
+    },
+    subcommand: 'repair',
+    error: 'is new and has no previous version',
+  },
+];
+
+it.each(PAUSED_FAILURES)(
+  'apps stay offline after a failed run when $reason',
+  async ({ setup, fail, error, subcommand }) => {
+    const platform = await installedPlatform(setup);
+    fail(platform);
+
+    const failure = await platform.failure({ subcommand: subcommand ?? 'upgrade' });
+
+    expect(platform.traffic()).toBe('offline');
+    expect(failure).toContain('Apps are offline because');
+    expect(failure).toContain(error);
+    expect(failure).toContain(
+      `void platform ${subcommand ?? 'upgrade'} ${platform.manifest.id} --yes`,
+    );
+  },
+);
+
+it('puts apps back online after a failed repair', async () => {
+  const platform = await installedPlatform();
+  platform.health.fails = newVersionFails;
+
+  const failure = await platform.failure({ subcommand: 'repair' });
+
+  expect(platform.traffic()).toBe(`online on ${INSTALLED_VERSION}`);
+  expect(failure).toContain(`Apps are online on version ${INSTALLED_VERSION}`);
+});
+
+/** A copy of the packaged runtime with another version. */
+async function customRuntime(platformVersion: string, rollbackSafeFrom: ReadonlyArray<string>) {
+  const directory = await mkdtemp(join(tmpdir(), 'void-platform-runtime-'));
+  directories.push(directory);
+  await cp(resolvePlatformRuntime().directory, directory, { recursive: true });
+  const path = join(directory, 'manifest.json');
+  const manifest = JSON.parse(await readFile(path, 'utf8')) as PlatformRuntimeManifest;
+  const { schemaDigest } = manifest.database;
+  await writeFile(
+    path,
+    JSON.stringify({
+      ...manifest,
+      platformVersion,
+      database: {
+        ...manifest.database,
+        rollbackSafeFrom: rollbackSafeFrom.map((version) => ({
+          platformVersion: version,
+          schemaDigest,
+        })),
+      },
+    }),
+  );
+  return resolvePlatformRuntime(directory);
+}
+
+it('puts apps back online after a failed rollback', async () => {
+  const earlier = await customRuntime('1.9.0', []);
+  const installed = await customRuntime(INSTALLED_VERSION, ['1.9.0']);
+  const platform = await installedPlatform({
+    runtime: installed.manifest,
+    manifestSha256: installed.manifestSha256,
+    // The first run that adds private previews pauses traffic.
+    change: (manifest) => ({
+      ...manifest,
+      databaseSchemaDigest: installed.manifest.database.schemaDigest,
+      steps: manifest.steps.filter((step) => step.key !== 'private-previews-initialized:v1'),
+    }),
+  });
+  platform.health.fails = newVersionFails;
+
+  const failure = await platform.failure({
+    subcommand: 'rollback',
+    runtime: earlier.directory,
+    fromRuntime: installed.directory,
+  });
+
+  expect(failure).toContain('HTTP 500');
+  expect(platform.traffic()).toBe(`online on ${INSTALLED_VERSION}`);
+  expect(failure).toContain(`Apps are online on version ${INSTALLED_VERSION}`);
+  expect(failure).toContain(`void platform rollback ${platform.manifest.id}`);
+});
+
+it('puts apps back online after each failed upgrade in a row', async () => {
+  const platform = await installedPlatform();
+  for (let run = 0; run < 2; run++) {
+    platform.health.fails = newVersionFails;
+    expect(await platform.failure({ subcommand: 'upgrade' })).toContain('Apps are online');
+    expect(platform.traffic()).toBe(`online on ${INSTALLED_VERSION}`);
+  }
+});
+
+it('keeps apps offline when a run stops without recovery, until a later run finishes', async () => {
+  const platform = await installedPlatform();
+  const { cloud, connection, health, names } = platform;
+  // After this activation the run reaches neither Cloudflare nor the database, as if it was killed.
+  cloud.failCommands((args, worker) => {
+    connection.lost ||= args.type === 'versions.deploy' && worker === names.proxyWorker;
+    return connection.lost;
+  });
+  await platform.failure({ subcommand: 'upgrade' });
+  connection.lost = false;
+  cloud.failCommands(null);
+  expect(platform.traffic()).toBe('offline');
+  expect(platform.inMaintenance(names.apiWorker)).toBe(true);
+
+  health.fails = newVersionFails;
+  const failure = await platform.failure({ subcommand: 'upgrade' });
+  expect(platform.traffic()).toBe('offline');
+  expect(failure).toContain('they were already offline when this command started');
+
+  health.fails = () => false;
+  await platform.run({ subcommand: 'upgrade' });
+  expect(platform.traffic()).toBe(`online on ${resolvePlatformRuntime().manifest.platformVersion}`);
+});
+
+// With email on a shared zone, every upgrade pauses traffic.
+it.each([
+  { step: 'the health check', status: `Apps are online on version ${INSTALLED_VERSION}` },
+  { step: 'the email setup', status: 'Apps are offline because the new version is deployed' },
+])('an upgrade with shared email that fails at $step', async ({ step, status }) => {
+  const cloud = await createFakeCloudflare();
+  const runtime = resolvePlatformRuntime();
+  const { manifest } = await runInstall(cloud, null, {
+    sharedEmail: true,
+    bootstrapEmail: async () => 'email-operation',
+    runtime: {
+      ...runtime,
+      manifestSha256: '0'.repeat(64),
+      manifest: { ...runtime.manifest, platformVersion: INSTALLED_VERSION },
+    },
+  });
+  const existing = {
+    ...manifest,
+    deployment: createPlatformDeploymentManifest({
+      ...manifest.deployment,
+      authentication: { ...manifest.deployment.authentication, configurable: true },
+    }),
+  };
+  const routing = manifest.resources.find((resource) => resource.key === 'routing-kv')!;
+
+  await expect(
+    runInstall(cloud, existing, {
+      sharedEmail: true,
+      operation: 'upgrade',
+      secrets: createPlatformInstallationSecrets({
+        ...installationSecrets(true),
+        checkpoint: readInstallationRecoverySecrets(existing),
+        cloudflareApiToken: '',
+        githubClientId: '',
+        githubClientSecret: '',
+        r2AccessKeyId: '',
+        r2SecretAccessKey: '',
+        emailEnabled: true,
+        existingEmailEnabled: true,
+        existingInstallation: true,
+        updateExistingWorkers: true,
+      }),
+      verifyHealth: async (_apiUrl, _id, _proxyUrl, _baseDomain, version) => {
+        if (step === 'the health check' && newVersionFails(version)) {
+          throw new Error('health unavailable');
+        }
+      },
+      bootstrapEmail: async () => {
+        throw new Error('mail unavailable');
+      },
+    }),
+  ).rejects.toThrow(status);
+
+  expect(cloud.kv.has(`${routing.id}/${PLATFORM_DISABLED_KEY}`)).toBe(step === 'the email setup');
 });

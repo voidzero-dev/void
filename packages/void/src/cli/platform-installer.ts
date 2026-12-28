@@ -12,7 +12,6 @@ import {
 import type { PlatformInstallationManifest, PlatformLifecycleOperation } from '@void/platform';
 import { PLATFORM_ADMIN_ASSETS_DIRECTORY, resolvePlatformRuntime } from '@void/platform/installer';
 import { join } from 'pathslash';
-import { ensurePlatformAccessToken } from './cf-access.ts';
 import { getErrorMessage } from './output.ts';
 import { publishInstallationAiLogging } from './platform-ai-logging-projection.ts';
 import {
@@ -27,6 +26,11 @@ import { verifyExternalPlatformHyperdrive } from './platform-auth-database.ts';
 import { parsePostgresConnectionString } from './platform-cloudflare.ts';
 import { assertPlatformRuntimeSupportsDeployment } from './platform-features.ts';
 import { enableInstallationServices } from './platform-install-activation.ts';
+import {
+  reopenPreviousPlatform,
+  STAY_PAUSED_REASONS,
+  verifyInstallationHealth,
+} from './platform-install-health.ts';
 import {
   preflightInstallationAuthentication,
   prepareInstallationAuthentication,
@@ -43,7 +47,7 @@ import {
   assertPlatformRuntimeSafety,
   PLATFORM_ROLLBACK_GUARDED_PROTOCOLS,
 } from './platform-installer-database.ts';
-import { verifyPlatformHealth, verifyPlatformSandboxDrain } from './platform-installer-health.ts';
+import { verifyPlatformSandboxDrain } from './platform-installer-health.ts';
 import {
   requireId,
   writeRemoteInstallationCheckpointWithoutDatabase,
@@ -61,7 +65,6 @@ import { PlatformWorkerRecoveryIncompleteError } from './platform-installer-type
 import type {
   PlatformDatabaseLifecycleLock,
   PlatformInstallerDependencies,
-  PlatformWorkerRollback,
   InstallationCheckpointWriter,
   PlatformInstallationSecrets,
   PlatformInstallationResult,
@@ -70,7 +73,6 @@ import type {
   PlatformWorkerKey,
   PlatformWorkerSecretUpdateIntent,
   InstallerClient,
-  PlatformHealthCheckContext,
 } from './platform-installer-types.ts';
 import type { runPlatformWrangler } from './platform-installer-workers.ts';
 import {
@@ -102,26 +104,24 @@ export { PLATFORM_REMOTE_INSTALLATION_MANIFEST_KEY as REMOTE_INSTALLATION_MANIFE
 // follow while the database lifecycle lock is still held by the caller.
 async function recoverFailedPlatformInstallation<Failure>(
   error: Failure,
-  state: Readonly<{
-    manifest: PlatformInstallationManifest;
-    plan: PlatformInstallPlan;
-    dependencies: PlatformInstallerDependencies;
-    workerTrafficGuarded: boolean;
-    workerDeploymentCommitted: boolean;
-    workerRollbacks: Array<PlatformWorkerRollback>;
-    workerSecretUpdateIntent: PlatformWorkerSecretUpdateIntent | null;
-    authenticationEnforcementActive: boolean;
-    authenticationProtocolTransition: boolean;
-    workerCutoverGeneration: number;
-    previousPublicEndpoints: boolean;
-    operationStarted: boolean;
-    now: () => string;
-    writeRemoteInstallationCheckpoint: InstallationCheckpointWriter;
-  }>,
+  state: Readonly<PlatformInstallRunState> &
+    Readonly<{
+      dependencies: PlatformInstallerDependencies;
+      previous: PlatformInstallationManifest | null;
+      failedVersion: string;
+      workerTrafficGuarded: boolean;
+      authenticationProtocolTransition: boolean;
+      previousPublicEndpoints: boolean;
+      operationStarted: boolean;
+      now: () => string;
+      writeRemoteInstallationCheckpoint: InstallationCheckpointWriter;
+    }>,
 ): Promise<Failure | Error> {
   const {
     plan,
     dependencies,
+    previous,
+    failedVersion,
     workerTrafficGuarded,
     workerDeploymentCommitted,
     workerRollbacks,
@@ -136,14 +136,13 @@ async function recoverFailedPlatformInstallation<Failure>(
   let { manifest } = state;
   let failure: Failure | Error = error;
   const currentWorkerRecoveryIncomplete = error instanceof PlatformWorkerRecoveryIncompleteError;
-  if (workerTrafficGuarded) {
+  let rollbackComplete = !currentWorkerRecoveryIncomplete;
+  const routingKvId = manifest.resources.find((resource) => resource.key === 'routing-kv')?.id;
+  if (workerTrafficGuarded && routingKvId) {
     try {
       await dependencies.client.putKvValue(
         plan.account.id,
-        requireId(
-          Object.fromEntries(manifest.resources.map((resource) => [resource.key, resource.id])),
-          'routing-kv',
-        ),
+        routingKvId,
         PLATFORM_DISABLED_KEY,
         PLATFORM_DISABLED_VALUE,
       );
@@ -171,7 +170,8 @@ async function recoverFailedPlatformInstallation<Failure>(
         rollbackFailures.push(getErrorMessage(rollbackError));
       }
     }
-    if (rollbackFailures.length > 0 || currentWorkerRecoveryIncomplete) {
+    rollbackComplete &&= rollbackFailures.length === 0;
+    if (!rollbackComplete) {
       failure = new Error(
         rollbackFailures.length > 0
           ? `platform: ${getErrorMessage(error)} Automatic Worker rollback was incomplete: ${rollbackFailures.join('; ')} Inspect the installation before retrying.`
@@ -208,6 +208,31 @@ async function recoverFailedPlatformInstallation<Failure>(
       await writeRemoteInstallationCheckpoint(dependencies.client, plan, manifest);
     } catch {
       // Preserve the original failure when a terminal state cannot transition.
+    }
+  }
+  if (previous && workerTrafficGuarded && routingKvId) {
+    const stayPausedReason = await reopenPreviousPlatform({
+      previous,
+      state: { ...state, manifest },
+      dependencies,
+      routingKvId,
+      rollbackComplete,
+      failedVersion,
+      writeRemoteInstallationCheckpoint,
+    });
+    if (dependencies.operation) {
+      failure = new Error(
+        [
+          getErrorMessage(failure),
+          stayPausedReason
+            ? `Apps are offline because ${stayPausedReason}.`
+            : `Apps are online on version ${previous.platformVersion}.`,
+          ...(dependencies.resumeCommand
+            ? [`After you fix the error, run:\n${dependencies.resumeCommand}`]
+            : []),
+        ].join('\n\n'),
+        { cause: failure },
+      );
     }
   }
   return failure;
@@ -400,6 +425,7 @@ export async function installPlatform(
     workerRollbacks: [],
     workerDeploymentCommitted: false,
     authenticationEnforcementActive: false,
+    stayPausedReason: null,
   };
   const assertSecretUpdateAuthority = () =>
     assertPlatformWorkerSecretUpdateAuthority({
@@ -536,6 +562,22 @@ export async function installPlatform(
         state.manifest.safetyProtocols,
         releaseDatabaseLock.requiredSafetyProtocols,
       );
+    }
+    const existingRoutingKv = existing?.resources.find(
+      (resource) => resource.key === 'routing-kv' && resource.state === 'ready',
+    );
+    if (
+      existingRoutingKv &&
+      (await dependencies.client.getKvValue(
+        plan.account.id,
+        existingRoutingKv.id,
+        PLATFORM_DISABLED_KEY,
+      )) === PLATFORM_DISABLED_VALUE
+    ) {
+      workerTrafficGuarded = true;
+      state.stayPausedReason = preserveDisabled
+        ? STAY_PAUSED_REASONS.disabled
+        : STAY_PAUSED_REASONS.alreadyPaused;
     }
     if (existing) {
       await dependencies.verifyExistingOwnership?.(
@@ -751,13 +793,26 @@ export async function installPlatform(
       await dependencies.uploadOutsideChanges?.(outsideChangeConfigs);
     }
     if (requiresTrafficGuard) {
+      // Cloudflare can apply the pause and then fail to respond.
+      workerTrafficGuarded = true;
+      // Migrations need no reason here. Void refuses one that the previous version cannot use
+      // before it changes the database.
+      state.stayPausedReason ??= !previousPublicEndpoints
+        ? STAY_PAUSED_REASONS.neverOnline
+        : state.workerSecretUpdateIntent
+          ? STAY_PAUSED_REASONS.credentials
+          : authenticationProtocolTransition
+            ? STAY_PAUSED_REASONS.authentication
+            : requiresSandboxDrain ||
+                (existing?.safetyProtocols.sandboxDrain ?? 0) < targetSandboxDrainProtocol
+              ? STAY_PAUSED_REASONS.sandboxes
+              : null;
       await dependencies.client.putKvValue(
         state.plan.account.id,
         requireId(ids, 'routing-kv'),
         PLATFORM_DISABLED_KEY,
         PLATFORM_DISABLED_VALUE,
       );
-      workerTrafficGuarded = true;
       dependencies.onProgress?.('Application traffic paused for a safe platform cutover');
     }
     if (!preserveDisabled) {
@@ -877,6 +932,7 @@ export async function installPlatform(
       state.manifest = recordWorkerTrafficState(state.manifest, generation, false, now());
       // A later rollback can restore only this maintenance version.
       restoredPublicEndpoints = false;
+      state.stayPausedReason ??= STAY_PAUSED_REASONS.newVersion;
       writeInstallationManifest(state.manifest);
       await writeRemoteInstallationCheckpoint(dependencies.client, state.plan, state.manifest);
       await beginWorkerCutover();
@@ -991,6 +1047,9 @@ export async function installPlatform(
           'platform: Restore the encrypted authentication setup checkpoint before resuming.',
         );
       }
+      if (!state.manifest.steps.some((step) => step.key === authenticationStep)) {
+        state.stayPausedReason ??= STAY_PAUSED_REASONS.authentication;
+      }
       dependencies.onProgress?.('Initializing platform authentication');
       const authentication = await resumeInstalledPlatformAuthentication(
         {
@@ -1037,6 +1096,7 @@ export async function installPlatform(
       if (!appAccessSetupJson || !appAccessSetupToken) {
         throw new Error('platform: The deployed-app access setup material is missing.');
       }
+      state.stayPausedReason ??= STAY_PAUSED_REASONS.authentication;
       dependencies.onProgress?.('Configuring and verifying deployed-app access');
       try {
         await (dependencies.initializeAppAccess ?? initializeInstalledAppAccess)({
@@ -1076,42 +1136,20 @@ export async function installPlatform(
       await writeRemoteInstallationCheckpoint(dependencies.client, state.plan, state.manifest);
     }
     dependencies.onProgress?.('Verifying platform health');
-    const emailGatewayUrl =
-      hasEmailGatewayArtifact && state.plan.deployment.capabilities.email
-        ? platformWorkersDevUrl(state.plan, state.plan.deployment.resources.emailGatewayWorker)
-        : undefined;
-    if (state.plan.deployment.authentication.accessProtection) {
-      ensurePlatformAccessToken(state.plan.apiUrl, false, true);
-      ensurePlatformAccessToken(state.plan.proxyUrl, false, true);
-    }
-    const healthCheckContext: PlatformHealthCheckContext = {
-      accountName: state.plan.account.name,
-      ...(fromVersion && fromVersion !== version ? { previousVersion: fromVersion } : {}),
-      onProgress: dependencies.onProgress,
-      ...(state.plan.deployment.authentication.accessProtection ? { accessProtected: true } : {}),
-      workers: [
-        state.plan.deployment.resources.apiWorker,
-        state.plan.deployment.resources.proxyWorker,
-        ...(emailGatewayUrl ? [state.plan.deployment.resources.emailGatewayWorker] : []),
-        state.plan.deployment.resources.dispatchWorker,
-      ],
-      resumeCommand: dependencies.healthCheckResumeCommand,
-      ...(emailGatewayUrl ? { emailGatewayUrl } : {}),
-    };
-    await (dependencies.verifyHealth ?? verifyPlatformHealth)(
-      state.plan.apiUrl,
-      state.manifest.id,
-      state.plan.proxyUrl,
-      state.plan.deployment.application.baseDomain,
-      version,
-      targetUsageProtocolVersion,
-      createPlatformHealthProbeToken(state.manifest.ownershipNonce),
-      undefined,
-      !state.plan.deployment.application.zoneName
-        ? platformWorkersDevUrl(state.plan, state.plan.deployment.resources.dispatchWorker)
-        : undefined,
-      healthCheckContext,
-    );
+    const verifyHealth = () =>
+      verifyInstallationHealth({
+        state,
+        dependencies,
+        installation: {
+          apiUrl: state.plan.apiUrl,
+          deployment: state.plan.deployment,
+          platformVersion: version,
+          proxyUrl: state.plan.proxyUrl,
+          usageProtocolVersion: targetUsageProtocolVersion,
+        },
+        replacedVersion: fromVersion,
+      });
+    await verifyHealth();
     if (requiresSandboxDrain) {
       const drainComplete = await (dependencies.verifySandboxDrain ?? verifyPlatformSandboxDrain)(
         state.plan.apiUrl,
@@ -1184,7 +1222,7 @@ export async function installPlatform(
       releaseDatabaseLock,
       version,
       targetUsageProtocolVersion,
-      healthCheckContext,
+      verifyHealth,
       runtime,
       runtimeProvenance,
     });
@@ -1219,6 +1257,8 @@ export async function installPlatform(
     throw await recoverFailedPlatformInstallation(error, {
       ...state,
       dependencies,
+      previous: existing,
+      failedVersion: version,
       workerTrafficGuarded,
       authenticationProtocolTransition,
       previousPublicEndpoints: restoredPublicEndpoints,

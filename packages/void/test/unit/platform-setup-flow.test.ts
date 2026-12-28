@@ -1481,7 +1481,7 @@ describe('platform credential onboarding', () => {
       try {
         mocks.install.mockImplementationOnce(async (plan, _secrets, manifest, dependencies) => {
           assert(manifest);
-          expect(dependencies.healthCheckResumeCommand).toBe(
+          expect(dependencies.resumeCommand).toBe(
             `${command} platform install --resume --name ${manifest.id}`,
           );
           throw new PlatformAccessBlockedError(plan.apiUrl, {
@@ -1491,7 +1491,7 @@ describe('platform credential onboarding', () => {
               plan.deployment.resources.proxyWorker,
               plan.deployment.resources.dispatchWorker,
             ],
-            resumeCommand: dependencies.healthCheckResumeCommand,
+            resumeCommand: dependencies.resumeCommand,
           });
         });
         await expect(runPlatformLifecycleCommand(parsePlatformArgs(args))).rejects.toThrow(

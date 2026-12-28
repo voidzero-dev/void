@@ -890,6 +890,7 @@ export async function runInstalledPlatformCommand(
       },
       runtime,
       operation: args.subcommand,
+      resumeCommand: platformLifecycleResumeCommand(args, manifest.id),
       replanWorkers: async (recoveryManifest) =>
         (
           await createPlatformInstallPlan(client, planInput, recoveryManifest, {
@@ -1035,7 +1036,7 @@ export async function runInstalledPlatformCommand(
     progress = undefined;
     if (needsRecovery && args.subcommand !== 'uninstall' && args.subcommand !== 'disable') {
       const guidance = [
-        'Traffic may remain paused. Inspect the saved state before continuing:',
+        'Inspect the saved state before continuing:',
         `void platform status ${commandArgument(manifest.id)}`,
       ];
       if (

@@ -1402,7 +1402,7 @@ export async function runPlatformLifecycleCommand(commandArgs: PlatformArgs): Pr
           }
         : {}),
       runtime,
-      healthCheckResumeCommand: `${cliCommandName()} platform install --resume --name ${existing.id}`,
+      resumeCommand: `${cliCommandName()} platform install --resume --name ${existing.id}`,
       onProgress: (message) => progress?.message(message),
       ...(deferAuthentication
         ? {

@@ -10,11 +10,13 @@ import type { PlatformInstallationManifest } from '@void/platform';
 import { join } from 'pathslash';
 import { Buffer } from './node-buffer.ts';
 import {
+  readActivePlatformWorkerDeployment,
   readActivePlatformWorkerSnapshot,
   readPlatformWorkerOwnershipMarker,
 } from './platform-installer-inspection.ts';
 import { runPlatformWrangler } from './platform-installer-process.ts';
 import type {
+  InstallerClient,
   PlatformWorkerKey,
   PlatformWorkerCutoverSnapshot,
   PlatformWorkerLiveVersion,
@@ -388,6 +390,29 @@ export async function verifyPlatformWorkerCutoverVersions(
     }
   } finally {
     rmSync(directory, { force: true, recursive: true });
+  }
+}
+
+/** Check that every Worker that a cutover changed runs its version from before the cutover. */
+export async function verifyRestoredPlatformWorkers(
+  manifest: PlatformInstallationManifest,
+  generation: number,
+  client: Pick<InstallerClient, 'request'>,
+): Promise<void> {
+  const staged = workerCutoverGenerations(manifest).get(generation)?.staged.values() ?? [];
+  for (const { previousVersionId, workerName } of staged) {
+    const active = readActivePlatformWorkerDeployment(
+      await client.request<unknown>(
+        `/accounts/${encodeURIComponent(manifest.account.id)}/workers/scripts/${encodeURIComponent(workerName)}/deployments`,
+      ),
+    );
+    if (active.kind !== 'active' || active.versionId !== previousVersionId) {
+      throw new Error(
+        previousVersionId
+          ? `Worker ${workerName} does not run its previous version ${previousVersionId}.`
+          : `Worker ${workerName} is new and has no previous version.`,
+      );
+    }
   }
 }
 

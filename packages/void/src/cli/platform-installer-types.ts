@@ -353,7 +353,8 @@ export type PlatformInstallerDependencies = Readonly<{
     manifest: PlatformInstallationManifest,
     databaseCheckpointExists: boolean,
   ) => Promise<void>;
-  healthCheckResumeCommand?: string;
+  /** The command that continues this run after a failure. */
+  resumeCommand?: string;
   bootstrapEmail?: typeof bootstrapPlatformSharedEmail;
   verifyHealth?: typeof verifyPlatformHealth;
   verifySandboxDrain?: (apiUrl: string, healthProbeToken: string) => Promise<boolean>;
@@ -374,6 +375,8 @@ export type PlatformInstallRunState = {
   workerRollbacks: Array<PlatformWorkerRollback>;
   workerDeploymentCommitted: boolean;
   authenticationEnforcementActive: boolean;
+  /** Set when apps must stay offline if this run fails, even if the previous Workers run again. */
+  stayPausedReason: string | null;
 };
 
 export type PlatformInstallationResult = Readonly<{
