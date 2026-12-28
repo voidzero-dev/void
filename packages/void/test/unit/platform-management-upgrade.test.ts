@@ -1239,7 +1239,7 @@ describe('installed platform upgrade', () => {
       'stops %s before it changes anything without a sign-in and without a terminal',
       async (subcommand) => {
         await expect(maintain(subcommand)).rejects.toThrow(
-          `requires a sign-in for https://${services.api()}. Install cloudflared and run this command in a terminal, or set VOID_ACCESS_CREDENTIALS with an entry for https://${services.api()}. See https://void.cloud/guide/platform/installation/maintenance#company-access`,
+          `requires a sign-in for https://${services.api()}. Run this command in a terminal to sign in, or set VOID_ACCESS_CREDENTIALS with an entry for https://${services.api()}. See https://void.cloud/guide/platform/installation/maintenance#company-access`,
         );
 
         expectNoChange();

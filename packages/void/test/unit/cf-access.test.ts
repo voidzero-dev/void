@@ -150,7 +150,7 @@ const spawnSyncMock =
       command: string,
       args: Array<string>,
       options: import('node:child_process').SpawnSyncOptionsWithStringEncoding,
-    ) => { status: number; stdout: string; signal?: NodeJS.Signals }
+    ) => { status: number | null; stdout: string; signal?: NodeJS.Signals; error?: Error }
   >();
 vi.mock('node:child_process', () => ({
   spawnSync: (...args: Parameters<typeof spawnSyncMock>) => spawnSyncMock(...args),
@@ -338,7 +338,7 @@ describe('origin-scoped self-hosted Access login', () => {
           async () => new Response('ok'),
         );
         if (output === undefined) {
-          await expect(renew).rejects.toThrow('Run this command in a terminal to sign in again');
+          await expect(renew).rejects.toThrow('Run this command in a terminal to sign in');
         } else {
           await renew;
         }
@@ -467,10 +467,24 @@ describe('origin-scoped self-hosted Access login', () => {
       spawnSyncMock.mockReturnValue({ status: 1, stdout: '' });
 
       await expect(listProjects(async () => challenge())).rejects.toThrow(
-        'Cloudflare Access requires a sign-in for https://api.example.com.',
+        'The Cloudflare Access sign-in for https://api.example.com failed. Run this command again to sign in, or set VOID_ACCESS_CREDENTIALS',
       );
 
       expect(logins()).toBe(1);
+    });
+
+    it('says to install cloudflared when it is missing', async () => {
+      spawnSyncMock.mockReturnValue({
+        status: null,
+        stdout: '',
+        error: Object.assign(new Error('spawnSync cloudflared ENOENT'), { code: 'ENOENT' }),
+      });
+
+      await expect(listProjects(async () => challenge())).rejects.toThrow(
+        'Cloudflare Access requires a sign-in for https://api.example.com. Install cloudflared and run this command in a terminal, or set VOID_ACCESS_CREDENTIALS',
+      );
+
+      expect(logins()).toBe(0);
     });
 
     it('stops the command when Ctrl+C ends the sign-in of the version check', async () => {

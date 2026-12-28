@@ -928,7 +928,7 @@ describe('discovery behind Cloudflare Access', () => {
       cacheSignIn(cached, accepted);
 
       await expect(discover()).rejects.toThrow(
-        `Cloudflare Access rejected the saved sign-in for ${api.apiUrl}. Run this command in a terminal to sign in again`,
+        `Cloudflare Access rejected the saved sign-in for ${api.apiUrl}. Run this command in a terminal to sign in`,
       );
 
       expect(tokensSent(api.requests)).toEqual([null, cached]);

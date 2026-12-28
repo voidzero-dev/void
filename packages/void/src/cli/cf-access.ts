@@ -133,14 +133,16 @@ function signInToAccess(origin: string, rejectedTokens: ReadonlySet<string>): st
   if (saved) {
     return saved;
   }
+  let installed = true;
   const readCloudflaredToken = () => {
     const token = runCloudflared(['access', 'token', `-app=${origin}`]);
+    installed = token !== undefined;
     return token && usableToken(token) && !rejectedTokens.has(token) ? token : null;
   };
   let token = readCloudflaredToken();
   const newSignIn = browserSignIns.get(origin);
   const signedIn = !!newSignIn && usableToken(newSignIn);
-  if (!token && canSignIn() && !signedIn && newSignIn !== null) {
+  if (!token && installed && canSignIn() && !signedIn && newSignIn !== null) {
     browserSignIns.set(origin, null);
     runCloudflaredLogin(origin);
     token = readCloudflaredToken();
@@ -152,10 +154,17 @@ function signInToAccess(origin: string, rejectedTokens: ReadonlySet<string>): st
         `platform: Cloudflare Access rejected the new sign-in for ${origin}. Check that an Access policy allows your account.`,
       );
     }
+    if (browserSignIns.has(origin)) {
+      throw new Error(
+        `platform: The Cloudflare Access sign-in for ${origin} failed. Run this command again to sign in, ${serviceTokenHint(origin)}`,
+      );
+    }
     throw new Error(
-      rejectedTokens.size > 0 && !browserSignIns.has(origin)
-        ? `platform: Cloudflare Access rejected the saved sign-in for ${origin}. Run this command in a terminal to sign in again, ${serviceTokenHint(origin)}`
-        : `platform: Cloudflare Access requires a sign-in for ${origin}. Install cloudflared and run this command in a terminal, ${serviceTokenHint(origin)}`,
+      `platform: Cloudflare Access ${rejectedTokens.size > 0 ? 'rejected the saved sign-in' : 'requires a sign-in'} for ${origin}. ${
+        installed
+          ? 'Run this command in a terminal to sign in'
+          : 'Install cloudflared and run this command in a terminal'
+      }, ${serviceTokenHint(origin)}`,
     );
   }
   rememberOriginToken(origin, token);
@@ -240,10 +249,11 @@ function runCloudflaredLogin(origin: string): void {
   });
 }
 
+/** What `cloudflared` printed, `null` if it failed, or `undefined` if it is not installed. */
 function runCloudflared(
   args: Array<string>,
   opts?: { output?: 1 | 2; timeoutMs?: number },
-): string | null {
+): string | null | undefined {
   const result = spawnSync('cloudflared', args, {
     encoding: 'utf8',
     stdio: opts?.output ? ['inherit', opts.output, 'inherit'] : ['ignore', 'pipe', 'pipe'],
@@ -252,6 +262,9 @@ function runCloudflared(
   // Ctrl+C goes to `cloudflared` while it runs. Stop the command too.
   if (result.signal === 'SIGINT') {
     throw new PlatformSignInCancelledError();
+  }
+  if (result.error && 'code' in result.error && result.error.code === 'ENOENT') {
+    return undefined;
   }
   if (result.error || result.status !== 0) {
     return null;
