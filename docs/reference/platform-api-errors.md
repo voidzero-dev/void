@@ -98,7 +98,7 @@ These failures pass on their own. Wait, then send the same request again.
 | --------------------------------- | ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `worker_modules_missing`          | 409    | Some uploaded Worker modules expired. `missing` lists them; upload them and deploy again                                                                                               |
 | `deploy_build_inactive`           | 403    | The build behind this deploy token has finished or been canceled. Start a new build                                                                                                    |
-| `destructive_rollback`            | 400    | The rollback would undo migrations. `destructiveMigrations` lists them; confirm to roll back anyway                                                                                    |
+| `destructive_rollback`            | 400    | The database has migrations that the target deployment doesn't. `destructiveMigrations` lists them. A rollback doesn't undo them; confirm to roll back anyway                          |
 | `rollback_migrations_unconfirmed` | 409    | After a restore, the database doesn't list migrations that the deployment may need. `missingMigrations` lists them. Send exactly those in `allowMissingMigrations` to roll back anyway |
 | `applied_migrations_changed`      | 409    | The database lost migrations that this request builds on, for example in a restore. `missingMigrations` lists them. Read the applied migrations again                                  |
 | `d1_database_ambiguous`           | 409    | The project has more than one D1 database, and no live deployment says which one it uses. Deploy the app, then try again                                                               |
@@ -113,6 +113,8 @@ These failures pass on their own. Wait, then send the same request again.
 | `subdomains_unavailable`          | 409    | The project can't have names below its own, for example on a platform without a domain                                                                                                 |
 | `certificate_missing`             | 409    | No certificate covers the project's names. A platform administrator can order one                                                                                                      |
 | `certificate_check_failed`        | 503    | Cloudflare didn't answer the certificate check. Try again                                                                                                                              |
+
+If Void could not read the D1 database for a rollback, it compares with the list of migrations that it saved last. `destructive_rollback` and `rollback_migrations_unconfirmed` then name the database in `unreadDatabase`.
 
 When Cloudflare doesn't let the platform's token read certificates, because it's invalid or lacks the permission, the platform doesn't refuse [`routing.subdomains`](../guide/edge/subdomains.md). `GET /projects/:id/deploy/subdomains` and a rollback then answer with a `certificateWarning` to show the person who deploys. `POST /projects/:id/deploy` doesn't repeat it, so a client that deploys without the Void CLI should ask first. Platforms up to 1.21 refuse the setting then, with `certificate_check_failed` and status 409.
 
