@@ -480,7 +480,13 @@ async function serveWfpAssetFallback(
 ): Promise<{ response: Response; pathname: string } | null> {
   const { assetManifestId, projectId } = routing;
   const index =
-    assetManifestId && (await openDeploymentAssetIndex(env, assetManifestId, projectId, timeoutMs));
+    assetManifestId &&
+    (await openDeploymentAssetIndex(
+      env,
+      assetManifestId,
+      projectId,
+      new StaticAssetBudget(timeoutMs),
+    ));
   if (!index) {
     return null;
   }
@@ -821,7 +827,7 @@ const dispatcher = {
             env,
             deploymentId,
             routing.projectId,
-            2000,
+            new StaticAssetBudget(2000),
           );
           const asset = await assetIndex?.file(path);
           return asset

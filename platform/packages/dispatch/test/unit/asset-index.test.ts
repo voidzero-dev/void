@@ -5,6 +5,7 @@ import type { DeployedFileMatch } from '../../src/asset-index.ts';
 import type { Env } from '../../src/env.ts';
 import app from '../../src/index.ts';
 import type { AssetConfig } from '../../src/static.ts';
+import { StaticAssetBudget } from '../../src/with-timeout.ts';
 import {
   createAssetStore,
   createAssetStoreEnv,
@@ -139,8 +140,18 @@ describe('sharded deployment index resolution', () => {
     // Many shards for few files, so candidate paths land in different shards.
     writeShardedDeployment(store, PROJECT, shardedId, files, { shards: 7 });
     const { env } = createAssetStoreEnv(store, {});
-    const legacy = (await openDeploymentAssetIndex(env, legacyId, PROJECT, 0))!;
-    const sharded = (await openDeploymentAssetIndex(env, shardedId, PROJECT, 0))!;
+    const legacy = (await openDeploymentAssetIndex(
+      env,
+      legacyId,
+      PROJECT,
+      new StaticAssetBudget(0),
+    ))!;
+    const sharded = (await openDeploymentAssetIndex(
+      env,
+      shardedId,
+      PROJECT,
+      new StaticAssetBudget(0),
+    ))!;
 
     let resolvedCount = 0;
     for (const html_handling of htmlModes) {

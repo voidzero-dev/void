@@ -46,10 +46,13 @@ const EDGE_CACHE_TIMEOUT_MS = 500;
 const APP_INDEX_TIMEOUT_MS = 2000;
 /** How long an app answers without the list after a read of it failed, so that not every page waits. */
 const APP_INDEX_RETRY_MS = 5000;
-/** How long the search in recent deployments takes at most. A cold one is four reads in a row. */
-const RECENT_FILE_TIMEOUT_MS = 2000;
-/** One read that hangs neither holds up a 404 nor hides a file that the next version has. */
+/**
+ * For each read of a recent deployment, not for all of them: a search at a location with nothing cached
+ * needs four or more in a row, and a file that exists must not become a 404 because they add up.
+ */
 const RECENT_READ_TIMEOUT_MS = 1000;
+/** A search ends after so many deployments that can't be read. Then it's storage, and not one of them. */
+const MAX_UNREADABLE_RECENT = 2;
 const BUILD_MANIFEST = '/.vite/manifest.json';
 /** Headers about the bytes, which no rule of an app can know. */
 const BYTE_HEADERS = [
@@ -195,7 +198,12 @@ async function readRoutedIndex<T>(
     const timeoutMs = isApp
       ? Math.min(budget.remaining(), APP_INDEX_TIMEOUT_MS)
       : budget.remaining();
-    const index = await openDeploymentAssetIndex(env, deploymentId, routing.projectId, timeoutMs);
+    const index = await openDeploymentAssetIndex(
+      env,
+      deploymentId,
+      routing.projectId,
+      new StaticAssetBudget(timeoutMs),
+    );
     return index && (await read(index));
   } catch (error) {
     const isUnreadable =
@@ -478,7 +486,7 @@ export async function findMissingPathPage(
  */
 export async function findRecentFile(options: DeployedFileRequest): Promise<DeployedFile | null> {
   const { ctx, env, request, routing, pathname } = options;
-  const budget = new StaticAssetBudget(Math.min(options.timeoutMs, RECENT_FILE_TIMEOUT_MS));
+  const budget = new StaticAssetBudget(options.timeoutMs, RECENT_READ_TIMEOUT_MS);
   const path = encodeURIComponent(decodeFilePath(pathname));
   const key = new Request(new URL(`/__void/recent/${routing.projectId}/${path}`, request.url));
   try {
@@ -488,20 +496,25 @@ export async function findRecentFile(options: DeployedFileRequest): Promise<Depl
       return await known.json<DeployedFile>();
     }
     const raw = await within(
-      dispatchDeadline(Math.min(budget.remaining(), RECENT_READ_TIMEOUT_MS), 'static-asset'),
+      dispatchDeadline(budget.remaining(), 'static-asset'),
       async (signal) => {
         const list = await env.STATIC_ASSETS_R2.get(recentAssetDeploymentsKey(routing.projectId));
         return list && readText(list.body, { limit: RECENT_LIST_LIMIT, signal });
       },
     );
     const { deployments, pending } = readRecentAssetDeployments(raw);
+    let unreadable = 0;
     // One at a time: the first other deployment usually has the file.
     for (const deploymentId of pending ? [pending, ...deployments] : deployments) {
       if (deploymentId === routedDeploymentId(routing)) {
         continue;
       }
-      const timeoutMs = Math.min(budget.remaining(), RECENT_READ_TIMEOUT_MS);
-      const file = await findFingerprintedFile(options, deploymentId, timeoutMs).catch(() => null);
+      const file = await findFingerprintedFile(options, deploymentId, budget).catch(
+        () => undefined,
+      );
+      if (file === undefined && ++unreadable === MAX_UNREADABLE_RECENT) {
+        return null;
+      }
       if (file) {
         console.log(
           JSON.stringify({
@@ -533,13 +546,13 @@ export async function findRecentFile(options: DeployedFileRequest): Promise<Depl
 async function findFingerprintedFile(
   { env, routing, pathname, read }: DeployedFileRequest,
   deploymentId: string,
-  timeoutMs: number,
+  budget: StaticAssetBudget,
 ): Promise<DeployedFile | null> {
   const index = await openDeploymentAssetIndex(
     env,
     deploymentId,
     routing.projectId,
-    timeoutMs,
+    budget,
     RECENT_INDEX_CACHE_TTL,
   );
   const path = decodeFilePath(pathname);
@@ -552,11 +565,10 @@ async function findFingerprintedFile(
   }
   // An older deployment says it only in the build's own manifest.
   const listed = await index.file(BUILD_MANIFEST);
-  const stored =
-    listed && (await read(listed, BUILD_MANIFEST, deploymentId, index.budget.remaining()));
+  const stored = listed && (await read(listed, BUILD_MANIFEST, deploymentId, budget.remaining()));
   const manifest =
     stored &&
-    (await within(dispatchDeadline(index.budget.remaining(), 'static-asset'), (signal) =>
+    (await within(dispatchDeadline(budget.remaining(), 'static-asset'), (signal) =>
       readJson(stored, { limit: BUILD_MANIFEST_LIMIT, signal }, (value) =>
         isClientManifest(value) ? value : null,
       ),

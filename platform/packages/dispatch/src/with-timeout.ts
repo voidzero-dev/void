@@ -178,15 +178,19 @@ export function resolveTimeoutMs(raw: string | undefined, fallback = 10_000): nu
 /** The time one request's reads of a static asset and its index share. */
 export class StaticAssetBudget {
   readonly #timeoutMs: number;
+  readonly #readTimeoutMs: number;
   #startedAt = Date.now();
 
-  constructor(timeoutMs: number) {
+  /** `readTimeoutMs` also limits each read, so that one that hangs doesn't use up the time. */
+  constructor(timeoutMs: number, readTimeoutMs = Number.POSITIVE_INFINITY) {
     this.#timeoutMs = timeoutMs;
+    this.#readTimeoutMs = readTimeoutMs;
   }
 
   /** The time left for the next read. Throws `DispatchTimeoutError` when there is none. */
   remaining(): number {
-    return remainingTimeoutBudget(this.#startedAt, this.#timeoutMs);
+    const ms = remainingTimeoutBudget(this.#startedAt, this.#timeoutMs);
+    return Math.min(ms, this.#readTimeoutMs);
   }
 
   /** Run work that has a deadline of its own, without charging its time here. */
