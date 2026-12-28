@@ -13,7 +13,7 @@ Suppose a team wants to use [Vectorize](/guide/vectorize#void-platform). First a
 void platform feature vectorize on
 ```
 
-Both check the permission, show what the change means, and ask before they apply it. If the permission is missing, they say which one to add and change nothing. The check can't tell Read from Write, so check in Cloudflare that Vectorize is **Write**.
+Both check the permission, show what the change means, and ask before they apply it. If the permission is missing, they say which one to add and change nothing. The check can't tell Read from Write, so check in Cloudflare that Vectorize is **Write**. It also can't check Cloudchamber, which `sandbox` and `security-audits` need. The page and the command say so.
 
 A change does only what you saw. If another administrator changes the feature before you confirm, or another project starts to use a feature you're turning off, nothing changes and you're asked to check again.
 

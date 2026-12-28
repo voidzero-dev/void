@@ -1,12 +1,13 @@
 import {
   PLATFORM_CAPABILITY_NAMES,
   PLATFORM_FEATURES,
+  platformFeaturePermissions,
   platformFeatureSlug,
-  platformFeatureTokenChecks,
 } from '@void/platform';
 import type {
   PlatformCapabilityName,
   PlatformFeatureGroup,
+  PlatformFeaturePermissions,
   PlatformFeatureWhenOff,
 } from '@void/platform';
 import { sql } from 'drizzle-orm';
@@ -15,16 +16,9 @@ import { getPlatformCapabilities } from '../capabilities.ts';
 import type { DbOrTx } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { getAuthenticationConfiguration } from '../operator/auth-config.ts';
-import {
-  ACCOUNT_NOT_READY_STATUS,
-  readPlatformFeatureSettings,
-  TOKEN_CHECK_FAILED_STATUS,
-  TOKEN_PERMISSION_MISSING_STATUS,
-} from '../platform-features.ts';
+import { readPlatformFeatureSettings, readTokenProblems } from '../platform-features.ts';
+import type { FeatureTokenProblem } from '../platform-features.ts';
 import { usesCustomDomainRoutes } from '../provisioning/custom-domain-routes.ts';
-
-/** Why the last check of the platform's token didn't pass. It stays until one does. */
-export type FeatureTokenProblem = 'missing' | 'unchecked';
 
 export type FeatureRowData = Readonly<{
   capability: PlatformCapabilityName;
@@ -40,8 +34,7 @@ export type FeatureRowData = Readonly<{
   projects: ReadonlyArray<string>;
   projectCount: number;
   tokenProblem: FeatureTokenProblem | null;
-  /** What the platform's token needs for it, as Cloudflare's dashboard names it. */
-  permissions: ReadonlyArray<string>;
+  permissions: PlatformFeaturePermissions;
   cost: string;
   projectLimit: string | null;
   warning: string | null;
@@ -77,7 +70,7 @@ export async function loadFeatures(context: Context<ApiEnv>) {
       needs: needs && { capability: needs, title: PLATFORM_FEATURES[needs].title },
       projects: users.slice(0, 3).map((project) => project.slug),
       projectCount: users.length,
-      tokenProblem: on ? null : (tokenProblems.get(slug) ?? null),
+      tokenProblem: on ? null : (tokenProblems.get(name) ?? null),
     };
   });
   features.push({
@@ -111,9 +104,7 @@ function describeFeature(name: PlatformCapabilityName, options: { customDomainRo
     title,
     group,
     summary,
-    permissions: [
-      ...new Set(platformFeatureTokenChecks(name, options).map(({ permission }) => permission)),
-    ],
+    permissions: platformFeaturePermissions(name, options),
     cost: cost
       ? `${cost[0].toUpperCase()}${cost.slice(1)}.`
       : `Cloudflare bills the platform’s account. ${planLimit ? 'Plans can limit what a project uses.' : `Plans don’t limit ${title}, so one busy project can run up the bill.`}`,
@@ -121,33 +112,6 @@ function describeFeature(name: PlatformCapabilityName, options: { customDomainRo
     warning: warning ?? null,
     whenOff: whenOff ?? null,
   };
-}
-
-/**
- * The features whose last token check failed. The audit log has every check: one that Cloudflare
- * refused, one without an answer, and later ones that passed, also when something else then kept the
- * feature off.
- */
-async function readTokenProblems(db: DbOrTx): Promise<ReadonlyMap<string, FeatureTokenProblem>> {
-  const { rows } = await db.execute<{ feature: string; http_status: number }>(sql`
-    SELECT feature, http_status FROM (
-      SELECT DISTINCT ON (feature) feature, http_status FROM (
-        SELECT split_part(action, '/', 2) AS feature, http_status, created_at
-        FROM operator_events
-        WHERE action LIKE 'features/%'
-          AND (status = 'success'
-            OR http_status IN (${TOKEN_PERMISSION_MISSING_STATUS}, ${TOKEN_CHECK_FAILED_STATUS}, ${ACCOUNT_NOT_READY_STATUS}))
-      ) AS checks
-      ORDER BY feature, created_at DESC
-    ) AS last_checks
-    WHERE http_status IN (${TOKEN_PERMISSION_MISSING_STATUS}, ${TOKEN_CHECK_FAILED_STATUS})
-  `);
-  return new Map(
-    rows.map((row) => [
-      row.feature,
-      row.http_status === TOKEN_PERMISSION_MISSING_STATUS ? 'missing' : 'unchecked',
-    ]),
-  );
 }
 
 /** The last three changes and failed attempts. A check that passed changed nothing. */

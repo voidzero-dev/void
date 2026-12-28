@@ -341,7 +341,7 @@ it('refuses AI Search while the account has a service token', async () => {
   await installed();
   answerCloudflare = (path) => cfSuccess(path.endsWith('/tokens') ? [{ id: 'token' }] : []);
   expect(await setFeature('ai-search', 'on')).toMatchObject({
-    status: 412,
+    status: 409,
     body: { message: expect.stringContaining('AI Search service token') },
   });
   expect(await savedCapabilities()).toMatchObject({ aiSearch: false });
@@ -351,7 +351,7 @@ it('says that Cloudflare for SaaS is off instead of naming a permission', async 
   await installed();
   answerCloudflare = () => cfError('No quota has been allocated for this zone.', 403, 1404);
   expect(await setFeature('custom-domains', 'on')).toMatchObject({
-    status: 412,
+    status: 409,
     body: { message: expect.stringContaining("Cloudflare for SaaS isn't on") },
   });
   expect(await savedCapabilities()).toMatchObject({ customDomains: false });

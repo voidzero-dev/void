@@ -157,6 +157,8 @@ export type PlatformFeature = PlatformDeploymentEntry &
     runtimeTokenPermissions?: ReadonlyArray<PlatformTokenPermission>;
     /** What the runtime token has to be allowed before the feature can be turned on. */
     tokenChecks?: ReadonlyArray<PlatformTokenCheck>;
+    /** Other permissions it needs, as Cloudflare's dashboard names them, that no check can show. */
+    uncheckedPermissions?: ReadonlyArray<string>;
     /** The deploy manifest's binding, or `sandbox`, that only a platform with the feature accepts. */
     deployBinding?: keyof DeployManifest['bindings'] | 'sandbox';
     /** The field of the API's deploy `/capabilities` response that reports the capability. */
@@ -317,6 +319,7 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
     schemaVersion: 1,
     runtimeTokenPermissions: CONTAINERS_PERMISSIONS,
     tokenChecks: CONTAINERS_CHECKS,
+    uncheckedPermissions: ['Account → Cloudchamber → Edit'],
   },
   securityAudits: {
     title: 'Security audits',
@@ -347,6 +350,7 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
     // The scanner runs on Containers, as Sandbox does.
     runtimeTokenPermissions: CONTAINERS_PERMISSIONS,
     tokenChecks: CONTAINERS_CHECKS,
+    uncheckedPermissions: ['Account → Cloudchamber → Edit'],
   },
   flagship: {
     title: 'Feature flags',
@@ -906,6 +910,24 @@ export function platformFeatureTokenChecks(
       (options.customDomainRoutes || check.read !== 'worker-routes') &&
       !(options.installing && check.only === 'feature'),
   );
+}
+
+/** What the runtime token needs for a feature, as Cloudflare's dashboard names it. */
+export type PlatformFeaturePermissions = Readonly<{
+  /** The ones that Void checks before it turns the feature on. */
+  checked: ReadonlyArray<string>;
+  unchecked: ReadonlyArray<string>;
+}>;
+
+export function platformFeaturePermissions(
+  name: PlatformCapabilityName,
+  options: Readonly<{ customDomainRoutes: boolean }>,
+): PlatformFeaturePermissions {
+  const checks = platformFeatureTokenChecks(name, options);
+  return {
+    checked: [...new Set(checks.map(({ permission }) => permission))],
+    unchecked: PLATFORM_FEATURES[name].uncheckedPermissions ?? [],
+  };
 }
 
 /** Whether projects can use a feature: its setting is on, and so is the feature it is a part of. */

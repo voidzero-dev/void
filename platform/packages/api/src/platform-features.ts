@@ -11,6 +11,7 @@ import {
   PLATFORM_SWITCH_FEATURES,
   platformDeploymentSchemaVersion,
   platformFeatureSlug,
+  platformFeaturePermissions,
   platformFeatureTokenChecks,
   platformFeatureWorks,
   SECURITY_SCANNER_STEP,
@@ -21,7 +22,7 @@ import type {
   PlatformTokenCheck,
 } from '@void/platform';
 import { SECURITY_MODE_LABELS } from '@void/platform/security-policy';
-import { sql } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import {
   tryInstallationLifecycleLock,
   waitForInstallationLifecycleLock,
@@ -37,8 +38,10 @@ import { readInstallationRecord } from './installation-record.ts';
 import type { InstallationRecord } from './installation-record.ts';
 import { OperatorError, operatorBusyError } from './operator/common.ts';
 import { hasSqlState } from './pg-errors.ts';
+import { setPlatformSetting } from './platform-settings.ts';
 import { usesCustomDomainRoutes } from './provisioning/custom-domain-routes.ts';
 import { queryProjectImages } from './routes/usage.ts';
+import { platformSettings } from './schema.ts';
 import { installationZeroTrustProtects, readSecurityPolicyLenient } from './security/policy.ts';
 import { securityProjectInScopeSql } from './security/project-policy.ts';
 import { assertPublicGateOff } from './security/public-gate.ts';
@@ -83,13 +86,12 @@ export type PlatformFeatureChangeResult = Readonly<{
 }>;
 
 /**
- * What a check of the platform's token responds with when Cloudflare refuses it, and when Cloudflare
- * doesn't say. The audit log keeps the status, which is how the last check of a feature is found.
+ * Why the last check of the platform's token for a feature didn't pass: Cloudflare refused the
+ * token, or didn't say. It stays until a check passes, or the feature changes.
  */
-export const TOKEN_PERMISSION_MISSING_STATUS = 424;
-export const TOKEN_CHECK_FAILED_STATUS = 503;
-/** The token passed, and something else in the Cloudflare account keeps the feature off. */
-export const ACCOUNT_NOT_READY_STATUS = 412;
+export type FeatureTokenProblem = 'missing' | 'unchecked';
+
+const TOKEN_PROBLEM_KEY = 'featureTokenProblem.';
 
 /** The feature a request names, such as `ai-search`. */
 export function parsePlatformFeature(slug: string): PlatformCapabilityName {
@@ -248,6 +250,7 @@ function assertFeatureWouldWork(
 
 /** Throws unless the platform can turn the feature on: what it needs first, then its token. */
 async function assertFeatureCanTurnOn(
+  db: Db,
   env: FeatureEnv,
   budget: ReadBudget,
   { deployment }: PlatformInstallationManifest,
@@ -270,8 +273,48 @@ async function assertFeatureCanTurnOn(
     await budget.spend(checks.length);
     await Promise.all(checks.map((check) => checkRuntimeToken(env, budget, name, check)));
   } catch (error) {
-    throw error instanceof PlatformBusyError ? operatorBusyError(error) : error;
+    // Cloudflare wasn't asked, so what the last check found still holds.
+    if (error instanceof PlatformBusyError) {
+      throw operatorBusyError(error);
+    }
+    if (error instanceof OperatorError) {
+      await saveTokenProblem(
+        db,
+        name,
+        error.code === 'token_permission_missing'
+          ? 'missing'
+          : error.code === 'token_check_failed'
+            ? 'unchecked'
+            : null,
+      );
+    }
+    throw error;
   }
+  await saveTokenProblem(db, name, null);
+}
+
+async function saveTokenProblem(
+  db: Db,
+  name: PlatformCapabilityName,
+  problem: FeatureTokenProblem | null,
+): Promise<void> {
+  const key = `${TOKEN_PROBLEM_KEY}${name}`;
+  if (problem) {
+    await setPlatformSetting(db, key, problem);
+  } else {
+    await db.delete(platformSettings).where(eq(platformSettings.key, key));
+  }
+}
+
+/** The features whose last token check didn't pass. */
+export async function readTokenProblems(
+  db: DbOrTx,
+): Promise<ReadonlyMap<string, FeatureTokenProblem>> {
+  const { rows } = await db.execute<{ name: string; problem: FeatureTokenProblem }>(sql`
+    SELECT substr(key, ${TOKEN_PROBLEM_KEY.length + 1}::integer) AS name, value #>> '{}' AS problem
+    FROM platform_settings WHERE starts_with(key, ${TOKEN_PROBLEM_KEY})
+  `);
+  return new Map(rows.map(({ name, problem }) => [name, problem]));
 }
 
 async function checkRuntimeToken(
@@ -302,26 +345,27 @@ async function checkRuntimeToken(
       throw error;
     }
     if (refuse && error instanceof CloudflareApiError && error.code === refuse.when) {
-      throw new OperatorError(ACCOUNT_NOT_READY_STATUS, refuse.message, 'invalid_state');
+      throw new OperatorError(409, refuse.message, 'invalid_state');
     }
     const details = { feature: platformFeatureSlug(name), permission };
+    const { uncheckedPermissions = [] } = PLATFORM_FEATURES[name];
     if (error instanceof CloudflareApiError && (error.status === 401 || error.status === 403)) {
       throw new OperatorError(
-        TOKEN_PERMISSION_MISSING_STATUS,
-        `Cloudflare refused the platform's token. Add ${permission} to it. The token's value stays the same.`,
+        424,
+        `Cloudflare refused the platform's token. Add ${[permission, ...uncheckedPermissions].join(' and ')} to it. The token's value stays the same.`,
         'token_permission_missing',
         details,
       );
     }
     console.error('[features] runtime token check failed:', error);
     throw new OperatorError(
-      TOKEN_CHECK_FAILED_STATUS,
+      503,
       `Cloudflare didn't answer, so Void doesn't know if the token has ${permission}. Nothing changed.`,
       'token_check_failed',
       details,
     );
   }
-  throw new OperatorError(ACCOUNT_NOT_READY_STATUS, refuse.message, 'invalid_state');
+  throw new OperatorError(409, refuse.message, 'invalid_state');
 }
 
 async function readFeatureImpact(
@@ -407,6 +451,8 @@ export async function previewPlatformFeature(
       changed: boolean;
       /** What the platform's token was checked for. */
       permissions: ReadonlyArray<string>;
+      /** What it also needs, which Void can't check. */
+      uncheckedPermissions: ReadonlyArray<string>;
       platform: Readonly<{ name: string; domain: string }>;
     }>
 > {
@@ -416,23 +462,21 @@ export async function previewPlatformFeature(
   const wasOn = manifest.deployment.capabilities[name] === true;
   const changed = wasOn !== on;
   if (changed && on) {
-    await assertFeatureCanTurnOn(env, budget, manifest, name);
+    await assertFeatureCanTurnOn(db, env, budget, manifest, name);
   } else if (changed && name === 'securityAudits') {
     await db.transaction((tx) => assertPublicGateOff(tx));
   }
   const { application, displayName } = manifest.deployment;
   const impact = await readFeatureImpact(db, manifest, { name, on });
+  const permissions = platformFeaturePermissions(name, {
+    customDomainRoutes: usesCustomDomainRoutes(env),
+  });
   return {
     current: wasOn ? 'on' : 'off',
     changed,
     platform: { name: displayName, domain: application.baseDomain },
-    permissions: [
-      ...new Set(
-        platformFeatureTokenChecks(name, { customDomainRoutes: usesCustomDomainRoutes(env) }).map(
-          (check) => check.permission,
-        ),
-      ),
-    ],
+    permissions: permissions.checked,
+    uncheckedPermissions: permissions.unchecked,
     ...impact,
     projects:
       name === 'images' && !on && impact.projects.length > 0
@@ -487,8 +531,12 @@ export async function changePlatformFeature(
   let saved = await savePlatformFeature(db, env, change, confirmed, { tokenChecked: !change.on });
   if (saved.result === 'needs-token-check') {
     // Cloudflare can take seconds to respond, so the lock isn't held for it.
-    await assertFeatureCanTurnOn(env, budget, saved.manifest, change.name);
+    await assertFeatureCanTurnOn(db, env, budget, saved.manifest, change.name);
     saved = await savePlatformFeature(db, env, change, confirmed, { tokenChecked: true });
+  }
+  if (saved.result === 'changed' && !change.on) {
+    // A check from before it was on says nothing about the token now.
+    await saveTokenProblem(db, change.name, null);
   }
   const published = await publishPlatformFeatures(db, env, { always: true }).catch(
     (error: unknown) => {

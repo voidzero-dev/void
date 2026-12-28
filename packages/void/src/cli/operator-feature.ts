@@ -15,6 +15,8 @@ type FeaturePreview = Readonly<{
   changed: boolean;
   cost: string;
   permissions: ReadonlyArray<string>;
+  /** What the token also needs, which the platform can't check. */
+  uncheckedPermissions?: ReadonlyArray<string>;
   platform: Readonly<{ name: string; domain: string }>;
   /** Whether the feature is on now. */
   current: 'on' | 'off';
@@ -38,7 +40,7 @@ function projectList(projects: FeaturePreview['projects']): string {
 }
 
 function printPreview(preview: FeaturePreview, on: boolean): void {
-  const { cost, permissions, platform, projects, whenOff, work } = preview;
+  const { cost, permissions, platform, projects, uncheckedPermissions, whenOff, work } = preview;
   const title = cleanLine(preview.title);
   const rows: Array<[label: string, value: string]> = [
     ['Platform', `${cleanLine(platform.name)} (${cleanLine(platform.domain)})`],
@@ -46,6 +48,10 @@ function printPreview(preview: FeaturePreview, on: boolean): void {
   if (on) {
     if (permissions.length > 0) {
       rows.push(['Token', pc.green(`can reach ${title}`)]);
+    }
+    if (uncheckedPermissions?.length) {
+      const names = uncheckedPermissions.map((permission) => cleanLine(permission)).join(' and ');
+      rows.push(['', `also needs ${names}, which Void can't check`]);
     }
     rows.push(['Cost', cleanLine(cost)]);
   } else {
