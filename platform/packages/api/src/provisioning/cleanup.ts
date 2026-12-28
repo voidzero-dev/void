@@ -30,7 +30,6 @@ import {
   deleteProjectEmailDestinations,
   getActiveDeployment,
   getPendingDeploymentOperation,
-  getDomainByHostname,
   getDomainsByProjectId,
   getProject,
   getProjectResources,
@@ -347,11 +346,7 @@ async function executeDueCleanupJob(
     return;
   }
   if (job.kind === 'custom-domain-route') {
-    // When a project has the domain again, activation and the hourly job create its route.
-    const hostname = jobValue(job, 'hostname');
-    if (!(await getDomainByHostname(db, hostname))) {
-      await syncCustomDomainRoute(env, db, routes, hostname);
-    }
+    await syncCustomDomainRoute(env, db, routes, jobValue(job, 'hostname'));
     return;
   }
   return executeCleanupJob(env, job);
