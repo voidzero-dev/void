@@ -41,7 +41,7 @@ const hostnameField = (body: Record<string, unknown>) =>
 const hostnameParam = (context: Context<ApiEnv, '/project-domains/:hostname/*'>) =>
   context.req.param('hostname').trim().toLowerCase();
 
-/** The `state` that the administrator confirmed. The change compares each field with its own. */
+/** The `state` that the administrator confirmed. The change compares it with the current one. */
 export function expectedDomainState(body: Record<string, unknown>): ProjectDomainState {
   if (typeof body.expected !== 'object' || !body.expected) {
     throw new OperatorError(
