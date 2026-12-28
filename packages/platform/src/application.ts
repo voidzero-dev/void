@@ -1,5 +1,5 @@
 import { createPlatformDeploymentManifest, readPlatformApplicationInput } from './manifest.ts';
-import { record, requiredString } from './validate.ts';
+import { isRecord, record, requiredString } from './validate.ts';
 
 /** Public application addressing, independent of the platform API's origin. */
 export type PlatformApplication = Readonly<{
@@ -228,10 +228,10 @@ async function requestDomainCheck(
     });
   try {
     // Another server can respond with any JSON. The platform then gets fields that don't match.
-    const { installationId, hostname } = Object(await (await request('cors')).json()) as Record<
-      string,
-      unknown
-    >;
+    const response: unknown = await (await request('cors')).json();
+    const { installationId, hostname }: Record<string, unknown> = isRecord(response)
+      ? response
+      : {};
     return { installationId: String(installationId), hostname: String(hostname) };
   } catch {
     // CORS blocks the response of a sign-in page or another server. Check if there is a response.
