@@ -180,6 +180,40 @@ it('names the command that comes first when a feature needs another one', async 
   });
 });
 
+it.each([
+  [
+    'web-search',
+    409,
+    { error: 'invalid_state', message: 'Turn on AI first.', details: { requires: 'ai' } },
+    /Run: void platform feature ai on --connection (['"])My team\1$/,
+  ],
+  [
+    'vectorize',
+    404,
+    { error: 'not_found', message: 'Unknown operator API endpoint.' },
+    /`void platform upgrade [0-9a-f]{20} --vectorize`/,
+  ],
+])(
+  'names the platform of --connection in the next command: %s',
+  async (name, status, body, command) => {
+    const { id } = savePlatformConnection({
+      accountId: null,
+      apiUrl: 'https://api.team.example',
+      applicationDomain: null,
+      displayName: 'My team',
+      installationId: null,
+      kind: 'connected',
+      proxyUrl: null,
+    });
+    serve(Response.json(body, { status }));
+    const error = await run(name, 'on', '--yes', '--connection', 'My team').catch(
+      (thrown: unknown) => thrown as Error,
+    );
+    expect((error as Error).message).toMatch(command);
+    expect((error as Error).message.includes(id)).toBe(status === 404);
+  },
+);
+
 it('sends the setting again when the feature already is on, without asking', async () => {
   serve(
     Response.json({ ...PREVIEW, current: 'on', changed: false }),

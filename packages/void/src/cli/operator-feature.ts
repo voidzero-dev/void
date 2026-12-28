@@ -2,9 +2,11 @@ import { PLATFORM_FLAG_FEATURES, platformFeatureSlug } from '@void/platform';
 import type { PlatformFeatureWhenOff } from '@void/platform';
 import { confirm, isCancel } from './interactive-prompts.ts';
 import type { OperatorArgs } from './operator-args.ts';
+import { connectionOption } from './operator-auth.ts';
 import { OperatorClientError } from './operator-client.ts';
 import type { OperatorClient } from './operator-client.ts';
 import { cleanLine, dim, formatCount, log, note, pc, printSuccess } from './output.ts';
+import { findPlatformConnections } from './platform-registry.ts';
 
 /** `POST /operator/v1/features/:name` with `dryRun`. */
 type FeaturePreview = Readonly<{
@@ -71,14 +73,16 @@ function printPreview(preview: FeaturePreview, on: boolean): void {
 }
 
 /** A platform from before feature settings has no such route. */
-function platformTooOld(slug: string, on: boolean): OperatorClientError {
+function platformTooOld(slug: string, on: boolean, connection: string): OperatorClientError {
   const flag = PLATFORM_FLAG_FEATURES.find(
     ({ capability }) => platformFeatureSlug(capability) === slug,
   )?.flag;
+  // `upgrade` names the platform by its saved ID. It has no `--connection`.
+  const command = `void platform upgrade${connection ? ` ${findPlatformConnections(connection)[0].id}` : ''}`;
   const upgrade =
     on && flag
-      ? `Upgrade it with \`void platform upgrade ${flag.name}\`, which also turns the feature on.`
-      : 'Upgrade it with `void platform upgrade`, then try again.';
+      ? `Upgrade it with \`${command} ${flag.name}\`, which also turns the feature on.`
+      : `Upgrade it with \`${command}\`, then try again.`;
   return new OperatorClientError(
     `This platform is older than \`void platform feature\`. ${upgrade} Nothing changed.`,
     'unsupported',
@@ -90,15 +94,16 @@ function withNextCommand(
   error: OperatorClientError,
   slug: string,
   on: boolean,
+  connection: string,
 ): OperatorClientError {
   if (error.status === 404) {
-    return platformTooOld(slug, on);
+    return platformTooOld(slug, on, connection);
   }
   const { code, message, status, details } = error;
   const requires = (details as { requires?: string } | undefined)?.requires;
   return requires
     ? new OperatorClientError(
-        `${message} Run: void platform feature ${cleanLine(requires)} on`,
+        `${message} Run: void platform feature ${cleanLine(requires)} on${connectionOption(connection)}`,
         code,
         status,
         details,
@@ -118,7 +123,9 @@ export async function runFeatureCommand(client: OperatorClient, args: OperatorAr
     client
       .request(args.path, { method: 'POST', body, timeoutMs: args.timeoutMs })
       .catch((error: unknown) => {
-        throw error instanceof OperatorClientError ? withNextCommand(error, slug, on) : error;
+        throw error instanceof OperatorClientError
+          ? withNextCommand(error, slug, on, args.connection)
+          : error;
       });
 
   const response = await send({ state, dryRun: true });

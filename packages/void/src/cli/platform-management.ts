@@ -1141,7 +1141,7 @@ export function assertPlatformRollbackCompatibility(
       'platform: The rollback target predates the email gateway and cannot safely replace this installation. Use a runtime with email protocol version 1.',
     );
   }
-  assertRollbackTargetSupportsDeployment(installation.deployment, target.manifest, source.manifest);
+  assertRollbackTargetSupportsDeployment(installation, target.manifest, source.manifest);
   if (!installation.runtime) {
     throw new Error(
       'platform: The installed runtime has no artifact provenance, so post-success rollback cannot identify its compatibility manifest.',
