@@ -1,6 +1,6 @@
 {
-  "id": "4cdbce68-317e-4601-bea6-681a1b441bdc",
-  "prevId": "f19f2aa1-b5d0-418b-b6dd-dd0fb6b49a13",
+  "id": "28b4d388-95b1-4575-aba4-99c4f2bf10f3",
+  "prevId": "d23c6ae3-9b37-4100-bf77-00aa46ed91b3",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -6183,11 +6183,29 @@
           "primaryKey": false,
           "notNull": false
         },
+        "disk_mb": {
+          "name": "disk_mb",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "parent_snapshot_id": {
+          "name": "parent_snapshot_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
         "state": {
           "name": "state",
           "type": "text",
           "primaryKey": false,
           "notNull": true
+        },
+        "replaces_snapshot_id": {
+          "name": "replaces_snapshot_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
         },
         "created_at": {
           "name": "created_at",
@@ -6198,6 +6216,12 @@
         },
         "expires_at": {
           "name": "expires_at",
+          "type": "timestamp",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "delete_after": {
+          "name": "delete_after",
           "type": "timestamp",
           "primaryKey": false,
           "notNull": false
@@ -6215,6 +6239,21 @@
             },
             {
               "expression": "state",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "sandbox_snapshots_parent": {
+          "name": "sandbox_snapshots_parent",
+          "columns": [
+            {
+              "expression": "parent_snapshot_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"

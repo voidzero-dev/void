@@ -1497,12 +1497,29 @@ export const sandboxSnapshots = pgTable(
     image: text('image').notNull(),
     name: text('name'),
     size: bigint('size', { mode: 'number' }),
+    /** The disk it was taken on. Its files can't be larger. Null for a row from before this. */
+    disk_mb: integer('disk_mb'),
+    /**
+     * Cloudflare's id of the snapshot this one is built on: it stores only what changed since.
+     * Null without one, and for a row whose controller didn't say.
+     */
+    parent_snapshot_id: text('parent_snapshot_id'),
     state: text('state').notNull().$type<'pending' | 'ready' | 'deleting'>(),
+    /**
+     * The first idle snapshot of its sandbox, for every later one. Each replaces the one before, so
+     * all of them count as one. Null for the first, and for a snapshot that the app took.
+     */
+    replaces_snapshot_id: text('replaces_snapshot_id'),
     created_at: timestamp('created_at', { mode: 'string' }).notNull().defaultNow(),
     /** Cloudflare expires a snapshot 30 days after it's taken or last restored. */
     expires_at: timestamp('expires_at', { mode: 'string' }),
+    /** Cloudflare isn't asked to delete it before this. */
+    delete_after: timestamp('delete_after', { mode: 'string' }),
   },
-  (table) => [index('sandbox_snapshots_project').on(table.project_id, table.state)],
+  (table) => [
+    index('sandbox_snapshots_project').on(table.project_id, table.state),
+    index('sandbox_snapshots_parent').on(table.parent_snapshot_id),
+  ],
 );
 
 // ---------------------------------------------------------------------------
