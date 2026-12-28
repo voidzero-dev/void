@@ -313,10 +313,7 @@ async function assertFeatureCanTurnOn(
             : null,
       );
     }
-    // Only custom domains are checked while they are on, to repair them.
-    throw deployment.capabilities[name] && isMissingPermission(error)
-      ? whileCustomDomainsAreOn(env, error)
-      : error;
+    throw error;
   }
   await saveTokenProblem(db, name, null);
 }
@@ -343,10 +340,6 @@ export async function readTokenProblems(
     FROM platform_settings WHERE starts_with(key, ${TOKEN_PROBLEM_KEY})
   `);
   return new Map(rows.map(({ name, problem }) => [name, problem]));
-}
-
-function isMissingPermission(error: unknown): error is OperatorError {
-  return error instanceof OperatorError && error.code === 'token_permission_missing';
 }
 
 /** A refused token stops a repair, and the feature stays on without what it needs. */

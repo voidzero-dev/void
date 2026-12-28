@@ -528,23 +528,57 @@ it("says that custom domains are on, but don't work with another fallback origin
   });
 });
 
-it.each(['/custom_hostnames', '/fallback_origin'])(
-  'says that custom domains stay on when Cloudflare refuses the token for %s',
-  async (refused) => {
+it('says that custom domains stay on when Cloudflare refuses to set the fallback origin', async () => {
+  await installed({ customDomains: true });
+  answerCloudflare = zoneAnswers(null, () => cfError('Forbidden', 403, 10_000));
+  expect(await repairCustomDomains()).toMatchObject({
+    status: 424,
+    body: {
+      message: expect.stringContaining("Custom domains stay on, but don't work without"),
+      details: { permission: 'Zone → SSL and Certificates → Edit' },
+    },
+  });
+});
+
+it.each([
+  ['/custom_hostnames', 'Zone → SSL and Certificates → Edit'],
+  ['/workers/routes/', 'Zone → Workers Routes → Edit'],
+])(
+  'says nothing about the fallback origin when Cloudflare refuses the token for %s',
+  async (refused, permission) => {
     await installed({ customDomains: true });
+    const active = zoneAnswers({ origin: 'cname.example.app', status: 'active' }, () =>
+      cfSuccess({}),
+    );
     answerCloudflare = (path, method) =>
-      path.endsWith(refused) && (method === 'PUT' || refused === '/custom_hostnames')
+      path.includes(refused) && !path.endsWith('/fallback_origin')
         ? cfError('Forbidden', 403, 10_000)
-        : zoneAnswers(null, () => cfSuccess({}))(path, method);
-    expect(await repairCustomDomains()).toMatchObject({
-      status: 424,
-      body: {
-        message: expect.stringContaining("Custom domains stay on, but don't work without"),
-        details: { permission: 'Zone → SSL and Certificates → Edit' },
-      },
-    });
+        : path.includes('/workers/routes/')
+          ? cfError('Not found', 404, 10_020)
+          : active(path, method);
+    for (const options of [{ dryRun: true }, { confirmed: { current: 'on' } }]) {
+      const { status, body } = await setFeature('custom-domains', 'on', options);
+      expect(status).toBe(424);
+      expect(body.details).toMatchObject({ permission });
+      expect(body.message).not.toContain('fallback origin');
+    }
+    expect(requests.filter((path) => path.endsWith('/fallback_origin'))).toEqual([]);
   },
 );
+
+it('logs a repair when the page still showed custom domains as off', async () => {
+  await installed({ customDomains: true });
+  answerCloudflare = zoneAnswers(null, () =>
+    cfSuccess({ origin: 'cname.example.app', status: 'active' }),
+  );
+  expect(await setFeature('custom-domains', 'on', confirmedOrigin)).toMatchObject({
+    status: 200,
+    body: { changed: false, repaired: true },
+  });
+  expect(await env.db.select().from(operatorEvents)).toMatchObject([
+    { action: 'features/custom-domains/repair', status: 'success', http_status: 200 },
+  ]);
+});
 
 it('keeps custom domains off when they are turned off during a repair', async () => {
   await installed({ customDomains: true });

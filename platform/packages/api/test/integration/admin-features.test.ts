@@ -325,6 +325,10 @@ it('shows the features read-only when a newer CLI saved the record', async () =>
   expect(await featureSwitch('Vectorize').isChecked()).toBe(false);
   expect(await featureSwitch('Images').isDisabled()).toBe(true);
   expect(await featureSwitch('Vectorize').isDisabled()).toBe(true);
+
+  await page.goto(`${ORIGIN}/admin/features/custom-domains`);
+  await page.getByText('Unsupported platform installation schema version: 99.').waitFor();
+  expect(await featureSwitch('Custom domains').isDisabled()).toBe(true);
   expect(pageErrors).toEqual([]);
 }, 30_000);
 
