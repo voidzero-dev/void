@@ -888,7 +888,7 @@ describe('the hourly job after a rollback to an older platform', () => {
   it.each([true, false])(
     'adds the subdomains to Access again (protected: %s)',
     async (protectedProject) => {
-      const fixture = await platform();
+      const fixture = await platform({ zeroTrust: false });
       await fixture.configure('public', true);
       await fixture.protect(protectedProject);
       await fixture.deploy(true);
