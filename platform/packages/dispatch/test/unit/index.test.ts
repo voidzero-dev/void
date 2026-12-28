@@ -544,6 +544,7 @@ describe('ISR (stale-while-revalidate)', () => {
       projectId: 'proj_1',
       ssr: true,
       revalidate: 600,
+      filesFirst: true as const,
       headerRules: [{ pattern: '/*', headers: [['X-Rule', 'every page'] as [string, string]] }],
     };
     const own = JSON.stringify([

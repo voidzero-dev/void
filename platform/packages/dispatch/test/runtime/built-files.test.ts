@@ -117,18 +117,19 @@ const RULE_CASES: Array<{
     fingerprinted: NO_CACHE,
     publicFile: NO_CACHE,
   },
+  // An older platform reads `:name` as text, and compares a rule with the encoded path.
   {
     rule: 'a different rule and a later default for a :name',
     type: 'ttf',
-    fingerprinted: IMMUTABLE,
-    publicFile: IMMUTABLE,
+    fingerprinted: NO_CACHE,
+    publicFile: NO_CACHE,
   },
   {
     rule: 'a different rule and a later default for a name with a space',
     name: 'my case',
     type: 'apng',
-    fingerprinted: IMMUTABLE,
-    publicFile: IMMUTABLE,
+    fingerprinted: NO_CACHE,
+    publicFile: NO_CACHE,
   },
 ];
 const HEADER_RULES = `{

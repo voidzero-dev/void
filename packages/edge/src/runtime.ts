@@ -93,7 +93,7 @@ export function createStaticEdgeHandler(config: StaticEdgeConfig): StaticEdgeHan
           }),
           effectiveUrl.pathname,
           config.headerRules,
-          { cookieIsolation: 'origin' },
+          { cookieIsolation: 'origin', matchesNames: true },
         );
       }
       if (route?.type === 'rewrite') {
@@ -133,6 +133,7 @@ export function createStaticEdgeHandler(config: StaticEdgeConfig): StaticEdgeHan
       }
       const answer = applyHeaderRules(response, effectiveUrl.pathname, config.headerRules, {
         cookieIsolation: 'origin',
+        matchesNames: true,
       });
       if (!missing) {
         return answer;

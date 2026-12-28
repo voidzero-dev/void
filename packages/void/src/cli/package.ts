@@ -498,7 +498,12 @@ function toMigrationsManifest(
 }
 
 function baseManifest(opts: Pick<DeployManifest, 'alwaysUseHttps' | 'subdomains'>): DeployManifest {
-  const manifest: DeployManifest = { version: 3, assetManifestVersion: 2, bindings: {} };
+  const manifest: DeployManifest = {
+    version: 3,
+    assetManifestVersion: 2,
+    filesFirst: true,
+    bindings: {},
+  };
   if (opts.alwaysUseHttps !== undefined) {
     manifest.alwaysUseHttps = opts.alwaysUseHttps;
   }

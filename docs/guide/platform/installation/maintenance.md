@@ -238,6 +238,8 @@ void platform upgrade [id]
 
 An upgrade validates the runtime, applies supported pending migrations, deploys the Workers, and checks their health. Existing Worker secrets are preserved.
 
+An upgrade doesn't change how [files and pages are resolved](/guide/edge/static-assets) in apps that are already deployed. The new order applies to an app after its next deploy with the new CLI.
+
 After an upgrade from a release before 1.21, Sandbox calls reject with `SandboxUnavailableError` until each app that uses Sandboxes is deployed again.
 
 If the API or email gateway still reports the previous version during rollout, Void retries that check every two seconds for up to a minute. Leave the command running while Cloudflare rolls out the new version.

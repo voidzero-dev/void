@@ -4,7 +4,7 @@ import {
   hasProtectedPageActionContentType,
   protectPageActionResultCache,
 } from './pages-protocol.ts';
-import { matchPattern } from './pattern.ts';
+import { matchLiteralPattern, matchPattern } from './pattern.ts';
 
 export type { HeaderRule } from '@void/deploy-core';
 
@@ -14,6 +14,11 @@ export type HeaderRulePolicy = Readonly<{
    * deployments own their hostname and may safely use cookie header rules.
    */
   cookieIsolation?: 'shared-domain' | 'origin' | undefined;
+  /**
+   * `:name` in a pattern matches one path segment, and an encoded path matches the pattern that is
+   * written without the encoding. Otherwise a pattern is literal text, except for `*`.
+   */
+  matchesNames?: boolean | undefined;
 }>;
 
 /**
@@ -147,8 +152,12 @@ export function applyHeaderRules(
 
   const matched: Array<[string, string]> = [];
   const path = decodeFilePath(pathname);
+  const matches = ({ pattern }: HeaderRule) =>
+    policy?.matchesNames
+      ? matchPattern(decodeFilePath(pattern), path)
+      : matchLiteralPattern(pattern, pathname);
   for (const rule of rules) {
-    if (matchPattern(decodeFilePath(rule.pattern), path)) {
+    if (matches(rule)) {
       matched.push(...rule.headers);
     }
   }

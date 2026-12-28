@@ -489,6 +489,10 @@ export function validateManifestShape(manifest: unknown): string | null {
     return 'invalid manifest shape: ssr must be a boolean';
   }
 
+  if (manifest.filesFirst !== undefined && manifest.filesFirst !== true) {
+    return 'invalid manifest shape: filesFirst must be true when present';
+  }
+
   for (const key of [
     'workerMain',
     'compatibilityDate',

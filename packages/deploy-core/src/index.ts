@@ -440,6 +440,11 @@ export type DeployManifest = {
   limits?: { cpuMs?: number; subRequests?: number };
   /** Smart Placement. Requires manifest version 10 or later. */
   placement?: WorkerPlacement;
+  /**
+   * The build resolves static files before routes and pages, and matches `:name` in header rules.
+   * Without it, a platform keeps the order and the rules that the deployment was made with.
+   */
+  filesFirst?: true;
   hashedAssetsPrefix?: string;
   headerRules?: Array<HeaderRule>;
   redirectRules?: Array<RedirectRule>;

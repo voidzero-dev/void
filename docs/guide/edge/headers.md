@@ -32,13 +32,13 @@ export default defineConfig({
 
 ## Scope
 
-Header rules apply to static assets, SSR pages, and API responses, including hashed assets served from cache.
+Header rules apply to static assets, SSR pages, and API responses, also for hashed assets and [cached pages](./revalidation.md).
 
 On a Void platform, a file keeps the headers of the version it was deployed with, also when a page from before a deploy asks for a file that only [an earlier version](./static-assets.md#void-platform-deployments) has.
 
-On a Void platform, a rule can't change how a file's bytes are described: `Content-Encoding`, `Content-Length`, `Content-Range`, `Accept-Ranges`, and `Transfer-Encoding`.
+The rules on this page apply to apps deployed with this version of the CLI. After a platform upgrade, an app that was deployed with an earlier CLI works as before until you deploy it again: `:name` is literal text, `Cache-Control` rules don't apply to its files, and header rules don't apply to its cached pages.
 
-Header rules do not apply to ISR cache responses.
+On a Void platform, a rule can't change how a file's bytes are described: `Content-Encoding`, `Content-Length`, `Content-Range`, `Accept-Ranges`, and `Transfer-Encoding`.
 
 ### Cookie headers
 

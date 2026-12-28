@@ -67,7 +67,7 @@ import {
 import type { DeployedFileRequest } from './deployed-file.ts';
 import type { Env } from './env.ts';
 import { createErrorResponse, createMaintenanceResponse } from './error-page.ts';
-import { applyHeaderRules } from './headers.ts';
+import { applyDeploymentHeaders, applyPageHeaders } from './headers.ts';
 import { extractSubdomainSlug } from './hostname.ts';
 import {
   readIsrCache,
@@ -745,7 +745,8 @@ const dispatcher = {
     // Keep omission distinct from false so a future platform default can change
     // without overriding an application's explicit opt-out.
     // Only pages link to the build's files, and those already moved to HTTPS.
-    if ((routing.alwaysUseHttps ?? false) && !isBuildPath(routing, url.pathname)) {
+    const skipsHttps = routing.filesFirst === true && isBuildPath(routing, url.pathname);
+    if ((routing.alwaysUseHttps ?? false) && !skipsHttps) {
       const redirect = redirectToHttps(request);
       if (redirect) {
         return redirect;
@@ -1148,7 +1149,7 @@ const dispatcher = {
             requestType = 'isr';
             // Middleware can also refuse or redirect after it called `next()`.
             onSent?.(isUsed && (answer.ok || answer.status === 304));
-            return meter(applyHeaderRules(answer, pathname, routing.headerRules));
+            return meter(applyPageHeaders(answer, pathname, routing));
           } catch (error) {
             if (error instanceof DispatchTimeoutError) {
               requestType = 'isr';
@@ -1421,11 +1422,7 @@ const dispatcher = {
             }
 
             return meter(
-              applyHeaderRules(
-                storedNowResponse(workerResponse, page.headers),
-                pathname,
-                routing.headerRules,
-              ),
+              applyPageHeaders(storedNowResponse(workerResponse, page.headers), pathname, routing),
               workerResponseFailureKind,
             );
           }
@@ -1439,7 +1436,7 @@ const dispatcher = {
             ctx.waitUntil(purgePoisonedIsrEntry());
           }
           return meter(
-            applyHeaderRules(workerResponse, pathname, routing.headerRules),
+            applyPageHeaders(workerResponse, pathname, routing),
             workerResponseFailureKind,
           );
         }
@@ -1682,7 +1679,7 @@ const dispatcher = {
       }
 
       // `meter()` strips `x-void-page-data` with every other asserted response header.
-      let answer = applyHeaderRules(response, pathname, routing.headerRules);
+      let answer = applyDeploymentHeaders(response, pathname, routing);
       if (isMissingPath(response, appFirst, isBuildPath(routing, pathname))) {
         // The next deploy can add it, so no rule may make that last.
         answer = new Response(answer.body, answer);

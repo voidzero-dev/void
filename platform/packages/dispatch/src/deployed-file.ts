@@ -15,6 +15,8 @@ import {
   PUBLIC_FILE_CACHE_CONTROL,
   replaceCachePolicy,
   requestsPage,
+  resolveStaticPath,
+  safeDecodePathname,
   sendsNamedFile,
 } from '@void/edge';
 import {
@@ -25,7 +27,8 @@ import type { RoutingEntry } from '@voidcloud/api/routing-records';
 import { openDeploymentAssetIndex, StaticAssetReadError } from './asset-index.ts';
 import type { DeployedFileMatch, DeploymentAsset, DeploymentAssetIndex } from './asset-index.ts';
 import type { Env } from './env.ts';
-import { applyHeaderRules } from './headers.ts';
+import { createErrorResponse } from './error-page.ts';
+import { applyDeploymentHeaders } from './headers.ts';
 import { applicationEdgeCache } from './project-hostname.ts';
 import { applyRoutingRules } from './routing-rules.ts';
 import { getContentType } from './static.ts';
@@ -138,8 +141,15 @@ export type DeployedFileAnswer = Readonly<{
  * platform. A static deployment always gets one.
  */
 export async function answerWithFile(options: DeployedFileRequest): Promise<DeployedFileAnswer> {
-  const { request } = options;
-  const deploymentId = routedDeploymentId(options.routing);
+  const { request, routing } = options;
+  const deploymentId = routedDeploymentId(routing);
+  if (deploymentId && !hasApp(routing) && !routing.filesFirst) {
+    return (
+      (await readRoutedIndex(options, deploymentId, (index) =>
+        answerInEarlierOrder(options, index, deploymentId),
+      )) ?? {}
+    );
+  }
   const found = deploymentId && (await findFile(options, deploymentId));
   if (!found) {
     return {};
@@ -245,7 +255,7 @@ async function sendMatch(
   const headers = { Location: match.redirect + new URL(options.request.url).search };
   const redirect = new Response(null, { status: 307, headers });
   return {
-    response: applyHeaderRules(redirect, options.pathname, options.routing.headerRules),
+    response: applyDeploymentHeaders(redirect, options.pathname, options.routing),
   };
 }
 
@@ -263,6 +273,20 @@ export async function isDeployedFile(options: DeployedFileRequest): Promise<bool
   return isFile === true || isFile === false ? isFile : undefined;
 }
 
+/** Sends a build file from another recent deployment. Null when none has it. */
+async function sendRecentFile(options: DeployedFileRequest): Promise<Response | null> {
+  const recent = await options.budget.exclude(() => findRecentFile(options));
+  try {
+    return recent && (await sendFile(options, recent));
+  } catch (error) {
+    // Storage keeps the files of old deployments only for a while.
+    if (error instanceof MissingFileBytes) {
+      return null;
+    }
+    throw error;
+  }
+}
+
 async function answerMissing(
   options: DeployedFileRequest,
   index: DeploymentAssetIndex,
@@ -274,25 +298,16 @@ async function answerMissing(
   const { not_found_handling: notFoundHandling = 'none', html_handling: htmlHandling } =
     routing.assetConfig ?? {};
   const withRules = (response: Response): Response => {
-    const answer = applyHeaderRules(response, pathname, routing.headerRules);
+    const answer = applyDeploymentHeaders(response, pathname, routing);
     const kept = new Response(answer.body, answer);
     // The next deploy can add what is missing, so no rule may make this last.
     replaceCachePolicy(kept.headers, 'no-store');
     return kept;
   };
   if (isBuildPath(routing, pathname)) {
-    const recent = readsFile(request)
-      ? await options.budget.exclude(() => findRecentFile(options))
-      : null;
+    const recent = readsFile(request) ? await sendRecentFile(options) : null;
     if (recent) {
-      try {
-        return { response: await sendFile(options, recent), sendsFile: true };
-      } catch (error) {
-        // Storage keeps the files of old deployments only for a while.
-        if (!(error instanceof MissingFileBytes)) {
-          throw error;
-        }
-      }
+      return { response: recent, sendsFile: true };
     }
     // A framework can have a route in the folder, and an older deployment doesn't say if an app does.
     return isStatic || (index.storesPolicies && !isFramework)
@@ -329,6 +344,90 @@ async function answerMissing(
   // Its own validators would let a browser keep the page for this URL.
   headers.delete('ETag');
   return { response: withRules(new Response(body, { status, headers })), sendsFile: true };
+}
+
+/** What `resolveStaticPath()` finds in an index, which can only be read a few names at a time. */
+async function resolveInIndex(
+  index: DeploymentAssetIndex,
+  pathname: string,
+  config: AssetConfig,
+): Promise<{ path: string; redirect?: string; notFound?: boolean } | null> {
+  const hashes = new Map<string, string | undefined>();
+  for (;;) {
+    const unread = new Set<string>();
+    const view = new Proxy<Record<string, string>>(
+      {},
+      {
+        get: (_target, name) => {
+          const path = String(name);
+          if (!hashes.has(path)) {
+            unread.add(path);
+          }
+          return hashes.get(path);
+        },
+      },
+    );
+    const resolved = resolveStaticPath(pathname, view, config);
+    if (unread.size === 0) {
+      return resolved;
+    }
+    await Promise.all(
+      [...unread].map(async (path) => hashes.set(path, (await index.file(path))?.hash)),
+    );
+  }
+}
+
+/**
+ * Answers for a static deployment without `filesFirst` as it was answered when it was made. Every
+ * path without a file gets the shell or `404.html`, whatever asks for it, and a fallback rule comes
+ * before `404.html` but after the shell.
+ */
+async function answerInEarlierOrder(
+  options: DeployedFileRequest,
+  index: DeploymentAssetIndex,
+  deploymentId: string,
+): Promise<DeployedFileAnswer> {
+  const { request, routing } = options;
+  const config = routing.assetConfig ?? {};
+  let { pathname } = options;
+  if (isBuildPath(routing, pathname) && !/\.html?$/i.test(pathname)) {
+    const path = safeDecodePathname(pathname);
+    const asset = await index.file(path);
+    const response = asset
+      ? await sendFile(options, { path, asset, deploymentId })
+      : await sendRecentFile(options);
+    return response
+      ? { response, sendsFile: true }
+      : {
+          response: createErrorResponse(request, 404, 'Not Found', { 'Cache-Control': 'no-store' }),
+        };
+  }
+  let found = await resolveInIndex(index, pathname, config);
+  if (!found || found.notFound) {
+    const rule = applyRoutingRules(pathname, routing.fallbackRules, new URL(request.url).hostname);
+    if (rule?.type === 'rewrite') {
+      ({ pathname } = rule);
+      found = await resolveInIndex(index, pathname, config);
+    }
+  }
+  if (found?.redirect !== undefined) {
+    return { response: new Response(null, { status: 308, headers: { Location: found.redirect } }) };
+  }
+  const asset = found && (await index.file(found.path));
+  if (!found || !asset) {
+    return { response: createErrorResponse(request, 404, 'Not Found') };
+  }
+  const { path, notFound: isMissing } = found;
+  const file = { path, asset, deploymentId };
+  if (!isMissing) {
+    return { response: await sendFile({ ...options, pathname }, file), sendsFile: true };
+  }
+  // What the browser has or wants of this URL says nothing about the page's file.
+  const asked = new Request(request.url, { method: request.method });
+  const { body, headers } = await sendFile({ ...options, pathname, request: asked }, file);
+  replaceCachePolicy(headers, 'no-store');
+  headers.delete('ETag');
+  return { response: new Response(body, { status: 404, headers }), sendsFile: true };
 }
 
 /** The shell of an SPA, or the `404.html` closest to the path. */
@@ -469,7 +568,7 @@ function fileHeaders(options: DeployedFileRequest, file: DeployedFile): Headers 
 
 /**
  * A deployment from before the deploy stored each file's headers keeps what it had: the assets folder
- * is cached for a year, whatever a rule says.
+ * is cached for a year and other files are checked on every visit, whatever a rule says.
  */
 function headersFromRules(
   { pathname, routing }: DeployedFileRequest,
@@ -477,7 +576,7 @@ function headersFromRules(
 ): Headers {
   const isFingerprinted =
     from !== undefined || (isBuildPath(routing, pathname) && !/\.html?$/i.test(pathname));
-  const { headers } = applyHeaderRules(new Response(null), pathname, routing.headerRules);
+  const { headers } = applyDeploymentHeaders(new Response(null), pathname, routing);
   const kept = new Headers(headers);
   for (const name of BYTE_HEADERS) {
     kept.delete(name);
@@ -485,12 +584,10 @@ function headersFromRules(
   if (isFingerprinted) {
     kept.delete('Content-Type');
   }
-  if (isFingerprinted || !kept.has('Cache-Control')) {
-    kept.set(
-      'Cache-Control',
-      isFingerprinted ? FINGERPRINTED_CACHE_CONTROL : PUBLIC_FILE_CACHE_CONTROL,
-    );
-  }
+  kept.set(
+    'Cache-Control',
+    isFingerprinted ? FINGERPRINTED_CACHE_CONTROL : PUBLIC_FILE_CACHE_CONTROL,
+  );
   return kept;
 }
 

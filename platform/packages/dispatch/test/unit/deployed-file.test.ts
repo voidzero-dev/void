@@ -75,7 +75,7 @@ function deploy(
       { hash: path, size: 1, fingerprinted: FINGERPRINTED.has(path) },
     ]),
   );
-  const policies = resolveAssetFilePolicies(manifest, { headerRules: rules });
+  const policies = resolveAssetFilePolicies(manifest, { filesFirst: true, headerRules: rules });
   writeShardedDeployment(store, PROJECT, id, files, { shards: 5, policies });
   return id;
 }
@@ -96,6 +96,7 @@ function createApp(
       version: id,
       type: 'void',
       ssr: true,
+      filesFirst: true,
       hashedAssetsPrefix: 'assets',
       headerRules,
       ...routing,
@@ -297,7 +298,7 @@ describe('a deployment that stores what its files are sent with', () => {
         shards: 5,
         policies: resolveAssetFilePolicies(
           { '/index.html': { hash: 'before', size: 6, fingerprinted: false } },
-          { headerRules: [] },
+          { filesFirst: true, headerRules: [] },
         ),
       },
     );
@@ -514,6 +515,7 @@ describe('a deployment that stores what its files are sent with', () => {
               type: 'static',
               staticDeploymentId: id,
               version: id,
+              filesFirst: true,
               hashedAssetsPrefix: 'assets',
               assetConfig: { not_found_handling: '404-page' },
               fallbackRules,
@@ -543,6 +545,120 @@ describe('a deployment that stores what its files are sent with', () => {
 
     it("keeps the build's own manifest to itself", async () => {
       expect((await site([])('/.vite/manifest.json')).status).toBe(404);
+    });
+  });
+
+  describe('from before the deploy said that files come first', () => {
+    const before = (routing: Readonly<Record<string, unknown>> = {}, answer?: () => Response) => {
+      const created = createApp({ filesFirst: undefined, ...routing }, answer);
+      const { store } = created;
+      const id = `before-${++sequence}`;
+      writeShardedDeployment(
+        store,
+        PROJECT,
+        id,
+        {
+          ...SITE,
+          '/index.html': 'home',
+          '/404.html': 'missing',
+          '/docs/index.html': 'docs',
+          '/docs/404.html': 'missing in docs',
+        },
+        { shards: 5 },
+      );
+      return { ...created, id };
+    };
+    const staticSite = (routing: Readonly<Record<string, unknown>> = {}) => {
+      const { env, id } = before();
+      const read = env.ROUTING.get.bind(env.ROUTING) as (key: string) => Promise<string | null>;
+      env.ROUTING.get = (async (key: string) => {
+        const value = await read(key);
+        return key.startsWith('manifest:') || key.includes('analytics') || key.startsWith('__void')
+          ? value
+          : JSON.stringify({
+              projectId: PROJECT,
+              type: 'static',
+              staticDeploymentId: id,
+              version: id,
+              hashedAssetsPrefix: 'assets',
+              assetConfig: { not_found_handling: '404-page' },
+              ...routing,
+            });
+      }) as unknown as typeof env.ROUTING.get;
+      return async (path: string, init?: RequestInit) => {
+        const ctx = createMockExecutionContext();
+        const response = await app.fetch(
+          new Request(`https://app.void.app${path}`, init),
+          env,
+          ctx,
+        );
+        await waitForBackgroundTasks(ctx);
+        return response;
+      };
+    };
+    const rule = (pattern: string, name: string, value: string) => ({
+      pattern,
+      headers: [[name, value]],
+    });
+
+    it('takes `:name` in a header rule as text', async () => {
+      const headerRules = [rule('/api/v1:health', 'Cache-Control', 'public, max-age=3600')];
+      const answer = () => new Response('api', { headers: { 'Cache-Control': 'no-store' } });
+      const old = before({ headerRules }, answer);
+      expect((await old.get('/api/v12')).headers.get('Cache-Control')).toBe('no-store');
+      expect((await old.get('/api/v1:health')).headers.get('Cache-Control')).toBe(
+        'public, max-age=3600',
+      );
+      const { get } = createApp({ headerRules }, answer);
+      expect((await get('/api/v12')).headers.get('Cache-Control')).toBe('public, max-age=3600');
+    });
+
+    it('sends a stored page without the header rules', async () => {
+      const headerRules = [rule('/*', 'Cache-Control', 'public, max-age=3600')];
+      const pages = [{ pattern: '/pricing', revalidate: 60 }];
+      const answer = () =>
+        new Response('<p>page</p>', { headers: { 'Content-Type': 'text/html; charset=utf-8' } });
+      const old = before({ headerRules, pages }, answer);
+      for (let visit = 0; visit < 2; visit++) {
+        const { headers } = await old.get('/pricing');
+        expect(headers.get('Cache-Control')).toBe(ASK_AGAIN);
+      }
+    });
+
+    it('moves a request for a build file to HTTPS', async () => {
+      const old = before({ alwaysUseHttps: true });
+      const ctx = createMockExecutionContext();
+      const request = new Request('http://app.void.app/assets/app-1a2b.js');
+      const response = await app.fetch(request, old.env, ctx);
+      expect([response.status, response.headers.get('Location')]).toEqual([
+        301,
+        'https://app.void.app/assets/app-1a2b.js',
+      ]);
+    });
+
+    it('sends the pages of a static site as before', async () => {
+      const headerRules = [rule('/robots.txt', 'Cache-Control', 'public, max-age=3600')];
+      const get = staticSite({ headerRules });
+      const about = await get('/about.html');
+      expect([about.status, about.headers.get('Location')]).toEqual([308, '/about']);
+      expect(await (await get('/about')).text()).toBe(SITE['/about.html']);
+      expect((await get('/robots.txt')).headers.get('Cache-Control')).toBe(ASK_AGAIN);
+      expect((await get('/assets/app-1a2b.js')).headers.get('Cache-Control')).toBe(YEAR);
+      // The root's page, for a script as well.
+      const missing = await get('/docs/none.js', asked('script'));
+      expect([missing.status, await missing.text()]).toEqual([404, 'missing']);
+      expect((await get('/assets/none.js')).status).toBe(404);
+    });
+
+    it('sends the shell of an SPA to every request, before a fallback rule', async () => {
+      const get = staticSite({
+        assetConfig: { not_found_handling: 'single-page-application' },
+        fallbackRules: [{ source: '/*', destination: '/about', status: 200 }],
+      });
+      for (const init of [undefined, asked('script'), asked('image')]) {
+        const response = await get('/none', init);
+        expect([response.status, await response.text()]).toEqual([200, 'home']);
+      }
     });
   });
 
