@@ -134,6 +134,10 @@ export function createAppFiles(
   const { buildFolder, htmlHandling } = list;
   const { viteUrls = [] } = options;
   const isViteUrl = (request: Request): boolean => {
+    // Only a dev server has any.
+    if (viteUrls.length === 0) {
+      return false;
+    }
     const { pathname } = new URL(request.url);
     return (
       !isWebSocketUpgrade(request) &&
