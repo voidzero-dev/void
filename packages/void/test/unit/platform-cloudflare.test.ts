@@ -808,23 +808,39 @@ describe('platform Cloudflare client', () => {
     expect(paths.at(-1)).toBe('/client/v4/zones/zone/custom_hostnames');
   });
 
-  it('checks access to Workers routes when each custom domain needs one', async () => {
-    const denied = new PlatformCloudflareClient('token', {
-      fetcher: async (input) =>
-        new URL(String(input)).pathname.endsWith('/zones/zone/workers/routes')
-          ? Response.json({ success: false, errors: [] }, { status: 403 })
-          : Response.json({ success: true, result: [] }),
-    });
-    const verify = async (customDomainRoutes: boolean) =>
-      verifyPlatformRuntimeTokenPermissions(denied, {
-        accountId: 'account',
-        applicationDomain: 'example.com',
-        customDomains: true,
-        customDomainRoutes,
-        zoneId: 'zone',
-      });
-    await expect(verify(true)).rejects.toThrow('Zone → Workers Routes → Edit');
-    await expect(verify(false)).resolves.toBeUndefined();
+  it('checks that the token can edit Workers routes when custom domains use them', async () => {
+    const deleted: Array<string> = [];
+    // A token with Workers Routes: Read can list the routes, but not delete one.
+    const verify = async (status: number, code: number, customDomainRoutes = true) =>
+      verifyPlatformRuntimeTokenPermissions(
+        new PlatformCloudflareClient('token', {
+          fetcher: async (input, init) => {
+            if (init?.method !== 'DELETE') {
+              return Response.json({ success: true, result: [] });
+            }
+            deleted.push(new URL(String(input)).pathname);
+            return Response.json(
+              { success: false, errors: [{ code, message: 'Failed' }], result: null },
+              { status },
+            );
+          },
+        }),
+        {
+          accountId: 'account',
+          applicationDomain: 'example.com',
+          customDomains: true,
+          customDomainRoutes,
+          zoneId: 'zone',
+        },
+      );
+    await expect(verify(403, 10_000)).rejects.toThrow('Zone → Workers Routes → Edit');
+    await expect(verify(404, 10_007)).resolves.toBeUndefined();
+    expect(deleted).toHaveLength(2);
+    expect(deleted[0]).toMatch(/^\/client\/v4\/zones\/zone\/workers\/routes\/[0-9a-f]{32}$/);
+    expect(deleted[1]).not.toBe(deleted[0]);
+
+    await expect(verify(403, 10_000, false)).resolves.toBeUndefined();
+    expect(deleted).toHaveLength(2);
   });
 
   it('checks Artifacts access only when the installation enables it', async () => {

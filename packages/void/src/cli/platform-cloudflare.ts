@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
   apiPath,
+  assertWorkerRoutesWritable,
   CloudflareApiError,
   cloudflareBearerAuth,
   createCloudflareApi,
@@ -240,7 +241,7 @@ export async function verifyPlatformRuntimeTokenPermissions(
     /** Projects get Artifacts namespaces, which the API cleans up with this token. */
     artifacts?: boolean;
     customDomains: boolean;
-    /** Each custom domain gets a Workers route in the zone, which the API adds with this token. */
+    /** The API uses this token to create a Workers route in the zone for each custom domain. */
     customDomainRoutes?: boolean;
     /** Where the token came from, so a failure can name it. */
     credential?: PlatformCredentialLabel;
@@ -348,7 +349,7 @@ export async function verifyPlatformRuntimeTokenPermissions(
     }
     if (input.customDomainRoutes) {
       await check('Zone → Workers Routes → Edit', () =>
-        client.request(apiPath`/zones/${zoneId}/workers/routes`),
+        assertWorkerRoutesWritable((path) => client.request(path, { method: 'DELETE' }), zoneId),
       );
     }
   }
