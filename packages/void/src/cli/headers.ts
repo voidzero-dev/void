@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { decodeFilePath } from '@void/edge';
+import { compilePattern, decodeFilePath } from '@void/edge';
 import { join } from 'pathslash';
 import {
   convertFallbacksConfig,
@@ -57,6 +57,18 @@ export function writeCloudflareHeaders(dir: string, rules: string): void {
     writeFileSync(path, [GENERATED_HEADERS, ...kept, rules].join('\n'));
   } else {
     rmSync(path, { force: true });
+  }
+}
+
+/** A rule with a pattern that can't be read would apply to no URL, without a message. */
+function checkHeaderPattern(pattern: string, source: string): void {
+  try {
+    compilePattern(decodeFilePath(pattern));
+  } catch (error) {
+    throw new Error(
+      `${source}: ${JSON.stringify(pattern)} is not a valid pattern. ${error instanceof Error ? error.message : String(error)}. A name after ":" starts with a letter or "_", and can be used once. To match a ":" in the URL, write "*" in its place.`,
+      { cause: error },
+    );
   }
 }
 
@@ -120,6 +132,7 @@ export function parseHeadersFile(
           `_headers line ${index + 1}: "${trimmed}" names a host, and header rules apply to every host. Start the rule with "/", or set the header for one host in middleware.`,
         );
       }
+      checkHeaderPattern(trimmed, `_headers line ${index + 1}`);
       current = { pattern: trimmed, headers: [] };
     }
   }
@@ -310,6 +323,9 @@ export function mergeRoutingRules(opts: {
   );
 
   const cfgHeaders = convertHeadersConfig(routing?.headers);
+  for (const { pattern } of cfgHeaders ?? []) {
+    checkHeaderPattern(pattern, 'routing.headers');
+  }
   const cfgRedirects = convertRedirectsConfig(routing?.redirects);
   const cfgRewrites = convertRewritesConfig(routing?.rewrites);
   const cfgFallbacks = convertFallbacksConfig(routing?.fallbacks);
