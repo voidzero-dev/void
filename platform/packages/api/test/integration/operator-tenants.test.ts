@@ -1013,7 +1013,10 @@ describe('operator tenant mutations', () => {
     expect(cf.state.hostScripts.has(controller)).toBe(false);
   });
 
-  test('deletes a project whose Sandbox controller kept the previous owner after a failed transfer', async () => {
+  test.each([
+    ['the controller could not be updated', false],
+    ["the previous owner's run counter did not answer", true],
+  ])('deletes a project whose transfer failed because %s', async (_, silent) => {
     skipOrphanSweepDelay();
     const owner = await createTestUser(env.db, 'sandbox-stuck-owner');
     const target = await createTestUser(env.db, 'sandbox-stuck-target');
@@ -1055,19 +1058,27 @@ describe('operator tenant mutations', () => {
       sandbox,
     });
     const revoked: Array<[string, string, string]> = [];
+    let answers = !silent;
     const SANDBOX_CONCURRENCY_COUNTER = {
       idFromName: (name: string) => name,
       get: (name: string) => ({
         revokeDeployment: async (projectId: string, deploymentId: string) => {
+          if (!answers) {
+            queueMicrotask(() => vi.advanceTimersByTime(10_000));
+            return new Promise(() => {});
+          }
           revoked.push([name, projectId, deploymentId]);
         },
       }),
     } as never;
     // The transfer's rebind fails, so the controller still names the previous owner.
+    if (silent) {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    }
     const upstream = globalThis.fetch;
     vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = input instanceof Request ? input.url : String(input);
-      if (init?.method === 'PUT' && url.endsWith(`/scripts/${controller}`)) {
+      if (!silent && init?.method === 'PUT' && url.endsWith(`/scripts/${controller}`)) {
         return new Response('unavailable', { status: 503 });
       }
       return upstream(input, init);
@@ -1077,6 +1088,8 @@ describe('operator tenant mutations', () => {
       { userId: target.id },
       { USAGE_COUNTER: captureUsageCounter([]), SANDBOX_CONCURRENCY_COUNTER },
     );
+    vi.useRealTimers();
+    answers = true;
     expect(await response.json()).toMatchObject({
       error: 'partial_failure',
       details: { convergence: { sandboxControllerComplete: false } },

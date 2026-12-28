@@ -78,11 +78,7 @@ export interface IsrKvStore {
     value: string | ArrayBuffer | ArrayBufferView,
     options?: { metadata?: unknown },
   ): Promise<void>;
-  list(options: {
-    prefix: string;
-    limit?: number | undefined;
-    cursor?: string | undefined;
-  }): Promise<{
+  list(options: { prefix: string; limit?: number; cursor?: string }): Promise<{
     keys: Array<{ name: string }>;
     list_complete: boolean;
     cursor?: string | undefined;
@@ -290,7 +286,7 @@ export async function listIsrHosts(kv: IsrKvStore, deploymentId: string): Promis
   try {
     let cursor: string | undefined;
     do {
-      const list = await kv.list({ prefix, cursor });
+      const list = await kv.list(cursor ? { prefix, cursor } : { prefix });
       for (const key of list.keys) {
         hosts.push(key.name.slice(prefix.length));
       }
