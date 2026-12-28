@@ -11,6 +11,14 @@ import { parseSync } from 'vite';
 const TYPES_FILE = 'cloudflare.d.mts';
 const TYPES_MODULE = 'cloudflare.mjs';
 const MODULES_FILE = 'cloudflare-modules.d.ts';
+/** The names that `void/import-cloudflare-types` reports: those that aren't global in an app. */
+const NAMES_FILE = 'cloudflare-type-names.json';
+/** Node's types declare these as well, and no TypeScript library does. */
+const NODE_NAMES = new Set(['QuotaExceededError', 'QuotaExceededErrorOptions']);
+/** `drizzle-orm/d1` uses these as globals. Without them, `db.run()` returns `any`. */
+const DRIZZLE_GLOBALS = { D1Database: '', D1Result: '<T = unknown>' };
+/** `void/cloudflare` declares this namespace globally, so that an app can add to its `Env`. */
+const GLOBAL_NAMESPACE = 'Cloudflare';
 const MODULES_NAMESPACE = 'CloudflareWorkersModule';
 const OWN_CLASS_PREFIX = 'Cloudflare_';
 
@@ -281,9 +289,10 @@ export function generateCloudflareTypes(
       // Browsers have none of these names, so declaring them doesn't change the browser's types.
       '  interface Request { readonly cf?: IncomingRequestCfProperties | undefined }',
       '  interface RequestInit { cf?: RequestInitCfProperties | undefined }',
-      // `drizzle-orm/d1` uses these two as globals. Without them, `db.run()` returns `any`.
-      `  type D1Database = import('./${TYPES_MODULE}').D1Database;`,
-      `  type D1Result<T = unknown> = import('./${TYPES_MODULE}').D1Result<T>;`,
+      ...Object.entries(DRIZZLE_GLOBALS).map(
+        ([name, parameters]) =>
+          `  type ${name}${parameters} = import('./${TYPES_MODULE}').${name}${parameters && '<T>'};`,
+      ),
       '}',
       // Types only: a class such as HTMLRewriter exists in the Workers runtime, not in this module.
       `export type { ${exported.join(', ')} };`,
@@ -355,18 +364,36 @@ export function importCloudflareTypes(
   return `import type { ${used.join(', ')} } from '${path.startsWith('.') ? path : `./${path}`}';\n${source}`;
 }
 
-function readCloudflareTypes(): CloudflareTypes {
+type CloudflareTypeFiles = CloudflareTypes & { reported: Array<string> };
+
+function readCloudflareTypes(): CloudflareTypeFiles {
   const { resolve } = createRequire(import.meta.url);
   const typesPackage = dirname(resolve('@cloudflare/workers-types/package.json'));
   const compiler = createRequire(resolve('typescript/package.json'));
   const library = dirname(
     compiler.resolve(`@typescript/typescript-${process.platform}-${process.arch}/package.json`),
   );
-  return generateCloudflareTypes(
+  const readLibrary = (name: string) => readFileSync(join(library, `lib/lib.${name}.d.ts`), 'utf8');
+  const generated = generateCloudflareTypes(
     readFileSync(join(typesPackage, 'index.ts'), 'utf8'),
     readFileSync(join(typesPackage, 'index.d.ts'), 'utf8'),
-    readFileSync(join(library, 'lib/lib.dom.d.ts'), 'utf8'),
+    readLibrary('dom'),
   );
+  const standard = new Set(
+    ['webworker', 'esnext.disposable'].flatMap((name) =>
+      parseDeclarations(`lib.${name}.d.ts`, readLibrary(name))
+        .flatMap(declaredNames)
+        .map((declared) => declared.name),
+    ),
+  );
+  const reported = [...generated.names].filter(
+    (name) =>
+      name !== GLOBAL_NAMESPACE &&
+      !standard.has(name) &&
+      !NODE_NAMES.has(name) &&
+      !(name in DRIZZLE_GLOBALS),
+  );
+  return { ...generated, reported };
 }
 
 type CloudflareTypesPlugin = {
@@ -390,7 +417,7 @@ export function cloudflareTypesPlugin(): CloudflareTypesPlugin {
       if (outputs.length === 0) {
         return;
       }
-      const { types, modules, names } = readCloudflareTypes();
+      const { types, modules, names, reported } = readCloudflareTypes();
       for (const output of outputs) {
         if (output.type === 'asset') {
           output.source = importCloudflareTypes(
@@ -404,6 +431,7 @@ export function cloudflareTypesPlugin(): CloudflareTypesPlugin {
       }
       this.emitFile({ type: 'asset', fileName: TYPES_FILE, source: types });
       this.emitFile({ type: 'asset', fileName: MODULES_FILE, source: modules });
+      this.emitFile({ type: 'asset', fileName: NAMES_FILE, source: JSON.stringify(reported) });
     },
   };
 }
