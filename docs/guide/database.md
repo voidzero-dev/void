@@ -541,26 +541,34 @@ Your local database may have run the old files. Run `void db reset` to start ove
 
 #### If a deployed database ran your old migrations {#merged-migrations-deployed}
 
-A staging database may have run your branch's files before the merge. It would then run the same changes again from the new file, and fail. Tell it that it already has the new file, before you deploy:
+A deployed database that ran your branch's files, such as a staging database, would run the same changes again from the new file. Void can't sort that out for you. To avoid it, merge `main` into your branch before you deploy the branch to a database whose data you need.
 
-1. Compare the new file with the old ones that database ran. If the new file has a statement that database didn't run, run that statement now with `void db execute --remote`.
-2. Give the record of one old file the new name:
+If you don't need the data, start over with an empty database. How depends on where it is:
 
-   ```sh
-   void db execute --remote "UPDATE _void_migrations SET name = '20260412090000_new.sql' WHERE name = '20260410120000_old.sql'"
-   ```
+- **D1 on a Void platform:** delete the project and deploy it again. This also deletes the project's files, KV data, secrets, domains and deployments.
 
-3. If it ran more than one old file, delete the other records:
+  ```sh
+  void project delete my-app
+  void deploy --platform void --project my-app
+  ```
 
-   ```sh
-   void db execute --remote "DELETE FROM _void_migrations WHERE name = '20260410130000_old_too.sql'"
-   ```
+- **D1 on your own Cloudflare account:** delete the database. `void.lock.json` contains its name.
 
-Do this for every database that ran the old files.
+  ```sh
+  npx wrangler d1 delete my-app-db
+  ```
 
-On a Void platform, SQL can't change the platform's own list of applied migrations, so it keeps the old names. Deploys work. The next `void project rollback` lists the old names as migrations that the rollback doesn't revert, and asks you to confirm. Confirm it if the deployment you roll back to has the new file, because that file has the same changes.
+  In `void.lock.json`, remove the database from `d1_databases` under `resolved`. If `void.config.ts` has its `database_id`, remove that too. Then deploy, which creates a new database and applies every migration. Until then, requests that use the database fail.
 
-With a direct Cloudflare deploy on D1, the table is `d1_migrations`, or the `migrations_table` in your Cloudflare config.
+  ```sh
+  void deploy --platform cloudflare
+  ```
+
+- **PostgreSQL or MySQL:** set `DATABASE_URL` in `.env` to the deployed database. [`void db reset`](../reference/cli/database.md#void-db-reset) then drops its tables and applies every migration. Change `.env` back afterwards.
+
+  ```sh
+  void db reset
+  ```
 
 ## Adopt an existing Drizzle PostgreSQL database {#adopt-existing-drizzle}
 
