@@ -656,7 +656,21 @@ npm install --save-dev @cloudflare/workers-types
 
 All of Cloudflare's types are then global in the whole project. This also changes the browser's `Element` type, and `element.append(child)` no longer type-checks. Use `element.appendChild(child)` instead.
 
-Also add the package if your `lib` doesn't include `DOM`, for example `"lib": ["ES2022"]`. Void, Hono, and Zod use the global types `Request`, `Response`, and `URL`.
+The package also needs `"skipLibCheck": true`. Void and the package both declare `D1Database`, `cf`, and modules such as `cloudflare:workers`, and TypeScript reports the duplicates in their declaration files. The same applies to the output of `wrangler types`.
+
+### Use Void without the `DOM` library {#without-the-dom-library}
+
+Void, Hono, and Zod use the global types `Request`, `Response`, and `URL`. If your `lib` doesn't include them, for example `"lib": ["ES2022"]`, add `DOM`:
+
+```json
+{
+  "compilerOptions": {
+    "lib": ["ES2022", "DOM"]
+  }
+}
+```
+
+You can also [add `@cloudflare/workers-types`](#global-cloudflare-types) instead.
 
 ### Upgrade from Void 1.21 {#upgrade-to-imported-cloudflare-types}
 
@@ -664,7 +678,8 @@ In Void 1.21 and earlier, an import from Void made all of Cloudflare's types glo
 
 1. Run `void prepare` to update the files in `.void/`.
 2. Run your type check. For each `Cannot find name` error about a Cloudflare type, such as `KVNamespace` or `WorkflowInstance`, import the type from `void/cloudflare`.
-3. If you use `HTMLRewriter`, `WebSocketPair`, or `webSocket`, or if your `lib` doesn't include `DOM`, [add `@cloudflare/workers-types`](#global-cloudflare-types).
+3. If you use `HTMLRewriter`, `WebSocketPair`, or `webSocket`, [add `@cloudflare/workers-types`](#global-cloudflare-types).
+4. If your `lib` doesn't include `DOM`, [add it](#without-the-dom-library).
 
 Only the types change. The built Worker is the same.
 
