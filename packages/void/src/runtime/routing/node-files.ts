@@ -12,6 +12,7 @@ import { readPortableFileName } from '../../shared/portable-file-name.ts';
 import { PRIVATE_PROJECT_FILES } from '../../shared/private-project-files.ts';
 import type { AssetBinding } from '../env/bindings.ts';
 import type { AppFileList } from './files.ts';
+import { isCompressedBody } from './followed-body.ts';
 import { findServedFile } from './static-asset-marker.ts';
 
 const CHUNK_SIZE = 64 * 1024;
@@ -165,7 +166,8 @@ function withVary(response: Response, name: string): Response {
 type NodeAssets = AssetBinding & {
   /**
    * The last step before an answer is sent. The app gets each file as it is, so middleware can read
-   * and change it. One that is still whole is sent compressed, when the browser accepts that.
+   * and change it. One that is still whole is sent compressed, when the browser accepts that. The
+   * build's compressed copy also takes the place of what `compress()` makes of the file.
    */
   finish: (request: Request, response: Response) => Promise<Response>;
 };
@@ -231,14 +233,18 @@ export function createNodeAssets(
   return {
     async finish(request, app) {
       const file = findSent(request, app);
-      // Middleware compressed it, so its bytes aren't the file's. Only its reader closes the file.
-      if (!file || app.headers.has('Content-Encoding')) {
+      if (!file) {
         return app;
       }
-      const { path, start, end, variants } = file;
+      const { path, start, end } = file;
+      const { body } = app;
+      const isCompressed = body !== null && isCompressedBody(body);
+      const isEncoded = app.headers.has('Content-Encoding');
+      // An encoding from the app is the file's own, so no copy of the build has the same bytes.
+      const variants = isEncoded && !isCompressed ? new Map<string, string>() : file.variants;
       const response = variants.size > 0 ? withVary(app, 'Accept-Encoding') : app;
       const isHead = request.method === 'HEAD';
-      if (!isHead && response.body === null) {
+      if (!isHead && body === null) {
         return response;
       }
       const encodings =
@@ -249,6 +255,10 @@ export function createNodeAssets(
         const variant = variants.get(encoding) ?? '';
         const compressed = await stat(variant).catch(() => null);
         if (compressed) {
+          if (isCompressed) {
+            // This closes the file. It fails when reading the file did, and the copy is sent then too.
+            void response.body?.cancel().catch(() => {});
+          }
           const answer = new Response(
             isHead
               ? null
@@ -262,7 +272,11 @@ export function createNodeAssets(
           return answer;
         }
       }
-      return Bun && !isHead ? new Response(Bun.file(path).slice(start, end), response) : response;
+      // Encoded, only the stream of the file itself still has its bytes.
+      const isFile = !isEncoded || (body !== null && sent.has(body));
+      return Bun && !isHead && isFile
+        ? new Response(Bun.file(path).slice(start, end), response)
+        : response;
     },
     async fetch(request) {
       const { pathname, search } = new URL(request.url);

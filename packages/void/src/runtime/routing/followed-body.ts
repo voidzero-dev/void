@@ -6,6 +6,9 @@ export type FollowedBody = { isSent: boolean };
 
 const compressedBodies = new WeakMap<ReadableStream, ReadableStream>();
 
+/** Whether a body is a followed one that went through a `CompressionStream`. */
+export const isCompressedBody = (body: ReadableStream): boolean => compressedBodies.has(body);
+
 /** Calls `act` with the stream that a body is piped into, as Hono's `compress()` does. */
 export function onPipeThrough(
   body: ReadableStream,

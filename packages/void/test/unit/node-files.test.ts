@@ -195,7 +195,13 @@ describe('createNodeAssets', () => {
   });
 
   describe.each(['node', 'bun'])("a file that the app's middleware compressed (%s)", (runtime) => {
-    it.each(['/note.txt', '/assets/big-1.js'])('stays compressed and closed: %s', async (path) => {
+    it.each([
+      // `own` is an encoding that the app set, for a file that already has it.
+      { path: '/note.txt', accepts: 'gzip, br', encoding: 'gzip' },
+      { path: '/assets/big-1.js', accepts: 'gzip', encoding: 'gzip' },
+      { path: '/assets/big-1.js', accepts: 'gzip, br', encoding: 'br' },
+      { path: '/assets/big-1.js', accepts: 'gzip, br', own: 'zstd', encoding: 'zstd' },
+    ])('$path for $accepts: $encoding', async ({ path, accepts, own, encoding }) => {
       if (runtime === 'bun') {
         // Bun sends a file that it reads itself.
         vi.stubGlobal('Bun', { file: (name: string) => new Blob([readFileSync(name)]) });
@@ -207,7 +213,8 @@ describe('createNodeAssets', () => {
       // More than the streams of `compress()` hold, so its reader waits with the file open.
       await writeFile(file, randomBytes(300_000).toString('base64'));
       onTestFinished(() => rm(file));
-      await writeFile(join(directory, 'br', 'assets/big-1.js'), 'the copy of the build');
+      const copy = join(directory, 'br', 'assets/big-1.js');
+      await writeFile(copy, 'the copy of the build');
       const files = {
         ...list,
         files: { ...list.files, '/note.txt': 0, '/assets/big-1.js': 1 },
@@ -221,23 +228,46 @@ describe('createNodeAssets', () => {
       const routing = createRoutingRuntime(app, { nodeTarget: true });
       app.use(routing.contextMiddleware);
       app.use(compress());
+      app.use(async (c, next) => {
+        await next();
+        if (own) {
+          c.header('Content-Encoding', own);
+        }
+      });
       app.use(createAppFiles(files).handler(routing));
       vi.mocked(open).mockClear();
+      const ask = async (method: string) => {
+        const asked = request(path, { method, headers: { 'Accept-Encoding': accepts } });
+        return assets.finish(asked, await app.fetch(asked, { ASSETS: assets }));
+      };
 
-      const asked = request(path, { headers: { 'Accept-Encoding': 'gzip, br' } });
-      const response = await assets.finish(asked, await app.fetch(asked, { ASSETS: assets }));
+      const response = await ask('GET');
 
-      expect(response.headers.get('Content-Encoding')).toBe('gzip');
+      expect(response.headers.get('Content-Encoding')).toBe(encoding);
       expect(response.headers.get('Cache-Control')).toBe(
         path === '/note.txt'
           ? 'public, max-age=0, must-revalidate'
           : 'public, max-age=31536000, immutable',
       );
-      expect(gunzipSync(await response.arrayBuffer()).equals(await readFile(file))).toBe(true);
-      const opened = await Promise.all(
-        vi.mocked(open).mock.results.map(({ value }) => value as ReturnType<typeof open>),
-      );
-      expect(opened.map(({ fd }) => fd)).toEqual([-1]);
+      const length = response.headers.get('Content-Length');
+      const body = await response.bytes();
+      if (encoding === 'gzip') {
+        expect((await readFile(file)).equals(gunzipSync(body))).toBe(true);
+        expect(length).toBeNull();
+      } else {
+        expect((await readFile(own ? file : copy)).equals(body)).toBe(true);
+        expect(length).toBe(String(body.length));
+        const head = await ask('HEAD');
+        expect(head.headers.get('Content-Encoding')).toBe(encoding);
+        expect(head.headers.get('Content-Length')).toBe(length);
+      }
+      expect(response.headers.get('Vary')).toBe(own ? null : 'Accept-Encoding');
+      await vi.waitFor(async () => {
+        const opened = await Promise.all(
+          vi.mocked(open).mock.results.map(({ value }) => value as ReturnType<typeof open>),
+        );
+        expect(opened.every(({ fd }) => fd === -1)).toBe(true);
+      });
     });
   });
 
