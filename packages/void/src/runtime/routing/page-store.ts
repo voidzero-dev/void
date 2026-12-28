@@ -81,7 +81,11 @@ export async function answerFromPageStore(
       if (takesHeaders) {
         rendered.headers.delete(VoidHeader.PageOverrides.name);
       }
-      const copyHeaders = headersForCopy(fromMiddleware, rendered.headers, calls.seen);
+      const copyHeaders = headersForCopy(
+        takesHeaders ? fromMiddleware : new Headers(),
+        rendered.headers,
+        calls.seen,
+      );
       if (!takesHeaders) {
         copyHeaders.set(VoidHeader.PageOverrides.name, EVERY_HEADER);
       }

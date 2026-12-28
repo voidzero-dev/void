@@ -83,7 +83,8 @@ The page can also change what middleware set, and a hit has to keep that. `heade
   after the one that middleware sets for the next visitor.
 
 The app also records which headers the page passed to `c.header()`. The result alone doesn't show that a
-page removed a header which middleware sets only for others.
+page removed a header which middleware sets only for others. A response that takes no header of
+middleware, such as `new Response()`, is compared with none.
 
 A rewrite in middleware can pick another page for the same URL. The copy says which page it is of in
 `Void-Page-Path`, and is sent only when middleware picks that page again.

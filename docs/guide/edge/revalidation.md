@@ -90,9 +90,9 @@ Void stores the page as your loader and component made it, without the headers t
 Void doesn't store a page if:
 
 - middleware sets a cookie, `Cache-Control: private` or `Vary` while the page renders, and the page doesn't remove it. The page is then for one visitor.
-- the page adds to a header that middleware set, as in `c.header('X-Tags', 'page', { append: true })`. The result contains the value for one visitor.
+- the page adds to a header that middleware set, as in `c.header('X-Tags', 'page', { append: true })`. The result contains the value for one visitor. The same applies if the page sets a value that contains middleware's, such as `noindex, nofollow` where middleware sets `noindex`.
 
-In a cached page, use `c.header()` and not `c.res.headers`. Void can miss a change through `c.res.headers` if middleware sets the header only for some visitors.
+In a cached page, use `c.header()`, and not `c.res.headers` or the last argument of `c.html(body, 200, headers)`. Void can miss such a change if middleware sets the header to another value for other visitors, or only for some.
 
 A page whose content depends on the visitor shouldn't be cached at all, so set its TTL to `0`.
 

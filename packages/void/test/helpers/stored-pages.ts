@@ -27,6 +27,9 @@ const headerEdits: Record<string, { header: string; code: string; stored?: false
   replace: { header: 'X-Policy', code: "c.header('X-Policy', 'page')" },
   repeat: { header: 'X-Policy', code: "c.header('X-Policy', 'ada')" },
   remove: { header: 'X-Policy', code: "c.header('X-Policy', undefined)" },
+  // A `new Response()` has the same value as middleware. It takes none from middleware.
+  own: { header: 'X-Policy', code: '' },
+  extend: { header: 'X-Policy', code: "c.header('X-Policy', 'ada, page')", stored: false },
   append: {
     header: 'X-Policy',
     code: "c.header('X-Policy', 'page', { append: true })",
@@ -180,7 +183,12 @@ export const GET = defineHandler((c) => {
   c.header('X-Late', 'page');
   const body = '<main>render ' + crypto.randomUUID() + '</main>';
   return c.req.param('first').startsWith('raw')
-    ? new Response(body, { headers: { 'Content-Type': 'text/html' } })
+    ? new Response(body, {
+        headers: {
+          'Content-Type': 'text/html',
+          ...(c.req.param('edit') === 'own' && { 'X-Policy': 'ada' }),
+        },
+      })
     : c.html(body);
 });
 `,
