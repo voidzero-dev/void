@@ -156,7 +156,7 @@ export type Props = InferProps<typeof loader>;
 export const loader = defineHandler(async () => ({ posts: await db.select().from(posts) }));
 ```
 
-A layout or an error page has no loader. [Set the data in middleware](../guide/pages-routing/layouts.md#shared-data), and read it with `useShared()`.
+A layout or an error page has no loader. [Set the data in middleware](../guide/pages-routing/layouts.md#shared-data), and read it with `useShared()`. If middleware throws before it sets the data, the error page doesn't get it. Check for missing data there, or the error page fails too.
 
 The rule reports `void/ai`, `void/db`, `void/email`, `void/email/testing`, `void/isr`, `void/kv`, `void/queues`, `void/sandbox`, and `void/storage`. For `void/apps`, `void/durable`, `void/flags`, `void/live`, and `void/workflows`, the build fails, so the rule doesn't report them.
 
