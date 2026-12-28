@@ -4155,7 +4155,7 @@ describe('POST /projects/:id/migrations/rename', () => {
   it('invalidates stale audit rows when a prior landing is recycled as a new source', async () => {
     // Migration_renames audit rows must not act as permanent corroboration
     // across name recycling. When committed pair X→Y is recorded, any prior
-    // audit rows with to_name = X move on to Y — the prior landing at X is
+    // audit rows with to_name = X are deleted — the prior landing at X is
     // no longer valid because X is being renamed away. Otherwise a
     // fat-fingered retry of a→a1 could silently corroborate against a stale
     // row after a1 had been renamed elsewhere and a different migration
@@ -4163,8 +4163,8 @@ describe('POST /projects/:id/migrations/rename', () => {
     //
     // Repro shape:
     //   step 1: rename a.sql → a1.sql       → audit [(a,a1)]
-    //   step 2: rename a1.sql → b.sql       → audit [(a,b),(a1,b)]        ((a,a1) follows the migration to b)
-    //   step 3: rename x.sql → a1.sql       → audit [(a,b),(a1,b),(x,a1)]
+    //   step 2: rename a1.sql → b.sql       → audit [(a1,b)]          (invalidate to_name=a1 → deletes (a,a1))
+    //   step 3: rename x.sql → a1.sql       → audit [(a1,b),(x,a1)]   (invalidate to_name=x → no-op)
     //   step 4: retry a.sql → a1.sql        → 400 (audit row (a,a1) is gone)
     const user = await createTestUser(env.db);
     const project = await createTestProject(env.db, user.id, 'r12f2-lineage');
