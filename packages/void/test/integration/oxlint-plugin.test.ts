@@ -424,6 +424,8 @@ describe('void/import-cloudflare-types', () => {
     const reported: Record<string, Record<string, string>> = {
       'use-in-declarations': {
         'src/env.ts': '// The type R2Bucket\nexport interface Env { STORAGE: number }\n',
+        'src/imported.ts':
+          "import { type R2Bucket } from 'void/cloudflare';\nexport { type R2Bucket };\n",
         // The folder of a route can have a name like a file.
         'src/routes/feed.ts/index.ts': 'export const a = 1;\n',
       },
