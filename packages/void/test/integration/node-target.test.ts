@@ -18,12 +18,46 @@ const ROOT = join(import.meta.dirname, '..', '..', '..', '..');
 let DEV_BASE: string;
 let PROD_BASE: string;
 
+// The file has the route's path, so the server would send it if it took the 404 for a miss.
+async function writeMissingItemRoute(root: string): Promise<void> {
+  await mkdir(join(root, 'routes/api/items'), { recursive: true });
+  await writeFile(
+    join(root, 'routes/api/items/[id].ts'),
+    `import { defineHandler } from 'void';
+export const GET = defineHandler((c) => {
+  c.status(404);
+  c.header('x-route', 'yes');
+  c.header('set-cookie', 'seen=1');
+  return { missing: c.req.param('id') };
+});
+`,
+  );
+  await mkdir(join(root, 'public/api/items'), { recursive: true });
+  await writeFile(join(root, 'public/api/items/test.json'), '{"stale":true}');
+}
+
+async function expectMissingItems(base: string): Promise<void> {
+  // The runtime copies a request to delete a header such as `Void-Access-Email`.
+  for (const [id, headers] of [
+    ['7', {}],
+    ['test.json', {}],
+    ['8', { 'void-access-email': 'ceo@example.com' }],
+  ] as const) {
+    const response = await fetch(`${base}/api/items/${id}`, { headers });
+    expect(response.status, id).toBe(404);
+    expect(response.headers.get('x-route'), id).toBe('yes');
+    expect(response.headers.getSetCookie(), id).toEqual(['seen=1']);
+    expect(await response.json(), id).toEqual({ missing: id });
+  }
+}
+
 describe('playground/node-app dev', () => {
   let playground: IsolatedPlayground;
   let child: ReturnType<typeof spawn>;
 
   beforeAll(async () => {
     playground = await createIsolatedPlayground(ROOT, 'playground/node-app');
+    await writeMissingItemRoute(playground.root);
     const server = await startServer((port) => {
       child = spawnTestServer(
         'vp',
@@ -78,6 +112,10 @@ describe('playground/node-app dev', () => {
     expect(response.headers.has('x-void-no-match')).toBe(false);
   });
 
+  it('sends the 404 of a returned value instead of a public file', async () => {
+    await expectMissingItems(DEV_BASE);
+  });
+
   // Nothing strips asserted headers in front of the dev server, so it does, both ways.
   it('dev server deletes asserted headers before app code and after it', async () => {
     const response = await fetch(`${DEV_BASE}/api/headers`, {
@@ -96,6 +134,7 @@ describe('playground/node-app build + production', () => {
 
   beforeAll(async () => {
     playground = await createIsolatedPlayground(ROOT, 'playground/node-app');
+    await writeMissingItemRoute(playground.root);
     const publicAssets = join(playground.root, 'public/assets');
     await mkdir(publicAssets, { recursive: true });
     await writeFile(join(publicAssets, 'release.json'), '{}');
@@ -132,6 +171,25 @@ describe('playground/node-app build + production', () => {
 
     const index = await readFile(join(playground.root, 'dist/ssr/index.js'), 'utf8');
     expect(index).toContain('@hono/node-server');
+  });
+
+  it('preview server sends the 404 of a returned value', async () => {
+    let preview: ReturnType<typeof spawn> | undefined;
+    try {
+      const { base } = await startServer((port) => {
+        preview = spawnTestServer(
+          'vp',
+          ['preview', '--host', '127.0.0.1', '--port', String(port), '--strictPort'],
+          { cwd: playground.root },
+        );
+        return preview;
+      }, 20_000);
+      await expectMissingItems(base);
+    } finally {
+      if (preview) {
+        await killChild(preview);
+      }
+    }
   });
 
   it('production server serves API routes', async () => {
