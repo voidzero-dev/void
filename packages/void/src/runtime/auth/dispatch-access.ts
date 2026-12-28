@@ -43,7 +43,7 @@ export type AccessIdentity = {
 export const DEV_ACCESS_EMAIL: unique symbol = Symbol.for('void.devAccessEmail.v1');
 
 /** `VOID_DEV_ACCESS_EMAIL`, who a call from `void dev` is for when the app verified nobody. */
-export function devAccessPerson(): AppCallPerson | null {
+export function devPerson(): AppCallPerson | null {
   const email = (globalThis as { [DEV_ACCESS_EMAIL]?: unknown })[DEV_ACCESS_EMAIL];
   return typeof email === 'string' ? { email, name: null, sub: null } : null;
 }

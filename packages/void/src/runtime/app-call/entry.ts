@@ -20,7 +20,7 @@ import {
   readAppCallHeaders,
 } from '@void/edge/app-call';
 import type { DeliveredAppCall } from '@void/edge/app-call';
-import { devAccessPerson } from '../auth/dispatch-access.ts';
+import { devPerson } from '../auth/dispatch-access.ts';
 import { onWorkerd } from '../request-local.ts';
 import { recordAppCallScope } from './state.ts';
 import type { AppCallScope } from './state.ts';
@@ -142,7 +142,7 @@ function readParts(body: ReadableStream<unknown>) {
  */
 export function keepAppCallScope(scope: AppCallScope, response: Response): Response {
   const { incoming, outgoing } = scope;
-  const user = outgoing && ('grant' in outgoing || (outgoing.person ?? devAccessPerson()));
+  const user = outgoing && ('grant' in outgoing || (outgoing.person ?? devPerson()));
   const { body } = response;
   if (!(incoming || user) || !body || response.webSocket || knownLength(body) !== undefined) {
     return response;

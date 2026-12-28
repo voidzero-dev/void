@@ -14,7 +14,7 @@ import {
 import type { AppCallErrorCode } from '@void/edge/app-call';
 import { stripAtVoidEdge } from '@void/edge/void-header-strip';
 import type { AppName } from '../../app-names.ts';
-import { devAccessPerson } from '../auth/dispatch-access.ts';
+import { devPerson } from '../auth/dispatch-access.ts';
 import { readRuntimeEnv } from '../env/current.ts';
 import { onWorkerd, waitUntil } from '../request-local.ts';
 import { readAppCallScope } from './state.ts';
@@ -83,7 +83,7 @@ function setCallPerson(
     }
     return;
   }
-  const person = outgoing.person ?? (dev ? devAccessPerson() : null);
+  const person = outgoing.person ?? (dev ? devPerson() : null);
   if (person && outgoing.endsAt > Date.now()) {
     setAppCallPersonHeaders(headers, person);
   }
