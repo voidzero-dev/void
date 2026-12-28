@@ -6,6 +6,7 @@ import {
   readPlatformCapabilities,
   serializePlatformCapabilities,
 } from '@void/platform';
+import type { PlatformCapabilities } from '@void/platform';
 import { PLATFORM_GATE_TTL_MS } from './platform-gate.ts';
 
 type FeatureSettingsEnv = {
@@ -53,10 +54,22 @@ function applyFeatureSettings(deployed: string, published: string): string {
   if (!isRecord(saved) || !isRecord(variable)) {
     throw new Error('The published installation record has no feature settings.');
   }
-  const settings = readPlatformCapabilities(saved, 'capabilities');
-  const capabilities = { ...readPlatformCapabilities(variable, 'PLATFORM_CAPABILITIES') };
+  return serializePlatformCapabilities(
+    capabilitiesWithSettings(
+      readPlatformCapabilities(variable, 'PLATFORM_CAPABILITIES'),
+      readPlatformCapabilities(saved, 'capabilities'),
+    ),
+  );
+}
+
+/** The capabilities a Worker was deployed with, and the saved setting of each feature that has one. */
+export function capabilitiesWithSettings(
+  deployed: PlatformCapabilities,
+  saved: Partial<PlatformCapabilities>,
+): PlatformCapabilities {
+  const capabilities = { ...deployed };
   for (const name of PLATFORM_SWITCH_FEATURES) {
-    capabilities[name] = settings[name] === true;
+    capabilities[name] = saved[name] === true;
   }
-  return serializePlatformCapabilities(capabilities);
+  return capabilities;
 }

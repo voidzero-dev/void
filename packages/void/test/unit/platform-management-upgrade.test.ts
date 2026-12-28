@@ -45,6 +45,12 @@ const state = vi.hoisted(() => ({
   requiredGatewayToken: '',
   events: [] as Array<string>,
   manifest: undefined as PlatformInstallationManifest | undefined,
+  /** The copy on this computer, when it differs from `manifest` in the database. */
+  localManifest: undefined as PlatformInstallationManifest | undefined,
+  readDatabaseManifest:
+    vi.fn<
+      typeof import('../../src/cli/platform-installer.ts').readPlatformDatabaseLifecycleManifest
+    >(),
   prepareDatabase: vi.fn(),
   assertRollbackSafe: vi.fn(),
   preflightDatabaseUpgrade: vi.fn(),
@@ -242,7 +248,7 @@ vi.mock('../../src/cli/platform-installer.ts', async (importOriginal) => {
       };
     }),
     loadPlatformRuntime: vi.fn(() => state.runtime),
-    readPlatformLifecycleManifest: vi.fn(async () => state.manifest),
+    readPlatformDatabaseLifecycleManifest: state.readDatabaseManifest,
     readPlatformProjectZeroTrustState: state.readPlanZeroTrust,
     resolveBootstrapGitHubId: vi.fn(),
   };
@@ -294,7 +300,7 @@ vi.mock('../../src/cli/platform-registry.ts', async (importOriginal) => {
     listInstallationManifests: vi.fn(() => [state.manifest]),
     readInstallationRecoverySecrets: vi.fn(() => ({ databaseUrl: 'postgres://database' })),
     readPendingInstallationSecrets: vi.fn(),
-    resolveInstallationManifest: vi.fn(() => state.manifest),
+    resolveInstallationManifest: vi.fn(() => state.localManifest ?? state.manifest),
     writeInstallationManifest: vi.fn(),
     writePendingInstallationSecrets: vi.fn(),
   };
@@ -396,6 +402,8 @@ describe('installed platform upgrade', () => {
     state.aiGatewayStatus = 0;
     state.operatorCredential = undefined;
     state.requiredGatewayToken = '';
+    state.localManifest = undefined;
+    state.readDatabaseManifest.mockReset().mockImplementation(async () => state.manifest!);
     state.listAccounts.mockReset().mockResolvedValue([{ id: 'account', name: 'Account' }]);
     state.listWorkerNames.mockReset().mockResolvedValue([]);
     state.listNamespaceScripts

@@ -7,10 +7,12 @@ import {
   serializePlatformCapabilities,
 } from '@void/platform';
 import type { PlatformCapabilities, PlatformInstallationManifest } from '@void/platform';
+import { createDefaultPlanCatalog } from '@void/platform/plans';
 import { asc, eq, sql } from 'drizzle-orm';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vite-plus/test';
 import type { ApiEnv } from '../../src/env.ts';
 import app, { FAST_CRON, scheduled } from '../../src/index.ts';
+import { resolvePlan, writePlanCatalog } from '../../src/plans.ts';
 import { SandboxControl } from '../../src/sandbox-control.ts';
 import {
   deployments,
@@ -33,6 +35,7 @@ import {
   MemoryKVNamespace,
   readBudgetNamespace,
   setupEnv,
+  stageUploadedAsset,
   teardownEnv,
 } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
@@ -654,6 +657,39 @@ it.each([
   },
 );
 
+it('publishes a change in an hourly run whose custom domains hit the limit on requests', async () => {
+  await installed({ customDomains: true, images: true });
+  env.CF_ZONE_ID = 'zone';
+  const { project } = await liveProject('web', { bindings: {} });
+  await env.db.insert(domains).values(
+    Array.from({ length: 301 }, (_, index) => ({
+      id: `dom_${String(index).padStart(3, '0')}`,
+      project_id: project.id,
+      hostname: `www${index}.example.com`,
+      cf_hostname_id: `hostname-${index}`,
+      status: 'pending' as const,
+    })),
+  );
+  vi.spyOn(env.ROUTING, 'put').mockRejectedValueOnce(new Error('KV is down'));
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  expect(await setFeature('images', 'off')).toMatchObject({
+    status: 200,
+    body: { changed: true, published: false },
+  });
+
+  requests = [];
+  otherIsolate();
+  await runCron('0 * * * *');
+  expect(requests.filter((path) => path.includes('/custom_hostnames/')).length).toBeLessThanOrEqual(
+    300,
+  );
+  expect(warn).toHaveBeenCalledWith(
+    expect.stringContaining('hourly custom domain maintenance ended early'),
+  );
+  expect(await publishedCapabilities()).toMatchObject({ images: false });
+});
+
 it('keeps both of two changes made at once', async () => {
   await installed();
   const results = await Promise.all([setFeature('images', 'on'), setFeature('media', 'on')]);
@@ -915,6 +951,23 @@ it.each([
   expect(await savedCapabilities()).toMatchObject({ images: saved });
 });
 
+it('turns a feature off that 100,000 projects use', async () => {
+  await installed({ images: true });
+  const { project } = await liveProject('web', { bindings: { images: 'IMAGES' } });
+  const others = Array.from(
+    { length: 99_999 },
+    (_, index) => `proj_${String(index).padStart(12, '0')}`,
+  );
+  const confirmed = { projects: [...others, project.id] };
+  expect(await setFeature('images', 'off', { confirmed })).toMatchObject({ status: 200 });
+  expect(await savedCapabilities()).toMatchObject({ images: false });
+
+  const tooLarge = { projects: [...others, ...others] };
+  expect(await setFeature('images', 'on', { confirmed: tooLarge })).toMatchObject({ status: 413 });
+  const { status } = await fetchApi('/operator/v1/bindings/add', operatorToken, confirmed);
+  expect(status).toBe(413);
+});
+
 it('checks the token when a feature is turned off while the request to turn it on waits', async () => {
   await installed({ vectorize: true });
   vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -953,6 +1006,60 @@ it("doesn't change the scan policy when this isolate still has security audits o
     message: expect.stringContaining('Security audits are off on Example.'),
   });
   expect(await storedSecurityPolicy(env)).toMatchObject({ mode: 'all', revision: 1 });
+});
+
+it.each([
+  ['', 'on yet', { sandbox: true, securityAudits: true }, { sandbox: true }, 1],
+  ['no ', 'off yet', { sandbox: true }, { sandbox: true, securityAudits: true }, 0],
+])(
+  "gives a deploy %sscan when this isolate doesn't have security audits %s",
+  async (_scan, _state, saved, cached, scans) => {
+    await installed(cached);
+    await saveRecord(installation(saved));
+    await saveSecurityPolicy(env, { mode: 'all' });
+    const project = await createTestProject(env.db, userId, 'web');
+    const hash = 'a'.repeat(32);
+    const page = new TextEncoder().encode('<h1>Hello</h1>');
+    await stageUploadedAsset(env, project.id, hash, page);
+    const deployed = await fetchApi(`/projects/${project.id}/deploy`, userJwt, {
+      manifest: { version: 3, assetManifestVersion: 2, bindings: {}, type: 'static' },
+      assetManifest: {
+        '/index.html': { blake3: hash, md5: 'b'.repeat(32), size: page.byteLength },
+      },
+      source: 'manual',
+      commit: null,
+      preflight: null,
+    });
+    await deployed.text();
+    expect(await env.db.select().from(deployments)).toMatchObject([{ status: 'live' }]);
+    expect(await env.db.select().from(securityScans)).toHaveLength(scans);
+  },
+);
+
+it("keeps a plan's Images limit when this isolate doesn't have Images on yet", async () => {
+  await installed({});
+  await saveRecord({ ...installation({ images: true }), managedWorkflows: 1 });
+  const catalog = createDefaultPlanCatalog();
+  await writePlanCatalog(
+    env.db,
+    {
+      ...catalog,
+      plans: catalog.plans.map((plan) => ({
+        ...plan,
+        limits: { ...plan.limits, imageTransformationsPerMonth: 7 },
+      })),
+    },
+    { images: true },
+  );
+  const renamed = await fetchApi('/operator/v1/config/plans/free/set', operatorToken, {
+    name: 'Starter',
+    expectedRevision: catalog.revision,
+  });
+  expect(renamed.status).toBe(200);
+  expect(await resolvePlan(env.db, 'free')).toMatchObject({
+    name: 'Starter',
+    limits: { imageTransformationsPerMonth: 7 },
+  });
 });
 
 it('asks before it resumes scans with the saved mode', async () => {
