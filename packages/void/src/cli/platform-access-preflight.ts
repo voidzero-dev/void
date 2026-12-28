@@ -34,11 +34,15 @@ const fetchIgnoringFailure: typeof fetch = (input, init) =>
  * Signs in to an Access application that Void did not create, if one protects an address of the
  * health check. The first response of each address decides that. Throws if one rejects a service
  * token. Other failures are ignored: the platform can be down or have a missing Worker.
+ * `savedTokenOrigins` use the service token saved with the installation.
  */
-export async function signInToCompanyAccess(urls: ReadonlyArray<string>): Promise<void> {
+export async function signInToCompanyAccess(
+  urls: ReadonlyArray<string>,
+  savedTokenOrigins: ReadonlyArray<string>,
+): Promise<void> {
   // A sign-in blocks the process, so wait for every response before the first one.
   const responses = await Promise.all(
-    urls.map((url) => requestBeforeSignIn(url, fetchIgnoringFailure)),
+    urls.map((url) => requestBeforeSignIn(url, fetchIgnoringFailure, savedTokenOrigins)),
   );
   for (const first of responses) {
     const response = await signInIfNeeded(first, fetchIgnoringFailure);

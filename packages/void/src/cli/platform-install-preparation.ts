@@ -132,9 +132,12 @@ async function verifyInstallationAccessSetup(
   });
 }
 
+/** `plan.deployment` must have the authentication settings of the platform database. */
 type InstallationAccessState = Pick<PlatformInstallRunState, 'plan' | 'secrets'>;
 
-function installationAccessCredentials(state: InstallationAccessState): string | undefined {
+function installationAccessCredentials(
+  state: InstallationAccessState,
+): ReturnType<typeof mergePlatformAccessCredentials> | undefined {
   if (!state.secrets.accessCredentialsJson) {
     return undefined;
   }
@@ -152,15 +155,23 @@ function installationAccessCredentials(state: InstallationAccessState): string |
       ),
     ),
     origins,
+    state.plan.deployment.authentication.accessProtection === true,
   );
 }
 
-/** Uses the saved Access credentials of the API and the proxy in the requests of this process. */
-export function activateInstallationAccessCredentials(state: InstallationAccessState): void {
-  const credentials = installationAccessCredentials(state);
-  if (credentials !== undefined) {
-    process.env.VOID_ACCESS_CREDENTIALS = credentials;
+/**
+ * Uses the saved Access credentials of the API and the proxy in the requests of this process.
+ * Returns the origins that use a saved one, and not an entry in VOID_ACCESS_CREDENTIALS.
+ */
+export function activateInstallationAccessCredentials(
+  state: InstallationAccessState,
+): ReadonlyArray<string> {
+  const merged = installationAccessCredentials(state);
+  if (!merged) {
+    return [];
   }
+  process.env.VOID_ACCESS_CREDENTIALS = merged.credentials;
+  return merged.savedOrigins;
 }
 
 export async function preflightInstallationAuthentication(

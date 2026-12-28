@@ -7,8 +7,10 @@ import { Buffer } from './node-buffer.ts';
 import { normalizePlatformApiUrl, platformCredentialAccount } from './platform-registry.ts';
 
 const ACCESS_KEYRING_SERVICE = 'dev.void.cli.access';
+export const COMPANY_ACCESS_GUIDE =
+  'https://void.cloud/guide/platform/installation/maintenance#company-access';
 const serviceTokenHint = (origin: string) =>
-  `or set VOID_ACCESS_CREDENTIALS with an entry for ${origin}. See https://void.cloud/guide/platform/installation/maintenance#company-access`;
+  `or set VOID_ACCESS_CREDENTIALS with an entry for ${origin}. See ${COMPANY_ACCESS_GUIDE}`;
 const keyringTokens = new Map<string, string | null>();
 
 function usableToken(token: string): boolean {

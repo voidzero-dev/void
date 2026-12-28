@@ -83,15 +83,19 @@ the deployment, and sign in if Access protects it:
 
 For each address, the commands use the first of these that they find:
 
-1. The service token that Void saved with the installation. Void saves one for the API and
+1. The entry for the address in `VOID_ACCESS_CREDENTIALS`.
+2. The service token that Void saved with the installation. Void saves one for the API and
    the proxy when it sets up Access protection, and keeps it when you turn the protection off.
-2. The entry for the address in `VOID_ACCESS_CREDENTIALS`.
 3. The sign-in that Void saved on this machine.
 4. The sign-in in the cache of `cloudflared`.
 5. A new sign-in in the browser. This needs a terminal.
 
+While Access protection that Void set up is on, the saved service token comes before
+`VOID_ACCESS_CREDENTIALS`.
+
 If a saved sign-in is expired or Access rejects it, the commands use the next one. If Access
-rejects a service token, they stop.
+rejects a service token, they stop. If that was the saved one, set `VOID_ACCESS_CREDENTIALS` with
+an entry for the address.
 
 Without a terminal, set `VOID_ACCESS_CREDENTIALS` with an entry for each protected address, and
 add a **Service Auth** policy for the service token to the Access application:

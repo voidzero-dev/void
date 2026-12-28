@@ -314,14 +314,15 @@ vi.mock('../../src/cli/platform-registry.ts', async (importOriginal) => {
 });
 
 import { confirm, log, note } from '@voidzero-dev/vite-plus-prompts';
-import { activatePlatformAccessCredentials } from '../../src/cli/platform-access-setup.ts';
 import { PlatformCloudflareApiError } from '../../src/cli/platform-cloudflare.ts';
 import { authenticationSetupRequestHash } from '../../src/cli/platform-install-auth.ts';
+import { activateInstallationAccessCredentials } from '../../src/cli/platform-install-preparation.ts';
 import { recordWorkerCutoverStage } from '../../src/cli/platform-installer-cutover.ts';
 import {
   platformHealthCheckUrls,
   verifyPlatformHealth,
 } from '../../src/cli/platform-installer-health.ts';
+import { mergePlatformLiveAuthenticationDeployment } from '../../src/cli/platform-installer-types.ts';
 import {
   acquirePlatformDatabaseLifecycleLock,
   installPlatform,
@@ -1141,10 +1142,16 @@ describe('installed platform upgrade', () => {
 
     /** The part of the installer that runs after the new Workers are deployed. */
     const checkHealthAfterDeploy: typeof installPlatform = async (plan, secrets, manifest) => {
-      activatePlatformAccessCredentials(secrets.accessCredentialsJson, [
-        plan.apiUrl,
-        plan.proxyUrl,
-      ]);
+      const live = await state.readAuthenticationState();
+      activateInstallationAccessCredentials({
+        plan: live
+          ? {
+              ...plan,
+              deployment: mergePlatformLiveAuthenticationDeployment(plan.deployment, live),
+            }
+          : plan,
+        secrets,
+      });
       const urls = platformHealthCheckUrls(plan, manifest!, state.runtime!.manifest);
       if (urls) {
         await verifyPlatformHealth(
@@ -1309,8 +1316,8 @@ describe('installed platform upgrade', () => {
 
         await expect(maintain(subcommand)).rejects.toThrow(
           status === 302
-            ? `Cloudflare Access rejected the service token for https://${services.api()}. Check its ID and secret, and check that a Service Auth policy allows it.`
-            : `https://${services.api()}/health returned HTTP ${status} to the service token. If Cloudflare Access protects it, check the token's ID and secret, and check that a Service Auth policy allows it.`,
+            ? `Cloudflare Access rejected the service token in VOID_ACCESS_CREDENTIALS for https://${services.api()}. Check its ID and secret, and check that a Service Auth policy allows it.`
+            : `https://${services.api()}/health returned HTTP ${status} to the service token in VOID_ACCESS_CREDENTIALS. If Cloudflare Access protects it, check the token's ID and secret, and check that a Service Auth policy allows it.`,
         );
 
         expectNoChange();
@@ -1335,7 +1342,7 @@ describe('installed platform upgrade', () => {
         });
 
         await expect(maintain('upgrade')).rejects.toThrow(
-          `https://${services.proxy()}/health returned HTTP 403 to the service token.`,
+          `https://${services.proxy()}/health returned HTTP 403 to the service token in VOID_ACCESS_CREDENTIALS.`,
         );
 
         expect(rejections).toBe(1);
@@ -1381,15 +1388,120 @@ describe('installed platform upgrade', () => {
           }),
         };
       };
-      const saveServiceToken = (secret: string) => {
-        const credentials = { CF_ACCESS_CLIENT_ID: 'id', CF_ACCESS_CLIENT_SECRET: secret };
-        state.createSecrets.mockReturnValue({
-          accessCredentialsJson: JSON.stringify({
-            [`https://${services.api()}`]: credentials,
-            [`https://${services.proxy()}`]: credentials,
-          }),
+      const saveServiceToken = (secret: string, proxySecret = secret) => {
+        const credentials = (value: string) => ({
+          CF_ACCESS_CLIENT_ID: 'id',
+          CF_ACCESS_CLIENT_SECRET: value,
         });
+        const accessCredentialsJson = JSON.stringify({
+          [`https://${services.api()}`]: credentials(secret),
+          [`https://${services.proxy()}`]: credentials(proxySecret),
+        });
+        state.createSecrets.mockReturnValue({ accessCredentialsJson });
+        return accessCredentialsJson;
       };
+
+      it.each(['upgrade', 'repair', 'enable', 'rollback'] as const)(
+        'finishes %s with VOID_ACCESS_CREDENTIALS after protection was disabled and the saved token expired',
+        async (subcommand) => {
+          protectedServices = ['api', 'proxy'];
+          setProtection(false);
+          saveServiceToken('old-secret');
+          setServiceToken('accepted-secret');
+
+          await maintain(subcommand);
+
+          expect(installPlatform).toHaveBeenCalledOnce();
+          expect(state.cloudflared).not.toHaveBeenCalled();
+        },
+      );
+
+      it('uses the saved token for an address without an entry in VOID_ACCESS_CREDENTIALS', async () => {
+        protectedServices = ['api'];
+        setServiceToken('accepted-secret');
+        protectedServices = ['api', 'proxy'];
+        setProtection(false);
+        saveServiceToken('old-secret', 'accepted-secret');
+
+        await maintain('upgrade');
+
+        expect(installPlatform).toHaveBeenCalledOnce();
+      });
+
+      it('uses the saved token before VOID_ACCESS_CREDENTIALS while protection is on', async () => {
+        protectedServices = ['api', 'proxy'];
+        setProtection(true);
+        setServiceToken('old-secret');
+        saveServiceToken('accepted-secret');
+
+        await maintain('upgrade');
+
+        expect(installPlatform).toHaveBeenCalledOnce();
+      });
+
+      it.each([302, 403] as const)(
+        'says that Access rejected the token saved with the installation (HTTP %i)',
+        async (status) => {
+          protectedServices = ['api', 'proxy'];
+          rejectedTokenStatus = status;
+          setProtection(false);
+          saveServiceToken('old-secret');
+
+          const origin = `https://${services.api()}`;
+          const setEntry = `et VOID_ACCESS_CREDENTIALS with an entry for ${origin}. See https://void.cloud/guide/platform/installation/maintenance#company-access`;
+          await expect(maintain('upgrade')).rejects.toThrow(
+            status === 302
+              ? `Cloudflare Access rejected the service token saved with the installation for ${origin}. S${setEntry}`
+              : `${origin}/health returned HTTP 403 to the service token saved with the installation. If Cloudflare Access protects it, s${setEntry}`,
+          );
+
+          expectNoChange();
+        },
+      );
+
+      it('turns off project Zero Trust with VOID_ACCESS_CREDENTIALS in an uninstall', async () => {
+        setProtection(false);
+        setServiceToken('accepted-secret');
+        vi.mocked(readInstallationRecoverySecrets).mockReturnValue({
+          accessCredentialsJson: saveServiceToken('old-secret'),
+          appAccessSetupToken: 'setup-token',
+          databaseUrl: 'postgres://database',
+        });
+        state.readProjectZeroTrust.mockResolvedValueOnce({
+          active: true,
+          applications: [],
+          destinations: [],
+          unfinishedDeletions: [],
+          usersExist: false,
+        });
+        const acquire = vi.mocked(acquirePlatformDatabaseLifecycleLock).getMockImplementation()!;
+        vi.mocked(acquirePlatformDatabaseLifecycleLock).mockImplementationOnce(async (...args) =>
+          Object.assign(await acquire(...args), {
+            fenceProjectZeroTrust: async () => {},
+            liftProjectZeroTrustFence: async () => {},
+            lockProjectZeroTrust: async () => async () => {},
+          }),
+        );
+        const request = vi.fn(async (_url: URL, _init: RequestInit) =>
+          Response.json({ message: 'Stop here.' }, { status: 500 }),
+        );
+        vi.stubGlobal('fetch', request);
+
+        await expect(
+          runInstalledPlatformCommand({
+            plan: false,
+            purgeData: true,
+            purgeResources: false,
+            selector: state.manifest!.id,
+            subcommand: 'uninstall',
+            yes: true,
+          }),
+        ).rejects.toThrow('Stop here.');
+
+        expect(new Headers(request.mock.calls[0][1].headers).get('CF-Access-Client-Secret')).toBe(
+          'accepted-secret',
+        );
+      });
 
       it.each(['upgrade', 'repair', 'enable', 'rollback'] as const)(
         'finishes %s with the saved service token after protection was enabled',
@@ -1448,7 +1560,7 @@ describe('installed platform upgrade', () => {
     );
 
     it.each([
-      [302, 'Cloudflare Access rejected the service token for'],
+      [302, 'Cloudflare Access rejected the service token in VOID_ACCESS_CREDENTIALS for'],
       [403, 'returned HTTP 403 to the service token'],
     ])(
       'stops for a rejected service token when the HTTP %i breaks off',

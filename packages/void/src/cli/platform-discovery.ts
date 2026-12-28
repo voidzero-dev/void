@@ -1,6 +1,8 @@
 import { parsePlatformDiscoveryDocument } from '@void/platform';
 import type { PlatformDiscoveryDocument } from '@void/platform';
+import { cfAccessHeaders } from '../shared/cf-access.ts';
 import {
+  COMPANY_ACCESS_GUIDE,
   isCloudflareAccessChallenge,
   readPlatformAccessHeaders,
   retryWithAccessSignIn,
@@ -50,21 +52,33 @@ export type FirstPlatformResponse = Readonly<{
 
 /**
  * Requests a public endpoint of a platform, its discovery document or a `/health` address, without
- * signing in. Throws if a service token was rejected.
+ * signing in. Throws if a service token was rejected. `savedTokenOrigins` use the one saved with the
+ * installation.
  */
 export async function requestBeforeSignIn(
   url: string,
   fetcher: typeof fetch = fetch,
+  savedTokenOrigins: ReadonlyArray<string> = [],
 ): Promise<FirstPlatformResponse> {
   const { origin } = new URL(url);
   const accessHeaders = readPlatformAccessHeaders(origin);
   const response = await requestPublicEndpoint(url, accessHeaders, fetcher);
   const needsSignIn = isCloudflareAccessChallenge(response);
   if (accessHeaders['CF-Access-Client-Id']) {
+    const saved = savedTokenOrigins.includes(origin);
+    const { VOID_ACCESS_CREDENTIALS } = process.env;
+    const variable = cfAccessHeaders({ VOID_ACCESS_CREDENTIALS }, origin)['CF-Access-Client-Id']
+      ? 'VOID_ACCESS_CREDENTIALS'
+      : 'CF_ACCESS_CLIENT_ID';
+    const token = `the service token ${saved ? 'saved with the installation' : `in ${variable}`}`;
     if (needsSignIn) {
       discardResponse(response);
       throw new Error(
-        `platform: Cloudflare Access rejected the service token for ${origin}. Check its ID and secret, and check that a Service Auth policy allows it.`,
+        `platform: Cloudflare Access rejected ${token} for ${origin}. ${
+          saved
+            ? `Set VOID_ACCESS_CREDENTIALS with an entry for ${origin}. See ${COMPANY_ACCESS_GUIDE}`
+            : 'Check its ID and secret, and check that a Service Auth policy allows it.'
+        }`,
       );
     }
     if (
@@ -76,7 +90,11 @@ export async function requestBeforeSignIn(
       discardResponse(response);
       // Access can return 401 or 403 for a service token, but so can a firewall rule.
       throw new Error(
-        `platform: ${url} returned HTTP ${response.status} to the service token. If Cloudflare Access protects it, check the token's ID and secret, and check that a Service Auth policy allows it.`,
+        `platform: ${url} returned HTTP ${response.status} to ${token}. If Cloudflare Access protects it, ${
+          saved
+            ? `set VOID_ACCESS_CREDENTIALS with an entry for ${origin}. See ${COMPANY_ACCESS_GUIDE}`
+            : "check the token's ID and secret, and check that a Service Auth policy allows it."
+        }`,
       );
     }
   }

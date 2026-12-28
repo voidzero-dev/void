@@ -16,6 +16,7 @@ import type {
   InstallationResource,
   InstallationResourceKind,
   PlatformCapabilityName,
+  PlatformDeploymentManifest,
   PlatformInstallationManifest,
 } from '@void/platform';
 import { ensurePlatformAccessToken } from './cf-access.ts';
@@ -392,6 +393,11 @@ export async function runInstalledPlatformCommand(
       }
       assertPlatformRollbackCompatibility(manifest, runtime, rollbackSourceRuntime);
     }
+    // `void platform config auth protection` changes the database, not the installation record.
+    const withLiveAuthentication = async (deployment: PlatformDeploymentManifest) => {
+      const live = await databaseLock?.readAuthenticationState?.();
+      return live ? mergePlatformLiveAuthenticationDeployment(deployment, live) : deployment;
+    };
     const recovery = readInstallationRecoverySecrets(manifest);
     const gatewayToken =
       process.env.VOID_PLATFORM_RUNTIME_CLOUDFLARE_API_TOKEN || recovery?.cloudflareApiToken;
@@ -439,6 +445,8 @@ export async function runInstalledPlatformCommand(
         ...(apiUrl && appAccessSetupToken
           ? {
               turnOffProjectZeroTrust: async () => {
+                const { authentication } = await withLiveAuthentication(manifest.deployment);
+                const protectedByAccess = authentication.accessProtection === true;
                 const saved: unknown = recovery?.accessCredentialsJson
                   ? JSON.parse(recovery.accessCredentialsJson)
                   : {};
@@ -446,9 +454,10 @@ export async function runInstalledPlatformCommand(
                   activatePlatformAccessCredentials(
                     JSON.stringify({ [apiUrl]: (saved as Record<string, unknown>)[apiUrl] }),
                     [apiUrl],
+                    protectedByAccess,
                   );
                 }
-                if (manifest.deployment.authentication.accessProtection) {
+                if (protectedByAccess) {
                   ensurePlatformAccessToken(apiUrl, true);
                 }
                 await turnOffInstalledProjectZeroTrust({
@@ -817,15 +826,14 @@ export async function runInstalledPlatformCommand(
       // could be cached as missing.
       manifest.endpoints.apiUrl !== null
     ) {
-      // `void platform config auth protection` changes the database, not the installation record.
-      const authentication = await databaseLock.readAuthenticationState();
-      const { accessProtection } = authentication
-        ? mergePlatformLiveAuthenticationDeployment(plan.deployment, authentication).authentication
-        : plan.deployment.authentication;
-      if (!accessProtection) {
-        activateInstallationAccessCredentials({ plan, secrets });
+      const deployment = await withLiveAuthentication(plan.deployment);
+      if (!deployment.authentication.accessProtection) {
+        const savedTokenOrigins = activateInstallationAccessCredentials({
+          plan: { ...plan, deployment },
+          secrets,
+        });
         await withPlatformProgress('Checking if Cloudflare Access needs a sign-in', () =>
-          signInToCompanyAccess(Object.values(healthCheckUrls)),
+          signInToCompanyAccess(Object.values(healthCheckUrls), savedTokenOrigins),
         );
         markPhase('company access');
       }

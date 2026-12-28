@@ -113,6 +113,7 @@ import {
   savePlatformSetupDraft,
 } from '../../src/cli/platform-setup-draft.ts';
 import { resolvePinnedApiBaseUrl } from '../../src/cli/provision.ts';
+import { cfAccessHeaders } from '../../src/shared/cf-access.ts';
 import { platformAccessFixture } from '../fixtures/platform-access.ts';
 
 const directories: Array<string> = [];
@@ -494,6 +495,9 @@ describe('platform installer', () => {
       let claimed = false;
       let prepared = false;
       const progress: Array<string> = [];
+      process.env.VOID_ACCESS_CREDENTIALS = JSON.stringify({
+        [plan.apiUrl]: { CF_ACCESS_CLIENT_ID: 'old-client', CF_ACCESS_CLIENT_SECRET: 'old-secret' },
+      });
       const result = await installPlatform(plan, secrets, null, {
         onProgress: (message) => progress.push(message),
         verifyAccessProtection: async (input) => {
@@ -593,7 +597,12 @@ describe('platform installer', () => {
         },
         prepareDatabase,
         revalidateBeforeWorkerDeploy: async () => {},
-        verifyHealth: async () => {},
+        verifyHealth: async () => {
+          // The token that this command created wins over the one in the environment.
+          expect(cfAccessHeaders(process.env, plan.apiUrl)).toMatchObject({
+            'CF-Access-Client-Secret': protection ? 'service-secret' : 'old-secret',
+          });
+        },
         initializeAuthentication: async (url, id, token, json) => {
           initialized++;
           expect(url).toBe(plan.apiUrl);
@@ -6135,6 +6144,72 @@ describe('platform installer', () => {
     expect(claim).not.toHaveBeenCalled();
     expect(upgradeKvWrites).toEqual([]);
   });
+
+  it.each([
+    { protectedByAccess: false, sent: 'environment-secret' },
+    { protectedByAccess: true, sent: 'saved-secret' },
+  ])(
+    'checks the new Workers with the $sent when protection in the database is $protectedByAccess',
+    async ({ protectedByAccess, sent }) => {
+      const { sourceManifest, upgradedPlan, secrets, upgradeClient } = await installedPlatform();
+      const credentials = (secret: string) =>
+        JSON.stringify(
+          Object.fromEntries(
+            [upgradedPlan.apiUrl, upgradedPlan.proxyUrl].map((origin) => [
+              origin,
+              { CF_ACCESS_CLIENT_ID: 'id', CF_ACCESS_CLIENT_SECRET: secret },
+            ]),
+          ),
+        );
+      process.env.VOID_ACCESS_CREDENTIALS = credentials('environment-secret');
+      // `void platform config auth protection` changes the database, not the saved deployment.
+      const deployment = createPlatformDeploymentManifest({
+        ...upgradedPlan.deployment,
+        authentication: {
+          ...upgradedPlan.deployment.authentication,
+          configurable: true,
+          ...(protectedByAccess ? {} : { accessProtection: true }),
+        },
+      });
+      const verifyHealth = vi.fn(async () => {
+        expect(cfAccessHeaders(process.env, upgradedPlan.apiUrl)).toMatchObject({
+          'CF-Access-Client-Secret': sent,
+        });
+      });
+
+      await installPlatform(
+        { ...upgradedPlan, deployment },
+        { ...secrets, accessCredentialsJson: credentials('saved-secret') },
+        { ...sourceManifest, deployment },
+        {
+          acquireDatabaseLifecycleLock: async () =>
+            Object.assign(await acquireDatabaseLifecycleLock(), {
+              readAuthenticationState: async () => ({
+                enabledProviders: [],
+                protectedByAccess,
+                protection: protectedByAccess
+                  ? {
+                      teamDomain: 'https://company.cloudflareaccess.com',
+                      applications: [{ origin: upgradedPlan.apiUrl, audience: 'audience' }],
+                    }
+                  : null,
+                sessionsRequired: true,
+              }),
+            }),
+          claimDatabase,
+          client: upgradeClient,
+          deployWorker: async () => {},
+          prepareDatabase,
+          prepareHealthAccess: async () => {},
+          revalidateBeforeWorkerDeploy: async () => {},
+          verifyAccessProtection: async () => {},
+          verifyHealth,
+        },
+      );
+
+      expect(verifyHealth).toHaveBeenCalled();
+    },
+  );
 
   it('keeps the source version when upgrade health fails', async () => {
     const { directory, secrets, upgradedPlan, upgradeClient, sourceManifest } =
