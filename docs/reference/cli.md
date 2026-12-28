@@ -2497,7 +2497,7 @@ void platform discover [--account <id>] [--installation <id-or-name>]
 
 #### `void platform domain` {#void-platform-domain}
 
-Add an application domain while keeping existing workers.dev URLs. Without a command, asks for the domain.
+Add an application domain while keeping existing workers.dev URLs, or assign a separate domain to a project. Without a command, asks for the application domain.
 
 ```
 void platform domain
@@ -2519,6 +2519,39 @@ void platform domain set <domain> [options]
 | `--dedicated-zone`    | Add catch-all routes for a zone dedicated to this platform   |
 | `--plan`              | Preview without making changes                               |
 | `--yes`               | Apply without an interactive confirmation                    |
+
+#### `void platform domain add` {#void-platform-domain-add}
+
+Serve a project and its subdomains on a separate domain. Shows the changes first. Run it again to continue an unfinished setup.
+
+```
+void platform domain add <domain> [options]
+```
+
+| Option                       | Description                                                                         |
+| ---------------------------- | ----------------------------------------------------------------------------------- |
+| `--project <name>`           | The project to assign the domain to (required)                                      |
+| `--connection <slug-or-url>` | Choose a registered connection; otherwise use VOID_API_URL or the active connection |
+| `--json`                     | Write structured JSON to stdout (JSON Lines while following logs)                   |
+| `--plan`                     | Validate and preview without changing anything                                      |
+| `--yes`                      | Apply after preview without prompting; required in unattended scripts               |
+| `--timeout <seconds>`        | Mutation deadline (default 300 seconds; maximum 3600 seconds)                       |
+
+#### `void platform domain remove` {#void-platform-domain-remove}
+
+Stop serving a project on its separate domain, then delete the DNS records and Workers routes. The domain stays in the Cloudflare account.
+
+```
+void platform domain remove <domain> [options]
+```
+
+| Option                       | Description                                                                         |
+| ---------------------------- | ----------------------------------------------------------------------------------- |
+| `--connection <slug-or-url>` | Choose a registered connection; otherwise use VOID_API_URL or the active connection |
+| `--json`                     | Write structured JSON to stdout (JSON Lines while following logs)                   |
+| `--plan`                     | Validate and preview without changing anything                                      |
+| `--yes`                      | Apply after preview without prompting; required in unattended scripts               |
+| `--timeout <seconds>`        | Mutation deadline (default 300 seconds; maximum 3600 seconds)                       |
 
 #### `void platform install` {#void-platform-install}
 
