@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vite-plus/test';
 import {
   assetIndexKvEntries,
   buildDeploymentAssetIndex,
+  encodeDeploymentAssetIndex,
 } from '../../src/asset-segments/deployment-index.ts';
 import { resolveAssetFilePolicies } from '../../src/asset-segments/file-policies.ts';
 
@@ -45,6 +46,35 @@ describe('resolveAssetFilePolicies', () => {
       '/assets/c-1.js': { fingerprinted: true, headers: [ASK_AGAIN, SCRIPT] },
       '/robots.js': { fingerprinted: false, headers: [ASK_AGAIN, SCRIPT] },
     });
+  });
+
+  it('gives the same files the same index in whatever order they were uploaded', async () => {
+    const files = Object.entries({
+      '/index.html': false,
+      '/robots.txt': false,
+      '/docs/index.html': false,
+      '/assets/b-1.js': true,
+      '/assets/a-1.css': true,
+      '/a.js': false,
+    }).map(([path, fingerprinted]) => [path, { hash: path, size: 1, fingerprinted }] as const);
+    const rules = [{ pattern: '/docs/*', headers: [['X-Rule', 'docs']] as [[string, string]] }];
+    const digests = await Promise.all(
+      [files, [...files].reverse(), [...files.slice(3), ...files.slice(0, 3)]].map(
+        async (order) => {
+          const assets = Object.fromEntries(order);
+          const locations = new Map(
+            order.map(([path]) => [path, { key: `segment${path}`, offset: 0, size: 1 }]),
+          );
+          const policies = resolveAssetFilePolicies(assets, {
+            filesFirst: true,
+            headerRules: rules,
+          });
+          const index = buildDeploymentAssetIndex(assets, locations, policies);
+          return (await encodeDeploymentAssetIndex(index)).digest;
+        },
+      ),
+    );
+    expect(new Set(digests).size).toBe(1);
   });
 
   it('gives each file the type that Cloudflare gives it, or the one of a rule', () => {

@@ -44,6 +44,8 @@ For example, Vite might write `assets/app-Ab3xK9.js`. The hash in the filename i
 Cache-Control: public, max-age=31536000, immutable
 ```
 
+A URL without the hash that a [rewrite or fallback](./rewrites.md) leads to such a file, such as `/latest.js`, isn't kept. Browsers ask for it again on every visit, so they get the file of your next deploy. A `Cache-Control` rule in [`routing.headers`](./headers.md) for the file takes precedence.
+
 To change the directory for hashed assets, set `build.assetsDir`:
 
 ```ts
@@ -71,7 +73,7 @@ This needs a build by Void, which records the files that have a hash. For anothe
 
 A file of an earlier version keeps the headers it was deployed with. A header rule that you add in a later version doesn't change them, and doesn't stop the file from being found.
 
-When `middleware/` covers the path, your app answers first and can refuse the file. This needs two versions that `void deploy` built. If you made one of them with `vp build` and deployed it with `--skip-build`, an open tab gets a `404` for a script that the current version doesn't have.
+When `middleware/` covers the path, your app answers first and can refuse the file. The platform then only finds the file if `void deploy` built both the current version and the earlier one. If you built either with `vp build` and deployed it with `--skip-build`, an open tab gets a `404` for a script that the current version doesn't have.
 
 ### Native Cloudflare deployments
 

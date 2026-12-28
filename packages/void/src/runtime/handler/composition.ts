@@ -1,5 +1,5 @@
 import type { StandardSchemaV1 } from '../../standard-schema.ts';
-import { answerFromPageStore } from '../routing/page-store.ts';
+import { answerFromPageStore, asksPageStore } from '../routing/page-store.ts';
 // Internal: not part of the package exports. `defineHandler(middleware..., leaf)`
 // records its middleware and leaf here so page loaders and actions can build the
 // page response inside the middleware chain, as route handlers do.
@@ -12,10 +12,16 @@ export type LoaderValidationOptions = {
 };
 export type HandlerLeaf = (c: CloudContext, validation?: LoaderValidationOptions) => unknown;
 
-export type HandlerComposition = { middlewares: Array<Middleware>; leaf: HandlerLeaf };
+export type HandlerComposition = {
+  middlewares: Array<Middleware>;
+  leaf: HandlerLeaf;
+  /** The parts before flattening, and the handler they belong to, which a Proxy around it is not. */
+  own: { handler: object; middlewares: Array<Middleware>; leaf: HandlerLeaf };
+};
 
 const compositionKey = '__voidHandlerComposition';
 const ranMiddlewareKey = '__voidRanHandlerMiddleware';
+const routedCompositionKey = '__voidRoutedComposition';
 
 /** True once `defineHandler(middleware, handler)` middleware ran for this request. */
 export function ranHandlerMiddleware(c: CloudContext): boolean {
@@ -34,9 +40,10 @@ export function setHandlerComposition<T extends object>(
   options?: { withValidation: true },
 ): T {
   const nested = getHandlerComposition(leaf);
+  const own = { handler, middlewares, leaf };
   const composition = nested
-    ? { middlewares: [...middlewares, ...nested.middlewares], leaf: nested.leaf }
-    : { middlewares, leaf: options?.withValidation ? leaf : (c: CloudContext) => leaf(c) };
+    ? { middlewares: [...middlewares, ...nested.middlewares], leaf: nested.leaf, own }
+    : { middlewares, leaf: options?.withValidation ? leaf : (c: CloudContext) => leaf(c), own };
   Object.defineProperty(handler, compositionKey, { value: composition });
   return handler;
 }
@@ -70,7 +77,10 @@ export async function executeComposedHandler(
   return c.res;
 }
 
-/** `executeComposedHandler()` for a page or route, whose last step can send a stored copy instead. */
+/**
+ * `executeComposedHandler()` for the page or route that answers the request, whose last step can send a
+ * stored copy instead.
+ */
 export function executeStorableHandler(
   c: CloudContext,
   middlewares: Array<Middleware>,
@@ -89,5 +99,37 @@ export function runStorableHandler(
   handler: unknown,
   run: () => Promise<Response>,
 ): Promise<Response> {
-  return getHandlerComposition(handler)?.middlewares.length ? run() : answerFromPageStore(c, run);
+  if (!asksPageStore(c)) {
+    // Middleware that doesn't await `next()` answers only if nothing here waits longer.
+    return run();
+  }
+  const composition = getHandlerComposition(handler);
+  if (!composition?.middlewares.length) {
+    return answerFromPageStore(c, run);
+  }
+  c.set(routedCompositionKey as never, composition as never);
+  return run();
+}
+
+/**
+ * Runs what `defineHandler(middleware..., handler)` returned. Only the handler of the route that answers
+ * can send a stored copy: middleware can call others, and theirs is another response.
+ */
+export function executeDefinedHandler(
+  c: CloudContext,
+  composition: HandlerComposition | undefined,
+  middlewares: Array<Middleware>,
+  handler: unknown,
+  endpoint: () => Promise<Response>,
+): Promise<Response> {
+  const isRouted = c.get(routedCompositionKey as never) === composition;
+  const nested = getHandlerComposition(handler);
+  if (isRouted && nested?.middlewares.length) {
+    // Its middleware runs before a stored copy too.
+    c.set(routedCompositionKey as never, nested as never);
+    return executeComposedHandler(c, middlewares, endpoint);
+  }
+  return isRouted
+    ? executeStorableHandler(c, middlewares, endpoint)
+    : executeComposedHandler(c, middlewares, endpoint);
 }

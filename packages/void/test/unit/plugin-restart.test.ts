@@ -129,7 +129,8 @@ describe('configRestartPlugin', () => {
       const watcher = Object.assign(new EventEmitter(), {
         add: vi.fn(),
         close: vi.fn(),
-        options: {},
+        // Each test emits its own changes. With FSEvents, Void doesn't look for dropped ones.
+        options: { useFsEvents: true },
       });
       const restart = vi.fn();
       const server = {

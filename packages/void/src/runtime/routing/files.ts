@@ -23,7 +23,7 @@ import { executeComposedHandler, getHandlerComposition } from '../handler/compos
 import type { CloudContext } from '../handler/index.ts';
 import type { RoutingContext, RoutingRule, RoutingRuntime } from './index.ts';
 import { FILE_IN_VITE, isPageResource } from './page-resource.ts';
-import { markStaticAsset } from './static-asset-marker.ts';
+import { markServedFile, markStaticAsset } from './static-asset-marker.ts';
 import { fetchStaticAsset, isWebSocketUpgrade } from './worker.ts';
 import type { RuntimeEnvironment } from './worker.ts';
 
@@ -176,7 +176,10 @@ export function createAppFiles(list: AppFileList, options: { dev?: boolean } = {
     const shell = !match && response.headers.get('content-type')?.startsWith('text/html');
     if (response.status !== 404 && !shell) {
       // From the context, so headers that middleware set before `next()` stay.
-      const { body, headers, status } = response;
+      const { body, status } = response;
+      const headers = new Headers(response.headers);
+      // From a header rule, which the app applies after middleware.
+      headers.delete('Set-Cookie');
       const answer = c.newResponse(body, { status: status as StatusCode, headers });
       if (!sendsFile(response)) {
         return answer;
@@ -185,13 +188,17 @@ export function createAppFiles(list: AppFileList, options: { dev?: boolean } = {
       const rewritten = original !== undefined && original !== pathname;
       // Only the file's own name has the fingerprint, not the URL it was rewritten from.
       const own = rewritten ? REWRITTEN_POLICY : (policy(pathname) ?? FINGERPRINTED_POLICY);
-      const file = withFilePolicy(answer, options.dev ? [] : own);
+      const file = withFilePolicy(
+        answer,
+        options.dev ? [] : own.filter(([header]) => header !== 'set-cookie'),
+      );
       const type = file.headers.get('content-type');
       if (type && /^text\/[^;]+$/.test(type)) {
         // Vite leaves it out, and every deploy adds it.
         file.headers.set('Content-Type', `${type}; charset=utf-8`);
       }
-      return markStaticAsset(c, file);
+      const path = match && 'redirect' in match ? match.redirect : pathname;
+      return markStaticAsset(c, file, response, path);
     }
     await response.body?.cancel();
     if (!isBuildFile(pathname)) {
@@ -257,6 +264,7 @@ export function createFileServer(
     }
     const response = await assets.fetch(fileRequest(request, 'manual'));
     if (sendsFile(response)) {
+      markServedFile(request, response);
       return withFilePolicy(response, policy);
     }
     // The app gives a redirect or a refusal the headers that rules set for its path.

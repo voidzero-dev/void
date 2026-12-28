@@ -12,6 +12,7 @@ import { readPortableFileName } from '../../shared/portable-file-name.ts';
 import { PRIVATE_PROJECT_FILES } from '../../shared/private-project-files.ts';
 import type { AssetBinding } from '../env/bindings.ts';
 import type { AppFileList } from './files.ts';
+import { findServedFile } from './static-asset-marker.ts';
 
 const CHUNK_SIZE = 64 * 1024;
 
@@ -124,13 +125,12 @@ export function readNodeFileList(
     return list;
   }
   const added = [...names.keys()];
+  // With the files of the build: `about.html` has another URL beside one named `about`.
   const { files, policies } = resolveDeployFiles(
-    added.map((path) => ({ path, fingerprinted: false })),
+    [...Object.keys(list.files), ...added].map((path) => ({ path, fingerprinted: false })),
     rules,
   );
-  const shifted = Object.entries(files).map(
-    ([path, policy]) => [path, policy + list.policies.length] as const,
-  );
+  const shifted = added.map((path) => [path, files[path] + list.policies.length] as const);
   return {
     ...list,
     policies: [...list.policies, ...policies],
@@ -151,6 +151,17 @@ function fileContentType(name: string): string | null {
   return type?.startsWith('text/') ? `${type}; charset=utf-8` : type;
 }
 
+/** Adds a header's name to `Vary`, which a rule or middleware may have set. */
+function withVary(response: Response, name: string): Response {
+  const names = response.headers.get('Vary')?.split(/\s*,\s*/) ?? [];
+  if (names.some((known) => known === '*' || known.toLowerCase() === name.toLowerCase())) {
+    return response;
+  }
+  const varied = new Response(response.body, response);
+  varied.headers.append('Vary', name);
+  return varied;
+}
+
 type NodeAssets = AssetBinding & {
   /**
    * The last step before an answer is sent. The app gets each file as it is, so middleware can read
@@ -163,7 +174,8 @@ type SentFile = Readonly<{
   path: string;
   start: number;
   end: number;
-  variants: Map<string, string>;
+  /** Its compressed copies, by encoding. */
+  variants: ReadonlyMap<string, string>;
 }>;
 
 /** Bun reads a file itself, and then knows its length. It drops `Content-Length` for a stream. */
@@ -202,7 +214,8 @@ export function createNodeAssets(
       return existsSync(path) ? [[encoding, path] as const] : [];
     }),
   );
-  const sent = new WeakMap<ReadableStream, SentFile>();
+  /** By the response, and by its body, since a route can send that in a response of its own. */
+  const sent = new WeakMap<Response | ReadableStream, SentFile>();
   const { Bun } = globalThis as { Bun?: BunRuntime };
   const findVariants = (name: string) =>
     new Map(
@@ -210,33 +223,28 @@ export function createNodeAssets(
         ? [...encoded].map(([encoding, folder]) => [encoding, folder + name.slice(1)] as const)
         : [],
     );
-  /** The file that an answer to `HEAD` is about. It has no body to tell by, but the file's own tag. */
-  const findHeadFile = async (
-    request: Request,
-    response: Response,
-  ): Promise<SentFile | undefined> => {
-    const match = findDeployFile(files, new URL(request.url).pathname);
-    if (request.method !== 'HEAD' || response.status !== 200 || !match || 'redirect' in match) {
-      return undefined;
-    }
-    const path = pathOnDisk(match.name);
-    const file = await findTag(path);
-    return file && response.headers.get('ETag') === `W/${file.etag}`
-      ? { path, start: 0, end: file.size, variants: findVariants(match.name) }
-      : undefined;
-  };
+  /** The file that a response has. One that the app sent without its body is known by the request. */
+  const findSent = (request: Request, response: Response): SentFile | undefined =>
+    sent.get(response) ??
+    (response.body && sent.get(response.body)) ??
+    sent.get(findServedFile(request) ?? response);
   return {
-    async finish(request, response) {
-      const file = response.body ? sent.get(response.body) : await findHeadFile(request, response);
+    async finish(request, app) {
+      const file = findSent(request, app);
       if (!file) {
+        return app;
+      }
+      const { path, start, end, variants } = file;
+      const response = variants.size > 0 ? withVary(app, 'Accept-Encoding') : app;
+      const isHead = request.method === 'HEAD';
+      if (!isHead && response.body === null) {
         return response;
       }
-      const isHead = request.method === 'HEAD';
-      const { path, start, end, variants } = file;
-      for (const encoding of acceptedEncodings(
-        request.headers.get('Accept-Encoding'),
-        variants.keys(),
-      )) {
+      const encodings =
+        response.status === 200
+          ? acceptedEncodings(request.headers.get('Accept-Encoding'), variants.keys())
+          : [];
+      for (const encoding of encodings) {
         const variant = variants.get(encoding) ?? '';
         const compressed = await stat(variant).catch(() => null);
         if (compressed) {
@@ -286,15 +294,20 @@ export function createNodeAssets(
         ETag: `W/${etag}`,
       });
       const range = request.headers.get('Range');
-      const variants = findVariants(name);
-      if (variants.size > 0) {
-        headers.set('Vary', 'Accept-Encoding');
-      }
+      const send = (body: ReadableStream | null, status: number, start = 0, end = size) => {
+        const response = new Response(body, { status, headers });
+        const file = { path, start, end, variants: findVariants(name) };
+        sent.set(response, file);
+        if (body) {
+          sent.set(body, file);
+        }
+        return response;
+      };
       const known = request.headers.get('If-None-Match');
       const tags = known?.split(',').map((tag) => tag.trim().replace(/^W\//, '')) ?? [];
       if (tags.some((tag) => tag === '*' || tag === etag)) {
         headers.delete('Content-Type');
-        return new Response(null, { status: 304, headers });
+        return send(null, 304);
       }
       // `If-Range` needs a strong validator, which these files don't have, so it asks for them whole.
       const part =
@@ -313,15 +326,7 @@ export function createNodeAssets(
       }
       const body =
         request.method === 'HEAD' || start === end ? null : readFileRange(path, start, end);
-      if (body) {
-        sent.set(body, {
-          path,
-          start,
-          end,
-          variants: partial ? new Map<string, string>() : variants,
-        });
-      }
-      return new Response(body, { status: partial ? 206 : 200, headers });
+      return send(body, partial ? 206 : 200, start, end);
     },
   };
 }

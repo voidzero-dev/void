@@ -48,7 +48,8 @@ Choose the relevant page under that docs root.
 - Middleware also runs for pages cached with `revalidate`; the loader doesn't. Don't cache a page whose
   content depends on the visitor. See `guide/edge/revalidation.md#middleware-and-cached-pages`.
 - For tests, read `guide/testing.md`. Import `createTestEnv()` from `void/testing` for functions
-  that need local bindings or a test user. For HTTP requests through middleware, routes,
+  that need local bindings or a test user. Pass a fake binding in `vars` to test without the
+  local one. For HTTP requests through middleware, routes,
   pages or Better Auth, run `vp build` first and use `createTestApp()` from `void/testing`.
   Use a Cloudflare Worker build, including Pages with prerendering. Supply required values
   in `vars`, including a test `DATABASE_URL` for PostgreSQL or MySQL. Read `app.url` and

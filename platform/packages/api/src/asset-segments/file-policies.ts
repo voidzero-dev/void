@@ -54,7 +54,8 @@ export function resolveAssetFilePolicies(
   if (!filesFirst) {
     return undefined;
   }
-  const entries = Object.entries(assets);
+  // A retry can upload the same files in another order. Its index has to be the same.
+  const entries = Object.entries(assets).sort(([a], [b]) => (a < b ? -1 : 1));
   const isKeptForYear = (path: string, { fingerprinted, revalidated }: AssetManifestEntry) =>
     !revalidated &&
     (fingerprinted ??

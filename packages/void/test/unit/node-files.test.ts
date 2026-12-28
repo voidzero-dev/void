@@ -164,9 +164,10 @@ describe('createNodeAssets', () => {
     const get = async (headers: Record<string, string>, change = (file: Response) => file) => {
       const asked = request('/assets/x-1.js', { headers });
       const file = await assets.fetch(asked);
-      expect(file.headers.get('Vary')).toBe('Accept-Encoding');
       expect(file.headers.get('Content-Encoding')).toBeNull();
       const response = await assets.finish(asked, change(file));
+      const isFile = !response.headers.get('Content-Type')?.startsWith('text/plain');
+      expect(response.headers.get('Vary')).toBe(isFile ? 'Accept-Encoding' : null);
       return [response.headers.get('Content-Encoding'), await response.text()];
     };
     const br = { 'Accept-Encoding': 'br' };
@@ -201,6 +202,12 @@ describe('createNodeAssets', () => {
     for (const path of ['/.npmrc', '/_headers', '/.vite/late.json']) {
       expect(await (await createApp(files)(path)).text(), path).toBe('page');
     }
+    // A page has its own name where a file of the build has its URL.
+    const beside = readNodeFileList(url, { ...list, files: { '/about': 0 } }, [
+      { pattern: '/about', headers: [['X-Rule', 'file']] },
+      { pattern: '/about.html', headers: [['X-Rule', 'page']] },
+    ]);
+    expect(beside.policies[beside.files['/about.html']]).toContainEqual(['x-rule', 'page']);
     // A single executable has no folder.
     expect(readNodeFileList(null, list, [])).toBe(list);
   });

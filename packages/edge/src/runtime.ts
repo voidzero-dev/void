@@ -1,6 +1,10 @@
 import { isRecord } from '@void/deploy-core';
 import type { AssetConfig, HeaderRule, RedirectRule } from '@void/deploy-core';
-import { isInFolder } from './deploy-files.ts';
+import {
+  FINGERPRINTED_CACHE_CONTROL,
+  isInFolder,
+  PUBLIC_FILE_CACHE_CONTROL,
+} from './deploy-files.ts';
 import { decodeFilePath } from './file-path.ts';
 import { applyHeaderRules } from './headers.ts';
 import { redirectToHttps } from './https.ts';
@@ -103,7 +107,8 @@ export function createStaticEdgeHandler(config: StaticEdgeConfig): StaticEdgeHan
       }
 
       let response = await env.ASSETS.fetch(effectiveRequest);
-      if (response.status === 404) {
+      // Nothing takes the place of a missing script of the build, whatever a rule says.
+      if (response.status === 404 && !isBuildFile(effectiveUrl)) {
         const fallback = applyRoutingRules(
           effectiveUrl.pathname,
           config.fallbackRules,
@@ -119,6 +124,16 @@ export function createStaticEdgeHandler(config: StaticEdgeConfig): StaticEdgeHan
           );
           response = await env.ASSETS.fetch(effectiveRequest);
         }
+      }
+
+      if (
+        effectiveUrl.pathname !== originalUrl.pathname &&
+        response.headers.get('Cache-Control') === FINGERPRINTED_CACHE_CONTROL
+      ) {
+        // Only the file's own name has the fingerprint, not the URL it was rewritten from. A header rule
+        // that says so is applied below.
+        response = new Response(response.body, response);
+        response.headers.set('Cache-Control', PUBLIC_FILE_CACHE_CONTROL);
       }
 
       const missing = response.status === 404;
@@ -165,7 +180,10 @@ function rewriteRequest(
   originalUrl: string,
   rewrite: RewriteResult,
 ): Request {
-  const rewritten = new Request(new Request(url.toString(), request), {
+  // Without the body, which no file reads and which the request before this one may have used.
+  const rewritten = new Request(url.toString(), {
+    method: request.method,
+    headers: request.headers,
     // Cloudflare redirects `/about.html` to `/about`.
     redirect: sendsNamedFile(rewrite) ? 'follow' : 'manual',
   });

@@ -217,7 +217,10 @@ export const VoidHeader = {
    * that page may be sent from the copy.
    */
   PagePath: { name: 'Void-Page-Path', level: 'asserted', direction: 'both', public: false },
-  /** In a stored copy: the headers of middleware that the page replaced or removed. */
+  /**
+   * In a stored copy: the headers that the page set or removed, by name. One with a `+` before it is
+   * added to what middleware sets. `*` stands for all of them.
+   */
   PageOverrides: {
     name: 'Void-Page-Overrides',
     level: 'asserted',

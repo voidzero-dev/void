@@ -10,15 +10,19 @@ import {
   buildFilePolicy,
   checked,
   checkFileRouting,
+  checkStableNames,
   excluded,
+  fallbacks,
   manyChecked,
   manyRules,
   mixed,
   notFoundPage,
+  page,
   prerendered,
   rewritten,
   singlePage,
   sockets,
+  stableNames,
   staticSinglePage,
   trailingSlash,
   withPages,
@@ -44,6 +48,7 @@ describe.each([
   ['pages that the build renders', prerendered],
   ['many files behind a check', manyChecked],
   ['many header rules', manyRules],
+  ...fallbacks.map(([kind, table]) => [`fallbacks in ${kind}`, table] as const),
 ] as const)('%s on a platform', (_name, { app, cases }) => {
   let fixture: IsolatedPlayground;
   let deployed: DeployedApp;
@@ -76,8 +81,12 @@ describe.each([
           return response.headers.get('Content-Security-Policy');
         }),
       );
-      // An app without built files has no folder that the platform answers for: its routes do.
-      if (deployed.sent.manifest.hashedAssetsPrefix) {
+      const { assetConfig, hashedAssetsPrefix } = deployed.sent.manifest;
+      const isAppFirst = [assetConfig?.run_worker_first].flat().includes('/**');
+      // Middleware on every path answers for the folder too. An app without built files has none.
+      if (hashedAssetsPrefix && isAppFirst) {
+        expect(policies[0]).toBeNull();
+      } else if (hashedAssetsPrefix) {
         expect(policies[0]).toContain('sandbox');
       } else {
         expect(await readdir(join(fixture.root, 'dist/client/assets')).catch(() => [])).toEqual([]);
@@ -143,3 +152,79 @@ describe.each([
     );
   });
 });
+
+describe.each(stableNames)('stable URLs of fingerprinted files in %s', (_kind, app) => {
+  let fixture: IsolatedPlayground;
+  let deployed: DeployedApp;
+
+  beforeAll(async () => {
+    fixture = await writeFileRoutingApp('cloudflare', app);
+    deployed = await startDeployedApp(fixture.root);
+  }, 180_000);
+  afterAll(async () => {
+    await deployed?.stop();
+    await fixture?.cleanup();
+  });
+
+  it('are checked on every visit, unless a header rule says otherwise', async () => {
+    const scripts = await readdir(join(fixture.root, 'dist/client/assets'));
+    await checkStableNames(scripts, deployed);
+  });
+});
+
+it('keeps the 404 that a route in the folder of the build returns for an earlier script', async () => {
+  const fixture = await writeFileRoutingApp('cloudflare', {
+    files: {
+      'pages/index.tsx': page('home'),
+      'routes/assets/[name].ts': `import { defineHandler } from 'void';
+export const GET = defineHandler((c) => {
+  c.status(404);
+  return { missing: c.req.param('name') };
+});
+`,
+    },
+    routing: {},
+  });
+  let deployed: DeployedApp | undefined;
+  try {
+    deployed = await startDeployedApp(fixture.root);
+    const response = await deployed.ask(EARLIER_SCRIPT);
+    expect([response.status, await response.json()]).toEqual([
+      404,
+      { missing: EARLIER_SCRIPT.slice('/assets/'.length) },
+    ]);
+  } finally {
+    await deployed?.stop();
+    await fixture.cleanup();
+  }
+}, 180_000);
+
+/** What an SPA's fallbacks do on a platform without `filesFirst`, which has no other way to send the shell. */
+describe.each(fallbacks.filter(([kind]) => kind.startsWith('a single-page app')))(
+  'fallbacks in %s on an older platform',
+  (kind, { app }) => {
+    let fixture: IsolatedPlayground;
+    let deployed: DeployedApp;
+
+    beforeAll(async () => {
+      fixture = await writeFileRoutingApp('cloudflare', app);
+      deployed = await startDeployedApp(fixture.root, { isOlderPlatform: true });
+    }, 180_000);
+    afterAll(async () => {
+      await deployed?.stop();
+      await fixture?.cleanup();
+    });
+
+    it.each([
+      ['/deep/link', 'shell'],
+      ['/latest.js', 'file demo'],
+      ['/docs/none', 'file guide'],
+    ])('sends %s', async (path, body) => {
+      const response = await deployed.ask(path);
+      expect([response.status, await response.text()]).toEqual([
+        200,
+        expect.stringContaining(body),
+      ]);
+    });
+  },
+);

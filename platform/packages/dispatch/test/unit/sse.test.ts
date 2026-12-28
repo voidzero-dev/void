@@ -31,7 +31,6 @@ function createEnv(options: {
     revalidate?: number | Record<string, number>;
     version?: string;
     assetManifestId?: string;
-    assetConfig?: { run_worker_first: boolean };
     fallbackRules?: Array<{ source: string; destination: string; status: number; host?: string }>;
   };
   workerFetchImpl: (request: Request) => Promise<Response> | Response;
@@ -107,7 +106,6 @@ describe('SSE dispatch passthrough', () => {
         projectId: 'proj_1',
         version: 'dep_1',
         assetManifestId: 'dep_1',
-        assetConfig: { run_worker_first: true },
         fallbackRules: [{ source: '/events', destination: '/fallback', status: 200 }],
       },
       workerFetchImpl: () => workerResponse,

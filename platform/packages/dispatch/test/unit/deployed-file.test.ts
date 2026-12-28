@@ -258,7 +258,8 @@ describe('a deployment that stores what its files are sent with', () => {
     const script = await get('/latest.js');
     expect(await script.text()).toBe(SITE['/assets/app-1a2b.js']);
     expect(script.headers.get('Cache-Control')).toBe(ASK_AGAIN);
-    expect(script.headers.get('CDN-Cache-Control')).toBeNull();
+    // From a header rule for the file, as on every other target.
+    expect(script.headers.get('CDN-Cache-Control')).toBe('public, max-age=31536000');
   });
 
   it('answers a missing build file itself, and no cache may keep that', async () => {
@@ -378,6 +379,28 @@ describe('a deployment that stores what its files are sent with', () => {
     expect(worker).not.toHaveBeenCalled();
   });
 
+  it('looks for a replaced script again when it moved to another object in storage', async () => {
+    const { get, id, store } = createApp();
+    const script = 'export const old = 1;';
+    const recent = `recent-deployments/${PROJECT}.json`;
+    const first = deploy(store, { '/assets/old-9z.js': script, '/robots.txt': 'first' });
+    store.r2.set(recent, JSON.stringify({ deployments: [id, first] }));
+    // Keeps where the file is, without its bytes.
+    expect((await get('/assets/old-9z.js', { headers: { 'If-None-Match': '*' } })).status).toBe(
+      304,
+    );
+    expect((await get('/assets/old-9z.js', { method: 'HEAD' })).status).toBe(200);
+    for (const key of store.r2.keys()) {
+      if (store.r2.get(key)?.includes(script)) {
+        store.r2.delete(key);
+      }
+    }
+    const second = deploy(store, { '/assets/old-9z.js': script, '/robots.txt': 'second' });
+    store.r2.set(recent, JSON.stringify({ deployments: [id, second] }));
+    const response = await get('/assets/old-9z.js');
+    expect([response.status, await response.text()]).toEqual([200, script]);
+  });
+
   it('answers for a missing script within a second when storage hangs', async () => {
     const { env, get } = createApp();
     env.STATIC_ASSETS_R2.get = (async () =>
@@ -404,6 +427,33 @@ describe('a deployment that stores what its files are sent with', () => {
     expect(await (await get('/pricing')).text()).toBe('app');
     expect(await (await get('/robots.txt')).text()).toBe('app');
   });
+
+  // `0` turns off the limit for the whole request, and not these.
+  it.each([undefined, '0'])(
+    'limits each read when storage hangs and DISPATCH_TIMEOUT_MS is %s',
+    async (timeout) => {
+      const { env, get } = createApp();
+      Object.assign(env, { DISPATCH_TIMEOUT_MS: timeout });
+      const read = env.ROUTING.get.bind(env.ROUTING) as (key: string) => Promise<string | null>;
+      env.STATIC_ASSETS_R2.get = (async () =>
+        new Promise(() => {})) as unknown as typeof env.STATIC_ASSETS_R2.get;
+      vi.useFakeTimers();
+      try {
+        const script = get('/assets/none.js');
+        await vi.advanceTimersByTimeAsync(1000);
+        expect((await script).status).toBe(404);
+        env.ROUTING.get = (async (key: string) =>
+          key.startsWith('manifest:')
+            ? new Promise(() => {})
+            : read(key)) as unknown as typeof env.ROUTING.get;
+        const page = get('/pricing');
+        await vi.advanceTimersByTimeAsync(2000);
+        expect(await (await page).text()).toBe('app');
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it('lets the app answer when reading the list takes too long', async () => {
     const { env, get } = createApp();
@@ -505,6 +555,11 @@ describe('a deployment that stores what its files are sent with', () => {
   describe('on a static site', () => {
     const site = (
       fallbackRules: Array<{ source: string; destination: string; status: number }>,
+      assetConfig: Record<string, string> = { not_found_handling: '404-page' },
+      headerRules = [{ pattern: '/fresh.txt', headers: [['Cache-Control', 'no-store']] }] as Array<{
+        pattern: string;
+        headers: Array<Array<string>>;
+      }>,
     ) => {
       const { store, env, get } = createApp({ fallbackRules });
       const id = deploy(
@@ -517,7 +572,7 @@ describe('a deployment that stores what its files are sent with', () => {
           '/fresh.txt': 'fresh',
           '/.vite/manifest.json': '{}',
         },
-        [{ pattern: '/fresh.txt', headers: [['Cache-Control', 'no-store']] }],
+        headerRules as Parameters<typeof deploy>[2],
       );
       const read = env.ROUTING.get.bind(env.ROUTING) as (key: string) => Promise<string | null>;
       env.ROUTING.get = (async (key: string) => {
@@ -531,7 +586,8 @@ describe('a deployment that stores what its files are sent with', () => {
               version: id,
               filesFirst: true,
               hashedAssetsPrefix: 'assets',
-              assetConfig: { not_found_handling: '404-page' },
+              assetConfig,
+              headerRules,
               fallbackRules,
             });
       }) as unknown as typeof env.ROUTING.get;
@@ -555,6 +611,31 @@ describe('a deployment that stores what its files are sent with', () => {
       expect((await get('/old/docs/index.html')).headers.get('Location')).toBe('/docs/');
       expect((await get('/old/a%20b.txt')).status).toBe(200);
       expect((await get('/old/fresh.txt')).headers.get('Cache-Control')).toBe('no-store');
+    });
+
+    it('gives a missing path the page of an SPA without the header rules of the page', async () => {
+      const rules = [
+        {
+          pattern: '/',
+          headers: [
+            ['Link', '</hero.png>; rel=preload'],
+            ['X-Rule', 'home'],
+          ],
+        },
+        { pattern: '/projects', headers: [['X-Rule', 'projects']] },
+      ];
+      const get = site([], { not_found_handling: 'single-page-application' }, rules);
+      const headers = async (path: string) => {
+        const response = await get(path);
+        expect([response.status, await response.text()]).toEqual([200, SITE['/index.html']]);
+        return ['Link', 'X-Rule', 'Content-Type', 'Content-Length'].map((name) =>
+          response.headers.get(name),
+        );
+      };
+      const html = ['text/html; charset=utf-8', '13'];
+      expect(await headers('/')).toEqual(['</hero.png>; rel=preload', 'home', ...html]);
+      expect(await headers('/projects')).toEqual([null, 'projects', ...html]);
+      expect(await headers('/settings')).toEqual([null, null, ...html]);
     });
 
     it("keeps the build's own manifest to itself", async () => {
@@ -653,18 +734,6 @@ describe('a deployment that stores what its files are sent with', () => {
       expect((await get('/assets/none.js')).status).toBe(404);
     });
 
-    it('gives a missing build file of a static site its header rules, and never the shell', async () => {
-      const get = staticSite({
-        assetConfig: { not_found_handling: 'single-page-application' },
-        headerRules: [rule('/assets/*', 'X-Rule', 'assets')],
-      });
-      for (const path of ['/assets/none.js', '/assets/']) {
-        const missing = await get(path);
-        expect([missing.status, missing.headers.get('X-Rule')], path).toEqual([404, 'assets']);
-        expect(missing.headers.get('Cache-Control')).toBe('no-store');
-      }
-    });
-
     it('sends the shell of an SPA to every request, before a fallback rule', async () => {
       const get = staticSite({
         assetConfig: { not_found_handling: 'single-page-application' },
@@ -705,5 +774,14 @@ describe('a deployment that stores what its files are sent with', () => {
     expect(part.headers.get('Content-Range')).toBe('bytes 0-2/6');
     expect(part.headers.get('ETag')).toBe(`"${fakeAssetHash('robots')}"`);
     expect(edgeCache.size).toBe(0);
+  });
+
+  it('sends the whole file to a browser that has part of another version', async () => {
+    const part = () =>
+      new Response('rob', { status: 206, headers: { 'Content-Range': 'bytes 0-2/6' } });
+    const { get } = createApp({}, part);
+    const headers = { Range: 'bytes=0-2', 'If-Range': '"earlier"' };
+    const whole = await get('/robots.txt', { headers });
+    expect([whole.status, await whole.text()]).toEqual([200, 'robots']);
   });
 });
