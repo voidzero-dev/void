@@ -851,8 +851,27 @@ async function releasePreviousOwnerCapacity(
   if (!previous || previous === identity.userId) {
     return;
   }
-  const counter = counters.get(counters.idFromName(`account:${previous}`));
-  await counter.revokeDeployment(identity.projectId, identity.deploymentId);
+  await revokeAccountCapacity(counters, previous, identity.projectId, identity.deploymentId);
+}
+
+/**
+ * Releases the slots that an account's run counter holds for a controller. The counter can be slow
+ * or not answer, and callers hold a lock or have other work to do. All of them can be tried again.
+ */
+async function revokeAccountCapacity(
+  counters: SandboxCounterNamespace,
+  userId: string,
+  projectId: string,
+  deploymentId: string,
+): Promise<void> {
+  const counter = counters.get(counters.idFromName(`account:${userId}`));
+  await within(
+    {
+      ms: 10_000,
+      reason: () => new Error('The Sandbox run counter did not answer within 10 seconds.'),
+    },
+    async () => counter.revokeDeployment(projectId, deploymentId),
+  );
 }
 
 /**
@@ -1053,9 +1072,6 @@ export async function deleteSandboxController(
   await setCleanupComplete(db, deploymentId, cleanupComplete);
 }
 
-/** How long to wait for an account's run counter. A delete that fails here is tried again later. */
-const REVOKE_TIMEOUT_MS = 10_000;
-
 async function revokeDeploymentCapacity(
   counters: SandboxCounterNamespace,
   db: Db,
@@ -1077,10 +1093,7 @@ async function revokeDeploymentCapacity(
     throw new Error('Cannot release Sandbox capacity without the deployment owner identity.');
   }
   for (const userId of userIds) {
-    const counter = counters.get(counters.idFromName(`account:${userId}`));
-    await within({ ms: REVOKE_TIMEOUT_MS }, async () =>
-      counter.revokeDeployment(projectId, deploymentId),
-    );
+    await revokeAccountCapacity(counters, userId, projectId, deploymentId);
   }
 }
 
