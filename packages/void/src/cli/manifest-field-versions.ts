@@ -67,7 +67,7 @@ const MANIFEST_VERSIONS: ManifestVersions<UnversionedManifest> = {
   migrations: {
     dialect: 3,
     pending: 3,
-    // Only saves a restore point that a platform would otherwise make.
+    // An older platform saves a restore point more often, and doesn't check rollbacks with it.
     names: 3,
     protocolVersion: 3,
     classifierVersion: 3,

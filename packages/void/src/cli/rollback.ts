@@ -3,7 +3,6 @@ import { parsePlatformErrorBody, PlatformApiError, PlatformClient } from './clie
 import { outro, log, select, confirm, isCancel, cancel } from './interactive-prompts.ts';
 import { createSpinner, dim, formatCount, formatRelativeTime, printSuccess } from './output.ts';
 import { readDeploymentPlatform, readProjectConfig } from './project.ts';
-import type { DeployManifest } from './types.ts';
 
 export async function runRollbackCommand(
   root: string,
@@ -81,12 +80,10 @@ export async function runRollbackCommand(
   const currentMigrations: Array<string> = active?.applied_migrations
     ? (JSON.parse(active.applied_migrations) as Array<string>)
     : [];
-  // A restore shortens the applied list of the deployment that was live, but not its build.
-  const targetMigrations = new Set([
-    ...(JSON.parse(target.applied_migrations ?? '[]') as Array<string>),
-    ...((JSON.parse(target.manifest ?? '{}') as Partial<DeployManifest>).migrations?.names ?? []),
-  ]);
-  const migrationDiff = currentMigrations.filter((m) => !targetMigrations.has(m));
+  const targetMigrations: Array<string> = target.applied_migrations
+    ? (JSON.parse(target.applied_migrations) as Array<string>)
+    : [];
+  const migrationDiff = currentMigrations.filter((m) => !targetMigrations.includes(m));
   await confirmUnrevertedMigrations(migrationDiff, 'deployment', ` --project=${linked.slug}`);
 
   let allowMissingMigrations: Array<string> | undefined;
@@ -111,7 +108,7 @@ export async function runRollbackCommand(
         s.stop('Rollback failed.');
         throw err;
       }
-      s.stop('The database may be too old for this deployment.');
+      s.stop('The database may not match this deployment.');
       await confirmMissingMigrations(missing);
       allowMissingMigrations = missing;
     }
@@ -247,15 +244,13 @@ async function confirmRollbackOrExit(): Promise<void> {
 /** List migrations that the deployment may need and the database lacks, and ask. */
 async function confirmMissingMigrations(missing: ReadonlyArray<string>): Promise<void> {
   log.warn(
-    `The database doesn't have ${formatCount(missing.length, 'migration')} that this deployment may need:`,
+    `The database doesn't list ${formatCount(missing.length, 'migration')} that this deployment may need:`,
   );
   for (const migration of missing) {
     log.message(`  ${dim('•')} ${migration}`);
   }
   log.message(
-    dim(
-      "The platform can't tell, because the deployment skipped its migrations or came from an older CLI. If its code uses them, it fails after the rollback.",
-    ),
+    dim('If their tables or columns are missing, requests that use them fail after the rollback.'),
   );
   await confirmRollbackOrExit();
 }

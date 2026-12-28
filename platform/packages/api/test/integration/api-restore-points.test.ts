@@ -467,10 +467,6 @@ it('fails a batch that was made before a restore removed one of its migrations',
 });
 
 describe('a rollback after a restore', () => {
-  const missing = (...names: Array<string>) => ({
-    status: 409,
-    body: { error: 'rollback_migrations_missing', missingMigrations: names },
-  });
   const unconfirmed = (...names: Array<string>) => ({
     status: 409,
     body: { error: 'rollback_migrations_unconfirmed', missingMigrations: names },
@@ -506,11 +502,11 @@ describe('a rollback after a restore', () => {
     await live(build([USERS.name]), [USERS.name]);
     const { restorePoint } = await migrate(USERS);
     await restore(restorePoint);
-    expect(await rollback(newer)).toMatchObject(missing(USERS.name));
+    expect(await rollback(newer)).toMatchObject(unconfirmed(USERS.name));
 
     expect(await rollback(older)).toMatchObject(done);
 
-    expect(await rollback(newer)).toMatchObject(missing(USERS.name));
+    expect(await rollback(newer)).toMatchObject(unconfirmed(USERS.name));
     // Once the database has the migration again, the deployment works again.
     await migrate(USERS);
     expect(await rollback(newer)).toMatchObject(done);
@@ -543,13 +539,15 @@ describe('a rollback after a restore', () => {
     const undo = await restore(restorePoint);
     await rollback(first);
     await restore(undo);
-    expect(await rollback(second)).toMatchObject(done);
+    // The first restore took POSTS from the list of the deployment that was live.
+    const applied = { allowDestructive: [POSTS.name] };
+    expect(await rollback(second, applied)).toMatchObject(done);
     await restore(restorePoint);
 
     expect(await rollback(first)).toMatchObject(done);
   });
 
-  it('fails for the deployment that was live during the restore', async () => {
+  it('asks about the deployment that was live during the restore', async () => {
     const { live, migrate, restore, rollback } = await setUpRollback();
     await migrate(USERS);
     const first = await live(build([USERS.name]), [USERS.name]);
@@ -558,8 +556,9 @@ describe('a rollback after a restore', () => {
     await restore(restorePoint);
     expect(await rollback(first)).toMatchObject(done);
 
-    expect(await rollback(second)).toMatchObject(missing(POSTS.name));
-    expect((await rollback(second)).body.message).toContain(`needs: ${POSTS.name}. Roll back`);
+    expect(await rollback(second)).toMatchObject(unconfirmed(POSTS.name));
+    const confirmed = { allowMissingMigrations: [POSTS.name] };
+    expect(await rollback(second, confirmed)).toMatchObject(done);
   });
 
   it('knows a migration that was renamed after the build', async () => {
@@ -605,7 +604,7 @@ describe('a rollback after a restore', () => {
 
     expect(asked).toMatchObject(unconfirmed(POSTS.name));
     // All that a CLI from before this check shows.
-    expect(asked.body.message).toContain('Update the Void CLI');
+    expect(asked.body.message).toContain('update the Void CLI');
     for (const allowMissingMigrations of [[], [USERS.name], [USERS.name, POSTS.name]]) {
       expect(await rollback(first, { allowMissingMigrations })).toMatchObject(
         unconfirmed(POSTS.name),
@@ -627,15 +626,37 @@ describe('a rollback after a restore', () => {
     expect(await rollback(skipped, { allowMissingMigrations: [POSTS.name] })).toMatchObject(done);
   });
 
-  it('does not let a confirmation replace a migration that the build contains', async () => {
-    const { live, migrate, restore, rollback } = await setUpRollback();
-    const { restorePoint } = await migrate(USERS);
-    const first = await live(build([USERS.name]), [USERS.name]);
-    await live({});
-    await restore(restorePoint);
-    expect(await rollback(first, { allowMissingMigrations: [USERS.name] })).toMatchObject(
-      missing(USERS.name),
+  it('accepts the migrations that CLI 1.21.1 confirms for a deployment that skipped one', async () => {
+    const { live, migrate, rollback } = await setUpRollback();
+    const tags = { name: '003_tags.sql', sql: 'CREATE TABLE tags (id INTEGER)' };
+    await migrate(USERS);
+    const skipped = await live(build([USERS.name, POSTS.name], { migrationMode: 'skip' }), [
+      USERS.name,
+    ]);
+    await live(build([USERS.name, POSTS.name, tags.name]), [USERS.name]);
+    await migrate(POSTS, tags);
+
+    // It only compares the applied lists, which every version of both sides knows.
+    const applied = { allowDestructive: [POSTS.name, tags.name] };
+    expect(await rollback(skipped, applied)).toMatchObject(done);
+  });
+
+  it('can roll back to migrations that SQL recorded under another name', async () => {
+    const { database, live, migrate, restore, rollback } = await setUpRollback();
+    await migrate(USERS, POSTS);
+    const first = await live(build([USERS.name, POSTS.name]), [USERS.name, POSTS.name]);
+    database.exec(
+      "DELETE FROM _void_migrations; INSERT INTO _void_migrations VALUES ('all.sql', '')",
     );
+    await live(build(['all.sql']), ['all.sql']);
+    const { restorePoint } = await migrate({ name: 'tags.sql', sql: 'CREATE TABLE tags (id)' });
+    await restore(restorePoint);
+    const confirmed = { allowDestructive: ['all.sql'] };
+
+    expect(await rollback(first, confirmed)).toMatchObject(unconfirmed(USERS.name, POSTS.name));
+    expect(
+      await rollback(first, { ...confirmed, allowMissingMigrations: [USERS.name, POSTS.name] }),
+    ).toMatchObject(done);
   });
 
   it('reads the database before it says that a migration is missing', async () => {
@@ -666,7 +687,7 @@ describe('a rollback after a restore', () => {
     await live({});
     await restore(restorePoint);
     mockCfApi({ ...database.mocks, queryD1: () => cfError('no such database', 404) });
-    expect(await rollback(both)).toMatchObject(missing(POSTS.name));
+    expect(await rollback(both)).toMatchObject(unconfirmed(POSTS.name));
   });
 
   it.each([
@@ -691,8 +712,37 @@ describe('a rollback after a restore', () => {
     });
     expect(rename.status).toBe(200);
 
-    expect(await rollback(both)).toMatchObject(missing(POSTS.name));
+    expect(await rollback(both)).toMatchObject(unconfirmed(POSTS.name));
   });
+});
+
+it('renames a migration without loading the manifests of 1,000 deployments', async () => {
+  const { project, migrate, post } = await setUp();
+  await migrate(USERS);
+  await env.db.execute(sql`
+    INSERT INTO deployments (id, project_id, status, applied_migrations, manifest)
+    SELECT 'dpl_' || i, ${project.id}, 'live', ${JSON.stringify([USERS.name])},
+      jsonb_build_object('version', 4, 'vars', jsonb_build_object('LARGE', repeat('x', 100000)),
+        'migrations', jsonb_build_object('pending', 1, 'names', jsonb_build_array(${USERS.name}::text)))::text
+    FROM generate_series(1, 1000) AS i`);
+  // A Worker has 128 MB for all of it.
+  const parse = vi.spyOn(JSON, 'parse');
+
+  const response = await post('/migrations/rename', {
+    renames: [{ from: USERS.name, to: 'users.sql' }],
+  });
+
+  expect(response.status).toBe(200);
+  expect(parse.mock.calls.reduce((total, [text]) => total + String(text).length, 0)).toBeLessThan(
+    1_000_000,
+  );
+  parse.mockRestore();
+  const { rows } = await env.db.execute(sql`
+    SELECT count(*)::int AS renamed FROM deployments
+    WHERE applied_migrations = '["users.sql"]'
+      AND manifest::jsonb -> 'migrations' = '{"pending": 1, "names": ["users.sql"]}'
+      AND length(manifest) > 100000`);
+  expect(rows).toEqual([{ renamed: 1000 }]);
 });
 
 it('releases the lock of a migration that ran at the restored time', async () => {

@@ -902,12 +902,9 @@ const app = new Hono<ApiEnv>()
       activeDeploymentId: string | null,
       target: Pick<Deployment, 'applied_migrations' | 'manifest'>,
     ): Promise<Array<string>> => {
-      // A restore shortens the applied list of the deployment that was live, but not its build.
-      const targetMigrations = new Set([
-        ...(JSON.parse(target.applied_migrations ?? '[]') as Array<string>),
-        ...((JSON.parse(target.manifest ?? '{}') as Partial<DeployManifest>).migrations?.names ??
-          []),
-      ]);
+      const targetMigrations: Array<string> = target.applied_migrations
+        ? (JSON.parse(target.applied_migrations) as Array<string>)
+        : [];
 
       const projectMigrationNames = await getProjectMigrationNames(db, projectId);
       const currentActive = activeDeploymentId ? await getDeployment(db, activeDeploymentId) : null;
@@ -917,32 +914,17 @@ const app = new Hono<ApiEnv>()
           : currentActive?.applied_migrations
             ? (JSON.parse(currentActive.applied_migrations) as Array<string>)
             : [];
-      const diff = currentMigrations.filter((m) => !targetMigrations.has(m));
+      const diff = currentMigrations.filter((m) => !targetMigrations.includes(m));
 
       const missing = await findMissingRollbackMigrations(db, context.env, projectId, target);
-      const missingNames = missing.names.join(', ');
-      if (missing.names.length > 0 && missing.required) {
-        throw new RollbackError(
-          apiError(
-            context,
-            409,
-            'rollback_migrations_missing',
-            `The database was restored to a time before migrations that this deployment needs: ${missingNames}. Roll back to an older deployment, undo the restore, or deploy.`,
-            { missingMigrations: missing.names },
-          ),
-        );
-      }
-      if (
-        missing.names.length > 0 &&
-        !areMigrationsConfirmed(missing.names, allowMissingMigrations)
-      ) {
+      if (missing.length > 0 && !areMigrationsConfirmed(missing, allowMissingMigrations)) {
         throw new RollbackError(
           apiError(
             context,
             409,
             'rollback_migrations_unconfirmed',
-            `The database doesn't have these migrations, which this deployment may need: ${missingNames}. The platform can't tell, so it needs your confirmation. Update the Void CLI and run the rollback again to confirm them, or send \`allowMissingMigrations: ${JSON.stringify(missing.names)}\`.`,
-            { missingMigrations: missing.names },
+            `The database doesn't list these migrations, which this deployment may need: ${missing.join(', ')}. To roll back anyway, update the Void CLI and run the rollback again, or send \`allowMissingMigrations: ${JSON.stringify(missing)}\`.`,
+            { missingMigrations: missing },
           ),
         );
       }
@@ -3675,7 +3657,6 @@ function databaseProvisioningErrorResponse(
   return null;
 }
 
-/** Remove plaintext environment values from manifests returned to read-only callers. */
 /** Whether a rollback confirmed exactly these migrations. Any change since then asks again. */
 function areMigrationsConfirmed(
   names: ReadonlyArray<string>,
@@ -3684,6 +3665,7 @@ function areMigrationsConfirmed(
   return confirmed?.length === names.length && names.every((name) => confirmed.includes(name));
 }
 
+/** Remove plaintext environment values from manifests returned to read-only callers. */
 function sanitizeDeploymentManifest(raw: string | null): string | null {
   if (!raw) {
     return null;

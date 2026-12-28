@@ -7,33 +7,19 @@ import { knownMigrations, saveKnownMigrations } from './database-migrations.ts';
 import { ensureTrackingTable } from './remote-runner.ts';
 import type { CloudflareCredentials } from './time-travel.ts';
 
-type RollbackTarget = Pick<Deployment, 'applied_migrations' | 'manifest'>;
-
-type MissingRollbackMigrations = Readonly<{
-  names: ReadonlyArray<string>;
-  /**
-   * Whether the deployment can't work without them. Without the build's own list this only knows
-   * what was applied while the deployment was live, and one that skipped its migrations was live
-   * without them.
-   */
-  required: boolean;
-}>;
-
 /**
- * The migrations that a deployment needs and its D1 database lacks. Only a restore takes
- * migrations away, so a database that no restore ever read lacks none.
+ * The migrations that a rollback target may need and its D1 database doesn't list. Only a restore
+ * takes migrations away, so a database that no restore ever read lacks none.
  */
 export async function findMissingRollbackMigrations(
   db: Db,
   env: CloudflareCredentials,
   projectId: string,
-  target: RollbackTarget,
-): Promise<MissingRollbackMigrations> {
-  const { bindings, migrations, migrationMode } = JSON.parse(
-    target.manifest ?? '{}',
-  ) as Partial<DeployManifest>;
-  const required = migrations?.names !== undefined && migrationMode !== 'skip';
-  // Every CLI sends `migrations` when the build has migration files.
+  target: Pick<Deployment, 'applied_migrations' | 'manifest'>,
+): Promise<ReadonlyArray<string>> {
+  const { bindings, migrations } = JSON.parse(target.manifest ?? '{}') as Partial<DeployManifest>;
+  // Every CLI sends `migrations` when the build has migration files. An older one doesn't name
+  // them, so take what was applied while the deployment was live.
   const needed = migrations
     ? (migrations.names ?? (JSON.parse(target.applied_migrations ?? '[]') as Array<string>))
     : [];
@@ -41,9 +27,9 @@ export async function findMissingRollbackMigrations(
     ({ type, binding_name }) => type === 'd1' && bindings?.d1?.includes(binding_name),
   );
   const known = knownMigrations(database);
-  const names = known ? needed.filter((name) => !known.includes(name)) : [];
-  if (!database || names.length === 0) {
-    return { names: [], required };
+  const missing = known ? needed.filter((name) => !known.includes(name)) : [];
+  if (!database || missing.length === 0) {
+    return [];
   }
   // An older platform applies migrations without saving them here, so ask the database.
   return db.transaction(async (tx) => {
@@ -54,9 +40,9 @@ export async function findMissingRollbackMigrations(
       database.cf_id,
     ).catch(() => undefined);
     if (!applied) {
-      return { names, required };
+      return missing;
     }
     await saveKnownMigrations(tx, projectId, database.cf_id, [...applied].sort());
-    return { names: needed.filter((name) => !applied.has(name)), required };
+    return needed.filter((name) => !applied.has(name));
   });
 }

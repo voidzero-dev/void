@@ -208,7 +208,7 @@ describe('void project rollback on the Void platform', () => {
           409,
           JSON.stringify({
             error: 'rollback_migrations_unconfirmed',
-            message: 'Update the Void CLI.',
+            message: 'The database lacks them.',
             missingMigrations: ['002_posts.sql'],
           }),
         ),
@@ -236,11 +236,12 @@ describe('void project rollback on the Void platform', () => {
     });
   });
 
-  it('does not ask about a migration that a restore took from the applied list', async () => {
+  it('confirms every migration that is missing from the applied list of the deployment', async () => {
     mockListDeployments.mockResolvedValue({
       activeDeploymentId: 'new',
       deployments: [
         { id: 'new', status: 'live', retained: true, applied_migrations: '["001_users.sql"]' },
+        // Its build has the migration, but was deployed with `--skip-migrations`.
         {
           id: 'old',
           status: 'live',
@@ -254,7 +255,11 @@ describe('void project rollback on the Void platform', () => {
 
     await runRollbackCommand('/app', 'old');
 
-    expect(confirm).not.toHaveBeenCalled();
+    expect(confirm).toHaveBeenCalledOnce();
+    // Platform 1.21.1 compares exactly these.
+    expect(mockRollback).toHaveBeenCalledWith('project-1', 'old', {
+      allowDestructive: ['001_users.sql'],
+    });
   });
 
   it('stops the spinner once and fails when the rollback request fails', async () => {
