@@ -30,8 +30,8 @@ import {
 } from '../provisioning/cloudflare-api.ts';
 import type { CustomHostnameInfo } from '../provisioning/cloudflare-api.ts';
 import {
-  deleteCustomDomainRoute,
   queueCustomDomainRouteDeletion,
+  syncCustomDomainRoute,
 } from '../provisioning/custom-domain-routes.ts';
 import { RouterRoutes } from '../provisioning/router-routes.ts';
 import { PublicDnsError } from '../public-dns.ts';
@@ -423,6 +423,9 @@ const app = new Hono<ApiEnv>()
         context.env.CF_API_TOKEN,
         domain.cf_hostname_id,
       ).catch((err: unknown) => {
+        if (err instanceof CloudflareApiError && err.status === 404) {
+          return;
+        }
         // Cloudflare's message can be about the platform's token, which the project can't change.
         console.warn(`[domains] could not delete the custom hostname ${domain.hostname}:`, err);
         warnings.push(
@@ -446,7 +449,7 @@ const app = new Hono<ApiEnv>()
       return lockedResponse;
     }
 
-    await deleteCustomDomainRoute(
+    await syncCustomDomainRoute(
       context.env,
       context.get('db'),
       new RouterRoutes(context.env, context.env.CF_ZONE_ID),

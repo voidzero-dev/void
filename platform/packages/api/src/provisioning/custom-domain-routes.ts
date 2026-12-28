@@ -6,8 +6,7 @@ import type { ApiEnv } from '../env.ts';
 import { isPlatformAddress } from '../platform-addresses.ts';
 import { projectCleanupJobs } from '../schema.ts';
 import type { Domain } from '../types.ts';
-import { isCloudflareDenied, ROUTES_PER_ZONE } from './router-routes.ts';
-import type { RouterRoutes } from './router-routes.ts';
+import { isCloudflareDenied, RouterRoutes, ROUTES_PER_ZONE } from './router-routes.ts';
 
 /** Routes created in one hourly run, for active domains that have none. */
 const MISSING_ROUTES_PER_RUN = 100;
@@ -34,14 +33,45 @@ export function usesCustomDomainRoutes(
 }
 
 /**
- * Create the Workers route of a verified custom domain, unless it exists. Cloudflare uses it when
- * the domain's DNS record is DNS only. For a proxied record, it uses the platform's route for
- * `*.<application domain>/*`. The router returns 404 until the domain is active, so a route that
- * exists earlier opens nothing.
+ * Bring the Workers route of one hostname in line with the database: a hostname that a project has
+ * as a custom domain gets a route, and any other hostname loses its route. Everything that creates
+ * or deletes the route of a domain calls this. A project can add or delete the domain during the
+ * change, so this reads the database again afterwards and repeats the change if that happened.
+ *
+ * Read the domains before `routes` lists the zone, when one list is used for several domains.
  *
  * Throws `CustomDomainRouteError` when an administrator has to change something first.
  */
-export async function ensureCustomDomainRoute(
+export async function syncCustomDomainRoute(
+  env: ApiEnv['Bindings'],
+  db: Db,
+  routes: RouterRoutes,
+  hostname: string,
+): Promise<void> {
+  if (!usesCustomDomainRoutes(env)) {
+    return;
+  }
+  const isCustomDomain = async () => (await getDomainByHostname(db, hostname)) !== null;
+  let needed = await isCustomDomain();
+  let hasRoute: boolean | undefined;
+  while (hasRoute !== needed) {
+    if (needed) {
+      await createRoute(env, routes, hostname);
+    } else {
+      await routes.delete(routePattern(hostname));
+    }
+    hasRoute = needed;
+    needed = await isCustomDomain();
+  }
+}
+
+/**
+ * Create the Workers route of a custom domain, unless it exists. Cloudflare uses it when the
+ * domain's DNS record is DNS only. For a proxied record, it uses the platform's route for
+ * `*.<application domain>/*`. The router returns 404 until the domain is active, so a route that
+ * exists earlier opens nothing.
+ */
+async function createRoute(
   env: ApiEnv['Bindings'],
   routes: RouterRoutes,
   hostname: string,
@@ -66,7 +96,7 @@ export async function ensureCustomDomainRoute(
     }
     if (existing.size >= ROUTES_PER_ZONE) {
       throw new CustomDomainRouteError(
-        `The zone ${zoneName} has ${ROUTES_PER_ZONE.toLocaleString('en-US')} Workers routes, the most that Cloudflare allows. A platform administrator has to delete one before this domain can be used.`,
+        `The zone ${zoneName} has ${ROUTES_PER_ZONE.toLocaleString('en-US')} Workers routes, the most that Cloudflare allows. A platform administrator has to delete one to make room for this domain.`,
       );
     }
     await routes.create(pattern);
@@ -83,12 +113,12 @@ export async function ensureCustomDomainRoute(
 
 /**
  * Create the missing routes of active domains: those added while an older version ran, and those
- * whose route was deleted in Cloudflare.
+ * whose route was deleted in Cloudflare. A domain whose pattern goes to another Worker is left out,
+ * because only an administrator can change that route. `void domain status` shows the reason.
  */
 export async function createMissingCustomDomainRoutes(
   env: ApiEnv['Bindings'],
   db: Db,
-  routes: RouterRoutes,
 ): Promise<void> {
   if (!usesCustomDomainRoutes(env)) {
     return;
@@ -97,21 +127,27 @@ export async function createMissingCustomDomainRoutes(
   if (hostnames.length === 0) {
     return;
   }
+  const routes = new RouterRoutes(env, env.CF_ZONE_ID);
   const existing = await routes.list();
-  const withoutRoute = hostnames.filter(
-    (hostname) => !routes.goesToRouter(existing.get(routePattern(hostname))),
-  );
-  for (const hostname of withoutRoute.slice(0, MISSING_ROUTES_PER_RUN)) {
-    await ensureCustomDomainRoute(env, routes, hostname).catch((error: unknown) =>
-      console.error(`[scheduled] could not create the Workers route of ${hostname}:`, error),
-    );
+  const withoutRoute = hostnames.filter((hostname) => !existing.has(routePattern(hostname)));
+  let created = 0;
+  for (const hostname of withoutRoute) {
+    if (created === MISSING_ROUTES_PER_RUN) {
+      return;
+    }
+    try {
+      await syncCustomDomainRoute(env, db, routes, hostname);
+      created += 1;
+    } catch (error) {
+      console.error(`[scheduled] could not create the Workers route of ${hostname}:`, error);
+    }
   }
 }
 
 /**
- * Record that a deleted domain's route has to be deleted. Pass the transaction that deletes the
- * domain. The job runs after 15 minutes, also when `deleteCustomDomainRoute` deleted the route
- * before: a request that was creating the route at that time has ended by then.
+ * Record that the route of a deleted domain has to be checked. Pass the transaction that deletes
+ * the domain. The job calls `syncCustomDomainRoute` after 15 minutes, also when the route was
+ * deleted right away: a request that was creating the route at that time has ended by then.
  */
 export async function queueCustomDomainRouteDeletion(
   env: ApiEnv['Bindings'],
@@ -135,19 +171,4 @@ export async function queueCustomDomainRouteDeletion(
       target: projectCleanupJobs.target,
       set: { project_id, next_attempt_at },
     });
-}
-
-/**
- * Delete the route of a deleted domain. When a project has added the domain again, that domain uses
- * the route, so it stays.
- */
-export async function deleteCustomDomainRoute(
-  env: ApiEnv['Bindings'],
-  db: Db,
-  routes: RouterRoutes,
-  hostname: string,
-): Promise<void> {
-  if (usesCustomDomainRoutes(env) && !(await getDomainByHostname(db, hostname))) {
-    await routes.delete(routePattern(hostname));
-  }
 }

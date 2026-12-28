@@ -13,11 +13,7 @@ import {
 } from '../zero-trust/routing.ts';
 import { getCustomHostname, patchCustomHostname } from './cloudflare-api.ts';
 import type { CfFetchOptions, CustomHostnameInfo } from './cloudflare-api.ts';
-import {
-  CustomDomainRouteError,
-  ensureCustomDomainRoute,
-  usesCustomDomainRoutes,
-} from './custom-domain-routes.ts';
+import { CustomDomainRouteError, syncCustomDomainRoute } from './custom-domain-routes.ts';
 import { RouterRoutes } from './router-routes.ts';
 
 export type ActivateDomainResult = Readonly<{
@@ -25,7 +21,7 @@ export type ActivateDomainResult = Readonly<{
   gateOk: boolean;
   activated: boolean; // true iff THIS call wrote KV + flipped status -> active
   awaitingDeployment: boolean; // gate passed but project has no slug routing yet
-  /** Why the platform couldn't create the domain's Workers route. */
+  /** Why the platform couldn't create the domain's Workers route. An active domain stays active. */
   routeProblem?: string;
 }>;
 
@@ -108,33 +104,32 @@ export async function tryActivateDomain(
   // actually happened (activation also requires `domain.status === 'pending'`).
   let slugRouting: string | null = null;
   let activated = false;
+  let routeProblem: string | undefined;
   if (gateOk && wasPending) {
     // A protected project needs an exact-host Access application and its
     // audience in dispatch routing before this custom hostname can become
     // reachable. Reconciliation is idempotent and fails closed: a Cloudflare
     // API failure leaves the domain pending with no routing entry.
     await reconcileProjectZeroTrustDomains(env, db, project.id, { verifiedDomainId: domain.id });
-    // Create the route before the routing entry, so every active domain has one.
-    if (usesCustomDomainRoutes(env)) {
-      try {
-        await ensureCustomDomainRoute(
-          env,
-          options?.routes ?? new RouterRoutes(env, env.CF_ZONE_ID),
-          domain.hostname,
-        );
-      } catch (error) {
-        if (error instanceof CustomDomainRouteError) {
-          return {
-            cf,
-            gateOk,
-            activated: false,
-            awaitingDeployment: false,
-            routeProblem: error.message,
-          };
-        }
+  }
+  // Before the routing entry, so a domain only becomes active with a route. An active domain can
+  // have lost its route in Cloudflare.
+  if (gateOk || !wasPending) {
+    try {
+      await syncCustomDomainRoute(
+        env,
+        db,
+        options?.routes ?? new RouterRoutes(env, env.CF_ZONE_ID),
+        domain.hostname,
+      );
+    } catch (error) {
+      if (!(error instanceof CustomDomainRouteError)) {
         throw error;
       }
+      routeProblem = error.message;
     }
+  }
+  if (gateOk && wasPending && !routeProblem) {
     await db.transaction(async (tx) => {
       await tx.execute(drizzleSql`SELECT id FROM projects WHERE id = ${project.id} FOR UPDATE`);
       const [lockedProject, lockedDomain] = await Promise.all([
@@ -174,7 +169,7 @@ export async function tryActivateDomain(
     });
   }
 
-  const awaitingDeployment = gateOk && wasPending && !slugRouting;
+  const awaitingDeployment = gateOk && wasPending && !routeProblem && !slugRouting;
 
   if (cf.ownership_verification || cf.ssl.validation_records) {
     const verificationData: DomainVerificationData = {
@@ -212,5 +207,5 @@ export async function tryActivateDomain(
     );
   }
 
-  return { cf, gateOk, activated, awaitingDeployment };
+  return { cf, gateOk, activated, awaitingDeployment, routeProblem };
 }
