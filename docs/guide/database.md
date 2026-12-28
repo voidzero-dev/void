@@ -512,7 +512,7 @@ If you didn't merge or rebase, a file is probably missing from your commit. Go b
 
 When two branches each added a migration, Drizzle can't continue from both. Keep the main branch's migrations and generate yours again. If you rebase or cherry-pick onto another branch, keep that branch's migrations instead.
 
-1. Resolve the conflicts in `db/schema.ts`, so it has the changes from both branches.
+1. Resolve the conflicts in `db/schema.ts`, so it has the changes you want to keep from both sides. For a cherry-pick, add only the change you picked.
 2. Copy any SQL you wrote yourself out of your branch's migrations.
 3. Delete the `db/migrations/` folder.
 4. Restore the folder from the branch whose migrations you keep. While you merge `main` into your branch, that is:
@@ -523,11 +523,11 @@ When two branches each added a migration, Drizzle can't continue from both. Keep
 
    In other cases, replace `MERGE_HEAD`:
 
-   | Where you are                                                        | Source                             |
-   | -------------------------------------------------------------------- | ---------------------------------- |
-   | A rebase, a cherry-pick or a merge into `main` stopped at a conflict | `HEAD`                             |
-   | You already committed the merge of `main`, or the rebase is done     | `origin/main...` after `git fetch` |
-   | You already committed the cherry-pick, or the merge into `main`      | `HEAD~1`                           |
+   | Where you are                                                        | Source                                                        |
+   | -------------------------------------------------------------------- | ------------------------------------------------------------- |
+   | A rebase, a cherry-pick or a merge into `main` stopped at a conflict | `HEAD`                                                        |
+   | You already committed the merge of `main`, or the rebase is done     | `origin/main...` after `git fetch`                            |
+   | You already committed the cherry-pick, or the merge into `main`      | the commit before it: `HEAD~1` if you committed nothing since |
 
    The three dots after `origin/main` stand for the newest commit of `main` that your branch contains.
 
