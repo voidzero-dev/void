@@ -297,6 +297,7 @@ describe('void db migrate', () => {
       }),
     );
     vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
     delete process.env.DATABASE_URL;
   });
 
@@ -313,6 +314,50 @@ describe('void db migrate', () => {
     );
     // Only the status read was sent; nothing was applied.
     expect(urls).toEqual([`${PLATFORM_URL}/projects/project_1/migrations?dialect=sqlite`]);
+  });
+
+  it('says which state a remote batch was made for, and names the project in the undo command', async () => {
+    const root = await createProjectRoot({
+      '001_create_users.sql': 'CREATE TABLE users (id integer primary key);',
+      '002_create_posts.sql': 'CREATE TABLE posts (id integer primary key);',
+    });
+    await linkVoidProject(root);
+    vi.mocked(getToken).mockReturnValueOnce('test-token');
+    const batches: Array<unknown> = [];
+    vi.stubGlobal(
+      'fetch',
+      withPlatformDiscovery(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = input instanceof Request ? input.url : String(input);
+        if (!url.endsWith('/apply')) {
+          return Response.json({ applied: [{ name: '001_create_users.sql', applied_at: '' }] });
+        }
+        batches.push(JSON.parse(String(init?.body)));
+        return Response.json({
+          ok: true,
+          applied: ['002_create_posts.sql'],
+          skipped: [],
+          restorePoint: '0085-024c',
+        });
+      }),
+    );
+
+    await runDbCommand(root, { action: 'migrate', remote: true });
+
+    expect(batches).toEqual([
+      {
+        migrations: [
+          {
+            name: '002_create_posts.sql',
+            sql: 'CREATE TABLE posts (id integer primary key);',
+          },
+        ],
+        expectedApplied: ['001_create_users.sql'],
+      },
+    ]);
+    expect(mockLog.message).toHaveBeenCalledWith(
+      expect.stringContaining('  void db restore --project=app --bookmark=0085-024c'),
+      expect.anything(),
+    );
   });
 
   it('shows local status and says the platform is busy when remote status is refused', async () => {
@@ -709,6 +754,7 @@ describe('void db restore', () => {
         await rm(root, { recursive: true, force: true });
       }),
     );
+    vi.unstubAllEnvs();
   });
 
   it('restores the configured D1 database and names the migrations the next deploy reapplies', async () => {
@@ -873,7 +919,11 @@ describe('void db restore', () => {
     // Years behind this computer's clock.
     const platformTime = new Date('2020-02-03T04:05:06Z');
 
-    function stubRestorePlatform(capabilities: object, restored: () => Response): Array<unknown> {
+    function stubRestorePlatform(
+      capabilities: object,
+      restored: () => Response,
+      restoredId = 'project_1',
+    ): Array<unknown> {
       const requests: Array<unknown> = [];
       vi.stubGlobal(
         'fetch',
@@ -882,7 +932,13 @@ describe('void db restore', () => {
           if (url === `${PLATFORM_URL}/capabilities`) {
             return Response.json(capabilities, { headers: { date: platformTime.toUTCString() } });
           }
-          expect(url).toBe(`${PLATFORM_URL}/projects/project_1/database/restore`);
+          if (url === `${PLATFORM_URL}/projects`) {
+            return Response.json([
+              { id: 'project_1', slug: 'app' },
+              { id: 'project_2', slug: 'staging' },
+            ]);
+          }
+          expect(url).toBe(`${PLATFORM_URL}/projects/${restoredId}/database/restore`);
           requests.push(JSON.parse(String(init?.body)));
           return restored();
         }),
@@ -910,13 +966,37 @@ describe('void db restore', () => {
 
       expect(requests).toEqual([{ bookmark }]);
       expect(mockLog.message).toHaveBeenCalledWith(
-        `To undo this restore, run \`void db restore --bookmark=${previous}\`.`,
+        `To undo this restore, run \`void db restore --project=app --bookmark=${previous}\`.`,
         expect.anything(),
       );
       expect(mockLog.warn).toHaveBeenCalledWith(
         expect.stringContaining('does not have these migrations applied: 002_add_email.sql.'),
       );
       expect(mockRestoreCloudflareD1Database).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['--project', { project: 'staging' }, undefined],
+      ['VOID_PROJECT', {}, 'staging'],
+    ])('restores the project that %s names instead of the linked one', async (_, args, env) => {
+      const root = await linkedProject();
+      const requests = stubRestorePlatform(
+        { databaseRestore: true },
+        () => Response.json({ ok: true, previousBookmark: previous, applied: [] }),
+        'project_2',
+      );
+      vi.stubEnv('VOID_PROJECT', env);
+
+      await runDbCommand(root, { action: 'restore', target: { bookmark }, yes: true, ...args });
+
+      expect(requests).toEqual([{ bookmark }]);
+      expect(mockLog.message).toHaveBeenCalledWith(
+        `To undo this restore, run \`void db restore --project=staging --bookmark=${previous}\`.`,
+        expect.anything(),
+      );
+      expect(mockLog.warn).toHaveBeenCalledWith(
+        expect.stringContaining('The next `void deploy --project=staging` applies them.'),
+      );
     });
 
     it('names the upgrade before it asks or changes anything on an older platform', async () => {
@@ -952,7 +1032,9 @@ describe('void db restore', () => {
 
         const failure = runDbCommand(root, { action: 'restore', target: { bookmark }, yes: true });
         await expect(failure).rejects.toThrow('it may have finished');
-        await expect(failure).rejects.toThrow('void db restore --timestamp=2020-02-03T04:0');
+        await expect(failure).rejects.toThrow(
+          'void db restore --project=app --timestamp=2020-02-03T04:0',
+        );
         await expect(failure).rejects.not.toThrow('..');
         await expect(failure).rejects.not.toThrow('Restore points expire');
       },

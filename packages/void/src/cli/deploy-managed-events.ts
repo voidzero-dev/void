@@ -34,7 +34,8 @@ import { catchInterrupt } from './interrupt.ts';
 import type { CliLogger } from './log-file.ts';
 import { formatCount, formatWait, highlightCommands } from './output.ts';
 import type { AssetManifestEntry } from './package.ts';
-import { printRestorePoint } from './restore-point.ts';
+import type { ProjectConfig } from './project.ts';
+import { printRestorePoint, projectRestoreCommand } from './restore-point.ts';
 import type {
   DeployEvent,
   DeployManifest,
@@ -85,10 +86,7 @@ export function applyDeployEvent(event: DeployEvent, s: SpinnerResult): ApplyDep
       s.message(`Checking ${event.pending} bundled migration${event.pending === 1 ? '' : 's'}...`);
       return { kind: 'continue' };
     case 'migration_restore_point':
-      if (isD1Bookmark(event.bookmark)) {
-        printRestorePoint('migrations', `void db restore --bookmark=${event.bookmark}`);
-      }
-      return { kind: 'continue' };
+      return { kind: 'restore_point', bookmark: event.bookmark };
     case 'migration_warning':
     case 'prerender_warning':
       // log.warn persists above the spinner; a spinner message would be
@@ -214,7 +212,7 @@ function recoveryNotice(recoveryAt: string | undefined): string {
  * connection loss).
  */
 export async function streamDeployEvents(
-  projectId: string,
+  project: ProjectConfig,
   events: AsyncGenerator<DeployEvent>,
   s: SpinnerResult,
   cliLog?: CliLogger,
@@ -247,7 +245,7 @@ export async function streamDeployEvents(
     }
   }, API_SILENCE_CHECK_MS);
   silenceCheck.unref();
-  cliLog?.info('stream_start', { projectId });
+  cliLog?.info('stream_start', { projectId: project.projectId });
   const onSigint = () => {
     interrupted = true;
     s.stop('Deploy interrupted');
@@ -353,6 +351,10 @@ export async function streamDeployEvents(
       if (result.kind === 'start') {
         deploymentId = result.deploymentId;
         cliLog?.info('stream_deployment_id', { deploymentId });
+      } else if (result.kind === 'restore_point') {
+        if (isD1Bookmark(result.bookmark)) {
+          printRestorePoint('migrations', projectRestoreCommand(project.slug, result.bookmark));
+        }
       } else if (result.kind === 'done') {
         const degraded = result.event.published === false;
         // Degraded = committed-live but routing KV not published. Still a
@@ -632,7 +634,7 @@ async function* afterAdmission(
  */
 export async function streamDirectR2Deploy({
   client,
-  projectId,
+  project,
   manifest,
   assetManifest,
   assetPaths,
@@ -647,7 +649,7 @@ export async function streamDirectR2Deploy({
   progress,
 }: {
   client: PlatformClient;
-  projectId: string;
+  project: ProjectConfig;
   manifest: DeployManifest;
   assetManifest: Record<string, AssetManifestEntry>;
   /** Where each asset path lives on disk; the upload reads only the needed ones. */
@@ -666,6 +668,7 @@ export async function streamDirectR2Deploy({
   /** Times the upload and platform phases for the deploy's estimate. */
   progress?: DeployProgress;
 }): Promise<StreamDeployResult> {
+  const { projectId } = project;
   if (manifest.bindings.flagship !== undefined) {
     const invalid = validateManifestShape(manifest);
     if (invalid || !isWorkerManifestWithFlags(manifest)) {
@@ -748,7 +751,7 @@ export async function streamDirectR2Deploy({
     while (true) {
       try {
         return await streamDeployEvents(
-          projectId,
+          project,
           afterAdmission(client.finalizeDeploy(projectId, payload), releaseWorkerFiles),
           s,
           cliLog,

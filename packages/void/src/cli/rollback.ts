@@ -84,7 +84,7 @@ export async function runRollbackCommand(
     ? (JSON.parse(target.applied_migrations) as Array<string>)
     : [];
   const migrationDiff = currentMigrations.filter((m) => !targetMigrations.includes(m));
-  await confirmUnrevertedMigrations(migrationDiff, 'deployment');
+  await confirmUnrevertedMigrations(migrationDiff, 'deployment', ` --project=${linked.slug}`);
 
   const s = createSpinner();
   s.start('Rolling back...');
@@ -201,7 +201,11 @@ async function runCloudflareRollback(
     const migrationDiff = current.metadata.migrations.filter(
       (migration) => !targetSet.has(migration),
     );
-    await confirmUnrevertedMigrations(migrationDiff, 'version', restorePlatformFlag);
+    await confirmUnrevertedMigrations(
+      migrationDiff,
+      'version',
+      restorePlatformFlag ? ' --platform cloudflare' : '',
+    );
   }
 
   const spinner = createSpinner();
@@ -229,7 +233,7 @@ async function confirmRollbackOrExit(): Promise<void> {
 async function confirmUnrevertedMigrations(
   migrationDiff: Array<string>,
   noun: 'deployment' | 'version',
-  restorePlatformFlag = false,
+  restoreFlag: string,
 ): Promise<void> {
   if (migrationDiff.length === 0) {
     return;
@@ -247,7 +251,7 @@ async function confirmUnrevertedMigrations(
   );
   log.message(
     dim(
-      `For D1, \`void db restore${restorePlatformFlag ? ' --platform cloudflare' : ''} --bookmark <bookmark>\` undoes them with the restore point deploy printed before migrating. ` +
+      `For D1, \`void db restore${restoreFlag} --bookmark <bookmark>\` undoes them with the restore point deploy printed before migrating. ` +
         'Restore points expire after 7 days on Workers Free and 30 days on Paid; undo older migrations with a new migration.',
     ),
   );

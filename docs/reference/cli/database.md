@@ -203,11 +203,11 @@ By default, targets the local database. Pass `--remote` to open Studio against t
 ## `void db restore` {#void-db-restore}
 
 ```
-void db restore --bookmark <bookmark> [--platform cloudflare] [--yes]
-void db restore --timestamp <iso-time> [--platform cloudflare] [--yes]
+void db restore --bookmark <bookmark> [--project <slug> | --platform cloudflare] [--yes]
+void db restore --timestamp <iso-time> [--project <slug> | --platform cloudflare] [--yes]
 ```
 
-Restore the deployed D1 database using [Time Travel](https://developers.cloudflare.com/d1/reference/time-travel/), on your own Cloudflare account or in the linked Void platform project. Use the bookmark printed before `void deploy` or `void db migrate --remote` applied migrations, or an ISO 8601 timestamp with a timezone, such as `2026-10-16T09:30:00Z`.
+Restore the deployed D1 database using [Time Travel](https://developers.cloudflare.com/d1/reference/time-travel/), on your own Cloudflare account or in a Void platform project. Use the bookmark printed before `void deploy` or `void db migrate --remote` applied migrations, or an ISO 8601 timestamp with a timezone, such as `2026-10-16T09:30:00Z`.
 
 Time Travel keeps 7 days of history on Workers Free and 30 days on Workers Paid. On a Void platform, the plan of the platform's Cloudflare account counts. Reverse older migrations with a new migration.
 
@@ -221,6 +221,8 @@ To recover from a bad migration:
 
 For a one-off Cloudflare deployment, add `--platform cloudflare` to restore, rollback, and deploy commands.
 
+On a Void platform, `--project <slug>` selects the project. Without it, the command uses `VOID_PROJECT`, then the linked project. The commands that `void deploy` and `void db migrate --remote` print always include it, so they restore the project whose bookmark they name.
+
 PostgreSQL and MySQL have no restore point. Use your database provider's backups.
 
 On a Void platform:
@@ -229,6 +231,8 @@ On a Void platform:
 - While a deploy or rollback runs, the command stops without restoring. Run it again when that completes. If a deploy stopped halfway, the platform ends it, usually within 90 minutes.
 - If Cloudflare or the platform doesn't confirm the restore, it may have finished. Check the data. To undo it, run the first command that Void prints. If that command has a `--timestamp`, it can also discard writes from the second before the restore. If you run the restore again, the undo command it prints only goes back to the restored data. Deploys, rollbacks, and migrations fail after an unconfirmed restore, usually for up to 10 minutes, also if you run it again and Cloudflare refuses.
 - `void project rollback` can't switch to a deployment that needs a migration the restore removed. Roll back to an older deployment, or deploy. Void doesn't check this for the deployment that was live during the restore. Before you roll back to that one later, check that the database has the migrations it needs: check out the code of that deployment and run `void db status`.
+- The command restores the database that the live deployment uses. If you renamed the D1 binding, the project still has the earlier database too. When no live deployment says which one to use, the command fails before it changes anything. Deploy the app, then try again.
+- If a restore finishes after `void db migrate --remote` read which migrations are applied, that command applies nothing and fails. Run it again.
 - An older platform can't restore a database. The command says so before it changes anything. Ask the platform's administrator to run `void platform upgrade`.
 
 ## `void db rename-migrations` {#void-db-rename-migrations}

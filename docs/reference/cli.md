@@ -3859,16 +3859,17 @@ void db set-url
 Restore the deployed D1 database to an earlier point. Discards every later write.
 
 ```
-void db restore --bookmark <bookmark> [--platform cloudflare] [--yes]
-void db restore --timestamp <iso-time> [--platform cloudflare] [--yes]
+void db restore --bookmark <bookmark> [--project <slug> | --platform cloudflare] [--yes]
+void db restore --timestamp <iso-time> [--project <slug> | --platform cloudflare] [--yes]
 ```
 
-| Option                   | Description                                                        |
-| ------------------------ | ------------------------------------------------------------------ |
-| `--bookmark <bookmark>`  | Restore point printed by deploy or migrate --remote                |
-| `--timestamp <iso-time>` | Time with Z or an offset (7 days back on Workers Free, 30 on Paid) |
-| `--platform cloudflare`  | Restore after a one-off deploy with --platform cloudflare          |
-| `--yes`                  | Skip the confirmation prompt (required without a TTY)              |
+| Option                   | Description                                                         |
+| ------------------------ | ------------------------------------------------------------------- |
+| `--bookmark <bookmark>`  | Restore point printed by deploy or migrate --remote                 |
+| `--timestamp <iso-time>` | Time with Z or an offset (7 days back on Workers Free, 30 on Paid)  |
+| `--project <slug>`       | Project on a Void platform (else VOID_PROJECT, then the linked one) |
+| `--platform cloudflare`  | Restore after a one-off deploy with --platform cloudflare           |
+| `--yes`                  | Skip the confirmation prompt (required without a TTY)               |
 
 #### `void db rename-migrations` {#void-db-rename-migrations}
 

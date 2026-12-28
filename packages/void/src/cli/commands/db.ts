@@ -192,8 +192,8 @@ export const dbCommand: CliCommand = defineCommand({
       description: 'Restore the deployed D1 database to an earlier point',
       summary: 'Restore the deployed D1 database to an earlier point. Discards every later write.',
       usage: [
-        'void db restore --bookmark <bookmark> [--platform cloudflare] [--yes]',
-        'void db restore --timestamp <iso-time> [--platform cloudflare] [--yes]',
+        'void db restore --bookmark <bookmark> [--project <slug> | --platform cloudflare] [--yes]',
+        'void db restore --timestamp <iso-time> [--project <slug> | --platform cloudflare] [--yes]',
       ],
       options: {
         bookmark: {
@@ -207,6 +207,11 @@ export const dbCommand: CliCommand = defineCommand({
           value: '<iso-time>',
           prompt: true,
           description: 'Time with Z or an offset (7 days back on Workers Free, 30 on Paid)',
+        },
+        project: {
+          type: 'string',
+          value: '<slug>',
+          description: 'Project on a Void platform (else VOID_PROJECT, then the linked one)',
         },
         platform: {
           type: 'string',

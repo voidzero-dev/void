@@ -64,6 +64,8 @@ function createMockCliLog() {
   return { logger, calls };
 }
 
+const PROJECT = { projectId: 'proj_test', slug: 'app' };
+
 async function* eventsOf(events: ReadonlyArray<DeployEvent>): AsyncGenerator<DeployEvent> {
   for (const event of events) {
     yield event;
@@ -190,18 +192,6 @@ describe('applyDeployEvent', () => {
       'Checking 1 bundled migration...',
       'Checking 3 bundled migrations...',
     ]);
-  });
-
-  it('names the command that undoes the migrations', async () => {
-    const { log } = await import('@voidzero-dev/vite-plus-prompts');
-    const { spinner } = createMockSpinner();
-
-    applyDeployEvent({ event: 'migration_restore_point', bookmark: '0085-024c' }, spinner);
-
-    expect(log.message).toHaveBeenCalledWith(
-      expect.stringContaining('  void db restore --bookmark=0085-024c'),
-      expect.anything(),
-    );
   });
 
   it('returns {kind:"start"} with deploymentId so the caller can capture it', () => {
@@ -340,7 +330,7 @@ it('explains stalled deployment progress once and reports recovery without claim
     };
   }
   try {
-    expect(await streamDeployEvents('proj_test', events(), spinner, logger)).toMatchObject({
+    expect(await streamDeployEvents(PROJECT, events(), spinner, logger)).toMatchObject({
       deployment: 'dpl_stalled',
     });
     expect(warn).toHaveBeenCalledOnce();
@@ -393,7 +383,7 @@ describe('executor and API silence', () => {
       yield done;
     }
 
-    await streamDeployEvents('proj_test', events(), spinner, logger);
+    await streamDeployEvents(PROJECT, events(), spinner, logger);
 
     expect(warn).toHaveBeenCalledOnce();
     expect(warn.mock.calls[0][0]).toContain(
@@ -422,7 +412,7 @@ describe('executor and API silence', () => {
       yield done;
     }
     try {
-      await streamDeployEvents('proj_test', events(), spinner);
+      await streamDeployEvents(PROJECT, events(), spinner);
       expect(warn).not.toHaveBeenCalled();
     } finally {
       vi.useRealTimers();
@@ -440,7 +430,7 @@ describe('executor and API silence', () => {
       yield done;
     }
 
-    await streamDeployEvents('proj_test', events(), spinner);
+    await streamDeployEvents(PROJECT, events(), spinner);
 
     expect(calls.message).toEqual([
       'Starting the deployment...',
@@ -467,7 +457,7 @@ describe('executor and API silence', () => {
       yield done;
     }
 
-    await streamDeployEvents('proj_test', events(), spinner);
+    await streamDeployEvents(PROJECT, events(), spinner);
 
     expect(calls.message).toEqual([
       'Waiting for the platform to start the deploy...',
@@ -488,7 +478,7 @@ describe('executor and API silence', () => {
       yield done;
     }
 
-    await streamDeployEvents('proj_test', events(), spinner);
+    await streamDeployEvents(PROJECT, events(), spinner);
 
     expect(calls.message).toContain('Clearing the page cache...');
   });
@@ -504,7 +494,7 @@ describe('executor and API silence', () => {
       yield done;
     }
 
-    await streamDeployEvents('proj_test', events(), spinner);
+    await streamDeployEvents(PROJECT, events(), spinner);
 
     expect(calls.message).toEqual([
       'Starting the deployment...',
@@ -526,7 +516,7 @@ describe('executor and API silence', () => {
       yield done;
     }
     try {
-      const result = streamDeployEvents('proj_test', events(), spinner);
+      const result = streamDeployEvents(PROJECT, events(), spinner);
       await vi.advanceTimersByTimeAsync(31_000);
       await result;
 
@@ -564,7 +554,7 @@ describe('streamDeployEvents', () => {
       await released;
     }
     try {
-      const stream = streamDeployEvents('proj_1', events(), spinner, cliLog);
+      const stream = streamDeployEvents(PROJECT, events(), spinner, cliLog);
       await waiting;
       const onSigint = process.listeners('SIGINT').find((listener) => !before.has(listener));
       expect(onSigint).toBeTypeOf('function');
@@ -589,6 +579,23 @@ describe('streamDeployEvents', () => {
     }
   });
 
+  it('names the command that undoes the migrations, for the project that was deployed', async () => {
+    const { log } = await import('@voidzero-dev/vite-plus-prompts');
+    const { spinner } = createMockSpinner();
+    const events = eventsOf([
+      { event: 'migration_restore_point', bookmark: '0085-024c' },
+      { event: 'done', deployment: 'dpl_1', url: '', urls: [], assets: 0, workers: 1 },
+    ]);
+
+    // `VOID_PROJECT=staging void deploy` in a folder that is linked to another project.
+    await streamDeployEvents({ projectId: 'proj_2', slug: 'staging' }, events, spinner);
+
+    expect(log.message).toHaveBeenCalledWith(
+      expect.stringContaining('  void db restore --project=staging --bookmark=0085-024c'),
+      expect.anything(),
+    );
+  });
+
   it('logs deploy_success and returns the done event on a published deploy', async () => {
     const { spinner } = createMockSpinner();
     const { logger, calls } = createMockCliLog();
@@ -602,7 +609,7 @@ describe('streamDeployEvents', () => {
     };
 
     const result = await streamDeployEvents(
-      'proj_1',
+      PROJECT,
       eventsOf([{ event: 'start', deploymentId: 'dpl_1' }, done]),
       spinner,
       logger,
@@ -630,7 +637,7 @@ describe('streamDeployEvents', () => {
     };
 
     const result = await streamDeployEvents(
-      'proj_1',
+      PROJECT,
       eventsOf([{ event: 'start', deploymentId: 'dpl_1' }, done]),
       spinner,
       logger,

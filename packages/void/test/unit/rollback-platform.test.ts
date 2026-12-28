@@ -182,6 +182,22 @@ describe('void project rollback on the Void platform', () => {
     expect(output.printSuccess).not.toHaveBeenCalled();
   });
 
+  it('names the project in the command that undoes a migration', async () => {
+    mockListDeployments.mockResolvedValue({
+      activeDeploymentId: 'new',
+      deployments: [
+        { id: 'new', status: 'live', retained: true, applied_migrations: '["001_users.sql"]' },
+        { id: 'old', status: 'live', retained: true },
+      ],
+    });
+    mockRollback.mockResolvedValueOnce({ ok: true });
+
+    await runRollbackCommand('/app', 'old');
+
+    // `void db restore` also follows VOID_PROJECT, which this rollback ignored.
+    expect(messages()).toContain('`void db restore --project=app --bookmark <bookmark>`');
+  });
+
   it('stops the spinner once and fails when the rollback request fails', async () => {
     mockRollback.mockRejectedValueOnce(new Error('Rollback failed: 500'));
 
