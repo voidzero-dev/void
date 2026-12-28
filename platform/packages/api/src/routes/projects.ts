@@ -2981,8 +2981,7 @@ const app = new Hono<ApiEnv>()
 
   // Provision Hyperdrive for an external database project
   .post('/:id/database', projectAccess('configure'), async (context) => {
-    const access = context.get('projectAccess');
-    const { project } = access;
+    const { project } = context.get('projectAccess');
     const projectId = project.id;
     // Fast rejection; the transaction below rechecks status and capability
     // under the project lock before touching Cloudflare.
@@ -3052,7 +3051,7 @@ const app = new Hono<ApiEnv>()
             encrypted.ciphertext,
             encrypted.iv,
             encrypted.keyVersion,
-            userActor(context.get('user').id, access.role),
+            userActor(context.get('user').id, lockedAccess.role),
           );
           await createResource(tx, projectId, 'hyperdrive', hyperdriveId, 'HYPERDRIVE');
         } catch (error) {
@@ -3081,8 +3080,7 @@ const app = new Hono<ApiEnv>()
 
   // Update external database connection string (updates Hyperdrive config)
   .put('/:id/database-url', projectAccess('configure'), async (context) => {
-    const access = context.get('projectAccess');
-    const { project } = access;
+    const { project } = context.get('projectAccess');
     const projectId = project.id;
     // Fast rejection; the transaction below performs the authoritative check.
     if (project.status === 'deleting') {
@@ -3101,13 +3099,7 @@ const app = new Hono<ApiEnv>()
     let createdHyperdriveId: string | undefined;
     try {
       const lockedResponse = await context.get('db').transaction(async (tx) => {
-        await tx.execute(drizzleSql`SELECT id FROM projects WHERE id = ${projectId} FOR UPDATE`);
-        const lockedAccess = await requireProjectRouteCapability(
-          context,
-          projectId,
-          'configure',
-          tx,
-        );
+        const lockedAccess = await lockProjectForChange(context, 'configure', tx);
         if (lockedAccess instanceof Response) {
           return lockedAccess;
         }
@@ -3165,7 +3157,7 @@ const app = new Hono<ApiEnv>()
             encrypted.ciphertext,
             encrypted.iv,
             encrypted.keyVersion,
-            userActor(context.get('user').id, access.role),
+            userActor(context.get('user').id, lockedAccess.role),
           );
         } catch (error) {
           throw new DatabaseUrlPersistenceError(error);
