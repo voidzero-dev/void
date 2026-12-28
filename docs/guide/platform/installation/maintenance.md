@@ -276,7 +276,7 @@ The first release with [random platform tokens](../administration/access.md#toke
 
 This section applies to platforms installed without `--dedicated-zone` that have [custom domains](./domains.md#project-custom-domains) turned on.
 
-**Update the CLI first.** Everyone who manages the platform has to update the CLI, and so does every CI job. In a CLI from before this feature, `void platform upgrade`, `repair` and `rollback` fail with `Custom domains need a dedicated application zone`. They change nothing.
+**Update the CLI first.** Everyone who manages the platform has to update the CLI, and so does every CI job. In a CLI from before this feature, `void platform upgrade`, `repair`, `enable` and `rollback` fail with `Custom domains need a dedicated application zone`. They change nothing.
 
 **You can roll back** to a release that doesn't create Workers routes for custom domains:
 
@@ -284,7 +284,7 @@ This section applies to platforms installed without `--dedicated-zone` that have
 - A domain that is added after the rollback works only with a proxied DNS record.
 - A domain that is deleted after the rollback leaves its route in the zone. Delete the route `<domain>/*` in Cloudflare. If someone adds the domain again later, Void uses the route.
 
-After the next upgrade, Void creates the missing routes, up to 100 each hour.
+After the rollback, `void platform repair` and `enable` fail with `this runtime does not create Workers routes`. Run `void platform upgrade` to continue. After the upgrade, Void creates the missing routes, up to 100 each hour.
 
 #### Rolling back a platform with Sandboxes {#sandboxes}
 

@@ -685,7 +685,7 @@ export async function createPlatformInstallPlan(
         )
       ) {
         throw new Error(
-          `platform: A project uses ${apiHostname} as a custom domain. Delete it from the project with \`void domain delete ${apiHostname}\`, then run the upgrade again.`,
+          `platform: A project uses ${apiHostname} as a custom domain. Delete it from the project with \`void domain delete ${apiHostname}\`, then run the upgrade again. If no project has it, delete the route \`${apiHostname}/*\` in Cloudflare.`,
         );
       }
       if (!controlPlaneZone || !matchingDomain || !ownedApiWorker) {

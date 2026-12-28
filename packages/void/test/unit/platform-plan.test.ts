@@ -1428,17 +1428,19 @@ describe('platform installation planning', () => {
               ? [
                   {
                     id: 'route',
-                    pattern: `${hostname}/*`,
+                    pattern: 'api.other.test/*',
                     script: existing.deployment.resources.dispatchWorker,
                   },
                 ]
               : [],
         },
-        next,
+        { ...next, controlPlaneDomain: 'api.other.test' },
         owned,
         options,
       ),
-    ).rejects.toThrow(`void domain delete ${hostname}`);
+    ).rejects.toThrow(
+      'Delete it from the project with `void domain delete api.other.test`, then run the upgrade again. If no project has it, delete the route `api.other.test/*` in Cloudflare.',
+    );
     const plan = await createPlatformInstallPlan(bound, next, owned, options);
     expect(plan.apiUrl).toBe('https://example.app');
     expect(plan.installationId).toBe(owned.id);
