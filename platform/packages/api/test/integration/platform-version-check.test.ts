@@ -14,6 +14,7 @@ import { clearTables, createTestUser, setupEnv, teardownEnv } from './helpers.ts
 import type { TestEnv } from './helpers.ts';
 
 const NPM_URL = 'https://registry.npmjs.org/@void/platform';
+const NPM_CLI_URL = 'https://registry.npmjs.org/void';
 const HOUR = 60 * 60 * 1000;
 const START = Date.parse('2026-12-28T06:00:02.000Z');
 const OLD_SCHEMA = 'a'.repeat(64);
@@ -29,6 +30,8 @@ let browser: Browser;
 let npm: Record<string, unknown> | 'offline' | 'error' | 'not-json';
 /** Values that differ from a good date in npm's `time`. */
 let npmTimes: Record<string, unknown>;
+/** The `void` CLI's versions on npm that differ from the platform's. `null` isn't on npm. */
+let npmCli: Record<string, object | null> | 'offline';
 /** While set, npm waits for it before it answers. */
 let npmHeld: Promise<void> | undefined;
 let npmRequests: Array<Request>;
@@ -89,12 +92,32 @@ beforeEach(async () => {
   await saveManifest();
   npm = { '1.21.1': {}, '1.22.0': upgrade({ new: [note('Request logs')] }) };
   npmTimes = {};
+  npmCli = {};
   npmHeld = undefined;
   npmRequests = [];
   settingsAtRequest = [];
   const realFetch = globalThis.fetch;
   vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
     const request = new Request(input, init);
+    if (request.url === NPM_CLI_URL) {
+      expect(Object.fromEntries(request.headers)).toEqual({
+        accept: 'application/vnd.npm.install-v1+json',
+      });
+      if (npmCli === 'offline') {
+        throw new TypeError('fetch failed');
+      }
+      const versions = {
+        ...(typeof npm === 'object' ? npm : {}),
+        ...npmCli,
+      } as Record<string, { deprecated?: unknown } | null>;
+      return Response.json({
+        versions: Object.fromEntries(
+          Object.entries(versions).flatMap(([version, published]) =>
+            published ? [[version, { deprecated: published.deprecated }]] : [],
+          ),
+        ),
+      });
+    }
     if (request.url !== NPM_URL) {
       return realFetch(input, init);
     }
@@ -162,7 +185,7 @@ const readPage = async (path: string) => (await requestAdmin(path)).text();
 /** The page without tags, as someone reads it. */
 const readText = async (path: string) =>
   (await readPage(path))
-    .replaceAll(/<script[\s\S]*?<\/script>|<!--.*?-->/g, '')
+    .replaceAll(/<script[\s\S]*?<\/script>|<!--.*?-->|<wbr\/?>/g, '')
     .replaceAll(/<[^>]+>/g, ' ')
     .replaceAll(/\s+/g, ' ');
 
@@ -233,6 +256,10 @@ it.each<{ name: string; version: unknown; time?: unknown; offered?: string }>([
     offered: '1.23.0',
   },
   {
+    name: 'has an unreadable note and needs a step in between',
+    version: upgrade({ new: [note('')], schemaDigest: NEW_SCHEMA }),
+  },
+  {
     name: 'has half a character in a note',
     version: upgrade({ new: [note('Logs \uD83D')] }),
     offered: '1.23.0',
@@ -268,6 +295,61 @@ it('keeps the answer that Check now got while the hourly job waited for npm in v
   expect(npmRequests).toHaveLength(2);
   expect(await readText('/admin/')).toContain('Void 1.22.0 is out');
   expect(await readText('/admin/status')).not.toContain('npm didn’t answer');
+});
+
+it('keeps the newer answer when an older request gets its answer later', async () => {
+  let release = () => {};
+  npmHeld = new Promise((resolve) => {
+    release = resolve;
+  });
+  const job = runCron();
+  await expect.poll(() => npmRequests.length).toBe(1);
+  npmHeld = undefined;
+  npm = { '1.22.0': { ...upgrade(), deprecated: 'Use 1.22.1' }, '1.22.1': upgrade() };
+  vi.setSystemTime(START + 2 * 60 * 1000);
+  await requestAdmin('/admin/status/check-version', '');
+  release();
+  await job;
+  expect(npmRequests).toHaveLength(2);
+  expect(await readText('/admin/')).toContain('Void 1.22.1 is out');
+  expect(await readText('/admin/status')).toContain('Checked npm today, 06:02 UTC');
+});
+
+it('uses a late answer when the request after it got none', async () => {
+  let release = () => {};
+  npmHeld = new Promise((resolve) => {
+    release = resolve;
+  });
+  const job = runCron();
+  await expect.poll(() => npmRequests.length).toBe(1);
+  npmHeld = undefined;
+  npm = 'offline';
+  vi.setSystemTime(START + 2 * 60 * 1000);
+  await requestAdmin('/admin/status/check-version', '');
+  release();
+  await job;
+  expect(await readText('/admin/')).toContain('Void 1.22.0 is out');
+  expect(await readText('/admin/status')).toMatch(
+    /Checked npm today, 06:00 UTC npm didn’t answer today, 06:02 UTC/,
+  );
+});
+
+it('offers a version only when its CLI is on npm too', async () => {
+  npm = { '1.22.0': upgrade(), '1.23.0': upgrade(), '1.24.0': upgrade() };
+  npmCli = { '1.23.0': null, '1.24.0': { deprecated: true } };
+  await runCron();
+  expect(await readText('/admin/')).toContain('Void 1.22.0 is out');
+  expect(await readText('/admin/status/upgrade')).not.toContain('is out too');
+
+  npmCli = { '1.22.0': null, '1.23.0': null, '1.24.0': null };
+  vi.setSystemTime(START + HOUR);
+  await requestAdmin('/admin/status/check-version', '');
+  expect(await readText('/admin/')).not.toContain('is out');
+
+  npmCli = 'offline';
+  vi.setSystemTime(START + 2 * HOUR);
+  await requestAdmin('/admin/status/check-version', '');
+  expect(await readText('/admin/status')).toContain('npm didn’t answer today, 08:00 UTC');
 });
 
 it('asks npm after the rest of the hourly job', async () => {
@@ -380,6 +462,24 @@ it.each<{
     offered: '1.22.0',
   },
   {
+    name: 'nothing to an own build of the newest version',
+    versions: { '1.21.1': upgrade() },
+    runs: '1.21.1+acme-3',
+    offered: null,
+  },
+  {
+    name: 'the next version to an own build',
+    versions: { '1.21.1': upgrade(), '1.22.0': upgrade() },
+    runs: '1.21.1+acme-3',
+    offered: '1.22.0',
+  },
+  {
+    name: 'the stable version to an own build of its prerelease',
+    versions: { '1.22.0': upgrade() },
+    runs: '1.22.0-beta.1+acme',
+    offered: '1.22.0',
+  },
+  {
     name: 'nothing to a platform newer than npm',
     versions: { '1.22.0': upgrade() },
     runs: '1.23.0',
@@ -402,7 +502,7 @@ it.each<{
     expect(page).toContain(text);
   }
   const direct = !text?.includes('can’t upgrade directly to');
-  expect(page.includes(`npx void@${offered} platform upgrade example`)).toBe(direct);
+  expect(page.includes(`npx void@${offered} platform upgrade ${manifest.id}`)).toBe(direct);
   if (!direct) {
     expect(page).not.toContain('Does the database change?');
   }
@@ -429,7 +529,7 @@ it('lists the changes of every version in between, without those of features tha
 
 // The CLI records `custom` for both, so the page can't know which one it is.
 it('has a command for a rollback and one for an own build when --runtime was used', async () => {
-  const plain = 'npx void@1.22.0 platform upgrade example';
+  const plain = 'npx void@1.22.0 platform upgrade secret-installation';
   const ownBuild = 'If 1.21.1 is your own build, a published version would replace it.';
   const rolledBack = async (databaseSchemaDigest: string, versions: Record<string, unknown>) => {
     manifest = {
@@ -457,7 +557,7 @@ it('has a command for a rollback and one for an own build when --runtime was use
     'After a rollback to a published version, run this on the computer that has the platform’s installation records.',
   );
   expect(page.split(plain)).toHaveLength(3);
-  expect(page.split(`${plain} --runtime ./runtime`)).toHaveLength(2);
+  expect(page.split(`${plain} --runtime packages/platform/dist/runtime`)).toHaveLength(2);
   expect(page).toContain(`${ownBuild} Build 1.22.0 with your changes, then run this.`);
   expect(page).toContain(
     'Does the database change? No For the command without --runtime, the database already has the tables that 1.22.0 uses.',
@@ -474,8 +574,11 @@ it('has a command for a rollback and one for an own build when --runtime was use
 
   const blocked = await rolledBack(NEW_SCHEMA, { '2.0.0': later });
   expect(blocked).toContain('1.21.1 can’t upgrade directly to 2.0.0');
-  expect(blocked).toContain(`${ownBuild} Build 2.0.0 with your changes`);
-  expect(blocked.split('npx void@2.0.0 platform upgrade example')).toHaveLength(2);
+  // The CLI also refuses an own build of 2.0.0 until its compatibility list has 1.21.1.
+  expect(blocked).toContain(
+    'If 1.21.1 is your own build, first check that it works with the database tables of 2.0.0. Then add 1.21.1 to the compatibility list of your 2.0.0 build.',
+  );
+  expect(blocked).not.toContain('npx void@');
   expect(blocked).not.toContain('Does the database change?');
 });
 
@@ -516,6 +619,55 @@ it('shows the notice to administrators only, and not while the platform is pause
   expect(status).not.toContain('Check now');
   expect((await requestAdmin('/admin/status/check-version', '')).status).toBe(503);
 });
+
+it('follows an upgrade on an open status page, from the old version to the new one', async () => {
+  npm = { '1.22.0': upgrade(), '1.23.0': upgrade() };
+  env = { ...env, PLATFORM_VERSION: '1.22.0' };
+  await runCron();
+  vi.setSystemTime(START + HOUR);
+  env = { ...env, PLATFORM_VERSION: '1.21.1' };
+  const context = await browser.newContext();
+  try {
+    await context.addCookies([
+      { name: 'admin_token', value: admin.adminJwt, url: 'http://localhost' },
+    ]);
+    const page = await context.newPage();
+    await routeAdminToApp(page, () => env);
+    const refresh = page.getByRole('button', { name: 'Refresh status' });
+    const version = page.locator('.void-platform-status-heading .void-versions strong');
+    const check = page.getByRole('button', { name: 'Check now' });
+    await requestAdmin('/admin/status/check-version', '');
+    await page.goto('http://localhost/admin/status');
+    await page.getByText('This platform runs 1.21.1.').waitFor();
+    expect(await version.textContent()).toBe('1.21.1');
+
+    const running = env;
+    const maintenance = { ...env, PLATFORM_TRAFFIC_STATE: 'staging' } as TestEnv;
+    env = maintenance;
+    await refresh.click();
+    await check.waitFor({ state: 'detached' });
+    expect(await page.getByText('is out').count()).toBe(0);
+    expect(await page.getByRole('link', { name: /is out/ }).count()).toBe(0);
+
+    const upgraded: TestEnv = { ...running, PLATFORM_VERSION: '1.22.0' };
+    env = upgraded;
+    await refresh.click();
+    await check.waitFor();
+    expect(await version.textContent()).toBe('1.22.0');
+
+    // The page was opened during maintenance.
+    env = maintenance;
+    await page.goto('http://localhost/admin/status');
+    await page.getByText('This page is read-only during maintenance.').waitFor();
+    env = upgraded;
+    await requestAdmin('/admin/status/check-version', '');
+    await refresh.click();
+    await page.getByText('Void 1.23.0 is out', { exact: true }).waitFor();
+    expect(await version.textContent()).toBe('1.22.0');
+  } finally {
+    await context.close();
+  }
+}, 30_000);
 
 /** The name of the control that has the focus. Runs in the browser. */
 const focused = () => {
@@ -564,7 +716,7 @@ it.each([390, 1440])(
       await page.getByRole('button', { name: 'Copy' }).click();
       await page.getByRole('button', { name: 'Copied!' }).waitFor();
       expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
-        'npx void@1.22.0 platform upgrade example',
+        'npx void@1.22.0 platform upgrade secret-installation',
       );
       if (width > 900) {
         const link = page.getByRole('link', { name: 'Platform status, Void 1.22.0 is out' });

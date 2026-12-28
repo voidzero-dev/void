@@ -6,10 +6,11 @@ import { compareVersions } from '../middleware/cli-version.ts';
 import {
   findDirectUpgrade,
   isDailyVersionCheckOn,
-  readVersionCheck,
+  readLastVersionRequest,
+  readVersionAnswer,
 } from '../platform-version-check.ts';
-import type { NewerPlatformRelease, PlatformVersionCheck } from '../platform-version-check.ts';
-import { readPlatformInstallation } from './platform-status.ts';
+import type { NewerPlatformRelease, PlatformVersionAnswer } from '../platform-version-check.ts';
+import { readPlatformInstallation, runningPlatformVersion } from './platform-status.ts';
 
 type AdminContext = Pick<Context<ApiEnv>, 'env' | 'get'>;
 
@@ -42,7 +43,8 @@ export type PlatformUpgradeNote = Readonly<{
 /** Everything the upgrade page shows. */
 export type PlatformUpgrade = NewPlatformVersion &
   Readonly<{
-    installationSlug: string;
+    /** Several installations can have the same slug, so the command names this one by its ID. */
+    installationId: string;
     /** A rollback or the administrator's own build. The installation record can't tell them apart. */
     installedWithRuntimeFlag: boolean;
     /** False when no published version can follow this one directly. */
@@ -56,36 +58,28 @@ export type PlatformUpgrade = NewPlatformVersion &
   }>;
 
 type FoundUpgrade = Readonly<{
-  check: PlatformVersionCheck;
+  answer: PlatformVersionAnswer;
   installation: PlatformInstallationManifest;
   installedWithRuntimeFlag: boolean;
   direct: boolean;
   release: NewerPlatformRelease;
 }>;
 
-/** A paused platform is in the middle of a change, so it offers no other one. */
-function runningVersion(context: AdminContext): string | null {
-  const { PLATFORM_INSTALLATION_ID, PLATFORM_VERSION } = context.env;
-  return PLATFORM_INSTALLATION_ID && PLATFORM_VERSION && !context.get('platformTrafficPaused')
-    ? PLATFORM_VERSION
-    : null;
-}
-
 async function findUpgrade(context: AdminContext): Promise<FoundUpgrade | null> {
-  const platformVersion = runningVersion(context);
-  const check = platformVersion && (await readVersionCheck(context.get('db'), platformVersion));
-  const newest = check && check.releases.find((release) => !release.deprecated);
+  const platformVersion = runningPlatformVersion(context);
+  const answer = platformVersion && (await readVersionAnswer(context.get('db'), platformVersion));
+  const newest = answer && answer.releases.find((release) => release.installable);
   if (!newest) {
     return null;
   }
   const installation = await readPlatformInstallation(context);
   const installedWithRuntimeFlag = installation.runtime?.source === 'custom';
-  const direct = findDirectUpgrade(check.releases, {
+  const direct = findDirectUpgrade(answer.releases, {
     platformVersion,
     schemaDigest: installation.databaseSchemaDigest,
   });
   return {
-    check,
+    answer,
     installation,
     installedWithRuntimeFlag,
     direct: !!direct,
@@ -102,7 +96,7 @@ export async function loadNewPlatformVersion(
       found && {
         version: found.release.version,
         publishedAt: found.release.publishedAt,
-        platformVersion: found.check.platformVersion,
+        platformVersion: found.answer.platformVersion,
       }
     );
   } catch (error) {
@@ -115,22 +109,20 @@ export async function loadNewPlatformVersion(
 export async function loadPlatformVersionStatus(
   context: AdminContext,
 ): Promise<PlatformVersionStatus | null> {
-  const platformVersion = runningVersion(context);
+  const platformVersion = runningPlatformVersion(context);
   if (!platformVersion) {
     return null;
   }
   const db = context.get('db');
-  const check = await readVersionCheck(db, platformVersion);
-  const answeredAt = check?.answeredAt ?? null;
+  const answer = await readVersionAnswer(db, platformVersion);
   return {
     platformVersion,
     upToDate:
-      !!check &&
-      !!answeredAt &&
-      check.releases.every((release) => release.deprecated) &&
-      Date.now() - Date.parse(answeredAt) < UP_TO_DATE_FOR_MS,
-    askedAt: check?.askedAt ?? null,
-    answeredAt,
+      !!answer &&
+      answer.releases.every((release) => !release.installable) &&
+      Date.now() - Date.parse(answer.askedAt) < UP_TO_DATE_FOR_MS,
+    askedAt: await readLastVersionRequest(db, platformVersion),
+    answeredAt: answer?.askedAt ?? null,
     daily: await isDailyVersionCheckOn(db),
   };
 }
@@ -140,36 +132,38 @@ export async function loadPlatformUpgrade(context: AdminContext): Promise<Platfo
   if (!found) {
     return null;
   }
-  const { check, installation, installedWithRuntimeFlag, direct, release } = found;
+  const { answer, installation, installedWithRuntimeFlag, direct, release } = found;
   const capabilities: Readonly<Record<string, boolean | undefined>> = getPlatformCapabilities(
     context.env,
   );
   // An upgrade that skips versions brings the changes of each one.
-  const included = check.releases.filter(
+  const included = answer.releases.filter(
     ({ version }) => (compareVersions(version, release.version) ?? 0) <= 0,
   );
   const notes = (['new', 'fixed', 'afterwards'] as const).flatMap((kind) =>
-    included.flatMap(({ upgrade, version }) =>
-      (upgrade?.[kind] ?? [])
+    included.flatMap(({ notes: published, version }) =>
+      (published?.[kind] ?? [])
         // A capability that this version doesn't know isn't `false`, so its notes stay.
         .filter(({ when }) => when === undefined || capabilities[when] !== false)
         .map(({ title, description }) => ({ kind, title, description, version })),
     ),
   );
-  const newest = check.releases.find(({ deprecated }) => !deprecated);
+  const newest = answer.releases.find(({ installable }) => installable);
   return {
     version: release.version,
     publishedAt: release.publishedAt,
-    platformVersion: check.platformVersion,
-    installationSlug: installation.deployment.installationSlug,
+    platformVersion: answer.platformVersion,
+    installationId: installation.id,
     installedWithRuntimeFlag,
     direct,
     laterVersion: newest && newest !== release ? newest.version : null,
     databaseChanges:
-      release.upgrade && installation.databaseSchemaDigest
-        ? release.upgrade.schemaDigest !== installation.databaseSchemaDigest
+      release.compatibility && installation.databaseSchemaDigest
+        ? release.compatibility.schemaDigest !== installation.databaseSchemaDigest
         : null,
     notes,
-    versionsWithoutNotes: included.filter(({ upgrade }) => !upgrade).map(({ version }) => version),
+    versionsWithoutNotes: included
+      .filter(({ notes: published }) => !published)
+      .map(({ version }) => version),
   };
 }

@@ -230,24 +230,25 @@ Once a day, your platform asks npm if a newer version of Void is out. When there
 Select **See what changes** to open the version's page. It lists what changes for your platform and what to do after the upgrade, and it has the command to run:
 
 ```sh
-npx void@1.22.0 platform upgrade example
+npx void@1.22.0 platform upgrade <installation-id>
 ```
 
 Run the command on the computer that has the platform's installation records. It needs a [management token](./credentials.md#runtime-token-permissions). On a computer without the records, run [`void platform discover`](#manage-an-installation-from-another-machine) first. [Upgrade the platform](#upgrade-the-platform) describes what it does and how to preview it.
 
-- **The page offers a version that you can install now.** That's the newest stable version that your platform can upgrade to directly. If a later version needs a step in between, the page names both.
+- **The page offers a version that you can install now.** That's the newest stable version that your platform can upgrade to directly and whose `void` CLI is on npm too. If a later version needs a step in between, the page names both.
 - **The list covers every version in between.** It leaves out changes to features that your platform has turned off.
-- **A platform installed with `--runtime` gets two commands.** Both a rollback and your own build use `--runtime`, and the page can't tell which one yours is. After a rollback to a published version, run the plain command. A published version would replace your own build, so build the new version with your changes instead. Then run the new version's CLI with your build: `npx void@<version> platform upgrade <id> --runtime <path>`. An older CLI may not know everything that the new runtime needs.
+- **A platform installed with `--runtime` gets two commands.** Both a rollback and your own build use `--runtime`, and the page can't tell which one yours is. After a rollback to a published version, run the plain command. A published version would replace your own build, so build the new version with your changes instead. Then run the new version's CLI with your build: `npx void@<version> platform upgrade <id> --runtime packages/platform/dist/runtime`, in the checkout where you built it. An older CLI may not know everything that the new runtime needs.
+- **Your own build may need a step first.** If the new version can't upgrade your platform's database directly, the page has no command. It says how to [make your build upgrade it](https://github.com/voidzero-dev/void/blob/main/platform/meta/development/runtime.md#upgrading-the-database).
 
 To check without waiting for the next day, open **Platform status** and select **Check now**. The page also shows when npm last answered. If npm doesn't answer, the platform keeps its last answer and asks again the next day.
 
 #### What the platform sends to npm {#version-check-request}
 
-The platform sends one `GET` request a day to `https://registry.npmjs.org/@void/platform`, and one each time an administrator selects **Check now**. Void adds nothing about your platform: no version, installation ID, name or account.
+The platform sends two `GET` requests a day, to `https://registry.npmjs.org/@void/platform` and `https://registry.npmjs.org/void`. It sends both again each time an administrator selects **Check now**. Void adds nothing about your platform: no version, installation ID, name or account.
 
 Cloudflare adds a [`CF-Worker` header](https://developers.cloudflare.com/fundamentals/reference/http-headers/#cf-worker) to every request that a Worker sends. It has the name of the zone that owns the Worker, so npm can see that domain. A Worker can't remove the header.
 
-To stop the daily request, open **Platform status** and turn off **Look for new versions every day**. The platform then asks npm only when an administrator selects **Check now**. `void platform system events` shows who changed the setting.
+To stop the daily requests, open **Platform status** and turn off **Look for new versions every day**. The platform then asks npm only when an administrator selects **Check now**. `void platform system events` shows who changed the setting.
 
 ### Upgrade the platform
 

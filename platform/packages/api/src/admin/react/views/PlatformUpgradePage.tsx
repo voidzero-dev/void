@@ -16,6 +16,7 @@ import {
   Wrench,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
+import { Fragment } from 'react';
 import type { PlatformUpgrade, PlatformUpgradeNote } from '../../platform-upgrade.ts';
 import { AdminCard } from './AdminCard.tsx';
 import { CopyButton } from './CopyButton.tsx';
@@ -166,9 +167,9 @@ export function PlatformUpgradePage({
 }
 
 function UpgradeCommand({ upgrade }: { upgrade: PlatformUpgrade }) {
-  const { version, platformVersion, laterVersion, installationSlug, installedWithRuntimeFlag } =
+  const { version, platformVersion, laterVersion, installationId, installedWithRuntimeFlag } =
     upgrade;
-  const command = `npx void@${version} platform upgrade ${installationSlug}`;
+  const command = `npx void@${version} platform upgrade ${installationId}`;
   return (
     <Box className="void-admin-card">
       <div className="void-upgrade-command">
@@ -212,12 +213,29 @@ function UpgradeCommand({ upgrade }: { upgrade: PlatformUpgrade }) {
           <div className="void-upgrade-option">
             <p>
               <Terminal size={17} aria-hidden="true" />
-              If {platformVersion} is your own build, a published version would replace it. Build{' '}
-              {version} with your changes, then run this. It uses the CLI of {version}.
+              {upgrade.direct ? (
+                <span>
+                  If {platformVersion} is your own build, a published version would replace it.
+                  Build {version} with your changes, then run this. It uses the CLI of {version}.
+                </span>
+              ) : (
+                <span>
+                  If {platformVersion} is your own build, first check that it works with the
+                  database tables of {version}. Then add {platformVersion} to the compatibility list
+                  of your {version} build.
+                </span>
+              )}
             </p>
-            <Command text={`${command} --runtime ./runtime`} />
-            <a className="void-upgrade-link" href={BUILD_GUIDE} target="_blank" rel="noreferrer">
-              How to build it
+            {upgrade.direct && (
+              <Command text={`${command} --runtime packages/platform/dist/runtime`} />
+            )}
+            <a
+              className="void-upgrade-link"
+              href={upgrade.direct ? BUILD_GUIDE : `${BUILD_GUIDE}#upgrading-the-database`}
+              target="_blank"
+              rel="noreferrer"
+            >
+              {upgrade.direct ? 'How to build it' : 'How to add it'}
               <ExternalLink size={14} aria-hidden="true" />
             </a>
           </div>
@@ -232,7 +250,15 @@ function Command({ text }: { text: string }) {
     <div className="void-upgrade-copy">
       <code>
         {text.split(' ').map((word) => (
-          <span key={word}>{word} </span>
+          <span key={word}>
+            {/* On a phone, a path is wider than the box. */}
+            {word.split(/(?<=\/)/).map((part) => (
+              <Fragment key={part}>
+                {part}
+                <wbr />
+              </Fragment>
+            ))}{' '}
+          </span>
         ))}
       </code>
       <CopyButton text={text} />

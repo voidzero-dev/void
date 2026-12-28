@@ -25,17 +25,19 @@ export type PlatformReleaseNotes = Readonly<
   Record<'new' | 'fixed' | 'afterwards', ReadonlyArray<PlatformReleaseNote>>
 >;
 
+/** Which platforms can upgrade straight to a version. */
+export type PlatformReleaseCompatibility = Readonly<{
+  /** The database schema of this version. */
+  schemaDigest: string;
+  /** The versions that can upgrade straight to this one, by the schema their database has. */
+  upgradesFrom: Readonly<Record<string, ReadonlyArray<string>>>;
+}>;
+
 /**
  * The `voidUpgrade` field of `@void/platform`'s package.json. The release script writes it, npm
  * returns it with the version, and the platform reads it from there.
  */
-export type PlatformReleaseUpgrade = PlatformReleaseNotes &
-  Readonly<{
-    /** The database schema of this version. */
-    schemaDigest: string;
-    /** The versions that can upgrade straight to this one, by the schema their database has. */
-    upgradesFrom: Readonly<Record<string, ReadonlyArray<string>>>;
-  }>;
+export type PlatformReleaseUpgrade = PlatformReleaseNotes & PlatformReleaseCompatibility;
 
 /** PostgreSQL can't save a NUL character or half of a surrogate pair in JSON. */
 const text = pipe(
@@ -45,15 +47,18 @@ const text = pipe(
 const shownText = pipe(text, minLength(1, 'Expected some text'));
 const note = { title: shownText, description: shownText, when: optional(text) };
 
-/** Ignores fields that it doesn't know, because a later version may add some. */
+/** These ignore fields that they don't know, because a later version may add some. */
 const publishedNotes = array(object(note));
-export const platformReleaseUpgradeSchema: GenericSchema<unknown, PlatformReleaseUpgrade> = object({
+export const publishedNotesSchema: GenericSchema<unknown, PlatformReleaseNotes> = object({
   new: publishedNotes,
   fixed: publishedNotes,
   afterwards: publishedNotes,
-  schemaDigest: text,
-  upgradesFrom: record(text, array(text)),
 });
+export const releaseCompatibilitySchema: GenericSchema<unknown, PlatformReleaseCompatibility> =
+  object({
+    schemaDigest: text,
+    upgradesFrom: record(text, array(text)),
+  });
 
 const writtenNotes = array(strictObject(note));
 const notesFile = strictObject({

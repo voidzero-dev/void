@@ -760,7 +760,7 @@ body {
   max-width: 100%;
   white-space: pre-wrap;
 }
-.void-upgrade-copy button {
+.void-upgrade-copy > :not(code) {
   flex: none;
 }
 @media (max-width: 900px) {
