@@ -298,7 +298,10 @@ async function budgetedAnalyticsQuery(
   });
 }
 
-/** The images that the platform made for each project since `since`. */
+/**
+ * The images that the platform made for each project since `since`. It's empty when none of them has
+ * an image from before, because the platform may then have started counting later than `since`.
+ */
 export async function queryProjectImages(
   env: Pick<
     ApiEnv['Bindings'],
@@ -309,16 +312,23 @@ export async function queryProjectImages(
   budget: ReadBudget,
 ): Promise<ReadonlyMap<string, number>> {
   const query = `
-    SELECT blob1 as project_id, SUM(_sample_interval) as images
+    SELECT
+      blob1 as project_id,
+      SUM(if(timestamp >= toDateTime('${formatAnalyticsDate(since)}'), _sample_interval, 0)) as images,
+      SUM(if(timestamp >= toDateTime('${formatAnalyticsDate(since)}'), 0, _sample_interval)) as earlier
     FROM ${getRequestsDataset(env)}
     WHERE blob1 IN (${projectIds.map(analyticsStringLiteral).join(', ')})
       AND blob2 = 'images'
-      AND timestamp >= toDateTime('${formatAnalyticsDate(since)}')
     GROUP BY blob1
   `;
   const { data } = JSON.parse(
     await budgetedAnalyticsQuery(env.CF_ACCOUNT_ID, env.CF_API_TOKEN, query, budget),
-  ) as { data: ReadonlyArray<{ project_id: string; images: number | string }> };
+  ) as {
+    data: ReadonlyArray<{ project_id: string; images: number | string; earlier: number | string }>;
+  };
+  if (!data.some((row) => Number(row.earlier) > 0)) {
+    return new Map();
+  }
   return new Map(data.map((row) => [row.project_id, Math.round(Number(row.images))]));
 }
 

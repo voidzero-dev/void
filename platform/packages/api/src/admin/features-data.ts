@@ -16,6 +16,7 @@ import type { DbOrTx } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { getAuthenticationConfiguration } from '../operator/auth-config.ts';
 import {
+  ACCOUNT_NOT_READY_STATUS,
   readPlatformFeatureProjects,
   readPlatformFeatureSettings,
   TOKEN_CHECK_FAILED_STATUS,
@@ -34,6 +35,8 @@ export type FeatureRowData = Readonly<{
   group: PlatformFeatureGroup;
   summary: string;
   on: boolean;
+  /** The feature that this one is a part of, while that one is off. */
+  needs: Readonly<{ capability: PlatformCapabilityName; title: string }> | null;
   /** The slugs of up to three live projects that use it, newest deploy first. */
   projects: ReadonlyArray<string>;
   projectCount: number;
@@ -66,13 +69,14 @@ export async function loadFeatures(context: Context<ApiEnv>) {
     readFeatureEvents(db),
     getAuthenticationConfiguration(context),
   ]);
-  const features: Array<FeatureRowData> = settings.features.map(({ name, on }) => {
+  const features: Array<FeatureRowData> = settings.features.map(({ name, on, needs }) => {
     const users = projects.get(name) ?? [];
     const slug = platformFeatureSlug(name);
     return {
       ...describeFeature(name, { customDomainRoutes: usesCustomDomainRoutes(env) }),
       name: slug,
       on,
+      needs: needs && { capability: needs, title: PLATFORM_FEATURES[needs].title },
       projects: users.slice(0, 3).map((project) => project.slug),
       projectCount: users.length,
       tokenProblem: on ? null : (tokenProblems.get(slug) ?? null),
@@ -82,6 +86,7 @@ export async function loadFeatures(context: Context<ApiEnv>) {
     ...describeFeature('email', { customDomainRoutes: false }),
     name: 'email',
     on: getPlatformCapabilities(env).email,
+    needs: null,
     projects: [],
     projectCount: 0,
     tokenProblem: null,
@@ -122,21 +127,22 @@ function describeFeature(name: PlatformCapabilityName, options: { customDomainRo
 
 /**
  * The features whose last token check failed. The audit log has every check: one that Cloudflare
- * refused, one without an answer, and later ones that passed.
+ * refused, one without an answer, and later ones that passed, also when something else then kept the
+ * feature off.
  */
 async function readTokenProblems(db: DbOrTx): Promise<ReadonlyMap<string, FeatureTokenProblem>> {
   const { rows } = await db.execute<{ feature: string; http_status: number }>(sql`
     SELECT feature, http_status FROM (
-      SELECT DISTINCT ON (feature) feature, status, http_status FROM (
-        SELECT split_part(action, '/', 2) AS feature, status, http_status, created_at
+      SELECT DISTINCT ON (feature) feature, http_status FROM (
+        SELECT split_part(action, '/', 2) AS feature, http_status, created_at
         FROM operator_events
         WHERE action LIKE 'features/%'
           AND (status = 'success'
-            OR http_status IN (${TOKEN_PERMISSION_MISSING_STATUS}, ${TOKEN_CHECK_FAILED_STATUS}))
+            OR http_status IN (${TOKEN_PERMISSION_MISSING_STATUS}, ${TOKEN_CHECK_FAILED_STATUS}, ${ACCOUNT_NOT_READY_STATUS}))
       ) AS checks
       ORDER BY feature, created_at DESC
     ) AS last_checks
-    WHERE status = 'failed'
+    WHERE http_status IN (${TOKEN_PERMISSION_MISSING_STATUS}, ${TOKEN_CHECK_FAILED_STATUS})
   `);
   return new Map(
     rows.map((row) => [
