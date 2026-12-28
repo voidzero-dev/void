@@ -50,6 +50,23 @@ function isBrowserPage(filename: string): boolean {
   );
 }
 
+/** What the file is, and where it can get data from the server instead. */
+function describePage(filename: string): { kind: string; instead: string } {
+  const file = toSlash(filename);
+  const isLayout = /\/(?:layout\.\w|_layouts\/)/.test(file);
+  if (isLayout || /\/_(?:error|not-found)\./.test(file)) {
+    return {
+      kind: isLayout ? 'layout' : 'error page',
+      instead: 'Load the data in middleware, and read it with useShared().',
+    };
+  }
+  const page = basename(file).replace(/\.\w+$/, '');
+  return {
+    kind: 'page',
+    instead: `Use it in ${page}.server.ts, and pass the result as a prop.`,
+  };
+}
+
 /** Reports a page that imports an entry that the client build replaces with a stand-in. */
 export const noServerImportInPageRule: Rule = {
   meta: { type: 'problem' },
@@ -61,12 +78,12 @@ export const noServerImportInPageRule: Rule = {
     if (/import\.meta\.env\.SSR|onServerPrefetch/.test(context.sourceCode.text)) {
       return {};
     }
-    const page = basename(context.filename).replace(/\.\w+$/, '');
+    const { kind, instead } = describePage(context.filename);
     return visitImports(context, (_context, { node, specifier, typeOnly }) => {
       if (!typeOnly && CLIENT_STUBS.has(specifier)) {
         context.report({
           node,
-          message: `This page also runs in the browser, where '${specifier}' doesn't work. Use it in ${page}.server.ts, and pass the result as a prop.`,
+          message: `This ${kind} also runs in the browser, where '${specifier}' doesn't work. ${instead}`,
         });
       }
     });

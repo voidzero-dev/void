@@ -126,8 +126,8 @@ See [Request State](../guide/request-state.md).
 Reports a page, layout, or error page that imports a server-only module. A page also runs in the browser, where Void replaces the module with a placeholder that doesn't work.
 
 ```tsx
-import { posts } from '@schema';
 // Wrong: pages/index.tsx
+import { posts } from '@schema';
 import { db } from 'void/db';
 
 export default function Page() {
@@ -136,8 +136,8 @@ export default function Page() {
 ```
 
 ```ts
-import { posts } from '@schema';
 // Right: pages/index.server.ts
+import { posts } from '@schema';
 import { defineHandler, type InferProps } from 'void';
 import { db } from 'void/db';
 
@@ -145,6 +145,8 @@ export type Props = InferProps<typeof loader>;
 
 export const loader = defineHandler(async () => ({ posts: await db.select().from(posts) }));
 ```
+
+A layout or an error page has no loader. [Set the data in middleware](../guide/pages-routing/layouts.md#shared-data), and read it with `useShared()`.
 
 The rule reports `void/ai`, `void/db`, `void/email`, `void/email/testing`, `void/isr`, `void/kv`, `void/queues`, `void/sandbox`, and `void/storage`. For `void/apps`, `void/durable`, `void/flags`, `void/live`, and `void/workflows`, the build fails, so the rule doesn't report them.
 

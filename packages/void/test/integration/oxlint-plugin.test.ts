@@ -443,23 +443,24 @@ describe('void/no-server-import-in-page', () => {
       'pages/index.tsx': useDb,
       'pages/layout.jsx': useDb,
       'pages/_error.tsx': useDb,
+      'pages/shop/_not-found.tsx': useDb,
       'pages/_layouts/admin.tsx': useDb,
       'pages/about.vue':
         "<script setup>\nimport { kv } from 'void/kv';\n</script>\n<template>{{ kv }}</template>\n",
       'pages/files.svelte':
         "<script>\nimport { storage } from 'void/storage';\n</script>\n{storage}\n",
     });
-    expect(reports.map((report) => report.split(':')[0])).toEqual([
-      'pages/_error.tsx',
-      'pages/_layouts/admin.tsx',
-      'pages/about.vue',
-      'pages/files.svelte',
-      'pages/index.tsx',
-      'pages/layout.jsx',
+    const shared = 'Load the data in middleware, and read it with useShared().';
+    const loader = (page: string) => `Use it in ${page}.server.ts, and pass the result as a prop.`;
+    expect(reports).toEqual([
+      `pages/_error.tsx: This error page also runs in the browser, where 'void/db' doesn't work. ${shared}`,
+      `pages/_layouts/admin.tsx: This layout also runs in the browser, where 'void/db' doesn't work. ${shared}`,
+      `pages/about.vue: This page also runs in the browser, where 'void/kv' doesn't work. ${loader('about')}`,
+      `pages/files.svelte: This page also runs in the browser, where 'void/storage' doesn't work. ${loader('files')}`,
+      `pages/index.tsx: This page also runs in the browser, where 'void/db' doesn't work. ${loader('index')}`,
+      `pages/layout.jsx: This layout also runs in the browser, where 'void/db' doesn't work. ${shared}`,
+      `pages/shop/_not-found.tsx: This error page also runs in the browser, where 'void/db' doesn't work. ${shared}`,
     ]);
-    expect(reports.at(-2)).toBe(
-      "pages/index.tsx: This page also runs in the browser, where 'void/db' doesn't work. Use it in index.server.ts, and pass the result as a prop.",
-    );
   });
 
   it('is quiet about server code', async () => {
@@ -490,7 +491,7 @@ describe('void/no-server-import-in-page', () => {
 });
 
 describe('void/no-internals', () => {
-  it('warns about internal entries and symbols, and names what to use', async () => {
+  it('warns about internal entries, and names what to use', async () => {
     const { reports } = await lint(
       'internals',
       { 'void/no-internals': 'warn' },
