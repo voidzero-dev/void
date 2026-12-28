@@ -11,12 +11,13 @@ import {
   it,
   vi,
 } from 'vite-plus/test';
-import { removeProjectDomain } from '../../src/project-domain.ts';
-import { domains } from '../../src/schema.ts';
+import { planProjectDomainRemoval, removeProjectDomain } from '../../src/project-domain.ts';
+import { domains, operatorEvents } from '../../src/schema.ts';
 import { routeAdminToApp } from './admin-browser.ts';
 import {
   clearTables,
   createTestDeployment,
+  createTestProject,
   createTestUser,
   setupEnv,
   teardownEnv,
@@ -24,6 +25,9 @@ import {
 import type { TestEnv } from './helpers.ts';
 import { cloudflareZone, OWN } from './project-domain-zone.ts';
 import { createSubdomainPlatform } from './project-subdomains-fixture.ts';
+
+/** What the platform's router responds on the domain and on its subdomains. */
+const ROUTER = { installationId: 'installation-test', hostname: OWN };
 
 let env: TestEnv;
 let browser: Browser;
@@ -78,23 +82,47 @@ async function openProject(
       otherChanges.push(pathname);
     }
   });
-  await routeAdminToApp(page, {
-    ...fixture.bindings,
-    ...(signIn ? {} : { DEV_AUTH_BYPASS: 'true' }),
-  } as never);
-  /** What the domain does: no certificate, another server, this platform's router, or a sign-in. */
-  let domain: 'none' | 'other' | 'router' | 'sign-in' = 'none';
-  const isOwn = (url: URL) => url.hostname === OWN || url.hostname.endsWith(`.${OWN}`);
-  await page.route(isOwn, (route) =>
-    domain === 'none'
-      ? route.abort()
-      : domain === 'router'
-        ? route.fulfill({
-            json: { installationId: 'installation-test', hostname: OWN },
-            headers: { 'Access-Control-Allow-Origin': '*' },
-          })
-        : route.fulfill({ status: domain === 'other' ? 200 : 403 }),
+  let holdResponse: { to: string; until: Promise<void> } | undefined;
+  await routeAdminToApp(
+    page,
+    {
+      ...fixture.bindings,
+      ...(signIn ? {} : { DEV_AUTH_BYPASS: 'true' }),
+    } as never,
+    {
+      async onResponse(url) {
+        if (holdResponse && url.pathname.endsWith(holdResponse.to)) {
+          const { until } = holdResponse;
+          holdResponse = undefined;
+          await until;
+        }
+      },
+    },
   );
+  /**
+   * What the domain does: no certificate, another server, this platform's router, a sign-in, or JSON
+   * for the domain and for its subdomains.
+   */
+  let domain:
+    | 'none'
+    | 'other'
+    | 'router'
+    | 'sign-in'
+    | Record<'domain' | 'subdomain', { installationId: string; hostname: string }> = 'none';
+  const isOwn = (url: URL) => url.hostname === OWN || url.hostname.endsWith(`.${OWN}`);
+  await page.route(isOwn, (route, request) => {
+    if (domain === 'none') {
+      return route.abort();
+    }
+    if (domain === 'other' || domain === 'sign-in') {
+      return route.fulfill({ status: domain === 'other' ? 200 : 403 });
+    }
+    const responses = domain === 'router' ? { domain: ROUTER, subdomain: ROUTER } : domain;
+    return route.fulfill({
+      json: responses[new URL(request.url()).hostname === OWN ? 'domain' : 'subdomain'],
+      headers: { 'Access-Control-Allow-Origin': '*' },
+    });
+  });
   await page.goto(`http://localhost/admin/projects/${fixture.project.id}`);
   const section = page.locator('#domain');
   return {
@@ -108,8 +136,44 @@ async function openProject(
     answerWith: (next: typeof domain) => {
       domain = next;
     },
+    /** Keep the next response to this request from the page. Returns a function that sends it. */
+    holdNextResponse(to: string): () => void {
+      let send = () => {};
+      holdResponse = {
+        to,
+        until: new Promise((resolve) => {
+          send = resolve;
+        }),
+      };
+      return send;
+    },
     route: async () => JSON.parse((await env.ROUTING.get('previews')) ?? '{}') as object,
   };
+}
+
+/** Give the domain to another project, as an administrator does in another tab. */
+async function moveDomainTo(projectId: string): Promise<void> {
+  await env.db
+    .update(domains)
+    .set({ id: 'dom_later', project_id: projectId })
+    .where(eq(domains.hostname, OWN));
+}
+
+/** Runs `work` while the platform writes the next entry of the administrators' audit log. */
+function duringNextAuditEntry(work: () => Promise<void>): void {
+  const insert = env.db.insert.bind(env.db);
+  const spy = vi.spyOn(env.db, 'insert').mockImplementation(((table: typeof operatorEvents) => {
+    if (table !== operatorEvents) {
+      return insert(table);
+    }
+    spy.mockRestore();
+    return {
+      async values(entry: typeof operatorEvents.$inferInsert) {
+        await work();
+        await insert(table).values(entry);
+      },
+    };
+  }) as never);
 }
 
 /** Assign the domain and wait until only the certificate is missing. */
@@ -391,26 +455,160 @@ describe('the admin page of a separate project domain', () => {
     expect(otherChanges).toEqual([]);
   }, 60_000);
 
-  it('only changes the domain that the page shows', async () => {
-    const { page, section } = await openProject();
+  it('does not remove a later assignment to the same project', async () => {
+    const { fixture, page, section } = await openProject();
     await assign(page);
-    // An administrator replaces the domain in another tab.
-    await env.db
-      .update(domains)
-      .set({ hostname: 'other-previews.dev' })
-      .where(eq(domains.hostname, OWN));
+    await moveDomainTo(fixture.project.id);
 
     await section.getByRole('button', { name: 'Remove domain' }).click();
     await section.getByRole('group').getByRole('button', { name: 'Remove domain' }).click();
 
     const refusal = section.getByRole('alert');
     await refusal.waitFor();
-    expect(await refusal.textContent()).toContain(
-      `${OWN} is no longer the domain of this project. Reload the page.`,
+    expect(await refusal.textContent()).toBe(
+      `The project’s domain has changedThe project or its domain ${OWN} changed after you reviewed this change. Nothing changed. Review it again. Reload the page.`,
     );
-    expect(await env.db.select({ hostname: domains.hostname }).from(domains)).toEqual([
-      { hostname: 'other-previews.dev' },
-    ]);
+    expect(await env.db.select({ id: domains.id }).from(domains)).toEqual([{ id: 'dom_later' }]);
+  }, 60_000);
+
+  it.each(['Remove domain', 'Continue'] as const)(
+    'leaves the domain to a project that gets it while the audit log entry of "%s" is written',
+    async (name) => {
+      const { fixture, page, section, zone } = await openProject();
+      const docs = await createTestProject(env.db, fixture.user.id, 'docs');
+      await review(page);
+      zone.fail = { at: 0, applied: false };
+      await section.getByRole('button', { name: 'Assign domain' }).click();
+      await section.getByRole('alert').waitFor();
+      zone.fail = undefined;
+      const button = section.getByRole('button', { name });
+      if (name === 'Remove domain') {
+        await button.click();
+      }
+
+      duringNextAuditEntry(() => moveDomainTo(docs.id));
+      const response = page.waitForResponse(/\/domain\/(continue|remove)$/);
+      await (
+        name === 'Remove domain' ? section.getByRole('group').getByRole('button', { name }) : button
+      ).click();
+      await response;
+
+      const [row] = await env.db.select().from(domains).where(eq(domains.hostname, OWN));
+      expect(row).toMatchObject({ project_id: docs.id, zone_setup: { step: 'dns' } });
+      expect(zone.records).toEqual([]);
+      await section.getByText('changed after you reviewed this change').waitFor();
+    },
+    60_000,
+  );
+
+  it('shows the current plan when a deployment enabled subdomains after the review', async () => {
+    const { fixture, page, section } = await openProject({}, { subdomains: false });
+    await review(page);
+    const button = section.getByRole('button', { name: 'Assign domain' });
+    await button.waitFor();
+    await fixture.deploy(true);
+
+    await button.click();
+
+    const refusal = section.getByRole('alert');
+    await refusal.waitFor();
+    expect(await refusal.textContent()).toMatch(
+      /^The domain can’t be assigned.*Review it again\.$/,
+    );
+    expect(await env.db.select().from(domains)).toEqual([]);
+    expect(await section.textContent()).toContain('first deploy a version that accepts both');
+
+    await button.click();
+    await section.getByText('Cloudflare is still issuing the certificate').waitFor();
+  }, 60_000);
+
+  it('ignores the response to a check of an earlier assignment', async () => {
+    const { page, section, answerWith, holdNextResponse } = await openProject(
+      {},
+      { subdomains: false },
+    );
+    await page.clock.install();
+    await assign(page);
+    answerWith('router');
+    const sendResponse = holdNextResponse('/domain/continue');
+    const checked = page.waitForRequest('**/domain/continue');
+    await page.clock.runFor(15_000);
+    await checked;
+    await vi.waitFor(async () => {
+      const [row] = await env.db.select().from(domains);
+      expect(row.zone_setup?.step).toBe('done');
+    });
+    await section.getByRole('button', { name: 'Remove domain' }).click();
+    await section.getByRole('group').getByRole('button', { name: 'Remove domain' }).click();
+    await section.getByText(`${OWN} was removed`).waitFor();
+    answerWith('none');
+    await assign(page);
+
+    const received = page.waitForResponse('**/domain/continue');
+    sendResponse();
+    await received;
+    await page.clock.runFor(1000);
+
+    expect(await section.getByText('active', { exact: true }).count()).toBe(0);
+    expect(await section.textContent()).toContain('Cloudflare is still issuing the certificate');
+  }, 60_000);
+
+  it.each([
+    [
+      'the subdomain reaches another installation',
+      { domain: ROUTER, subdomain: { ...ROUTER, installationId: 'installation-other' } },
+    ],
+    [
+      'the domain reaches another project domain',
+      { domain: { ...ROUTER, hostname: 'other-previews.dev' }, subdomain: ROUTER },
+    ],
+  ])(
+    'does not activate the domain of a protected project if %s',
+    async (_name, responses) => {
+      const { page, section, answerWith, route } = await openProject({}, { protect: true });
+      answerWith(responses);
+      await review(page);
+      await section.getByRole('button', { name: 'Assign domain' }).click();
+
+      const result = section.getByText(/the response isn't from this Void platform|^active$/);
+      await result.waitFor();
+
+      expect(await result.textContent()).not.toBe('active');
+      expect(await route()).toMatchObject({ projectDomain: { redirectsOldSubdomains: false } });
+    },
+    60_000,
+  );
+
+  it('checks again after a check that found another setup step', async () => {
+    const { page, section, answerWith } = await openProject();
+    await page.clock.install();
+    await assign(page);
+    // The setup starts again in another tab, so the next request runs its DNS step.
+    const [row] = await env.db.select().from(domains);
+    await env.db.update(domains).set({ zone_setup: { ...row.zone_setup!, step: 'dns' } });
+    answerWith('router');
+    const response = page.waitForResponse('**/domain/continue');
+    await page.clock.runFor(15_000);
+    await response;
+    await section.getByText('checking', { exact: true }).waitFor();
+
+    await page.clock.runFor(15_000);
+
+    await section.getByText('active', { exact: true }).waitFor();
+  }, 60_000);
+
+  it('says that the old subdomains return 404 when they were enabled after the assignment', async () => {
+    const { fixture, page, section } = await openProject({}, { subdomains: false });
+    await assign(page);
+    await fixture.deploy(true);
+    await page.reload();
+
+    await section.getByRole('button', { name: 'Remove domain' }).click();
+
+    expect(await section.getByRole('group').textContent()).toContain(
+      '*.previews.example.app returns 404 until the next deploy or rollback with routing.subdomains.',
+    );
+    // state: removal-waiting
   }, 60_000);
 
   it('stops the HTTPS check when the session has expired', async () => {
@@ -452,7 +650,8 @@ describe('the admin page of a separate project domain', () => {
     await page.route(
       '**/domain/remove',
       async (route) => {
-        await removeProjectDomain(fixture.bindings, env.db, OWN, null);
+        const { state } = await planProjectDomainRemoval(fixture.bindings, env.db, OWN);
+        await removeProjectDomain(fixture.bindings, env.db, OWN, state, null);
         await route.abort();
       },
       { times: 1 },

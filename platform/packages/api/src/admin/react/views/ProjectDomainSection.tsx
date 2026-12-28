@@ -127,7 +127,7 @@ function DomainErrorNotice({
               ? 'Domain not found'
               : permissions
                 ? 'Missing permissions'
-                : DOMAIN_CHANGED.has(failure.code)
+                : request !== 'assignment' && DOMAIN_CHANGED.has(failure.code)
                   ? 'The project’s domain has changed'
                   : request === 'setup'
                     ? 'Setup failed'
@@ -145,7 +145,7 @@ function DomainErrorNotice({
                   ? 'The change may have been made. Try again.'
                   : 'Try again.'
                 : failure.message}
-            {failure.code === 'domain_not_found' && ' Reload the page.'}
+            {request !== 'assignment' && DOMAIN_CHANGED.has(failure.code) && ' Reload the page.'}
             {(request === 'review' || request === 'assignment') &&
               (permissions ?? conflicts) &&
               ' Nothing changed.'}
@@ -450,21 +450,22 @@ export function ProjectDomainSection({
   };
 
   /** Access and routing, then DNS. The effect below does the last step. */
-  const finish = async (status: ProjectDomainStatus) => {
-    let { setup } = status;
-    while (setup.step === 'access' || setup.step === 'dns') {
+  const finish = async (assigned: ProjectDomainStatus) => {
+    let status = assigned;
+    while (status.setup.step === 'access' || status.setup.step === 'dns') {
       try {
-        ({ setup } = await change<{ setup: ProjectDomainStatus['setup'] }>(projectId, '/continue', {
+        status = await change<ProjectDomainStatus>(projectId, '/continue', {
           hostname: status.hostname,
-        }));
+          assignment: status.state.assignment,
+        });
       } catch (error) {
         const { code, message } = errorResponseOf(error);
         if (code !== SESSION_EXPIRED) {
-          setDomain({ ...status, setup: { ...setup, error: message } });
+          setDomain({ ...status, setup: { ...status.setup, error: message } });
         }
         throw error;
       }
-      setDomain({ ...status, setup });
+      setDomain(status);
       setFailure(null);
     }
   };
@@ -481,15 +482,33 @@ export function ProjectDomainSection({
   };
   const assign = (planned: ProjectDomainPlan) =>
     attempt('assignment', async (goOnWith) => {
-      const added = await change<ProjectDomainPlan>(projectId, '', { hostname: planned.hostname });
+      const { hostname } = planned;
+      const added = await change<ProjectDomainPlan>(projectId, '', {
+        hostname,
+        expected: planned.state,
+      }).catch(async (error: unknown) => {
+        if (errorResponseOf(error).code === 'preview_changed') {
+          // Show the current plan with the error, so it can be reviewed again.
+          setPlan(
+            await change<ProjectDomainPlan>(projectId, '/plan', { hostname }).catch(
+              (planError: unknown) => {
+                setPlan(null);
+                throw planError;
+              },
+            ),
+          );
+        }
+        throw error;
+      });
       const status: ProjectDomainStatus = {
         hostname: added.hostname,
         oldSubdomains: added.oldSubdomains,
         subdomains: added.subdomains,
+        state: added.state,
         setup: {
           step: 'access',
           error: null,
-          oldSubdomainsServed: added.subdomains && added.oldSubdomains !== null,
+          oldSubdomainsServed: added.state.oldSubdomainsServed,
           activatedAt: null,
         },
       };
@@ -504,7 +523,10 @@ export function ProjectDomainSection({
   const remove = (assigned: ProjectDomainStatus) =>
     attempt('removal', async () => {
       setRemoval(
-        await change<ProjectDomainRemoval>(projectId, '/remove', { hostname: assigned.hostname }),
+        await change<ProjectDomainRemoval>(projectId, '/remove', {
+          hostname: assigned.hostname,
+          expected: assigned.state,
+        }),
       );
       setDomain(null);
       setConfirming(false);
@@ -515,6 +537,7 @@ export function ProjectDomainSection({
   const active = step === 'done';
   const waiting = step === 'https';
   const hostname = domain?.hostname;
+  const assignment = domain?.state.assignment;
   const paused = wait.kind === 'stopped';
   useEffect(() => {
     if (!waiting || !hostname || paused) {
@@ -523,25 +546,30 @@ export function ProjectDomainSection({
     let left = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const check = async () => {
-      const result = await checkProjectDomainOverHttps(hostname);
+      const responses = await checkProjectDomainOverHttps(hostname);
       if (left) {
         return;
       }
       let next: HttpsWait = { kind: 'certificate' };
-      if (result) {
+      if (responses) {
         try {
-          const { setup } = await change<{ setup: ProjectDomainStatus['setup'] }>(
-            projectId,
-            '/continue',
-            { hostname, ...result },
-          );
-          setDomain((current) => current && { ...current, setup });
-          return;
-        } catch (error) {
-          const failed = errorResponseOf(error);
+          const status = await change<ProjectDomainStatus>(projectId, '/continue', {
+            hostname,
+            assignment,
+            responses,
+          });
+          // The domain that the page shows now can be another assignment.
           if (left) {
             return;
           }
+          setDomain(status);
+          // The setup started again during the check, for example in another tab.
+          next = { kind: 'unchecked' };
+        } catch (error) {
+          if (left) {
+            return;
+          }
+          const failed = errorResponseOf(error);
           if (failed.code === SESSION_EXPIRED || DOMAIN_CHANGED.has(failed.code)) {
             setFailure({ response: failed, request: 'setup' });
             setWait({ kind: 'stopped' });
@@ -550,17 +578,16 @@ export function ProjectDomainSection({
           next = { kind: 'failed', reason: failed.message };
         }
       }
-      if (!left) {
-        setWait(next);
-        timer = setTimeout(() => void check(), HTTPS_RETRY_MS);
-      }
+      setWait(next);
+      // This only runs while the domain still waits for the check: the effect ends with that step.
+      timer = setTimeout(() => void check(), HTTPS_RETRY_MS);
     };
     void check();
     return () => {
       left = true;
       clearTimeout(timer);
     };
-  }, [waiting, hostname, projectId, paused]);
+  }, [waiting, hostname, assignment, projectId, paused]);
 
   const stepState = (name: 'access' | 'dns'): StepState => {
     if (active || waiting || (name === 'access' && step === 'dns')) {
@@ -742,10 +769,11 @@ export function ProjectDomainSection({
                 <code>{domain.oldSubdomains}</code> keeps working.
               </li>
             )}
-            {domain.oldSubdomains && domain.setup.activatedAt && domain.subdomains && (
+            {domain.oldSubdomains && domain.subdomains && !domain.setup.oldSubdomainsServed && (
               <li>
-                <code>{domain.oldSubdomains}</code> is no longer redirected. It returns 404 until
-                the next deploy or rollback with <code>routing.subdomains</code>.
+                <code>{domain.oldSubdomains}</code>{' '}
+                {domain.setup.activatedAt ? 'is no longer redirected. It returns' : 'returns'} 404
+                until the next deploy or rollback with <code>routing.subdomains</code>.
               </li>
             )}
             <li>
