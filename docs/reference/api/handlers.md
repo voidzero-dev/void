@@ -311,9 +311,13 @@ interface RequestLocal<T> {
 
 Runs `fn` as a new request and returns what it returns. It begins a new one inside another request too. Use it where Void begins none, such as in a native Durable Object class, so that `requestLocal()` works. See [Background work and request state](../../guide/durable-state.md#native-requests).
 
-The new request starts without a signed-in user, a person for [`callApp()`](../../guide/calling-another-app.md), or `requestLocal()` values, and it opens its own database connections. Inside a call from another app, `getCaller()` still returns that app, and calls you make still count towards the nesting limit.
+In the new request, `getUser()` returns `null`, `requestLocal()` values start again, and [`callApp()`](../../guide/calling-another-app.md) calls as your app, without the user. Each PostgreSQL or MySQL query opens its own connection.
 
-Inside a route, `fn` still builds the same HTTP response, so a page that `c.rewrite()` returns uses the same [CSP nonce](../../guide/pages-routing/content-security-policy.md).
+While your app answers another app's call, `getCaller()` still returns that app. Your own `callApp()` calls still count towards the limit on apps calling each other in a chain.
+
+In a route, `fn` can still return `c.rewrite()`. The page keeps the response's [CSP nonce](../../guide/pages-routing/content-security-policy.md), so its scripts run.
+
+A stream that `fn` returns isn't part of the new request once `fn` has returned.
 
 Don't use it in middleware. With `beginRequest(() => next())`, the route wouldn't see who is signed in.
 
