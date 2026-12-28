@@ -477,7 +477,10 @@ globalThis.fetch = async (url, init) => {
       );
     }
 
-    await run([...create, '--name', 'ci'], owner.jwt);
+    const deploys = await run([...create, '--name', 'ci'], owner.jwt);
+    expect(deploys.output).toMatch(/Token \S+ is valid until/);
+    expect(deploys.output).toContain('✓ Project token created.');
+    expect(deploys.output).not.toMatch(/credential/i);
     const listed = await run(['project', 'token', 'list', ...target], owner.jwt);
     expect(listed.output).toMatch(/id +status +expires +can +name/);
     expect(listed.output).toMatch(/active +\d{4}-\d{2}-\d{2} +secrets +secrets-job/);

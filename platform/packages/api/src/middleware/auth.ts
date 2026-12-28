@@ -139,12 +139,6 @@ const REFUSALS = {
     status: 401,
     error: 'deploy_credential_revoked',
     message:
-      'This deploy credential has expired or been revoked. Ask the project owner to issue a new credential and update your deployment configuration.',
-  },
-  'secrets-token-ended': {
-    status: 401,
-    error: 'deploy_credential_revoked',
-    message:
       'This project token has expired or been revoked. Ask the project owner to issue a new one.',
   },
   'build-inactive': {

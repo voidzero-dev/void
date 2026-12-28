@@ -99,7 +99,6 @@ export async function purgeExpiredProjectCredentials(db: Db): Promise<void> {
 /** Why a credential no longer authenticates; each has its own message for the caller. */
 export type ProjectCredentialEnd =
   | 'credential-ended'
-  | 'secrets-token-ended'
   | 'build-inactive'
   | 'approval-inactive'
   | 'parent-inactive';
@@ -115,9 +114,8 @@ export async function projectCredentialEnd(
   credential: ProjectCredential,
   companyIdentity: ApiEnv['Variables']['companyIdentity'],
 ): Promise<ProjectCredentialEnd | null> {
-  const ended = credential.kind === 'secrets' ? 'secrets-token-ended' : 'credential-ended';
   if (credential.revoked_at !== null || Date.parse(credential.expires_at) <= Date.now()) {
-    return ended;
+    return 'credential-ended';
   }
   switch (credential.kind) {
     case 'ci':
@@ -128,7 +126,7 @@ export async function projectCredentialEnd(
         .where(
           and(eq(projects.id, credential.project_id), eq(projects.user_id, credential.issued_by)),
         );
-      return owned ? null : ended;
+      return owned ? null : 'credential-ended';
     }
     case 'build': {
       const [build] = await db

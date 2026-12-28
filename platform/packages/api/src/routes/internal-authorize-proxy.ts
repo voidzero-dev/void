@@ -84,7 +84,6 @@ const BEARER_REFUSALS: Readonly<Record<BearerRefusal['reason'], ProxyAuthorizati
   'session-ended': 'session_revoked',
   suspended: 'forbidden',
   'credential-ended': 'credential_revoked',
-  'secrets-token-ended': 'credential_revoked',
   'approval-inactive': 'credential_revoked',
   'build-inactive': 'deploy_build_inactive',
   'parent-inactive': 'parent_credential_inactive',
