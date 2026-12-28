@@ -30,7 +30,7 @@ Frameworks that run their own Cloudflare adapter configure remote bindings throu
 
 ### Run from another folder {#root}
 
-`voidPlugin()` looks for `void.config.ts`, `routes/`, `pages/` and `.env` in the current folder, and creates `.void/` there. In a workspace with several apps, set `root` so that you can also run an app from the workspace's folder:
+`voidPlugin()` looks for `void.config.ts`, `routes/`, `pages/` and `.env` in the current folder, and creates `.void/` there. In a workspace with several apps, set `root` to also run an app from the workspace's folder:
 
 ```ts
 // apps/storefront/vite.config.ts
@@ -50,9 +50,17 @@ vp dev apps/storefront
 vp build apps/storefront
 ```
 
-The React, Vue, Svelte and Solid plugins use the same folder. A relative `root` starts at the current folder.
+The React, Vue, Svelte and Solid plugins use the same folder. A relative `root` is resolved from the current folder.
 
-Vite needs the same root. The commands above set it. If you start Vite with `--config apps/storefront/vite.config.ts` instead, its root is the current folder, and Void stops with an error that names both folders. Add `root: import.meta.dirname` to the Vite config to fix it.
+`root` also sets [Vite's `root`](https://vite.dev/config/shared-options#root) if nothing else does. Vite's `root` can be a folder inside the app, such as the `app/` folder of Nuxt. If it is outside the app, Void stops with an error that names both folders.
+
+`root` works with these frameworks too:
+
+- **React Router, TanStack Start, Solid Start and vinext**
+- **Astro:** run `astro dev --root apps/storefront`.
+- **Nuxt:** run `nuxt dev apps/storefront`. In `nitro.cloudflare.dev`, set `configPath` to an absolute path, such as `resolve(import.meta.dirname, '.void-wrangler.jsonc')`.
+
+Start a SvelteKit app in its own folder. SvelteKit reads the current folder itself, so its dev server fails in another one.
 
 Commands such as `void deploy` and `void db generate` still use the current folder, so run them in the app's folder.
 

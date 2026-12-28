@@ -316,7 +316,7 @@ Test files reuse the room build until a room, an imported file, an env file or t
 
 ## Several apps in a workspace {#workspace}
 
-One Vitest run can test every app in a workspace. Set [`root`](../reference/api/plugin.md#root) in each app's Vite config, because Vitest loads them all from the workspace's folder:
+One Vitest run can test every app in a workspace. Set [`root`](../reference/api/plugin.md#root) in each app's Vite config, because Vitest loads these configs from the workspace's folder:
 
 ```ts
 // apps/storefront/vite.config.ts
@@ -341,6 +341,12 @@ export default defineConfig({
 ```
 
 Run `vp test` in the workspace's folder. Each app's tests use its own `void.config.ts`, `@schema` and generated files. Without `root`, Void looks for them in the workspace's folder and creates `.void/` there.
+
+If you extend an app's Vite config in `projects` instead of listing its folder, set `root` there as well:
+
+```ts
+projects: [{ extends: './apps/storefront/vite.config.ts', root: './apps/storefront' }],
+```
 
 The tests also run in the workspace's folder, so pass the app's folder to `createTestEnv()` and `createTestApp()`:
 
