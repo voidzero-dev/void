@@ -26,7 +26,7 @@ Run `vp lint` to see the problems, and `vp lint --fix` to fix them. If your app 
 
 ## `void/import-cloudflare-types` {#import-cloudflare-types}
 
-Reports a Cloudflare type that is used without an import. `vp lint --fix` adds the import.
+Reports a Cloudflare type that is used without an import. For most of the types that have methods, `vp lint --fix` adds the import.
 
 ```ts
 // Wrong: Cannot find name 'KVNamespace'.
@@ -40,11 +40,21 @@ import type { KVNamespace } from 'void/cloudflare';
 export function readTheme(settings: KVNamespace) {}
 ```
 
-The rule ignores a type if your app declares it in the same file, or as a global in a `.d.ts` file such as the output of `wrangler types`.
+`vp lint --fix` only adds a type that has methods or can be called, and whose name has more than one word. Examples are `KVNamespace`, `R2Bucket`, and `ExecutionContext`. Apps often have their own types with the other names, such as `Message` or `UserMessage`. The rule reports those too, and you choose:
 
-Limitations:
+- If you mean your app's type, import it from your own code.
+- If you mean Cloudflare's type, run `vp lint --fix-suggestions` to add the import. This accepts the suggestions of all rules, so check the result. If the file also has a problem that `--fix` solves, run the command twice.
 
-- The rule doesn't see a type that you declare with `declare global` in a `.ts` file, and reports it. Add the name to `globals` in the lint config.
-- The rule doesn't report a class that you use as a value, such as `new HTMLRewriter()`. To use it, [make all of Cloudflare's types global](../guide/type-safety.md#global-cloudflare-types).
+A file without imports and exports is a script, and its types are global. An import would make them local, so the rule doesn't fix these files. Write the import inside the type instead:
+
+```ts
+interface AppBindings {
+  settings: import('void/cloudflare').KVNamespace;
+}
+```
+
+The rule ignores a type if your app declares it in the same file, or as a global in the same package. The package is the folder with the nearest `package.json`. Globals can come from `declare global` or from a file without imports and exports, such as the output of `wrangler types`.
+
+The rule doesn't report a class that you use as a value, such as `new HTMLRewriter()`. To use it, [make all of Cloudflare's types global](../guide/type-safety.md#global-cloudflare-types).
 
 Turn the rule off if `types` in your `tsconfig.json` includes `@cloudflare/workers-types`, because its types are global.
