@@ -283,7 +283,7 @@ This section applies to a rollback from the release that adds [several Sandbox i
 **On 1.21:**
 
 - **Apps with one image:** starting a Sandbox from saved files or a `snapshot` rejects with `SandboxUnavailableError` until the app is deployed again. The files are kept.
-- **Apps with several images:** all Sandbox calls reject with `SandboxUnavailableError`. Deploying the app and rolling back to a deployment with several images are also rejected. The rollback error says that the deployment predates managed Sandbox controllers.
+- **Apps with several images:** starting a Sandbox rejects with `SandboxUnavailableError`. Rolling back the platform leaves the app's newer controller in place, so **`destroy()` still deletes saved files**, including those from named images. Deploying or rolling back to an app with several images also fails. The rollback error says that the deployment predates managed Sandbox controllers.
 
 To use Sandboxes in an app with several images on 1.21, deploy it with one image: remove `sandbox.images` from the config and the `image` option from the `getSandbox()` calls that use one of those images.
 
@@ -291,7 +291,7 @@ To use Sandboxes in an app with several images on 1.21, deploy it with one image
 1.21 restores files saved with `snapshotOnIdle` only if the default image is still the one they were saved with. If the default image changed, a Sandbox starts empty after the app is deployed on 1.21, and its next idle stop deletes the saved files. Before you deploy such an app, set `sandbox.platformImage` to the previous image, or upgrade the platform again.
 :::
 
-**After upgrading again**, files saved from named images are restored, also if the app was deployed with one image on 1.21. Deploy an app with several images again if its project was transferred to another owner on 1.21, or if a deploy or rollback of the app failed there. Until then, `getSandbox()` can reject the named images.
+**After upgrading again**, check [which saved files the app can restore](../../sandboxes.md#downgrading-to-1-21). Redeploy an app with several images if its project was transferred to another owner on 1.21, or if a deploy or rollback of the app failed there. Until then, `getSandbox()` can reject the named images.
 
 ::: details Migration safety, credential rotation, and rollback
 

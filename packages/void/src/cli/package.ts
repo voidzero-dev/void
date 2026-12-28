@@ -1,14 +1,5 @@
 import { createHash } from 'node:crypto';
 import { closeSync, existsSync, openSync, readFileSync, readSync, readdirSync } from 'node:fs';
-import {
-  APP_CALLS_MANIFEST_VERSION,
-  APP_CALL_SOCKETS_MANIFEST_VERSION,
-  SANDBOX_IMAGES_MANIFEST_VERSION,
-  FLAGS_MANIFEST_VERSION,
-  DURABLE_OBJECTS_MANIFEST_VERSION,
-  WORKFLOWS_MANIFEST_VERSION,
-  STORAGE_MANIFEST_VERSION,
-} from '@void/deploy-core';
 import type { AppCallGate, StorageConfig, WorkflowDefinition } from '@void/deploy-core';
 import { decodeFilePath, matchPattern } from '@void/edge';
 import { hash as blake3hash, createHasher } from 'blake3-jit';
@@ -27,6 +18,8 @@ import { collectFiles } from '../shared/collect-files.ts';
 import { WRANGLER_JSON_FILES } from '../shared/wrangler-config-files.ts';
 import { parseHeadersFile } from './headers.ts';
 import type { ResolvedManagedCloudflareSetting } from './managed-cloudflare-support.ts';
+import { requiredManifestVersion } from './manifest-field-versions.ts';
+import type { UnversionedManifest } from './manifest-field-versions.ts';
 import { Buffer } from './node-buffer.ts';
 import type {
   AssetConfig,
@@ -418,7 +411,7 @@ export function detectNonSpaFallbackWarning(
 
 /** Add inferred resource bindings shared by Void and framework Worker manifests. */
 function applyResourceBindings(
-  manifest: DeployManifest,
+  manifest: UnversionedManifest,
   bindings: InferredBindings,
   migrationCount: number,
   dialect: 'sqlite' | 'postgresql' | 'mysql',
@@ -446,24 +439,15 @@ function applyResourceBindings(
   }
   if (bindings.needsFlags) {
     manifest.bindings.flagship = true;
-    requireManifestVersion(manifest, FLAGS_MANIFEST_VERSION);
   }
-}
-
-/**
- * Raise the manifest version to the one a feature needs, so platforms without
- * the feature refuse the deployment. Never lowers it: features apply in any order.
- */
-function requireManifestVersion(manifest: DeployManifest, version: number): void {
-  manifest.version = Math.max(manifest.version, version);
 }
 
 /** Write the platform-applied `cloudflare` keys this app uses into its manifest. */
 function applyManagedCloudflareSettings(
-  manifest: DeployManifest,
+  manifest: UnversionedManifest,
   settings: ReadonlyArray<ResolvedManagedCloudflareSetting> | undefined,
 ): void {
-  for (const { platform, fields } of settings ?? []) {
+  for (const { fields } of settings ?? []) {
     Object.assign(manifest.bindings, fields.bindings);
     if (fields.limits) {
       manifest.limits = { ...manifest.limits, ...fields.limits };
@@ -471,7 +455,6 @@ function applyManagedCloudflareSettings(
     if (fields.placement) {
       manifest.placement = fields.placement;
     }
-    requireManifestVersion(manifest, platform.manifestVersion);
   }
 }
 
@@ -497,9 +480,10 @@ function toMigrationsManifest(
   };
 }
 
-function baseManifest(opts: Pick<DeployManifest, 'alwaysUseHttps' | 'subdomains'>): DeployManifest {
-  const manifest: DeployManifest = {
-    version: 3,
+function baseManifest(
+  opts: Pick<DeployManifest, 'alwaysUseHttps' | 'subdomains'>,
+): UnversionedManifest {
+  const manifest: UnversionedManifest = {
     assetManifestVersion: 2,
     filesFirst: true,
     bindings: {},
@@ -582,11 +566,9 @@ export function buildVoidManifest(opts: {
 
   const manifest = baseManifest(opts);
   if (opts.workflows?.length) {
-    requireManifestVersion(manifest, WORKFLOWS_MANIFEST_VERSION);
     manifest.workflows = [...opts.workflows];
   }
   if (opts.durableObjects?.length) {
-    requireManifestVersion(manifest, DURABLE_OBJECTS_MANIFEST_VERSION);
     manifest.durableObjects = {
       bindings: opts.durableObjects.map(({ bindingName, className }) => ({
         bindingName,
@@ -599,15 +581,12 @@ export function buildVoidManifest(opts: {
     manifest.emailProtocolVersion = 1;
   }
   if (opts.apps && Object.keys(opts.apps).length > 0) {
-    requireManifestVersion(manifest, APP_CALLS_MANIFEST_VERSION);
     manifest.apps = opts.apps;
   }
   if (opts.appCallGate) {
-    requireManifestVersion(manifest, APP_CALLS_MANIFEST_VERSION);
     manifest.callers = opts.appCallGate.callers;
     manifest.appCallRoutes = opts.appCallGate.appCallRoutes;
     if (opts.appCallGate.appCallSocketRoutes) {
-      requireManifestVersion(manifest, APP_CALL_SOCKETS_MANIFEST_VERSION);
       manifest.appCallSocketRoutes = opts.appCallGate.appCallSocketRoutes;
     }
   }
@@ -616,7 +595,6 @@ export function buildVoidManifest(opts: {
   }
   if (opts.bindings.needsR2 && opts.storage?.locationHint) {
     manifest.storage = opts.storage;
-    requireManifestVersion(manifest, STORAGE_MANIFEST_VERSION);
   }
   applyResourceBindings(
     manifest,
@@ -635,9 +613,6 @@ export function buildVoidManifest(opts: {
       ...options.sandbox,
       binding: options.bindingNames?.sandbox ?? options.sandbox.binding,
     });
-    if (manifest.sandbox.images) {
-      requireManifestVersion(manifest, SANDBOX_IMAGES_MANIFEST_VERSION);
-    }
   }
   if (bindings.needsLive) {
     manifest.live = toLiveManifest(options?.live);
@@ -741,7 +716,7 @@ export function buildVoidManifest(opts: {
     manifest.websocket = websocketManifest;
   }
 
-  return manifest;
+  return { version: requiredManifestVersion(manifest), ...manifest };
 }
 
 /**
@@ -833,7 +808,7 @@ export function buildStaticManifest(opts: {
   const resolvedAssetConfig =
     html_handling === undefined ? assetConfig : { ...assetConfig, html_handling };
 
-  const manifest: DeployManifest = {
+  const manifest: UnversionedManifest = {
     ...baseManifest(opts),
     type: appType,
     assetConfig: resolvedAssetConfig,
@@ -855,7 +830,7 @@ export function buildStaticManifest(opts: {
     manifest.fallbackRules = stripDevOnlyRuleFields(resolvedFallbackRules);
   }
 
-  return manifest;
+  return { version: requiredManifestVersion(manifest), ...manifest };
 }
 
 /**
@@ -892,7 +867,6 @@ export function buildFrameworkManifest(opts: {
   const manifest = baseManifest(opts);
   if (opts.bindings.needsR2 && opts.storage?.locationHint) {
     manifest.storage = opts.storage;
-    requireManifestVersion(manifest, STORAGE_MANIFEST_VERSION);
   }
   applyResourceBindings(
     manifest,
@@ -960,7 +934,7 @@ export function buildFrameworkManifest(opts: {
     manifest.fallbackRules = stripDevOnlyRuleFields(opts.fallbackRules);
   }
 
-  return manifest;
+  return { version: requiredManifestVersion(manifest), ...manifest };
 }
 
 /**
