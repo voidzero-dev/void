@@ -11,6 +11,7 @@ type SourceFile = { path: string; source: string; types?: DeclaredTypes | 'unkno
 const COMPONENT = /\.(?:vue|svelte|astro)$/;
 const packageRoots = new Map<string, string | undefined>();
 const packageFiles = new Map<string, Array<SourceFile>>();
+const configuredFolders = new Map<string, boolean>();
 
 /** Loaded only for an app that uses the name of a Cloudflare type without an import. */
 function parse(path: string, source: string): ReturnType<Module['parseSync']> {
@@ -64,6 +65,21 @@ function readPackageFiles(root: string): Array<SourceFile> {
     packageFiles.set(root, files);
   }
   return files;
+}
+
+/** Whether a `tsconfig.json` for the folder makes all of Cloudflare's types global. */
+export function hasCloudflareGlobals(folder: string): boolean {
+  let hasGlobals = configuredFolders.get(folder);
+  if (hasGlobals === undefined) {
+    const parent = dirname(folder);
+    hasGlobals =
+      globSync('tsconfig*.json', { cwd: folder }).some((name) =>
+        readFileSync(join(folder, name), 'utf8').includes('@cloudflare/workers-types'),
+      ) ||
+      (parent !== folder && hasCloudflareGlobals(parent));
+    configuredFolders.set(folder, hasGlobals);
+  }
+  return hasGlobals;
 }
 
 /** Collects the types that `statements` declare, also in the `declare global` blocks inside. */
@@ -120,6 +136,9 @@ export function findInPackage(filename: string, name: string): keyof DeclaredTyp
   const files = root === undefined ? [] : readPackageFiles(root);
   let found: keyof DeclaredTypes | undefined;
   for (const file of files) {
+    if (/<reference\s+types=["']@cloudflare\/workers-types/.test(file.source)) {
+      return 'global';
+    }
     if (!file.source.includes(name)) {
       continue;
     }

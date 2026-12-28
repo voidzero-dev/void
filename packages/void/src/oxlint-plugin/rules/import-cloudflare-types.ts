@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs';
+import { dirname } from 'pathslash';
 import type { Context, ESTree, Rule } from 'vite-plus/lint/plugins';
 import { addTypeImport } from './add-type-import.ts';
-import { findInPackage, isModule, readOtherParts } from './app-types.ts';
+import { findInPackage, hasCloudflareGlobals, isModule, readOtherParts } from './app-types.ts';
 
 const SOURCE = 'void/cloudflare';
 /** With one of these, a new import can turn an expected error into an unused comment. */
@@ -61,7 +62,7 @@ export const importCloudflareTypesRule: Rule = {
             used.set(name, identifier);
           }
         }
-        if (used.size === 0) {
+        if (used.size === 0 || hasCloudflareGlobals(dirname(filename))) {
           return;
         }
         const other = readOtherParts(filename, sourceCode.text);

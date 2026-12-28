@@ -428,6 +428,24 @@ describe('void/import-cloudflare-types', () => {
     }
   });
 
+  it("is quiet if all of Cloudflare's types are global", async () => {
+    const tsconfig = JSON.stringify({
+      compilerOptions: { types: ['void/env', '@cloudflare/workers-types'] },
+    });
+    const { reports } = await lint('all-global', rules, {
+      'packages/a/package.json': '{}',
+      'packages/a/tsconfig.app.json': tsconfig,
+      'packages/a/src/index.ts': useBucket,
+      'packages/b/package.json': '{}',
+      'packages/b/env.d.ts': '/// <reference types="@cloudflare/workers-types" />\n',
+      'packages/b/src/index.ts': useBucket,
+      'packages/c/package.json': '{}',
+      'packages/c/src/index.ts':
+        "import type { KVNamespace } from '@cloudflare/workers-types';\nexport const f = (b: R2Bucket, kv: KVNamespace) => [b, kv];\n",
+    });
+    expect(reports).toEqual(["packages/c/src/index.ts: Import R2Bucket from 'void/cloudflare'."]);
+  });
+
   it('knows the type parameters of a component', async () => {
     const files = {
       'src/Vue.vue':

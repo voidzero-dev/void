@@ -658,8 +658,6 @@ All of Cloudflare's types are then global in the whole project. The types in `vo
 
 Also set `"skipLibCheck": true`. Void and the package both declare `D1Database`, and without this setting TypeScript reports the duplicate. The same goes for the output of `wrangler types`.
 
-Turn off the lint rule [`void/import-cloudflare-types`](../reference/lint-rules.md#import-cloudflare-types), which reports global types.
-
 If other packages of a monorepo use the declaration files of this project, add `@cloudflare/workers-types` to their `types` too.
 
 ### Use Void without the `DOM` library {#without-the-dom-library}
