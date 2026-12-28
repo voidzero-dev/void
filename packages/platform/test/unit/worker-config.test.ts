@@ -72,12 +72,12 @@ describe('what an app is told about a feature that is off', () => {
   it.each([
     [
       'aiSearch',
-      'does not enable AI Search. A platform administrator can turn this on: `void platform upgrade team --ai-search`.',
+      'does not enable AI Search. A platform administrator can turn this on with `void platform upgrade team --ai-search`.',
     ],
-    ['sandbox', 'can turn this on: `void platform upgrade team`.'],
+    ['sandbox', 'can turn this on with `void platform upgrade team`.'],
     [
       'email',
-      'does not enable email. Steps for the administrator: https://void.cloud/guide/platform/installation/credentials#enable-email',
+      'does not enable email. A platform administrator can turn this on. Instructions: https://void.cloud/guide/platform/installation/credentials#enable-email',
     ],
     // No command turns these on.
     ['flagship', 'This Void platform does not enable feature flags.'],

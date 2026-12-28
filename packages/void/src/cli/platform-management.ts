@@ -569,7 +569,10 @@ export async function runInstalledPlatformCommand(
         allowUnverifiedAiGateway: args.plan,
       }),
     );
-    assertPlatformRuntimeSupportsDeployment(plan.deployment, runtime.manifest);
+    // `assertPlatformRollbackCompatibility` checked a rollback's runtime.
+    if (args.subcommand !== 'rollback') {
+      assertPlatformRuntimeSupportsDeployment(plan.deployment, runtime.manifest);
+    }
     markPhase('plan');
     note(
       formatPlatformInstallPlan(plan, manifest.deployment),

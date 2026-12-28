@@ -1638,9 +1638,31 @@ describe('installed platform upgrade', () => {
         }),
       };
       await upgrade({ customDomains: true });
-      const probe = state.events.indexOf('request:/zones/zone/workers/routes');
+      const probe = state.events.findIndex((event) =>
+        event.startsWith('request:/zones/zone/workers/routes/'),
+      );
       expect(probe).toBeGreaterThan(-1);
       expect(probe).toBeLessThan(state.events.indexOf('installer-start'));
+    });
+
+    it('fails when the runtime creates no routes for custom domains', async () => {
+      state.runtime = {
+        ...state.runtime!,
+        manifest: { ...state.runtime!.manifest, customDomainRoutes: undefined },
+      };
+      await upgrade({ customDomains: true });
+      expect(installPlatform).toHaveBeenCalledOnce();
+
+      state.manifest = {
+        ...state.manifest!,
+        deployment: createPlatformDeploymentManifest({
+          ...state.manifest!.deployment,
+          application: { baseDomain: 'example.com', zoneName: 'example.com' },
+          capabilities: { ...state.manifest!.deployment.capabilities, customDomains: true },
+        }),
+      };
+      await expect(upgrade()).rejects.toThrow('does not create Workers routes');
+      expect(installPlatform).toHaveBeenCalledOnce();
     });
 
     it.each(['upgrade', 'repair'] as const)(

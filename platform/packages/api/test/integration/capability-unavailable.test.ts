@@ -83,6 +83,6 @@ it('says who can turn a feature on, and how, on an installed platform', async ()
   expect(await response.json()).toMatchObject({
     error: 'capability_unavailable',
     message:
-      'This Void platform does not enable custom domains. A platform administrator can turn this on: `void platform upgrade team-a1b2c3d4 --custom-domains`. Steps for the administrator: https://void.cloud/guide/platform/installation/domains#project-custom-domains',
+      'This Void platform does not enable custom domains. A platform administrator can turn this on with `void platform upgrade team-a1b2c3d4 --custom-domains`. Instructions: https://void.cloud/guide/platform/installation/domains#project-custom-domains',
   });
 });

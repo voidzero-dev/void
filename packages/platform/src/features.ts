@@ -29,12 +29,13 @@ export type PlatformTokenPermission = Readonly<{ key: string; type: 'edit' | 're
 
 /**
  * The runtime protocol a feature needs, and the error when the chosen runtime lacks it. Rolling
- * back says `rollback` instead when the way out differs from installing or upgrading.
+ * back says `rollback` instead when the way out differs from installing or upgrading. `null`
+ * allows the rollback, because what already works keeps working on the older runtime.
  */
 export type PlatformFeatureRuntimeRequirement = Readonly<{
   protocol: PlatformRuntimeProtocol;
   unsupported: string;
-  rollback?: string;
+  rollback?: string | null;
 }>;
 
 /** What every entry of `PLATFORM_FEATURES` and `PLATFORM_DEPLOYMENT_SETTINGS` declares. */
@@ -394,7 +395,8 @@ export type PlatformDeploymentSettingName =
   | 'runtimeLogs'
   | 'storageLocationHint'
   | 'projectBindings'
-  | 'network';
+  | 'network'
+  | 'customDomainRoutes';
 
 /**
  * Deployment manifest settings that each introduced a schema version but aren't capabilities,
@@ -472,6 +474,19 @@ export const PLATFORM_DEPLOYMENT_SETTINGS: Readonly<
     runtime: {
       protocol: 'outboundPolicy',
       unsupported: 'The outbound network policy is on. Choose a runtime that supports it.',
+    },
+  },
+  /** Follows from `capabilities.customDomains` and the zone, so it has no field of its own. */
+  customDomainRoutes: {
+    field: 'capabilities.customDomains',
+    schemaVersion: 1,
+    enabled: (deployment: PlatformDeploymentManifestContent) =>
+      platformCustomDomainZone(deployment) !== null,
+    runtime: {
+      protocol: 'customDomainRoutes',
+      unsupported:
+        'Custom domains are on, but this runtime does not create Workers routes for them. Choose a newer runtime.',
+      rollback: null,
     },
   },
 };
@@ -575,14 +590,21 @@ export function assertPlatformDeploymentSchemaVersion(
 
 /**
  * The first runtime requirement the deployment needs and the runtime lacks, or `undefined`
- * when the runtime serves every enabled feature and setting.
+ * when the runtime serves every enabled feature and setting. `rollback` leaves out the
+ * requirements that a rollback doesn't have.
  */
 export function unsupportedPlatformRuntimeRequirement(
   deployment: PlatformDeploymentManifestContent,
   runtime: Readonly<Partial<Record<PlatformRuntimeProtocol, 1>>>,
+  rollback = false,
 ): PlatformFeatureRuntimeRequirement | undefined {
   for (const entry of PLATFORM_DEPLOYMENT_REQUIREMENTS) {
-    if (entry.runtime && runtime[entry.runtime.protocol] !== 1 && entry.enabled(deployment)) {
+    if (
+      entry.runtime &&
+      runtime[entry.runtime.protocol] !== 1 &&
+      !(rollback && entry.runtime.rollback === null) &&
+      entry.enabled(deployment)
+    ) {
       return entry.runtime;
     }
   }
@@ -604,7 +626,7 @@ export const PLATFORM_FLAG_FEATURES: ReadonlyArray<
 });
 
 /**
- * Why a request for a feature that is off was refused, and how an administrator turns it on. An
+ * Why a request for a feature that is off failed, and how an administrator turns it on. An
  * installation that has no command or guide for the feature, and Void Cloud, only say that it's off.
  */
 export function platformFeatureOffMessage(
@@ -623,15 +645,16 @@ export function platformFeatureOffMessage(
     ...(upgrade === undefined
       ? []
       : [
-          `A platform administrator can turn this on: \`void platform upgrade ${installationId}${upgrade}\`.`,
+          `A platform administrator can turn this on with \`void platform upgrade ${installationId}${upgrade}\`.`,
         ]),
-    ...(guide ? [`Steps for the administrator: ${guide}`] : []),
+    ...(guide && upgrade === undefined ? ['A platform administrator can turn this on.'] : []),
+    ...(guide ? [`Instructions: ${guide}`] : []),
   ].join(' ');
 }
 
 /**
- * The zone where each project's custom domain needs a Workers route of its own, or null when none
- * does: custom domains are off, or a dedicated zone sends all of its traffic to the router.
+ * The zone where the API creates a Workers route for each custom domain. It's null when custom
+ * domains are off, and for a dedicated zone, where one route sends every request to the router.
  */
 export function platformCustomDomainZone(
   deployment: Pick<PlatformDeploymentManifestContent, 'application' | 'capabilities'>,
