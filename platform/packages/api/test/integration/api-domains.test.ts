@@ -1716,8 +1716,10 @@ describe('DELETE /projects/:id/domains/:domainId', () => {
     expect(res.status).toBe(200);
     const body = await res.json<{ ok: boolean; warnings: Array<string> }>();
     expect(body.ok).toBe(true);
-    expect(body.warnings).toHaveLength(1);
-    expect(body.warnings[0]).toContain('CF API down');
+    // Cloudflare's own message is only in the API's log.
+    expect(body.warnings).toEqual([
+      'The domain was deleted, but Cloudflare still has the custom hostname cf-fail.example.com. A platform administrator can delete it in Cloudflare.',
+    ]);
 
     const [row] = await env.db.select().from(domains).where(eq(domains.id, 'dom_cf_fail'));
     expect(row).toBeUndefined();

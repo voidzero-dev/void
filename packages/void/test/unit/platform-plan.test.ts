@@ -1421,6 +1421,7 @@ describe('platform installation planning', () => {
       createPlatformInstallPlan(
         {
           ...bound,
+          findZone: async () => activeZone,
           findZoneForHostname: async () => ({ ...activeZone, id: 'other-zone' }),
           listWorkerRoutes: async (zoneId) =>
             zoneId === activeZone.id
