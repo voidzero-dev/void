@@ -378,6 +378,20 @@ describe('a deployment that stores what its files are sent with', () => {
     expect(worker).not.toHaveBeenCalled();
   });
 
+  it('answers for a missing script within a second when storage hangs', async () => {
+    const { env, get } = createApp();
+    env.STATIC_ASSETS_R2.get = (async () =>
+      new Promise(() => {})) as unknown as typeof env.STATIC_ASSETS_R2.get;
+    vi.useFakeTimers();
+    try {
+      const answer = get('/assets/none.js');
+      await vi.advanceTimersByTimeAsync(1000);
+      expect((await answer).status).toBe(404);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('lets the app answer when the list of files cannot be read', async () => {
     const { env, get } = createApp();
     const read = env.ROUTING.get.bind(env.ROUTING) as (key: string) => Promise<string | null>;
@@ -637,6 +651,18 @@ describe('a deployment that stores what its files are sent with', () => {
       const missing = await get('/docs/none.js', asked('script'));
       expect([missing.status, await missing.text()]).toEqual([404, 'missing']);
       expect((await get('/assets/none.js')).status).toBe(404);
+    });
+
+    it('gives a missing build file of a static site its header rules, and never the shell', async () => {
+      const get = staticSite({
+        assetConfig: { not_found_handling: 'single-page-application' },
+        headerRules: [rule('/assets/*', 'X-Rule', 'assets')],
+      });
+      for (const path of ['/assets/none.js', '/assets/']) {
+        const missing = await get(path);
+        expect([missing.status, missing.headers.get('X-Rule')], path).toEqual([404, 'assets']);
+        expect(missing.headers.get('Cache-Control')).toBe('no-store');
+      }
     });
 
     it('sends the shell of an SPA to every request, before a fallback rule', async () => {

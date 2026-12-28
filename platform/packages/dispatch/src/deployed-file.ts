@@ -14,7 +14,7 @@ import {
   isInFolder,
   PUBLIC_FILE_CACHE_CONTROL,
   replaceCachePolicy,
-  requestsPage,
+  requestsMissingPage,
   resolveStaticPath,
   safeDecodePathname,
   sendsNamedFile,
@@ -46,8 +46,10 @@ const EDGE_CACHE_TIMEOUT_MS = 500;
 const APP_INDEX_TIMEOUT_MS = 2000;
 /** How long an app answers without the list after a read of it failed, so that not every page waits. */
 const APP_INDEX_RETRY_MS = 5000;
-/** One old version whose list hangs must not hide a file that the next one has. */
-const RECENT_INDEX_TIMEOUT_MS = 2000;
+/** How long the search in recent deployments takes at most. A cold one is four reads in a row. */
+const RECENT_FILE_TIMEOUT_MS = 2000;
+/** One read that hangs neither holds up a 404 nor hides a file that the next version has. */
+const RECENT_READ_TIMEOUT_MS = 1000;
 const BUILD_MANIFEST = '/.vite/manifest.json';
 /** Headers about the bytes, which no rule of an app can know. */
 const BYTE_HEADERS = [
@@ -287,6 +289,15 @@ async function sendRecentFile(options: DeployedFileRequest): Promise<Response | 
   }
 }
 
+/** An answer for a missing path with its header rules. */
+function missingWithRules(response: Response, pathname: string, routing: RoutingEntry): Response {
+  const answer = applyDeploymentHeaders(response, pathname, routing);
+  const kept = new Response(answer.body, answer);
+  // The next deploy can add what is missing, so no rule may make this last.
+  replaceCachePolicy(kept.headers, 'no-store');
+  return kept;
+}
+
 async function answerMissing(
   options: DeployedFileRequest,
   index: DeploymentAssetIndex,
@@ -297,13 +308,7 @@ async function answerMissing(
   const isFramework = routing.type === 'framework';
   const { not_found_handling: notFoundHandling = 'none', html_handling: htmlHandling } =
     routing.assetConfig ?? {};
-  const withRules = (response: Response): Response => {
-    const answer = applyDeploymentHeaders(response, pathname, routing);
-    const kept = new Response(answer.body, answer);
-    // The next deploy can add what is missing, so no rule may make this last.
-    replaceCachePolicy(kept.headers, 'no-store');
-    return kept;
-  };
+  const withRules = (response: Response) => missingWithRules(response, pathname, routing);
   if (isBuildPath(routing, pathname)) {
     const recent = readsFile(request) ? await sendRecentFile(options) : null;
     if (recent) {
@@ -329,7 +334,9 @@ async function answerMissing(
   if (!isStatic && (notFoundHandling === 'none' || isFramework || !index.storesPolicies)) {
     return {};
   }
-  const page = requestsPage(request) ? await findMissingPathPage(index, routing, pathname) : null;
+  const page = requestsMissingPage(request)
+    ? await findMissingPathPage(index, routing, pathname)
+    : null;
   if (!page) {
     return { response: withRules(notFound()) };
   }
@@ -391,7 +398,9 @@ async function answerInEarlierOrder(
   const config = routing.assetConfig ?? {};
   let { pathname } = options;
   let found: Awaited<ReturnType<typeof resolveInIndex>>;
-  if (isBuildPath(routing, pathname) && !/\.html?$/i.test(pathname)) {
+  const isInBuildFolder =
+    isBuildPath(routing, pathname) || pathname === `/${routing.hashedAssetsPrefix}/`;
+  if (isInBuildFolder && !/\.html?$/i.test(pathname)) {
     const path = safeDecodePathname(pathname);
     const asset = await index.file(path);
     const response = asset
@@ -404,8 +413,8 @@ async function answerInEarlierOrder(
     // A page in the folder, but not the shell or `404.html` for a missing script.
     found = await resolveInIndex(index, pathname, { ...config, not_found_handling: 'none' });
     if (!found) {
-      const headers = { 'Cache-Control': 'no-store' };
-      return { response: createErrorResponse(request, 404, 'Not Found', headers) };
+      const missing = createErrorResponse(request, 404, 'Not Found');
+      return { response: missingWithRules(missing, pathname, routing) };
     }
   } else {
     found = await resolveInIndex(index, pathname, config);
@@ -469,7 +478,7 @@ export async function findMissingPathPage(
  */
 export async function findRecentFile(options: DeployedFileRequest): Promise<DeployedFile | null> {
   const { ctx, env, request, routing, pathname } = options;
-  const budget = new StaticAssetBudget(options.timeoutMs);
+  const budget = new StaticAssetBudget(Math.min(options.timeoutMs, RECENT_FILE_TIMEOUT_MS));
   const path = encodeURIComponent(decodeFilePath(pathname));
   const key = new Request(new URL(`/__void/recent/${routing.projectId}/${path}`, request.url));
   try {
@@ -479,7 +488,7 @@ export async function findRecentFile(options: DeployedFileRequest): Promise<Depl
       return await known.json<DeployedFile>();
     }
     const raw = await within(
-      dispatchDeadline(budget.remaining(), 'static-asset'),
+      dispatchDeadline(Math.min(budget.remaining(), RECENT_READ_TIMEOUT_MS), 'static-asset'),
       async (signal) => {
         const list = await env.STATIC_ASSETS_R2.get(recentAssetDeploymentsKey(routing.projectId));
         return list && readText(list.body, { limit: RECENT_LIST_LIMIT, signal });
@@ -491,7 +500,7 @@ export async function findRecentFile(options: DeployedFileRequest): Promise<Depl
       if (deploymentId === routedDeploymentId(routing)) {
         continue;
       }
-      const timeoutMs = Math.min(budget.remaining(), RECENT_INDEX_TIMEOUT_MS);
+      const timeoutMs = Math.min(budget.remaining(), RECENT_READ_TIMEOUT_MS);
       const file = await findFingerprintedFile(options, deploymentId, timeoutMs).catch(() => null);
       if (file) {
         console.log(
