@@ -26,7 +26,9 @@ afterEach(async () => {
 });
 
 function servePlugin(): Plugin {
-  const plugin = nodeTargetPlugin('node', { precompress: false }).find((p) => p.configureServer);
+  const plugin = nodeTargetPlugin('node', { root: process.cwd(), precompress: false }).find(
+    (p) => p.configureServer,
+  );
   if (!plugin) {
     throw new Error('Expected the node target serve plugin.');
   }
@@ -131,7 +133,7 @@ describe('nodeTargetPlugin build', () => {
       const root = await mkdtemp(join(tmpdir(), 'void-node-target-'));
       tempDirs.push(root);
       const assets = join(root, 'dist', 'client', 'assets');
-      const plugin = nodeTargetPlugin('node', { precompress }).find((p) => p.buildApp);
+      const plugin = nodeTargetPlugin('node', { root, precompress }).find((p) => p.buildApp);
       const client = { config: { root, build: { outDir: 'dist/client' }, plugins: [] } };
       const builder = {
         environments: { ssr: { config: { root, build: { outDir: 'dist/ssr' } } }, client },

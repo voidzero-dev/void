@@ -44,12 +44,12 @@ const SQLITE_INTERNAL_TABLES = new Set([
   '__drizzle_migrations',
 ]);
 
-function projectUsesVitePlus(startDir: string = process.cwd()): boolean {
+function projectUsesVitePlus(startDir: string): boolean {
   const nearest = readNearestPackageJson(startDir);
   return nearest ? hasPackageDependency(nearest.packageJson, 'vite-plus') : false;
 }
 
-export function toBetterSqlite3Error(error: unknown, cwd: string = process.cwd()): Error {
+export function toBetterSqlite3Error(error: unknown, directory: string): Error {
   const message = error instanceof Error ? error.message : String(error);
   const isMissingBinding = message.includes('Could not locate the bindings file');
   const isNodeVersionMismatch =
@@ -60,7 +60,7 @@ export function toBetterSqlite3Error(error: unknown, cwd: string = process.cwd()
     return error instanceof Error ? error : new Error(message);
   }
 
-  const usesVitePlus = projectUsesVitePlus(cwd);
+  const usesVitePlus = projectUsesVitePlus(directory);
   const rebuildCommand = usesVitePlus ? 'vp rebuild' : 'pnpm rebuild better-sqlite3';
   const commandReason = usesVitePlus
     ? 'Vite+ uses its managed Node.js runtime for `vp dev`; rebuild native modules with `vp rebuild` and run Void CLI commands through Vite+ as `vp exec void <command>`.'
@@ -82,7 +82,7 @@ export async function openSqliteDatabase(
     const Database = (await import('better-sqlite3')).default;
     return new Database(dbPath, options);
   } catch (error) {
-    throw toBetterSqlite3Error(error);
+    throw toBetterSqlite3Error(error, dirname(dbPath));
   }
 }
 

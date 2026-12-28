@@ -80,6 +80,7 @@ import type { Framework } from './plugin-inference.ts';
 import { migrationPlugin } from './plugin-migration.ts';
 import { nodeTargetPlugin } from './plugin-node-target.ts';
 import { prerenderPlugin } from './plugin-prerender.ts';
+import { projectRootPlugin } from './plugin-project-root.ts';
 import { configRestartPlugin, restartPlugin } from './plugin-restart.ts';
 import { routingPlugin } from './plugin-routing.ts';
 import { mergeWorkerBindings } from './plugin-worker-bindings.ts';
@@ -160,14 +161,28 @@ function withFrameworkNameDefaults(output: Rolldown.OutputOptions = {}): Rolldow
 const SOLID_START_MODE_ERROR =
   'config: inference.framework "solid-start" needs solid({ start: true, ssr: true }). Remove it from void.config.ts for client start mode or a SPA.';
 
-/** Returns the Vite plugins that build and serve a Void app for its configured target. */
-export function voidPlugin(options?: {
+type VoidPluginOptions = {
+  /**
+   * The app's folder, such as `import.meta.dirname`. Set it to run Vite or Vitest from another
+   * folder. It has to be Vite's `root` too. Defaults to the current folder.
+   */
+  root?: string | undefined;
   persistTo?: string | undefined;
   auxiliaryWorkers?: Array<AuxiliaryWorkerConfig> | undefined;
   remoteBindings?: boolean | undefined;
-}): Array<Plugin> {
-  // Resolve root relative to CWD — this runs at config time
-  const root = process.cwd();
+};
+
+/** Returns the Vite plugins that build and serve a Void app for its configured target. */
+export function voidPlugin(options?: VoidPluginOptions): Array<Plugin> {
+  // Which plugins an app needs depends on its files, and Vite's `root` isn't known yet.
+  if (options?.root === undefined) {
+    return createProjectPlugins(process.cwd(), options);
+  }
+  const root = resolve(options.root);
+  return [projectRootPlugin(root), ...createProjectPlugins(root, options)];
+}
+
+function createProjectPlugins(root: string, options?: VoidPluginOptions): Array<Plugin> {
   const deploymentPlatform = readDeploymentPlatform(root);
   const directCloudflareDestination = deploymentPlatform === 'cloudflare';
   if (directCloudflareDestination) {
@@ -866,6 +881,7 @@ export function voidPlugin(options?: {
   };
 
   const cloudflareOptions = {
+    root,
     configPath: cloudflareConfigPath,
     ...inspectorPortOption,
     persistState: { path: localD1.persistRoot },
@@ -885,7 +901,7 @@ export function voidPlugin(options?: {
       envSchemaPlugin(root, { onSchema: applyEnvSchema }),
       configRestartPlugin(root),
       serverRuntimeOptimizerPlugin,
-      ...cloudflareWithModuleRules(root, cloudflareOptions),
+      ...cloudflareWithModuleRules(cloudflareOptions),
       workerMinifyPlugin,
       implicitDeployGuard,
     ];
@@ -1201,6 +1217,7 @@ export function voidPlugin(options?: {
       }),
       prerenderPlugin(root, config),
       ...nodeTargetPlugin(config.target as 'node' | 'bun' | 'deno', {
+        root,
         trailingSlash: config.routing?.trailingSlash,
         precompress: precompressesAssets(config),
       }),

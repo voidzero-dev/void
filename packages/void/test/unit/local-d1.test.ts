@@ -308,6 +308,7 @@ describe('local D1 identity', () => {
     const resolveEntryD1 = async (command: 'serve' | 'build') => {
       let seenD1: Array<{ binding: string; database_id?: string }> | undefined;
       const plugins = cloudflare({
+        root: process.cwd(),
         configPath,
         config: () => ({
           name: 'd1-repro',

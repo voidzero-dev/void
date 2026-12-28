@@ -1,6 +1,6 @@
 import type { Plugin } from 'vite';
 import solid from 'vite-plugin-solid';
-import { createLazyRenderPlugin, resolvePagesDir } from 'void/pages';
+import { createAdapterPlugins, createLazyRenderPlugin } from 'void/pages';
 import { islandsPlugin } from './plugin-islands.ts';
 import { pagesPlugin } from './plugin-pages.ts';
 import type { PrefetchConfig } from './plugin-pages.ts';
@@ -44,19 +44,19 @@ function configPlugin(): Plugin {
 }
 
 export function voidSolid(options?: VoidSolidOptions): Array<Plugin> {
-  const root = process.cwd();
-  const pagesDir = resolvePagesDir(root);
   return [
     configPlugin(),
     solid({ ssr: true, ...options?.solid }),
-    // Spread so adapter options the pages plugin owns reach it without per-option glue.
-    pagesPlugin(pagesDir, { ...options, root }),
-    ...islandsPlugin(pagesDir, { root }),
-    createLazyRenderPlugin({
-      name: 'void:solid:lazy-render',
-      pagesDir,
-      source: 'solid-js',
-      recordFrom: '@void/solid/pages-render',
-    }),
+    ...createAdapterPlugins((root, pagesDir) => [
+      // Spread so adapter options the pages plugin owns reach it without per-option glue.
+      pagesPlugin(pagesDir, { ...options, root }),
+      ...islandsPlugin(pagesDir, { root }),
+      createLazyRenderPlugin({
+        name: 'void:solid:lazy-render',
+        pagesDir,
+        source: 'solid-js',
+        recordFrom: '@void/solid/pages-render',
+      }),
+    ]),
   ];
 }

@@ -195,6 +195,7 @@ export type CloudflareOutputApi = {
 
 /** Keep Void's public configuration and artifact layout while running the v2 plugin. */
 export function cloudflare(options: {
+  root: string;
   configPath?: string;
   config: (resolved: WorkerConfig) => Partial<WorkerConfig>;
   workerEntry?: { modules: ReadonlyMap<string, 'text' | 'data'> };
@@ -220,7 +221,7 @@ export function cloudflare(options: {
     workerDirs: Array<string>,
   ) => void;
 }): Array<Plugin> {
-  const root = process.cwd();
+  const { root } = options;
   const d1BindingName = options.d1BindingName ?? 'DB';
   let workerConfig: WorkerConfig;
   let native: ReturnType<typeof toNativeCloudflareConfig>;
