@@ -88,7 +88,9 @@ import {
   formatCount,
   formatUrl,
   getErrorMessage,
+  note,
   pc,
+  printCommand,
   printNextStep,
   printSuccess,
   unwrappedOutput,
@@ -1756,8 +1758,10 @@ async function runMigrate(root: string, dialect: DatabaseDialect, remote?: boole
     // This is required — if we can't determine what's already applied, we must
     // abort rather than risk validating (and rejecting) already-applied migrations.
     let remoteApplied: Set<string>;
+    let binding: string | undefined;
     try {
       const status = await client.getMigrationStatus(config.projectId, dialect);
+      binding = status.database;
       remoteApplied = new Set(status.applied.map((m) => m.name));
     } catch (err) {
       if (isPlatformBusyError(err)) {
@@ -1799,11 +1803,18 @@ async function runMigrate(root: string, dialect: DatabaseDialect, remote?: boole
       if (saysWhatHappened(error)) {
         throw error;
       }
+      if (canRestore) {
+        note(
+          'The command below undoes the migrations. It discards every later write, and can discard those from the second before the migrations.',
+          'The migrations may have been applied',
+        );
+        printCommand(
+          `To undo them in ${binding ? `D1 database ${binding}` : 'the D1 database'}`,
+          `void db restore --project=${config.slug} --timestamp=${requestedAt}`,
+        );
+      }
       throw new Error(
-        `db: The platform did not confirm the migrations, so it may have applied them: ${withoutPeriod(getErrorMessage(error))}. Run \`void db status\` before you run it again.` +
-          (canRestore
-            ? `\nTo undo them, run \`void db restore --project=${config.slug} --timestamp=${requestedAt}\`. It discards every later write, and can discard those from the second before the migrations.`
-            : ''),
+        `db: The platform did not confirm the migrations, so it may have applied them: ${withoutPeriod(getErrorMessage(error))}. Run \`void db status\` before you run it again.`,
         { cause: error },
       );
     }
@@ -1954,8 +1965,6 @@ type RestorableDatabase = {
   hasStatus: boolean;
   restore: (target: { bookmark: string } | { timestamp: string }) => Promise<{
     previousBookmark: string | undefined;
-    /** The database that was restored, as the last message names it. */
-    label: string;
     /** The migrations the restored database has. */
     readApplied: () => Promise<ReadonlyArray<string>>;
   }>;
@@ -1979,7 +1988,6 @@ async function openCloudflareRestore(
     deployFlags: flags,
     hasStatus: savedOnCloudflare,
     restore: async (target) => ({
-      label,
       previousBookmark: await restoreCloudflareD1Database(context, target),
       readApplied: () => readCloudflareD1Migrations(context),
     }),
@@ -1989,6 +1997,33 @@ async function openCloudflareRestore(
 /** For a message that goes on after it. The platform's messages end in a period, Cloudflare's don't. */
 function withoutPeriod(message: string): string {
   return message.replace(/\.$/, '');
+}
+
+/**
+ * The binding of the D1 database that a restore changes, if the project has one. A database that
+ * can't be read may need the restore, so the platform names it in that error too. Any other error
+ * stops the restore: the user could not know which database they confirm.
+ */
+async function readRestoreBinding(
+  client: PlatformClient,
+  projectId: string,
+): Promise<string | undefined> {
+  try {
+    const { database } = await client.getMigrationStatus(projectId, 'sqlite');
+    return database;
+  } catch (error) {
+    const binding =
+      error instanceof PlatformApiError ? parsePlatformErrorBody(error.body)?.database : undefined;
+    if (binding) {
+      return binding;
+    }
+    throw saysWhatHappened(error)
+      ? error
+      : new Error(
+          `db: Nothing was restored, because the platform did not say which D1 database is live: ${withoutPeriod(getErrorMessage(error))}. Try again.`,
+          { cause: error },
+        );
+  }
 }
 
 async function openPlatformRestore(
@@ -2014,15 +2049,13 @@ async function openPlatformRestore(
     'db: This Void platform cannot restore a D1 database. Ask its administrator to upgrade with `void platform upgrade`.',
   );
   const project = linked?.slug === slug ? linked : await requireProjectBySlug(client, slug);
-  const describe = (binding: string | undefined) =>
-    `${binding ? `D1 database ${binding}` : 'the D1 database'} of project ${project.slug}`;
-  // A database that can't be read may need the restore, so only its name is missing then.
-  const { database: binding } = await client
-    .getMigrationStatus(project.projectId, 'sqlite')
-    .catch(() => ({ database: undefined }));
+  const binding = await readRestoreBinding(client, project.projectId);
+  if (!binding) {
+    throw new Error(`db: Project ${project.slug} has no D1 database to restore.`);
+  }
   const restoreFlags = ` --project=${slug}`;
   return {
-    label: describe(binding),
+    label: `D1 database ${binding} of project ${project.slug}`,
     restoreFlags,
     // Without the platform, a checkout that is set to Cloudflare refuses `--project`.
     deployFlags: ` --platform void${restoreFlags}`,
@@ -2032,19 +2065,26 @@ async function openPlatformRestore(
       const restored = await client
         .restoreDatabase(project.projectId, target, binding)
         .catch((error: unknown) => {
-          throw saysWhatHappened(error)
-            ? error
-            : new Error(
-                `db: The platform did not confirm the restore, so it may have finished: ${withoutPeriod(getErrorMessage(error))}. Check the data before you run it again.\n` +
-                  `To undo it, run \`void db restore${restoreFlags} --timestamp=${requestedAt}\`. A platform administrator can also read the exact bookmark in the project's audit log.`,
-                { cause: error },
-              );
+          if (saysWhatHappened(error)) {
+            throw error;
+          }
+          note(
+            "Check the data. If the restore finished, the command below undoes it. A platform administrator can also read the exact bookmark in the project's audit log.",
+            'The restore may have finished',
+          );
+          printCommand(
+            `To undo it in D1 database ${binding}`,
+            `void db restore${restoreFlags} --timestamp=${requestedAt}`,
+          );
+          throw new Error(
+            `db: The platform did not confirm the restore, so it may have finished: ${withoutPeriod(getErrorMessage(error))}. Check the data before you run it again.`,
+            { cause: error },
+          );
         });
       return {
         previousBookmark: isD1Bookmark(restored.previousBookmark)
           ? restored.previousBookmark
           : undefined,
-        label: describe(restored.database ?? binding),
         readApplied: async () => {
           if (!restored.applied) {
             throw new Error(restored.migrationsError ?? 'The platform did not list them.');
@@ -2140,7 +2180,7 @@ async function runRestore(
     if (unapplied.length > 0) {
       log.warn(
         `The remote database does not have these migrations applied: ${unapplied.map((migration) => migration.name).join(', ')}. ` +
-          `The next \`void deploy${deployFlags}\` applies them. Fix or remove a migration that caused the problem before you deploy. The live code may need them. If it fails, roll back or deploy a fix.`,
+          `The next \`void deploy${deployFlags}\` applies them. Fix or remove a migration that caused the problem before you deploy. If the live app fails without them, roll back or deploy a fix.`,
       );
     }
   } catch (error) {
@@ -2151,7 +2191,7 @@ async function runRestore(
           : `The next \`void deploy${deployFlags}\` applies any migration the restore rewound.`),
     );
   }
-  printSuccess(`Restored ${restored.label} to ${point}.`);
+  printSuccess(`Restored ${label} to ${point}.`);
 }
 
 async function runStudio(root: string, dialect: DatabaseDialect, remote?: boolean): Promise<void> {

@@ -151,9 +151,13 @@ export function busyBody(retryAfterSeconds: number): PlatformBusyBody {
 }
 
 /** 503 `platform_busy` with `Retry-After`. 503 so older clients show the message. */
-export function busyResponse(context: Context, retryAfterSeconds: number): Response {
+export function busyResponse(
+  context: Context,
+  retryAfterSeconds: number,
+  details?: Readonly<Record<string, unknown>>,
+): Response {
   const { error, message, ...extra } = busyBody(retryAfterSeconds);
-  const response = apiError(context, 503, error, message, extra);
+  const response = apiError(context, 503, error, message, { ...details, ...extra });
   response.headers.set('Retry-After', String(extra.retryAfterSeconds));
   response.headers.set('Cache-Control', 'no-store');
   return response;

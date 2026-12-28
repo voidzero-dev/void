@@ -81,6 +81,15 @@ export function unwrappedOutput(message: string): Writable {
   } as unknown as Writable;
 }
 
+/**
+ * A command to run next, with what it's for. Print it below a box instead of in it: the box breaks
+ * lines, and the first line of a command can be another valid command.
+ */
+export function printCommand(purpose: string, command: string): void {
+  const line = `${purpose}: ${command}`;
+  log.info(line, { output: unwrappedOutput(line) });
+}
+
 /** Something the user should do next, listed in a command's closing summary. */
 export function printNextStep(message: string, { wrap = true }: { wrap?: boolean } = {}): void {
   // Let the terminal wrap the display without inserting newlines into a

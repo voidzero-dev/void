@@ -13,6 +13,10 @@ type PlatformErrorPayload = {
   restorePoint?: string;
   /** The D1 bookmark that undoes a restore Cloudflare did not confirm. */
   previousBookmark?: string;
+  /** The binding of the D1 database that the error is about. */
+  database?: string;
+  /** The binding of a D1 database that could not be read, so that a saved list was used. */
+  unreadDatabase?: string;
   missingMigrations?: Array<string>;
 };
 
@@ -117,6 +121,8 @@ export function parsePlatformErrorBody(body: string): PlatformErrorPayload | nul
       'reason',
       'restorePoint',
       'previousBookmark',
+      'database',
+      'unreadDatabase',
     ] as const) {
       const value = (parsed as Record<string, unknown>)[key];
       if (typeof value === 'string') {

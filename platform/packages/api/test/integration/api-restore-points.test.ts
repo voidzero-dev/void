@@ -38,6 +38,7 @@ import {
   createTestProject,
   createTestUser,
   mockCfApi,
+  readBudgetNamespace,
   setupEnv,
   teardownEnv,
 } from './helpers.ts';
@@ -500,20 +501,24 @@ describe('with two databases that have a migration of the same name', () => {
     expect(databases.OTHER_DB.names()).toEqual(['other_users.sql']);
   });
 
-  it('names the live database before a restore and after it', async () => {
-    const { live, migrate, post, project, user } = await setUpTwo();
+  it.each<[string, number, { queryD1?: CfApiMocks['queryD1']; limit?: number }]>([
+    ['reads it', 200, {}],
+    ['fails to read it', 500, { queryD1: () => cfError('D1 is down', 500) }],
+    ['may not read it now', 503, { limit: 0 }],
+  ])('names the live database when the platform %s', async (_, status, { queryD1, limit }) => {
+    const { live, databases, project, user } = await setUpTwo();
     await live('OTHER_DB', USERS.name);
-    const { restorePoint } = await migrate(USERS);
+    mockCfApi({ ...databases.OTHER_DB.mocks, ...(queryD1 && { queryD1 }) });
 
-    const status = await app.fetch(
+    const response = await app.fetch(
       new Request(`http://localhost/projects/${project.id}/migrations?dialect=sqlite`, {
         headers: { Authorization: `Bearer ${user.jwt}` },
       }),
-      env,
+      { ...env, SANDBOX_CONCURRENCY_COUNTER: readBudgetNamespace({ limit }).namespace },
     );
-    expect(await status.json()).toMatchObject({ database: 'OTHER_DB' });
-    const restored = await post('/database/restore', { bookmark: restorePoint });
-    expect(await restored.json()).toMatchObject({ ok: true, database: 'OTHER_DB' });
+
+    expect(response.status).toBe(status);
+    expect(await response.json()).toMatchObject({ database: 'OTHER_DB' });
   });
 
   it('refuses a restore when another database went live after the user confirmed it', async () => {

@@ -728,6 +728,7 @@ describe('GET /projects/:id/migrations', () => {
       expect(await res.json()).toEqual({
         error: 'platform_busy',
         message: 'The platform is busy right now. Try again in about 2 minutes.',
+        database: 'DB',
         retryAfterSeconds: 120,
       });
       expect(calls).toBe(1);

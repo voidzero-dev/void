@@ -2085,22 +2085,26 @@ const app = new Hono<ApiEnv>()
     // an uncapped role would be an uncapped Cloudflare read. `void db migrate
     // --remote` reads it before applying and asks the user to retry when the
     // platform is busy. Applying and rolling back stay uncapped.
+    // An error names the database too: it may need a restore, and the CLI only restores one that
+    // it could show to the user.
+    const database = d1Resource.binding_name;
     try {
       const applied = await readAppliedMigrations(
         context.env,
         d1Resource.cf_id,
         readBudgetFor(context),
       );
-      return context.json({ applied, database: d1Resource.binding_name });
+      return context.json({ applied, database });
     } catch (err) {
       if (err instanceof PlatformBusyError) {
-        return busyResponse(context, err.retryAfterSeconds);
+        return busyResponse(context, err.retryAfterSeconds, { database });
       }
       return apiError(
         context,
         500,
         'migration_status_failed',
         apiErrorSentence(err instanceof Error ? err.message : String(err)),
+        { database },
       );
     }
   })
@@ -2428,12 +2432,12 @@ const app = new Hono<ApiEnv>()
           { deployment: (operation ?? running)?.id },
         );
       }
-      return { access, lease, binding: database.binding_name };
+      return { access, lease };
     });
     if (started instanceof Response) {
       return started;
     }
-    const { access, lease, binding } = started;
+    const { access, lease } = started;
     const actor = userActor(context.get('user').id, access.role);
     const restoredTo = 'bookmark' in target ? target.bookmark : target.timestamp;
     // This restore can change nothing, while the one it took over from did.
@@ -2553,7 +2557,6 @@ const app = new Hono<ApiEnv>()
       return context.json({
         ok: true,
         previousBookmark,
-        database: binding,
         ...(await finish('restored', previousBookmark)),
       });
     };

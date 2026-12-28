@@ -12,6 +12,7 @@ import { withPlatformDiscovery } from '../helpers/platform-discovery.ts';
 
 const mockIntro = vi.fn<(...args: Array<unknown>) => void>();
 const mockConfirm = vi.fn<(...args: Array<unknown>) => Promise<boolean | symbol>>();
+const mockNote = vi.fn<(...args: Array<unknown>) => void>();
 const mockOutro = vi.fn<(...args: Array<unknown>) => void>();
 const mockLog = {
   error: vi.fn<(...args: Array<unknown>) => void>(),
@@ -90,6 +91,7 @@ vi.mock('../../src/cli/cf-access.ts', async (importOriginal) => ({
 vi.mock('../../src/cli/interactive-prompts.ts', () => import('@voidzero-dev/vite-plus-prompts'));
 vi.mock('@voidzero-dev/vite-plus-prompts', () => ({
   intro: (...args: Array<unknown>) => mockIntro(...args),
+  note: (...args: Array<unknown>) => mockNote(...args),
   outro: (...args: Array<unknown>) => mockOutro(...args),
   confirm: (...args: Array<unknown>) => mockConfirm(...args),
   isCancel: (value: unknown) => typeof value === 'symbol',
@@ -419,7 +421,9 @@ describe('void db migrate', () => {
       );
 
       const undo = 'void db restore --project=app --timestamp=2020-02-03T04:05:0';
-      expect(failure?.includes(undo)).toBe(mayHaveApplied && databaseRestore);
+      expect(infoMessagesWithoutColor().some((line) => line.includes(undo))).toBe(
+        mayHaveApplied && databaseRestore,
+      );
       expect(failure?.includes('may have applied them')).toBe(mayHaveApplied);
     },
   );
@@ -1114,22 +1118,69 @@ describe('void db restore', () => {
       );
     });
 
-    it('restores a database whose migrations cannot be read', async () => {
+    it.each([
+      ['cannot be read', 'migration_status_failed', 500],
+      ['may not be read now', 'platform_busy', 503],
+    ])('restores a database whose migrations %s', async (_, error, status) => {
       const root = await linkedProject();
       const requests = stubRestorePlatform(
         { databaseRestore: true },
-        () => Response.json({ ok: true, previousBookmark: previous, applied: [], database: 'DB' }),
+        () => Response.json({ ok: true, previousBookmark: previous, applied: [] }),
         'project_1',
-        () => Response.json({ error: 'migration_status_failed', message: 'x' }, { status: 500 }),
+        () => Response.json({ error, message: 'x', database: 'DB' }, { status }),
       );
 
       await runDbCommand(root, { action: 'restore', target: { bookmark }, yes: true });
 
-      expect(requests).toEqual([{ bookmark }]);
+      expect(requests).toEqual([{ bookmark, database: 'DB' }]);
       expect(output.printSuccess).toHaveBeenCalledWith(
         `Restored D1 database DB of project app to bookmark ${bookmark}.`,
       );
     });
+
+    it.each([
+      [
+        'does not answer',
+        () => {
+          throw new TypeError('fetch failed');
+        },
+        'Nothing was restored',
+      ],
+      [
+        'fails',
+        () => Response.json({ error: 'internal_error', message: 'x' }, { status: 500 }),
+        'Nothing was restored',
+      ],
+      [
+        'cannot tell which database is live',
+        () =>
+          Response.json(
+            { error: 'd1_database_ambiguous', message: 'Deploy the project again.' },
+            { status: 409 },
+          ),
+        'Deploy the project again.',
+      ],
+      ['finds no D1 database', () => Response.json({ applied: [] }), 'has no D1 database'],
+    ])(
+      'restores nothing when the platform %s, because the user would not know which database it is',
+      async (_, migrations, message) => {
+        for (const target of [{ bookmark }, { timestamp: '2020-02-03T04:00:00.000Z' }]) {
+          const root = await linkedProject();
+          const requests = stubRestorePlatform(
+            { databaseRestore: true },
+            () => Response.json({ ok: true, previousBookmark: previous, applied: [] }),
+            'project_1',
+            migrations,
+          );
+
+          await expect(
+            runDbCommand(root, { action: 'restore', target, yes: true }),
+          ).rejects.toThrow(message);
+          expect(requests).toEqual([]);
+        }
+        expect(mockConfirm).not.toHaveBeenCalled();
+      },
+    );
 
     it('names the upgrade before it asks or changes anything on an older platform', async () => {
       const root = await linkedProject();
@@ -1164,9 +1215,11 @@ describe('void db restore', () => {
 
         const failure = runDbCommand(root, { action: 'restore', target: { bookmark }, yes: true });
         await expect(failure).rejects.toThrow('it may have finished');
-        await expect(failure).rejects.toThrow(
-          'void db restore --project=app --timestamp=2020-02-03T04:0',
-        );
+        expect(infoMessagesWithoutColor()).toEqual([
+          expect.stringMatching(
+            /^To undo it in D1 database DB: void db restore --project=app --timestamp=2020-02-03T04:0\S+$/,
+          ),
+        ]);
         await expect(failure).rejects.not.toThrow('..');
         await expect(failure).rejects.not.toThrow('Restore points expire');
       },

@@ -599,6 +599,8 @@ export type DeploymentResponse = {
   error_message: string | null;
   retained: boolean;
   applied_migrations: string | null;
+  /** The binding of its D1 database, if the platform couldn't read it and used the saved list. */
+  unread_database?: string;
   created_at: string;
   deployed_at: string | null;
 };
@@ -2525,7 +2527,7 @@ export class PlatformClient {
     dialect?: 'sqlite' | 'postgresql' | 'mysql',
   ): Promise<{
     applied: Array<{ name: string; applied_at: string }>;
-    /** The binding of the D1 database they are in. An older platform doesn't name it. */
+    /** The binding of the D1 database they are in. Missing without one, and from an older platform. */
     database?: string;
   }> {
     const url = new URL(`${this.baseUrl}/projects/${projectId}/migrations`);
@@ -2563,11 +2565,9 @@ export class PlatformClient {
     projectId: string,
     target: { bookmark: string } | { timestamp: string },
     /** The binding that the user confirmed. The platform restores no other database. */
-    database: string | undefined,
+    database: string,
   ): Promise<{
     previousBookmark?: string;
-    /** The binding of the restored database. */
-    database?: string;
     applied?: Array<string>;
     /** Why the platform could not read the applied migrations of the restored database. */
     migrationsError?: string;
