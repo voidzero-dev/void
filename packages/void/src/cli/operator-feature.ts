@@ -56,7 +56,12 @@ function printPreview(preview: FeaturePreview, on: boolean): void {
         `${formatCount(projects.length, 'project')}: ${projectList(projects)}`,
       ]);
     }
-    rows.push(['Applies', WHEN_OFF[whenOff.applies]], ['Effect', cleanLine(whenOff.effect)]);
+    const { applies, stops, because, keeps } = whenOff;
+    rows.push(['Applies', WHEN_OFF[applies]]);
+    if (stops) {
+      rows.push(['Stops', cleanLine(because ? `${stops}. ${because}` : stops)]);
+    }
+    rows.push(['Stays', cleanLine(keeps)]);
   }
   note(
     rows.map(([label, value]) => `${dim(label.padEnd(8))}  ${value}`).join('\n'),
@@ -80,6 +85,27 @@ function platformTooOld(slug: string, on: boolean): OperatorClientError {
   );
 }
 
+/** A refusal with the command that comes first, when the API can't name it for every client. */
+function withNextCommand(
+  error: OperatorClientError,
+  slug: string,
+  on: boolean,
+): OperatorClientError {
+  if (error.status === 404) {
+    return platformTooOld(slug, on);
+  }
+  const { code, message, status, details } = error;
+  const requires = (details as { requires?: string } | undefined)?.requires;
+  return requires
+    ? new OperatorClientError(
+        `${message} Run: void platform feature ${cleanLine(requires)} on`,
+        code,
+        status,
+        details,
+      )
+    : error;
+}
+
 /** `void platform feature <name> <on|off>`. */
 export async function runFeatureCommand(client: OperatorClient, args: OperatorArgs): Promise<void> {
   const { state } = args.body;
@@ -89,13 +115,13 @@ export async function runFeatureCommand(client: OperatorClient, args: OperatorAr
   const on = state === 'on';
   const slug = decodeURIComponent(args.path.slice('/features/'.length));
   const send = (body: Record<string, unknown>) =>
-    client.request(args.path, { method: 'POST', body, timeoutMs: args.timeoutMs });
+    client
+      .request(args.path, { method: 'POST', body, timeoutMs: args.timeoutMs })
+      .catch((error: unknown) => {
+        throw error instanceof OperatorClientError ? withNextCommand(error, slug, on) : error;
+      });
 
-  const response = await send({ state, dryRun: true }).catch((error: unknown) => {
-    throw error instanceof OperatorClientError && error.status === 404
-      ? platformTooOld(slug, on)
-      : error;
-  });
+  const response = await send({ state, dryRun: true });
   const preview = response as FeaturePreview;
   const title = cleanLine(preview.title);
   const titleIs = `${title} ${preview.plural ? 'are' : 'is'}`;

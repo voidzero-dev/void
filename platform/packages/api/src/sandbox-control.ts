@@ -96,7 +96,6 @@ export class SandboxControl extends WorkerEntrypoint<
     | { ok: false; reason: 'runtime_budget' | 'unavailable' }
   > {
     if (
-      !getPlatformCapabilities(await withFeatureSettings(this.env)).sandbox ||
       this.env.PLATFORM_TRAFFIC_STATE === 'staging' ||
       this.env.PLATFORM_TRAFFIC_STATE === 'sandbox-drain' ||
       (await platformDisabled(this.env))
@@ -224,6 +223,14 @@ export class SandboxControl extends WorkerEntrypoint<
     if (action === 'started' && reused === true) {
       // `reserve` just checked the plan's size and concurrency limits (0 means no limit).
       return counter.started(id, generation, 0);
+    }
+    // Turning Sandboxes off keeps new ones from starting. One that runs continues, so its
+    // heartbeats and snapshots don't depend on the setting.
+    if (
+      action !== 'heartbeat' &&
+      !getPlatformCapabilities(await withFeatureSettings(this.env)).sandbox
+    ) {
+      return unavailable;
     }
     const authority = await this.authorize(identity);
     if (!authority.ok) {

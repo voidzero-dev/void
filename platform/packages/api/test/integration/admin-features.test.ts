@@ -24,6 +24,7 @@ import {
   teardownEnv,
 } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
+import { freshEntitlement, saveSecurityPolicy } from './security-fixtures.ts';
 
 const ORIGIN = 'https://api.example.app';
 const INSTALLATION_ID = 'team-a1b2c3d4';
@@ -174,6 +175,66 @@ it('names a missing permission, checks again and turns the feature on', async ()
   expect(pageErrors).toEqual([]);
 }, 30_000);
 
+it('says why a feature stays off once its permission is there', async () => {
+  await installed({});
+  answerCloudflare = () => cfError('Forbidden', 403, 10_000);
+  await page.goto(`${ORIGIN}/admin/features`);
+  await featureSwitch('AI Search').click();
+  const aiSearch = row('AI Search');
+  await aiSearch.getByText('Needs a permission').waitFor();
+
+  // The permission is added, and the account has a service token that keeps AI Search off.
+  answerCloudflare = (url) => cfSuccess(url.pathname.endsWith('/tokens') ? [{ id: 'token' }] : []);
+  await aiSearch.getByRole('button', { name: 'Check again' }).click();
+  await aiSearch.getByText('has an AI Search service token').waitFor();
+  await aiSearch.getByText('Needs a permission').waitFor({ state: 'detached' });
+  expect(await aiSearch.getByRole('status').count()).toBe(1);
+  await page.reload();
+  await featureSwitch('AI Search').waitFor();
+  expect(await aiSearch.getByRole('status').count()).toBe(0);
+}, 30_000);
+
+it('disables the other switches while a feature is checked', async () => {
+  await installed({});
+  let finishCheck = () => {};
+  const checked = new Promise<void>((resolve) => {
+    finishCheck = resolve;
+  });
+  await page.goto(`${ORIGIN}/admin/features`);
+  hold = (url) => (url.pathname === '/admin/features/vectorize' ? checked : undefined);
+  await featureSwitch('Vectorize').click();
+  await expect.poll(() => featureSwitch('Images').isDisabled()).toBe(true);
+  expect(await featureSwitch('Vectorize').isDisabled()).toBe(false);
+
+  finishCheck();
+  await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
+  await expect.poll(() => featureSwitch('Images').isDisabled()).toBe(false);
+}, 30_000);
+
+it('shows Web Search as off while AI is off, and says what it needs', async () => {
+  await installed({ ai: false, webSearch: true });
+  await page.goto(`${ORIGIN}/admin/features`);
+  await row('Web Search').getByText('Needs AI').waitFor();
+  expect(await featureSwitch('Web Search').isChecked()).toBe(false);
+  await featureSwitch('Web Search').click();
+  const note = row('Web Search').getByRole('status');
+  await note.waitFor();
+  expect(await note.textContent()).toBe(
+    'Web Search is a part of AI, which is off. Turn on AI first.',
+  );
+}, 30_000);
+
+it('says what to turn off before security audits', async () => {
+  await installed({ sandbox: true, securityAudits: true });
+  await saveSecurityPolicy(env, { publicGate: true, entitlement: freshEntitlement() });
+  await page.goto(`${ORIGIN}/admin/features`);
+  await featureSwitch('Security audits').click();
+  await row('Security audits')
+    .getByText('Turn off "Scan before a project goes public" first')
+    .waitFor();
+  expect(await savedCapabilities()).toMatchObject({ securityAudits: true });
+}, 30_000);
+
 it('asks for the name before it stops a feature that live projects use', async () => {
   await installed({ images: true });
   await deployProject('gallery', { images: 'IMAGES' });
@@ -299,6 +360,17 @@ it('keeps the menu open when the page finishes loading', async () => {
 
   // Another page starts with the menu closed, however it was reached.
   await page.getByRole('link', { name: 'Example' }).click();
+  await page.getByRole('heading', { name: 'Dashboard', level: 1 }).waitFor();
+  expect(await menu.getAttribute('aria-expanded')).toBe('false');
+
+  // Also when the page was left with its menu open.
+  await page.waitForURL(`${ORIGIN}/admin/`);
+  await menu.click();
+  await page.goBack();
+  await page.getByRole('heading', { name: 'Plans', level: 1 }).waitFor();
+  expect(await menu.getAttribute('aria-expanded')).toBe('false');
+  await page.waitForURL(`${ORIGIN}/admin/config/plans`);
+  await page.goForward();
   await page.getByRole('heading', { name: 'Dashboard', level: 1 }).waitFor();
   expect(await menu.getAttribute('aria-expanded')).toBe('false');
 }, 30_000);

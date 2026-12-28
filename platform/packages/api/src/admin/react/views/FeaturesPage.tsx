@@ -25,6 +25,7 @@ import type { AdminPageProps } from '../page-utils.ts';
 import { AdminCard } from './AdminCard.tsx';
 import {
   FEATURE_GROUPS,
+  FEATURE_ICONS,
   FEATURE_ORDER,
   FeatureAvatar,
   FeatureDialog,
@@ -41,6 +42,12 @@ import { SectionStack } from './SectionStack.tsx';
 const EMAIL_GUIDE = 'https://void.cloud/guide/platform/installation/credentials#enable-email';
 
 type CheckFeature = (feature: FeatureRowData, on: boolean) => Promise<void>;
+
+/** The page's data has these after a check, with the buttons to solve them. */
+const TOKEN_PROBLEM_ERRORS: ReadonlySet<string | undefined> = new Set([
+  'token_permission_missing',
+  'token_check_failed',
+]);
 
 export function FeaturesPage({ path, platformName, username }: AdminPageProps) {
   const request = featuresRequest(path);
@@ -77,7 +84,9 @@ export function FeaturesPage({ path, platformName, username }: AdminPageProps) {
     isChecking.current = false;
     setChecking(null);
     if (!result.ok) {
-      setMessage({ name: feature.name, text: result.message });
+      if (!TOKEN_PROBLEM_ERRORS.has(result.error)) {
+        setMessage({ name: feature.name, text: result.message });
+      }
     } else if (result.body.changed) {
       setDialog({ feature, on, projects: result.body.projects });
     }
@@ -250,7 +259,9 @@ function FeatureRow({
   setupSteps: number | null;
   check: CheckFeature;
 }) {
-  const { name, capability, title, summary, on, tokenProblem, permissions, projectCount } = feature;
+  const { name, capability, title, summary, on, needs, tokenProblem, permissions, projectCount } =
+    feature;
+  const NeededIcon = needs && FEATURE_ICONS[needs.capability];
   const checkAgain = (label: string) => (
     <Button
       size="small"
@@ -286,6 +297,12 @@ function FeatureRow({
             <Badge>
               <CircleDashed aria-hidden="true" />
               Couldn’t check
+            </Badge>
+          )}
+          {needs && NeededIcon && (
+            <Badge>
+              <NeededIcon aria-hidden="true" />
+              Needs {needs.title}
             </Badge>
           )}
           {capability === 'email' && !on && (
@@ -344,12 +361,17 @@ function FeatureRow({
           <Switch
             label={title}
             checked={on}
-            disabled={readOnly}
+            // The one that is checked stays enabled, so it keeps the focus for after the dialog.
+            disabled={readOnly || (checking !== null && checking !== name)}
             onChange={(checked) => void check(feature, checked)}
           />
         )}
       </div>
-      {hasSteps ? null : tokenProblem === 'missing' ? (
+      {message?.name === name ? (
+        <div className="void-feature-note" data-tone="warning" role="status">
+          <p>{message.text}</p>
+        </div>
+      ) : hasSteps ? null : tokenProblem === 'missing' ? (
         <div className="void-feature-note" data-tone="warning" role="status">
           <p>
             Cloudflare refused the platform’s token. Add {permission} to it. The token’s value stays
@@ -367,18 +389,14 @@ function FeatureRow({
             {checkAgain('Check again')}
           </span>
         </div>
-      ) : tokenProblem === 'unchecked' ? (
-        <div className="void-feature-note" role="status">
-          <p>
-            Cloudflare didn’t answer, so Void doesn’t know if the token has {permission}. Nothing
-            changed.
-          </p>
-          <span>{checkAgain('Try again')}</span>
-        </div>
       ) : (
-        message?.name === name && (
-          <div className="void-feature-note" data-tone="warning" role="status">
-            <p>{message.text}</p>
+        tokenProblem === 'unchecked' && (
+          <div className="void-feature-note" role="status">
+            <p>
+              Cloudflare didn’t answer, so Void doesn’t know if the token has {permission}. Nothing
+              changed.
+            </p>
+            <span>{checkAgain('Try again')}</span>
           </div>
         )
       )}

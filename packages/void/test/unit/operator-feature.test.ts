@@ -25,7 +25,7 @@ const PREVIEW = {
   platform: { name: 'Example', domain: 'example.app' },
   projects: [],
   setup: null,
-  whenOff: { applies: 'next-deploy', effect: 'Indexes stay and are still billed.' },
+  whenOff: { applies: 'next-deploy', keeps: 'No index is deleted.' },
 };
 const CHANGED = { action: 'features.set', changed: true, published: true };
 
@@ -128,14 +128,38 @@ it('names the projects that use a feature before it is turned off', async () => 
       title: 'Images',
       plural: true,
       projects: [{ slug: 'web' }, { slug: 'docs' }],
-      whenOff: { applies: 'now', effect: 'Transformations are refused. Nothing is deleted.' },
+      whenOff: {
+        applies: 'now',
+        stops: 'getting images',
+        because: 'The platform makes each one for them.',
+        keeps: 'Nothing is deleted.',
+      },
     }),
   );
   await run('images', 'off', '--plan');
   expect(bodies).toEqual([{ state: 'off', dryRun: true }]);
   expect(printed()).toMatch(/Used by\s+2 projects: web, docs/);
   expect(printed()).toMatch(/Applies\s+within about a minute/);
+  expect(printed()).toMatch(/Stops\s+getting images\. The platform makes each one for them\./);
+  expect(printed()).toMatch(/Stays\s+Nothing is deleted\./);
   expect(printed()).toContain('Nothing changed.');
+});
+
+it('names the command that comes first when a feature needs another one', async () => {
+  serve(
+    Response.json(
+      {
+        error: 'invalid_state',
+        message: 'Web Search is a part of AI, which is off. Turn on AI first.',
+        details: { requires: 'ai' },
+      },
+      { status: 409 },
+    ),
+  );
+  await expect(run('web-search', 'on', '--yes')).rejects.toMatchObject({
+    message:
+      'Web Search is a part of AI, which is off. Turn on AI first. Run: void platform feature ai on',
+  });
 });
 
 it('sends the setting again when the feature already is on, without asking', async () => {

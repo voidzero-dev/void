@@ -38,7 +38,7 @@ import { formatNumber, formatProjectAge } from './format.ts';
 import { Notice } from './Notice.tsx';
 
 /** Every feature, in the order that its card lists it. */
-const FEATURE_ICONS: Readonly<Record<PlatformCapabilityName, LucideIcon>> = {
+export const FEATURE_ICONS: Readonly<Record<PlatformCapabilityName, LucideIcon>> = {
   ai: Sparkles,
   webSearch: Globe,
   aiSearch: FileSearch,
@@ -79,7 +79,9 @@ export type FeatureChangeDialog = Readonly<{
   on: boolean;
   projects: ReadonlyArray<PlatformFeatureProject>;
 }>;
-type FeatureResponse<T> = Readonly<{ ok: true; body: T } | { ok: false; message: string }>;
+type FeatureResponse<T> = Readonly<
+  { ok: true; body: T } | { ok: false; error?: string; message: string }
+>;
 export async function postFeature<T>(name: string, body: object): Promise<FeatureResponse<T>> {
   try {
     const response = await fetch(`/admin/features/${name}`, {
@@ -89,10 +91,14 @@ export async function postFeature<T>(name: string, body: object): Promise<Featur
       signal: AbortSignal.timeout(60_000),
       redirect: 'error',
     });
-    const result = await response.json<T & { message?: string }>();
+    const result = await response.json<T & { error?: string; message?: string }>();
     return response.ok
       ? { ok: true, body: result }
-      : { ok: false, message: result.message ?? 'The platform could not answer. Try again.' };
+      : {
+          ok: false,
+          error: result.error,
+          message: result.message ?? 'The platform could not answer. Try again.',
+        };
   } catch {
     return {
       ok: false,
@@ -268,13 +274,16 @@ function FeatureFact({ kind, children }: { kind: keyof typeof FACT_ICONS; childr
 
 function TurnOnFacts({ feature }: { feature: FeatureRowData }) {
   const { title, permissions, cost, projectLimit, warning } = feature;
+  // Each is like `Zone → SSL and Certificates → Edit`, with one level for all that a feature needs.
+  const parts = permissions.map((permission) => permission.split(' → '));
   return (
     <>
       <FeatureFact kind="allowed">
         {permissions.length > 0 ? (
           <>
-            The platform’s token can reach {title}. Void can’t tell Read from Write, so check that
-            it has <b>{[...new Set(permissions.map(permissionLevel))].join(' and ')}</b>.
+            The platform’s token can reach {title}. Void can’t tell Read from {parts[0].at(-1)}, so
+            check that <b>{parts.map(([, permission]) => permission).join(' and ')}</b>{' '}
+            {parts.length === 1 ? 'is' : 'are'} {parts[0].at(-1)}.
           </>
         ) : (
           'The platform’s token needs no other permission.'
@@ -285,11 +294,6 @@ function TurnOnFacts({ feature }: { feature: FeatureRowData }) {
       {warning && <FeatureFact kind="warning">{warning}</FeatureFact>}
     </>
   );
-}
-
-/** `Write` or `Edit`, as Cloudflare names the level of `Account → Vectorize → Write`. */
-function permissionLevel(permission: string): string {
-  return permission.split(' → ').at(-1) ?? permission;
 }
 
 function TurnOffFacts({ feature, count }: { feature: FeatureRowData; count: number }) {

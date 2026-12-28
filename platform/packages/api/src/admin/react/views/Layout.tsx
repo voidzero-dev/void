@@ -91,8 +91,12 @@ export function Layout({
     setMobileOpen(open);
   };
   useEffect(() => {
+    if (menuOpenOn !== path) {
+      menuOpenOn = null;
+      return;
+    }
     // The button that had the focus is gone with the loading page.
-    if (menuOpenOn === path && document.activeElement === document.body) {
+    if (document.activeElement === document.body) {
       toggle.current?.focus();
     }
   }, [path]);

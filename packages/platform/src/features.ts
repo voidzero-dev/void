@@ -104,8 +104,6 @@ export type PlatformDeploymentSchemaVersion =
  */
 export type PlatformFeatureWhenOff = Readonly<{
   applies: 'now' | 'next-deploy' | 'new-domains';
-  /** What stops and what stays. */
-  effect: string;
   /** What projects stop doing within a minute, such as `getting images`. Only for `now`. */
   stops?: string;
   /** Why live apps stop too: what the platform does for them. */
@@ -134,6 +132,8 @@ export type PlatformFeature = PlatformDeploymentEntry &
     group?: PlatformFeatureGroup;
     /** What the feature gives projects, in one line. */
     summary?: string;
+    /** The feature this one is a part of. While that one is off, this one doesn't work either. */
+    partOf?: keyof PlatformCapabilities;
     /** What using it costs, when it isn't billed to the platform's account by use. */
     cost?: string;
     /** Plans limit how much a project can use. */
@@ -200,7 +200,6 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
     change: 'switch',
     whenOff: {
       applies: 'now',
-      effect: 'Calls are refused. AI Search can still use a gateway.',
       stops: 'getting answers from AI models',
       because: 'The platform sends each call for them.',
       keeps: 'Nothing is deleted. Turning it on again brings it back.',
@@ -221,7 +220,6 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
     cost: '100 domains are included, then $0.10 a month each',
     whenOff: {
       applies: 'new-domains',
-      effect: 'Existing domains keep working and can be removed.',
       keeps: 'Existing domains keep working, and projects can remove them.',
     },
     label: 'custom domains',
@@ -309,9 +307,8 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
     change: 'switch',
     whenOff: {
       applies: 'now',
-      effect: 'No new sandbox starts. Snapshots stay.',
       stops: 'starting sandboxes',
-      keeps: 'Snapshots stay. Turning it on again brings it back.',
+      keeps: 'Snapshots stay. They work again when you turn them on.',
     },
     deployBinding: 'sandbox',
     label: 'sandbox deployments',
@@ -329,12 +326,7 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
     planLimit: true,
     warning: 'It scans nothing until you choose a scan mode in Security.',
     change: 'switch',
-    whenOff: {
-      applies: 'now',
-      effect: 'No new scan starts. Findings stay.',
-      stops: 'getting scanned',
-      keeps: 'Findings stay.',
-    },
+    whenOff: { applies: 'now', stops: 'getting scanned', keeps: 'Findings stay.' },
     label: 'security audits',
     default: false,
     // The admin Security page turns scanning on (Scan defaults to Off).
@@ -378,10 +370,9 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
     change: 'switch',
     whenOff: {
       applies: 'now',
-      effect: 'Transformations are refused. Nothing is deleted.',
       stops: 'getting images',
       because: 'The platform makes each one for them.',
-      keeps: 'Nothing is deleted. Turning it on again brings it back.',
+      keeps: 'Nothing is deleted. They work again when you turn them on.',
     },
     label: 'Cloudflare Images',
     default: false,
@@ -408,7 +399,6 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
     change: 'switch',
     whenOff: {
       applies: 'next-deploy',
-      effect: 'Repositories stay.',
       keeps:
         'No repository is deleted, and Cloudflare keeps billing for them. Deleting a project still deletes its repositories, so keep the token’s permission.',
     },
@@ -447,7 +437,6 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
     change: 'switch',
     whenOff: {
       applies: 'next-deploy',
-      effect: 'Indexes stay and are still billed.',
       keeps:
         'No index is deleted, and Cloudflare keeps billing for them. Deleting a project still deletes its indexes, so keep the token’s permission.',
     },
@@ -494,11 +483,7 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
     summary: 'Projects write events. Free for now',
     change: 'switch',
     cost: 'free for now',
-    whenOff: {
-      applies: 'next-deploy',
-      effect: 'Live apps keep writing.',
-      keeps: 'Nothing is deleted.',
-    },
+    whenOff: { applies: 'next-deploy', keeps: 'Nothing is deleted.' },
     label: 'Analytics Engine',
     default: false,
     hosted: false,
@@ -521,11 +506,7 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
     summary: 'Cut and resize video. Free while in beta',
     change: 'switch',
     cost: 'free while in beta',
-    whenOff: {
-      applies: 'next-deploy',
-      effect: 'Live apps keep it.',
-      keeps: 'Nothing is deleted.',
-    },
+    whenOff: { applies: 'next-deploy', keeps: 'Nothing is deleted.' },
     label: 'Media Transformations',
     default: false,
     hosted: false,
@@ -549,11 +530,11 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
     warning:
       'It needs AI Gateway credits or a search provider’s key on the platform’s gateway. Void can’t check either.',
     change: 'switch',
+    partOf: 'ai',
     whenOff: {
       applies: 'now',
-      effect: 'Searches are refused.',
       stops: 'searching the web',
-      keeps: 'Void can’t tell which projects search. Turning it on again brings it back.',
+      keeps: 'Void doesn’t know which projects search the web. Turning it on again brings it back.',
     },
     label: 'Web Search',
     default: false,
@@ -575,11 +556,7 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
     summary: 'An app loads code while it runs',
     warning: 'It needs the Workers Paid plan.',
     change: 'switch',
-    whenOff: {
-      applies: 'next-deploy',
-      effect: 'Live apps keep it.',
-      keeps: 'Nothing is deleted.',
-    },
+    whenOff: { applies: 'next-deploy', keeps: 'Nothing is deleted.' },
     label: 'Dynamic Workers',
     default: false,
     hosted: false,
@@ -602,7 +579,6 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
     change: 'switch',
     whenOff: {
       applies: 'next-deploy',
-      effect: 'Indexes stay and are still billed.',
       keeps:
         'No index is deleted, and Cloudflare keeps billing for them. Deleting a project still deletes its indexes, so keep the token’s permission.',
     },
@@ -641,7 +617,6 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
     change: 'switch',
     whenOff: {
       applies: 'next-deploy',
-      effect: 'Live apps keep sending. Files stay.',
       keeps:
         'No file is deleted. Deleting a project still deletes its pipeline, so keep the token’s permission.',
     },
@@ -931,6 +906,15 @@ export function platformFeatureTokenChecks(
       (options.customDomainRoutes || check.read !== 'worker-routes') &&
       !(options.installing && check.only === 'feature'),
   );
+}
+
+/** Whether projects can use a feature: its setting is on, and so is the feature it is a part of. */
+export function platformFeatureWorks(
+  name: PlatformCapabilityName,
+  capabilities: PlatformCapabilities,
+): boolean {
+  const { partOf } = PLATFORM_FEATURES[name];
+  return capabilities[name] === true && (!partOf || capabilities[partOf] === true);
 }
 
 /**
