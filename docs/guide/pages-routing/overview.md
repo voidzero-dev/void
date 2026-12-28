@@ -723,6 +723,51 @@ Void manages scroll position for Pages automatically:
 - **Actions and forms** keep scroll when updating the current page. Redirects follow normal navigation behavior.
 - **Hash links** (`/docs#api`) scroll to the target element. Same-page hash links (`#section`) skip the server fetch unless you request a fresh page with `preserveState: false`. If the target renders later, such as inside Suspense or after client-side data loads, Void scrolls to it when it appears, unless the visitor turns the mouse wheel, clicks, taps, or presses a key first. It waits up to 10 seconds. The same applies when a visitor opens a URL with a hash directly, as long as the page hasn't scrolled by then.
 
+### Scroll inside an element
+
+When your layout scrolls an element instead of the window, name the element with `data-void-scroll`:
+
+```tsx [pages/layout.tsx]
+export default function Layout({ children }: { children: React.ReactNode }) {
+  return (
+    <div className="app">
+      <nav>…</nav>
+      <main data-void-scroll="main">{children}</main>
+    </div>
+  );
+}
+```
+
+The element needs a limited height and `overflow: auto`, or the window scrolls instead. Here, `.app` is as tall as the browser window and `<main>` fills it:
+
+```css
+body {
+  margin: 0;
+}
+
+.app {
+  display: flex;
+  height: 100dvh;
+}
+
+main {
+  flex: 1;
+  overflow: auto;
+}
+```
+
+Void then treats `<main>` like the window. Scroll down a list in it, open an item and press Back, and you're at the same place in the list. A new page starts at the top, a reload keeps your place, and `preserveScroll` and `scrollRestoration: false` apply to it too. The attribute works the same in Vue, Svelte, and Solid.
+
+Void restores the position when the page renders. An element that renders later starts at the top. If the items of a list load later, such as with `defer()` or a request from the browser, Void can only scroll as far as the content that is already there. To restore the position in a list, return its items from the loader without `defer()`.
+
+Give each element on a page a different value. Void uses the value to find the element, so a page can render a new element and still get its position back. Don't leave the value out: in JSX, `data-void-scroll` without a value is the same as `data-void-scroll="true"`, so all such elements have the same name. Leave the attribute off an element that should stay where it is on every page, such as a sidebar in the layout.
+
+A hash link on the same page scrolls only the elements that contain its target. If the page has no target named `top`, a link to `#top` scrolls the window and every named element to the top. In Firefox, clicking the same plain `<a href="#top">` again scrolls only the window.
+
+[Island pages](./islands.md) load a new document on every navigation, so the browser restores the window there and Void doesn't restore named elements.
+
+### Turn off restoration
+
 To scroll to the top (or to the URL’s hash) on Back, Forward, and reload, pass `scrollRestoration: false` to the adapter you already use in your Vite `plugins` list:
 
 ::: code-group
@@ -748,6 +793,8 @@ To scroll to the top (or to the URL’s hash) on Back, Forward, and reload, pass
 ```
 
 :::
+
+### Keep the position when opening a page
 
 To keep the current scroll position, pass `preserveScroll: true`:
 

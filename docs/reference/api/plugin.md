@@ -19,7 +19,7 @@ export default defineConfig({
 
 | Option             | Type                      | Description                                                                                                                                                                                                                                 |
 | ------------------ | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `persistTo`        | `string`                  | Directory path for persisting local dev state (D1, KV, R2). Defaults to `.void/` in the project root.                                                                                                                                       |
+| `persistTo`        | `string`                  | Directory path for persisting local dev state (D1, KV, R2). Defaults to `.void/` in the project root. Writing to it doesn't reload the page in dev.                                                                                         |
 | `auxiliaryWorkers` | `AuxiliaryWorkerConfig[]` | Additional Workers to run alongside your app, such as a separate API Worker and dashboard that share bindings. Each entry accepts `configPath` (JSON, JSONC, or TOML), `config` (settings or a callback), `viteEnvironment`, and `devOnly`. |
 | `remoteBindings`   | `boolean`                 | Connect to deployed bindings. Builds and in-process prerender previews default to `false` and use local bindings. A binding's `remote: true` applies to `vp dev` and a standalone `vp preview`.                                             |
 
